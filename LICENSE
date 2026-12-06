@@ -1,46 +1,64 @@
-NIRVANA BROWSER ENGINE — PROPRIETARY SOURCE-AVAILABLE LICENSE
-Copyright (c) 2026 Aryan (@viroaryan) & Nirvana Browser Project.
-ALL RIGHTS RESERVED.
+NIRVANA BROWSER ENGINE — SOURCE-AVAILABLE LICENSE
 
-1. RESERVATION OF RIGHTS & OWNERSHIP
-This repository, including all source code, Rust crates, Kotlin/Android sources,
-vector graphics, stylesheets, architecture documents, build scripts, tests, and
-design assets ("the Software"), is the exclusive intellectual property of Aryan
-(@viroaryan) and the Nirvana Browser Project ("the Licensor").
+Copyright (c) 2026 Aryan (GitHub: @viroaryan). All rights reserved.
 
-2. LIMITED VIEWING & EVALUATION GRANT ONLY
-Subject to full compliance with all terms below, the Licensor grants you a
-revocable, non-exclusive, non-transferable, royalty-free right ONLY to view and
-compile the unmodified Software privately on your local machine solely for
-personal educational study, security auditing, or technical evaluation.
+This is a source-available license, not an open-source license. It lets you read
+and study the code; it does not let you reuse it.
 
-3. STRICT PROHIBITIONS (NO COPYING OR REDISTRIBUTION)
-Unless you have obtained a separate, prior written and signed license agreement
-from the Licensor, you are STRICTLY PROHIBITED from doing any of the following:
-  (a) Copying, cloning for redistribution, re-uploading, mirroring, or
-      publishing any part or derivative of the Software in any public or private
-      repository, package registry (including crates.io, Maven, or GitHub
-      forks redistributed to third parties), or archive;
-  (b) Using, integrating, extracting, or adapting any crate, subsystem, parser,
-      layout engine, graphics rasterizer, ad-blocker, or Android UI code into
-      another browser, web engine, mobile application, SDK, or commercial product;
-  (c) Selling, renting, leasing, sublicensing, hosting as a service, or deriving
-      commercial revenue from the Software or modified versions thereof;
-  (d) Removing, obscuring, or altering any copyright notice, ownership mark,
-      emblem, or license header embedded in any file of the Software.
+1. DEFINITIONS
+"Software" means everything in this repository that the Licensor wrote: the Rust
+crates under crates/, the Android application under android/, documentation under
+docs/, build scripts, tests and design assets. Third-party libraries the Software
+depends on are not part of the Software (see section 7).
+"Licensor" means Aryan (@viroaryan).
 
-4. CONTRIBUTIONS & UNSOLICITED SUBMISSIONS
-By submitting any Pull Request, Issue patch, suggestion, or feedback to this
-repository, you irrevocably assign and transfer to the Licensor all right, title,
-and interest (including copyright and patent rights) in your submission so that
-the Software remains strictly unified under Licensor ownership.
+2. WHAT YOU MAY DO
+You may, free of charge:
+  (a) read the source code and documentation;
+  (b) build and run the unmodified or locally modified Software on your own
+      devices, privately, to study, evaluate, test or security-audit it;
+  (c) quote short excerpts of the code in commentary, reviews, research or
+      teaching, with attribution to the Licensor and a link to this repository.
 
-5. NO WARRANTY & NO IMPLIED LICENSE
+3. WHAT YOU MAY NOT DO WITHOUT WRITTEN PERMISSION
+Unless the Licensor has given you separate written permission, you may not:
+  (a) distribute, publish, sublicense or sell the Software or any modified version
+      of it, as source or as binaries (including APKs and app-store releases);
+  (b) copy any part of the Software into another browser, engine, application,
+      library or product, whether commercial or not;
+  (c) offer the Software, or a product built on it, as a hosted service;
+  (d) remove or alter copyright notices or this license.
+
+4. GITHUB FORKS
+Because this repository is public on GitHub, GitHub's Terms of Service let GitHub
+users view it and fork it within GitHub. Nothing in this license takes that away.
+A fork does not grant any right beyond section 2; the restrictions in section 3
+apply to forks as well.
+
+5. CONTRIBUTIONS
+If you submit a contribution (a pull request, patch, or code in an issue), you
+confirm that you wrote it or have the right to submit it, and you assign to the
+Licensor all copyright in that contribution, so the project stays under a single
+owner and can be relicensed in the future. Do not submit work you are unwilling
+to assign on these terms.
+
+6. NO WARRANTY AND NO LIABILITY
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED. NO RIGHTS BY IMPLICATION, ESTOPPEL, OR OTHERWISE ARE GRANTED BEYOND THE
-LIMITED EVALUATION RIGHT EXPRESSLY STATED IN SECTION 2.
+IMPLIED, INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NON-INFRINGEMENT. IN NO EVENT SHALL THE LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES
+OR OTHER LIABILITY ARISING FROM THE SOFTWARE OR ITS USE. The Software is an
+experimental browser engine; do not rely on it for security-sensitive browsing.
 
-6. COMMERCIAL OR RESEARCH LICENSING INQUIRIES
-For explicit written permission, enterprise partnerships, or contributor
-agreements, contact the repository owner directly via GitHub: @viroaryan
-(https://github.com/viroaryan/browserengine).
+7. THIRD-PARTY SOFTWARE
+The Software depends on third-party open-source libraries, each under its own
+license, listed in the NOTICE file. This license does not change those licenses,
+and it does not restrict your rights in those libraries.
+
+8. TERMINATION
+Your rights under this license end automatically if you breach it. Sections 5, 6
+and 7 survive termination.
+
+9. PERMISSIONS AND CONTACT
+For permission to use the Software beyond these terms, contact the Licensor:
+  GitHub:    https://github.com/viroaryan
+  Instagram: https://www.instagram.com/viro.coder.aryan/

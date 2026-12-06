@@ -1,15 +1,39 @@
-NIRVANA BROWSER ENGINE — THIRD-PARTY & INTELLECTUAL PROPERTY NOTICE
+NIRVANA BROWSER ENGINE — NOTICE
 
-1. PROPRIETARY ENGINE & APPLICATION CORE
-All original crates under `crates/`, all Android Kotlin/XML/SVG application
-sources under `android/`, and all architectural specifications under `docs/` are
-Copyright (c) 2026 Aryan (@viroaryan) / Nirvana Browser Project. All rights
-reserved under the terms of the accompanying `LICENSE` file.
+Copyright (c) 2026 Aryan (@viroaryan). The original code in this repository is
+licensed under the terms in LICENSE.
 
-2. EMBEDDED OPEN-SOURCE RUST DEPENDENCIES
-The compiled engine links against third-party open-source Rust crates resolved
-via Cargo (including `boa_engine`, `tiny-skia`, `fontdue`, `image`, `rustls`,
-`ureq`, and AndroidX/Material libraries). Each third-party dependency retains
-its own respective license as published by its upstream authors and does not
-alter or weaken the proprietary `LICENSE` governing Nirvana Browser Engine's
-original implementation.
+THIRD-PARTY SOFTWARE
+
+The engine is built with the following open-source libraries. Each keeps its own
+license; LICENSE does not apply to them. Versions are those in Cargo.lock at the
+time of writing.
+
+  Library            Used for                              License
+  -----------------  ------------------------------------  ---------------------------
+  boa_engine         JavaScript interpreter                Unlicense OR MIT
+  tiny-skia          anti-aliased rasterizing              BSD-3-Clause
+  taffy              CSS Grid layout                       MIT
+  fontdue            glyph rasterizing, font metrics       MIT OR Apache-2.0 OR Zlib
+  rustybuzz          text shaping                          MIT
+  unicode-bidi       bidirectional text                    MIT OR Apache-2.0
+  unicode-linebreak  line-break opportunities              Apache-2.0
+  wuff               WOFF/WOFF2 web font decoding          MIT
+  image              PNG, JPEG, WebP, GIF, ICO decoding    MIT OR Apache-2.0
+  ureq               HTTP client                           MIT OR Apache-2.0
+  rustls             TLS on Android                        Apache-2.0 OR ISC OR MIT
+  ring               cryptography used by rustls           Apache-2.0 AND ISC
+  native-tls         TLS on Windows (uses the OS)          MIT OR Apache-2.0
+  rayon              parallel style and painting           MIT OR Apache-2.0
+  jni                Rust <-> Java bridge                  MIT OR Apache-2.0
+
+The Android application also uses AndroidX libraries (Apache-2.0).
+
+The complete dependency tree, including transitive dependencies, can be listed
+with `cargo tree` and its licenses with `cargo metadata`.
+
+TEST DATA
+
+The HTML parser is tested against the html5lib-tests suite
+(https://github.com/html5lib/html5lib-tests, MIT). It is downloaded by
+scripts/fetch_html5lib_tests.ps1 and is not committed to this repository.

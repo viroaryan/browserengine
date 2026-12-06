@@ -1,33 +1,50 @@
-# Contributing to Nirvana Browser Engine
+# Contributing
 
-> [!CAUTION]
-> **Proprietary Licensing & IP Assignment Notice**
-> Nirvana Browser Engine is currently **Proprietary Source-Available (`ALL RIGHTS RESERVED`)** under [LICENSE](LICENSE). Before contributing code, opening a Pull Request, or submitting patches, please read the terms below carefully.
+Thanks for looking. Please read this whole page before you spend time on a pull request.
 
----
+## Read the license first
 
-## 📜 Mandatory Legal & Ownership Terms
+This project is **source-available, not open source** ([LICENSE](LICENSE)). In particular,
+section 5: **by submitting a contribution you assign its copyright to the project owner.**
+If that does not work for you, please don't submit code. Bug reports and site
+compatibility reports are still very welcome and involve no assignment.
 
-1. **No Open-Source License Grant:** Viewing this repository does **not** grant an MIT, Apache-2.0, GPL, or permissive reuse license. Do not fork and redistribute derivatives without written permission from **@viroaryan**.
-2. **Contributor IP Assignment:** By opening a Pull Request or submitting code/documentation/assets to this repository, you confirm that your work is wholly original and you irrevocably assign all copyright and intellectual property rights in your submission to **Aryan (@viroaryan) & Nirvana Browser Project**.
+## The most useful thing you can do: report a site that renders wrong
 
----
+1. Open a [site compatibility issue](.github/ISSUE_TEMPLATE/site_compat.yml).
+2. Include the URL, a screenshot from Nirvana and one from Chrome at the same width.
+3. If you can, cut the page down to the smallest HTML/CSS that still shows the problem.
+   A 20-line test case is worth more than a long description.
 
-## ⚙️ Sovereign Engineering Standards
+## Before opening a pull request
 
-All accepted code changes must pass every quality and safety bar:
+Open an issue first for anything larger than a small fix, so we can agree on the
+approach before you write it.
 
-| Standard | Requirement |
+Every pull request must:
+
+| Rule | Why |
 | :--- | :--- |
-| **Zero `unsafe` in Core Crates** | All 12 core crates strictly enforce `#![forbid(unsafe_code)]`. Only `crates/nirvana_android` allows JNI FFI wrapped in `catch_unwind`. |
-| **Zero C/C++ Engine Dependencies** | Never introduce Chromium, WebKit, Gecko, Skia C++, or C/C++ build tool dependencies into the engine crates. |
-| **Panic Immunity** | Real-world malformed HTML, broken CSS (`min > max`), invalid UTF-8/images, or adversarial JS must return safe defaults or errors—never panic. |
-| **Full Verification Required** | Run `cargo test --workspace --no-fail-fast` and Android `gradle testDebugUnitTest assembleDebug` cleanly before opening a PR. |
+| Pass `cargo test --workspace --no-fail-fast` and `cargo fmt --check` | Nothing lands red |
+| Add a test that fails without the change | Proves the fix and stops regressions |
+| Keep `#![forbid(unsafe_code)]` in every crate that has it | Only `nirvana_android` (the JNI bridge) may use `unsafe` |
+| Not add a browser engine (Blink, WebKit, Gecko, WebView) or a C/C++ library to the engine crates | The point of the project is an independent engine |
+| Never panic on bad input | Real pages contain broken HTML, CSS, images and scripts; return a safe default instead |
+| Follow the spec | Cite the spec section (WHATWG HTML, CSS specs) for behaviour changes |
 
----
+For rendering changes, also run the comparison harness and include the before/after
+score in the pull request:
 
-## 🔄 Pull Request Workflow
+```bash
+cargo build --release -p nirvana_harness
+./target/release/nirvana-harness run --label "before"            # on main
+./target/release/nirvana-harness run --label "after" --reuse-reference   # with your change
+```
 
-1. Discuss non-trivial changes first via an [Architecture / Feature Request](.github/ISSUE_TEMPLATE/feature_request.yml) or [Site Compatibility Issue](.github/ISSUE_TEMPLATE/site_compat.yml).
-2. Keep each change clean, single-responsibility, and documented with concise docstrings on public APIs.
-3. Verify formatting (`cargo fmt --check`) and tests (`cargo test --workspace`) cleanly before submitting via our [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md).
+A change that lowers the overall score needs a good reason.
+
+## Style
+
+- Small, focused pull requests with a clear description of *what* and *why*.
+- Doc comments on public items. Comments explain why, not what.
+- Commit messages in the form `fix(layout): collapse margins through empty blocks`.

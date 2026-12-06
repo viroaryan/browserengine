@@ -1,24 +1,41 @@
-# 🛡️ Security Policy — Nirvana Browser Engine
+# Security policy
 
-## Memory-Safety Architecture
+## Status, honestly
 
-Nirvana Browser Engine is designed from the ground up in **100% Pure Rust** to eliminate entire classes of C/C++ browser vulnerabilities (Use-After-Free, buffer overflows, uninitialized reads):
+Nirvana is an **experimental** engine written by one person. It has not had an
+external security audit. Do not use it for banking, passwords or anything where a
+security bug would hurt you. Use a mainstream browser for that.
 
-- **`#![forbid(unsafe_code)]`:** Enforced across all 12 core subsystems (`url`, `dom`, `html`, `css`, `style`, `layout`, `font`, `gfx`, `js`, `net`, `adblock`, `core`).
-- **JNI Panic & Pointer Boundary (`nirvana_android`):** Null pointer validation + `std::panic::catch_unwind` prevents native Rust panics from terminating the Android JVM process.
-- **Resource & DoS Caps:** Guarded HTML recursion depth (`512`), viewport clamp (`1..16384`), image dimension clamp (`<= 8192px`), network body bounds, and sandboxed JS loop/recursion budgets (`boa_engine`).
-- **Network Privacy & Isolation:** Strict Same-Origin Policy (`SOP`), Content Security Policy (`CSP`), Mixed-Content blocking, `HttpOnly` RFC 6265 cookie isolation, and native socket-level tracking blocker (`nirvana_adblock`).
+## How the engine limits damage
 
----
+| Layer | Protection |
+| :--- | :--- |
+| Memory safety | 13 of 14 crates are compiled with `#![forbid(unsafe_code)]`. `nirvana_android` uses `unsafe` only for JNI and wraps every exported function in `catch_unwind`. |
+| Parsing | Tree depth is capped at 512; image dimensions and response bodies are bounded; malformed input returns errors instead of panicking. |
+| JavaScript | Runs in the Boa interpreter with per-document realms, loop and recursion limits and a time budget per page. |
+| Web security | Same-origin checks, Content Security Policy, mixed-content blocking, HttpOnly/Secure cookies (RFC 6265), origin-partitioned storage with quotas. |
+| Network | TLS through `rustls` (Android) or the operating system (Windows). Redirects are re-checked against the security rules. |
 
-## 🚨 Reporting a Vulnerability
+Known gaps: there is no multi-process site isolation yet (all tabs share one
+process), and the JS sandbox has not been fuzzed.
 
-> [!IMPORTANT]
-> **Please DO NOT open public GitHub issues for exploitable security vulnerabilities** (memory corruption across JNI, sandbox escapes in `nirvana_js`, SOP/CORS bypasses, or XSS/cookie leaks).
+## Supported versions
 
-Instead, contact the maintainer **@viroaryan** privately or enable GitHub Private Security Advisories on `viroaryan/browserengine` with:
-1. Affected crate(s) or Android component (`crates/nirvana_*` or `android/`)
-2. Minimal reproducible HTML / CSS / JS / URL test case
-3. Observed stack trace, behavior, and potential security impact
+Only the latest commit on `main` receives fixes.
 
-*Evaluation & auditing of this codebase for security research is strictly governed by the Proprietary Viewing Terms in [LICENSE](LICENSE).*
+## Reporting a vulnerability
+
+**Do not open a public issue for a security problem.** Report it privately:
+
+1. Preferred: [GitHub private vulnerability reporting](https://github.com/viroaryan/browserengine/security/advisories/new).
+2. Or message [@viro.coder.aryan on Instagram](https://www.instagram.com/viro.coder.aryan/)
+   asking for a private channel. Do not send the details there.
+
+Please include:
+
+- the affected crate (`crates/nirvana_*`) or Android component;
+- the smallest HTML/CSS/JS/URL that reproduces it;
+- what happens, and what an attacker could gain.
+
+You can expect an acknowledgement within 7 days. Please allow time for a fix before
+disclosing publicly; you will be credited unless you prefer not to be.

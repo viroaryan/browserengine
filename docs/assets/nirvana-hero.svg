@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-label="Nirvana — a web browser engine written from scratch in Rust" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+  <title>Nirvana — a web browser engine written from scratch in Rust</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f7fbff"/>
+      <stop offset="0.55" stop-color="#eef5ff"/>
+      <stop offset="1" stop-color="#f4f0ff"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0.86" cy="0.12" r="0.5">
+      <stop offset="0" stop-color="#9dc8f7" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#9dc8f7" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0.05" cy="1" r="0.5">
+      <stop offset="0" stop-color="#c9bdf7" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#c9bdf7" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1757ac"/>
+      <stop offset="1" stop-color="#6a4ce2"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#2370cd" fill-opacity="0.08"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="420" rx="20" fill="url(#bg)"/>
+  <rect width="1200" height="420" rx="20" fill="url(#dots)"/>
+  <rect width="1200" height="420" rx="20" fill="url(#glowA)"/>
+  <rect width="1200" height="420" rx="20" fill="url(#glowB)"/>
+  <rect x="0.5" y="0.5" width="1199" height="419" rx="20" fill="none" stroke="#2370cd" stroke-opacity="0.12"/>
+
+  <!-- emblem: concentric rings -->
+  <g transform="translate(1010 112)" fill="none" stroke="#338ced">
+    <circle r="62" stroke-opacity="0.22" stroke-width="1.5"/>
+    <circle r="44" stroke-opacity="0.4" stroke-width="1.5"/>
+    <circle r="26" stroke="#6a4ce2" stroke-opacity="0.7" stroke-width="2"/>
+    <circle r="7" fill="url(#ink)" stroke="none"/>
+  </g>
+
+  <text x="72" y="118" font-size="20" font-weight="600" letter-spacing="4" fill="#2370cd">NIRVANA BROWSER ENGINE</text>
+  <text x="72" y="182" font-size="50" font-weight="700" fill="url(#ink)">A web engine, written from scratch.</text>
+  <text x="72" y="226" font-size="22" fill="#4b5563">HTML parser, CSS cascade, layout and painting in Rust. No Blink, WebKit or Gecko inside.</text>
+
+  <g font-size="15" fill="#4b5563">
+    <g transform="translate(72 280)">
+      <rect width="246" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
+      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">100%</text>
+      <text x="20" y="68">html5lib parser tests</text>
+    </g>
+    <g transform="translate(338 280)">
+      <rect width="246" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
+      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">404</text>
+      <text x="20" y="68">automated tests passing</text>
+    </g>
+    <g transform="translate(604 280)">
+      <rect width="246" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
+      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">36<tspan font-size="18" fill="#6b7280"> / 100</tspan></text>
+      <text x="20" y="68">visual match vs Chrome</text>
+    </g>
+    <g transform="translate(870 280)">
+      <rect width="258" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
+      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">46.5k</text>
+      <text x="20" y="68">lines of own source</text>
+    </g>
+  </g>
+</svg>

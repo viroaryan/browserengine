@@ -1,242 +1,239 @@
 <div align="center">
 
-<a href="https://github.com/viroaryan/browserengine">
-  <img src="docs/assets/nirvana-hero-banner.svg" alt="Nirvana Browser Engine Banner" width="100%" />
-</a>
-
-<br/><br/>
-
-[![Pure Rust](https://img.shields.io/badge/Language-100%25_Pure_Rust_2024-CE422B?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
-[![Memory Safety](https://img.shields.io/badge/Core_Safety-forbid(unsafe__code)-2F6F4E?style=for-the-badge&logo=shield&logoColor=white)](#security--memory-guarantees)
-[![Crates](https://img.shields.io/badge/Architecture-13_Modular_Crates-D97757?style=for-the-badge&logo=diagramsdotnet&logoColor=white)](#workspace-crate-topology)
-[![Stress Benchmark](https://img.shields.io/badge/100--Site_Benchmark-100%2F100_Zero_Panics-F59E0B?style=for-the-badge&logo=speedtest&logoColor=black)](#verified-benchmarks--live-stress-results)
-[![Android ARM64](https://img.shields.io/badge/Android-ARM64_Sovereign_Shell-6366F1?style=for-the-badge&logo=android&logoColor=white)](android)
-[![License](https://img.shields.io/badge/License-Proprietary_All_Rights_Reserved-B83A3A?style=for-the-badge&logo=lock&logoColor=white)](LICENSE)
+<img src="docs/assets/nirvana-hero.svg" alt="Nirvana Browser Engine: a web engine written from scratch in Rust" width="100%"/>
 
 <br/>
 
-### ⚡ *Stop Wrapping Chromium. We Are Building a Totally New Browser Engine From Scratch.* ⚡
+[![Rust 2024](https://img.shields.io/badge/Rust-2024_edition-b7410e?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
+[![Tests](https://img.shields.io/badge/tests-404_passing-2f855a?style=flat-square)](#testing)
+[![html5lib](https://img.shields.io/badge/html5lib-8%2C701%2F8%2C701-2f855a?style=flat-square)](#what-is-actually-ours)
+[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-36%2F100-c05621?style=flat-square)](#how-close-is-it-to-chrome)
+[![Platform](https://img.shields.io/badge/platform-Android_arm64-3b5bdb?style=flat-square&logo=android&logoColor=white)](android)
+[![License](https://img.shields.io/badge/license-source--available-6b7280?style=flat-square)](LICENSE)
+[![Instagram](https://img.shields.io/badge/@viro.coder.aryan-E4405F?style=flat-square&logo=instagram&logoColor=white)](https://www.instagram.com/viro.coder.aryan/)
 
-[Why Nirvana](#-why-build-a-brand-new-browser-engine-from-scratch) • [Architecture](#-end-to-end-rendering-pipeline) • [13 Crates](#-workspace-crate-topology) • [Benchmarks](#-verified-benchmarks--live-stress-results) • [Android UI](#-claude-inspired-mobile-browser-shell) • [Build](#-building--testing) • [Strict License](#-strict-proprietary-license)
+**[Status](#status-in-one-paragraph)** · **[What's ours](#what-is-actually-ours)** · **[Architecture](#architecture)** · **[Chrome comparison](#how-close-is-it-to-chrome)** · **[Build](#building)** · **[Roadmap](#roadmap)** · **[License](#license)**
 
 </div>
 
 ---
 
-> [!CAUTION]
-> **STRICT PROPRIETARY SOURCE-AVAILABLE LICENSE (`ALL RIGHTS RESERVED`)**
-> This repository is published **strictly for inspection, technical evaluation, and architectural study**. Copying, forking for redistribution, extracting crates/parsers/renderers into third-party browsers, or commercial reuse is **strictly prohibited** without prior written permission from the author ([@viroaryan](https://github.com/viroaryan)). Read full binding terms in [LICENSE](LICENSE) and [NOTICE](NOTICE).
+## Status in one paragraph
 
----
+Nirvana is a browser engine I am writing from the ground up: it parses HTML, builds a DOM,
+runs the CSS cascade, lays out boxes and paints pixels with its own code, and it ships inside
+an Android browser app. It is **not** a wrapper around Android WebView, Chromium, WebKit or
+Gecko. It is also **not** ready to replace your browser: measured against Chrome on 27 real
+sites, pages currently match **36 out of 100** on average. Simple, well-structured pages look
+close; heavy sites (GitHub, BBC) still look badly wrong. Everything below is measured in this
+repository, and the numbers are what they are.
 
-## 🔥 Why Build a Brand-New Browser Engine From Scratch?
+## What is actually ours
 
-Modern Android "independent" browsers aren't actually independent—almost all of them silently embed **Android System WebView (Blink)**, **Chromium**, **WebKit**, or **GeckoView**. That brings tens of millions of lines of legacy C++, unpredictable memory safety bugs, giant binary footprints, and zero true architectural sovereignty.
+A browser is many subsystems. Some are written here from scratch; for others the engine uses
+well-known Rust libraries, the same way Firefox uses outside libraries for fonts and images.
+This table is the honest split.
 
-**Nirvana Browser Engine** throws away the wrappers and starts from bare bytes:
+| Layer | Written here | Library used | Notes |
+| :--- | :---: | :--- | :--- |
+| HTML tokenizer + tree builder | ✅ | — | Passes **all 7,028** html5lib tokenizer tests and **all 1,673** tree-construction tests |
+| DOM | ✅ | — | Arena tree with typed `NodeId`s |
+| CSS tokenizer + parser | ✅ | — | Shorthands, `var()`, `@media`, typed `calc()`/`min()`/`max()`/`clamp()` |
+| Style cascade | ✅ | — | Specificity, inheritance, spec user-agent stylesheet |
+| Layout: block, inline, flex, table, positioning | ✅ | — | Margin collapsing per CSS 2.1, meta viewport |
+| Layout: CSS Grid | | [`taffy`](https://github.com/DioxusLabs/taffy) | To be replaced with our own |
+| Display list + painting order | ✅ | — | CSS 2.1 Appendix E stacking |
+| Rasterizing (anti-aliased fills, gradients) | | [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia) | Pure-Rust port of a Skia subset |
+| SVG | ✅ | `tiny-skia` for drawing | Own parser and renderer: styles, gradients, clip paths, `<use>` |
+| Fonts | ✅ matching | [`fontdue`](https://github.com/mooman219/fontdue), [`rustybuzz`](https://github.com/RazrFalcon/rustybuzz) | Font matching and fallback are ours; glyph rasterizing and shaping are not |
+| Images (PNG/JPEG/WebP/GIF) | | [`image`](https://github.com/image-rs/image) | |
+| JavaScript | DOM bindings ✅ | [`boa_engine`](https://github.com/boa-dev/boa) | The JS interpreter is Boa; the DOM and Web API bindings are ours |
+| Networking + TLS | HTTP layer ✅ | [`ureq`](https://github.com/algesten/ureq), `rustls` (Android), OS TLS (Windows) | `rustls` uses `ring`, which contains C and assembly for cryptography |
+| Ad and tracker blocking | ✅ | — | Parses uBlock/AdBlock-style filter lists |
+| Android app (Kotlin) | ✅ | AndroidX | Tabs, reader view, find-in-page, themes |
+| Test harness (vs Chrome) | ✅ | — | Talks to headless Chrome over the DevTools Protocol with its own WebSocket client |
 
-- 🦀 **Zero C/C++ in the Core Engine:** No Blink. No WebKit. No GeckoView. No Skia C++. Every layer—from HTTP/TLS sockets to HTML5 tokenization, CSS cascade, Flexbox/Grid/Table geometry, software rasterization, AdBlock filtering, and JavaScript sandboxing—is engineered natively in **Rust Edition 2024**.
-- 🛡️ **Compiler-Enforced Memory Safety (`#![forbid(unsafe_code)]`):** **12 out of 13 workspace crates** outright ban `unsafe` at compile time. Only the single thin JNI boundary (`nirvana_android`) permits `unsafe` and wraps every FFI entrypoint in `std::panic::catch_unwind`.
-- 🧠 **Forging a Next-Generation Mobile Web Engine:** Built cleanly for speed, determinism, sub-millisecond telemetry, integrated native socket/cosmetic ad-blocking, and sovereign control over how the mobile web looks and executes.
+13 of the 14 crates are compiled with `#![forbid(unsafe_code)]`. The exception is
+`nirvana_android`, the JNI bridge to Kotlin, where every exported function is wrapped in
+`catch_unwind` so a Rust panic cannot crash the app.
 
-| Capability | Legacy WebView / C++ Wrappers | **Nirvana Sovereign Engine** |
-| :--- | :--- | :--- |
-| **Rendering Core** | External OEM Blink / Gecko C++ blob | **100% Custom Pure-Rust 13-Crate Pipeline** |
-| **Memory Safety** | Manual C++ lifetimes & UAF mitigations | **Compiler `#![forbid(unsafe_code)]` across all core crates** |
-| **Ad & Tracker Shield** | External JS extensions or DNS hacks | **Native in-stack uBlock/ABP network, cosmetic CSS & scriptlet defusers** |
-| **UI Thread Isolation** | Often couples network/layout stalls | **Lock-free off-thread prefetch snapshot + `ByteBuffer` zero-copy render** |
-| **Telemetry** | Opaque black-box frame timings | **Per-stage microsecond timings (Parse / Style / Layout / Raster)** |
-
----
-
-## 🎨 End-to-End Rendering Pipeline
-
-<div align="center">
-  <img src="docs/assets/architecture-pipeline.svg" alt="Nirvana 7-Stage Sovereign Engine Architecture" width="100%" />
-</div>
-
-### Lock-Free Prefetch & Frame Commit Sequence
-
-Nirvana cleanly decouples slow network I/O from interactive Android UI rendering so scrolling, gestures, menus, and tab switching stay responsive even while fetching heavy real-world pages with 10+ stylesheets and dozens of images concurrently:
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant UI as Kotlin UI Thread (MainActivity / NirvanaView)
-    participant Pool as Background NavExecutor + 10-Worker Scope
-    participant Net as nirvana_net (rustls + IPv4 Fallback) + AdBlock
-    participant Core as Rust Engine Core (HTML / CSS / JS / Layout / Gfx)
-
-    UI->>Core: nativeBeginNavPrefetch(url) [fast NavSnapshot]
-    Note over UI: UI lock released immediately (< 1ms)
-    UI->>Pool: Submit lock-free prefetch job
-    Pool->>Net: Fetch main HTML (+ 3xx / meta-refresh / IPv4 retry)
-    Net-->>Pool: HTML Document + CSP + Set-Cookie headers
-    Pool->>Core: nirvana_html::parse_html() -> Arena DomTree
-    par Concurrent Subresource Prefetch (<= 7.5s budget)
-        Pool->>Net: Linked CSS stylesheets (up to 14) + AdBlock check
-        Pool->>Net: Images PNG/JPEG/WebP/GIF (up to 24) + decode
-        Pool->>Net: External Scripts (up to 6) + CSP / Mixed-Content check
-    end
-    Pool->>Core: nativeCommitNavResult(prepared, stillCurrent)
-    Core->>Core: Run Boa ES2024 JS (<= 300ms budget) + Style + Layout + Raster
-    UI->>Core: nativeCopyPixelsToBuffer(directByteBuffer)
-    UI-->>UI: Hardware SurfaceView Canvas blit
-```
-
----
-
-## 🧩 Workspace Crate Topology
-
-The workspace comprises **13 decoupled Rust crates** under `crates/` plus a clean **Kotlin + NDK Android application shell** under `android/`:
-
-```mermaid
-flowchart TB
-    APP["📱 Android App Shell<br/>Kotlin UI · BottomSheets · 5 Search Engines · Dark/Paper Themes"]
-    JNI["🌉 nirvana_android<br/>JNI Bridge · Lock-Free Prefetch · catch_unwind Guard"]
-
-    CORE["⚙️ nirvana_core<br/>Headless Pipeline Orchestration · Primitives"]
-    NET["🌐 nirvana_net<br/>rustls TLS · IPv4 Fallback · Cookies · CSP/SOP"]
-    ADB["🛡️ nirvana_adblock<br/>uBlock/ABP Rules · Domain Trie · Cosmetic Hiding"]
-    HTML["📄 nirvana_html<br/>WHATWG Tokenizer · Depth-Guarded TreeBuilder"]
-    DOM["🌳 nirvana_dom<br/>Arena NodeId Tree · Mutation Tracking"]
-    CSS["🎨 nirvana_css<br/>CSS3 Tokenizer · var() Fallbacks · @media · Escapes"]
-    STYLE["✨ nirvana_style<br/>RuleIndex O(matching) Cascade · Inheritance"]
-    JS["⚡ nirvana_js<br/>Boa ES2024 Sandbox · Bounded Loops · DOM Shims"]
-    LYT["📐 nirvana_layout<br/>Block · Inline · Flex · Grid · Table · Hit-Test"]
-    FONT["🔤 nirvana_font<br/>fontdue TrueType Raster · Metrics · Shaping"]
-    GFX["🖌️ nirvana_gfx<br/>DisplayList · 32-bit RGBA Canvas · Software Images"]
-    URL["🔗 nirvana_url<br/>RFC 3986 Parser & Relative Joins"]
-
-    APP --> JNI
-    JNI --> CORE & NET & ADB & HTML & CSS & STYLE & JS & LYT & FONT & GFX & URL
-    STYLE --> CSS & DOM
-    LYT --> STYLE & DOM & FONT
-    GFX --> LYT & STYLE & FONT
-    JS --> DOM & NET
-    HTML --> DOM
-    NET --> URL & ADB
-```
-
-### Crate Engineering Matrix
-
-| Crate | Policy | Engineering Responsibility |
-| :--- | :--- | :--- |
-| **`nirvana_url`** | `#![forbid(unsafe_code)]` | RFC 3986 URL parser, relative path resolution, host/port/query parsing. |
-| **`nirvana_dom`** | `#![forbid(unsafe_code)]` | Arena-backed `DomTree` using typed `NodeId` indices (zero pointer cycles, clean mutation tracking). |
-| **`nirvana_html`** | `#![forbid(unsafe_code)]` | WHATWG HTML5 streaming tokenizer, entity decoder, implied-tag recovery, recursion cap (`MAX_TREE_DEPTH = 512`). |
-| **`nirvana_css`** | `#![forbid(unsafe_code)]` | CSS3 tokenizer (including escaped Tailwind utilities like `.wb\:hidden`), `@media`/`@supports` evaluation, `var(--x, fallback)` resolution, `flex-flow` & `border`/`font`/`margin` shorthands. |
-| **`nirvana_style`** | `#![forbid(unsafe_code)]` | Subject-keyed `RuleIndex` (`by_id`, `by_class`, `by_tag`, `universal`), specificity cascade, `.sr-only` / `clip` / `-translate-x-full` drawer hiding, Dark mode overrides. |
-| **`nirvana_layout`** | `#![forbid(unsafe_code)]` | Block Formatting Context, inline word-wrap cursor, CSS Flexbox & Grid flow, Table & standalone `TableRow` sizing, out-of-flow positioning, `css_clamp_size` safety. |
-| **`nirvana_font`** | `#![forbid(unsafe_code)]` | Embedded TrueType typeface (`default_font.ttf`), `fontdue` metrics & line spacing, PUA icon tofu suppression. |
-| **`nirvana_gfx`** | `#![forbid(unsafe_code)]` | CSS 2.1 Appendix E DisplayList, anti-aliased rounded rects & borders, Porter-Duff RGBA canvas, PNG/JPEG/WebP/GIF/ICO decoding, IME carets & text selection. |
-| **`nirvana_js`** | `#![forbid(unsafe_code)]` | Sandboxed `boa_engine` ES2024 runtime with `loop_iteration_limit(200_000)` / `recursion_limit(256)`, JS `Array.prototype.sort` stability shim, browser API & observer shims, `localStorage`/`sessionStorage`, timers. |
-| **`nirvana_net`** | `#![forbid(unsafe_code)]` | `ureq` + `rustls` / platform TLS networking, fast connect/global timeouts + automatic `Ipv4Only` fallback, RFC 6265 `CookieJar`, CSP, Mixed-Content, Same-Origin Policy. |
-| **`nirvana_adblock`** | `#![forbid(unsafe_code)]` | In-stack ABP/uBlock network blocker, whitelist precedence, domain rules, cosmetic hiding rules, and scriptlet defusers. |
-| **`nirvana_core`** | `#![forbid(unsafe_code)]` | Shared geometry primitives (`Point`, `Rect`, `Size`, `Rgba`) and unified arena foundations. |
-| **`nirvana_android`** | Confined JNI FFI | Lock-free `NavSnapshot` prefetch, Reader View extraction, Find-in-Page match locator, hit-testing, IME input buffers, and `catch_unwind`-hardened JNI exports. |
-
----
-
-## 📊 Verified Benchmarks & Live Stress Results
-
-> [!TIP]
-> All checks below were executed directly in this repository (`cargo test --workspace`, `--release` live 100-site stress harness, NDK `aarch64-linux-android` release cross-compile, and Gradle APK assembly + JUnit tests).
-
-| Verification Suite | Scope & Targets | Measured Result |
-| :--- | :--- | :--- |
-| **`cargo test --workspace --no-fail-fast`** | All 13 sovereign Rust crates & unit/integration suites | **218 passed, 0 failed** (`1` `#[ignore]` stress suite) |
-| **`top_100_sites_test` (`--release --ignored`)** | **100 real-world live websites** (Docs, OS portals, Wikis, News, Cloud, AI, Forums, Classic HTTP) rendered at `1080x2400 @ 2.75x` | **Loaded OK: 100/100 · Failed: 0 · Panics: 0 · Blank renders: 0** (`33.64s` total) |
-| **Android JVM Unit Tests (`gradle testDebugUnitTest`)** | [BrowserModelsTest.kt](android/app/src/test/kotlin/com/nirvana/browser/data/BrowserModelsTest.kt) (5 engines, wall detection, SERP history, omnibox routing) | **3 passed, 0 failed, 0 skipped** |
-| **Android `arm64-v8a` Native Binary & APK** | NDK release cross-compile (`libnirvana_engine.so`) + Gradle `assembleDebug` | **24.0 MB `.so` · `BUILD SUCCESSFUL`** |
-
-<details>
-<summary><b>Click to inspect how Nirvana handles hard real-world web edge cases cleanly</b></summary>
-
-1. **CSS Sizing Conflict Immunity (`css_clamp_size`):** Responsive sites often generate `min-width > max-width` (e.g., `768px` min vs `100%` `392px` max on Wikipedia, Wiktionary, NPR, Indian Express). Nirvana clamps safely per CSS Sizing rules without panicking.
-2. **Non-Transitive JS Comparator Protection:** Upstream Rust `slice::sort_by` panics on comparators like `() => 0.5 - Math.random()` used on legacy sites (`neverssl.com`). Nirvana's JS runtime installs a pure-JS merge sort shim plus execution/recursion limits and `std::panic::catch_unwind`.
-3. **Dual-Stack / Stalled IPv6 Resilience:** Domains with broken IPv6 endpoints automatically fall back to `IpFamily::Ipv4Only` with tight connect deadlines, eliminating 15-second hangs while prefetching up to 14 stylesheets, 24 images, and 6 scripts concurrently under a `7.5s` budget.
-4. **Responsive Flex/Grid/Offscreen Accuracy:** Parses CSS `var(..., fallback)`, `flex-flow: column nowrap` / `row wrap`, escaped Tailwind class names, `.sr-only` `1x1px` / `clip: rect(...)` elements, and `-translate-x-full` drawers so mobile pages stay clean inside the viewport.
-
-</details>
-
----
-
-## 📱 Claude-Inspired Mobile Browser Shell
-
-The Android shell inside `android/` pairs the pure-Rust engine with an **editorial, clutter-free Claude-inspired interface** (no emojis—crisp custom Vector SVG icons and geometric sunburst starburst branding throughout):
-
-- **4 Harmonized Themes:** *Warm Paper* (`#FAF9F5` / Terracotta `#D97757`), *Clean Light* (`#FFFFFF`), *Charcoal Dark* (`#141413`), and *Private Slate* (`#16151A`) applied consistently across Home, Omnibox, Suggestions, Find Bar, Bottom Sheets, and Settings.
-- **5 Built-In Search Engines:** Seamless switching between **Google**, **DuckDuckGo**, **Bing**, **Brave**, and **Ecosia** — backed by Smart SSR SERP fallback resolution when JavaScript/bot gates block raw HTML engines.
-- **Complete Browser Controls:** Multi-tab switcher & Private Tabs, Speed Dial SVG grid (`+ Pin to Home`), Bookmarks, History, Find-in-Page (`Prev`/`Next` SVG navigation), Editorial Reader View, Desktop Site toggle, Forced Charcoal Dark Web mode, uBlock/AdBlock Protection Shield, Share, and per-tab Back/Forward `HistoryStep` preservation.
-
----
-
-### Engine capabilities added in the fidelity pass
-
-- **Typography:** system font resolution across family, weight and style, with synthetic bold/italic and per-glyph fallback so text never silently collapses to one face.
-- **Colour:** CSS Color 4 syntax (`hsl`, `hwb`, `lab`, `lch`, `oklab`, `oklch`, `color()`), the full named palette, `currentColor` and alpha, plus gradients, background images and box-shadow.
-- **Composition:** generated `::before`/`::after` content, list markers, letter-spacing, white-space modes, text-transform, opacity, clipped overflow and viewport-fixed bars.
-- **Multi-tab:** one engine per tab (DOM, JS realm, cookies, storage, scroll) with a 3-engine LRU and frozen restore — switching never reloads.
-- **Sandboxing:** per-document JS realm, origin-partitioned storage with quotas, script budgets, CSP/SOP scheme gate with redirect re-checks, resource budgets, crash containment.
-
-Rendering behaviour and its pixel tests are documented in [docs/rendering.md](docs/rendering.md); the isolation layers in [docs/sandbox.md](docs/sandbox.md).
-
-## 🛠️ Building & Testing
-
-### Prerequisites
-- **Rust Toolchain** (`stable`, Edition `2024`)
-- **Android NDK** (`r25+` — tested with `r30`) + **`aarch64-linux-android` target** (`rustup target add aarch64-linux-android`)
-- **Android SDK (`compileSdk 35`) & Gradle `8.9`**
-
-### 1. Run Pure-Rust Engine Test Suite & 100-Website Benchmark
-```bash
-# Run all 13 workspace crates' unit & integration tests
-cargo test --workspace --no-fail-fast
-
-# Run the live 100-website network + render + panic stress benchmark (requires internet)
-cargo test -p nirvana_android --test top_100_sites_test --release -- --ignored --nocapture
-```
-
-### 2. Cross-Compile Native Engine (`.so`) for Android ARM64
-```bash
-# Windows helper script:
-./scripts/build_android.ps1
-
-# Or manually cross-compile via Cargo + NDK clang:
-cargo build -p nirvana_android --target aarch64-linux-android --release
-# Copy target/aarch64-linux-android/release/libnirvana_engine.so -> android/app/src/main/jniLibs/arm64-v8a/
-```
-
-### 3. Build Android App & Run JVM Tests
-```bash
-cd android
-gradle testDebugUnitTest assembleDebug --no-daemon --console=plain
-```
-
----
-
-## 🗺️ Engine Roadmap — Towards a Universal Web Platform
+## Architecture
 
 ```mermaid
 flowchart LR
-    P1["✅ Phase 1-14<br/>Core 12 Rust Crates<br/>HTML5 · CSS · JS · Security"] --> P2["✅ Phase 15-16<br/>Native uBlock Shield<br/>Android ARM64 App Shell"]
-    P2 --> P3["✅ Phase 17<br/>100/100 Live Site Hardening<br/>CSS Grid/var() · Claude SVG UI"]
-    P3 --> P4["🚧 Next Up<br/>Full CSS Grid Level 2 Tracks<br/>SVG Rendering & Media Controls"]
-    P4 --> P5["🔭 Horizon<br/>WebGPU / Wasm Sandboxing<br/>Multi-Process Site Isolation"]
-
-    style P1 fill:#132A20,stroke:#34D399,color:#ECFDF5
-    style P2 fill:#132A20,stroke:#34D399,color:#ECFDF5
-    style P3 fill:#2A1B16,stroke:#D97757,color:#FAF9F5
-    style P4 fill:#261F12,stroke:#FBBF24,color:#FEF3C7
-    style P5 fill:#1C1B33,stroke:#818CF8,color:#E0E7FF
+    subgraph IN[" Input "]
+        NET["nirvana_net<br/>HTTP, cookies, CSP"]
+        ADB["nirvana_adblock<br/>filter lists"]
+    end
+    subgraph PARSE[" Parse "]
+        HTML["nirvana_html<br/>WHATWG parser"]
+        DOM["nirvana_dom<br/>arena tree"]
+        CSS["nirvana_css<br/>CSS parser"]
+    end
+    subgraph RUN[" Compute "]
+        STYLE["nirvana_style<br/>cascade"]
+        JS["nirvana_js<br/>DOM + Web APIs on Boa"]
+        LAYOUT["nirvana_layout<br/>block, inline, flex, table, grid"]
+        FONT["nirvana_font<br/>matching, shaping"]
+    end
+    subgraph OUT[" Output "]
+        GFX["nirvana_gfx<br/>display list, SVG, images"]
+        APP["nirvana_android<br/>JNI + Kotlin app"]
+    end
+    NET --> HTML --> DOM
+    ADB -. blocks .-> NET
+    NET --> CSS --> STYLE
+    DOM --> STYLE --> LAYOUT --> GFX --> APP
+    JS <--> DOM
+    FONT --> LAYOUT
+    FONT --> GFX
+    classDef box fill:#eef5ff,stroke:#84b9f3,color:#1f2937
+    classDef out fill:#f3f0ff,stroke:#b6a8f2,color:#1f2937
+    class NET,ADB,HTML,DOM,CSS,STYLE,JS,LAYOUT,FONT box
+    class GFX,APP out
+    style IN fill:#fbfdff,stroke:#d6e6fb
+    style PARSE fill:#fbfdff,stroke:#d6e6fb
+    style RUN fill:#fbfdff,stroke:#d6e6fb
+    style OUT fill:#fbfdff,stroke:#d6e6fb
 ```
 
----
+What happens when you open a page:
 
-## 🔒 Strict Proprietary License
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'actorBkg':'#eef5ff','actorBorder':'#84b9f3','actorTextColor':'#1f2937','noteBkgColor':'#f3f0ff','noteBorderColor':'#b6a8f2','activationBkgColor':'#eef5ff','sequenceNumberColor':'#ffffff','signalColor':'#5b6575','signalTextColor':'#5b6575'}}}%%
+sequenceDiagram
+    autonumber
+    participant UI as Kotlin UI thread
+    participant BG as Background workers
+    participant E as Rust engine
+    UI->>BG: open URL (UI is not blocked)
+    BG->>E: fetch HTML, then parse it into a DOM
+    par in parallel
+        BG->>E: stylesheets
+        BG->>E: images
+        BG->>E: scripts (checked against CSP)
+    end
+    BG->>E: commit the prepared page
+    E->>E: run JS (time-limited), style, layout, paint
+    E-->>UI: pixels copied into a shared buffer
+    UI->>UI: draw to screen
+```
 
-**Copyright © 2026 Aryan ([@viroaryan](https://github.com/viroaryan)) & Nirvana Browser Project. All Rights Reserved.**
+## How close is it to Chrome?
 
-> [!IMPORTANT]
-> This project is **Proprietary Source-Available** while in active development. You may **read and locally evaluate** the code solely for educational or audit inspection. **Copying, redistributing, creating competing browsers/engines, cloning for public/commercial reuse, or shipping binaries from this codebase is strictly forbidden without an explicit signed written license.** See [LICENSE](LICENSE) and [CONTRIBUTING.md](CONTRIBUTING.md).
+The harness in [`crates/nirvana_harness`](crates/nirvana_harness) renders each site with
+Nirvana and with headless Chrome (same 412×915 mobile viewport, same user agent), then compares
+the two images in 8×8-pixel blocks. 100 means the screenshots are identical. Chrome is only the
+yardstick; no Chrome code is used by the engine.
+
+<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart of per-site visual match with Chrome. Highest: youtube.com 80.4, go.dev 69.2, kubernetes.io 61.9. Lowest: bbc.com 9.5, github.com 9.1. Overall 36.3." width="100%"/></p>
+
+How to read this: a score in the 50s to 80s means the page structure, text and colours
+largely line up. Scores under 25 mean a page that looks clearly different: wrong layout,
+missing images, or content in the wrong place. Three sites (The Guardian, Ars Technica,
+Stack Overflow) refuse the engine's requests outright with HTTP 403/405 and are not scored.
+The engine does not disguise itself as Chrome to get past that.
+
+<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart of overall visual match per harness run, rising from 27.1 with the old parser to 36.3 after the SVG, font and calc work." width="100%"/></p>
+
+Each fix is checked against this score before it lands. The latest run dipped by 0.2 because
+amazon.in started loading (it was blocked before) and scored low, pulling the average down;
+the sites that were scored in both runs went up.
+
+## Codebase
+
+<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. nirvana_html 6,414; nirvana_android 6,207; Kotlin app 5,775; nirvana_layout 4,705; nirvana_gfx 4,603. 46,531 lines in total." width="100%"/></p>
+
+```
+crates/
+  nirvana_html      HTML5 tokenizer and tree builder
+  nirvana_dom       DOM tree
+  nirvana_css       CSS tokenizer, parser, calc()
+  nirvana_style     cascade and computed styles
+  nirvana_layout    block, inline, flex, table, grid, positioning
+  nirvana_font      font matching, fallback, text runs
+  nirvana_gfx       display list, painting, SVG, images
+  nirvana_js        DOM and Web API bindings for the Boa JS engine
+  nirvana_net       HTTP, cookies, CSP, same-origin checks
+  nirvana_adblock   filter-list ad and tracker blocking
+  nirvana_url       URL parsing
+  nirvana_core      shared geometry and colour types
+  nirvana_android   engine API + JNI bridge for the Android app
+  nirvana_harness   visual comparison against Chrome
+android/            Kotlin browser app
+docs/               design notes: rendering, sandboxing, plans
+harness/            site list for the comparison harness
+```
+
+## Building
+
+**Requirements:** Rust stable (2024 edition). For Android: Android SDK 35, NDK r25 or newer,
+Gradle 8.9, and `rustup target add aarch64-linux-android`.
+
+```bash
+# Engine and all tests
+cargo test --workspace --no-fail-fast
+
+# Android native library (arm64), then the APK
+./scripts/build_android.ps1          # Windows (or ./scripts/build_android.sh)
+cd android && gradle assembleDebug
+
+# Visual comparison against Chrome (needs Chrome or Edge installed)
+cargo build --release -p nirvana_harness
+./target/release/nirvana-harness run --label "my-change"
+# then open harness/out/report.html
+```
+
+## Testing
+
+| Suite | Result |
+| :--- | :--- |
+| `cargo test --workspace` | **404 passed, 0 failed** |
+| html5lib tokenizer | **7,028 / 7,028** (4 skipped: tests for invalid lone surrogates, which Rust strings cannot hold) |
+| html5lib tree construction | **1,673 / 1,673** |
+| Live 100-site load test (`top_100_sites_test`, ignored by default) | Checks that 100 real sites load and render **without crashing**. It does not measure how correct they look; the Chrome harness above does that. |
+
+## Roadmap
+
+```mermaid
+flowchart LR
+    A["✅ Done<br/>Spec HTML parser<br/>CSS cascade, calc()<br/>margin collapsing<br/>SVG, font matching"]
+    B["🔨 Now<br/>Fix the worst sites<br/>(GitHub, BBC, Amazon)<br/>percentage heights"]
+    C["⏭️ Next<br/>Own Grid layout<br/>(replace taffy)<br/>own image decoders"]
+    D["🔭 Later<br/>Own rasterizer<br/>Own text shaping<br/>Own JS engine"]
+    A --> B --> C --> D
+    style A fill:#e8f8ef,stroke:#7fd1a0,color:#1f2937
+    style B fill:#eef5ff,stroke:#84b9f3,color:#1f2937
+    style C fill:#f3f0ff,stroke:#b6a8f2,color:#1f2937
+    style D fill:#fff6ec,stroke:#f3c38f,color:#1f2937
+```
+
+The long-term goal is to replace each library in the table above with engine code, one at
+a time, keeping the Chrome-match score as the guard against regressions.
+
+## Contributing and security
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. The license below
+  affects your rights in what you contribute.
+- Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in a
+  public issue.
+- A site that renders wrong is the most useful bug report: use the
+  [site compatibility template](.github/ISSUE_TEMPLATE/site_compat.yml).
+
+## License
+
+**Source-available, not open source.** You may read the code, build it, and run it
+privately to study or evaluate it. You may not redistribute it, ship it in another product,
+or use it commercially without written permission. Forking on GitHub is possible because
+GitHub's Terms of Service allow it for public repositories, but a fork carries no extra
+rights. The full terms are in [LICENSE](LICENSE); third-party libraries keep their own
+licenses, listed in [NOTICE](NOTICE).
+
+## Author
+
+Built by **Aryan**.
+
+[![GitHub](https://img.shields.io/badge/GitHub-viroaryan-181717?style=for-the-badge&logo=github)](https://github.com/viroaryan)
+[![Instagram](https://img.shields.io/badge/Instagram-viro.coder.aryan-E4405F?style=for-the-badge&logo=instagram&logoColor=white)](https://www.instagram.com/viro.coder.aryan/)
+
+If you find this interesting, a ⭐ helps other people find it.
