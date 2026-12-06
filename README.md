@@ -11,8 +11,9 @@
 [![Platform](https://img.shields.io/badge/platform-Android_arm64-3b5bdb?style=flat-square&logo=android&logoColor=white)](android)
 [![License](https://img.shields.io/badge/license-source--available-6b7280?style=flat-square)](LICENSE)
 [![Instagram](https://img.shields.io/badge/@viro.coder.aryan-E4405F?style=flat-square&logo=instagram&logoColor=white)](https://www.instagram.com/viro.coder.aryan/)
+[![Website](https://img.shields.io/badge/website-web.arivna.com-2f6fd0?style=flat-square)](https://web.arivna.com)
 
-**[Status](#status-in-one-paragraph)** · **[What's ours](#what-is-actually-ours)** · **[Architecture](#architecture)** · **[Chrome comparison](#how-close-is-it-to-chrome)** · **[Build](#building)** · **[Roadmap](#roadmap)** · **[License](#license)**
+**[Website](https://web.arivna.com)** · **[Status](#status-in-one-paragraph)** · **[What's ours](#what-is-actually-ours)** · **[Architecture](#architecture)** · **[Chrome comparison](#how-close-is-it-to-chrome)** · **[Build](#building)** · **[Roadmap](#roadmap)** · **[License](#license)**
 
 </div>
 
@@ -231,7 +232,8 @@ licenses, listed in [NOTICE](NOTICE).
 
 ## Author
 
-Built by **Aryan**.
+Built by **Aryan**. Progress updates and a plain-words explanation of how the engine works
+are on the project website, **[web.arivna.com](https://web.arivna.com)**.
 
 [![GitHub](https://img.shields.io/badge/GitHub-viroaryan-181717?style=for-the-badge&logo=github)](https://github.com/viroaryan)
 [![Instagram](https://img.shields.io/badge/Instagram-viro.coder.aryan-E4405F?style=for-the-badge&logo=instagram&logoColor=white)](https://www.instagram.com/viro.coder.aryan/)
