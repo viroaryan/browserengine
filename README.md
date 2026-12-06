@@ -60,7 +60,7 @@ This table is the honest split.
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph IN[" Input "]
         NET["nirvana_net<br/>HTTP, cookies, CSP"]
         ADB["nirvana_adblock<br/>filter lists"]
