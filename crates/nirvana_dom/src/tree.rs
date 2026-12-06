@@ -1,7 +1,7 @@
 //! Arena-backed DOM Tree with cycle prevention and traversal operations.
 
 use nirvana_core::arena::Arena;
-use crate::node::{ElementData, Node, NodeData, NodeId, NodeType};
+use crate::node::{ElementData, Namespace, Node, NodeData, NodeId, NodeType};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomError {
@@ -26,10 +26,20 @@ impl std::fmt::Display for DomError {
 
 impl std::error::Error for DomError {}
 
+/// Document compatibility mode decided from the DOCTYPE during parsing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuirksMode {
+    #[default]
+    NoQuirks,
+    LimitedQuirks,
+    Quirks,
+}
+
 #[derive(Debug, Clone)]
 pub struct DomTree {
     arena: Arena<Node>,
     root: NodeId,
+    quirks_mode: QuirksMode,
 }
 
 impl Default for DomTree {
@@ -42,12 +52,46 @@ impl DomTree {
     pub fn new() -> Self {
         let mut arena = Arena::new();
         let root = arena.alloc(Node::new(NodeData::Document));
-        Self { arena, root }
+        Self {
+            arena,
+            root,
+            quirks_mode: QuirksMode::NoQuirks,
+        }
+    }
+
+    /// Returns the document's compatibility mode.
+    #[inline]
+    pub fn quirks_mode(&self) -> QuirksMode {
+        self.quirks_mode
+    }
+
+    pub fn set_quirks_mode(&mut self, mode: QuirksMode) {
+        self.quirks_mode = mode;
+    }
+
+    /// Creates an element in the given namespace.
+    pub fn create_element_ns(&mut self, tag: &str, namespace: Namespace) -> NodeId {
+        self.arena
+            .alloc(Node::new(NodeData::Element(ElementData::new_ns(tag, namespace))))
+    }
+
+    /// Returns the namespace of an element node.
+    pub fn namespace(&self, id: NodeId) -> Option<Namespace> {
+        match &self.arena.get(id)?.data {
+            NodeData::Element(data) => Some(data.namespace),
+            _ => None,
+        }
     }
 
     #[inline]
     pub fn root_id(&self) -> NodeId {
         self.root
+    }
+
+    /// Returns the total number of allocated nodes in the DOM tree.
+    #[inline]
+    pub fn node_count(&self) -> usize {
+        self.arena.len()
     }
 
     /// Returns an iterator over all active NodeIds in the tree.
@@ -206,6 +250,70 @@ impl DomTree {
                 parent_node.first_child = Some(child);
                 parent_node.last_child = Some(child);
             }
+        }
+
+        Ok(())
+    }
+
+    /// Inserts `new_child` immediately before `ref_child` under `parent`, or appends if `ref_child` is `None`.
+    pub fn insert_before(
+        &mut self,
+        parent: NodeId,
+        new_child: NodeId,
+        ref_child: Option<NodeId>,
+    ) -> Result<(), DomError> {
+        let Some(ref_id) = ref_child else {
+            return self.append_child(parent, new_child);
+        };
+        if new_child == ref_id {
+            return Ok(());
+        }
+        if parent == new_child {
+            return Err(DomError::CycleDetected);
+        }
+        if new_child == self.root
+            || matches!(
+                self.arena.get(new_child).map(|n| &n.data),
+                Some(NodeData::Document)
+            )
+        {
+            return Err(DomError::CannotAppendDocumentRoot);
+        }
+        let parent_node = self.arena.get(parent).ok_or(DomError::NodeNotFound)?;
+        if matches!(parent_node.data, NodeData::Text(_) | NodeData::Comment(_)) {
+            return Err(DomError::CannotAppendToLeafNode);
+        }
+        if self.arena.get(new_child).is_none() {
+            return Err(DomError::NodeNotFound);
+        }
+        if self.arena.get(ref_id).and_then(|n| n.parent) != Some(parent) {
+            return Err(DomError::NodeNotFound);
+        }
+        let mut ancestor = Some(parent);
+        while let Some(anc_id) = ancestor {
+            if anc_id == new_child {
+                return Err(DomError::CycleDetected);
+            }
+            ancestor = self.arena.get(anc_id).and_then(|n| n.parent);
+        }
+
+        self.detach_node(new_child)?;
+
+        let prev_of_ref = self.arena.get(ref_id).and_then(|n| n.prev_sibling);
+        if let Some(prev_id) = prev_of_ref {
+            if let Some(prev_node) = self.arena.get_mut(prev_id) {
+                prev_node.next_sibling = Some(new_child);
+            }
+        } else if let Some(p_node) = self.arena.get_mut(parent) {
+            p_node.first_child = Some(new_child);
+        }
+        if let Some(ref_node) = self.arena.get_mut(ref_id) {
+            ref_node.prev_sibling = Some(new_child);
+        }
+        if let Some(child_node) = self.arena.get_mut(new_child) {
+            child_node.parent = Some(parent);
+            child_node.prev_sibling = prev_of_ref;
+            child_node.next_sibling = Some(ref_id);
         }
 
         Ok(())

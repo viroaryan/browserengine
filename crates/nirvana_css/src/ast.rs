@@ -15,8 +15,15 @@ pub enum AttrOp {
     Contains,
 }
 
+/// A relative selector used inside `:has(...)`, e.g. `> img`, `+ p`, `~ .item`, or `.badge`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelativeSelector {
+    pub combinator: Combinator,
+    pub selector: Selector,
+}
+
 /// Simple selector components.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SimpleSelector {
     /// Matches any element (`*`).
     Universal,
@@ -34,6 +41,16 @@ pub enum SimpleSelector {
     },
     /// Matches a CSS pseudo-class or pseudo-element (e.g. `:hover`, `:first-child`, `::after`).
     PseudoClass(String),
+    /// `:is(S1, S2, ...)` — matches if any selector matches; specificity = max argument specificity.
+    Is(Vec<Selector>),
+    /// `:where(S1, S2, ...)` — matches if any selector matches; specificity = `(0, 0, 0)`.
+    Where(Vec<Selector>),
+    /// `:not(S1, S2, ...)` — matches if none match; specificity = max argument specificity.
+    Not(Vec<Selector>),
+    /// `:has(S1, S2, ...)` — relational selector matching descendants/siblings.
+    Has(Vec<RelativeSelector>),
+    /// CSS Nesting `&` selector placeholder (desugared into flattened selectors during parsing).
+    Nesting,
 }
 
 /// Combinator linking a selector segment to the next segment.
@@ -110,7 +127,7 @@ impl Selector {
         }
     }
 
-    /// Calculates specificity according to W3C Selectors Level 3 across all segments.
+    /// Calculates specificity according to W3C Selectors Level 4 across all segments.
     pub fn specificity(&self) -> Specificity {
         let mut ids = 0;
         let mut classes = 0;
@@ -120,11 +137,34 @@ impl Selector {
             for s in simples {
                 match s {
                     SimpleSelector::Id(_) => ids += 1,
-                    SimpleSelector::Class(_)
-                    | SimpleSelector::Attribute { .. }
-                    | SimpleSelector::PseudoClass(_) => classes += 1,
+                    SimpleSelector::Class(_) | SimpleSelector::Attribute { .. } => classes += 1,
+                    SimpleSelector::PseudoClass(p) => {
+                        if p.starts_with(':') {
+                            tags += 1;
+                        } else {
+                            classes += 1;
+                        }
+                    }
                     SimpleSelector::Tag(_) => tags += 1,
-                    SimpleSelector::Universal => {}
+                    SimpleSelector::Is(list) | SimpleSelector::Not(list) => {
+                        if let Some(max_sp) = list.iter().map(Selector::specificity).max() {
+                            ids += max_sp.ids;
+                            classes += max_sp.classes;
+                            tags += max_sp.tags;
+                        }
+                    }
+                    SimpleSelector::Has(list) => {
+                        if let Some(max_sp) =
+                            list.iter().map(|r| r.selector.specificity()).max()
+                        {
+                            ids += max_sp.ids;
+                            classes += max_sp.classes;
+                            tags += max_sp.tags;
+                        }
+                    }
+                    SimpleSelector::Where(_)
+                    | SimpleSelector::Universal
+                    | SimpleSelector::Nesting => {}
                 }
             }
         };
@@ -138,11 +178,87 @@ impl Selector {
     }
 }
 
+/// Direction family of a parsed gradient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GradientKind {
+    /// `linear-gradient(...)`, drawn at [`Gradient::angle_deg`].
+    Linear,
+    /// `radial-gradient(...)`, drawn as an ellipse centred on the box.
+    Radial,
+}
+
+/// A single colour stop in a gradient.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradientStop {
+    /// Stop colour (alpha honoured).
+    pub color: Rgba,
+    /// Position along the gradient line in the 0.0..=1.0 range.
+    pub position: f32,
+}
+
+/// Parsed CSS gradient ready for rasterization.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gradient {
+    /// Gradient geometry family.
+    pub kind: GradientKind,
+    /// Angle in degrees clockwise from "to top" (0 = bottom-to-top).
+    pub angle_deg: f32,
+    /// Ordered stops, always at least two.
+    pub stops: Vec<GradientStop>,
+    /// First declared colour of `background` / `background-image` shorthand, if any.
+    pub fallback: Rgba,
+}
+
+/// Typed CSS Grid track definition in the CSS AST (replaces stringly-typed encoding).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GridTrackDef {
+    Px(f32),
+    Percent(f32),
+    Fr(f32),
+    Auto,
+    MinContent,
+    MaxContent,
+    MinMax(f32, f32),
+}
+
+/// Typed CSS Grid line placement (`grid-column`, `grid-row`, `*-start`, `*-end`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GridPlacement {
+    pub start: Option<i16>,
+    pub end: Option<i16>,
+    pub span: Option<u16>,
+}
+
 /// Resolved property value representation in the CSS AST.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertyValue {
     /// Identifier or keyword (e.g. `block`, `inline`, `none`).
     Keyword(String),
+    /// Ordered CSS `font-family` list in declaration order.
+    FontFamily(Vec<String>),
+    /// Typed CSS Grid track list (`grid-template-columns` / `grid-template-rows`).
+    GridTracks(Vec<GridTrackDef>),
+    /// Typed CSS Grid `repeat(auto-fit|auto-fill, minmax(min_px, 1fr))`.
+    GridAutoFit(f32),
+    /// Typed CSS Grid `grid-template-areas` rows of area names.
+    GridAreas(Vec<Vec<String>>),
+    /// Typed CSS Grid line placement (`grid-column`, `grid-row`).
+    GridLine(GridPlacement),
+    /// Parsed gradient (from `background`, `background-image`, or a gradient function).
+    Gradient(Gradient),
+    /// Unresolved `url(...)` reference for background images.
+    ImageUrl(String),
+    /// Parsed `box-shadow` (offset x/y, blur radius, colour).
+    Shadow {
+        /// Horizontal offset in CSS pixels.
+        x: f32,
+        /// Vertical offset in CSS pixels.
+        y: f32,
+        /// Blur radius in CSS pixels.
+        blur: f32,
+        /// Shadow colour including alpha.
+        color: Rgba,
+    },
     /// RGBA Color value.
     Color(Rgba),
     /// Unitless numeric value (e.g. `font-weight: 700`, `line-height: 1.5`).
@@ -161,6 +277,9 @@ pub enum PropertyValue {
     Vw(f32),
     /// Viewport height percentage (`vh`).
     Vh(f32),
+    /// A math function (`calc()`, `min()`, `max()`, `clamp()`) mixing units that can
+    /// only be resolved later (font size, viewport, percentage basis).
+    Calc(Box<crate::calc::CalcNode>),
     /// Automatic sizing (`auto`).
     Auto,
 }
@@ -197,11 +316,13 @@ impl Declaration {
     }
 }
 
-/// A CSS rule set consisting of a list of selectors and property declarations.
+/// A CSS rule set consisting of a list of selectors, property declarations, and optional `@layer`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleSet {
     pub selectors: Vec<Selector>,
     pub declarations: Vec<Declaration>,
+    /// Cascade layer name if declared inside `@layer` (`None` = unlayered).
+    pub layer: Option<String>,
 }
 
 impl RuleSet {
@@ -215,8 +336,21 @@ impl RuleSet {
     }
 }
 
+/// A parsed `@font-face` rule declaring an author web font family and source URLs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontFaceRule {
+    pub family: String,
+    pub weight: u16,
+    pub italic: bool,
+    pub src_urls: Vec<String>,
+}
+
 /// A complete parsed CSS stylesheet.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StyleSheet {
     pub rules: Vec<RuleSet>,
+    pub font_faces: Vec<FontFaceRule>,
+    /// Ordered cascade layer names in declaration order (earlier = lower normal priority,
+    /// higher `!important` priority per CSS Cascade Level 5).
+    pub layer_order: Vec<String>,
 }

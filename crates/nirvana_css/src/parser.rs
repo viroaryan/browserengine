@@ -1,21 +1,37 @@
 //! CSS recursive-descent parser converting tokens into AST RuleSets and StyleSheets.
 
 use crate::ast::{
-    AttrOp, Combinator, Declaration, PropertyValue, RuleSet, Selector, SelectorSegment,
-    SimpleSelector, StyleSheet,
+    AttrOp, Combinator, Declaration, FontFaceRule, GridPlacement, GridTrackDef, PropertyValue,
+    RelativeSelector, RuleSet, Selector, SelectorSegment, SimpleSelector, StyleSheet,
 };
 use crate::token::{DimensionUnit, Token};
 use crate::tokenizer::CssTokenizer;
 use nirvana_core::color::Rgba;
 
 const DEFAULT_MEDIA_VIEWPORT_WIDTH: f32 = 392.0;
+const DEFAULT_MEDIA_VIEWPORT_HEIGHT: f32 = 800.0;
+const MAX_NESTING_DEPTH: usize = 16;
 
-/// Parses a raw CSS string into a structured `StyleSheet`.
+/// Parses a raw CSS string into a structured `StyleSheet` using default mobile viewport dimensions.
 pub fn parse_css(input: &str) -> StyleSheet {
+    parse_css_for_viewport(input, DEFAULT_MEDIA_VIEWPORT_WIDTH, DEFAULT_MEDIA_VIEWPORT_HEIGHT)
+}
+
+/// Parses a raw CSS string into a structured `StyleSheet`, evaluating `@media` queries
+/// against the live CSS viewport `(viewport_w, viewport_h)`.
+pub fn parse_css_for_viewport(input: &str, viewport_w: f32, viewport_h: f32) -> StyleSheet {
+    let mut tokenizer = CssTokenizer::new(input);
+    let tokens = tokenizer.tokenize_all_spanned();
+    let mut parser = CssParser::with_viewport(tokens, viewport_w, viewport_h);
+    parser.parse_stylesheet()
+}
+
+/// Parses a standalone CSS selector list (e.g., for testing or DOM `querySelector`).
+pub fn parse_selector_list(input: &str) -> Vec<Selector> {
     let mut tokenizer = CssTokenizer::new(input);
     let tokens = tokenizer.tokenize_all_spanned();
     let mut parser = CssParser::new(tokens);
-    parser.parse_stylesheet()
+    parser.parse_selectors()
 }
 
 /// Parses inline CSS declarations directly (e.g. from an HTML `style` attribute).
@@ -29,11 +45,54 @@ pub fn parse_inline_declarations(input: &str) -> Vec<Declaration> {
 struct CssParser {
     tokens: Vec<(Token, bool)>,
     pos: usize,
+    viewport_w: f32,
+    viewport_h: f32,
+    layer_stack: Vec<String>,
+    layer_order: Vec<String>,
+    anon_layer_seq: usize,
 }
 
 impl CssParser {
     fn new(tokens: Vec<(Token, bool)>) -> Self {
-        Self { tokens, pos: 0 }
+        Self::with_viewport(
+            tokens,
+            DEFAULT_MEDIA_VIEWPORT_WIDTH,
+            DEFAULT_MEDIA_VIEWPORT_HEIGHT,
+        )
+    }
+
+    fn with_viewport(tokens: Vec<(Token, bool)>, viewport_w: f32, viewport_h: f32) -> Self {
+        Self {
+            tokens,
+            pos: 0,
+            viewport_w: viewport_w.max(1.0),
+            viewport_h: viewport_h.max(1.0),
+            layer_stack: Vec::new(),
+            layer_order: Vec::new(),
+            anon_layer_seq: 0,
+        }
+    }
+
+    fn current_layer(&self) -> Option<String> {
+        if self.layer_stack.is_empty() {
+            None
+        } else {
+            Some(self.layer_stack.join("."))
+        }
+    }
+
+    fn qualify_layer(&self, raw: &str) -> String {
+        if self.layer_stack.is_empty() {
+            raw.to_string()
+        } else {
+            format!("{}.{raw}", self.layer_stack.join("."))
+        }
+    }
+
+    fn register_layer(&mut self, full_name: String) {
+        if !self.layer_order.contains(&full_name) {
+            self.layer_order.push(full_name);
+        }
     }
 
     fn peek(&self) -> &Token {
@@ -66,11 +125,22 @@ impl CssParser {
 
     fn parse_stylesheet(&mut self) -> StyleSheet {
         let mut rules = Vec::new();
-        self.parse_rules_until(false, &mut rules);
-        StyleSheet { rules }
+        let mut font_faces = Vec::new();
+        self.parse_rules_until(false, &mut rules, &mut font_faces, 0);
+        StyleSheet {
+            rules,
+            font_faces,
+            layer_order: std::mem::take(&mut self.layer_order),
+        }
     }
 
-    fn parse_rules_until(&mut self, stop_on_close_brace: bool, rules: &mut Vec<RuleSet>) {
+    fn parse_rules_until(
+        &mut self,
+        stop_on_close_brace: bool,
+        rules: &mut Vec<RuleSet>,
+        font_faces: &mut Vec<FontFaceRule>,
+        depth: usize,
+    ) {
         while self.peek() != &Token::Eof {
             if self.peek() == &Token::CloseBrace {
                 self.advance();
@@ -81,17 +151,21 @@ impl CssParser {
             }
 
             if let Token::AtKeyword(kw) = self.peek().clone() {
-                self.parse_at_rule(&kw, rules);
+                self.parse_at_rule(&kw, rules, font_faces, depth);
                 continue;
             }
 
-            if let Some(rule) = self.parse_ruleset() {
-                rules.push(rule);
-            }
+            self.parse_ruleset_into(rules, font_faces, depth);
         }
     }
 
-    fn parse_at_rule(&mut self, kw: &str, rules: &mut Vec<RuleSet>) {
+    fn parse_at_rule(
+        &mut self,
+        kw: &str,
+        rules: &mut Vec<RuleSet>,
+        font_faces: &mut Vec<FontFaceRule>,
+        depth: usize,
+    ) {
         self.advance(); // consume @keyword
         let kw_lower = kw.to_ascii_lowercase();
 
@@ -102,6 +176,12 @@ impl CssParser {
 
         if self.peek() == &Token::Semicolon {
             self.advance();
+            if kw_lower == "layer" {
+                for raw_name in extract_layer_names(&header_tokens) {
+                    let full = self.qualify_layer(&raw_name);
+                    self.register_layer(full);
+                }
+            }
             return;
         }
         if self.peek() != &Token::OpenBrace {
@@ -109,16 +189,45 @@ impl CssParser {
         }
         self.advance(); // consume '{'
 
-        if kw_lower == "media" && media_query_matches(&header_tokens) {
-            self.parse_rules_until(true, rules);
-        } else if matches!(kw_lower.as_str(), "supports" | "layer") {
-            self.parse_rules_until(true, rules);
+        if kw_lower == "font-face" {
+            let decls = self.parse_declarations();
+            if let Some(ff) = extract_font_face(&decls) {
+                font_faces.push(ff);
+            }
+            return;
+        }
+
+        if kw_lower == "layer" {
+            let names = extract_layer_names(&header_tokens);
+            let seg = if let Some(first) = names.into_iter().next() {
+                first
+            } else {
+                self.anon_layer_seq += 1;
+                format!("__anon_{}", self.anon_layer_seq)
+            };
+            let full = self.qualify_layer(&seg);
+            self.register_layer(full);
+            self.layer_stack.push(seg);
+            self.parse_rules_until(true, rules, font_faces, depth + 1);
+            self.layer_stack.pop();
+            return;
+        }
+
+        let media_match = kw_lower == "media"
+            && media_query_matches(&header_tokens, self.viewport_w, self.viewport_h);
+        if media_match || kw_lower == "supports" {
+            self.parse_rules_until(true, rules, font_faces, depth + 1);
         } else {
             self.skip_until_block_end();
         }
     }
 
-    fn parse_ruleset(&mut self) -> Option<RuleSet> {
+    fn parse_ruleset_into(
+        &mut self,
+        rules: &mut Vec<RuleSet>,
+        font_faces: &mut Vec<FontFaceRule>,
+        depth: usize,
+    ) {
         let selectors = self.parse_selectors();
         if selectors.is_empty() {
             while !matches!(
@@ -137,22 +246,199 @@ impl CssParser {
                 }
                 _ => {}
             }
-            return None;
+            return;
         }
 
         if self.peek() != &Token::OpenBrace {
             if self.peek() == &Token::Semicolon {
                 self.advance();
             }
-            return None;
+            return;
         }
         self.advance(); // consume '{'
 
-        let declarations = self.parse_declarations();
-        Some(RuleSet {
-            selectors,
-            declarations,
-        })
+        self.parse_style_block(&selectors, rules, font_faces, depth);
+    }
+
+    fn parse_style_block(
+        &mut self,
+        parent_selectors: &[Selector],
+        rules: &mut Vec<RuleSet>,
+        font_faces: &mut Vec<FontFaceRule>,
+        depth: usize,
+    ) {
+        let mut decls = Vec::new();
+        let mut nested_rules = Vec::new();
+        let layer = self.current_layer();
+
+        while !matches!(self.peek(), Token::CloseBrace | Token::Eof) {
+            if matches!(self.peek(), Token::Semicolon) {
+                self.advance();
+                continue;
+            }
+
+            // Nested @media / @supports / @layer inside a style rule (CSS Nesting Module 1)
+            if let Token::AtKeyword(kw) = self.peek().clone() {
+                self.advance();
+                let kw_lower = kw.to_ascii_lowercase();
+                let mut header_tokens = Vec::new();
+                while !matches!(self.peek(), Token::OpenBrace | Token::Semicolon | Token::Eof) {
+                    header_tokens.push(self.advance());
+                }
+                if self.peek() == &Token::Semicolon {
+                    self.advance();
+                    continue;
+                }
+                if self.peek() != &Token::OpenBrace {
+                    continue;
+                }
+                self.advance(); // consume '{'
+                if depth >= MAX_NESTING_DEPTH {
+                    self.skip_until_block_end();
+                    continue;
+                }
+                let matched = match kw_lower.as_str() {
+                    "media" => media_query_matches(&header_tokens, self.viewport_w, self.viewport_h),
+                    "supports" => true,
+                    "layer" => true,
+                    _ => false,
+                };
+                if matched {
+                    if kw_lower == "layer" {
+                        let names = extract_layer_names(&header_tokens);
+                        let seg = if let Some(first) = names.into_iter().next() {
+                            first
+                        } else {
+                            self.anon_layer_seq += 1;
+                            format!("__anon_{}", self.anon_layer_seq)
+                        };
+                        let full = self.qualify_layer(&seg);
+                        self.register_layer(full);
+                        self.layer_stack.push(seg);
+                        self.parse_style_block(
+                            parent_selectors,
+                            &mut nested_rules,
+                            font_faces,
+                            depth + 1,
+                        );
+                        self.layer_stack.pop();
+                    } else {
+                        self.parse_style_block(
+                            parent_selectors,
+                            &mut nested_rules,
+                            font_faces,
+                            depth + 1,
+                        );
+                    }
+                } else {
+                    self.skip_until_block_end();
+                }
+                continue;
+            }
+
+            // Nested selector rule inside a style block (e.g. `&:hover { ... }`, `.child { ... }`, `> span { ... }`)
+            if depth < MAX_NESTING_DEPTH && self.looks_like_nested_rule() {
+                let child_sels = self.parse_selectors();
+                if self.peek() == &Token::OpenBrace {
+                    self.advance();
+                    if !child_sels.is_empty() {
+                        let combined = desugar_nested_selectors(parent_selectors, &child_sels);
+                        if !combined.is_empty() {
+                            self.parse_style_block(
+                                &combined,
+                                &mut nested_rules,
+                                font_faces,
+                                depth + 1,
+                            );
+                        } else {
+                            self.skip_until_block_end();
+                        }
+                    } else {
+                        self.skip_until_block_end();
+                    }
+                } else if self.peek() == &Token::Semicolon {
+                    self.advance();
+                }
+                continue;
+            }
+
+            // Regular CSS property declaration
+            let prop_name = match self.advance() {
+                Token::Ident(name) => name,
+                _ => {
+                    self.skip_until_decl_end();
+                    continue;
+                }
+            };
+
+            if self.peek() != &Token::Colon {
+                self.skip_until_decl_end();
+                continue;
+            }
+            self.advance(); // consume ':'
+
+            let mut value_tokens = Vec::new();
+            while !matches!(self.peek(), Token::Semicolon | Token::CloseBrace | Token::Eof) {
+                value_tokens.push(self.advance());
+            }
+
+            if self.peek() == &Token::Semicolon {
+                self.advance();
+            }
+
+            self.process_declaration(&prop_name, &value_tokens, &mut decls);
+        }
+
+        if self.peek() == &Token::CloseBrace {
+            self.advance();
+        }
+
+        if !decls.is_empty() || nested_rules.is_empty() {
+            rules.push(RuleSet {
+                selectors: parent_selectors.to_vec(),
+                declarations: decls,
+                layer,
+            });
+        }
+        rules.extend(nested_rules);
+    }
+
+    fn looks_like_nested_rule(&self) -> bool {
+        match self.peek() {
+            Token::Ampersand
+            | Token::Dot
+            | Token::Hash(_)
+            | Token::OpenBracket
+            | Token::Colon
+            | Token::Greater
+            | Token::Plus
+            | Token::Tilde
+            | Token::Star => true,
+            Token::Ident(_) => {
+                // Distinguish `prop: val;` from `span { ... }` / `a:hover { ... }` / `div.card { ... }`
+                let mut i = self.pos;
+                let mut paren_depth = 0usize;
+                let mut bracket_depth = 0usize;
+                while i < self.tokens.len() {
+                    match &self.tokens[i].0 {
+                        Token::OpenParen | Token::Function(_) => paren_depth += 1,
+                        Token::CloseParen => paren_depth = paren_depth.saturating_sub(1),
+                        Token::OpenBracket => bracket_depth += 1,
+                        Token::CloseBracket => bracket_depth = bracket_depth.saturating_sub(1),
+                        Token::OpenBrace if paren_depth == 0 && bracket_depth == 0 => return true,
+                        Token::Semicolon | Token::CloseBrace | Token::Eof
+                            if paren_depth == 0 && bracket_depth == 0 =>
+                        {
+                            return false;
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                false
+            }
+            _ => false,
+        }
     }
 
     fn parse_selectors(&mut self) -> Vec<Selector> {
@@ -194,6 +480,10 @@ impl CssParser {
                     }
                     segments.push(std::mem::take(&mut current_compound));
                     pending_combinator = Some(comb);
+                } else if segments.is_empty() {
+                    // Relative nested selector starting with `>`, `+`, or `~`: implicitly prefixed with `&`
+                    segments.push(vec![SimpleSelector::Nesting]);
+                    pending_combinator = Some(comb);
                 }
                 continue;
             }
@@ -210,6 +500,7 @@ impl CssParser {
             }
 
             match self.advance() {
+                Token::Ampersand => current_compound.push(SimpleSelector::Nesting),
                 Token::Star => current_compound.push(SimpleSelector::Universal),
                 Token::Ident(tag) => {
                     current_compound.push(SimpleSelector::Tag(tag.to_ascii_lowercase()));
@@ -243,13 +534,51 @@ impl CssParser {
                             )));
                         }
                         Token::Function(fname) => {
+                            let fn_low = fname.to_ascii_lowercase();
                             self.advance();
-                            self.skip_until_paren_end();
-                            let prefix = if is_pseudo_elem { ":" } else { "" };
-                            current_compound.push(SimpleSelector::PseudoClass(format!(
-                                "{prefix}{}()",
-                                fname.to_ascii_lowercase()
-                            )));
+                            let mut inner_spanned: Vec<(Token, bool)> = Vec::new();
+                            let mut depth = 1usize;
+                            while self.peek() != &Token::Eof && depth > 0 {
+                                let (t, ws) = self.advance_spanned();
+                                match t {
+                                    Token::Function(_) | Token::OpenParen => {
+                                        depth += 1;
+                                        inner_spanned.push((t, ws));
+                                    }
+                                    Token::CloseParen => {
+                                        depth -= 1;
+                                        if depth > 0 {
+                                            inner_spanned.push((t, ws));
+                                        }
+                                    }
+                                    _ => {
+                                        inner_spanned.push((t, ws));
+                                    }
+                                }
+                            }
+                            if !is_pseudo_elem
+                                && matches!(fn_low.as_str(), "is" | "where" | "not" | "matches")
+                            {
+                                let mut sub = CssParser::new(inner_spanned);
+                                let parsed = sub.parse_selectors();
+                                match fn_low.as_str() {
+                                    "where" => current_compound.push(SimpleSelector::Where(parsed)),
+                                    "not" => current_compound.push(SimpleSelector::Not(parsed)),
+                                    _ => current_compound.push(SimpleSelector::Is(parsed)),
+                                }
+                            } else if !is_pseudo_elem && fn_low == "has" {
+                                let rels = parse_relative_selector_list(inner_spanned);
+                                current_compound.push(SimpleSelector::Has(rels));
+                            } else {
+                                let inner_tokens: Vec<Token> =
+                                    inner_spanned.into_iter().map(|(t, _)| t).collect();
+                                let prefix = if is_pseudo_elem { ":" } else { "" };
+                                current_compound.push(SimpleSelector::PseudoClass(format!(
+                                    "{prefix}{}({})",
+                                    fn_low,
+                                    format_tokens(&inner_tokens)
+                                )));
+                            }
                         }
                         _ => {}
                     }
@@ -416,6 +745,162 @@ impl CssParser {
             out.push(Declaration::with_importance(name, value, important));
         };
 
+        // 1.05. Font family list: keep every identifier/string in declaration order.
+        if prop_lower == "font-family" || prop_lower == "font" {
+            let families: Vec<String> = clean_tokens
+                .iter()
+                .filter_map(|t| match t {
+                    Token::Ident(s) | Token::String(s) => Some(s.trim().to_string()),
+                    _ => None,
+                })
+                .filter(|s| !s.is_empty() && !s.contains('('))
+                .collect();
+            let families: Vec<String> = if prop_lower == "font" {
+                // Only the trailing family list of the `font` shorthand is contiguous.
+                let mut tail: Vec<String> = families
+                    .iter()
+                    .skip_while(|f| {
+                        matches!(
+                            f.to_ascii_lowercase().as_str(),
+                            "italic" | "oblique" | "normal" | "bold" | "bolder" | "lighter" | "small-caps"
+                        )
+                    })
+                    .filter(|f| {
+                        !f.chars().next().is_some_and(|c| c.is_ascii_digit())
+                            && !matches!(
+                                f.to_ascii_lowercase().as_str(),
+                                "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar"
+                            )
+                    })
+                    .cloned()
+                    .collect();
+                tail.dedup();
+                tail
+            } else {
+                families
+            };
+            if !families.is_empty() {
+                push("font-family", PropertyValue::FontFamily(families), decls);
+            }
+            if prop_lower == "font" {
+                for (name, value) in expand_font_shorthand(clean_tokens) {
+                    push(name, value, decls);
+                }
+            }
+            return;
+        }
+
+        // 1.055. box-shadow & text-shadow: <x> <y> [blur] <color>
+        if prop_lower == "box-shadow" || prop_lower == "text-shadow" {
+            if values.iter().any(|v| {
+                matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
+            }) {
+                push(&prop_lower, PropertyValue::Keyword("none".to_string()), decls);
+                return;
+            }
+            let mut nums: Vec<f32> = Vec::new();
+            let mut color: Option<Rgba> = None;
+            for v in &values {
+                match v {
+                    PropertyValue::Px(p) => nums.push(*p),
+                    PropertyValue::Number(n) => nums.push(*n),
+                    PropertyValue::Color(c) => color = Some(*c),
+                    _ => {}
+                }
+            }
+            if nums.len() >= 2 && let Some(c) = color.filter(|c| c.a > 0) {
+                push(
+                    &prop_lower,
+                    PropertyValue::Shadow {
+                        x: nums[0],
+                        y: nums[1],
+                        blur: nums.get(2).copied().unwrap_or(0.0).max(0.0),
+                        color: c,
+                    },
+                    decls,
+                );
+                return;
+            }
+        }
+
+        // 1.056. outline shorthand (`outline: none | 0 | 2px solid #2563eb`)
+        if prop_lower == "outline" {
+            let is_none = values.iter().any(|v| {
+                matches!(
+                    v,
+                    PropertyValue::Keyword(k)
+                        if k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden")
+                )
+            });
+            if is_none {
+                push("outline-width", PropertyValue::Px(0.0), decls);
+                return;
+            }
+            if let Some(w) = values.iter().find(|v| is_valid_length_or_auto(v)) {
+                push("outline-width", (*w).clone(), decls);
+            }
+            if let Some(PropertyValue::Color(c)) = values
+                .iter()
+                .find(|v| matches!(v, PropertyValue::Color(_)))
+            {
+                push("outline-color", PropertyValue::Color(*c), decls);
+            } else if let Some(PropertyValue::Keyword(k)) = values
+                .iter()
+                .rev()
+                .find(|v| matches!(v, PropertyValue::Keyword(s) if s.trim_start().starts_with("var(")))
+            {
+                push("outline-color", PropertyValue::Keyword(k.clone()), decls);
+            }
+            return;
+        }
+
+        // 1.06. Background shorthand / longhand with full CSS reset semantics.
+        // Per CSS Backgrounds & Borders Level 3, the `background` shorthand always
+        // resets `background-color` to `transparent` when no explicit color is given
+        // (this also handles minified resets like `background: 0 0` and icon buttons
+        // like `background: url(...) no-repeat`).
+        if prop_lower == "background" || prop_lower == "background-image" {
+            let gradient = values.iter().find_map(|v| match v {
+                PropertyValue::Gradient(g) => Some(g.clone()),
+                _ => None,
+            });
+            let img_url = values.iter().find_map(|v| match v {
+                PropertyValue::ImageUrl(u) => Some(u.clone()),
+                _ => None,
+            });
+            let is_none_img = values.iter().any(|v| {
+                matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
+            });
+            if let Some(gradient) = gradient {
+                push("background-image", PropertyValue::Gradient(gradient), decls);
+            } else if let Some(url) = img_url {
+                push("background-image", PropertyValue::ImageUrl(url), decls);
+            } else if is_none_img || prop_lower == "background" {
+                push("background-image", PropertyValue::Keyword("none".to_string()), decls);
+            }
+
+            if prop_lower == "background" {
+                if let Some(color) = values.iter().find_map(|v| match v {
+                    PropertyValue::Color(c) => Some(*c),
+                    _ => None,
+                }) {
+                    push("background-color", PropertyValue::Color(color), decls);
+                } else if let Some(var_kw) = values.iter().find_map(|v| match v {
+                    PropertyValue::Keyword(k) if k.trim_start().starts_with("var(") => Some(k.clone()),
+                    _ => None,
+                }) {
+                    push("background-color", PropertyValue::Keyword(var_kw), decls);
+                } else if values.iter().any(|v| {
+                    matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("inherit"))
+                }) {
+                    push("background-color", PropertyValue::Keyword("inherit".to_string()), decls);
+                } else if !values.is_empty() {
+                    push("background-color", PropertyValue::Color(Rgba::new(0, 0, 0, 0)), decls);
+                }
+            }
+            return;
+        }
+
         // 1. Margin and Padding shorthands (1..4 values)
         if prop_lower == "margin" || prop_lower == "padding" {
             let prefix = prop_lower.as_str();
@@ -456,14 +941,105 @@ impl CssParser {
             return;
         }
 
-        // 2. Background shorthand (background: #f1f5f9 ... -> background-color)
-        if prop_lower == "background" {
-            if let Some(color) = values.iter().find_map(|v| match v {
-                PropertyValue::Color(c) => Some(*c),
-                _ => None,
-            }) {
-                push("background-color", PropertyValue::Color(color), decls);
+        // 1.5. Logical spacing shorthands (padding-inline, margin-inline, padding-block, margin-block)
+        if matches!(
+            prop_lower.as_str(),
+            "padding-inline" | "margin-inline" | "padding-block" | "margin-block"
+        ) {
+            let valid_vals: Vec<&PropertyValue> = values
+                .iter()
+                .filter(|v| is_valid_length_or_auto(v))
+                .collect();
+            let (first, second) = match valid_vals.len() {
+                1 => (Some(valid_vals[0]), Some(valid_vals[0])),
+                2.. => (Some(valid_vals[0]), Some(valid_vals[1])),
+                _ => (None, None),
+            };
+            if let (Some(a), Some(b)) = (first, second) {
+                match prop_lower.as_str() {
+                    "padding-inline" => {
+                        push("padding-left", a.clone(), decls);
+                        push("padding-right", b.clone(), decls);
+                    }
+                    "margin-inline" => {
+                        push("margin-left", a.clone(), decls);
+                        push("margin-right", b.clone(), decls);
+                    }
+                    "padding-block" => {
+                        push("padding-top", a.clone(), decls);
+                        push("padding-bottom", b.clone(), decls);
+                    }
+                    "margin-block" => {
+                        push("margin-top", a.clone(), decls);
+                        push("margin-bottom", b.clone(), decls);
+                    }
+                    _ => {}
+                }
             }
+            return;
+        }
+        if matches!(
+            prop_lower.as_str(),
+            "padding-inline-start"
+                | "padding-inline-end"
+                | "margin-inline-start"
+                | "margin-inline-end"
+                | "padding-block-start"
+                | "padding-block-end"
+                | "margin-block-start"
+                | "margin-block-end"
+        ) {
+            if let Some(v) = values.into_iter().find(is_valid_length_or_auto) {
+                let mapped = match prop_lower.as_str() {
+                    "padding-inline-start" => "padding-left",
+                    "padding-inline-end" => "padding-right",
+                    "margin-inline-start" => "margin-left",
+                    "margin-inline-end" => "margin-right",
+                    "padding-block-start" => "padding-top",
+                    "padding-block-end" => "padding-bottom",
+                    "margin-block-start" => "margin-top",
+                    "margin-block-end" => "margin-bottom",
+                    _ => unreachable!(),
+                };
+                push(mapped, v, decls);
+            }
+            return;
+        }
+
+        // 2b. aspect-ratio (e.g. aspect-ratio: 16 / 9 or aspect-ratio: 1.5)
+        if prop_lower == "aspect-ratio" {
+            let nums: Vec<f32> = values
+                .iter()
+                .filter_map(|v| match v {
+                    PropertyValue::Number(n) if *n > 0.0 && n.is_finite() => Some(*n),
+                    _ => None,
+                })
+                .collect();
+            if nums.len() >= 2 && nums[1] > 0.0 {
+                push("aspect-ratio", PropertyValue::Number(nums[0] / nums[1]), decls);
+            } else if nums.len() == 1 {
+                push("aspect-ratio", PropertyValue::Number(nums[0]), decls);
+            }
+            return;
+        }
+
+        // 2c. inset shorthand (inset: 0 | inset: 10px 20px)
+        if prop_lower == "inset" {
+            let lens: Vec<&PropertyValue> = values
+                .iter()
+                .filter(|v| is_valid_length_or_auto(v))
+                .collect();
+            let (t, r, b, l) = match lens.len() {
+                1 => (lens[0], lens[0], lens[0], lens[0]),
+                2 => (lens[0], lens[1], lens[0], lens[1]),
+                3 => (lens[0], lens[1], lens[2], lens[1]),
+                n if n >= 4 => (lens[0], lens[1], lens[2], lens[3]),
+                _ => return,
+            };
+            push("top", t.clone(), decls);
+            push("right", r.clone(), decls);
+            push("bottom", b.clone(), decls);
+            push("left", l.clone(), decls);
             return;
         }
 
@@ -473,7 +1049,11 @@ impl CssParser {
             "border" | "border-top" | "border-right" | "border-bottom" | "border-left"
         ) {
             let is_none = values.iter().any(|v| {
-                matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
+                matches!(
+                    v,
+                    PropertyValue::Keyword(k)
+                        if k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden")
+                )
             });
             let width_prop = if prop_lower == "border" {
                 "border-width".to_string()
@@ -493,6 +1073,12 @@ impl CssParser {
                 .find(|v| matches!(v, PropertyValue::Color(_)))
             {
                 push("border-color", PropertyValue::Color(*c), decls);
+            } else if let Some(PropertyValue::Keyword(k)) = values
+                .iter()
+                .rev()
+                .find(|v| matches!(v, PropertyValue::Keyword(s) if s.trim_start().starts_with("var(")))
+            {
+                push("border-color", PropertyValue::Keyword(k.clone()), decls);
             }
             return;
         }
@@ -535,11 +1121,126 @@ impl CssParser {
             return;
         }
 
-        // 4.6. Grid-template-columns multi-track summary
-        if prop_lower == "grid-template-columns" {
-            let summary = summarize_grid_template_columns(clean_tokens, &values);
-            push("grid-template-columns", PropertyValue::Keyword(summary), decls);
+        // 4.55. Flex shorthand (flex: 1 | flex: 0 0 240px | flex: 1 0 auto | flex: auto | flex: none)
+        if prop_lower == "flex" {
+            let mut numbers: Vec<f32> = Vec::new();
+            let mut basis: Option<PropertyValue> = None;
+            let mut keyword_mode: Option<&str> = None;
+
+            for v in &values {
+                match v {
+                    PropertyValue::Number(n) if n.is_finite() => numbers.push((*n).max(0.0)),
+                    PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("auto") => {
+                        if values.len() == 1 {
+                            keyword_mode = Some("auto");
+                        } else {
+                            basis = Some(PropertyValue::Auto);
+                        }
+                    }
+                    PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
+                        keyword_mode = Some("none");
+                    }
+                    PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("initial") => {
+                        keyword_mode = Some("initial");
+                    }
+                    v if is_valid_length_or_auto(v) => {
+                        basis = Some(v.clone());
+                    }
+                    _ => {}
+                }
+            }
+
+            match keyword_mode {
+                Some("auto") => {
+                    push("flex-grow", PropertyValue::Number(1.0), decls);
+                    push("flex-shrink", PropertyValue::Number(1.0), decls);
+                    push("flex-basis", PropertyValue::Auto, decls);
+                }
+                Some("none") => {
+                    push("flex-grow", PropertyValue::Number(0.0), decls);
+                    push("flex-shrink", PropertyValue::Number(0.0), decls);
+                    push("flex-basis", PropertyValue::Auto, decls);
+                }
+                Some("initial") => {
+                    push("flex-grow", PropertyValue::Number(0.0), decls);
+                    push("flex-shrink", PropertyValue::Number(1.0), decls);
+                    push("flex-basis", PropertyValue::Auto, decls);
+                }
+                _ => {
+                    if let Some(&grow) = numbers.first() {
+                        push("flex-grow", PropertyValue::Number(grow), decls);
+                    }
+                    if let Some(&shrink) = numbers.get(1) {
+                        push("flex-shrink", PropertyValue::Number(shrink), decls);
+                    } else if numbers.len() == 1 {
+                        push("flex-shrink", PropertyValue::Number(1.0), decls);
+                    }
+                    if let Some(b) = basis {
+                        push("flex-basis", b, decls);
+                    }
+                }
+            }
             return;
+        }
+
+        // 4.58. background-size, transform, filter, backdrop-filter, and @font-face src
+        if prop_lower == "background-size" {
+            let formatted = format_tokens(clean_tokens);
+            if !formatted.trim().is_empty() {
+                push("background-size", PropertyValue::Keyword(formatted.trim().to_string()), decls);
+            }
+            return;
+        }
+        if matches!(prop_lower.as_str(), "transform" | "filter" | "backdrop-filter" | "-webkit-backdrop-filter") {
+            let formatted = format_tokens(clean_tokens);
+            if !formatted.trim().is_empty() {
+                push(&prop_lower, PropertyValue::Keyword(formatted.trim().to_string()), decls);
+            }
+            return;
+        }
+        if prop_lower == "src" {
+            let urls: Vec<String> = values
+                .iter()
+                .filter_map(|v| match v {
+                    PropertyValue::ImageUrl(u) => Some(u.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !urls.is_empty() {
+                push("src", PropertyValue::Keyword(urls.join("|")), decls);
+            }
+            return;
+        }
+
+        // 4.6. Typed CSS Grid track lists, template areas, line placements, and gap shorthand
+        if prop_lower == "grid-template-columns" || prop_lower == "grid-template-rows" {
+            let parsed = parse_grid_track_list(clean_tokens);
+            push(&prop_lower, parsed, decls);
+            return;
+        }
+        if prop_lower == "grid-template-areas" {
+            let rows = parse_grid_template_areas(clean_tokens);
+            if !rows.is_empty() {
+                push("grid-template-areas", PropertyValue::GridAreas(rows), decls);
+                return;
+            }
+        }
+        if prop_lower == "grid-column" || prop_lower == "grid-row" {
+            let placement = parse_grid_line_placement(clean_tokens);
+            push(&prop_lower, PropertyValue::GridLine(placement), decls);
+            return;
+        }
+        if prop_lower == "gap" {
+            let lens: Vec<&PropertyValue> = values
+                .iter()
+                .filter(|v| is_valid_length_or_auto(v))
+                .collect();
+            if lens.len() >= 2 {
+                push("row-gap", lens[0].clone(), decls);
+                push("column-gap", lens[1].clone(), decls);
+                push("gap", lens[0].clone(), decls);
+                return;
+            }
         }
 
         // 5. Strict CSS length property filter (rejects nonzero unitless numbers for dimensions)
@@ -595,6 +1296,7 @@ impl CssParser {
         }
     }
 
+    #[allow(dead_code)]
     fn skip_until_paren_end(&mut self) {
         let mut depth = 1;
         while depth > 0 && self.peek() != &Token::Eof {
@@ -670,16 +1372,37 @@ fn parse_value_list(tokens: &[Token]) -> Vec<PropertyValue> {
                     }
                     i += 1;
                 }
-                if (fn_lower == "rgb" || fn_lower == "rgba")
-                    && let Some(c) = parse_rgb_function(&inner)
+                if matches!(
+                    fn_lower.as_str(),
+                    "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch"
+                        | "color"
+                ) && let Some(c) = parse_color_function(&fn_lower, &inner)
                 {
                     values.push(PropertyValue::Color(c));
-                } else if fn_lower == "var" {
-                    if let Some(fallback_vals) = parse_var_fallback(&inner) {
-                        values.extend(fallback_vals);
-                    } else {
-                        values.push(PropertyValue::Keyword(format!("var({})", format_tokens(&inner))));
+                } else if fn_lower.contains("gradient")
+                    && let Some(gradient) = parse_gradient_function(&fn_lower, &inner)
+                {
+                    values.push(PropertyValue::Gradient(gradient));
+                } else if fn_lower == "url" {
+                    let target = inner
+                        .iter()
+                        .find_map(|t| match t {
+                            Token::String(s) => Some(s.trim().to_string()),
+                            Token::Ident(s) => Some(s.trim().to_string()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    if !target.is_empty() {
+                        values.push(PropertyValue::ImageUrl(target));
                     }
+                } else if fn_lower == "var" {
+                    // Always preserve `var(--name, fallback)` for cascade-time resolution so
+                    // custom properties take precedence over fallbacks per CSS Custom Properties L1.
+                    values.push(PropertyValue::Keyword(format!("var({})", format_tokens(&inner))));
+                } else if matches!(fn_lower.as_str(), "calc" | "min" | "max" | "clamp")
+                    && let Some(eval_val) = math_function_value(&fn_lower, &inner)
+                {
+                    values.push(eval_val);
                 } else {
                     values.push(PropertyValue::Keyword(format!(
                         "{fn_lower}({})",
@@ -697,30 +1420,6 @@ fn parse_value_list(tokens: &[Token]) -> Vec<PropertyValue> {
         i += 1;
     }
     values
-}
-
-fn parse_var_fallback(inner: &[Token]) -> Option<Vec<PropertyValue>> {
-    let mut depth = 0usize;
-    let mut comma_idx = None;
-    for (idx, tok) in inner.iter().enumerate() {
-        match tok {
-            Token::Function(_) | Token::OpenParen => depth += 1,
-            Token::CloseParen => depth = depth.saturating_sub(1),
-            Token::Comma if depth == 0 => {
-                comma_idx = Some(idx);
-                break;
-            }
-            _ => {}
-        }
-    }
-    let idx = comma_idx?;
-    let rest = &inner[idx + 1..];
-    let parsed = parse_value_list(rest);
-    if parsed.is_empty() {
-        None
-    } else {
-        Some(parsed)
-    }
 }
 
 fn format_tokens(tokens: &[Token]) -> String {
@@ -753,6 +1452,7 @@ fn format_tokens(tokens: &[Token]) -> String {
                     DimensionUnit::Pt => "pt",
                     DimensionUnit::Vw => "vw",
                     DimensionUnit::Vh => "vh",
+                    DimensionUnit::Fr => "fr",
                 };
                 out.push_str(&format!("{n}{unit}"));
             }
@@ -767,78 +1467,309 @@ fn format_tokens(tokens: &[Token]) -> String {
             Token::Slash => out.push('/'),
             Token::Colon => out.push(':'),
             Token::Semicolon => out.push(';'),
+            Token::Dot => out.push('.'),
+            Token::Plus => out.push('+'),
+            Token::Greater => out.push('>'),
+            Token::Tilde => out.push('~'),
+            Token::Equals => out.push('='),
+            Token::OpenBracket => out.push('['),
+            Token::CloseBracket => out.push(']'),
+            Token::Ampersand => out.push('&'),
             _ => {}
         }
     }
     out
 }
 
-fn summarize_grid_template_columns(tokens: &[Token], values: &[PropertyValue]) -> String {
-    for val in values {
-        if let PropertyValue::Keyword(k) = val {
-            let low = k.to_ascii_lowercase();
-            if let Some(rest) = low.strip_prefix("repeat(") {
-                let first_arg = rest.split(',').next().unwrap_or("").trim();
-                if let Ok(n) = first_arg.parse::<f32>()
-                    && n >= 1.0
-                {
-                    return format!("cols:{}", (n.round() as usize).clamp(1, 6));
-                }
-            }
-            if low == "none" || low == "subgrid" {
-                return "cols:1".to_string();
+fn parse_grid_template_areas(tokens: &[Token]) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for tok in tokens {
+        if let Token::String(s) = tok {
+            let cols: Vec<String> = s.split_whitespace().map(|t| t.to_string()).collect();
+            if !cols.is_empty() {
+                rows.push(cols);
             }
         }
     }
-    let mut track_count = 0usize;
-    let mut depth = 0usize;
-    for tok in tokens {
-        match tok {
-            Token::Function(_) | Token::OpenParen => {
-                if depth == 0 {
-                    track_count += 1;
-                }
-                depth += 1;
+    rows
+}
+
+fn parse_grid_line_placement(tokens: &[Token]) -> GridPlacement {
+    // Handles: `span 2`, `2`, `1 / span 3`, `1 / 4`, `1 / -1`, and named line ranges `main-start / main-end`
+    let mut placement = GridPlacement::default();
+    let slash_pos = tokens.iter().position(|t| matches!(t, Token::Slash));
+    let (left, right) = match slash_pos {
+        Some(idx) => (&tokens[..idx], Some(&tokens[idx + 1..])),
+        None => (tokens, None),
+    };
+
+    let parse_side = |side: &[Token]| -> (Option<i16>, Option<u16>) {
+        for i in 0..side.len() {
+            if let Token::Ident(s) = &side[i]
+                && s.eq_ignore_ascii_case("span")
+                && let Some(Token::Number(n)) = side.get(i + 1)
+            {
+                return (None, Some((*n as u16).clamp(1, 64)));
             }
-            Token::CloseParen => depth = depth.saturating_sub(1),
-            Token::Dimension(..) | Token::Number(_) | Token::Ident(_) if depth == 0 => {
-                track_count += 1;
+        }
+        for tok in side {
+            if let Token::Number(n) = tok {
+                let v = *n as i16;
+                if v != 0 {
+                    return (Some(v), None);
+                }
+            }
+        }
+        (None, None)
+    };
+
+    let (l_line, l_span) = parse_side(left);
+    placement.start = l_line;
+    if let Some(sp) = l_span {
+        placement.span = Some(sp);
+    }
+
+    if let Some(r_toks) = right {
+        let (r_line, r_span) = parse_side(r_toks);
+        placement.end = r_line;
+        if let Some(sp) = r_span {
+            placement.span = Some(sp);
+        } else if let (Some(s), Some(e)) = (placement.start, placement.end) {
+            if e > s && s > 0 {
+                placement.span = Some((e - s) as u16);
+            }
+        } else if placement.start.is_none() && placement.end.is_none() {
+            // Named line range (e.g. `main-start / main-end`) -> span full explicit tracks
+            placement.start = Some(1);
+            placement.end = Some(-1);
+        }
+    }
+    placement
+}
+
+fn parse_single_grid_track(tokens: &[Token]) -> Option<GridTrackDef> {
+    if tokens.is_empty() {
+        return None;
+    }
+    match &tokens[0] {
+        Token::Dimension(v, DimensionUnit::Px) => Some(GridTrackDef::Px(v.max(0.0))),
+        Token::Dimension(v, DimensionUnit::Rem | DimensionUnit::Em) => {
+            Some(GridTrackDef::Px((v * 16.0).max(0.0)))
+        }
+        Token::Dimension(v, DimensionUnit::Percent) => Some(GridTrackDef::Percent(v.max(0.0))),
+        Token::Dimension(v, DimensionUnit::Fr) => Some(GridTrackDef::Fr(v.max(0.01))),
+        Token::Ident(s) if s.eq_ignore_ascii_case("auto") => Some(GridTrackDef::Auto),
+        Token::Ident(s) if s.eq_ignore_ascii_case("min-content") => Some(GridTrackDef::MinContent),
+        Token::Ident(s) if s.eq_ignore_ascii_case("max-content") => Some(GridTrackDef::MaxContent),
+        Token::Function(f) if f.eq_ignore_ascii_case("fit-content") => Some(GridTrackDef::MaxContent),
+        Token::Function(f) if f.eq_ignore_ascii_case("minmax") => {
+            let mut min_px = 0.0f32;
+            let mut max_fr = 1.0f32;
+            let mut saw_comma = false;
+            for tok in &tokens[1..] {
+                match tok {
+                    Token::Comma => saw_comma = true,
+                    Token::CloseParen => break,
+                    Token::Dimension(v, DimensionUnit::Px) if !saw_comma => min_px = v.max(0.0),
+                    Token::Dimension(v, DimensionUnit::Rem | DimensionUnit::Em) if !saw_comma => {
+                        min_px = (v * 16.0).max(0.0);
+                    }
+                    Token::Dimension(v, DimensionUnit::Fr) if saw_comma => max_fr = v.max(0.01),
+                    _ => {}
+                }
+            }
+            Some(GridTrackDef::MinMax(min_px, max_fr))
+        }
+        _ => None,
+    }
+}
+
+fn parse_grid_track_list(tokens: &[Token]) -> PropertyValue {
+    let mut tracks: Vec<GridTrackDef> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i] {
+            Token::Ident(s) if s.eq_ignore_ascii_case("none") || s.eq_ignore_ascii_case("subgrid") => {
+                return PropertyValue::GridTracks(Vec::new());
+            }
+            Token::Function(f) if f.eq_ignore_ascii_case("repeat") => {
+                let mut depth = 1usize;
+                let mut inner = Vec::new();
+                i += 1;
+                while i < tokens.len() && depth > 0 {
+                    match &tokens[i] {
+                        Token::Function(_) | Token::OpenParen => {
+                            depth += 1;
+                            inner.push(tokens[i].clone());
+                        }
+                        Token::CloseParen => {
+                            depth -= 1;
+                            if depth > 0 {
+                                inner.push(tokens[i].clone());
+                            }
+                        }
+                        other => inner.push(other.clone()),
+                    }
+                    i += 1;
+                }
+                if let Some(comma) = inner.iter().position(|t| matches!(t, Token::Comma)) {
+                    let count_tok = inner.first();
+                    let body = &inner[comma + 1..];
+                    if let Some(Token::Ident(kw)) = count_tok
+                        && (kw.eq_ignore_ascii_case("auto-fit") || kw.eq_ignore_ascii_case("auto-fill"))
+                    {
+                        let min_px = match parse_single_grid_track(body) {
+                            Some(GridTrackDef::MinMax(m, _)) => m.max(40.0),
+                            Some(GridTrackDef::Px(p)) => p.max(40.0),
+                            _ => 200.0,
+                        };
+                        return PropertyValue::GridAutoFit(min_px);
+                    }
+                    if let Some(Token::Number(n)) = count_tok {
+                        let rep = (*n as usize).clamp(1, 64);
+                        let item = parse_single_grid_track(body).unwrap_or(GridTrackDef::Fr(1.0));
+                        for _ in 0..rep {
+                            tracks.push(item);
+                        }
+                    }
+                }
+                continue;
+            }
+            Token::Function(f) if f.eq_ignore_ascii_case("minmax") => {
+                let start = i;
+                let mut depth = 1usize;
+                i += 1;
+                while i < tokens.len() && depth > 0 {
+                    match &tokens[i] {
+                        Token::Function(_) | Token::OpenParen => depth += 1,
+                        Token::CloseParen => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                if let Some(t) = parse_single_grid_track(&tokens[start..i]) {
+                    tracks.push(t);
+                }
+                continue;
+            }
+            Token::Function(f) if f.eq_ignore_ascii_case("fit-content") => {
+                let mut depth = 1usize;
+                i += 1;
+                while i < tokens.len() && depth > 0 {
+                    match &tokens[i] {
+                        Token::Function(_) | Token::OpenParen => depth += 1,
+                        Token::CloseParen => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                tracks.push(GridTrackDef::MaxContent);
+                continue;
+            }
+            Token::Dimension(..) | Token::Ident(_) => {
+                if let Some(t) = parse_single_grid_track(&tokens[i..=i]) {
+                    tracks.push(t);
+                }
             }
             _ => {}
         }
+        i += 1;
     }
-    format!("cols:{}", track_count.clamp(1, 6))
+    PropertyValue::GridTracks(tracks)
 }
+/// Expands the `font` shorthand (CSS Fonts 4 §2.8) into its longhands, except
+/// `font-family`, which the caller extracts separately.
+///
+/// `[ <style> || <weight> || <variant> || <stretch> ]? <size> [ / <line-height> ]? <family>`
+/// Every longhand the shorthand omits is reset to its initial value; notably
+/// `line-height` goes back to `normal`.
+fn expand_font_shorthand(tokens: &[Token]) -> Vec<(&'static str, PropertyValue)> {
+    let kw = |s: &str| PropertyValue::Keyword(s.to_string());
+    let words: Vec<&Token> = tokens.iter().collect();
 
-fn parse_rgb_function(tokens: &[Token]) -> Option<Rgba> {
-    let nums: Vec<(f32, bool)> = tokens
-        .iter()
-        .filter_map(|t| match t {
-            Token::Number(n) => Some((*n, false)),
-            Token::Dimension(n, DimensionUnit::Percent) => Some((*n, true)),
-            _ => None,
-        })
-        .collect();
-    if nums.len() < 3 {
-        return None;
-    }
-    let to_channel = |(v, is_pct): (f32, bool)| -> u8 {
-        if is_pct {
-            ((v / 100.0) * 255.0).round().clamp(0.0, 255.0) as u8
-        } else {
-            v.round().clamp(0.0, 255.0) as u8
+    // CSS-wide keyword: applies to every longhand.
+    if let [Token::Ident(k)] = words.as_slice() {
+        let low = k.to_ascii_lowercase();
+        if matches!(low.as_str(), "inherit" | "initial" | "unset" | "revert") {
+            return ["font-style", "font-weight", "font-size", "line-height"]
+                .into_iter()
+                .map(|n| (n, kw(&low)))
+                .collect();
         }
-    };
-    let r = to_channel(nums[0]);
-    let g = to_channel(nums[1]);
-    let b = to_channel(nums[2]);
-    let a = if let Some(&(av, is_pct)) = nums.get(3) {
-        let frac = if is_pct { av / 100.0 } else { av };
-        (frac * 255.0).round().clamp(0.0, 255.0) as u8
-    } else {
-        255
-    };
-    Some(Rgba::new(r, g, b, a))
+        // System fonts: the platform UI font, about 13.33px in Chromium.
+        if matches!(
+            low.as_str(),
+            "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar"
+        ) {
+            return vec![
+                ("font-style", kw("normal")),
+                ("font-weight", kw("normal")),
+                ("font-size", PropertyValue::Px(13.333)),
+                ("line-height", kw("normal")),
+            ];
+        }
+    }
+    // Values built from functions (var(), calc()) cannot be split reliably here.
+    if words.iter().any(|t| matches!(t, Token::Function(_))) {
+        return Vec::new();
+    }
+
+    let mut style = kw("normal");
+    let mut weight = kw("normal");
+    let mut size: Option<PropertyValue> = None;
+    let mut line_height = kw("normal");
+    let mut i = 0;
+    while i < words.len() {
+        match words[i] {
+            Token::Ident(k) if size.is_none() => {
+                let low = k.to_ascii_lowercase();
+                match low.as_str() {
+                    "italic" | "oblique" => style = kw(&low),
+                    "bold" | "bolder" | "lighter" => weight = kw(&low),
+                    "xx-small" | "x-small" | "small" | "medium" | "large" | "x-large"
+                    | "xx-large" | "xxx-large" | "smaller" | "larger" => size = Some(kw(&low)),
+                    // normal, small-caps, stretch keywords: no longhand modelled here.
+                    _ => {}
+                }
+            }
+            Token::Number(n) if size.is_none() && (1.0..=1000.0).contains(n) => {
+                weight = PropertyValue::Number(*n);
+            }
+            Token::Number(n) if size.is_none() && *n == 0.0 => {
+                size = Some(PropertyValue::Px(0.0));
+            }
+            Token::Dimension(..) if size.is_none() => {
+                size = token_to_property_value(words[i]);
+            }
+            Token::Slash if size.is_some() => {
+                if let Some(next) = words.get(i + 1) {
+                    match next {
+                        Token::Ident(k) if k.eq_ignore_ascii_case("normal") => {
+                            line_height = kw("normal");
+                        }
+                        Token::Number(n) => line_height = PropertyValue::Number(*n),
+                        other => {
+                            if let Some(v) = token_to_property_value(other) {
+                                line_height = v;
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    // A shorthand without a size is invalid and must be dropped entirely.
+    let Some(size) = size else { return Vec::new() };
+    vec![
+        ("font-style", style),
+        ("font-weight", weight),
+        ("font-size", size),
+        ("line-height", line_height),
+    ]
 }
 
 fn token_to_property_value(tok: &Token) -> Option<PropertyValue> {
@@ -850,6 +1781,7 @@ fn token_to_property_value(tok: &Token) -> Option<PropertyValue> {
         Token::Dimension(val, DimensionUnit::Pt) => Some(PropertyValue::Pt(*val)),
         Token::Dimension(val, DimensionUnit::Vw) => Some(PropertyValue::Vw(*val)),
         Token::Dimension(val, DimensionUnit::Vh) => Some(PropertyValue::Vh(*val)),
+        Token::Dimension(val, DimensionUnit::Fr) => Some(PropertyValue::Keyword(format!("{val}fr"))),
         Token::Number(val) if *val == 0.0 => Some(PropertyValue::Px(0.0)),
         Token::Number(val) => Some(PropertyValue::Number(*val)),
         Token::Hash(hex) => {
@@ -859,6 +1791,8 @@ fn token_to_property_value(tok: &Token) -> Option<PropertyValue> {
         Token::Ident(s) => {
             if s.eq_ignore_ascii_case("auto") {
                 Some(PropertyValue::Auto)
+            } else if s.eq_ignore_ascii_case("currentcolor") || s.eq_ignore_ascii_case("currentColor") {
+                Some(PropertyValue::Keyword("currentcolor".to_string()))
             } else if let Some(color) = parse_named_color(s) {
                 Some(PropertyValue::Color(color))
             } else {
@@ -871,17 +1805,29 @@ fn token_to_property_value(tok: &Token) -> Option<PropertyValue> {
 }
 
 fn is_valid_length_or_auto(val: &PropertyValue) -> bool {
-    matches!(
-        val,
+    match val {
         PropertyValue::Px(_)
-            | PropertyValue::Percent(_)
-            | PropertyValue::Em(_)
-            | PropertyValue::Rem(_)
-            | PropertyValue::Pt(_)
-            | PropertyValue::Vw(_)
-            | PropertyValue::Vh(_)
-            | PropertyValue::Auto
-    )
+        | PropertyValue::Percent(_)
+        | PropertyValue::Em(_)
+        | PropertyValue::Rem(_)
+        | PropertyValue::Pt(_)
+        | PropertyValue::Vw(_)
+        | PropertyValue::Vh(_)
+        | PropertyValue::Calc(_)
+        | PropertyValue::Auto => true,
+        PropertyValue::Keyword(k) => {
+            let low = k.trim().to_ascii_lowercase();
+            matches!(
+                low.as_str(),
+                "fit-content" | "max-content" | "min-content" | "inherit" | "initial" | "unset" | "revert"
+            ) || low.starts_with("var(")
+                || low.starts_with("calc(")
+                || low.starts_with("min(")
+                || low.starts_with("max(")
+                || low.starts_with("clamp(")
+        }
+        _ => false,
+    }
 }
 
 fn is_length_property(prop: &str) -> bool {
@@ -900,20 +1846,318 @@ fn is_length_property(prop: &str) -> bool {
             | "min-width"
             | "max-width"
             | "min-height"
+            | "max-height"
             | "border-width"
             | "border-top-width"
             | "border-right-width"
             | "border-bottom-width"
             | "border-left-width"
             | "border-radius"
+            | "outline-width"
+            | "outline-offset"
+            | "text-indent"
             | "font-size"
             | "gap"
+            | "row-gap"
+            | "column-gap"
+            | "top"
+            | "right"
+            | "bottom"
+            | "left"
     )
 }
 
-fn media_query_matches(tokens: &[Token]) -> bool {
+/// Parses a math function into the simplest value that represents it: a plain length
+/// or number when only one unit remains, otherwise a symbolic [`PropertyValue::Calc`].
+fn math_function_value(fn_name: &str, tokens: &[Token]) -> Option<PropertyValue> {
+    use crate::calc::{CalcNode, CalcTerms};
+    let node = crate::calc::parse_math_function(fn_name, tokens)?;
+    if let CalcNode::Leaf(t) = &node {
+        let only = |v: f32, rest: [f32; 6]| v != 0.0 && rest.iter().all(|r| *r == 0.0);
+        let CalcTerms { px, em, rem, pct, vw, vh, number } = *t;
+        let value = if only(number, [px, em, rem, pct, vw, vh]) {
+            PropertyValue::Number(number)
+        } else if only(em, [px, number, rem, pct, vw, vh]) {
+            PropertyValue::Em(em)
+        } else if only(rem, [px, em, number, pct, vw, vh]) {
+            PropertyValue::Rem(rem)
+        } else if only(pct, [px, em, rem, number, vw, vh]) {
+            PropertyValue::Percent(pct)
+        } else if only(vw, [px, em, rem, pct, number, vh]) {
+            PropertyValue::Vw(vw)
+        } else if only(vh, [px, em, rem, pct, vw, number]) {
+            PropertyValue::Vh(vh)
+        } else if em == 0.0 && rem == 0.0 && pct == 0.0 && vw == 0.0 && vh == 0.0 {
+            PropertyValue::Px(px + number)
+        } else {
+            PropertyValue::Calc(Box::new(node))
+        };
+        return Some(value);
+    }
+    if node.is_number() || node.is_absolute() {
+        let cx = crate::calc::CalcContext {
+            font_size: 16.0,
+            root_font_size: 16.0,
+            viewport_w: 0.0,
+            viewport_h: 0.0,
+            percent_basis: 0.0,
+        };
+        let v = node.eval(&cx);
+        return Some(if node.is_number() { PropertyValue::Number(v) } else { PropertyValue::Px(v) });
+    }
+    Some(PropertyValue::Calc(Box::new(node)))
+}
+
+fn extract_layer_names(header: &[Token]) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut cur = String::new();
+    for tok in header {
+        match tok {
+            Token::Ident(s) => cur.push_str(s),
+            Token::Dot => {
+                if !cur.is_empty() {
+                    cur.push('.');
+                }
+            }
+            Token::Comma => {
+                let trimmed = cur.trim_matches('.').to_string();
+                if !trimmed.is_empty() {
+                    names.push(trimmed);
+                }
+                cur.clear();
+            }
+            _ => {}
+        }
+    }
+    let trimmed = cur.trim_matches('.').to_string();
+    if !trimmed.is_empty() {
+        names.push(trimmed);
+    }
+    names
+}
+
+fn parse_relative_selector_list(tokens: Vec<(Token, bool)>) -> Vec<RelativeSelector> {
+    // Split on top-level commas
+    let mut groups: Vec<Vec<(Token, bool)>> = Vec::new();
+    let mut current: Vec<(Token, bool)> = Vec::new();
+    let mut depth = 0usize;
+    for item in tokens {
+        match &item.0 {
+            Token::OpenParen | Token::Function(_) | Token::OpenBracket => {
+                depth += 1;
+                current.push(item);
+            }
+            Token::CloseParen | Token::CloseBracket => {
+                depth = depth.saturating_sub(1);
+                current.push(item);
+            }
+            Token::Comma if depth == 0 => {
+                if !current.is_empty() {
+                    groups.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(item),
+        }
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+
+    let mut out = Vec::new();
+    for mut grp in groups {
+        let combinator = match grp.first().map(|(t, _)| t) {
+            Some(Token::Greater) => {
+                grp.remove(0);
+                Combinator::Child
+            }
+            Some(Token::Plus) => {
+                grp.remove(0);
+                Combinator::NextSibling
+            }
+            Some(Token::Tilde) => {
+                grp.remove(0);
+                Combinator::SubsequentSibling
+            }
+            _ => Combinator::Descendant,
+        };
+        if let Some(first) = grp.first_mut() {
+            first.1 = false; // strip leading whitespace after combinator
+        }
+        let mut sub = CssParser::new(grp);
+        for sel in sub.parse_selectors() {
+            out.push(RelativeSelector {
+                combinator,
+                selector: sel,
+            });
+        }
+    }
+    out
+}
+
+fn selector_to_ltr(sel: &Selector) -> (Vec<Vec<SimpleSelector>>, Vec<Combinator>) {
+    let mut segs: Vec<Vec<SimpleSelector>> = Vec::with_capacity(sel.ancestors.len() + 1);
+    let mut combs: Vec<Combinator> = Vec::with_capacity(sel.ancestors.len());
+    for anc in sel.ancestors.iter().rev() {
+        segs.push(anc.simple_selectors.clone());
+        combs.push(anc.combinator);
+    }
+    segs.push(sel.simple_selectors.clone());
+    (segs, combs)
+}
+
+fn ltr_to_selector(mut segs: Vec<Vec<SimpleSelector>>, mut combs: Vec<Combinator>) -> Option<Selector> {
+    let subject = segs.pop()?;
+    let mut ancestors = Vec::with_capacity(segs.len());
+    while let Some(seg) = segs.pop() {
+        let comb = combs.pop().unwrap_or(Combinator::Descendant);
+        ancestors.push(SelectorSegment {
+            combinator: comb,
+            simple_selectors: seg,
+        });
+    }
+    Some(Selector::with_ancestors(subject, ancestors))
+}
+
+fn selector_contains_nesting(sel: &Selector) -> bool {
+    sel.simple_selectors
+        .iter()
+        .any(|s| matches!(s, SimpleSelector::Nesting))
+        || sel.ancestors.iter().any(|a| {
+            a.simple_selectors
+                .iter()
+                .any(|s| matches!(s, SimpleSelector::Nesting))
+        })
+}
+
+fn desugar_nested_selectors(parents: &[Selector], children: &[Selector]) -> Vec<Selector> {
+    const MAX_COMBINED: usize = 64;
+    let mut out = Vec::new();
+    for parent in parents {
+        let (p_segs, p_combs) = selector_to_ltr(parent);
+        for child in children {
+            if out.len() >= MAX_COMBINED {
+                return out;
+            }
+            let (c_segs, c_combs) = selector_to_ltr(child);
+            if !selector_contains_nesting(child) {
+                // Implicit descendant nesting: `<parent> <child>`
+                let mut segs = p_segs.clone();
+                let mut combs = p_combs.clone();
+                combs.push(Combinator::Descendant);
+                segs.extend(c_segs);
+                combs.extend(c_combs);
+                if let Some(s) = ltr_to_selector(segs, combs) {
+                    out.push(s);
+                }
+            } else {
+                // Explicit `&` substitution
+                let mut segs: Vec<Vec<SimpleSelector>> = Vec::new();
+                let mut combs: Vec<Combinator> = Vec::new();
+                for (idx, c_seg) in c_segs.into_iter().enumerate() {
+                    if idx > 0 {
+                        combs.push(c_combs[idx - 1]);
+                    }
+                    if c_seg.iter().any(|s| matches!(s, SimpleSelector::Nesting)) {
+                        // Splice parent's ancestor chain before this segment and merge parent's subject into this compound
+                        let p_len = p_segs.len();
+                        if p_len > 1 {
+                            for pi in 0..(p_len - 1) {
+                                segs.push(p_segs[pi].clone());
+                                combs.push(p_combs[pi]);
+                            }
+                        }
+                        let mut merged = p_segs[p_len - 1].clone();
+                        for s in c_seg {
+                            if !matches!(s, SimpleSelector::Nesting) {
+                                merged.push(s);
+                            }
+                        }
+                        segs.push(merged);
+                    } else {
+                        segs.push(c_seg);
+                    }
+                }
+                if let Some(s) = ltr_to_selector(segs, combs) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn media_query_matches(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
+    // Support comma-separated media query lists (OR semantics per CSS Media Queries 4)
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    let mut branches: Vec<&[Token]> = Vec::new();
+    for (idx, tok) in tokens.iter().enumerate() {
+        match tok {
+            Token::OpenParen | Token::Function(_) => depth += 1,
+            Token::CloseParen => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                branches.push(&tokens[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    branches.push(&tokens[start..]);
+    branches
+        .into_iter()
+        .any(|b| media_query_single_matches(b, vp_w, vp_h))
+}
+
+fn media_query_single_matches(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
+    let mut negated = false;
+    let mut i = 0;
+    if let Some(Token::Ident(first)) = tokens.first() {
+        if first.eq_ignore_ascii_case("not") {
+            negated = true;
+            i = 1;
+        } else if first.eq_ignore_ascii_case("only") {
+            i = 1;
+        }
+    }
+    let raw_match = eval_media_conditions(&tokens[i..], vp_w, vp_h);
+    if negated { !raw_match } else { raw_match }
+}
+
+fn eval_media_conditions(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
     let mut i = 0;
     while i < tokens.len() {
+        // Level 4 range syntax with leading dimension: e.g. (768px <= width), (480px >= height)
+        if let Some(lhs_px) = media_length_px(tokens.get(i)) {
+            let op_is_lt = tokens.get(i + 1) == Some(&Token::Less);
+            let op_is_gt = tokens.get(i + 1) == Some(&Token::Greater);
+            if op_is_lt || op_is_gt {
+                let has_eq = tokens.get(i + 2) == Some(&Token::Equals);
+                let name_idx = if has_eq { i + 3 } else { i + 2 };
+                if let Some(Token::Ident(n)) = tokens.get(name_idx) {
+                    let dim_val = if n.eq_ignore_ascii_case("width") {
+                        Some(vp_w)
+                    } else if n.eq_ignore_ascii_case("height") {
+                        Some(vp_h)
+                    } else {
+                        None
+                    };
+                    if let Some(vp) = dim_val {
+                        let ok = match (op_is_lt, has_eq) {
+                            (true, true) => lhs_px <= vp,
+                            (true, false) => lhs_px < vp,
+                            (false, true) => lhs_px >= vp,
+                            (false, false) => lhs_px > vp,
+                        };
+                        if !ok {
+                            return false;
+                        }
+                        i = name_idx + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
         if let Token::Ident(name) = &tokens[i] {
             let lower = name.to_ascii_lowercase();
             if lower == "print" || lower == "speech" {
@@ -925,19 +2169,67 @@ fn media_query_matches(tokens: &[Token]) -> bool {
             {
                 return false;
             }
+            if lower == "orientation"
+                && tokens.get(i + 1) == Some(&Token::Colon)
+                && let Some(Token::Ident(v)) = tokens.get(i + 2)
+            {
+                if v.eq_ignore_ascii_case("portrait") && vp_h < vp_w {
+                    return false;
+                }
+                if v.eq_ignore_ascii_case("landscape") && vp_w <= vp_h {
+                    return false;
+                }
+            }
             if lower == "min-width"
                 && tokens.get(i + 1) == Some(&Token::Colon)
                 && let Some(px) = media_length_px(tokens.get(i + 2))
-                && DEFAULT_MEDIA_VIEWPORT_WIDTH < px
+                && vp_w < px
             {
                 return false;
             }
             if lower == "max-width"
                 && tokens.get(i + 1) == Some(&Token::Colon)
                 && let Some(px) = media_length_px(tokens.get(i + 2))
-                && DEFAULT_MEDIA_VIEWPORT_WIDTH > px
+                && vp_w > px
             {
                 return false;
+            }
+            if lower == "min-height"
+                && tokens.get(i + 1) == Some(&Token::Colon)
+                && let Some(px) = media_length_px(tokens.get(i + 2))
+                && vp_h < px
+            {
+                return false;
+            }
+            if lower == "max-height"
+                && tokens.get(i + 1) == Some(&Token::Colon)
+                && let Some(px) = media_length_px(tokens.get(i + 2))
+                && vp_h > px
+            {
+                return false;
+            }
+            // Level 4 range syntax: (width >= 48rem), (height <= 600px)
+            if lower == "width" || lower == "height" {
+                let vp = if lower == "width" { vp_w } else { vp_h };
+                let op_is_gt = tokens.get(i + 1) == Some(&Token::Greater);
+                let op_is_lt = tokens.get(i + 1) == Some(&Token::Less);
+                if op_is_gt || op_is_lt {
+                    let has_eq = tokens.get(i + 2) == Some(&Token::Equals);
+                    let val_idx = if has_eq { i + 3 } else { i + 2 };
+                    if let Some(rhs_px) = media_length_px(tokens.get(val_idx)) {
+                        let ok = match (op_is_gt, has_eq) {
+                            (true, true) => vp >= rhs_px,
+                            (true, false) => vp > rhs_px,
+                            (false, true) => vp <= rhs_px,
+                            (false, false) => vp < rhs_px,
+                        };
+                        if !ok {
+                            return false;
+                        }
+                        i = val_idx + 1;
+                        continue;
+                    }
+                }
             }
         }
         i += 1;
@@ -953,46 +2245,600 @@ fn media_length_px(tok: Option<&Token>) -> Option<f32> {
     }
 }
 
+/// Full CSS Color Level 4 named-colour table (`&str` -> RGB).
+const NAMED_COLORS: &[(&str, [u8; 3])] = &[
+    ("aliceblue", [240, 248, 255]),
+    ("antiquewhite", [250, 235, 215]),
+    ("aqua", [0, 255, 255]),
+    ("aquamarine", [127, 255, 212]),
+    ("azure", [240, 255, 255]),
+    ("beige", [245, 245, 220]),
+    ("bisque", [255, 228, 196]),
+    ("black", [0, 0, 0]),
+    ("blanchedalmond", [255, 235, 205]),
+    ("blue", [0, 0, 255]),
+    ("blueviolet", [138, 43, 226]),
+    ("brown", [165, 42, 42]),
+    ("burlywood", [222, 184, 135]),
+    ("cadetblue", [95, 158, 160]),
+    ("chartreuse", [127, 255, 0]),
+    ("chocolate", [210, 105, 30]),
+    ("coral", [255, 127, 80]),
+    ("cornflowerblue", [100, 149, 237]),
+    ("cornsilk", [255, 248, 220]),
+    ("crimson", [220, 20, 60]),
+    ("cyan", [0, 255, 255]),
+    ("darkblue", [0, 0, 139]),
+    ("darkcyan", [0, 139, 139]),
+    ("darkgoldenrod", [184, 134, 11]),
+    ("darkgray", [169, 169, 169]),
+    ("darkgreen", [0, 100, 0]),
+    ("darkgrey", [169, 169, 169]),
+    ("darkkhaki", [189, 183, 107]),
+    ("darkmagenta", [139, 0, 139]),
+    ("darkolivegreen", [85, 107, 47]),
+    ("darkorange", [255, 140, 0]),
+    ("darkorchid", [153, 50, 204]),
+    ("darkred", [139, 0, 0]),
+    ("darksalmon", [233, 150, 122]),
+    ("darkseagreen", [143, 188, 143]),
+    ("darkslateblue", [72, 61, 139]),
+    ("darkslategray", [47, 79, 79]),
+    ("darkslategrey", [47, 79, 79]),
+    ("darkturquoise", [0, 206, 209]),
+    ("darkviolet", [148, 0, 211]),
+    ("deeppink", [255, 20, 147]),
+    ("deepskyblue", [0, 191, 255]),
+    ("dimgray", [105, 105, 105]),
+    ("dimgrey", [105, 105, 105]),
+    ("dodgerblue", [30, 144, 255]),
+    ("firebrick", [178, 34, 34]),
+    ("floralwhite", [255, 250, 240]),
+    ("forestgreen", [34, 139, 34]),
+    ("fuchsia", [255, 0, 255]),
+    ("gainsboro", [220, 220, 220]),
+    ("ghostwhite", [248, 248, 255]),
+    ("gold", [255, 215, 0]),
+    ("goldenrod", [218, 165, 32]),
+    ("gray", [128, 128, 128]),
+    ("green", [0, 128, 0]),
+    ("greenyellow", [173, 255, 47]),
+    ("grey", [128, 128, 128]),
+    ("honeydew", [240, 255, 240]),
+    ("hotpink", [255, 105, 180]),
+    ("indianred", [205, 92, 92]),
+    ("indigo", [75, 0, 130]),
+    ("ivory", [255, 255, 240]),
+    ("khaki", [240, 230, 140]),
+    ("lavender", [230, 230, 250]),
+    ("lavenderblush", [255, 240, 245]),
+    ("lawngreen", [124, 252, 0]),
+    ("lemonchiffon", [255, 250, 205]),
+    ("lightblue", [173, 216, 230]),
+    ("lightcoral", [240, 128, 128]),
+    ("lightcyan", [224, 255, 255]),
+    ("lightgoldenrodyellow", [250, 250, 210]),
+    ("lightgray", [211, 211, 211]),
+    ("lightgreen", [144, 238, 144]),
+    ("lightgrey", [211, 211, 211]),
+    ("lightpink", [255, 182, 193]),
+    ("lightsalmon", [255, 160, 122]),
+    ("lightseagreen", [32, 178, 170]),
+    ("lightskyblue", [135, 206, 250]),
+    ("lightslategray", [119, 136, 153]),
+    ("lightslategrey", [119, 136, 153]),
+    ("lightsteelblue", [176, 196, 222]),
+    ("lightyellow", [255, 255, 224]),
+    ("lime", [0, 255, 0]),
+    ("limegreen", [50, 205, 50]),
+    ("linen", [250, 240, 230]),
+    ("magenta", [255, 0, 255]),
+    ("maroon", [128, 0, 0]),
+    ("mediumaquamarine", [102, 205, 170]),
+    ("mediumblue", [0, 0, 205]),
+    ("mediumorchid", [186, 85, 211]),
+    ("mediumpurple", [147, 112, 219]),
+    ("mediumseagreen", [60, 179, 113]),
+    ("mediumslateblue", [123, 104, 238]),
+    ("mediumspringgreen", [0, 250, 154]),
+    ("mediumturquoise", [72, 209, 204]),
+    ("mediumvioletred", [199, 21, 133]),
+    ("midnightblue", [25, 25, 112]),
+    ("mintcream", [245, 255, 250]),
+    ("mistyrose", [255, 228, 225]),
+    ("moccasin", [255, 228, 181]),
+    ("navajowhite", [255, 222, 173]),
+    ("navy", [0, 0, 128]),
+    ("oldlace", [253, 245, 230]),
+    ("olive", [128, 128, 0]),
+    ("olivedrab", [107, 142, 35]),
+    ("orange", [255, 165, 0]),
+    ("orangered", [255, 69, 0]),
+    ("orchid", [218, 112, 214]),
+    ("palegoldenrod", [238, 232, 170]),
+    ("palegreen", [152, 251, 152]),
+    ("paleturquoise", [175, 238, 238]),
+    ("palevioletred", [219, 112, 147]),
+    ("papayawhip", [255, 239, 213]),
+    ("peachpuff", [255, 218, 185]),
+    ("peru", [205, 133, 63]),
+    ("pink", [255, 192, 203]),
+    ("plum", [221, 160, 221]),
+    ("powderblue", [176, 224, 230]),
+    ("purple", [128, 0, 128]),
+    ("rebeccapurple", [102, 51, 153]),
+    ("red", [255, 0, 0]),
+    ("rosybrown", [188, 143, 143]),
+    ("royalblue", [65, 105, 225]),
+    ("saddlebrown", [139, 69, 19]),
+    ("salmon", [250, 128, 114]),
+    ("sandybrown", [244, 164, 96]),
+    ("seagreen", [46, 139, 87]),
+    ("seashell", [255, 245, 238]),
+    ("sienna", [160, 82, 45]),
+    ("silver", [192, 192, 192]),
+    ("skyblue", [135, 206, 235]),
+    ("slateblue", [106, 90, 205]),
+    ("slategray", [112, 128, 144]),
+    ("slategrey", [112, 128, 144]),
+    ("snow", [255, 250, 250]),
+    ("springgreen", [0, 255, 127]),
+    ("steelblue", [70, 130, 180]),
+    ("tan", [210, 180, 140]),
+    ("teal", [0, 128, 128]),
+    ("thistle", [216, 191, 216]),
+    ("tomato", [255, 99, 71]),
+    ("turquoise", [64, 224, 208]),
+    ("violet", [238, 130, 238]),
+    ("wheat", [245, 222, 179]),
+    ("white", [255, 255, 255]),
+    ("whitesmoke", [245, 245, 245]),
+    ("yellow", [255, 255, 0]),
+    ("yellowgreen", [154, 205, 50]),
+];
+
 fn parse_named_color(name: &str) -> Option<Rgba> {
-    match name.to_ascii_lowercase().as_str() {
-        "black" => Some(Rgba::new(0, 0, 0, 255)),
-        "white" => Some(Rgba::new(255, 255, 255, 255)),
-        "red" => Some(Rgba::new(255, 0, 0, 255)),
-        "green" => Some(Rgba::new(0, 128, 0, 255)),
-        "lime" => Some(Rgba::new(0, 255, 0, 255)),
-        "blue" => Some(Rgba::new(0, 0, 255, 255)),
-        "yellow" => Some(Rgba::new(255, 255, 0, 255)),
-        "cyan" | "aqua" => Some(Rgba::new(0, 255, 255, 255)),
-        "magenta" | "fuchsia" => Some(Rgba::new(255, 0, 255, 255)),
-        "gray" | "grey" => Some(Rgba::new(128, 128, 128, 255)),
-        "darkgray" | "darkgrey" => Some(Rgba::new(169, 169, 169, 255)),
-        "lightgray" | "lightgrey" => Some(Rgba::new(211, 211, 211, 255)),
-        "silver" => Some(Rgba::new(192, 192, 192, 255)),
-        "dimgray" | "dimgrey" => Some(Rgba::new(105, 105, 105, 255)),
-        "maroon" => Some(Rgba::new(128, 0, 0, 255)),
-        "navy" => Some(Rgba::new(0, 0, 128, 255)),
-        "olive" => Some(Rgba::new(128, 128, 0, 255)),
-        "purple" => Some(Rgba::new(128, 0, 128, 255)),
-        "teal" => Some(Rgba::new(0, 128, 128, 255)),
-        "orange" => Some(Rgba::new(255, 165, 0, 255)),
-        "orangered" => Some(Rgba::new(255, 69, 0, 255)),
-        "pink" => Some(Rgba::new(255, 192, 203, 255)),
-        "brown" => Some(Rgba::new(165, 42, 42, 255)),
-        "gold" => Some(Rgba::new(255, 215, 0, 255)),
-        "indigo" => Some(Rgba::new(75, 0, 130, 255)),
-        "violet" => Some(Rgba::new(238, 130, 238, 255)),
-        "crimson" => Some(Rgba::new(220, 20, 60, 255)),
-        "coral" => Some(Rgba::new(255, 127, 80, 255)),
-        "tomato" => Some(Rgba::new(255, 99, 71, 255)),
-        "whitesmoke" => Some(Rgba::new(245, 245, 245, 255)),
-        "aliceblue" => Some(Rgba::new(240, 248, 255, 255)),
-        "beige" => Some(Rgba::new(245, 245, 220, 255)),
-        "ivory" => Some(Rgba::new(255, 255, 240, 255)),
-        "darkblue" => Some(Rgba::new(0, 0, 139, 255)),
-        "darkgreen" => Some(Rgba::new(0, 100, 0, 255)),
-        "darkred" => Some(Rgba::new(139, 0, 0, 255)),
-        "rebeccapurple" => Some(Rgba::new(102, 51, 153, 255)),
-        "transparent" => Some(Rgba::new(0, 0, 0, 0)),
+    let lower = name.to_ascii_lowercase();
+    if lower == "transparent" {
+        return Some(Rgba::new(0, 0, 0, 0));
+    }
+    NAMED_COLORS
+        .iter()
+        .find(|(n, _)| *n == lower)
+        .map(|(_, [r, g, b])| Rgba::new(*r, *g, *b, 255))
+}
+
+fn srgb_encode(v: f64) -> f64 {
+    if v <= 0.003_130_8 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn linear_rgb_to_rgba(r: f64, g: f64, b: f64, a: f32) -> Rgba {
+    let ch = |v: f64| (srgb_encode(v.clamp(0.0, 1.0)) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Rgba::new(
+        ch(r),
+        ch(g),
+        ch(b),
+        (a * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn hsl_to_rgba(h: f32, s: f32, l: f32, a: f32) -> Rgba {
+    let h = (h.rem_euclid(360.0)) / 360.0;
+    let s = s.clamp(0.0, 1.0) as f64;
+    let l = l.clamp(0.0, 1.0) as f64;
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let hue = |mut t: f64| -> f64 {
+        t = t.rem_euclid(1.0);
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 1.0 / 2.0 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    linear_rgb_to_rgba(
+        srgb_decode(hue(h as f64 + 1.0 / 3.0)),
+        srgb_decode(hue(h as f64)),
+        srgb_decode(hue(h as f64 - 1.0 / 3.0)),
+        a,
+    )
+}
+
+fn srgb_decode(v: f64) -> f64 {
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn hue_to_rgb_components(h: f32, c: f32, x: f32) -> (f32, f32, f32) {
+    let h = (h.rem_euclid(360.0)) / 60.0;
+    if h < 1.0 {
+        (c, x, 0.0)
+    } else if h < 2.0 {
+        (x, c, 0.0)
+    } else if h < 3.0 {
+        (0.0, c, x)
+    } else if h < 4.0 {
+        (0.0, x, c)
+    } else if h < 5.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    }
+}
+
+fn hwb_to_rgba(h: f32, w: f32, b: f32, a: f32) -> Rgba {
+    let mut w = w.clamp(0.0, 1.0);
+    let mut bl = b.clamp(0.0, 1.0);
+    if w + bl >= 1.0 {
+        let gray = w / (w + bl);
+        return linear_rgb_to_rgba(
+            srgb_decode(gray as f64),
+            srgb_decode(gray as f64),
+            srgb_decode(gray as f64),
+            a,
+        );
+    }
+    if w + bl > 0.0 {
+        let sum = w + bl;
+        w /= sum;
+        bl /= sum;
+    }
+    let c = 1.0 - w - bl;
+    let x = c * (1.0 - ((h.rem_euclid(360.0) / 60.0) % 2.0 - 1.0).abs());
+    let (r, g, b2) = hue_to_rgb_components(h, c, x);
+    linear_rgb_to_rgba(
+        srgb_decode((r + w) as f64),
+        srgb_decode((g + w) as f64),
+        srgb_decode((b2 + w) as f64),
+        a,
+    )
+}
+
+fn oklab_to_rgba(l: f32, a_: f32, b_: f32, alpha: f32) -> Rgba {
+    let l = l as f64;
+    let a = a_ as f64;
+    let b = b_ as f64;
+    let l_ = l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
+    let m_ = l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
+    let s_ = l - 0.089_484_177_5 * a - 1.291_485_548 * b;
+    let l3 = l_ * l_ * l_;
+    let m3 = m_ * m_ * m_;
+    let s3 = s_ * s_ * s_;
+    linear_rgb_to_rgba(
+        4.076_741_662_1 * l3 - 3.307_711_591_3 * m3 + 0.230_969_929_2 * s3,
+        -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3,
+        -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701 * s3,
+        alpha,
+    )
+}
+
+fn lab_to_rgba(l: f32, a_: f32, b_: f32, alpha: f32) -> Rgba {
+    let fy = (l as f64 + 16.0) / 116.0;
+    let fx = fy + a_ as f64 / 500.0;
+    let fz = fy - b_ as f64 / 200.0;
+    let finv = |t: f64| {
+        if t > 6.0 / 29.0 {
+            t * t * t
+        } else {
+            3.0 * (6.0 / 29.0) * (6.0 / 29.0) * (t - 4.0 / 29.0)
+        }
+    };
+    // D50 white point, then D50 -> D65 adaptation matrix.
+    let x50 = 0.964_22 * finv(fx);
+    let y50 = 1.0 * finv(fy);
+    let z50 = 0.825_21 * finv(fz);
+    let x = 0.955_473_9 * x50 - 0.023_098_5 * y50 + 0.063_259 * z50;
+    let y = -0.028_369_4 * x50 + 1.009_941_9 * y50 + 0.021_041 * z50;
+    let z = 0.012_314_1 * x50 - 0.020_507_7 * y50 + 1.330_365_1 * z50;
+    linear_rgb_to_rgba(
+        3.240_454_2 * x - 1.537_138_5 * y - 0.498_531_4 * z,
+        -0.969_266 * x + 1.876_010_8 * y + 0.041_556 * z,
+        0.055_643_4 * x - 0.204_025_9 * y + 1.057_225_2 * z,
+        alpha,
+    )
+}
+
+fn numeric_component(tok: &Token) -> Option<f32> {
+    match tok {
+        Token::Number(v) => Some(*v),
+        Token::Dimension(v, DimensionUnit::Percent) => Some(*v / 100.0),
+        Token::Ident(s) if s.eq_ignore_ascii_case("none") => Some(0.0),
         _ => None,
+    }
+}
+
+fn raw_component(tok: &Token) -> Option<f32> {
+    match tok {
+        Token::Number(v) => Some(*v),
+        Token::Dimension(v, _) => Some(*v),
+        _ => None,
+    }
+}
+
+/// Parses `rgb() hsl() hwb() lab() lch() oklab() oklch() color()` colour functions.
+fn parse_color_function(name: &str, inner: &[Token]) -> Option<Rgba> {
+    let lower = name.to_ascii_lowercase();
+    // Components may be comma separated (legacy) or space separated (modern), with an
+    // optional `/ alpha` after either form.
+    let mut components: Vec<&Token> = Vec::new();
+    let mut alpha_component: Option<&Token> = None;
+    let mut in_alpha = false;
+    for tok in inner {
+        match tok {
+            Token::Comma => {}
+            Token::Slash => in_alpha = true,
+            other => {
+                if in_alpha {
+                    if alpha_component.is_none() {
+                        alpha_component = Some(other);
+                    }
+                } else {
+                    components.push(other);
+                }
+            }
+        }
+    }
+    let component = |i: usize| components.get(i).copied();
+    let alpha = alpha_component
+        .and_then(numeric_component)
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
+    let num = |i: usize| component(i).and_then(numeric_component);
+    let raw = |i: usize| component(i).and_then(raw_component);
+
+    let to_byte = |v: f32| -> u8 { (v * 255.0).round().clamp(0.0, 255.0) as u8 };
+
+    match lower.as_str() {
+        "rgb" | "rgba" => {
+            let rgb_chan = |i: usize| -> Option<f32> {
+                match component(i)? {
+                    Token::Dimension(v, DimensionUnit::Percent) => Some((*v / 100.0).clamp(0.0, 1.0)),
+                    Token::Number(v) => Some((*v / 255.0).clamp(0.0, 1.0)),
+                    Token::Ident(s) if s.eq_ignore_ascii_case("none") => Some(0.0),
+                    _ => None,
+                }
+            };
+            let r = rgb_chan(0)?;
+            let g = rgb_chan(1)?;
+            let b = rgb_chan(2)?;
+            let effective_alpha = alpha_component
+                .or_else(|| component(3))
+                .and_then(numeric_component)
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0);
+            Some(Rgba::new(
+                to_byte(r),
+                to_byte(g),
+                to_byte(b),
+                to_byte(effective_alpha),
+            ))
+        }
+        "hsl" | "hsla" => {
+            let h = raw(0)?;
+            let s = num(1)?;
+            let l = num(2)?;
+            Some(hsl_to_rgba(h, s, l, alpha))
+        }
+        "hwb" => {
+            let h = raw(0)?;
+            let w = num(1)?;
+            let b = num(2)?;
+            Some(hwb_to_rgba(h, w, b, alpha))
+        }
+        "oklab" => {
+            let l = num(0)?;
+            let a = num(1)?;
+            let b = num(2)?;
+            Some(oklab_to_rgba(l.clamp(0.0, 1.0), a, b, alpha))
+        }
+        "oklch" => {
+            let l = num(0)?;
+            let c = num(1)?;
+            let h = raw(2)?;
+            let rad = h.to_radians();
+            Some(oklab_to_rgba(l.clamp(0.0, 1.0), c * rad.cos(), c * rad.sin(), alpha))
+        }
+        "lab" => {
+            let l = raw(0)?;
+            let a = num(1)?;
+            let b = num(2)?;
+            Some(lab_to_rgba(l, a, b, alpha))
+        }
+        "lch" => {
+            let l = raw(0)?;
+            let c = num(1)?;
+            let h = raw(2)?;
+            let rad = h.to_radians();
+            Some(lab_to_rgba(l, c * rad.cos(), c * rad.sin(), alpha))
+        }
+        "color" => component(0)
+            .and_then(|t| match t {
+                Token::Ident(space) => Some(space.to_ascii_lowercase()),
+                _ => None,
+            })
+            .map(|_| {
+                Rgba::new(
+                    to_byte(num(1).unwrap_or(0.0).clamp(0.0, 1.0)),
+                    to_byte(num(2).unwrap_or(0.0).clamp(0.0, 1.0)),
+                    to_byte(num(3).unwrap_or(0.0).clamp(0.0, 1.0)),
+                    to_byte(alpha),
+                )
+            }),
+        _ => None,
+    }
+}
+
+/// Parses `linear-gradient()` / `radial-gradient()` (and `repeating-*` aliases) into a gradient.
+fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gradient> {
+    let lower = name.to_ascii_lowercase();
+    let kind = if lower.contains("radial") {
+        crate::ast::GradientKind::Radial
+    } else if lower.contains("linear") {
+        crate::ast::GradientKind::Linear
+    } else {
+        return None;
+    };
+
+    let mut parts: Vec<Vec<&Token>> = vec![Vec::new()];
+    for tok in inner {
+        match tok {
+            Token::Comma => parts.push(Vec::new()),
+            other => parts.last_mut()?.push(other),
+        }
+    }
+    if parts.len() < 2 {
+        return None;
+    }
+
+    // Direction / shape part is optional; a first part without colours is a direction.
+    let mut angle = 180.0f32; // default: top-to-bottom
+    let mut start = 0usize;
+    let has_color = |part: &Vec<&Token>| {
+        part.iter().any(|t| match t {
+            Token::Hash(_) => true,
+            Token::Ident(s) => parse_named_color(s).is_some() || s.eq_ignore_ascii_case("currentcolor"),
+            Token::Function(_) => true,
+            _ => false,
+        })
+    };
+    if !has_color(&parts[0]) {
+        let mut side = String::new();
+        for tok in &parts[0] {
+            match tok {
+                Token::Number(v) => angle = *v,
+                Token::Ident(word) => side.push_str(&word.to_ascii_lowercase()),
+                _ => {}
+            }
+        }
+        if side.contains("to") {
+            angle = match side.as_str() {
+                s if s.contains("left") && s.contains("top") => 315.0,
+                s if s.contains("right") && s.contains("top") => 45.0,
+                s if s.contains("left") && s.contains("bottom") => 225.0,
+                s if s.contains("right") && s.contains("bottom") => 135.0,
+                s if s.contains("left") => 270.0,
+                s if s.contains("right") => 90.0,
+                s if s.contains("top") => 0.0,
+                _ => 180.0,
+            };
+        }
+        start = 1;
+    }
+
+    let mut stops: Vec<crate::ast::GradientStop> = Vec::new();
+    let mut fallback = Rgba::new(0, 0, 0, 0);
+    for part in parts.iter().skip(start) {
+        let mut color: Option<Rgba> = None;
+        let mut position: Option<f32> = None;
+        for tok in part {
+            match tok {
+                Token::Hash(hex) => {
+                    color = Rgba::from_hex(&format!("#{hex}")).ok().or(color);
+                }
+                Token::Ident(word) => {
+                    if let Some(c) = parse_named_color(word) {
+                        color = Some(c);
+                    }
+                }
+                Token::Function(fname) => {
+                    if let Some(c) = parse_color_function(fname, &[]) {
+                        color = Some(c);
+                    }
+                }
+                Token::Dimension(v, DimensionUnit::Percent) => position = Some(*v / 100.0),
+                Token::Number(v) if color.is_some() => position = Some(*v),
+                _ => {}
+            }
+        }
+        if let Some(c) = color {
+            if stops.is_empty() {
+                fallback = c;
+            }
+            stops.push(crate::ast::GradientStop {
+                color: c,
+                position: position.unwrap_or(if stops.is_empty() { 0.0 } else { 1.0 }),
+            });
+        }
+    }
+    if stops.len() < 2 {
+        return None;
+    }
+    let last = stops.len() - 1;
+    for (i, stop) in stops.iter_mut().enumerate() {
+        stop.position = stop.position.clamp(0.0, 1.0);
+        if i == 0 && stop.position > 0.0 || i == last && stop.position < 1.0 {
+            stop.position = if i == 0 { 0.0 } else { 1.0 };
+        }
+    }
+    Some(crate::ast::Gradient {
+        kind,
+        angle_deg: angle,
+        stops,
+        fallback,
+    })
+}
+
+fn extract_font_face(decls: &[Declaration]) -> Option<FontFaceRule> {
+    let mut family = String::new();
+    let mut weight = 400u16;
+    let mut italic = false;
+    let mut src_urls = Vec::new();
+    for d in decls {
+        match d.name.as_str() {
+            "font-family" => match &d.value {
+                PropertyValue::FontFamily(list) => {
+                    if let Some(f) = list.first() {
+                        family = f.trim_matches(['"', '\'']).to_string();
+                    }
+                }
+                PropertyValue::Keyword(k) => {
+                    family = k.trim_matches(['"', '\'']).to_string();
+                }
+                _ => {}
+            },
+            "font-weight" => match &d.value {
+                PropertyValue::Number(n) if n.is_finite() => weight = n.clamp(100.0, 900.0) as u16,
+                PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("bold") => weight = 700,
+                _ => {}
+            },
+            "font-style" => {
+                if let PropertyValue::Keyword(k) = &d.value {
+                    italic = k.eq_ignore_ascii_case("italic") || k.eq_ignore_ascii_case("oblique");
+                }
+            }
+            "src" => match &d.value {
+                PropertyValue::ImageUrl(u) => src_urls.push(u.clone()),
+                PropertyValue::Keyword(k) => {
+                    for part in k.split('|') {
+                        if !part.trim().is_empty() {
+                            src_urls.push(part.trim().to_string());
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if family.is_empty() || src_urls.is_empty() {
+        None
+    } else {
+        Some(FontFaceRule {
+            family,
+            weight,
+            italic,
+            src_urls,
+        })
     }
 }

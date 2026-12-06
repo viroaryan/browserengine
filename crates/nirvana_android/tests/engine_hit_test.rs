@@ -4,7 +4,7 @@ use nirvana_engine::engine::NirvanaEngine;
 fn test_engine_hit_test_detects_anchor_link_and_href() {
     let mut engine = NirvanaEngine::new(400, 300);
     let html = r#"<div style="padding: 20px;"><a href="https://nirvanabrowser.org" style="width: 100px; height: 30px;">Open Nirvana</a></div>"#;
-    engine.load_html(html, None);
+    engine.load_html(html, Some("body { margin: 0; }"));
     engine.render();
 
     // Tap inside the link at (x: 25, y: 25)
@@ -20,7 +20,7 @@ fn test_engine_hit_test_with_scroll_offset() {
     let mut engine = NirvanaEngine::new(400, 300);
     // Spacer of 200px, followed by link, followed by 500px spacer so document is scrollable
     let html = r#"<div><div style="height: 200px;"></div><a href="https://example.com">Scrolled Link</a><div style="height: 500px;"></div></div>"#;
-    engine.load_html(html, None);
+    engine.load_html(html, Some("body { margin: 0; }"));
     engine.render();
 
     // Before scroll, link is around y = 200..218. Tapping at screen y = 10 hits the spacer div.

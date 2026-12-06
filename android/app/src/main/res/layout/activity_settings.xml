@@ -29,15 +29,18 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:layout_marginStart="6dp"
-            android:fontFamily="serif"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="-0.01"
             android:text="Settings"
             android:textColor="@color/text_primary"
-            android:textSize="21sp" />
+            android:textSize="20sp"
+            android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Nirvana Engine"
+            android:fontFamily="sans-serif-medium"
+            android:text="Nirvana"
             android:textColor="@color/primary"
             android:textSize="12sp"
             android:textStyle="bold" />
@@ -283,7 +286,7 @@
                             android:id="@+id/tvCurrentTheme"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Warm Paper"
+                            android:text="Follow System"
                             android:textColor="@color/text_secondary"
                             android:textSize="12.5sp" />
                     </LinearLayout>

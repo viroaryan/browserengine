@@ -5,7 +5,8 @@ fn test_engine_scroll_clamping_and_bounds() {
     let mut engine = NirvanaEngine::new(400, 300);
     // Tall document of 1000px height
     let html = r#"<div style="height: 1000px; width: 400px; background-color: #ff0000;"></div>"#;
-    engine.load_html(html, None);
+    // Pin the UA body margin so the document height is exactly the 1000px spacer.
+    engine.load_html(html, Some("body { margin: 0; }"));
     engine.render();
 
     assert_eq!(engine.scroll_offset(), (0.0, 0.0));

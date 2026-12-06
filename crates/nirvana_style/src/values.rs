@@ -1,6 +1,110 @@
 //! Computed style value representations.
 
 use nirvana_core::color::Rgba;
+use nirvana_css::ast::Gradient;
+use nirvana_font::ResolvedFont;
+
+/// White-space collapsing / wrapping mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WhiteSpace {
+    /// Collapse runs of whitespace and wrap lines.
+    #[default]
+    Normal,
+    /// Collapse whitespace but never wrap.
+    Nowrap,
+    /// Preserve whitespace and newlines, no wrapping.
+    Pre,
+    /// Preserve whitespace and newlines, wrap when needed.
+    PreWrap,
+    /// Collapse whitespace, preserve newlines, wrap when needed.
+    PreLine,
+}
+
+impl WhiteSpace {
+    /// True when source newlines are preserved as forced breaks.
+    pub fn preserves_newlines(self) -> bool {
+        matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine)
+    }
+
+    /// True when whitespace inside a line is preserved verbatim.
+    pub fn preserves_spaces(self) -> bool {
+        matches!(self, WhiteSpace::Pre | WhiteSpace::PreWrap)
+    }
+
+    /// True when lines may wrap at soft break opportunities.
+    pub fn wraps(self) -> bool {
+        !matches!(self, WhiteSpace::Nowrap | WhiteSpace::Pre)
+    }
+}
+
+/// Resolved `content` value for a generated box.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ContentKind {
+    /// No content.
+    #[default]
+    None,
+    /// Literal text.
+    Text(String),
+    /// Value of the named attribute on the originating element.
+    Attr(String),
+}
+
+impl ContentKind {
+    /// Resolves the content to a concrete string against the originating element.
+    pub fn resolve(
+        &self,
+        dom: &nirvana_dom::DomTree,
+        origin: nirvana_core::arena::Id<nirvana_dom::node::Node>,
+    ) -> Option<String> {
+        match self {
+            ContentKind::None => None,
+            ContentKind::Text(t) if t.is_empty() => None,
+            ContentKind::Text(t) => Some(t.clone()),
+            ContentKind::Attr(name) => dom.get_attribute(origin, name).map(|s| s.to_string()),
+        }
+    }
+}
+
+/// Text case transformation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextTransform {
+    /// Leave text as authored.
+    #[default]
+    None,
+    /// Force upper case.
+    Uppercase,
+    /// Force lower case.
+    Lowercase,
+    /// Upper-case the first letter of every word.
+    Capitalize,
+}
+
+impl TextTransform {
+    /// Applies the transform to a text slice.
+    pub fn apply(self, text: &str) -> String {
+        match self {
+            TextTransform::None => text.to_string(),
+            TextTransform::Uppercase => text.to_uppercase(),
+            TextTransform::Lowercase => text.to_lowercase(),
+            TextTransform::Capitalize => {
+                let mut out = String::with_capacity(text.len());
+                let mut at_word_start = true;
+                for c in text.chars() {
+                    if c.is_whitespace() {
+                        at_word_start = true;
+                        out.push(c);
+                    } else if at_word_start {
+                        out.extend(c.to_uppercase());
+                        at_word_start = false;
+                    } else {
+                        out.push(c);
+                    }
+                }
+                out
+            }
+        }
+    }
+}
 
 /// Display layout mode for an element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -10,12 +114,120 @@ pub enum Display {
     Block,
     InlineBlock,
     Flex,
+    InlineFlex,
+    Grid,
+    InlineGrid,
     Table,
     TableRowGroup,
     TableRow,
     TableCell,
     ListItem,
     None,
+}
+
+impl Display {
+    /// True when this element establishes a CSS Grid formatting context.
+    pub fn is_grid(self) -> bool {
+        matches!(self, Display::Grid | Display::InlineGrid)
+    }
+
+    /// True when this element establishes a CSS Flex formatting context.
+    pub fn is_flex(self) -> bool {
+        matches!(self, Display::Flex | Display::InlineFlex)
+    }
+}
+
+/// CSS `float` positioning mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FloatMode {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+/// CSS `clear` float-clearance mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClearMode {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
+/// CSS `vertical-align` mode for inline / table-cell alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum VerticalAlign {
+    #[default]
+    Baseline,
+    Top,
+    Middle,
+    Bottom,
+    TextTop,
+    TextBottom,
+    Sub,
+    Super,
+    Px(f32),
+}
+
+/// CSS `text-overflow` handling mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextOverflow {
+    #[default]
+    Clip,
+    Ellipsis,
+}
+
+/// CSS `overflow-wrap` / `word-wrap` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverflowWrap {
+    #[default]
+    Normal,
+    BreakWord,
+    Anywhere,
+}
+
+/// CSS `word-break` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WordBreak {
+    #[default]
+    Normal,
+    BreakAll,
+    KeepAll,
+}
+
+/// CSS `object-fit` mode for replaced elements (`<img>`, `<video>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ObjectFit {
+    #[default]
+    Fill,
+    Contain,
+    Cover,
+    None,
+    ScaleDown,
+}
+
+/// CSS `direction` writing direction for BiDi reordering and layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
+}
+
+/// CSS `mix-blend-mode` compositing mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MixBlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    Difference,
+    Exclusion,
 }
 
 /// CSS positioning scheme for layout flow handling.
@@ -38,6 +250,79 @@ pub enum TextAlign {
     Right,
 }
 
+/// 2D CSS transform components (`translate`, `scale`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transform2d {
+    pub tx: f32,
+    pub ty: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+}
+
+impl Default for Transform2d {
+    fn default() -> Self {
+        Self {
+            tx: 0.0,
+            ty: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        }
+    }
+}
+
+impl Transform2d {
+    pub fn is_identity(&self) -> bool {
+        self.tx.abs() < 0.01
+            && self.ty.abs() < 0.01
+            && (self.scale_x - 1.0).abs() < 0.001
+            && (self.scale_y - 1.0).abs() < 0.001
+    }
+}
+
+/// CSS `background-size` sizing mode.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum BackgroundSize {
+    #[default]
+    Auto,
+    Cover,
+    Contain,
+    Explicit(f32, f32),
+}
+
+/// CSS `background-repeat` tiling mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackgroundRepeat {
+    #[default]
+    Repeat,
+    NoRepeat,
+    RepeatX,
+    RepeatY,
+}
+
+/// CSS Grid track sizing definition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GridTrack {
+    Px(f32),
+    Percent(f32),
+    Fr(f32),
+    Auto,
+    MinContent,
+    MaxContent,
+    /// `minmax(min_px, max_fr)` where `max_fr` defaults to 1.0 when flexible.
+    MinMax(f32, f32),
+}
+
+/// Per-item cross-axis alignment override (`align-self`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlignSelf {
+    #[default]
+    Auto,
+    Start,
+    Center,
+    End,
+    Stretch,
+}
+
 /// Dimension or length property value.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Length {
@@ -45,6 +330,51 @@ pub enum Length {
     Auto,
     Px(f32),
     Percent(f32),
+    /// A `calc()` / `min()` / `max()` / `clamp()` length that still depends on its
+    /// percentage basis (font and viewport units are already resolved).
+    Calc(CalcLength),
+}
+
+/// Operation applied to the linear terms of a [`CalcLength`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalcOp {
+    /// `args[0]`
+    Linear,
+    /// `min(args[..len])`
+    Min,
+    /// `max(args[..len])`
+    Max,
+    /// `clamp(args[0], args[1], args[2])`
+    Clamp,
+}
+
+/// A percentage-dependent math length in a fixed-size form: up to three linear terms
+/// `px + pct% of basis`, combined by [`CalcOp`]. Covers `calc(100% - 2rem)`,
+/// `min(100%, 72rem)`, `clamp(1rem, 50% - 10px, 40rem)` and the like.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CalcLength {
+    pub op: CalcOp,
+    /// `(px, pct)` pairs.
+    pub args: [(f32, f32); 3],
+    pub len: u8,
+}
+
+impl CalcLength {
+    pub fn linear(px: f32, pct: f32) -> Self {
+        Self { op: CalcOp::Linear, args: [(px, pct), (0.0, 0.0), (0.0, 0.0)], len: 1 }
+    }
+
+    /// The length in px for a percentage basis (e.g. the containing block width).
+    pub fn resolve(&self, basis: f32) -> f32 {
+        let term = |i: usize| self.args[i].0 + self.args[i].1 / 100.0 * basis;
+        let n = (self.len as usize).clamp(1, 3);
+        match self.op {
+            CalcOp::Linear => term(0),
+            CalcOp::Min => (0..n).map(term).fold(f32::INFINITY, f32::min),
+            CalcOp::Max => (0..n).map(term).fold(f32::NEG_INFINITY, f32::max),
+            CalcOp::Clamp => term(1).min(term(2)).max(term(0)),
+        }
+    }
 }
 
 /// Fully computed and resolved style properties for a DOM element.
@@ -69,25 +399,175 @@ pub struct ComputedValues {
     pub border_left_width: f32,
     pub border_color: Option<Rgba>,
     pub border_radius: f32,
+    pub border_radius_pct: f32,
+    pub aspect_ratio: f32,
     pub width: Length,
     pub height: Length,
     pub min_width: Length,
     pub max_width: Length,
     pub min_height: Length,
+    pub max_height: Length,
     pub font_size: f32,
+    /// The font size before generic-monospace adjustment, while the size still derives
+    /// from the initial `medium` keyword (through keywords, `em` or `%`). Chromium shows
+    /// such text at 13/16 of that size when the family is the `monospace` generic; an
+    /// explicit absolute size (`px`, `rem`, ...) clears it.
+    pub keyword_font_size: Option<f32>,
     pub font_weight: u16,
     pub font_style_italic: bool,
+    /// Ordered CSS `font-family` list.
+    pub font_family: Vec<String>,
+    /// Concrete face resolved from `font_family` + weight + style.
+    pub font: ResolvedFont,
+    /// Extra inter-character spacing in CSS pixels.
+    pub letter_spacing: f32,
+    /// Extra inter-word spacing in CSS pixels.
+    pub word_spacing: f32,
+    /// White-space collapsing / wrapping mode.
+    pub white_space: WhiteSpace,
+    /// Text case transformation.
+    pub text_transform: TextTransform,
+    /// Element opacity in the 0.0..=1.0 range.
+    pub opacity: f32,
+    /// 2D CSS transform (`translate`, `scale`).
+    pub transform: Transform2d,
+    /// `filter: blur(Npx)` radius in CSS pixels.
+    pub blur_radius: f32,
+    /// `backdrop-filter: blur(Npx)` radius in CSS pixels.
+    pub backdrop_blur_radius: f32,
+    /// `background-size` mode.
+    pub background_size: BackgroundSize,
+    /// `background-repeat` mode.
+    pub background_repeat: BackgroundRepeat,
+    /// Parsed background gradient, if any.
+    pub background_image: Option<Gradient>,
+    /// Unresolved background image URL, if any.
+    pub background_image_url: Option<String>,
+    /// `box-shadow`: (x, y, blur, colour).
+    pub box_shadow: Option<(f32, f32, f32, Rgba)>,
+    /// Resolved generated `content` (for `::before` / `::after`).
+    pub content: ContentKind,
     pub text_decoration_underline: bool,
     pub text_align: TextAlign,
+    /// Used line-height in px; `0.0` means `normal` (derived from font metrics).
     pub line_height: f32,
+    /// Set when line-height was given as a unitless number: the value inherits as
+    /// this factor and `line_height` is recomputed against each element's font-size.
+    pub line_height_factor: Option<f32>,
     pub flex_direction_column: bool,
+    pub flex_reverse: bool,
     pub flex_wrap: bool,
     pub is_grid: bool,
+    pub grid_auto_flow_column: bool,
+    pub grid_auto_flow_dense: bool,
     pub grid_cols: usize,
+    pub grid_tracks: Vec<GridTrack>,
+    pub grid_rows: Vec<GridTrack>,
+    pub grid_template_areas: Vec<Vec<String>>,
+    pub grid_area: Option<String>,
+    pub grid_auto_fit_min: f32,
+    pub grid_col_span: usize,
+    pub grid_col_start: Option<i16>,
+    pub grid_col_end: Option<i16>,
+    pub grid_row_span: usize,
+    pub grid_row_start: Option<i16>,
+    pub grid_row_end: Option<i16>,
     pub overflow_hidden: bool,
+    pub overflow_x_scroll: bool,
     pub gap: f32,
+    pub row_gap: f32,
+    pub column_gap: f32,
+    pub box_sizing_border_box: bool,
+    pub flex_grow: f32,
+    pub flex_shrink: f32,
+    pub flex_shrink_zero: bool,
+    pub min_width_fit_content: bool,
+    pub flex_basis: Length,
+    pub flex_order: i32,
+    pub justify_center: bool,
+    pub justify_space_between: bool,
+    pub justify_space_around: bool,
+    pub justify_space_evenly: bool,
+    pub justify_end: bool,
+    pub align_center: bool,
+    pub align_end: bool,
+    pub align_self: AlignSelf,
+    pub top: Length,
+    pub right: Length,
+    pub bottom: Length,
+    pub left: Length,
+    pub z_index: Option<i32>,
+    pub isolation_isolate: bool,
     pub visibility_hidden: bool,
     pub offscreen_hidden: bool,
+    pub list_style_none: bool,
+    pub float_active: bool,
+    pub float_mode: FloatMode,
+    pub clear: ClearMode,
+    pub vertical_align: VerticalAlign,
+    pub text_overflow: TextOverflow,
+    pub overflow_wrap: OverflowWrap,
+    pub word_break: WordBreak,
+    pub object_fit: ObjectFit,
+    pub direction: Direction,
+    pub text_indent: Length,
+    pub text_shadow: Option<(f32, f32, f32, Rgba)>,
+    pub outline_width: f32,
+    pub outline_color: Option<Rgba>,
+    pub outline_offset: f32,
+    pub mix_blend_mode: MixBlendMode,
+}
+
+impl ComputedValues {
+    /// Re-resolves the concrete font face after any font-affecting property changed.
+    pub fn refresh_font(&mut self) {
+        self.font = nirvana_font::resolve_font(
+            &self.font_family,
+            self.font_weight,
+            self.font_style_italic,
+        );
+    }
+
+    /// Applies element opacity to a colour's alpha channel.
+    pub fn fade(&self, color: Rgba) -> Rgba {
+        if self.opacity >= 1.0 || color.a == 0 {
+            return color;
+        }
+        Rgba::new(
+            color.r,
+            color.g,
+            color.b,
+            (color.a as f32 * self.opacity).round() as u8,
+        )
+    }
+
+    /// Text colour with element opacity applied.
+    pub fn painted_color(&self) -> Rgba {
+        self.fade(self.color)
+    }
+
+    /// True when this element establishes a CSS Stacking Context (CSS 2.1 Appendix E / Positioned 3).
+    pub fn creates_stacking_context(&self) -> bool {
+        (self.position != Position::Static && self.z_index.is_some())
+            || matches!(self.position, Position::Fixed | Position::Sticky)
+            || self.opacity < 0.999
+            || !self.transform.is_identity()
+            || self.blur_radius > 0.01
+            || self.backdrop_blur_radius > 0.01
+            || self.isolation_isolate
+            || self.mix_blend_mode != MixBlendMode::Normal
+    }
+
+    /// Resolves effective border radius in pixels for a box of dimensions `(w, h)`,
+    /// supporting both `px` radii and percentage radii (e.g. `border-radius: 50%` circles).
+    pub fn resolved_border_radius(&self, w: f32, h: f32) -> f32 {
+        if self.border_radius_pct > 0.0 {
+            let min_dim = w.min(h).max(0.0);
+            (min_dim * (self.border_radius_pct / 100.0)).max(self.border_radius)
+        } else {
+            self.border_radius
+        }
+    }
 }
 
 impl Default for ComputedValues {
@@ -112,25 +592,100 @@ impl Default for ComputedValues {
             border_left_width: 0.0,
             border_color: None,
             border_radius: 0.0,
+            border_radius_pct: 0.0,
+            aspect_ratio: 0.0,
             width: Length::Auto,
             height: Length::Auto,
             min_width: Length::Auto,
             max_width: Length::Auto,
             min_height: Length::Auto,
+            max_height: Length::Auto,
             font_size: 16.0,
+            keyword_font_size: Some(16.0),
             font_weight: 400,
             font_style_italic: false,
+            font_family: Vec::new(),
+            font: nirvana_font::default_resolved(),
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            white_space: WhiteSpace::Normal,
+            text_transform: TextTransform::None,
+            opacity: 1.0,
+            transform: Transform2d::default(),
+            blur_radius: 0.0,
+            backdrop_blur_radius: 0.0,
+            background_size: BackgroundSize::Auto,
+            background_repeat: BackgroundRepeat::Repeat,
+            background_image: None,
+            background_image_url: None,
+            box_shadow: None,
+            content: ContentKind::None,
             text_decoration_underline: false,
             text_align: TextAlign::Left,
             line_height: 0.0,
+            line_height_factor: None,
             flex_direction_column: false,
+            flex_reverse: false,
             flex_wrap: false,
             is_grid: false,
+            grid_auto_flow_column: false,
+            grid_auto_flow_dense: false,
             grid_cols: 1,
+            grid_tracks: Vec::new(),
+            grid_rows: Vec::new(),
+            grid_template_areas: Vec::new(),
+            grid_area: None,
+            grid_auto_fit_min: 0.0,
+            grid_col_span: 1,
+            grid_col_start: None,
+            grid_col_end: None,
+            grid_row_span: 1,
+            grid_row_start: None,
+            grid_row_end: None,
             overflow_hidden: false,
+            overflow_x_scroll: false,
             gap: 0.0,
+            row_gap: 0.0,
+            column_gap: 0.0,
+            box_sizing_border_box: false,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_shrink_zero: false,
+            min_width_fit_content: false,
+            flex_basis: Length::Auto,
+            flex_order: 0,
+            justify_center: false,
+            justify_space_between: false,
+            justify_space_around: false,
+            justify_space_evenly: false,
+            justify_end: false,
+            align_center: false,
+            align_end: false,
+            align_self: AlignSelf::Auto,
+            top: Length::Auto,
+            right: Length::Auto,
+            bottom: Length::Auto,
+            left: Length::Auto,
+            z_index: None,
+            isolation_isolate: false,
             visibility_hidden: false,
             offscreen_hidden: false,
+            list_style_none: false,
+            float_active: false,
+            float_mode: FloatMode::None,
+            clear: ClearMode::None,
+            vertical_align: VerticalAlign::Baseline,
+            text_overflow: TextOverflow::Clip,
+            overflow_wrap: OverflowWrap::Normal,
+            word_break: WordBreak::Normal,
+            object_fit: ObjectFit::Fill,
+            direction: Direction::Ltr,
+            text_indent: Length::Px(0.0),
+            text_shadow: None,
+            outline_width: 0.0,
+            outline_color: None,
+            outline_offset: 0.0,
+            mix_blend_mode: MixBlendMode::Normal,
         }
     }
 }

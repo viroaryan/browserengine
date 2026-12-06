@@ -172,6 +172,16 @@ The Android shell inside `android/` pairs the pure-Rust engine with an **editori
 
 ---
 
+### Engine capabilities added in the fidelity pass
+
+- **Typography:** system font resolution across family, weight and style, with synthetic bold/italic and per-glyph fallback so text never silently collapses to one face.
+- **Colour:** CSS Color 4 syntax (`hsl`, `hwb`, `lab`, `lch`, `oklab`, `oklch`, `color()`), the full named palette, `currentColor` and alpha, plus gradients, background images and box-shadow.
+- **Composition:** generated `::before`/`::after` content, list markers, letter-spacing, white-space modes, text-transform, opacity, clipped overflow and viewport-fixed bars.
+- **Multi-tab:** one engine per tab (DOM, JS realm, cookies, storage, scroll) with a 3-engine LRU and frozen restore — switching never reloads.
+- **Sandboxing:** per-document JS realm, origin-partitioned storage with quotas, script budgets, CSP/SOP scheme gate with redirect re-checks, resource budgets, crash containment.
+
+Rendering behaviour and its pixel tests are documented in [docs/rendering.md](docs/rendering.md); the isolation layers in [docs/sandbox.md](docs/sandbox.md).
+
 ## 🛠️ Building & Testing
 
 ### Prerequisites

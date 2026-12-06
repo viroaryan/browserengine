@@ -12,6 +12,7 @@ fn test_table_and_inline_flow_render_cleanly_at_mobile_dpi() {
     <head>
         <title>Nirvana SERP Verification</title>
         <style>
+            html, body { margin: 0; }
             body { background-color: #f8fafc; color: #1f2937; font-size: 16px; }
             .topbar { background-color: #ffffff; padding: 12px 16px; border-bottom: 1px solid #e2e8f0; }
             .card { background-color: #ffffff; margin: 12px; padding: 14px; border: 1px solid #e2e8f0; border-radius: 12px; }
@@ -69,8 +70,16 @@ fn test_table_and_inline_flow_render_cleanly_at_mobile_dpi() {
     let body = &layout.children[0];
     assert!(body.children.len() >= 5);
     let table_box = &body.children[2];
-    let row1 = &table_box.children[0];
-    let row2 = &table_box.children[1];
+    // WHATWG parsing wraps bare <tr> in an implied <tbody> (as every browser does), so
+    // the rows live one level down inside the row group.
+    let rows: Vec<_> = table_box
+        .children
+        .iter()
+        .flat_map(|c| if c.children.len() >= 2 { c.children.iter().collect::<Vec<_>>() } else { vec![c] })
+        .collect();
+    assert!(rows.len() >= 2, "table must lay out its rows, got {}", rows.len());
+    let row1 = rows[0];
+    let row2 = rows[1];
     assert!(
         row2.dimensions.content.y() > row1.dimensions.content.y(),
         "Table rows must stack vertically (row1={}, row2={})",

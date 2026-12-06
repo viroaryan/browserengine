@@ -4,92 +4,20 @@ use nirvana_css::ast::StyleSheet;
 use nirvana_css::parser::parse_css;
 use std::sync::OnceLock;
 
+/// Default styles from the HTML Living Standard, §15 "Rendering", with the values
+/// Chromium uses where the standard leaves them to the user agent (the default font,
+/// link colours, form-control metrics, monospace sizing).
 const USER_AGENT_CSS: &str = r#"
-html, body {
-    display: block;
-    margin: 0;
-    font-size: 16px;
-    color: #1f2937;
-    background-color: #ffffff;
-}
-
-div, section, article, nav, header, footer, main, form, blockquote, figure, figcaption, address, aside {
+html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form,
+header, hr, legend, listing, main, p, plaintext, pre, search, xmp,
+article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section,
+dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup {
     display: block;
 }
 
-p {
-    display: block;
-    font-size: 16px;
-    margin: 8px 0;
-}
-
-h1 {
-    display: block;
-    font-size: 28px;
-    font-weight: bold;
-    margin: 14px 0 8px 0;
-    color: #111827;
-}
-
-h2 {
-    display: block;
-    font-size: 22px;
-    font-weight: bold;
-    margin: 12px 0 6px 0;
-    color: #1f2937;
-}
-
-h3 {
-    display: block;
-    font-size: 18px;
-    font-weight: bold;
-    margin: 10px 0 6px 0;
-    color: #374151;
-}
-
-h4, h5, h6 {
-    display: block;
-    font-size: 16px;
-    font-weight: bold;
-    margin: 8px 0 4px 0;
-}
-
-ul, ol {
-    display: block;
-    margin: 8px 0;
-    padding-left: 18px;
-}
-
-li {
-    display: list-item;
-    margin: 3px 0;
-}
-
-pre {
-    display: block;
-    background-color: #f3f4f6;
-    padding: 8px;
-    margin: 8px 0;
-}
-
-code {
-    display: inline;
-    background-color: #f3f4f6;
-}
-
-hr {
-    display: block;
-    height: 1px;
-    background-color: #d1d5db;
-    margin: 10px 0;
-}
-
-center {
-    display: block;
-    text-align: center;
-}
-
-head, script, style, noscript, link, meta, title, template, datalist, dialog, svg, option, optgroup {
+head, script, style, noscript, link, meta, title, template, datalist, dialog, svg, desc,
+defs, symbol, clippath, lineargradient, radialgradient, metadata, mask, option, optgroup,
+source, area, track, param, base, col, colgroup, rp {
     display: none;
 }
 
@@ -97,8 +25,160 @@ head, script, style, noscript, link, meta, title, template, datalist, dialog, sv
     display: none !important;
 }
 
+html {
+    font-family: serif;
+    font-size: 16px;
+    color: #000000;
+    line-height: normal;
+}
+
+body {
+    margin: 8px;
+}
+
+p, blockquote, figure, listing, plaintext, pre, xmp, dl, ol, ul, menu, dir {
+    margin-top: 1em;
+    margin-bottom: 1em;
+}
+
+blockquote, figure {
+    margin-left: 40px;
+    margin-right: 40px;
+}
+
+dd {
+    margin-left: 40px;
+}
+
+ol, ul, menu, dir {
+    padding-left: 40px;
+}
+
+ul ul, ul ol, ol ul, ol ol, ul menu, ol menu, menu ul, menu ol, menu menu,
+ul dir, ol dir, dir ul, dir ol, dir dir, dl dl {
+    margin-top: 0;
+    margin-bottom: 0;
+}
+
+li {
+    display: list-item;
+}
+
+ul, menu, dir {
+    list-style-type: disc;
+}
+
+ol {
+    list-style-type: decimal;
+}
+
+h1, h2, h3, h4, h5, h6 {
+    font-weight: bold;
+}
+
+h1 {
+    font-size: 2em;
+    margin-top: 0.67em;
+    margin-bottom: 0.67em;
+}
+
+h2 {
+    font-size: 1.5em;
+    margin-top: 0.83em;
+    margin-bottom: 0.83em;
+}
+
+h3 {
+    font-size: 1.17em;
+    margin-top: 1em;
+    margin-bottom: 1em;
+}
+
+h4 {
+    margin-top: 1.33em;
+    margin-bottom: 1.33em;
+}
+
+h5 {
+    font-size: 0.83em;
+    margin-top: 1.67em;
+    margin-bottom: 1.67em;
+}
+
+h6 {
+    font-size: 0.67em;
+    margin-top: 2.33em;
+    margin-bottom: 2.33em;
+}
+
+address, cite, dfn, em, i, var {
+    font-style: italic;
+}
+
+b, strong {
+    font-weight: bolder;
+}
+
+th {
+    font-weight: bold;
+}
+
+pre, code, kbd, samp, tt, listing, plaintext, xmp {
+    font-family: monospace;
+}
+
+pre, listing, plaintext, xmp {
+    white-space: pre;
+}
+
+small, sub, sup {
+    font-size: smaller;
+}
+
+big {
+    font-size: larger;
+}
+
+sub {
+    vertical-align: sub;
+}
+
+sup {
+    vertical-align: super;
+}
+
+center {
+    text-align: center;
+}
+
+hr {
+    height: 0;
+    margin-top: 0.5em;
+    margin-bottom: 0.5em;
+    border: 1px solid #c0c0c0;
+}
+
+a[href] {
+    color: #0000ee;
+    text-decoration: underline;
+}
+
+u, ins {
+    text-decoration: underline;
+}
+
+mark {
+    background-color: #ffff00;
+    color: #000000;
+}
+
 table {
     display: table;
+    border-spacing: 2px;
+}
+
+caption {
+    text-align: center;
 }
 
 tbody, thead, tfoot {
@@ -111,49 +191,42 @@ tr {
 
 td, th {
     display: table-cell;
-    padding: 3px 6px;
+    padding: 1px;
 }
 
 th {
-    font-weight: bold;
-}
-
-span, label, small, sup, sub {
-    display: inline;
-}
-
-small {
-    font-size: 13px;
-}
-
-b, strong {
-    display: inline;
-    font-weight: bold;
-}
-
-i, em {
-    display: inline;
-    font-style: italic;
+    text-align: center;
 }
 
 img {
     display: inline;
 }
 
-a {
-    display: inline;
-    color: #1a73e8;
-    text-decoration: underline;
+fieldset {
+    margin-left: 2px;
+    margin-right: 2px;
+    padding: 0.35em 0.75em 0.625em 0.75em;
+    border: 2px solid #c0c0c0;
+}
+
+/* Form controls: Chromium's refreshed (2020+) control look. */
+input, textarea, select, button {
+    font-family: Arial, sans-serif;
+    font-size: 13.333px;
+    font-weight: normal;
+    color: #000000;
+    line-height: normal;
 }
 
 input, textarea, select {
-    display: inline;
-    border: 1px solid #94a3b8;
+    display: inline-block;
+    border: 1px solid #767676;
     background-color: #ffffff;
-    color: #000000;
-    font-size: 16px;
-    padding: 4px;
-    border-radius: 4px;
+    border-radius: 2px;
+}
+
+input, textarea {
+    padding: 1px 2px;
 }
 
 input[type="hidden"] {
@@ -161,14 +234,12 @@ input[type="hidden"] {
 }
 
 button, input[type="submit"], input[type="button"], input[type="reset"] {
-    display: inline;
-    border: 1px solid #cbd5e1;
-    background-color: #f1f5f9;
-    color: #0f172a;
-    font-size: 15px;
-    font-weight: bold;
-    padding: 4px 10px;
-    border-radius: 6px;
+    display: inline-block;
+    border: 1px solid #767676;
+    background-color: #efefef;
+    padding: 1px 6px;
+    border-radius: 2px;
+    text-align: center;
 }
 "#;
 

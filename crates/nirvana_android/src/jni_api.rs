@@ -1,22 +1,71 @@
 //! JNI C-ABI bindings for Android Java / Kotlin integration.
+//!
+//! Engine handles are tab ids of the session-wide [`TabManager`]. Handle `0` is
+//! accepted by every per-engine export and resolves to the active tab, which keeps
+//! the original single-engine contract working. The tab exports live on the
+//! `TabsBridgeKt` Kotlin file.
+#![allow(unsafe_code)]
 
-use crate::engine::NirvanaEngine;
+use crate::engine::{fetch_navigation_offline_safe, NavSnapshot, NirvanaEngine, PreparedNavigation};
+use crate::tabs::{TabId, TabManager};
 use jni::objects::{JByteBuffer, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jfloatArray, jint, jlong, jstring};
 use jni::JNIEnv;
 use std::panic::catch_unwind;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
-/// Helper to safely retrieve a mutable reference to `NirvanaEngine` from a `jlong` raw pointer.
-/// Returns `None` if the pointer is null.
-#[inline]
-unsafe fn get_engine_mut<'a>(ptr: jlong) -> Option<&'a mut NirvanaEngine> {
-    if ptr == 0 {
-        return None;
-    }
-    unsafe { (ptr as *mut NirvanaEngine).as_mut() }
+/// Process-wide tab session shared by every JNI entry point.
+static MANAGER: OnceLock<Mutex<TabManager>> = OnceLock::new();
+
+/// The session holds `Rc`-based engine state and is only ever touched while the
+/// registry mutex is held, so the whole session can safely move between JNI threads.
+unsafe impl Send for TabManager {}
+
+/// Locks the process-wide tab session.
+fn manager() -> MutexGuard<'static, TabManager> {
+    MANAGER
+        .get_or_init(|| Mutex::new(TabManager::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Creates a new `NirvanaEngine` instance on the heap and returns its memory address as a `jlong`.
+/// Extracts a printable message from a panic payload.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic".to_string()
+    }
+}
+
+/// Runs `f` against the live engine of a tab handle (`0` = active tab).
+///
+/// A panic unwinding through a JNI export is caught here, counted on the tab, and turned
+/// into `None`, so the UI thread survives and the tab reports itself crashed.
+fn with_engine_mut<R>(handle: jlong, f: impl FnOnce(&mut NirvanaEngine) -> R) -> Option<R> {
+    let mut guard = manager();
+    let engine = guard.resolve_mut(handle as u64)?.engine.as_mut()?;
+    match catch_unwind(std::panic::AssertUnwindSafe(|| f(engine))) {
+        Ok(value) => Some(value),
+        Err(payload) => {
+            let reason = panic_text(payload.as_ref());
+            log_android(&format!("engine panic recovered: {reason}"));
+            engine.record_jni_panic(&format!("panic in JNI entry: {reason}"));
+            None
+        }
+    }
+}
+
+/// Runs `f` against the live engine of a tab handle (`0` = active tab).
+fn with_engine<R>(handle: jlong, f: impl FnOnce(&NirvanaEngine) -> R) -> Option<R> {
+    let guard = manager();
+    let engine = guard.resolve(handle as u64)?.engine.as_ref()?;
+    catch_unwind(std::panic::AssertUnwindSafe(|| f(engine))).ok()
+}
+
+/// Creates a new tab with a private engine and returns its tab id as the engine handle.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCreate(
     _env: JNIEnv,
@@ -27,13 +76,12 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCreat
     let result = catch_unwind(|| {
         let w = width.max(1) as u32;
         let h = height.max(1) as u32;
-        let engine = Box::new(NirvanaEngine::new(w, h));
-        Box::into_raw(engine) as jlong
+        manager().create_tab(false, w, h) as jlong
     });
     result.unwrap_or(0)
 }
 
-/// Destroys a `NirvanaEngine` instance and reclaims its heap memory.
+/// Closes the tab behind an engine handle and reclaims its engine memory.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDestroy(
     _env: JNIEnv,
@@ -42,9 +90,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDestr
 ) {
     let _ = catch_unwind(|| {
         if engine_ptr != 0 {
-            unsafe {
-                let _ = Box::from_raw(engine_ptr as *mut NirvanaEngine);
-            }
+            manager().close_tab(engine_ptr as TabId);
         }
     });
 }
@@ -59,10 +105,6 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeLoadH
     css: JString,
 ) {
     let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return;
-        };
-
         let html_str: String = match env.get_string(&html) {
             Ok(s) => s.into(),
             Err(_) => return,
@@ -74,7 +116,9 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeLoadH
             env.get_string(&css).ok().map(|s| s.into())
         };
 
-        engine.load_html(&html_str, css_str.as_deref());
+        let _ = with_engine_mut(engine_ptr, |engine| {
+            engine.load_html(&html_str, css_str.as_deref());
+        });
     }));
 }
 
@@ -88,12 +132,10 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeResiz
     height: jint,
 ) {
     let _ = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return;
-        };
         let w = width.max(1) as u32;
         let h = height.max(1) as u32;
-        engine.resize(w, h);
+        let _ = with_engine_mut(engine_ptr, |engine| engine.resize(w, h));
+        manager().set_viewport(w, h);
     });
 }
 
@@ -106,10 +148,8 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSetSc
     scale: jfloat,
 ) {
     let _ = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return;
-        };
-        engine.set_scale_factor(scale as f32);
+        let _ = with_engine_mut(engine_ptr, |engine| engine.set_scale_factor(scale));
+        manager().set_scale(scale);
     });
 }
 
@@ -120,13 +160,8 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetSc
     _class: JClass,
     engine_ptr: jlong,
 ) -> jfloat {
-    catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 1.0;
-        };
-        engine.scale_factor() as jfloat
-    })
-    .unwrap_or(1.0)
+    catch_unwind(|| with_engine(engine_ptr, |engine| engine.scale_factor() as jfloat).unwrap_or(1.0))
+        .unwrap_or(1.0)
 }
 
 /// Executes the layout and rasterization pass.
@@ -137,10 +172,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeRende
     engine_ptr: jlong,
 ) {
     let _ = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return;
-        };
-        engine.render();
+        let _ = with_engine_mut(engine_ptr, NirvanaEngine::render_guarded);
     });
 }
 
@@ -152,10 +184,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetWi
     engine_ptr: jlong,
 ) -> jint {
     let result = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 0;
-        };
-        engine.dimensions().0 as jint
+        with_engine(engine_ptr, |engine| engine.dimensions().0 as jint).unwrap_or(0)
     });
     result.unwrap_or(0)
 }
@@ -168,10 +197,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetHe
     engine_ptr: jlong,
 ) -> jint {
     let result = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 0;
-        };
-        engine.dimensions().1 as jint
+        with_engine(engine_ptr, |engine| engine.dimensions().1 as jint).unwrap_or(0)
     });
     result.unwrap_or(0)
 }
@@ -184,12 +210,15 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetPi
     engine_ptr: jlong,
 ) -> jbyteArray {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
+        let mut guard = manager();
+        let Some(tab) = guard.resolve_mut(engine_ptr as u64) else {
             return std::ptr::null_mut();
         };
-
-        let pixels = engine.pixels();
-        match env.byte_array_from_slice(pixels) {
+        let Some(engine) = tab.engine.as_mut() else {
+            return std::ptr::null_mut();
+        };
+        engine.ensure_framebuffer();
+        match env.byte_array_from_slice(engine.pixels()) {
             Ok(arr) => arr.into_raw(),
             Err(_) => std::ptr::null_mut(),
         }
@@ -207,9 +236,6 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCopyP
     byte_buffer: JByteBuffer,
 ) -> jint {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return -1;
-        };
         let target_ptr = match env.get_direct_buffer_address(&byte_buffer) {
             Ok(ptr) if !ptr.is_null() => ptr,
             _ => return -2,
@@ -218,6 +244,15 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCopyP
             Ok(cap) => cap,
             Err(_) => return -3,
         };
+
+        let mut guard = manager();
+        let Some(tab) = guard.resolve_mut(engine_ptr as u64) else {
+            return -1;
+        };
+        let Some(engine) = tab.engine.as_mut() else {
+            return -1;
+        };
+        engine.ensure_framebuffer();
 
         let pixels = engine.pixels();
         if capacity < pixels.len() {
@@ -242,10 +277,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeScrol
     dy: jfloat,
 ) {
     let _ = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return;
-        };
-        engine.scroll_by(dx, dy);
+        let _ = with_engine_mut(engine_ptr, |engine| engine.scroll_by(dx, dy));
     });
 }
 
@@ -259,10 +291,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeScrol
     y: jfloat,
 ) {
     let _ = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return;
-        };
-        engine.scroll_to(x, y);
+        let _ = with_engine_mut(engine_ptr, |engine| engine.scroll_to(x, y));
     });
 }
 
@@ -273,12 +302,8 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetSc
     _class: JClass,
     engine_ptr: jlong,
 ) -> jfloat {
-    let result = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 0.0;
-        };
-        engine.scroll_offset().0
-    });
+    let result =
+        catch_unwind(|| with_engine(engine_ptr, |engine| engine.scroll_offset().0).unwrap_or(0.0));
     result.unwrap_or(0.0)
 }
 
@@ -289,12 +314,8 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetSc
     _class: JClass,
     engine_ptr: jlong,
 ) -> jfloat {
-    let result = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 0.0;
-        };
-        engine.scroll_offset().1
-    });
+    let result =
+        catch_unwind(|| with_engine(engine_ptr, |engine| engine.scroll_offset().1).unwrap_or(0.0));
     result.unwrap_or(0.0)
 }
 
@@ -305,12 +326,8 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetMa
     _class: JClass,
     engine_ptr: jlong,
 ) -> jfloat {
-    let result = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 0.0;
-        };
-        engine.max_scroll().1
-    });
+    let result =
+        catch_unwind(|| with_engine(engine_ptr, |engine| engine.max_scroll().1).unwrap_or(0.0));
     result.unwrap_or(0.0)
 }
 
@@ -325,11 +342,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeHitTe
     y: jfloat,
 ) -> jstring {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return std::ptr::null_mut();
-        };
-
-        let json = match engine.hit_test(x, y) {
+        let json = match with_engine(engine_ptr, |engine| engine.hit_test(x, y)).flatten() {
             Some(hit) => {
                 let tag = escape_json(&hit.tag);
                 let href = hit.href.as_deref().map(escape_json);
@@ -355,6 +368,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeHitTe
 }
 
 #[cfg(target_os = "android")]
+#[allow(unsafe_code)]
 fn log_android(msg: &str) {
     use std::ffi::CString;
     unsafe extern "C" {
@@ -387,17 +401,28 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeNavig
     url: JString,
 ) -> jboolean {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 0;
-        };
         let url_str: String = match env.get_string(&url) {
             Ok(s) => s.into(),
             Err(_) => return 0,
         };
         log_android(&format!("nativeNavigate starting for: {url_str}"));
+        let mut guard = manager();
+        let active = guard.active_id();
+        let Some(tab) = guard.resolve_mut(engine_ptr as u64) else {
+            return 0;
+        };
+        let Some(engine) = tab.engine.as_mut() else {
+            return 0;
+        };
         match engine.navigate(&url_str) {
             Ok(()) => {
                 log_android(&format!("nativeNavigate SUCCESS for: {url_str}"));
+                tab.commit_navigation();
+                if active != Some(tab.id)
+                    && let Some(engine) = tab.engine.as_mut()
+                {
+                    engine.release_framebuffer();
+                }
                 1
             }
             Err(e) => {
@@ -430,10 +455,8 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetLa
     engine_ptr: jlong,
 ) -> jstring {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return std::ptr::null_mut();
-        };
-        match engine.last_nav_error.as_deref() {
+        let last_error = with_engine(engine_ptr, |engine| engine.last_nav_error.clone()).flatten();
+        match last_error.as_deref() {
             Some(err) => match env.new_string(err) {
                 Ok(js) => js.into_raw(),
                 Err(e) => {
@@ -455,10 +478,9 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetCu
     engine_ptr: jlong,
 ) -> jstring {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return std::ptr::null_mut();
-        };
-        match engine.current_url() {
+        let current = with_engine(engine_ptr, |engine| engine.current_url().map(str::to_string))
+            .flatten();
+        match current {
             Some(u) => match env.new_string(u) {
                 Ok(js) => js.into_raw(),
                 Err(_) => std::ptr::null_mut(),
@@ -479,11 +501,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeHandl
     y: jfloat,
 ) -> jstring {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return std::ptr::null_mut();
-        };
-
-        let json = match engine.handle_click(x, y) {
+        let json = match with_engine_mut(engine_ptr, |engine| engine.handle_click(x, y)).flatten() {
             Some(hit) => {
                 let tag = escape_json(&hit.tag);
                 let href = hit.href.as_deref().map(escape_json);
@@ -516,10 +534,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeIsInp
     engine_ptr: jlong,
 ) -> jboolean {
     let result = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 0;
-        };
-        if engine.is_input_focused() {
+        if with_engine(engine_ptr, NirvanaEngine::is_input_focused).unwrap_or(false) {
             1
         } else {
             0
@@ -537,14 +552,11 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeInser
     text: JString,
 ) {
     let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return;
-        };
         let text_str: String = match env.get_string(&text) {
             Ok(s) => s.into(),
             Err(_) => return,
         };
-        engine.insert_text(&text_str);
+        let _ = with_engine_mut(engine_ptr, |engine| engine.insert_text(&text_str));
     }));
 }
 
@@ -556,10 +568,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDelet
     engine_ptr: jlong,
 ) {
     let _ = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return;
-        };
-        engine.delete_backward();
+        let _ = with_engine_mut(engine_ptr, NirvanaEngine::delete_backward);
     });
 }
 
@@ -571,10 +580,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetFo
     engine_ptr: jlong,
 ) -> jstring {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return std::ptr::null_mut();
-        };
-        match engine.focused_text() {
+        match with_engine(engine_ptr, NirvanaEngine::focused_text).flatten() {
             Some(t) => match env.new_string(t) {
                 Ok(js) => js.into_raw(),
                 Err(_) => std::ptr::null_mut(),
@@ -593,10 +599,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetFo
     engine_ptr: jlong,
 ) -> jfloatArray {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return std::ptr::null_mut();
-        };
-        match engine.focused_bounds() {
+        match with_engine(engine_ptr, NirvanaEngine::focused_bounds).flatten() {
             Some(rect) => {
                 let region = [rect.x(), rect.y(), rect.width(), rect.height()];
                 match env.new_float_array(4) {
@@ -621,10 +624,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeBlur(
     engine_ptr: jlong,
 ) {
     let _ = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return;
-        };
-        engine.blur();
+        let _ = with_engine_mut(engine_ptr, NirvanaEngine::blur);
     });
 }
 
@@ -638,14 +638,13 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeEvalu
     script: JString,
 ) -> jstring {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return std::ptr::null_mut();
-        };
         let Ok(script_str) = env.get_string(&script) else {
             return std::ptr::null_mut();
         };
         let script_cow = script_str.to_string_lossy();
-        match engine.evaluate_js(&script_cow) {
+        match with_engine_mut(engine_ptr, |engine| engine.evaluate_js(&script_cow))
+            .unwrap_or_else(|| Err("no engine".to_string()))
+        {
             Ok(val) => match env.new_string(val) {
                 Ok(s) => s.into_raw(),
                 Err(_) => std::ptr::null_mut(),
@@ -666,11 +665,8 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeStepT
     delta_ms: jlong,
 ) -> jint {
     let result = catch_unwind(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 0;
-        };
         let delta = delta_ms.max(0) as u64;
-        engine.step_timers(delta) as jint
+        with_engine_mut(engine_ptr, |engine| engine.step_timers(delta) as jint).unwrap_or(0)
     });
     result.unwrap_or(0)
 }
@@ -683,9 +679,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeClear
     engine_ptr: jlong,
 ) {
     let _ = catch_unwind(|| {
-        if let Some(engine) = unsafe { get_engine_mut(engine_ptr) } {
-            engine.clear_cookies();
-        }
+        let _ = with_engine_mut(engine_ptr, NirvanaEngine::clear_cookies);
     });
 }
 
@@ -697,9 +691,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeClear
     engine_ptr: jlong,
 ) {
     let _ = catch_unwind(|| {
-        if let Some(engine) = unsafe { get_engine_mut(engine_ptr) } {
-            engine.clear_storage();
-        }
+        let _ = with_engine_mut(engine_ptr, NirvanaEngine::clear_storage);
     });
 }
 
@@ -711,9 +703,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeClear
     engine_ptr: jlong,
 ) {
     let _ = catch_unwind(|| {
-        if let Some(engine) = unsafe { get_engine_mut(engine_ptr) } {
-            engine.clear_image_cache();
-        }
+        let _ = with_engine_mut(engine_ptr, NirvanaEngine::clear_image_cache);
     });
 }
 
@@ -726,10 +716,9 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetFr
     engine_ptr: jlong,
 ) -> jfloatArray {
     let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
+        let Some(m) = with_engine(engine_ptr, NirvanaEngine::frame_metrics) else {
             return std::ptr::null_mut();
         };
-        let m = engine.frame_metrics();
         let metrics = [
             m.parse_time_ms,
             m.style_time_ms,
@@ -756,11 +745,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetBl
     engine_ptr: jlong,
 ) -> jlong {
     let result = catch_unwind(|| {
-        if let Some(engine) = unsafe { get_engine_mut(engine_ptr) } {
-            engine.blocked_requests_count() as jlong
-        } else {
-            0
-        }
+        with_engine(engine_ptr, |engine| engine.blocked_requests_count() as jlong).unwrap_or(0)
     });
     result.unwrap_or(0)
 }
@@ -774,9 +759,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSetAd
     enabled: jboolean,
 ) {
     let _ = catch_unwind(|| {
-        if let Some(engine) = unsafe { get_engine_mut(engine_ptr) } {
-            engine.set_adblock_enabled(enabled != 0);
-        }
+        let _ = with_engine_mut(engine_ptr, |engine| engine.set_adblock_enabled(enabled != 0));
     });
 }
 
@@ -788,12 +771,8 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeIsAdB
     engine_ptr: jlong,
 ) -> jboolean {
     let result = catch_unwind(|| {
-        if let Some(engine) = unsafe { get_engine_mut(engine_ptr) } {
-            if engine.is_adblock_enabled() {
-                1
-            } else {
-                0
-            }
+        if with_engine(engine_ptr, NirvanaEngine::is_adblock_enabled).unwrap_or(false) {
+            1
         } else {
             0
         }
@@ -810,14 +789,11 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeAddAd
     rule: JString,
 ) {
     let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return;
-        };
         let Ok(rule_str) = env.get_string(&rule) else {
             return;
         };
         let rule_cow = rule_str.to_string_lossy();
-        engine.add_adblock_rule(&rule_cow);
+        let _ = with_engine_mut(engine_ptr, |engine| engine.add_adblock_rule(&rule_cow));
     }));
 }
 
@@ -829,9 +805,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeReset
     engine_ptr: jlong,
 ) {
     let _ = catch_unwind(|| {
-        if let Some(engine) = unsafe { get_engine_mut(engine_ptr) } {
-            engine.reset_blocked_count();
-        }
+        let _ = with_engine(engine_ptr, NirvanaEngine::reset_blocked_count);
     });
 }
 
@@ -843,11 +817,11 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetPa
     engine_ptr: jlong,
 ) -> jstring {
     catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return std::ptr::null_mut();
-        };
-        match engine.page_title() {
-            Some(t) => env.new_string(t).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        match with_engine(engine_ptr, |engine| engine.page_title().map(str::to_string)).flatten() {
+            Some(t) => env
+                .new_string(t)
+                .map(|s| s.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
             None => std::ptr::null_mut(),
         }
     }))
@@ -864,14 +838,14 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFindI
     match_index: jint,
 ) -> jint {
     catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 0;
-        };
         let Ok(q_str) = env.get_string(&query) else {
             return 0;
         };
         let q: String = q_str.into();
-        engine.find_in_page(&q, match_index.max(0) as usize) as jint
+        with_engine_mut(engine_ptr, |engine| {
+            engine.find_in_page(&q, match_index.max(0) as usize) as jint
+        })
+        .unwrap_or(0)
     }))
     .unwrap_or(0)
 }
@@ -884,11 +858,11 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeExtra
     engine_ptr: jlong,
 ) -> jstring {
     catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return std::ptr::null_mut();
-        };
-        match engine.extract_reader_html() {
-            Some(html) => env.new_string(html).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        match with_engine(engine_ptr, NirvanaEngine::extract_reader_html).flatten() {
+            Some(html) => env
+                .new_string(html)
+                .map(|s| s.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
             None => std::ptr::null_mut(),
         }
     }))
@@ -904,11 +878,13 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetPa
     max_len: jint,
 ) -> jstring {
     catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return std::ptr::null_mut();
-        };
-        let text = engine.page_text_snippet(max_len.clamp(0, 65536) as usize);
-        env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+        let text = with_engine(engine_ptr, |engine| {
+            engine.page_text_snippet(max_len.clamp(0, 65536) as usize)
+        })
+        .unwrap_or_default();
+        env.new_string(text)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
     }))
     .unwrap_or(std::ptr::null_mut())
 }
@@ -926,13 +902,13 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeConfi
     do_not_track: jboolean,
 ) {
     let _ = catch_unwind(|| {
-        if let Some(engine) = unsafe { get_engine_mut(engine_ptr) } {
+        let _ = with_engine_mut(engine_ptr, |engine| {
             engine.set_desktop_mode(desktop_mode != 0);
             engine.set_https_only(https_only != 0);
             engine.set_js_enabled(js_enabled != 0);
             engine.set_force_dark_mode(force_dark != 0);
             engine.set_do_not_track(do_not_track != 0);
-        }
+        });
     });
 }
 
@@ -945,15 +921,14 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeBegin
     url: JString,
 ) -> jlong {
     catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
-            return 0;
-        };
         let url_str: String = match env.get_string(&url) {
             Ok(s) => s.into(),
             Err(_) => return 0,
         };
-        let snap = Box::new(engine.create_nav_snapshot(&url_str));
-        Box::into_raw(snap) as jlong
+        with_engine(engine_ptr, |engine| {
+            Box::into_raw(Box::new(engine.create_nav_snapshot(&url_str))) as jlong
+        })
+        .unwrap_or(0)
     }))
     .unwrap_or(0)
 }
@@ -971,12 +946,12 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeExecu
         if snapshot_ptr == 0 {
             return 0;
         }
-        let snap = unsafe { Box::from_raw(snapshot_ptr as *mut crate::engine::NavSnapshot) };
+        let snap = unsafe { Box::from_raw(snapshot_ptr as *mut NavSnapshot) };
         let url_str: String = match env.get_string(&url) {
             Ok(s) => s.into(),
             Err(_) => return 0,
         };
-        let res = Box::new(crate::engine::fetch_navigation_offline_safe(&url_str, &snap));
+        let res = Box::new(fetch_navigation_offline_safe(&url_str, &snap));
         Box::into_raw(res) as jlong
     }))
     .unwrap_or(0)
@@ -995,20 +970,28 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCommi
         if result_ptr == 0 {
             return 0;
         }
-        let boxed = unsafe {
-            Box::from_raw(
-                result_ptr as *mut Result<crate::engine::PreparedNavigation, String>,
-            )
-        };
+        let boxed =
+            unsafe { Box::from_raw(result_ptr as *mut Result<PreparedNavigation, String>) };
         if apply == 0 {
             return 0;
         }
-        let Some(engine) = (unsafe { get_engine_mut(engine_ptr) }) else {
+        let mut guard = manager();
+        let active = guard.active_id();
+        let Some(tab) = guard.resolve_mut(engine_ptr as u64) else {
+            return 0;
+        };
+        let Some(engine) = tab.engine.as_mut() else {
             return 0;
         };
         match *boxed {
             Ok(prepared) => {
                 engine.apply_prepared_navigation(prepared);
+                tab.commit_navigation();
+                if active != Some(tab.id)
+                    && let Some(engine) = tab.engine.as_mut()
+                {
+                    engine.release_framebuffer();
+                }
                 1
             }
             Err(e) => {
@@ -1018,6 +1001,262 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCommi
         }
     })
     .unwrap_or(0)
+}
+
+// --- Sandbox profile, crash surface, and read-only telemetry (see `SandboxBridge.kt`) ---
+
+/// Sets the sandbox profile of a tab (`0` = standard, `1` = strict).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SandboxBridgeKt_nativeSetSandboxProfile(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    profile: jint,
+) -> jboolean {
+    catch_unwind(|| {
+        let applied = with_engine_mut(engine_ptr, |engine| {
+            engine.set_sandbox_profile(crate::sandbox::SandboxProfile::from_code(profile));
+        });
+        if applied.is_some() { 1 } else { 0 }
+    })
+    .unwrap_or(0)
+}
+
+/// Returns the sandbox profile of a tab (`0` = standard, `1` = strict).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SandboxBridgeKt_nativeGetSandboxProfile(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jint {
+    catch_unwind(|| with_engine(engine_ptr, |engine| engine.sandbox_profile().code()).unwrap_or(0))
+        .unwrap_or(0)
+}
+
+/// Returns the read-only sandbox telemetry JSON of a tab (`null` when the tab is gone).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SandboxBridgeKt_nativeGetSandboxTelemetry(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(json) = with_engine(engine_ptr, |engine| engine.telemetry_json()) else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// Returns the crash surface JSON of a tab: crashed flag, panic count, and reason.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SandboxBridgeKt_nativeGetCrashState(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(json) = with_engine(engine_ptr, |engine| engine.crash_state_json()) else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// Returns whether a tab is marked crashed by a panic or the render watchdog.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SandboxBridgeKt_nativeIsTabCrashed(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jboolean {
+    catch_unwind(|| {
+        if with_engine(engine_ptr, |engine| engine.is_crashed()).unwrap_or(false) {
+            1
+        } else {
+            0
+        }
+    })
+    .unwrap_or(0)
+}
+
+/// Clears the crashed mark of a tab without touching its document.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SandboxBridgeKt_nativeClearCrash(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) {
+    let _ = catch_unwind(|| {
+        let _ = with_engine_mut(engine_ptr, NirvanaEngine::clear_crash);
+    });
+}
+
+/// Returns the `budget_exhausted` reasons of the current document as a JSON array.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SandboxBridgeKt_nativeGetBudgetReasons(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(json) = with_engine(engine_ptr, |engine| {
+            format!(
+                "[{}]",
+                engine
+                    .budget_reasons()
+                    .iter()
+                    .map(|r| format!("\"{}\"", escape_json(r)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        }) else {
+            return std::ptr::null_mut();
+        };
+        match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+// --- Multi-tab session exports (see `TabsBridge.kt`) ---
+
+/// Creates a tab with its own engine and returns the new tab id (also an engine handle).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_TabsBridgeKt_nativeTabCreate(
+    _env: JNIEnv,
+    _class: JClass,
+    width: jint,
+    height: jint,
+    is_private: jboolean,
+) -> jlong {
+    catch_unwind(|| {
+        manager().create_tab(is_private != 0, width.max(1) as u32, height.max(1) as u32) as jlong
+    })
+    .unwrap_or(0)
+}
+
+/// Closes a tab and returns the new active tab id (`0` when the session is empty).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_TabsBridgeKt_nativeTabClose(
+    _env: JNIEnv,
+    _class: JClass,
+    tab_id: jlong,
+) -> jlong {
+    catch_unwind(|| manager().close_tab(tab_id as TabId).unwrap_or(0) as jlong).unwrap_or(0)
+}
+
+/// Closes every tab of the session.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_TabsBridgeKt_nativeTabCloseAll(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let _ = catch_unwind(|| manager().close_all());
+}
+
+/// Selects a tab, releases the framebuffers of the other tabs, and reports whether the
+/// tab first has to be restored (rebuild + deferred re-navigation) by the caller.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_TabsBridgeKt_nativeTabSelect(
+    _env: JNIEnv,
+    _class: JClass,
+    tab_id: jlong,
+) -> jboolean {
+    catch_unwind(|| {
+        let selection = manager().select(tab_id as TabId);
+        if selection.needs_restore { 1 } else { 0 }
+    })
+    .unwrap_or(0)
+}
+
+/// Rebuilds the engine of a frozen tab without blocking on the network.
+/// Returns true when the caller must re-navigate to the tab's URL.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_TabsBridgeKt_nativeTabRestore(
+    _env: JNIEnv,
+    _class: JClass,
+    tab_id: jlong,
+) -> jboolean {
+    catch_unwind(|| match manager().restore(tab_id as TabId) {
+        Ok(Some(_)) => 1,
+        _ => 0,
+    })
+    .unwrap_or(0)
+}
+
+/// Serializes the session to JSON for the Android tab switcher.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_TabsBridgeKt_nativeTabList(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = manager().list_json();
+        match env.new_string(json) {
+            Ok(js) => js.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// Returns the active tab id (`0` when the session is empty).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_TabsBridgeKt_nativeTabActive(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    catch_unwind(|| manager().active_id().unwrap_or(0) as jlong).unwrap_or(0)
+}
+
+/// Returns the number of open tabs.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_TabsBridgeKt_nativeTabCount(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    catch_unwind(|| manager().len() as jint).unwrap_or(0)
+}
+
+/// Marks a tab private or normal. Returns true when the caller must re-navigate it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_TabsBridgeKt_nativeTabSetPrivate(
+    _env: JNIEnv,
+    _class: JClass,
+    tab_id: jlong,
+    is_private: jboolean,
+) -> jboolean {
+    catch_unwind(|| {
+        if manager().set_private(tab_id as TabId, is_private != 0) {
+            1
+        } else {
+            0
+        }
+    })
+    .unwrap_or(0)
+}
+
+/// Clears cookies, Web Storage, and cached images of a tab.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_TabsBridgeKt_nativeTabClearData(
+    _env: JNIEnv,
+    _class: JClass,
+    tab_id: jlong,
+) {
+    let _ = catch_unwind(|| {
+        manager().clear_data(tab_id as TabId);
+    });
 }
 
 fn escape_json(s: &str) -> String {

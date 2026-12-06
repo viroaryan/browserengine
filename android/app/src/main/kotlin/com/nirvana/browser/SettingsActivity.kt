@@ -3,7 +3,6 @@ package com.nirvana.browser
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
@@ -25,6 +24,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.nirvana.browser.data.BrowserPrefs
 import com.nirvana.browser.data.BrowserStorage
 import com.nirvana.browser.data.SearchEngine
+import com.nirvana.browser.ui.chrome.DrawableFactory
+import com.nirvana.browser.ui.theme.BrowserTheme
 
 /**
  * Editorial Settings Screen for Nirvana Browser with full engine, theme, zoom, privacy, and rules control.
@@ -109,13 +110,9 @@ class SettingsActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, checked -> prefs.showBottomBar = checked }
         }
 
-        val themes = arrayOf(
-            "Warm Paper" to "paper",
-            "Clean Light" to "light",
-            "Charcoal Dark" to "dark"
-        )
+        val themes = BrowserTheme.SUPPORTED_MODES.toTypedArray()
         val tvTheme = findViewById<TextView>(R.id.tvCurrentTheme)
-        tvTheme.text = themes.find { it.second == prefs.appTheme }?.first ?: "Warm Paper"
+        tvTheme.text = BrowserTheme.displayLabel(prefs.appTheme)
         findViewById<View>(R.id.rowTheme).setOnClickListener {
             val labels = themes.map { it.first }.toTypedArray()
             val cur = themes.indexOfFirst { it.second == prefs.appTheme }.coerceAtLeast(0)
@@ -250,26 +247,14 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun applySettingsTheme() {
-        val isDark = prefs.appTheme == "dark"
-        val bgColor = when (prefs.appTheme) {
-            "dark" -> Color.parseColor("#141413")
-            "light" -> Color.parseColor("#FFFFFF")
-            else -> Color.parseColor("#FAF9F5")
-        }
-        val cardColor = when (prefs.appTheme) {
-            "dark" -> Color.parseColor("#1E1D1B")
-            else -> Color.WHITE
-        }
-        val controlFill = when (prefs.appTheme) {
-            "dark" -> Color.parseColor("#272623")
-            else -> Color.parseColor("#F2EFE9")
-        }
-        val borderColor = when (prefs.appTheme) {
-            "dark" -> Color.parseColor("#353430")
-            else -> Color.parseColor("#E5E0D5")
-        }
-        val primaryText = if (isDark) Color.parseColor("#F4F1EA") else Color.parseColor("#191918")
-        val secondaryText = if (isDark) Color.parseColor("#A19E95") else Color.parseColor("#6B6860")
+        val palette = BrowserTheme.resolveForContext(this, prefs.appTheme, isIncognito = false)
+        val isDark = palette.isDark
+        val bgColor = palette.barBg
+        val cardColor = palette.surfaceBg
+        val controlFill = palette.controlBg
+        val borderColor = palette.borderColor
+        val primaryText = palette.primaryText
+        val secondaryText = palette.secondaryText
 
         WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !isDark
         window.statusBarColor = bgColor
@@ -277,13 +262,8 @@ class SettingsActivity : AppCompatActivity() {
         val root = findViewById<ViewGroup>(R.id.settingsRoot)
         root.setBackgroundColor(bgColor)
 
-        val d = resources.displayMetrics.density
-        fun strokeBox(fill: Int, stroke: Int, radDp: Int): GradientDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radDp * d
-            setColor(fill)
-            setStroke((1 * d).toInt().coerceAtLeast(1), stroke)
-        }
+        fun strokeBox(fill: Int, stroke: Int, radDp: Int) =
+            DrawableFactory.strokeBox(this, fill, stroke, radDp.toFloat())
 
         // First child of root is the header bar, second is top divider, third is ScrollView
         if (root.childCount >= 2) {
@@ -299,9 +279,9 @@ class SettingsActivity : AppCompatActivity() {
                     val role = (v.getTag(R.id.settingsRoot) as? String) ?: run {
                         val c = v.currentTextColor
                         val r = when (c) {
-                            Color.parseColor("#D97757") -> "accent"
-                            Color.parseColor("#B83A3A") -> "danger"
-                            Color.parseColor("#6B6860") -> "secondary"
+                            Color.parseColor("#2563EB") -> "accent"
+                            Color.parseColor("#DC2626") -> "danger"
+                            Color.parseColor("#64748B") -> "secondary"
                             else -> "primary"
                         }
                         v.setTag(R.id.settingsRoot, r)

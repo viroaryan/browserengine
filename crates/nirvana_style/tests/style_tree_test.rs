@@ -120,3 +120,130 @@ fn test_inline_style_overrides_id_and_class() {
     assert_eq!(style.color, Rgba::new(0, 255, 0, 255));
     assert_eq!(style.margin_top, Length::Px(15.0));
 }
+
+fn style_of(html: &str, css: &str, tag: &str) -> nirvana_style::values::ComputedValues {
+    let dom = parse_html(html);
+    let sheet = parse_css(css);
+    let tree = compute_styles(&dom, &[&sheet]);
+    let id = find_first_by_tag(&dom, dom.root_id(), tag).expect("element");
+    (*tree.get_style(id).unwrap()).clone()
+}
+
+#[test]
+fn unitless_line_height_inherits_as_a_factor() {
+    // CSS 2 §10.8.1: the number is inherited, not the parent's computed pixels.
+    let s = style_of(
+        "<body><h2>Title</h2></body>",
+        "body { font-size: 16px; line-height: 1.5 } h2 { font-size: 40px }",
+        "h2",
+    );
+    assert!((s.line_height - 60.0).abs() < 0.01, "got {}", s.line_height);
+}
+
+#[test]
+fn px_line_height_inherits_as_pixels() {
+    let s = style_of(
+        "<body><h2>Title</h2></body>",
+        "body { font-size: 16px; line-height: 24px } h2 { font-size: 40px }",
+        "h2",
+    );
+    assert!((s.line_height - 24.0).abs() < 0.01, "got {}", s.line_height);
+}
+
+#[test]
+fn line_height_uses_final_font_size_whatever_the_rule_order() {
+    // The line-height rule loses to nothing, but the font-size comes from a more
+    // specific rule applied later in cascade order.
+    let s = style_of(
+        r#"<body><p class="big">x</p></body>"#,
+        "p { line-height: 1.25; margin-top: 1em } p.big { font-size: 32px }",
+        "p",
+    );
+    assert!((s.line_height - 40.0).abs() < 0.01, "got {}", s.line_height);
+    assert_eq!(s.margin_top, Length::Px(32.0));
+}
+
+#[test]
+fn rem_resolves_against_the_root_font_size() {
+    let s = style_of(
+        "<html><body><h1>x</h1></body></html>",
+        "html { font-size: 62.5% } h1 { font-size: 3rem }",
+        "h1",
+    );
+    assert!((s.font_size - 30.0).abs() < 0.01, "got {}", s.font_size);
+}
+
+#[test]
+fn font_shorthand_sets_size_and_line_height_and_resets_weight() {
+    let s = style_of(
+        "<body><p>x</p></body>",
+        "body { font-weight: bold; line-height: 3 } p { font: 1.25rem/1.4 Georgia, serif }",
+        "p",
+    );
+    assert!((s.font_size - 20.0).abs() < 0.01, "size {}", s.font_size);
+    assert!((s.line_height - 28.0).abs() < 0.01, "lh {}", s.line_height);
+    assert_eq!(s.font_weight, 400);
+}
+
+#[test]
+fn font_shorthand_without_line_height_resets_it_to_normal() {
+    let s = style_of(
+        "<body><p>x</p></body>",
+        "body { line-height: 3 } p { font: italic 600 14px Arial }",
+        "p",
+    );
+    assert_eq!(s.line_height, 0.0);
+    assert_eq!(s.line_height_factor, None);
+    assert_eq!(s.font_weight, 600);
+    assert!(s.font_style_italic);
+}
+
+#[test]
+fn bolder_and_lighter_are_relative_to_the_parent() {
+    let s = style_of(
+        "<body><b><span>x</span></b></body>",
+        "b { font-weight: 300 } span { font-weight: bolder }",
+        "span",
+    );
+    assert_eq!(s.font_weight, 400);
+}
+
+#[test]
+fn calc_keeps_the_percentage_and_resolves_font_units() {
+    use nirvana_style::values::{CalcLength, CalcOp};
+    let s = style_of(
+        "<html><body><div>x</div></body></html>",
+        "html { font-size: 10px } div { width: calc(100% - 2rem); max-width: min(100%, 60em); font-size: 20px }",
+        "div",
+    );
+    assert_eq!(s.width, Length::Calc(CalcLength::linear(-20.0, 100.0)));
+    match s.max_width {
+        Length::Calc(c) => {
+            assert_eq!(c.op, CalcOp::Min);
+            assert_eq!(c.resolve(500.0), 500.0);
+            assert_eq!(c.resolve(5000.0), 1200.0);
+        }
+        other => panic!("max-width {other:?}"),
+    }
+}
+
+#[test]
+fn calc_without_percentages_folds_to_pixels() {
+    let s = style_of(
+        "<body><p>x</p></body>",
+        "p { font-size: 20px; margin-top: calc(1em + 4px); padding-left: clamp(2px, 1em, 8px) }",
+        "p",
+    );
+    assert_eq!(s.margin_top, Length::Px(24.0));
+    assert_eq!(s.padding_left, Length::Px(8.0));
+}
+
+#[test]
+fn calc_with_variables_keeps_percentages() {
+    let s = style_of(
+        "<body><div>x</div></body>",
+        ":root { --gutter: 5% } div { width: calc(100% - var(--gutter) * 2) }",
+        "div",
+    );
+    assert_eq!(s.width, Length::Percent(90.0));
+}

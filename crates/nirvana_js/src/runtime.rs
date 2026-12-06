@@ -1,24 +1,44 @@
+//! A single document realm backed by Boa.
+//!
+//! One [`JsRuntime`] is one realm: it owns a fresh `Context`, its own console buffer,
+//! timer queue, identity-cached DOM bindings, and capture/bubble event registry.
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use nirvana_dom::NodeId;
+
 use boa_engine::{
     js_string,
     native_function::NativeFunction,
     object::ObjectInitializer,
     property::Attribute,
-    Context, JsValue, Source,
+    Context, JsObject, JsValue, Source,
 };
 use boa_gc::{Finalize, Trace};
+use nirvana_dom::NodeId;
+use nirvana_net::sandbox::SandboxCounters;
+
+use crate::budget::ScriptBudget;
 use crate::console::{init_console, LogEntry, LogStore};
-use crate::dom_binding::{create_element_object, init_dom, DomHandle, SharedDom};
+use crate::dom::{create_element_object, init_dom, DomHandle, ScrollIntent, SharedDom};
+use crate::events::EventTargetId;
 use crate::storage::{create_storage_object, StorageBackend};
 use crate::timers::{init_timers, TimerQueue};
+
+static REALM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Trace, Finalize)]
 struct FlagCapture {
     #[unsafe_ignore_trace]
     flag: Rc<RefCell<bool>>,
+}
+
+#[derive(Clone, Trace, Finalize)]
+struct DualFlagCapture {
+    #[unsafe_ignore_trace]
+    stop: Rc<RefCell<bool>>,
+    #[unsafe_ignore_trace]
+    stop_immediate: Rc<RefCell<bool>>,
 }
 
 pub struct JsRuntime {
@@ -30,6 +50,8 @@ pub struct JsRuntime {
     current_origin: Rc<RefCell<String>>,
     current_url: Rc<RefCell<String>>,
     cookie_jar: Rc<RefCell<nirvana_net::cookie::CookieJar>>,
+    counters: SandboxCounters,
+    realm_id: u64,
 }
 
 impl Default for JsRuntime {
@@ -66,7 +88,7 @@ impl JsRuntime {
         let _ = init_console(&mut context, log_store.clone());
         let _ = init_timers(&mut context, timer_queue.clone());
         init_storage(&mut context, storage_backend.clone(), current_origin.clone());
-        install_browser_shims(&mut context);
+        crate::webapi::install_web_apis(&mut context);
 
         Self {
             context,
@@ -77,28 +99,22 @@ impl JsRuntime {
             current_origin,
             current_url,
             cookie_jar,
+            counters: SandboxCounters::default(),
+            realm_id: REALM_COUNTER.fetch_add(1, Ordering::Relaxed),
         }
     }
 
-    pub fn with_dom(dom: SharedDom) -> Self {
-        let mut runtime = Self::new();
-        let _ = runtime.bind_dom(dom);
-        runtime
+    pub fn realm_id(&self) -> u64 {
+        self.realm_id
     }
 
-    pub fn with_dom_and_storage(
-        dom: SharedDom,
-        storage_backend: Rc<RefCell<StorageBackend>>,
-        origin: &str,
-    ) -> Self {
-        let mut runtime = Self::with_storage_and_cookies(
-            storage_backend,
-            origin,
-            Rc::new(RefCell::new(nirvana_net::cookie::CookieJar::new())),
-            "about:blank",
-        );
-        let _ = runtime.bind_dom(dom);
-        runtime
+    pub fn set_counters(&mut self, counters: SandboxCounters) {
+        self.storage_backend.borrow_mut().set_counters(counters.clone());
+        self.counters = counters;
+    }
+
+    pub fn counters(&self) -> &SandboxCounters {
+        &self.counters
     }
 
     pub fn with_full_context(
@@ -108,17 +124,31 @@ impl JsRuntime {
         cookie_jar: Rc<RefCell<nirvana_net::cookie::CookieJar>>,
         url: &str,
     ) -> Self {
-        let mut runtime = Self::with_storage_and_cookies(
+        let mut rt = Self::with_storage_and_cookies(storage_backend, origin, cookie_jar, url);
+        let _ = rt.bind_dom(dom);
+        rt
+    }
+
+    pub fn with_dom(dom: SharedDom) -> Self {
+        let mut rt = Self::new();
+        let _ = rt.bind_dom(dom);
+        rt
+    }
+
+    pub fn with_storage(storage_backend: Rc<RefCell<StorageBackend>>, origin: &str) -> Self {
+        Self::with_storage_and_cookies(
             storage_backend,
             origin,
-            cookie_jar,
-            url,
-        );
-        let _ = runtime.bind_dom(dom);
-        runtime
+            Rc::new(RefCell::new(nirvana_net::cookie::CookieJar::new())),
+            "about:blank",
+        )
     }
 
     pub fn bind_dom(&mut self, dom: SharedDom) -> Result<(), String> {
+        self.attach_dom(dom)
+    }
+
+    pub fn attach_dom(&mut self, dom: SharedDom) -> Result<(), String> {
         let handle = DomHandle::new_with_cookies(
             dom,
             self.cookie_jar.clone(),
@@ -140,7 +170,7 @@ impl JsRuntime {
     pub fn set_url(&mut self, url_str: &str) {
         *self.current_url.borrow_mut() = url_str.to_string();
         if let Ok(url) = nirvana_url::Url::parse(url_str) {
-            let origin = nirvana_net::security::Origin::from_url(&url).as_string();
+            let origin = nirvana_net::security::Origin::from_url(&url).storage_key();
             self.set_origin(&origin);
         }
     }
@@ -164,11 +194,34 @@ impl JsRuntime {
         self.storage_backend.clone()
     }
 
+    /// Consumes a pending JS-initiated navigation (`window.location.href = ...`), if any.
+    pub fn take_pending_navigation(&self) -> Option<String> {
+        self.dom_handle
+            .as_ref()
+            .and_then(|h| h.pending_navigation.borrow_mut().take())
+    }
+
+    /// Consumes a pending JS-initiated scroll (`window.scrollTo` / `el.scrollIntoView`), if any.
+    pub fn take_pending_scroll(&self) -> Option<ScrollIntent> {
+        self.dom_handle
+            .as_ref()
+            .and_then(|h| h.pending_scroll.borrow_mut().take())
+    }
+
+    /// Drains the ES Promise / `queueMicrotask` job queue safely inside `catch_unwind`.
+    pub fn flush_microtasks(&mut self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.context.run_jobs();
+        }));
+    }
+
+    /// Evaluates `code` in this realm and drains microtasks.
     pub fn eval(&mut self, code: &str) -> Result<String, String> {
         let source = Source::from_bytes(code.as_bytes());
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match self.context.eval(source) {
                 Ok(val) => {
+                    let _ = self.context.run_jobs();
                     let res = val
                         .to_string(&mut self.context)
                         .map(|s| s.to_std_string_escaped())
@@ -184,9 +237,114 @@ impl JsRuntime {
         }
     }
 
-    pub fn step_timers(&mut self, delta_ms: u64) -> usize {
-        let mut to_fire = Vec::new();
+    /// Evaluates `code` inside a frame [`ScriptBudget`].
+    pub fn eval_budgeted(
+        &mut self,
+        code: &str,
+        budget: &mut ScriptBudget,
+    ) -> Result<String, String> {
+        let slice = match budget.reserve_script() {
+            Ok(slice) => slice,
+            Err(reason) => {
+                self.counters.add_blocked_scripts(1);
+                return Err(reason.to_string());
+            }
+        };
 
+        let previous_limit = self.context.runtime_limits().loop_iteration_limit();
+        self.context
+            .runtime_limits_mut()
+            .set_loop_iteration_limit(slice);
+        let result = self.eval(code);
+        self.context
+            .runtime_limits_mut()
+            .set_loop_iteration_limit(previous_limit);
+
+        let hit_runtime_limit = matches!(&result, Err(err) if err.contains("RuntimeLimitError"));
+        budget.finish_script(hit_runtime_limit);
+        if hit_runtime_limit || budget.is_exhausted() {
+            self.counters.add_script_budget_aborts(1);
+        }
+
+        match result {
+            Ok(value) => Ok(value),
+            Err(err) if hit_runtime_limit => {
+                Err(format!("script aborted by frame budget: {err}"))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Fires `DOMContentLoaded` and `load` document lifecycle events and drains microtasks + 0ms timers.
+    pub fn dispatch_document_ready(&mut self, budget: Option<&mut ScriptBudget>) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.ready_state.borrow_mut() = "interactive".to_string();
+        }
+        let _ = self.dispatch_global_event(EventTargetId::Document, "DOMContentLoaded");
+        let _ = self.dispatch_global_event(EventTargetId::Window, "DOMContentLoaded");
+        self.flush_microtasks();
+        if let Some(b) = budget {
+            let _ = self.step_timers_with_budget(0, b);
+        } else {
+            let _ = self.step_timers(0);
+        }
+        if let Some(ref handle) = self.dom_handle {
+            *handle.ready_state.borrow_mut() = "complete".to_string();
+        }
+        let _ = self.dispatch_global_event(EventTargetId::Window, "load");
+        self.flush_microtasks();
+    }
+
+    fn dispatch_global_event(&mut self, target: EventTargetId, event_type: &str) -> Result<(), String> {
+        let Some(ref handle) = self.dom_handle.clone() else {
+            return Ok(());
+        };
+        let listeners = handle.events.take_phase_listeners(target, event_type, None);
+        if listeners.is_empty() {
+            return Ok(());
+        }
+        let target_val = match target {
+            EventTargetId::Window => self.context.global_object().into(),
+            EventTargetId::Document => self
+                .context
+                .global_object()
+                .get(js_string!("document"), &mut self.context)
+                .unwrap_or_else(|_| self.context.global_object().into()),
+            EventTargetId::Node(nid) => create_element_object(&mut self.context, handle.clone(), nid)
+                .map_err(|e| format!("{e}"))?
+                .into(),
+        };
+        let event_obj = ObjectInitializer::new(&mut self.context)
+            .property(js_string!("type"), js_string!(event_type), Attribute::all())
+            .property(js_string!("target"), target_val.clone(), Attribute::all())
+            .property(js_string!("currentTarget"), target_val.clone(), Attribute::all())
+            .property(js_string!("bubbles"), true, Attribute::all())
+            .property(js_string!("defaultPrevented"), false, Attribute::all())
+            .build();
+        for cb in listeners {
+            if cb.is_callable() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = cb.call(&target_val, &[event_obj.clone().into()], &mut self.context);
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn step_timers(&mut self, delta_ms: u64) -> usize {
+        self.step_timers_budgeted(delta_ms, None)
+    }
+
+    pub fn step_timers_with_budget(&mut self, delta_ms: u64, budget: &mut ScriptBudget) -> usize {
+        self.step_timers_budgeted(delta_ms, Some(budget))
+    }
+
+    fn step_timers_budgeted(
+        &mut self,
+        delta_ms: u64,
+        mut budget: Option<&mut ScriptBudget>,
+    ) -> usize {
+        let mut to_fire = Vec::new();
         {
             let mut timers = self.timer_queue.timers.borrow_mut();
             let mut i = 0;
@@ -208,28 +366,67 @@ impl JsRuntime {
 
         let count = to_fire.len();
         for cb in to_fire {
-            if cb.is_callable() {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = cb.call(&JsValue::undefined(), &[], &mut self.context);
-                }));
+            if !cb.is_callable() {
+                continue;
+            }
+            let limit = match budget.as_deref_mut() {
+                Some(budget) => match budget.reserve_script() {
+                    Ok(slice) => slice,
+                    Err(_) => {
+                        self.counters.add_blocked_scripts(1);
+                        continue;
+                    }
+                },
+                None => 0,
+            };
+            let previous_limit = self.context.runtime_limits().loop_iteration_limit();
+            if limit > 0 {
+                self.context.runtime_limits_mut().set_loop_iteration_limit(limit);
+            }
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let r = cb.call(&JsValue::undefined(), &[], &mut self.context);
+                let _ = self.context.run_jobs();
+                r
+            }));
+            if limit > 0 {
+                self.context
+                    .runtime_limits_mut()
+                    .set_loop_iteration_limit(previous_limit);
+            }
+            let aborted = match &outcome {
+                Ok(Err(err)) => err.to_string().contains("RuntimeLimitError"),
+                Err(_) => true,
+                Ok(Ok(_)) => false,
+            };
+            if let Some(budget) = budget.as_deref_mut() {
+                budget.finish_script(aborted);
+                if aborted || budget.is_exhausted() {
+                    self.counters.add_script_budget_aborts(1);
+                }
             }
         }
-
         count
     }
 
+    /// Dispatches a DOM event through the full W3C 3-phase path:
+    /// 1. Capture: `Window -> Document -> ancestors`
+    /// 2. Target: `target_node` (listeners + inline `on<type>` attribute)
+    /// 3. Bubble: `ancestors -> Document -> Window` (listeners + inline `on<type>`)
+    /// Returns `Ok(true)` if the default action is allowed, `Ok(false)` if `preventDefault()` was called.
     pub fn dispatch_event(&mut self, target_node: NodeId, event_type: &str) -> Result<bool, String> {
-        let Some(ref handle) = self.dom_handle else {
+        let Some(handle) = self.dom_handle.clone() else {
             return Ok(true);
         };
 
-        // 1. Build list of bubble targets from target_node to root
-        let mut bubble_chain = Vec::new();
+        // Ancestors from target up to root (excluding Document root node)
+        let mut ancestors_from_target = Vec::new();
         {
             let dom = handle.dom.borrow();
-            let mut curr = Some(target_node);
+            let mut curr = dom.parent(target_node);
             while let Some(node_id) = curr {
-                bubble_chain.push(node_id);
+                if dom.node_type(node_id) != Some(nirvana_dom::NodeType::Document) {
+                    ancestors_from_target.push(node_id);
+                }
                 curr = dom.parent(node_id);
             }
         }
@@ -238,64 +435,186 @@ impl JsRuntime {
             .map_err(|e| format!("{e}"))?;
 
         let stopped_flag = Rc::new(RefCell::new(false));
-        let s_capture = FlagCapture { flag: stopped_flag.clone() };
+        let stopped_immediate_flag = Rc::new(RefCell::new(false));
+        let prevented_flag = Rc::new(RefCell::new(false));
+
         let stop_prop_fn = NativeFunction::from_copy_closure_with_captures(
             |_this, _args, cap, _ctx| {
                 *cap.flag.borrow_mut() = true;
                 Ok(JsValue::undefined())
             },
-            s_capture,
+            FlagCapture { flag: stopped_flag.clone() },
         );
-
-        let prevented_flag = Rc::new(RefCell::new(false));
-        let p_capture = FlagCapture { flag: prevented_flag.clone() };
-        let prevent_def_fn = NativeFunction::from_copy_closure_with_captures(
+        let stop_imm_fn = NativeFunction::from_copy_closure_with_captures(
             |_this, _args, cap, _ctx| {
-                *cap.flag.borrow_mut() = true;
+                *cap.stop.borrow_mut() = true;
+                *cap.stop_immediate.borrow_mut() = true;
                 Ok(JsValue::undefined())
             },
-            p_capture,
+            DualFlagCapture {
+                stop: stopped_flag.clone(),
+                stop_immediate: stopped_immediate_flag.clone(),
+            },
+        );
+        let prevent_def_fn = NativeFunction::from_copy_closure_with_captures(
+            |this, _args, cap, ctx| {
+                *cap.flag.borrow_mut() = true;
+                if let Some(obj) = this.as_object() {
+                    let _ = obj.set(js_string!("defaultPrevented"), true, false, ctx);
+                }
+                Ok(JsValue::undefined())
+            },
+            FlagCapture { flag: prevented_flag.clone() },
         );
 
         let event_obj = ObjectInitializer::new(&mut self.context)
             .property(js_string!("type"), js_string!(event_type), Attribute::all())
             .property(js_string!("target"), target_obj.clone(), Attribute::all())
             .property(js_string!("currentTarget"), target_obj.clone(), Attribute::all())
+            .property(js_string!("bubbles"), true, Attribute::all())
+            .property(js_string!("cancelable"), true, Attribute::all())
+            .property(js_string!("defaultPrevented"), false, Attribute::all())
+            .property(js_string!("eventPhase"), 0, Attribute::all())
             .function(stop_prop_fn, js_string!("stopPropagation"), 0)
+            .function(stop_imm_fn, js_string!("stopImmediatePropagation"), 0)
             .function(prevent_def_fn, js_string!("preventDefault"), 0)
             .build();
 
-        for node_id in bubble_chain {
-            let listeners = handle.events.get_listeners(node_id, event_type);
-            if listeners.is_empty() {
-                continue;
+        let inline_attr = format!("on{}", event_type.to_ascii_lowercase());
+
+        // Helper closure to invoke listeners on one target
+        let fire_target = |ctx_self: &mut Self,
+                               target: EventTargetId,
+                               phase: i32,
+                               capture_filter: Option<bool>,
+                               run_inline: bool|
+         -> Result<(), String> {
+            let listeners = handle
+                .events
+                .take_phase_listeners(target, event_type, capture_filter);
+            let inline_code = if run_inline {
+                if let EventTargetId::Node(nid) = target {
+                    handle
+                        .dom
+                        .borrow()
+                        .get_attribute(nid, &inline_attr)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if listeners.is_empty() && inline_code.is_none() {
+                return Ok(());
             }
 
-            let curr_elem_obj = create_element_object(&mut self.context, handle.clone(), node_id)
-                .map_err(|e| format!("{e}"))?;
-            let _ = event_obj.set(
-                js_string!("currentTarget"),
-                curr_elem_obj.clone(),
-                false,
-                &mut self.context,
-            );
+            let curr_val: JsValue = match target {
+                EventTargetId::Window => ctx_self.context.global_object().into(),
+                EventTargetId::Document => ctx_self
+                    .context
+                    .global_object()
+                    .get(js_string!("document"), &mut ctx_self.context)
+                    .unwrap_or_else(|_| ctx_self.context.global_object().into()),
+                EventTargetId::Node(nid) => {
+                    create_element_object(&mut ctx_self.context, handle.clone(), nid)
+                        .map_err(|e| format!("{e}"))?
+                        .into()
+                }
+            };
+            let _ = event_obj.set(js_string!("currentTarget"), curr_val.clone(), false, &mut ctx_self.context);
+            let _ = event_obj.set(js_string!("eventPhase"), phase, false, &mut ctx_self.context);
+
+            // Execute inline HTML `on<type>="..."` handler if present
+            if let Some(code) = inline_code {
+                let wrapped = format!("(function(event){{ {code} }})");
+                let ret_false = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Ok(fn_val) = ctx_self.context.eval(Source::from_bytes(wrapped.as_bytes()))
+                        && let Some(callable) = fn_val.as_callable()
+                        && let Ok(res) = callable.call(&curr_val, &[event_obj.clone().into()], &mut ctx_self.context)
+                    {
+                        return res.as_boolean() == Some(false);
+                    }
+                    false
+                }))
+                .unwrap_or(false);
+                if ret_false {
+                    *prevented_flag.borrow_mut() = true;
+                    let _ = event_obj.set(js_string!("defaultPrevented"), true, false, &mut ctx_self.context);
+                }
+            }
+
+            // Execute JS property handler `el.onclick` if assigned as a function
+            if run_inline
+                && let Some(obj) = curr_val.as_object()
+                && let Ok(prop_fn) = obj.get(js_string!(inline_attr.as_str()), &mut ctx_self.context)
+                && let Some(callable) = prop_fn.as_callable()
+            {
+                let ret_false = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    callable
+                        .call(&curr_val, &[event_obj.clone().into()], &mut ctx_self.context)
+                        .ok()
+                        .and_then(|v| v.as_boolean())
+                        == Some(false)
+                }))
+                .unwrap_or(false);
+                if ret_false {
+                    *prevented_flag.borrow_mut() = true;
+                    let _ = event_obj.set(js_string!("defaultPrevented"), true, false, &mut ctx_self.context);
+                }
+            }
 
             for listener in listeners {
+                if *stopped_immediate_flag.borrow() {
+                    break;
+                }
                 if listener.is_callable() {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let _ = listener.call(
-                            &curr_elem_obj.clone().into(),
+                            &curr_val,
                             &[event_obj.clone().into()],
-                            &mut self.context,
+                            &mut ctx_self.context,
                         );
                     }));
                 }
             }
+            Ok(())
+        };
 
+        // Phase 1: Capture (Window -> Document -> top-down ancestors)
+        fire_target(self, EventTargetId::Window, 1, Some(true), false)?;
+        if !*stopped_flag.borrow() {
+            fire_target(self, EventTargetId::Document, 1, Some(true), false)?;
+        }
+        for &anc in ancestors_from_target.iter().rev() {
             if *stopped_flag.borrow() {
                 break;
             }
+            fire_target(self, EventTargetId::Node(anc), 1, Some(true), false)?;
         }
+
+        // Phase 2: Target
+        if !*stopped_flag.borrow() {
+            fire_target(self, EventTargetId::Node(target_node), 2, None, true)?;
+        }
+
+        // Phase 3: Bubble (bottom-up ancestors -> Document -> Window)
+        for &anc in &ancestors_from_target {
+            if *stopped_flag.borrow() {
+                break;
+            }
+            fire_target(self, EventTargetId::Node(anc), 3, Some(false), true)?;
+        }
+        if !*stopped_flag.borrow() {
+            fire_target(self, EventTargetId::Document, 3, Some(false), false)?;
+        }
+        if !*stopped_flag.borrow() {
+            fire_target(self, EventTargetId::Window, 3, Some(false), false)?;
+        }
+
+        // Drain microtasks queued by click/event handlers (Promises, React state updates)
+        self.flush_microtasks();
 
         Ok(!*prevented_flag.borrow())
     }
@@ -370,123 +689,5 @@ fn init_storage(
     }
 }
 
-fn install_browser_shims(context: &mut Context) {
-    // Provide clean JS Web-API shims and replace Array.prototype.sort with a pure-JS
-    // merge/insertion sort so non-transitive shuffles like () => 0.5 - Math.random()
-    // never trigger Rust's slice::sort_by total-order panic.
-    let shim_src = r#"
-    (function() {
-        if (typeof globalThis.window === 'undefined') {
-            globalThis.window = globalThis;
-        }
-        var g = globalThis;
-        var origSort = Array.prototype.sort;
-        Array.prototype.sort = function(cmp) {
-            if (typeof cmp !== 'function') {
-                return origSort.call(this);
-            }
-            var O = Object(this);
-            var len = O.length >>> 0;
-            if (len <= 1) return this;
-            var items = [];
-            for (var i = 0; i < len; i++) {
-                if (i in O) items.push(O[i]);
-            }
-            var n = items.length;
-            if (n <= 32) {
-                for (var i = 1; i < n; i++) {
-                    var key = items[i];
-                    var j = i - 1;
-                    while (j >= 0 && Number(cmp(items[j], key)) > 0) {
-                        items[j + 1] = items[j];
-                        j--;
-                    }
-                    items[j + 1] = key;
-                }
-            } else {
-                var tmp = new Array(n);
-                for (var width = 1; width < n; width *= 2) {
-                    for (var left = 0; left < n; left += 2 * width) {
-                        var mid = Math.min(left + width, n);
-                        var right = Math.min(left + 2 * width, n);
-                        var l = left, r = mid, k = left;
-                        while (l < mid && r < right) {
-                            if (Number(cmp(items[l], items[r])) <= 0) {
-                                tmp[k++] = items[l++];
-                            } else {
-                                tmp[k++] = items[r++];
-                            }
-                        }
-                        while (l < mid) tmp[k++] = items[l++];
-                        while (r < right) tmp[k++] = items[r++];
-                    }
-                    for (var c = 0; c < n; c++) items[c] = tmp[c];
-                }
-            }
-            for (var k = 0; k < n; k++) O[k] = items[k];
-            for (var k = n; k < len; k++) delete O[k];
-            return this;
-        };
-
-        if (typeof g.navigator === 'undefined') {
-            g.navigator = {
-                userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0',
-                language: 'en-US',
-                languages: ['en-US', 'en'],
-                onLine: true,
-                cookieEnabled: true,
-                platform: 'Linux aarch64'
-            };
-        }
-        if (typeof g.performance === 'undefined') {
-            var startMs = Date.now();
-            g.performance = { now: function() { return Date.now() - startMs; }, timing: {} };
-        }
-        if (typeof g.requestAnimationFrame !== 'function') {
-            g.requestAnimationFrame = function(cb) { return setTimeout(cb, 16); };
-            g.cancelAnimationFrame = function(id) { clearTimeout(id); };
-        }
-        if (typeof g.matchMedia !== 'function') {
-            g.matchMedia = function(q) {
-                return {
-                    matches: false,
-                    media: String(q || ''),
-                    addListener: function() {},
-                    removeListener: function() {},
-                    addEventListener: function() {},
-                    removeEventListener: function() {}
-                };
-            };
-        }
-        if (typeof g.getComputedStyle !== 'function') {
-            g.getComputedStyle = function(el) {
-                return (el && el.style) ? el.style : {};
-            };
-        }
-        if (typeof g.IntersectionObserver === 'undefined') {
-            g.IntersectionObserver = function() {
-                this.observe = function() {};
-                this.unobserve = function() {};
-                this.disconnect = function() {};
-            };
-        }
-        if (typeof g.ResizeObserver === 'undefined') {
-            g.ResizeObserver = function() {
-                this.observe = function() {};
-                this.unobserve = function() {};
-                this.disconnect = function() {};
-            };
-        }
-        if (typeof g.MutationObserver === 'undefined') {
-            g.MutationObserver = function() {
-                this.observe = function() {};
-                this.disconnect = function() {};
-                this.takeRecords = function() { return []; };
-            };
-        }
-        if (typeof g.scrollTo !== 'function') g.scrollTo = function() {};
-        if (typeof g.scroll !== 'function') g.scroll = function() {};
-    })();
-    "#;
-    let _ = context.eval(Source::from_bytes(shim_src.as_bytes()));
-}
+#[allow(dead_code)]
+fn _ensure_js_object_used(_: &JsObject) {}

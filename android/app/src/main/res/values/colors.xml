@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Claude Editorial Warm Paper Palette -->
-    <color name="primary">#D97757</color>
-    <color name="primary_dark">#C26142</color>
-    <color name="primary_tint">#FBF1EC</color>
-    <color name="accent">#D97757</color>
+    <!-- Flagship Modern Neutral Slate + Precision Royal Blue Palette -->
+    <color name="primary">#2563EB</color>
+    <color name="primary_dark">#1D4ED8</color>
+    <color name="primary_tint">#EFF6FF</color>
+    <color name="accent">#2563EB</color>
 
-    <color name="bg_paper">#FAF9F5</color>
+    <color name="bg_paper">#FFFFFF</color>
     <color name="surface">#FFFFFF</color>
-    <color name="surface_variant">#F2EFE9</color>
-    <color name="surface_muted">#EBE7DF</color>
-    <color name="divider">#E5E0D5</color>
+    <color name="surface_variant">#F1F5F9</color>
+    <color name="surface_muted">#E2E8F0</color>
+    <color name="divider">#E2E8F0</color>
 
-    <color name="text_primary">#191918</color>
-    <color name="text_secondary">#6B6860</color>
-    <color name="text_muted">#969288</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#64748B</color>
+    <color name="text_muted">#94A3B8</color>
 
-    <color name="shield_active">#2F6F4E</color>
-    <color name="shield_tint">#EDF5F0</color>
-    <color name="shield_badge_bg">#D97757</color>
-    <color name="danger">#B83A3A</color>
+    <color name="shield_active">#10B981</color>
+    <color name="shield_tint">#ECFDF5</color>
+    <color name="shield_badge_bg">#2563EB</color>
+    <color name="danger">#DC2626</color>
 </resources>

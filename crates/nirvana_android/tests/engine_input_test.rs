@@ -104,7 +104,7 @@ fn test_engine_focused_bounds_with_scrolling() {
 fn test_password_tap_measures_masked_bullets() {
     let mut engine = NirvanaEngine::new(400, 300);
     let html = r#"<input type="password" value="WWWWWW">"#;
-    engine.load_html(html, None);
+    engine.load_html(html, Some("body { margin: 0; }"));
     engine.render();
 
     // Tap inside password field

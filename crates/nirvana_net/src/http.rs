@@ -5,23 +5,29 @@ use crate::handler::ProtocolHandler;
 use crate::response::Response;
 use nirvana_url::Url;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use ureq::config::IpFamily;
 use ureq::ResponseExt;
 
-const HTTP_TIMEOUT_SECS: u64 = 15;
-const SUBRESOURCE_TIMEOUT_SECS: u64 = 5;
+const HTTP_TIMEOUT_SECS: u64 = 10;
+const SUBRESOURCE_TIMEOUT_SECS: u64 = 3;
 
-const DEFAULT_MOBILE_UA: &str = "Mozilla/5.0 (Android 14; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0";
+const DEFAULT_MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
-/// Protocol handler for `http://` and `https://` URLs.
+/// Protocol handler for `http://` and `https://` URLs with adaptive IPv4-first / IPv6 fallback.
+///
+/// Many consumer Wi-Fi and mobile networks advertise AAAA records whose IPv6 route blackholes
+/// for 3–4 seconds before failing. Preferring IPv4 avoids multi-second stalls on every host
+/// while automatically flipping to dual-stack/IPv6 when on IPv6-only (e.g. NAT64) networks.
 #[derive(Debug, Clone)]
 pub struct HttpHandler {
-    agent: Arc<ureq::Agent>,
     ipv4_agent: Arc<ureq::Agent>,
-    fast_agent: Arc<ureq::Agent>,
+    any_agent: Arc<ureq::Agent>,
     fast_ipv4_agent: Arc<ureq::Agent>,
+    fast_any_agent: Arc<ureq::Agent>,
+    prefer_any_ip: Arc<AtomicBool>,
 }
 
 fn build_tls_config() -> ureq::tls::TlsConfig {
@@ -61,10 +67,11 @@ fn build_agent(
 impl Default for HttpHandler {
     fn default() -> Self {
         Self {
-            agent: Arc::new(build_agent(IpFamily::Any, 4, 8, HTTP_TIMEOUT_SECS)),
-            ipv4_agent: Arc::new(build_agent(IpFamily::Ipv4Only, 4, 8, 12)),
-            fast_agent: Arc::new(build_agent(IpFamily::Any, 3, 4, SUBRESOURCE_TIMEOUT_SECS)),
-            fast_ipv4_agent: Arc::new(build_agent(IpFamily::Ipv4Only, 3, 4, SUBRESOURCE_TIMEOUT_SECS)),
+            ipv4_agent: Arc::new(build_agent(IpFamily::Ipv4Only, 3, 7, HTTP_TIMEOUT_SECS)),
+            any_agent: Arc::new(build_agent(IpFamily::Any, 3, 7, HTTP_TIMEOUT_SECS)),
+            fast_ipv4_agent: Arc::new(build_agent(IpFamily::Ipv4Only, 2, 3, SUBRESOURCE_TIMEOUT_SECS)),
+            fast_any_agent: Arc::new(build_agent(IpFamily::Any, 2, 3, SUBRESOURCE_TIMEOUT_SECS)),
+            prefer_any_ip: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -139,24 +146,31 @@ impl HttpHandler {
         fast: bool,
     ) -> Result<Response, NetError> {
         let url_str = url.as_str();
-        let (primary, fallback_v4, limit) = if fast {
-            (&self.fast_agent, &self.fast_ipv4_agent, 8 * 1024 * 1024)
-        } else {
-            (&self.agent, &self.ipv4_agent, 25 * 1024 * 1024)
+        let use_any_first = self.prefer_any_ip.load(Ordering::Relaxed);
+        let (primary, fallback, limit) = match (fast, use_any_first) {
+            (true, false) => (&self.fast_ipv4_agent, &self.fast_any_agent, 8 * 1024 * 1024),
+            (true, true) => (&self.fast_any_agent, &self.fast_ipv4_agent, 8 * 1024 * 1024),
+            (false, false) => (&self.ipv4_agent, &self.any_agent, 25 * 1024 * 1024),
+            (false, true) => (&self.any_agent, &self.ipv4_agent, 25 * 1024 * 1024),
         };
 
         match Self::execute_with_agent(primary, &url_str, req_headers, limit) {
             Ok(resp) => Ok(resp),
-            Err(err) if should_retry_ipv4(&err) => {
-                Self::execute_with_agent(fallback_v4, &url_str, req_headers, limit)
-                    .map_err(|e2| NetError::NetworkFailure(e2.to_string()))
+            Err(err) if should_retry_alt_ip(&err) => {
+                match Self::execute_with_agent(fallback, &url_str, req_headers, limit) {
+                    Ok(resp) => {
+                        self.prefer_any_ip.store(!use_any_first, Ordering::Relaxed);
+                        Ok(resp)
+                    }
+                    Err(e2) => Err(NetError::NetworkFailure(e2.to_string())),
+                }
             }
             Err(err) => Err(NetError::NetworkFailure(err.to_string())),
         }
     }
 }
 
-fn should_retry_ipv4(err: &ureq::Error) -> bool {
+fn should_retry_alt_ip(err: &ureq::Error) -> bool {
     matches!(
         err,
         ureq::Error::Timeout(_) | ureq::Error::Io(_) | ureq::Error::HostNotFound

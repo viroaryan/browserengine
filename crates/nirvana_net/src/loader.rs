@@ -67,9 +67,14 @@ impl ResourceLoader {
 
     fn fetch_internal(&self, url: &Url, headers: &[(&str, &str)], fast: bool) -> Result<Response, NetError> {
         let url_str = url.as_str();
+        // Allow RFC 9111 caching for unauthenticated subresources (User-Agent / DNT headers
+        // are cache-safe; only Cookie / Authorization bypass the shared cache).
+        let cacheable_req = !headers.iter().any(|(k, _)| {
+            k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("authorization")
+        });
 
-        // 1. Check cache (only when no dynamic request headers like Cookie are provided)
-        if headers.is_empty()
+        // 1. Check cache
+        if cacheable_req
             && let Some(cached) = self.cache.get(&url_str)
         {
             return Ok(cached);
@@ -89,8 +94,8 @@ impl ResourceLoader {
             handler.fetch_with_headers(url, headers)?
         };
 
-        // 4. Store in cache on success (2xx HTTP / OK status) if no request headers
-        if response.status >= 200 && response.status < 300 && headers.is_empty() {
+        // 4. Store in cache on success (2xx HTTP / OK status) when request is cacheable
+        if response.status >= 200 && response.status < 300 && cacheable_req {
             self.cache.insert(url_str, response.clone());
         }
 

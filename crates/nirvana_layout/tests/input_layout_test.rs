@@ -39,7 +39,7 @@ fn test_input_default_intrinsic_size() {
     assert_eq!(input_box.dimensions.content.size.width, 160.0);
     assert_eq!(input_box.dimensions.content.size.height, 24.0);
     assert_eq!(input_box.dimensions.border.left, 1.0);
-    assert_eq!(input_box.dimensions.padding.left, 4.0);
+    assert_eq!(input_box.dimensions.padding.left, 2.0); // Chromium: padding 1px 2px
 }
 
 #[test]

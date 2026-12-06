@@ -1,23 +1,40 @@
-//! Font loading and TrueType table parsing wrapper.
+//! Font loading, embedded default face, and TrueType metadata inspection.
 
+use crate::rasterizer::GlyphBitmap;
 use fontdue::{Font as InnerFont, FontSettings};
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
-/// Embedded default fallback font bytes.
+/// Embedded default fallback font bytes (Arial Regular, metric-compatible core face).
 pub static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../assets/default_font.ttf");
 
 static GLOBAL_DEFAULT_FONT: OnceLock<Font> = OnceLock::new();
 
-/// A parsed TrueType/OpenType vector font.
+/// A parsed TrueType/OpenType vector font with raw sfnt bytes for OpenType shaping
+/// (`rustybuzz`) and internal rasterized glyph caches.
 pub struct Font {
     inner: InnerFont,
+    raw_bytes: Arc<Vec<u8>>,
+    units_per_em: f32,
+    pub(crate) glyph_cache: Mutex<HashMap<(char, u16), Arc<GlyphBitmap>>>,
+    pub(crate) indexed_glyph_cache: Mutex<HashMap<(u16, u16), Arc<GlyphBitmap>>>,
 }
 
 impl Font {
     /// Parses a font from raw TTF or OTF byte slices.
     pub fn from_bytes(data: &[u8]) -> Result<Self, &'static str> {
         let inner = InnerFont::from_bytes(data, FontSettings::default())?;
-        Ok(Self { inner })
+        let units_per_em = rustybuzz::Face::from_slice(data, 0)
+            .map(|f| f.units_per_em() as f32)
+            .filter(|&u| u > 0.0)
+            .unwrap_or(1000.0);
+        Ok(Self {
+            inner,
+            raw_bytes: Arc::new(data.to_vec()),
+            units_per_em,
+            glyph_cache: Mutex::new(HashMap::with_capacity(512)),
+            indexed_glyph_cache: Mutex::new(HashMap::with_capacity(512)),
+        })
     }
 
     /// Returns a shared reference to the embedded global default font.
@@ -33,8 +50,119 @@ impl Font {
         self.inner.lookup_glyph_index(c) > 0
     }
 
+    /// Returns the raw TTF/OTF bytes backing this face (used by `rustybuzz` shaping).
+    pub fn raw_bytes(&self) -> &[u8] {
+        &self.raw_bytes
+    }
+
+    /// Returns the font's design units per em (`head.unitsPerEm`).
+    pub fn units_per_em(&self) -> f32 {
+        self.units_per_em
+    }
+
     /// Returns a reference to the underlying `fontdue::Font`.
     pub fn inner(&self) -> &InnerFont {
         &self.inner
     }
+}
+
+/// Descriptive metadata read from an sfnt `name`/`OS/2`/`head` table trio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceInfo {
+    /// Typographic family name as declared by the font itself.
+    pub family: String,
+    /// CSS weight class (100-900) from `OS/2.usWeightClass`.
+    pub weight: u16,
+    /// Whether the face declares italic/oblique styling.
+    pub italic: bool,
+}
+
+fn be_u16(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes([*b.get(at)?, *b.get(at + 1)?]))
+}
+
+fn be_u32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes([
+        *b.get(at)?,
+        *b.get(at + 1)?,
+        *b.get(at + 2)?,
+        *b.get(at + 3)?,
+    ]))
+}
+
+fn table_offset(b: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    let num_tables = be_u16(b, 4)? as usize;
+    if !matches!(be_u32(b, 0)?, 0x0001_0000 | 0x4F54_544F | 0x7472_7565) {
+        return None;
+    }
+    for i in 0..num_tables.min(64) {
+        let record = 12 + i * 16;
+        if b.get(record..record + 4)? == tag {
+            return Some(be_u32(b, record + 8)? as usize);
+        }
+    }
+    None
+}
+
+/// Reads the family/weight/style metadata declared by an sfnt file.
+///
+/// Returns `None` for anything that is not a parseable TTF/OTF with a usable `name` table.
+pub fn read_face_info(bytes: &[u8]) -> Option<FaceInfo> {
+    let name_table = table_offset(bytes, b"name")?;
+    let count = be_u16(bytes, name_table + 2)? as usize;
+    let string_base = name_table.checked_add(be_u16(bytes, name_table + 4)? as usize)?;
+
+    let mut best: Option<(u8, String)> = None;
+    for i in 0..count.min(256) {
+        let rec = name_table.checked_add(6 + i * 12)?;
+        let platform = be_u16(bytes, rec)?;
+        let name_id = be_u16(bytes, rec + 6)?;
+        let length = be_u16(bytes, rec + 8)? as usize;
+        let offset = be_u16(bytes, rec + 10)? as usize;
+        if !matches!(name_id, 16 | 1) {
+            continue;
+        }
+        let start = string_base.checked_add(offset)?;
+        let raw = bytes.get(start..start.checked_add(length)?)?;
+        let decoded = match platform {
+            3 | 0 => {
+                let units: Vec<u16> = raw
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_be_bytes(*c))
+                    .collect();
+                String::from_utf16_lossy(&units)
+            }
+            1 => raw.iter().map(|&c| c as char).collect(),
+            _ => continue,
+        };
+        let rank = match name_id {
+            16 => 0u8,
+            1 => 1u8,
+            _ => 2u8,
+        };
+        if decoded.trim().is_empty() {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(existing, _)| rank < *existing) {
+            best = Some((rank, decoded.trim().to_string()));
+        }
+    }
+    let (_, family) = best?;
+
+    let weight = table_offset(bytes, b"OS/2")
+        .and_then(|os2| be_u16(bytes, os2 + 4))
+        .filter(|w| (1..=1000).contains(w))
+        .unwrap_or(400);
+    let italic = table_offset(bytes, b"head")
+        .and_then(|head| be_u16(bytes, head + 44))
+        .map(|flags| flags & 0x02 != 0)
+        .unwrap_or(false);
+
+    Some(FaceInfo {
+        family,
+        weight,
+        italic,
+    })
 }

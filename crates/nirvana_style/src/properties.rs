@@ -1,0 +1,250 @@
+//! W3C CSS Property Metadata Table, Inheritance Propagation, and Generic CSS-Wide Keywords.
+//!
+//! Centralizes which properties inherit per CSS Cascading & Inheritance Level 4/5 and
+//! handles `inherit`, `initial`, `unset`, and `revert` uniformly across all properties
+//! instead of scattering one-off branches through `compute.rs`.
+
+use crate::values::{
+    AlignSelf, BackgroundRepeat, BackgroundSize, ClearMode, ComputedValues, ContentKind, Direction,
+    Display, FloatMode, Length, MixBlendMode, ObjectFit, OverflowWrap, Position, TextAlign,
+    TextOverflow, TextTransform, Transform2d, VerticalAlign, WhiteSpace, WordBreak,
+};
+use nirvana_core::color::Rgba;
+
+/// Returns `true` if `prop` is an inherited CSS property per W3C specs.
+pub fn is_inherited_property(prop: &str) -> bool {
+    matches!(
+        prop,
+        "color"
+            | "font"
+            | "font-family"
+            | "font-size"
+            | "font-style"
+            | "font-weight"
+            | "font-variant"
+            | "font-feature-settings"
+            | "letter-spacing"
+            | "word-spacing"
+            | "line-height"
+            | "white-space"
+            | "text-align"
+            | "text-indent"
+            | "text-transform"
+            | "text-shadow"
+            | "direction"
+            | "writing-mode"
+            | "overflow-wrap"
+            | "word-wrap"
+            | "word-break"
+            | "hyphens"
+            | "visibility"
+            | "list-style"
+            | "list-style-type"
+            | "cursor"
+            | "quotes"
+    )
+}
+
+/// Copies all W3C-inherited properties from `parent` onto a freshly initialized `computed`.
+pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValues) {
+    computed.color = parent.color;
+    computed.font_size = parent.font_size;
+    computed.keyword_font_size = parent.keyword_font_size;
+    computed.font_weight = parent.font_weight;
+    computed.font_style_italic = parent.font_style_italic;
+    computed.font_family = parent.font_family.clone();
+    computed.font = parent.font.clone();
+    computed.letter_spacing = parent.letter_spacing;
+    computed.word_spacing = parent.word_spacing;
+    computed.line_height = parent.line_height;
+    computed.line_height_factor = parent.line_height_factor;
+    computed.white_space = parent.white_space;
+    computed.text_transform = parent.text_transform;
+    computed.text_decoration_underline = parent.text_decoration_underline;
+    computed.text_align = parent.text_align;
+    computed.text_indent = parent.text_indent;
+    computed.text_shadow = parent.text_shadow;
+    computed.direction = parent.direction;
+    computed.overflow_wrap = parent.overflow_wrap;
+    computed.word_break = parent.word_break;
+    computed.visibility_hidden = parent.visibility_hidden;
+    computed.list_style_none = parent.list_style_none;
+}
+
+/// Applies a CSS-wide keyword (`inherit`, `initial`, `unset`, `revert`) to `prop`.
+///
+/// Returns `Some(font_dirty)` if the keyword was handled, or `None` if `keyword` is
+/// not a CSS-wide keyword (or `prop` is handled directly).
+pub fn apply_css_wide_keyword(
+    computed: &mut ComputedValues,
+    prop: &str,
+    keyword: &str,
+    parent: Option<&ComputedValues>,
+) -> Option<bool> {
+    let low = keyword.trim().to_ascii_lowercase();
+    let use_inherit = match low.as_str() {
+        "inherit" => true,
+        "initial" => false,
+        "unset" | "revert" => is_inherited_property(prop),
+        _ => return None,
+    };
+
+    let def = ComputedValues::default();
+    let src = if use_inherit {
+        parent.unwrap_or(&def)
+    } else {
+        &def
+    };
+
+    let mut font_dirty = false;
+    match prop {
+        "display" => {
+            computed.display = src.display;
+            computed.is_grid = src.display.is_grid();
+        }
+        "position" => computed.position = src.position,
+        "color" => computed.color = src.color,
+        "background-color" => computed.background_color = src.background_color,
+        "background-image" => {
+            computed.background_image = src.background_image.clone();
+            computed.background_image_url = src.background_image_url.clone();
+        }
+        "background-size" => computed.background_size = src.background_size,
+        "background-repeat" => computed.background_repeat = src.background_repeat,
+        "box-sizing" => computed.box_sizing_border_box = src.box_sizing_border_box,
+        "box-shadow" => computed.box_shadow = src.box_shadow,
+        "text-shadow" => computed.text_shadow = src.text_shadow,
+        "width" => computed.width = src.width,
+        "height" => computed.height = src.height,
+        "min-width" => computed.min_width = src.min_width,
+        "max-width" => computed.max_width = src.max_width,
+        "min-height" => computed.min_height = src.min_height,
+        "max-height" => computed.max_height = src.max_height,
+        "margin-top" => computed.margin_top = src.margin_top,
+        "margin-right" => computed.margin_right = src.margin_right,
+        "margin-bottom" => computed.margin_bottom = src.margin_bottom,
+        "margin-left" => computed.margin_left = src.margin_left,
+        "padding-top" => computed.padding_top = src.padding_top,
+        "padding-right" => computed.padding_right = src.padding_right,
+        "padding-bottom" => computed.padding_bottom = src.padding_bottom,
+        "padding-left" => computed.padding_left = src.padding_left,
+        "top" => computed.top = src.top,
+        "right" => computed.right = src.right,
+        "bottom" => computed.bottom = src.bottom,
+        "left" => computed.left = src.left,
+        "border" | "border-width" => {
+            computed.border_width = src.border_width;
+            computed.border_top_width = src.border_top_width;
+            computed.border_right_width = src.border_right_width;
+            computed.border_bottom_width = src.border_bottom_width;
+            computed.border_left_width = src.border_left_width;
+        }
+        "border-top-width" => computed.border_top_width = src.border_top_width,
+        "border-right-width" => computed.border_right_width = src.border_right_width,
+        "border-bottom-width" => computed.border_bottom_width = src.border_bottom_width,
+        "border-left-width" => computed.border_left_width = src.border_left_width,
+        "border-color" => computed.border_color = src.border_color,
+        "border-radius" => {
+            computed.border_radius = src.border_radius;
+            computed.border_radius_pct = src.border_radius_pct;
+        }
+        "outline-width" => computed.outline_width = src.outline_width,
+        "outline-color" => computed.outline_color = src.outline_color,
+        "outline-offset" => computed.outline_offset = src.outline_offset,
+        "font-size" => {
+            computed.font_size = src.font_size;
+            computed.keyword_font_size = src.keyword_font_size;
+        }
+        "font-weight" => {
+            computed.font_weight = src.font_weight;
+            font_dirty = true;
+        }
+        "font-style" => {
+            computed.font_style_italic = src.font_style_italic;
+            font_dirty = true;
+        }
+        "font-family" => {
+            computed.font_family = src.font_family.clone();
+            font_dirty = true;
+        }
+        "letter-spacing" => computed.letter_spacing = src.letter_spacing,
+        "word-spacing" => computed.word_spacing = src.word_spacing,
+        "line-height" => {
+            computed.line_height = src.line_height;
+            computed.line_height_factor = src.line_height_factor;
+        }
+        "white-space" => computed.white_space = src.white_space,
+        "text-transform" => computed.text_transform = src.text_transform,
+        "text-decoration" | "text-decoration-line" => {
+            computed.text_decoration_underline = src.text_decoration_underline;
+        }
+        "text-align" => computed.text_align = src.text_align,
+        "text-indent" => computed.text_indent = src.text_indent,
+        "text-overflow" => computed.text_overflow = src.text_overflow,
+        "overflow-wrap" | "word-wrap" => computed.overflow_wrap = src.overflow_wrap,
+        "word-break" => computed.word_break = src.word_break,
+        "direction" => computed.direction = src.direction,
+        "vertical-align" => computed.vertical_align = src.vertical_align,
+        "object-fit" => computed.object_fit = src.object_fit,
+        "float" => {
+            computed.float_mode = src.float_mode;
+            computed.float_active = src.float_mode != FloatMode::None;
+        }
+        "clear" => computed.clear = src.clear,
+        "opacity" => computed.opacity = src.opacity,
+        "z-index" => computed.z_index = src.z_index,
+        "visibility" => computed.visibility_hidden = src.visibility_hidden,
+        "overflow" | "overflow-x" | "overflow-y" => {
+            computed.overflow_hidden = src.overflow_hidden;
+            computed.overflow_x_scroll = src.overflow_x_scroll;
+        }
+        "transform" => {
+            computed.transform = src.transform;
+            computed.offscreen_hidden = false;
+        }
+        "mix-blend-mode" => computed.mix_blend_mode = src.mix_blend_mode,
+        "list-style" | "list-style-type" => computed.list_style_none = src.list_style_none,
+        "flex-grow" => computed.flex_grow = src.flex_grow,
+        "flex-shrink" => {
+            computed.flex_shrink = src.flex_shrink;
+            computed.flex_shrink_zero = src.flex_shrink <= 0.001;
+        }
+        "flex-basis" => computed.flex_basis = src.flex_basis,
+        "gap" => {
+            computed.gap = src.gap;
+            computed.row_gap = src.row_gap;
+            computed.column_gap = src.column_gap;
+        }
+        "row-gap" => computed.row_gap = src.row_gap,
+        "column-gap" => computed.column_gap = src.column_gap,
+        "align-self" => computed.align_self = src.align_self,
+        "content" => computed.content = src.content.clone(),
+        "all" => return None, // Handled in full by `apply_declaration`
+        _ => {
+            // Unlisted property with a CSS-wide keyword: consume cleanly as no-op
+            let _ = (
+                AlignSelf::Auto,
+                BackgroundRepeat::Repeat,
+                BackgroundSize::Auto,
+                ClearMode::None,
+                ContentKind::None,
+                Direction::Ltr,
+                Display::Inline,
+                Length::Auto,
+                MixBlendMode::Normal,
+                ObjectFit::Fill,
+                OverflowWrap::Normal,
+                Position::Static,
+                Rgba::new(0, 0, 0, 0),
+                TextAlign::Left,
+                TextOverflow::Clip,
+                TextTransform::None,
+                Transform2d::default(),
+                VerticalAlign::Baseline,
+                WhiteSpace::Normal,
+                WordBreak::Normal,
+            );
+        }
+    }
+    Some(font_dirty)
+}

@@ -24,6 +24,12 @@ pub enum DisplayCommand {
         origin: Point,
         color: Rgba,
         font_size: f32,
+        /// Concrete face plus synthetic bold/italic flags.
+        font: nirvana_font::ResolvedFont,
+        /// Inter-character spacing in CSS pixels.
+        letter_spacing: f32,
+        /// Whether to paint a text-decoration underline.
+        underline: bool,
     },
     /// Draws a rounded colored rectangle.
     RoundedRect {
@@ -43,6 +49,11 @@ pub enum DisplayCommand {
         rect: Rect,
         image: std::sync::Arc<crate::image::DecodedImage>,
     },
+    /// Fills a rectangle with a parsed CSS gradient.
+    Gradient {
+        rect: Rect,
+        gradient: nirvana_css::ast::Gradient,
+    },
     /// Draws a text input caret cursor (vertical bar).
     Caret {
         rect: Rect,
@@ -53,6 +64,52 @@ pub enum DisplayCommand {
         rect: Rect,
         color: Rgba,
     },
+    /// Pushes an axis-aligned clip rectangle onto the canvas clip stack.
+    PushClip {
+        rect: Rect,
+    },
+    /// Pushes a rounded-rectangle clip mask onto the canvas clip stack (`overflow: hidden` + `border-radius`).
+    PushRoundedClip {
+        rect: Rect,
+        radius: f32,
+    },
+    /// Pops the most recently pushed clip rectangle from the canvas clip stack.
+    PopClip,
+    /// Applies a frosted-glass `backdrop-filter: blur(...)` to the framebuffer behind `rect`.
+    BackdropBlur {
+        rect: Rect,
+        radius: f32,
+        blur_px: f32,
+    },
+    /// Renders a CSS gradient tiled across `rect` at explicit `tile_w x tile_h` cell size.
+    TiledGradient {
+        rect: Rect,
+        tile_w: f32,
+        tile_h: f32,
+        gradient: nirvana_css::ast::Gradient,
+    },
+    /// Pushes a 2D CSS transform (`translate` / `scale`) around `origin`.
+    PushTransform {
+        tx: f32,
+        ty: f32,
+        scale_x: f32,
+        scale_y: f32,
+        origin: Point,
+    },
+    /// Pops the most recently pushed 2D CSS transform.
+    PopTransform,
+    /// Marks the start of a viewport-fixed (unscrolled) paint region.
+    FixedBegin,
+    /// Marks the end of a viewport-fixed paint region.
+    FixedEnd,
+    /// Marks the start of a scroll-pinned `position: sticky` paint region.
+    StickyBegin {
+        natural_y: f32,
+        sticky_top: f32,
+        max_y: f32,
+    },
+    /// Marks the end of a `position: sticky` paint region.
+    StickyEnd,
 }
 
 /// An ordered sequence of drawing commands representing the visual appearance of a page.

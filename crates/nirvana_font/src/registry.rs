@@ -1,0 +1,560 @@
+//! Font family registry, CSS family matching, fallback chains, and font search dirs.
+
+use crate::font::{FaceInfo, Font, read_face_info};
+use std::sync::Mutex;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+/// A single loaded font face with the CSS-visible attributes it satisfies.
+pub struct FontFace {
+    /// Family name exactly as declared by the font metadata.
+    pub family: String,
+    /// CSS weight class for this face.
+    pub weight: u16,
+    /// Whether this face is italic/oblique.
+    pub italic: bool,
+    /// Parsed font.
+    pub font: Font,
+    /// Path this face was loaded from, `None` for the embedded default.
+    pub path: Option<PathBuf>,
+}
+
+impl PartialEq for FontFace {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl std::fmt::Debug for FontFace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontFace")
+            .field("family", &self.family)
+            .field("weight", &self.weight)
+            .field("italic", &self.italic)
+            .finish()
+    }
+}
+
+/// A face chosen for one CSS `font-family` list plus the synthetic styling that
+/// must be applied because no matching real face existed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedFont {
+    /// Chosen face.
+    pub face: Arc<FontFace>,
+    /// True when bold must be synthesized (no bold face available).
+    pub synthetic_bold: bool,
+    /// True when italic must be synthesized by shearing (no italic face available).
+    pub synthetic_italic: bool,
+}
+
+impl ResolvedFont {
+    /// Weight the chosen face should be drawn at.
+    pub fn effective_weight(&self) -> u16 {
+        if self.synthetic_bold {
+            700
+        } else {
+            self.face.weight
+        }
+    }
+}
+
+/// What a font file declares about itself, read without parsing its glyphs.
+#[derive(Debug, Clone)]
+struct FaceMeta {
+    family: String,
+    weight: u16,
+    italic: bool,
+    path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+struct Candidate {
+    family: String,
+    weight: u16,
+    italic: bool,
+    path: PathBuf,
+}
+
+/// Registry of locally available font faces plus the implicit fallback chain.
+pub struct FontRegistry {
+    index: HashMap<String, Vec<Candidate>>,
+    /// Parsed faces registered at runtime (`@font-face`), by normalized family.
+    loaded: Mutex<HashMap<String, Vec<Arc<FontFace>>>>,
+    /// Per-family face metadata of installed fonts (`None` = family not installed).
+    meta: Mutex<HashMap<String, Option<Vec<FaceMeta>>>>,
+    /// Installed faces parsed so far, by file. Parsing is lazy: a face is parsed only
+    /// when chosen, since parsing builds every glyph outline.
+    parsed: Mutex<HashMap<PathBuf, Arc<FontFace>>>,
+    fallback: Vec<Arc<FontFace>>,
+    default: OnceLock<Arc<FontFace>>,
+}
+
+/// Normalizes a family or file stem for matching: lowercase, alphanumerics only.
+pub fn normalize_family(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+const STYLE_SUFFIXES: &[&str] = &[
+    "extrabold", "ultrabold", "semibold", "demibold", "extrablack", "ultralight",
+    "extralight", "thin", "hairline", "light", "book", "medium", "bold", "black", "heavy",
+    "italic", "oblique", "regular", "normal", "roman", "condensed", "narrow", "expanded",
+    "bd", "bi", "it", "rg", "mt", "variable", "vf",
+];
+
+fn style_tokens(stem: &str) -> (String, u16, bool) {
+    let lower = stem.to_ascii_lowercase();
+    let mut family_part = lower.clone();
+    let mut weight = 400u16;
+    let mut italic = false;
+    for _ in 0..3 {
+        let mut changed = false;
+        for suffix in STYLE_SUFFIXES {
+            if let Some(rest) = family_part.strip_suffix(suffix)
+                && !rest.is_empty()
+            {
+                family_part = rest.to_string();
+                changed = true;
+                let mapped = match *suffix {
+                    "bold" | "bd" => Some(700),
+                    "semibold" | "demibold" => Some(600),
+                    "extrabold" | "ultrabold" => Some(800),
+                    "black" | "heavy" | "extrablack" => Some(900),
+                    "light" | "book" => Some(300),
+                    "extralight" | "ultralight" | "thin" | "hairline" => Some(200),
+                    "italic" | "oblique" | "bi" | "it" => {
+                        italic = true;
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(w) = mapped {
+                    weight = w;
+                }
+                break;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let trimmed = family_part.trim_end_matches(['-', '_', ' ']).to_string();
+    (trimmed, weight, italic)
+}
+
+fn default_dirs() -> Vec<PathBuf> {
+    if let Ok(custom) = std::env::var("NIRVANA_FONT_DIRS") {
+        return custom
+            .split(';')
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .collect();
+    }
+    #[cfg(target_os = "android")]
+    {
+        vec![PathBuf::from("/system/fonts"), PathBuf::from("/system/font")]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        vec![
+            PathBuf::from(r"C:\Windows\Fonts"),
+            PathBuf::from(r"C:\Users\Public\Documents\Fonts"),
+        ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        vec![
+            PathBuf::from("/System/Library/Fonts"),
+            PathBuf::from("/Library/Fonts"),
+        ]
+    }
+    #[cfg(all(not(target_os = "android"), not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        vec![
+            PathBuf::from("/usr/share/fonts/truetype"),
+            PathBuf::from("/usr/share/fonts"),
+            PathBuf::from("/usr/local/share/fonts"),
+        ]
+    }
+}
+
+/// File stems (as indexed) under which a normalized family ships on common systems.
+fn file_stem_aliases(key: &str) -> &'static [&'static str] {
+    match key {
+        "timesnewroman" => &["times"],
+        "couriernew" => &["cour"],
+        "consolas" => &["consola"],
+        "trebuchetms" => &["trebuc"],
+        "comicsansms" => &["comic"],
+        "palatinolinotype" => &["pala"],
+        "lucidaconsole" => &["lucon"],
+        "lucidasansunicode" => &["l_10646"],
+        "bookantiqua" => &["bkant"],
+        "centurygothic" => &["gothic"],
+        "franklingothicmedium" => &["framd"],
+        "sylfaen" => &["sylfaen"],
+        "symbol" => &["symbol"],
+        "webdings" => &["webdings"],
+        "msgothic" => &["msgothic"],
+        "yugothic" => &["yugoth"],
+        "malgungothic" => &["malgun"],
+        "microsoftyahei" => &["msyh"],
+        "simsun" => &["simsun"],
+        "nirmalaui" => &["nirmala"],
+        "segoeuiemoji" => &["seguiemj"],
+        "segoeuisymbol" => &["seguisym"],
+        "segoeuihistoric" => &["seguihis"],
+        "dejavusansmono" => &["dejavusansmono"],
+        _ => &[],
+    }
+}
+
+/// Well-known family substitutions browsers apply when a family is not installed
+/// (the Windows "FontSubstitutes" table and Chrome's equivalents).
+fn family_substitute(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "times" | "tmsrmn" | "timesroman" => "timesnewroman",
+        "courier" | "courierstd" => "couriernew",
+        "helvetica" | "helv" | "helveticaneue" | "arialmt" => "arial",
+        "msshelldlg" | "msshelldlg2" | "mssansserif" => "tahoma",
+        _ => return None,
+    })
+}
+
+fn is_font_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()),
+        Some(ext) if matches!(ext.as_str(), "ttf" | "otf" | "ttc")
+    )
+}
+
+impl FontRegistry {
+    fn empty() -> Self {
+        Self {
+            index: HashMap::new(),
+            loaded: Mutex::new(HashMap::new()),
+            meta: Mutex::new(HashMap::new()),
+            parsed: Mutex::new(HashMap::new()),
+            fallback: Vec::new(),
+            default: OnceLock::new(),
+        }
+    }
+
+    /// Builds a registry by indexing every font file in the given directories.
+    pub fn from_dirs(dirs: &[PathBuf]) -> Self {
+        let mut registry = Self::empty();
+        for dir in dirs {
+            registry.index_dir(dir, 1);
+        }
+        registry.build_implicit_fallback();
+        registry
+    }
+
+    fn index_dir(&mut self, dir: &Path, depth: usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth > 0 {
+                    self.index_dir(&path, depth - 1);
+                }
+                continue;
+            }
+            if !is_font_file(&path) {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            let (family, weight, italic) = style_tokens(&stem);
+            if family.is_empty() {
+                continue;
+            }
+            self.index.entry(normalize_family(&family)).or_default().push(Candidate {
+                family,
+                weight,
+                italic,
+                path,
+            });
+        }
+    }
+
+    /// Metadata of every installed face of a normalized family, cached.
+    fn folder_meta(&self, key: &str) -> Option<Vec<FaceMeta>> {
+        if let Some(cached) = self.meta.lock().ok().and_then(|m| m.get(key).cloned()) {
+            return cached;
+        }
+        // Some families ship under file stems that differ from the family name
+        // (Windows: times.ttf is "Times New Roman"); gather those too.
+        // Windows also marks styles with one trailing letter (b, i, z = bold italic).
+        let mut stems: Vec<String> = Vec::new();
+        for base in std::iter::once(key).chain(file_stem_aliases(key).iter().copied()) {
+            for suffix in ["", "b", "i", "z"] {
+                let stem = format!("{base}{suffix}");
+                if !stems.contains(&stem) {
+                    stems.push(stem);
+                }
+            }
+        }
+        let mut faces = Vec::new();
+        for candidate in stems.iter().filter_map(|k| self.index.get(k)).flatten() {
+            let Ok(bytes) = std::fs::read(&candidate.path) else {
+                continue;
+            };
+            let info = read_face_info(&bytes).unwrap_or_else(|| FaceInfo {
+                family: candidate.family.clone(),
+                weight: candidate.weight,
+                italic: candidate.italic,
+            });
+            // Trust the file's own declared family when it disagrees with the filename.
+            if normalize_family(&info.family) != key {
+                continue;
+            }
+            faces.push(FaceMeta {
+                family: info.family,
+                weight: info.weight,
+                italic: info.italic,
+                path: candidate.path.clone(),
+            });
+        }
+        faces.sort_by_key(|f| f.weight);
+        let result = (!faces.is_empty()).then_some(faces);
+        if let Ok(mut map) = self.meta.lock() {
+            map.insert(key.to_string(), result.clone());
+        }
+        result
+    }
+
+    /// Parses (once) the installed face described by `meta`.
+    fn parse_face(&self, meta: &FaceMeta) -> Option<Arc<FontFace>> {
+        if let Some(face) = self.parsed.lock().ok().and_then(|m| m.get(&meta.path).cloned()) {
+            return Some(face);
+        }
+        let bytes = std::fs::read(&meta.path).ok()?;
+        let font = Font::from_bytes(&bytes).ok()?;
+        let face = Arc::new(FontFace {
+            family: meta.family.clone(),
+            weight: meta.weight,
+            italic: meta.italic,
+            font,
+            path: Some(meta.path.clone()),
+        });
+        if let Ok(mut map) = self.parsed.lock() {
+            map.insert(meta.path.clone(), face.clone());
+        }
+        Some(face)
+    }
+
+    /// Picks the best face of one normalized family: runtime web fonts first, then
+    /// installed faces.
+    fn resolve_in_family(&self, key: &str, weight: u16, italic: bool) -> Option<ResolvedFont> {
+        if let Some(faces) = self.loaded.lock().ok().and_then(|m| m.get(key).cloned())
+            && !faces.is_empty()
+        {
+            return Self::pick(&faces, weight, italic);
+        }
+        let metas = self.folder_meta(key)?;
+        let idx = Self::pick_index(metas.iter().map(|m| (m.weight, m.italic)), weight, italic)?;
+        let chosen = &metas[idx];
+        let face = self.parse_face(chosen)?;
+        Some(ResolvedFont {
+            synthetic_bold: chosen.weight < 600 && weight >= 600,
+            synthetic_italic: italic && !chosen.italic,
+            face,
+        })
+    }
+
+    /// Index of the best `(weight, italic)` match: same style first, then nearest weight.
+    fn pick_index(
+        faces: impl Iterator<Item = (u16, bool)> + Clone,
+        weight: u16,
+        italic: bool,
+    ) -> Option<usize> {
+        let any_style = faces.clone().any(|(_, it)| it == italic);
+        faces
+            .enumerate()
+            .filter(|(_, (_, it))| !any_style || *it == italic)
+            .min_by_key(|(_, (w, _))| (*w as i32 - weight as i32).abs())
+            .map(|(i, _)| i)
+    }
+
+    fn embedded_default(&self) -> Arc<FontFace> {
+        self.default
+            .get_or_init(|| {
+                Arc::new(FontFace {
+                    family: "Arial".to_string(),
+                    weight: 400,
+                    italic: false,
+                    font: Font::from_bytes(crate::font::DEFAULT_FONT_BYTES)
+                        .expect("embedded default font must parse"),
+                    path: None,
+                })
+            })
+            .clone()
+    }
+
+    fn pick(faces: &[Arc<FontFace>], weight: u16, italic: bool) -> Option<ResolvedFont> {
+        let style_match = |face: &&Arc<FontFace>| face.italic == italic;
+        let pool: Vec<&Arc<FontFace>> = faces.iter().filter(style_match).collect();
+        let pool: Vec<&Arc<FontFace>> = if pool.is_empty() {
+            faces.iter().collect()
+        } else {
+            pool
+        };
+        let chosen = pool
+            .iter()
+            .min_by_key(|face| (face.weight as i32 - weight as i32).abs())?;
+        let synthetic_bold = chosen.weight < 600 && weight >= 600;
+        let synthetic_italic = italic && !chosen.italic;
+        Some(ResolvedFont {
+            face: (*chosen).clone(),
+            synthetic_bold,
+            synthetic_italic,
+        })
+    }
+
+    // Generic families follow Chrome's per-platform defaults first.
+    #[cfg(target_os = "android")]
+    const GENERIC_SANS: &'static [&'static str] =
+        &["roboto", "noto sans", "droid sans", "arial", "helvetica", "dejavu sans", "liberation sans"];
+    #[cfg(not(target_os = "android"))]
+    const GENERIC_SANS: &'static [&'static str] = &[
+        "arial", "helvetica", "liberation sans", "dejavu sans", "roboto", "segoe ui", "noto sans",
+        "open sans", "lato",
+    ];
+    #[cfg(target_os = "android")]
+    const GENERIC_SERIF: &'static [&'static str] =
+        &["noto serif", "droid serif", "times new roman", "times", "georgia", "dejavu serif"];
+    #[cfg(not(target_os = "android"))]
+    const GENERIC_SERIF: &'static [&'static str] = &[
+        "times new roman", "times", "liberation serif", "dejavu serif", "noto serif", "georgia",
+        "garamond",
+    ];
+    #[cfg(target_os = "android")]
+    const GENERIC_MONO: &'static [&'static str] = &[
+        "droid sans mono", "cutive mono", "roboto mono", "noto sans mono", "courier new",
+        "dejavu sans mono",
+    ];
+    #[cfg(not(target_os = "android"))]
+    const GENERIC_MONO: &'static [&'static str] = &[
+        "consolas", "courier new", "courier", "liberation mono", "dejavu sans mono",
+        "noto sans mono", "roboto mono",
+    ];
+    const GENERIC_SCRIPT: &'static [&'static str] =
+        &["comic sans ms", "segoe script", "brush script mt", "apple chancery"];
+
+    fn generic_chain(generic: &str) -> &'static [&'static str] {
+        match generic {
+            "serif" | "ui-serif" => Self::GENERIC_SERIF,
+            "monospace" | "ui-monospace" => Self::GENERIC_MONO,
+            "cursive" | "fantasy" => Self::GENERIC_SCRIPT,
+            _ => Self::GENERIC_SANS,
+        }
+    }
+
+    fn lookup_family(&self, family: &str, weight: u16, italic: bool) -> Option<ResolvedFont> {
+        let key = normalize_family(family);
+        if key.is_empty() {
+            return None;
+        }
+        self.resolve_in_family(&key, weight, italic).or_else(|| {
+            family_substitute(&key).and_then(|sub| self.resolve_in_family(sub, weight, italic))
+        })
+    }
+
+    /// Resolves a CSS `font-family` list (plus weight/style) to a concrete face.
+    ///
+    /// Always succeeds: the embedded default face is the terminal fallback.
+    pub fn resolve(&self, families: &[String], weight: u16, italic: bool) -> ResolvedFont {
+        for family in families {
+            let trimmed = family.trim().trim_matches(['"', '\'']);
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("inherit") {
+                continue;
+            }
+            let generic = trimmed.to_ascii_lowercase();
+            if matches!(
+                generic.as_str(),
+                "sans-serif" | "serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "ui-sans-serif" | "ui-serif" | "ui-monospace" | "-apple-system"
+            ) {
+                for candidate in Self::generic_chain(&generic) {
+                    if let Some(resolved) = self.lookup_family(candidate, weight, italic) {
+                        return resolved;
+                    }
+                }
+                continue;
+            }
+            if let Some(resolved) = self.lookup_family(trimmed, weight, italic) {
+                return resolved;
+            }
+        }
+        if let Some(resolved) = self.lookup_family("arial", weight, italic) {
+            return resolved;
+        }
+        ResolvedFont {
+            face: self.embedded_default(),
+            synthetic_bold: weight >= 600,
+            synthetic_italic: italic,
+        }
+    }
+
+    /// Returns faces used for per-character fallback when the primary face lacks a glyph.
+    pub fn glyph_fallback_chain(&self) -> &[Arc<FontFace>] {
+        &self.fallback
+    }
+
+    fn build_implicit_fallback(&mut self) {
+        let mut chain: Vec<String> = Vec::new();
+        for family in ["roboto", "noto sans", "dejavu sans", "segoe ui", "arial", "noto sans devanagari", "nirmala ui", "noto sans symbols2", "segoe ui symbol"] {
+            chain.push(family.to_string());
+        }
+        for family in chain {
+            let key = normalize_family(&family);
+            if let Some(resolved) = self.resolve_in_family(&key, 400, false) {
+                self.fallback.push(resolved.face);
+            }
+        }
+        self.fallback.push(self.embedded_default());
+    }
+}
+
+static REGISTRY: std::sync::OnceLock<std::sync::Mutex<FontRegistry>> = std::sync::OnceLock::new();
+
+/// Returns the process-wide font registry.
+pub fn registry() -> std::sync::MutexGuard<'static, FontRegistry> {
+    REGISTRY
+        .get_or_init(|| std::sync::Mutex::new(FontRegistry::from_dirs(&default_dirs())))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Resolves a sensible default face for a fresh style.
+pub fn default_resolved() -> ResolvedFont {
+    registry().resolve(&[], 400, false)
+}
+
+/// Resolves a CSS family list against the process-wide registry.
+pub fn resolve_font(families: &[String], weight: u16, italic: bool) -> ResolvedFont {
+    registry().resolve(families, weight, italic)
+}
+
+/// Registers a dynamically decoded web font face (`@font-face`) under a normalized family key.
+pub(crate) fn register_dynamic_face(normalized_key: &str, face: Arc<FontFace>) {
+    let reg = registry();
+    if let Ok(mut map) = reg.loaded.lock() {
+        let entry = map.entry(normalized_key.to_string()).or_default();
+        if !entry
+            .iter()
+            .any(|f| f.weight == face.weight && f.italic == face.italic)
+        {
+            entry.push(face);
+            entry.sort_by_key(|f| f.weight);
+        }
+    }
+}

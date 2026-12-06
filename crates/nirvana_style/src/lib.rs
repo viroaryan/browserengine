@@ -2,10 +2,15 @@
 
 pub mod compute;
 pub mod matcher;
+pub mod properties;
 pub mod user_agent;
 pub mod values;
 
 pub use compute::{compute_styles, StyleTree};
 pub use matcher::matches_selector;
 pub use user_agent::user_agent_stylesheet;
-pub use values::{ComputedValues, Display, Length};
+pub use values::{
+    ClearMode, ComputedValues, Direction, Display, FloatMode, Length, MixBlendMode, ObjectFit,
+    OverflowWrap, Position, TextAlign, TextOverflow, TextTransform, VerticalAlign, WhiteSpace,
+    WordBreak,
+};

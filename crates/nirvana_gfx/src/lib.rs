@@ -3,7 +3,9 @@
 pub mod builder;
 pub mod canvas;
 pub mod display_list;
+pub mod effects;
 pub mod image;
+pub mod svg;
 
 pub use builder::{
     build_display_list, build_display_list_full, build_display_list_with_images, FormState,

@@ -1,19 +1,60 @@
-//! HTML5 parser for Nirvana Browser Engine.
+//! WHATWG HTML parser for Nirvana Browser Engine.
+//!
+//! Written from scratch against the HTML Living Standard: a complete tokenizer
+//! (§13.2.5), the full named character reference table, and the tree construction
+//! algorithm with every insertion mode (§13.2.6) plus fragment parsing (§13.4).
 #![forbid(unsafe_code)]
 
 pub mod entities;
+pub mod entity_table;
+pub mod preload;
 pub mod token;
 pub mod tokenizer;
 pub mod tree_builder;
 
+pub use preload::{PreloadHints, scan_preload_hints};
+
 pub use token::{DoctypeData, TagData, Token};
 pub use tokenizer::Tokenizer;
-pub use tree_builder::TreeBuilder;
+pub use tree_builder::{ParseOptions, TreeBuilder};
 
-use nirvana_dom::DomTree;
+use nirvana_dom::{DomTree, Namespace, NodeId};
 
-/// Parses an HTML string into an arena-backed DOM tree.
+/// Parses an HTML document into an arena-backed DOM tree.
 pub fn parse_html(html: &str) -> DomTree {
-    let tokens = Tokenizer::new(html).tokenize_all();
-    TreeBuilder::new(tokens).build()
+    parse_html_with_options(html, ParseOptions::default()).0
+}
+
+/// Parses an HTML document, stopping after roughly `max_nodes` DOM nodes.
+///
+/// The boolean is `true` when the budget truncated the document, in which case the tree
+/// holds a valid prefix of the page and renders as a partial document.
+pub fn parse_html_with_limit(html: &str, max_nodes: usize) -> (DomTree, bool) {
+    parse_html_with_options(
+        html,
+        ParseOptions {
+            max_nodes,
+            ..ParseOptions::default()
+        },
+    )
+}
+
+/// Parses an HTML document with explicit options (scripting flag, node budget).
+pub fn parse_html_with_options(html: &str, options: ParseOptions) -> (DomTree, bool) {
+    // A byte-order mark belongs to the byte stream, not the document: the decoding step
+    // drops it, while the tokenizer itself passes U+FEFF through as text.
+    let html = html.strip_prefix('\u{FEFF}').unwrap_or(html);
+    TreeBuilder::new(html, options).build()
+}
+
+/// Parses `html` as a fragment in the context of an element named `context_tag`
+/// (the algorithm behind `innerHTML`). Returns the tree and the synthetic root element
+/// whose children are the fragment's nodes.
+pub fn parse_fragment(html: &str, context_tag: &str) -> (DomTree, NodeId) {
+    TreeBuilder::build_fragment(html, context_tag, ParseOptions::default())
+}
+
+/// Fragment parsing with a context element in a given namespace.
+pub fn parse_fragment_ns(html: &str, context_tag: &str, context_ns: Namespace) -> (DomTree, NodeId) {
+    TreeBuilder::build_fragment_ns(html, context_tag, context_ns, ParseOptions::default())
 }

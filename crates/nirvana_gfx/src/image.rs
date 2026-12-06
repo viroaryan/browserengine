@@ -79,6 +79,9 @@ pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
     if bytes.is_empty() {
         return Err(ImageError::EmptyData);
     }
+    if crate::svg::is_svg_bytes(bytes) {
+        return crate::svg::decode_svg(bytes);
+    }
 
     let dyn_img = image::load_from_memory(bytes)
         .map_err(|e| ImageError::DecodeFailed(e.to_string()))?;

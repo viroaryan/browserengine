@@ -20,6 +20,9 @@ fn test_display_list_commands() {
         origin: Point::new(10.0, 30.0),
         color: Rgba::new(255, 255, 255, 255),
         font_size: 16.0,
+        font: nirvana_font::default_resolved(),
+        letter_spacing: 0.0,
+        underline: false,
     });
 
     assert_eq!(list.commands.len(), 3);

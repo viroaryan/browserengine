@@ -6,28 +6,28 @@
     android:orientation="vertical"
     android:background="@color/bg_paper">
 
-    <!-- Clean Editorial Claude-Inspired Top App Bar -->
+    <!-- Flagship Modern Top App Bar -->
     <LinearLayout
         android:id="@+id/toolbarLayout"
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="58dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingStart="10dp"
+        android:paddingStart="12dp"
         android:paddingEnd="6dp"
         android:background="@color/bg_paper">
 
-        <!-- Spacious Hairline Rounded Pill Omnibox -->
+        <!-- Elevated Chrome-Style Pill Omnibox -->
         <LinearLayout
             android:id="@+id/omniboxContainer"
             android:layout_width="0dp"
-            android:layout_height="42dp"
+            android:layout_height="44dp"
             android:layout_weight="1"
             android:layout_marginEnd="4dp"
             android:background="@drawable/bg_omnibox"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:paddingStart="6dp"
+            android:paddingStart="8dp"
             android:paddingEnd="6dp">
 
             <!-- Left Badge: Search Engine Badge on Home OR Security Lock on Webpage -->
@@ -271,7 +271,7 @@
                     android:paddingStart="18dp"
                     android:paddingEnd="18dp"
                     android:paddingTop="14dp"
-                    android:paddingBottom="28dp">
+                    android:paddingBottom="82dp">
 
                     <!-- Subtle Private Mode Toggle Pill -->
                     <LinearLayout
@@ -307,29 +307,30 @@
                         </LinearLayout>
                     </LinearLayout>
 
-                    <!-- Centered Editorial Brand Header (Claude-Style SVG Starburst + Serif Wordmark) -->
+                    <!-- Centered Precision Geometric Brand Header -->
                     <LinearLayout
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:orientation="horizontal"
                         android:gravity="center_vertical"
-                        android:layout_marginTop="28dp">
+                        android:layout_marginTop="34dp">
 
                         <ImageView
-                            android:layout_width="38dp"
-                            android:layout_height="38dp"
+                            android:layout_width="36dp"
+                            android:layout_height="36dp"
                             android:src="@drawable/ic_nirvana_emblem"
-                            android:contentDescription="Nirvana Emblem" />
+                            android:contentDescription="Nirvana Logo" />
 
                         <TextView
                             android:id="@+id/tvHomeBrand"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="10dp"
-                            android:fontFamily="serif"
+                            android:layout_marginStart="11dp"
+                            android:fontFamily="sans-serif-medium"
+                            android:letterSpacing="-0.02"
                             android:text="Nirvana"
-                            android:textSize="33sp"
-                            android:textStyle="normal"
+                            android:textSize="30sp"
+                            android:textStyle="bold"
                             android:textColor="@color/text_primary" />
                     </LinearLayout>
 
@@ -338,17 +339,20 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="Sovereign Pure-Rust Web Engine"
+                        android:fontFamily="sans-serif"
+                        android:letterSpacing="0.02"
+                        android:text="Fast • Private • Pure-Rust Engine"
                         android:textSize="12sp"
                         android:textColor="@color/text_secondary" />
 
-                    <!-- Prominent Editorial Center Search Card -->
+                    <!-- Sleek Elevated Pill Search Bar -->
                     <LinearLayout
                         android:id="@+id/homeSearchCard"
                         android:layout_width="match_parent"
                         android:layout_height="52dp"
-                        android:layout_marginTop="24dp"
+                        android:layout_marginTop="26dp"
                         android:background="@drawable/bg_home_search"
+                        android:elevation="2dp"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
                         android:paddingStart="16dp"
@@ -568,73 +572,74 @@
                 android:paddingTop="4dp"
                 android:paddingBottom="4dp" />
         </ScrollView>
-    </FrameLayout>
-
-    <!-- Bottom Chrome/Claude Action Navigation Bar -->
-    <LinearLayout
-        android:id="@+id/bottomNavBar"
-        android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:orientation="vertical"
-        android:background="@color/bg_paper">
-
-        <View
-            android:id="@+id/bottomDivider"
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:background="@color/divider" />
-
+        <!-- 4. Flagship Bottom Action Navigation Bar (GPU-translated overlay so scrolling never resizes SurfaceView) -->
         <LinearLayout
+            android:id="@+id/bottomNavBar"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
+            android:layout_height="52dp"
+            android:layout_gravity="bottom"
+            android:elevation="8dp"
+            android:orientation="vertical"
+            android:background="@color/bg_paper">
 
-            <ImageButton
-                android:id="@+id/btnBack"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Back"
-                android:src="@drawable/ic_back" />
+            <View
+                android:id="@+id/bottomDivider"
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/divider" />
 
-            <ImageButton
-                android:id="@+id/btnForward"
-                android:layout_width="0dp"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Forward"
-                android:src="@drawable/ic_forward" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
 
-            <ImageButton
-                android:id="@+id/btnHome"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Home"
-                android:src="@drawable/ic_home" />
+                <ImageButton
+                    android:id="@+id/btnBack"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Back"
+                    android:src="@drawable/ic_back" />
 
-            <ImageButton
-                android:id="@+id/btnBookmark"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Bookmark"
-                android:src="@drawable/ic_star_outline" />
+                <ImageButton
+                    android:id="@+id/btnForward"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Forward"
+                    android:src="@drawable/ic_forward" />
 
-            <ImageButton
-                android:id="@+id/btnRefresh"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Refresh"
-                android:src="@drawable/ic_refresh" />
+                <ImageButton
+                    android:id="@+id/btnHome"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Home"
+                    android:src="@drawable/ic_home" />
+
+                <ImageButton
+                    android:id="@+id/btnBookmark"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Bookmark"
+                    android:src="@drawable/ic_star_outline" />
+
+                <ImageButton
+                    android:id="@+id/btnRefresh"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Refresh"
+                    android:src="@drawable/ic_refresh" />
+            </LinearLayout>
         </LinearLayout>
-    </LinearLayout>
+    </FrameLayout>
 
 </LinearLayout>

@@ -71,8 +71,10 @@ fn test_unquoted_attribute_adjacent_self_closing_slash() {
 
     if let Token::StartTag(tag) = &tokens[0] {
         assert_eq!(tag.name, "img");
-        assert_eq!(tag.get_attribute("src"), Some("logo.png"));
-        assert!(tag.self_closing);
+        // WHATWG §13.2.5.38: `/` is an ordinary character inside an unquoted value,
+        // so browsers produce `logo.png/` and the tag is not self-closing.
+        assert_eq!(tag.get_attribute("src"), Some("logo.png/"));
+        assert!(!tag.self_closing);
     } else {
         panic!("Expected StartTag for img");
     }

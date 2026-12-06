@@ -1,0 +1,184 @@
+//! CSS Positioning (`relative`, `absolute`, `fixed`, `sticky`) containing-block layout
+//! and root fixed-header clearance.
+
+use crate::box_type::LayoutBox;
+use crate::dimensions::Dimensions;
+use crate::length::{resolve_optional_length, translate_layout_box};
+use nirvana_core::geometry::Rect;
+use nirvana_style::compute::StyleTree;
+use nirvana_style::values::{ComputedValues, Length, Position};
+
+/// Lays out an out-of-flow (`position: absolute` or `fixed`) child against the parent's
+/// final containing block (its resolved `padding_box()`), supporting `inset: 0` / `left+right`
+/// and `top+bottom` stretching as well as `right`/`bottom` edge anchoring.
+pub(crate) fn layout_out_of_flow_child(
+    child: &mut LayoutBox,
+    containing_block: &Dimensions,
+    style_tree: &StyleTree,
+) {
+    let cb_rect = containing_block.content;
+    let cb_w = cb_rect.width().max(0.0);
+    let cb_h = cb_rect.height().max(0.0);
+
+    let child_style = child
+        .node_id()
+        .and_then(|id| style_tree.get_style(id).cloned())
+        .unwrap_or_default();
+
+    // If both `left` and `right` are specified and `width: auto`, compute stretched width per CSS 2.1 §10.3.7
+    let left_opt = resolve_optional_length(&child_style.left, cb_w);
+    let right_opt = resolve_optional_length(&child_style.right, cb_w);
+    let top_opt = resolve_optional_length(&child_style.top, cb_h);
+    let bottom_opt = resolve_optional_length(&child_style.bottom, cb_h);
+
+    let avail_w = if child_style.width == Length::Auto
+        && let (Some(l), Some(r)) = (left_opt, right_opt)
+    {
+        (cb_w - l - r).max(0.0)
+    } else {
+        cb_w
+    };
+
+    let child_cb = Dimensions {
+        content: Rect::new(cb_rect.x(), cb_rect.y(), avail_w, cb_h),
+        ..Default::default()
+    };
+    child.layout_block(&child_cb, style_tree);
+
+    // If both `top` and `bottom` are specified and `height: auto`, stretch height to span between them
+    if child_style.height == Length::Auto
+        && cb_h > 0.0
+        && let (Some(t), Some(b)) = (top_opt, bottom_opt)
+    {
+        let v_chrome = child.dimensions.padding.top
+            + child.dimensions.padding.bottom
+            + child.dimensions.border.top
+            + child.dimensions.border.bottom
+            + child.dimensions.margin.top
+            + child.dimensions.margin.bottom;
+        let stretched_h = (cb_h - t - b - v_chrome).max(0.0);
+        if stretched_h > child.dimensions.content.size.height {
+            child.dimensions.content.size.height = stretched_h;
+        }
+    }
+}
+
+/// Applies `top`/`right`/`bottom`/`left` offsets after box geometry is computed.
+pub(crate) fn apply_positioned_offsets(
+    lbox: &mut LayoutBox,
+    containing_block: &Dimensions,
+    style: &ComputedValues,
+) {
+    let cb_w = containing_block.content.width();
+    let cb_h = containing_block.content.height();
+    let (dx, dy) = match style.position {
+        Position::Relative => {
+            let dx = resolve_optional_length(&style.left, cb_w)
+                .or_else(|| resolve_optional_length(&style.right, cb_w).map(|r| -r))
+                .unwrap_or(0.0);
+            let dy = resolve_optional_length(&style.top, cb_h)
+                .or_else(|| resolve_optional_length(&style.bottom, cb_h).map(|b| -b))
+                .unwrap_or(0.0);
+            (dx, dy)
+        }
+        Position::Absolute | Position::Fixed => {
+            let box_w = lbox.dimensions.margin_box().width();
+            let box_h = lbox.dimensions.margin_box().height();
+            let dx = resolve_optional_length(&style.left, cb_w)
+                .or_else(|| {
+                    resolve_optional_length(&style.right, cb_w).map(|r| cb_w - box_w - r)
+                })
+                .unwrap_or(0.0);
+            let dy = resolve_optional_length(&style.top, cb_h)
+                .or_else(|| {
+                    if cb_h > 0.0 {
+                        resolve_optional_length(&style.bottom, cb_h).map(|b| cb_h - box_h - b)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0.0);
+            (dx, dy)
+        }
+        Position::Static | Position::Sticky => (0.0, 0.0),
+    };
+    if dx.abs() > 0.1 || dy.abs() > 0.1 {
+        translate_layout_box(lbox, dx, dy);
+    }
+}
+
+/// Post-layout pass: if the document has a top-pinned `position: fixed` header bar
+/// and normal-flow text starts underneath it, push non-fixed flow content down cleanly below the header.
+pub fn apply_root_fixed_header_clearance(root: &mut LayoutBox, viewport_w: f32) {
+    fn find_top_fixed_header_bottom(b: &LayoutBox, viewport_w: f32, max_bottom: &mut f32) {
+        if b.position_mode == Position::Fixed {
+            let bb = b.dimensions.border_box();
+            if bb.y() <= 8.0
+                && bb.width() >= viewport_w * 0.55
+                && bb.height() >= 22.0
+                && bb.height() <= 96.0
+            {
+                *max_bottom = max_bottom.max(bb.y().max(0.0) + bb.height());
+            }
+            return;
+        }
+        for c in &b.children {
+            find_top_fixed_header_bottom(c, viewport_w, max_bottom);
+        }
+    }
+
+    fn find_min_non_fixed_text_y(b: &LayoutBox, min_y: &mut f32) {
+        if b.position_mode == Position::Fixed {
+            return;
+        }
+        for run in &b.text_runs {
+            if !run.text.trim().is_empty() && run.rect.height() > 0.0 {
+                *min_y = min_y.min(run.rect.y());
+            }
+        }
+        for c in &b.children {
+            find_min_non_fixed_text_y(c, min_y);
+        }
+    }
+
+    fn contains_fixed(b: &LayoutBox) -> bool {
+        if b.position_mode == Position::Fixed {
+            return true;
+        }
+        b.children.iter().any(contains_fixed)
+    }
+
+    fn shift_non_fixed_subtrees(b: &mut LayoutBox, dy: f32) {
+        if b.position_mode == Position::Fixed {
+            return;
+        }
+        for run in &mut b.text_runs {
+            run.rect.origin.y += dy;
+        }
+        if b.children.is_empty() {
+            b.dimensions.content.origin.y += dy;
+            return;
+        }
+        if !contains_fixed(b) {
+            translate_layout_box(b, 0.0, dy);
+        } else {
+            for c in &mut b.children {
+                shift_non_fixed_subtrees(c, dy);
+            }
+        }
+    }
+
+    let mut header_bottom = 0.0f32;
+    find_top_fixed_header_bottom(root, viewport_w, &mut header_bottom);
+    if header_bottom <= 0.0 {
+        return;
+    }
+    let mut min_text_y = f32::INFINITY;
+    find_min_non_fixed_text_y(root, &mut min_text_y);
+    if min_text_y.is_finite() && min_text_y < header_bottom * 0.7 {
+        let shift = (header_bottom + 8.0 - min_text_y).max(0.0);
+        if shift > 2.0 {
+            shift_non_fixed_subtrees(root, shift);
+        }
+    }
+}

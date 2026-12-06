@@ -1,0 +1,42 @@
+# Sites rendered by `nirvana-harness run`. One URL (or local .html path) per line.
+# Add any page that renders wrong in Nirvana; the report ranks them worst first.
+
+# Simple / document pages
+https://example.com
+http://info.cern.ch
+https://www.gnu.org
+https://www.rfc-editor.org
+https://www.sqlite.org
+https://lite.cnn.com
+
+# Docs & dev
+https://www.rust-lang.org
+https://doc.rust-lang.org/book/
+https://www.python.org
+https://go.dev
+https://developer.mozilla.org/en-US/
+https://git-scm.com
+https://kubernetes.io
+
+# Wikis & search
+https://en.m.wikipedia.org/wiki/Rust_(programming_language)
+https://en.wikipedia.org/wiki/World_Wide_Web
+https://hi.wikipedia.org
+https://html.duckduckgo.com/html/?q=rust+programming
+https://www.bing.com/search?q=rust+programming
+https://archive.org
+
+# News & community
+https://news.ycombinator.com
+https://lobste.rs
+https://www.bbc.com/news
+https://www.theguardian.com/international
+https://arstechnica.com
+https://old.reddit.com
+
+# Heavy / app-like
+https://github.com
+https://www.amazon.in
+https://www.flipkart.com
+https://www.youtube.com
+https://stackoverflow.com/questions

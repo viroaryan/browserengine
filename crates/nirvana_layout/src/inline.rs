@@ -1,0 +1,574 @@
+//! CSS Inline formatting context: line-box cursor, atomic inline-block / inline-flex flow,
+//! per-visual-line horizontal alignment, and visual bounding box collection.
+
+use crate::block_flow_text::flow_text_node;
+use crate::box_type::LayoutBox;
+use crate::dimensions::{Dimensions, EdgeSizes};
+use crate::flex::estimate_flex_item_natural_width;
+use crate::length::{length_to_px_or_pct, resolve_optional_length, resolve_px_nonneg};
+use nirvana_core::geometry::{Point, Rect};
+use nirvana_style::compute::StyleTree;
+use nirvana_style::values::{ComputedValues, Display, Length, TextAlign};
+
+pub(crate) struct InlineFlowCursor {
+    pub(crate) origin_x: f32,
+    pub(crate) origin_y: f32,
+    pub(crate) max_width: f32,
+    pub(crate) max_right: f32,
+    pub(crate) cursor_x: f32,
+    pub(crate) cursor_y: f32,
+    pub(crate) line_height: f32,
+    pub(crate) _text_align: TextAlign,
+}
+
+impl InlineFlowCursor {
+    pub(crate) fn new(origin_x: f32, start_y: f32, max_width: f32, text_align: TextAlign) -> Self {
+        Self {
+            origin_x,
+            origin_y: start_y,
+            max_width,
+            max_right: origin_x + max_width,
+            cursor_x: origin_x,
+            cursor_y: start_y,
+            line_height: 0.0,
+            _text_align: text_align,
+        }
+    }
+
+    pub(crate) fn new_line(&mut self, min_h: f32) {
+        let step = self.line_height.max(min_h).max(16.0);
+        self.cursor_y += step;
+        self.cursor_x = self.origin_x;
+        self.line_height = 0.0;
+    }
+
+    pub(crate) fn finish_line(&mut self) {
+        if self.line_height > 0.0 {
+            self.cursor_y += self.line_height;
+            self.cursor_x = self.origin_x;
+            self.line_height = 0.0;
+        }
+    }
+}
+
+pub(crate) fn flow_inline_box(
+    lbox: &mut LayoutBox,
+    cursor: &mut InlineFlowCursor,
+    parent_style: &ComputedValues,
+    style_tree: &StyleTree,
+) {
+    let style = lbox
+        .pseudo_style()
+        .cloned()
+        .or_else(|| lbox.node_id().and_then(|id| style_tree.get_style(id).cloned()))
+        .unwrap_or_else(|| parent_style.clone());
+
+    if lbox.is_line_break {
+        lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, 0.0, 0.0);
+        cursor.new_line(style.font_size * 1.25);
+        return;
+    }
+
+    if lbox.is_block_level() {
+        cursor.finish_line();
+        let cb = Dimensions {
+            content: Rect::new(cursor.origin_x, cursor.cursor_y, cursor.max_width, 0.0),
+            ..Default::default()
+        };
+        lbox.layout_block(&cb, style_tree);
+        cursor.cursor_y += lbox.dimensions.margin_box().height();
+        cursor.cursor_x = cursor.origin_x;
+        cursor.line_height = 0.0;
+        return;
+    }
+
+    // 1. Leaf Text node -> tokenize into flowing TextRuns wrapped to container edge
+    if let Some(ref text) = lbox.text_content
+        && lbox.children.is_empty()
+        && !lbox.is_replaced()
+    {
+        flow_text_node(lbox, text.clone(), cursor, &style);
+        return;
+    }
+
+    lbox.dimensions.padding = EdgeSizes::new(
+        resolve_px_nonneg(&style.padding_top, cursor.max_width),
+        resolve_px_nonneg(&style.padding_right, cursor.max_width),
+        resolve_px_nonneg(&style.padding_bottom, cursor.max_width),
+        resolve_px_nonneg(&style.padding_left, cursor.max_width),
+    );
+    lbox.dimensions.border = EdgeSizes::new(
+        style.border_top_width,
+        style.border_right_width,
+        style.border_bottom_width,
+        style.border_left_width,
+    );
+    lbox.dimensions.margin = EdgeSizes::new(
+        length_to_px_or_pct(&style.margin_top, cursor.max_width),
+        length_to_px_or_pct(&style.margin_right, cursor.max_width),
+        length_to_px_or_pct(&style.margin_bottom, cursor.max_width),
+        length_to_px_or_pct(&style.margin_left, cursor.max_width),
+    );
+
+    // 2. Replaced inline elements (<img>, <svg>, <input>, <button>, <textarea>, <select>, <video>)
+    if let Some(intrinsic) = lbox.intrinsic_size {
+        let mut width = match resolve_optional_length(&style.width, cursor.max_width) {
+            Some(w) => w,
+            None => match resolve_optional_length(&style.height, cursor.max_width) {
+                Some(h) if intrinsic.height > 0.0 => h * (intrinsic.width / intrinsic.height),
+                _ => intrinsic.width,
+            },
+        };
+        let mut height = match resolve_optional_length(&style.height, cursor.max_width) {
+            Some(h) => h,
+            None => match resolve_optional_length(&style.width, cursor.max_width) {
+                Some(w) if intrinsic.width > 0.0 => w * (intrinsic.height / intrinsic.width),
+                _ => intrinsic.height,
+            },
+        };
+
+        if let Some(max_w) = resolve_optional_length(&style.max_width, cursor.max_width)
+            && width > max_w
+            && max_w > 0.0
+        {
+            if style.height == Length::Auto && width > 0.0 {
+                height = (height * (max_w / width)).max(1.0);
+            }
+            width = max_w;
+        }
+        if let Some(min_w) = resolve_optional_length(&style.min_width, cursor.max_width)
+            && width < min_w
+        {
+            if style.height == Length::Auto && width > 0.0 {
+                height = (height * (min_w / width)).max(1.0);
+            }
+            width = min_w;
+        }
+
+        if style.width == Length::Auto
+            && style.height == Length::Auto
+            && width > cursor.max_width
+            && cursor.max_width > 20.0
+        {
+            let ratio = cursor.max_width / width;
+            width = cursor.max_width;
+            height = (height * ratio).max(1.0);
+        }
+
+        width = width.max(0.0);
+        height = height.max(0.0);
+
+        let total_w = lbox.dimensions.margin.left
+            + lbox.dimensions.border.left
+            + lbox.dimensions.padding.left
+            + width
+            + lbox.dimensions.padding.right
+            + lbox.dimensions.border.right
+            + lbox.dimensions.margin.right;
+        let total_h = lbox.dimensions.margin.top
+            + lbox.dimensions.border.top
+            + lbox.dimensions.padding.top
+            + height
+            + lbox.dimensions.padding.bottom
+            + lbox.dimensions.border.bottom
+            + lbox.dimensions.margin.bottom;
+
+        if cursor.cursor_x > cursor.origin_x && cursor.cursor_x + total_w > cursor.max_right {
+            cursor.new_line(height);
+        }
+
+        let x = cursor.cursor_x
+            + lbox.dimensions.margin.left
+            + lbox.dimensions.border.left
+            + lbox.dimensions.padding.left;
+        let y = cursor.cursor_y
+            + lbox.dimensions.margin.top
+            + lbox.dimensions.border.top
+            + lbox.dimensions.padding.top;
+
+        lbox.dimensions.content = Rect::new(x, y, width, height);
+        cursor.cursor_x += total_w;
+        cursor.line_height = cursor.line_height.max(total_h);
+        return;
+    }
+
+    // 3. InlineBlock / InlineFlex / InlineGrid atomic inline containers
+    if matches!(
+        lbox.display_mode,
+        Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
+    ) {
+        let pad_border = lbox.dimensions.padding.left
+            + lbox.dimensions.padding.right
+            + lbox.dimensions.border.left
+            + lbox.dimensions.border.right;
+        let explicit_w = resolve_optional_length(&style.width, cursor.max_width).map(|w| {
+            if style.box_sizing_border_box {
+                (w - pad_border).max(0.0)
+            } else {
+                w.max(0.0)
+            }
+        });
+        let max_inner = (cursor.max_width - pad_border).max(20.0);
+        let avail_inner = if let Some(ew) = explicit_w {
+            ew
+        } else if matches!(lbox.display_mode, Display::InlineFlex | Display::InlineGrid) {
+            let nat_total =
+                estimate_flex_item_natural_width(lbox, parent_style, style_tree, cursor.max_width);
+            let h_chrome =
+                pad_border + lbox.dimensions.margin.left + lbox.dimensions.margin.right;
+            (nat_total - h_chrome).max(1.0).min(max_inner)
+        } else {
+            max_inner
+        };
+
+        lbox.dimensions.content.origin = Point::new(0.0, 0.0);
+        lbox.dimensions.content.size.width = avail_inner;
+        if lbox.display_mode == Display::InlineGrid {
+            crate::grid::layout_grid(lbox, &style, style_tree);
+        } else if lbox.display_mode == Display::InlineFlex {
+            crate::flex::layout_flex(lbox, &style, style_tree);
+        } else if explicit_w.is_none() && style.text_align != TextAlign::Left {
+            // Shrink-to-fit inline-block: lay out left-aligned first so `text-align: center/right`
+            // does not inflate `intrinsic_child_w` with centering offsets against `avail_inner`.
+            let mut left_style = style.clone();
+            left_style.text_align = TextAlign::Left;
+            lbox.layout_block_or_inline_children(&left_style, style_tree);
+        } else {
+            lbox.layout_block_or_inline_children(&style, style_tree);
+        }
+        lbox.calculate_block_height(&style);
+        lbox.layout_absolute_children(style_tree);
+
+        if explicit_w.is_none() {
+            let intrinsic_child_w = compute_children_max_right(&lbox.children, 0.0);
+            if intrinsic_child_w > 0.0 {
+                lbox.dimensions.content.size.width = intrinsic_child_w.min(avail_inner);
+            }
+            if lbox.display_mode == Display::InlineBlock
+                && style.text_align != TextAlign::Left
+                && lbox.children.iter().all(|c| c.is_inline_level())
+            {
+                let final_w = lbox.dimensions.content.size.width;
+                align_inline_children(&mut lbox.children, 0.0, final_w, style.text_align, style_tree);
+            }
+        }
+
+        let total_w = lbox.dimensions.margin_box().width();
+        let total_h = lbox.dimensions.margin_box().height();
+        if cursor.cursor_x > cursor.origin_x && cursor.cursor_x + total_w > cursor.max_right {
+            cursor.new_line(total_h);
+        }
+
+        let target_x = cursor.cursor_x
+            + lbox.dimensions.margin.left
+            + lbox.dimensions.border.left
+            + lbox.dimensions.padding.left;
+        let target_y = cursor.cursor_y
+            + lbox.dimensions.margin.top
+            + lbox.dimensions.border.top
+            + lbox.dimensions.padding.top;
+        lbox.shift_by(target_x, target_y);
+
+        cursor.cursor_x += total_w;
+        cursor.line_height = cursor.line_height.max(total_h);
+        return;
+    }
+
+    // 4. Non-replaced Inline wrapper (<a>, <span>, <b>, etc.)
+    let lead_x =
+        lbox.dimensions.margin.left + lbox.dimensions.border.left + lbox.dimensions.padding.left;
+    let trail_x = lbox.dimensions.padding.right
+        + lbox.dimensions.border.right
+        + lbox.dimensions.margin.right;
+
+    if cursor.cursor_x + lead_x > cursor.max_right && cursor.cursor_x > cursor.origin_x {
+        cursor.new_line(style.font_size * 1.25);
+    }
+
+    let entry_y = cursor.cursor_y
+        + lbox.dimensions.margin.top
+        + lbox.dimensions.border.top
+        + lbox.dimensions.padding.top;
+    cursor.cursor_x += lead_x;
+
+    let mut children = std::mem::take(&mut lbox.children);
+    for child in &mut children {
+        flow_inline_box(child, cursor, &style, style_tree);
+    }
+    cursor.cursor_x += trail_x;
+
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+
+    for child in &children {
+        collect_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
+    }
+
+    if min_x.is_finite() && min_y.is_finite() {
+        lbox.dimensions.content =
+            Rect::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0));
+    } else {
+        // CSS 2.1 §10.3.1: `width` and `height` do not apply to non-replaced inline elements.
+        lbox.dimensions.content = Rect::new(cursor.cursor_x - trail_x, entry_y, 0.0, 0.0);
+    }
+
+    lbox.children = children;
+    let mb_h = lbox.dimensions.margin_box().height();
+    cursor.line_height = cursor.line_height.max(mb_h);
+}
+
+/// Aligns every visual line independently:
+/// - Horizontally for `text-align: center` / `right`
+/// - Vertically centers shorter inline items (icons, badges, text runs) within their visual line box.
+pub(crate) fn align_inline_children(
+    children: &mut [LayoutBox],
+    origin_x: f32,
+    container_w: f32,
+    align: TextAlign,
+    style_tree: &StyleTree,
+) {
+    if children.is_empty() {
+        return;
+    }
+
+    struct VisualLine {
+        y_top: f32,
+        y_bottom: f32,
+        min_x: f32,
+        max_x: f32,
+    }
+
+    fn is_atomic_inline(b: &LayoutBox) -> bool {
+        b.is_replaced()
+            || matches!(
+                b.display_mode,
+                Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
+            )
+    }
+
+    fn add_atom(lines: &mut Vec<VisualLine>, top: f32, bottom: f32, left: f32, right: f32) {
+        if right <= left && bottom <= top {
+            return;
+        }
+        for line in lines.iter_mut() {
+            let overlaps = top < line.y_bottom - 1.0 && line.y_top < bottom - 1.0;
+            let close_top = (top - line.y_top).abs() <= 4.0;
+            if overlaps || close_top {
+                line.y_top = line.y_top.min(top);
+                line.y_bottom = line.y_bottom.max(bottom);
+                line.min_x = line.min_x.min(left);
+                line.max_x = line.max_x.max(right);
+                return;
+            }
+        }
+        lines.push(VisualLine {
+            y_top: top,
+            y_bottom: bottom,
+            min_x: left,
+            max_x: right,
+        });
+    }
+
+    fn collect_lines(b: &LayoutBox, lines: &mut Vec<VisualLine>) {
+        if !b.text_runs.is_empty() {
+            for run in &b.text_runs {
+                if run.rect.width() > 0.0 || run.rect.height() > 0.0 {
+                    add_atom(lines, run.rect.y(), run.rect.bottom(), run.rect.x(), run.rect.right());
+                }
+            }
+            return;
+        }
+        if is_atomic_inline(b) || b.children.is_empty() {
+            let mb = b.dimensions.margin_box();
+            if mb.width() > 0.0 || mb.height() > 0.0 {
+                add_atom(lines, mb.y(), mb.bottom(), mb.x(), mb.right());
+            }
+            return;
+        }
+        for child in &b.children {
+            collect_lines(child, lines);
+        }
+    }
+
+    fn find_line_shifts(
+        lines: &[VisualLine],
+        dxs: &[f32],
+        top: f32,
+        bottom: f32,
+        valign: nirvana_style::values::VerticalAlign,
+    ) -> (f32, f32) {
+        use nirvana_style::values::VerticalAlign;
+        for (idx, line) in lines.iter().enumerate() {
+            let overlaps = top < line.y_bottom - 1.0 && line.y_top < bottom - 1.0;
+            let close_top = (top - line.y_top).abs() <= 4.0;
+            if overlaps || close_top {
+                let line_h = (line.y_bottom - line.y_top).max(0.0);
+                let item_h = (bottom - top).max(0.0);
+                let target_top = match valign {
+                    VerticalAlign::Top | VerticalAlign::TextTop => line.y_top,
+                    VerticalAlign::Bottom | VerticalAlign::TextBottom => {
+                        line.y_top + (line_h - item_h).max(0.0)
+                    }
+                    VerticalAlign::Sub => {
+                        line.y_top + ((line_h - item_h) * 0.5).max(0.0) + item_h * 0.22
+                    }
+                    VerticalAlign::Super => {
+                        (line.y_top + ((line_h - item_h) * 0.5).max(0.0) - item_h * 0.25)
+                            .max(line.y_top)
+                    }
+                    VerticalAlign::Px(px) => {
+                        line.y_top + ((line_h - item_h) * 0.5).max(0.0) - px
+                    }
+                    VerticalAlign::Baseline | VerticalAlign::Middle => {
+                        line.y_top + ((line_h - item_h) * 0.5).max(0.0)
+                    }
+                };
+                let dy = target_top - top;
+                return (dxs[idx], dy);
+            }
+        }
+        (0.0, 0.0)
+    }
+
+    fn apply_line_shifts(
+        b: &mut LayoutBox,
+        lines: &[VisualLine],
+        dxs: &[f32],
+        style_tree: &StyleTree,
+        inherited_valign: nirvana_style::values::VerticalAlign,
+    ) {
+        let valign = b
+            .node_id()
+            .and_then(|id| style_tree.get_style(id))
+            .map(|s| s.vertical_align)
+            .filter(|v| *v != nirvana_style::values::VerticalAlign::Baseline)
+            .unwrap_or(inherited_valign);
+
+        if !b.text_runs.is_empty() {
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for run in &mut b.text_runs {
+                let (dx, dy) = find_line_shifts(lines, dxs, run.rect.y(), run.rect.bottom(), valign);
+                if dx.abs() > 0.25 {
+                    run.rect.origin.x += dx;
+                }
+                if dy.abs() > 0.25 {
+                    run.rect.origin.y += dy;
+                }
+                min_x = min_x.min(run.rect.x());
+                min_y = min_y.min(run.rect.y());
+                max_x = max_x.max(run.rect.right());
+                max_y = max_y.max(run.rect.bottom());
+            }
+            if min_x.is_finite() {
+                b.dimensions.content =
+                    Rect::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0));
+            }
+            return;
+        }
+        if is_atomic_inline(b) || b.children.is_empty() {
+            let mb = b.dimensions.margin_box();
+            let (dx, dy) = find_line_shifts(lines, dxs, mb.y(), mb.bottom(), valign);
+            if dx.abs() > 0.25 || dy.abs() > 0.25 {
+                b.shift_by(dx, dy);
+            }
+            return;
+        }
+        for child in &mut b.children {
+            apply_line_shifts(child, lines, dxs, style_tree, valign);
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for child in &b.children {
+            collect_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
+        }
+        if min_x.is_finite() && min_y.is_finite() {
+            b.dimensions.content =
+                Rect::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0));
+        }
+    }
+
+    let mut lines: Vec<VisualLine> = Vec::new();
+    for child in children.iter() {
+        collect_lines(child, &mut lines);
+    }
+    if lines.is_empty() {
+        return;
+    }
+
+    let dxs: Vec<f32> = lines
+        .iter()
+        .map(|line| {
+            if align == TextAlign::Left {
+                return 0.0;
+            }
+            let line_w = (line.max_x - line.min_x).max(0.0);
+            if line_w >= container_w {
+                return 0.0;
+            }
+            let target_start = match align {
+                TextAlign::Center => origin_x + ((container_w - line_w) * 0.5),
+                TextAlign::Right => origin_x + (container_w - line_w),
+                TextAlign::Left => origin_x,
+            };
+            target_start - line.min_x
+        })
+        .collect();
+
+    for child in children.iter_mut() {
+        apply_line_shifts(
+            child,
+            &lines,
+            &dxs,
+            style_tree,
+            nirvana_style::values::VerticalAlign::Baseline,
+        );
+    }
+}
+
+pub(crate) fn collect_visual_bounds(
+    lbox: &LayoutBox,
+    min_x: &mut f32,
+    min_y: &mut f32,
+    max_x: &mut f32,
+    max_y: &mut f32,
+) {
+    if !lbox.text_runs.is_empty() {
+        for run in &lbox.text_runs {
+            if run.rect.width() > 0.0 || run.rect.height() > 0.0 {
+                *min_x = (*min_x).min(run.rect.x());
+                *min_y = (*min_y).min(run.rect.y());
+                *max_x = (*max_x).max(run.rect.right());
+                *max_y = (*max_y).max(run.rect.bottom());
+            }
+        }
+        return;
+    }
+    if lbox.children.is_empty() {
+        let bb = lbox.dimensions.border_box();
+        if bb.width() > 0.0 || bb.height() > 0.0 {
+            *min_x = (*min_x).min(bb.x());
+            *min_y = (*min_y).min(bb.y());
+            *max_x = (*max_x).max(bb.right());
+            *max_y = (*max_y).max(bb.bottom());
+        }
+        return;
+    }
+    for child in &lbox.children {
+        collect_visual_bounds(child, min_x, min_y, max_x, max_y);
+    }
+}
+
+pub(crate) fn compute_children_max_right(children: &[LayoutBox], origin_x: f32) -> f32 {
+    children
+        .iter()
+        .filter(|c| !c.is_out_of_flow())
+        .map(|c| (c.dimensions.margin_box().right() - origin_x).max(0.0))
+        .fold(0.0, f32::max)
+}

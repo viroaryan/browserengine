@@ -1,12 +1,10 @@
-use nirvana_html::tokenizer::Tokenizer;
-use nirvana_html::tree_builder::TreeBuilder;
+use nirvana_html::parse_html;
 use nirvana_dom::node::NodeType;
 
 #[test]
 fn test_tree_construction_nested_document() {
     let html = "<html><head><title>Nirvana</title></head><body><h1>Title</h1><p>Paragraph</p></body></html>";
-    let tokens = Tokenizer::new(html).tokenize_all();
-    let tree = TreeBuilder::new(tokens).build();
+    let tree = parse_html(html);
 
     let root = tree.root_id();
     let children = tree.children(root);
@@ -21,8 +19,7 @@ fn test_tree_construction_nested_document() {
 #[test]
 fn test_tree_void_elements_do_not_capture_children() {
     let html = "<div><img src=\"test.png\"><p>After Image</p></div>";
-    let tokens = Tokenizer::new(html).tokenize_all();
-    let tree = TreeBuilder::new(tokens).build();
+    let tree = parse_html(html);
 
     let root = tree.root_id();
     let html_node = tree.children(root)[0];
@@ -42,15 +39,20 @@ fn test_tree_void_elements_do_not_capture_children() {
 #[test]
 fn test_standard_html_with_newlines_and_head_body_siblings() {
     let html = "<!DOCTYPE html>\n<html>\n  <head><title>Test</title></head>\n  <body class=\"main\"><p>Hi</p></body>\n</html>\n";
-    let tokens = Tokenizer::new(html).tokenize_all();
-    let tree = TreeBuilder::new(tokens).build();
+    let tree = parse_html(html);
 
     let root = tree.root_id();
     let root_children = tree.children(root);
     assert_eq!(root_children.len(), 1); // Only <html> under Document root
 
     let html_id = root_children[0];
-    let html_children = tree.children(html_id);
+    // Per WHATWG "after head" mode the whitespace between </head> and <body> is a text
+    // child of <html>; the element children are exactly <head> and <body>.
+    let html_children: Vec<_> = tree
+        .children(html_id)
+        .into_iter()
+        .filter(|&c| tree.tag_name(c).is_some())
+        .collect();
     assert_eq!(html_children.len(), 2); // <head> and <body> as siblings
 
     let head_id = html_children[0];

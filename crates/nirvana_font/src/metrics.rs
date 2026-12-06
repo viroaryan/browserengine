@@ -63,6 +63,14 @@ impl Font {
         }
     }
 
+    /// Returns the font descent (negative, distance below the baseline) in pixels.
+    pub fn descent(&self, font_size_px: f32) -> f32 {
+        self.inner()
+            .horizontal_line_metrics(font_size_px)
+            .map(|lm| lm.descent)
+            .unwrap_or(-font_size_px * 0.2)
+    }
+
     /// Returns the recommended vertical line height for this font at the given size.
     pub fn line_height(&self, font_size_px: f32) -> f32 {
         self.measure_text("", font_size_px).line_height

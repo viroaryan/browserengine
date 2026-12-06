@@ -1,0 +1,366 @@
+use crate::inline::InlineFlowCursor;
+use crate::box_type::{LayoutBox, TextRun};
+use crate::length::length_to_px_or_pct;
+use crate::tree_builder::split_overlong_word;
+use nirvana_core::geometry::Rect;
+use nirvana_font::ResolvedFont;
+use nirvana_style::values::{ComputedValues, Direction, OverflowWrap, TextOverflow, WordBreak};
+
+/// Measures a run with the face, letter spacing, and writing direction of a computed style.
+fn measure_styled(
+    font: &ResolvedFont,
+    text: &str,
+    font_size: f32,
+    letter_spacing: f32,
+    rtl: bool,
+) -> f32 {
+    nirvana_font::measure_run_directed(font, text, font_size, letter_spacing, rtl)
+}
+
+/// Truncates `text` cleanly with an ellipsis (`…`) to fit within `max_w` CSS pixels.
+fn truncate_with_ellipsis(
+    text: &str,
+    font: &ResolvedFont,
+    font_size: f32,
+    letter_spacing: f32,
+    rtl: bool,
+    max_w: f32,
+) -> String {
+    let ell = "\u{2026}";
+    let ell_w = measure_styled(font, ell, font_size, letter_spacing, rtl);
+    if max_w <= ell_w {
+        return ell.to_string();
+    }
+    let budget = max_w - ell_w;
+    let mut out = String::new();
+    for ch in text.chars() {
+        out.push(ch);
+        if measure_styled(font, &out, font_size, letter_spacing, rtl) > budget {
+            out.pop();
+            break;
+        }
+    }
+    out.push('\u{2026}');
+    out
+}
+
+/// Splits a segment into UAX #14 breakable chunks when CJK/punctuation or `word-break: break-all`
+/// applies; falls back to whitespace tokens for ordinary Latin prose.
+fn segment_breakable_tokens(segment: &str, preserve: bool, break_all: bool) -> Vec<String> {
+    if preserve {
+        return segment.split_inclusive(' ').map(|s| s.to_string()).collect();
+    }
+    if break_all {
+        return segment.chars().map(|c| c.to_string()).collect();
+    }
+    let has_cjk_or_complex = segment.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3000..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x0E00..=0x0E7F
+        )
+    });
+    if has_cjk_or_complex {
+        let mut out = Vec::new();
+        let mut start = 0usize;
+        for (offset, _) in nirvana_font::line_break_opportunities(segment) {
+            if offset > start && let Some(slice) = segment.get(start..offset) {
+                let t = slice.trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+                start = offset;
+            }
+        }
+        if start < segment.len() && let Some(slice) = segment.get(start..) {
+            let t = slice.trim();
+            if !t.is_empty() {
+                out.push(t.to_string());
+            }
+        }
+        return out;
+    }
+    segment.split_whitespace().map(|s| s.to_string()).collect()
+}
+
+pub(crate) fn flow_text_node(
+    lbox: &mut LayoutBox,
+    text: String,
+    cursor: &mut InlineFlowCursor,
+    style: &ComputedValues,
+) {
+    let font = &style.font;
+    let font_size = style.font_size;
+    let letter_spacing = style.letter_spacing;
+    let rtl = style.direction == Direction::Rtl;
+    let text = style.text_transform.apply(&text);
+    let face = &font.face.font;
+    let line_h = if style.line_height > 0.0 {
+        style.line_height.max(font_size * 1.1)
+    } else {
+        face.measure_text("Ay", font_size)
+            .line_height
+            .max(font_size * 1.28)
+    };
+
+    lbox.text_runs.clear();
+
+    // Apply CSS `text-indent` on the first line of the inline flow
+    if cursor.cursor_x == cursor.origin_x && cursor.cursor_y == cursor.origin_y {
+        let indent = length_to_px_or_pct(&style.text_indent, cursor.max_width);
+        if indent.abs() > 0.1 {
+            cursor.cursor_x = (cursor.cursor_x + indent).max(cursor.origin_x);
+        }
+    }
+
+    if text.trim().is_empty() {
+        let space_w = measure_styled(font, " ", font_size, letter_spacing, rtl);
+        if cursor.cursor_x > cursor.origin_x && cursor.cursor_x + space_w <= cursor.max_right {
+            lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, space_w, line_h);
+            cursor.cursor_x += space_w;
+            cursor.line_height = cursor.line_height.max(line_h);
+        } else {
+            lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, 0.0, line_h);
+        }
+        return;
+    }
+
+    let preserve = style.white_space.preserves_spaces();
+    let mut segments: Vec<String> = if style.white_space.preserves_newlines() {
+        text.split('\n').map(|s| s.to_string()).collect()
+    } else {
+        vec![text.clone()]
+    };
+    if segments.is_empty() {
+        segments.push(String::new());
+    }
+    let can_wrap = style.white_space.wraps();
+    let allow_word_split = style.overflow_wrap != OverflowWrap::Normal
+        || style.word_break == WordBreak::BreakAll;
+    let last_segment = segments.len() - 1;
+
+    // CSS UI `text-overflow: ellipsis` on single-line clipped containers
+    if !can_wrap
+        && style.text_overflow == TextOverflow::Ellipsis
+        && style.overflow_hidden
+        && cursor.max_width > 8.0
+    {
+        let full = if preserve {
+            segments[0].clone()
+        } else {
+            segments[0].split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let avail = (cursor.max_right - cursor.cursor_x).max(8.0);
+        let full_w = measure_styled(font, &full, font_size, letter_spacing, rtl);
+        let final_text = if full_w > avail + 0.5 {
+            truncate_with_ellipsis(&full, font, font_size, letter_spacing, rtl, avail)
+        } else {
+            full
+        };
+        let w = measure_styled(font, &final_text, font_size, letter_spacing, rtl);
+        let sx = cursor.cursor_x;
+        let sy = cursor.cursor_y;
+        lbox.text_runs.push(TextRun {
+            text: final_text,
+            rect: Rect::new(sx, sy, w, line_h),
+            font_size,
+            font: font.clone(),
+            letter_spacing,
+        });
+        cursor.cursor_x += w;
+        cursor.line_height = cursor.line_height.max(line_h);
+        lbox.dimensions.content = Rect::new(sx, sy, w, line_h);
+        return;
+    }
+
+    let mut line_buf = String::new();
+    let mut line_start_x = cursor.cursor_x;
+    let mut line_start_y = cursor.cursor_y;
+
+    for (seg_idx, segment) in segments.iter().enumerate() {
+        let leading_space = segment.starts_with(char::is_whitespace);
+        let trailing_space = segment.ends_with(char::is_whitespace);
+
+        let words =
+            segment_breakable_tokens(segment, preserve, style.word_break == WordBreak::BreakAll);
+
+        // CSS Text 3: even when `white-space: nowrap`, if this segment won't fit on the remaining
+        // part of the current line (and we're not already at line start), break onto a new line first.
+        if !can_wrap
+            && style.white_space == nirvana_style::values::WhiteSpace::Nowrap
+            && cursor.cursor_x > cursor.origin_x
+        {
+            let collapsed = if preserve {
+                segment.clone()
+            } else {
+                words.join(" ")
+            };
+            let prefix_sp = if leading_space { " " } else { "" };
+            let seg_w = measure_styled(
+                font,
+                &format!("{prefix_sp}{collapsed}"),
+                font_size,
+                letter_spacing,
+                rtl,
+            );
+            if cursor.cursor_x + seg_w > cursor.max_right {
+                cursor.new_line(line_h);
+                line_start_x = cursor.cursor_x;
+                line_start_y = cursor.cursor_y;
+            }
+        }
+
+        let mut emitted_word = false;
+        let break_all = style.word_break == WordBreak::BreakAll;
+        for word in words {
+            if word.trim().is_empty() && !preserve {
+                continue;
+            }
+            let need_space = if break_all {
+                false
+            } else if !emitted_word {
+                leading_space && cursor.cursor_x > cursor.origin_x && !preserve
+            } else {
+                !preserve
+            };
+            let mut token_str = if need_space {
+                format!(" {word}")
+            } else {
+                word.clone()
+            };
+            let mut token_w = measure_styled(font, &token_str, font_size, letter_spacing, rtl);
+
+            if can_wrap
+                && cursor.cursor_x > cursor.origin_x
+                && cursor.cursor_x + token_w > cursor.max_right
+            {
+                if let Some(run) = flush_run(
+                    &mut line_buf,
+                    line_start_x,
+                    line_start_y,
+                    line_h,
+                    font,
+                    font_size,
+                    letter_spacing,
+                    rtl,
+                ) {
+                    lbox.text_runs.push(run);
+                }
+                cursor.new_line(line_h);
+                line_start_x = cursor.cursor_x;
+                line_start_y = cursor.cursor_y;
+                token_str = word.clone();
+                token_w = measure_styled(font, &token_str, font_size, letter_spacing, rtl);
+            }
+
+            let trimmed_word = token_str.trim_start();
+            let should_split_overlong = can_wrap
+                && token_w > cursor.max_width
+                && cursor.max_width >= 24.0
+                && (allow_word_split || (cursor.max_width >= 48.0 && trimmed_word.chars().count() >= 18));
+
+            if should_split_overlong {
+                let parts =
+                    split_overlong_word(trimmed_word, font, font_size, letter_spacing, cursor.max_width);
+                for (p_idx, part) in parts.into_iter().enumerate() {
+                    if p_idx > 0 {
+                        if let Some(run) = flush_run(
+                            &mut line_buf,
+                            line_start_x,
+                            line_start_y,
+                            line_h,
+                            font,
+                            font_size,
+                            letter_spacing,
+                            rtl,
+                        ) {
+                            lbox.text_runs.push(run);
+                        }
+                        cursor.new_line(line_h);
+                        line_start_x = cursor.cursor_x;
+                        line_start_y = cursor.cursor_y;
+                    }
+                    let pw = measure_styled(font, &part, font_size, letter_spacing, rtl);
+                    line_buf.push_str(&part);
+                    cursor.cursor_x += pw;
+                    cursor.line_height = cursor.line_height.max(line_h);
+                }
+            } else {
+                line_buf.push_str(&token_str);
+                cursor.cursor_x += token_w;
+                cursor.line_height = cursor.line_height.max(line_h);
+            }
+            emitted_word = true;
+        }
+
+        if let Some(run) = flush_run(
+            &mut line_buf,
+            line_start_x,
+            line_start_y,
+            line_h,
+            font,
+            font_size,
+            letter_spacing,
+            rtl,
+        ) {
+            lbox.text_runs.push(run);
+        }
+
+        if trailing_space && !preserve && cursor.cursor_x > cursor.origin_x {
+            let sp_w = measure_styled(font, " ", font_size, letter_spacing, rtl);
+            if cursor.cursor_x + sp_w <= cursor.max_right {
+                cursor.cursor_x += sp_w;
+            }
+        }
+
+        if seg_idx < last_segment {
+            cursor.new_line(line_h);
+            line_start_x = cursor.cursor_x;
+            line_start_y = cursor.cursor_y;
+        }
+    }
+
+    if let Some(first) = lbox.text_runs.first() {
+        let mut min_x = first.rect.x();
+        let mut min_y = first.rect.y();
+        let mut max_x = first.rect.right();
+        let mut max_y = first.rect.bottom();
+        for run in &lbox.text_runs[1..] {
+            min_x = min_x.min(run.rect.x());
+            min_y = min_y.min(run.rect.y());
+            max_x = max_x.max(run.rect.right());
+            max_y = max_y.max(run.rect.bottom());
+        }
+        lbox.dimensions.content = Rect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(0.0),
+            (max_y - min_y).max(line_h),
+        );
+    } else {
+        lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, 0.0, line_h);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_run(
+    buf: &mut String,
+    sx: f32,
+    sy: f32,
+    line_h: f32,
+    font: &ResolvedFont,
+    font_size: f32,
+    letter_spacing: f32,
+    rtl: bool,
+) -> Option<TextRun> {
+    if buf.is_empty() {
+        return None;
+    }
+    let w = measure_styled(font, buf, font_size, letter_spacing, rtl);
+    Some(TextRun {
+        text: std::mem::take(buf),
+        rect: Rect::new(sx, sy, w, line_h),
+        font_size,
+        font: font.clone(),
+        letter_spacing,
+    })
+}

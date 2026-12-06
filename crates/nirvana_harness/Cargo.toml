@@ -1,0 +1,18 @@
+[package]
+name = "nirvana_harness"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Visual fidelity harness: renders sites with Nirvana and a reference browser, then scores the difference."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "nirvana-harness"
+path = "src/main.rs"
+
+[dependencies]
+nirvana_android = { path = "../nirvana_android" }
+nirvana_gfx = { path = "../nirvana_gfx" }

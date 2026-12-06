@@ -1,57 +1,49 @@
-//! WHATWG HTML5 streaming tokenizer state machine.
+//! WHATWG HTML tokenizer (HTML Living Standard §13.2.5).
+//!
+//! A faithful implementation of every tokenizer state, including the script-data
+//! escape states, CDATA sections and the full named character reference table. The
+//! tree builder drives it one token at a time and switches its state (RCDATA, RAWTEXT,
+//! script data, PLAINTEXT) exactly as the spec requires.
 
-use crate::entities::decode_entities;
+use std::collections::VecDeque;
+
+use crate::entities::{match_longest_named, numeric_reference_char};
 use crate::token::{DoctypeData, TagData, Token};
 
+/// Tokenizer states. `pub` so the tree builder can switch content models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RawKind {
-    Script,
-    Style,
-    Iframe,
-    Xmp,
-    Noembed,
-    Title,
-    Textarea,
-}
-
-impl RawKind {
-    fn tag_name(self) -> &'static str {
-        match self {
-            RawKind::Script => "script",
-            RawKind::Style => "style",
-            RawKind::Iframe => "iframe",
-            RawKind::Xmp => "xmp",
-            RawKind::Noembed => "noembed",
-            RawKind::Title => "title",
-            RawKind::Textarea => "textarea",
-        }
-    }
-
-    fn decode_entities(self) -> bool {
-        matches!(self, RawKind::Title | RawKind::Textarea)
-    }
-
-    fn from_tag(tag_name: &str) -> Option<Self> {
-        match tag_name {
-            "script" => Some(RawKind::Script),
-            "style" => Some(RawKind::Style),
-            "iframe" => Some(RawKind::Iframe),
-            "xmp" => Some(RawKind::Xmp),
-            "noembed" => Some(RawKind::Noembed),
-            "title" => Some(RawKind::Title),
-            "textarea" => Some(RawKind::Textarea),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
+pub enum State {
     Data,
-    RawText(RawKind),
+    Rcdata,
+    Rawtext,
+    ScriptData,
+    Plaintext,
     TagOpen,
     EndTagOpen,
     TagName,
+    RcdataLessThanSign,
+    RcdataEndTagOpen,
+    RcdataEndTagName,
+    RawtextLessThanSign,
+    RawtextEndTagOpen,
+    RawtextEndTagName,
+    ScriptDataLessThanSign,
+    ScriptDataEndTagOpen,
+    ScriptDataEndTagName,
+    ScriptDataEscapeStart,
+    ScriptDataEscapeStartDash,
+    ScriptDataEscaped,
+    ScriptDataEscapedDash,
+    ScriptDataEscapedDashDash,
+    ScriptDataEscapedLessThanSign,
+    ScriptDataEscapedEndTagOpen,
+    ScriptDataEscapedEndTagName,
+    ScriptDataDoubleEscapeStart,
+    ScriptDataDoubleEscaped,
+    ScriptDataDoubleEscapedDash,
+    ScriptDataDoubleEscapedDashDash,
+    ScriptDataDoubleEscapedLessThanSign,
+    ScriptDataDoubleEscapeEnd,
     BeforeAttributeName,
     AttributeName,
     AfterAttributeName,
@@ -61,582 +53,1401 @@ enum State {
     AttributeValueUnquoted,
     AfterAttributeValueQuoted,
     SelfClosingStartTag,
-    MarkupDeclarationOpen,
-    Comment,
     BogusComment,
+    MarkupDeclarationOpen,
+    CommentStart,
+    CommentStartDash,
+    Comment,
+    CommentLessThanSign,
+    CommentLessThanSignBang,
+    CommentLessThanSignBangDash,
+    CommentLessThanSignBangDashDash,
+    CommentEndDash,
+    CommentEnd,
+    CommentEndBang,
     Doctype,
+    BeforeDoctypeName,
+    DoctypeName,
+    AfterDoctypeName,
+    AfterDoctypePublicKeyword,
+    BeforeDoctypePublicIdentifier,
+    DoctypePublicIdentifierDoubleQuoted,
+    DoctypePublicIdentifierSingleQuoted,
+    AfterDoctypePublicIdentifier,
+    BetweenDoctypePublicAndSystemIdentifiers,
+    AfterDoctypeSystemKeyword,
+    BeforeDoctypeSystemIdentifier,
+    DoctypeSystemIdentifierDoubleQuoted,
+    DoctypeSystemIdentifierSingleQuoted,
+    AfterDoctypeSystemIdentifier,
+    BogusDoctype,
+    CdataSection,
+    CdataSectionBracket,
+    CdataSectionEnd,
+    CharacterReference,
+    NamedCharacterReference,
+    AmbiguousAmpersand,
+    NumericCharacterReference,
+    HexadecimalCharacterReferenceStart,
+    DecimalCharacterReferenceStart,
+    HexadecimalCharacterReference,
+    DecimalCharacterReference,
+    NumericCharacterReferenceEnd,
+}
+
+const REPLACEMENT: char = '\u{FFFD}';
+
+#[inline]
+fn is_ws(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{0C}' | ' ')
 }
 
 pub struct Tokenizer {
-    chars: Vec<char>,
+    input: Vec<char>,
     pos: usize,
     state: State,
-    current_tag: Option<TagData>,
-    current_attr_name: String,
-    current_attr_value: String,
-    is_end_tag: bool,
-    buffer: String,
-    pending_chars: Vec<char>,
+    return_state: State,
+    pending: VecDeque<Token>,
+    eof_emitted: bool,
+
+    // Current tag token.
+    tag_name: String,
+    tag_is_end: bool,
+    tag_self_closing: bool,
+    tag_attrs: Vec<(String, String)>,
+    attr_name: String,
+    attr_value: String,
+    attr_open: bool,
+
+    comment: String,
+    doctype: DoctypeData,
+    doctype_name_seen: bool,
+
+    temp_buffer: String,
+    char_ref_code: u32,
+    last_start_tag: String,
+
+    /// Set by the tree builder when the adjusted current node is a foreign element.
+    pub allow_cdata: bool,
+    /// When true (standalone `tokenize_all`), the tokenizer switches content models itself.
+    auto_content_model: bool,
 }
 
 impl Tokenizer {
     pub fn new(input: &str) -> Self {
-        // Preprocess: CRLF / CR -> LF
+        // §13.2.3.5 Preprocessing the input stream: normalize newlines.
         let mut chars = Vec::with_capacity(input.len());
         let mut prev_cr = false;
         for c in input.chars() {
-            if c == '\r' {
-                chars.push('\n');
-                prev_cr = true;
-            } else if c == '\n' {
-                if !prev_cr {
+            match c {
+                '\r' => {
                     chars.push('\n');
+                    prev_cr = true;
                 }
-                prev_cr = false;
-            } else {
-                chars.push(c);
-                prev_cr = false;
+                '\n' if prev_cr => prev_cr = false,
+                _ => {
+                    chars.push(c);
+                    prev_cr = false;
+                }
             }
         }
-
+        // U+FEFF passes through as text here; a leading byte-order mark is removed by
+        // the document decoding layer (`parse_html_with_options`), not the tokenizer.
         Self {
-            chars,
+            input: chars,
             pos: 0,
             state: State::Data,
-            current_tag: None,
-            current_attr_name: String::new(),
-            current_attr_value: String::new(),
-            is_end_tag: false,
-            buffer: String::new(),
-            pending_chars: Vec::new(),
+            return_state: State::Data,
+            pending: VecDeque::new(),
+            eof_emitted: false,
+            tag_name: String::new(),
+            tag_is_end: false,
+            tag_self_closing: false,
+            tag_attrs: Vec::new(),
+            attr_name: String::new(),
+            attr_value: String::new(),
+            attr_open: false,
+            comment: String::new(),
+            doctype: DoctypeData::new(""),
+            doctype_name_seen: false,
+            temp_buffer: String::new(),
+            char_ref_code: 0,
+            last_start_tag: String::new(),
+            allow_cdata: false,
+            auto_content_model: false,
         }
     }
 
-    #[inline]
-    fn peek(&self) -> Option<char> {
-        self.chars.get(self.pos).copied()
+    /// Switches the tokenizer state (used by the tree builder).
+    pub fn set_state(&mut self, state: State) {
+        self.state = state;
     }
 
-    #[inline]
-    fn next_char(&mut self) -> Option<char> {
-        if self.pos < self.chars.len() {
-            let c = self.chars[self.pos];
-            self.pos += 1;
-            Some(c)
-        } else {
-            None
-        }
+    pub fn state(&self) -> State {
+        self.state
     }
 
-    #[inline]
-    fn starts_with_case_insensitive(&self, prefix: &str) -> bool {
-        let prefix_chars: Vec<char> = prefix.chars().collect();
-        if self.pos + prefix_chars.len() > self.chars.len() {
-            return false;
-        }
-        for (i, &pc) in prefix_chars.iter().enumerate() {
-            if !self.chars[self.pos + i].eq_ignore_ascii_case(&pc) {
-                return false;
-            }
-        }
-        true
+    /// Sets the "last start tag" (used by the fragment parsing algorithm).
+    pub fn set_last_start_tag(&mut self, name: &str) {
+        self.last_start_tag = name.to_string();
     }
 
-    fn commit_attribute(&mut self) {
-        if !self.current_attr_name.is_empty() {
-            let decoded_val = decode_entities(&self.current_attr_value);
-            if let Some(tag) = &mut self.current_tag {
-                tag.add_attribute(&self.current_attr_name, &decoded_val);
-            }
-            self.current_attr_name.clear();
-            self.current_attr_value.clear();
-        }
-    }
-
-    fn emit_current_tag(&mut self) -> Token {
-        let tag = self.current_tag.take().unwrap();
-        if self.is_end_tag {
-            self.state = State::Data;
-            Token::EndTag(tag)
-        } else {
-            if !tag.self_closing
-                && let Some(raw_kind) = RawKind::from_tag(&tag.name)
-            {
-                self.state = State::RawText(raw_kind);
-            } else {
-                self.state = State::Data;
-            }
-            Token::StartTag(tag)
-        }
-    }
-
-    fn matches_raw_end_tag(&self, tag_name: &str) -> bool {
-        let needed_len = 1 + tag_name.len();
-        if self.pos + needed_len > self.chars.len() {
-            return false;
-        }
-        if self.chars[self.pos] != '/' {
-            return false;
-        }
-        for (i, tc) in tag_name.chars().enumerate() {
-            if !self.chars[self.pos + 1 + i].eq_ignore_ascii_case(&tc) {
-                return false;
-            }
-        }
-        match self.chars.get(self.pos + needed_len) {
-            Some(c) => matches!(c, '\t' | '\n' | ' ' | '/' | '>'),
-            None => true,
-        }
-    }
-
-    fn read_entity_token(&mut self) -> Option<Token> {
-        let mut entity_buf = String::from("&");
-        while let Some(c) = self.peek() {
-            if c == ';' {
-                self.next_char();
-                entity_buf.push(';');
-                break;
-            } else if c.is_alphanumeric() || c == '#' {
-                entity_buf.push(self.next_char().unwrap());
-                if entity_buf.len() > 12 {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        let decoded = decode_entities(&entity_buf);
-        let mut chars = decoded.chars();
-        chars.next().map(|first| {
-            self.pending_chars.extend(chars);
-            Token::Character(first)
-        })
-    }
-
-    pub fn next_token(&mut self) -> Token {
-        if !self.pending_chars.is_empty() {
-            return Token::Character(self.pending_chars.remove(0));
-        }
-
-        loop {
-            match self.state {
-                State::Data => {
-                    match self.next_char() {
-                        Some('<') => {
-                            self.state = State::TagOpen;
-                        }
-                        Some('&') => {
-                            if let Some(tok) = self.read_entity_token() {
-                                return tok;
-                            }
-                        }
-                        Some(c) => {
-                            return Token::Character(c);
-                        }
-                        None => {
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::RawText(kind) => {
-                    match self.next_char() {
-                        Some('<') => {
-                            if self.matches_raw_end_tag(kind.tag_name()) {
-                                self.next_char(); // consume '/'
-                                self.is_end_tag = true;
-                                self.current_tag = Some(TagData::new("", false));
-                                self.buffer.clear();
-                                self.state = State::TagName;
-                            } else {
-                                return Token::Character('<');
-                            }
-                        }
-                        Some('&') if kind.decode_entities() => {
-                            if let Some(tok) = self.read_entity_token() {
-                                return tok;
-                            }
-                        }
-                        Some(c) => {
-                            return Token::Character(c);
-                        }
-                        None => {
-                            self.state = State::Data;
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::TagOpen => {
-                    match self.peek() {
-                        Some('!') => {
-                            self.next_char();
-                            self.state = State::MarkupDeclarationOpen;
-                        }
-                        Some('/') => {
-                            self.next_char();
-                            self.is_end_tag = true;
-                            self.state = State::EndTagOpen;
-                        }
-                        Some('?') => {
-                            // Bogus comment
-                            self.next_char();
-                            self.buffer.clear();
-                            self.state = State::BogusComment;
-                        }
-                        Some(c) if c.is_ascii_alphabetic() => {
-                            self.is_end_tag = false;
-                            self.current_tag = Some(TagData::new("", false));
-                            self.buffer.clear();
-                            self.state = State::TagName;
-                        }
-                        _ => {
-                            // WHATWG §13.2.5.8: Emit '<' as character, transition to Data state without consuming peeked char
-                            self.state = State::Data;
-                            return Token::Character('<');
-                        }
-                    }
-                }
-
-                State::EndTagOpen => {
-                    match self.peek() {
-                        Some(c) if c.is_ascii_alphabetic() => {
-                            self.current_tag = Some(TagData::new("", false));
-                            self.buffer.clear();
-                            self.state = State::TagName;
-                        }
-                        Some('>') => {
-                            self.next_char();
-                            self.state = State::Data;
-                        }
-                        None => {
-                            self.state = State::Data;
-                            return Token::Character('<');
-                        }
-                        _ => {
-                            // Bogus comment
-                            self.buffer.clear();
-                            self.state = State::BogusComment;
-                        }
-                    }
-                }
-
-                State::TagName => {
-                    match self.next_char() {
-                        Some('\t') | Some('\n') | Some(' ') => {
-                            if let Some(tag) = &mut self.current_tag {
-                                tag.name = self.buffer.to_ascii_lowercase();
-                            }
-                            self.buffer.clear();
-                            self.state = State::BeforeAttributeName;
-                        }
-                        Some('/') => {
-                            if let Some(tag) = &mut self.current_tag {
-                                tag.name = self.buffer.to_ascii_lowercase();
-                            }
-                            self.buffer.clear();
-                            self.state = State::SelfClosingStartTag;
-                        }
-                        Some('>') => {
-                            if let Some(tag) = &mut self.current_tag {
-                                tag.name = self.buffer.to_ascii_lowercase();
-                            }
-                            self.buffer.clear();
-                            return self.emit_current_tag();
-                        }
-                        Some(c) => {
-                            self.buffer.push(c);
-                        }
-                        None => {
-                            self.state = State::Data;
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::BeforeAttributeName => {
-                    match self.next_char() {
-                        Some('\t') | Some('\n') | Some(' ') => {}
-                        Some('/') => {
-                            self.state = State::SelfClosingStartTag;
-                        }
-                        Some('>') => {
-                            return self.emit_current_tag();
-                        }
-                        Some(c) => {
-                            self.current_attr_name.clear();
-                            self.current_attr_name.push(c);
-                            self.state = State::AttributeName;
-                        }
-                        None => {
-                            self.state = State::Data;
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::AttributeName => {
-                    match self.next_char() {
-                        Some('\t') | Some('\n') | Some(' ') => {
-                            self.state = State::AfterAttributeName;
-                        }
-                        Some('=') => {
-                            self.state = State::BeforeAttributeValue;
-                        }
-                        Some('/') => {
-                            self.commit_attribute();
-                            self.state = State::SelfClosingStartTag;
-                        }
-                        Some('>') => {
-                            self.commit_attribute();
-                            return self.emit_current_tag();
-                        }
-                        Some(c) => {
-                            self.current_attr_name.push(c);
-                        }
-                        None => {
-                            self.commit_attribute();
-                            self.state = State::Data;
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::AfterAttributeName => {
-                    match self.next_char() {
-                        Some('\t') | Some('\n') | Some(' ') => {}
-                        Some('=') => {
-                            self.state = State::BeforeAttributeValue;
-                        }
-                        Some('/') => {
-                            self.commit_attribute();
-                            self.state = State::SelfClosingStartTag;
-                        }
-                        Some('>') => {
-                            self.commit_attribute();
-                            return self.emit_current_tag();
-                        }
-                        Some(c) => {
-                            self.commit_attribute();
-                            self.current_attr_name.push(c);
-                            self.state = State::AttributeName;
-                        }
-                        None => {
-                            self.commit_attribute();
-                            self.state = State::Data;
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::BeforeAttributeValue => {
-                    match self.next_char() {
-                        Some('\t') | Some('\n') | Some(' ') => {}
-                        Some('"') => {
-                            self.current_attr_value.clear();
-                            self.state = State::AttributeValueDoubleQuoted;
-                        }
-                        Some('\'') => {
-                            self.current_attr_value.clear();
-                            self.state = State::AttributeValueSingleQuoted;
-                        }
-                        Some('>') => {
-                            self.commit_attribute();
-                            return self.emit_current_tag();
-                        }
-                        Some(c) => {
-                            self.current_attr_value.clear();
-                            self.current_attr_value.push(c);
-                            self.state = State::AttributeValueUnquoted;
-                        }
-                        None => {
-                            self.commit_attribute();
-                            self.state = State::Data;
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::AttributeValueDoubleQuoted => {
-                    match self.next_char() {
-                        Some('"') => {
-                            self.commit_attribute();
-                            self.state = State::AfterAttributeValueQuoted;
-                        }
-                        Some(c) => {
-                            self.current_attr_value.push(c);
-                        }
-                        None => {
-                            self.commit_attribute();
-                            self.state = State::Data;
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::AttributeValueSingleQuoted => {
-                    match self.next_char() {
-                        Some('\'') => {
-                            self.commit_attribute();
-                            self.state = State::AfterAttributeValueQuoted;
-                        }
-                        Some(c) => {
-                            self.current_attr_value.push(c);
-                        }
-                        None => {
-                            self.commit_attribute();
-                            self.state = State::Data;
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::AttributeValueUnquoted => {
-                    match self.next_char() {
-                        Some('\t') | Some('\n') | Some(' ') => {
-                            self.commit_attribute();
-                            self.state = State::BeforeAttributeName;
-                        }
-                        Some('/') if self.peek() == Some('>') => {
-                            self.commit_attribute();
-                            self.state = State::SelfClosingStartTag;
-                        }
-                        Some('>') => {
-                            self.commit_attribute();
-                            return self.emit_current_tag();
-                        }
-                        Some(c) => {
-                            self.current_attr_value.push(c);
-                        }
-                        None => {
-                            self.commit_attribute();
-                            self.state = State::Data;
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::AfterAttributeValueQuoted => {
-                    match self.next_char() {
-                        Some('\t') | Some('\n') | Some(' ') => {
-                            self.state = State::BeforeAttributeName;
-                        }
-                        Some('/') => {
-                            self.state = State::SelfClosingStartTag;
-                        }
-                        Some('>') => {
-                            return self.emit_current_tag();
-                        }
-                        Some(c) => {
-                            self.current_attr_name.clear();
-                            self.current_attr_name.push(c);
-                            self.state = State::AttributeName;
-                        }
-                        None => {
-                            self.state = State::Data;
-                            return Token::Eof;
-                        }
-                    }
-                }
-
-                State::SelfClosingStartTag => {
-                    match self.next_char() {
-                        Some('>') => {
-                            if let Some(tag) = &mut self.current_tag {
-                                tag.self_closing = true;
-                            }
-                            return self.emit_current_tag();
-                        }
-                        _ => {
-                            self.state = State::BeforeAttributeName;
-                        }
-                    }
-                }
-
-                State::MarkupDeclarationOpen => {
-                    if self.starts_with_case_insensitive("--") {
-                        self.pos += 2;
-                        self.buffer.clear();
-                        self.state = State::Comment;
-                    } else if self.starts_with_case_insensitive("DOCTYPE") {
-                        self.pos += 7;
-                        self.buffer.clear();
-                        self.state = State::Doctype;
-                    } else {
-                        // Bogus comment
-                        self.buffer.clear();
-                        self.state = State::BogusComment;
-                    }
-                }
-
-                State::Comment => {
-                    let mut comment_content = String::new();
-                    while let Some(c) = self.next_char() {
-                        if c == '-' {
-                            let mut hyphen_count = 1;
-                            while self.peek() == Some('-') {
-                                self.next_char();
-                                hyphen_count += 1;
-                            }
-                            if hyphen_count >= 2 && self.peek() == Some('>') {
-                                self.next_char(); // consume >
-                                for _ in 2..hyphen_count {
-                                    comment_content.push('-');
-                                }
-                                self.state = State::Data;
-                                return Token::Comment(comment_content);
-                            } else {
-                                for _ in 0..hyphen_count {
-                                    comment_content.push('-');
-                                }
-                            }
-                        } else {
-                            comment_content.push(c);
-                        }
-                    }
-                    self.state = State::Data;
-                    return Token::Comment(comment_content);
-                }
-
-                State::BogusComment => {
-                    let mut comment_content = String::new();
-                    while let Some(c) = self.next_char() {
-                        if c == '>' {
-                            self.state = State::Data;
-                            return Token::Comment(comment_content);
-                        }
-                        comment_content.push(c);
-                    }
-                    self.state = State::Data;
-                    return Token::Comment(comment_content);
-                }
-
-                State::Doctype => {
-                    let mut doctype_str = String::new();
-                    while let Some(c) = self.next_char() {
-                        if c == '>' {
-                            break;
-                        }
-                        doctype_str.push(c);
-                    }
-                    self.state = State::Data;
-                    let name = doctype_str.split_whitespace().next().unwrap_or("html");
-                    return Token::Doctype(DoctypeData::new(name));
-                }
-            }
-        }
-    }
-
+    /// Tokenizes the whole input standalone. Without a tree builder the tokenizer picks
+    /// content models itself from the start tags it emits (script, style, title, ...).
     pub fn tokenize_all(&mut self) -> Vec<Token> {
+        self.auto_content_model = true;
         let mut tokens = Vec::new();
         loop {
-            let tok = self.next_token();
-            let is_eof = matches!(tok, Token::Eof);
-            tokens.push(tok);
-            if is_eof {
+            let t = self.next_token();
+            let eof = t == Token::Eof;
+            tokens.push(t);
+            if eof {
                 break;
             }
         }
         tokens
+    }
+
+    /// Returns the next token. After the end of input it keeps returning `Token::Eof`.
+    pub fn next_token(&mut self) -> Token {
+        loop {
+            if let Some(t) = self.pending.pop_front() {
+                return t;
+            }
+            if self.eof_emitted {
+                return Token::Eof;
+            }
+            self.step();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Input helpers
+    // ---------------------------------------------------------------------------------
+
+    #[inline]
+    fn consume(&mut self) -> Option<char> {
+        let c = self.input.get(self.pos).copied();
+        self.pos += 1;
+        c
+    }
+
+    /// Reconsumes the current input character in the next state.
+    #[inline]
+    fn reconsume(&mut self) {
+        self.pos -= 1;
+    }
+
+    fn lookahead_is(&self, s: &str, case_insensitive: bool) -> bool {
+        let mut idx = self.pos;
+        for expected in s.chars() {
+            match self.input.get(idx) {
+                Some(&c) => {
+                    let eq = if case_insensitive {
+                        c.eq_ignore_ascii_case(&expected)
+                    } else {
+                        c == expected
+                    };
+                    if !eq {
+                        return false;
+                    }
+                }
+                None => return false,
+            }
+            idx += 1;
+        }
+        true
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Emission helpers
+    // ---------------------------------------------------------------------------------
+
+    #[inline]
+    fn emit_char(&mut self, c: char) {
+        self.pending.push_back(Token::Character(c));
+    }
+
+    fn emit_str(&mut self, s: &str) {
+        for c in s.chars() {
+            self.pending.push_back(Token::Character(c));
+        }
+    }
+
+    fn emit_eof(&mut self) {
+        self.pending.push_back(Token::Eof);
+        self.eof_emitted = true;
+    }
+
+    fn new_tag(&mut self, end: bool) {
+        self.tag_name.clear();
+        self.tag_is_end = end;
+        self.tag_self_closing = false;
+        self.tag_attrs.clear();
+        self.attr_open = false;
+    }
+
+    fn start_attr(&mut self) {
+        self.commit_attr();
+        self.attr_name.clear();
+        self.attr_value.clear();
+        self.attr_open = true;
+    }
+
+    fn commit_attr(&mut self) {
+        if !self.attr_open {
+            return;
+        }
+        self.attr_open = false;
+        // Duplicate attributes are dropped (first one wins).
+        if !self.tag_attrs.iter().any(|(k, _)| *k == self.attr_name) {
+            self.tag_attrs.push((
+                std::mem::take(&mut self.attr_name),
+                std::mem::take(&mut self.attr_value),
+            ));
+        }
+    }
+
+    fn emit_tag(&mut self) {
+        self.commit_attr();
+        let tag = TagData {
+            name: std::mem::take(&mut self.tag_name),
+            self_closing: self.tag_self_closing,
+            attributes: std::mem::take(&mut self.tag_attrs),
+        };
+        if self.tag_is_end {
+            self.pending.push_back(Token::EndTag(tag));
+        } else {
+            self.last_start_tag = tag.name.clone();
+            if self.auto_content_model {
+                self.state = match tag.name.as_str() {
+                    "title" | "textarea" => State::Rcdata,
+                    "style" | "xmp" | "iframe" | "noembed" | "noframes" => State::Rawtext,
+                    "script" => State::ScriptData,
+                    "plaintext" => State::Plaintext,
+                    _ => self.state,
+                };
+            }
+            self.pending.push_back(Token::StartTag(tag));
+        }
+    }
+
+    fn emit_comment(&mut self) {
+        let c = std::mem::take(&mut self.comment);
+        self.pending.push_back(Token::Comment(c));
+    }
+
+    fn new_doctype(&mut self) {
+        self.doctype = DoctypeData {
+            name: String::new(),
+            public_identifier: None,
+            system_identifier: None,
+            force_quirks: false,
+        };
+        self.doctype_name_seen = false;
+    }
+
+    fn emit_doctype(&mut self) {
+        let d = std::mem::replace(&mut self.doctype, DoctypeData::new(""));
+        self.pending.push_back(Token::Doctype(d));
+    }
+
+    fn is_appropriate_end_tag(&self) -> bool {
+        !self.last_start_tag.is_empty() && self.tag_name == self.last_start_tag
+    }
+
+    fn in_attribute_return_state(&self) -> bool {
+        matches!(
+            self.return_state,
+            State::AttributeValueDoubleQuoted
+                | State::AttributeValueSingleQuoted
+                | State::AttributeValueUnquoted
+        )
+    }
+
+    fn flush_char_ref_buffer(&mut self) {
+        let buf = std::mem::take(&mut self.temp_buffer);
+        if self.in_attribute_return_state() {
+            self.attr_value.push_str(&buf);
+        } else {
+            self.emit_str(&buf);
+        }
+    }
+
+    /// Shared "anything else" path of the RCDATA/RAWTEXT/script end tag name states.
+    fn end_tag_name_fallback(&mut self, back_to: State) {
+        self.emit_str("</");
+        let buf = std::mem::take(&mut self.temp_buffer);
+        self.emit_str(&buf);
+        self.state = back_to;
+        self.reconsume();
+    }
+
+    // ---------------------------------------------------------------------------------
+    // The state machine
+    // ---------------------------------------------------------------------------------
+
+    fn step(&mut self) {
+        use State as S;
+        match self.state {
+            S::Data => match self.consume() {
+                Some('&') => {
+                    self.return_state = S::Data;
+                    self.state = S::CharacterReference;
+                }
+                Some('<') => self.state = S::TagOpen,
+                Some('\0') => self.emit_char('\0'),
+                Some(c) => self.emit_char(c),
+                None => self.emit_eof(),
+            },
+            S::Rcdata => match self.consume() {
+                Some('&') => {
+                    self.return_state = S::Rcdata;
+                    self.state = S::CharacterReference;
+                }
+                Some('<') => self.state = S::RcdataLessThanSign,
+                Some('\0') => self.emit_char(REPLACEMENT),
+                Some(c) => self.emit_char(c),
+                None => self.emit_eof(),
+            },
+            S::Rawtext => match self.consume() {
+                Some('<') => self.state = S::RawtextLessThanSign,
+                Some('\0') => self.emit_char(REPLACEMENT),
+                Some(c) => self.emit_char(c),
+                None => self.emit_eof(),
+            },
+            S::ScriptData => match self.consume() {
+                Some('<') => self.state = S::ScriptDataLessThanSign,
+                Some('\0') => self.emit_char(REPLACEMENT),
+                Some(c) => self.emit_char(c),
+                None => self.emit_eof(),
+            },
+            S::Plaintext => match self.consume() {
+                Some('\0') => self.emit_char(REPLACEMENT),
+                Some(c) => self.emit_char(c),
+                None => self.emit_eof(),
+            },
+            S::TagOpen => match self.consume() {
+                Some('!') => self.state = S::MarkupDeclarationOpen,
+                Some('/') => self.state = S::EndTagOpen,
+                Some(c) if c.is_ascii_alphabetic() => {
+                    self.new_tag(false);
+                    self.state = S::TagName;
+                    self.reconsume();
+                }
+                Some('?') => {
+                    self.comment.clear();
+                    self.state = S::BogusComment;
+                    self.reconsume();
+                }
+                Some(_) => {
+                    self.emit_char('<');
+                    self.state = S::Data;
+                    self.reconsume();
+                }
+                None => {
+                    self.emit_char('<');
+                    self.emit_eof();
+                }
+            },
+            S::EndTagOpen => match self.consume() {
+                Some(c) if c.is_ascii_alphabetic() => {
+                    self.new_tag(true);
+                    self.state = S::TagName;
+                    self.reconsume();
+                }
+                Some('>') => self.state = S::Data,
+                Some(_) => {
+                    self.comment.clear();
+                    self.state = S::BogusComment;
+                    self.reconsume();
+                }
+                None => {
+                    self.emit_str("</");
+                    self.emit_eof();
+                }
+            },
+            S::TagName => match self.consume() {
+                Some(c) if is_ws(c) => self.state = S::BeforeAttributeName,
+                Some('/') => self.state = S::SelfClosingStartTag,
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_tag();
+                }
+                Some('\0') => self.tag_name.push(REPLACEMENT),
+                Some(c) => self.tag_name.push(c.to_ascii_lowercase()),
+                None => self.emit_eof(),
+            },
+
+            // ----- RCDATA end tags -----
+            S::RcdataLessThanSign => match self.consume() {
+                Some('/') => {
+                    self.temp_buffer.clear();
+                    self.state = S::RcdataEndTagOpen;
+                }
+                _ => {
+                    self.emit_char('<');
+                    self.state = S::Rcdata;
+                    self.reconsume();
+                }
+            },
+            S::RcdataEndTagOpen => match self.consume() {
+                Some(c) if c.is_ascii_alphabetic() => {
+                    self.new_tag(true);
+                    self.state = S::RcdataEndTagName;
+                    self.reconsume();
+                }
+                _ => {
+                    self.emit_str("</");
+                    self.state = S::Rcdata;
+                    self.reconsume();
+                }
+            },
+            S::RcdataEndTagName => self.raw_end_tag_name(S::Rcdata),
+
+            // ----- RAWTEXT end tags -----
+            S::RawtextLessThanSign => match self.consume() {
+                Some('/') => {
+                    self.temp_buffer.clear();
+                    self.state = S::RawtextEndTagOpen;
+                }
+                _ => {
+                    self.emit_char('<');
+                    self.state = S::Rawtext;
+                    self.reconsume();
+                }
+            },
+            S::RawtextEndTagOpen => match self.consume() {
+                Some(c) if c.is_ascii_alphabetic() => {
+                    self.new_tag(true);
+                    self.state = S::RawtextEndTagName;
+                    self.reconsume();
+                }
+                _ => {
+                    self.emit_str("</");
+                    self.state = S::Rawtext;
+                    self.reconsume();
+                }
+            },
+            S::RawtextEndTagName => self.raw_end_tag_name(S::Rawtext),
+
+            // ----- Script data -----
+            S::ScriptDataLessThanSign => match self.consume() {
+                Some('/') => {
+                    self.temp_buffer.clear();
+                    self.state = S::ScriptDataEndTagOpen;
+                }
+                Some('!') => {
+                    self.state = S::ScriptDataEscapeStart;
+                    self.emit_str("<!");
+                }
+                _ => {
+                    self.emit_char('<');
+                    self.state = S::ScriptData;
+                    self.reconsume();
+                }
+            },
+            S::ScriptDataEndTagOpen => match self.consume() {
+                Some(c) if c.is_ascii_alphabetic() => {
+                    self.new_tag(true);
+                    self.state = S::ScriptDataEndTagName;
+                    self.reconsume();
+                }
+                _ => {
+                    self.emit_str("</");
+                    self.state = S::ScriptData;
+                    self.reconsume();
+                }
+            },
+            S::ScriptDataEndTagName => self.raw_end_tag_name(S::ScriptData),
+            S::ScriptDataEscapeStart => match self.consume() {
+                Some('-') => {
+                    self.state = S::ScriptDataEscapeStartDash;
+                    self.emit_char('-');
+                }
+                _ => {
+                    self.state = S::ScriptData;
+                    self.reconsume();
+                }
+            },
+            S::ScriptDataEscapeStartDash => match self.consume() {
+                Some('-') => {
+                    self.state = S::ScriptDataEscapedDashDash;
+                    self.emit_char('-');
+                }
+                _ => {
+                    self.state = S::ScriptData;
+                    self.reconsume();
+                }
+            },
+            S::ScriptDataEscaped => match self.consume() {
+                Some('-') => {
+                    self.state = S::ScriptDataEscapedDash;
+                    self.emit_char('-');
+                }
+                Some('<') => self.state = S::ScriptDataEscapedLessThanSign,
+                Some('\0') => self.emit_char(REPLACEMENT),
+                Some(c) => self.emit_char(c),
+                None => self.emit_eof(),
+            },
+            S::ScriptDataEscapedDash => match self.consume() {
+                Some('-') => {
+                    self.state = S::ScriptDataEscapedDashDash;
+                    self.emit_char('-');
+                }
+                Some('<') => self.state = S::ScriptDataEscapedLessThanSign,
+                Some('\0') => {
+                    self.state = S::ScriptDataEscaped;
+                    self.emit_char(REPLACEMENT);
+                }
+                Some(c) => {
+                    self.state = S::ScriptDataEscaped;
+                    self.emit_char(c);
+                }
+                None => self.emit_eof(),
+            },
+            S::ScriptDataEscapedDashDash => match self.consume() {
+                Some('-') => self.emit_char('-'),
+                Some('<') => self.state = S::ScriptDataEscapedLessThanSign,
+                Some('>') => {
+                    self.state = S::ScriptData;
+                    self.emit_char('>');
+                }
+                Some('\0') => {
+                    self.state = S::ScriptDataEscaped;
+                    self.emit_char(REPLACEMENT);
+                }
+                Some(c) => {
+                    self.state = S::ScriptDataEscaped;
+                    self.emit_char(c);
+                }
+                None => self.emit_eof(),
+            },
+            S::ScriptDataEscapedLessThanSign => match self.consume() {
+                Some('/') => {
+                    self.temp_buffer.clear();
+                    self.state = S::ScriptDataEscapedEndTagOpen;
+                }
+                Some(c) if c.is_ascii_alphabetic() => {
+                    self.temp_buffer.clear();
+                    self.emit_char('<');
+                    self.state = S::ScriptDataDoubleEscapeStart;
+                    self.reconsume();
+                }
+                _ => {
+                    self.emit_char('<');
+                    self.state = S::ScriptDataEscaped;
+                    self.reconsume();
+                }
+            },
+            S::ScriptDataEscapedEndTagOpen => match self.consume() {
+                Some(c) if c.is_ascii_alphabetic() => {
+                    self.new_tag(true);
+                    self.state = S::ScriptDataEscapedEndTagName;
+                    self.reconsume();
+                }
+                _ => {
+                    self.emit_str("</");
+                    self.state = S::ScriptDataEscaped;
+                    self.reconsume();
+                }
+            },
+            S::ScriptDataEscapedEndTagName => self.raw_end_tag_name(S::ScriptDataEscaped),
+            S::ScriptDataDoubleEscapeStart => match self.consume() {
+                Some(c) if is_ws(c) || c == '/' || c == '>' => {
+                    self.state = if self.temp_buffer == "script" {
+                        S::ScriptDataDoubleEscaped
+                    } else {
+                        S::ScriptDataEscaped
+                    };
+                    self.emit_char(c);
+                }
+                Some(c) if c.is_ascii_alphabetic() => {
+                    self.temp_buffer.push(c.to_ascii_lowercase());
+                    self.emit_char(c);
+                }
+                _ => {
+                    self.state = S::ScriptDataEscaped;
+                    self.reconsume();
+                }
+            },
+            S::ScriptDataDoubleEscaped => match self.consume() {
+                Some('-') => {
+                    self.state = S::ScriptDataDoubleEscapedDash;
+                    self.emit_char('-');
+                }
+                Some('<') => {
+                    self.state = S::ScriptDataDoubleEscapedLessThanSign;
+                    self.emit_char('<');
+                }
+                Some('\0') => self.emit_char(REPLACEMENT),
+                Some(c) => self.emit_char(c),
+                None => self.emit_eof(),
+            },
+            S::ScriptDataDoubleEscapedDash => match self.consume() {
+                Some('-') => {
+                    self.state = S::ScriptDataDoubleEscapedDashDash;
+                    self.emit_char('-');
+                }
+                Some('<') => {
+                    self.state = S::ScriptDataDoubleEscapedLessThanSign;
+                    self.emit_char('<');
+                }
+                Some('\0') => {
+                    self.state = S::ScriptDataDoubleEscaped;
+                    self.emit_char(REPLACEMENT);
+                }
+                Some(c) => {
+                    self.state = S::ScriptDataDoubleEscaped;
+                    self.emit_char(c);
+                }
+                None => self.emit_eof(),
+            },
+            S::ScriptDataDoubleEscapedDashDash => match self.consume() {
+                Some('-') => self.emit_char('-'),
+                Some('<') => {
+                    self.state = S::ScriptDataDoubleEscapedLessThanSign;
+                    self.emit_char('<');
+                }
+                Some('>') => {
+                    self.state = S::ScriptData;
+                    self.emit_char('>');
+                }
+                Some('\0') => {
+                    self.state = S::ScriptDataDoubleEscaped;
+                    self.emit_char(REPLACEMENT);
+                }
+                Some(c) => {
+                    self.state = S::ScriptDataDoubleEscaped;
+                    self.emit_char(c);
+                }
+                None => self.emit_eof(),
+            },
+            S::ScriptDataDoubleEscapedLessThanSign => match self.consume() {
+                Some('/') => {
+                    self.temp_buffer.clear();
+                    self.state = S::ScriptDataDoubleEscapeEnd;
+                    self.emit_char('/');
+                }
+                _ => {
+                    self.state = S::ScriptDataDoubleEscaped;
+                    self.reconsume();
+                }
+            },
+            S::ScriptDataDoubleEscapeEnd => match self.consume() {
+                Some(c) if is_ws(c) || c == '/' || c == '>' => {
+                    self.state = if self.temp_buffer == "script" {
+                        S::ScriptDataEscaped
+                    } else {
+                        S::ScriptDataDoubleEscaped
+                    };
+                    self.emit_char(c);
+                }
+                Some(c) if c.is_ascii_alphabetic() => {
+                    self.temp_buffer.push(c.to_ascii_lowercase());
+                    self.emit_char(c);
+                }
+                _ => {
+                    self.state = S::ScriptDataDoubleEscaped;
+                    self.reconsume();
+                }
+            },
+
+            // ----- Attributes -----
+            S::BeforeAttributeName => match self.consume() {
+                Some(c) if is_ws(c) => {}
+                Some('/') | Some('>') | None => {
+                    self.state = S::AfterAttributeName;
+                    self.reconsume();
+                }
+                Some('=') => {
+                    self.start_attr();
+                    self.attr_name.push('=');
+                    self.state = S::AttributeName;
+                }
+                Some(_) => {
+                    self.start_attr();
+                    self.state = S::AttributeName;
+                    self.reconsume();
+                }
+            },
+            S::AttributeName => match self.consume() {
+                Some(c) if is_ws(c) || c == '/' || c == '>' => {
+                    self.state = S::AfterAttributeName;
+                    self.reconsume();
+                }
+                None => {
+                    self.state = S::AfterAttributeName;
+                    self.reconsume();
+                }
+                Some('=') => self.state = S::BeforeAttributeValue,
+                Some('\0') => self.attr_name.push(REPLACEMENT),
+                Some(c) => self.attr_name.push(c.to_ascii_lowercase()),
+            },
+            S::AfterAttributeName => match self.consume() {
+                Some(c) if is_ws(c) => {}
+                Some('/') => self.state = S::SelfClosingStartTag,
+                Some('=') => self.state = S::BeforeAttributeValue,
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_tag();
+                }
+                None => self.emit_eof(),
+                Some(_) => {
+                    self.start_attr();
+                    self.state = S::AttributeName;
+                    self.reconsume();
+                }
+            },
+            S::BeforeAttributeValue => match self.consume() {
+                Some(c) if is_ws(c) => {}
+                Some('"') => self.state = S::AttributeValueDoubleQuoted,
+                Some('\'') => self.state = S::AttributeValueSingleQuoted,
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_tag();
+                }
+                _ => {
+                    self.state = S::AttributeValueUnquoted;
+                    self.reconsume();
+                }
+            },
+            S::AttributeValueDoubleQuoted => match self.consume() {
+                Some('"') => self.state = S::AfterAttributeValueQuoted,
+                Some('&') => {
+                    self.return_state = S::AttributeValueDoubleQuoted;
+                    self.state = S::CharacterReference;
+                }
+                Some('\0') => self.attr_value.push(REPLACEMENT),
+                Some(c) => self.attr_value.push(c),
+                None => self.emit_eof(),
+            },
+            S::AttributeValueSingleQuoted => match self.consume() {
+                Some('\'') => self.state = S::AfterAttributeValueQuoted,
+                Some('&') => {
+                    self.return_state = S::AttributeValueSingleQuoted;
+                    self.state = S::CharacterReference;
+                }
+                Some('\0') => self.attr_value.push(REPLACEMENT),
+                Some(c) => self.attr_value.push(c),
+                None => self.emit_eof(),
+            },
+            S::AttributeValueUnquoted => match self.consume() {
+                Some(c) if is_ws(c) => self.state = S::BeforeAttributeName,
+                Some('&') => {
+                    self.return_state = S::AttributeValueUnquoted;
+                    self.state = S::CharacterReference;
+                }
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_tag();
+                }
+                Some('\0') => self.attr_value.push(REPLACEMENT),
+                Some(c) => self.attr_value.push(c),
+                None => self.emit_eof(),
+            },
+            S::AfterAttributeValueQuoted => match self.consume() {
+                Some(c) if is_ws(c) => self.state = S::BeforeAttributeName,
+                Some('/') => self.state = S::SelfClosingStartTag,
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_tag();
+                }
+                None => self.emit_eof(),
+                Some(_) => {
+                    self.state = S::BeforeAttributeName;
+                    self.reconsume();
+                }
+            },
+            S::SelfClosingStartTag => match self.consume() {
+                Some('>') => {
+                    self.tag_self_closing = true;
+                    self.state = S::Data;
+                    self.emit_tag();
+                }
+                None => self.emit_eof(),
+                Some(_) => {
+                    self.state = S::BeforeAttributeName;
+                    self.reconsume();
+                }
+            },
+
+            // ----- Comments -----
+            S::BogusComment => match self.consume() {
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_comment();
+                }
+                None => {
+                    self.emit_comment();
+                    self.emit_eof();
+                }
+                Some('\0') => self.comment.push(REPLACEMENT),
+                Some(c) => self.comment.push(c),
+            },
+            S::MarkupDeclarationOpen => {
+                if self.lookahead_is("--", false) {
+                    self.pos += 2;
+                    self.comment.clear();
+                    self.state = S::CommentStart;
+                } else if self.lookahead_is("doctype", true) {
+                    self.pos += 7;
+                    self.state = S::Doctype;
+                } else if self.lookahead_is("[CDATA[", false) {
+                    self.pos += 7;
+                    if self.allow_cdata {
+                        self.state = S::CdataSection;
+                    } else {
+                        self.comment.clear();
+                        self.comment.push_str("[CDATA[");
+                        self.state = S::BogusComment;
+                    }
+                } else {
+                    self.comment.clear();
+                    self.state = S::BogusComment;
+                }
+            }
+            S::CommentStart => match self.consume() {
+                Some('-') => self.state = S::CommentStartDash,
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_comment();
+                }
+                _ => {
+                    self.state = S::Comment;
+                    self.reconsume();
+                }
+            },
+            S::CommentStartDash => match self.consume() {
+                Some('-') => self.state = S::CommentEnd,
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_comment();
+                }
+                None => {
+                    self.emit_comment();
+                    self.emit_eof();
+                }
+                Some(_) => {
+                    self.comment.push('-');
+                    self.state = S::Comment;
+                    self.reconsume();
+                }
+            },
+            S::Comment => match self.consume() {
+                Some('<') => {
+                    self.comment.push('<');
+                    self.state = S::CommentLessThanSign;
+                }
+                Some('-') => self.state = S::CommentEndDash,
+                Some('\0') => self.comment.push(REPLACEMENT),
+                Some(c) => self.comment.push(c),
+                None => {
+                    self.emit_comment();
+                    self.emit_eof();
+                }
+            },
+            S::CommentLessThanSign => match self.consume() {
+                Some('!') => {
+                    self.comment.push('!');
+                    self.state = S::CommentLessThanSignBang;
+                }
+                Some('<') => self.comment.push('<'),
+                _ => {
+                    self.state = S::Comment;
+                    self.reconsume();
+                }
+            },
+            S::CommentLessThanSignBang => match self.consume() {
+                Some('-') => self.state = S::CommentLessThanSignBangDash,
+                _ => {
+                    self.state = S::Comment;
+                    self.reconsume();
+                }
+            },
+            S::CommentLessThanSignBangDash => match self.consume() {
+                Some('-') => self.state = S::CommentLessThanSignBangDashDash,
+                _ => {
+                    self.state = S::CommentEndDash;
+                    self.reconsume();
+                }
+            },
+            S::CommentLessThanSignBangDashDash => {
+                // Both `>` / EOF and anything else reconsume in the comment end state.
+                self.consume();
+                self.state = S::CommentEnd;
+                self.reconsume();
+            }
+            S::CommentEndDash => match self.consume() {
+                Some('-') => self.state = S::CommentEnd,
+                None => {
+                    self.emit_comment();
+                    self.emit_eof();
+                }
+                Some(_) => {
+                    self.comment.push('-');
+                    self.state = S::Comment;
+                    self.reconsume();
+                }
+            },
+            S::CommentEnd => match self.consume() {
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_comment();
+                }
+                Some('!') => self.state = S::CommentEndBang,
+                Some('-') => self.comment.push('-'),
+                None => {
+                    self.emit_comment();
+                    self.emit_eof();
+                }
+                Some(_) => {
+                    self.comment.push_str("--");
+                    self.state = S::Comment;
+                    self.reconsume();
+                }
+            },
+            S::CommentEndBang => match self.consume() {
+                Some('-') => {
+                    self.comment.push_str("--!");
+                    self.state = S::CommentEndDash;
+                }
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_comment();
+                }
+                None => {
+                    self.emit_comment();
+                    self.emit_eof();
+                }
+                Some(_) => {
+                    self.comment.push_str("--!");
+                    self.state = S::Comment;
+                    self.reconsume();
+                }
+            },
+
+            // ----- DOCTYPE -----
+            S::Doctype => match self.consume() {
+                Some(c) if is_ws(c) => self.state = S::BeforeDoctypeName,
+                Some('>') => {
+                    self.state = S::BeforeDoctypeName;
+                    self.reconsume();
+                }
+                None => {
+                    self.new_doctype();
+                    self.doctype.force_quirks = true;
+                    self.emit_doctype();
+                    self.emit_eof();
+                }
+                Some(_) => {
+                    self.state = S::BeforeDoctypeName;
+                    self.reconsume();
+                }
+            },
+            S::BeforeDoctypeName => match self.consume() {
+                Some(c) if is_ws(c) => {}
+                Some('>') => {
+                    self.new_doctype();
+                    self.doctype.force_quirks = true;
+                    self.state = S::Data;
+                    self.emit_doctype();
+                }
+                None => {
+                    self.new_doctype();
+                    self.doctype.force_quirks = true;
+                    self.emit_doctype();
+                    self.emit_eof();
+                }
+                Some(c) => {
+                    self.new_doctype();
+                    self.doctype_name_seen = true;
+                    self.doctype
+                        .name
+                        .push(if c == '\0' { REPLACEMENT } else { c.to_ascii_lowercase() });
+                    self.state = S::DoctypeName;
+                }
+            },
+            S::DoctypeName => match self.consume() {
+                Some(c) if is_ws(c) => self.state = S::AfterDoctypeName,
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_doctype();
+                }
+                Some('\0') => self.doctype.name.push(REPLACEMENT),
+                Some(c) => self.doctype.name.push(c.to_ascii_lowercase()),
+                None => {
+                    self.doctype.force_quirks = true;
+                    self.emit_doctype();
+                    self.emit_eof();
+                }
+            },
+            S::AfterDoctypeName => {
+                if self.lookahead_is(">", false) {
+                    self.pos += 1;
+                    self.state = S::Data;
+                    self.emit_doctype();
+                } else if self.pos >= self.input.len() {
+                    self.doctype.force_quirks = true;
+                    self.emit_doctype();
+                    self.emit_eof();
+                } else if self.input[self.pos].is_ascii_whitespace() && is_ws(self.input[self.pos])
+                {
+                    self.pos += 1;
+                } else if self.lookahead_is("public", true) {
+                    self.pos += 6;
+                    self.state = S::AfterDoctypePublicKeyword;
+                } else if self.lookahead_is("system", true) {
+                    self.pos += 6;
+                    self.state = S::AfterDoctypeSystemKeyword;
+                } else {
+                    self.doctype.force_quirks = true;
+                    self.state = S::BogusDoctype;
+                }
+            }
+            S::AfterDoctypePublicKeyword => match self.consume() {
+                Some(c) if is_ws(c) => self.state = S::BeforeDoctypePublicIdentifier,
+                Some('"') => {
+                    self.doctype.public_identifier = Some(String::new());
+                    self.state = S::DoctypePublicIdentifierDoubleQuoted;
+                }
+                Some('\'') => {
+                    self.doctype.public_identifier = Some(String::new());
+                    self.state = S::DoctypePublicIdentifierSingleQuoted;
+                }
+                other => self.doctype_missing_quote(other),
+            },
+            S::BeforeDoctypePublicIdentifier => match self.consume() {
+                Some(c) if is_ws(c) => {}
+                Some('"') => {
+                    self.doctype.public_identifier = Some(String::new());
+                    self.state = S::DoctypePublicIdentifierDoubleQuoted;
+                }
+                Some('\'') => {
+                    self.doctype.public_identifier = Some(String::new());
+                    self.state = S::DoctypePublicIdentifierSingleQuoted;
+                }
+                other => self.doctype_missing_quote(other),
+            },
+            S::DoctypePublicIdentifierDoubleQuoted => {
+                self.doctype_identifier_char('"', true, S::AfterDoctypePublicIdentifier)
+            }
+            S::DoctypePublicIdentifierSingleQuoted => {
+                self.doctype_identifier_char('\'', true, S::AfterDoctypePublicIdentifier)
+            }
+            S::AfterDoctypePublicIdentifier => match self.consume() {
+                Some(c) if is_ws(c) => self.state = S::BetweenDoctypePublicAndSystemIdentifiers,
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_doctype();
+                }
+                Some('"') => {
+                    self.doctype.system_identifier = Some(String::new());
+                    self.state = S::DoctypeSystemIdentifierDoubleQuoted;
+                }
+                Some('\'') => {
+                    self.doctype.system_identifier = Some(String::new());
+                    self.state = S::DoctypeSystemIdentifierSingleQuoted;
+                }
+                other => self.doctype_missing_quote(other),
+            },
+            S::BetweenDoctypePublicAndSystemIdentifiers => match self.consume() {
+                Some(c) if is_ws(c) => {}
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_doctype();
+                }
+                Some('"') => {
+                    self.doctype.system_identifier = Some(String::new());
+                    self.state = S::DoctypeSystemIdentifierDoubleQuoted;
+                }
+                Some('\'') => {
+                    self.doctype.system_identifier = Some(String::new());
+                    self.state = S::DoctypeSystemIdentifierSingleQuoted;
+                }
+                other => self.doctype_missing_quote(other),
+            },
+            S::AfterDoctypeSystemKeyword => match self.consume() {
+                Some(c) if is_ws(c) => self.state = S::BeforeDoctypeSystemIdentifier,
+                Some('"') => {
+                    self.doctype.system_identifier = Some(String::new());
+                    self.state = S::DoctypeSystemIdentifierDoubleQuoted;
+                }
+                Some('\'') => {
+                    self.doctype.system_identifier = Some(String::new());
+                    self.state = S::DoctypeSystemIdentifierSingleQuoted;
+                }
+                other => self.doctype_missing_quote(other),
+            },
+            S::BeforeDoctypeSystemIdentifier => match self.consume() {
+                Some(c) if is_ws(c) => {}
+                Some('"') => {
+                    self.doctype.system_identifier = Some(String::new());
+                    self.state = S::DoctypeSystemIdentifierDoubleQuoted;
+                }
+                Some('\'') => {
+                    self.doctype.system_identifier = Some(String::new());
+                    self.state = S::DoctypeSystemIdentifierSingleQuoted;
+                }
+                other => self.doctype_missing_quote(other),
+            },
+            S::DoctypeSystemIdentifierDoubleQuoted => {
+                self.doctype_identifier_char('"', false, S::AfterDoctypeSystemIdentifier)
+            }
+            S::DoctypeSystemIdentifierSingleQuoted => {
+                self.doctype_identifier_char('\'', false, S::AfterDoctypeSystemIdentifier)
+            }
+            S::AfterDoctypeSystemIdentifier => match self.consume() {
+                Some(c) if is_ws(c) => {}
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_doctype();
+                }
+                None => {
+                    self.doctype.force_quirks = true;
+                    self.emit_doctype();
+                    self.emit_eof();
+                }
+                Some(_) => {
+                    // Not quirks: just a parse error.
+                    self.state = S::BogusDoctype;
+                    self.reconsume();
+                }
+            },
+            S::BogusDoctype => match self.consume() {
+                Some('>') => {
+                    self.state = S::Data;
+                    self.emit_doctype();
+                }
+                None => {
+                    self.emit_doctype();
+                    self.emit_eof();
+                }
+                Some(_) => {}
+            },
+
+            // ----- CDATA -----
+            S::CdataSection => match self.consume() {
+                Some(']') => self.state = S::CdataSectionBracket,
+                Some(c) => self.emit_char(c),
+                None => self.emit_eof(),
+            },
+            S::CdataSectionBracket => match self.consume() {
+                Some(']') => self.state = S::CdataSectionEnd,
+                _ => {
+                    self.emit_char(']');
+                    self.state = S::CdataSection;
+                    self.reconsume();
+                }
+            },
+            S::CdataSectionEnd => match self.consume() {
+                Some(']') => self.emit_char(']'),
+                Some('>') => self.state = S::Data,
+                _ => {
+                    self.emit_str("]]");
+                    self.state = S::CdataSection;
+                    self.reconsume();
+                }
+            },
+
+            // ----- Character references -----
+            S::CharacterReference => {
+                self.temp_buffer.clear();
+                self.temp_buffer.push('&');
+                match self.consume() {
+                    Some(c) if c.is_ascii_alphanumeric() => {
+                        self.state = S::NamedCharacterReference;
+                        self.reconsume();
+                    }
+                    Some('#') => {
+                        self.temp_buffer.push('#');
+                        self.state = S::NumericCharacterReference;
+                    }
+                    _ => {
+                        self.flush_char_ref_buffer();
+                        self.state = self.return_state;
+                        self.reconsume();
+                    }
+                }
+            }
+            S::NamedCharacterReference => {
+                match match_longest_named(&self.input[self.pos..]) {
+                    Some((len, value)) => {
+                        let last = self.input[self.pos + len - 1];
+                        let next = self.input.get(self.pos + len).copied();
+                        if self.in_attribute_return_state()
+                            && last != ';'
+                            && next.is_some_and(|n| n == '=' || n.is_ascii_alphanumeric())
+                        {
+                            for i in 0..len {
+                                let ch = self.input[self.pos + i];
+                                self.temp_buffer.push(ch);
+                            }
+                            self.pos += len;
+                            self.flush_char_ref_buffer();
+                            self.state = self.return_state;
+                        } else {
+                            self.pos += len;
+                            self.temp_buffer.clear();
+                            self.temp_buffer.push_str(value);
+                            self.flush_char_ref_buffer();
+                            self.state = self.return_state;
+                        }
+                    }
+                    None => {
+                        self.flush_char_ref_buffer();
+                        self.state = S::AmbiguousAmpersand;
+                    }
+                }
+            }
+            S::AmbiguousAmpersand => match self.consume() {
+                Some(c) if c.is_ascii_alphanumeric() => {
+                    if self.in_attribute_return_state() {
+                        self.attr_value.push(c);
+                    } else {
+                        self.emit_char(c);
+                    }
+                }
+                _ => {
+                    self.state = self.return_state;
+                    self.reconsume();
+                }
+            },
+            S::NumericCharacterReference => {
+                self.char_ref_code = 0;
+                match self.consume() {
+                    Some(c @ ('x' | 'X')) => {
+                        self.temp_buffer.push(c);
+                        self.state = S::HexadecimalCharacterReferenceStart;
+                    }
+                    _ => {
+                        self.state = S::DecimalCharacterReferenceStart;
+                        self.reconsume();
+                    }
+                }
+            }
+            S::HexadecimalCharacterReferenceStart => match self.consume() {
+                Some(c) if c.is_ascii_hexdigit() => {
+                    self.state = S::HexadecimalCharacterReference;
+                    self.reconsume();
+                }
+                _ => {
+                    self.flush_char_ref_buffer();
+                    self.state = self.return_state;
+                    self.reconsume();
+                }
+            },
+            S::DecimalCharacterReferenceStart => match self.consume() {
+                Some(c) if c.is_ascii_digit() => {
+                    self.state = S::DecimalCharacterReference;
+                    self.reconsume();
+                }
+                _ => {
+                    self.flush_char_ref_buffer();
+                    self.state = self.return_state;
+                    self.reconsume();
+                }
+            },
+            S::HexadecimalCharacterReference => match self.consume() {
+                Some(c) if c.is_ascii_hexdigit() => {
+                    let d = c.to_digit(16).unwrap_or(0);
+                    self.char_ref_code = (self.char_ref_code * 16 + d).min(0x110000);
+                }
+                Some(';') => self.state = S::NumericCharacterReferenceEnd,
+                _ => {
+                    self.state = S::NumericCharacterReferenceEnd;
+                    self.reconsume();
+                }
+            },
+            S::DecimalCharacterReference => match self.consume() {
+                Some(c) if c.is_ascii_digit() => {
+                    let d = c.to_digit(10).unwrap_or(0);
+                    self.char_ref_code = (self.char_ref_code * 10 + d).min(0x110000);
+                }
+                Some(';') => self.state = S::NumericCharacterReferenceEnd,
+                _ => {
+                    self.state = S::NumericCharacterReferenceEnd;
+                    self.reconsume();
+                }
+            },
+            S::NumericCharacterReferenceEnd => {
+                let ch = numeric_reference_char(self.char_ref_code);
+                self.temp_buffer.clear();
+                self.temp_buffer.push(ch);
+                self.flush_char_ref_buffer();
+                self.state = self.return_state;
+            }
+        }
+    }
+
+    /// RCDATA / RAWTEXT / script data (escaped) end tag name state.
+    fn raw_end_tag_name(&mut self, back_to: State) {
+        match self.consume() {
+            Some(c) if is_ws(c) && self.is_appropriate_end_tag() => {
+                self.state = State::BeforeAttributeName;
+            }
+            Some('/') if self.is_appropriate_end_tag() => self.state = State::SelfClosingStartTag,
+            Some('>') if self.is_appropriate_end_tag() => {
+                self.state = State::Data;
+                self.emit_tag();
+            }
+            Some(c) if c.is_ascii_alphabetic() => {
+                self.tag_name.push(c.to_ascii_lowercase());
+                self.temp_buffer.push(c);
+            }
+            _ => self.end_tag_name_fallback(back_to),
+        }
+    }
+
+    fn doctype_missing_quote(&mut self, c: Option<char>) {
+        match c {
+            Some('>') => {
+                self.doctype.force_quirks = true;
+                self.state = State::Data;
+                self.emit_doctype();
+            }
+            None => {
+                self.doctype.force_quirks = true;
+                self.emit_doctype();
+                self.emit_eof();
+            }
+            Some(_) => {
+                self.doctype.force_quirks = true;
+                self.state = State::BogusDoctype;
+                self.reconsume();
+            }
+        }
+    }
+
+    fn doctype_identifier_char(&mut self, quote: char, public: bool, after: State) {
+        let c = self.consume();
+        match c {
+            Some(q) if q == quote => self.state = after,
+            Some('>') => {
+                self.doctype.force_quirks = true;
+                self.state = State::Data;
+                self.emit_doctype();
+            }
+            None => {
+                self.doctype.force_quirks = true;
+                self.emit_doctype();
+                self.emit_eof();
+            }
+            Some(ch) => {
+                let ch = if ch == '\0' { REPLACEMENT } else { ch };
+                let target = if public {
+                    &mut self.doctype.public_identifier
+                } else {
+                    &mut self.doctype.system_identifier
+                };
+                target.get_or_insert_with(String::new).push(ch);
+            }
+        }
+    }
+
+    /// Whether a DOCTYPE token's name was present (distinguishes `<!DOCTYPE>` from an
+    /// empty name). Exposed for diagnostics.
+    pub fn last_doctype_had_name(&self) -> bool {
+        self.doctype_name_seen
     }
 }

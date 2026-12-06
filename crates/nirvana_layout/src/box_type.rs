@@ -1,4 +1,4 @@
-//! Layout box types and node representations.
+﻿//! Layout box types and node representations.
 
 use crate::dimensions::Dimensions;
 use nirvana_core::arena::Id;
@@ -12,6 +12,10 @@ pub struct TextRun {
     pub text: String,
     pub rect: Rect,
     pub font_size: f32,
+    /// Concrete face (plus synthetic styling) the run must be painted with.
+    pub font: nirvana_font::ResolvedFont,
+    /// Inter-character spacing applied after every glyph.
+    pub letter_spacing: f32,
 }
 
 /// The formatting type of a layout box.
@@ -24,6 +28,13 @@ pub enum BoxType {
     /// An anonymous block box generated to wrap inline children inside a block container
     /// that also contains block-level children (CSS 2.1 §9.2.1.1).
     AnonymousBlock,
+    /// A generated `::before` / `::after` box belonging to a host element.
+    PseudoElement {
+        /// Element that generated this box.
+        host: Id<Node>,
+        /// True for `::after`, false for `::before`.
+        after: bool,
+    },
 }
 
 /// A node in the Layout Tree representing a formatted box with box-model dimensions.
@@ -42,6 +53,10 @@ pub struct LayoutBox {
     pub text_runs: Vec<TextRun>,
     /// True when this box represents a forced line break (`<br>`).
     pub is_line_break: bool,
+    /// Table cell `colspan` (defaults to 1).
+    pub colspan: usize,
+    /// Computed style for generated `::before` / `::after` boxes.
+    pub pseudo_style: Option<nirvana_style::values::ComputedValues>,
 }
 
 impl LayoutBox {
@@ -49,7 +64,7 @@ impl LayoutBox {
     pub fn new(box_type: BoxType) -> Self {
         let display_mode = match box_type {
             BoxType::BlockNode(_) | BoxType::AnonymousBlock => Display::Block,
-            BoxType::InlineNode(_) => Display::Inline,
+            BoxType::InlineNode(_) | BoxType::PseudoElement { .. } => Display::Inline,
         };
         Self {
             box_type,
@@ -61,6 +76,8 @@ impl LayoutBox {
             text_content: None,
             text_runs: Vec::new(),
             is_line_break: false,
+            colspan: 1,
+            pseudo_style: None,
         }
     }
 
@@ -80,6 +97,7 @@ impl LayoutBox {
     pub fn node_id(&self) -> Option<Id<Node>> {
         match self.box_type {
             BoxType::BlockNode(id) | BoxType::InlineNode(id) => Some(id),
+            BoxType::PseudoElement { host, .. } => Some(host),
             BoxType::AnonymousBlock => None,
         }
     }
@@ -91,7 +109,15 @@ impl LayoutBox {
 
     /// Returns `true` if this is an inline-level box (`InlineNode`).
     pub fn is_inline_level(&self) -> bool {
-        matches!(self.box_type, BoxType::InlineNode(_))
+        matches!(
+            self.box_type,
+            BoxType::InlineNode(_) | BoxType::PseudoElement { .. }
+        )
+    }
+
+    /// Returns the generated-content style when this is a pseudo-element box.
+    pub fn pseudo_style(&self) -> Option<&nirvana_style::values::ComputedValues> {
+        self.pseudo_style.as_ref()
     }
 
     /// Translates this box, its laid-out text runs, and all descendants by `(dx, dy)`.

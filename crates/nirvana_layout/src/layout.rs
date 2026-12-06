@@ -36,5 +36,6 @@ pub fn layout_document_with_context(
     };
 
     root_box.layout(&initial_containing_block, style_tree);
+    crate::block::apply_root_fixed_header_clearance(&mut root_box, viewport.width);
     Some(root_box)
 }

@@ -26,19 +26,45 @@ data class FrameMetrics(
 /**
  * Idiomatic Kotlin wrapper around the high-performance Rust Nirvana Browser Engine.
  * Manages native lifecycle, HTML/CSS loading, layout execution, and pixel extraction.
+ *
+ * A handle addresses exactly one native tab (engine handle = tab id). Use
+ * [attachToTab] for tabs owned by the session and the constructor for a standalone
+ * engine that is destroyed on [close].
  */
-class NirvanaEngine(
-    initialWidth: Int = 1080,
-    initialHeight: Int = 1920
+class NirvanaEngine internal constructor(
+    initialHandle: Long,
+    private val ownsTab: Boolean
 ) : Closeable, AutoCloseable {
 
-    private var nativePtr: Long = 0
-    private val isClosed = AtomicBoolean(false)
+    private var nativePtr: Long = initialHandle
+    private var stableTabId: Long = initialHandle
+    private val closed = AtomicBoolean(false)
 
-    init {
-        nativePtr = nativeCreate(initialWidth.coerceAtLeast(1), initialHeight.coerceAtLeast(1))
+    /** Creates a standalone engine with its own tab; [close] destroys the tab. */
+    constructor(initialWidth: Int = 1080, initialHeight: Int = 1920) : this(0L, true) {
+        val handle = nativeCreate(
+            initialWidth.coerceAtLeast(1),
+            initialHeight.coerceAtLeast(1)
+        )
+        nativePtr = handle
+        stableTabId = handle
+        checkHandle()
+    }
+
+    private fun checkHandle() {
         check(nativePtr != 0L) { "Failed to initialize native NirvanaEngine instance" }
     }
+
+    /**
+     * Stable native tab id addressed by this handle. It survives [close] so a
+     * navigation result can still be committed for a swapped-away or closed tab.
+     */
+    val tabId: Long
+        get() = stableTabId
+
+    /** True once [close] ran; a closed handle must not be used again. */
+    val isClosed: Boolean
+        get() = closed.get()
 
     /** Viewport width in pixels. */
     val width: Int
@@ -95,7 +121,7 @@ class NirvanaEngine(
      */
     @Synchronized
     fun beginNavPrefetch(url: String): Long {
-        if (isClosed.get() || nativePtr == 0L) return 0L
+        if (closed.get() || nativePtr == 0L) return 0L
         return nativeBeginNavPrefetch(nativePtr, url)
     }
 
@@ -109,11 +135,13 @@ class NirvanaEngine(
 
     /**
      * Commits (or frees when [apply] is false) a prefetched navigation result into the engine.
+     * Uses the stable tab id so a result can still be committed after the tab was
+     * switched away from (the wrapper handle stays valid while the tab lives).
      */
     @Synchronized
     fun commitNavResult(resultPtr: Long, apply: Boolean): Boolean {
         if (resultPtr == 0L) return false
-        val targetPtr = if (apply && !isClosed.get() && nativePtr != 0L) nativePtr else 0L
+        val targetPtr = tabId
         return nativeCommitNavResult(targetPtr, resultPtr, apply && targetPtr != 0L)
     }
 
@@ -454,17 +482,17 @@ class NirvanaEngine(
 
     @Synchronized
     override fun close() {
-        if (isClosed.compareAndSet(false, true)) {
+        if (closed.compareAndSet(false, true)) {
             val ptr = nativePtr
             nativePtr = 0
-            if (ptr != 0L) {
+            if (ptr != 0L && ownsTab) {
                 nativeDestroy(ptr)
             }
         }
     }
 
     private fun checkOpen() {
-        check(!isClosed.get() && nativePtr != 0L) { "NirvanaEngine has already been closed" }
+        check(!closed.get() && nativePtr != 0L) { "NirvanaEngine has already been closed" }
     }
 
     // --- Native JNI External Declarations ---
@@ -524,12 +552,14 @@ class NirvanaEngine(
     private external fun nativeCommitNavResult(enginePtr: Long, resultPtr: Long, apply: Boolean): Boolean
 
     companion object {
+        /**
+         * Wraps an existing tab id without taking ownership: closing the handle keeps
+         * the tab (and its page state) alive in the native session.
+         */
+        fun attachToTab(tabId: Long): NirvanaEngine = NirvanaEngine(tabId, false).also { it.checkHandle() }
+
         init {
-            try {
-                System.loadLibrary("nirvana_engine")
-            } catch (e: UnsatisfiedLinkError) {
-                System.err.println("Warning: libnirvana_engine.so not loaded: ${e.message}")
-            }
+            NativeLibrary.ensure()
         }
     }
 }

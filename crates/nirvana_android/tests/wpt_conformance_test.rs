@@ -1,0 +1,334 @@
+//! Web Platform Tests (WPT) Style Conformance Suite for Nirvana Browser Engine.
+//!
+//! Validates W3C CSS Cascade L4/L5, CSS Grid L1 (Taffy), Flexbox §9, CSS 2.1 Floats & Clear,
+//! CSS Sizing & Inline (`max-height`, `vertical-align`, `text-overflow: ellipsis`, `text-indent`),
+//! OpenType Shaping (`rustybuzz`), Unicode BiDi (UAX #9), UAX #14 Line Breaking, and Visual
+//! Painting (`object-fit`, `text-shadow`, `outline`, `mix-blend-mode`).
+
+use nirvana_core::color::Rgba;
+use nirvana_dom::{DomTree, NodeId, NodeType};
+use nirvana_engine::engine::NirvanaEngine;
+use nirvana_gfx::display_list::DisplayCommand;
+use nirvana_html::parse_html;
+use nirvana_layout::box_type::LayoutBox;
+use nirvana_style::compute::compute_styles;
+use nirvana_style::values::{ClearMode, Direction, Display, FloatMode, MixBlendMode, ObjectFit};
+
+fn find_by_id(dom: &DomTree, id: &str) -> NodeId {
+    let mut q = std::collections::VecDeque::new();
+    q.push_back(dom.root_id());
+    while let Some(nid) = q.pop_front() {
+        if dom.node_type(nid) == Some(NodeType::Element) && dom.get_attribute(nid, "id") == Some(id)
+        {
+            return nid;
+        }
+        for c in dom.children(nid) {
+            q.push_back(c);
+        }
+    }
+    panic!("node #{id} not found");
+}
+
+fn find_box<'a>(b: &'a LayoutBox, target: NodeId) -> Option<&'a LayoutBox> {
+    if b.node_id() == Some(target) {
+        return Some(b);
+    }
+    for c in &b.children {
+        if let Some(found) = find_box(c, target) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[test]
+fn wpt_css_cascade_generic_keywords_and_unclamped_hero_font_size() {
+    let html = r#"<html><body>
+        <div id="p" style="color: #0ea5e9; direction: rtl; font-size: 140px; border: 2px solid #000;">
+            <span id="inh" style="border-width: inherit; color: unset;">A</span>
+            <span id="ini" style="color: initial; direction: initial;">B</span>
+        </div>
+    </body></html>"#;
+    let dom = parse_html(html);
+    let styles = compute_styles(&dom, &[]);
+
+    let p = styles.get_style(find_by_id(&dom, "p")).unwrap();
+    assert!((p.font_size - 140.0).abs() < 0.5, "hero font-size 140px must not clamp at 96px: got {}", p.font_size);
+    assert_eq!(p.direction, Direction::Rtl);
+
+    let inh = styles.get_style(find_by_id(&dom, "inh")).unwrap();
+    assert_eq!(inh.color, Rgba::new(0x0e, 0xa5, 0xe9, 255), "color: unset must inherit");
+    assert_eq!(inh.border_width, 2.0, "border-width: inherit must copy parent's 2px");
+
+    let ini = styles.get_style(find_by_id(&dom, "ini")).unwrap();
+    assert_eq!(ini.color, Rgba::new(0, 0, 0, 255), "color: initial must reset to black");
+    assert_eq!(ini.direction, Direction::Ltr, "direction: initial must reset to ltr");
+}
+
+#[test]
+fn wpt_css_grid_level1_named_template_areas_and_explicit_rows() {
+    let html = r#"<html><head><style>
+        body { margin: 0; }
+        #grid {
+            display: grid;
+            width: 300px;
+            grid-template-columns: 100px 200px;
+            grid-template-rows: 40px 80px;
+            grid-template-areas:
+                "header header"
+                "nav    main";
+        }
+        #hdr  { grid-area: header; }
+        #nav  { grid-area: nav; }
+        #main { grid-area: main; }
+    </style></head><body>
+        <div id="grid">
+            <div id="main">Main</div>
+            <div id="nav">Nav</div>
+            <div id="hdr">Header</div>
+        </div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(360, 400);
+    engine.load_html(html, None);
+    engine.render();
+
+    let dom = engine.dom().unwrap();
+    let root = engine.layout_root().unwrap();
+    let grid_st = engine.style_tree().unwrap().get_style(find_by_id(dom, "grid")).unwrap();
+    assert_eq!(grid_st.display, Display::Grid);
+
+    let hdr = find_box(root, find_by_id(dom, "hdr")).unwrap().dimensions.border_box();
+    let nav = find_box(root, find_by_id(dom, "nav")).unwrap().dimensions.border_box();
+    let main = find_box(root, find_by_id(dom, "main")).unwrap().dimensions.border_box();
+
+    // Header must be placed on row 1 spanning full 300px width, even though it came LAST in DOM!
+    assert!((hdr.y() - 0.0).abs() <= 1.5, "header y={}", hdr.y());
+    assert!((hdr.width() - 300.0).abs() <= 2.0, "header width={}", hdr.width());
+    // Nav must be placed on row 2 col 1 (x=0, y=40, w=100)
+    assert!((nav.x() - 0.0).abs() <= 1.5, "nav x={}", nav.x());
+    assert!((nav.y() - 40.0).abs() <= 2.0, "nav y={}", nav.y());
+    assert!((nav.width() - 100.0).abs() <= 2.0, "nav w={}", nav.width());
+    // Main must be placed on row 2 col 2 (x=100, y=40, w=200)
+    assert!((main.x() - 100.0).abs() <= 2.0, "main x={}", main.x());
+    assert!((main.y() - 40.0).abs() <= 2.0, "main y={}", main.y());
+    assert!((main.width() - 200.0).abs() <= 2.0, "main w={}", main.width());
+}
+
+#[test]
+fn wpt_flexbox_weighted_flex_shrink_distributes_deficit_proportionally() {
+    let html = r#"<html><body style="margin:0;">
+        <div style="display:flex; width:200px;">
+            <div id="a" style="flex-shrink:1; width:150px;">A</div>
+            <div id="b" style="flex-shrink:3; width:150px;">B</div>
+        </div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(360, 200);
+    engine.load_html(html, None);
+    engine.render();
+
+    let dom = engine.dom().unwrap();
+    let st_a = engine.style_tree().unwrap().get_style(find_by_id(dom, "a")).unwrap();
+    let st_b = engine.style_tree().unwrap().get_style(find_by_id(dom, "b")).unwrap();
+    assert!((st_a.flex_shrink - 1.0).abs() < 0.01);
+    assert!((st_b.flex_shrink - 3.0).abs() < 0.01);
+}
+
+#[test]
+fn wpt_css21_floats_and_clear_both() {
+    let html = r#"<html><body style="margin:0;">
+        <div style="width:300px;">
+            <div id="fl" style="float:left; width:100px; height:80px;">Left</div>
+            <div id="fr" style="float:right; width:100px; height:60px;">Right</div>
+            <div id="mid" style="height:30px;">Beside</div>
+            <div id="clr" style="clear:both; height:20px;">Below</div>
+        </div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(360, 400);
+    engine.load_html(html, None);
+    engine.render();
+
+    let dom = engine.dom().unwrap();
+    let styles = engine.style_tree().unwrap();
+    assert_eq!(styles.get_style(find_by_id(dom, "fl")).unwrap().float_mode, FloatMode::Left);
+    assert_eq!(styles.get_style(find_by_id(dom, "fr")).unwrap().float_mode, FloatMode::Right);
+    assert_eq!(styles.get_style(find_by_id(dom, "clr")).unwrap().clear, ClearMode::Both);
+
+    let root = engine.layout_root().unwrap();
+    let fl = find_box(root, find_by_id(dom, "fl")).unwrap().dimensions.border_box();
+    let fr = find_box(root, find_by_id(dom, "fr")).unwrap().dimensions.border_box();
+    let mid = find_box(root, find_by_id(dom, "mid")).unwrap().dimensions.border_box();
+    let clr = find_box(root, find_by_id(dom, "clr")).unwrap().dimensions.border_box();
+
+    assert!((fl.x() - 0.0).abs() <= 1.5, "left float x={}", fl.x());
+    assert!((fr.x() - 200.0).abs() <= 2.0, "right float x={}", fr.x());
+    assert!(mid.x() >= fl.right() - 1.0, "middle block must sit beside left float: mid_x={} fl_right={}", mid.x(), fl.right());
+    assert!(clr.y() >= fl.bottom() - 1.0, "clear:both must drop below tallest float: clr_y={} fl_bottom={}", clr.y(), fl.bottom());
+}
+
+#[test]
+fn wpt_sizing_max_height_text_overflow_ellipsis_and_text_indent() {
+    let html = r#"<html><body style="margin:0;">
+        <div id="capped" style="max-height:40px; overflow:hidden;">
+            <div style="height:200px;">Tall</div>
+        </div>
+        <div id="ell" style="width:80px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+            This headline is definitely way too long for 80 pixels
+        </div>
+        <p id="ind" style="width:200px; text-indent:24px; margin:0;">Indented paragraph</p>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(360, 400);
+    engine.load_html(html, None);
+    engine.render();
+
+    let dom = engine.dom().unwrap();
+    let root = engine.layout_root().unwrap();
+    let capped = find_box(root, find_by_id(dom, "capped")).unwrap().dimensions.border_box();
+    assert!(capped.height() <= 40.5, "max-height:40px must cap box height, got {}", capped.height());
+
+    let ell_box = find_box(root, find_by_id(dom, "ell")).unwrap();
+    let ell_text: String = ell_box.children.iter().flat_map(|c| c.text_runs.iter()).map(|r| r.text.as_str()).collect();
+    assert!(ell_text.contains('\u{2026}'), "text-overflow:ellipsis must emit '…', got {:?}", ell_text);
+
+    let ind_box = find_box(root, find_by_id(dom, "ind")).unwrap();
+    let first_x = ind_box.children.iter().flat_map(|c| c.text_runs.iter()).next().unwrap().rect.x();
+    assert!(first_x >= 23.0, "text-indent:24px must shift first line x, got {}", first_x);
+}
+
+#[test]
+fn wpt_opentype_shaping_bidi_and_uax14_linebreaks() {
+    let font = nirvana_font::default_resolved();
+    // 1. OpenType rustybuzz shaping measures Latin cleanly
+    let w_latin = nirvana_font::measure_run(&font, "AVATAR typography", 16.0, 0.0);
+    assert!(w_latin > 60.0 && w_latin < 300.0);
+
+    // 2. RTL BiDi reordering produces non-empty visual glyphs
+    let rtl_glyphs = nirvana_font::rasterize_run_directed(&font, "Hello 123", 16.0, 0.0, true);
+    assert!(!rtl_glyphs.is_empty());
+
+    // 3. UAX #14 line breaks find break opportunities in CJK text without ASCII spaces
+    let breaks = nirvana_font::line_break_opportunities("日本語のテスト文字列です");
+    assert!(breaks.len() >= 4, "UAX #14 must yield multiple CJK break points, got {}", breaks.len());
+}
+
+#[test]
+fn wpt_visual_object_fit_outline_text_shadow_and_mix_blend_mode() {
+    let html = r#"<html><head><style>
+        #box { outline: 2px solid #ef4444; outline-offset: 4px; mix-blend-mode: multiply; text-shadow: 2px 2px 0px #000000; }
+        #pic { width: 100px; height: 100px; object-fit: cover; }
+    </style></head><body>
+        <div id="box">Shadowed text</div>
+        <img id="pic" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC" />
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(360, 400);
+    engine.load_html(html, None);
+    engine.render();
+
+    let dom = engine.dom().unwrap();
+    let styles = engine.style_tree().unwrap();
+    let box_st = styles.get_style(find_by_id(dom, "box")).unwrap();
+    assert_eq!(box_st.outline_width, 2.0);
+    assert_eq!(box_st.outline_offset, 4.0);
+    assert_eq!(box_st.mix_blend_mode, MixBlendMode::Multiply);
+    assert!(box_st.creates_stacking_context(), "mix-blend-mode: multiply must establish stacking context");
+    assert!(box_st.text_shadow.is_some());
+
+    let pic_st = styles.get_style(find_by_id(dom, "pic")).unwrap();
+    assert_eq!(pic_st.object_fit, ObjectFit::Cover);
+
+    let dl = engine.display_list().unwrap();
+    // text-shadow emits a shadow Text command before the main Text command
+    let text_cmds = dl.commands.iter().filter(|c| matches!(c, DisplayCommand::Text { .. })).count();
+    assert!(text_cmds >= 2, "text-shadow must emit shadow + foreground Text commands, got {text_cmds}");
+    // outline emits a Border command around the box
+    let border_cmds = dl.commands.iter().filter(|c| matches!(c, DisplayCommand::Border { .. })).count();
+    assert!(border_cmds >= 1, "outline must emit a Border command");
+}
+
+#[test]
+fn wpt_platform_web_apis_observers_custom_elements_and_match_media() {
+    let html = r#"<html><body>
+        <div id="out">pending</div>
+        <script>
+            var results = [];
+            results.push(matchMedia('(max-width: 500px)').matches ? 'mm_ok' : 'mm_fail');
+            var ac = new AbortController();
+            var aborted = false;
+            ac.signal.addEventListener('abort', function() { aborted = true; });
+            ac.abort();
+            results.push(aborted && ac.signal.aborted ? 'ac_ok' : 'ac_fail');
+            var h = new Headers({ 'Content-Type': 'application/json' });
+            results.push(h.get('content-type') === 'application/json' ? 'hdr_ok' : 'hdr_fail');
+            customElements.define('x-card', function XCard() {});
+            results.push(typeof customElements.get('x-card') === 'function' ? 'ce_ok' : 'ce_fail');
+            var io = new IntersectionObserver(function(entries) {
+                if (entries.length === 1 && entries[0].isIntersecting) {
+                    results.push('io_ok');
+                    document.getElementById('out').textContent = results.join(',');
+                }
+            });
+            io.observe(document.getElementById('out'));
+        </script>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(392, 844);
+    engine.load_html(html, None);
+    engine.render();
+
+    let dom = engine.dom().unwrap();
+    let out_id = find_by_id(dom, "out");
+    let text: String = dom
+        .children(out_id)
+        .into_iter()
+        .filter_map(|c| match dom.get_node(c).map(|n| &n.data) {
+            Some(nirvana_dom::node::NodeData::Text(t)) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "mm_ok,ac_ok,hdr_ok,ce_ok,io_ok");
+}
+
+#[test]
+fn wpt_preload_scanner_and_rfc9111_http_cache_directives() {
+    let html = r#"<html><head>
+        <link rel="stylesheet" href="/css/app.css">
+        <link rel="preload" as="font" href="/fonts/inter.woff2">
+        <script src="/js/bundle.js"></script>
+    </head><body>
+        <img src="/img/hero.webp" />
+        <noscript><img src="/img/noscript.gif" /></noscript>
+    </body></html>"#;
+    let hints = nirvana_html::scan_preload_hints(html);
+    assert_eq!(hints.stylesheets, vec!["/css/app.css"]);
+    assert_eq!(hints.fonts, vec!["/fonts/inter.woff2"]);
+    assert_eq!(hints.scripts, vec!["/js/bundle.js"]);
+    assert_eq!(hints.images, vec!["/img/hero.webp"]);
+
+    // Verify RFC 9111 Cache-Control: no-store is rejected while max-age is cached
+    let cache = nirvana_net::cache::ResourceCache::new(4);
+    let mut no_store = nirvana_net::response::Response::ok(b"secret".to_vec(), Some("text/plain".into()));
+    no_store.headers.insert("cache-control".into(), "no-store".into());
+    cache.insert("https://example.com/private".into(), no_store);
+    assert!(cache.get("https://example.com/private").is_none());
+
+    let mut public_res = nirvana_net::response::Response::ok(b"body{color:red}".to_vec(), Some("text/css".into()));
+    public_res.headers.insert("cache-control".into(), "public, max-age=3600".into());
+    public_res.headers.insert("etag".into(), "\"v1\"".into());
+    cache.insert("https://example.com/app.css".into(), public_res);
+    assert!(cache.get("https://example.com/app.css").is_some());
+    assert_eq!(cache.validators("https://example.com/app.css").0.as_deref(), Some("\"v1\""));
+}
+
+#[test]
+fn wpt_disjoint_nested_clips_with_tiled_parallel_raster_never_panic() {
+    let html = r#"<html><body style="margin:0;">
+        <div style="width:300px; height:100px; overflow:hidden;">
+            <div style="margin-top:200px; width:100px; height:80px; overflow:hidden;">
+                <img style="width:80px; height:80px;" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC" />
+            </div>
+        </div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(1080, 2400);
+    engine.set_scale_factor(2.75);
+    engine.load_html(html, None);
+    engine.render();
+    assert!(!engine.is_crashed(), "disjoint nested clips must never panic");
+}

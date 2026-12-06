@@ -131,7 +131,7 @@ fn test_load_and_render_100_real_websites() {
     assert_eq!(SITES.len(), 100, "Must test exactly 100 distinct websites");
 
     let queue = Arc::new(Mutex::new((0usize, Vec::<SiteReport>::new())));
-    let workers = 8usize;
+    let workers = 4usize;
 
     std::thread::scope(|s| {
         for _ in 0..workers {
@@ -163,8 +163,8 @@ fn test_load_and_render_100_real_websites() {
                             // Count pixels differing from corner background pixel
                             let bg = &px[0..4];
                             let mut non_bg = 0usize;
-                            for chunk in px.chunks_exact(4).step_by(8) {
-                                if chunk != bg {
+                            for chunk in px.as_chunks::<4>().0.iter().step_by(8) {
+                                if chunk.as_slice() != bg {
                                     non_bg += 1;
                                 }
                             }

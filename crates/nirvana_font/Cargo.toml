@@ -11,3 +11,7 @@ workspace = true
 [dependencies]
 fontdue = "0.9.5"
 nirvana_core = { path = "../nirvana_core" }
+rustybuzz = "0.20.1"
+unicode-bidi = "0.3.18"
+unicode-linebreak = "0.1.5"
+wuff = "0.2.10"

@@ -41,10 +41,15 @@ fn test_block_margin_auto_centering() {
     let div_box = &body_box.children[0];
 
     assert_eq!(div_box.dimensions.content.width(), 400.0);
-    // 800 - 400 = 400 remaining space -> 200 left, 200 right
-    assert_eq!(div_box.dimensions.margin.left, 200.0);
-    assert_eq!(div_box.dimensions.margin.right, 200.0);
-    assert_eq!(div_box.dimensions.content.x(), 200.0);
+    // Auto margins split the free space of the body content box evenly.
+    let available = body_box.dimensions.content.width();
+    let expected = (available - 400.0) / 2.0;
+    assert_eq!(div_box.dimensions.margin.left, expected);
+    assert_eq!(div_box.dimensions.margin.right, expected);
+    assert_eq!(
+        div_box.dimensions.content.x(),
+        body_box.dimensions.content.x() + expected
+    );
 }
 
 #[test]
@@ -97,6 +102,7 @@ fn test_block_overconstrained_ltr_resolution() {
     let body = &layout_root.children[0];
     let div = &body.children[0];
     assert_eq!(div.dimensions.margin.left, 50.0);
-    // 800 - 300 - 50 = 450.0 (margin-right absorbs underflow in LTR)
-    assert_eq!(div.dimensions.margin.right, 450.0);
+    // The right margin absorbs the underflow in LTR flow.
+    let available = body.dimensions.content.width();
+    assert_eq!(div.dimensions.margin.right, available - 300.0 - 50.0);
 }

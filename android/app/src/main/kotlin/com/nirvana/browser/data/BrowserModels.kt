@@ -74,6 +74,9 @@ data class HistoryStep(
 
 /**
  * Represents a single browser tab's navigation state and metadata.
+ *
+ * [nativeId] is the native tab id that owns this tab's isolated engine (DOM, JS
+ * realm, cookies, storage, scroll). `0` before the native tab exists.
  */
 data class BrowserTab(
     val id: Long,
@@ -84,6 +87,7 @@ data class BrowserTab(
     var isSearchSerp: Boolean = false,
     var searchQuery: String = "",
     var cachedHtml: String? = null,
+    var nativeId: Long = 0L,
     val backStack: MutableList<HistoryStep> = mutableListOf(),
     val forwardStack: MutableList<HistoryStep> = mutableListOf(),
     var readerModeActive: Boolean = false,
@@ -123,7 +127,7 @@ class BrowserPrefs(context: Context) {
         set(value) = prefs.edit().putBoolean("smart_search_fallback", value).apply()
 
     var appTheme: String
-        get() = prefs.getString("app_theme", "paper") ?: "paper"
+        get() = prefs.getString("app_theme", "system") ?: "system"
         set(value) = prefs.edit().putString("app_theme", value).apply()
 
     var forceDarkWeb: Boolean
@@ -281,8 +285,12 @@ class BrowserStorage(context: Context) {
         val displayTitle = title.ifBlank { Uri.parse(url).host ?: url }
         list.add(0, HistoryItem(displayTitle, url))
         val trimmed = if (list.size > 300) list.subList(0, 300) else list
+        saveHistory(trimmed)
+    }
+
+    fun saveHistory(list: List<HistoryItem>) {
         val arr = JSONArray()
-        for (item in trimmed) {
+        for (item in list) {
             arr.put(JSONObject().apply {
                 put("title", item.title)
                 put("url", item.url)
@@ -438,6 +446,7 @@ object SmartSearchService {
         }
         val lower = pageText.lowercase()
         if (lower.contains("please click here if you are not redirected") ||
+            lower.contains("having trouble accessing google") ||
             lower.contains("enable javascript") ||
             lower.contains("turn on javascript") ||
             lower.contains("unusual traffic") ||
@@ -448,21 +457,25 @@ object SmartSearchService {
             return true
         }
         return when (engine) {
-            SearchEngine.GOOGLE -> pageText.trim().length < 220
+            SearchEngine.GOOGLE -> pageText.trim().length < 550
             SearchEngine.BRAVE, SearchEngine.ECOSIA -> pageText.trim().length < 220 || lower.contains("429") || lower.contains("403 forbidden")
             else -> false
         }
     }
 
     /**
-     * Fetches real search results via clean SSR DuckDuckGo HTML endpoint (with Bing SSR backup)
-     * & formats a Chrome-style mobile SERP HTML page for our pure-Rust rendering engine.
+     * Fetches real search results via clean SSR DuckDuckGo HTML endpoint, Bing SSR backup,
+     * and Wikipedia OpenSearch fallback, formatting a Chrome-style mobile SERP HTML page.
      */
     fun fetchFormattedChromeSerpHtml(query: String, activeEngine: SearchEngine): String {
         val results = if (activeEngine == SearchEngine.BING) {
-            fetchBingSsrResults(query).ifEmpty { fetchDuckDuckGoSsrResults(query) }
+            fetchBingSsrResults(query)
+                .ifEmpty { fetchDuckDuckGoSsrResults(query) }
+                .ifEmpty { fetchWikipediaFallbackResults(query) }
         } else {
-            fetchDuckDuckGoSsrResults(query).ifEmpty { fetchBingSsrResults(query) }
+            fetchDuckDuckGoSsrResults(query)
+                .ifEmpty { fetchBingSsrResults(query) }
+                .ifEmpty { fetchWikipediaFallbackResults(query) }
         }
         val encodedQ = escapeHtml(query)
         val engineName = escapeHtml(activeEngine.displayName)
@@ -500,25 +513,25 @@ object SmartSearchService {
         <head>
             <title>$encodedQ - Nirvana Search</title>
             <style>
-                body { background-color: #FAF9F5; color: #191918; font-size: 15px; margin: 0; padding: 0; }
-                .serp-header { background-color: #FFFFFF; padding: 12px 14px; border-bottom: 1px solid #E5E0D5; }
-                .serp-badge { color: #D97757; font-size: 13px; font-weight: bold; }
-                .serp-sub { color: #6B6860; font-size: 12px; margin-top: 2px; }
-                .nav-tabs { background-color: #FAF9F5; padding: 8px 14px 10px 14px; border-bottom: 1px solid #E5E0D5; }
-                .nav-pill { color: #C26142; font-size: 13px; font-weight: bold; margin-right: 14px; text-decoration: none; }
-                .results-wrap { padding: 10px 12px 24px 12px; }
-                .result-card { background-color: #FFFFFF; padding: 12px 14px; margin-bottom: 10px; border: 1px solid #E5E0D5; border-radius: 12px; }
-                .result-url { color: #2F6F4E; font-size: 12px; margin-bottom: 4px; }
+                body { background-color: #F2F4F7; color: #202124; font-size: 15px; margin: 0; padding: 0; }
+                .serp-header { background-color: #FFFFFF; padding: 14px 16px 10px 16px; border-bottom: 1px solid #E8EAED; }
+                .serp-query-pill { background-color: #F1F3F4; color: #202124; font-size: 15px; padding: 10px 14px; border-radius: 22px; border: 1px solid #DFE1E5; }
+                .serp-sub { color: #70757A; font-size: 12px; margin-top: 8px; }
+                .nav-tabs { background-color: #FFFFFF; padding: 8px 16px 10px 16px; border-bottom: 1px solid #E8EAED; }
+                .nav-pill { color: #1A73E8; font-size: 13px; font-weight: bold; margin-right: 16px; text-decoration: none; }
+                .results-wrap { padding: 10px 10px 24px 10px; }
+                .result-card { background-color: #FFFFFF; padding: 14px 16px; margin-bottom: 10px; border: 1px solid #E8EAED; border-radius: 14px; }
+                .result-url { color: #202124; font-size: 12px; margin-bottom: 4px; }
                 .result-title-wrap { margin-bottom: 4px; }
-                .result-title { color: #191918; font-size: 17px; font-weight: bold; text-decoration: underline; }
-                .result-snippet { color: #524F49; font-size: 14px; margin: 4px 0 0 0; }
-                .empty-card { background-color: #FFFFFF; padding: 18px; margin: 14px; border-radius: 12px; border: 1px solid #E5E0D5; }
+                .result-title { color: #1A0DAB; font-size: 18px; font-weight: bold; text-decoration: none; }
+                .result-snippet { color: #4D5156; font-size: 14px; line-height: 1.42; margin: 4px 0 0 0; }
+                .empty-card { background-color: #FFFFFF; padding: 18px; margin: 14px; border-radius: 14px; border: 1px solid #E8EAED; }
             </style>
         </head>
         <body>
             <div class="serp-header">
-                <div class="serp-badge">Nirvana Search &middot; "$encodedQ"</div>
-                <div class="serp-sub">${results.size} instant web results via $engineName mode</div>
+                <div class="serp-query-pill">$encodedQ</div>
+                <div class="serp-sub">${results.size} web results &middot; $engineName</div>
             </div>
             <div class="nav-tabs">
                 <a class="nav-pill" href="$altBingUrl">Try Bing Results</a>
@@ -538,13 +551,13 @@ object SmartSearchService {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val endpoint = "https://html.duckduckgo.com/html/?q=$encoded"
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 4500
+                readTimeout = 4500
                 setRequestProperty("User-Agent", UA)
                 setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*")
                 setRequestProperty("Accept-Language", "en-US,en;q=0.9")
             }
-            if (conn.responseCode in 200..299) {
+            if (conn.responseCode == 200) {
                 val html = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
                 val blockPattern = Pattern.compile(
                     "<a[^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>(.*?)(?=<a[^>]*class=\"[^\"]*result__a|\\z)",
@@ -579,19 +592,38 @@ object SmartSearchService {
         return list
     }
 
+    internal fun unwrapBingRedirectUrl(rawUrl: String): String {
+        if (!rawUrl.contains("bing.com/ck/a")) return rawUrl
+        return try {
+            val uParam = Uri.parse(rawUrl).getQueryParameter("u") ?: return rawUrl
+            if (uParam.startsWith("a1") && uParam.length > 2) {
+                val b64 = uParam.substring(2)
+                val decoded = String(
+                    android.util.Base64.decode(b64, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING),
+                    Charsets.UTF_8
+                )
+                if (decoded.startsWith("http://") || decoded.startsWith("https://")) decoded else rawUrl
+            } else {
+                rawUrl
+            }
+        } catch (_: Exception) {
+            rawUrl
+        }
+    }
+
     private fun fetchBingSsrResults(query: String): List<SerpResultItem> {
         val list = mutableListOf<SerpResultItem>()
         try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val endpoint = "https://www.bing.com/search?q=$encoded"
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 4500
+                readTimeout = 4500
                 setRequestProperty("User-Agent", UA)
                 setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*")
                 setRequestProperty("Accept-Language", "en-US,en;q=0.9")
             }
-            if (conn.responseCode in 200..299) {
+            if (conn.responseCode == 200) {
                 val html = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
                 val algoPattern = Pattern.compile(
                     "<li[^>]*class=\"[^\"]*b_algo[^\"]*\"[^>]*>(.*?)</li>",
@@ -604,13 +636,46 @@ object SmartSearchService {
                     val block = algoMatcher.group(1) ?: continue
                     val lm = linkPattern.matcher(block)
                     if (!lm.find()) continue
-                    val href = decodeHtmlBasic(lm.group(1) ?: "")
+                    val rawHref = decodeHtmlBasic(lm.group(1) ?: "")
+                    val href = unwrapBingRedirectUrl(rawHref)
                     val title = cleanTagText(lm.group(2) ?: "")
                     val pm = pPattern.matcher(block)
                     val snippet = if (pm.find()) cleanTagText(pm.group(1) ?: "") else ""
                     if (title.isNotEmpty() && href.startsWith("http")) {
                         val disp = try { Uri.parse(href).host ?: href } catch (_: Exception) { href }
                         list.add(SerpResultItem(title, href, disp, snippet))
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    private fun fetchWikipediaFallbackResults(query: String): List<SerpResultItem> {
+        val list = mutableListOf<SerpResultItem>()
+        try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val endpoint = "https://en.wikipedia.org/w/api.php?action=opensearch&search=$encoded&limit=8&namespace=0&format=json"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4000
+                readTimeout = 4000
+                setRequestProperty("User-Agent", "NirvanaBrowser/1.0 (https://nirvana.local)")
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode == 200) {
+                val json = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
+                val root = JSONArray(json)
+                val titles = root.optJSONArray(1) ?: return list
+                val descs = root.optJSONArray(2)
+                val urls = root.optJSONArray(3) ?: return list
+                val count = minOf(titles.length(), urls.length(), 8)
+                for (i in 0 until count) {
+                    val title = titles.optString(i).trim()
+                    val url = urls.optString(i).trim()
+                    val desc = descs?.optString(i)?.trim().orEmpty()
+                    if (title.isNotEmpty() && url.startsWith("http")) {
+                        val mobileUrl = url.replace("https://en.wikipedia.org/", "https://en.m.wikipedia.org/")
+                        list.add(SerpResultItem(title, mobileUrl, "en.m.wikipedia.org", desc))
                     }
                 }
             }

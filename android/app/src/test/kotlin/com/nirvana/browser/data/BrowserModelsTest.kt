@@ -84,4 +84,12 @@ class BrowserModelsTest {
         assertFalse(OmniboxRouter.looksLikeUrl(".hidden"))
         assertFalse(OmniboxRouter.looksLikeUrl(""))
     }
+
+    @Test
+    fun bingNonRedirectUrlPassesThroughUnchanged() {
+        assertEquals(
+            "https://www.rust-lang.org/",
+            SmartSearchService.unwrapBingRedirectUrl("https://www.rust-lang.org/")
+        )
+    }
 }

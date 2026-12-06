@@ -6,8 +6,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
@@ -15,7 +13,6 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.LayoutInflater
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -30,13 +27,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.nirvana.browser.data.BookmarkItem
 import com.nirvana.browser.data.BrowserPrefs
 import com.nirvana.browser.data.BrowserStorage
 import com.nirvana.browser.data.BrowserTab
@@ -45,8 +39,19 @@ import com.nirvana.browser.data.OmniboxRouter
 import com.nirvana.browser.data.SearchEngine
 import com.nirvana.browser.data.ShortcutItem
 import com.nirvana.browser.data.SmartSearchService
+import com.nirvana.browser.engine.NirvanaEngine
 import com.nirvana.browser.engine.NirvanaView
 import com.nirvana.browser.ui.AuroraBackdropView
+import com.nirvana.browser.ui.chrome.DrawableFactory
+import com.nirvana.browser.ui.chrome.ToolbarScrollBehavior
+import com.nirvana.browser.ui.home.HomeController
+import com.nirvana.browser.ui.sheets.BrowserListsSheet
+import com.nirvana.browser.ui.sheets.OverflowMenuSheet
+import com.nirvana.browser.ui.sheets.PageDialogs
+import com.nirvana.browser.ui.tabs.TabSwitcherSheet
+import com.nirvana.browser.ui.tabs.TabThumbnailStore
+import com.nirvana.browser.ui.theme.BrowserPalette
+import com.nirvana.browser.ui.theme.BrowserTheme
 import java.net.URLEncoder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -140,6 +145,7 @@ class MainActivity : AppCompatActivity() {
     private val suggestExecutor = Executors.newSingleThreadExecutor()
     private val navExecutor = Executors.newCachedThreadPool()
     private var suggestGen = 0L
+    private lateinit var toolbarScrollBehavior: ToolbarScrollBehavior
 
     private val settingsLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -148,16 +154,16 @@ class MainActivity : AppCompatActivity() {
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             val d = result.data!!
             if (d.getBooleanExtra(SettingsActivity.EXTRA_CLEAR_COOKIES, false)) {
-                nirvanaView.engine.clearCookies()
+                forEachTabEngine { it.clearCookies() }
             }
             if (d.getBooleanExtra(SettingsActivity.EXTRA_CLEAR_STORAGE, false)) {
-                nirvanaView.engine.clearStorage()
+                forEachTabEngine { it.clearStorage() }
             }
             if (d.getBooleanExtra(SettingsActivity.EXTRA_CLEAR_CACHE, false)) {
-                nirvanaView.engine.clearImageCache()
+                forEachTabEngine { it.clearImageCache() }
             }
             d.getStringExtra(SettingsActivity.EXTRA_NEW_AD_RULE)?.let { rule ->
-                nirvanaView.engine.addAdBlockRule(rule)
+                forEachTabEngine { it.addAdBlockRule(rule) }
             }
         }
     }
@@ -288,15 +294,21 @@ class MainActivity : AppCompatActivity() {
         pillBing = findViewById(R.id.pillBing)
         pillBrave = findViewById(R.id.pillBrave)
         pillEcosia = findViewById(R.id.pillEcosia)
+
+        toolbarScrollBehavior = ToolbarScrollBehavior(this, bottomNavBar)
+        toolbarScrollBehavior.allowBottomBar = prefs.showBottomBar
+        nirvanaView.onScrollDeltaListener = { dy -> toolbarScrollBehavior.onScrollDelta(dy) }
     }
 
     private fun initFirstTab() {
         tabs.clear()
+        val nativeId = nirvanaView.ensureSessionTab()
         tabs.add(
             BrowserTab(
                 id = nextTabId++,
                 title = "Home",
                 isOnHome = true,
+                nativeId = nativeId,
                 desktopMode = prefs.desktopModeDefault
             )
         )
@@ -306,22 +318,47 @@ class MainActivity : AppCompatActivity() {
 
     private fun currentTab(): BrowserTab = tabs[activeTabIndex.coerceIn(0, tabs.lastIndex)]
 
-    private fun applyPrefsToUiAndEngine() {
-        nirvanaView.userZoomFactor = prefs.textZoomPercent / 100f
-        nirvanaView.engine.setAdBlockEnabled(prefs.adBlockEnabled)
+    /** Applies the persisted per-tab engine preferences to one tab engine. */
+    private fun configureTabEngine(engine: NirvanaEngine, tab: BrowserTab) {
+        engine.setAdBlockEnabled(prefs.adBlockEnabled)
         for (rule in prefs.getCustomAdRules()) {
-            nirvanaView.engine.addAdBlockRule(rule)
+            engine.addAdBlockRule(rule)
         }
-        val tab = currentTab()
-        nirvanaView.engine.configure(
+        engine.configure(
             desktopMode = tab.desktopMode,
             httpsOnly = prefs.httpsOnly,
             jsEnabled = prefs.jsEnabled,
             forceDark = prefs.forceDarkWeb,
             doNotTrack = prefs.doNotTrack
         )
+    }
+
+    /** Runs [action] against every open tab engine, closing the temporary handles. */
+    private fun forEachTabEngine(action: (NirvanaEngine) -> Unit) {
+        for (tab in tabs) {
+            if (tab.nativeId == 0L) continue
+            val tabEngine = nirvanaView.engineForTab(tab.nativeId)
+            action(tabEngine)
+            tabEngine.close()
+        }
+        if (tabs.isEmpty()) action(nirvanaView.engine)
+    }
+
+    private fun applyPrefsToUiAndEngine() {
+        nirvanaView.userZoomFactor = prefs.textZoomPercent / 100f
+        // Apply privacy/toggle preferences to every tab engine, not only the visible one.
+        for (tab in tabs) {
+            if (tab.nativeId == 0L) continue
+            val tabEngine = nirvanaView.engineForTab(tab.nativeId)
+            configureTabEngine(tabEngine, tab)
+            tabEngine.close()
+        }
+        if (tabs.isEmpty()) {
+            configureTabEngine(nirvanaView.engine, BrowserTab(id = nextTabId++))
+        }
+        val tab = currentTab()
         shortcutsSection.visibility = if (prefs.showShortcuts) View.VISIBLE else View.GONE
-        bottomNavBar.visibility = if (prefs.showBottomBar) View.VISIBLE else View.GONE
+        toolbarScrollBehavior.allowBottomBar = prefs.showBottomBar
 
         applyThemeStyling()
         updateEnginePillsUi()
@@ -333,36 +370,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (tabs.isNotEmpty()) {
+            applyThemeStyling()
+            updateEnginePillsUi()
+            rebuildHomeShortcutsGrid()
+        }
+    }
+
+    private fun currentPalette(): BrowserPalette =
+        BrowserTheme.resolveForContext(this, prefs.appTheme, currentTab().isIncognito)
+
+    private fun captureCurrentTabThumbnail() {
+        val tab = tabs.getOrNull(activeTabIndex) ?: return
+        if (!tab.isOnHome) {
+            TabThumbnailStore.put(tab.id, nirvanaView.captureThumbnail())
+        }
+    }
+
     private fun applyThemeStyling() {
         val tab = currentTab()
+        val pal = currentPalette()
         auroraBackdrop.themeMode = prefs.appTheme
         auroraBackdrop.isIncognito = tab.isIncognito
 
-        val darkChrome = tab.isIncognito || prefs.appTheme == "dark"
-        val barColor = when {
-            tab.isIncognito -> Color.parseColor("#16151A")
-            prefs.appTheme == "dark" -> Color.parseColor("#141413")
-            prefs.appTheme == "light" -> Color.parseColor("#FFFFFF")
-            else -> Color.parseColor("#FAF9F5")
-        }
-        val surfaceColor = when {
-            tab.isIncognito -> Color.parseColor("#22202A")
-            prefs.appTheme == "dark" -> Color.parseColor("#1E1D1B")
-            else -> Color.parseColor("#FFFFFF")
-        }
-        val controlFill = when {
-            tab.isIncognito -> Color.parseColor("#2A2835")
-            prefs.appTheme == "dark" -> Color.parseColor("#272623")
-            else -> Color.parseColor("#F2EFE9")
-        }
-        val borderColor = when {
-            tab.isIncognito -> Color.parseColor("#353242")
-            prefs.appTheme == "dark" -> Color.parseColor("#353430")
-            else -> Color.parseColor("#E5E0D5")
-        }
-
-        val primaryText = if (darkChrome) Color.parseColor("#F4F1EA") else Color.parseColor("#191918")
-        val secondaryText = if (darkChrome) Color.parseColor("#A19E95") else Color.parseColor("#6B6860")
+        val darkChrome = pal.isDark
+        val barColor = pal.barBg
+        val surfaceColor = pal.surfaceBg
+        val controlFill = pal.controlBg
+        val borderColor = pal.borderColor
+        val primaryText = pal.primaryText
+        val secondaryText = pal.secondaryText
 
         WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !darkChrome
         window.statusBarColor = barColor
@@ -373,15 +412,16 @@ class MainActivity : AppCompatActivity() {
         topDivider.setBackgroundColor(borderColor)
         bottomDivider.setBackgroundColor(borderColor)
 
-        omniboxContainer.background = createStrokeBox(controlFill, borderColor, 22)
-        homeSearchCard.background = createStrokeBox(surfaceColor, borderColor, 24)
-        suggestionsScroll.background = createStrokeBox(surfaceColor, borderColor, 16)
-        cardShieldStatus.background = createStrokeBox(surfaceColor, borderColor, 16)
-        tvHomeShieldCount.background = createStrokeBox(controlFill, borderColor, 12)
-        btnHomePrivateToggle.background = createStrokeBox(
-            if (tab.isIncognito) Color.parseColor("#D97757") else surfaceColor,
-            if (tab.isIncognito) Color.parseColor("#D97757") else borderColor,
-            18
+        omniboxContainer.background = DrawableFactory.strokeBox(this, pal.omniboxBg, borderColor, 22f)
+        homeSearchCard.background = DrawableFactory.strokeBox(this, surfaceColor, borderColor, 24f)
+        suggestionsScroll.background = DrawableFactory.strokeBox(this, surfaceColor, borderColor, 16f)
+        cardShieldStatus.background = DrawableFactory.strokeBox(this, surfaceColor, borderColor, 16f)
+        tvHomeShieldCount.background = DrawableFactory.strokeBox(this, controlFill, borderColor, 12f)
+        btnHomePrivateToggle.background = DrawableFactory.strokeBox(
+            this,
+            if (tab.isIncognito) pal.accentColor else surfaceColor,
+            if (tab.isIncognito) pal.accentColor else borderColor,
+            18f
         )
 
         findInPageBar.setBackgroundColor(controlFill)
@@ -395,10 +435,10 @@ class MainActivity : AppCompatActivity() {
         etUrl.setTextColor(primaryText)
         etUrl.setHintTextColor(secondaryText)
         tvTabCount.setTextColor(primaryText)
-        tvTabCount.background = createOutlineStrokeBox(primaryText, 6)
+        tvTabCount.background = DrawableFactory.strokeBox(this, Color.TRANSPARENT, primaryText, 6f, 1.6f)
 
         tvHomeBrand.setTextColor(primaryText)
-        tvHomeSubtitle.setTextColor(if (tab.isIncognito) Color.parseColor("#D97757") else secondaryText)
+        tvHomeSubtitle.setTextColor(if (tab.isIncognito) pal.accentColor else secondaryText)
         tvHomeSearchPlaceholder.setTextColor(secondaryText)
         ivHomeSearchIcon.setColorFilter(secondaryText)
 
@@ -419,10 +459,10 @@ class MainActivity : AppCompatActivity() {
         btnBookmark.clearColorFilter()
         btnBookmark.setColorFilter(primaryText)
         ivHomeShieldIcon.setColorFilter(
-            if (nirvanaView.engine.isAdBlockEnabled()) Color.parseColor("#2F6F4E") else secondaryText
+            if (nirvanaView.engine.isAdBlockEnabled()) pal.shieldColor else secondaryText
         )
         ivShield.setColorFilter(
-            if (nirvanaView.engine.isAdBlockEnabled()) Color.parseColor("#2F6F4E") else secondaryText
+            if (nirvanaView.engine.isAdBlockEnabled()) pal.shieldColor else secondaryText
         )
     }
 
@@ -503,13 +543,20 @@ class MainActivity : AppCompatActivity() {
         })
 
         etUrl.setOnFocusChangeListener { _, hasFocus ->
+            val tab = currentTab()
             if (hasFocus) {
+                if (!tab.isOnHome && !tab.isSearchSerp && tab.url.isNotEmpty()) {
+                    etUrl.setText(tab.url)
+                }
                 if (etUrl.text.isNotEmpty()) etUrl.selectAll()
                 btnClearUrl.visibility = if (etUrl.text.isNotEmpty()) View.VISIBLE else View.GONE
                 scheduleOmniboxSuggestions(etUrl.text.toString())
             } else {
                 btnClearUrl.visibility = View.GONE
                 suggestionsScroll.visibility = View.GONE
+                if (!tab.isOnHome && !tab.isSearchSerp && tab.url.isNotEmpty()) {
+                    etUrl.setText(formatOmniboxDisplay(tab.url))
+                }
             }
         }
 
@@ -578,6 +625,19 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 navigateTo(clean)
             }
+        }
+    }
+
+    private fun formatOmniboxDisplay(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        return try {
+            val uri = Uri.parse(trimmed)
+            val host = uri.host?.removePrefix("www.") ?: return trimmed
+            val path = uri.encodedPath?.takeIf { it.isNotEmpty() && it != "/" } ?: ""
+            if (path.isEmpty()) host else "$host$path"
+        } catch (_: Exception) {
+            trimmed
         }
     }
 
@@ -654,60 +714,84 @@ class MainActivity : AppCompatActivity() {
         updateTabUiState()
         setLoadingState(true)
 
+        val tabEngine = nirvanaView.engineForTab(tab.nativeId)
         navExecutor.submit {
-            nirvanaView.engine.configure(
-                desktopMode = tab.desktopMode,
-                httpsOnly = prefs.httpsOnly,
-                jsEnabled = prefs.jsEnabled,
-                forceDark = prefs.forceDarkWeb,
-                doNotTrack = prefs.doNotTrack
-            )
-            val snapPtr = nirvanaView.engine.beginNavPrefetch(targetUrl)
-            val resPtr = nirvanaView.engine.executeNavPrefetch(snapPtr, targetUrl)
-            val stillCurrent = (navGeneration.get() == myGen && currentTab().id == targetTabId)
-            val navOk = nirvanaView.engine.commitNavResult(resPtr, stillCurrent)
-            if (!stillCurrent) return@submit
+            configureTabEngine(tabEngine, tab)
+            // Google's gbv=1 endpoint now returns a JS wall (/enablejs); skip wasting 5-8s on it
+            // when smartSearchFallback is enabled and go straight to fast SSR web results.
+            if (engine == SearchEngine.GOOGLE && prefs.smartSearchFallback) {
+                val serpHtml = SmartSearchService.fetchFormattedChromeSerpHtml(query, engine)
+                tab.cachedHtml = serpHtml
+                tab.url = targetUrl
+                tabEngine.loadHtml(serpHtml, "")
+                runOnUiThread {
+                    tabEngine.close()
+                    if (!tab.isIncognito) {
+                        storage.recordHistory(tab.title, targetUrl)
+                    }
+                    if (currentTab().id != targetTabId) return@runOnUiThread
+                    setLoadingState(false)
+                    etUrl.setText(query)
+                    updateShieldBadge()
+                    updateTabUiState()
+                }
+                return@submit
+            }
 
-            val snippet = if (navOk) nirvanaView.engine.getPageTextSnippet(512) else ""
-            val resolvedUrl = nirvanaView.engine.currentUrl ?: targetUrl
+            val snapPtr = tabEngine.beginNavPrefetch(targetUrl)
+            val resPtr = tabEngine.executeNavPrefetch(snapPtr, targetUrl)
+            val applyResult = navGeneration.get() == myGen && tabs.any { it.id == targetTabId }
+            val navOk = tabEngine.commitNavResult(resPtr, applyResult)
+            if (!applyResult) return@submit
+
+            val snippet = if (navOk) tabEngine.getPageTextSnippet(512) else ""
+            val resolvedUrl = tabEngine.currentUrl ?: targetUrl
             val useFallback = prefs.smartSearchFallback &&
                 (!navOk || SmartSearchService.isSearchWallOrEmpty(engine, resolvedUrl, snippet))
 
             if (useFallback) {
                 val serpHtml = SmartSearchService.fetchFormattedChromeSerpHtml(query, engine)
-                if (navGeneration.get() != myGen || currentTab().id != targetTabId) return@submit
                 tab.cachedHtml = serpHtml
+                tab.url = targetUrl
+                tabEngine.loadHtml(serpHtml, "")
                 runOnUiThread {
-                    if (navGeneration.get() != myGen || currentTab().id != targetTabId) return@runOnUiThread
-                    setLoadingState(false)
-                    nirvanaView.loadHtml(serpHtml, "")
-                    tab.url = targetUrl
-                    etUrl.setText(query)
+                    tabEngine.close()
                     if (!tab.isIncognito) {
                         storage.recordHistory(tab.title, targetUrl)
                     }
+                    if (currentTab().id != targetTabId) return@runOnUiThread
+                    setLoadingState(false)
+                    etUrl.setText(query)
                     updateShieldBadge()
                     updateTabUiState()
+                    toolbarScrollBehavior.resetVisible()
+                    nirvanaView.postDelayed({ captureCurrentTabThumbnail() }, 180)
                 }
             } else {
-                val err = if (!navOk) nirvanaView.engine.lastError else null
-                val title = nirvanaView.engine.pageTitle ?: "$query - ${engine.displayName}"
+                val err = if (!navOk) tabEngine.lastError else null
+                val title = tabEngine.pageTitle ?: "$query - ${engine.displayName}"
+                if (navOk) {
+                    tab.url = resolvedUrl
+                    tab.title = title
+                    if (!tab.isIncognito) {
+                        storage.recordHistory(title, resolvedUrl)
+                    }
+                } else {
+                    val errorHtml = buildErrorPageHtml(targetUrl, err ?: "Network error")
+                    tabEngine.loadHtml(errorHtml, "")
+                }
                 runOnUiThread {
-                    if (navGeneration.get() != myGen || currentTab().id != targetTabId) return@runOnUiThread
+                    tabEngine.close()
+                    if (currentTab().id != targetTabId) return@runOnUiThread
                     setLoadingState(false)
                     updateShieldBadge()
                     if (navOk) {
                         nirvanaView.markContentLoaded()
-                        tab.url = resolvedUrl
-                        tab.title = title
-                        etUrl.setText(resolvedUrl)
+                        etUrl.setText(if (etUrl.hasFocus()) resolvedUrl else formatOmniboxDisplay(resolvedUrl))
                         nirvanaView.requestRender()
-                        if (!tab.isIncognito) {
-                            storage.recordHistory(title, resolvedUrl)
-                        }
+                        toolbarScrollBehavior.resetVisible()
+                        nirvanaView.postDelayed({ captureCurrentTabThumbnail() }, 180)
                     } else {
-                        val errorHtml = buildErrorPageHtml(targetUrl, err ?: "Network error")
-                        nirvanaView.loadHtml(errorHtml, "")
                         Toast.makeText(this, "Search failed: ${err ?: "Network error"}", Toast.LENGTH_LONG).show()
                     }
                     updateTabUiState()
@@ -736,46 +820,47 @@ class MainActivity : AppCompatActivity() {
         val myGen = navGeneration.incrementAndGet()
         val targetTabId = tab.id
 
-        etUrl.setText(url)
+        etUrl.setText(formatOmniboxDisplay(url))
         etUrl.clearFocus()
         suggestionsScroll.visibility = View.GONE
         updateTabUiState()
         setLoadingState(true)
 
+        val tabEngine = nirvanaView.engineForTab(tab.nativeId)
         navExecutor.submit {
-            nirvanaView.engine.configure(
-                desktopMode = tab.desktopMode,
-                httpsOnly = prefs.httpsOnly,
-                jsEnabled = prefs.jsEnabled,
-                forceDark = prefs.forceDarkWeb,
-                doNotTrack = prefs.doNotTrack
-            )
-            val snapPtr = nirvanaView.engine.beginNavPrefetch(url)
-            val resPtr = nirvanaView.engine.executeNavPrefetch(snapPtr, url)
-            val stillCurrent = (navGeneration.get() == myGen && currentTab().id == targetTabId)
-            val success = nirvanaView.engine.commitNavResult(resPtr, stillCurrent)
-            if (!stillCurrent) return@submit
+            configureTabEngine(tabEngine, tab)
+            val snapPtr = tabEngine.beginNavPrefetch(url)
+            val resPtr = tabEngine.executeNavPrefetch(snapPtr, url)
+            val applyResult = navGeneration.get() == myGen && tabs.any { it.id == targetTabId }
+            val success = tabEngine.commitNavResult(resPtr, applyResult)
+            if (!applyResult) return@submit
 
-            val navError = if (!success) nirvanaView.engine.lastError else null
-            val actualUrl = nirvanaView.engine.currentUrl ?: url
-            val docTitle = nirvanaView.engine.pageTitle ?: (Uri.parse(actualUrl).host ?: actualUrl)
+            val navError = if (!success) tabEngine.lastError else null
+            val actualUrl = tabEngine.currentUrl ?: url
+            val docTitle = tabEngine.pageTitle ?: (Uri.parse(actualUrl).host ?: actualUrl)
+            if (success) {
+                tab.url = actualUrl
+                tab.title = docTitle
+                if (!tab.isIncognito) {
+                    storage.recordHistory(docTitle, actualUrl)
+                }
+            } else {
+                val errorHtml = buildErrorPageHtml(url, navError ?: "Connection failed")
+                tabEngine.loadHtml(errorHtml, "")
+            }
 
             runOnUiThread {
-                if (navGeneration.get() != myGen || currentTab().id != targetTabId) return@runOnUiThread
+                tabEngine.close()
+                if (currentTab().id != targetTabId) return@runOnUiThread
                 setLoadingState(false)
                 updateShieldBadge()
                 if (success) {
                     nirvanaView.markContentLoaded()
-                    tab.url = actualUrl
-                    tab.title = docTitle
-                    etUrl.setText(actualUrl)
+                    etUrl.setText(if (etUrl.hasFocus()) actualUrl else formatOmniboxDisplay(actualUrl))
                     nirvanaView.requestRender()
-                    if (!tab.isIncognito) {
-                        storage.recordHistory(docTitle, actualUrl)
-                    }
+                    toolbarScrollBehavior.resetVisible()
+                    nirvanaView.postDelayed({ captureCurrentTabThumbnail() }, 180)
                 } else {
-                    val errorHtml = buildErrorPageHtml(url, navError ?: "Connection failed")
-                    nirvanaView.loadHtml(errorHtml, "")
                     Toast.makeText(this, "Unable to load: ${navError ?: "Network error"}", Toast.LENGTH_SHORT).show()
                 }
                 updateTabUiState()
@@ -792,7 +877,7 @@ class MainActivity : AppCompatActivity() {
             tab.url = step.url
             tab.cachedHtml = step.cachedHtml
             tab.readerModeActive = false
-            etUrl.setText(if (step.isSearchSerp) step.searchQuery else step.url)
+            etUrl.setText(if (step.isSearchSerp) step.searchQuery else formatOmniboxDisplay(step.url))
             updateTabUiState()
             nirvanaView.loadHtml(step.cachedHtml, "")
         } else if (step.isSearchSerp && step.searchQuery.isNotEmpty()) {
@@ -864,19 +949,21 @@ class MainActivity : AppCompatActivity() {
         etUrl.clearFocus()
         suggestionsScroll.visibility = View.GONE
         findInPageBar.visibility = View.GONE
+        toolbarScrollBehavior.resetVisible()
         updateTabUiState()
         updateShieldBadge()
     }
 
     private fun updateTabUiState() {
         val tab = currentTab()
+        val pal = currentPalette()
         if (tab.isOnHome) {
             homeContainer.visibility = View.VISIBLE
             nirvanaView.visibility = View.GONE
             tvEngineBadge.visibility = View.VISIBLE
             ivSecurityLock.visibility = View.GONE
             tvEngineBadge.text = prefs.searchEngine.shortCode
-            tvEngineBadge.background = createCircleBadgeDrawable(Color.parseColor("#D97757"))
+            tvEngineBadge.background = DrawableFactory.circleBadge(pal.accentColor)
         } else {
             homeContainer.visibility = View.GONE
             nirvanaView.visibility = View.VISIBLE
@@ -885,11 +972,12 @@ class MainActivity : AppCompatActivity() {
             val isHttps = tab.url.startsWith("https://")
             ivSecurityLock.setImageResource(if (isHttps) R.drawable.ic_lock else R.drawable.ic_lock_open)
             ivSecurityLock.setColorFilter(
-                if (isHttps) Color.parseColor("#2F6F4E") else Color.parseColor("#B83A3A")
+                if (isHttps) pal.shieldColor else pal.dangerColor
             )
         }
 
-        tvTabCount.text = tabs.size.toString()
+        // The native session is the source of truth for the badge; never under-report the model.
+        tvTabCount.text = maxOf(tabs.size, nirvanaView.tabCount()).toString()
         val canGoBack = tab.backStack.isNotEmpty() || !tab.isOnHome
         btnBack.isEnabled = canGoBack
         btnBack.alpha = if (canGoBack) 1.0f else 0.32f
@@ -903,7 +991,7 @@ class MainActivity : AppCompatActivity() {
 
         applyThemeStyling()
         if (isBookmarked) {
-            btnBookmark.setColorFilter(Color.parseColor("#D97757"))
+            btnBookmark.setColorFilter(pal.accentColor)
         }
     }
 
@@ -916,8 +1004,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateEnginePillsUi() {
-        val active = prefs.searchEngine
-        val darkChrome = currentTab().isIncognito || prefs.appTheme == "dark"
         val pills = listOf(
             pillGoogle to SearchEngine.GOOGLE,
             pillDuckDuckGo to SearchEngine.DUCKDUCKGO,
@@ -925,30 +1011,16 @@ class MainActivity : AppCompatActivity() {
             pillBrave to SearchEngine.BRAVE,
             pillEcosia to SearchEngine.ECOSIA
         )
-        for ((tv, eng) in pills) {
-            val isSel = eng == active
-            if (isSel) {
-                tv.background = createStrokeBox(Color.parseColor("#D97757"), Color.parseColor("#D97757"), 18)
-                tv.setTextColor(Color.WHITE)
-                tv.typeface = Typeface.DEFAULT_BOLD
-            } else {
-                tv.background = createStrokeBox(
-                    if (darkChrome) Color.parseColor("#1E1D1B") else Color.WHITE,
-                    if (darkChrome) Color.parseColor("#353430") else Color.parseColor("#E5E0D5"),
-                    18
-                )
-                tv.setTextColor(if (darkChrome) Color.parseColor("#F4F1EA") else Color.parseColor("#191918"))
-                tv.typeface = Typeface.DEFAULT
-            }
-        }
+        HomeController.updateSearchPills(this, prefs.searchEngine, currentPalette(), pills)
     }
 
     private fun updateSearchHints() {
         val name = prefs.searchEngine.displayName
+        val accent = currentPalette().accentColor
         etUrl.hint = if (currentTab().isIncognito) "Private search ($name) or URL" else "Search with $name or enter URL"
         tvHomeSearchPlaceholder.text = "Search with $name or enter URL"
         tvHomeEngineChip.text = name
-        tvHomeEngineChip.background = createStrokeBox(Color.parseColor("#D97757"), Color.parseColor("#D97757"), 14)
+        tvHomeEngineChip.background = DrawableFactory.filledBox(this, accent, 14f)
     }
 
     private fun updateShieldBadge() {
@@ -964,182 +1036,37 @@ class MainActivity : AppCompatActivity() {
         tvHomeShieldCount.text = "$blockedCount blocked"
     }
 
-    private fun shortcutDrawableRes(key: String): Int = when (key) {
-        "google" -> R.drawable.ic_site_google
-        "wiki" -> R.drawable.ic_site_wiki
-        "hn" -> R.drawable.ic_site_hn
-        "github" -> R.drawable.ic_site_github
-        "youtube" -> R.drawable.ic_site_youtube
-        "reddit" -> R.drawable.ic_site_reddit
-        "ddg" -> R.drawable.ic_site_ddg
-        "claude" -> R.drawable.ic_site_claude
-        else -> R.drawable.ic_globe
-    }
-
     private fun rebuildHomeShortcutsGrid() {
-        shortcutsGridContainer.removeAllViews()
-        val items = storage.getShortcuts()
-        val displayItems = items.take(7).toMutableList()
-        val darkChrome = currentTab().isIncognito || prefs.appTheme == "dark"
-
-        val tileFill = if (darkChrome) Color.parseColor("#1E1D1B") else Color.WHITE
-        val tileBorder = if (darkChrome) Color.parseColor("#353430") else Color.parseColor("#E5E0D5")
-        val labelColor = if (darkChrome) Color.parseColor("#E6E2D8") else Color.parseColor("#191918")
-
-        val rows = (displayItems.size + 1 + 3) / 4
-        var idx = 0
-        for (r in 0 until rows) {
-            val rowLayout = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = if (r > 0) dp(12) else 0 }
-            }
-            for (c in 0 until 4) {
-                val cell = if (idx < displayItems.size) {
-                    buildShortcutCell(displayItems[idx], tileFill, tileBorder, labelColor, darkChrome)
-                } else if (idx == displayItems.size) {
-                    buildAddShortcutCell(tileFill, tileBorder, labelColor, darkChrome)
-                } else {
-                    LinearLayout(this).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
-                    }
+        HomeController.renderShortcutsGrid(
+            activity = this,
+            container = shortcutsGridContainer,
+            shortcuts = storage.getShortcuts(),
+            showShortcuts = prefs.showShortcuts,
+            palette = currentPalette(),
+            onOpenUrl = { url -> navigateTo(url) },
+            onRemoveShortcut = { idx ->
+                val list = storage.getShortcuts().toMutableList()
+                if (idx in list.indices) {
+                    list.removeAt(idx)
+                    storage.saveShortcuts(list)
+                    rebuildHomeShortcutsGrid()
                 }
-                rowLayout.addView(cell)
-                idx++
-            }
-            shortcutsGridContainer.addView(rowLayout)
-        }
-    }
-
-    private fun buildShortcutCell(
-        item: ShortcutItem,
-        tileFill: Int,
-        tileBorder: Int,
-        labelColor: Int,
-        darkChrome: Boolean
-    ): View {
-        val wrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            setOnClickListener { navigateTo(item.url) }
-            setOnLongClickListener {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle(item.title)
-                    .setMessage(item.url)
-                    .setPositiveButton("Open") { _, _ -> navigateTo(item.url) }
-                    .setNegativeButton("Remove") { _, _ ->
-                        val updated = storage.getShortcuts().filterNot { it.url == item.url }
-                        storage.saveShortcuts(updated)
-                        rebuildHomeShortcutsGrid()
-                    }
-                    .setNeutralButton("Cancel", null)
-                    .show()
-                true
-            }
-        }
-
-        val iconBox = ImageView(this).apply {
-            val size = dp(52)
-            layoutParams = LinearLayout.LayoutParams(size, size)
-            background = createStrokeBox(tileFill, tileBorder, 16)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            val resId = shortcutDrawableRes(item.iconKey)
-            setImageResource(resId)
-            if (darkChrome && (item.iconKey == "google" || item.iconKey == "wiki" || item.iconKey == "github" || item.iconKey == "globe")) {
-                setColorFilter(Color.parseColor("#F4F1EA"))
-            }
-        }
-
-        val label = TextView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
-            text = item.title
-            maxLines = 1
-            textSize = 11.5f
-            setTextColor(labelColor)
-        }
-
-        wrap.addView(iconBox)
-        wrap.addView(label)
-        return wrap
-    }
-
-    private fun buildAddShortcutCell(
-        tileFill: Int,
-        tileBorder: Int,
-        labelColor: Int,
-        darkChrome: Boolean
-    ): View {
-        val wrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            setOnClickListener { showAddShortcutDialog() }
-        }
-        val iconBox = ImageView(this).apply {
-            val size = dp(52)
-            layoutParams = LinearLayout.LayoutParams(size, size)
-            background = createStrokeBox(tileFill, tileBorder, 16)
-            setPadding(dp(15), dp(15), dp(15), dp(15))
-            setImageResource(R.drawable.ic_add)
-            if (darkChrome) setColorFilter(Color.parseColor("#A19E95"))
-        }
-        val label = TextView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
-            text = "Add site"
-            textSize = 11.5f
-            setTextColor(labelColor)
-        }
-        wrap.addView(iconBox)
-        wrap.addView(label)
-        return wrap
+            },
+            onAddShortcutClick = { showAddShortcutDialog() }
+        )
     }
 
     private fun showAddShortcutDialog(prefillTitle: String = "", prefillUrl: String = "") {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(14), dp(20), dp(6))
+        PageDialogs.showAddShortcut(this, prefillTitle, prefillUrl) { title, finalUrl ->
+            val key = storage.inferIconKey(finalUrl)
+            val colorHex = HomeController.inferShortcutColorHex(finalUrl, storage)
+            val list = storage.getShortcuts().toMutableList()
+            list.removeAll { it.url == finalUrl }
+            list.add(0, ShortcutItem(title, finalUrl, key, colorHex))
+            storage.saveShortcuts(list)
+            rebuildHomeShortcutsGrid()
+            Toast.makeText(this, "Pinned to Home", Toast.LENGTH_SHORT).show()
         }
-        val etName = EditText(this).apply {
-            hint = "Title (e.g. Claude)"
-            setText(prefillTitle)
-        }
-        val etLink = EditText(this).apply {
-            hint = "URL (e.g. https://claude.ai)"
-            setText(prefillUrl)
-        }
-        container.addView(etName)
-        container.addView(etLink)
-
-        AlertDialog.Builder(this)
-            .setTitle("Pin Site to Home")
-            .setView(container)
-            .setPositiveButton("Pin") { _, _ ->
-                val rawUrl = etLink.text.toString().trim()
-                if (rawUrl.isNotEmpty()) {
-                    val finalUrl = if (rawUrl.startsWith("http")) rawUrl else "https://$rawUrl"
-                    val title = etName.text.toString().trim().ifEmpty { Uri.parse(finalUrl).host ?: "Site" }
-                    val key = storage.inferIconKey(finalUrl)
-                    val list = storage.getShortcuts().toMutableList()
-                    list.removeAll { it.url == finalUrl }
-                    list.add(0, ShortcutItem(title, finalUrl, key, "#191918"))
-                    storage.saveShortcuts(list)
-                    rebuildHomeShortcutsGrid()
-                    Toast.makeText(this, "Pinned to Home", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun scheduleOmniboxSuggestions(query: String) {
@@ -1230,25 +1157,27 @@ class MainActivity : AppCompatActivity() {
         subtitle: String?,
         onClick: () -> Unit
     ): View {
-        val darkChrome = currentTab().isIncognito || prefs.appTheme == "dark"
-        val primaryText = if (darkChrome) Color.parseColor("#F4F1EA") else Color.parseColor("#191918")
-        val secondaryText = if (darkChrome) Color.parseColor("#A19E95") else Color.parseColor("#6B6860")
-
+        val pal = currentPalette()
+        val padH = DrawableFactory.dp(this, 14)
+        val padV = DrawableFactory.dp(this, 10)
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(padH, padV, padH, padV)
             val typed = TypedValue()
             context.theme.resolveAttribute(android.R.attr.selectableItemBackground, typed, true)
             setBackgroundResource(typed.resourceId)
             setOnClickListener { onClick() }
         }
         val iv = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(12) }
+            layoutParams = LinearLayout.LayoutParams(
+                DrawableFactory.dp(this@MainActivity, 18),
+                DrawableFactory.dp(this@MainActivity, 18)
+            ).apply { marginEnd = DrawableFactory.dp(this@MainActivity, 12) }
             setImageResource(iconRes)
             setColorFilter(
-                if (iconRes == R.drawable.ic_star_filled) Color.parseColor("#D97757")
-                else secondaryText
+                if (iconRes == R.drawable.ic_star_filled) pal.accentColor
+                else pal.secondaryText
             )
         }
         val textCol = LinearLayout(this).apply {
@@ -1259,14 +1188,14 @@ class MainActivity : AppCompatActivity() {
             text = title
             textSize = 13.5f
             maxLines = 1
-            setTextColor(primaryText)
+            setTextColor(pal.primaryText)
         })
         if (!subtitle.isNullOrEmpty()) {
             textCol.addView(TextView(this).apply {
                 text = subtitle
                 textSize = 11.5f
                 maxLines = 1
-                setTextColor(secondaryText)
+                setTextColor(pal.secondaryText)
             })
         }
         row.addView(iv)
@@ -1275,17 +1204,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun createNewTab(isIncognito: Boolean) {
+        captureCurrentTabThumbnail()
         stopLoading()
+        val nativeId = nirvanaView.createTab(isIncognito)
         val tab = BrowserTab(
             id = nextTabId++,
             title = if (isIncognito) "Private Tab" else "New Tab",
             isIncognito = isIncognito,
             isOnHome = true,
+            nativeId = nativeId,
             desktopMode = prefs.desktopModeDefault
         )
         tabs.add(tab)
         activeTabIndex = tabs.lastIndex
+        nirvanaView.engineForTab(nativeId).use { configureTabEngine(it, tab) }
         showHomeScreen()
+        updateTabUiState()
         Toast.makeText(
             this,
             if (isIncognito) "Private tab opened" else "New tab opened",
@@ -1295,44 +1229,99 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchToTab(index: Int) {
         if (index !in tabs.indices) return
+        if (index != activeTabIndex) {
+            captureCurrentTabThumbnail()
+        }
         stopLoading()
         activeTabIndex = index
         val tab = currentTab()
+        etUrl.setText(if (tab.isSearchSerp) tab.searchQuery else formatOmniboxDisplay(tab.url))
+        val needsRestore = nirvanaView.selectTab(tab.nativeId)
+        toolbarScrollBehavior.resetVisible()
+        updateTabUiState()
         if (tab.isOnHome) {
             showHomeScreen()
-        } else if (tab.cachedHtml != null) {
-            etUrl.setText(if (tab.isSearchSerp) tab.searchQuery else tab.url)
-            updateTabUiState()
-            nirvanaView.loadHtml(tab.cachedHtml!!, "")
-        } else if (tab.url.isNotEmpty()) {
-            loadUrlInternal(tab.url)
+        } else if (needsRestore) {
+            restoreTabAsync(tab)
         } else {
-            showHomeScreen()
+            nirvanaView.requestRender()
+        }
+    }
+
+    /**
+     * Rebuilds an evicted background tab off the UI thread and re-navigates it,
+     * then blits its frame. The tab keeps its scroll and history across the switch.
+     */
+    private fun restoreTabAsync(tab: BrowserTab) {
+        val tabEngine = nirvanaView.engineForTab(tab.nativeId)
+        setLoadingState(true)
+        navExecutor.submit {
+            val needsNavigation = nirvanaView.restoreTab(tab.nativeId)
+            configureTabEngine(tabEngine, tab)
+            val cached = tab.cachedHtml
+            if (needsNavigation && cached == null && tab.url.isNotEmpty()) {
+                val snapPtr = tabEngine.beginNavPrefetch(tab.url)
+                val resPtr = tabEngine.executeNavPrefetch(snapPtr, tab.url)
+                tabEngine.commitNavResult(resPtr, true)
+            }
+            val title = tabEngine.pageTitle
+            runOnUiThread {
+                tabEngine.close()
+                if (currentTab().id != tab.id) return@runOnUiThread
+                setLoadingState(false)
+                if (cached != null) {
+                    nirvanaView.loadHtml(cached, "")
+                } else {
+                    if (title != null) tab.title = title
+                    nirvanaView.requestRender()
+                }
+                updateTabUiState()
+            }
         }
     }
 
     private fun closeTabAt(index: Int) {
         if (index !in tabs.indices) return
+        stopLoading()
         val closing = tabs[index]
-        if (closing.isIncognito && tabs.count { it.isIncognito } <= 1) {
-            nirvanaView.engine.clearCookies()
-        }
+        TabThumbnailStore.remove(closing.id)
+        // Private tabs never outlive their jar: wipe cookies/storage before closing.
+        if (closing.isIncognito) nirvanaView.clearTabData(closing.nativeId)
         if (tabs.size <= 1) {
+            nirvanaView.closeTab(closing.nativeId)
+            val nativeId = nirvanaView.createTab(false)
             tabs[0] = BrowserTab(
                 id = nextTabId++,
                 title = "New Tab",
                 isOnHome = true,
+                nativeId = nativeId,
                 desktopMode = prefs.desktopModeDefault
             )
             activeTabIndex = 0
             showHomeScreen()
+            updateTabUiState()
             return
         }
-        tabs.removeAt(index)
         if (activeTabIndex == index) {
-            activeTabIndex = activeTabIndex.coerceAtMost(tabs.lastIndex)
-            switchToTab(activeTabIndex)
+            val newActiveNative = nirvanaView.closeTab(closing.nativeId)
+            tabs.removeAt(index)
+            activeTabIndex = tabs.indexOfFirst { it.nativeId == newActiveNative }
+                .coerceIn(0, tabs.lastIndex)
+            val tab = currentTab()
+            etUrl.setText(if (tab.isSearchSerp) tab.searchQuery else formatOmniboxDisplay(tab.url))
+            val needsRestore = nirvanaView.selectTab(tab.nativeId)
+            if (tab.isOnHome) {
+                showHomeScreen()
+            } else if (needsRestore) {
+                updateTabUiState()
+                restoreTabAsync(tab)
+            } else {
+                updateTabUiState()
+                nirvanaView.requestRender()
+            }
         } else {
+            nirvanaView.closeTab(closing.nativeId)
+            tabs.removeAt(index)
             if (activeTabIndex > index) activeTabIndex--
             updateTabUiState()
         }
@@ -1342,299 +1331,86 @@ class MainActivity : AppCompatActivity() {
         closeTabAt(activeTabIndex)
     }
 
-    private data class SheetPalette(
-        val surfaceBg: Int,
-        val controlBg: Int,
-        val borderColor: Int,
-        val activeRowBg: Int,
-        val primaryText: Int,
-        val secondaryText: Int
-    )
-
-    private fun currentSheetPalette(): SheetPalette {
-        val tab = currentTab()
-        val darkChrome = tab.isIncognito || prefs.appTheme == "dark"
-        return SheetPalette(
-            surfaceBg = when {
-                tab.isIncognito -> Color.parseColor("#1D1B24")
-                prefs.appTheme == "dark" -> Color.parseColor("#1C1B19")
-                else -> Color.parseColor("#FFFFFF")
-            },
-            controlBg = when {
-                tab.isIncognito -> Color.parseColor("#2A2835")
-                prefs.appTheme == "dark" -> Color.parseColor("#272623")
-                else -> Color.parseColor("#F2EFE9")
-            },
-            borderColor = when {
-                tab.isIncognito -> Color.parseColor("#353242")
-                prefs.appTheme == "dark" -> Color.parseColor("#353430")
-                else -> Color.parseColor("#E5E0D5")
-            },
-            activeRowBg = when {
-                darkChrome -> Color.parseColor("#2E2623")
-                else -> Color.parseColor("#FBF1EC")
-            },
-            primaryText = if (darkChrome) Color.parseColor("#F4F1EA") else Color.parseColor("#191918"),
-            secondaryText = if (darkChrome) Color.parseColor("#A19E95") else Color.parseColor("#6B6860")
-        )
-    }
-
-    private fun prepareThemedBottomSheet(dialog: BottomSheetDialog, view: View, pal: SheetPalette) {
-        view.background = createTopRoundedBox(pal.surfaceBg, 22)
-        if (view is LinearLayout && view.childCount > 0) {
-            view.getChildAt(0).setBackgroundColor(pal.borderColor)
-            for (i in 0 until view.childCount) {
-                val c = view.getChildAt(i)
-                if (c !is android.view.ViewGroup && c.layoutParams?.height in 1..4 && i > 0) {
-                    c.setBackgroundColor(pal.borderColor)
-                }
-            }
-        }
-        dialog.setOnShowListener {
-            dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
-                ?.setBackgroundColor(Color.TRANSPARENT)
-        }
-    }
-
     private fun showTabsSheet() {
-        val pal = currentSheetPalette()
-        val dialog = BottomSheetDialog(this)
-        val view = LayoutInflater.from(this).inflate(R.layout.sheet_list, null)
-        prepareThemedBottomSheet(dialog, view, pal)
-        dialog.setContentView(view)
-
-        val ivHeader = view.findViewById<ImageView>(R.id.ivSheetHeaderIcon)
-        ivHeader.setImageResource(R.drawable.ic_tabs)
-        ivHeader.setColorFilter(pal.primaryText)
-        val tvTitle = view.findViewById<TextView>(R.id.tvSheetTitle)
-        tvTitle.setTextColor(pal.primaryText)
-        val btnPrivate = view.findViewById<TextView>(R.id.btnSheetActionSecondary)
-        val btnNewTab = view.findViewById<TextView>(R.id.btnSheetActionPrimary)
-        val container = view.findViewById<LinearLayout>(R.id.sheetListContainer)
-
-        btnPrivate.visibility = View.VISIBLE
-        btnPrivate.text = "+ Private"
-        btnPrivate.setTextColor(pal.primaryText)
-        btnPrivate.background = createStrokeBox(pal.controlBg, pal.borderColor, 14)
-        btnPrivate.setOnClickListener {
-            dialog.dismiss()
-            createNewTab(true)
-        }
-
-        btnNewTab.visibility = View.VISIBLE
-        btnNewTab.text = "+ New Tab"
-        btnNewTab.setTextColor(Color.WHITE)
-        btnNewTab.background = createStrokeBox(Color.parseColor("#D97757"), Color.parseColor("#D97757"), 14)
-        btnNewTab.setOnClickListener {
-            dialog.dismiss()
-            createNewTab(false)
-        }
-
-        fun renderTabRows() {
-            tvTitle.text = "Tabs (${tabs.size})"
-            container.removeAllViews()
-            tabs.forEachIndexed { idx, tab ->
-                val isActive = idx == activeTabIndex
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(16), dp(12), dp(10), dp(12))
-                    if (isActive) {
-                        setBackgroundColor(pal.activeRowBg)
-                    }
-                    setOnClickListener {
-                        dialog.dismiss()
-                        switchToTab(idx)
-                    }
-                }
-                val icon = ImageView(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(12) }
-                    setImageResource(if (tab.isIncognito) R.drawable.ic_incognito else R.drawable.ic_globe)
-                    setColorFilter(
-                        if (isActive) Color.parseColor("#D97757") else pal.secondaryText
-                    )
-                }
-                val col = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                col.addView(TextView(this).apply {
-                    text = tab.title.ifBlank { if (tab.isOnHome) "New Tab" else tab.url }
-                    textSize = 14f
-                    maxLines = 1
-                    typeface = if (isActive) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                    setTextColor(pal.primaryText)
-                })
-                col.addView(TextView(this).apply {
-                    text = when {
-                        tab.isOnHome && tab.isIncognito -> "Private Start Screen"
-                        tab.isOnHome -> "Start Screen"
-                        else -> tab.url
-                    }
-                    textSize = 11.5f
-                    maxLines = 1
-                    setTextColor(pal.secondaryText)
-                })
-                val closeBtn = ImageButton(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
-                    setImageResource(R.drawable.ic_close)
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                    setColorFilter(pal.secondaryText)
-                    val typed = TypedValue()
-                    context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, typed, true)
-                    setBackgroundResource(typed.resourceId)
-                    setOnClickListener {
-                        closeTabAt(idx)
-                        if (tabs.size <= 1 && tabs[0].isOnHome) {
-                            dialog.dismiss()
-                        } else {
-                            renderTabRows()
-                        }
-                    }
-                }
-                row.addView(icon)
-                row.addView(col)
-                row.addView(closeBtn)
-                container.addView(row)
+        captureCurrentTabThumbnail()
+        TabSwitcherSheet.show(
+            activity = this,
+            tabs = tabs,
+            activeIndex = activeTabIndex,
+            palette = currentPalette(),
+            callbacks = object : TabSwitcherSheet.Callbacks {
+                override fun onSwitchTab(index: Int) = switchToTab(index)
+                override fun onCloseTab(index: Int) = closeTabAt(index)
+                override fun onNewTab(isIncognito: Boolean) = createNewTab(isIncognito)
             }
-        }
-        renderTabRows()
-        dialog.show()
+        )
     }
 
     private fun showOverflowSheet() {
         val tab = currentTab()
-        val pal = currentSheetPalette()
-        val dialog = BottomSheetDialog(this)
-        val view = LayoutInflater.from(this).inflate(R.layout.sheet_overflow_menu, null)
-        prepareThemedBottomSheet(dialog, view, pal)
-        dialog.setContentView(view)
-
-        val btnFwd = view.findViewById<ImageButton>(R.id.sheetBtnForward)
-        btnFwd.setColorFilter(pal.primaryText)
-        btnFwd.isEnabled = tab.forwardStack.isNotEmpty()
-        btnFwd.alpha = if (btnFwd.isEnabled) 1f else 0.35f
-        btnFwd.setOnClickListener {
-            dialog.dismiss()
-            navigateForward()
-        }
-
-        val isBookmarked = !tab.isOnHome && storage.isBookmarked(tab.url)
-        val btnStar = view.findViewById<ImageButton>(R.id.sheetBtnBookmark)
-        btnStar.setImageResource(if (isBookmarked) R.drawable.ic_star_filled else R.drawable.ic_star_outline)
-        btnStar.setColorFilter(if (isBookmarked) Color.parseColor("#D97757") else pal.primaryText)
-        btnStar.setOnClickListener {
-            dialog.dismiss()
-            if (tab.isOnHome) showBookmarksSheet() else toggleCurrentBookmark()
-        }
-
-        val btnShare = view.findViewById<ImageButton>(R.id.sheetBtnShare)
-        btnShare.setColorFilter(pal.primaryText)
-        btnShare.setOnClickListener {
-            dialog.dismiss()
-            shareCurrentUrl()
-        }
-
-        val btnPin = view.findViewById<ImageButton>(R.id.sheetBtnPinHome)
-        btnPin.setColorFilter(pal.primaryText)
-        btnPin.setOnClickListener {
-            dialog.dismiss()
-            if (tab.isOnHome || tab.url.isEmpty()) {
-                showAddShortcutDialog()
-            } else {
-                showAddShortcutDialog(tab.title, tab.url)
-            }
-        }
-
-        val btnRel = view.findViewById<ImageButton>(R.id.sheetBtnReload)
-        btnRel.setColorFilter(pal.primaryText)
-        btnRel.setImageResource(if (isLoading) R.drawable.ic_stop else R.drawable.ic_refresh)
-        btnRel.setOnClickListener {
-            dialog.dismiss()
-            if (isLoading) stopLoading() else reloadCurrentTab()
-        }
-
-        val container = view.findViewById<LinearLayout>(R.id.menuItemsContainer)
-        fun addMenuRow(iconRes: Int, title: String, statusTag: String? = null, onClick: () -> Unit) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(20), dp(13), dp(20), dp(13))
-                val typed = TypedValue()
-                context.theme.resolveAttribute(android.R.attr.selectableItemBackground, typed, true)
-                setBackgroundResource(typed.resourceId)
-                setOnClickListener {
-                    dialog.dismiss()
-                    onClick()
+        val state = OverflowMenuSheet.State(
+            tab = tab,
+            canGoForward = tab.forwardStack.isNotEmpty(),
+            isBookmarked = !tab.isOnHome && storage.isBookmarked(tab.url),
+            isLoading = isLoading,
+            forceDarkWeb = prefs.forceDarkWeb
+        )
+        OverflowMenuSheet.show(
+            activity = this,
+            state = state,
+            palette = currentPalette(),
+            callbacks = object : OverflowMenuSheet.Callbacks {
+                override fun onForward() = navigateForward()
+                override fun onToggleBookmark() = toggleCurrentBookmark()
+                override fun onShare() = shareCurrentUrl()
+                override fun onPinToHome() {
+                    if (tab.isOnHome || tab.url.isEmpty()) showAddShortcutDialog()
+                    else showAddShortcutDialog(tab.title, tab.url)
+                }
+                override fun onReloadOrStop() {
+                    if (isLoading) stopLoading() else reloadCurrentTab()
+                }
+                override fun onNewTab() = createNewTab(false)
+                override fun onNewPrivateTab() = createNewTab(true)
+                override fun onOpenBookmarks() = showBookmarksSheet()
+                override fun onOpenHistory() = showHistorySheet()
+                override fun onFindInPage() = openFindInPageBar()
+                override fun onToggleDesktopMode() {
+                    tab.desktopMode = !tab.desktopMode
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (tab.desktopMode) "Desktop mode enabled" else "Mobile mode enabled",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    reloadCurrentTab()
+                }
+                override fun onToggleDarkWeb() {
+                    prefs.forceDarkWeb = !prefs.forceDarkWeb
+                    applyPrefsToUiAndEngine()
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (prefs.forceDarkWeb) "Web dark mode enabled" else "Web dark mode off",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                override fun onToggleReaderMode() = toggleReaderMode()
+                override fun onClearBrowsingData() {
+                    PageDialogs.showClearDataConfirm(this@MainActivity) {
+                        storage.clearHistory()
+                        forEachTabEngine { eng ->
+                            eng.clearCookies()
+                            eng.clearStorage()
+                            eng.clearImageCache()
+                        }
+                        TabThumbnailStore.clear()
+                        Toast.makeText(this@MainActivity, "Browsing data cleared", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                override fun onOpenSettings() {
+                    settingsLauncher.launch(Intent(this@MainActivity, SettingsActivity::class.java))
                 }
             }
-            row.addView(ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(16) }
-                setImageResource(iconRes)
-                setColorFilter(pal.primaryText)
-            })
-            row.addView(TextView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                text = title
-                textSize = 14.5f
-                setTextColor(pal.primaryText)
-            })
-            if (statusTag != null) {
-                row.addView(TextView(this).apply {
-                    text = statusTag
-                    textSize = 11.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    val isOn = statusTag == "ON" || statusTag == "Active"
-                    setTextColor(if (isOn) Color.WHITE else pal.secondaryText)
-                    background = createStrokeBox(
-                        if (isOn) Color.parseColor("#D97757") else pal.controlBg,
-                        if (isOn) Color.parseColor("#D97757") else pal.borderColor,
-                        12
-                    )
-                    setPadding(dp(9), dp(3), dp(9), dp(3))
-                })
-            }
-            container.addView(row)
-        }
-
-        addMenuRow(R.drawable.ic_add, "New Tab") { createNewTab(false) }
-        addMenuRow(R.drawable.ic_incognito, "New Private Tab") { createNewTab(true) }
-        addMenuRow(R.drawable.ic_bookmarks, "Bookmarks") { showBookmarksSheet() }
-        addMenuRow(R.drawable.ic_history, "History") { showHistorySheet() }
-        addMenuRow(R.drawable.ic_search, "Find in Page") { openFindInPageBar() }
-        addMenuRow(
-            R.drawable.ic_reader,
-            if (tab.readerModeActive) "Exit Reader View" else "Reader View",
-            if (tab.readerModeActive) "Active" else null
-        ) { toggleReaderMode() }
-        addMenuRow(
-            R.drawable.ic_desktop,
-            "Desktop Site",
-            if (tab.desktopMode) "ON" else "OFF"
-        ) {
-            tab.desktopMode = !tab.desktopMode
-            Toast.makeText(this, if (tab.desktopMode) "Desktop mode enabled" else "Mobile mode enabled", Toast.LENGTH_SHORT).show()
-            reloadCurrentTab()
-        }
-        addMenuRow(
-            R.drawable.ic_dark_mode,
-            "Dark Web Contents",
-            if (prefs.forceDarkWeb) "ON" else "OFF"
-        ) {
-            prefs.forceDarkWeb = !prefs.forceDarkWeb
-            applyPrefsToUiAndEngine()
-            Toast.makeText(this, if (prefs.forceDarkWeb) "Web dark mode enabled" else "Web dark mode off", Toast.LENGTH_SHORT).show()
-        }
-        addMenuRow(
-            R.drawable.ic_shield,
-            "Protection Shield",
-            "${nirvanaView.engine.getBlockedRequestsCount()} blocked"
-        ) { showShieldDialog() }
-        addMenuRow(R.drawable.ic_settings, "Settings") {
-            settingsLauncher.launch(Intent(this, SettingsActivity::class.java))
-        }
-
-        dialog.show()
+        )
     }
 
     private fun toggleCurrentBookmark() {
@@ -1649,236 +1425,51 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showBookmarksSheet() {
-        val pal = currentSheetPalette()
-        val dialog = BottomSheetDialog(this)
-        val view = LayoutInflater.from(this).inflate(R.layout.sheet_list, null)
-        prepareThemedBottomSheet(dialog, view, pal)
-        dialog.setContentView(view)
-
-        val ivHeader = view.findViewById<ImageView>(R.id.ivSheetHeaderIcon)
-        ivHeader.setImageResource(R.drawable.ic_bookmarks)
-        ivHeader.setColorFilter(pal.primaryText)
-        val tvTitle = view.findViewById<TextView>(R.id.tvSheetTitle)
-        tvTitle.setTextColor(pal.primaryText)
-        val btnAddCurrent = view.findViewById<TextView>(R.id.btnSheetActionPrimary)
-        val container = view.findViewById<LinearLayout>(R.id.sheetListContainer)
-
         val tab = currentTab()
-        if (!tab.isOnHome && tab.url.isNotEmpty() && !storage.isBookmarked(tab.url)) {
-            btnAddCurrent.visibility = View.VISIBLE
-            btnAddCurrent.text = "+ Bookmark Page"
-            btnAddCurrent.setTextColor(Color.WHITE)
-            btnAddCurrent.background = createStrokeBox(Color.parseColor("#D97757"), Color.parseColor("#D97757"), 14)
-        }
-
-        fun renderList() {
-            val list = storage.getBookmarks()
-            tvTitle.text = "Bookmarks (${list.size})"
-            container.removeAllViews()
-            if (list.isEmpty()) {
-                container.addView(TextView(this).apply {
-                    text = "No bookmarks saved yet."
-                    setPadding(dp(20), dp(24), dp(20), dp(24))
-                    setTextColor(pal.secondaryText)
-                })
-                return
+        BrowserListsSheet.showBookmarks(
+            activity = this,
+            bookmarks = storage.getBookmarks().toMutableList(),
+            currentTab = tab,
+            palette = currentPalette(),
+            onOpenUrl = { url -> navigateTo(url) },
+            onAddBookmark = {
+                storage.toggleBookmark(tab.title, tab.url)
+                updateTabUiState()
+                Toast.makeText(this, "Bookmark saved", Toast.LENGTH_SHORT).show()
+            },
+            onDeleteBookmark = { item ->
+                val updated = storage.getBookmarks().filterNot { it.url == item.url }
+                storage.saveBookmarks(updated)
+                updateTabUiState()
             }
-            for (item in list) {
-                container.addView(buildLinkRow(
-                    iconRes = R.drawable.ic_star_filled,
-                    iconColor = Color.parseColor("#D97757"),
-                    title = item.title,
-                    subtitle = item.url,
-                    pal = pal,
-                    onClick = {
-                        dialog.dismiss()
-                        navigateTo(item.url)
-                    },
-                    onDelete = {
-                        val updated = storage.getBookmarks().filterNot { it.url == item.url }
-                        storage.saveBookmarks(updated)
-                        updateTabUiState()
-                        renderList()
-                    }
-                ))
-            }
-        }
-
-        btnAddCurrent.setOnClickListener {
-            storage.toggleBookmark(tab.title, tab.url)
-            btnAddCurrent.visibility = View.GONE
-            updateTabUiState()
-            renderList()
-        }
-
-        renderList()
-        dialog.show()
+        )
     }
 
     private fun showHistorySheet() {
-        val pal = currentSheetPalette()
-        val dialog = BottomSheetDialog(this)
-        val view = LayoutInflater.from(this).inflate(R.layout.sheet_list, null)
-        prepareThemedBottomSheet(dialog, view, pal)
-        dialog.setContentView(view)
-
-        val ivHeader = view.findViewById<ImageView>(R.id.ivSheetHeaderIcon)
-        ivHeader.setImageResource(R.drawable.ic_history)
-        ivHeader.setColorFilter(pal.primaryText)
-        val tvTitle = view.findViewById<TextView>(R.id.tvSheetTitle)
-        tvTitle.setTextColor(pal.primaryText)
-        val btnClear = view.findViewById<TextView>(R.id.btnSheetActionSecondary)
-        val container = view.findViewById<LinearLayout>(R.id.sheetListContainer)
-
-        btnClear.visibility = View.VISIBLE
-        btnClear.text = "Clear History"
-        btnClear.setTextColor(pal.primaryText)
-        btnClear.background = createStrokeBox(pal.controlBg, pal.borderColor, 14)
-        btnClear.setOnClickListener {
-            storage.clearHistory()
-            dialog.dismiss()
-            Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show()
-        }
-
-        val list = storage.getHistory()
-        tvTitle.text = "History (${list.size})"
-        if (list.isEmpty()) {
-            btnClear.visibility = View.GONE
-            container.addView(TextView(this).apply {
-                text = "No browsing history yet."
-                setPadding(dp(20), dp(24), dp(20), dp(24))
-                setTextColor(pal.secondaryText)
-            })
-        } else {
-            for (item in list.take(40)) {
-                container.addView(buildLinkRow(
-                    iconRes = R.drawable.ic_history,
-                    iconColor = pal.secondaryText,
-                    title = item.title,
-                    subtitle = item.url,
-                    pal = pal,
-                    onClick = {
-                        dialog.dismiss()
-                        navigateTo(item.url)
-                    },
-                    onDelete = null
-                ))
+        val history = storage.getHistory().take(40).toMutableList()
+        BrowserListsSheet.showHistory(
+            activity = this,
+            history = history,
+            palette = currentPalette(),
+            onOpenUrl = { url -> navigateTo(url) },
+            onClearAll = {
+                storage.clearHistory()
+                Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show()
+            },
+            onDeleteItem = { item ->
+                val updated = storage.getHistory().filterNot { it.url == item.url && it.visitedAt == item.visitedAt }
+                storage.saveHistory(updated)
             }
-        }
-        dialog.show()
-    }
-
-    private fun buildLinkRow(
-        iconRes: Int,
-        iconColor: Int,
-        title: String,
-        subtitle: String,
-        pal: SheetPalette,
-        onClick: () -> Unit,
-        onDelete: (() -> Unit)?
-    ): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(11), dp(10), dp(11))
-            val typed = TypedValue()
-            context.theme.resolveAttribute(android.R.attr.selectableItemBackground, typed, true)
-            setBackgroundResource(typed.resourceId)
-            setOnClickListener { onClick() }
-        }
-        row.addView(ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(12) }
-            setImageResource(iconRes)
-            setColorFilter(iconColor)
-        })
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        col.addView(TextView(this).apply {
-            text = title
-            textSize = 14f
-            maxLines = 1
-            setTextColor(pal.primaryText)
-        })
-        col.addView(TextView(this).apply {
-            text = subtitle
-            textSize = 11.5f
-            maxLines = 1
-            setTextColor(pal.secondaryText)
-        })
-        row.addView(col)
-        if (onDelete != null) {
-            row.addView(ImageButton(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
-                setImageResource(R.drawable.ic_trash)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                val typed = TypedValue()
-                context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, typed, true)
-                setBackgroundResource(typed.resourceId)
-                setOnClickListener { onDelete() }
-            })
-        }
-        return row
+        )
     }
 
     private fun showSearchEngineSheet() {
-        val pal = currentSheetPalette()
-        val dialog = BottomSheetDialog(this)
-        val view = LayoutInflater.from(this).inflate(R.layout.sheet_list, null)
-        prepareThemedBottomSheet(dialog, view, pal)
-        dialog.setContentView(view)
-
-        val ivHeader = view.findViewById<ImageView>(R.id.ivSheetHeaderIcon)
-        ivHeader.setImageResource(R.drawable.ic_search)
-        ivHeader.setColorFilter(pal.primaryText)
-        val tvTitle = view.findViewById<TextView>(R.id.tvSheetTitle)
-        tvTitle.text = "Search Engine"
-        tvTitle.setTextColor(pal.primaryText)
-        val container = view.findViewById<LinearLayout>(R.id.sheetListContainer)
-        val active = prefs.searchEngine
-
-        for (engine in SearchEngine.values()) {
-            val isSel = engine == active
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(18), dp(13), dp(18), dp(13))
-                if (isSel) setBackgroundColor(pal.activeRowBg)
-                setOnClickListener {
-                    selectSearchEngine(engine)
-                    dialog.dismiss()
-                }
-            }
-            val badge = TextView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(14) }
-                gravity = Gravity.CENTER
-                text = engine.shortCode
-                textSize = 11.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.WHITE)
-                background = createCircleBadgeDrawable(
-                    if (isSel) Color.parseColor("#D97757") else pal.secondaryText
-                )
-            }
-            val label = TextView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                text = engine.displayName
-                textSize = 14.5f
-                typeface = if (isSel) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                setTextColor(pal.primaryText)
-            }
-            row.addView(badge)
-            row.addView(label)
-            if (isSel) {
-                row.addView(ImageView(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
-                    setImageResource(R.drawable.ic_check)
-                })
-            }
-            container.addView(row)
-        }
-        dialog.show()
+        BrowserListsSheet.showSearchEngines(
+            activity = this,
+            selected = prefs.searchEngine,
+            palette = currentPalette(),
+            onSelect = { engine -> selectSearchEngine(engine) }
+        )
     }
 
     private fun openFindInPageBar() {
@@ -1949,54 +1540,31 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSiteSecurityDialog() {
         val tab = currentTab()
-        val host = Uri.parse(tab.url).host ?: tab.url
-        val isHttps = tab.url.startsWith("https://")
-        val metrics = nirvanaView.engine.getFrameMetrics()
-        val msg = StringBuilder()
-        msg.append(if (isHttps) "Connection: Encrypted (HTTPS / TLS)\n" else "Connection: Unencrypted (HTTP)\n")
-        msg.append("Host: $host\n")
-        msg.append("Viewport: ${if (tab.desktopMode) "Desktop" else "Mobile"} | JS: ${if (prefs.jsEnabled) "ON" else "OFF"}\n\n")
-        msg.append("Engine Frame Telemetry:\n")
-        msg.append("Parse: ${"%.1f".format(metrics.parseMs)} ms | Style: ${"%.1f".format(metrics.styleMs)} ms\n")
-        msg.append("Layout: ${"%.1f".format(metrics.layoutMs)} ms | Raster: ${"%.1f".format(metrics.rasterMs)} ms")
-
-        AlertDialog.Builder(this)
-            .setTitle(tab.title.ifBlank { host })
-            .setMessage(msg.toString())
-            .setPositiveButton("Copy URL") { _, _ ->
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("URL", tab.url))
-                Toast.makeText(this, "URL copied", Toast.LENGTH_SHORT).show()
-            }
-            .setNeutralButton("Protection") { _, _ -> showShieldDialog() }
-            .setNegativeButton("Close", null)
-            .show()
+        val metrics = if (!tab.isOnHome) nirvanaView.engine.getFrameMetrics() else null
+        PageDialogs.showSiteSecurity(
+            activity = this,
+            tab = tab,
+            jsEnabled = prefs.jsEnabled,
+            metrics = metrics,
+            onOpenShield = { showShieldDialog() }
+        )
     }
 
     private fun showShieldDialog() {
-        val blockedCount = nirvanaView.engine.getBlockedRequestsCount()
-        val isEnabled = nirvanaView.engine.isAdBlockEnabled()
-        val statusText = if (isEnabled) "Active (Network + Cosmetic Blocker)" else "Paused"
-
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.shield_title))
-            .setMessage(
-                "Trackers & Ads Blocked: $blockedCount\n" +
-                    "Status: $statusText\n\n" +
-                    "Nirvana intercepts ad networks, analytics beacons, and cosmetic banners directly inside the pure-Rust HTTP stack."
-            )
-            .setPositiveButton(if (isEnabled) "Pause Shield" else "Enable Shield") { _, _ ->
-                val next = !isEnabled
+        PageDialogs.showShieldStatus(
+            activity = this,
+            adBlockEnabled = nirvanaView.engine.isAdBlockEnabled(),
+            blockedCount = nirvanaView.engine.getBlockedRequestsCount(),
+            onToggleAdBlock = { next ->
                 prefs.adBlockEnabled = next
                 nirvanaView.engine.setAdBlockEnabled(next)
                 updateShieldBadge()
-            }
-            .setNeutralButton("Reset Counter") { _, _ ->
+            },
+            onResetCount = {
                 nirvanaView.engine.resetBlockedCount()
                 updateShieldBadge()
             }
-            .setNegativeButton("Close", null)
-            .show()
+        )
     }
 
     private fun buildErrorPageHtml(url: String, errorMsg: String): String {
@@ -2006,53 +1574,17 @@ class MainActivity : AppCompatActivity() {
             <!DOCTYPE html>
             <html>
             <head><title>Unable to load page</title></head>
-            <body style="background-color:#FAF9F5; padding:24px; color:#191918;">
-                <h2 style="color:#B83A3A; font-size:21px; margin-bottom:8px;">Unable to load page</h2>
-                <p style="color:#6B6860; font-size:14px;">$safeUrl</p>
-                <div style="background-color:#FFFFFF; border:1px solid #E5E0D5; padding:14px; border-radius:12px; margin-top:14px;">
+            <body style="background-color:#FFFFFF; padding:24px; color:#0F172A;">
+                <h2 style="color:#DC2626; font-size:21px; margin-bottom:8px;">Unable to load page</h2>
+                <p style="color:#64748B; font-size:14px;">$safeUrl</p>
+                <div style="background-color:#FFFFFF; border:1px solid #E2E8F0; padding:14px; border-radius:12px; margin-top:14px;">
                     <b>Detail:</b> $safeErr
                 </div>
-                <p style="margin-top:16px;"><a href="$safeUrl" style="color:#D97757; font-weight:bold;">Try loading again</a></p>
+                <p style="margin-top:16px;"><a href="$safeUrl" style="color:#2563EB; font-weight:bold;">Try loading again</a></p>
             </body>
             </html>
         """.trimIndent()
     }
-
-    private fun createCircleBadgeDrawable(color: Int): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(color)
-        }
-    }
-
-    private fun createStrokeBox(fillColor: Int, strokeColor: Int, radiusDp: Int): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = (radiusDp * resources.displayMetrics.density)
-            setColor(fillColor)
-            setStroke(dp(1), strokeColor)
-        }
-    }
-
-    private fun createTopRoundedBox(fillColor: Int, radiusDp: Int): GradientDrawable {
-        val r = radiusDp * resources.displayMetrics.density
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-            setColor(fillColor)
-        }
-    }
-
-    private fun createOutlineStrokeBox(strokeColor: Int, radiusDp: Int): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = (radiusDp * resources.displayMetrics.density)
-            setColor(Color.TRANSPARENT)
-            setStroke((1.6f * resources.displayMetrics.density).toInt().coerceAtLeast(1), strokeColor)
-        }
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun handleIncomingIntent(intent: Intent) {
         if (intent.action == Intent.ACTION_VIEW) {

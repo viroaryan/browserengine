@@ -18,7 +18,7 @@ fn test_engine_navigate_and_render_embedded_data_uri_image() {
 
     // 3. Construct HTML document embedding the image with explicit 100x100 dimensions
     let html = format!(
-        r#"<html><head><style>html, body {{ margin: 0; padding: 0; width: 400px; height: 300px; background-color: black; }} img {{ display: block; width: 100px; height: 100px; }}</style></head><body><img src="{}"></body></html>"#,
+        r#"<html><head><meta name="viewport" content="width=device-width"><style>html, body {{ margin: 0; padding: 0; width: 400px; height: 300px; background-color: black; }} img {{ display: block; width: 100px; height: 100px; }}</style></head><body><img src="{}"></body></html>"#,
         img_src
     );
 
@@ -54,7 +54,7 @@ fn test_engine_navigate_broken_image_renders_placeholder_gracefully() {
     let mut engine = NirvanaEngine::new(400, 300);
 
     // Broken image with missing file
-    let html = r#"<html><head><style>body { margin: 0; padding: 0; background-color: white; } img { display: block; width: 80px; height: 80px; }</style></head><body><img src="file:///nonexistent/missing.png" alt="Missing"></body></html>"#;
+    let html = r#"<html><head><meta name="viewport" content="width=device-width"><style>body { margin: 0; padding: 0; background-color: white; } img { display: block; width: 80px; height: 80px; }</style></head><body><img src="file:///nonexistent/missing.png" alt="Missing"></body></html>"#;
     let doc_url = format!("data:text/html,{}", html);
     let res = engine.navigate(&doc_url);
     assert!(res.is_ok(), "Navigation should not fail on broken image");

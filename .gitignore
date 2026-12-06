@@ -29,3 +29,16 @@ android/app/src/main/jniLibs/
 /*.png
 *.log
 
+
+probes/
+test-run*.txt
+clippy.txt
+
+stress-run*.txt
+
+
+# Visual fidelity harness output (screenshots, reports, reference browser profile)
+harness/out/
+
+# Upstream html5lib-tests checkout used by the parser conformance runner
+crates/nirvana_html/tests/html5lib-tests/

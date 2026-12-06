@@ -87,6 +87,18 @@ impl Origin {
         }
     }
 
+    /// Returns the key under which origin-scoped state (Web Storage) is partitioned.
+    ///
+    /// Opaque origins all map to the single `"null"` key: they can never be same-origin
+    /// with each other, and a stable key keeps `data:`/`about:blank` documents from
+    /// silently losing the storage written moments earlier in the same document.
+    pub fn storage_key(&self) -> String {
+        match self {
+            Origin::Tuple { .. } => self.as_string(),
+            Origin::Opaque(_) => "null".to_string(),
+        }
+    }
+
     /// Serializes the origin as a string (e.g. `https://example.com` or `https://example.com:8443`).
     pub fn as_string(&self) -> String {
         match self {
@@ -120,6 +132,7 @@ pub enum CspDirective {
     ScriptSrc,
     StyleSrc,
     ImgSrc,
+    FontSrc,
     ConnectSrc,
 }
 
@@ -143,6 +156,7 @@ impl CspPolicy {
                 "script-src" => CspDirective::ScriptSrc,
                 "style-src" => CspDirective::StyleSrc,
                 "img-src" => CspDirective::ImgSrc,
+                "font-src" => CspDirective::FontSrc,
                 "connect-src" => CspDirective::ConnectSrc,
                 _ => continue,
             };
@@ -186,6 +200,67 @@ impl CspPolicy {
                 && let Some(allowed_host) = allowed_url.host()
                 && sub_host.eq_ignore_ascii_case(allowed_host)
                 && sub_scheme.eq_ignore_ascii_case(allowed_url.scheme())
+            {
+                return true;
+            }
+            // Handle CSP host-sources without scheme (e.g. "thumb.wikimedia.org") and wildcard
+            // subdomains (e.g. "*.wikimedia.org" or "https://*.wikimedia.org").
+            let (req_scheme, host_part) = if let Some((sch, rest)) = src.split_once("://") {
+                (Some(sch), rest)
+            } else {
+                (None, src)
+            };
+            let scheme_ok = match req_scheme {
+                Some(sch) => sub_scheme.eq_ignore_ascii_case(sch),
+                None => sub_scheme.eq_ignore_ascii_case("https") || sub_scheme.eq_ignore_ascii_case("http"),
+            };
+            if scheme_ok && !host_part.is_empty() && !host_part.starts_with('\'') {
+                let host_no_path = host_part.split('/').next().unwrap_or(host_part);
+                let host_only = host_no_path.split(':').next().unwrap_or(host_no_path);
+                if let Some(suffix) = host_only.strip_prefix("*.") {
+                    let sub_low = sub_host.to_ascii_lowercase();
+                    let suf_low = suffix.to_ascii_lowercase();
+                    if sub_low == suf_low || sub_low.ends_with(&format!(".{suf_low}")) {
+                        return true;
+                    }
+                } else if sub_host.eq_ignore_ascii_case(host_only) {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Returns whether a directive (or a `default-src` fallback) is present.
+    pub fn has_directive(&self, directive: CspDirective) -> bool {
+        self.directives.contains_key(&directive)
+            || self.directives.contains_key(&CspDirective::DefaultSrc)
+    }
+
+    /// Returns whether an inline block is permitted for `directive`.
+    ///
+    /// Inline code is allowed only when the governing source list contains
+    /// `'unsafe-inline'` (or `*`), or when the element carries a nonce listed as
+    /// `'nonce-<value>'`. Hashes are not evaluated (we do not hash block bodies).
+    pub fn allows_inline(&self, directive: CspDirective, nonce: Option<&str>) -> bool {
+        let sources = self
+            .directives
+            .get(&directive)
+            .or_else(|| self.directives.get(&CspDirective::DefaultSrc));
+
+        let Some(sources) = sources else {
+            return true;
+        };
+
+        for source in sources {
+            let src = source.trim();
+            if src == "*" || src == "'unsafe-inline'" || src == "'strict-dynamic'" {
+                return true;
+            }
+            if let Some(expected) = src.strip_prefix("'nonce-").and_then(|s| s.strip_suffix('\''))
+                && let Some(actual) = nonce
+                && actual == expected
             {
                 return true;
             }

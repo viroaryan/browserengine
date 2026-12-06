@@ -10,6 +10,7 @@ pub enum DimensionUnit {
     Vw,
     Vh,
     Percent,
+    Fr,
 }
 
 /// Token produced by the CSS tokenizer.
@@ -34,9 +35,11 @@ pub enum Token {
     OpenBracket,
     CloseBracket,
     Greater,
+    Less,
     Plus,
     Tilde,
     Bang,
+    Ampersand,
     Equals,
     Slash,
     Includes,

@@ -27,8 +27,13 @@ class NirvanaView @JvmOverloads constructor(
         fun onLinkClick(url: String)
     }
 
+    companion object {
+        private const val RENDER_SCALE = 0.75f
+    }
+
     private val engineLock = Any()
     private var _engine: NirvanaEngine? = null
+    private var activeTabId: Long = 0L
     @Volatile
     private var hasLoadedContent: Boolean = false
 
@@ -38,41 +43,216 @@ class NirvanaView @JvmOverloads constructor(
             field = value.coerceIn(0.5f, 2.5f)
             synchronized(engineLock) {
                 val eng = _engine ?: return
-                eng.setScale(resources.displayMetrics.density * field)
+                eng.setScale(resources.displayMetrics.density * field * RENDER_SCALE)
                 drawFrameLocked(eng)
             }
         }
 
-    /** Exposes the active or initialized NirvanaEngine instance. */
+    /** Exposes the engine handle of the active tab, creating the session tab on demand. */
     val engine: NirvanaEngine
-        get() = synchronized(engineLock) {
-            _engine ?: NirvanaEngine(width.coerceAtLeast(1080), height.coerceAtLeast(1920)).also {
-                it.setScale(resources.displayMetrics.density * userZoomFactor)
-                _engine = it
-            }
+        get() = synchronized(engineLock) { ensureEngineLocked() }
+
+    /** Tab id currently blitted into this surface (`0` before the first tab). */
+    val activeTab: Long
+        get() = synchronized(engineLock) { activeTabId }
+
+    private fun viewportWidth(): Int = (width.coerceAtLeast(1080) * RENDER_SCALE).toInt().coerceAtLeast(1)
+
+    private fun viewportHeight(): Int = (height.coerceAtLeast(1920) * RENDER_SCALE).toInt().coerceAtLeast(1)
+
+    private fun currentScale(): Float = resources.displayMetrics.density * userZoomFactor * RENDER_SCALE
+
+    private fun ensureEngineLocked(): NirvanaEngine {
+        val existing = _engine
+        if (existing != null && !existing.isClosed && activeTabId != 0L &&
+            existing.tabId == activeTabId
+        ) {
+            return existing
         }
+        existing?.close()
+        if (activeTabId == 0L) {
+            activeTabId = nativeTabCreate(viewportWidth(), viewportHeight(), false)
+        }
+        val fresh = NirvanaEngine.attachToTab(activeTabId)
+        fresh.setScale(currentScale())
+        _engine = fresh
+        return fresh
+    }
+
+    private fun attachTabLocked(tabId: Long) {
+        _engine?.close()
+        _engine = null
+        activeTabId = tabId
+        if (tabId != 0L) {
+            val fresh = NirvanaEngine.attachToTab(tabId)
+            fresh.setScale(currentScale())
+            _engine = fresh
+        }
+    }
+
+    /**
+     * Creates a tab with its own native engine and selects it.
+     * Returns the new tab id, which is also the engine handle for every JNI call.
+     */
+    fun createTab(isPrivate: Boolean): Long = synchronized(engineLock) {
+        val id = nativeTabCreate(viewportWidth(), viewportHeight(), isPrivate)
+        attachTabLocked(id)
+        nativeTabSelect(id)
+        _engine?.let { eng ->
+            eng.render()
+            drawFrameLocked(eng)
+        }
+        id
+    }
+
+    /** Returns the active tab id, creating a normal tab when the session is still empty. */
+    fun ensureSessionTab(): Long = synchronized(engineLock) {
+        if (activeTabId == 0L) createTab(false) else activeTabId
+    }
+
+    /**
+     * Switches the surface to an existing tab without reloading it and releases the
+     * framebuffers of the other tabs. Returns true when the tab must be restored first.
+     */
+    fun selectTab(tabId: Long): Boolean = synchronized(engineLock) {
+        if (tabId == 0L) return false
+        attachTabLocked(tabId)
+        nativeTabSelect(tabId)
+    }
+
+    /** Rebuilds an evicted tab's engine. Returns true when the tab still needs a reload. */
+    fun restoreTab(tabId: Long): Boolean = synchronized(engineLock) { nativeTabRestore(tabId) }
+
+    /**
+     * Attaches a temporary handle to a tab without selecting or painting it.
+     * Close the handle when done; the tab itself stays alive.
+     */
+    fun engineForTab(tabId: Long): NirvanaEngine = NirvanaEngine.attachToTab(tabId)
+
+    /** Closes a tab and returns the new active tab id (`0` when none is left). */
+    fun closeTab(tabId: Long): Long = synchronized(engineLock) {
+        val newActive = nativeTabClose(tabId)
+        if (activeTabId == tabId) attachTabLocked(newActive)
+        newActive
+    }
+
+    /** Closes every tab and drops the surface handle. */
+    fun closeAllTabs() = synchronized(engineLock) {
+        nativeTabCloseAll()
+        _engine?.close()
+        _engine = null
+        activeTabId = 0L
+    }
+
+    /** Number of open native tabs. */
+    fun tabCount(): Int = synchronized(engineLock) { nativeTabCount() }
+
+    /** Serialized session manifest, `{"active":id,"tabs":[...]}`. */
+    fun tabListJson(): String? = nativeTabList()
+
+    /** Marks a tab private. Returns true when it has to be re-navigated. */
+    fun setTabPrivate(tabId: Long, isPrivate: Boolean): Boolean =
+        nativeTabSetPrivate(tabId, isPrivate)
+
+    /** Clears cookies, storage, and cached images of a single tab. */
+    fun clearTabData(tabId: Long) = nativeTabClearData(tabId)
 
     private var pixelBitmap: Bitmap? = null
     private var directPixelBuffer: ByteBuffer? = null
+    private val bitmapPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
     private var currentHtml: String = "<html><body><h1>Nirvana Browser</h1></body></html>"
     private var currentCss: String = ""
 
     var onLinkClickListener: ((String) -> Unit)? = null
+    /** Called on user touch scrolls (`dy > 0` when scrolling down the page). */
+    var onScrollDeltaListener: ((dyPx: Float) -> Unit)? = null
     private val networkExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val renderExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "NirvanaRender").apply { priority = Thread.MAX_PRIORITY - 1 }
+    }
     private var activeNavigationFuture: java.util.concurrent.Future<*>? = null
+    @Volatile
+    private var surfaceReady: Boolean = false
+    private val scrollRenderQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val scrollTargetLock = Any()
+    private var pendingScrollDeltaX: Float = 0f
+    private var pendingScrollDeltaY: Float = 0f
+    private var hasPendingAbsScroll: Boolean = false
+    private var pendingAbsScrollX: Float = 0f
+    private var pendingAbsScrollY: Float = 0f
+    @Volatile
+    private var cachedScrollX: Float = 0f
+    @Volatile
+    private var cachedScrollY: Float = 0f
+    @Volatile
+    private var cachedMaxScrollY: Float = 0f
 
     private val scroller: OverScroller = OverScroller(context)
     private val gestureDetector: GestureDetector
 
+    private fun viewToLogicalScale(): Float = (resources.displayMetrics.density * userZoomFactor).coerceAtLeast(1f)
+
+    private fun scheduleScrollRender() {
+        if (!scrollRenderQueued.compareAndSet(false, true)) return
+        renderExecutor.submit {
+            while (true) {
+                var absMode: Boolean
+                var tx: Float
+                var ty: Float
+                synchronized(scrollTargetLock) {
+                    absMode = hasPendingAbsScroll
+                    if (absMode) {
+                        tx = pendingAbsScrollX
+                        ty = pendingAbsScrollY
+                        hasPendingAbsScroll = false
+                        pendingScrollDeltaX = 0f
+                        pendingScrollDeltaY = 0f
+                    } else {
+                        tx = pendingScrollDeltaX
+                        ty = pendingScrollDeltaY
+                        pendingScrollDeltaX = 0f
+                        pendingScrollDeltaY = 0f
+                    }
+                }
+                if (absMode || kotlin.math.abs(tx) > 0.01f || kotlin.math.abs(ty) > 0.01f) {
+                    synchronized(engineLock) {
+                        val eng = _engine
+                        if (eng != null && surfaceReady) {
+                            if (absMode) {
+                                eng.scrollTo(tx, ty)
+                            } else {
+                                eng.scrollBy(tx, ty)
+                            }
+                            cachedScrollX = eng.scrollX
+                            cachedScrollY = eng.scrollY
+                            cachedMaxScrollY = eng.maxScrollY
+                            drawFrameLocked(eng)
+                        }
+                    }
+                }
+                val more = synchronized(scrollTargetLock) {
+                    if (hasPendingAbsScroll || kotlin.math.abs(pendingScrollDeltaX) > 0.01f || kotlin.math.abs(pendingScrollDeltaY) > 0.01f) {
+                        true
+                    } else {
+                        scrollRenderQueued.set(false)
+                        false
+                    }
+                }
+                if (!more) break
+            }
+        }
+    }
+
     private val flingRunnable = object : Runnable {
         override fun run() {
             if (scroller.computeScrollOffset()) {
-                synchronized(engineLock) {
-                    val eng = _engine ?: return
-                    val s = eng.scale.coerceAtLeast(1f)
-                    eng.scrollTo(scroller.currX / s, scroller.currY / s)
-                    drawFrameLocked(eng)
+                val s = viewToLogicalScale()
+                synchronized(scrollTargetLock) {
+                    hasPendingAbsScroll = true
+                    pendingAbsScrollX = scroller.currX / s
+                    pendingAbsScrollY = scroller.currY / s
                 }
+                scheduleScrollRender()
                 postOnAnimation(this)
             }
         }
@@ -98,12 +278,17 @@ class NirvanaView @JvmOverloads constructor(
                 distanceX: Float,
                 distanceY: Float
             ): Boolean {
-                synchronized(engineLock) {
-                    val eng = _engine ?: return false
-                    val s = eng.scale.coerceAtLeast(1f)
-                    eng.scrollBy(distanceX / s, distanceY / s)
-                    drawFrameLocked(eng)
+                val s = viewToLogicalScale()
+                val dx = distanceX / s
+                val dy = distanceY / s
+                if (kotlin.math.abs(dx) < 0.25f && kotlin.math.abs(dy) < 0.25f) return true
+                synchronized(scrollTargetLock) {
+                    hasPendingAbsScroll = false
+                    pendingScrollDeltaX += dx
+                    pendingScrollDeltaY += dy
                 }
+                onScrollDeltaListener?.invoke(distanceY)
+                scheduleScrollRender()
                 return true
             }
 
@@ -113,11 +298,10 @@ class NirvanaView @JvmOverloads constructor(
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
-                val (startX, startY, maxY) = synchronized(engineLock) {
-                    val eng = _engine ?: return false
-                    val s = eng.scale.coerceAtLeast(1f)
-                    Triple((eng.scrollX * s).toInt(), (eng.scrollY * s).toInt(), (eng.maxScrollY * s).toInt())
-                }
+                val s = viewToLogicalScale()
+                val startX = (cachedScrollX * s).toInt()
+                val startY = (cachedScrollY * s).toInt()
+                val maxY = (cachedMaxScrollY * s).toInt()
 
                 scroller.abortAnimation()
                 scroller.fling(
@@ -134,9 +318,9 @@ class NirvanaView @JvmOverloads constructor(
                 val wasFocused = synchronized(engineLock) { _engine?.isInputFocused == true }
                 val (hit, isInputFocused, baseHref) = synchronized(engineLock) {
                     val eng = _engine ?: return false
-                    val target = eng.handleClick(e.x, e.y)
+                    val target = eng.handleClick(e.x * RENDER_SCALE, e.y * RENDER_SCALE)
                     val focused = eng.isInputFocused
-                    if (wasFocused || focused) {
+                    if (target != null || wasFocused || focused) {
                         drawFrameLocked(eng)
                     }
                     Triple(target, focused, eng.currentUrl)
@@ -277,10 +461,8 @@ class NirvanaView @JvmOverloads constructor(
         hasLoadedContent = true
         post {
             synchronized(engineLock) {
-                val eng = _engine ?: NirvanaEngine(width.coerceAtLeast(1080), height.coerceAtLeast(1920)).also {
-                    _engine = it
-                }
-                eng.setScale(resources.displayMetrics.density * userZoomFactor)
+                val eng = ensureEngineLocked()
+                eng.setScale(currentScale())
                 eng.loadHtml(html, css)
                 eng.render()
                 drawFrameLocked(eng)
@@ -290,41 +472,31 @@ class NirvanaView @JvmOverloads constructor(
 
     fun loadUrl(url: String) {
         hasLoadedContent = true
-        val snapPtr = synchronized(engineLock) {
-            val eng = _engine ?: NirvanaEngine(width.coerceAtLeast(1080), height.coerceAtLeast(1920)).also {
-                it.setScale(resources.displayMetrics.density * userZoomFactor)
-                _engine = it
-                allocateBuffers(it.width, it.height)
-            }
-            eng.beginNavPrefetch(url)
+        val tabEngine = synchronized(engineLock) {
+            val eng = ensureEngineLocked()
+            allocateBuffers(eng.width, eng.height)
+            eng
         }
+        val snapPtr = tabEngine.beginNavPrefetch(url)
         if (snapPtr == 0L) return
 
         activeNavigationFuture?.cancel(true)
-        val helperEngine = synchronized(engineLock) { _engine } ?: return
         activeNavigationFuture = networkExecutor.submit {
             val resPtr = try {
-                helperEngine.executeNavPrefetch(snapPtr, url)
+                tabEngine.executeNavPrefetch(snapPtr, url)
             } catch (e: Exception) {
                 android.util.Log.e("NirvanaView", "Navigation exception for $url", e)
                 0L
             }
             if (resPtr == 0L) return@submit
 
-            val shouldApply = !Thread.currentThread().isInterrupted
-            val committed = synchronized(engineLock) {
-                val eng = _engine
-                if (eng == null) {
-                    helperEngine.commitNavResult(resPtr, false)
-                    false
-                } else {
-                    eng.commitNavResult(resPtr, shouldApply)
-                }
-            }
+            val committed = tabEngine.commitNavResult(resPtr, true)
             if (committed) {
                 post {
+                    // Only blit when the loaded tab is still the visible one.
                     synchronized(engineLock) {
                         val currentEng = _engine ?: return@post
+                        if (currentEng.tabId != tabEngine.tabId) return@post
                         drawFrameLocked(currentEng)
                     }
                 }
@@ -340,19 +512,17 @@ class NirvanaView @JvmOverloads constructor(
     override fun surfaceCreated(holder: SurfaceHolder) {}
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        val w = width.coerceAtLeast(1)
-        val h = height.coerceAtLeast(1)
+        val w = (width.coerceAtLeast(1) * RENDER_SCALE).toInt().coerceAtLeast(1)
+        val h = (height.coerceAtLeast(1) * RENDER_SCALE).toInt().coerceAtLeast(1)
 
         synchronized(engineLock) {
-            val eng = _engine ?: NirvanaEngine(w, h).also {
-                _engine = it
-            }
+            val eng = ensureEngineLocked()
 
             if (eng.width != w || eng.height != h) {
                 eng.resize(w, h)
             }
 
-            eng.setScale(resources.displayMetrics.density * userZoomFactor)
+            eng.setScale(currentScale())
 
             if (!hasLoadedContent && eng.currentUrl.isNullOrEmpty()) {
                 eng.loadHtml(currentHtml, currentCss)
@@ -360,6 +530,7 @@ class NirvanaView @JvmOverloads constructor(
             }
             eng.render()
 
+            surfaceReady = true
             allocateBuffers(w, h)
             drawFrameLocked(eng)
         }
@@ -372,6 +543,7 @@ class NirvanaView @JvmOverloads constructor(
         activeNavigationFuture = null
 
         synchronized(engineLock) {
+            surfaceReady = false
             pixelBitmap?.recycle()
             pixelBitmap = null
             directPixelBuffer = null
@@ -379,17 +551,21 @@ class NirvanaView @JvmOverloads constructor(
     }
 
     /**
-     * Releases the underlying native Rust engine instance when the hosting Activity exits.
+     * Releases the surface handle and closes every native tab owned by this view.
      */
     fun destroyEngine() {
         removeCallbacks(flingRunnable)
         scroller.abortAnimation()
         activeNavigationFuture?.cancel(true)
         activeNavigationFuture = null
+        renderExecutor.shutdownNow()
 
         synchronized(engineLock) {
+            surfaceReady = false
+            nativeTabCloseAll()
             _engine?.close()
             _engine = null
+            activeTabId = 0L
             pixelBitmap?.recycle()
             pixelBitmap = null
             directPixelBuffer = null
@@ -408,6 +584,10 @@ class NirvanaView @JvmOverloads constructor(
         val w = eng.width
         val h = eng.height
         if (w <= 0 || h <= 0) return
+
+        cachedScrollX = eng.scrollX
+        cachedScrollY = eng.scrollY
+        cachedMaxScrollY = eng.maxScrollY
 
         allocateBuffers(w, h)
         val bmp = pixelBitmap ?: return
@@ -428,7 +608,7 @@ class NirvanaView @JvmOverloads constructor(
                 canvas.drawColor(android.graphics.Color.WHITE)
                 val srcRect = Rect(0, 0, w, h)
                 val dstRect = Rect(0, 0, width.coerceAtLeast(1), height.coerceAtLeast(1))
-                canvas.drawBitmap(bmp, srcRect, dstRect, null)
+                canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
             }
         } catch (e: Exception) {
             android.util.Log.e("NirvanaView", "Exception drawing to canvas", e)
@@ -436,6 +616,23 @@ class NirvanaView @JvmOverloads constructor(
             if (canvas != null) {
                 holder.unlockCanvasAndPost(canvas)
             }
+        }
+    }
+
+    /**
+     * Captures a compact scaled snapshot of the current rendered framebuffer for the
+     * visual tab switcher grid. Returns null if no frame has been painted yet.
+     */
+    fun captureThumbnail(maxWidth: Int = 360): Bitmap? = synchronized(engineLock) {
+        val bmp = pixelBitmap ?: return null
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
+        val targetW = maxWidth.coerceIn(64, bmp.width)
+        val aspect = bmp.height.toFloat() / bmp.width.toFloat()
+        val targetH = (targetW * aspect).toInt().coerceIn(64, 520)
+        return try {
+            Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+        } catch (_: OutOfMemoryError) {
+            null
         }
     }
 }

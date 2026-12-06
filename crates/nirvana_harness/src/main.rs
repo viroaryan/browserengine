@@ -1,0 +1,504 @@
+//! Nirvana visual fidelity harness.
+//!
+//! For every site in a list it renders the page with Nirvana and with a reference
+//! browser (headless Chrome/Edge, used only as a test oracle), compares the two
+//! screenshots and writes a report ranked worst-first, plus a history line so every
+//! engine change can be measured.
+//!
+//! ```text
+//! nirvana-harness run [--sites harness/sites.txt] [--out harness/out] [--width 412]
+//!                     [--height 915] [--label NAME] [--only SUBSTR] [--timeout 60]
+//!                     [--reuse-reference] [--reference PATH]
+//! nirvana-harness shot <url-or-file> <out.png> <width> <height>
+//! ```
+#![forbid(unsafe_code)]
+
+mod cdp;
+mod compare;
+mod png;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use compare::{Image, compare};
+
+const MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args.first().map(String::as_str) {
+        Some("shot") => cmd_shot(&args[1..]),
+        Some("run") => cmd_run(&args[1..]),
+        _ => {
+            eprintln!(
+                "usage:\n  nirvana-harness run [--sites FILE] [--out DIR] [--width W] [--height H] \
+                 [--label NAME] [--only SUBSTR] [--timeout SECS] [--reuse-reference] [--reference PATH]\n  \
+                 nirvana-harness shot <url-or-file> <out.png> <width> <height>"
+            );
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+// -------------------------------------------------------------------------------------
+// shot: render one page with Nirvana (run as a child process for crash/hang isolation)
+// -------------------------------------------------------------------------------------
+
+fn cmd_shot(args: &[String]) -> i32 {
+    if args.len() < 4 {
+        eprintln!("shot needs <url-or-file> <out.png> <width> <height>");
+        return 2;
+    }
+    let target = &args[0];
+    let out = PathBuf::from(&args[1]);
+    let width: u32 = args[2].parse().unwrap_or(412);
+    let height: u32 = args[3].parse().unwrap_or(915);
+
+    let start = Instant::now();
+    let mut engine = nirvana_engine::engine::NirvanaEngine::new(width, height);
+    engine.set_scale_factor(1.0);
+    let local = Path::new(target);
+    let result = if local.is_file() {
+        match fs::read_to_string(local) {
+            Ok(html) => {
+                engine.load_html(&html, None);
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    } else {
+        engine.navigate(target)
+    };
+    if let Err(e) = result {
+        println!("ERROR {}", e.replace('\n', " "));
+        return 1;
+    }
+    engine.render();
+    let (w, h) = engine.dimensions();
+    let png = png::encode_rgba(w, h, engine.pixels());
+    if let Err(e) = fs::write(&out, png) {
+        println!("ERROR writing {}: {e}", out.display());
+        return 1;
+    }
+    let m = engine.frame_metrics();
+    println!(
+        "OK total_ms={:.0} parse_ms={:.1} nodes={} http={}",
+        start.elapsed().as_secs_f64() * 1000.0,
+        m.parse_time_ms,
+        engine.dom().map(|d| d.node_count()).unwrap_or(0),
+        engine.last_http_status()
+    );
+    0
+}
+
+// -------------------------------------------------------------------------------------
+// run: the full comparison loop
+// -------------------------------------------------------------------------------------
+
+struct Options {
+    sites: PathBuf,
+    out: PathBuf,
+    width: u32,
+    height: u32,
+    label: String,
+    only: Option<String>,
+    timeout: Duration,
+    reuse_reference: bool,
+    reference: Option<PathBuf>,
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut o = Options {
+        sites: PathBuf::from("harness/sites.txt"),
+        out: PathBuf::from("harness/out"),
+        width: 412,
+        height: 915,
+        label: String::from("run"),
+        only: None,
+        timeout: Duration::from_secs(60),
+        reuse_reference: false,
+        reference: None,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--sites" => o.sites = PathBuf::from(val()?),
+            "--out" => o.out = PathBuf::from(val()?),
+            "--width" => o.width = val()?.parse().map_err(|_| "bad --width")?,
+            "--height" => o.height = val()?.parse().map_err(|_| "bad --height")?,
+            "--label" => o.label = val()?,
+            "--only" => o.only = Some(val()?),
+            "--timeout" => {
+                o.timeout = Duration::from_secs(val()?.parse().map_err(|_| "bad --timeout")?)
+            }
+            "--reuse-reference" => o.reuse_reference = true,
+            "--reference" => o.reference = Some(PathBuf::from(val()?)),
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(o)
+}
+
+fn find_reference_browser(explicit: Option<&PathBuf>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return Some(p.clone());
+    }
+    if let Ok(p) = std::env::var("NIRVANA_REFERENCE_BROWSER") {
+        return Some(PathBuf::from(p));
+    }
+    [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.exists())
+}
+
+/// Runs a command with a wall-clock timeout; returns (success, stdout).
+fn run_with_timeout(mut cmd: Command, timeout: Duration) -> (bool, String) {
+    let child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = child else {
+        return (false, "failed to spawn".into());
+    };
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut out = String::new();
+                if let Some(mut s) = child.stdout.take() {
+                    use std::io::Read;
+                    let _ = s.read_to_string(&mut out);
+                }
+                return (status.success(), out);
+            }
+            Ok(None) if start.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return (false, format!("TIMEOUT after {}s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return (false, e.to_string()),
+        }
+    }
+}
+
+fn slug(url: &str) -> String {
+    let s: String = url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' })
+        .collect();
+    s.trim_matches('_').chars().take(80).collect()
+}
+
+fn load_png(path: &Path) -> Option<Image> {
+    let bytes = fs::read(path).ok()?;
+    let img = nirvana_gfx::image::decode_image(&bytes).ok()?;
+    Some(Image {
+        width: img.width,
+        height: img.height,
+        rgba: img.rgba_pixels,
+    })
+}
+
+struct SiteResult {
+    url: String,
+    slug: String,
+    status: String,
+    engine_info: String,
+    block: f64,
+    content: f64,
+    pixel: f64,
+}
+
+fn cmd_run(args: &[String]) -> i32 {
+    let o = match parse_options(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let sites_text = match fs::read_to_string(&o.sites) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", o.sites.display());
+            return 2;
+        }
+    };
+    let sites: Vec<String> = sites_text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter(|l| o.only.as_ref().is_none_or(|f| l.contains(f.as_str())))
+        .map(String::from)
+        .collect();
+    let browser = find_reference_browser(o.reference.as_ref());
+    if browser.is_none() {
+        eprintln!("warning: no reference browser found; set NIRVANA_REFERENCE_BROWSER");
+    }
+    let self_exe = std::env::current_exe().expect("current exe");
+    let _ = fs::create_dir_all(o.out.join("sites"));
+    // The reference browser resolves relative paths against its own directory, so every
+    // path handed to it must be absolute.
+    let mut o = o;
+    o.out = std::path::absolute(&o.out).unwrap_or(o.out.clone());
+    // Isolated throwaway profile so the reference browser never touches the user's own.
+    let profile = cdp::profile_dir(&o.out);
+    // One reference browser serves every site (started on first use).
+    let mut reference: Option<cdp::Reference> = None;
+
+    let mut results = Vec::new();
+    for (i, url) in sites.iter().enumerate() {
+        let s = slug(url);
+        let dir = o.out.join("sites").join(&s);
+        let _ = fs::create_dir_all(&dir);
+        let ref_png = dir.join("reference.png");
+        let nir_png = dir.join("nirvana.png");
+        let diff_png = dir.join("diff.png");
+        eprint!("[{}/{}] {url} ... ", i + 1, sites.len());
+
+        let target_for_browser = if Path::new(url).is_file() {
+            fs::canonicalize(url)
+                .map(|p| format!("file:///{}", p.display().to_string().trim_start_matches(r"\\?\").replace('\\', "/")))
+                .unwrap_or(url.clone())
+        } else {
+            url.clone()
+        };
+        if let Some(b) = &browser
+            && !(o.reuse_reference && ref_png.exists())
+        {
+            let _ = fs::remove_file(&ref_png);
+            if reference.is_none() {
+                match cdp::Reference::launch(b, &profile) {
+                    Ok(r) => reference = Some(r),
+                    Err(e) => eprint!("(reference browser: {e}) "),
+                }
+            }
+            if let Some(r) = reference.as_mut() {
+                match r.capture(&target_for_browser, o.width, o.height, MOBILE_UA, o.timeout) {
+                    Ok(png) => {
+                        let _ = fs::write(&ref_png, png);
+                    }
+                    Err(e) => {
+                        eprint!("(reference: {e}) ");
+                        // A wedged browser is restarted for the next site.
+                        reference = None;
+                    }
+                }
+            }
+        }
+
+        let _ = fs::remove_file(&nir_png);
+        let mut cmd = Command::new(&self_exe);
+        cmd.arg("shot")
+            .arg(url)
+            .arg(&nir_png)
+            .arg(o.width.to_string())
+            .arg(o.height.to_string());
+        let (ok, out) = run_with_timeout(cmd, o.timeout);
+        let engine_info = out.lines().last().unwrap_or("").trim().to_string();
+        let engine_info = if ok {
+            engine_info
+        } else if engine_info.is_empty() {
+            "CRASH (no output)".to_string()
+        } else {
+            engine_info
+        };
+
+        let (reference, actual) = (load_png(&ref_png), load_png(&nir_png));
+        let (status, block, content, pixel) = match (&reference, &actual) {
+            // The site refused Nirvana's request (bot protection, geo or method block):
+            // there is no page to compare, and it says nothing about rendering.
+            _ if refused_by_site(&engine_info) => ("blocked".to_string(), 0.0, 0.0, 0.0),
+            (Some(r), Some(a)) => {
+                let c = compare(r, a);
+                let _ = fs::write(
+                    &diff_png,
+                    png::encode_rgba(c.heatmap.width, c.heatmap.height, &c.heatmap.rgba),
+                );
+                ("ok".to_string(), c.block_score, c.content_score, c.pixel_score)
+            }
+            (None, _) => ("no-reference".to_string(), 0.0, 0.0, 0.0),
+            (_, None) => ("engine-failed".to_string(), 0.0, 0.0, 0.0),
+        };
+        eprintln!("{status} content={content:.1} block={block:.1}  [{engine_info}]");
+        results.push(SiteResult {
+            url: url.clone(),
+            slug: s,
+            status,
+            engine_info,
+            block,
+            content,
+            pixel,
+        });
+    }
+
+    write_report(&o, &results);
+    0
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// True when the engine's main document came back as a refusal rather than a page.
+fn refused_by_site(engine_info: &str) -> bool {
+    let http = engine_info
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("http="))
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(0);
+    matches!(http, 202 | 401 | 403 | 405 | 429 | 451 | 503)
+}
+
+fn json_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn write_report(o: &Options, results: &[SiteResult]) {
+    let scored: Vec<&SiteResult> = results.iter().filter(|r| r.status == "ok").collect();
+    let avg = |f: fn(&SiteResult) -> f64| {
+        if scored.is_empty() {
+            0.0
+        } else {
+            scored.iter().map(|r| f(r)).sum::<f64>() / scored.len() as f64
+        }
+    };
+    // Engine failures count as 0 in the overall score so crashes can't inflate it.
+    // Sites that refused the request, or have no reference, measure nothing and are
+    // left out rather than averaged in as zeros.
+    let counted: Vec<&SiteResult> = results
+        .iter()
+        .filter(|r| r.status != "blocked" && r.status != "no-reference")
+        .collect();
+    let overall = if counted.is_empty() {
+        0.0
+    } else {
+        counted.iter().map(|r| r.content).sum::<f64>() / counted.len() as f64
+    };
+    let (avg_content, avg_block, avg_pixel) =
+        (avg(|r| r.content), avg(|r| r.block), avg(|r| r.pixel));
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    // results.json
+    let mut json = String::from("{\n");
+    json.push_str(&format!(
+        "  \"label\": \"{}\",\n  \"timestamp\": {ts},\n  \"overall\": {overall:.2},\n  \"sites\": [\n",
+        json_escape(&o.label)
+    ));
+    for (i, r) in results.iter().enumerate() {
+        json.push_str(&format!(
+            "    {{\"url\": \"{}\", \"status\": \"{}\", \"content\": {:.2}, \"block\": {:.2}, \"pixel\": {:.2}, \"engine\": \"{}\"}}{}\n",
+            json_escape(&r.url),
+            r.status,
+            r.content,
+            r.block,
+            r.pixel,
+            json_escape(&r.engine_info),
+            if i + 1 < results.len() { "," } else { "" }
+        ));
+    }
+    json.push_str("  ]\n}\n");
+    let _ = fs::write(o.out.join("results.json"), json);
+
+    // history.csv (one line per run)
+    let history = o.out.join("history.csv");
+    let mut hist = fs::read_to_string(&history)
+        .unwrap_or_else(|_| "timestamp,label,sites,failed,overall,content,block,pixel\n".into());
+    hist.push_str(&format!(
+        "{ts},{},{},{},{overall:.2},{avg_content:.2},{avg_block:.2},{avg_pixel:.2}\n",
+        o.label.replace(',', ";"),
+        counted.len(),
+        counted.len() - scored.len()
+    ));
+    let _ = fs::write(&history, hist);
+
+    // report.html (worst first)
+    let mut sorted: Vec<&SiteResult> = results.iter().collect();
+    sorted.sort_by(|a, b| a.content.total_cmp(&b.content));
+    let mut rows = String::new();
+    for r in sorted {
+        let base = format!("sites/{}", r.slug);
+        let class = match r.content {
+            c if r.status != "ok" || c < 50.0 => "bad",
+            c if c < 80.0 => "mid",
+            _ => "good",
+        };
+        rows.push_str(&format!(
+            r#"<section class="site {class}">
+  <header><a href="{url}">{url_txt}</a>
+    <span class="score">{content:.1}</span>
+    <span class="meta">layout blocks {block:.1}% · pixels {pixel:.1}% · {status} · {engine}</span></header>
+  <div class="shots">
+    <figure><img loading="lazy" src="{base}/reference.png"><figcaption>Reference</figcaption></figure>
+    <figure><img loading="lazy" src="{base}/nirvana.png"><figcaption>Nirvana</figcaption></figure>
+    <figure><img loading="lazy" src="{base}/diff.png"><figcaption>Mismatch (red)</figcaption></figure>
+  </div>
+</section>
+"#,
+            url = html_escape(&r.url),
+            url_txt = html_escape(&r.url),
+            content = r.content,
+            block = r.block,
+            pixel = r.pixel,
+            status = html_escape(&r.status),
+            engine = html_escape(&r.engine_info),
+        ));
+    }
+    let report = format!(
+        r#"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Nirvana fidelity — {label}</title>
+<style>
+:root {{ color-scheme: light dark; --bg:#f6f6f4; --fg:#1d1d1b; --muted:#6b6b66; --card:#fff; --line:#e2e2dd; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#161615; --fg:#ececea; --muted:#9a9a94; --card:#1f1f1e; --line:#33332f; }} }}
+body {{ margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }}
+main {{ max-width:1400px; margin:0 auto; padding:32px 24px 64px; }}
+h1 {{ font-size:22px; margin:0 0 4px; }}
+.summary {{ color:var(--muted); margin-bottom:28px; }}
+.summary b {{ color:var(--fg); font-variant-numeric:tabular-nums; }}
+.site {{ background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:18px; }}
+.site header {{ display:flex; gap:14px; align-items:baseline; flex-wrap:wrap; margin-bottom:10px; }}
+.site header a {{ color:var(--fg); font-weight:600; text-decoration:none; }}
+.score {{ font-variant-numeric:tabular-nums; font-weight:700; padding:1px 8px; border-radius:6px; }}
+.bad .score {{ background:#f3d6d3; color:#8a1f14; }} .mid .score {{ background:#f3e7c9; color:#6b4b00; }} .good .score {{ background:#d5ecd9; color:#1d5b2a; }}
+.meta {{ color:var(--muted); font-size:13px; }}
+.shots {{ display:grid; grid-template-columns:repeat(3, 1fr); gap:12px; }}
+figure {{ margin:0; }} figure img {{ width:100%; border:1px solid var(--line); border-radius:4px; background:#fff; }}
+figcaption {{ color:var(--muted); font-size:12px; margin-top:4px; }}
+</style></head>
+<body><main>
+<h1>Nirvana visual fidelity — {label}</h1>
+<p class="summary">Overall <b>{overall:.1}</b> (content-block match, failures count as 0) ·
+content <b>{avg_content:.1}%</b> · layout blocks <b>{avg_block:.1}%</b> · pixels <b>{avg_pixel:.1}%</b> ·
+{n} sites, {failed} failed, {blocked} blocked by the site (not scored) · worst first</p>
+{rows}
+</main></body></html>
+"#,
+        label = html_escape(&o.label),
+        n = results.len(),
+        failed = counted.len() - scored.len(),
+        blocked = results.len() - counted.len(),
+    );
+    let _ = fs::write(o.out.join("report.html"), report);
+    eprintln!(
+        "\noverall {overall:.1} | content {avg_content:.1}% | blocks {avg_block:.1}% | pixels {avg_pixel:.1}% | {} sites, {} failed, {} not scored (blocked / no reference)\nreport: {}",
+        counted.len(),
+        counted.len() - scored.len(),
+        results.len() - counted.len(),
+        o.out.join("report.html").display()
+    );
+}

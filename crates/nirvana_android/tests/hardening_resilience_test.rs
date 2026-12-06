@@ -3,6 +3,17 @@ use nirvana_gfx::image::{decode_image, ImageError, MAX_IMAGE_DIMENSION};
 
 #[test]
 fn test_deeply_nested_html_does_not_crash_or_overflow_stack() {
+    // The Android UI thread runs with an 8 MiB stack, unlike the 2 MiB test-thread
+    // default, so exercise the deep recursion at device-realistic depth.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(deeply_nested_document_case)
+        .expect("spawn nested-document case")
+        .join()
+        .expect("nested document case must not panic");
+}
+
+fn deeply_nested_document_case() {
     let mut engine = NirvanaEngine::new(400, 400);
 
     // 800 levels of nested div tags (exceeding MAX_TREE_DEPTH = 512)

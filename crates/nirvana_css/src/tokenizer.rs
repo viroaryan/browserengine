@@ -149,6 +149,10 @@ impl<'a> CssTokenizer<'a> {
                     self.advance();
                     return (Token::Greater, had_ws);
                 }
+                '<' => {
+                    self.advance();
+                    return (Token::Less, had_ws);
+                }
                 '+' => {
                     self.advance();
                     return (Token::Plus, had_ws);
@@ -156,6 +160,10 @@ impl<'a> CssTokenizer<'a> {
                 '!' => {
                     self.advance();
                     return (Token::Bang, had_ws);
+                }
+                '&' => {
+                    self.advance();
+                    return (Token::Ampersand, had_ws);
                 }
                 '=' => {
                     self.advance();
@@ -198,10 +206,40 @@ impl<'a> CssTokenizer<'a> {
                         if c == quote {
                             break;
                         }
-                        if c == '\\'
-                            && let Some(escaped) = self.advance()
-                        {
-                            s.push(escaped);
+                        if c == '\\' {
+                            if let Some(next) = self.peek_char() {
+                                if next == '\n' {
+                                    // Escaped newline in CSS string is a line continuation
+                                    self.advance();
+                                    continue;
+                                }
+                                if next.is_ascii_hexdigit() {
+                                    let mut hex = String::new();
+                                    for _ in 0..6 {
+                                        if let Some(h) = self.peek_char()
+                                            && h.is_ascii_hexdigit()
+                                        {
+                                            hex.push(h);
+                                            self.advance();
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                    if self.peek_char().is_some_and(|w| w.is_ascii_whitespace()) {
+                                        self.advance();
+                                    }
+                                    if let Ok(code) = u32::from_str_radix(&hex, 16)
+                                        && let Some(decoded) = char::from_u32(code)
+                                    {
+                                        s.push(decoded);
+                                    }
+                                    continue;
+                                }
+                                if let Some(escaped) = self.advance() {
+                                    s.push(escaped);
+                                    continue;
+                                }
+                            }
                             continue;
                         }
                         s.push(c);
@@ -309,18 +347,61 @@ impl<'a> CssTokenizer<'a> {
         if let Some(ch) = self.peek_char()
             && is_ident_start(ch)
         {
+            let before_unit = self.pos;
             let unit_str = self.consume_ident_chars();
-            let unit = match unit_str.to_ascii_lowercase().as_str() {
+            let lower = unit_str.to_ascii_lowercase();
+            let unit = match lower.as_str() {
                 "px" => Some(DimensionUnit::Px),
                 "em" => Some(DimensionUnit::Em),
                 "rem" => Some(DimensionUnit::Rem),
                 "pt" => Some(DimensionUnit::Pt),
-                "vw" => Some(DimensionUnit::Vw),
-                "vh" => Some(DimensionUnit::Vh),
+                "vw" | "dvw" | "svw" | "lvw" | "vmin" | "cqw" | "cqi" | "cqmin" => {
+                    Some(DimensionUnit::Vw)
+                }
+                "vh" | "dvh" | "svh" | "lvh" | "vmax" | "cqh" | "cqb" | "cqmax" => {
+                    Some(DimensionUnit::Vh)
+                }
+                "fr" => Some(DimensionUnit::Fr),
                 _ => None,
             };
             if let Some(u) = unit {
                 return Token::Dimension(val, u);
+            }
+            // Absolute physical units map onto CSS px (96 dpi reference pixel).
+            let abs_px = match lower.as_str() {
+                "cm" => Some(96.0 / 2.54),
+                "mm" => Some(96.0 / 25.4),
+                "q" => Some(96.0 / 101.6),
+                "in" => Some(96.0),
+                "pc" => Some(16.0),
+                _ => None,
+            };
+            if let Some(k) = abs_px {
+                return Token::Dimension(val * k, DimensionUnit::Px);
+            }
+            // Font-relative units that need no font metrics beyond an em estimate.
+            let em_rel = match lower.as_str() {
+                "ch" | "ex" | "cap" | "ic" => Some((DimensionUnit::Em, 0.5)),
+                "lh" => Some((DimensionUnit::Em, 1.2)),
+                "rlh" => Some((DimensionUnit::Rem, 1.2)),
+                _ => None,
+            };
+            if let Some((u, k)) = em_rel {
+                return Token::Dimension(val * k, u);
+            }
+            // Angle units normalise to degrees carried as a bare number.
+            let deg = match lower.as_str() {
+                "deg" => Some(1.0),
+                "grad" => Some(0.9),
+                "rad" => Some(180.0 / std::f32::consts::PI),
+                "turn" => Some(360.0),
+                _ => None,
+            };
+            if let Some(k) = deg {
+                return Token::Number(val * k);
+            }
+            if lower == "n" || lower.starts_with("n-") {
+                self.pos = before_unit;
             }
         }
 

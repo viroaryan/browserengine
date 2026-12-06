@@ -1,10 +1,18 @@
 #![forbid(unsafe_code)]
 
 pub mod block;
+mod block_flow_text;
 pub mod box_type;
 pub mod dimensions;
+pub mod flex;
+pub mod grid;
 pub mod hit_test;
+pub mod inline;
 pub mod layout;
+pub mod length;
+pub mod position;
+pub mod table;
+pub mod taffy_grid;
 pub mod tree_builder;
 
 pub use box_type::{BoxType, LayoutBox};

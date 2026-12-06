@@ -138,3 +138,32 @@ The sovereign, pure-Rust Nirvana Browser Engine is fully implemented, verified, 
 
 
 
+
+# Progress Ledger: Phase 17 - Layered Sandboxing & Fault Containment
+
+## Task Status
+- [x] Task 1: L1 script isolation - realm per document, origin-partitioned storage with quotas, hard per-frame script budget
+- [x] Task 2: L2 network isolation - single subresource SecurityGate (scheme list, mixed content, CSP), redirect origin re-check, strict first-party cookie partitioning
+- [x] Task 3: L3 resource budgets - DOM/stylesheet/image/layout caps with graceful truncation and `budget_exhausted` reasons, `SandboxProfile` toggle via JNI
+- [x] Task 4: L4 fault containment - JNI panic guard with per-tab counter, error page, render watchdog, crash surface
+- [x] Task 5: Read-only telemetry (blocked scripts, quota rejections, CSP/mixed-content, truncated budgets, watchdog, panics) via JNI
+- [x] Task 6: Tests: `nirvana_js/tests/sandbox_test.rs`, `nirvana_net/tests/isolation_test.rs`, `nirvana_android/tests/sandbox_budget_test.rs`
+
+---
+**Phase 17 Status:** sandbox layers implemented and covered; see `docs/sandbox.md` for enforcement and deliberate gaps.
+
+# Progress Ledger: Phase 18 - Rendering Fidelity (Colour, Typography, Layout) & Phase 19 - Multi-Tab + Sandbox Integration
+
+## Task Status
+- [x] Font family/weight/style resolution with real face matching, per-glyph fallback and synthetic bold/italic
+- [x] Full CSS colour syntax (hsl/hwb/lab/lch/oklab/oklch/color(), 148 named colours, currentColor, alpha)
+- [x] Gradients, background images, box-shadow, canvas colour propagation, list markers, closed-style path
+- [x] Generated content (`::before` / `::after` with `content` + `attr()`), letter-spacing, white-space, text-transform, opacity
+- [x] Viewport-fixed paint region, z-order with positioned boxes, clipped overflow
+- [x] Real multi-tab engine (per-tab DOM/JS/cookies, LRU eviction, frozen restore)
+- [x] Layered sandboxing (realm isolation, origin storage partitions, CSP/SOP gate, budgets, crash containment)
+- [x] Automated pixel-fidelity suite (`render_fidelity_test`) + numeric render probe
+- [x] `cargo test --workspace` (288 tests), `cargo clippy -D warnings`, `assembleDebug` all green
+
+---
+**Phase 18/19 Status:** COMPLETED. `render_fidelity_test` 13/13, full workspace 288/288, clippy clean, APK builds.

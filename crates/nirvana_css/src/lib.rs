@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod calc;
 pub mod parser;
 pub mod token;
 pub mod tokenizer;

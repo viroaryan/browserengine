@@ -1,0 +1,251 @@
+//! Shared DOM text, HTML serialization, innerHTML parsing, and inline style helpers.
+
+use nirvana_dom::{DomTree, NodeData, NodeId};
+use nirvana_html::parse_fragment;
+
+pub fn collect_text_content(dom: &DomTree, node_id: NodeId) -> String {
+    if let Some(node) = dom.get_node(node_id) {
+        match &node.data {
+            NodeData::Text(t) | NodeData::Comment(t) => return t.clone(),
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    collect_text_recursive(dom, node_id, &mut out);
+    out
+}
+
+fn collect_text_recursive(dom: &DomTree, node_id: NodeId, out: &mut String) {
+    for child in dom.children(node_id) {
+        if let Some(node) = dom.get_node(child) {
+            match node.data {
+                NodeData::Text(ref t) => out.push_str(t),
+                NodeData::Element(_) => collect_text_recursive(dom, child, out),
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn set_text_content(dom: &mut DomTree, node_id: NodeId, text: &str) {
+    if let Some(node) = dom.get_node_mut(node_id) {
+        match &mut node.data {
+            NodeData::Text(t) | NodeData::Comment(t) => {
+                *t = text.to_string();
+                return;
+            }
+            _ => {}
+        }
+    }
+    for child in dom.children(node_id) {
+        let _ = dom.detach_node(child);
+    }
+    if !text.is_empty() {
+        let text_node = dom.create_text(text);
+        let _ = dom.append_child(node_id, text_node);
+    }
+}
+
+pub fn serialize_inner_html(dom: &DomTree, node_id: NodeId) -> String {
+    let mut out = String::new();
+    for child in dom.children(node_id) {
+        serialize_node_html(dom, child, &mut out);
+    }
+    out
+}
+
+pub fn serialize_outer_html(dom: &DomTree, node_id: NodeId) -> String {
+    let mut out = String::new();
+    serialize_node_html(dom, node_id, &mut out);
+    out
+}
+
+fn is_void_element(tag: &str) -> bool {
+    matches!(
+        tag.to_ascii_lowercase().as_str(),
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta"
+            | "param" | "source" | "track" | "wbr"
+    )
+}
+
+fn escape_html_text(s: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            other => out.push(other),
+        }
+    }
+}
+
+fn escape_html_attribute(s: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            other => out.push(other),
+        }
+    }
+}
+
+fn serialize_node_html(dom: &DomTree, node_id: NodeId, out: &mut String) {
+    let Some(node) = dom.get_node(node_id) else {
+        return;
+    };
+    match &node.data {
+        NodeData::Element(elem) => {
+            out.push('<');
+            out.push_str(&elem.tag_name);
+            for (k, v) in &elem.attributes {
+                out.push(' ');
+                out.push_str(k);
+                out.push_str("=\"");
+                escape_html_attribute(v, out);
+                out.push('"');
+            }
+            out.push('>');
+            if !is_void_element(&elem.tag_name) {
+                for child in dom.children(node_id) {
+                    serialize_node_html(dom, child, out);
+                }
+                out.push_str("</");
+                out.push_str(&elem.tag_name);
+                out.push('>');
+            }
+        }
+        NodeData::Text(t) => escape_html_text(t, out),
+        NodeData::Comment(c) => {
+            out.push_str("<!--");
+            out.push_str(c);
+            out.push_str("-->");
+        }
+        NodeData::Document => {}
+    }
+}
+
+pub fn set_inner_html(dom: &mut DomTree, node_id: NodeId, html: &str) {
+    for child in dom.children(node_id) {
+        let _ = dom.detach_node(child);
+    }
+    // WHATWG fragment parsing in the context of the target element, so `<tr>`/`<td>`
+    // markup assigned to table parts and `<li>` assigned to lists parse correctly.
+    let context_tag = dom.tag_name(node_id).unwrap_or("body").to_string();
+    let (parsed, fragment_root) = parse_fragment(html, &context_tag);
+    let fragment_children = parsed.children(fragment_root);
+    for child in fragment_children {
+        clone_and_append_subtree(&parsed, child, dom, node_id);
+    }
+}
+
+pub fn clone_node_subtree(dom: &mut DomTree, src_node: NodeId, deep: bool) -> Option<NodeId> {
+    let data_clone = dom.get_node(src_node)?.data.clone();
+    let new_id = match data_clone {
+        NodeData::Element(elem) => {
+            let nid = dom.create_element_ns(&elem.tag_name, elem.namespace);
+            for (k, v) in &elem.attributes {
+                let _ = dom.set_attribute(nid, k, v);
+            }
+            nid
+        }
+        NodeData::Text(t) => dom.create_text(&t),
+        NodeData::Comment(c) => dom.create_comment(&c),
+        NodeData::Document => return None,
+    };
+    if deep {
+        for child in dom.children(src_node) {
+            if let Some(cloned_child) = clone_node_subtree(dom, child, true) {
+                let _ = dom.append_child(new_id, cloned_child);
+            }
+        }
+    }
+    Some(new_id)
+}
+
+fn clone_and_append_subtree(
+    src_tree: &DomTree,
+    src_node: NodeId,
+    dst_tree: &mut DomTree,
+    dst_parent: NodeId,
+) {
+    let Some(node) = src_tree.get_node(src_node) else {
+        return;
+    };
+    let new_node_id = match &node.data {
+        NodeData::Element(elem) => {
+            let nid = dst_tree.create_element_ns(&elem.tag_name, elem.namespace);
+            for (k, v) in &elem.attributes {
+                let _ = dst_tree.set_attribute(nid, k, v);
+            }
+            nid
+        }
+        NodeData::Text(text) => dst_tree.create_text(text),
+        NodeData::Comment(comm) => dst_tree.create_comment(comm),
+        NodeData::Document => return,
+    };
+    let _ = dst_tree.append_child(dst_parent, new_node_id);
+    for child in src_tree.children(src_node) {
+        clone_and_append_subtree(src_tree, child, dst_tree, new_node_id);
+    }
+}
+
+pub fn get_style_property(dom: &DomTree, node_id: NodeId, prop: &str) -> String {
+    let prop_kebab = camel_to_kebab(prop);
+    let current_style = dom.get_attribute(node_id, "style").unwrap_or("");
+    for decl in current_style.split(';') {
+        let decl = decl.trim();
+        if let Some((k, v)) = decl.split_once(':')
+            && k.trim().eq_ignore_ascii_case(&prop_kebab)
+        {
+            return v.trim().to_string();
+        }
+    }
+    String::new()
+}
+
+pub fn set_style_property(dom: &mut DomTree, node_id: NodeId, prop: &str, val: &str) {
+    let prop_kebab = camel_to_kebab(prop);
+    let current_style = dom.get_attribute(node_id, "style").unwrap_or("").to_string();
+    let mut props: Vec<(String, String)> = Vec::new();
+    for decl in current_style.split(';') {
+        let decl = decl.trim();
+        if decl.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = decl.split_once(':') {
+            props.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+        }
+    }
+    let val_trimmed = val.trim();
+    if val_trimmed.is_empty() {
+        props.retain(|(k, _)| k != &prop_kebab);
+    } else if let Some(existing) = props.iter_mut().find(|(k, _)| k == &prop_kebab) {
+        existing.1 = val_trimmed.to_string();
+    } else {
+        props.push((prop_kebab, val_trimmed.to_string()));
+    }
+    if props.is_empty() {
+        let _ = dom.remove_attribute(node_id, "style");
+    } else {
+        let mut new_style = String::new();
+        for (k, v) in props {
+            new_style.push_str(&format!("{k}: {v}; "));
+        }
+        let _ = dom.set_attribute(node_id, "style", new_style.trim());
+    }
+}
+
+pub fn camel_to_kebab(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}

@@ -12,6 +12,8 @@ pub struct Canvas {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    clip_stack: Vec<(u32, u32, u32, u32)>,
+    rounded_clip_stack: Vec<Option<crate::effects::RoundedClip>>,
 }
 
 impl Canvas {
@@ -25,6 +27,166 @@ impl Canvas {
             width,
             height,
             pixels: vec![0; size],
+            clip_stack: Vec::new(),
+            rounded_clip_stack: Vec::new(),
+        }
+    }
+
+    /// Clears all pixels to transparent black and resets the clip stack without reallocating.
+    pub fn clear(&mut self) {
+        self.pixels.fill(0);
+        self.clip_stack.clear();
+        self.rounded_clip_stack.clear();
+    }
+
+    /// Clears all pixels to an RGBA color and resets the clip stack without reallocating.
+    pub fn clear_with_color(&mut self, color: Rgba) {
+        self.clip_stack.clear();
+        self.rounded_clip_stack.clear();
+        if color.r == 0 && color.g == 0 && color.b == 0 && color.a == 0 {
+            self.pixels.fill(0);
+            return;
+        }
+        let px = [color.r, color.g, color.b, color.a];
+        for chunk in self.pixels.as_chunks_mut::<4>().0 {
+            chunk.copy_from_slice(&px);
+        }
+    }
+
+    /// Clears a horizontal pixel band `y0..y1` to `color` without touching other rows.
+    pub fn clear_band_with_color(&mut self, y0: u32, y1: u32, color: Rgba) {
+        let y0 = y0.min(self.height);
+        let y1 = y1.min(self.height);
+        if y0 >= y1 || self.width == 0 {
+            return;
+        }
+        let row_bytes = (self.width as usize) * 4;
+        let start = (y0 as usize) * row_bytes;
+        let end = (y1 as usize) * row_bytes;
+        if color.r == 0 && color.g == 0 && color.b == 0 && color.a == 0 {
+            self.pixels[start..end].fill(0);
+            return;
+        }
+        let px = [color.r, color.g, color.b, color.a];
+        for chunk in self.pixels[start..end].as_chunks_mut::<4>().0 {
+            chunk.copy_from_slice(&px);
+        }
+    }
+
+    /// Shifts framebuffer rows vertically by `dy_px` (`dy_px > 0` scrolls viewport downward,
+    /// moving existing pixels upward) and returns the newly exposed horizontal row band `(y0, y1)`.
+    pub fn shift_vertical(&mut self, dy_px: i32) -> Option<(u32, u32)> {
+        if self.width == 0 || self.height == 0 || dy_px == 0 {
+            return None;
+        }
+        let abs_dy = dy_px.unsigned_abs();
+        if abs_dy >= self.height {
+            return None;
+        }
+        let row_bytes = (self.width as usize) * 4;
+        let shift_bytes = (abs_dy as usize) * row_bytes;
+        let total_bytes = (self.height as usize) * row_bytes;
+        if dy_px > 0 {
+            self.pixels.copy_within(shift_bytes..total_bytes, 0);
+            Some((self.height - abs_dy, self.height))
+        } else {
+            self.pixels.copy_within(0..(total_bytes - shift_bytes), shift_bytes);
+            Some((0, abs_dy))
+        }
+    }
+
+    #[inline]
+    fn active_clip(&self) -> (u32, u32, u32, u32) {
+        self.clip_stack
+            .last()
+            .copied()
+            .unwrap_or((0, 0, self.width, self.height))
+    }
+
+    fn push_clip(&mut self, rect: Rect) {
+        let x0 = (rect.x().floor() as i64).clamp(0, self.width as i64) as u32;
+        let y0 = (rect.y().floor() as i64).clamp(0, self.height as i64) as u32;
+        let x1 = ((rect.x() + rect.width()).ceil() as i64).clamp(0, self.width as i64) as u32;
+        let y1 = ((rect.y() + rect.height()).ceil() as i64).clamp(0, self.height as i64) as u32;
+        let (cx0, cy0, cx1, cy1) = if let Some(&(px0, py0, px1, py1)) = self.clip_stack.last() {
+            (x0.max(px0), y0.max(py0), x1.min(px1), y1.min(py1))
+        } else {
+            (x0, y0, x1, y1)
+        };
+        let clamped = if cx0 >= cx1 || cy0 >= cy1 {
+            (0, 0, 0, 0)
+        } else {
+            (cx0, cy0, cx1, cy1)
+        };
+        self.clip_stack.push(clamped);
+        self.rounded_clip_stack.push(None);
+    }
+
+    fn push_rounded_clip(&mut self, rect: Rect, radius: f32) {
+        self.push_clip(rect);
+        if let Some(slot) = self.rounded_clip_stack.last_mut() {
+            *slot = Some(crate::effects::RoundedClip::new(rect, radius));
+        }
+    }
+
+    fn pop_clip(&mut self) {
+        self.clip_stack.pop();
+        self.rounded_clip_stack.pop();
+    }
+
+    #[inline]
+    fn pixel_inside_rounded_clips(&self, x: u32, y: u32) -> bool {
+        for rc in self.rounded_clip_stack.iter().flatten() {
+            if !rc.contains_pixel(x, y) {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline]
+    fn has_active_rounded_clip(&self) -> bool {
+        self.rounded_clip_stack.iter().any(|c| c.is_some())
+    }
+
+    /// Renders a CSS gradient repeated across `rect` in `tile_w x tile_h` cells.
+    pub fn fill_tiled_gradient(
+        &mut self,
+        rect: Rect,
+        tile_w: f32,
+        tile_h: f32,
+        gradient: &nirvana_css::ast::Gradient,
+    ) {
+        let tw = (tile_w.round() as usize).clamp(2, 256);
+        let th = (tile_h.round() as usize).clamp(2, 256);
+        let (cx0, cy0, cx1, cy1) = self.active_clip();
+        let x0 = (rect.x().floor() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+        let y0 = (rect.y().floor() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+        let x1 = ((rect.x() + rect.width()).ceil() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+        let y1 = ((rect.y() + rect.height()).ceil() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let mut tile = Vec::with_capacity(tw * th);
+        for ty in 0..th {
+            let v = (ty as f32 + 0.5) / th as f32;
+            for tx in 0..tw {
+                let u = (tx as f32 + 0.5) / tw as f32;
+                tile.push(crate::effects::sample_gradient(gradient, u, v));
+            }
+        }
+        let ox = rect.x().floor() as i64;
+        let oy = rect.y().floor() as i64;
+        for py in y0..y1 {
+            let ty = ((py as i64 - oy).rem_euclid(th as i64)) as usize;
+            let row = ty * tw;
+            for px in x0..x1 {
+                let tx = ((px as i64 - ox).rem_euclid(tw as i64)) as usize;
+                let col = tile[row + tx];
+                if col.a > 0 {
+                    self.put_pixel(px, py, col);
+                }
+            }
         }
     }
 
@@ -47,6 +209,14 @@ impl Canvas {
         if x >= self.width || y >= self.height || color.a == 0 {
             return;
         }
+        if let Some(&(cx0, cy0, cx1, cy1)) = self.clip_stack.last()
+            && (x < cx0 || x >= cx1 || y < cy0 || y >= cy1)
+        {
+            return;
+        }
+        if !self.pixel_inside_rounded_clips(x, y) {
+            return;
+        }
 
         let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
 
@@ -59,7 +229,20 @@ impl Canvas {
             return;
         }
 
-        // Porter-Duff 'Source Over' blending:
+        // Fast-path: opaque destination canvas (99.9% of browser pixels) -> exact integer blend
+        if self.pixels[idx + 3] == 255 {
+            let a = color.a as u32;
+            let inv_a = 255 - a;
+            let r = color.r as u32 * a + self.pixels[idx] as u32 * inv_a + 128;
+            let g = color.g as u32 * a + self.pixels[idx + 1] as u32 * inv_a + 128;
+            let b = color.b as u32 * a + self.pixels[idx + 2] as u32 * inv_a + 128;
+            self.pixels[idx] = ((r + (r >> 8)) >> 8) as u8;
+            self.pixels[idx + 1] = ((g + (g >> 8)) >> 8) as u8;
+            self.pixels[idx + 2] = ((b + (b >> 8)) >> 8) as u8;
+            return;
+        }
+
+        // Porter-Duff 'Source Over' blending (semi-transparent destination):
         let src_a = color.a as f32 / 255.0;
         let dst_a = self.pixels[idx + 3] as f32 / 255.0;
         let out_a = src_a + dst_a * (1.0 - src_a);
@@ -99,14 +282,14 @@ impl Canvas {
             return;
         }
 
-        let x0 = (rect.x().floor() as i64).max(0).min(self.width as i64) as u32;
-        let y0 = (rect.y().floor() as i64).max(0).min(self.height as i64) as u32;
-        let x1 = ((rect.x() + rect.width()).ceil() as i64)
-            .max(0)
-            .min(self.width as i64) as u32;
-        let y1 = ((rect.y() + rect.height()).ceil() as i64)
-            .max(0)
-            .min(self.height as i64) as u32;
+        let (cx0, cy0, cx1, cy1) = self.active_clip();
+        let x0 = (rect.x().floor() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+        let y0 = (rect.y().floor() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+        let x1 = ((rect.x() + rect.width()).ceil() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+        let y1 = ((rect.y() + rect.height()).ceil() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
 
         let inner_left = rect.x() + r;
         let inner_right = rect.x() + rect.width() - r;
@@ -114,27 +297,39 @@ impl Canvas {
         let inner_bottom = rect.y() + rect.height() - r;
         let r_sq = r * r;
 
-        for y in y0..y1 {
+        // Fast horizontal scanline fill: O(1) flat band fill_rect + exact circle span per corner row
+        let mid_y0 = (inner_top.ceil() as i64).clamp(y0 as i64, y1 as i64) as u32;
+        let mid_y1 = (inner_bottom.floor() as i64).clamp(mid_y0 as i64, y1 as i64) as u32;
+
+        if mid_y0 < mid_y1 {
+            self.fill_rect(
+                Rect::new(x0 as f32, mid_y0 as f32, (x1 - x0) as f32, (mid_y1 - mid_y0) as f32),
+                color,
+            );
+        }
+
+        let il_u = (inner_left.ceil() as i64).clamp(x0 as i64, x1 as i64) as u32;
+        let ir_u = (inner_right.floor() as i64).clamp(il_u as i64, x1 as i64) as u32;
+        let _ = r_sq;
+        for y in (y0..mid_y0).chain(mid_y1..y1) {
             let py = y as f32 + 0.5;
-            for x in x0..x1 {
+            let dy = if py < inner_top { inner_top - py } else if py > inner_bottom { py - inner_bottom } else { 0.0 };
+            if dy <= 0.0 {
+                self.fill_rect(Rect::new(x0 as f32, y as f32, (x1 - x0) as f32, 1.0), color);
+                continue;
+            }
+            if il_u < ir_u {
+                self.fill_rect(Rect::new(il_u as f32, y as f32, (ir_u - il_u) as f32, 1.0), color);
+            }
+            let dy_sq = dy * dy;
+            for x in (x0..il_u).chain(ir_u..x1) {
                 let px = x as f32 + 0.5;
-                let dx = if px < inner_left {
-                    inner_left - px
-                } else if px > inner_right {
-                    px - inner_right
-                } else {
-                    0.0
-                };
-                let dy = if py < inner_top {
-                    inner_top - py
-                } else if py > inner_bottom {
-                    py - inner_bottom
-                } else {
-                    0.0
-                };
-                if dx == 0.0 || dy == 0.0 || (dx * dx + dy * dy) <= r_sq {
-                    self.put_pixel(x, y, color);
-                }
+                let dx = if px < inner_left { inner_left - px } else if px > inner_right { px - inner_right } else { 0.0 };
+                let dist = (dx * dx + dy_sq).sqrt();
+                let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
+                if cov <= 0.0 { continue; }
+                let eff_a = ((color.a as f32) * cov).round() as u8;
+                if eff_a > 0 { self.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a)); }
             }
         }
     }
@@ -158,72 +353,164 @@ impl Canvas {
         let r = radius
             .min(rect.width() * 0.5)
             .min(rect.height() * 0.5);
-        let x0 = (rect.x().floor() as i64).max(0).min(self.width as i64) as u32;
-        let y0 = (rect.y().floor() as i64).max(0).min(self.height as i64) as u32;
-        let x1 = ((rect.x() + rect.width()).ceil() as i64)
-            .max(0)
-            .min(self.width as i64) as u32;
-        let y1 = ((rect.y() + rect.height()).ceil() as i64)
-            .max(0)
-            .min(self.height as i64) as u32;
+        let (cx0, cy0, cx1, cy1) = self.active_clip();
+        let x0 = ((rect.x() - 1.0).floor() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+        let y0 = ((rect.y() - 1.0).floor() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+        let x1 = ((rect.x() + rect.width() + 1.0).ceil() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+        let y1 = ((rect.y() + rect.height() + 1.0).ceil() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
 
-        let inner_left = rect.x() + r;
-        let inner_right = rect.x() + rect.width() - r;
-        let inner_top = rect.y() + r;
-        let inner_bottom = rect.y() + rect.height() - r;
-        let outer_sq = r * r;
-        let inner_r = (r - stroke).max(0.0);
-        let inner_sq = inner_r * inner_r;
+        // Unified sub-pixel signed-distance-field (SDF) rounded-rect border so straight edges
+        // and curved corner arcs share identical anti-aliased thickness with zero corner seams.
+        let half_w = rect.width() * 0.5;
+        let half_h = rect.height() * 0.5;
+        let cx = rect.x() + half_w;
+        let cy = rect.y() + half_h;
+        let bx = (half_w - r).max(0.0);
+        let by = (half_h - r).max(0.0);
 
+        // Skip strictly-interior pixels where SDF < -(stroke + 1.5)
+        let pad = stroke.max(r) + 1.5;
+        let hole_x0 = ((rect.x() + pad).ceil() as i64).clamp(x0 as i64, x1 as i64) as u32;
+        let hole_x1 = ((rect.x() + rect.width() - pad).floor() as i64).clamp(x0 as i64, x1 as i64) as u32;
+        let hole_y0 = ((rect.y() + pad).ceil() as i64).clamp(y0 as i64, y1 as i64) as u32;
+        let hole_y1 = ((rect.y() + rect.height() - pad).floor() as i64).clamp(y0 as i64, y1 as i64) as u32;
+        let has_hole = hole_x0 < hole_x1 && hole_y0 < hole_y1;
+
+        let draw_top = widths.top > 0.0;
+        let draw_bottom = widths.bottom > 0.0;
+        let draw_left = widths.left > 0.0;
+        let draw_right = widths.right > 0.0;
+        let all_sides = draw_top && draw_bottom && draw_left && draw_right;
+
+        let alpha_f = color.a as f32;
         for y in y0..y1 {
             let py = y as f32 + 0.5;
-            for x in x0..x1 {
-                let px = x as f32 + 0.5;
-                let dx = if px < inner_left {
-                    inner_left - px
-                } else if px > inner_right {
-                    px - inner_right
-                } else {
-                    0.0
-                };
-                let dy = if py < inner_top {
-                    inner_top - py
-                } else if py > inner_bottom {
-                    py - inner_bottom
-                } else {
-                    0.0
-                };
+            let qy = (py - cy).abs() - by;
+            let qy_pos = qy.max(0.0);
+            let qy_sq = qy_pos * qy_pos;
+            let in_hole_y = has_hole && y >= hole_y0 && y < hole_y1;
 
-                if dx > 0.0 && dy > 0.0 {
-                    let dist_sq = dx * dx + dy * dy;
-                    if dist_sq <= outer_sq && dist_sq >= inner_sq {
-                        self.put_pixel(x, y, color);
-                    }
-                } else if px < rect.x() + widths.left
-                    || px > rect.x() + rect.width() - widths.right
-                    || py < rect.y() + widths.top
-                    || py > rect.y() + rect.height() - widths.bottom
-                {
-                    self.put_pixel(x, y, color);
+            let mut x = x0;
+            while x < x1 {
+                if in_hole_y && x == hole_x0 {
+                    x = hole_x1;
+                    continue;
                 }
+                let px = x as f32 + 0.5;
+                if !all_sides {
+                    let on_top = py < cy && qy >= -stroke - 1.0 && (px - cx).abs() <= bx;
+                    let on_bottom = py >= cy && qy >= -stroke - 1.0 && (px - cx).abs() <= bx;
+                    let on_left = px < cx && (px - cx).abs() - bx >= -stroke - 1.0 && (py - cy).abs() <= by;
+                    let on_right = px >= cx && (px - cx).abs() - bx >= -stroke - 1.0 && (py - cy).abs() <= by;
+                    if (on_top && !draw_top)
+                        || (on_bottom && !draw_bottom)
+                        || (on_left && !draw_left)
+                        || (on_right && !draw_right)
+                    {
+                        x += 1;
+                        continue;
+                    }
+                }
+                let qx = (px - cx).abs() - bx;
+                let sdf = if qx > 0.0 && qy > 0.0 {
+                    (qx * qx + qy_sq).sqrt() - r
+                } else {
+                    qx.max(qy) - r
+                };
+                if sdf <= 0.5 && sdf >= -stroke - 0.5 {
+                    let outer_cov = (0.5 - sdf).clamp(0.0, 1.0);
+                    let inner_cov = (sdf + stroke + 0.5).clamp(0.0, 1.0);
+                    let cov = outer_cov.min(inner_cov);
+                    if cov > 0.0 {
+                        let eff_a = (alpha_f * cov).round() as u8;
+                        if eff_a > 0 {
+                            self.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a));
+                        }
+                    }
+                }
+                x += 1;
             }
         }
     }
 
     /// Fills an axis-aligned rectangle with a solid color, clamped to canvas boundaries.
     pub fn fill_rect(&mut self, rect: Rect, color: Rgba) {
-        if color.a == 0 {
+        if color.a == 0 || !rect.width().is_finite() || !rect.height().is_finite() {
+            return;
+        }
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
 
-        let x0 = (rect.x().floor() as i64).max(0).min(self.width as i64) as u32;
-        let y0 = (rect.y().floor() as i64).max(0).min(self.height as i64) as u32;
-        let x1 = ((rect.x() + rect.width()).ceil() as i64)
+        let mut x0 = (rect.x().floor() as i64).max(0).min(self.width as i64) as u32;
+        let mut y0 = (rect.y().floor() as i64).max(0).min(self.height as i64) as u32;
+        let mut x1 = ((rect.x() + rect.width()).ceil() as i64)
             .max(0)
             .min(self.width as i64) as u32;
-        let y1 = ((rect.y() + rect.height()).ceil() as i64)
+        let mut y1 = ((rect.y() + rect.height()).ceil() as i64)
             .max(0)
             .min(self.height as i64) as u32;
+
+        if let Some(&(cx0, cy0, cx1, cy1)) = self.clip_stack.last() {
+            x0 = x0.max(cx0);
+            y0 = y0.max(cy0);
+            x1 = x1.min(cx1);
+            y1 = y1.min(cy1);
+        }
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+
+        if !self.has_active_rounded_clip() {
+            let w = self.width as usize;
+            let row_start = (x0 as usize) * 4;
+            let row_end = (x1 as usize) * 4;
+            if color.a == 255 {
+                let px = [color.r, color.g, color.b, 255u8];
+                for y in y0..y1 {
+                    let base = (y as usize) * w * 4;
+                    let row = &mut self.pixels[base + row_start..base + row_end];
+                    for chunk in row.as_chunks_mut::<4>().0 {
+                        chunk.copy_from_slice(&px);
+                    }
+                }
+                return;
+            }
+            let a = color.a as u32;
+            let inv_a = 255 - a;
+            let sr = color.r as u32 * a + 128;
+            let sg = color.g as u32 * a + 128;
+            let sb = color.b as u32 * a + 128;
+            for y in y0..y1 {
+                let base = (y as usize) * w * 4;
+                let row = &mut self.pixels[base + row_start..base + row_end];
+                for chunk in row.as_chunks_mut::<4>().0 {
+                    if chunk[3] == 255 {
+                        let r = sr + chunk[0] as u32 * inv_a;
+                        let g = sg + chunk[1] as u32 * inv_a;
+                        let b = sb + chunk[2] as u32 * inv_a;
+                        chunk[0] = ((r + (r >> 8)) >> 8) as u8;
+                        chunk[1] = ((g + (g >> 8)) >> 8) as u8;
+                        chunk[2] = ((b + (b >> 8)) >> 8) as u8;
+                    } else {
+                        let src_a = color.a as f32 / 255.0;
+                        let dst_a = chunk[3] as f32 / 255.0;
+                        let out_a = src_a + dst_a * (1.0 - src_a);
+                        if out_a > 0.0 {
+                            let inv = 1.0 - src_a;
+                            chunk[0] = ((color.r as f32 * src_a + chunk[0] as f32 * dst_a * inv) / out_a).round() as u8;
+                            chunk[1] = ((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a).round() as u8;
+                            chunk[2] = ((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a).round() as u8;
+                            chunk[3] = (out_a * 255.0).round() as u8;
+                        }
+                    }
+                }
+            }
+            return;
+        }
 
         for y in y0..y1 {
             for x in x0..x1 {
@@ -276,83 +563,270 @@ impl Canvas {
     }
 
     /// Renders anti-aliased font glyphs onto this canvas.
+    /// Renders an anti-aliased text run with real face selection, glyph fallback,
+    /// synthetic bold/italic, letter spacing, and optional underline.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text(
         &mut self,
-        font: &nirvana_font::Font,
+        font: &nirvana_font::ResolvedFont,
+        text: &str,
+        origin_x: f32,
+        origin_y: f32,
+        font_size_px: f32,
+        color: Rgba,
+        letter_spacing: f32,
+        underline: bool,
+    ) {
+        if color.a == 0 || text.is_empty() || !font_size_px.is_finite() {
+            return;
+        }
+
+        let face = &font.face.font;
+        let baseline_y = origin_y + face.ascent(font_size_px);
+        let bold_strength = if font.synthetic_bold {
+            (font_size_px / 14.0).clamp(1.0, 3.0)
+        } else {
+            0.0
+        };
+        let shear = if font.synthetic_italic { 0.22 } else { 0.0 };
+
+        let glyphs = nirvana_font::rasterize_run(font, text, font_size_px, letter_spacing);
+        let mut run_width = 0.0f32;
+        let (clip_x0, clip_y0, clip_x1, clip_y1) = self.active_clip();
+        if clip_x0 >= clip_x1 || clip_y0 >= clip_y1 {
+            return;
+        }
+        let cx0 = clip_x0 as i64;
+        let cy0 = clip_y0 as i64;
+        let cx1 = clip_x1 as i64;
+        let cy1 = clip_y1 as i64;
+        let stride = self.width as usize * 4;
+        let color_a = color.a as u32;
+        let color_r = color.r as u32;
+        let color_g = color.g as u32;
+        let color_b = color.b as u32;
+
+        let smear_count = if bold_strength > 0.0 {
+            bold_strength.round() as i64 + 1
+        } else {
+            1
+        };
+
+        for placed in &glyphs {
+            run_width = placed.x + placed.advance;
+            let glyph = &placed.bitmap;
+            if glyph.width == 0 || glyph.height == 0 {
+                continue;
+            }
+
+            let glyph_x0 = origin_x + placed.x + glyph.xmin as f32;
+            let glyph_y0 = baseline_y - placed.y - (glyph.ymin as f32 + glyph.height as f32);
+            let gx_base = glyph_x0.round() as i64;
+            let gy_base = glyph_y0.round() as i64;
+
+            if gy_base >= cy1 || gy_base + glyph.height as i64 <= cy0 {
+                continue;
+            }
+            let gy_start = (cy0 - gy_base).max(0) as usize;
+            let gy_end = (cy1 - gy_base).min(glyph.height as i64).max(0) as usize;
+
+            for gy in gy_start..gy_end {
+                let cy = gy_base + gy as i64;
+                let shear_dx = if shear > 0.0 {
+                    ((baseline_y - cy as f32) * shear).round() as i64
+                } else {
+                    0
+                };
+
+                let row_offset = gy * glyph.width;
+                let canvas_row = (cy as usize) * stride;
+                for gx in 0..glyph.width {
+                    let coverage = glyph.alpha_mask[row_offset + gx] as u32;
+                    if coverage == 0 {
+                        continue;
+                    }
+                    let eff_a = if color_a == 255 {
+                        coverage
+                    } else {
+                        let t = color_a * coverage + 128;
+                        (t + (t >> 8)) >> 8
+                    };
+                    if eff_a == 0 {
+                        continue;
+                    }
+                    let inv_a = 255 - eff_a;
+                    for smear in 0..smear_count {
+                        let cx = gx_base + gx as i64 + shear_dx + smear;
+                        if cx < cx0 || cx >= cx1 {
+                            continue;
+                        }
+                        let idx = canvas_row + (cx as usize) * 4;
+                        if eff_a == 255 {
+                            self.pixels[idx] = color.r;
+                            self.pixels[idx + 1] = color.g;
+                            self.pixels[idx + 2] = color.b;
+                            self.pixels[idx + 3] = 255;
+                        } else if self.pixels[idx + 3] == 255 {
+                            let r = color_r * eff_a + self.pixels[idx] as u32 * inv_a + 128;
+                            let g = color_g * eff_a + self.pixels[idx + 1] as u32 * inv_a + 128;
+                            let b = color_b * eff_a + self.pixels[idx + 2] as u32 * inv_a + 128;
+                            self.pixels[idx] = ((r + (r >> 8)) >> 8) as u8;
+                            self.pixels[idx + 1] = ((g + (g >> 8)) >> 8) as u8;
+                            self.pixels[idx + 2] = ((b + (b >> 8)) >> 8) as u8;
+                        } else {
+                            self.put_pixel(
+                                cx as u32,
+                                cy as u32,
+                                Rgba::new(color.r, color.g, color.b, eff_a as u8),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if underline {
+            let thickness = (font_size_px / 14.0).clamp(1.0, 2.5);
+            let y = baseline_y + face.descent(font_size_px).abs().max(font_size_px * 0.14) * 0.55;
+            self.fill_rect(
+                Rect::new(origin_x, y, run_width.max(1.0), thickness),
+                color,
+            );
+        }
+    }
+
+    /// Renders text using the registry default face (used by probes and tests).
+    pub fn draw_text_simple(
+        &mut self,
         text: &str,
         origin_x: f32,
         origin_y: f32,
         font_size_px: f32,
         color: Rgba,
     ) {
-        if color.a == 0 || text.is_empty() {
+        let font = nirvana_font::default_resolved();
+        self.draw_text(&font, text, origin_x, origin_y, font_size_px, color, 0.0, false);
+    }
+
+    /// Fills a rectangle with a parsed CSS gradient (linear or radial).
+    pub fn fill_gradient(&mut self, rect: Rect, gradient: &nirvana_css::ast::Gradient) {
+        if gradient.stops.is_empty()
+            || !rect.width().is_finite()
+            || !rect.height().is_finite()
+            || rect.width() <= 0.0
+            || rect.height() <= 0.0
+        {
+            return;
+        }
+        let (clip_x0, clip_y0, clip_x1, clip_y1) = self.active_clip();
+        let x0 = (rect.x().floor() as i64).clamp(clip_x0 as i64, clip_x1 as i64) as u32;
+        let y0 = (rect.y().floor() as i64).clamp(clip_y0 as i64, clip_y1 as i64) as u32;
+        let x1 = ((rect.x() + rect.width()).ceil() as i64).clamp(clip_x0 as i64, clip_x1 as i64) as u32;
+        let y1 = ((rect.y() + rect.height()).ceil() as i64).clamp(clip_y0 as i64, clip_y1 as i64) as u32;
+        if x0 >= x1 || y0 >= y1 {
             return;
         }
 
-        let baseline_y = origin_y + font.ascent(font_size_px);
-        let mut cursor_x = origin_x;
+        let stops = &gradient.stops;
+        let mut lut = [Rgba::TRANSPARENT; 256];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            *slot = sample_stops(stops, i as f32 / 255.0);
+        }
 
-        for c in text.chars() {
-            if matches!(
-                c,
-                '\u{200B}'..='\u{200F}'
-                    | '\u{FEFF}'
-                    | '\u{00AD}'
-                    | '\u{E000}'..='\u{F8FF}'
-                    | '\u{2318}'
-                    | '\u{2325}'
-            ) {
-                continue;
-            }
-            let glyph = font.rasterize_glyph(c, font_size_px);
+        let cx = rect.x() + rect.width() / 2.0;
+        let cy = rect.y() + rect.height() / 2.0;
+        let rad = gradient.angle_deg.to_radians();
+        let (dir_x, dir_y) = (rad.sin(), -rad.cos());
+        let half_w = (rect.width() / 2.0).abs().max(0.001);
+        let half_h = (rect.height() / 2.0).abs().max(0.001);
+        let extent = (dir_x.abs() * half_w + dir_y.abs() * half_h).max(0.001);
+        let inv_2extent = 1.0 / (extent * 2.0);
+        let inv_max_radius = 1.0 / (half_w * half_w + half_h * half_h).sqrt().max(0.001);
+        let fast_unclipped = !self.has_active_rounded_clip();
+        let stride = self.width as usize * 4;
 
-            if glyph.width > 0 && glyph.height > 0 {
-                let glyph_x0 = cursor_x + glyph.xmin as f32;
-                let glyph_y0 = baseline_y - (glyph.ymin as f32 + glyph.height as f32);
-
-                let gx_base = glyph_x0.round() as i64;
-                let gy_base = glyph_y0.round() as i64;
-
-                for gy in 0..glyph.height {
-                    let cy = gy_base + gy as i64;
-                    if cy < 0 {
-                        continue;
-                    }
-                    if cy >= self.height as i64 {
-                        break; // All subsequent rows are out of bounds
-                    }
-
-                    let row_offset = gy * glyph.width;
-                    for gx in 0..glyph.width {
-                        let cx = gx_base + gx as i64;
-                        if cx < 0 {
-                            continue;
+        match gradient.kind {
+            nirvana_css::ast::GradientKind::Linear => {
+                let dt_dx = dir_x * inv_2extent;
+                for y in y0..y1 {
+                    let py = y as f32 + 0.5;
+                    let mut t = (((x0 as f32 + 0.5 - cx) * dir_x + (py - cy) * dir_y) + extent) * inv_2extent;
+                    if fast_unclipped {
+                        let base = (y as usize) * stride + (x0 as usize) * 4;
+                        let row = &mut self.pixels[base..base + ((x1 - x0) as usize) * 4];
+                        for chunk in row.as_chunks_mut::<4>().0 {
+                            let idx = (t.clamp(0.0, 1.0) * 255.0) as usize;
+                            let color = lut[idx];
+                            if color.a == 255 {
+                                chunk[0] = color.r;
+                                chunk[1] = color.g;
+                                chunk[2] = color.b;
+                                chunk[3] = 255;
+                            } else if color.a > 0 && chunk[3] == 255 {
+                                let a = color.a as u32;
+                                let inv_a = 255 - a;
+                                let r = color.r as u32 * a + chunk[0] as u32 * inv_a + 128;
+                                let g = color.g as u32 * a + chunk[1] as u32 * inv_a + 128;
+                                let b = color.b as u32 * a + chunk[2] as u32 * inv_a + 128;
+                                chunk[0] = ((r + (r >> 8)) >> 8) as u8;
+                                chunk[1] = ((g + (g >> 8)) >> 8) as u8;
+                                chunk[2] = ((b + (b >> 8)) >> 8) as u8;
+                            }
+                            t += dt_dx;
                         }
-                        if cx >= self.width as i64 {
-                            break; // All subsequent columns in this row are out of bounds
-                        }
-
-                        let coverage = glyph.alpha_mask[row_offset + gx];
-                        if coverage == 0 {
-                            continue;
-                        }
-
-                        let effective_alpha =
-                            ((color.a as f32) * (coverage as f32) / 255.0).round() as u8;
-                        if effective_alpha > 0 {
-                            let blended_color = Rgba::new(color.r, color.g, color.b, effective_alpha);
-                            self.put_pixel(cx as u32, cy as u32, blended_color);
+                    } else {
+                        for x in x0..x1 {
+                            let color = lut[(t.clamp(0.0, 1.0) * 255.0) as usize];
+                            if color.a > 0 {
+                                self.put_pixel(x, y, color);
+                            }
+                            t += dt_dx;
                         }
                     }
                 }
             }
-
-            cursor_x += glyph.advance_width;
+            nirvana_css::ast::GradientKind::Radial => {
+                for y in y0..y1 {
+                    let dy = (y as f32 + 0.5) - cy;
+                    let dy_sq = dy * dy;
+                    if fast_unclipped {
+                        let base = (y as usize) * stride + (x0 as usize) * 4;
+                        let row = &mut self.pixels[base..base + ((x1 - x0) as usize) * 4];
+                        for (i, chunk) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                            let dx = (x0 as f32 + i as f32 + 0.5) - cx;
+                            let t = ((dx * dx + dy_sq).sqrt() * inv_max_radius).clamp(0.0, 1.0);
+                            let color = lut[(t * 255.0) as usize];
+                            if color.a == 255 {
+                                chunk[0] = color.r;
+                                chunk[1] = color.g;
+                                chunk[2] = color.b;
+                                chunk[3] = 255;
+                            } else if color.a > 0 && chunk[3] == 255 {
+                                let a = color.a as u32;
+                                let inv_a = 255 - a;
+                                let r = color.r as u32 * a + chunk[0] as u32 * inv_a + 128;
+                                let g = color.g as u32 * a + chunk[1] as u32 * inv_a + 128;
+                                let b = color.b as u32 * a + chunk[2] as u32 * inv_a + 128;
+                                chunk[0] = ((r + (r >> 8)) >> 8) as u8;
+                                chunk[1] = ((g + (g >> 8)) >> 8) as u8;
+                                chunk[2] = ((b + (b >> 8)) >> 8) as u8;
+                            }
+                        }
+                    } else {
+                        for x in x0..x1 {
+                            let dx = (x as f32 + 0.5) - cx;
+                            let t = ((dx * dx + dy_sq).sqrt() * inv_max_radius).clamp(0.0, 1.0);
+                            let color = lut[(t * 255.0) as usize];
+                            if color.a > 0 {
+                                self.put_pixel(x, y, color);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
-    /// Draws a decoded image scaled to fill the target destination rectangle using
-    /// nearest-neighbor coordinate sampling with boundary clamping.
     pub fn draw_image(&mut self, rect: Rect, image: &crate::image::DecodedImage) {
         if image.width == 0
             || image.height == 0
@@ -371,35 +845,77 @@ impl Canvas {
             return;
         }
 
-        let x0 = (rect.x().floor() as i64).max(0).min(self.width as i64) as u32;
-        let y0 = (rect.y().floor() as i64).max(0).min(self.height as i64) as u32;
-        let x1 = ((rect.x() + rect.width()).ceil() as i64)
-            .max(0)
-            .min(self.width as i64) as u32;
-        let y1 = ((rect.y() + rect.height()).ceil() as i64)
-            .max(0)
-            .min(self.height as i64) as u32;
+        let (clip_x0, clip_y0, clip_x1, clip_y1) = self.active_clip();
+        let x0 = (rect.x().floor() as i64).clamp(clip_x0 as i64, clip_x1 as i64) as u32;
+        let y0 = (rect.y().floor() as i64).clamp(clip_y0 as i64, clip_y1 as i64) as u32;
+        let x1 = ((rect.x() + rect.width()).ceil() as i64).clamp(clip_x0 as i64, clip_x1 as i64) as u32;
+        let y1 = ((rect.y() + rect.height()).ceil() as i64).clamp(clip_y0 as i64, clip_y1 as i64) as u32;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
 
-        let inv_w = 1.0 / rect.width();
-        let inv_h = 1.0 / rect.height();
+        let inv_w = (image.width as f32) / rect.width();
+        let inv_h = (image.height as f32) / rect.height();
+        let max_sx = image.width - 1;
+        let max_sy = image.height - 1;
+        let dst_stride = self.width as usize * 4;
+        let src_stride = image.width as usize * 4;
 
+        // Smooth fixed-point bilinear resampling for crisp photos, icons, and thumbnails
+        let span_w = (x1 - x0) as usize;
+        let mut sx_samples: Vec<(usize, usize, u32)> = Vec::with_capacity(span_w);
+        for cx in x0..x1 {
+            let fx_f = (((cx as f32 + 0.5 - rect.x()) * inv_w) - 0.5).clamp(0.0, max_sx as f32);
+            let x_lo = fx_f.floor() as u32;
+            let x_hi = (x_lo + 1).min(max_sx);
+            let wx = ((fx_f - x_lo as f32) * 256.0).round() as u32;
+            sx_samples.push(((x_lo as usize) * 4, (x_hi as usize) * 4, wx));
+        }
+
+        let src = &image.rgba_pixels;
         for cy in y0..y1 {
-            let v = ((cy as f32 - rect.y()) * inv_h).clamp(0.0, 1.0);
-            let sy = ((v * (image.height as f32)).floor() as u32).min(image.height - 1);
-            let row_offset = (sy as usize) * (image.width as usize) * 4;
+            let fy_f = (((cy as f32 + 0.5 - rect.y()) * inv_h) - 0.5).clamp(0.0, max_sy as f32);
+            let y_lo = fy_f.floor() as u32;
+            let y_hi = (y_lo + 1).min(max_sy);
+            let wy = ((fy_f - y_lo as f32) * 256.0).round() as u32;
+            let inv_wy = 256 - wy;
+            let row0 = (y_lo as usize) * src_stride;
+            let row1 = (y_hi as usize) * src_stride;
+            let dst_row = (cy as usize) * dst_stride + (x0 as usize) * 4;
 
-            for cx in x0..x1 {
-                let u = ((cx as f32 - rect.x()) * inv_w).clamp(0.0, 1.0);
-                let sx = ((u * (image.width as f32)).floor() as u32).min(image.width - 1);
-                let idx = row_offset + (sx as usize) * 4;
-
-                let color = Rgba::new(
-                    image.rgba_pixels[idx],
-                    image.rgba_pixels[idx + 1],
-                    image.rgba_pixels[idx + 2],
-                    image.rgba_pixels[idx + 3],
-                );
-                self.put_pixel(cx, cy, color);
+            for (i, &(x0_off, x1_off, wx)) in sx_samples.iter().enumerate() {
+                let inv_wx = 256 - wx;
+                let w00 = inv_wx * inv_wy;
+                let w10 = wx * inv_wy;
+                let w01 = inv_wx * wy;
+                let w11 = wx * wy;
+                let i00 = row0 + x0_off;
+                let i10 = row0 + x1_off;
+                let i01 = row1 + x0_off;
+                let i11 = row1 + x1_off;
+                let a = ((src[i00 + 3] as u32 * w00 + src[i10 + 3] as u32 * w10 + src[i01 + 3] as u32 * w01 + src[i11 + 3] as u32 * w11 + 32768) >> 16) as u8;
+                if a == 0 { continue; }
+                let r = ((src[i00] as u32 * w00 + src[i10] as u32 * w10 + src[i01] as u32 * w01 + src[i11] as u32 * w11 + 32768) >> 16) as u8;
+                let g = ((src[i00 + 1] as u32 * w00 + src[i10 + 1] as u32 * w10 + src[i01 + 1] as u32 * w01 + src[i11 + 1] as u32 * w11 + 32768) >> 16) as u8;
+                let b = ((src[i00 + 2] as u32 * w00 + src[i10 + 2] as u32 * w10 + src[i01 + 2] as u32 * w01 + src[i11 + 2] as u32 * w11 + 32768) >> 16) as u8;
+                let d_idx = dst_row + i * 4;
+                if a == 255 {
+                    self.pixels[d_idx] = r;
+                    self.pixels[d_idx + 1] = g;
+                    self.pixels[d_idx + 2] = b;
+                    self.pixels[d_idx + 3] = 255;
+                } else if self.pixels[d_idx + 3] == 255 {
+                    let au = a as u32;
+                    let inv_a = 255 - au;
+                    let br = r as u32 * au + self.pixels[d_idx] as u32 * inv_a + 128;
+                    let bg = g as u32 * au + self.pixels[d_idx + 1] as u32 * inv_a + 128;
+                    let bb = b as u32 * au + self.pixels[d_idx + 2] as u32 * inv_a + 128;
+                    self.pixels[d_idx] = ((br + (br >> 8)) >> 8) as u8;
+                    self.pixels[d_idx + 1] = ((bg + (bg >> 8)) >> 8) as u8;
+                    self.pixels[d_idx + 2] = ((bb + (bb >> 8)) >> 8) as u8;
+                } else {
+                    self.put_pixel(x0 + i as u32, cy, Rgba::new(r, g, b, a));
+                }
             }
         }
     }
@@ -408,15 +924,36 @@ impl Canvas {
     pub fn render_display_list_with_offset(
         &mut self,
         list: &DisplayList,
-        offset_x: f32,
-        offset_y: f32,
+        base_x: f32,
+        base_y: f32,
     ) {
+        let mut fixed_depth = 0usize;
+        let mut sticky_stack: Vec<(f32, f32, f32)> = Vec::new();
+        let mut tx_stack: Vec<(f32, f32)> = Vec::new();
         for cmd in &list.commands {
+            let (tx_acc, ty_acc) = tx_stack.iter().fold((0.0f32, 0.0f32), |a, b| (a.0 + b.0, a.1 + b.1));
+            let off_x = (if fixed_depth > 0 { 0.0 } else { base_x }) + tx_acc;
+            let off_y = (if fixed_depth > 0 {
+                0.0
+            } else if let Some(&(natural_y, sticky_top, max_y)) = sticky_stack.last() {
+                let scroll_y = -base_y;
+                let pinned_y = (scroll_y + sticky_top).clamp(natural_y, max_y.max(natural_y));
+                base_y + (pinned_y - natural_y)
+            } else {
+                base_y
+            }) + ty_acc;
             match cmd {
+                DisplayCommand::FixedBegin => { fixed_depth += 1; continue; }
+                DisplayCommand::FixedEnd => { fixed_depth = fixed_depth.saturating_sub(1); continue; }
+                DisplayCommand::StickyBegin { natural_y, sticky_top, max_y } => {
+                    sticky_stack.push((*natural_y, *sticky_top, *max_y));
+                    continue;
+                }
+                DisplayCommand::StickyEnd => { sticky_stack.pop(); continue; }
                 DisplayCommand::SolidColor { rect, color } => {
                     let shifted_rect = Rect::new(
-                        rect.x() + offset_x,
-                        rect.y() + offset_y,
+                        rect.x() + off_x,
+                        rect.y() + off_y,
                         rect.width(),
                         rect.height(),
                     );
@@ -428,8 +965,8 @@ impl Canvas {
                     color,
                 } => {
                     let shifted_rect = Rect::new(
-                        rect.x() + offset_x,
-                        rect.y() + offset_y,
+                        rect.x() + off_x,
+                        rect.y() + off_y,
                         rect.width(),
                         rect.height(),
                     );
@@ -441,8 +978,8 @@ impl Canvas {
                     color,
                 } => {
                     let shifted_rect = Rect::new(
-                        rect.x() + offset_x,
-                        rect.y() + offset_y,
+                        rect.x() + off_x,
+                        rect.y() + off_y,
                         rect.width(),
                         rect.height(),
                     );
@@ -455,28 +992,46 @@ impl Canvas {
                     color,
                 } => {
                     let shifted_rect = Rect::new(
-                        rect.x() + offset_x,
-                        rect.y() + offset_y,
+                        rect.x() + off_x,
+                        rect.y() + off_y,
                         rect.width(),
                         rect.height(),
                     );
                     self.draw_rounded_borders(shifted_rect, *radius, *widths, *color);
                 }
-                DisplayCommand::Text { text, origin, color, font_size } => {
-                    let font = nirvana_font::Font::default_font();
+                DisplayCommand::Text {
+                    text,
+                    origin,
+                    color,
+                    font_size,
+                    font,
+                    letter_spacing,
+                    underline,
+                } => {
                     self.draw_text(
                         font,
                         text,
-                        origin.x + offset_x,
-                        origin.y + offset_y,
+                        origin.x + off_x,
+                        origin.y + off_y,
                         *font_size,
                         *color,
+                        *letter_spacing,
+                        *underline,
                     );
+                }
+                DisplayCommand::Gradient { rect, gradient } => {
+                    let shifted_rect = Rect::new(
+                        rect.x() + off_x,
+                        rect.y() + off_y,
+                        rect.width(),
+                        rect.height(),
+                    );
+                    self.fill_gradient(shifted_rect, gradient);
                 }
                 DisplayCommand::DrawImage { rect, image } => {
                     let shifted_rect = Rect::new(
-                        rect.x() + offset_x,
-                        rect.y() + offset_y,
+                        rect.x() + off_x,
+                        rect.y() + off_y,
                         rect.width(),
                         rect.height(),
                     );
@@ -484,8 +1039,8 @@ impl Canvas {
                 }
                 DisplayCommand::Caret { rect, color } => {
                     let shifted_rect = Rect::new(
-                        rect.x() + offset_x,
-                        rect.y() + offset_y,
+                        rect.x() + off_x,
+                        rect.y() + off_y,
                         rect.width(),
                         rect.height(),
                     );
@@ -493,15 +1048,69 @@ impl Canvas {
                 }
                 DisplayCommand::TextSelection { rect, color } => {
                     let shifted_rect = Rect::new(
-                        rect.x() + offset_x,
-                        rect.y() + offset_y,
+                        rect.x() + off_x,
+                        rect.y() + off_y,
                         rect.width(),
                         rect.height(),
                     );
                     self.fill_rect(shifted_rect, *color);
                 }
+                DisplayCommand::PushClip { rect } => {
+                    let shifted_rect = Rect::new(
+                        rect.x() + off_x,
+                        rect.y() + off_y,
+                        rect.width(),
+                        rect.height(),
+                    );
+                    self.push_clip(shifted_rect);
+                }
+                DisplayCommand::PushRoundedClip { rect, radius } => {
+                    let shifted_rect = Rect::new(
+                        rect.x() + off_x,
+                        rect.y() + off_y,
+                        rect.width(),
+                        rect.height(),
+                    );
+                    self.push_rounded_clip(shifted_rect, *radius);
+                }
+                DisplayCommand::PopClip => {
+                    self.pop_clip();
+                }
+                DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
+                    let shifted_rect = Rect::new(
+                        rect.x() + off_x,
+                        rect.y() + off_y,
+                        rect.width(),
+                        rect.height(),
+                    );
+                    crate::effects::apply_backdrop_blur(
+                        &mut self.pixels,
+                        self.width,
+                        self.height,
+                        shifted_rect,
+                        *radius,
+                        *blur_px,
+                    );
+                }
+                DisplayCommand::TiledGradient { rect, tile_w, tile_h, gradient } => {
+                    let shifted_rect = Rect::new(
+                        rect.x() + off_x,
+                        rect.y() + off_y,
+                        rect.width(),
+                        rect.height(),
+                    );
+                    self.fill_tiled_gradient(shifted_rect, *tile_w, *tile_h, gradient);
+                }
+                DisplayCommand::PushTransform { tx, ty, .. } => {
+                    tx_stack.push((*tx, *ty));
+                }
+                DisplayCommand::PopTransform => {
+                    tx_stack.pop();
+                }
             }
         }
+        self.clip_stack.clear();
+        self.rounded_clip_stack.clear();
     }
 
     /// Executes all commands in the display list onto this canvas.
@@ -510,20 +1119,162 @@ impl Canvas {
     }
 
     /// Renders all display commands with given scroll offsets and scaling factor.
+    /// Uses multi-threaded tiled parallel rasterization (`rayon`) on large frames
+    /// without cross-tile `BackdropBlur` filters.
     pub fn render_display_list_with_scale(
         &mut self,
         list: &DisplayList,
-        offset_x: f32,
-        offset_y: f32,
+        base_x: f32,
+        base_y: f32,
         scale: f32,
     ) {
+        let has_backdrop_blur = list
+            .commands
+            .iter()
+            .any(|c| matches!(c, DisplayCommand::BackdropBlur { .. }));
+        let tiles = rayon::current_num_threads().clamp(2, 8);
+        if !has_backdrop_blur && self.height >= 400 && list.commands.len() >= 80 && tiles >= 2 {
+            self.render_display_list_tiled_parallel(list, base_x, base_y, scale, tiles);
+        } else {
+            self.render_display_list_band_with_scale(list, base_x, base_y, scale, 0, self.height);
+        }
+    }
+
+    /// Splits the framebuffer into horizontal tile bands and rasterizes each tile in
+    /// parallel via `rayon` (100% safe Rust, zero data races).
+    fn render_display_list_tiled_parallel(
+        &mut self,
+        list: &DisplayList,
+        base_x: f32,
+        base_y: f32,
+        scale: f32,
+        tiles: usize,
+    ) {
+        use rayon::prelude::*;
+        let width = self.width;
+        let height = self.height;
+        if width == 0 || height == 0 {
+            return;
+        }
+        let rows_per_tile = ((height as usize) + tiles - 1) / tiles;
+        let row_bytes = width as usize * 4;
+        let band_bytes = rows_per_tile * row_bytes;
+        if band_bytes == 0 {
+            return;
+        }
+
+        self.pixels
+            .par_chunks_mut(band_bytes)
+            .enumerate()
+            .for_each(|(tile_idx, band_slice)| {
+                let tile_y0 = (tile_idx * rows_per_tile) as u32;
+                let tile_h = (band_slice.len() / row_bytes) as u32;
+                if tile_h == 0 {
+                    return;
+                }
+                let mut tile_canvas = Canvas {
+                    width,
+                    height: tile_h,
+                    pixels: band_slice.to_vec(),
+                    clip_stack: Vec::new(),
+                    rounded_clip_stack: Vec::new(),
+                };
+                tile_canvas.render_display_list_band_with_scale_origin(
+                    list,
+                    base_x,
+                    base_y,
+                    scale,
+                    0,
+                    tile_h,
+                    tile_y0 as f32,
+                );
+                band_slice.copy_from_slice(&tile_canvas.pixels);
+            });
+    }
+
+    /// Renders only the display commands intersecting vertical pixel band `band_y0..band_y1`.
+    pub fn render_display_list_band_with_scale(
+        &mut self,
+        list: &DisplayList,
+        base_x: f32,
+        base_y: f32,
+        scale: f32,
+        band_y0: u32,
+        band_y1: u32,
+    ) {
+        self.render_display_list_band_with_scale_origin(
+            list, base_x, base_y, scale, band_y0, band_y1, 0.0,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_display_list_band_with_scale_origin(
+        &mut self,
+        list: &DisplayList,
+        base_x: f32,
+        base_y: f32,
+        scale: f32,
+        band_y0: u32,
+        band_y1: u32,
+        tile_y_origin_px: f32,
+    ) {
+        let band_y0 = band_y0.min(self.height);
+        let band_y1 = band_y1.min(self.height);
+        if band_y0 >= band_y1 || self.width == 0 {
+            return;
+        }
+        let is_band = band_y0 > 0 || band_y1 < self.height;
+        if is_band {
+            self.push_clip(Rect::new(
+                0.0,
+                band_y0 as f32,
+                self.width as f32,
+                (band_y1 - band_y0) as f32,
+            ));
+        }
+
+        let mut fixed_depth = 0usize;
+        let mut sticky_stack: Vec<(f32, f32, f32)> = Vec::new();
         let s = scale.max(0.1);
+        let cw = self.width as f32;
+        let cy0_f = band_y0 as f32;
+        let cy1_f = band_y1 as f32;
+        let rect_visible = |r: &Rect, ox: f32, oy: f32| -> bool {
+            let x = (r.x() + ox) * s;
+            let y = (r.y() + oy) * s;
+            let w = r.width() * s;
+            let h = r.height() * s;
+            w > 0.0 && h > 0.0 && x + w >= 0.0 && y + h >= cy0_f && x < cw && y < cy1_f
+        };
+        let mut tx_stack: Vec<(f32, f32)> = Vec::new();
+        let (mut tx_acc, mut ty_acc) = (0.0f32, 0.0f32);
+        let tile_y_origin_css = tile_y_origin_px / s;
         for cmd in &list.commands {
+            let (raw_ox, raw_oy) = if fixed_depth > 0 {
+                (0.0, -tile_y_origin_css)
+            } else if let Some(&(natural_y, sticky_top, max_y)) = sticky_stack.last() {
+                let scroll_y = -base_y;
+                let pinned_y = (scroll_y + sticky_top).clamp(natural_y, max_y.max(natural_y));
+                (base_x, base_y + (pinned_y - natural_y) - tile_y_origin_css)
+            } else {
+                (base_x, base_y - tile_y_origin_css)
+            };
+            let (off_x, off_y) = (raw_ox + tx_acc, raw_oy + ty_acc);
             match cmd {
+                DisplayCommand::FixedBegin => { fixed_depth += 1; continue; }
+                DisplayCommand::FixedEnd => { fixed_depth = fixed_depth.saturating_sub(1); continue; }
+                DisplayCommand::StickyBegin { natural_y, sticky_top, max_y } => {
+                    sticky_stack.push((*natural_y, *sticky_top, *max_y));
+                    continue;
+                }
+                DisplayCommand::StickyEnd => { sticky_stack.pop(); continue; }
                 DisplayCommand::SolidColor { rect, color } => {
+                    if !rect_visible(rect, off_x, off_y) {
+                        continue;
+                    }
                     let scaled_rect = Rect::new(
-                        (rect.x() + offset_x) * s,
-                        (rect.y() + offset_y) * s,
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
                         rect.width() * s,
                         rect.height() * s,
                     );
@@ -534,9 +1285,12 @@ impl Canvas {
                     widths,
                     color,
                 } => {
+                    if !rect_visible(rect, off_x, off_y) {
+                        continue;
+                    }
                     let scaled_rect = Rect::new(
-                        (rect.x() + offset_x) * s,
-                        (rect.y() + offset_y) * s,
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
                         rect.width() * s,
                         rect.height() * s,
                     );
@@ -553,9 +1307,12 @@ impl Canvas {
                     radius,
                     color,
                 } => {
+                    if !rect_visible(rect, off_x, off_y) {
+                        continue;
+                    }
                     let scaled_rect = Rect::new(
-                        (rect.x() + offset_x) * s,
-                        (rect.y() + offset_y) * s,
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
                         rect.width() * s,
                         rect.height() * s,
                     );
@@ -567,9 +1324,12 @@ impl Canvas {
                     widths,
                     color,
                 } => {
+                    if !rect_visible(rect, off_x, off_y) {
+                        continue;
+                    }
                     let scaled_rect = Rect::new(
-                        (rect.x() + offset_x) * s,
-                        (rect.y() + offset_y) * s,
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
                         rect.width() * s,
                         rect.height() * s,
                     );
@@ -586,46 +1346,142 @@ impl Canvas {
                     origin,
                     color,
                     font_size,
+                    font,
+                    letter_spacing,
+                    underline,
                 } => {
-                    let font = nirvana_font::Font::default_font();
+                    let ox = (origin.x + off_x) * s;
+                    let oy = (origin.y + off_y) * s;
+                    let fs = *font_size * s;
+                    if oy + fs * 1.6 < cy0_f || oy - fs * 0.4 >= cy1_f || ox >= cw {
+                        continue;
+                    }
                     self.draw_text(
                         font,
                         text,
-                        (origin.x + offset_x) * s,
-                        (origin.y + offset_y) * s,
-                        *font_size * s,
+                        ox,
+                        oy,
+                        fs,
                         *color,
+                        *letter_spacing * s,
+                        *underline,
                     );
                 }
-                DisplayCommand::DrawImage { rect, image } => {
+                DisplayCommand::Gradient { rect, gradient } => {
+                    if !rect_visible(rect, off_x, off_y) {
+                        continue;
+                    }
                     let scaled_rect = Rect::new(
-                        (rect.x() + offset_x) * s,
-                        (rect.y() + offset_y) * s,
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
+                        rect.width() * s,
+                        rect.height() * s,
+                    );
+                    self.fill_gradient(scaled_rect, gradient);
+                }
+                DisplayCommand::DrawImage { rect, image } => {
+                    if !rect_visible(rect, off_x, off_y) {
+                        continue;
+                    }
+                    let scaled_rect = Rect::new(
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
                         rect.width() * s,
                         rect.height() * s,
                     );
                     self.draw_image(scaled_rect, image);
                 }
                 DisplayCommand::Caret { rect, color } => {
+                    if !rect_visible(rect, off_x, off_y) {
+                        continue;
+                    }
                     let scaled_rect = Rect::new(
-                        (rect.x() + offset_x) * s,
-                        (rect.y() + offset_y) * s,
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
                         rect.width() * s,
                         rect.height() * s,
                     );
                     self.fill_rect(scaled_rect, *color);
                 }
                 DisplayCommand::TextSelection { rect, color } => {
+                    if !rect_visible(rect, off_x, off_y) {
+                        continue;
+                    }
                     let scaled_rect = Rect::new(
-                        (rect.x() + offset_x) * s,
-                        (rect.y() + offset_y) * s,
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
                         rect.width() * s,
                         rect.height() * s,
                     );
                     self.fill_rect(scaled_rect, *color);
                 }
+                DisplayCommand::PushClip { rect } => {
+                    let scaled_rect = Rect::new(
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
+                        rect.width() * s,
+                        rect.height() * s,
+                    );
+                    self.push_clip(scaled_rect);
+                }
+                DisplayCommand::PushRoundedClip { rect, radius } => {
+                    let scaled_rect = Rect::new(
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
+                        rect.width() * s,
+                        rect.height() * s,
+                    );
+                    self.push_rounded_clip(scaled_rect, *radius * s);
+                }
+                DisplayCommand::PopClip => {
+                    self.pop_clip();
+                }
+                DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
+                    if !rect_visible(rect, off_x, off_y) {
+                        continue;
+                    }
+                    let scaled_rect = Rect::new(
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
+                        rect.width() * s,
+                        rect.height() * s,
+                    );
+                    crate::effects::apply_backdrop_blur(
+                        &mut self.pixels,
+                        self.width,
+                        self.height,
+                        scaled_rect,
+                        *radius * s,
+                        *blur_px * s,
+                    );
+                }
+                DisplayCommand::TiledGradient { rect, tile_w, tile_h, gradient } => {
+                    if !rect_visible(rect, off_x, off_y) {
+                        continue;
+                    }
+                    let scaled_rect = Rect::new(
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
+                        rect.width() * s,
+                        rect.height() * s,
+                    );
+                    self.fill_tiled_gradient(scaled_rect, *tile_w * s, *tile_h * s, gradient);
+                }
+                DisplayCommand::PushTransform { tx, ty, .. } => {
+                    tx_stack.push((*tx, *ty));
+                    tx_acc += *tx;
+                    ty_acc += *ty;
+                }
+                DisplayCommand::PopTransform => {
+                    if let Some((tx, ty)) = tx_stack.pop() {
+                        tx_acc -= tx;
+                        ty_acc -= ty;
+                    }
+                }
             }
         }
+        self.clip_stack.clear();
+        self.rounded_clip_stack.clear();
     }
 
     /// Encodes canvas RGBA pixels into PNG format bytes.
@@ -668,4 +1524,33 @@ impl Canvas {
         let png_bytes = self.encode_png()?;
         std::fs::write(path, png_bytes)
     }
+}
+
+/// Samples a gradient stop list at normalised position `t` with straight-alpha lerp.
+fn sample_stops(stops: &[nirvana_css::ast::GradientStop], t: f32) -> Rgba {
+    let first = stops[0];
+    let last = stops[stops.len() - 1];
+    if t <= first.position {
+        return first.color;
+    }
+    if t >= last.position {
+        return last.color;
+    }
+    for pair in stops.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t >= a.position && t <= b.position {
+            let span = (b.position - a.position).max(0.0001);
+            let f = ((t - a.position) / span).clamp(0.0, 1.0);
+            let lerp = |x: u8, y: u8| -> u8 {
+                (x as f32 + (y as f32 - x as f32) * f).round().clamp(0.0, 255.0) as u8
+            };
+            return Rgba::new(
+                lerp(a.color.r, b.color.r),
+                lerp(a.color.g, b.color.g),
+                lerp(a.color.b, b.color.b),
+                lerp(a.color.a, b.color.a),
+            );
+        }
+    }
+    last.color
 }

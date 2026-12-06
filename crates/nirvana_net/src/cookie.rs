@@ -1,5 +1,6 @@
 //! RFC 6265 HTTP State Management Mechanism (Cookies).
 
+use crate::sandbox::{SandboxCounters, site_key_of_host};
 use nirvana_url::Url;
 
 /// Cookie SameSite policy attribute.
@@ -159,17 +160,52 @@ pub fn parse_set_cookie(header: &str, default_domain: &str, default_path: &str) 
     })
 }
 
-/// Sovereign in-memory cookie storage.
+/// First-party cookie storage, partitioned by the top-level site of the tab.
+///
+/// A jar without a partition behaves like a flat cookie store (used by unit tests and
+/// by embedders with no document context). Once [`CookieJar::set_top_level_site`] pins
+/// the tab to a site, the jar is *strict first-party only*: a cookie can only be stored
+/// for, and read by, host names that belong to that site. This keeps a document from
+/// observing cookies planted by an unrelated third party in the same process.
 #[derive(Debug, Clone, Default)]
 pub struct CookieJar {
     cookies: Vec<Cookie>,
+    partition: Option<String>,
+    counters: SandboxCounters,
 }
 
 impl CookieJar {
-    /// Creates a new empty CookieJar.
+    /// Creates a new empty, unpartitioned CookieJar.
     pub fn new() -> Self {
         Self {
             cookies: Vec::new(),
+            partition: None,
+            counters: SandboxCounters::default(),
+        }
+    }
+
+    /// Attaches shared enforcement counters to this jar.
+    pub fn set_counters(&mut self, counters: SandboxCounters) {
+        self.counters = counters;
+    }
+
+    /// Pins the jar to the top-level site of the document being loaded.
+    ///
+    /// Passing `None` (or a URL without a host) disables partitioning.
+    pub fn set_top_level_site(&mut self, url: Option<&Url>) {
+        self.partition = url.and_then(crate::sandbox::site_key_of_url);
+    }
+
+    /// Returns the pinned top-level site, if any.
+    pub fn top_level_site(&self) -> Option<&str> {
+        self.partition.as_deref()
+    }
+
+    /// Returns whether `host` belongs to the pinned top-level site.
+    fn in_partition(&self, host: &str) -> bool {
+        match self.partition {
+            Some(ref site) => site_key_of_host(host) == *site,
+            None => true,
         }
     }
 
@@ -213,6 +249,11 @@ impl CookieJar {
         let Some(origin_host) = origin.host() else {
             return;
         };
+
+        if !self.in_partition(origin_host) {
+            self.counters.add_third_party_cookies_rejected(1);
+            return;
+        }
 
         let cookie_domain = cookie.domain.to_ascii_lowercase();
         let origin_host_lower = origin_host.to_ascii_lowercase();
@@ -260,7 +301,22 @@ impl CookieJar {
     /// Returns references to all cookies that match the target URL and access context.
     /// - If `is_http` is false (e.g. JavaScript `document.cookie`), `http_only` cookies are omitted.
     /// - If URL scheme is not `https`, `secure` cookies are omitted.
+    /// - When the jar is partitioned, cookies of other sites are omitted.
     pub fn get_cookies_for_url(&self, url: &Url, is_http: bool) -> Vec<&Cookie> {
+        self.get_cookies_for_request(url, is_http, false)
+    }
+
+    /// Returns matching cookies, additionally enforcing `SameSite` for cross-site requests.
+    ///
+    /// `cross_site` marks a request whose site differs from the top-level document site
+    /// (e.g. a third-party subresource); `SameSite=Lax`/`Strict` cookies are withheld
+    /// there, and `SameSite=None` requires `Secure` on an insecure connection.
+    pub fn get_cookies_for_request(
+        &self,
+        url: &Url,
+        is_http: bool,
+        cross_site: bool,
+    ) -> Vec<&Cookie> {
         let Some(target_domain) = url.host() else {
             return Vec::new();
         };
@@ -276,6 +332,17 @@ impl CookieJar {
                 if c.secure && !is_secure_conn {
                     return false;
                 }
+                if !self.in_partition(&c.domain) {
+                    return false;
+                }
+                if cross_site {
+                    if matches!(c.same_site, SameSite::Lax | SameSite::Strict) {
+                        return false;
+                    }
+                    if c.same_site == SameSite::None && !c.secure {
+                        return false;
+                    }
+                }
                 if !c.domain_matches(target_domain) {
                     return false;
                 }
@@ -289,7 +356,17 @@ impl CookieJar {
 
     /// Generates the standard `Cookie: ...` header value string for network requests.
     pub fn get_cookie_header_value(&self, url: &Url, is_http: bool) -> Option<String> {
-        let matching = self.get_cookies_for_url(url, is_http);
+        self.get_cookie_header_value_for_request(url, is_http, false)
+    }
+
+    /// Generates the `Cookie:` header value with an explicit same-site/cross-site context.
+    pub fn get_cookie_header_value_for_request(
+        &self,
+        url: &Url,
+        is_http: bool,
+        cross_site: bool,
+    ) -> Option<String> {
+        let matching = self.get_cookies_for_request(url, is_http, cross_site);
         if matching.is_empty() {
             return None;
         }

@@ -39,8 +39,9 @@ pub fn collapse_html_whitespace(text: &str) -> String {
 /// Wraps text into lines based on word boundaries and maximum allowed width.
 pub fn wrap_text_into_lines(
     text: &str,
-    font: &nirvana_font::Font,
+    font: &nirvana_font::ResolvedFont,
     font_size: f32,
+    letter_spacing: f32,
     max_width: f32,
 ) -> Vec<String> {
     let mut lines = Vec::new();
@@ -49,11 +50,11 @@ pub fn wrap_text_into_lines(
 
     for word in text.split_whitespace() {
         if current_line.is_empty() {
-            if font.measure_text(word, font_size).width <= effective_max {
+            if nirvana_font::measure_run(font, word, font_size, letter_spacing) <= effective_max {
                 current_line.push_str(word);
             } else {
                 // Break overlong token (e.g. URL) cleanly across lines
-                for part in split_overlong_word(word, font, font_size, effective_max) {
+                for part in split_overlong_word(word, font, font_size, letter_spacing, effective_max) {
                     if !current_line.is_empty() {
                         lines.push(std::mem::take(&mut current_line));
                     }
@@ -64,15 +65,15 @@ pub fn wrap_text_into_lines(
             let mut test_line = current_line.clone();
             test_line.push(' ');
             test_line.push_str(word);
-            let w = font.measure_text(&test_line, font_size).width;
+            let w = nirvana_font::measure_run(font, &test_line, font_size, letter_spacing);
             if w <= effective_max {
                 current_line = test_line;
             } else {
                 lines.push(current_line);
-                if font.measure_text(word, font_size).width <= effective_max {
+                if nirvana_font::measure_run(font, word, font_size, letter_spacing) <= effective_max {
                     current_line = word.to_string();
                 } else {
-                    let mut parts = split_overlong_word(word, font, font_size, effective_max);
+                    let mut parts = split_overlong_word(word, font, font_size, letter_spacing, effective_max);
                     current_line = parts.pop().unwrap_or_default();
                     lines.extend(parts);
                 }
@@ -90,8 +91,9 @@ pub fn wrap_text_into_lines(
 
 pub(crate) fn split_overlong_word(
     word: &str,
-    font: &nirvana_font::Font,
+    font: &nirvana_font::ResolvedFont,
     font_size: f32,
+    letter_spacing: f32,
     max_width: f32,
 ) -> Vec<String> {
     let mut parts = Vec::new();
@@ -99,7 +101,7 @@ pub(crate) fn split_overlong_word(
     for ch in word.chars() {
         let mut next = chunk.clone();
         next.push(ch);
-        if !chunk.is_empty() && font.measure_text(&next, font_size).width > max_width {
+        if !chunk.is_empty() && nirvana_font::measure_run(font, &next, font_size, letter_spacing) > max_width {
             parts.push(std::mem::take(&mut chunk));
         }
         chunk.push(ch);
@@ -150,13 +152,18 @@ fn build_box(
     let mut position_mode = Position::Static;
     let mut text_content = None;
     let mut is_line_break = false;
+    let mut cell_colspan = 1usize;
 
     let box_type = match node_type {
         NodeType::Element => {
             let style = style_tree.get_style(node_id)?;
             display_mode = style.display;
             position_mode = style.position;
-            if display_mode == Display::None || style.offscreen_hidden {
+            let is_sr_only = style.overflow_hidden
+                && matches!(style.position, Position::Absolute | Position::Fixed)
+                && matches!(style.width, nirvana_style::values::Length::Px(w) if w <= 1.5)
+                && matches!(style.height, nirvana_style::values::Length::Px(h) if h <= 1.5);
+            if display_mode == Display::None || style.offscreen_hidden || is_sr_only {
                 return None;
             }
 
@@ -173,17 +180,28 @@ fn build_box(
                     is_line_break = true;
                 }
             }
+            cell_colspan = dom
+                .get_attribute(node_id, "colspan")
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .map(|c| c.clamp(1, 32))
+                .unwrap_or(1);
 
             let b_type = match display_mode {
                 Display::None => return None,
                 Display::Block
                 | Display::ListItem
                 | Display::Flex
+                | Display::Grid
                 | Display::Table
                 | Display::TableRowGroup
                 | Display::TableRow
                 | Display::TableCell => BoxType::BlockNode(node_id),
-                Display::Inline | Display::InlineBlock => BoxType::InlineNode(node_id),
+                Display::Inline
+                | Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid => {
+                    BoxType::InlineNode(node_id)
+                }
             };
 
             // Detect replaced elements (<img>, <input>, <textarea>, <button>, <select>)
@@ -215,6 +233,32 @@ fn build_box(
                     });
 
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(effective_w, effective_h));
+                } else if tag.eq_ignore_ascii_case("svg") {
+                    let attr_w = dom.get_attribute(node_id, "width").and_then(parse_html_dim);
+                    let attr_h = dom.get_attribute(node_id, "height").and_then(parse_html_dim);
+                    let vb = dom
+                        .get_attribute(node_id, "viewBox")
+                        .or_else(|| dom.get_attribute(node_id, "viewbox"))
+                        .and_then(|s| {
+                            let nums: Vec<f32> = s
+                                .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                                .filter(|t| !t.is_empty())
+                                .filter_map(|t| t.parse::<f32>().ok())
+                                .collect();
+                            if nums.len() >= 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+                                Some((nums[2], nums[3]))
+                            } else {
+                                None
+                            }
+                        });
+                    let (w, h) = match (attr_w, attr_h, vb) {
+                        (Some(w), Some(h), _) => (w, h),
+                        (Some(w), None, Some((vw, vh))) => (w, (w * (vh / vw)).max(1.0)),
+                        (None, Some(h), Some((vw, vh))) => ((h * (vw / vh)).max(1.0), h),
+                        (_, _, Some((vw, vh))) => (vw.min(48.0), vh.min(48.0)),
+                        _ => (20.0, 20.0),
+                    };
+                    intrinsic_size = Some(nirvana_core::geometry::Size::new(w, h));
                 } else if tag.eq_ignore_ascii_case("input") {
                     let input_type = dom
                         .get_attribute(node_id, "type")
@@ -226,9 +270,7 @@ fn build_box(
                     let (default_w, default_h) = match input_type.as_str() {
                         "submit" | "button" | "reset" => {
                             let label = dom.get_attribute(node_id, "value").unwrap_or("Submit");
-                            let text_w = nirvana_font::Font::default_font()
-                                .measure_text(label, 15.0)
-                                .width;
+                            let text_w = nirvana_font::measure_run(&style.font, label, 15.0, style.letter_spacing);
                             ((text_w + 16.0).max(80.0), 26.0)
                         }
                         "checkbox" | "radio" => (16.0, 16.0),
@@ -256,18 +298,49 @@ fn build_box(
                         attr_h.unwrap_or(default_h),
                     ));
                 } else if tag.eq_ignore_ascii_case("button") {
+                    let has_element_child = dom
+                        .children(node_id)
+                        .into_iter()
+                        .any(|c| dom.node_type(c) == Some(NodeType::Element));
+                    if !has_element_child {
+                        let attr_w = dom.get_attribute(node_id, "width").and_then(parse_html_dim);
+                        let attr_h = dom.get_attribute(node_id, "height").and_then(parse_html_dim);
+                        let label = collect_descendant_text(dom, node_id);
+                        let text_w = nirvana_font::measure_run(
+                            &style.font,
+                            label.trim(),
+                            style.font_size,
+                            style.letter_spacing,
+                        );
+                        let default_w = (text_w + 16.0).max(80.0);
+
+                        intrinsic_size = Some(nirvana_core::geometry::Size::new(
+                            attr_w.unwrap_or(default_w),
+                            attr_h.unwrap_or(24.0),
+                        ));
+                    }
+                } else if tag.eq_ignore_ascii_case("video") {
                     let attr_w = dom.get_attribute(node_id, "width").and_then(parse_html_dim);
                     let attr_h = dom.get_attribute(node_id, "height").and_then(parse_html_dim);
-                    let label = collect_descendant_text(dom, node_id);
-                    let text_w = nirvana_font::Font::default_font()
-                        .measure_text(label.trim(), style.font_size)
-                        .width;
-                    let default_w = (text_w + 16.0).max(80.0);
-
-                    intrinsic_size = Some(nirvana_core::geometry::Size::new(
-                        attr_w.unwrap_or(default_w),
-                        attr_h.unwrap_or(24.0),
-                    ));
+                    let (iw, ih) = if let Some(&(w, h)) = context.image_dimensions.get(&node_id) {
+                        (w, h)
+                    } else {
+                        let vw = if context.viewport_width > 40.0 {
+                            (context.viewport_width - 16.0).min(360.0)
+                        } else {
+                            320.0
+                        };
+                        (vw, (vw * 9.0 / 16.0).round())
+                    };
+                    let effective_w = attr_w.unwrap_or(iw);
+                    let effective_h = attr_h.unwrap_or_else(|| {
+                        if iw > 0.0 {
+                            (effective_w * (ih / iw)).max(120.0)
+                        } else {
+                            ih
+                        }
+                    });
+                    intrinsic_size = Some(nirvana_core::geometry::Size::new(effective_w, effective_h));
                 } else if tag.eq_ignore_ascii_case("select") {
                     let selected_label = find_selected_option_text(dom, node_id);
                     let label = if selected_label.is_empty() {
@@ -275,9 +348,7 @@ fn build_box(
                     } else {
                         format!("{selected_label} v")
                     };
-                    let text_w = nirvana_font::Font::default_font()
-                        .measure_text(&label, style.font_size)
-                        .width;
+                    let text_w = nirvana_font::measure_run(&style.font, &label, style.font_size, style.letter_spacing);
                     text_content = Some(label);
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(
                         (text_w + 16.0).clamp(90.0, 220.0),
@@ -292,38 +363,71 @@ fn build_box(
             if let Some(node) = dom.get_node(node_id)
                 && let NodeData::Text(ref text) = node.data
             {
-                let collapsed = collapse_html_whitespace(text);
-                if collapsed.is_empty() {
-                    return None;
-                }
-                let trimmed = collapsed.trim();
-                let keep_space_only =
-                    collapsed == " " && should_keep_single_space(dom, style_tree, node_id);
-                if trimmed.is_empty() && !keep_space_only {
-                    return None;
-                }
-
+                // The parent's computed style decides how whitespace is processed
+                // (CSS Text 3 §4.1), so it is looked up before any collapsing.
                 let mut font_size = 16.0;
+                let mut inherited_style: Option<&nirvana_style::values::ComputedValues> = None;
                 let mut curr = dom.parent(node_id);
                 while let Some(pid) = curr {
                     if let Some(s) = style_tree.get_style(pid) {
                         font_size = s.font_size;
+                        inherited_style = Some(s);
                         break;
                     }
                     curr = dom.parent(pid);
                 }
+                let default_style;
+                let style = match inherited_style {
+                    Some(s) => s,
+                    None => {
+                        default_style = nirvana_style::values::ComputedValues::default();
+                        &default_style
+                    }
+                };
 
-                let font = nirvana_font::Font::default_font();
+                let white_space = style.white_space;
+                let collapsed = if white_space.preserves_spaces() {
+                    text.replace("\r\n", "\n").replace('\r', "\n")
+                } else if white_space.preserves_newlines() {
+                    // pre-line: collapse spaces and tabs but keep every line break.
+                    text.replace("\r\n", "\n")
+                        .split('\n')
+                        .map(|line| collapse_html_whitespace(line).trim().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    collapse_html_whitespace(text)
+                };
+                if collapsed.is_empty() {
+                    return None;
+                }
+                let preserved = white_space.preserves_spaces() || white_space.preserves_newlines();
+                let has_nbsp = collapsed.contains('\u{00A0}');
+                let trimmed = collapsed.trim();
+                let keep_space_only = preserved
+                    || has_nbsp
+                    || (collapsed == " " && should_keep_single_space(dom, style_tree, node_id));
+                if trimmed.is_empty() && !keep_space_only {
+                    return None;
+                }
+
+                let font = &style.font;
                 let max_w = if context.viewport_width > 40.0 {
                     context.viewport_width - 24.0
                 } else {
                     360.0
                 };
-                let lines = wrap_text_into_lines(if trimmed.is_empty() { " " } else { &collapsed }, font, font_size, max_w);
-                let line_height = font.measure_text("Ay", font_size).line_height.max(font_size * 1.25);
+                let lines = wrap_text_into_lines(
+                    if trimmed.is_empty() { " " } else { &collapsed },
+                    font,
+                    font_size,
+                    style.letter_spacing,
+                    max_w,
+                );
+                let line_height = font.face.font.measure_text("Ay", font_size).line_height.max(font_size * 1.25);
                 let max_line_w = lines
                     .iter()
-                    .map(|l| font.measure_text(l, font_size).width)
+                    .map(|l| nirvana_font::measure_run(font, l, font_size, style.letter_spacing))
                     .fold(0.0, f32::max);
                 let total_h = (lines.len() as f32) * line_height;
 
@@ -338,21 +442,49 @@ fn build_box(
     };
 
     let skip_children = dom.tag_name(node_id).is_some_and(|t| {
-        t.eq_ignore_ascii_case("select") || t.eq_ignore_ascii_case("textarea")
+        t.eq_ignore_ascii_case("select")
+            || t.eq_ignore_ascii_case("textarea")
+            || t.eq_ignore_ascii_case("svg")
     });
+    let closed_details = dom
+        .tag_name(node_id)
+        .is_some_and(|t| t.eq_ignore_ascii_case("details"))
+        && dom.get_attribute(node_id, "open").is_none();
 
     let mut raw_children = Vec::new();
     if !skip_children {
+        let mut saw_summary = false;
         for child in dom.children(node_id) {
+            if closed_details {
+                if !saw_summary
+                    && dom
+                        .tag_name(child)
+                        .is_some_and(|t| t.eq_ignore_ascii_case("summary"))
+                {
+                    saw_summary = true;
+                } else {
+                    continue;
+                }
+            }
             if let Some(child_box) = build_box(child, dom, style_tree, context, depth + 1) {
                 raw_children.push(child_box);
             }
         }
     }
 
-    let is_block_container = matches!(box_type, BoxType::BlockNode(_));
     let has_block_child = raw_children.iter().any(|c| c.is_block_level());
     let has_inline_child = raw_children.iter().any(|c| c.is_inline_level());
+
+    // CSS 2.1 §9.2.1.1: Non-replaced inline wrappers (e.g. custom <react-partial>, <a><div>)
+    // containing block-level children must lay out as block containers so block flow is preserved.
+    let mut box_type = box_type;
+    if has_block_child && display_mode == Display::Inline && intrinsic_size.is_none() {
+        if let BoxType::InlineNode(id) = box_type {
+            box_type = BoxType::BlockNode(id);
+            display_mode = Display::Block;
+        }
+    }
+    let is_block_container = matches!(box_type, BoxType::BlockNode(_));
 
     let final_children = if is_block_container && has_block_child && has_inline_child {
         // Coalesce inline children into AnonymousBlock boxes per CSS 2.1 §9.2.1.1
@@ -389,8 +521,37 @@ fn build_box(
     layout_box.intrinsic_size = intrinsic_size;
     layout_box.text_content = text_content;
     layout_box.is_line_break = is_line_break;
+    layout_box.colspan = cell_colspan;
     if let Some(size) = initial_size {
         layout_box.dimensions.content.size = size;
+    }
+
+    // Generated content (`::before` / `::after`) becomes synthetic inline child boxes.
+    let mut final_children = final_children;
+    if let Some(node_id) = layout_box.node_id() {
+        for (kind, after) in [
+            (nirvana_style::compute::PseudoKind::Before, false),
+            (nirvana_style::compute::PseudoKind::After, true),
+        ] {
+            let Some(pseudo_style) = style_tree.pseudo_style(node_id, kind) else {
+                continue;
+            };
+            let Some(text) = pseudo_style.content.resolve(dom, node_id) else {
+                continue;
+            };
+            let mut pseudo_box = LayoutBox::new(BoxType::PseudoElement {
+                host: node_id,
+                after,
+            });
+            pseudo_box.display_mode = pseudo_style.display;
+            pseudo_box.text_content = Some(text);
+            pseudo_box.pseudo_style = Some(pseudo_style.clone());
+            if after {
+                final_children.push(pseudo_box);
+            } else {
+                final_children.insert(0, pseudo_box);
+            }
+        }
     }
     layout_box.children = final_children;
     Some(layout_box)

@@ -37,8 +37,8 @@ fn test_hit_test_nested_element() {
 fn test_hit_test_inline_link_on_text() {
     let html = r#"
         <html>
-            <body>
-                <p><a id="inline-link" href="https://nirvanabrowser.org">Nirvana</a></p>
+            <body style="margin: 0;">
+                <p style="margin: 0;"><a id="inline-link" href="https://nirvanabrowser.org">Nirvana</a></p>
             </body>
         </html>
     "#;

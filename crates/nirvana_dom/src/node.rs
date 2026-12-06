@@ -12,17 +12,32 @@ pub enum NodeType {
     Comment,
 }
 
+/// Element namespace as assigned by the HTML tree construction algorithm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Namespace {
+    #[default]
+    Html,
+    Svg,
+    MathMl,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElementData {
     pub tag_name: String,
     pub attributes: Vec<(String, String)>,
+    pub namespace: Namespace,
 }
 
 impl ElementData {
     pub fn new(tag_name: &str) -> Self {
+        Self::new_ns(tag_name, Namespace::Html)
+    }
+
+    pub fn new_ns(tag_name: &str, namespace: Namespace) -> Self {
         Self {
             tag_name: tag_name.to_ascii_lowercase(),
             attributes: Vec::new(),
+            namespace,
         }
     }
 
