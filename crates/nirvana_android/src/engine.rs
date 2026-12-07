@@ -74,6 +74,9 @@ pub struct NirvanaEngine {
     external_stylesheet_sources: Vec<String>,
     /// Request URL of each external sheet, to honour `<link disabled>` on rebuilds.
     external_stylesheet_urls: Vec<String>,
+    /// Absolute URLs of every stylesheet link already requested, blocked or refused, so
+    /// later script waves only fetch links that scripts really added.
+    attempted_stylesheet_urls: std::collections::HashSet<String>,
     author_css: Option<StyleSheet>,
     author_css_source: Option<String>,
     last_media_viewport: (f32, f32),
@@ -94,6 +97,9 @@ pub struct NirvanaEngine {
     cached_discovered_images: Vec<(NodeId, String)>,
     images_cache_dirty: bool,
     failed_bg_urls: HashSet<String>,
+    failed_dom_image_urls: HashSet<String>,
+    loaded_image_nodes: HashSet<(NodeId, String)>,
+    executed_scripts: HashSet<NodeId>,
     focused_element: Option<NodeId>,
     input_buffers: HashMap<NodeId, InputBuffer>,
     shared_dom: Option<std::rc::Rc<std::cell::RefCell<DomTree>>>,
@@ -147,6 +153,24 @@ pub struct NavSnapshot {
     pub viewport_h: f32,
 }
 
+/// Kind of `<script>` element discovered in the DOM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptKind {
+    Classic,
+    Module,
+    ImportMap,
+}
+
+/// One `<script>` element discovered in document order.
+#[derive(Debug, Clone)]
+pub struct DiscoveredScript {
+    pub node_id: NodeId,
+    pub kind: ScriptKind,
+    pub src: Option<String>,
+    pub code: Option<String>,
+    pub nonce: Option<String>,
+}
+
 /// Completed off-thread document download, decoded subresources, stylesheets, and prefetched scripts.
 #[derive(Debug)]
 pub struct PreparedNavigation {
@@ -160,7 +184,8 @@ pub struct PreparedNavigation {
     pub external_stylesheet_sources: Vec<String>,
     pub external_stylesheet_urls: Vec<String>,
     pub decoded_images: Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>)>,
-    pub ordered_scripts: Vec<(Option<String>, Option<String>, Option<String>)>,
+    pub ordered_scripts: Vec<DiscoveredScript>,
+    pub prefetched_modules: Vec<(String, String)>,
     pub loaded_web_fonts: Vec<(String, u16, bool, Vec<u8>)>,
     pub blocked_delta: u64,
     /// Stable `budget_exhausted` reasons collected during the prefetch.
@@ -182,6 +207,7 @@ impl NirvanaEngine {
             external_stylesheets: Vec::new(),
             external_stylesheet_sources: Vec::new(),
             external_stylesheet_urls: Vec::new(),
+            attempted_stylesheet_urls: std::collections::HashSet::new(),
             author_css: None,
             author_css_source: None,
             last_media_viewport: (width as f32, height as f32),
@@ -202,6 +228,9 @@ impl NirvanaEngine {
             cached_discovered_images: Vec::new(),
             images_cache_dirty: true,
             failed_bg_urls: HashSet::new(),
+            failed_dom_image_urls: HashSet::new(),
+            loaded_image_nodes: HashSet::new(),
+            executed_scripts: HashSet::new(),
             focused_element: None,
             input_buffers: HashMap::new(),
             shared_dom: None,
@@ -881,6 +910,10 @@ impl NirvanaEngine {
         self.external_stylesheets.clear();
         self.external_stylesheet_sources.clear();
         self.external_stylesheet_urls.clear();
+        self.attempted_stylesheet_urls.clear();
+        self.failed_dom_image_urls.clear();
+        self.loaded_image_nodes.clear();
+        self.executed_scripts.clear();
         self.author_css_source = css.map(|s| s.to_string());
         self.author_css = css.map(|s| parse_css_for_viewport(s, vw, vh));
         self.rebuild_stylesheets(&dom);
@@ -964,10 +997,20 @@ impl NirvanaEngine {
     /// Navigates to a given URL string, resolving redirects, stylesheets, images, and scripts.
     pub fn navigate(&mut self, url_str: &str) -> Result<(), String> {
         let snap = self.create_nav_snapshot(url_str);
-        match fetch_navigation_offline_safe(url_str, &snap) {
+        let started = std::time::Instant::now();
+        let fetched = fetch_navigation_offline_safe(url_str, &snap);
+        let profile = std::env::var_os("NIRVANA_PROFILE").is_some();
+        if profile {
+            eprintln!("PROFILE navigation fetch: {} ms", started.elapsed().as_millis());
+        }
+        match fetched {
             Ok(prepared) => {
                 self.clear_crash();
+                let applied = std::time::Instant::now();
                 self.apply_prepared_navigation(prepared);
+                if profile {
+                    eprintln!("PROFILE apply navigation: {} ms", applied.elapsed().as_millis());
+                }
                 Ok(())
             }
             Err(e) => {
@@ -979,6 +1022,7 @@ impl NirvanaEngine {
 
     /// Commits an off-thread `PreparedNavigation` into engine state and renders the page.
     pub fn apply_prepared_navigation(&mut self, nav: PreparedNavigation) {
+        let apply_started = std::time::Instant::now();
         self.last_nav_error = None;
         self.budget = ResourceBudget::new(BudgetLimits::for_profile(self.sandbox_profile));
         self.last_budget_report = None;
@@ -1022,6 +1066,11 @@ impl NirvanaEngine {
         self.external_stylesheets = nav.external_stylesheets;
         self.external_stylesheet_sources = nav.external_stylesheet_sources;
         self.external_stylesheet_urls = nav.external_stylesheet_urls;
+        self.attempted_stylesheet_urls = discover_linked_stylesheets(&nav.dom)
+            .into_iter()
+            .filter_map(|href| nav.final_url.join(&href).ok().map(|u| u.as_str().to_string()))
+            .chain(self.external_stylesheet_urls.iter().cloned())
+            .collect();
         self.author_css = None;
         self.author_css_source = None;
         // The prefetch evaluated @media against the device width; a meta viewport that
@@ -1050,6 +1099,9 @@ impl NirvanaEngine {
         self.current_url = Some(final_url_str.clone());
         self.focused_element = None;
         self.input_buffers.clear();
+        self.failed_dom_image_urls.clear();
+        self.loaded_image_nodes.clear();
+        self.executed_scripts.clear();
 
         let mut nav_dom = nav.dom;
         let pruned = prune_dom_tree(&mut nav_dom, self.budget.limits().max_dom_nodes);
@@ -1064,11 +1116,12 @@ impl NirvanaEngine {
             self.cookie_jar.clone(),
             &final_url_str,
         );
+        if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE js setup at {} ms", apply_started.elapsed().as_millis()); }
         js.set_counters(self.counters.clone());
         self.install_js_request_filter(&mut js);
 
         if self.js_enabled {
-            let limits = self.budget.limits();
+            let limits = *self.budget.limits();
             let mut script_budget = ScriptBudget::new(
                 limits.frame_script_deadline_ms,
                 limits.frame_script_iterations,
@@ -1078,34 +1131,83 @@ impl NirvanaEngine {
                 let defusers = self.adblock.borrow().defuser_script();
                 let _ = js.eval_budgeted(defusers, &mut script_budget);
             }
+            // Pass 1: register `<script type="importmap">` and `<link rel="modulepreload">` cache.
+            for (mod_url, mod_code) in nav.prefetched_modules {
+                js.preload_module_source(&mod_url, mod_code);
+            }
+            let mut classic_scripts = Vec::new();
+            let mut module_scripts = Vec::new();
+            for s in nav.ordered_scripts {
+                self.executed_scripts.insert(s.node_id);
+                match s.kind {
+                    ScriptKind::ImportMap => {
+                        if let Some(ref json) = s.code {
+                            js.register_import_map(json);
+                        }
+                    }
+                    ScriptKind::Classic => classic_scripts.push(s),
+                    ScriptKind::Module => module_scripts.push(s),
+                }
+            }
+            // Pass 2: classic scripts in document order.
             let mut script_bytes = 0usize;
-            for (index, (src_opt, code_opt, _nonce)) in nav.ordered_scripts.into_iter().enumerate() {
-                let Some(code) = code_opt else { continue };
-                if script_bytes + code.len() > 8 * 1024 * 1024 {
+            for (index, s) in classic_scripts.into_iter().enumerate() {
+                let Some(code) = s.code else { continue };
+                if script_bytes + code.len() > 12 * 1024 * 1024 {
                     break;
                 }
                 script_bytes += code.len();
                 set_current_script(&mut js, index);
                 if let Err(err) = js.eval_budgeted(&code, &mut script_budget) {
-                    let origin = src_opt.as_deref().unwrap_or("inline script");
+                    let origin = s.src.as_deref().unwrap_or("inline script");
                     js.report_error(&format!("{origin}: {err}"));
                 }
             }
             let _ = js.eval("document.currentScript = null;");
+            // Pass 3: deferred `<script type="module">` scripts in document order.
+            for s in module_scripts {
+                let Some(code) = s.code else { continue };
+                if script_bytes + code.len() > 12 * 1024 * 1024 {
+                    break;
+                }
+                script_bytes += code.len();
+                let mod_url = s.src.as_deref().and_then(|u| nav.final_url.join(u).ok());
+                let mod_url_str = mod_url
+                    .as_ref()
+                    .map(|u| u.as_str())
+                    .unwrap_or_else(|| final_url_str.clone());
+                if let Err(err) = js.eval_module_budgeted(&code, Some(mod_url_str.as_str()), &mut script_budget) {
+                    let origin = s.src.as_deref().unwrap_or("inline module");
+                    js.report_error(&format!("{origin}: {err}"));
+                }
+            }
+            let ready_started = std::time::Instant::now();
             js.dispatch_document_ready(Some(&mut script_budget));
+            if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE document ready: {} ms (at {} ms)", ready_started.elapsed().as_millis(), apply_started.elapsed().as_millis()); }
+            self.drain_dynamic_scripts_and_styles(
+                &shared_dom,
+                Some(&final_url_str),
+                &mut js,
+                &mut script_budget,
+            );
         }
+        if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE waves done at {} ms", apply_started.elapsed().as_millis()); }
 
         let scripted_dom = shared_dom.borrow().clone();
         if js.has_mutated() {
             // Scripts may have added <style> elements (or removed them) during load.
             self.rebuild_stylesheets(&scripted_dom);
+            self.images_cache_dirty = true;
         }
         self.dom = Some(scripted_dom);
         self.shared_dom = Some(shared_dom);
         js.clear_mutated();
         self.js_runtime = Some(js);
 
+        let ready_started = std::time::Instant::now();
         self.render_guarded();
+        self.notify_observers_and_image_loads();
+        if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE first render + observers: {} ms", ready_started.elapsed().as_millis()); }
     }
 
     /// Records `budget_exhausted` in telemetry when the current document was truncated.
@@ -1145,8 +1247,57 @@ impl NirvanaEngine {
     }
 
     /// Executes the full styling, layout, and rasterization pipeline onto the canvas.
+    /// Pulls the drawing commands of every `<canvas>` changed by script since the last
+    /// frame and rasterises each into the image map under its `data-nirvana-canvas` key.
+    fn rasterize_canvases(&mut self) {
+        let Some(js) = self.js_runtime.as_mut() else {
+            return;
+        };
+        let Ok(dump) = js.eval(
+            "typeof __nirvanaCanvasFlush === 'function' ? __nirvanaCanvasFlush() : ''",
+        ) else {
+            return;
+        };
+        if dump.is_empty() {
+            return;
+        }
+        let mut current: Option<(String, u32, u32)> = None;
+        let mut ops = String::new();
+        let mut done: Vec<(String, u32, u32, String)> = Vec::new();
+        for line in dump.lines() {
+            if let Some(head) = line.strip_prefix("#canvas ") {
+                if let Some((key, w, h)) = current.take() {
+                    done.push((key, w, h, std::mem::take(&mut ops)));
+                }
+                let mut parts = head.split(' ');
+                let key = parts.next().unwrap_or("").to_string();
+                let w = parts.next().and_then(|v| v.parse().ok()).unwrap_or(300);
+                let h = parts.next().and_then(|v| v.parse().ok()).unwrap_or(150);
+                current = Some((key, w, h));
+            } else {
+                ops.push_str(line);
+                ops.push('\n');
+            }
+        }
+        if let Some((key, w, h)) = current {
+            done.push((key, w, h, ops));
+        }
+        for (key, w, h, ops) in done {
+            match nirvana_gfx::canvas2d::rasterize_canvas2d(w, h, &ops, &self.images) {
+                Some(img) => {
+                    self.images.insert(key, std::sync::Arc::new(img));
+                }
+                None => {
+                    self.images.remove(&key);
+                }
+            }
+        }
+    }
+
     pub fn render(&mut self) {
         let total_start = std::time::Instant::now();
+
+        self.rasterize_canvases();
 
         let has_mutated = self
             .js_runtime
@@ -1187,6 +1338,10 @@ impl NirvanaEngine {
         if self.images_cache_dirty {
             self.cached_discovered_images = discover_images(&dom);
             self.images_cache_dirty = false;
+            let base_url = self.current_url.as_deref().and_then(|u| Url::parse(u).ok());
+            if base_url.is_some() {
+                self.fetch_and_decode_images(&dom, base_url.as_ref());
+            }
         }
         for (node_id, src) in &self.cached_discovered_images {
             if let Some(img) = self.images.get(src) {
@@ -1417,7 +1572,10 @@ impl NirvanaEngine {
         let mut refused_by_budget = 0usize;
 
         for (_node_id, src) in discovered {
-            if self.images.contains_key(&src) || !seen.insert(src.clone()) {
+            if self.images.contains_key(&src)
+                || self.failed_dom_image_urls.contains(&src)
+                || !seen.insert(src.clone())
+            {
                 continue;
             }
             let img_url = match base_url {
@@ -1527,9 +1685,59 @@ impl NirvanaEngine {
             })
         };
 
+        let mut succeeded_srcs = HashSet::new();
         for (src, canonical, arc_img) in results {
+            succeeded_srcs.insert(src.clone());
             self.images.insert(src, arc_img.clone());
             self.images.insert(canonical, arc_img);
+        }
+        for (src, _, _) in &jobs {
+            if !succeeded_srcs.contains(src) {
+                self.failed_dom_image_urls.insert(src.clone());
+            }
+        }
+    }
+
+    /// Post-layout hook: notifies `IntersectionObserver`/`ResizeObserver` with real layout
+    /// rects and dispatches HTML5 `load` events on decoded `<img>` elements (e.g., YouTube
+    /// `.ytCoreImageLoaded` visibility reveal), re-rendering if JS mutates the DOM.
+    fn notify_observers_and_image_loads(&mut self) {
+        if !self.js_enabled {
+            return;
+        }
+        for _pass in 0..3 {
+            let mut fired_any = false;
+            if let Some(ref mut js) = self.js_runtime {
+                let _ = js.eval(
+                    "typeof __nirvanaNotifyObservers === 'function' && __nirvanaNotifyObservers();",
+                );
+                let mut newly_loaded_ids: Vec<u64> = Vec::new();
+                for (nid, src) in &self.cached_discovered_images {
+                    if self.images.contains_key(src)
+                        && self.loaded_image_nodes.insert((*nid, src.clone()))
+                    {
+                        newly_loaded_ids.push(nid.raw() as u64);
+                    }
+                }
+                if !newly_loaded_ids.is_empty() {
+                    fired_any = true;
+                    let ids_js = newly_loaded_ids
+                        .iter()
+                        .map(|id| id.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let _ = js.eval(&format!(
+                        "(function(){{var want=new Set([{ids_js}]);var imgs=document.querySelectorAll('img');for(var i=0;i<imgs.length;i++){{if(want.has(imgs[i].__nodeId)){{imgs[i].dispatchEvent(new Event('load'));}}}}}})();"
+                    ));
+                }
+                js.flush_microtasks();
+                if !js.has_mutated() && !fired_any {
+                    break;
+                }
+            } else {
+                break;
+            }
+            self.render_guarded();
         }
     }
 
@@ -2224,9 +2432,24 @@ impl NirvanaEngine {
         // Inline blocks are subject to CSP too; without a policy they always run.
         let enforce_inline = gate.is_some() && self.csp_policy.is_some();
 
-        for (index, (src_opt, content_opt, nonce)) in scripts.into_iter().enumerate() {
+        let mut classic_scripts = Vec::new();
+        let mut module_scripts = Vec::new();
+        for s in scripts {
+            self.executed_scripts.insert(s.node_id);
+            match s.kind {
+                ScriptKind::ImportMap => {
+                    if let Some(ref json) = s.code {
+                        js.register_import_map(json);
+                    }
+                }
+                ScriptKind::Classic => classic_scripts.push(s),
+                ScriptKind::Module => module_scripts.push(s),
+            }
+        }
+
+        for (index, s) in classic_scripts.into_iter().enumerate() {
             set_current_script(js, index);
-            if let Some(src) = src_opt {
+            if let Some(src) = s.src {
                 let script_url_opt = if let Some(ref base) = base_url {
                     base.join(&src).ok()
                 } else {
@@ -2238,7 +2461,6 @@ impl NirvanaEngine {
                     {
                         continue;
                     }
-
                     if self.adblock.borrow().should_block(
                         &script_url,
                         self.current_url.as_deref(),
@@ -2246,10 +2468,8 @@ impl NirvanaEngine {
                     ) {
                         continue;
                     }
-
                     let script_cookie = self.cookie_jar.borrow().get_cookie_header_value(&script_url, true);
                     let script_headers = self.build_request_headers(script_cookie.as_deref());
-
                     if let Ok(resp) = self.loader.fetch_with_headers(&script_url, &script_headers)
                         && resp.status >= 200
                         && resp.status < 300
@@ -2261,10 +2481,10 @@ impl NirvanaEngine {
                         }
                     }
                 }
-            } else if let Some(code) = content_opt {
+            } else if let Some(code) = s.code {
                 if enforce_inline
                     && let Some(ref gate) = gate
-                    && !gate.allows_inline(RequestKind::Script, nonce.as_deref())
+                    && !gate.allows_inline(RequestKind::Script, s.nonce.as_deref())
                 {
                     gate.block_inline(RequestKind::Script);
                     continue;
@@ -2275,7 +2495,321 @@ impl NirvanaEngine {
             }
         }
         let _ = js.eval("document.currentScript = null;");
+
+        for s in module_scripts {
+            if let Some(src) = s.src {
+                let script_url_opt = if let Some(ref base) = base_url {
+                    base.join(&src).ok()
+                } else {
+                    Url::parse(&src).ok()
+                };
+                if let Some(script_url) = script_url_opt {
+                    if let Some(ref gate) = gate
+                        && gate.check(RequestKind::Script, &script_url).is_err()
+                    {
+                        continue;
+                    }
+                    if self.adblock.borrow().should_block(
+                        &script_url,
+                        self.current_url.as_deref(),
+                        nirvana_adblock::ContentType(nirvana_adblock::ContentType::SCRIPT),
+                    ) {
+                        continue;
+                    }
+                    let script_cookie = self.cookie_jar.borrow().get_cookie_header_value(&script_url, true);
+                    let script_headers = self.build_request_headers(script_cookie.as_deref());
+                    if let Ok(resp) = self.loader.fetch_with_headers(&script_url, &script_headers)
+                        && resp.status >= 200
+                        && resp.status < 300
+                        && resp.body.len() <= limits.max_image_bytes
+                    {
+                        let script_code = resp.decoded_text();
+                        let script_url_s = script_url.as_str();
+                        if let Err(err) = js.eval_module_budgeted(
+                            &script_code,
+                            Some(script_url_s.as_str()),
+                            &mut script_budget,
+                        ) {
+                            js.report_error(&format!("{script_url}: {err}"));
+                        }
+                    }
+                }
+            } else if let Some(code) = s.code {
+                if enforce_inline
+                    && let Some(ref gate) = gate
+                    && !gate.allows_inline(RequestKind::Script, s.nonce.as_deref())
+                {
+                    gate.block_inline(RequestKind::Script);
+                    continue;
+                }
+                if let Err(err) = js.eval_module_budgeted(&code, base_url_str, &mut script_budget) {
+                    js.report_error(&format!("inline module: {err}"));
+                }
+            }
+        }
+
         js.dispatch_document_ready(Some(&mut script_budget));
+        self.drain_dynamic_scripts_and_styles(shared_dom, base_url_str, js, &mut script_budget);
+    }
+
+    /// Fetches and executes `<script>` and `<link rel="stylesheet">` elements dynamically
+    /// inserted by page JavaScript (e.g. YouTube/Polymer/Webpack/Lit chunk loaders),
+    /// firing `load`/`error` events on each element across up to 6 waves.
+    fn drain_dynamic_scripts_and_styles(
+        &mut self,
+        shared_dom: &std::rc::Rc<std::cell::RefCell<DomTree>>,
+        base_url_str: Option<&str>,
+        js: &mut nirvana_js::JsRuntime,
+        script_budget: &mut ScriptBudget,
+    ) {
+        let base_url = base_url_str.and_then(|u| Url::parse(u).ok());
+        let gate = base_url
+            .as_ref()
+            .map(|base| SecurityGate::new(base, self.csp_policy.clone(), self.counters.clone()));
+        let enforce_inline = gate.is_some() && self.csp_policy.is_some();
+        let (vw, vh) = self.css_viewport();
+        let max_script_bytes = 3 * 1024 * 1024usize;
+        let max_css_bytes = self.budget.limits().max_stylesheet_bytes;
+
+        for _wave in 0..6 {
+            if script_budget.is_exhausted() {
+                break;
+            }
+            if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                eprintln!("PROFILE wave {_wave} start");
+            }
+            // 1. Discover any new dynamic `<link rel="stylesheet">` elements.
+            let new_links: Vec<(NodeId, String, String)> = {
+                let dom = shared_dom.borrow();
+                let mut found = Vec::new();
+                for id in dom.nodes() {
+                    if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("link"))
+                        && dom
+                            .get_attribute(id, "rel")
+                            .is_some_and(|r| {
+                                r.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case("stylesheet"))
+                                    && !r.to_ascii_lowercase().contains("alternate")
+                            })
+                        // Same media filter as the first pass: print sheets stay out.
+                        && dom.get_attribute(id, "media").is_none_or(stylesheet_media_matches)
+                        && let Some(href) = dom.get_attribute(id, "href").map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        let absolute = base_url
+                            .as_ref()
+                            .and_then(|b| b.join(href).ok())
+                            .map(|u| u.as_str().to_string())
+                            .unwrap_or_else(|| href.to_string());
+                        if !self.attempted_stylesheet_urls.contains(&absolute)
+                            && !self.external_stylesheet_urls.iter().any(|u| u == href || *u == absolute)
+                        {
+                            found.push((id, href.to_string(), absolute));
+                        }
+                    }
+                }
+                found
+            };
+
+            let mut loaded_any = false;
+            for (link_id, href, absolute) in new_links {
+                if !self.attempted_stylesheet_urls.insert(absolute.clone()) {
+                    continue;
+                }
+                let css_url_opt = base_url
+                    .as_ref()
+                    .and_then(|b| b.join(&href).ok())
+                    .or_else(|| Url::parse(&href).ok());
+                let Some(css_url) = css_url_opt else {
+                    dispatch_dom_node_event(js, link_id, "error");
+                    continue;
+                };
+                if let Some(ref g) = gate
+                    && g.check(RequestKind::Stylesheet, &css_url).is_err()
+                {
+                    dispatch_dom_node_event(js, link_id, "error");
+                    continue;
+                }
+                if self.adblock.borrow().should_block(
+                    &css_url,
+                    self.current_url.as_deref(),
+                    nirvana_adblock::ContentType(nirvana_adblock::ContentType::STYLESHEET),
+                ) {
+                    dispatch_dom_node_event(js, link_id, "error");
+                    continue;
+                }
+                let cookie = self.cookie_jar.borrow().get_cookie_header_value(&css_url, true);
+                let headers = self.build_request_headers(cookie.as_deref());
+                if let Ok(resp) = self.loader.fetch_fast_with_headers(&css_url, &headers)
+                    && resp.status >= 200
+                    && resp.status < 300
+                    && resp.body.len() <= max_css_bytes
+                {
+                    let raw = resp.decoded_text();
+                    let sheet = parse_css_for_viewport(&raw, vw, vh);
+                    self.external_stylesheet_urls.push(absolute);
+                    self.external_stylesheet_sources.push(raw);
+                    self.external_stylesheets.push(sheet);
+                    loaded_any = true;
+                    dispatch_dom_node_event(js, link_id, "load");
+                } else {
+                    dispatch_dom_node_event(js, link_id, "error");
+                }
+            }
+
+            // 2. Discover any new dynamically-appended `<script>` elements.
+            let pending_scripts: Vec<DiscoveredScript> = {
+                let dom = shared_dom.borrow();
+                discover_scripts(&dom)
+                    .into_iter()
+                    .filter(|s| !self.executed_scripts.contains(&s.node_id))
+                    .collect()
+            };
+
+            if pending_scripts.is_empty() && !loaded_any {
+                break;
+            }
+
+            // Fetch external dynamic scripts in parallel for speed.
+            let mut ext_jobs: Vec<(usize, Url, Option<String>)> = Vec::new();
+            for (i, s) in pending_scripts.iter().enumerate() {
+                if let Some(ref src) = s.src {
+                    let url_opt = base_url
+                        .as_ref()
+                        .and_then(|b| b.join(src).ok())
+                        .or_else(|| Url::parse(src).ok());
+                    if let Some(u) = url_opt {
+                        let allowed_gate = gate
+                            .as_ref()
+                            .map(|g| g.check(RequestKind::Script, &u).is_ok())
+                            .unwrap_or(true);
+                        let allowed_ab = !self.adblock.borrow().should_block(
+                            &u,
+                            self.current_url.as_deref(),
+                            nirvana_adblock::ContentType(nirvana_adblock::ContentType::SCRIPT),
+                        );
+                        if allowed_gate && allowed_ab {
+                            let cookie = self.cookie_jar.borrow().get_cookie_header_value(&u, true);
+                            ext_jobs.push((i, u, cookie));
+                        }
+                    }
+                }
+            }
+
+            let mut fetched_code: HashMap<usize, (String, String)> = HashMap::new();
+            if !ext_jobs.is_empty() {
+                let ua = if self.desktop_mode { DESKTOP_UA } else { MOBILE_UA };
+                let dnt = self.do_not_track;
+                let loader = self.loader.clone();
+                let doc_ref = self.current_url.clone().unwrap_or_default();
+                let results: Vec<(usize, String, String)> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = ext_jobs
+                        .iter()
+                        .map(|(idx, u, cookie)| {
+                            let loader_ref = &loader;
+                            let doc_ref_s = doc_ref.as_str();
+                            scope.spawn(move || {
+                                let mut headers = vec![("User-Agent", ua)];
+                                if !doc_ref_s.is_empty() {
+                                    headers.push(("Referer", doc_ref_s));
+                                }
+                                if dnt {
+                                    headers.push(("DNT", "1"));
+                                }
+                                if let Some(c) = cookie.as_deref() {
+                                    headers.push(("Cookie", c));
+                                }
+                                let started = std::time::Instant::now();
+                                let fetched = loader_ref.fetch_fast_with_headers(u, &headers);
+                                if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                                    eprintln!(
+                                        "PROFILE script fetch {} ms {}: {}",
+                                        started.elapsed().as_millis(),
+                                        fetched.as_ref().map(|r| r.status.to_string()).unwrap_or_else(|e| e.to_string()),
+                                        u
+                                    );
+                                }
+                                match fetched {
+                                    Ok(r) if r.status >= 200 && r.status < 300 && r.body.len() <= max_script_bytes => {
+                                        Some((*idx, u.as_str(), r.decoded_text()))
+                                    }
+                                    _ => None,
+                                }
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+                });
+                for (idx, final_u, code) in results {
+                    fetched_code.insert(idx, (final_u, code));
+                }
+            }
+
+            // Give the wave a CPU-only script budget AFTER parallel network fetches finish,
+            // so slow CDN downloads never starve script execution.
+            let limits = *self.budget.limits();
+            let mut wave_budget = ScriptBudget::new(
+                limits.frame_script_deadline_ms,
+                limits.frame_script_iterations,
+                limits.frame_scripts,
+            );
+            for (i, s) in pending_scripts.into_iter().enumerate() {
+                self.executed_scripts.insert(s.node_id);
+                if wave_budget.is_exhausted() {
+                    break;
+                }
+                match s.kind {
+                    ScriptKind::ImportMap => {
+                        if let Some(ref json) = s.code {
+                            js.register_import_map(json);
+                        }
+                    }
+                    ScriptKind::Classic => {
+                        if s.src.is_some() {
+                            if let Some((u, code)) = fetched_code.remove(&i) {
+                                if let Err(err) = js.eval_budgeted(&code, &mut wave_budget) {
+                                    js.report_error(&format!("{u}: {err}"));
+                                }
+                                dispatch_dom_node_event(js, s.node_id, "load");
+                            } else {
+                                dispatch_dom_node_event(js, s.node_id, "error");
+                            }
+                        } else if let Some(code) = s.code {
+                            if enforce_inline
+                                && let Some(ref g) = gate
+                                && !g.allows_inline(RequestKind::Script, s.nonce.as_deref())
+                            {
+                                g.block_inline(RequestKind::Script);
+                                continue;
+                            }
+                            if let Err(err) = js.eval_budgeted(&code, &mut wave_budget) {
+                                js.report_error(&format!("dynamic inline script: {err}"));
+                            }
+                            dispatch_dom_node_event(js, s.node_id, "load");
+                        }
+                    }
+                    ScriptKind::Module => {
+                        if s.src.is_some() {
+                            if let Some((u, code)) = fetched_code.remove(&i) {
+                                if let Err(err) = js.eval_module_budgeted(&code, Some(&u), &mut wave_budget) {
+                                    js.report_error(&format!("{u}: {err}"));
+                                }
+                                dispatch_dom_node_event(js, s.node_id, "load");
+                            } else {
+                                dispatch_dom_node_event(js, s.node_id, "error");
+                            }
+                        } else if let Some(code) = s.code {
+                            if let Err(err) = js.eval_module_budgeted(&code, base_url_str, &mut wave_budget) {
+                                js.report_error(&format!("dynamic inline module: {err}"));
+                            }
+                            dispatch_dom_node_event(js, s.node_id, "load");
+                        }
+                    }
+                }
+            }
+            js.flush_microtasks();
+            let _ = js.pump_network();
+            let _ = js.step_timers_with_budget(16, &mut wave_budget);
+            let _ = script_budget;
+        }
     }
 
     /// Routes page `fetch()` / XHR through the same checks as other subresources:
@@ -2320,7 +2854,7 @@ impl NirvanaEngine {
         let mut executed = 0;
         let mut mutated = false;
         let limits = *self.budget.limits();
-        if let Some(ref mut js) = self.js_runtime {
+        if let Some(mut js) = self.js_runtime.take() {
             let mut timer_budget = ScriptBudget::new(
                 limits.frame_script_deadline_ms,
                 limits.frame_script_iterations,
@@ -2329,13 +2863,24 @@ impl NirvanaEngine {
             executed = js.step_timers_with_budget(delta_ms, &mut timer_budget);
             if js.has_mutated() {
                 mutated = true;
+                if let Some(s_dom) = self.shared_dom.clone() {
+                    let cur_url = self.current_url.clone();
+                    self.drain_dynamic_scripts_and_styles(
+                        &s_dom,
+                        cur_url.as_deref(),
+                        &mut js,
+                        &mut timer_budget,
+                    );
+                }
             }
             if timer_budget.abort_reason().is_some() {
                 self.last_budget_report = Some("script_budget".to_string());
             }
+            self.js_runtime = Some(js);
         }
         if mutated {
             self.render_guarded();
+            self.notify_observers_and_image_loads();
         }
         executed
     }
@@ -2417,7 +2962,10 @@ fn calculate_content_extent(layout_box: &LayoutBox) -> (f32, f32) {
 fn should_skip_subtree(dom: &DomTree, node_id: NodeId) -> bool {
     dom.node_type(node_id) == Some(NodeType::Element)
         && dom.tag_name(node_id).is_some_and(|t| {
-            t.eq_ignore_ascii_case("noscript") || t.eq_ignore_ascii_case("template")
+            t.eq_ignore_ascii_case("noscript")
+                || (t.eq_ignore_ascii_case("template")
+                    && dom.get_attribute(node_id, "shadowrootmode").is_none()
+                    && dom.get_attribute(node_id, "shadowroot").is_none())
         })
 }
 
@@ -2703,8 +3251,17 @@ fn set_current_script(js: &mut nirvana_js::JsRuntime, index: usize) {
     ));
 }
 
-fn discover_scripts(dom: &DomTree) -> Vec<(Option<String>, Option<String>, Option<String>)> {
+/// Dispatches a `load` or `error` event on a specific DOM element (`<script>` or `<link>`).
+fn dispatch_dom_node_event(js: &mut nirvana_js::JsRuntime, node_id: NodeId, event_type: &str) {
+    let raw_id = node_id.raw();
+    let _ = js.eval(&format!(
+        "(function(){{var el=null;var all=document.querySelectorAll('script,link');for(var i=0;i<all.length;i++){{if(all[i].__nodeId==={raw_id}){{el=all[i];break;}}}}if(el){{var ev=new Event('{event_type}');el.dispatchEvent(ev);}}}})();"
+    ));
+}
+
+fn discover_scripts(dom: &DomTree) -> Vec<DiscoveredScript> {
     let mut scripts = Vec::new();
+    let mut has_modules = false;
     let mut stack = vec![dom.root_id()];
     while let Some(node_id) = stack.pop() {
         if should_skip_subtree(dom, node_id) {
@@ -2713,29 +3270,57 @@ fn discover_scripts(dom: &DomTree) -> Vec<(Option<String>, Option<String>, Optio
         if dom.node_type(node_id) == Some(NodeType::Element)
             && let Some(tag) = dom.tag_name(node_id)
             && tag.eq_ignore_ascii_case("script")
-            && is_classic_script(dom.get_attribute(node_id, "type"))
         {
-            let src = dom.get_attribute(node_id, "src").map(|s| s.to_string());
-            let mut inline = String::new();
-            for child in dom.children(node_id) {
-                if dom.node_type(child) == Some(NodeType::Text)
-                    && let Some(node) = dom.get_node(child)
-                    && let NodeData::Text(ref text) = node.data
-                {
-                    inline.push_str(text);
+            let ty = dom.get_attribute(node_id, "type").map(|s| s.trim().to_ascii_lowercase());
+            let kind = match ty.as_deref() {
+                Some("module") => {
+                    has_modules = true;
+                    Some(ScriptKind::Module)
                 }
-            }
-            let inline_opt = if inline.trim().is_empty() {
-                None
-            } else {
-                Some(inline)
+                Some("importmap") => Some(ScriptKind::ImportMap),
+                _ if is_classic_script(dom.get_attribute(node_id, "type")) => {
+                    Some(ScriptKind::Classic)
+                }
+                _ => None,
             };
-            let nonce = dom.get_attribute(node_id, "nonce").map(|s| s.to_string());
-            scripts.push((src, inline_opt, nonce));
+            if let Some(kind) = kind {
+                let src = dom
+                    .get_attribute(node_id, "src")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let mut inline = String::new();
+                for child in dom.children(node_id) {
+                    if dom.node_type(child) == Some(NodeType::Text)
+                        && let Some(node) = dom.get_node(child)
+                        && let NodeData::Text(ref text) = node.data
+                    {
+                        inline.push_str(text);
+                    }
+                }
+                let code = if inline.trim().is_empty() {
+                    None
+                } else {
+                    Some(inline)
+                };
+                let nonce = dom.get_attribute(node_id, "nonce").map(|s| s.to_string());
+                scripts.push(DiscoveredScript {
+                    node_id,
+                    kind,
+                    src,
+                    code,
+                    nonce,
+                });
+            }
         }
         for child in dom.children(node_id).into_iter().rev() {
             stack.push(child);
         }
+    }
+    if has_modules {
+        // Per HTML5 §4.12.1.1, browsers that execute `type="module"` skip classic `nomodule` scripts.
+        scripts.retain(|s| {
+            !(s.kind == ScriptKind::Classic && dom.get_attribute(s.node_id, "nomodule").is_some())
+        });
     }
     scripts
 }
@@ -2867,6 +3452,7 @@ pub fn fetch_navigation_offline_safe(
             external_stylesheet_urls: Vec::new(),
             decoded_images: Vec::new(),
             ordered_scripts: Vec::new(),
+            prefetched_modules: Vec::new(),
             loaded_web_fonts: Vec::new(),
             blocked_delta: 0,
             budget_truncations: Vec::new(),
@@ -3028,6 +3614,7 @@ pub fn fetch_navigation_offline_safe(
         Css(usize, Url),
         Image(String, String, Url),
         Script(usize, Url),
+        ModulePreload(Url),
     }
 
     let mut jobs: Vec<SubJob> = Vec::new();
@@ -3093,16 +3680,18 @@ pub fn fetch_navigation_offline_safe(
         budget_truncations.push("images");
     }
 
-    let mut ordered_scripts: Vec<(Option<String>, Option<String>, Option<String>)> =
-        if snap.js_enabled {
-            discover_scripts(&dom)
-        } else {
-            Vec::new()
-        };
+    let mut ordered_scripts: Vec<DiscoveredScript> = if snap.js_enabled {
+        discover_scripts(&dom)
+    } else {
+        Vec::new()
+    };
     let mut ext_script_count = 0usize;
     if snap.js_enabled {
-        for (idx, (src_opt, _inline, _nonce)) in ordered_scripts.iter().enumerate() {
-            let Some(ref src) = *src_opt else { continue };
+        for (idx, s) in ordered_scripts.iter().enumerate() {
+            if s.kind == ScriptKind::ImportMap {
+                continue;
+            }
+            let Some(ref src) = s.src else { continue };
             if ext_script_count >= snap.limits.frame_scripts as usize {
                 break;
             }
@@ -3120,12 +3709,47 @@ pub fn fetch_navigation_offline_safe(
             jobs.push(SubJob::Script(idx, script_url));
             ext_script_count += 1;
         }
+        // Concurrently prefetch `<link rel="modulepreload" href="...">` so ES module imports
+        // resolve from memory in 0 ms during JS execution.
+        let mut seen_pre = HashSet::new();
+        let mut pre_count = 0usize;
+        for id in dom.nodes() {
+            if pre_count >= 48 {
+                break;
+            }
+            if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("link"))
+                && dom.get_attribute(id, "rel").is_some_and(|r| {
+                    r.split_ascii_whitespace()
+                        .any(|w| w.eq_ignore_ascii_case("modulepreload"))
+                })
+                && let Some(href) = dom.get_attribute(id, "href").map(str::trim).filter(|s| !s.is_empty())
+                && let Ok(mod_url) = url.join(href)
+            {
+                let canon = mod_url.as_str();
+                if !seen_pre.insert(canon) {
+                    continue;
+                }
+                if gate.check(RequestKind::Script, &mod_url).is_err() {
+                    continue;
+                }
+                if local_adblock.should_block(
+                    &mod_url,
+                    Some(&doc_url_str),
+                    nirvana_adblock::ContentType(nirvana_adblock::ContentType::SCRIPT),
+                ) {
+                    continue;
+                }
+                jobs.push(SubJob::ModulePreload(mod_url));
+                pre_count += 1;
+            }
+        }
     }
 
     let css_results: Mutex<Vec<(usize, Url, String, StyleSheet)>> = Mutex::new(Vec::new());
     let img_results: Mutex<Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>)>> =
         Mutex::new(Vec::new());
     let script_results: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+    let module_preload_results: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
     let worker_truncations: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
     if !jobs.is_empty() {
@@ -3228,6 +3852,24 @@ pub fn fetch_navigation_offline_safe(
                                     }
                                 }
                             }
+                            SubJob::ModulePreload(mod_url) => {
+                                if let Ok(r) = loader_ref.fetch_fast_with_headers(mod_url, &headers) {
+                                    let landed = final_hop(&r).unwrap_or_else(|| mod_url.clone());
+                                    if gate_ref
+                                        .check_redirect(RequestKind::Script, mod_url, &landed)
+                                        .is_err()
+                                    {
+                                        continue;
+                                    }
+                                    if r.status >= 200 && r.status < 300 && r.body.len() <= 2 * 1024 * 1024 {
+                                        let code = r.decoded_text();
+                                        module_preload_results
+                                            .lock()
+                                            .unwrap()
+                                            .push((mod_url.as_str(), code));
+                                    }
+                                }
+                            }
                         }
                     }
                 });
@@ -3264,7 +3906,7 @@ pub fn fetch_navigation_offline_safe(
 
     for (idx, code) in script_results.into_inner().unwrap() {
         if let Some(slot) = ordered_scripts.get_mut(idx) {
-            slot.1 = Some(code);
+            slot.code = Some(code);
         }
     }
 
@@ -3280,6 +3922,7 @@ pub fn fetch_navigation_offline_safe(
         external_stylesheet_urls,
         decoded_images: img_results.into_inner().unwrap(),
         ordered_scripts,
+        prefetched_modules: module_preload_results.into_inner().unwrap(),
         loaded_web_fonts,
         blocked_delta: local_adblock.blocked_count(),
         budget_truncations,

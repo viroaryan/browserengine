@@ -1,6 +1,6 @@
 # Nirvana Browser: handoff report
 
-Status as of 2026-12-07. Everything below is in the working tree and **not committed yet**.
+Status as of 2026-12-07. Everything below is committed and pushed to `main`.
 Start by reading this file, then run the checks in "How to build and verify" before changing anything.
 
 ## 1. Project in one paragraph
@@ -18,7 +18,7 @@ A Rust browser engine (`crates/`) plus an Android app (`android/`, Kotlin views)
 ## 3. How to build and verify
 
 ```
-cargo test --release --workspace            # 420+ tests, all passing at handoff
+cargo test --release --workspace            # 442 tests, all passing at handoff
 cargo build --release -p nirvana_harness
 ./target/release/nirvana-harness.exe shot <url|file.html> out.png 412 900
 ./target/release/nirvana-harness.exe run --label NAME --timeout 45 [--reuse-reference]
@@ -29,6 +29,7 @@ cargo build --release -p nirvana_harness
   - `NIRVANA_JS_LOG=1` prints page script errors.
   - `NIRVANA_JS_EVAL="<js expression>"` prints the result of an expression after load. Very useful for finding why a page breaks.
   - `NIRVANA_NO_JS=1` turns scripts off, for A/B comparisons.
+  - `NIRVANA_PROFILE=1` prints timings: navigation fetch, each page script, script waves, slow timer callbacks (with their source), and each harness timer step.
 - **Scoring caveat:** Chrome references change between runs on some sites (Wikipedia app banner, Bing, Flipkart, DuckDuckGo, news sites). Compare only against the same `reference.png`, or use `--reuse-reference`.
 - **Android library:** set
   `CC_aarch64_linux_android=C:\Users\aryan\.mozbuild\android-ndk-r30\toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android24-clang.cmd` and `AR_aarch64_linux_android=<same dir>\llvm-ar.exe`.
@@ -42,7 +43,7 @@ cargo build --release -p nirvana_harness
 
 ### Score
 
-The harness score went from **36.5 → 38.5 → 40.9** (26 scored sites, `--reuse-reference`). Biggest jumps: **BBC News `4.9 → 39.8`**, **The Rust Book `24.3 → 50.1`**, **example.com `21.1 → 74.1`**, **YouTube `77.0 → 80.3`**, **GNU.org `17.5 → 21.0`**, **MDN `27.1 → 30.5`**. **427 Rust tests** passing across 119 suites.
+The harness score went from **36.5 → 38.5 → 40.9 → 41.4** (26 scored sites, `--reuse-reference`). Latest round: Rust Book 75.1, MDN 47.7, GitHub 36.3 (ES modules), Bing no longer times out. Biggest jumps: **BBC News `4.9 → 39.8`**, **The Rust Book `24.3 → 50.1`**, **example.com `21.1 → 74.1`**, **YouTube `77.0 → 80.3`**, **GNU.org `17.5 → 21.0`**, **MDN `27.1 → 30.5`**. **427 Rust tests** passing across 119 suites.
 
 ### App (Kotlin)
 
@@ -66,7 +67,7 @@ The harness score went from **36.5 → 38.5 → 40.9** (26 scored sites, `--reus
   - Plus many window/navigator stubs.
 - Boa's `annex-b` feature is enabled: `String.prototype.substr`, `escape` and the other legacy web methods now exist.
 - Script errors (including timer callbacks) are now logged. Module and JSON scripts are skipped.
-- Tests are in `crates/nirvana_js/tests/dom_prelude_test.rs` (11 tests).
+- Tests are in `crates/nirvana_js/tests/dom_prelude_test.rs` (12 tests) and `crates/nirvana_gfx/tests/canvas2d_test.rs`.
 
 ### Engine: CSS, fonts, layout, paint
 
@@ -89,14 +90,15 @@ The harness score went from **36.5 → 38.5 → 40.9** (26 scored sites, `--reus
 
 ## 5. Work left, in priority order
 
+Done since the last handoff: ES module scripts (with import maps and `modulepreload`), Canvas 2D (`nirvana_js/src/dom/canvas_prelude.js` records commands, `nirvana_gfx/src/canvas2d.rs` rasterises them each frame), `color-mix()` (also with `var()` arguments), `@container` queries (evaluated against the viewport) and `@supports not (...)`.
+
 1. **JavaScript still missing:**
-   - Canvas 2D (`getContext` returns null);
-   - ES module scripts (`type=module` is skipped — blocks `github.com` hero hydration, `archive.org`, and `old.reddit.com`);
-   - Web Workers;
+   - Web Workers (constructor throws `NotSupportedError`);
    - WebSocket (always fails);
+   - Canvas pixel read-back: `getImageData` returns transparent pixels and `toDataURL` returns `data:,`; WebGL returns `null`;
    - Players that need JavaScript (YouTube) don't play. Plain `<video>` files do, through the native player.
-2. **CSS still missing:** `color-mix()`, `@container` queries, separate shadow DOM trees (`attachShadow` currently returns the host element itself).
-3. **Remaining lower-scoring sites:** `github.com` (9.1, ES module hydration), `gnu.org` (21.0), `archive.org` (21.8, ES modules), `old.reddit.com` (22.2), `en.wikipedia.org` (22.9), `info.cern.ch` (23.4).
+2. **CSS still missing:** real container sizes for `@container` (needs layout before style), separate shadow DOM trees (`attachShadow` currently returns the host element itself).
+3. **Remaining lower-scoring sites:** see `harness/out/report.html` after a run; `gnu.org`, `archive.org`, `old.reddit.com`, `en.wikipedia.org` and `info.cern.ch` were the lowest.
 4. **Brave results:** verify snippet line wrapping on live phone results.
 
 ## 6. Notes from debugging this round

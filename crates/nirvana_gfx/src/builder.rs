@@ -90,6 +90,15 @@ impl<'a> StackingCollector<'a> {
     }
 }
 
+/// `true` when `overflow: hidden` leaves the box no area to show its children in.
+fn clips_to_nothing(
+    layout_box: &nirvana_layout::box_type::LayoutBox,
+    style: Option<&nirvana_style::values::ComputedValues>,
+) -> bool {
+    let bbox = layout_box.dimensions.border_box();
+    style.is_some_and(|s| s.overflow_hidden) && (bbox.width() <= 0.0 || bbox.height() <= 0.0)
+}
+
 fn push_clip_spec(list: &mut DisplayList, clip: ClipSpec) {
     if clip.radius > 0.5 {
         list.push(DisplayCommand::PushRoundedClip {
@@ -191,8 +200,11 @@ fn render_stacking_context(
         let mut normal_list = DisplayList::new();
         let mut active_clips: Vec<ClipSpec> = Vec::new();
         let my_bottom = sc_root.dimensions.border_box().bottom();
+        // An `overflow: hidden` box with no area clips away everything inside it
+        // (collapsed accordions, hidden video players).
+        let fully_clipped = clips_to_nothing(sc_root, style);
 
-        for child in &sc_root.children {
+        for child in sc_root.children.iter().filter(|_| !fully_clipped) {
             walk_in_stacking_context(
                 child,
                 style_tree,
@@ -338,7 +350,8 @@ fn walk_in_stacking_context<'a>(
     }
 
     let my_bottom = layout_box.dimensions.border_box().bottom();
-    for child in &layout_box.children {
+    let fully_clipped = clips_to_nothing(layout_box, style);
+    for child in layout_box.children.iter().filter(|_| !fully_clipped) {
         walk_in_stacking_context(
             child,
             style_tree,
@@ -489,8 +502,8 @@ fn paint_box_self(
     list: &mut DisplayList,
 ) -> bool {
     let style = layout_box
-        .node_id()
-        .and_then(|id| style_tree.get_style(id));
+        .pseudo_style()
+        .or_else(|| layout_box.node_id().and_then(|id| style_tree.get_style(id)));
 
     if style.is_some_and(|s| s.visibility_hidden || s.opacity <= 0.001) {
         return false;
@@ -583,7 +596,26 @@ fn paint_box_self(
                 }
             }
         } else {
-            if s.background_color.a > 0 {
+            if let Some(mask_url) = &s.mask_image_url {
+                if s.background_color.a > 0 && let Some(mask_img) = images.get(mask_url) {
+                    let bg = s.fade(s.background_color);
+                    let mut tinted = Vec::with_capacity(mask_img.rgba_pixels.len());
+                    for px in mask_img.rgba_pixels.chunks_exact(4) {
+                        let a = ((u16::from(px[3]) * u16::from(bg.a) + 127) / 255) as u8;
+                        tinted.extend_from_slice(&[bg.r, bg.g, bg.b, a]);
+                    }
+                    let masked = std::sync::Arc::new(crate::image::DecodedImage {
+                        width: mask_img.width,
+                        height: mask_img.height,
+                        rgba_pixels: tinted,
+                    });
+                    list.push(DisplayCommand::DrawImage {
+                        rect: bbox,
+                        image: masked,
+                    });
+                }
+                // Do not paint an unmasked solid background rectangle when `mask-image` is active.
+            } else if s.background_color.a > 0 {
                 let bg = s.fade(s.background_color);
                 if eff_radius > 0.5 {
                     list.push(DisplayCommand::RoundedRect { rect: bbox, radius: eff_radius, color: bg });
@@ -669,6 +701,24 @@ fn paint_box_self(
             list.push(DisplayCommand::DrawImage {
                 rect,
                 image: with_opacity(&std::sync::Arc::new(img), opacity),
+            });
+        }
+        return false;
+    }
+
+    // A script-drawn <canvas>: its bitmap sits in the image map under its canvas key.
+    if let Some(id) = layout_box.node_id()
+        && dom.node_type(id) == Some(NodeType::Element)
+        && dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("canvas"))
+    {
+        if let Some(img) = dom
+            .get_attribute(id, "data-nirvana-canvas")
+            .and_then(|key| images.get(key.trim()))
+        {
+            let opacity = style.map(|s| s.opacity).unwrap_or(1.0);
+            list.push(DisplayCommand::DrawImage {
+                rect: layout_box.dimensions.content,
+                image: with_opacity(img, opacity),
             });
         }
         return false;

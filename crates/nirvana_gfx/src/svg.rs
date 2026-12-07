@@ -154,7 +154,7 @@ fn render_root(root: &XmlNode, pw: u32, ph: u32, current_color: Rgba, pixmap: &m
 fn local_name(tag: &str) -> String {
     tag.rsplit(':').next().unwrap_or(tag).to_ascii_lowercase()
 }
-fn pixmap_to_decoded_image(pixmap: &Pixmap) -> DecodedImage {
+pub(crate) fn pixmap_to_decoded_image(pixmap: &Pixmap) -> DecodedImage {
     let w = pixmap.width();
     let h = pixmap.height();
     let src = pixmap.data();
@@ -1506,7 +1506,7 @@ fn parse_svg_paint(s: &str, current_color: Rgba) -> Option<SvgPaint> {
 }
 
 /// Parses any CSS colour (hex, rgb/hsl, named, ...) with the engine's CSS parser.
-fn parse_css_color(s: &str) -> Option<Rgba> {
+pub(crate) fn parse_css_color(s: &str) -> Option<Rgba> {
     let decls = nirvana_css::parser::parse_inline_declarations(&format!("color: {s}"));
     decls.into_iter().find_map(|d| match d.value {
         nirvana_css::ast::PropertyValue::Color(c) => Some(c),

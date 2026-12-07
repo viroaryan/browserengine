@@ -42,12 +42,14 @@ pub fn is_inherited_property(prop: &str) -> bool {
             | "list-style-type"
             | "cursor"
             | "quotes"
+            | "color-scheme"
     )
 }
 
 /// Copies all W3C-inherited properties from `parent` onto a freshly initialized `computed`.
 pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValues) {
     computed.color = parent.color;
+    computed.color_scheme_dark = parent.color_scheme_dark;
     computed.font_size = parent.font_size;
     computed.keyword_font_size = parent.keyword_font_size;
     computed.font_weight = parent.font_weight;

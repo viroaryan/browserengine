@@ -150,11 +150,23 @@ fn test_combinators_media_rgb_border_and_important() {
 }
 
 #[test]
-fn light_dark_picks_the_light_value() {
+fn light_dark_preserves_both_light_and_dark_values() {
     let sheet = parse_css("html{background:light-dark(#eee,#222);color:light-dark(rgb(1,2,3), white)}");
     let rule = &sheet.rules[0];
-    assert_eq!(rule.get_property("background-color"), Some(&PropertyValue::Color(Rgba::new(0xee, 0xee, 0xee, 255))));
-    assert_eq!(rule.get_property("color"), Some(&PropertyValue::Color(Rgba::new(1, 2, 3, 255))));
+    assert_eq!(
+        rule.get_property("background-color"),
+        Some(&PropertyValue::LightDark(
+            Box::new(PropertyValue::Color(Rgba::new(0xee, 0xee, 0xee, 255))),
+            Box::new(PropertyValue::Color(Rgba::new(0x22, 0x22, 0x22, 255))),
+        ))
+    );
+    assert_eq!(
+        rule.get_property("color"),
+        Some(&PropertyValue::LightDark(
+            Box::new(PropertyValue::Color(Rgba::new(1, 2, 3, 255))),
+            Box::new(PropertyValue::Color(Rgba::new(255, 255, 255, 255))),
+        ))
+    );
 }
 
 #[test]
@@ -164,4 +176,28 @@ fn font_shorthand_with_var_family_still_resets_style() {
     assert_eq!(rule.get_property("font-style"), Some(&PropertyValue::Keyword("normal".into())));
     assert_eq!(rule.get_property("font-size"), Some(&PropertyValue::Rem(0.6)));
     assert_eq!(rule.get_property("line-height"), Some(&PropertyValue::Rem(0.9)));
+}
+
+#[test]
+fn container_queries_use_the_viewport_and_supports_not_is_skipped() {
+    use nirvana_css::parser::parse_css_for_viewport;
+    let css = "@container card (min-width: 300px) { .a { color: red } }\
+               @container (inline-size > 600px) { .b { color: red } }\
+               @container style(--dark: 1) { .c { color: red } }\
+               @supports (display: grid) { .d { color: red } }\
+               @supports not (display: grid) { .e { color: red } }\
+               .f { @container (width < 500px) { color: red } }";
+    let sheet = parse_css_for_viewport(css, 412.0, 900.0);
+    let names: Vec<String> = sheet
+        .rules
+        .iter()
+        .flat_map(|r| r.selectors.iter().map(|s| format!("{s:?}")))
+        .collect();
+    let has = |cls: &str| names.iter().any(|n| n.contains(&format!("\"{cls}\"")));
+    assert!(has("a"), "{names:?}");
+    assert!(!has("b"));
+    assert!(!has("c"));
+    assert!(has("d"));
+    assert!(!has("e"));
+    assert!(has("f"));
 }

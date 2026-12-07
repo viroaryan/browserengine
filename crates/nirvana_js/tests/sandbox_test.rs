@@ -236,10 +236,9 @@ fn runaway_timer_callback_is_aborted_by_the_timer_budget() {
     assert!(budget.is_exhausted());
     assert!(counters.script_budget_aborts() >= 1);
 
-    // A second tick cannot run the callback and is counted as blocked.
+    // The runaway interval is dropped, so a second tick has nothing left to run.
     let fired_again = runtime.step_timers_with_budget(20, &mut budget);
-    assert_eq!(fired_again, 1);
-    assert!(counters.blocked_scripts() >= 1);
+    assert_eq!(fired_again, 0);
 }
 
 #[test]

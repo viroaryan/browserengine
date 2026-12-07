@@ -247,3 +247,54 @@ fn calc_with_variables_keeps_percentages() {
     );
     assert_eq!(s.width, Length::Percent(90.0));
 }
+
+#[test]
+fn color_mix_resolves_literals_and_variables() {
+    let s = style_of(
+        "<body><div>x</div></body>",
+        ":root { --brand: #0000ff } div { color: color-mix(in srgb, red 25%, blue); \
+         background-color: color-mix(in srgb, var(--brand) 50%, white) }",
+        "div",
+    );
+    assert_eq!(s.color, Rgba::new(64, 0, 191, 255));
+    assert_eq!(s.background_color, Rgba::new(128, 128, 255, 255));
+}
+
+#[test]
+fn color_mix_with_transparent_fades_alpha() {
+    let s = style_of(
+        "<body><div>x</div></body>",
+        "div { background-color: color-mix(in oklab, #000 40%, transparent) }",
+        "div",
+    );
+    assert_eq!(s.background_color.a, 102);
+    assert_eq!((s.background_color.r, s.background_color.g, s.background_color.b), (0, 0, 0));
+}
+
+#[test]
+fn color_mix_inside_a_custom_property_resolves() {
+    let s = style_of(
+        "<body><div>x</div></body>",
+        ":root { --base: #ff0000; --soft: color-mix(in srgb, var(--base) 50%, #00ff00) } \
+         div { background: var(--soft) }",
+        "div",
+    );
+    assert_eq!(s.background_color, Rgba::new(128, 128, 0, 255));
+}
+
+#[test]
+fn font_family_through_a_variable_keeps_the_whole_stack() {
+    let s = style_of(
+        "<body><code>x</code></body>",
+        ":root { --mono: \"Source Code Pro\", Consolas, monospace } code { font-family: var(--mono) }",
+        "code",
+    );
+    assert_eq!(s.font_family, vec!["Source Code Pro", "Consolas", "monospace"]);
+}
+
+#[test]
+fn percentage_size_attributes_on_images_become_hints() {
+    let s = style_of("<body><img width='100%' height='50%'></body>", "", "img");
+    assert_eq!(s.width, Length::Percent(100.0));
+    assert_eq!(s.height, Length::Percent(50.0));
+}

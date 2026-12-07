@@ -2,6 +2,7 @@
 
 pub mod builder;
 pub mod canvas;
+pub mod canvas2d;
 pub mod display_list;
 pub mod effects;
 pub mod image;

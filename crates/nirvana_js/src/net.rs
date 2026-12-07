@@ -91,6 +91,44 @@ impl NetBridge {
         self.in_flight.get() + self.queued.borrow().len()
     }
 
+    /// Synchronously fetches an ES module script (`import ...`), applying the same CSP/adblock
+    /// filter and same-origin cookie policy as `fetch()`.
+    pub(crate) fn fetch_module_sync(&self, url: &Url) -> Result<String, String> {
+        if url.scheme() != "http" && url.scheme() != "https" {
+            return Err("unsupported module URL scheme".to_string());
+        }
+        let page_url = self.current_url.borrow().clone();
+        if let Some(filter) = self.filter.borrow().as_ref()
+            && !filter(url, &page_url)
+        {
+            return Err("blocked by browser policy".to_string());
+        }
+        let mut headers = vec![("Accept".to_string(), "*/*".to_string())];
+        let same_origin = Url::parse(&page_url)
+            .ok()
+            .is_some_and(|p| Origin::from_url(&p) == Origin::from_url(url));
+        if same_origin {
+            let cookie = self
+                .cookie_jar
+                .borrow()
+                .borrow()
+                .get_cookie_header_value(url, true);
+            if let Some(c) = cookie
+                && !c.is_empty()
+            {
+                headers.push(("Cookie".to_string(), c));
+            }
+        }
+        let resp = self
+            .http
+            .request("GET", url, &headers, None, 2 * 1024 * 1024)
+            .map_err(|e| e.to_string())?;
+        if resp.status < 200 || resp.status >= 300 {
+            return Err(format!("HTTP {}", resp.status));
+        }
+        Ok(resp.decoded_text())
+    }
+
     fn spawn(&self, p: Pending) {
         self.in_flight.set(self.in_flight.get() + 1);
         let done = self.done.clone();

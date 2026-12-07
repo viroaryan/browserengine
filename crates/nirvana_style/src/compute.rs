@@ -112,18 +112,24 @@ impl StyleTree {
         self.pseudo.insert((id, kind), values);
     }
 
-    /// Collects every distinct unresolved background image URL in the tree.
+    /// Collects every distinct unresolved background and mask image URL in the tree.
     pub fn background_image_urls(&self) -> Vec<String> {
         let mut urls: Vec<String> = self
             .styles
             .values()
-            .filter_map(|s| s.background_image_url.clone())
+            .flat_map(|s| {
+                s.background_image_url
+                    .clone()
+                    .into_iter()
+                    .chain(s.mask_image_url.clone())
+            })
             .collect();
-        urls.extend(
-            self.pseudo
-                .values()
-                .filter_map(|s| s.background_image_url.clone()),
-        );
+        urls.extend(self.pseudo.values().flat_map(|s| {
+            s.background_image_url
+                .clone()
+                .into_iter()
+                .chain(s.mask_image_url.clone())
+        }));
         urls.sort();
         urls.dedup();
         urls
@@ -511,7 +517,10 @@ pub fn compute_styles_with_viewport(
             }
 
             if let Some(tag) = dom.tag_name(node_id)
-                && matches!(tag, "script" | "style" | "noscript" | "template" | "svg")
+                && (matches!(tag, "script" | "style" | "noscript" | "svg")
+                    || (tag == "template"
+                        && dom.get_attribute(node_id, "shadowrootmode").is_none()
+                        && dom.get_attribute(node_id, "shadowroot").is_none()))
             {
                 skip_children = true;
             }
@@ -677,7 +686,10 @@ fn style_subtree_local<'a>(
             );
             next_vars = elem_vars;
             if let Some(tag) = dom.tag_name(node_id)
-                && matches!(tag, "script" | "style" | "noscript" | "template" | "svg")
+                && (matches!(tag, "script" | "style" | "noscript" | "svg")
+                    || (tag == "template"
+                        && dom.get_attribute(node_id, "shadowrootmode").is_none()
+                        && dom.get_attribute(node_id, "shadowroot").is_none()))
             {
                 skip_children = true;
             }
@@ -781,7 +793,9 @@ fn apply_cascaded(
     root_vars: &VarScope,
 ) {
     let mut font_dirty = false;
-    let first_pass = |name: &str| name == "font-size" || name == "font-family";
+    let first_pass = |name: &str| {
+        name == "font-size" || name == "font-family" || name == "color-scheme"
+    };
     for decl in ordered.iter().filter(|d| first_pass(&d.name)) {
         font_dirty |= apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
     }
@@ -912,6 +926,33 @@ fn compute_single_element_style<'a>(
     if computed.visibility_hidden && computed.position != Position::Static {
         computed.offscreen_hidden = true;
     }
+    // Off-screen `.sr-only` / skip-link detection: only hide when `left`/`top` pushes the
+    // element far off-screen WITHOUT a matching opposite `right`/`bottom` (symmetric
+    // `top: -9999px; bottom: -9999px; left: -9999px; right: -9999px; margin: auto` is a
+    // standard CSS 2.1 §10.3.7 image centering trick used by YouTube thumbnails!).
+    if matches!(computed.left, Length::Px(px) if px <= -1000.0)
+        && matches!(computed.right, Length::Auto)
+    {
+        computed.offscreen_hidden = true;
+    }
+    if matches!(computed.top, Length::Px(px) if px <= -1000.0)
+        && matches!(computed.bottom, Length::Auto)
+    {
+        computed.offscreen_hidden = true;
+    }
+    if matches!(computed.margin_left, Length::Px(px) if px <= -1000.0) {
+        computed.offscreen_hidden = true;
+    }
+    if matches!(computed.left, Length::Percent(pct) if pct <= -95.0)
+        && matches!(computed.right, Length::Auto)
+    {
+        computed.offscreen_hidden = true;
+    }
+    if matches!(computed.top, Length::Percent(pct) if pct <= -95.0)
+        && matches!(computed.bottom, Length::Auto)
+    {
+        computed.offscreen_hidden = true;
+    }
 
     let next_vars = if local_vars.is_empty() {
         inherited_vars.clone()
@@ -946,6 +987,30 @@ fn apply_html_presentational_attrs(
             "rtl" => computed.direction = Direction::Rtl,
             "ltr" => computed.direction = Direction::Ltr,
             _ => {}
+        }
+    }
+    // `width="100%"` / `height="50%"` on replaced elements are percentage hints. Pixel
+    // values are handled by layout as intrinsic sizes.
+    if dom.tag_name(node_id).is_some_and(|t| {
+        matches!(
+            t.to_ascii_lowercase().as_str(),
+            "img" | "video" | "canvas" | "iframe" | "embed" | "object"
+        )
+    }) {
+        let pct = |name: &str| {
+            dom.get_attribute(node_id, name)
+                .and_then(|v| v.trim().strip_suffix('%').and_then(|n| n.trim().parse::<f32>().ok()))
+                .filter(|v| v.is_finite() && *v >= 0.0)
+        };
+        if matches!(computed.width, Length::Auto)
+            && let Some(p) = pct("width")
+        {
+            computed.width = Length::Percent(p);
+        }
+        if matches!(computed.height, Length::Auto)
+            && let Some(p) = pct("height")
+        {
+            computed.height = Length::Percent(p);
         }
     }
     if computed.background_color.a == 0
@@ -1012,6 +1077,17 @@ fn resolve_calc_with_vars(
     root_vars: &VarScope,
     _ref_font_size: f32,
 ) -> Option<PropertyValue> {
+    let expanded = expand_vars_to_css(expr, local_vars, root_vars)?;
+    let parsed = nirvana_css::parse_inline_declarations(&format!("width: {expanded}"));
+    parsed.into_iter().next().map(|d| d.value)
+}
+
+/// Replaces every `var(--x[, fallback])` in `expr` with the variable's value as CSS text.
+fn expand_vars_to_css(
+    expr: &str,
+    local_vars: &HashMap<String, PropertyValue>,
+    root_vars: &VarScope,
+) -> Option<String> {
     let mut expanded = String::with_capacity(expr.len());
     let mut rest = expr.trim();
     while let Some(idx) = rest.find("var(") {
@@ -1040,8 +1116,7 @@ fn resolve_calc_with_vars(
         rest = &after[close + 1..];
     }
     expanded.push_str(rest);
-    let parsed = nirvana_css::parse_inline_declarations(&format!("width: {expanded}"));
-    parsed.into_iter().next().map(|d| d.value)
+    Some(expanded)
 }
 
 /// CSS text for a numeric value, for re-parsing after `var()` substitution.
@@ -1057,6 +1132,13 @@ fn value_to_css(v: &PropertyValue) -> Option<String> {
         PropertyValue::Vh(n) => format!("{n}vh"),
         PropertyValue::Calc(node) => node.to_css(),
         PropertyValue::Keyword(k) => k.clone(),
+        PropertyValue::Color(c) => format!(
+            "rgba({}, {}, {}, {})",
+            c.r,
+            c.g,
+            c.b,
+            (c.a as f32 / 255.0 * 1000.0).round() / 1000.0
+        ),
         _ => return None,
     })
 }
@@ -1073,8 +1155,50 @@ fn apply_decl_with_vars(
     if decl.name.starts_with("--") {
         return false;
     }
+    // CSS Color 5: resolve `light-dark(<light>, <dark>)` against inherited `color-scheme`,
+    // then recurse through `apply_decl_with_vars` so inner `var(--...)` arguments resolve too.
+    if let PropertyValue::LightDark(ref light, ref dark) = decl.value {
+        let picked = if computed.color_scheme_dark {
+            dark.as_ref().clone()
+        } else {
+            light.as_ref().clone()
+        };
+        let resolved_decl = Declaration {
+            name: decl.name.clone(),
+            value: picked,
+            important: decl.important,
+        };
+        return apply_decl_with_vars(
+            computed,
+            &resolved_decl,
+            parent_font_size,
+            parent_style,
+            local_vars,
+            root_vars,
+            allow_var_bg,
+        );
+    }
     if let PropertyValue::Keyword(ref k) = decl.value {
         let low = k.trim();
+        // `color-mix()` with `var()` arguments: substitute, then parse the mix again.
+        if low.starts_with("color-mix(") && low.contains("var(") {
+            let Some(text) = expand_vars_to_css(low, local_vars, root_vars) else {
+                return false;
+            };
+            let parsed = nirvana_css::parse_inline_declarations(&format!("{}: {text}", decl.name));
+            let Some(value) = parsed.into_iter().next().map(|d| d.value) else {
+                return false;
+            };
+            if matches!(value, PropertyValue::Keyword(_)) {
+                return false;
+            }
+            let resolved_decl = Declaration {
+                name: decl.name.clone(),
+                value,
+                important: decl.important,
+            };
+            return apply_declaration(computed, &resolved_decl, parent_font_size, parent_style);
+        }
         if low.starts_with("var(") {
             if !allow_var_bg && decl.name == "background-color" {
                 return false;
@@ -1087,6 +1211,19 @@ fn apply_decl_with_vars(
                     value: resolved,
                     important: decl.important,
                 };
+                let mix_keyword = matches!(&resolved_decl.value,
+                    PropertyValue::Keyword(k) if k.trim_start().starts_with("color-mix(") && k.contains("var("));
+                if mix_keyword || matches!(resolved_decl.value, PropertyValue::LightDark(_, _)) {
+                    return apply_decl_with_vars(
+                        computed,
+                        &resolved_decl,
+                        parent_font_size,
+                        parent_style,
+                        local_vars,
+                        root_vars,
+                        allow_var_bg,
+                    );
+                }
                 return apply_declaration(computed, &resolved_decl, parent_font_size, parent_style);
             }
             return false;
@@ -1131,6 +1268,21 @@ fn apply_declaration(
         && let Some(dirty) = apply_css_wide_keyword(computed, &decl.name, k, parent_style)
     {
         return dirty;
+    }
+
+    // CSS Color 5: resolve `light-dark(<light>, <dark>)` against inherited `color-scheme`.
+    if let PropertyValue::LightDark(light, dark) = &decl.value {
+        let picked = if computed.color_scheme_dark {
+            dark.as_ref().clone()
+        } else {
+            light.as_ref().clone()
+        };
+        let resolved = Declaration {
+            name: decl.name.clone(),
+            value: picked,
+            important: decl.important,
+        };
+        return apply_declaration(computed, &resolved, parent_font_size, parent_style);
     }
 
     let elem_fs = computed.font_size;
@@ -1361,17 +1513,6 @@ fn apply_declaration(
                 "bottom" => apply_length(&mut computed.bottom, &decl.value, elem_fs),
                 _ => {}
             }
-            if (decl.name == "left" || decl.name == "top" || decl.name == "margin-left")
-                && let PropertyValue::Px(px) = decl.value
-                && px <= -1000.0
-            {
-                computed.offscreen_hidden = true;
-            } else if (decl.name == "left" || decl.name == "top")
-                && let PropertyValue::Percent(pct) = decl.value
-                && pct <= -95.0
-            {
-                computed.offscreen_hidden = true;
-            }
         }
         "z-index" => match &decl.value {
             v if unitless_number(v).is_some() => {
@@ -1431,6 +1572,30 @@ fn apply_declaration(
                 _ => {}
             }
         }
+        "color-scheme" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let mut has_dark = false;
+                let mut has_light = false;
+                for word in k.split_ascii_whitespace() {
+                    if word.eq_ignore_ascii_case("dark") {
+                        has_dark = true;
+                    } else if word.eq_ignore_ascii_case("light") || word.eq_ignore_ascii_case("normal") {
+                        has_light = true;
+                    }
+                }
+                // `color-scheme: dark` forces dark; `light dark` keeps user default (light).
+                computed.color_scheme_dark = has_dark && !has_light;
+            }
+        }
+        "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask" => match &decl.value {
+            PropertyValue::ImageUrl(url) => {
+                computed.mask_image_url = Some(url.clone());
+            }
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
+                computed.mask_image_url = None;
+            }
+            _ => {}
+        },
         "background-image" => match &decl.value {
             PropertyValue::Gradient(gradient) => {
                 computed.background_image = Some(gradient.clone());
@@ -2159,12 +2324,21 @@ fn apply_declaration(
                 }
             }
         }
-        "font-family" => {
-            if let PropertyValue::FontFamily(list) = &decl.value {
+        "font-family" => match &decl.value {
+            PropertyValue::FontFamily(list) => {
                 computed.font_family = list.clone();
                 font_dirty = true;
             }
-        }
+            // A single family name reached through `var()`.
+            PropertyValue::Keyword(k) if !k.contains('(') && !k.trim().is_empty() => {
+                let name = k.trim().trim_matches(['"', '\'']).to_string();
+                if !matches!(name.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset" | "revert") {
+                    computed.font_family = vec![name];
+                    font_dirty = true;
+                }
+            }
+            _ => {}
+        },
         "letter-spacing" => match &decl.value {
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("normal") => {
                 computed.letter_spacing = 0.0

@@ -5,9 +5,9 @@
 <br/>
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024_edition-b7410e?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests](https://img.shields.io/badge/tests-427_passing-2f855a?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-442_passing-2f855a?style=flat-square)](#testing)
 [![html5lib](https://img.shields.io/badge/html5lib-8%2C701%2F8%2C701-2f855a?style=flat-square)](#what-is-actually-ours)
-[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-40.9%2F100-c05621?style=flat-square)](#how-close-is-it-to-chrome)
+[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-41.4%2F100-c05621?style=flat-square)](#how-close-is-it-to-chrome)
 [![Download APK](https://img.shields.io/badge/Android_APK-arm64--v8a-3b5bdb?style=flat-square&logo=android&logoColor=white)](https://github.com/viroaryan/browserengine/releases/latest)
 [![License](https://img.shields.io/badge/license-source--available-6b7280?style=flat-square)](LICENSE)
 [![Instagram](https://img.shields.io/badge/@viro.coder.aryan-E4405F?style=flat-square&logo=instagram&logoColor=white)](https://www.instagram.com/viro.coder.aryan/)
@@ -25,11 +25,11 @@ Nirvana is a browser engine I am writing from the ground up: it parses HTML, bui
 runs the CSS cascade, lays out boxes and paints pixels with its own code, and it ships inside
 an Android browser app. It is **not** a wrapper around Android WebView, Chromium, WebKit or
 Gecko. It is also **not** ready to replace your browser: measured against Chrome on 26 real
-sites, pages currently match **40.9 out of 100** on average (up from **27.1** with the old
-parser and **36.3** in the previous release). Well-structured and responsive pages (YouTube
-shell `80.3`, example.com `74.1`, Go.dev `63.0`, Kubernetes `62.0`, Python.org `57.2`,
-Rust Book `50.1`, BBC News `39.8`) look close to Chrome; ES-module SPAs (GitHub homepage,
-Internet Archive) still need module loading. Everything below is measured in this repository,
+sites, pages currently match **41.4 out of 100** on average (up from **27.1** with the old
+parser and **36.3** two releases ago). Well-structured and responsive pages (The Rust Book
+`75.1`, example.com `74.1`, Go.dev `63.7`, Kubernetes `62.1`, Python.org `57.2`, MDN `47.7`,
+YouTube `48.1`) look close to Chrome. The GitHub homepage now hydrates through ES modules
+(`9.1 → 36.3`); old-style pages with heavy tables (GNU, Wikipedia desktop, Archive) are the weakest. Everything below is measured in this repository,
 and the numbers are what they are.
 
 ## What is actually ours
@@ -42,16 +42,16 @@ This table is the honest split.
 | :--- | :---: | :--- | :--- |
 | HTML tokenizer + tree builder | ✅ | — | Passes **all 7,028** html5lib tokenizer tests and **all 1,673** tree-construction tests |
 | DOM | ✅ | — | Arena tree with typed `NodeId`s |
-| CSS tokenizer + parser | ✅ | — | Shorthands, `var()`, `@media`, `@layer`, `light-dark()`, modern units (`dvh`/`ch`/`turn`), typed `calc()`/`min()`/`max()`/`clamp()` |
+| CSS tokenizer + parser | ✅ | — | Shorthands, `var()`, `@media`, `@layer`, `@supports`, `@container` (viewport-sized), `light-dark()`, `color-mix()`, modern units (`dvh`/`ch`/`turn`), typed `calc()`/`min()`/`max()`/`clamp()` |
 | Style cascade | ✅ | — | Specificity, inheritance, `display: contents`, HTML `dir="rtl"`, spec user-agent stylesheet |
 | Layout: block, inline, flex, table, positioning | ✅ | — | Margin collapsing per CSS 2.1, anonymous table rows, `line-clamp`, viewport `position: fixed`, meta viewport |
 | Layout: CSS Grid | | [`taffy`](https://github.com/DioxusLabs/taffy) | Full Grid L1 with `calc()` & `MinContent` sizing (to be replaced with our own) |
 | Display list + painting order | ✅ | — | CSS 2.1 Appendix E stacking, per-line inline fragments, `opacity` on SVG/images |
-| Rasterizing (anti-aliased fills, gradients) | | [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia) | Pure-Rust port of a Skia subset |
+| Rasterizing (anti-aliased fills, gradients) | | [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia) | Pure-Rust port of a Skia subset; also draws `<canvas>` 2D bitmaps |
 | SVG | ✅ | `tiny-skia` for drawing | Own parser and renderer: styles, gradients, clip paths, `<use>`, inline `display: inline` |
 | Fonts | ✅ matching | [`fontdue`](https://github.com/mooman219/fontdue), [`rustybuzz`](https://github.com/RazrFalcon/rustybuzz) | On-demand CJK/Arabic/Hebrew/Indic/Thai fallbacks, RTL BiDi shaping, icon fonts prioritized |
 | Images (PNG/JPEG/WebP/GIF) | | [`image`](https://github.com/image-rs/image) | Lazy-image hydration, 2048px decode cap |
-| JavaScript | DOM bindings ✅ | [`boa_engine`](https://github.com/boa-dev/boa) | Real `fetch()` & `XMLHttpRequest`, full DOM prototype chain, live `getBoundingClientRect()`/`getComputedStyle()`/`MutationObserver`, Annex-B |
+| JavaScript | DOM bindings ✅ | [`boa_engine`](https://github.com/boa-dev/boa) | ES module scripts with import maps, Canvas 2D context (paths, gradients, text, images, clipping), real `fetch()` & `XMLHttpRequest`, full DOM prototype chain, live `getBoundingClientRect()`/`getComputedStyle()`/`MutationObserver`, Annex-B |
 | Networking + TLS | HTTP layer ✅ | [`ureq`](https://github.com/algesten/ureq), `rustls` (Android), OS TLS (Windows) | All HTTP methods (`GET`/`POST`/etc.), same-origin cookies, CSP & ad-block gating |
 | Ad and tracker blocking | ✅ | — | Parses uBlock/AdBlock-style filter lists |
 | Android app (Kotlin) | ✅ | AndroidX | Tabs, reader view, native `<video>` player, loading bar, find-in-page, themes |
@@ -130,7 +130,7 @@ Nirvana and with headless Chrome (same 412×915 mobile viewport, same user agent
 the two images in 8×8-pixel blocks. 100 means the screenshots are identical. Chrome is only the
 yardstick; no Chrome code is used by the engine.
 
-<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart of per-site visual match with Chrome. Highest: youtube.com 80.3, example.com 74.1, go.dev 63.0, kubernetes.io 62.0, doc.rust-lang.org 50.1, bbc.com 39.8. Overall 40.9." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart of per-site visual match with Chrome. Highest: doc.rust-lang.org 75.1, example.com 74.1, go.dev 63.7, kubernetes.io 62.1, python.org 57.2, MDN 47.7, youtube.com 48.1. Overall 41.4." width="100%"/></p>
 
 How to read this: a score in the 50s to 80s means the page structure, text and colours
 largely line up. Scores under 25 mean a page that looks clearly different: wrong layout,
@@ -138,12 +138,13 @@ missing images, or content in the wrong place. Four sites (The Guardian, Ars Tec
 Amazon India, Stack Overflow) refuse the engine's requests outright with HTTP 403/405/202
 and are not scored. The engine does not disguise itself as Chrome to get past that.
 
-<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart of overall visual match per harness run, rising from 27.1 with the old parser to 40.9 after JS fetch/DOM, inline per-line painting, RTL shaping, and display:contents CSS Grid." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart of overall visual match per harness run, rising from 27.1 with the old parser to 41.4 after JS fetch/DOM, ES modules, Canvas 2D, inline per-line painting, RTL shaping, and display:contents CSS Grid." width="100%"/></p>
 
 Each fix is checked against this score before it lands using the same Chrome references
-(`--reuse-reference`). The latest round pushed the overall average from **36.3 → 40.9**,
-with major jumps on **BBC News (4.9 → 39.8)**, **The Rust Book (24.3 → 50.1)**, and
-**example.com (21.1 → 74.1)**.
+(`--reuse-reference`). The latest round pushed the overall average to **41.4**, with
+**The Rust Book (50.1 → 75.1)**, **MDN (30.5 → 47.7)** and **GitHub (9.1 → 36.3)** moving most.
+It also fixed two slow-page bugs: stylesheets re-downloaded during script loading, and
+`offsetParent` loops that never ended (Bing went from a 45 s timeout to 4 s).
 
 ## Visual proofs: Nirvana vs Chrome
 
@@ -158,9 +159,9 @@ Real screenshots captured by `nirvana-harness` at `412×915` (mobile viewport) o
 
 ## Codebase
 
-<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. 51,249 lines of Rust, JS prelude, and Kotlin source in total (62,528 including tests)." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. 54,694 lines of Rust, JS prelude, and Kotlin source in total (66,273 including tests)." width="100%"/></p>
 
-**51,249 lines of source code** (`43,062` Rust across 14 crates + `1,342` embedded JS DOM/Net prelude + `6,845` Android Kotlin) plus **11,279 lines of automated tests** (**62,528 lines total**, excluding XML layouts and generated files).
+**54,694 lines of source code** (`45,769` Rust across 14 crates + `2,078` embedded JS DOM/Net/Canvas prelude + `6,847` Android Kotlin) plus **11,579 lines of automated tests** (**66,273 lines total**, excluding XML layouts and generated files).
 
 ```
 crates/
@@ -206,7 +207,7 @@ cargo build --release -p nirvana_harness
 
 | Suite | Result |
 | :--- | :--- |
-| `cargo test --release --workspace` | **427 passed, 0 failed** (119 test suites, 2 ignored live-network tests) |
+| `cargo test --release --workspace` | **442 passed, 0 failed** (120 test suites, 2 ignored live-network tests) |
 | html5lib tokenizer | **7,028 / 7,028** (4 skipped: tests for invalid lone surrogates, which Rust strings cannot hold) |
 | html5lib tree construction | **1,673 / 1,673** |
 | Android unit tests (`:app:testDebugUnitTest`) | **Passing** (`BrowserModelsTest`, `BrowserThemeTest`, `SearchTextTest`) |
@@ -216,8 +217,8 @@ cargo build --release -p nirvana_harness
 
 ```mermaid
 flowchart LR
-    A["✅ Done<br/>Spec HTML parser<br/>CSS cascade, calc(), contents<br/>JS fetch/XHR & live DOM<br/>Per-line inline, RTL & SVG"]
-    B["🔨 Now<br/>ES module scripts<br/>Canvas 2D & color-mix()<br/>GitHub & Archive SPAs"]
+    A["✅ Done<br/>Spec HTML parser<br/>CSS cascade, calc(), color-mix()<br/>JS fetch/XHR, ES modules, live DOM<br/>Canvas 2D, per-line inline, RTL & SVG"]
+    B["🔨 Now<br/>Real @container sizes<br/>Shadow DOM trees<br/>WebSocket & Workers"]
     C["⏭️ Next<br/>Own Grid layout<br/>(replace taffy)<br/>own image decoders"]
     D["🔭 Later<br/>Own rasterizer<br/>Own text shaping<br/>Own JS engine"]
     A --> B --> C --> D

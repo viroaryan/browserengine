@@ -51,13 +51,17 @@ impl std::fmt::Display for BudgetAbort {
 /// small multiple of the remaining deadline.
 const ITERATIONS_PER_MILLI: u64 = 1_500;
 
-/// Hard floor of iterations granted to a single script so trivial scripts still run.
+/// Hard floor of iterations charged per completed script.
 const MIN_ITERATIONS_PER_SCRIPT: u64 = 20_000;
 
+/// Cap for a single script invocation so an infinite loop still aborts quickly while real
+/// SPA bundles (Polymer, React, Closure) get enough headroom to hydrate.
+const MAX_ITERATIONS_PER_SCRIPT: u64 = 2_500_000;
+
 /// Fixed defaults used when a caller has no profile-specific numbers.
-pub const DEFAULT_FRAME_DEADLINE_MS: u64 = 600;
-pub const DEFAULT_FRAME_ITERATIONS: u64 = 2_000_000;
-pub const DEFAULT_FRAME_SCRIPTS: u32 = 64;
+pub const DEFAULT_FRAME_DEADLINE_MS: u64 = 3_000;
+pub const DEFAULT_FRAME_ITERATIONS: u64 = 10_000_000;
+pub const DEFAULT_FRAME_SCRIPTS: u32 = 128;
 
 /// The consumption state of one frame's script budget.
 #[derive(Debug, Clone)]
@@ -139,11 +143,14 @@ impl ScriptBudget {
             return Err(BudgetAbort::Deadline);
         }
 
-        // Fair-share the remaining iterations across the remaining scripts.
-        let slice = (self.iterations_left / u64::from(self.scripts_left))
-            .max(MIN_ITERATIONS_PER_SCRIPT)
-            .min(self.iterations_left);
-        self.iterations_left = self.iterations_left.saturating_sub(slice);
+        // Give every script generous headroom up to the remaining frame budget (capped so a
+        // runaway `while (true)` still trips quickly) rather than dividing across 200+ scripts
+        // and starving real SPA bundles down to 20k iterations.
+        let slice = self
+            .iterations_left
+            .min(MAX_ITERATIONS_PER_SCRIPT)
+            .max(MIN_ITERATIONS_PER_SCRIPT.min(self.iterations_left));
+        self.iterations_left = self.iterations_left.saturating_sub(MIN_ITERATIONS_PER_SCRIPT);
         self.scripts_left -= 1;
 
         Ok(slice)

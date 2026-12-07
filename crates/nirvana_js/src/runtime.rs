@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use boa_engine::{
+    builtins::promise::PromiseState,
     js_string,
+    module::Module,
     native_function::NativeFunction,
     object::ObjectInitializer,
     property::Attribute,
@@ -41,10 +43,17 @@ struct DualFlagCapture {
     stop_immediate: Rc<RefCell<bool>>,
 }
 
+/// Loop-iteration ceiling for one timer callback.
+const TIMER_LOOP_LIMIT: u64 = 400_000;
+/// A timer callback running longer than this is treated as a runaway.
+const RUNAWAY_TIMER_MS: u64 = 300;
+
 pub struct JsRuntime {
     context: Context,
     log_store: LogStore,
     timer_queue: TimerQueue,
+    /// Timer callbacks that hit the loop limit or ran too long; they are not run again.
+    runaway_timers: Vec<JsObject>,
     dom_handle: Option<DomHandle>,
     storage_backend: Rc<RefCell<StorageBackend>>,
     current_origin: Rc<RefCell<String>>,
@@ -53,6 +62,7 @@ pub struct JsRuntime {
     counters: SandboxCounters,
     realm_id: u64,
     net: crate::net::NetBridge,
+    module_loader: Rc<crate::module_loader::NirvanaModuleLoader>,
 }
 
 impl Default for JsRuntime {
@@ -77,26 +87,34 @@ impl JsRuntime {
         cookie_jar: Rc<RefCell<nirvana_net::cookie::CookieJar>>,
         url: &str,
     ) -> Self {
-        let mut context = Context::default();
-        context.runtime_limits_mut().set_loop_iteration_limit(200_000);
-        context.runtime_limits_mut().set_recursion_limit(256);
-
         let log_store: LogStore = Arc::new(Mutex::new(Vec::new()));
         let timer_queue = TimerQueue::new();
         let current_origin = Rc::new(RefCell::new(origin.to_string()));
         let current_url = Rc::new(RefCell::new(url.to_string()));
+        let net = crate::net::NetBridge::new(cookie_jar.clone(), current_url.clone());
+        let module_loader = Rc::new(crate::module_loader::NirvanaModuleLoader::new(
+            current_url.clone(),
+            net.clone(),
+        ));
+
+        let mut context = Context::builder()
+            .module_loader(module_loader.clone())
+            .build()
+            .unwrap_or_default();
+        context.runtime_limits_mut().set_loop_iteration_limit(2_000_000);
+        context.runtime_limits_mut().set_recursion_limit(512);
 
         let _ = init_console(&mut context, log_store.clone());
         let _ = init_timers(&mut context, timer_queue.clone());
         init_storage(&mut context, storage_backend.clone(), current_origin.clone());
         crate::webapi::install_web_apis(&mut context);
-        let net = crate::net::NetBridge::new(cookie_jar.clone(), current_url.clone());
         crate::net::install_net(&mut context, net.clone());
 
         Self {
             context,
             log_store,
             timer_queue,
+            runaway_timers: Vec::new(),
             dom_handle: None,
             storage_backend,
             current_origin,
@@ -105,6 +123,7 @@ impl JsRuntime {
             counters: SandboxCounters::default(),
             realm_id: REALM_COUNTER.fetch_add(1, Ordering::Relaxed),
             net,
+            module_loader,
         }
     }
 
@@ -264,6 +283,98 @@ impl JsRuntime {
         }
     }
 
+    /// Registers a `<script type="importmap">` JSON payload for ES module resolution.
+    pub fn register_import_map(&mut self, json: &str) {
+        self.module_loader.register_import_map(json);
+    }
+
+    /// Pre-populates the ES module loader with already-fetched `<link rel="modulepreload">` sources.
+    pub fn preload_module_source(&mut self, url: &str, code: String) {
+        self.module_loader.insert_prefetched_source(url, code);
+    }
+
+    /// Evaluates an ECMAScript module (`<script type="module">`), resolving imports through
+    /// [`NirvanaModuleLoader`] and draining all microtask / module-evaluation jobs.
+    pub fn eval_module(&mut self, code: &str, url: Option<&str>) -> Result<(), String> {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let path_buf = url.map(std::path::PathBuf::from);
+            let src = Source::from_reader(code.as_bytes(), path_buf.as_deref());
+            let module = Module::parse(src, None, &mut self.context).map_err(|e| format!("{e}"))?;
+            if let Some(u) = url {
+                self.module_loader.insert_cached(u, module.clone());
+            }
+            let promise = module.load_link_evaluate(&mut self.context);
+            let _ = self.context.run_jobs();
+            match promise.state() {
+                PromiseState::Rejected(err) => {
+                    let mut msg = err
+                        .to_string(&mut self.context)
+                        .map(|s| s.to_std_string_escaped())
+                        .unwrap_or_else(|_| "Module evaluation rejected".to_string());
+                    if let Some(obj) = err.as_object() {
+                        if let Ok(stack) = obj.get(js_string!("stack"), &mut self.context) {
+                            if !stack.is_undefined() {
+                                if let Ok(st) = stack.to_string(&mut self.context) {
+                                    let s = st.to_std_string_escaped();
+                                    let trimmed: String = s.chars().take(400).collect();
+                                    if !trimmed.is_empty() {
+                                        msg.push_str(" | ");
+                                        msg.push_str(&trimmed.replace('\n', " <- "));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(msg)
+                }
+                _ => Ok(()),
+            }
+        }));
+        match outcome {
+            Ok(res) => res,
+            Err(_) => Err("ES module aborted safely (runtime panic recovered)".to_string()),
+        }
+    }
+
+    /// Evaluates an ES module inside a frame [`ScriptBudget`].
+    pub fn eval_module_budgeted(
+        &mut self,
+        code: &str,
+        url: Option<&str>,
+        budget: &mut ScriptBudget,
+    ) -> Result<(), String> {
+        let slice = match budget.reserve_script() {
+            Ok(slice) => slice,
+            Err(reason) => {
+                self.counters.add_blocked_scripts(1);
+                return Err(reason.to_string());
+            }
+        };
+
+        let previous_limit = self.context.runtime_limits().loop_iteration_limit();
+        self.context
+            .runtime_limits_mut()
+            .set_loop_iteration_limit(slice);
+        let result = self.eval_module(code, url);
+        self.context
+            .runtime_limits_mut()
+            .set_loop_iteration_limit(previous_limit);
+
+        let hit_runtime_limit = matches!(&result, Err(err) if err.contains("RuntimeLimitError"));
+        budget.finish_script(hit_runtime_limit);
+        if hit_runtime_limit || budget.is_exhausted() {
+            self.counters.add_script_budget_aborts(1);
+        }
+
+        match result {
+            Ok(()) => Ok(()),
+            Err(err) if hit_runtime_limit => {
+                Err(format!("script aborted by frame budget: {err}"))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Evaluates `code` inside a frame [`ScriptBudget`].
     pub fn eval_budgeted(
         &mut self,
@@ -282,7 +393,17 @@ impl JsRuntime {
         self.context
             .runtime_limits_mut()
             .set_loop_iteration_limit(slice);
+        let started = std::time::Instant::now();
         let result = self.eval(code);
+        if std::env::var_os("NIRVANA_PROFILE").is_some() {
+            let head: String = code.chars().take(70).collect::<String>().replace('\n', " ");
+            eprintln!(
+                "PROFILE script {} ms, {} bytes, {}: {head}",
+                started.elapsed().as_millis(),
+                code.len(),
+                if result.is_ok() { "ok" } else { "err" }
+            );
+        }
         self.context
             .runtime_limits_mut()
             .set_loop_iteration_limit(previous_limit);
@@ -395,7 +516,7 @@ impl JsRuntime {
             let mut i = 0;
             while i < timers.len() {
                 if timers[i].remaining_ms <= delta_ms {
-                    to_fire.push(timers[i].callback.clone());
+                    to_fire.push((timers[i].id, timers[i].is_interval, timers[i].callback.clone()));
                     if timers[i].is_interval {
                         timers[i].remaining_ms = timers[i].delay_ms;
                         i += 1;
@@ -410,8 +531,8 @@ impl JsRuntime {
         }
 
         let count = to_fire.len();
-        for cb in to_fire {
-            if !cb.is_callable() {
+        for (timer_id, is_interval, cb) in to_fire {
+            if !cb.is_callable() || self.runaway_timers.iter().any(|r| JsObject::equals(r, &cb)) {
                 continue;
             }
             let limit = match budget.as_deref_mut() {
@@ -425,19 +546,19 @@ impl JsRuntime {
                 None => 0,
             };
             let previous_limit = self.context.runtime_limits().loop_iteration_limit();
-            if limit > 0 {
-                self.context.runtime_limits_mut().set_loop_iteration_limit(limit);
-            }
+            // Timer callbacks run in small slices; a callback that spins is stopped early
+            // instead of costing the full page-script allowance on every tick.
+            let limit = if limit > 0 { limit.min(TIMER_LOOP_LIMIT) } else { TIMER_LOOP_LIMIT };
+            self.context.runtime_limits_mut().set_loop_iteration_limit(limit);
+            let started = std::time::Instant::now();
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let r = cb.call(&JsValue::undefined(), &[], &mut self.context);
                 let _ = self.context.run_jobs();
                 r
             }));
-            if limit > 0 {
-                self.context
-                    .runtime_limits_mut()
-                    .set_loop_iteration_limit(previous_limit);
-            }
+            self.context
+                .runtime_limits_mut()
+                .set_loop_iteration_limit(previous_limit);
             if let Ok(Err(err)) = &outcome {
                 self.report_error(&format!("timer: {err}"));
             }
@@ -446,6 +567,25 @@ impl JsRuntime {
                 Err(_) => true,
                 Ok(Ok(_)) => false,
             };
+            // A callback that ran away (or hogged the thread) will do it again when it is
+            // re-armed: drop its pending timers and never run that function again.
+            if std::env::var_os("NIRVANA_PROFILE").is_some() && started.elapsed().as_millis() > 50 {
+                let src = JsValue::from(cb.clone())
+                    .to_string(&mut self.context)
+                    .map(|s| s.to_std_string_escaped())
+                    .unwrap_or_default();
+                let head: String = src.chars().take(160).collect();
+                eprintln!("PROFILE slow timer {} ms aborted={aborted}: {head}", started.elapsed().as_millis());
+            }
+            if aborted || started.elapsed() > std::time::Duration::from_millis(RUNAWAY_TIMER_MS) {
+                self.timer_queue
+                    .timers
+                    .borrow_mut()
+                    .retain(|t| t.id != timer_id && !JsObject::equals(&t.callback, &cb));
+                self.runaway_timers.push(cb.clone());
+            } else if aborted && is_interval {
+                self.timer_queue.timers.borrow_mut().retain(|t| t.id != timer_id);
+            }
             if let Some(budget) = budget.as_deref_mut() {
                 budget.finish_script(aborted);
                 if aborted || budget.is_exhausted() {

@@ -33,12 +33,16 @@ pub fn create_element_object(
     let raw_id = node_id.raw() as f64;
     let node_type_num: i32 = {
         let dom = handle.dom.borrow();
-        match dom.node_type(node_id) {
-            Some(NodeType::Element) => 1,
-            Some(NodeType::Text) => 3,
-            Some(NodeType::Comment) => 8,
-            Some(NodeType::Document) => 9,
-            None => 1,
+        if dom.tag_name(node_id) == Some("__fragment__") {
+            11
+        } else {
+            match dom.node_type(node_id) {
+                Some(NodeType::Element) => 1,
+                Some(NodeType::Text) => 3,
+                Some(NodeType::Comment) => 8,
+                Some(NodeType::Document) => 9,
+                None => 1,
+            }
         }
     };
 
@@ -112,7 +116,12 @@ pub fn create_element_object(
             let Some(eid) = get_node_id_from_this(this, ctx) else {
                 return Ok(JsValue::undefined());
             };
-            let text = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
+            let arg0 = args.get_or_undefined(0);
+            let text = if arg0.is_null_or_undefined() {
+                String::new()
+            } else {
+                arg0.to_string(ctx)?.to_std_string_escaped()
+            };
             set_text_content(&mut handle.dom.borrow_mut(), eid, &text);
             *handle.mutated.borrow_mut() = true;
             Ok(JsValue::undefined())
@@ -135,7 +144,12 @@ pub fn create_element_object(
             let Some(eid) = get_node_id_from_this(this, ctx) else {
                 return Ok(JsValue::undefined());
             };
-            let html = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
+            let arg0 = args.get_or_undefined(0);
+            let html = if arg0.is_null_or_undefined() {
+                String::new()
+            } else {
+                arg0.to_string(ctx)?.to_std_string_escaped()
+            };
             set_inner_html(&mut handle.dom.borrow_mut(), eid, &html);
             *handle.mutated.borrow_mut() = true;
             Ok(JsValue::undefined())
@@ -195,6 +209,9 @@ pub fn create_element_object(
             };
             let dom = handle.dom.borrow();
             let tag = match dom.node_type(eid) {
+                Some(NodeType::Element) if dom.tag_name(eid) == Some("__fragment__") => {
+                    "#document-fragment".to_string()
+                }
                 Some(NodeType::Element) => dom.tag_name(eid).unwrap_or("").to_ascii_uppercase(),
                 Some(NodeType::Text) => "#text".to_string(),
                 Some(NodeType::Comment) => "#comment".to_string(),
@@ -219,6 +236,22 @@ pub fn create_element_object(
                 }
                 Some(pid) => Ok(create_element_object(ctx, handle.clone(), pid)?.into()),
                 None => Ok(JsValue::null()),
+            }
+        },
+        handle.clone(),
+    );
+    // `parentElement` is the parent only when that parent is an element (never the document).
+    let get_parent_element_fn = NativeFunction::from_copy_closure_with_captures(
+        |this, _args, handle, ctx| {
+            let Some(eid) = get_node_id_from_this(this, ctx) else {
+                return Ok(JsValue::null());
+            };
+            let parent = handle.dom.borrow().parent(eid);
+            match parent {
+                Some(pid) if handle.dom.borrow().node_type(pid) == Some(NodeType::Element) => {
+                    Ok(create_element_object(ctx, handle.clone(), pid)?.into())
+                }
+                _ => Ok(JsValue::null()),
             }
         },
         handle.clone(),
@@ -391,7 +424,13 @@ pub fn create_element_object(
                 get_node_id_from_this(old_val, ctx),
             ) {
                 let mut dom = handle.dom.borrow_mut();
-                let _ = dom.insert_before(parent_id, new_id, Some(old_id));
+                if dom.tag_name(new_id) == Some("__fragment__") {
+                    for frag_kid in dom.children(new_id) {
+                        let _ = dom.insert_before(parent_id, frag_kid, Some(old_id));
+                    }
+                } else {
+                    let _ = dom.insert_before(parent_id, new_id, Some(old_id));
+                }
                 let _ = dom.remove_child(parent_id, old_id);
                 *handle.mutated.borrow_mut() = true;
             }
@@ -671,8 +710,6 @@ pub fn create_element_object(
         .function(noop_fn.clone(), js_string!("focus"), 0)
         .function(noop_fn, js_string!("blur"), 0)
         .accessor(js_string!("textContent"), Some(get_tc_fn.clone().to_js_function(&realm)), Some(set_tc_fn.clone().to_js_function(&realm)), Attribute::all())
-        .accessor(js_string!("nodeValue"), Some(get_tc_fn.clone().to_js_function(&realm)), Some(set_tc_fn.clone().to_js_function(&realm)), Attribute::all())
-        .accessor(js_string!("data"), Some(get_tc_fn.to_js_function(&realm)), Some(set_tc_fn.to_js_function(&realm)), Attribute::all())
         .accessor(js_string!("innerHTML"), Some(get_ih_fn.to_js_function(&realm)), Some(set_ih_fn.to_js_function(&realm)), Attribute::all())
         .accessor(js_string!("outerHTML"), Some(get_oh_fn.to_js_function(&realm)), None, Attribute::READONLY)
         .accessor(js_string!("value"), Some(get_val_fn.to_js_function(&realm)), Some(set_val_fn.to_js_function(&realm)), Attribute::all())
@@ -686,7 +723,7 @@ pub fn create_element_object(
         .accessor(js_string!("tagName"), Some(get_tag_fn.clone().to_js_function(&realm)), None, Attribute::READONLY)
         .accessor(js_string!("nodeName"), Some(get_tag_fn.to_js_function(&realm)), None, Attribute::READONLY)
         .accessor(js_string!("parentNode"), Some(get_parent_fn.clone().to_js_function(&realm)), None, Attribute::READONLY)
-        .accessor(js_string!("parentElement"), Some(get_parent_fn.to_js_function(&realm)), None, Attribute::READONLY)
+        .accessor(js_string!("parentElement"), Some(get_parent_element_fn.to_js_function(&realm)), None, Attribute::READONLY)
         .accessor(js_string!("firstChild"), Some(get_first_child_fn.to_js_function(&realm)), None, Attribute::READONLY)
         .accessor(js_string!("lastChild"), Some(get_last_child_fn.to_js_function(&realm)), None, Attribute::READONLY)
         .accessor(js_string!("nextSibling"), Some(get_next_sib_fn.to_js_function(&realm)), None, Attribute::READONLY)
@@ -694,6 +731,43 @@ pub fn create_element_object(
         .accessor(js_string!("childNodes"), Some(get_child_nodes_fn.to_js_function(&realm)), None, Attribute::READONLY)
         .accessor(js_string!("children"), Some(get_children_fn.to_js_function(&realm)), None, Attribute::READONLY)
         .build();
+
+    // Per WHATWG DOM §4.4 / §4.10, `data` and writable `nodeValue` belong ONLY on
+    // CharacterData (`Text` / `Comment`), NEVER on `Element` (where Polymer/YouTube/Web
+    // Components store JS data models on `el.data = {...}`!).
+    if node_type_num == 3 || node_type_num == 8 {
+        let _ = element.define_property_or_throw(
+            js_string!("data"),
+            boa_engine::property::PropertyDescriptor::builder()
+                .get(get_tc_fn.clone().to_js_function(&realm))
+                .set(set_tc_fn.clone().to_js_function(&realm))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+            context,
+        );
+        let _ = element.define_property_or_throw(
+            js_string!("nodeValue"),
+            boa_engine::property::PropertyDescriptor::builder()
+                .get(get_tc_fn.to_js_function(&realm))
+                .set(set_tc_fn.to_js_function(&realm))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+            context,
+        );
+    } else {
+        let _ = element.define_property_or_throw(
+            js_string!("nodeValue"),
+            boa_engine::property::PropertyDescriptor::builder()
+                .get(NativeFunction::from_fn_ptr(|_this, _args, _ctx| Ok(JsValue::null())).to_js_function(&realm))
+                .set(NativeFunction::from_fn_ptr(|_this, _args, _ctx| Ok(JsValue::undefined())).to_js_function(&realm))
+                .enumerable(true)
+                .configurable(true)
+                .build(),
+            context,
+        );
+    }
 
     if let Ok(ds_fn) = global.get(js_string!("__createDatasetProxy"), context)
         && let Some(callable) = ds_fn.as_callable()

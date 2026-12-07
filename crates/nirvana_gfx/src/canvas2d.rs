@@ -1,0 +1,408 @@
+//! Rasterises the command stream recorded by the JS `CanvasRenderingContext2D`
+//! (`nirvana_js/src/dom/canvas_prelude.js`) into a bitmap with tiny-skia.
+//!
+//! One command per line; fields are space separated and strings are percent-encoded.
+//! Geometry arrives in device pixels (the JS side applies the current transform), except
+//! text and images, which carry their own matrix.
+
+use crate::image::{DecodedImage, ImageMap};
+use crate::svg::{parse_css_color, pixmap_to_decoded_image};
+use nirvana_core::color::Rgba;
+use tiny_skia::{
+    BlendMode, Color, FillRule, FilterQuality, GradientStop, IntSize, LineCap, LineJoin,
+    LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point, RadialGradient,
+    Shader, SpreadMode, Stroke, StrokeDash, Transform,
+};
+
+/// Largest canvas bitmap the engine allocates (16 MP); bigger canvases are scaled down.
+const MAX_PIXELS: u64 = 16 * 1024 * 1024;
+
+/// Renders `ops` onto a transparent `width`×`height` bitmap.
+pub fn rasterize_canvas2d(width: u32, height: u32, ops: &str, images: &ImageMap) -> Option<DecodedImage> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let area = width as u64 * height as u64;
+    let scale = if area > MAX_PIXELS {
+        (MAX_PIXELS as f64 / area as f64).sqrt() as f32
+    } else {
+        1.0
+    };
+    let pw = ((width as f32 * scale).round() as u32).max(1);
+    let ph = ((height as f32 * scale).round() as u32).max(1);
+    let mut pixmap = Pixmap::new(pw, ph)?;
+    let base = Transform::from_scale(scale, scale);
+    let mut clips: Vec<Option<Mask>> = Vec::new();
+    let mut clip: Option<Mask> = None;
+
+    for line in ops.lines() {
+        let mut f = line.split(' ');
+        match f.next() {
+            Some("V") => clips.push(clip.clone()),
+            Some("W") => {
+                if let Some(c) = clips.pop() {
+                    clip = c;
+                }
+            }
+            Some("P") => {
+                let rule = fill_rule(f.next());
+                let Some(path) = f.next().and_then(parse_path) else {
+                    continue;
+                };
+                match clip.as_mut() {
+                    Some(m) => m.intersect_path(&path, rule, true, base),
+                    None => {
+                        let Some(mut m) = Mask::new(pw, ph) else { continue };
+                        m.fill_path(&path, rule, true, base);
+                        clip = Some(m);
+                    }
+                }
+            }
+            Some("X") => {
+                let Some(path) = f.next().and_then(parse_path) else { continue };
+                let mut paint = Paint::default();
+                paint.set_color(Color::BLACK);
+                paint.blend_mode = BlendMode::Clear;
+                pixmap.fill_path(&path, &paint, FillRule::Winding, base, clip.as_ref());
+            }
+            Some("F") => {
+                let alpha = num(f.next());
+                let blend = blend_mode(f.next());
+                let Some(paint) = f.next().and_then(|s| paint_for(s, alpha, blend)) else { continue };
+                let rule = fill_rule(f.next());
+                let Some(path) = f.next().and_then(parse_path) else { continue };
+                pixmap.fill_path(&path, &paint, rule, base, clip.as_ref());
+            }
+            Some("S") => {
+                let alpha = num(f.next());
+                let blend = blend_mode(f.next());
+                let Some(paint) = f.next().and_then(|s| paint_for(s, alpha, blend)) else { continue };
+                let mut stroke = Stroke {
+                    width: num(f.next()).max(0.0),
+                    ..Stroke::default()
+                };
+                stroke.line_cap = match f.next() {
+                    Some("round") => LineCap::Round,
+                    Some("square") => LineCap::Square,
+                    _ => LineCap::Butt,
+                };
+                stroke.line_join = match f.next() {
+                    Some("round") => LineJoin::Round,
+                    Some("bevel") => LineJoin::Bevel,
+                    _ => LineJoin::Miter,
+                };
+                stroke.miter_limit = num(f.next()).max(1.0);
+                let dash = f.next().unwrap_or("-");
+                let dash_offset = num(f.next());
+                if dash != "-" {
+                    let arr: Vec<f32> = dash.split(',').filter_map(|v| v.parse().ok()).collect();
+                    stroke.dash = StrokeDash::new(arr, dash_offset);
+                }
+                if stroke.width <= 0.0 {
+                    continue;
+                }
+                let Some(path) = f.next().and_then(parse_path) else { continue };
+                pixmap.stroke_path(&path, &paint, &stroke, base, clip.as_ref());
+            }
+            Some("T") => {
+                let alpha = num(f.next());
+                let blend = blend_mode(f.next());
+                let style = f.next().map(decode).unwrap_or_default();
+                let Some(m) = f.next().and_then(matrix) else { continue };
+                let family = f.next().map(decode).unwrap_or_default();
+                let weight = num(f.next()).clamp(100.0, 900.0) as u16;
+                let italic = f.next() == Some("1");
+                let size = num(f.next());
+                let text = f.next().map(decode).unwrap_or_default();
+                draw_text(&mut pixmap, base.pre_concat(m), &style, alpha, blend, &family, weight, italic, size, &text, clip.as_ref());
+            }
+            Some("I") => {
+                let alpha = num(f.next());
+                let blend = blend_mode(f.next());
+                let Some(m) = f.next().and_then(matrix) else { continue };
+                let key = f.next().map(decode).unwrap_or_default();
+                let rect: Vec<f32> = f
+                    .next()
+                    .unwrap_or("")
+                    .split(',')
+                    .map(|v| v.parse().unwrap_or(0.0))
+                    .collect();
+                let Some(img) = images.get(key.trim()) else { continue };
+                draw_image(&mut pixmap, base.pre_concat(m), img, &rect, alpha, blend, clip.as_ref());
+            }
+            _ => {}
+        }
+    }
+    Some(pixmap_to_decoded_image(&pixmap))
+}
+
+fn num(s: Option<&str>) -> f32 {
+    s.and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0)
+}
+
+fn fill_rule(s: Option<&str>) -> FillRule {
+    if s == Some("evenodd") {
+        FillRule::EvenOdd
+    } else {
+        FillRule::Winding
+    }
+}
+
+fn matrix(s: &str) -> Option<Transform> {
+    let v: Vec<f32> = s.split(',').filter_map(|x| x.parse().ok()).collect();
+    if v.len() != 6 || v.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    Some(Transform::from_row(v[0], v[1], v[2], v[3], v[4], v[5]))
+}
+
+/// Minimal percent-decoder for `encodeURIComponent` output.
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn blend_mode(s: Option<&str>) -> BlendMode {
+    match s.map(decode).as_deref() {
+        Some("destination-over") => BlendMode::DestinationOver,
+        Some("source-in") => BlendMode::SourceIn,
+        Some("source-out") => BlendMode::SourceOut,
+        Some("source-atop") => BlendMode::SourceAtop,
+        Some("destination-in") => BlendMode::DestinationIn,
+        Some("destination-out") => BlendMode::DestinationOut,
+        Some("destination-atop") => BlendMode::DestinationAtop,
+        Some("lighter") => BlendMode::Plus,
+        Some("copy") => BlendMode::Source,
+        Some("xor") => BlendMode::Xor,
+        Some("multiply") => BlendMode::Multiply,
+        Some("screen") => BlendMode::Screen,
+        Some("overlay") => BlendMode::Overlay,
+        Some("darken") => BlendMode::Darken,
+        Some("lighten") => BlendMode::Lighten,
+        Some("color-dodge") => BlendMode::ColorDodge,
+        Some("color-burn") => BlendMode::ColorBurn,
+        Some("hard-light") => BlendMode::HardLight,
+        Some("soft-light") => BlendMode::SoftLight,
+        Some("difference") => BlendMode::Difference,
+        Some("exclusion") => BlendMode::Exclusion,
+        Some("hue") => BlendMode::Hue,
+        Some("saturation") => BlendMode::Saturation,
+        Some("color") => BlendMode::Color,
+        Some("luminosity") => BlendMode::Luminosity,
+        _ => BlendMode::SourceOver,
+    }
+}
+
+fn parse_path(s: &str) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    let mut started = false;
+    for seg in s.split(';') {
+        let mut parts = seg.split(',');
+        let cmd = parts.next()?;
+        let v: Vec<f32> = parts.filter_map(|x| x.parse().ok()).collect();
+        match (cmd, v.len()) {
+            ("M", 2) => {
+                pb.move_to(v[0], v[1]);
+                started = true;
+            }
+            ("L", 2) => {
+                if !started {
+                    pb.move_to(v[0], v[1]);
+                    started = true;
+                } else {
+                    pb.line_to(v[0], v[1]);
+                }
+            }
+            ("Q", 4) if started => pb.quad_to(v[0], v[1], v[2], v[3]),
+            ("C", 6) if started => pb.cubic_to(v[0], v[1], v[2], v[3], v[4], v[5]),
+            ("Z", _) if started => pb.close(),
+            _ => {}
+        }
+    }
+    pb.finish()
+}
+
+fn color_of(css: &str, alpha: f32) -> Option<Color> {
+    let c = parse_css_color(css.trim())?;
+    let a = (c.a as f32 / 255.0) * alpha.clamp(0.0, 1.0);
+    Some(Color::from_rgba8(c.r, c.g, c.b, (a * 255.0).round() as u8))
+}
+
+/// Builds the shader for a style token: `c:<css colour>`, or a gradient
+/// `l|r:<coords>:<matrix>;<offset>|<colour>;...`.
+fn paint_for(token: &str, alpha: f32, blend: BlendMode) -> Option<Paint<'static>> {
+    let style = decode(token);
+    let mut paint = Paint {
+        anti_alias: true,
+        blend_mode: blend,
+        ..Paint::default()
+    };
+    if let Some(css) = style.strip_prefix("c:") {
+        paint.set_color(color_of(css, alpha)?);
+        return Some(paint);
+    }
+    let mut parts = style.split(';');
+    let head = parts.next()?;
+    let mut head_parts = head.splitn(3, ':');
+    let kind = head_parts.next()?;
+    let coords: Vec<f32> = head_parts.next()?.split(',').filter_map(|x| x.parse().ok()).collect();
+    let m = matrix(head_parts.next()?)?;
+    let mut colors: Vec<(f32, Color)> = Vec::new();
+    for stop in parts {
+        let Some((off, css)) = stop.split_once('|') else { continue };
+        if let (Ok(o), Some(c)) = (off.parse::<f32>(), color_of(css, alpha)) {
+            colors.push((o.clamp(0.0, 1.0), c));
+        }
+    }
+    let (_, last) = *colors.last()?;
+    if colors.len() == 1 {
+        paint.set_color(last);
+        return Some(paint);
+    }
+    let stops: Vec<GradientStop> = colors.iter().map(|(o, c)| GradientStop::new(*o, *c)).collect();
+    paint.shader = match (kind, coords.len()) {
+        ("l", 4) => LinearGradient::new(
+            Point::from_xy(coords[0], coords[1]),
+            Point::from_xy(coords[2], coords[3]),
+            stops,
+            SpreadMode::Pad,
+            m,
+        ),
+        ("r", 6) => RadialGradient::new(
+            Point::from_xy(coords[0], coords[1]),
+            coords[2].max(0.0),
+            Point::from_xy(coords[3], coords[4]),
+            coords[5].max(0.0),
+            stops,
+            SpreadMode::Pad,
+            m,
+        ),
+        _ => None,
+    }
+    // Degenerate gradients (zero length) paint their last colour.
+    .unwrap_or(Shader::SolidColor(last));
+    Some(paint)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text(
+    pixmap: &mut Pixmap,
+    m: Transform,
+    style: &str,
+    alpha: f32,
+    blend: BlendMode,
+    family: &str,
+    weight: u16,
+    italic: bool,
+    size: f32,
+    text: &str,
+    clip: Option<&Mask>,
+) {
+    if text.is_empty() || !(size > 0.5 && size < 2000.0) {
+        return;
+    }
+    // Text colour: a solid style, or a gradient's first stop.
+    let color = if let Some(css) = style.strip_prefix("c:") {
+        parse_css_color(css.trim())
+    } else {
+        style
+            .split(';')
+            .nth(1)
+            .and_then(|s| s.split_once('|'))
+            .and_then(|(_, css)| parse_css_color(css.trim()))
+    };
+    let Some(color) = color else { return };
+    let families: Vec<String> = family
+        .split(',')
+        .map(|f| f.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+        .filter(|f| !f.is_empty())
+        .collect();
+    let font = nirvana_font::resolve_font(&families, weight, italic);
+    let width = nirvana_font::measure_run(&font, text, size, 0.0);
+    let tw = (width.ceil() as u32 + 4).min(8192);
+    let th = ((size * 1.6).ceil() as u32 + 2).min(4096);
+    let mut layer = crate::canvas::Canvas::new(tw, th);
+    let opaque = Rgba::new(color.r, color.g, color.b, color.a);
+    layer.draw_text(&font, text, 0.0, 0.0, size, opaque, 0.0, false, false);
+    let Some(src) = straight_to_pixmap(tw, th, &layer.pixels) else { return };
+    let paint = PixmapPaint {
+        opacity: alpha.clamp(0.0, 1.0),
+        blend_mode: blend,
+        quality: FilterQuality::Bilinear,
+    };
+    pixmap.draw_pixmap(0, 0, src.as_ref(), &paint, m, clip);
+}
+
+fn draw_image(
+    pixmap: &mut Pixmap,
+    m: Transform,
+    img: &DecodedImage,
+    rect: &[f32],
+    alpha: f32,
+    blend: BlendMode,
+    clip: Option<&Mask>,
+) {
+    let (iw, ih) = (img.width as f32, img.height as f32);
+    if iw < 1.0 || ih < 1.0 || rect.len() != 6 {
+        return;
+    }
+    let (mut sx, mut sy, mut sw, mut sh) = (rect[0], rect[1], rect[2], rect[3]);
+    if sw < 0.0 || sh < 0.0 {
+        sx = 0.0;
+        sy = 0.0;
+        sw = iw;
+        sh = ih;
+    }
+    let dw = if rect[4] < 0.0 { sw } else { rect[4] };
+    let dh = if rect[5] < 0.0 { sh } else { rect[5] };
+    // Crop the source rectangle (clamped to the image).
+    let x0 = sx.max(0.0).floor() as u32;
+    let y0 = sy.max(0.0).floor() as u32;
+    let x1 = (sx + sw).min(iw).ceil().max(0.0) as u32;
+    let y1 = (sy + sh).min(ih).ceil().max(0.0) as u32;
+    if x1 <= x0 || y1 <= y0 || sw <= 0.0 || sh <= 0.0 {
+        return;
+    }
+    let (cw, ch) = (x1 - x0, y1 - y0);
+    let mut buf = Vec::with_capacity((cw * ch * 4) as usize);
+    let stride = img.width as usize * 4;
+    for y in y0..y1 {
+        let start = y as usize * stride + x0 as usize * 4;
+        buf.extend_from_slice(&img.rgba_pixels[start..start + cw as usize * 4]);
+    }
+    let Some(src) = straight_to_pixmap(cw, ch, &buf) else { return };
+    let t = m
+        .pre_scale(dw / sw, dh / sh)
+        .pre_translate(x0 as f32 - sx, y0 as f32 - sy);
+    let paint = PixmapPaint {
+        opacity: alpha.clamp(0.0, 1.0),
+        blend_mode: blend,
+        quality: FilterQuality::Bilinear,
+    };
+    pixmap.draw_pixmap(0, 0, src.as_ref(), &paint, t, clip);
+}
+
+/// Straight-alpha RGBA bytes to a premultiplied tiny-skia pixmap.
+fn straight_to_pixmap(w: u32, h: u32, rgba: &[u8]) -> Option<Pixmap> {
+    let mut data = Vec::with_capacity(rgba.len());
+    for px in rgba.as_chunks::<4>().0 {
+        let a = px[3] as u32;
+        let pm = |c: u8| ((c as u32 * a + 127) / 255) as u8;
+        data.extend_from_slice(&[pm(px[0]), pm(px[1]), pm(px[2]), px[3]]);
+    }
+    Pixmap::from_vec(data, IntSize::from_wh(w, h)?)
+}

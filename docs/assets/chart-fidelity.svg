@@ -2,7 +2,7 @@
 <title>Per-site visual match against Chrome</title>
 <rect x="0.5" y="0.5" width="879" height="831" rx="14" fill="#f8fbff" stroke="#d6e6fb"/>
 <text x="32" y="40" font-size="20" font-weight="600" fill="#1f2937">How close each site looks to Chrome</text>
-<text x="32" y="66" font-size="14" fill="#5b6575">Visual match per site, 0–100 (100 = identical). Overall 40.9. Higher is better.</text>
+<text x="32" y="66" font-size="14" fill="#5b6575">Visual match per site, 0–100 (100 = identical). Overall 41.4. Higher is better.</text>
 <line x1="250.0" y1="86" x2="250.0" y2="760" stroke="#e3ecf8" stroke-width="1"/>
 <text x="250.0" y="780" font-size="12" text-anchor="middle" fill="#5b6575">0</text>
 <line x1="390.0" y1="86" x2="390.0" y2="760" stroke="#e3ecf8" stroke-width="1"/>
@@ -13,84 +13,84 @@
 <text x="670.0" y="780" font-size="12" text-anchor="middle" fill="#5b6575">75</text>
 <line x1="810.0" y1="86" x2="810.0" y2="760" stroke="#e3ecf8" stroke-width="1"/>
 <text x="810.0" y="780" font-size="12" text-anchor="middle" fill="#5b6575">100</text>
-<text x="238" y="106" font-size="13" text-anchor="end" fill="#1f2937">youtube.com</text>
-<path d="M250,92 H695.5 Q699.5,92 699.5,96 V106 Q699.5,110 695.5,110 H250 Z" fill="#338ced"/>
-<text x="707.5" y="106" font-size="12" fill="#5b6575">80.3</text>
+<text x="238" y="106" font-size="13" text-anchor="end" fill="#1f2937">doc.rust-lang.org</text>
+<path d="M250,92 H666.7 Q670.7,92 670.7,96 V106 Q670.7,110 666.7,110 H250 Z" fill="#338ced"/>
+<text x="678.7" y="106" font-size="12" fill="#5b6575">75.1</text>
 <text x="238" y="132" font-size="13" text-anchor="end" fill="#1f2937">example.com</text>
 <path d="M250,118 H660.7 Q664.7,118 664.7,122 V132 Q664.7,136 660.7,136 H250 Z" fill="#338ced"/>
 <text x="672.7" y="132" font-size="12" fill="#5b6575">74.1</text>
 <text x="238" y="158" font-size="13" text-anchor="end" fill="#1f2937">go.dev</text>
-<path d="M250,144 H598.6 Q602.6,144 602.6,148 V158 Q602.6,162 598.6,162 H250 Z" fill="#338ced"/>
-<text x="610.6" y="158" font-size="12" fill="#5b6575">63.0</text>
+<path d="M250,144 H602.6 Q606.6,144 606.6,148 V158 Q606.6,162 602.6,162 H250 Z" fill="#338ced"/>
+<text x="614.6" y="158" font-size="12" fill="#5b6575">63.7</text>
 <text x="238" y="184" font-size="13" text-anchor="end" fill="#1f2937">kubernetes.io</text>
-<path d="M250,170 H593.0 Q597.0,170 597.0,174 V184 Q597.0,188 593.0,188 H250 Z" fill="#338ced"/>
-<text x="605.0" y="184" font-size="12" fill="#5b6575">62.0</text>
+<path d="M250,170 H593.6 Q597.6,170 597.6,174 V184 Q597.6,188 593.6,188 H250 Z" fill="#338ced"/>
+<text x="605.6" y="184" font-size="12" fill="#5b6575">62.1</text>
 <text x="238" y="210" font-size="13" text-anchor="end" fill="#1f2937">python.org</text>
 <path d="M250,196 H566.3 Q570.3,196 570.3,200 V210 Q570.3,214 566.3,214 H250 Z" fill="#338ced"/>
 <text x="578.3" y="210" font-size="12" fill="#5b6575">57.2</text>
 <text x="238" y="236" font-size="13" text-anchor="end" fill="#1f2937">rust-lang.org</text>
 <path d="M250,222 H562.7 Q566.7,222 566.7,226 V236 Q566.7,240 562.7,240 H250 Z" fill="#338ced"/>
 <text x="574.7" y="236" font-size="12" fill="#5b6575">56.5</text>
-<text x="238" y="262" font-size="13" text-anchor="end" fill="#1f2937">news.ycombinator.com</text>
-<path d="M250,248 H543.9 Q547.9,248 547.9,252 V262 Q547.9,266 543.9,266 H250 Z" fill="#338ced"/>
-<text x="555.9" y="262" font-size="12" fill="#5b6575">53.2</text>
-<text x="238" y="288" font-size="13" text-anchor="end" fill="#1f2937">git-scm.com</text>
-<path d="M250,274 H542.7 Q546.7,274 546.7,278 V288 Q546.7,292 542.7,292 H250 Z" fill="#338ced"/>
-<text x="554.7" y="288" font-size="12" fill="#5b6575">53.0</text>
-<text x="238" y="314" font-size="13" text-anchor="end" fill="#1f2937">doc.rust-lang.org</text>
-<path d="M250,300 H526.6 Q530.6,300 530.6,304 V314 Q530.6,318 526.6,318 H250 Z" fill="#338ced"/>
-<text x="538.6" y="314" font-size="12" fill="#5b6575">50.1</text>
-<text x="238" y="340" font-size="13" text-anchor="end" fill="#1f2937">hi.wikipedia.org</text>
-<path d="M250,326 H501.0 Q505.0,326 505.0,330 V340 Q505.0,344 501.0,344 H250 Z" fill="#338ced"/>
-<text x="513.0" y="340" font-size="12" fill="#5b6575">45.5</text>
-<text x="238" y="366" font-size="13" text-anchor="end" fill="#1f2937">sqlite.org</text>
-<path d="M250,352 H490.9 Q494.9,352 494.9,356 V366 Q494.9,370 490.9,370 H250 Z" fill="#338ced"/>
-<text x="502.9" y="366" font-size="12" fill="#5b6575">43.7</text>
-<text x="238" y="392" font-size="13" text-anchor="end" fill="#1f2937">en.m.wikipedia.org (mobile)</text>
-<path d="M250,378 H484.1 Q488.1,378 488.1,382 V392 Q488.1,396 484.1,396 H250 Z" fill="#338ced"/>
-<text x="496.1" y="392" font-size="12" fill="#5b6575">42.5</text>
-<text x="238" y="418" font-size="13" text-anchor="end" fill="#1f2937">bing.com</text>
-<path d="M250,404 H470.2 Q474.2,404 474.2,408 V418 Q474.2,422 470.2,422 H250 Z" fill="#338ced"/>
-<text x="482.2" y="418" font-size="12" fill="#5b6575">40.0</text>
+<text x="238" y="262" font-size="13" text-anchor="end" fill="#1f2937">git-scm.com</text>
+<path d="M250,248 H544.7 Q548.7,248 548.7,252 V262 Q548.7,266 544.7,266 H250 Z" fill="#338ced"/>
+<text x="556.7" y="262" font-size="12" fill="#5b6575">53.3</text>
+<text x="238" y="288" font-size="13" text-anchor="end" fill="#1f2937">news.ycombinator.com</text>
+<path d="M250,274 H525.3 Q529.3,274 529.3,278 V288 Q529.3,292 525.3,292 H250 Z" fill="#338ced"/>
+<text x="537.3" y="288" font-size="12" fill="#5b6575">49.9</text>
+<text x="238" y="314" font-size="13" text-anchor="end" fill="#1f2937">youtube.com</text>
+<path d="M250,300 H515.2 Q519.2,300 519.2,304 V314 Q519.2,318 515.2,318 H250 Z" fill="#338ced"/>
+<text x="527.2" y="314" font-size="12" fill="#5b6575">48.1</text>
+<text x="238" y="340" font-size="13" text-anchor="end" fill="#1f2937">developer.mozilla.org</text>
+<path d="M250,326 H512.8 Q516.8,326 516.8,330 V340 Q516.8,344 512.8,344 H250 Z" fill="#338ced"/>
+<text x="524.8" y="340" font-size="12" fill="#5b6575">47.6</text>
+<text x="238" y="366" font-size="13" text-anchor="end" fill="#1f2937">hi.wikipedia.org</text>
+<path d="M250,352 H504.5 Q508.5,352 508.5,356 V366 Q508.5,370 504.5,370 H250 Z" fill="#338ced"/>
+<text x="516.5" y="366" font-size="12" fill="#5b6575">46.2</text>
+<text x="238" y="392" font-size="13" text-anchor="end" fill="#1f2937">sqlite.org</text>
+<path d="M250,378 H490.9 Q494.9,378 494.9,382 V392 Q494.9,396 490.9,396 H250 Z" fill="#338ced"/>
+<text x="502.9" y="392" font-size="12" fill="#5b6575">43.7</text>
+<text x="238" y="418" font-size="13" text-anchor="end" fill="#1f2937">en.m.wikipedia.org (mobile)</text>
+<path d="M250,404 H487.1 Q491.1,404 491.1,408 V418 Q491.1,422 487.1,422 H250 Z" fill="#338ced"/>
+<text x="499.1" y="418" font-size="12" fill="#5b6575">43.0</text>
 <text x="238" y="444" font-size="13" text-anchor="end" fill="#1f2937">bbc.com</text>
-<path d="M250,430 H468.9 Q472.9,430 472.9,434 V444 Q472.9,448 468.9,448 H250 Z" fill="#338ced"/>
-<text x="480.9" y="444" font-size="12" fill="#5b6575">39.8</text>
-<text x="238" y="470" font-size="13" text-anchor="end" fill="#1f2937">lobste.rs</text>
-<path d="M250,456 H446.5 Q450.5,456 450.5,460 V470 Q450.5,474 446.5,474 H250 Z" fill="#338ced"/>
-<text x="458.5" y="470" font-size="12" fill="#5b6575">35.8</text>
-<text x="238" y="496" font-size="13" text-anchor="end" fill="#1f2937">rfc-editor.org</text>
-<path d="M250,482 H444.2 Q448.2,482 448.2,486 V496 Q448.2,500 444.2,500 H250 Z" fill="#338ced"/>
-<text x="456.2" y="496" font-size="12" fill="#5b6575">35.4</text>
-<text x="238" y="522" font-size="13" text-anchor="end" fill="#1f2937">html.duckduckgo.com</text>
-<path d="M250,508 H423.7 Q427.7,508 427.7,512 V522 Q427.7,526 423.7,526 H250 Z" fill="#338ced"/>
-<text x="435.7" y="522" font-size="12" fill="#5b6575">31.7</text>
-<text x="238" y="548" font-size="13" text-anchor="end" fill="#1f2937">developer.mozilla.org</text>
-<path d="M250,534 H416.9 Q420.9,534 420.9,538 V548 Q420.9,552 416.9,552 H250 Z" fill="#338ced"/>
-<text x="428.9" y="548" font-size="12" fill="#5b6575">30.5</text>
-<text x="238" y="574" font-size="13" text-anchor="end" fill="#1f2937">lite.cnn.com</text>
-<path d="M250,560 H398.1 Q402.1,560 402.1,564 V574 Q402.1,578 398.1,578 H250 Z" fill="#338ced"/>
-<text x="410.1" y="574" font-size="12" fill="#5b6575">27.2</text>
-<text x="238" y="600" font-size="13" text-anchor="end" fill="#1f2937">info.cern.ch</text>
-<path d="M250,586 H376.9 Q380.9,586 380.9,590 V600 Q380.9,604 376.9,604 H250 Z" fill="#338ced"/>
-<text x="388.9" y="600" font-size="12" fill="#5b6575">23.4</text>
-<text x="238" y="626" font-size="13" text-anchor="end" fill="#1f2937">en.wikipedia.org (desktop)</text>
-<path d="M250,612 H374.4 Q378.4,612 378.4,616 V626 Q378.4,630 374.4,630 H250 Z" fill="#338ced"/>
-<text x="386.4" y="626" font-size="12" fill="#5b6575">22.9</text>
-<text x="238" y="652" font-size="13" text-anchor="end" fill="#1f2937">old.reddit.com</text>
-<path d="M250,638 H370.5 Q374.5,638 374.5,642 V652 Q374.5,656 370.5,656 H250 Z" fill="#338ced"/>
-<text x="382.5" y="652" font-size="12" fill="#5b6575">22.2</text>
-<text x="238" y="678" font-size="13" text-anchor="end" fill="#1f2937">archive.org</text>
-<path d="M250,664 H368.0 Q372.0,664 372.0,668 V678 Q372.0,682 368.0,682 H250 Z" fill="#338ced"/>
-<text x="380.0" y="678" font-size="12" fill="#5b6575">21.8</text>
-<text x="238" y="704" font-size="13" text-anchor="end" fill="#1f2937">flipkart.com</text>
-<path d="M250,690 H363.5 Q367.5,690 367.5,694 V704 Q367.5,708 363.5,708 H250 Z" fill="#338ced"/>
-<text x="375.5" y="704" font-size="12" fill="#5b6575">21.0</text>
+<path d="M250,430 H472.3 Q476.3,430 476.3,434 V444 Q476.3,448 472.3,448 H250 Z" fill="#338ced"/>
+<text x="484.3" y="444" font-size="12" fill="#5b6575">40.4</text>
+<text x="238" y="470" font-size="13" text-anchor="end" fill="#1f2937">github.com</text>
+<path d="M250,456 H449.2 Q453.2,456 453.2,460 V470 Q453.2,474 449.2,474 H250 Z" fill="#338ced"/>
+<text x="461.2" y="470" font-size="12" fill="#5b6575">36.3</text>
+<text x="238" y="496" font-size="13" text-anchor="end" fill="#1f2937">lobste.rs</text>
+<path d="M250,482 H435.6 Q439.6,482 439.6,486 V496 Q439.6,500 435.6,500 H250 Z" fill="#338ced"/>
+<text x="447.6" y="496" font-size="12" fill="#5b6575">33.9</text>
+<text x="238" y="522" font-size="13" text-anchor="end" fill="#1f2937">bing.com</text>
+<path d="M250,508 H428.7 Q432.7,508 432.7,512 V522 Q432.7,526 428.7,526 H250 Z" fill="#338ced"/>
+<text x="440.7" y="522" font-size="12" fill="#5b6575">32.6</text>
+<text x="238" y="548" font-size="13" text-anchor="end" fill="#1f2937">html.duckduckgo.com</text>
+<path d="M250,534 H423.7 Q427.7,534 427.7,538 V548 Q427.7,552 423.7,552 H250 Z" fill="#338ced"/>
+<text x="435.7" y="548" font-size="12" fill="#5b6575">31.7</text>
+<text x="238" y="574" font-size="13" text-anchor="end" fill="#1f2937">rfc-editor.org</text>
+<path d="M250,560 H388.2 Q392.2,560 392.2,564 V574 Q392.2,578 388.2,578 H250 Z" fill="#338ced"/>
+<text x="400.2" y="574" font-size="12" fill="#5b6575">25.4</text>
+<text x="238" y="600" font-size="13" text-anchor="end" fill="#1f2937">lite.cnn.com</text>
+<path d="M250,586 H382.7 Q386.7,586 386.7,590 V600 Q386.7,604 382.7,604 H250 Z" fill="#338ced"/>
+<text x="394.7" y="600" font-size="12" fill="#5b6575">24.4</text>
+<text x="238" y="626" font-size="13" text-anchor="end" fill="#1f2937">info.cern.ch</text>
+<path d="M250,612 H376.9 Q380.9,612 380.9,616 V626 Q380.9,630 376.9,630 H250 Z" fill="#338ced"/>
+<text x="388.9" y="626" font-size="12" fill="#5b6575">23.4</text>
+<text x="238" y="652" font-size="13" text-anchor="end" fill="#1f2937">en.wikipedia.org (desktop)</text>
+<path d="M250,638 H374.4 Q378.4,638 378.4,642 V652 Q378.4,656 374.4,656 H250 Z" fill="#338ced"/>
+<text x="386.4" y="652" font-size="12" fill="#5b6575">22.9</text>
+<text x="238" y="678" font-size="13" text-anchor="end" fill="#1f2937">old.reddit.com</text>
+<path d="M250,664 H370.5 Q374.5,664 374.5,668 V678 Q374.5,682 370.5,682 H250 Z" fill="#338ced"/>
+<text x="382.5" y="678" font-size="12" fill="#5b6575">22.2</text>
+<text x="238" y="704" font-size="13" text-anchor="end" fill="#1f2937">archive.org</text>
+<path d="M250,690 H368.0 Q372.0,690 372.0,694 V704 Q372.0,708 368.0,708 H250 Z" fill="#338ced"/>
+<text x="380.0" y="704" font-size="12" fill="#5b6575">21.8</text>
 <text x="238" y="730" font-size="13" text-anchor="end" fill="#1f2937">gnu.org</text>
 <path d="M250,716 H363.5 Q367.5,716 367.5,720 V730 Q367.5,734 363.5,734 H250 Z" fill="#338ced"/>
 <text x="375.5" y="730" font-size="12" fill="#5b6575">21.0</text>
-<text x="238" y="756" font-size="13" text-anchor="end" fill="#1f2937">github.com</text>
-<path d="M250,742 H296.8 Q300.8,742 300.8,746 V756 Q300.8,760 296.8,760 H250 Z" fill="#338ced"/>
-<text x="308.8" y="756" font-size="12" fill="#5b6575">9.1</text>
+<text x="238" y="756" font-size="13" text-anchor="end" fill="#1f2937">flipkart.com</text>
+<path d="M250,742 H355.3 Q359.3,742 359.3,746 V756 Q359.3,760 355.3,760 H250 Z" fill="#338ced"/>
+<text x="367.3" y="756" font-size="12" fill="#5b6575">19.5</text>
 <line x1="250" y1="86" x2="250" y2="760" stroke="#b9cbe4" stroke-width="1"/>
 <text x="32" y="812" font-size="12" fill="#5b6575">412×915 mobile viewport. Sites that block the engine (HTTP 403/405) are not scored.</text>
 </svg>

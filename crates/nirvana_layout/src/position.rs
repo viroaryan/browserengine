@@ -45,6 +45,19 @@ pub(crate) fn layout_out_of_flow_child(
     };
     child.layout_block(&child_cb, style_tree);
 
+    // An absolutely positioned box always has a definite containing block, so a
+    // percentage height resolves against it, even when that height is 0.
+    if let Length::Percent(p) = child_style.height {
+        let mut h = cb_h * p / 100.0;
+        if child_style.box_sizing_border_box {
+            h -= child.dimensions.padding.top
+                + child.dimensions.padding.bottom
+                + child.dimensions.border.top
+                + child.dimensions.border.bottom;
+        }
+        child.dimensions.content.size.height = h.max(0.0);
+    }
+
     // If both `top` and `bottom` are specified and `height: auto`, stretch height to span between them
     if child_style.height == Length::Auto
         && cb_h > 0.0
@@ -84,20 +97,37 @@ pub(crate) fn apply_positioned_offsets(
         Position::Absolute | Position::Fixed => {
             let box_w = lbox.dimensions.margin_box().width();
             let box_h = lbox.dimensions.margin_box().height();
-            let dx = resolve_optional_length(&style.left, cb_w)
-                .or_else(|| {
-                    resolve_optional_length(&style.right, cb_w).map(|r| cb_w - box_w - r)
-                })
-                .unwrap_or(0.0);
-            let dy = resolve_optional_length(&style.top, cb_h)
-                .or_else(|| {
-                    if cb_h > 0.0 {
-                        resolve_optional_length(&style.bottom, cb_h).map(|b| cb_h - box_h - b)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(0.0);
+            let left_opt = resolve_optional_length(&style.left, cb_w);
+            let right_opt = resolve_optional_length(&style.right, cb_w);
+            let top_opt = resolve_optional_length(&style.top, cb_h);
+            let bottom_opt = resolve_optional_length(&style.bottom, cb_h);
+
+            // CSS 2.1 §10.3.7 / §10.6.4: when both opposite insets and auto margins are set
+            // (including symmetric `top:-9999px; bottom:-9999px; margin:auto` image centering),
+            // auto margins split the remaining space evenly so the box centers inside its CB.
+            let dx = match (left_opt, right_opt) {
+                (Some(l), Some(r))
+                    if matches!(style.margin_left, Length::Auto)
+                        && matches!(style.margin_right, Length::Auto) =>
+                {
+                    l + (cb_w - l - r - box_w) * 0.5
+                }
+                (Some(l), _) => l,
+                (None, Some(r)) => cb_w - box_w - r,
+                (None, None) => 0.0,
+            };
+            let dy = match (top_opt, bottom_opt) {
+                (Some(t), Some(b))
+                    if cb_h > 0.0
+                        && matches!(style.margin_top, Length::Auto)
+                        && matches!(style.margin_bottom, Length::Auto) =>
+                {
+                    t + (cb_h - t - b - box_h) * 0.5
+                }
+                (Some(t), _) => t,
+                (None, Some(b)) if cb_h > 0.0 => cb_h - box_h - b,
+                _ => 0.0,
+            };
             (dx, dy)
         }
         Position::Static | Position::Sticky => (0.0, 0.0),

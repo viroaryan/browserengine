@@ -183,6 +183,17 @@ pub(crate) fn layout_grid_taffy(
         }
     } else if style.grid_auto_flow_column {
         Vec::new()
+    } else if !style.grid_template_areas.is_empty() {
+        // CSS Grid L1 §7.3: columns defined solely by `grid-template-areas` default to `auto`
+        // (content-sized), not `1fr`, so text columns aren't crushed to 50% by decorative tracks.
+        let area_cols = style
+            .grid_template_areas
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(1)
+            .max(style.grid_cols);
+        vec![auto(); area_cols]
     } else {
         let cols = style.grid_cols.max(1);
         vec![fr(1.0); cols]

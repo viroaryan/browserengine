@@ -21,6 +21,10 @@ source, area, track, param, base, col, colgroup, rp {
     display: none;
 }
 
+template[shadowrootmode], template[shadowroot] {
+    display: contents;
+}
+
 [hidden] {
     display: none !important;
 }

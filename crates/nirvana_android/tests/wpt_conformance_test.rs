@@ -472,3 +472,145 @@ fn wpt_live_get_computed_style_rects_and_mutation_observer() {
     assert!(res.contains("\"disp\":\"flex\"") && res.contains("rgb(17, 34, 51)"), "expected real computed style: {res}");
     assert!(res.contains("attributes:data-x") && res.contains("childList:null"), "expected live MutationObserver records: {res}");
 }
+
+#[test]
+fn wpt_element_data_does_not_overwrite_children_and_character_data_keeps_data() {
+    let html = r#"<html><body>
+        <div id="app"><span id="child">Keep me</span></div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(300, 200);
+    engine.load_html(html, None);
+    let res = engine
+        .evaluate_js(
+            r#"(function() {
+                var app = document.getElementById('app');
+                app.data = { videoId: 'abc123' };
+                var txt = document.createTextNode('hello');
+                txt.data = 'world';
+                var frag = document.createDocumentFragment();
+                var p = document.createElement('p');
+                p.textContent = 'from-frag';
+                frag.appendChild(p);
+                var fragType = frag.nodeType;
+                return JSON.stringify({
+                    appData: app.data && app.data.videoId,
+                    childStillHere: !!document.getElementById('child'),
+                    childText: app.textContent,
+                    txtData: txt.data,
+                    fragType: fragType
+                });
+            })()"#,
+        )
+        .unwrap();
+    assert!(res.contains("\"appData\":\"abc123\""), "Element.data must store JS property: {res}");
+    assert!(res.contains("\"childStillHere\":true"), "Element.data must NOT wipe child nodes: {res}");
+    assert!(!res.contains("[object Object]"), "Element.data must never serialize object into text: {res}");
+    assert!(res.contains("\"txtData\":\"world\""), "Text.data must remain writable: {res}");
+    assert!(res.contains("\"fragType\":11"), "DocumentFragment.nodeType must be 11: {res}");
+}
+
+#[test]
+fn wpt_es_module_and_import_map_with_data_url() {
+    let html = r#"<html><body>
+        <div id="out">before</div>
+        <script type="importmap">
+            { "imports": { "greet": "data:text/javascript,export const msg = 'hello-esm';" } }
+        </script>
+        <script type="module">
+            import { msg } from 'greet';
+            document.getElementById('out').textContent = msg;
+        </script>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(300, 200);
+    engine.load_html(html, None);
+    let out = engine
+        .evaluate_js("document.getElementById('out').textContent")
+        .unwrap();
+    assert_eq!(out, "hello-esm");
+}
+
+#[test]
+fn wpt_dataset_custom_elements_and_style_sheet_insert_rule() {
+    let html = r#"<html><head><style id="dyn"></style></head><body>
+        <x-card id="c" data-theme-mode="dark"></x-card>
+        <script>
+            class XCard extends HTMLElement {
+                constructor() {
+                    super();
+                    this.initialized = true;
+                }
+                connectedCallback() {
+                    this.dataset.upgraded = 'yes';
+                }
+            }
+            customElements.define('x-card', XCard);
+            document.getElementById('dyn').sheet.insertRule('#c { width: 140px; height: 50px; display: block; }');
+        </script>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(300, 200);
+    engine.set_scale_factor(1.0);
+    engine.load_html(html, None);
+    engine.render();
+    let res = engine
+        .evaluate_js(
+            r#"JSON.stringify({
+                theme: document.getElementById('c').dataset.themeMode,
+                upgraded: document.getElementById('c').getAttribute('data-upgraded'),
+                init: document.getElementById('c').initialized,
+                w: document.getElementById('c').getBoundingClientRect().width
+            })"#,
+        )
+        .unwrap();
+    assert!(res.contains("\"theme\":\"dark\""), "dataset camelCase read failed: {res}");
+    assert!(res.contains("\"upgraded\":\"yes\""), "customElements connectedCallback + dataset write failed: {res}");
+    assert!(res.contains("\"init\":true"), "customElements class constructor failed: {res}");
+    assert!(res.contains("\"w\":140"), "style.sheet.insertRule must update engine CSS: {res}");
+}
+
+#[test]
+fn wpt_light_dark_with_color_scheme_and_declarative_shadow_dom() {
+    let html = r#"<html><head><style>
+        :root { --bg: light-dark(#ffffff, #1b1b1b); }
+        .dark-box { color-scheme: dark; background-color: var(--bg); color: light-dark(#000000, #eeeeee); width: 200px; height: 40px; }
+    </style></head><body style="margin:0;">
+        <div id="d" class="dark-box">
+            <my-widget><template shadowrootmode="open"><span id="shadow-txt">Visible Shadow</span></template></my-widget>
+        </div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(300, 200);
+    engine.set_scale_factor(1.0);
+    engine.load_html(html, None);
+    engine.render();
+    let bg = engine
+        .evaluate_js("getComputedStyle(document.getElementById('d')).backgroundColor")
+        .unwrap();
+    let fg = engine
+        .evaluate_js("getComputedStyle(document.getElementById('d')).color")
+        .unwrap();
+    let sw: f64 = engine
+        .evaluate_js("document.getElementById('shadow-txt').getBoundingClientRect().width")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(bg, "rgb(27, 27, 27)", "light-dark(var(--...)) must pick dark branch under color-scheme: dark");
+    assert_eq!(fg, "rgb(238, 238, 238)", "light-dark color must pick dark branch");
+    assert!(sw > 20.0, "Declarative Shadow DOM content must be laid out (width={sw})");
+}
+
+#[test]
+fn wpt_symmetric_inset_centering_and_percent_block_height() {
+    let html = r#"<html><body style="margin:0;">
+        <div style="position:relative; width:400px; height:200px;">
+            <div id="thumb" style="position:absolute; top:-9999px; bottom:-9999px; left:-9999px; right:-9999px; margin:auto; width:100%; height:100%;"></div>
+        </div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(420, 300);
+    engine.set_scale_factor(1.0);
+    engine.load_html(html, None);
+    engine.render();
+    let res = engine
+        .evaluate_js("JSON.stringify(document.getElementById('thumb').getBoundingClientRect())")
+        .unwrap();
+    assert!(res.contains("\"width\":400") && res.contains("\"height\":200"), "expected 400x200 centered box: {res}");
+    assert!(res.contains("\"x\":0") && res.contains("\"y\":0"), "symmetric negative insets must center at (0,0): {res}");
+}

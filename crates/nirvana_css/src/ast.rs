@@ -261,6 +261,8 @@ pub enum PropertyValue {
     },
     /// RGBA Color value.
     Color(Rgba),
+    /// CSS Color 5 `light-dark(<light>, <dark>)` resolved against inherited `color-scheme`.
+    LightDark(Box<PropertyValue>, Box<PropertyValue>),
     /// Unitless numeric value (e.g. `font-weight: 700`, `line-height: 1.5`).
     Number(f32),
     /// Explicit pixel dimension.

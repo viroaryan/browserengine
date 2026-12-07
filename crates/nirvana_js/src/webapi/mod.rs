@@ -62,7 +62,35 @@ pub fn install_web_apis(context: &mut Context) {
         }
         if (typeof g.structuredClone !== 'function') {
             g.structuredClone = function(val) {
-                return val === undefined ? undefined : JSON.parse(JSON.stringify(val));
+                var seen = new WeakMap();
+                function clone(v) {
+                    if (v === null || typeof v !== 'object') return v;
+                    if (seen.has(v)) return seen.get(v);
+                    if (v instanceof Date) return new Date(v.getTime());
+                    if (v instanceof RegExp) return new RegExp(v.source, v.flags);
+                    if (v instanceof ArrayBuffer) return v.slice(0);
+                    if (ArrayBuffer.isView(v)) return new v.constructor(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+                    if (v instanceof Map) {
+                        var m = new Map(); seen.set(v, m);
+                        v.forEach(function(mv, mk) { m.set(clone(mk), clone(mv)); });
+                        return m;
+                    }
+                    if (v instanceof Set) {
+                        var s = new Set(); seen.set(v, s);
+                        v.forEach(function(sv) { s.add(clone(sv)); });
+                        return s;
+                    }
+                    if (Array.isArray(v)) {
+                        var a = new Array(v.length); seen.set(v, a);
+                        for (var i = 0; i < v.length; i++) if (i in v) a[i] = clone(v[i]);
+                        return a;
+                    }
+                    var o = {}; seen.set(v, o);
+                    var keys = Object.keys(v);
+                    for (var k = 0; k < keys.length; k++) o[keys[k]] = clone(v[keys[k]]);
+                    return o;
+                }
+                return clone(val);
             };
         }
         if (typeof g.navigator === 'undefined') {
@@ -78,12 +106,31 @@ pub fn install_web_apis(context: &mut Context) {
         }
         if (typeof g.performance === 'undefined') {
             var startMs = Date.now();
+            var perfEntries = [];
             g.performance = {
                 timeOrigin: startMs,
                 now: function() { return Date.now() - startMs; },
-                mark: function() {},
-                measure: function() {},
-                timing: {}
+                mark: function(name) {
+                    var e = { name: String(name || ''), entryType: 'mark', startTime: Date.now() - startMs, duration: 0 };
+                    perfEntries.push(e);
+                    return e;
+                },
+                measure: function(name) {
+                    var e = { name: String(name || ''), entryType: 'measure', startTime: Date.now() - startMs, duration: 0 };
+                    perfEntries.push(e);
+                    return e;
+                },
+                clearMarks: function(name) {
+                    perfEntries = name ? perfEntries.filter(function(e) { return !(e.entryType === 'mark' && e.name === name); }) : perfEntries.filter(function(e) { return e.entryType !== 'mark'; });
+                },
+                clearMeasures: function(name) {
+                    perfEntries = name ? perfEntries.filter(function(e) { return !(e.entryType === 'measure' && e.name === name); }) : perfEntries.filter(function(e) { return e.entryType !== 'measure'; });
+                },
+                getEntries: function() { return perfEntries.slice(); },
+                getEntriesByType: function(t) { return perfEntries.filter(function(e) { return e.entryType === t; }); },
+                getEntriesByName: function(n, t) { return perfEntries.filter(function(e) { return e.name === n && (!t || e.entryType === t); }); },
+                timing: { navigationStart: startMs, domLoading: startMs, domInteractive: startMs, domComplete: startMs, loadEventEnd: startMs },
+                navigation: { type: 0, redirectCount: 0 }
             };
         }
         if (typeof g.requestAnimationFrame !== 'function') {
@@ -142,34 +189,54 @@ pub fn install_web_apis(context: &mut Context) {
             };
         }
         if (typeof g.IntersectionObserver === 'undefined') {
+            var ioAll = [];
+            function effectiveRect(el) {
+                var vw = g.innerWidth || 392;
+                var cur = el;
+                for (var step = 0; step < 6 && cur; step++) {
+                    if (typeof cur.getBoundingClientRect === 'function') {
+                        var r = cur.getBoundingClientRect();
+                        if (r && (r.width > 0 || r.height > 0)) return r;
+                    }
+                    cur = cur.parentNode;
+                }
+                return { x: 0, y: 0, top: 0, left: 0, right: vw, bottom: 232, width: vw, height: 232 };
+            }
+            function notifyIO(obs, el) {
+                if (!obs._cb || !el) return;
+                var vw = g.innerWidth || 392;
+                var vh = g.innerHeight || 844;
+                var rect = effectiveRect(el);
+                var inView = rect.bottom > -200 && rect.top < vh + 400 && rect.right > 0 && rect.left < vw;
+                try {
+                    obs._cb([{
+                        target: el,
+                        isIntersecting: inView,
+                        intersectionRatio: inView ? 1.0 : 0.0,
+                        boundingClientRect: rect,
+                        intersectionRect: inView ? rect : { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 },
+                        rootBounds: { x: 0, y: 0, top: 0, left: 0, right: vw, bottom: vh, width: vw, height: vh },
+                        time: g.performance.now()
+                    }], obs);
+                } catch (_) {}
+            }
+            g.__nirvanaNotifyObservers = function() {
+                for (var i = 0; i < ioAll.length; i++) {
+                    var o = ioAll[i];
+                    var ts = o._targets.slice();
+                    for (var j = 0; j < ts.length; j++) notifyIO(o, ts[j]);
+                }
+            };
             g.IntersectionObserver = function IntersectionObserver(cb) {
                 this._cb = typeof cb === 'function' ? cb : null;
                 this._targets = [];
+                ioAll.push(this);
                 this.observe = function(el) {
                     if (!el) return;
-                    this._targets.push(el);
+                    if (this._targets.indexOf(el) === -1) this._targets.push(el);
                     var self = this;
                     if (self._cb) {
-                        g.queueMicrotask(function() {
-                            var vw = g.innerWidth || 392;
-                            var vh = g.innerHeight || 844;
-                            var rect = (typeof el.getBoundingClientRect === 'function')
-                                ? el.getBoundingClientRect()
-                                : { x: 0, y: 0, top: 0, left: 0, right: vw, bottom: 200, width: vw, height: 200 };
-                            var hasLayout = rect && (rect.width > 0 || rect.height > 0);
-                            var inView = !hasLayout || (rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw);
-                            try {
-                                self._cb([{
-                                    target: el,
-                                    isIntersecting: inView,
-                                    intersectionRatio: inView ? 1.0 : 0.0,
-                                    boundingClientRect: rect,
-                                    intersectionRect: inView ? rect : { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 },
-                                    rootBounds: { x: 0, y: 0, top: 0, left: 0, right: vw, bottom: vh, width: vw, height: vh },
-                                    time: g.performance.now()
-                                }], self);
-                            } catch (_) {}
-                        });
+                        g.queueMicrotask(function() { notifyIO(self, el); });
                     }
                 };
                 this.unobserve = function(el) {
@@ -180,23 +247,61 @@ pub fn install_web_apis(context: &mut Context) {
             };
         }
         if (typeof g.ResizeObserver === 'undefined') {
+            var roAll = [];
+            function notifyRO(obs, el) {
+                if (!obs._cb || !el) return;
+                var vw = g.innerWidth || 392;
+                var rect = (typeof el.getBoundingClientRect === 'function')
+                    ? el.getBoundingClientRect()
+                    : { x: 0, y: 0, top: 0, left: 0, width: vw, height: 232 };
+                if (!rect || (rect.width <= 0 && rect.height <= 0)) {
+                    var p = el.parentNode;
+                    for (var s = 0; s < 5 && p; s++) {
+                        if (typeof p.getBoundingClientRect === 'function') {
+                            var pr = p.getBoundingClientRect();
+                            if (pr && (pr.width > 0 || pr.height > 0)) { rect = pr; break; }
+                        }
+                        p = p.parentNode;
+                    }
+                }
+                var w = (rect && rect.width > 0) ? rect.width : vw;
+                var h = (rect && rect.height > 0) ? rect.height : 232;
+                var box = [{ inlineSize: w, blockSize: h }];
+                try {
+                    obs._cb([{
+                        target: el,
+                        contentRect: { x: 0, y: 0, top: 0, left: 0, right: w, bottom: h, width: w, height: h },
+                        contentBoxSize: box,
+                        borderBoxSize: box,
+                        devicePixelContentBoxSize: box
+                    }], obs);
+                } catch (_) {}
+            }
+            var origNotify = g.__nirvanaNotifyObservers;
+            g.__nirvanaNotifyObservers = function() {
+                if (typeof origNotify === 'function') origNotify();
+                for (var i = 0; i < roAll.length; i++) {
+                    var o = roAll[i];
+                    var ts = o._targets.slice();
+                    for (var j = 0; j < ts.length; j++) notifyRO(o, ts[j]);
+                }
+            };
             g.ResizeObserver = function ResizeObserver(cb) {
                 this._cb = typeof cb === 'function' ? cb : null;
+                this._targets = [];
+                roAll.push(this);
                 this.observe = function(el) {
+                    if (!el) return;
+                    if (this._targets.indexOf(el) === -1) this._targets.push(el);
                     var self = this;
-                    if (self._cb && el) {
-                        g.queueMicrotask(function() {
-                            var rect = (typeof el.getBoundingClientRect === 'function')
-                                ? el.getBoundingClientRect()
-                                : { x: 0, y: 0, top: 0, left: 0, width: 392, height: 200 };
-                            try {
-                                self._cb([{ target: el, contentRect: rect }], self);
-                            } catch (_) {}
-                        });
+                    if (self._cb) {
+                        g.queueMicrotask(function() { notifyRO(self, el); });
                     }
                 };
-                this.unobserve = function() {};
-                this.disconnect = function() {};
+                this.unobserve = function(el) {
+                    this._targets = this._targets.filter(function(t) { return t !== el; });
+                };
+                this.disconnect = function() { this._targets = []; };
             };
         }
         if (typeof g.MutationObserver === 'undefined') {
@@ -281,10 +386,50 @@ pub fn install_web_apis(context: &mut Context) {
         if (typeof g.customElements === 'undefined') {
             var ceMap = Object.create(null);
             var ceWaiters = Object.create(null);
+            var ceUpgraded = new WeakSet();
+            function upgradeElement(el, ctor) {
+                if (!el || !ctor || ceUpgraded.has(el)) return;
+                ceUpgraded.add(el);
+                try {
+                    // Spec-exact custom element construction: set __nirvanaUpgradingEl so
+                    // `super()` inside `class X extends HTMLElement` returns `el` and runs
+                    // all class field initializers on the real DOM element.
+                    g.__nirvanaUpgradingEl = el;
+                    try {
+                        new ctor();
+                    } finally {
+                        g.__nirvanaUpgradingEl = null;
+                    }
+                } catch (_) {
+                    try {
+                        if (ctor.prototype && Object.getPrototypeOf(el) !== ctor.prototype) {
+                            Object.setPrototypeOf(el, ctor.prototype);
+                        }
+                    } catch (_2) {}
+                }
+                try {
+                    if (typeof el.connectedCallback === 'function' && el.isConnected !== false) {
+                        el.connectedCallback();
+                    }
+                } catch (e) {
+                    if (g.console) console.error('customElements connectedCallback:', String(e));
+                }
+            }
+            g.__nirvanaUpgradeCustomElement = function(el) {
+                if (!el || !el.tagName) return;
+                var ctor = ceMap[String(el.tagName).toLowerCase()];
+                if (ctor) upgradeElement(el, ctor);
+            };
             g.customElements = {
                 define: function(name, ctor) {
                     var key = String(name).toLowerCase();
                     ceMap[key] = ctor;
+                    if (g.document && typeof g.document.querySelectorAll === 'function') {
+                        try {
+                            var existing = g.document.querySelectorAll(key);
+                            for (var j = 0; j < existing.length; j++) upgradeElement(existing[j], ctor);
+                        } catch (_) {}
+                    }
                     if (ceWaiters[key]) {
                         var list = ceWaiters[key];
                         delete ceWaiters[key];
@@ -300,7 +445,19 @@ pub fn install_web_apis(context: &mut Context) {
                         ceWaiters[key].push(resolve);
                     });
                 },
-                upgrade: function() {}
+                upgrade: function(root) {
+                    if (!root) return;
+                    g.__nirvanaUpgradeCustomElement(root);
+                    if (typeof root.querySelectorAll === 'function') {
+                        var keys = Object.keys(ceMap);
+                        for (var i = 0; i < keys.length; i++) {
+                            try {
+                                var list = root.querySelectorAll(keys[i]);
+                                for (var j = 0; j < list.length; j++) upgradeElement(list[j], ceMap[keys[i]]);
+                            } catch (_) {}
+                        }
+                    }
+                }
             };
         }
         if (typeof g.AbortController === 'undefined') {
@@ -310,6 +467,30 @@ pub fn install_web_apis(context: &mut Context) {
                 this._listeners = [];
                 this.addEventListener = function(t, fn) { if (t === 'abort' && typeof fn === 'function') this._listeners.push(fn); };
                 this.removeEventListener = function(t, fn) { this._listeners = this._listeners.filter(function(f) { return f !== fn; }); };
+                this.throwIfAborted = function() { if (this.aborted) throw this.reason; };
+            };
+            g.AbortSignal.abort = function(reason) {
+                var s = new g.AbortSignal();
+                s.aborted = true;
+                s.reason = reason !== undefined ? reason : new Error('AbortError');
+                return s;
+            };
+            g.AbortSignal.timeout = function(ms) {
+                var c = new g.AbortController();
+                setTimeout(function() { c.abort(new Error('TimeoutError')); }, Number(ms) || 0);
+                return c.signal;
+            };
+            g.AbortSignal.any = function(signals) {
+                var c = new g.AbortController();
+                var list = Array.from(signals || []);
+                for (var i = 0; i < list.length; i++) {
+                    var sig = list[i];
+                    if (sig && sig.aborted) { c.abort(sig.reason); break; }
+                    if (sig && typeof sig.addEventListener === 'function') {
+                        (function(s) { s.addEventListener('abort', function() { c.abort(s.reason); }); })(sig);
+                    }
+                }
+                return c.signal;
             };
             g.AbortController = function AbortController() {
                 this.signal = new g.AbortSignal();
@@ -327,7 +508,14 @@ pub fn install_web_apis(context: &mut Context) {
         if (typeof g.Headers === 'undefined') {
             g.Headers = function Headers(init) {
                 this._map = Object.create(null);
-                if (init && typeof init === 'object') {
+                if (init instanceof g.Headers) {
+                    var ks0 = Object.keys(init._map);
+                    for (var a = 0; a < ks0.length; a++) this._map[ks0[a]] = init._map[ks0[a]];
+                } else if (Array.isArray(init)) {
+                    for (var b = 0; b < init.length; b++) {
+                        if (init[b] && init[b].length >= 2) this._map[String(init[b][0]).toLowerCase()] = String(init[b][1]);
+                    }
+                } else if (init && typeof init === 'object') {
                     var keys = Object.keys(init);
                     for (var i = 0; i < keys.length; i++) {
                         this._map[keys[i].toLowerCase()] = String(init[keys[i]]);
@@ -335,12 +523,26 @@ pub fn install_web_apis(context: &mut Context) {
                 }
                 this.get = function(k) { var v = this._map[String(k).toLowerCase()]; return v === undefined ? null : v; };
                 this.set = function(k, v) { this._map[String(k).toLowerCase()] = String(v); };
+                this.append = function(k, v) {
+                    var lk = String(k).toLowerCase();
+                    this._map[lk] = lk in this._map ? (this._map[lk] + ', ' + String(v)) : String(v);
+                };
                 this.has = function(k) { return String(k).toLowerCase() in this._map; };
                 this.delete = function(k) { delete this._map[String(k).toLowerCase()]; };
-                this.forEach = function(cb) {
+                this.forEach = function(cb, thisArg) {
                     var ks = Object.keys(this._map);
-                    for (var i = 0; i < ks.length; i++) cb(this._map[ks[i]], ks[i], this);
+                    for (var i = 0; i < ks.length; i++) cb.call(thisArg, this._map[ks[i]], ks[i], this);
                 };
+                this.entries = function() {
+                    var self = this;
+                    return Object.keys(this._map).map(function(k) { return [k, self._map[k]]; })[Symbol.iterator]();
+                };
+                this.keys = function() { return Object.keys(this._map)[Symbol.iterator](); };
+                this.values = function() {
+                    var self = this;
+                    return Object.keys(this._map).map(function(k) { return self._map[k]; })[Symbol.iterator]();
+                };
+                this[Symbol.iterator] = function() { return this.entries(); };
             };
         }
         if (typeof g.TextEncoder === 'undefined') {
@@ -351,22 +553,53 @@ pub fn install_web_apis(context: &mut Context) {
                     var out = [];
                     for (var i = 0; i < s.length; i++) {
                         var c = s.charCodeAt(i);
+                        if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+                            var c2 = s.charCodeAt(i + 1);
+                            if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+                                var cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
+                                out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+                                i++;
+                                continue;
+                            }
+                        }
                         if (c < 0x80) out.push(c);
                         else if (c < 0x800) { out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f)); }
                         else { out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f)); }
                     }
                     return new Uint8Array(out);
                 };
+                this.encodeInto = function(str, dest) {
+                    var enc = this.encode(str);
+                    var n = Math.min(enc.length, dest.length);
+                    for (var i = 0; i < n; i++) dest[i] = enc[i];
+                    return { read: str.length, written: n };
+                };
             };
         }
         if (typeof g.TextDecoder === 'undefined') {
-            g.TextDecoder = function TextDecoder() {
-                this.encoding = 'utf-8';
+            g.TextDecoder = function TextDecoder(label) {
+                this.encoding = String(label || 'utf-8').toLowerCase();
                 this.decode = function(buf) {
                     if (!buf) return '';
-                    var bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+                    var bytes = buf instanceof Uint8Array ? buf : (ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf));
                     var out = '';
-                    for (var i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
+                    var i = 0;
+                    while (i < bytes.length) {
+                        var b0 = bytes[i++];
+                        if (b0 < 0x80) {
+                            out += String.fromCharCode(b0);
+                        } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+                            out += String.fromCharCode(((b0 & 0x1f) << 6) | (bytes[i++] & 0x3f));
+                        } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+                            out += String.fromCharCode(((b0 & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
+                        } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+                            var cp = ((b0 & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
+                            cp -= 0x10000;
+                            out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+                        } else {
+                            out += '\uFFFD';
+                        }
+                    }
                     return out;
                 };
             };
@@ -454,20 +687,32 @@ pub fn install_web_apis(context: &mut Context) {
         if (typeof g.URLSearchParams === 'undefined') {
             g.URLSearchParams = function URLSearchParams(init) {
                 this._entries = [];
-                var raw = String(init || '').replace(/^\?/, '');
-                if (raw) {
-                    var parts = raw.split('&');
-                    for (var i = 0; i < parts.length; i++) {
-                        if (!parts[i]) continue;
-                        var eq = parts[i].indexOf('=');
-                        var k = eq >= 0 ? decodeURIComponent(parts[i].slice(0, eq).replace(/\+/g, ' ')) : decodeURIComponent(parts[i].replace(/\+/g, ' '));
-                        var v = eq >= 0 ? decodeURIComponent(parts[i].slice(eq + 1).replace(/\+/g, ' ')) : '';
-                        this._entries.push([k, v]);
+                if (init instanceof g.URLSearchParams) {
+                    for (var j = 0; j < init._entries.length; j++) this._entries.push([init._entries[j][0], init._entries[j][1]]);
+                } else if (Array.isArray(init)) {
+                    for (var a = 0; a < init.length; a++) if (init[a] && init[a].length >= 2) this._entries.push([String(init[a][0]), String(init[a][1])]);
+                } else if (init && typeof init === 'object') {
+                    var ks = Object.keys(init);
+                    for (var b = 0; b < ks.length; b++) this._entries.push([ks[b], String(init[ks[b]])]);
+                } else {
+                    var raw = String(init || '').replace(/^\?/, '');
+                    if (raw) {
+                        var parts = raw.split('&');
+                        for (var i = 0; i < parts.length; i++) {
+                            if (!parts[i]) continue;
+                            var eq = parts[i].indexOf('=');
+                            var k = eq >= 0 ? decodeURIComponent(parts[i].slice(0, eq).replace(/\+/g, ' ')) : decodeURIComponent(parts[i].replace(/\+/g, ' '));
+                            var v = eq >= 0 ? decodeURIComponent(parts[i].slice(eq + 1).replace(/\+/g, ' ')) : '';
+                            this._entries.push([k, v]);
+                        }
                     }
                 }
                 this.get = function(k) {
                     for (var i = 0; i < this._entries.length; i++) if (this._entries[i][0] === k) return this._entries[i][1];
                     return null;
+                };
+                this.getAll = function(k) {
+                    return this._entries.filter(function(e) { return e[0] === k; }).map(function(e) { return e[1]; });
                 };
                 this.set = function(k, v) {
                     this.delete(k);
@@ -476,6 +721,15 @@ pub fn install_web_apis(context: &mut Context) {
                 this.append = function(k, v) { this._entries.push([String(k), String(v)]); };
                 this.has = function(k) { return this.get(k) !== null; };
                 this.delete = function(k) { this._entries = this._entries.filter(function(e) { return e[0] !== k; }); };
+                this.sort = function() { this._entries.sort(function(a, b) { return a[0] < b[0] ? -1 : (a[0] > b[0] ? 1 : 0); }); };
+                this.forEach = function(cb, thisArg) {
+                    for (var i = 0; i < this._entries.length; i++) cb.call(thisArg, this._entries[i][1], this._entries[i][0], this);
+                };
+                this.entries = function() { return this._entries.slice()[Symbol.iterator](); };
+                this.keys = function() { return this._entries.map(function(e) { return e[0]; })[Symbol.iterator](); };
+                this.values = function() { return this._entries.map(function(e) { return e[1]; })[Symbol.iterator](); };
+                this[Symbol.iterator] = function() { return this.entries(); };
+                Object.defineProperty(this, 'size', { get: function() { return this._entries.length; }, configurable: true });
                 this.toString = function() {
                     return this._entries.map(function(e) { return encodeURIComponent(e[0]) + '=' + encodeURIComponent(e[1]); }).join('&');
                 };
@@ -487,8 +741,14 @@ pub fn install_web_apis(context: &mut Context) {
                 if (base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
                     var b = String(base);
                     var mBase = b.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/?#]+)/);
-                    if (raw.startsWith('/') && mBase) raw = mBase[1] + raw;
-                    else raw = b.replace(/[^\/]*$/, '') + raw;
+                    if (raw.startsWith('//')) {
+                        var proto = (b.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)/) || ['', 'https:'])[1];
+                        raw = proto + raw;
+                    } else if (raw.startsWith('/') && mBase) {
+                        raw = mBase[1] + raw;
+                    } else {
+                        raw = b.replace(/[?#].*$/, '').replace(/[^\/]*$/, '') + raw;
+                    }
                 }
                 this.href = raw;
                 var m = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/);
@@ -502,7 +762,13 @@ pub fn install_web_apis(context: &mut Context) {
                 this.hash = m && m[5] ? m[5] : '';
                 this.searchParams = new g.URLSearchParams(this.search);
                 this.toString = function() { return this.href; };
+                this.toJSON = function() { return this.href; };
             };
+            g.URL.canParse = function(input, base) {
+                try { var u = new g.URL(input, base); return !!u.protocol; } catch (_) { return false; }
+            };
+            g.URL.createObjectURL = function() { return 'blob:nirvana/' + Math.random().toString(36).slice(2); };
+            g.URL.revokeObjectURL = function() {};
         }
         if (typeof g.fetch !== 'function') {
             g.fetch = function(url) {

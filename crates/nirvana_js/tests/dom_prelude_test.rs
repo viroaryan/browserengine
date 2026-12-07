@@ -247,3 +247,42 @@ fn create_html_document_is_detached_from_the_page() {
     );
     assert_eq!(out, "2,true,1,hi");
 }
+
+#[test]
+fn canvas_2d_records_commands_for_the_engine() {
+    let mut rt = runtime_with("<html><body><canvas id=c width=50 height=40></canvas></body></html>", "https://example.com/");
+    let out = eval(
+        &mut rt,
+        r#"
+        var c = document.getElementById('c'), x = c.getContext('2d');
+        x.fillStyle = 'red'; x.translate(5, 5); x.fillRect(0, 0, 10, 10);
+        x.beginPath(); x.arc(20, 20, 5, 0, Math.PI * 2); x.stroke();
+        var w = x.measureText('abc').width;
+        var dump = __nirvanaCanvasFlush();
+        [typeof x, x instanceof CanvasRenderingContext2D, c.getContext('webgl'), c.width,
+         c.getAttribute('data-nirvana-canvas'), w > 5, dump.split('\n')[0],
+         dump.indexOf('M,5,5;L,15,5') > 0, __nirvanaCanvasFlush() === ''].join('|')
+        "#,
+    );
+    assert_eq!(out, "object|true||50|nirvana-canvas:1|true|#canvas nirvana-canvas:1 50 40|true|true");
+}
+
+#[test]
+fn offset_parent_and_parent_element_chains_end() {
+    let mut rt = runtime_with(
+        "<html><body><div id=a style='position:relative'><span id=s>x</span></div></body></html>",
+        "https://example.com/",
+    );
+    let out = eval(
+        &mut rt,
+        r#"
+        var s = document.getElementById('s'), n = s, hops = 0;
+        while (n && hops < 20) { n = n.offsetParent; hops++; }
+        var e = s, up = 0;
+        while (e && up < 20) { e = e.parentElement; up++; }
+        [hops < 20, up, document.body.offsetParent, document.documentElement.parentElement,
+         document.createElement('i').offsetParent].join(',')
+        "#,
+    );
+    assert_eq!(out, "true,4,,,");
+}

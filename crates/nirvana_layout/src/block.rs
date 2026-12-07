@@ -67,7 +67,7 @@ impl LayoutBox {
         }
 
         // 4. Final height resolution (must precede Pass 2 so `padding_box()` has final height!)
-        self.calculate_block_height(style);
+        self.calculate_block_height_with_cb(containing_block.content.height(), style);
 
         // 5. Pass 2: Lay out out-of-flow (`absolute` / `fixed`) children against this box's final padding box
         self.layout_absolute_children(style_tree);
@@ -568,25 +568,32 @@ impl LayoutBox {
 
 
     pub(crate) fn calculate_block_height(&mut self, style: &ComputedValues) {
-        let min_h = match style.min_height {
-            Length::Px(h) => h.max(0.0),
-            _ => 0.0,
+        self.calculate_block_height_with_cb(0.0, style);
+    }
+
+    pub(crate) fn calculate_block_height_with_cb(&mut self, cb_h: f32, style: &ComputedValues) {
+        let cb_h = cb_h.max(0.0);
+        let resolve_h = |len: &Length| -> Option<f32> {
+            match len {
+                Length::Px(h) => Some(*h),
+                Length::Percent(_) | Length::Calc(_) if cb_h > 0.0 => {
+                    resolve_optional_length(len, cb_h)
+                }
+                _ => None,
+            }
         };
+        let min_h = resolve_h(&style.min_height).unwrap_or(0.0).max(0.0);
         let v_chrome = self.dimensions.padding.top
             + self.dimensions.padding.bottom
             + self.dimensions.border.top
             + self.dimensions.border.bottom;
-        let max_h = match style.max_height {
-            Length::Px(h) => {
-                let adj = if style.box_sizing_border_box {
-                    (h - v_chrome).max(0.0)
-                } else {
-                    h.max(0.0)
-                };
-                Some(adj)
+        let max_h = resolve_h(&style.max_height).map(|h| {
+            if style.box_sizing_border_box {
+                (h - v_chrome).max(0.0)
+            } else {
+                h.max(0.0)
             }
-            _ => None,
-        };
+        });
         let origin_y = self.dimensions.content.y();
         // `line-clamp`: cut the text after N lines; the block ends at the last kept line.
         let clamp_bottom = if style.line_clamp > 0 {
@@ -606,8 +613,8 @@ impl LayoutBox {
             .fold(origin_y, f32::max)
             - origin_y;
 
-        let mut final_h = match style.height {
-            Length::Px(h) => {
+        let mut final_h = match resolve_h(&style.height) {
+            Some(h) => {
                 let adj_h = if style.box_sizing_border_box {
                     (h - v_chrome).max(0.0)
                 } else {
@@ -620,7 +627,7 @@ impl LayoutBox {
                 };
                 target_h.max(min_h).max(0.0)
             }
-            _ => {
+            None => {
                 if let Some(intrinsic) = self.intrinsic_size {
                     let h = if let Length::Px(w) = style.width {
                         if intrinsic.width > 0.0 {

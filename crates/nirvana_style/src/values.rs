@@ -444,6 +444,10 @@ pub struct ComputedValues {
     pub background_image: Option<Gradient>,
     /// Unresolved background image URL, if any.
     pub background_image_url: Option<String>,
+    /// Unresolved CSS `mask-image` / `-webkit-mask-image` URL, if any.
+    pub mask_image_url: Option<String>,
+    /// Inherited CSS `color-scheme: dark` flag used to resolve `light-dark(l, d)`.
+    pub color_scheme_dark: bool,
     /// `box-shadow`: (x, y, blur, colour).
     pub box_shadow: Option<(f32, f32, f32, Rgba)>,
     /// Resolved generated `content` (for `::before` / `::after`).
@@ -621,6 +625,8 @@ impl Default for ComputedValues {
             background_repeat: BackgroundRepeat::Repeat,
             background_image: None,
             background_image_url: None,
+            mask_image_url: None,
+            color_scheme_dark: false,
             box_shadow: None,
             content: ContentKind::None,
             text_decoration_underline: false,

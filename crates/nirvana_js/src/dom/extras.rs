@@ -9,6 +9,7 @@ use crate::dom::{get_node_id_from_this, DomHandle};
 use crate::events::EventTargetId;
 
 const DOM_PRELUDE: &str = include_str!("dom_prelude.js");
+const CANVAS_PRELUDE: &str = include_str!("canvas_prelude.js");
 
 fn event_target_of(value: &JsValue, ctx: &mut Context) -> Option<EventTargetId> {
     let obj = value.as_object()?;
@@ -64,8 +65,30 @@ pub fn install_dom_extras(context: &mut Context, handle: DomHandle) {
     let global = context.global_object();
     let _ = global.set(js_string!("__nirvanaTakeListeners"), take.to_js_function(&realm), false, context);
     let _ = global.set(js_string!("__nirvanaAttrNames"), names.to_js_function(&realm), false, context);
+    // __nirvanaMeasureText(family, weight, italic, sizePx, text) -> advance width in px
+    let measure = NativeFunction::from_fn_ptr(|_this, args, ctx| {
+        let family = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
+        let weight = args.get_or_undefined(1).to_number(ctx)?.clamp(100.0, 900.0) as u16;
+        let italic = args.get_or_undefined(2).to_boolean();
+        let size = args.get_or_undefined(3).to_number(ctx)? as f32;
+        let text = args.get_or_undefined(4).to_string(ctx)?.to_std_string_escaped();
+        if !(size.is_finite() && size > 0.0) || text.is_empty() {
+            return Ok(JsValue::from(0));
+        }
+        let families: Vec<String> = family
+            .split(',')
+            .map(|f| f.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+            .filter(|f| !f.is_empty())
+            .collect();
+        let font = nirvana_font::resolve_font(&families, weight, italic);
+        Ok(JsValue::from(nirvana_font::measure_run(&font, &text, size, 0.0) as f64))
+    });
+    let _ = global.set(js_string!("__nirvanaMeasureText"), measure.to_js_function(&realm), false, context);
     if let Err(e) = context.eval(Source::from_bytes(DOM_PRELUDE.as_bytes())) {
         eprintln!("nirvana_js: DOM prelude failed: {e}");
+    }
+    if std::env::var("NIRVANA_NO_CANVAS").is_err() && let Err(e) = context.eval(Source::from_bytes(CANVAS_PRELUDE.as_bytes())) {
+        eprintln!("nirvana_js: canvas prelude failed: {e}");
     }
 }
 

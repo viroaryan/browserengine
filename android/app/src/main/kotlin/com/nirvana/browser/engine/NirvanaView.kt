@@ -168,9 +168,11 @@ class NirvanaView @JvmOverloads constructor(
     var onMediaClickListener: ((String, String?) -> Unit)? = null
     /** Called on user touch scrolls (`dy > 0` when scrolling down the page). */
     var onScrollDeltaListener: ((dyPx: Float) -> Unit)? = null
-    private val networkExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val networkExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(null, r, "NirvanaNet", 4L * 1024L * 1024L)
+    }
     private val renderExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "NirvanaRender").apply { priority = Thread.MAX_PRIORITY - 1 }
+        Thread(null, r, "NirvanaRender", 8L * 1024L * 1024L).apply { priority = Thread.MAX_PRIORITY - 1 }
     }
     private var activeNavigationFuture: java.util.concurrent.Future<*>? = null
     @Volatile

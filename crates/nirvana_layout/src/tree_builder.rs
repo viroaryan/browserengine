@@ -159,6 +159,14 @@ fn build_box(
             let style = style_tree.get_style(node_id)?;
             display_mode = style.display;
             position_mode = style.position;
+            // CSS 2.1 §9.7: `position: absolute` or `fixed` blockifies inline-level display types
+            // (so `<img style="position:absolute; width:100%; height:100%">` is laid out directly
+            // against its positioned containing block rather than wrapped in an AnonymousBlock).
+            if matches!(position_mode, Position::Absolute | Position::Fixed)
+                && matches!(display_mode, Display::Inline | Display::InlineBlock)
+            {
+                display_mode = Display::Block;
+            }
             let is_sr_only = style.overflow_hidden
                 && matches!(style.position, Position::Absolute | Position::Fixed)
                 && matches!(style.width, nirvana_style::values::Length::Px(w) if w <= 1.5)
@@ -341,6 +349,11 @@ fn build_box(
                         }
                     });
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(effective_w, effective_h));
+                } else if tag.eq_ignore_ascii_case("canvas") {
+                    // The bitmap size comes from the width/height attributes (300x150 default).
+                    let w = dom.get_attribute(node_id, "width").and_then(parse_html_dim).unwrap_or(300.0);
+                    let h = dom.get_attribute(node_id, "height").and_then(parse_html_dim).unwrap_or(150.0);
+                    intrinsic_size = Some(nirvana_core::geometry::Size::new(w.max(0.0), h.max(0.0)));
                 } else if tag.eq_ignore_ascii_case("select") {
                     let selected_label = find_selected_option_text(dom, node_id);
                     let label = if selected_label.is_empty() {
@@ -445,6 +458,8 @@ fn build_box(
         t.eq_ignore_ascii_case("select")
             || t.eq_ignore_ascii_case("textarea")
             || t.eq_ignore_ascii_case("svg")
+            // Canvas fallback content is only for browsers without canvas support.
+            || t.eq_ignore_ascii_case("canvas")
     });
     let closed_details = dom
         .tag_name(node_id)

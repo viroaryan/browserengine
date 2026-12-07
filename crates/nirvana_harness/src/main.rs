@@ -28,18 +28,25 @@ const MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/53
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = match args.first().map(String::as_str) {
-        Some("shot") => cmd_shot(&args[1..]),
-        Some("run") => cmd_run(&args[1..]),
-        _ => {
-            eprintln!(
-                "usage:\n  nirvana-harness run [--sites FILE] [--out DIR] [--width W] [--height H] \
-                 [--label NAME] [--only SUBSTR] [--timeout SECS] [--reuse-reference] [--reference PATH]\n  \
-                 nirvana-harness shot <url-or-file> <out.png> <width> <height>"
-            );
-            2
-        }
-    };
+    // Run on an 8 MiB stack so large minified JS bundles (e.g. YouTube Polymer/Closure)
+    // never trip Windows' tiny 1 MiB default main-thread stack limit during parsing.
+    let code = std::thread::Builder::new()
+        .name("nirvana-main".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || match args.first().map(String::as_str) {
+            Some("shot") => cmd_shot(&args[1..]),
+            Some("run") => cmd_run(&args[1..]),
+            _ => {
+                eprintln!(
+                    "usage:\n  nirvana-harness run [--sites FILE] [--out DIR] [--width W] [--height H] \
+                     [--label NAME] [--only SUBSTR] [--timeout SECS] [--reuse-reference] [--reference PATH]\n  \
+                     nirvana-harness shot <url-or-file> <out.png> <width> <height>"
+                );
+                2
+            }
+        })
+        .map(|h| h.join().unwrap_or(1))
+        .unwrap_or(1);
     std::process::exit(code);
 }
 
@@ -81,10 +88,20 @@ fn cmd_shot(args: &[String]) -> i32 {
         return 1;
     }
     // Let the page's timers run for about a second, as they would on the phone.
-    for _ in 0..20 {
+    let profile = std::env::var("NIRVANA_PROFILE").is_ok();
+    let t0 = std::time::Instant::now();
+    for i in 0..20 {
+        let t = std::time::Instant::now();
         engine.step_timers(50);
+        if profile {
+            eprintln!("PROFILE timer step {i}: {} ms", t.elapsed().as_millis());
+        }
     }
+    let t = std::time::Instant::now();
     engine.render();
+    if profile {
+        eprintln!("PROFILE render: {} ms (after load: {} ms)", t.elapsed().as_millis(), t0.elapsed().as_millis());
+    }
     // Debug aid: evaluate an expression in the page after load.
     if let Ok(expr) = std::env::var("NIRVANA_JS_EVAL") {
         match engine.evaluate_js(&expr) {

@@ -213,9 +213,13 @@ impl CssParser {
             return;
         }
 
-        let media_match = kw_lower == "media"
-            && media_query_matches(&header_tokens, self.viewport_w, self.viewport_h);
-        if media_match || kw_lower == "supports" {
+        let matched = match kw_lower.as_str() {
+            "media" => media_query_matches(&header_tokens, self.viewport_w, self.viewport_h),
+            "supports" => supports_matches(&header_tokens),
+            "container" => container_query_matches(&header_tokens, self.viewport_w, self.viewport_h),
+            _ => false,
+        };
+        if matched {
             self.parse_rules_until(true, rules, font_faces, depth + 1);
         } else {
             self.skip_until_block_end();
@@ -299,7 +303,10 @@ impl CssParser {
                 }
                 let matched = match kw_lower.as_str() {
                     "media" => media_query_matches(&header_tokens, self.viewport_w, self.viewport_h),
-                    "supports" => true,
+                    "supports" => supports_matches(&header_tokens),
+                    "container" => {
+                        container_query_matches(&header_tokens, self.viewport_w, self.viewport_h)
+                    }
                     "layer" => true,
                     _ => false,
                 };
@@ -745,6 +752,28 @@ impl CssParser {
             out.push(Declaration::with_importance(name, value, important));
         };
 
+        // A custom property holding a comma-separated list of names (a font stack) keeps
+        // the whole list, so `font-family: var(--font)` gets every fallback.
+        if prop.starts_with("--")
+            && clean_tokens.iter().any(|t| matches!(t, Token::Comma))
+            && clean_tokens
+                .iter()
+                .all(|t| matches!(t, Token::Comma | Token::Ident(_) | Token::String(_)))
+        {
+            let families = font_family_list(clean_tokens);
+            if !families.is_empty() {
+                push(prop, PropertyValue::FontFamily(families), decls);
+                return;
+            }
+        }
+        // `font-family: var(--x)` is resolved during the cascade.
+        if prop_lower == "font-family"
+            && clean_tokens.iter().any(|t| matches!(t, Token::Function(f) if f.eq_ignore_ascii_case("var")))
+        {
+            push("font-family", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+            return;
+        }
+
         // 1.05. Font family list: keep every identifier/string in declaration order.
         if prop_lower == "font-family" || prop_lower == "font" {
             let families: Vec<String> = clean_tokens
@@ -854,6 +883,24 @@ impl CssParser {
             return;
         }
 
+        // 1.05. CSS Masking shorthand (`mask` / `-webkit-mask` / `mask-image`).
+        if matches!(
+            prop_lower.as_str(),
+            "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image"
+        ) {
+            if let Some(url) = values.iter().find_map(|v| match v {
+                PropertyValue::ImageUrl(u) => Some(u.clone()),
+                _ => None,
+            }) {
+                push("mask-image", PropertyValue::ImageUrl(url), decls);
+            } else if values.iter().any(|v| {
+                matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
+            }) {
+                push("mask-image", PropertyValue::Keyword("none".to_string()), decls);
+            }
+            return;
+        }
+
         // 1.06. Background shorthand / longhand with full CSS reset semantics.
         // Per CSS Backgrounds & Borders Level 3, the `background` shorthand always
         // resets `background-color` to `transparent` when no explicit color is given
@@ -880,7 +927,12 @@ impl CssParser {
             }
 
             if prop_lower == "background" {
-                if let Some(color) = values.iter().find_map(|v| match v {
+                if let Some(ld) = values.iter().find_map(|v| match v {
+                    PropertyValue::LightDark(l, d) => Some(PropertyValue::LightDark(l.clone(), d.clone())),
+                    _ => None,
+                }) {
+                    push("background-color", ld, decls);
+                } else if let Some(color) = values.iter().find_map(|v| match v {
                     PropertyValue::Color(c) => Some(*c),
                     _ => None,
                 }) {
@@ -1375,22 +1427,30 @@ fn parse_value_list(tokens: &[Token]) -> Vec<PropertyValue> {
                     i += 1;
                 }
                 if fn_lower == "light-dark" {
-                    // Pages render in the light scheme: keep the first argument.
+                    // CSS Color 5: preserve both arguments so `nirvana_style` picks the
+                    // light or dark colour according to the element's inherited `color-scheme`.
                     let mut depth = 0usize;
-                    let first: Vec<Token> = inner
-                        .iter()
-                        .take_while(|t| {
-                            match t {
-                                Token::Function(_) | Token::OpenParen => depth += 1,
-                                Token::CloseParen => depth = depth.saturating_sub(1),
-                                Token::Comma if depth == 0 => return false,
-                                _ => {}
+                    let mut split_at = None;
+                    for (idx, t) in inner.iter().enumerate() {
+                        match t {
+                            Token::Function(_) | Token::OpenParen => depth += 1,
+                            Token::CloseParen => depth = depth.saturating_sub(1),
+                            Token::Comma if depth == 0 => {
+                                split_at = Some(idx);
+                                break;
                             }
-                            true
-                        })
-                        .cloned()
-                        .collect();
-                    values.extend(parse_value_list(&first));
+                            _ => {}
+                        }
+                    }
+                    if let Some(pos) = split_at {
+                        let light_vals = parse_value_list(&inner[..pos]);
+                        let dark_vals = parse_value_list(&inner[pos + 1..]);
+                        if let (Some(l), Some(d)) = (light_vals.into_iter().next(), dark_vals.into_iter().next()) {
+                            values.push(PropertyValue::LightDark(Box::new(l), Box::new(d)));
+                            continue;
+                        }
+                    }
+                    values.extend(parse_value_list(&inner));
                     continue;
                 }
                 if matches!(
@@ -1398,6 +1458,10 @@ fn parse_value_list(tokens: &[Token]) -> Vec<PropertyValue> {
                     "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch"
                         | "color"
                 ) && let Some(c) = parse_color_function(&fn_lower, &inner)
+                {
+                    values.push(PropertyValue::Color(c));
+                } else if fn_lower == "color-mix"
+                    && let Some(c) = parse_color_mix(&inner)
                 {
                     values.push(PropertyValue::Color(c));
                 } else if fn_lower.contains("gradient")
@@ -1441,6 +1505,34 @@ fn parse_value_list(tokens: &[Token]) -> Vec<PropertyValue> {
         i += 1;
     }
     values
+}
+
+/// Family names of a `font-family` list: each comma-separated run of identifiers is one
+/// family (`Source Code Pro` unquoted), strings are taken as written.
+fn font_family_list(tokens: &[Token]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for t in tokens {
+        match t {
+            Token::Comma => {
+                if !cur.trim().is_empty() {
+                    out.push(cur.trim().to_string());
+                }
+                cur.clear();
+            }
+            Token::Ident(s) | Token::String(s) => {
+                if !cur.is_empty() {
+                    cur.push(' ');
+                }
+                cur.push_str(s.trim());
+            }
+            _ => {}
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
 }
 
 fn format_tokens(tokens: &[Token]) -> String {
@@ -2120,6 +2212,48 @@ fn desugar_nested_selectors(parents: &[Selector], children: &[Selector]) -> Vec<
     out
 }
 
+/// `@supports`: the engine accepts almost every property it parses, so a plain condition
+/// matches; a condition that starts with `not` is taken as "the fallback branch" and
+/// skipped, which is what Chrome does for the features pages usually test for.
+fn supports_matches(tokens: &[Token]) -> bool {
+    !matches!(tokens.first(), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("not"))
+}
+
+/// `@container [name] <size condition>`: container sizes are not known while styles are
+/// computed, so the condition is evaluated against the viewport. On a phone-width page the
+/// main containers span the viewport, which makes this close to what Chrome applies.
+/// `style()` and `scroll-state()` queries do not match.
+fn container_query_matches(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
+    let mut rest = tokens;
+    if let Some(Token::Ident(name)) = rest.first()
+        && !matches!(name.to_ascii_lowercase().as_str(), "not" | "and" | "or")
+    {
+        rest = &rest[1..];
+    }
+    if rest.is_empty() {
+        return true;
+    }
+    if rest
+        .iter()
+        .any(|t| matches!(t, Token::Function(f) if !f.eq_ignore_ascii_case("calc")))
+    {
+        return false;
+    }
+    // Container queries name the box's own size: `inline-size` is its width, `block-size`
+    // its height.
+    let mapped: Vec<Token> = rest
+        .iter()
+        .map(|t| match t {
+            Token::Ident(s) if s.eq_ignore_ascii_case("inline-size") => Token::Ident("width".into()),
+            Token::Ident(s) if s.eq_ignore_ascii_case("block-size") => Token::Ident("height".into()),
+            Token::Ident(s) if s.eq_ignore_ascii_case("min-inline-size") => Token::Ident("min-width".into()),
+            Token::Ident(s) if s.eq_ignore_ascii_case("max-inline-size") => Token::Ident("max-width".into()),
+            other => other.clone(),
+        })
+        .collect();
+    media_query_matches(&mapped, vp_w, vp_h)
+}
+
 fn media_query_matches(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
     // Support comma-separated media query lists (OR semantics per CSS Media Queries 4)
     let mut start = 0usize;
@@ -2598,6 +2732,126 @@ fn raw_component(tok: &Token) -> Option<f32> {
         Token::Dimension(v, _) => Some(*v),
         _ => None,
     }
+}
+
+/// Parses CSS Color 5 `color-mix(in <space>, <color> [<pct>]?, <color> [<pct>]?)`.
+/// Mixes premultiplied colours in sRGB, linear sRGB, or Oklab (also used for `oklch`,
+/// `lab` and `lch`, whose results are close enough at screen precision). Returns `None`
+/// while an argument is still unresolved (`var()`, `currentcolor`), so the value is kept
+/// as text and parsed again after variable substitution.
+fn parse_color_mix(inner: &[Token]) -> Option<Rgba> {
+    let mut parts: Vec<Vec<Token>> = vec![Vec::new()];
+    let mut depth = 0usize;
+    for tok in inner {
+        match tok {
+            Token::Comma if depth == 0 => parts.push(Vec::new()),
+            Token::Function(_) | Token::OpenParen => {
+                depth += 1;
+                parts.last_mut()?.push(tok.clone());
+            }
+            Token::CloseParen => {
+                depth = depth.saturating_sub(1);
+                parts.last_mut()?.push(tok.clone());
+            }
+            other => parts.last_mut()?.push(other.clone()),
+        }
+    }
+    if parts.len() != 3 {
+        return None;
+    }
+    let space = parts[0]
+        .iter()
+        .filter_map(|t| match t {
+            Token::Ident(s) if !s.eq_ignore_ascii_case("in") => Some(s.to_ascii_lowercase()),
+            _ => None,
+        })
+        .next()?;
+    let side = |toks: &[Token]| -> Option<(Rgba, Option<f32>)> {
+        let mut pct = None;
+        let mut rest = Vec::new();
+        let mut d = 0usize;
+        for t in toks {
+            match t {
+                Token::Dimension(v, DimensionUnit::Percent) if d == 0 => pct = Some(*v),
+                Token::Function(_) | Token::OpenParen => {
+                    d += 1;
+                    rest.push(t.clone());
+                }
+                Token::CloseParen => {
+                    d = d.saturating_sub(1);
+                    rest.push(t.clone());
+                }
+                other => rest.push(other.clone()),
+            }
+        }
+        match parse_value_list(&rest).into_iter().next()? {
+            PropertyValue::Color(c) => Some((c, pct)),
+            _ => None,
+        }
+    };
+    let (c1, p1) = side(&parts[1])?;
+    let (c2, p2) = side(&parts[2])?;
+    let (mut w1, mut w2) = match (p1, p2) {
+        (None, None) => (50.0, 50.0),
+        (Some(a), None) => (a, 100.0 - a),
+        (None, Some(b)) => (100.0 - b, b),
+        (Some(a), Some(b)) => (a, b),
+    };
+    w1 = w1.clamp(0.0, 100.0);
+    w2 = w2.clamp(0.0, 100.0);
+    let sum = w1 + w2;
+    if sum <= 0.0 {
+        return None;
+    }
+    // Weights below 100% in total scale the result's alpha (CSS Color 5 §2.1).
+    let alpha_scale = (sum / 100.0).min(1.0) as f64;
+    let (t1, t2) = ((w1 / sum) as f64, (w2 / sum) as f64);
+
+    let a1 = c1.a as f64 / 255.0;
+    let a2 = c2.a as f64 / 255.0;
+    let alpha = a1 * t1 + a2 * t2;
+    let to_space = |c: &Rgba| -> [f64; 3] {
+        let (r, g, b) = (c.r as f64 / 255.0, c.g as f64 / 255.0, c.b as f64 / 255.0);
+        match space.as_str() {
+            "srgb" | "hsl" | "hwb" => [r, g, b],
+            "srgb-linear" | "xyz" | "xyz-d65" | "xyz-d50" => {
+                [srgb_decode(r), srgb_decode(g), srgb_decode(b)]
+            }
+            _ => linear_to_oklab(srgb_decode(r), srgb_decode(g), srgb_decode(b)),
+        }
+    };
+    let v1 = to_space(&c1);
+    let v2 = to_space(&c2);
+    let mut mixed = [0.0f64; 3];
+    for i in 0..3 {
+        let pre = v1[i] * a1 * t1 + v2[i] * a2 * t2;
+        mixed[i] = if alpha > 0.0 { pre / alpha } else { 0.0 };
+    }
+    let out_alpha = (alpha * alpha_scale) as f32;
+    Some(match space.as_str() {
+        "srgb" | "hsl" | "hwb" => Rgba::new(
+            (mixed[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+            (mixed[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+            (mixed[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+            (out_alpha * 255.0).round().clamp(0.0, 255.0) as u8,
+        ),
+        "srgb-linear" | "xyz" | "xyz-d65" | "xyz-d50" => {
+            linear_rgb_to_rgba(mixed[0], mixed[1], mixed[2], out_alpha)
+        }
+        _ => oklab_to_rgba(mixed[0] as f32, mixed[1] as f32, mixed[2] as f32, out_alpha),
+    })
+}
+
+/// Linear sRGB to Oklab `[L, a, b]`.
+fn linear_to_oklab(r: f64, g: f64, b: f64) -> [f64; 3] {
+    let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+    let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+    let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+    [
+        0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s,
+        1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
+        0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
+    ]
 }
 
 /// Parses `rgb() hsl() hwb() lab() lch() oklab() oklch() color()` colour functions.

@@ -144,6 +144,7 @@ def main():
         "js-bridge-fixed": "JS fetch + DOM",
         "handoff-batch1": "inline + RTL",
         "handoff-batch2": "grid + contents",
+        "youtube-clip-fonts": "canvas + modules",
     }
     progress = []
     for r in raw_runs:
