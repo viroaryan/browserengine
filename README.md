@@ -7,7 +7,7 @@
 [![Rust 2024](https://img.shields.io/badge/Rust-2024_edition-b7410e?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
 [![Tests](https://img.shields.io/badge/tests-427_passing-2f855a?style=flat-square)](#testing)
 [![html5lib](https://img.shields.io/badge/html5lib-8%2C701%2F8%2C701-2f855a?style=flat-square)](#what-is-actually-ours)
-[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-41%2F100-c05621?style=flat-square)](#how-close-is-it-to-chrome)
+[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-40.9%2F100-c05621?style=flat-square)](#how-close-is-it-to-chrome)
 [![Download APK](https://img.shields.io/badge/Android_APK-arm64--v8a-3b5bdb?style=flat-square&logo=android&logoColor=white)](https://github.com/viroaryan/browserengine/releases/latest)
 [![License](https://img.shields.io/badge/license-source--available-6b7280?style=flat-square)](LICENSE)
 [![Instagram](https://img.shields.io/badge/@viro.coder.aryan-E4405F?style=flat-square&logo=instagram&logoColor=white)](https://www.instagram.com/viro.coder.aryan/)
@@ -158,7 +158,9 @@ Real screenshots captured by `nirvana-harness` at `412×915` (mobile viewport) o
 
 ## Codebase
 
-<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. 49,907 lines of Rust and Kotlin source in total." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. 51,249 lines of Rust, JS prelude, and Kotlin source in total (62,528 including tests)." width="100%"/></p>
+
+**51,249 lines of source code** (`43,062` Rust across 14 crates + `1,342` embedded JS DOM/Net prelude + `6,845` Android Kotlin) plus **11,279 lines of automated tests** (**62,528 lines total**, excluding XML layouts and generated files).
 
 ```
 crates/

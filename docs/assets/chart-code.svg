@@ -2,7 +2,7 @@
 <title>Lines of source code per crate</title>
 <rect x="0.5" y="0.5" width="879" height="521" rx="14" fill="#f8fbff" stroke="#d6e6fb"/>
 <text x="32" y="40" font-size="20" font-weight="600" fill="#1f2937">Where the code lives</text>
-<text x="32" y="66" font-size="14" fill="#5b6575">Lines of source per crate (tests excluded). 49,907 lines in total.</text>
+<text x="32" y="66" font-size="14" fill="#5b6575">Lines of source per crate (tests excluded). 51,249 lines in total.</text>
 <text x="238" y="106" font-size="13" text-anchor="end" fill="#1f2937">android app (Kotlin)</text>
 <path d="M250,92 H806.0 Q810.0,92 810.0,96 V106 Q810.0,110 806.0,110 H250 Z" fill="#338ced"/>
 <text x="818.0" y="106" font-size="12" fill="#5b6575">6,845</text>
@@ -12,15 +12,15 @@
 <text x="238" y="158" font-size="13" text-anchor="end" fill="#1f2937">nirvana_android</text>
 <path d="M250,144 H784.2 Q788.2,144 788.2,148 V158 Q788.2,162 784.2,162 H250 Z" fill="#338ced"/>
 <text x="796.2" y="158" font-size="12" fill="#5b6575">6,579</text>
-<text x="238" y="184" font-size="13" text-anchor="end" fill="#1f2937">nirvana_layout</text>
-<path d="M250,170 H658.7 Q662.7,170 662.7,174 V184 Q662.7,188 658.7,188 H250 Z" fill="#338ced"/>
-<text x="670.7" y="184" font-size="12" fill="#5b6575">5,044</text>
-<text x="238" y="210" font-size="13" text-anchor="end" fill="#1f2937">nirvana_gfx</text>
-<path d="M250,196 H644.6 Q648.6,196 648.6,200 V210 Q648.6,214 644.6,214 H250 Z" fill="#338ced"/>
-<text x="656.6" y="210" font-size="12" fill="#5b6575">4,872</text>
-<text x="238" y="236" font-size="13" text-anchor="end" fill="#1f2937">nirvana_js</text>
-<path d="M250,222 H637.1 Q641.1,222 641.1,226 V236 Q641.1,240 637.1,240 H250 Z" fill="#338ced"/>
-<text x="649.1" y="236" font-size="12" fill="#5b6575">4,780</text>
+<text x="238" y="184" font-size="13" text-anchor="end" fill="#1f2937">nirvana_js</text>
+<path d="M250,170 H746.9 Q750.9,170 750.9,174 V184 Q750.9,188 746.9,188 H250 Z" fill="#338ced"/>
+<text x="758.9" y="184" font-size="12" fill="#5b6575">6,122</text>
+<text x="238" y="210" font-size="13" text-anchor="end" fill="#1f2937">nirvana_layout</text>
+<path d="M250,196 H658.7 Q662.7,196 662.7,200 V210 Q662.7,214 658.7,214 H250 Z" fill="#338ced"/>
+<text x="670.7" y="210" font-size="12" fill="#5b6575">5,044</text>
+<text x="238" y="236" font-size="13" text-anchor="end" fill="#1f2937">nirvana_gfx</text>
+<path d="M250,222 H644.6 Q648.6,222 648.6,226 V236 Q648.6,240 644.6,240 H250 Z" fill="#338ced"/>
+<text x="656.6" y="236" font-size="12" fill="#5b6575">4,872</text>
 <text x="238" y="262" font-size="13" text-anchor="end" fill="#1f2937">nirvana_style</text>
 <path d="M250,248 H595.0 Q599.0,248 599.0,252 V262 Q599.0,266 595.0,266 H250 Z" fill="#338ced"/>
 <text x="607.0" y="262" font-size="12" fill="#5b6575">4,266</text>

@@ -110,7 +110,7 @@ def count_lines(path):
     total = 0
     for dirpath, _, files in os.walk(path):
         for f in files:
-            if f.endswith((".rs", ".kt")):
+            if f.endswith((".rs", ".kt", ".js")):
                 with open(os.path.join(dirpath, f), encoding="utf-8", errors="ignore") as fh:
                     total += sum(1 for _ in fh)
     return total
