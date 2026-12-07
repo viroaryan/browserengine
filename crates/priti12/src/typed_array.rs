@@ -126,9 +126,7 @@ fn clamp_u8(n: f64) -> u8 {
     let diff = n - f;
     if diff < 0.5 {
         f as u8
-    } else if diff > 0.5 {
-        (f + 1.0) as u8
-    } else if (f as u32) & 1 == 1 {
+    } else if diff > 0.5 || (f as u32) & 1 == 1 {
         (f + 1.0) as u8
     } else {
         f as u8

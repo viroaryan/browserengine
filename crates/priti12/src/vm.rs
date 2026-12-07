@@ -1603,13 +1603,11 @@ impl Vm {
                             } else if ic.kind == PROP_IC_PROTO
                                 && ic.epoch == self.heap.proto_epoch
                                 && obj.proto.map_or(u32::MAX, |p| p.0) == ic.proto
-                            {
-                                if let Slot::Data(ref v) = self.heap.get(ObjRef(ic.aux)).slots[ic.slot as usize] {
+                                && let Slot::Data(ref v) = self.heap.get(ObjRef(ic.aux)).slots[ic.slot as usize] {
                                     let v = v.clone();
                                     self.stack.push(v);
                                     continue;
                                 }
-                            }
                         }
                     }
                     let v = tri!(self.get_const_prop_ic(&o, code, ic_idx, name));
@@ -1668,13 +1666,11 @@ impl Vm {
                             } else if ic.kind == PROP_IC_PROTO
                                 && ic.epoch == self.heap.proto_epoch
                                 && obj.proto.map_or(u32::MAX, |p| p.0) == ic.proto
-                            {
-                                if let Slot::Data(ref v) = self.heap.get(ObjRef(ic.aux)).slots[ic.slot as usize] {
+                                && let Slot::Data(ref v) = self.heap.get(ObjRef(ic.aux)).slots[ic.slot as usize] {
                                     let v = v.clone();
                                     self.stack.push(v);
                                     continue;
                                 }
-                            }
                         }
                     }
                     let v = tri!(self.get_const_prop_ic(&o, code, ic_idx, n));
@@ -4286,13 +4282,12 @@ impl Vm {
                     out.push(Rc::from(i.to_string()));
                 }
             }
-            ObjectKind::TypedArray { buffer, length, .. } => {
-                if !matches!(self.heap.get(*buffer).kind, ObjectKind::ArrayBuffer { detached: true, .. }) {
+            ObjectKind::TypedArray { buffer, length, .. }
+                if !matches!(self.heap.get(*buffer).kind, ObjectKind::ArrayBuffer { detached: true, .. }) => {
                     for i in 0..*length {
                         out.push(Rc::from(i.to_string()));
                     }
                 }
-            }
             _ => {}
         }
         let mut indexed: Vec<(usize, Rc<str>)> = Vec::new();
@@ -4716,7 +4711,7 @@ impl Vm {
             let sym = self.realm.sym_has_instance;
             let checker = self.get_sym(b, sym)?;
             if !checker.is_nullish() {
-                let res = self.call(&checker, b.clone(), &[a.clone()])?;
+                let res = self.call(&checker, b.clone(), std::slice::from_ref(a))?;
                 return Ok(Value::Bool(res.truthy()));
             }
         }
@@ -4912,7 +4907,7 @@ impl Vm {
         if matches!(self.heap.get(io).kind, ObjectKind::Generator(_)) {
             let res = self.resume_generator(io, GenResume::Next, Value::Undefined)?;
             let done = self.get(&res, "done")?.truthy();
-            return Ok((!done).then(|| self.get(&res, "value")).transpose()?);
+            return (!done).then(|| self.get(&res, "value")).transpose();
         }
         let ObjectKind::Iterator(state) = &self.heap.get(io).kind else { return Ok(None) };
         match state.clone() {

@@ -1647,7 +1647,7 @@ fn expand_regexp_replacement(
             '<' if !named.is_empty() => {
                 if let Some(close) = chars[i + 2..].iter().position(|&c| c == '>') {
                     let gname: String = chars[i + 2..i + 2 + close].iter().collect();
-                    if let Some((_, gidx)) = named.iter().find(|(n, _)| &**n == gname)
+                    if let Some((_, gidx)) = named.iter().find(|(n, _)| **n == gname)
                         && let Some((a, b)) = m.captures.get(*gidx).copied().flatten()
                     {
                         out.push_str(&String::from_utf16_lossy(&u[a..b]));
@@ -1703,7 +1703,7 @@ fn string_replace_regexp(
         vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
         let mut pos = 0usize;
         while pos <= u.len() {
-            let Some(m) = re.exec(s, pos) else { break };
+            let Some(m) = rx(vm, re, s, pos)? else { break };
             let next_pos = if m.end == m.start { re.advance_index(s, m.end) } else { m.end };
             matches.push(m);
             pos = next_pos;
@@ -1749,7 +1749,7 @@ fn string_replace_regexp(
 fn string_split_regexp(vm: &mut Vm, s: &Rc<str>, re: &crate::regexp::CompiledRegExp, limit: usize) -> R {
     let u = units(s);
     if u.is_empty() {
-        if re.exec(s, 0).is_some() {
+        if rx(vm, re, s, 0)?.is_some() {
             return Ok(vm.new_array(Vec::new()));
         }
         return Ok(vm.new_array(vec![Value::String(Rc::clone(s))]));
@@ -1758,7 +1758,7 @@ fn string_split_regexp(vm: &mut Vm, s: &Rc<str>, re: &crate::regexp::CompiledReg
     let mut p = 0usize;
     let mut q = 0usize;
     while q < u.len() {
-        let Some(m) = re.exec(s, q) else { break };
+        let Some(m) = rx(vm, re, s, q)? else { break };
         if m.end == p {
             q = re.advance_index(s, q);
             continue;
@@ -1806,7 +1806,7 @@ fn string_match(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos <= u.len() {
-        let Some(m) = re.exec(&s, pos) else { break };
+        let Some(m) = rx(vm, &re, &s, pos)? else { break };
         out.push(from_units(&u[m.start..m.end]));
         pos = if m.end == m.start { re.advance_index(&s, m.end) } else { m.end };
     }
@@ -1835,7 +1835,7 @@ fn string_match_all(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef
     let mut results = Vec::new();
     let mut pos = 0usize;
     while pos <= u.len() {
-        let Some(m) = re.exec(&s, pos) else { break };
+        let Some(m) = rx(vm, &re, &s, pos)? else { break };
         let next_pos = if m.end == m.start { re.advance_index(&s, m.end) } else { m.end };
         results.push(build_match_array(vm, &s, &u, &m, &re.named_groups));
         pos = next_pos;
@@ -1851,7 +1851,7 @@ fn string_match_all(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef
 fn string_search(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let (_, re) = to_regexp_obj(vm, &arg(args, 0), "")?;
-    let idx = re.exec(&s, 0).map(|m| m.start as f64).unwrap_or(-1.0);
+    let idx = rx(vm, &re, &s, 0)?.map(|m| m.start as f64).unwrap_or(-1.0);
     Ok(Value::Number(idx))
 }
 
@@ -1943,7 +1943,7 @@ fn regexp_exec_raw(
         vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
         return Ok(None);
     }
-    match re.exec(s, last_index) {
+    match rx(vm, re, s, last_index)? {
         Some(m) => {
             if stateful {
                 vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(m.end as f64), false)?;
@@ -2814,7 +2814,7 @@ fn js_round(x: f64) -> f64 {
     if !x.is_finite() || x.fract() == 0.0 {
         return x;
     }
-    if x < 0.0 && x >= -0.5 {
+    if (-0.5..0.0).contains(&x) {
         return -0.0;
     }
     let f = x.floor();
@@ -3376,4 +3376,14 @@ fn global_is_nan(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>)
 
 fn global_is_finite(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     Ok(Value::Bool(vm.to_number(&arg(args, 0))?.is_finite()))
+}
+
+/// Runs a regex search, turning a blown backtracking budget into a catchable error.
+fn rx(
+    vm: &mut Vm,
+    re: &crate::regexp::CompiledRegExp,
+    s: &str,
+    pos: usize,
+) -> Result<Option<crate::regexp::MatchResult>, Value> {
+    re.exec(s, pos).map_err(|_| vm.range_error("Maximum regular expression backtracking exceeded"))
 }

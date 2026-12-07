@@ -799,11 +799,10 @@ impl Heap {
             };
         }
         let (k, attrs) = self.shapes[obj.shape.0 as usize].entries.get(i)?;
-        if k == key && !attrs.is_accessor {
-            if let Some(Slot::Data(v)) = obj.slots.get(i) {
+        if k == key && !attrs.is_accessor
+            && let Some(Slot::Data(v)) = obj.slots.get(i) {
                 return Some(v.clone());
             }
-        }
         None
     }
 

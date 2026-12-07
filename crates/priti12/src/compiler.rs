@@ -95,6 +95,13 @@ struct Control {
     stack_items: u32,
 }
 
+/// A key an object rest pattern must leave out.
+enum RestKey {
+    Static(String),
+    /// A computed key, saved in a temporary local.
+    Temp(u32),
+}
+
 enum Resolved {
     /// Slot, kind, and whether the binding is known to be initialised here.
     Local(u32, BindKind, bool),
@@ -1968,15 +1975,18 @@ impl Compiler {
                     self.emit(Op::Dup);
                     match &p.key {
                         PropKey::Computed(k) => {
-                            if rest.is_some() {
-                                return unsupported("computed keys with an object rest pattern", line);
-                            }
                             self.expr(k)?;
+                            if rest.is_some() {
+                                // Keep the evaluated key so the rest object can exclude it.
+                                let tmp = self.new_local();
+                                self.emit(Op::StoreLocal(tmp));
+                                keys.push(RestKey::Temp(tmp));
+                            }
                             self.emit(Op::GetElem);
                         }
                         key => {
                             let name = static_key(key).unwrap_or_default();
-                            keys.push(name.clone());
+                            keys.push(RestKey::Static(name.clone()));
                             let c = self.str_const(&name);
                             self.emit(Op::GetProp(c));
                         }
@@ -1991,8 +2001,15 @@ impl Compiler {
                 match rest {
                     Some(r) => {
                         for k in &keys {
-                            let c = self.str_const(k);
-                            self.emit(Op::Const(c));
+                            match k {
+                                RestKey::Static(name) => {
+                                    let c = self.str_const(name);
+                                    self.emit(Op::Const(c));
+                                }
+                                RestKey::Temp(slot) => {
+                                    self.emit(Op::LoadLocal(*slot));
+                                }
+                            }
                         }
                         self.emit(Op::ObjectRest(keys.len() as u32));
                         self.destructure(r, init)?;

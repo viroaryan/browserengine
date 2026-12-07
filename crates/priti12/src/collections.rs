@@ -399,11 +399,10 @@ fn this_set(vm: &mut Vm, this: &Value) -> Result<ObjRef, Value> {
 
 fn set_insert(vm: &mut Vm, o: ObjRef, v: Value) {
     let v = normalize_zero(v);
-    if let ObjectKind::Set(items) = &mut vm.heap.get_mut(o).kind {
-        if !items.iter().any(|x| same_value_zero(x, &v)) {
+    if let ObjectKind::Set(items) = &mut vm.heap.get_mut(o).kind
+        && !items.iter().any(|x| same_value_zero(x, &v)) {
             items.push(v);
         }
-    }
 }
 
 fn set_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {

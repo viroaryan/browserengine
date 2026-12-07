@@ -12,6 +12,10 @@ use std::rc::Rc;
 
 const MAX_BACKTRACK_STEPS: usize = 5_000_000;
 
+/// A search gave up after `MAX_BACKTRACK_STEPS` (catastrophic backtracking).
+#[derive(Debug, Clone, Copy)]
+pub struct BacktrackLimit;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RegExpFlags {
     pub global: bool,
@@ -160,7 +164,15 @@ impl CompiledRegExp {
     }
 
     /// Searches `input` starting at UTF-16 code-unit offset `start_utf16`.
-    pub fn exec(&self, input: &str, start_utf16: usize) -> Option<MatchResult> {
+    /// `Err` means the pattern backtracked past the step budget (catastrophic backtracking):
+    /// the caller throws instead of hanging or silently reporting "no match".
+    pub fn exec(&self, input: &str, start_utf16: usize) -> Result<Option<MatchResult>, BacktrackLimit> {
+        let mut steps = 0;
+        let r = self.exec_inner(input, start_utf16, &mut steps);
+        if steps > MAX_BACKTRACK_STEPS { Err(BacktrackLimit) } else { Ok(r) }
+    }
+
+    fn exec_inner(&self, input: &str, start_utf16: usize, steps_out: &mut usize) -> Option<MatchResult> {
         let (units, idx_to_utf16, utf16_to_idx) = encode_input(input, self.flags.unicode || self.flags.unicode_sets);
         let len_utf16 = *idx_to_utf16.last().unwrap_or(&0);
         if start_utf16 > len_utf16 {
@@ -171,7 +183,9 @@ impl CompiledRegExp {
         let mut caps = vec![None; self.group_count];
         if self.flags.sticky {
             let mut m = Matcher { units: &units, flags: self.flags, steps: 0 };
-            if let Some(end_idx) = m.match_node(&self.root, start_idx, &mut caps, false) {
+            let r = m.match_node(&self.root, start_idx, &mut caps, false);
+            *steps_out = m.steps;
+            if let Some(end_idx) = r {
                 return Some(build_result(start_idx, end_idx, &caps, &idx_to_utf16));
             }
             return None;
@@ -183,10 +197,16 @@ impl CompiledRegExp {
                 break;
             }
             caps.fill(None);
-            if let Some(end_idx) = m.match_node(&self.root, pos, &mut caps, false) {
+            let r = m.match_node(&self.root, pos, &mut caps, false);
+            *steps_out = m.steps;
+            if m.steps > MAX_BACKTRACK_STEPS {
+                return None;
+            }
+            if let Some(end_idx) = r {
                 return Some(build_result(pos, end_idx, &caps, &idx_to_utf16));
             }
         }
+        *steps_out = m.steps;
         None
     }
 
@@ -465,8 +485,8 @@ impl<'a> PatternParser<'a> {
                 return Ok(Node::Class { negated, items });
             }
             let first = self.parse_class_atom()?;
-            if self.peek() == Some('-') && self.chars.get(self.pos + 1).is_some_and(|&n| n != ']') {
-                if let ClassAtom::Single(lo) = first {
+            if self.peek() == Some('-') && self.chars.get(self.pos + 1).is_some_and(|&n| n != ']')
+                && let ClassAtom::Single(lo) = first {
                     let save = self.pos;
                     self.pos += 1; // consume '-'
                     let second = self.parse_class_atom()?;
@@ -480,7 +500,6 @@ impl<'a> PatternParser<'a> {
                     // Not a simple range: restore and treat '-' as literal.
                     self.pos = save;
                 }
-            }
             items.push(first);
         }
         Err("Unterminated character class in regular expression".into())

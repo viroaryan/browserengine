@@ -1097,7 +1097,24 @@ fn host_fn_closure_memory_cap_and_redos_protection() {
 
     // 3. RegExp ReDoS step budget prevents catastrophic backtracking hang
     let start = std::time::Instant::now();
-    let redos = vm.eval("/(a+)+b/.test('a'.repeat(35) + '!')").unwrap();
-    assert_eq!(vm.display(&redos), "false");
+    // It ends with a catchable error instead of a silent (possibly wrong) "no match".
+    let redos = vm.eval("try { /(a+)+b/.test('a'.repeat(35) + '!') } catch (e) { e.name + ': ' + e.message }").unwrap();
+    assert_eq!(vm.display(&redos), "RangeError: Maximum regular expression backtracking exceeded");
+    // Ordinary patterns are unaffected.
+    let ok = vm.eval("/(a+)+b/.test('aaab')").unwrap();
+    assert_eq!(vm.display(&ok), "true");
     assert!(start.elapsed().as_secs_f64() < 2.0, "ReDoS took too long: {:?}", start.elapsed());
+}
+
+#[test]
+fn object_rest_with_computed_keys() {
+    let mut vm = Vm::new();
+    let r = vm
+        .eval(
+            "let n = 0; const k = 'b'; \
+             const { a, [k]: bee, ['c' + (++n)]: c1, ...rest } = { a: 1, b: 2, c1: 3, d: 4, e: 5 }; \
+             [a, bee, c1, Object.keys(rest).join(), n].join('|')",
+        )
+        .unwrap();
+    assert_eq!(vm.display(&r), "1|2|3|d,e|1");
 }

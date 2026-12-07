@@ -31,7 +31,7 @@ pub fn number_to_string(x: f64) -> String {
     } else if -6 < n && n <= 0 {
         format!("0.{}{}", "0".repeat((-n) as usize), digits)
     } else {
-        let sign = if n - 1 >= 0 { '+' } else { '-' };
+        let sign = if n > 0 { '+' } else { '-' };
         let exp = (n - 1).abs();
         if k == 1 {
             format!("{digits}e{sign}{exp}")
