@@ -190,6 +190,8 @@ pub struct Vm {
     pub console: Vec<String>,
     /// Loop iterations plus calls left before the script is terminated (`u64::MAX`: unlimited).
     pub budget: u64,
+    /// Maximum live heap objects allowed after GC before terminating with `RangeError`.
+    pub max_live_objects: usize,
     /// Wall-clock time after which the script is terminated.
     pub deadline: Option<Instant>,
     terminating: bool,
@@ -325,6 +327,7 @@ impl Vm {
             realm,
             console: Vec::new(),
             budget: u64::MAX,
+            max_live_objects: 2_000_000,
             deadline: None,
             terminating: false,
             ticks: 0,
@@ -510,6 +513,15 @@ impl Vm {
             self.terminating = true;
             return Err(self.range_error("script terminated: it ran too long"));
         }
+        if self.heap.live_objects > self.max_live_objects {
+            if self.native_depth == 0 {
+                self.collect_garbage();
+            }
+            if self.heap.live_objects > self.max_live_objects {
+                self.terminating = true;
+                return Err(self.range_error("Memory limit exceeded"));
+            }
+        }
         Ok(())
     }
 
@@ -653,6 +665,10 @@ impl Vm {
                 let native = *native;
                 Ok(Some(native(self, this, &args, None)?))
             }
+            ObjectKind::HostFn { f: host_fn, .. } => {
+                let host_fn = host_fn.0.clone();
+                Ok(Some(host_fn(self, this, &args, None)?))
+            }
             ObjectKind::Bound { target, this: bound_this, args: bound_args } => {
                 let target = *target;
                 let this = bound_this.clone();
@@ -745,6 +761,10 @@ impl Vm {
             ObjectKind::Native { f: native, ctor: true } => {
                 let native = *native;
                 Ok(Some(native(self, Value::Undefined, &args, Some(new_target))?))
+            }
+            ObjectKind::HostFn { f: host_fn, ctor: true } => {
+                let host_fn = host_fn.0.clone();
+                Ok(Some(host_fn(self, Value::Undefined, &args, Some(new_target))?))
             }
             ObjectKind::Bound { target, args: bound_args, .. } => {
                 let target = *target;
@@ -3238,6 +3258,46 @@ impl Vm {
         self.heap.insert_prop(o, Rc::from(key), Property::hidden(v));
     }
 
+    /// Creates a closure-capturing host function object callable from JS.
+    pub fn new_host_fn<F>(&mut self, name: &str, len: u32, f: F) -> ObjRef
+    where
+        F: Fn(&mut Vm, Value, &[Value], Option<ObjRef>) -> Result<Value, Value> + 'static,
+    {
+        self.alloc_host_fn(name, len, HostClosure(Rc::new(f)), false)
+    }
+
+    /// Creates a closure-capturing host constructor callable with or without `new`.
+    pub fn new_host_ctor<F>(&mut self, name: &str, len: u32, f: F) -> ObjRef
+    where
+        F: Fn(&mut Vm, Value, &[Value], Option<ObjRef>) -> Result<Value, Value> + 'static,
+    {
+        self.alloc_host_fn(name, len, HostClosure(Rc::new(f)), true)
+    }
+
+    fn alloc_host_fn(&mut self, name: &str, len: u32, f: HostClosure, ctor: bool) -> ObjRef {
+        let o = self.heap.alloc(Object::new(Some(self.realm.function_proto), ObjectKind::HostFn { f, ctor }));
+        let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
+        self.heap.insert_prop(o, Rc::from("length"), ro(Value::Number(len as f64)));
+        self.heap.insert_prop(o, Rc::from("name"), ro(Value::str(name)));
+        o
+    }
+
+    pub fn define_host_fn<F>(&mut self, target: ObjRef, name: &str, len: u32, f: F)
+    where
+        F: Fn(&mut Vm, Value, &[Value], Option<ObjRef>) -> Result<Value, Value> + 'static,
+    {
+        let m = self.new_host_fn(name, len, f);
+        self.define_hidden(target, name, Value::Object(m));
+    }
+
+    pub fn define_host_accessor(&mut self, target: ObjRef, name: &str, get: Option<ObjRef>, set: Option<ObjRef>) {
+        self.heap.insert_prop(
+            target,
+            Rc::from(name),
+            Property { slot: Slot::Accessor { get, set }, enumerable: true, writable: false, configurable: true },
+        );
+    }
+
     fn define_accessor(&mut self, o: ObjRef, key: Rc<str>, get: Option<ObjRef>, set: Option<ObjRef>) {
         let (mut g, mut s) = (None, None);
         if let Some(Property { slot: Slot::Accessor { get, set }, .. }) = self.heap.get_prop(o, &key) {
@@ -4482,7 +4542,7 @@ impl Vm {
                 let o = *o;
                 match &self.heap.get(o).kind {
                     ObjectKind::Closure { code, .. } => format!("function {}", code.name),
-                    ObjectKind::Native { .. } | ObjectKind::Bound { .. } => "function".into(),
+                    ObjectKind::Native { .. } | ObjectKind::HostFn { .. } | ObjectKind::Bound { .. } => "function".into(),
                     ObjectKind::Array(_) => {
                         let items = self.array_values(v);
                         let parts: Vec<String> = items.iter().map(|x| match x {
@@ -5288,6 +5348,7 @@ impl Vm {
                         }
                         ObjectKind::Ordinary
                         | ObjectKind::Native { .. }
+                        | ObjectKind::HostFn { .. }
                         | ObjectKind::Error
                         | ObjectKind::BooleanBox(_)
                         | ObjectKind::NumberBox(_)

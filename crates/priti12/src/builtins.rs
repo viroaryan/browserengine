@@ -424,7 +424,10 @@ fn object_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRe
         Value::Symbol(_) => "Symbol",
         Value::Object(o) => match &vm.heap.get(*o).kind {
             ObjectKind::Array(_) => "Array",
-            ObjectKind::Closure { .. } | ObjectKind::Native { .. } | ObjectKind::Bound { .. } => "Function",
+            ObjectKind::Closure { .. }
+            | ObjectKind::Native { .. }
+            | ObjectKind::HostFn { .. }
+            | ObjectKind::Bound { .. } => "Function",
             ObjectKind::Error => "Error",
             ObjectKind::BooleanBox(_) => "Boolean",
             ObjectKind::NumberBox(_) => "Number",

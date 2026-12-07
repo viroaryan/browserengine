@@ -1067,3 +1067,37 @@ fn es_modules_live_bindings_reexports_meta_and_dynamic_import() {
     assert_eq!(vm.display(&my_url), "/app/main.js");
     assert_eq!(vm.display(&dyn_out), "42:TypeError");
 }
+
+#[test]
+fn host_fn_closure_memory_cap_and_redos_protection() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    // 1. Closure-capturing HostFn (zero unsafe)
+    let mut vm = Vm::new();
+    let counter = Rc::new(RefCell::new(0i64));
+    let c2 = Rc::clone(&counter);
+    let g = vm.global;
+    vm.define_host_fn(g, "addCount", 1, move |vm, _this, args, _nt| {
+        let n = args.first().map(|v| vm.to_number(v)).transpose()?.unwrap_or(1.0) as i64;
+        *c2.borrow_mut() += n;
+        Ok(Value::Number(*c2.borrow() as f64))
+    });
+    let res = vm.eval("addCount(10) + addCount(32)").unwrap();
+    assert_eq!(vm.display(&res), "52");
+    assert_eq!(*counter.borrow(), 42);
+
+    // 2. Heap memory cap stops runaway allocation with RangeError
+    let mut bounded = Vm::new();
+    bounded.max_live_objects = 5_000;
+    let err = bounded
+        .eval("const a = []; for (let i = 0; i < 50000; i++) a.push({ i }); a.length")
+        .unwrap_err();
+    assert!(err.contains("Memory limit exceeded"), "expected memory limit error, got: {err}");
+
+    // 3. RegExp ReDoS step budget prevents catastrophic backtracking hang
+    let start = std::time::Instant::now();
+    let redos = vm.eval("/(a+)+b/.test('a'.repeat(35) + '!')").unwrap();
+    assert_eq!(vm.display(&redos), "false");
+    assert!(start.elapsed().as_secs_f64() < 2.0, "ReDoS took too long: {:?}", start.elapsed());
+}

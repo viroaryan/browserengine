@@ -19,6 +19,16 @@ pub struct CtxRef(pub u32);
 /// A native (Rust) function: `(vm, this, args, new_target)`.
 pub type NativeFn = fn(&mut Vm, Value, &[Value], Option<ObjRef>) -> Result<Value, Value>;
 
+/// A closure-capturing host function (`nirvana_js` DOM, timers, fetch, storage bindings).
+#[derive(Clone)]
+pub struct HostClosure(pub Rc<dyn Fn(&mut Vm, Value, &[Value], Option<ObjRef>) -> Result<Value, Value>>);
+
+impl std::fmt::Debug for HostClosure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostClosure(..)")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Slot {
     Data(Value),
@@ -336,6 +346,7 @@ pub enum ObjectKind {
         field_init: Option<ObjRef>,
     },
     Native { f: NativeFn, ctor: bool },
+    HostFn { f: HostClosure, ctor: bool },
     Bound { target: ObjRef, this: Value, args: Vec<Value> },
     Error,
     BooleanBox(bool),
@@ -450,6 +461,7 @@ impl Object {
         match &self.kind {
             ObjectKind::Closure { .. }
             | ObjectKind::Native { .. }
+            | ObjectKind::HostFn { .. }
             | ObjectKind::Bound { .. }
             | ObjectKind::PromiseResolver { .. }
             | ObjectKind::PromiseHelper(_)

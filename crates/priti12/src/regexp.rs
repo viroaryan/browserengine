@@ -177,9 +177,12 @@ impl CompiledRegExp {
             return None;
         }
 
+        let mut m = Matcher { units: &units, flags: self.flags, steps: 0 };
         for pos in start_idx..=units.len() {
+            if !m.tick() {
+                break;
+            }
             caps.fill(None);
-            let mut m = Matcher { units: &units, flags: self.flags, steps: 0 };
             if let Some(end_idx) = m.match_node(&self.root, pos, &mut caps, false) {
                 return Some(build_result(pos, end_idx, &caps, &idx_to_utf16));
             }

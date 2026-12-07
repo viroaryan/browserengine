@@ -103,3 +103,132 @@ fn boa_and_priti12_pass_identical_engine_seam_suite() {
     assert_eq!(priti.kind(), EngineKind::Priti12);
     run_parity_suite(&mut *priti);
 }
+
+#[test]
+fn priti12_executes_all_real_nirvana_browser_preludes() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let mut vm = priti12::Vm::new();
+    let g = vm.global;
+
+    // Minimal host bridges matching what nirvana_js installs before running the 3 preludes.
+    let pending_http: Rc<RefCell<Vec<(u32, String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let next_id = Rc::new(RefCell::new(1u32));
+    let ph = Rc::clone(&pending_http);
+    let nid = Rc::clone(&next_id);
+    vm.define_host_fn(g, "__nirvanaHttpStart", 5, move |vm, _this, args, _nt| {
+        let method = args.first().map(|v| vm.to_string(v)).transpose()?.map(|s| s.to_string()).unwrap_or_default();
+        let url = args.get(1).map(|v| vm.to_string(v)).transpose()?.map(|s| s.to_string()).unwrap_or_default();
+        let mut id_ref = nid.borrow_mut();
+        let id = *id_ref;
+        *id_ref += 1;
+        ph.borrow_mut().push((id, method, url));
+        Ok(priti12::Value::Number(id as f64))
+    });
+    vm.define_host_fn(g, "__nirvanaMeasureText", 2, |vm, _this, args, _nt| {
+        let s = args.first().map(|v| vm.to_string(v)).transpose()?.map(|s| s.len()).unwrap_or(0);
+        Ok(priti12::Value::Number((s as f64) * 8.0))
+    });
+    vm.define_host_fn(g, "__nirvanaTakeListeners", 3, |vm, _this, _args, _nt| {
+        Ok(vm.new_array(Vec::new()))
+    });
+    vm.define_host_fn(g, "__nirvanaAttrNames", 1, |vm, _this, _args, _nt| {
+        Ok(vm.new_array(Vec::new()))
+    });
+
+    // Minimal global window/document stubs required by dom_prelude.js
+    vm.eval(
+        r#"
+        globalThis.window = globalThis;
+        globalThis.self = globalThis;
+        globalThis.document = {
+            nodeType: 9,
+            nodeName: '#document',
+            createElement(tag) { return { nodeType: 1, tagName: String(tag).toUpperCase(), nodeName: String(tag).toUpperCase(), attributes: {} }; },
+            createTextNode(t) { return { nodeType: 3, nodeName: '#text', data: String(t) }; },
+        };
+        "#,
+    )
+    .expect("bootstrap globals");
+
+    // Execute ALL THREE real Nirvana browser preludes (2,030 lines of JS) inside priti12!
+    let dom_prelude = include_str!("../src/dom/dom_prelude.js");
+    let canvas_prelude = include_str!("../src/dom/canvas_prelude.js");
+    let net_prelude = include_str!("../src/net_prelude.js");
+
+    vm.eval(dom_prelude).expect("dom_prelude.js should execute cleanly on priti12");
+    vm.eval(canvas_prelude).expect("canvas_prelude.js should execute cleanly on priti12");
+    vm.eval(net_prelude).expect("net_prelude.js should execute cleanly on priti12");
+
+    // Exercise real Web APIs installed by the preludes on priti12:
+    // 1. EventTarget + CustomEvent
+    // 2. Canvas 2D recording + __nirvanaCanvasFlush()
+    // 3. Headers + fetch() async resolution via __nirvanaHttpDone
+    vm.eval(
+        r##"
+        // EventTarget
+        const bus = new EventTarget();
+        let evOut = "";
+        bus.addEventListener("ping", e => { evOut = e.type + ":" + e.detail; });
+        bus.dispatchEvent(new CustomEvent("ping", { detail: "priti12" }));
+
+        // Canvas 2D
+        const cvs = Object.create(HTMLCanvasElement.prototype);
+        const _attrs = {};
+        cvs.getAttribute = k => (_attrs[k] !== undefined ? _attrs[k] : null);
+        cvs.setAttribute = (k, v) => { _attrs[k] = String(v); };
+        cvs.width = 200;
+        cvs.height = 100;
+        const ctx = cvs.getContext("2d");
+        ctx.fillStyle = "#ff0000";
+        ctx.fillRect(10, 20, 50, 30);
+        ctx.beginPath();
+        ctx.arc(40, 40, 15, 0, Math.PI * 2);
+        ctx.stroke();
+        const flushed = __nirvanaCanvasFlush();
+
+        // Headers + fetch()
+        const h = new Headers({ "Content-Type": "application/json", "X-Test": "ok" });
+        globalThis.__fetchResult = "";
+        fetch("https://example.com/api", { method: "POST", headers: h, body: '{"a":1}' })
+            .then(r => r.json())
+            .then(data => { globalThis.__fetchResult = data.engine + ":" + data.ok; });
+
+        globalThis.__preludeCheck = [
+            evOut,
+            flushed.startsWith("#canvas nirvana-canvas:1 200 100"),
+            flushed.includes("\nF "),
+            h.get("content-type"),
+            typeof XMLHttpRequest === "function",
+            typeof Element === "function",
+            typeof HTMLElement === "function"
+        ].join("|");
+        "##,
+    )
+    .expect("prelude Web API usage failed on priti12");
+
+    // Verify fetch queued a real host HTTP request and settle it via __nirvanaHttpDone!
+    let reqs = pending_http.borrow().clone();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].1, "POST");
+    assert_eq!(reqs[0].2, "https://example.com/api");
+
+    vm.eval(
+        r#"
+        __nirvanaHttpDone(1, {
+            status: 200,
+            statusText: "OK",
+            url: "https://example.com/api",
+            headers: [["content-type", "application/json"]],
+            body: '{"engine":"priti12","ok":true}'
+        }, null);
+        "#,
+    )
+    .expect("settle fetch on priti12");
+
+    let check = vm.get(&priti12::Value::Object(g), "__preludeCheck").unwrap();
+    let fetch_res = vm.get(&priti12::Value::Object(g), "__fetchResult").unwrap();
+    assert_eq!(vm.display(&check), "ping:priti12|true|true|application/json|true|true|true");
+    assert_eq!(vm.display(&fetch_res), "priti12:true");
+}
