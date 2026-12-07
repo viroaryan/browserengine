@@ -68,14 +68,21 @@ pub fn install(vm: &mut Vm) {
     install_string(vm, realm);
     install_number(vm, realm);
     install_boolean(vm, realm);
+    install_regexp(vm, realm);
+    install_promise(vm, realm);
     install_errors(vm, realm);
     install_math(vm);
     install_json(vm);
     install_console(vm);
     install_globals(vm);
+    crate::collections::install(vm);
 
     let it = realm.iterator_proto;
     method(vm, it, "next", 0, iterator_next);
+    let gp = realm.generator_proto;
+    method(vm, gp, "next", 1, generator_next);
+    method(vm, gp, "return", 1, generator_return);
+    method(vm, gp, "throw", 1, generator_throw);
 }
 
 // ---------------------------------------------------------------------------
@@ -98,6 +105,7 @@ fn install_object(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, c, "defineProperty", 3, object_define_property);
     method(vm, c, "defineProperties", 2, object_define_properties);
     method(vm, c, "getOwnPropertyNames", 1, object_own_names);
+    method(vm, c, "getOwnPropertySymbols", 1, object_own_symbols);
     method(vm, c, "getOwnPropertyDescriptor", 2, object_own_descriptor);
     method(vm, c, "is", 2, object_is);
     method(vm, c, "fromEntries", 1, object_from_entries);
@@ -403,13 +411,26 @@ fn object_prop_is_enumerable(vm: &mut Vm, this: Value, args: &[Value], _nt: Opti
     Ok(Value::Bool(vm.get_own_property(o, &key).is_some_and(|p| p.enumerable)))
 }
 
+fn object_own_symbols(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object(&arg(args, 0))?;
+    let syms = vm.heap.get(o).props.sym_keys().into_iter().map(Value::Symbol).collect();
+    Ok(vm.new_array(syms))
+}
+
 fn object_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    if matches!(this, Value::Object(_)) {
+        let sym = vm.realm.sym_to_string_tag;
+        if let Ok(Value::String(custom)) = vm.get_sym(&this, sym) {
+            return Ok(Value::String(Rc::from(format!("[object {custom}]"))));
+        }
+    }
     let tag = match &this {
         Value::Undefined => "Undefined",
         Value::Null => "Null",
         Value::String(_) => "String",
         Value::Number(_) => "Number",
         Value::Bool(_) => "Boolean",
+        Value::Symbol(_) => "Symbol",
         Value::Object(o) => match &vm.heap.get(*o).kind {
             ObjectKind::Array(_) => "Array",
             ObjectKind::Closure { .. } | ObjectKind::Native { .. } | ObjectKind::Bound { .. } => "Function",
@@ -417,6 +438,16 @@ fn object_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRe
             ObjectKind::BooleanBox(_) => "Boolean",
             ObjectKind::NumberBox(_) => "Number",
             ObjectKind::StringBox(_) => "String",
+            ObjectKind::SymbolBox(_) => "Symbol",
+            ObjectKind::RegExp(_) => "RegExp",
+            ObjectKind::Date(_) => "Date",
+            ObjectKind::Map(_) => "Map",
+            ObjectKind::Set(_) => "Set",
+            ObjectKind::WeakMap(_) => "WeakMap",
+            ObjectKind::WeakSet(_) => "WeakSet",
+            ObjectKind::Promise(_) => "Promise",
+            ObjectKind::Generator(_) => "Generator",
+            ObjectKind::PromiseResolver { .. } | ObjectKind::PromiseHelper(_) => "Function",
             _ => "Object",
         },
         Value::Empty => "Undefined",
@@ -1150,6 +1181,9 @@ fn install_string(vm: &mut Vm, realm: crate::vm::Realm) {
         ("at", 1, string_at),
         ("replace", 2, string_replace),
         ("replaceAll", 2, string_replace_all),
+        ("match", 1, string_match),
+        ("matchAll", 1, string_match_all),
+        ("search", 1, string_search),
         ("localeCompare", 1, string_locale_compare),
         ("toString", 0, string_value_of),
         ("valueOf", 0, string_value_of),
@@ -1192,7 +1226,15 @@ fn find_units(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
 }
 
 fn string_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
-    let s = if args.is_empty() { Rc::from("") } else { vm.to_string(&args[0])? };
+    let s = if args.is_empty() {
+        Rc::from("")
+    } else if nt.is_none()
+        && let Value::Symbol(id) = args[0]
+    {
+        Rc::from(vm.symbol_to_string(id))
+    } else {
+        vm.to_string(&args[0])?
+    };
     match nt {
         None => Ok(Value::String(s)),
         Some(_) => {
@@ -1370,6 +1412,12 @@ fn string_split(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
     if sep.is_undefined() {
         return Ok(vm.new_array(vec![Value::String(s)]));
     }
+    if let Value::Object(ro) = sep
+        && let ObjectKind::RegExp(re) = &vm.heap.get(ro).kind
+    {
+        let re = Rc::clone(re);
+        return string_split_regexp(vm, &s, &re, limit);
+    }
     let sep = units(&vm.to_string(&sep)?);
     let u = units(&s);
     if sep.is_empty() {
@@ -1478,8 +1526,18 @@ fn expand_replacement(template: &str, matched: &str, before: &str, after: &str) 
 
 fn replace(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> R {
     let s = this_str(vm, &this)?;
-    let pattern = vm.to_string(&arg(args, 0))?;
+    let search = arg(args, 0);
     let replacement = arg(args, 1);
+    if let Value::Object(ro) = search
+        && let ObjectKind::RegExp(re) = &vm.heap.get(ro).kind
+    {
+        let re = Rc::clone(re);
+        if all && !re.flags.global {
+            return Err(vm.type_error("String.prototype.replaceAll called with a non-global RegExp argument"));
+        }
+        return string_replace_regexp(vm, &s, ro, &re, &replacement);
+    }
+    let pattern = vm.to_string(&search)?;
     let func = vm.is_callable(&replacement);
     let template = if func { Rc::from("") } else { vm.to_string(&replacement)? };
     let mut out = String::new();
@@ -1531,6 +1589,767 @@ fn string_replace(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>)
 
 fn string_replace_all(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     replace(vm, this, args, true)
+}
+
+fn expand_regexp_replacement(
+    template: &str,
+    u: &[u16],
+    m: &crate::regexp::MatchResult,
+    named: &[(Rc<str>, usize)],
+) -> String {
+    let matched = String::from_utf16_lossy(&u[m.start..m.end]);
+    let before = String::from_utf16_lossy(&u[..m.start]);
+    let after = String::from_utf16_lossy(&u[m.end..]);
+    let mut out = String::new();
+    let chars: Vec<char> = template.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '$' || i + 1 >= chars.len() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        match chars[i + 1] {
+            '$' => {
+                out.push('$');
+                i += 2;
+            }
+            '&' => {
+                out.push_str(&matched);
+                i += 2;
+            }
+            '`' => {
+                out.push_str(&before);
+                i += 2;
+            }
+            '\'' => {
+                out.push_str(&after);
+                i += 2;
+            }
+            '<' if !named.is_empty() => {
+                if let Some(close) = chars[i + 2..].iter().position(|&c| c == '>') {
+                    let gname: String = chars[i + 2..i + 2 + close].iter().collect();
+                    if let Some((_, gidx)) = named.iter().find(|(n, _)| &**n == gname)
+                        && let Some((a, b)) = m.captures.get(*gidx).copied().flatten()
+                    {
+                        out.push_str(&String::from_utf16_lossy(&u[a..b]));
+                    }
+                    i += close + 3;
+                } else {
+                    out.push('$');
+                    i += 1;
+                }
+            }
+            d if d.is_ascii_digit() => {
+                let d1 = (d as u8 - b'0') as usize;
+                let (mut num, mut used) = (d1, 2);
+                if i + 2 < chars.len() && chars[i + 2].is_ascii_digit() {
+                    let two = d1 * 10 + (chars[i + 2] as u8 - b'0') as usize;
+                    if two >= 1 && two <= m.captures.len() {
+                        num = two;
+                        used = 3;
+                    }
+                }
+                if num >= 1 && num <= m.captures.len() {
+                    if let Some((a, b)) = m.captures[num - 1] {
+                        out.push_str(&String::from_utf16_lossy(&u[a..b]));
+                    }
+                    i += used;
+                } else {
+                    out.push('$');
+                    i += 1;
+                }
+            }
+            _ => {
+                out.push('$');
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn string_replace_regexp(
+    vm: &mut Vm,
+    s: &Rc<str>,
+    ro: ObjRef,
+    re: &crate::regexp::CompiledRegExp,
+    replacement: &Value,
+) -> R {
+    let func = vm.is_callable(replacement);
+    let template = if func { Rc::from("") } else { vm.to_string(replacement)? };
+    let u = units(s);
+    let global = re.flags.global;
+    let mut matches = Vec::new();
+    if global {
+        vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+        let mut pos = 0usize;
+        while pos <= u.len() {
+            let Some(m) = re.exec(s, pos) else { break };
+            let next_pos = if m.end == m.start { re.advance_index(s, m.end) } else { m.end };
+            matches.push(m);
+            pos = next_pos;
+        }
+        vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+    } else if let Some(m) = regexp_exec_raw(vm, ro, re, s)? {
+        matches.push(m);
+    }
+
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    for m in &matches {
+        if m.start >= cursor {
+            out.push_str(&String::from_utf16_lossy(&u[cursor..m.start]));
+            if func {
+                let mut cb_args = Vec::with_capacity(m.captures.len() + 4);
+                cb_args.push(from_units(&u[m.start..m.end]));
+                for cap in &m.captures {
+                    cb_args.push(match cap {
+                        Some((a, b)) => from_units(&u[*a..*b]),
+                        None => Value::Undefined,
+                    });
+                }
+                cb_args.push(Value::Number(m.start as f64));
+                cb_args.push(Value::String(Rc::clone(s)));
+                if !re.named_groups.is_empty() {
+                    cb_args.push(build_groups_obj(vm, &u, m, &re.named_groups));
+                }
+                let r = vm.call(replacement, Value::Undefined, &cb_args)?;
+                out.push_str(&vm.to_string(&r)?);
+            } else {
+                out.push_str(&expand_regexp_replacement(&template, &u, m, &re.named_groups));
+            }
+            cursor = m.end;
+        }
+    }
+    if cursor <= u.len() {
+        out.push_str(&String::from_utf16_lossy(&u[cursor..]));
+    }
+    Ok(Value::String(Rc::from(out)))
+}
+
+fn string_split_regexp(vm: &mut Vm, s: &Rc<str>, re: &crate::regexp::CompiledRegExp, limit: usize) -> R {
+    let u = units(s);
+    if u.is_empty() {
+        if re.exec(s, 0).is_some() {
+            return Ok(vm.new_array(Vec::new()));
+        }
+        return Ok(vm.new_array(vec![Value::String(Rc::clone(s))]));
+    }
+    let mut out = Vec::new();
+    let mut p = 0usize;
+    let mut q = 0usize;
+    while q < u.len() {
+        let Some(m) = re.exec(s, q) else { break };
+        if m.end == p {
+            q = re.advance_index(s, q);
+            continue;
+        }
+        out.push(from_units(&u[p..m.start]));
+        if out.len() >= limit {
+            return Ok(vm.new_array(out));
+        }
+        for cap in &m.captures {
+            out.push(match cap {
+                Some((a, b)) => from_units(&u[*a..*b]),
+                None => Value::Undefined,
+            });
+            if out.len() >= limit {
+                return Ok(vm.new_array(out));
+            }
+        }
+        p = m.end;
+        q = if m.end == m.start { re.advance_index(s, m.end) } else { m.end };
+    }
+    out.push(from_units(&u[p..]));
+    Ok(vm.new_array(out))
+}
+
+fn to_regexp_obj(vm: &mut Vm, v: &Value, default_flags: &str) -> Result<(ObjRef, Rc<crate::regexp::CompiledRegExp>), Value> {
+    if let Value::Object(o) = v
+        && let ObjectKind::RegExp(re) = &vm.heap.get(*o).kind
+    {
+        return Ok((*o, Rc::clone(re)));
+    }
+    let pat = if v.is_undefined() { Rc::from("") } else { vm.to_string(v)? };
+    let o = vm.new_regexp(&pat, default_flags, None)?;
+    let ObjectKind::RegExp(re) = &vm.heap.get(o).kind else { unreachable!() };
+    Ok((o, Rc::clone(re)))
+}
+
+fn string_match(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let s = this_str(vm, &this)?;
+    let (ro, re) = to_regexp_obj(vm, &arg(args, 0), "")?;
+    if !re.flags.global {
+        return regexp_exec_on(vm, ro, &re, &s);
+    }
+    vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+    let u = units(&s);
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos <= u.len() {
+        let Some(m) = re.exec(&s, pos) else { break };
+        out.push(from_units(&u[m.start..m.end]));
+        pos = if m.end == m.start { re.advance_index(&s, m.end) } else { m.end };
+    }
+    vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+    if out.is_empty() {
+        Ok(Value::Null)
+    } else {
+        Ok(vm.new_array(out))
+    }
+}
+
+fn string_match_all(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let s = this_str(vm, &this)?;
+    let a0 = arg(args, 0);
+    let (_, re) = if let Value::Object(o) = a0
+        && let ObjectKind::RegExp(re) = &vm.heap.get(o).kind
+    {
+        if !re.flags.global {
+            return Err(vm.type_error("String.prototype.matchAll called with a non-global RegExp argument"));
+        }
+        (o, Rc::clone(re))
+    } else {
+        to_regexp_obj(vm, &a0, "g")?
+    };
+    let u = units(&s);
+    let mut results = Vec::new();
+    let mut pos = 0usize;
+    while pos <= u.len() {
+        let Some(m) = re.exec(&s, pos) else { break };
+        let next_pos = if m.end == m.start { re.advance_index(&s, m.end) } else { m.end };
+        results.push(build_match_array(vm, &s, &u, &m, &re.named_groups));
+        pos = next_pos;
+    }
+    let Value::Object(arr) = vm.new_array(results) else { unreachable!() };
+    let it = vm.heap.alloc(Object::new(
+        Some(vm.realm.iterator_proto),
+        ObjectKind::Iterator(IterState::Array { target: arr, index: 0 }),
+    ));
+    Ok(Value::Object(it))
+}
+
+fn string_search(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let s = this_str(vm, &this)?;
+    let (_, re) = to_regexp_obj(vm, &arg(args, 0), "")?;
+    let idx = re.exec(&s, 0).map(|m| m.start as f64).unwrap_or(-1.0);
+    Ok(Value::Number(idx))
+}
+
+// ---------------------------------------------------------------------------
+// RegExp
+
+fn define_getter(vm: &mut Vm, target: ObjRef, name: &str, f: NativeFn) {
+    let g = make_native(vm, &format!("get {name}"), 0, f, false);
+    vm.heap.get_mut(target).props.insert(
+        Rc::from(name),
+        Property { slot: Slot::Accessor { get: Some(g), set: None }, enumerable: false, writable: true, configurable: true },
+    );
+}
+
+fn install_regexp(vm: &mut Vm, realm: crate::vm::Realm) {
+    let p = realm.regexp_proto;
+    constructor(vm, "RegExp", 2, regexp_ctor, p);
+    method(vm, p, "exec", 1, regexp_exec);
+    method(vm, p, "test", 1, regexp_test);
+    method(vm, p, "toString", 0, regexp_to_string);
+    define_getter(vm, p, "source", regexp_get_source);
+    define_getter(vm, p, "flags", regexp_get_flags);
+    define_getter(vm, p, "global", regexp_get_global);
+    define_getter(vm, p, "ignoreCase", regexp_get_ignore_case);
+    define_getter(vm, p, "multiline", regexp_get_multiline);
+    define_getter(vm, p, "dotAll", regexp_get_dot_all);
+    define_getter(vm, p, "unicode", regexp_get_unicode);
+    define_getter(vm, p, "sticky", regexp_get_sticky);
+    define_getter(vm, p, "hasIndices", regexp_get_has_indices);
+    define_getter(vm, p, "unicodeSets", regexp_get_unicode_sets);
+}
+
+fn regexp_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+    let pat_arg = arg(args, 0);
+    let flags_arg = arg(args, 1);
+    if nt.is_none()
+        && flags_arg.is_undefined()
+        && let Value::Object(o) = pat_arg
+        && matches!(vm.heap.get(o).kind, ObjectKind::RegExp(_))
+    {
+        return Ok(Value::Object(o));
+    }
+    let (pattern, flags) = if let Value::Object(o) = pat_arg
+        && let ObjectKind::RegExp(re) = &vm.heap.get(o).kind
+    {
+        let src = re.source.to_string();
+        let fl = if flags_arg.is_undefined() {
+            re.flags.to_canonical_string()
+        } else {
+            vm.to_string(&flags_arg)?.to_string()
+        };
+        (src, fl)
+    } else {
+        let src = if pat_arg.is_undefined() { String::new() } else { vm.to_string(&pat_arg)?.to_string() };
+        let fl = if flags_arg.is_undefined() { String::new() } else { vm.to_string(&flags_arg)?.to_string() };
+        (src, fl)
+    };
+    let proto = proto_from(vm, nt, vm.realm.regexp_proto)?;
+    let obj = vm.new_regexp(&pattern, &flags, Some(proto))?;
+    Ok(Value::Object(obj))
+}
+
+fn this_regexp(vm: &mut Vm, this: &Value) -> Result<(ObjRef, Rc<crate::regexp::CompiledRegExp>), Value> {
+    if let Value::Object(o) = this
+        && let ObjectKind::RegExp(re) = &vm.heap.get(*o).kind
+    {
+        return Ok((*o, Rc::clone(re)));
+    }
+    Err(vm.type_error("Method RegExp.prototype called on incompatible receiver"))
+}
+
+fn regexp_exec_raw(
+    vm: &mut Vm,
+    ro: ObjRef,
+    re: &crate::regexp::CompiledRegExp,
+    s: &str,
+) -> Result<Option<crate::regexp::MatchResult>, Value> {
+    let stateful = re.flags.global || re.flags.sticky;
+    let last_index = if stateful {
+        let li_val = vm.get(&Value::Object(ro), "lastIndex")?;
+        let n = to_integer_or_infinity(vm.to_number(&li_val)?);
+        if n < 0.0 { 0usize } else { n.min(u32::MAX as f64) as usize }
+    } else {
+        0
+    };
+    let len16 = utf16_len(s);
+    if stateful && last_index > len16 {
+        vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+        return Ok(None);
+    }
+    match re.exec(s, last_index) {
+        Some(m) => {
+            if stateful {
+                vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(m.end as f64), false)?;
+            }
+            Ok(Some(m))
+        }
+        None => {
+            if stateful {
+                vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn build_groups_obj(vm: &mut Vm, u: &[u16], m: &crate::regexp::MatchResult, named: &[(Rc<str>, usize)]) -> Value {
+    let g = vm.heap.alloc(Object::new(None, ObjectKind::Ordinary));
+    for (name, idx) in named {
+        let val = match m.captures.get(*idx).copied().flatten() {
+            Some((a, b)) => from_units(&u[a..b]),
+            None => Value::Undefined,
+        };
+        vm.define(g, Rc::clone(name), val);
+    }
+    Value::Object(g)
+}
+
+fn build_match_array(
+    vm: &mut Vm,
+    s: &Rc<str>,
+    u: &[u16],
+    m: &crate::regexp::MatchResult,
+    named: &[(Rc<str>, usize)],
+) -> Value {
+    let mut items = Vec::with_capacity(1 + m.captures.len());
+    items.push(from_units(&u[m.start..m.end]));
+    for cap in &m.captures {
+        items.push(match cap {
+            Some((a, b)) => from_units(&u[*a..*b]),
+            None => Value::Undefined,
+        });
+    }
+    let arr = vm.new_array(items);
+    if let Value::Object(ao) = arr {
+        vm.define(ao, Rc::from("index"), Value::Number(m.start as f64));
+        vm.define(ao, Rc::from("input"), Value::String(Rc::clone(s)));
+        let groups = if named.is_empty() {
+            Value::Undefined
+        } else {
+            build_groups_obj(vm, u, m, named)
+        };
+        vm.define(ao, Rc::from("groups"), groups);
+    }
+    arr
+}
+
+fn regexp_exec_on(vm: &mut Vm, ro: ObjRef, re: &crate::regexp::CompiledRegExp, s: &Rc<str>) -> R {
+    let Some(m) = regexp_exec_raw(vm, ro, re, s)? else {
+        return Ok(Value::Null);
+    };
+    let u = units(s);
+    Ok(build_match_array(vm, s, &u, &m, &re.named_groups))
+}
+
+fn regexp_exec(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let (ro, re) = this_regexp(vm, &this)?;
+    let s = vm.to_string(&arg(args, 0))?;
+    regexp_exec_on(vm, ro, &re, &s)
+}
+
+fn regexp_test(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let (ro, re) = this_regexp(vm, &this)?;
+    let s = vm.to_string(&arg(args, 0))?;
+    Ok(Value::Bool(regexp_exec_raw(vm, ro, &re, &s)?.is_some()))
+}
+
+fn regexp_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    let src = vm.get(&this, "source")?;
+    let fl = vm.get(&this, "flags")?;
+    let s = vm.to_string(&src)?;
+    let f = vm.to_string(&fl)?;
+    Ok(Value::String(Rc::from(format!("/{s}/{f}"))))
+}
+
+fn regexp_get_source(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    if let Value::Object(o) = this
+        && let ObjectKind::RegExp(re) = &vm.heap.get(o).kind
+    {
+        return Ok(Value::String(Rc::clone(&re.source)));
+    }
+    Ok(Value::str("(?:)"))
+}
+
+fn regexp_get_flags(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    let (_, re) = this_regexp(vm, &this)?;
+    Ok(Value::String(Rc::from(re.flags.to_canonical_string())))
+}
+
+fn regexp_get_global(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.global))
+}
+fn regexp_get_ignore_case(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.ignore_case))
+}
+fn regexp_get_multiline(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.multiline))
+}
+fn regexp_get_dot_all(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.dot_all))
+}
+fn regexp_get_unicode(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.unicode))
+}
+fn regexp_get_sticky(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.sticky))
+}
+fn regexp_get_has_indices(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.has_indices))
+}
+fn regexp_get_unicode_sets(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.unicode_sets))
+}
+
+// ---------------------------------------------------------------------------
+// Promise, queueMicrotask, and Generator.prototype
+
+fn install_promise(vm: &mut Vm, realm: crate::vm::Realm) {
+    let p = realm.promise_proto;
+    let c = constructor(vm, "Promise", 1, promise_ctor, p);
+    method(vm, p, "then", 2, promise_proto_then);
+    method(vm, p, "catch", 1, promise_proto_catch);
+    method(vm, p, "finally", 1, promise_proto_finally);
+    method(vm, c, "resolve", 1, promise_static_resolve);
+    method(vm, c, "reject", 1, promise_static_reject);
+    method(vm, c, "all", 1, promise_static_all);
+    method(vm, c, "allSettled", 1, promise_static_all_settled);
+    method(vm, c, "race", 1, promise_static_race);
+    method(vm, c, "any", 1, promise_static_any);
+    method(vm, c, "withResolvers", 0, promise_static_with_resolvers);
+    let g = vm.global;
+    method(vm, g, "queueMicrotask", 1, global_queue_microtask);
+}
+
+fn global_queue_microtask(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let f = arg(args, 0);
+    if !vm.is_callable(&f) {
+        return Err(vm.type_error("queueMicrotask argument is not a function"));
+    }
+    vm.jobs.push_back(crate::vm::Job::Callback { func: f, this: Value::Undefined, args: Vec::new() });
+    Ok(Value::Undefined)
+}
+
+fn promise_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+    if nt.is_none() {
+        return Err(vm.type_error("Promise constructor cannot be invoked without 'new'"));
+    }
+    let executor = arg(args, 0);
+    if !vm.is_callable(&executor) {
+        return Err(vm.type_error("Promise resolver is not a function"));
+    }
+    let proto = proto_from(vm, nt, vm.realm.promise_proto)?;
+    let p = vm.new_promise(Some(proto));
+    let (res, rej) = vm.make_promise_resolvers(p);
+    if let Err(e) = vm.call(&executor, Value::Undefined, &[res, rej]) {
+        vm.reject_promise(p, e);
+    }
+    Ok(Value::Object(p))
+}
+
+fn this_promise(vm: &mut Vm, this: &Value) -> Result<ObjRef, Value> {
+    if let Value::Object(o) = this
+        && matches!(vm.heap.get(*o).kind, ObjectKind::Promise(_))
+    {
+        return Ok(*o);
+    }
+    Err(vm.type_error("Method Promise.prototype called on incompatible receiver"))
+}
+
+fn promise_proto_then(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let p = this_promise(vm, &this)?;
+    let f1 = arg(args, 0);
+    let f2 = arg(args, 1);
+    let on_ful = vm.is_callable(&f1).then_some(f1);
+    let on_rej = vm.is_callable(&f2).then_some(f2);
+    let next = vm.promise_then(p, on_ful, on_rej);
+    Ok(Value::Object(next))
+}
+
+fn promise_proto_catch(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let then = vm.get(&this, "then")?;
+    vm.call(&then, this, &[Value::Undefined, arg(args, 0)])
+}
+
+fn promise_proto_finally(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let p = this_promise(vm, &this)?;
+    let cb = arg(args, 0);
+    if !vm.is_callable(&cb) {
+        let next = vm.promise_then(p, None, None);
+        return Ok(Value::Object(next));
+    }
+    let f_ful = vm.heap.alloc(Object::new(
+        Some(vm.realm.function_proto),
+        ObjectKind::PromiseHelper(PromiseHelperKind::Finally { on_finally: cb.clone(), is_reject: false }),
+    ));
+    let f_rej = vm.heap.alloc(Object::new(
+        Some(vm.realm.function_proto),
+        ObjectKind::PromiseHelper(PromiseHelperKind::Finally { on_finally: cb, is_reject: true }),
+    ));
+    let next = vm.promise_then(p, Some(Value::Object(f_ful)), Some(Value::Object(f_rej)));
+    Ok(Value::Object(next))
+}
+
+fn promise_static_resolve(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let p = vm.promise_resolve_value(arg(args, 0))?;
+    Ok(Value::Object(p))
+}
+
+fn promise_static_reject(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let p = vm.new_promise(None);
+    vm.reject_promise(p, arg(args, 0));
+    Ok(Value::Object(p))
+}
+
+fn promise_static_with_resolvers(vm: &mut Vm, _this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    let p = vm.new_promise(None);
+    let (resolve, reject) = vm.make_promise_resolvers(p);
+    let obj = new_plain(vm);
+    vm.define(obj, Rc::from("promise"), Value::Object(p));
+    vm.define(obj, Rc::from("resolve"), resolve);
+    vm.define(obj, Rc::from("reject"), reject);
+    Ok(Value::Object(obj))
+}
+
+fn promise_static_all(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let out_p = vm.new_promise(None);
+    let items = match vm.iterate_to_vec(&arg(args, 0)) {
+        Ok(v) => v,
+        Err(e) => {
+            vm.reject_promise(out_p, e);
+            return Ok(Value::Object(out_p));
+        }
+    };
+    if items.is_empty() {
+        let arr = vm.new_array(Vec::new());
+        vm.resolve_promise(out_p, arr)?;
+        return Ok(Value::Object(out_p));
+    }
+    let Value::Object(results) = vm.new_array(vec![Value::Undefined; items.len()]) else { unreachable!() };
+    let remaining = Rc::new(Cell::new(items.len()));
+    let settled = Rc::new(Cell::new(false));
+    let rej_fn = vm.heap.alloc(Object::new(
+        Some(vm.realm.function_proto),
+        ObjectKind::PromiseResolver { promise: out_p, reject: true, settled: Rc::clone(&settled) },
+    ));
+    for (idx, item) in items.into_iter().enumerate() {
+        let p = vm.promise_resolve_value(item)?;
+        let on_ful = vm.heap.alloc(Object::new(
+            Some(vm.realm.function_proto),
+            ObjectKind::PromiseHelper(PromiseHelperKind::AllElement {
+                index: idx,
+                results,
+                remaining: Rc::clone(&remaining),
+                promise: out_p,
+                settled: Rc::clone(&settled),
+            }),
+        ));
+        vm.attach_promise_reaction(
+            p,
+            PromiseReaction {
+                on_fulfilled: Some(Value::Object(on_ful)),
+                on_rejected: Some(Value::Object(rej_fn)),
+                next: None,
+                async_resume: None,
+            },
+        );
+    }
+    Ok(Value::Object(out_p))
+}
+
+fn promise_static_all_settled(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let out_p = vm.new_promise(None);
+    let items = match vm.iterate_to_vec(&arg(args, 0)) {
+        Ok(v) => v,
+        Err(e) => {
+            vm.reject_promise(out_p, e);
+            return Ok(Value::Object(out_p));
+        }
+    };
+    if items.is_empty() {
+        let arr = vm.new_array(Vec::new());
+        vm.resolve_promise(out_p, arr)?;
+        return Ok(Value::Object(out_p));
+    }
+    let Value::Object(results) = vm.new_array(vec![Value::Undefined; items.len()]) else { unreachable!() };
+    let remaining = Rc::new(Cell::new(items.len()));
+    for (idx, item) in items.into_iter().enumerate() {
+        let p = vm.promise_resolve_value(item)?;
+        let on_ful = vm.heap.alloc(Object::new(
+            Some(vm.realm.function_proto),
+            ObjectKind::PromiseHelper(PromiseHelperKind::AllSettledElement {
+                index: idx,
+                results,
+                remaining: Rc::clone(&remaining),
+                promise: out_p,
+                is_reject: false,
+            }),
+        ));
+        let on_rej = vm.heap.alloc(Object::new(
+            Some(vm.realm.function_proto),
+            ObjectKind::PromiseHelper(PromiseHelperKind::AllSettledElement {
+                index: idx,
+                results,
+                remaining: Rc::clone(&remaining),
+                promise: out_p,
+                is_reject: true,
+            }),
+        ));
+        vm.attach_promise_reaction(
+            p,
+            PromiseReaction {
+                on_fulfilled: Some(Value::Object(on_ful)),
+                on_rejected: Some(Value::Object(on_rej)),
+                next: None,
+                async_resume: None,
+            },
+        );
+    }
+    Ok(Value::Object(out_p))
+}
+
+fn promise_static_race(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let out_p = vm.new_promise(None);
+    let items = match vm.iterate_to_vec(&arg(args, 0)) {
+        Ok(v) => v,
+        Err(e) => {
+            vm.reject_promise(out_p, e);
+            return Ok(Value::Object(out_p));
+        }
+    };
+    let (res, rej) = vm.make_promise_resolvers(out_p);
+    for item in items {
+        let p = vm.promise_resolve_value(item)?;
+        vm.attach_promise_reaction(
+            p,
+            PromiseReaction {
+                on_fulfilled: Some(res.clone()),
+                on_rejected: Some(rej.clone()),
+                next: None,
+                async_resume: None,
+            },
+        );
+    }
+    Ok(Value::Object(out_p))
+}
+
+fn promise_static_any(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let out_p = vm.new_promise(None);
+    let items = match vm.iterate_to_vec(&arg(args, 0)) {
+        Ok(v) => v,
+        Err(e) => {
+            vm.reject_promise(out_p, e);
+            return Ok(Value::Object(out_p));
+        }
+    };
+    if items.is_empty() {
+        let errs = vm.new_array(Vec::new());
+        let err = vm.make_error(vm.realm.error_proto, "All promises were rejected");
+        if let Value::Object(eo) = err {
+            vm.define_hidden(eo, "name", Value::str("AggregateError"));
+            vm.define(eo, Rc::from("errors"), errs);
+        }
+        vm.reject_promise(out_p, err);
+        return Ok(Value::Object(out_p));
+    }
+    let Value::Object(errors) = vm.new_array(vec![Value::Undefined; items.len()]) else { unreachable!() };
+    let remaining = Rc::new(Cell::new(items.len()));
+    let settled = Rc::new(Cell::new(false));
+    let res_fn = vm.heap.alloc(Object::new(
+        Some(vm.realm.function_proto),
+        ObjectKind::PromiseResolver { promise: out_p, reject: false, settled: Rc::clone(&settled) },
+    ));
+    for (idx, item) in items.into_iter().enumerate() {
+        let p = vm.promise_resolve_value(item)?;
+        let on_rej = vm.heap.alloc(Object::new(
+            Some(vm.realm.function_proto),
+            ObjectKind::PromiseHelper(PromiseHelperKind::AnyReject {
+                index: idx,
+                errors,
+                remaining: Rc::clone(&remaining),
+                promise: out_p,
+                settled: Rc::clone(&settled),
+            }),
+        ));
+        vm.attach_promise_reaction(
+            p,
+            PromiseReaction {
+                on_fulfilled: Some(Value::Object(res_fn)),
+                on_rejected: Some(Value::Object(on_rej)),
+                next: None,
+                async_resume: None,
+            },
+        );
+    }
+    Ok(Value::Object(out_p))
+}
+
+fn generator_next(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let Some(g) = this.as_object() else {
+        return Err(vm.type_error("Generator.prototype.next called on non-object"));
+    };
+    vm.resume_generator(g, crate::vm::GenResume::Next, arg(args, 0))
+}
+
+fn generator_return(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let Some(g) = this.as_object() else {
+        return Err(vm.type_error("Generator.prototype.return called on non-object"));
+    };
+    vm.resume_generator(g, crate::vm::GenResume::Return, arg(args, 0))
+}
+
+fn generator_throw(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let Some(g) = this.as_object() else {
+        return Err(vm.type_error("Generator.prototype.throw called on non-object"));
+    };
+    vm.resume_generator(g, crate::vm::GenResume::Throw, arg(args, 0))
 }
 
 fn string_locale_compare(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {

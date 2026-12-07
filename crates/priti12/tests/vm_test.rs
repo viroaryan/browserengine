@@ -347,3 +347,414 @@ fn a_real_program() {
     ";
     assert_eq!(out(src), "15 41,43,47\nthe:3\n23416728348467684");
 }
+
+#[test]
+fn classes_basics_and_accessors() {
+    let src = "
+        const key = 'dyn';
+        class Point {
+            constructor(x, y) { this.x = x; this.y = y; }
+            get sum() { return this.x + this.y; }
+            set scale(k) { this.x *= k; this.y *= k; }
+            [key]() { return this.x * 10 + this.y; }
+            static origin() { return new Point(0, 0); }
+        }
+        const p = new Point(2, 3);
+        p.scale = 2;
+        console.log(p.sum, p.dyn(), p instanceof Point, Point.name);
+        console.log(Point.origin().sum, Object.keys(Point.prototype).length);
+        const Named = class Inner { static who() { return Inner.name; } };
+        console.log(Named.who(), typeof Inner);
+    ";
+    assert_eq!(out(src), "10 46 true Point\n0 0\nInner undefined");
+    assert!(err("class A {} A();").starts_with("TypeError"));
+    assert!(err("new A(); class A {}").starts_with("ReferenceError"));
+}
+
+#[test]
+fn classes_inheritance_super_and_new_target() {
+    let src = "
+        class Animal {
+            constructor(name) {
+                this.name = name;
+                this.ctor = new.target.name;
+            }
+            speak() { return this.name + ' makes a noise'; }
+            get label() { return '[' + this.name + ']'; }
+            static kind() { return 'animal'; }
+        }
+        class Dog extends Animal {
+            constructor(name, breed) {
+                super(name);
+                this.breed = breed;
+            }
+            speak() { return super.speak() + ' -> woof (' + super.label + ')'; }
+            static kind() { return super.kind() + ':dog'; }
+        }
+        class Puppy extends Dog {}
+        const d = new Dog('Rex', 'Lab');
+        const pup = new Puppy('Max', 'Pug');
+        console.log(d.speak());
+        console.log(d.ctor, pup.ctor, pup.breed, pup instanceof Animal, pup instanceof Dog);
+        console.log(Dog.kind(), Puppy.kind());
+        function fn() { return new.target ? new.target.name : 'call'; }
+        console.log(fn(), new fn().constructor.name);
+    ";
+    assert_eq!(
+        out(src),
+        "Rex makes a noise -> woof ([Rex])\nDog Puppy Pug true true\nanimal:dog animal:dog\ncall fn"
+    );
+    // Derived constructor `this` TDZ, double `super()`, and primitive return errors.
+    assert!(err("class A {} class B extends A { constructor() { this.x = 1; super(); } } new B();").starts_with("ReferenceError"));
+    assert!(err("class A {} class B extends A { constructor() { super(); super(); } } new B();").starts_with("ReferenceError"));
+    assert!(err("class A {} class B extends A { constructor() {} } new B();").starts_with("ReferenceError"));
+    assert!(err("class A {} class B extends A { constructor() { return 42; } } new B();").starts_with("TypeError"));
+    // Returning an explicit object from derived constructor without `super()` is allowed.
+    assert_eq!(val("class A {} class B extends A { constructor() { return { ok: 7 }; } } new B().ok"), "7");
+}
+
+#[test]
+fn classes_fields_and_static_blocks() {
+    let src = "
+        const log = [];
+        let keyRuns = 0;
+        function makeKey() { keyRuns++; return 'k' + keyRuns; }
+        class Base {
+            baseField = 10;
+            [makeKey()] = 99;
+            static s1 = (log.push('s1'), 1);
+            static { log.push('blk1:' + this.s1); this.s2 = this.s1 + 2; }
+            static s3 = (log.push('s3:' + this.s2), this.s2 + 3);
+        }
+        class Sub extends Base {
+            subField = this.baseField + 5;
+            constructor() {
+                super();
+                log.push('ctor:' + this.subField);
+            }
+        }
+        const a = new Sub();
+        const b = new Sub();
+        console.log(a.k1, b.k1, keyRuns, a.subField);
+        console.log(Base.s1, Base.s2, Base.s3, Sub.s3);
+        console.log(log.join(','));
+    ";
+    assert_eq!(out(src), "99 99 1 15\n1 3 6 6\ns1,blk1:1,s3:3,ctor:15,ctor:15");
+}
+
+#[test]
+fn classes_private_members_and_brands() {
+    let src = "
+        class Counter {
+            #count = 0;
+            static #instances = 0;
+            constructor(start) {
+                this.#count = start;
+                Counter.#incInstances();
+            }
+            #bump(n) { this.#count += n; return this.#count; }
+            get #doubled() { return this.#count * 2; }
+            set #doubled(v) { this.#count = v / 2; }
+            inc() { this.#count++; return this.#bump(1); }
+            setDouble(v) { this.#doubled = v; return this.#doubled; }
+            static #incInstances() { Counter.#instances++; }
+            static total() { return Counter.#instances; }
+            static isCounter(o) { return #count in o; }
+        }
+        const c1 = new Counter(10);
+        const c2 = new Counter(1);
+        console.log(c1.inc(), c1.setDouble(40), Counter.total());
+        console.log(Counter.isCounter(c1), Counter.isCounter({}), Object.keys(c1).length);
+        // Brand isolation across two evaluations of the same class expression.
+        function makeBox() { return class { #v = 5; read(o) { return o.#v; } }; }
+        const B1 = makeBox(), B2 = makeBox();
+        const x1 = new B1(), x2 = new B2();
+        let caught = '';
+        try { x1.read(x2); } catch (e) { caught = e.name; }
+        console.log(x1.read(x1), caught);
+    ";
+    assert_eq!(out(src), "12 40 2\ntrue false 0\n5 TypeError");
+}
+
+#[test]
+fn regexp_matching_and_string_methods() {
+    let src = r#"
+        // Basic test, exec, flags, lastIndex, sticky, case-insensitive, multiline, dotAll
+        const r = /(\w+)=(\d+)/g;
+        const pairs = [];
+        let m;
+        while ((m = r.exec('a=1 b=22 c=333')) !== null) {
+            pairs.push(m[1] + ':' + m[2] + '@' + m.index);
+        }
+        console.log(pairs.join(' '), r.lastIndex);
+        console.log(/hello/i.test('HeLLo'), /^bar/m.test('foo\nbar'), /a.b/.test('a\nb'), /a.b/s.test('a\nb'));
+
+        // Lazy quantifiers, backreferences, named groups, lookahead & lookbehind
+        console.log('<b>x</b><b>y</b>'.match(/<b>.*?<\/b>/g).join('|'));
+        const nm = '2026-12-07'.match(/(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2})/);
+        console.log(nm.groups.y, nm.groups.m, nm.groups.d);
+        console.log(/(a+)\1/.test('aaaa'), /(?<w>\w+)-\k<w>/.test('hi-hi'), /(?<w>\w+)-\k<w>/.test('hi-yo'));
+        console.log('foo1 bar2 foo3'.match(/foo(?=\d)/g).length, 'a1 b2'.match(/(?<=[a-z])\d/g).join(','));
+        console.log('foo1 bar2'.match(/(?<!foo)\d/g).join(','));
+
+        // Sticky flag
+        const sy = /\d+/y;
+        sy.lastIndex = 2;
+        console.log(sy.exec('ab12cd')[0], sy.lastIndex, sy.exec('ab12cd'));
+
+        // String.prototype.replace / replaceAll / split / search / matchAll
+        console.log('John Smith'.replace(/(\w+)\s(\w+)/, '$2, $1'));
+        console.log('2026-12'.replace(/(?<y>\d+)-(?<m>\d+)/, '$<m>/$<y>'));
+        console.log('a1b22c333'.replace(/\d+/g, (m, off) => '[' + m + '@' + off + ']'));
+        console.log('a1b2c'.split(/(\d)/).join('|'));
+        console.log('hello world'.search(/wor/));
+        const all = [...'x1 y2'.matchAll(/([a-z])(\d)/g)].map(x => x[1] + x[2]);
+        console.log(all.join(','), Object.prototype.toString.call(/a/), new RegExp('ab', 'gi').toString());
+    "#;
+    assert_eq!(
+        out(src),
+        "a:1@0 b:22@4 c:333@9 0\ntrue true false true\n<b>x</b>|<b>y</b>\n2026 12 07\ntrue true false\n2 1,2\n2\n12 4 null\nSmith, John\n12/2026\na[1@1]b[22@3]c[333@6]\na|1|b|2|c\n6\nx1,y2 [object RegExp] /ab/gi"
+    );
+    assert!(err("new RegExp('[unterminated')").starts_with("SyntaxError"));
+    assert!(err("new RegExp('a', 'gg')").starts_with("SyntaxError"));
+    assert!(err("'abc'.replaceAll(/a/, 'x')").starts_with("TypeError"));
+    assert!(err("'abc'.matchAll(/a/)").starts_with("TypeError"));
+}
+
+#[test]
+fn promises_and_microtask_ordering() {
+    let src = "
+        const log = [];
+        log.push('sync1');
+        const chain = Promise.resolve(10)
+            .then(v => { log.push('t1:' + v); return v * 2; })
+            .then(v => { log.push('t2:' + v); throw 'boom'; })
+            .catch(e => { log.push('catch:' + e); return 99; })
+            .finally(() => { log.push('fin'); })
+            .then(v => log.push('end:' + v));
+        queueMicrotask(() => log.push('micro'));
+        log.push('sync2');
+        const pAll = Promise.all([Promise.resolve(1), 2, new Promise(r => r(3))])
+            .then(a => log.push('all:' + a.join(',')));
+        const pSet = Promise.allSettled([Promise.resolve('ok'), Promise.reject('no')])
+            .then(a => log.push('settled:' + a.map(x => x.status + '=' + (x.value ?? x.reason)).join('|')));
+        const pRace = Promise.race([Promise.resolve('fast'), new Promise(() => {})])
+            .then(v => log.push('race:' + v));
+        const pAny = Promise.any([Promise.reject('e1'), Promise.resolve('win'), Promise.reject('e2')])
+            .then(v => log.push('any:' + v));
+        const pAnyE = Promise.any([Promise.reject('a'), Promise.reject('b')])
+            .catch(e => log.push('anyErr:' + e.name + ':' + e.errors.join(',')));
+        const { promise, resolve } = Promise.withResolvers();
+        const pWr = promise.then(v => log.push('wr:' + v));
+        resolve('yes');
+        Promise.all([chain, pAll, pSet, pRace, pAny, pAnyE, pWr]).then(() => console.log(log.join(';')));
+    ";
+    let res = out(src);
+    assert!(res.starts_with("sync1;sync2;t1:10;micro;"), "{res}");
+    assert!(res.contains("t2:20;"), "{res}");
+    assert!(res.contains("catch:boom;"), "{res}");
+    assert!(res.contains("fin;"), "{res}");
+    assert!(res.contains("end:99"), "{res}");
+    assert!(res.contains("all:1,2,3"), "{res}");
+    assert!(res.contains("settled:fulfilled=ok|rejected=no"), "{res}");
+    assert!(res.contains("race:fast"), "{res}");
+    assert!(res.contains("any:win"), "{res}");
+    assert!(res.contains("anyErr:AggregateError:a,b"), "{res}");
+    assert!(res.contains("wr:yes"), "{res}");
+}
+
+#[test]
+fn generators_yield_and_delegation() {
+    let src = "
+        function* range(n) {
+            for (let i = 0; i < n; i++) yield i * i;
+        }
+        console.log([...range(5)].join(','));
+
+        // Two-way communication via .next(val)
+        function* accum() {
+            let total = 0;
+            while (true) {
+                const add = yield total;
+                if (add === null) return total;
+                total += add;
+            }
+        }
+        const g = accum();
+        console.log(g.next().value, g.next(10).value, g.next(5).value, g.next(null).value, g.next().done);
+
+        // yield* delegation with return value and .next forwarding
+        function* inner() {
+            const x = yield 'a';
+            yield 'b:' + x;
+            return 42;
+        }
+        function* outer() {
+            const r = yield* inner();
+            yield 'ret:' + r;
+            yield* [1, 2];
+        }
+        const o = outer();
+        console.log(o.next().value, o.next('hi').value, o.next().value, o.next().value, o.next().value, o.next().done);
+
+        // generator.throw caught inside try/catch, and generator.return
+        function* catcher() {
+            try {
+                yield 1;
+                yield 2;
+            } catch (e) {
+                yield 'caught:' + e;
+            }
+        }
+        const c = catcher();
+        console.log(c.next().value, c.throw('oops').value, c.next().done);
+        const r2 = range(10);
+        console.log(r2.next().value, r2.return(99).value, r2.next().done);
+    ";
+    assert_eq!(
+        out(src),
+        "0,1,4,9,16\n0 10 15 15 true\na b:hi ret:42 1 2 true\n1 caught:oops true\n0 99 true"
+    );
+    assert!(err("function* g() {} new g();").starts_with("TypeError"));
+}
+
+#[test]
+fn async_await_and_error_handling() {
+    let src = "
+        const trace = [];
+        async function doubleLater(x) {
+            trace.push('enter:' + x);
+            const v = await Promise.resolve(x);
+            const plain = await 1;
+            return v * 2 + plain - 1;
+        }
+        async function failing() {
+            await Promise.resolve();
+            throw new Error('bad');
+        }
+        class Service {
+            async compute(n) {
+                const a = await doubleLater(n);
+                let recovered = '';
+                try {
+                    await failing();
+                } catch (e) {
+                    recovered = e.message;
+                } finally {
+                    trace.push('finally');
+                }
+                return a + ':' + recovered;
+            }
+        }
+        const svc = new Service();
+        const p = svc.compute(21);
+        trace.push('after-call');
+        p.then(res => console.log(res + ' | ' + trace.join(',')));
+    ";
+    assert_eq!(out(src), "42:bad | enter:21,after-call,finally");
+    assert!(err("async function f() {} new f();").starts_with("TypeError"));
+}
+
+#[test]
+fn symbols_well_known_hooks_and_tagged_templates() {
+    let src = r#"
+        const s1 = Symbol('a'), s2 = Symbol('a');
+        console.log(typeof s1, s1 === s2, s1.description, String(s1), Symbol.for('k') === Symbol.for('k'), Symbol.keyFor(Symbol.for('k')), Symbol.keyFor(s1));
+
+        // Symbol-keyed properties, `in`, `delete`, Object.getOwnPropertySymbols
+        const obj = { [s1]: 10, a: 1 };
+        obj[s2] = 20;
+        console.log(obj[s1], obj[s2], s1 in obj, Object.keys(obj).length, Object.getOwnPropertySymbols(obj).length);
+        delete obj[s2];
+        console.log(s2 in obj);
+
+        // Custom [Symbol.iterator]
+        const range = {
+            from: 1, to: 4,
+            [Symbol.iterator]() {
+                let cur = this.from, end = this.to;
+                return { next() { return cur <= end ? { value: cur++, done: false } : { value: undefined, done: true }; } };
+            }
+        };
+        console.log([...range].join(','));
+
+        // [Symbol.toPrimitive], [Symbol.hasInstance], [Symbol.toStringTag]
+        const box = {
+            [Symbol.toPrimitive](hint) { return hint === 'number' ? 7 : 'box'; },
+            [Symbol.toStringTag]: 'CustomBox',
+        };
+        console.log(+box, `${box}`, Object.prototype.toString.call(box));
+
+        class Even { static [Symbol.hasInstance](x) { return typeof x === 'number' && x % 2 === 0; } }
+        console.log(4 instanceof Even, 5 instanceof Even);
+
+        // Tagged template literals with cooked + raw + method receiver
+        const fmt = {
+            prefix: '>>',
+            tag(strings, ...vals) {
+                return this.prefix + strings.raw[0] + '|' + strings[0].length + '|' + vals.join('+');
+            }
+        };
+        console.log(fmt.tag`a\nb${10}c${20}`);
+    "#;
+    assert_eq!(
+        out(src),
+        "symbol false a Symbol(a) true k undefined\n10 20 true 1 2\nfalse\n1,2,3,4\n7 box [object CustomBox]\ntrue false\n>>a\\nb|3|10+20"
+    );
+    assert!(err("new Symbol()").starts_with("TypeError"));
+    assert!(err("'' + Symbol()").starts_with("TypeError"));
+    assert!(err("+Symbol()").starts_with("TypeError"));
+}
+
+#[test]
+fn map_set_weakmap_weakset() {
+    let src = "
+        const k = { id: 1 };
+        const m = new Map([['a', 1], [NaN, 2], [k, 3]]);
+        m.set(-0, 'zero').set(NaN, 22);
+        console.log(m.size, m.get(NaN), m.get(0), m.get(k), m.has('a'));
+        console.log([...m.keys()].length, [...m].map(([x, y]) => String(x) + '=' + y).join(';'));
+        m.delete('a');
+        console.log(m.size, Object.prototype.toString.call(m));
+
+        const g = Map.groupBy([1, 2, 3, 4], n => n % 2 === 0 ? 'even' : 'odd');
+        console.log(g.get('even').join(','), g.get('odd').join(','));
+
+        const s = new Set([1, 2, 2, NaN, NaN, -0, 0]);
+        s.add(3);
+        console.log(s.size, s.has(NaN), s.has(0), [...s].join(','));
+
+        const wm = new WeakMap([[k, 'secret']]);
+        const ws = new WeakSet([k]);
+        console.log(wm.get(k), wm.has(k), wm.get(42), ws.has(k), ws.has(null));
+        wm.delete(k); ws.delete(k);
+        console.log(wm.has(k), ws.has(k));
+    ";
+    assert_eq!(
+        out(src),
+        "4 22 zero 3 true\n4 a=1;NaN=22;[object Object]=3;0=zero\n3 [object Map]\n2,4 1,3\n5 true true 1,2,NaN,0,3\nsecret true undefined true false\nfalse false"
+    );
+    assert!(err("new WeakMap().set('str', 1)").starts_with("TypeError"));
+    assert!(err("new WeakSet().add(123)").starts_with("TypeError"));
+}
+
+#[test]
+fn date_utc_iso_parse_and_getters_setters() {
+    let src = "
+        const d = new Date('2026-12-07T15:30:45.123Z');
+        console.log(d.toISOString(), d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCDay(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
+        const d2 = new Date(Date.UTC(2024, 1, 29, 0, 0, 0));
+        console.log(d2.toISOString(), d2.toUTCString());
+        const off = new Date('2026-12-07T18:30:00+05:30');
+        console.log(off.toISOString());
+        d.setUTCFullYear(2030, 0, 1);
+        console.log(d.toISOString(), JSON.stringify({ d }), Date.now() > 1700000000000);
+        const bad = new Date('not-a-date');
+        console.log(Number.isNaN(bad.getTime()), bad.toJSON(), bad.toString());
+    ";
+    assert_eq!(
+        out(src),
+        "2026-12-07T15:30:45.123Z 2026 11 7 1 15 30 45 123\n2024-02-29T00:00:00.000Z Thu, 29 Feb 2024 00:00:00 GMT\n2026-12-07T13:00:00.000Z\n2030-01-01T15:30:45.123Z {\"d\":\"2030-01-01T15:30:45.123Z\"} true\ntrue null Invalid Date"
+    );
+    assert!(err("new Date(NaN).toISOString()").starts_with("RangeError"));
+}

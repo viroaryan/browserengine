@@ -11,8 +11,9 @@ beats it on the measurements below.
 | Stage | State |
 |---|---|
 | 1. Lexer and parser | **Working.** Full ES2025 grammar plus Annex B, modules, decorators. Parses 133 of 134 scripts from 8 big sites (the last one fixed since); 7× faster than Boa's parser on the same 5.4 MB of real scripts (12.3 vs 1.8 MB/s). |
+| 2. Bytecode and interpreter | **Working (stack-based bytecode).** Compiles and runs ES scripts with closures, per-iteration `let` capture, `try`/`finally` inlining, destructuring, optional chaining, spread, core built-ins, budget/deadline interrupts, global ICs, and fused loop superinstructions. 30M empty `for` loop in ~276 ms; 1.7×–2.9× faster than Boa on `fib(25)`, loop arithmetic, object churn, arrays, and closures (`string building` at 1.0×). Note: uses a compact **stack-based** bytecode rather than the register-based design originally sketched below. |
+| 3. Complete language + fast object model | **In progress.** Done and tested: ES2023+ classes (`extends`, `super`, fields, `#private`, static blocks, `new.target`), pure-Rust backtracking RegExp engine (`g/i/m/s/u/y`, named groups, backrefs, lookahead/lookbehind + `String` regex methods), `Promise` + microtask job queue (`Vm::run_jobs()`), Generators (`yield` / `yield*` / `.throw` / `.return`), `async`/`await`, `Symbol` (`iterator`/`toPrimitive`/`hasInstance`/`toStringTag`/`for`/`keyFor`), `Map`/`Set`/`WeakMap`/`WeakSet`, `Date`, and tagged template literals. Compiles `dom_prelude.js` and `canvas_prelude.js` cleanly. Next: hidden classes + property ICs, `BigInt`/ES modules, test262 harness. |
 | 0. Engine seam | next |
-| 2. Bytecode and interpreter | next |
 
 Measuring on real pages: run the harness with `NIRVANA_PRITI12=1` to parse every page
 script with priti12 as well and log the result; add `NIRVANA_PRITI12_DUMP=<dir>` to

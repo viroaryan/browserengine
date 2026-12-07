@@ -32,13 +32,23 @@ pub enum Op {
     StoreLocal(u32),
     /// `x++`, `--x` on an unchecked local: pushes the old (postfix) or new value.
     UpdateLocal { slot: u32, inc: bool, prefix: bool },
+    /// Discarded `x++` / `++x` on an unchecked local (no stack push/pop).
+    IncLocal(u32),
+    /// Discarded `x--` / `--x` on an unchecked local (no stack push/pop).
+    DecLocal(u32),
+    /// Discarded `local[slot] += consts[k]`.
+    AddLocalConst { slot: u16, k: u16 },
+    /// Discarded `local[dst] += local[src]`.
+    AddLocalLocal { dst: u16, src: u16 },
+    /// Push `local[slot].prop(name)`.
+    LoadLocalGetProp { slot: u16, name: u32 },
     /// Load, throwing ReferenceError (name = const index) in the temporal dead zone.
     LoadLocalChecked(u32, u32),
     StoreLocalChecked(u32, u32),
     LoadCtx(u16, u32),
     StoreCtx(u16, u32),
-    LoadCtxChecked(u16, u32, u32),
-    StoreCtxChecked(u16, u32, u32),
+    LoadCtxChecked(u16, u16, u32),
+    StoreCtxChecked(u16, u16, u32),
     PushContext(u32),
     PopContext,
     /// Fresh copy of the innermost context (per-iteration `let` bindings).
@@ -59,6 +69,7 @@ pub enum Op {
     CreateArguments,
     Callee,
     This,
+    NewTarget,
 
     // Properties
     GetProp(u32),
@@ -68,6 +79,44 @@ pub enum Op {
     DeleteProp(u32),
     DeleteElem,
     RequireObjectCoercible,
+    GetSuperProp(u32),
+    GetSuperElem,
+    SetSuperProp(u32),
+    SetSuperElem,
+
+    // Classes and private members
+    /// `[super?]` -> `[Class, Class.prototype]`
+    DefineClass { has_super: bool, ctor: u32 },
+    /// `[Class, proto, init_fn]` -> `[Class, proto]`
+    SetClassFieldInit,
+    /// `[obj, fn]` -> `[obj]` (sets `home = obj`, defines non-enumerable method)
+    DefineMethod(u32),
+    /// `[obj, key, fn]` -> `[obj]`
+    DefineMethodComputed,
+    /// `[obj, fn]` -> `[obj]` (sets `home = obj`, defines non-enumerable getter/setter)
+    DefineClassAccessor { name: u32, is_get: bool },
+    /// `[obj, key, fn]` -> `[obj]`
+    DefineClassAccessorComputed(bool),
+    /// `[home, fn]` -> `[home, fn]` (sets `fn.home = Some(home)`)
+    SetHomeObject,
+    /// `a0..an-1` -> constructed super instance
+    SuperCall(u32),
+    /// `argsArray` -> constructed super instance
+    SuperCallSpread,
+    /// `inst` -> `inst` (initializes derived `this` and runs instance field initializer)
+    BindThis,
+    /// Pushes a fresh unique class brand id (`Number`).
+    NewPrivateBrand,
+    /// `[obj, brand, val]` -> `[obj]`
+    DefinePrivateField(u32),
+    /// `[obj, brand, fn]` -> `[obj]`
+    DefinePrivateAccessor { name: u32, is_get: bool },
+    /// `[obj, brand]` -> `val`
+    GetPrivate(u32),
+    /// `[obj, brand, val]` -> `val`
+    SetPrivate(u32),
+    /// `[obj, brand]` -> `bool`
+    HasPrivate(u32),
 
     // Literals
     NewObject,
@@ -88,6 +137,8 @@ pub enum Op {
     /// src k1..kn -> rest object without those keys
     ObjectRest(u32),
     Closure(u32),
+    /// Creates a RegExp object from `(pattern_const, flags_const)`.
+    NewRegExp(u32, u32),
 
     // Calls
     /// callee this a0..an-1 -> result
@@ -137,6 +188,11 @@ pub enum Op {
     Jump(u32),
     JumpIfFalse(u32),
     JumpIfTrue(u32),
+    /// Superinstructions for hot loop conditions: jump when `!(lhs < rhs)` or `!(lhs <= rhs)`.
+    JumpIfLocalNotLtConst { slot: u16, k: u16, target: u32 },
+    JumpIfLocalNotLtLocal { a: u16, b: u16, target: u32 },
+    JumpIfLocalNotLtEqConst { slot: u16, k: u16, target: u32 },
+    JumpIfLocalNotLtEqLocal { a: u16, b: u16, target: u32 },
     /// Jump keeping the value if falsy, otherwise pop it.
     JumpIfFalseKeep(u32),
     JumpIfTrueKeep(u32),
@@ -160,6 +216,12 @@ pub enum Op {
     /// iter -> iter array-of-the-rest
     IterRest,
 
+    // Generators and async/await
+    /// Pops value to yield, suspends the current generator frame.
+    Yield,
+    /// Pops value to await, suspends the current async frame onto its promise.
+    Await,
+
     Debugger,
 }
 
@@ -177,6 +239,12 @@ pub struct FunctionCode {
     pub is_arrow: bool,
     /// Ordinary functions get a `prototype` object and can be called with `new`.
     pub is_constructor: bool,
+    /// Class constructors throw TypeError if called without `new`.
+    pub is_class_constructor: bool,
+    /// Derived class constructors start with uninitialised `this` until `super()`.
+    pub is_derived_constructor: bool,
+    pub is_generator: bool,
+    pub is_async: bool,
     /// Source line of each instruction, for error messages.
     pub lines: Vec<u32>,
     /// Inline caches for global-name instructions, indexed by the name's constant index.

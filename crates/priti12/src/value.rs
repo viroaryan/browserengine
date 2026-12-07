@@ -4,6 +4,10 @@ use std::rc::Rc;
 
 use crate::heap::ObjRef;
 
+/// Unique identifier for a JavaScript `Symbol`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SymId(pub u32);
+
 /// A JavaScript value. Objects live in the [`crate::heap::Heap`] and are referenced by
 /// index, so values are cheap to copy and the collector can find every reference.
 #[derive(Clone, Debug)]
@@ -13,6 +17,7 @@ pub enum Value {
     Bool(bool),
     Number(f64),
     String(Rc<str>),
+    Symbol(SymId),
     Object(ObjRef),
     /// Internal marker: an uninitialised `let`/`const` (temporal dead zone) or an
     /// array hole. Never visible to scripts.
@@ -46,7 +51,7 @@ impl Value {
             Value::Bool(b) => *b,
             Value::Number(n) => !(*n == 0.0 || n.is_nan()),
             Value::String(s) => !s.is_empty(),
-            Value::Object(_) => true,
+            Value::Symbol(_) | Value::Object(_) => true,
         }
     }
 }
@@ -58,6 +63,7 @@ pub fn strict_equals(a: &Value, b: &Value) -> bool {
         (Value::Bool(x), Value::Bool(y)) => x == y,
         (Value::Number(x), Value::Number(y)) => x == y,
         (Value::String(x), Value::String(y)) => x == y,
+        (Value::Symbol(x), Value::Symbol(y)) => x == y,
         (Value::Object(x), Value::Object(y)) => x == y,
         _ => false,
     }

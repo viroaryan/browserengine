@@ -2,11 +2,12 @@
 //! addressed by index. This keeps the engine free of `unsafe` and lets the garbage
 //! collector (next stage) walk every reference precisely.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::bytecode::FunctionCode;
-use crate::value::Value;
+use crate::value::{SymId, Value};
 use crate::vm::Vm;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -47,14 +48,48 @@ impl Property {
     }
 }
 
-/// Own properties in insertion order, with a hash index for lookup.
+/// Own properties in insertion order, with a hash index for string keys and
+/// lazily-allocated symbol storage (zero overhead on objects without Symbol keys).
 #[derive(Clone, Debug, Default)]
 pub struct PropertyMap {
     entries: Vec<(Rc<str>, Property)>,
     index: HashMap<Rc<str>, usize>,
+    symbols: Option<Vec<(SymId, Property)>>,
 }
 
 impl PropertyMap {
+    pub fn get_sym(&self, sym: SymId) -> Option<&Property> {
+        self.symbols.as_ref()?.iter().find(|(k, _)| *k == sym).map(|(_, p)| p)
+    }
+
+    pub fn get_sym_mut(&mut self, sym: SymId) -> Option<&mut Property> {
+        self.symbols.as_mut()?.iter_mut().find(|(k, _)| *k == sym).map(|(_, p)| p)
+    }
+
+    pub fn insert_sym(&mut self, sym: SymId, prop: Property) {
+        let vec = self.symbols.get_or_insert_with(Vec::new);
+        if let Some((_, p)) = vec.iter_mut().find(|(k, _)| *k == sym) {
+            *p = prop;
+            return;
+        }
+        vec.push((sym, prop));
+    }
+
+    pub fn remove_sym(&mut self, sym: SymId) -> bool {
+        let Some(vec) = &mut self.symbols else { return false };
+        let Some(i) = vec.iter().position(|(k, _)| *k == sym) else { return false };
+        vec.remove(i);
+        true
+    }
+
+    pub fn sym_keys(&self) -> Vec<SymId> {
+        self.symbols.as_ref().map(|v| v.iter().map(|(k, _)| *k).collect()).unwrap_or_default()
+    }
+
+    pub fn sym_iter(&self) -> impl Iterator<Item = &(SymId, Property)> {
+        self.symbols.as_deref().unwrap_or(&[]).iter()
+    }
+
     pub fn get(&self, key: &str) -> Option<&Property> {
         if self.entries.len() <= 8 {
             return self.entries.iter().find(|(k, _)| &**k == key).map(|(_, p)| p);
@@ -129,18 +164,127 @@ pub enum IterState {
     Script { iterator: Value, next: Value },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromiseState {
+    Pending,
+    Fulfilled,
+    Rejected,
+}
+
+#[derive(Clone, Debug)]
+pub struct PromiseReaction {
+    pub on_fulfilled: Option<Value>,
+    pub on_rejected: Option<Value>,
+    pub next: Option<ObjRef>,
+    /// Suspended async function generator resumed when this promise settles.
+    pub async_resume: Option<ObjRef>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PromiseData {
+    pub state: PromiseState,
+    pub value: Value,
+    pub reactions: Vec<PromiseReaction>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenState {
+    SuspendedStart,
+    SuspendedYield,
+    Executing,
+    Completed,
+}
+
+#[derive(Clone, Debug)]
+pub struct SavedHandler {
+    pub target: usize,
+    /// Offset relative to the generator frame's stack base.
+    pub stack_offset: usize,
+    pub ctx: Option<CtxRef>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SavedFrame {
+    pub code: Rc<FunctionCode>,
+    pub ip: usize,
+    pub this: Value,
+    pub ctx: Option<CtxRef>,
+    pub args: Vec<Value>,
+    pub callee: Option<ObjRef>,
+    pub home: Option<ObjRef>,
+    pub new_target: Option<ObjRef>,
+    pub handlers: Vec<SavedHandler>,
+    /// Frame locals + operand stack slice (`stack[base..]`).
+    pub saved_stack: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GeneratorData {
+    pub state: GenState,
+    pub frame: Option<SavedFrame>,
+    /// When set, this generator backs an `async function` and settles this Promise.
+    pub async_promise: Option<ObjRef>,
+}
+
 #[derive(Clone, Debug)]
 pub enum ObjectKind {
     Ordinary,
     Array(Vec<Value>),
-    Closure { code: Rc<FunctionCode>, ctx: Option<CtxRef>, this: Option<Value> },
+    Closure {
+        code: Rc<FunctionCode>,
+        ctx: Option<CtxRef>,
+        this: Option<Value>,
+        home: Option<ObjRef>,
+        field_init: Option<ObjRef>,
+    },
     Native { f: NativeFn, ctor: bool },
     Bound { target: ObjRef, this: Value, args: Vec<Value> },
     Error,
     BooleanBox(bool),
     NumberBox(f64),
     StringBox(Rc<str>),
+    SymbolBox(SymId),
+    RegExp(Rc<crate::regexp::CompiledRegExp>),
+    Map(Vec<(Value, Value)>),
+    Set(Vec<Value>),
+    WeakMap(HashMap<ObjRef, Value>),
+    WeakSet(HashSet<ObjRef>),
+    Date(f64),
     Iterator(IterState),
+    Promise(PromiseData),
+    /// Built-in `resolve` / `reject` function for a Promise.
+    PromiseResolver { promise: ObjRef, reject: bool, settled: Rc<Cell<bool>> },
+    /// Built-in callback used by `Promise.prototype.finally`, `Promise.all`, etc.
+    PromiseHelper(PromiseHelperKind),
+    Generator(GeneratorData),
+}
+
+#[derive(Clone, Debug)]
+pub enum PromiseHelperKind {
+    Finally { on_finally: Value, is_reject: bool },
+    ReturnValue(Value),
+    ThrowValue(Value),
+    AllElement {
+        index: usize,
+        results: ObjRef,
+        remaining: Rc<Cell<usize>>,
+        promise: ObjRef,
+        settled: Rc<Cell<bool>>,
+    },
+    AllSettledElement {
+        index: usize,
+        results: ObjRef,
+        remaining: Rc<Cell<usize>>,
+        promise: ObjRef,
+        is_reject: bool,
+    },
+    AnyReject {
+        index: usize,
+        errors: ObjRef,
+        remaining: Rc<Cell<usize>>,
+        promise: ObjRef,
+        settled: Rc<Cell<bool>>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -149,15 +293,25 @@ pub struct Object {
     pub props: PropertyMap,
     pub kind: ObjectKind,
     pub extensible: bool,
+    /// Class private fields / methods / accessors keyed by `(class_brand_id, "#name")`.
+    /// Stays `None` on all objects that never receive private elements (zero overhead).
+    pub private: Option<HashMap<(u64, Rc<str>), Slot>>,
 }
 
 impl Object {
     pub fn new(proto: Option<ObjRef>, kind: ObjectKind) -> Self {
-        Self { proto, props: PropertyMap::default(), kind, extensible: true }
+        Self { proto, props: PropertyMap::default(), kind, extensible: true, private: None }
     }
 
     pub fn is_callable(&self) -> bool {
-        matches!(self.kind, ObjectKind::Closure { .. } | ObjectKind::Native { .. } | ObjectKind::Bound { .. })
+        matches!(
+            self.kind,
+            ObjectKind::Closure { .. }
+                | ObjectKind::Native { .. }
+                | ObjectKind::Bound { .. }
+                | ObjectKind::PromiseResolver { .. }
+                | ObjectKind::PromiseHelper(_)
+        )
     }
 }
 

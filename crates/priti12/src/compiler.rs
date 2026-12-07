@@ -118,14 +118,21 @@ struct FnState {
     chain_jumps: Vec<Vec<usize>>,
 }
 
+struct PrivateScope {
+    brand_var: String,
+    names: HashSet<String>,
+}
+
 pub struct Compiler {
     fns: Vec<FnState>,
+    private_scopes: Vec<PrivateScope>,
+    next_synth: u32,
 }
 
 /// Compiles a classic script. Top-level `var`/functions become global object
 /// properties; top-level `let`/`const` go in the global lexical scope.
 pub fn compile_script(program: &Program) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new() };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0 };
     c.script(program)
 }
 
@@ -160,6 +167,10 @@ impl Compiler {
             Op::Jump(_) => Op::Jump(t),
             Op::JumpIfFalse(_) => Op::JumpIfFalse(t),
             Op::JumpIfTrue(_) => Op::JumpIfTrue(t),
+            Op::JumpIfLocalNotLtConst { slot, k, .. } => Op::JumpIfLocalNotLtConst { slot, k, target: t },
+            Op::JumpIfLocalNotLtLocal { a, b, .. } => Op::JumpIfLocalNotLtLocal { a, b, target: t },
+            Op::JumpIfLocalNotLtEqConst { slot, k, .. } => Op::JumpIfLocalNotLtEqConst { slot, k, target: t },
+            Op::JumpIfLocalNotLtEqLocal { a, b, .. } => Op::JumpIfLocalNotLtEqLocal { a, b, target: t },
             Op::JumpIfFalseKeep(_) => Op::JumpIfFalseKeep(t),
             Op::JumpIfTrueKeep(_) => Op::JumpIfTrueKeep(t),
             Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(t),
@@ -224,6 +235,20 @@ impl Compiler {
     }
 
     fn finish_fn(&mut self, name: &str, length: u32, is_arrow: bool, is_constructor: bool) -> Rc<FunctionCode> {
+        self.finish_fn_flags(name, length, is_arrow, is_constructor, false, false, false, false)
+    }
+
+    fn finish_fn_flags(
+        &mut self,
+        name: &str,
+        length: u32,
+        is_arrow: bool,
+        is_constructor: bool,
+        is_class_constructor: bool,
+        is_derived_constructor: bool,
+        is_generator: bool,
+        is_async: bool,
+    ) -> Rc<FunctionCode> {
         let f = self.fns.pop().expect("function state");
         let nconsts = f.consts.len();
         Rc::new(FunctionCode {
@@ -236,9 +261,34 @@ impl Compiler {
             strict: f.strict,
             is_arrow,
             is_constructor,
+            is_class_constructor,
+            is_derived_constructor,
+            is_generator,
+            is_async,
             lines: f.lines,
             global_ic: (0..nconsts).map(|_| Cell::new(0)).collect(),
         })
+    }
+
+    fn fresh_synth(&mut self, prefix: &str) -> String {
+        let id = self.next_synth;
+        self.next_synth += 1;
+        format!("\0{prefix}_{id}")
+    }
+
+    fn resolve_private_brand(&self, name: &str, line: u32) -> CResult<String> {
+        for s in self.private_scopes.iter().rev() {
+            if s.names.contains(name) {
+                return Ok(s.brand_var.clone());
+            }
+        }
+        Err(CompileError { message: format!("Private field '#{name}' must be declared in an enclosing class"), line })
+    }
+
+    fn emit_load_private_brand(&mut self, name: &str) -> CResult<()> {
+        let line = self.line();
+        let var = self.resolve_private_brand(name, line)?;
+        self.emit_load_name(&var)
     }
 
     // -----------------------------------------------------------------------
@@ -343,12 +393,21 @@ impl Compiler {
         })
     }
 
+    /// The local slot of `name` if it can be read without a TDZ check (includes ready `const`).
+    fn plain_read_local(&self, name: &str) -> CResult<Option<u32>> {
+        Ok(match self.resolve(name)? {
+            Resolved::Local(i, BindKind::Var | BindKind::Param | BindKind::Function | BindKind::Catch | BindKind::Callee, _) => Some(i),
+            Resolved::Local(i, BindKind::Let | BindKind::Const | BindKind::Class, true) => Some(i),
+            _ => None,
+        })
+    }
+
     fn emit_load_name(&mut self, name: &str) -> CResult<()> {
         let n = self.str_const(name);
         match self.resolve(name)? {
             Resolved::Local(i, k, false) if k.lexical() => self.emit(Op::LoadLocalChecked(i, n)),
             Resolved::Local(i, _, _) => self.emit(Op::LoadLocal(i)),
-            Resolved::Ctx(d, i, k) if k.lexical() => self.emit(Op::LoadCtxChecked(d, i, n)),
+            Resolved::Ctx(d, i, k) if k.lexical() && i <= u16::MAX as u32 => self.emit(Op::LoadCtxChecked(d, i as u16, n)),
             Resolved::Ctx(d, i, _) => self.emit(Op::LoadCtx(d, i)),
             Resolved::Global(_) => {
                 if name == "undefined" {
@@ -384,8 +443,8 @@ impl Compiler {
                     self.mark_ready(name);
                 }
             }
-            Resolved::Ctx(d, i, k) if k.lexical() && !init => {
-                self.emit(Op::StoreCtxChecked(d, i, n));
+            Resolved::Ctx(d, i, k) if k.lexical() && !init && i <= u16::MAX as u32 => {
+                self.emit(Op::StoreCtxChecked(d, i as u16, n));
             }
             Resolved::Ctx(d, i, _) => {
                 self.emit(Op::StoreCtx(d, i));
@@ -490,11 +549,8 @@ impl Compiler {
 
     fn function(&mut self, func: &Function, name: &str) -> CResult<Rc<FunctionCode>> {
         let line = func.span.line;
-        if func.is_generator {
-            return unsupported("generator functions", line);
-        }
-        if func.is_async {
-            return unsupported("async functions", line);
+        if func.is_generator && func.is_async {
+            return unsupported("async generator functions", line);
         }
         let mut refs = Refs::default();
         for p in &func.params {
@@ -582,12 +638,28 @@ impl Compiler {
             FunctionBody::Expr(e) => self.expr(e)?,
         }
         self.emit(Op::Return);
-        let is_ctor = !func.is_arrow;
-        Ok(self.finish_fn(name, length, func.is_arrow, is_ctor))
+        let is_ctor = !func.is_arrow && !func.is_generator && !func.is_async;
+        Ok(self.finish_fn_flags(name, length, func.is_arrow, is_ctor, false, false, func.is_generator, func.is_async))
     }
 
     fn method(&mut self, func: &Function, name: &str) -> CResult<()> {
-        let code = self.function(func, name)?;
+        self.method_with_strict(func, name, false)
+    }
+
+    fn class_method(&mut self, func: &Function, name: &str) -> CResult<()> {
+        self.method_with_strict(func, name, true)
+    }
+
+    fn method_with_strict(&mut self, func: &Function, name: &str, force_strict: bool) -> CResult<()> {
+        let mut f_owned;
+        let func_ref = if force_strict && !func.strict {
+            f_owned = func.clone();
+            f_owned.strict = true;
+            &f_owned
+        } else {
+            func
+        };
+        let code = self.function(func_ref, name)?;
         // Methods, getters and setters are not constructors.
         let code = Rc::new(FunctionCode {
             name: code.name.clone(),
@@ -599,6 +671,10 @@ impl Compiler {
             strict: code.strict,
             is_arrow: false,
             is_constructor: false,
+            is_class_constructor: false,
+            is_derived_constructor: false,
+            is_generator: code.is_generator,
+            is_async: code.is_async,
             lines: code.lines.clone(),
             global_ic: (0..code.consts.len()).map(|_| Cell::new(0)).collect(),
         });
@@ -606,6 +682,413 @@ impl Compiler {
         parent.functions.push(code);
         let i = parent.functions.len() as u32 - 1;
         self.emit(Op::Closure(i));
+        Ok(())
+    }
+
+    fn compile_class(&mut self, c: &Class, name_hint: &str) -> CResult<()> {
+        let line = c.span.line;
+        if line > 0 {
+            self.f().line = line;
+        }
+        let class_name = c.name.as_deref().unwrap_or(name_hint);
+        let has_super = c.super_class.is_some();
+
+        // Collect all private names declared in this class.
+        let mut priv_names = HashSet::new();
+        for m in &c.members {
+            match m {
+                ClassMember::Method { key: PropKey::Private(n), .. }
+                | ClassMember::Field { key: PropKey::Private(n), .. } => {
+                    priv_names.insert(n.clone());
+                }
+                _ => {}
+            }
+        }
+        let brand_var = (!priv_names.is_empty()).then(|| self.fresh_synth("brand"));
+
+        // Allocate captured synthetic slots for computed field keys so they evaluate once
+        // at class definition time (in source order) and are readable inside field initializers.
+        let mut computed_key_vars: Vec<Option<String>> = Vec::with_capacity(c.members.len());
+        for m in &c.members {
+            if let ClassMember::Field { key: PropKey::Computed(_), .. } = m {
+                computed_key_vars.push(Some(self.fresh_synth("ckey")));
+            } else {
+                computed_key_vars.push(None);
+            }
+        }
+
+        // Build inner lexical scope for class name, private brand, and computed field keys.
+        let mut scope_decls: Vec<(String, BindKind)> = Vec::new();
+        if let Some(n) = &c.name {
+            self.f().captured.insert(n.clone());
+            scope_decls.push((n.clone(), BindKind::Const));
+        }
+        if let Some(bv) = &brand_var {
+            self.f().captured.insert(bv.clone());
+            scope_decls.push((bv.clone(), BindKind::Const));
+        }
+        for kv in computed_key_vars.iter().flatten() {
+            self.f().captured.insert(kv.clone());
+            scope_decls.push((kv.clone(), BindKind::Const));
+        }
+        let has_scope = !scope_decls.is_empty();
+        if has_scope {
+            self.enter_scope(&scope_decls, false);
+        }
+        if let Some(bv) = &brand_var {
+            self.emit(Op::NewPrivateBrand);
+            self.emit_store_name(bv, true)?;
+            self.emit(Op::Pop);
+            self.private_scopes.push(PrivateScope { brand_var: bv.clone(), names: priv_names });
+        }
+
+        // Evaluate `extends` expression (if present) before defining class constructor.
+        if let Some(sup) = &c.super_class {
+            self.expr(sup)?;
+        }
+
+        // Compile explicit constructor or synthesize the default constructor.
+        let explicit_ctor = c.members.iter().find_map(|m| match m {
+            ClassMember::Method { func, kind: MethodKind::Constructor, is_static: false, .. } => Some(func.as_ref()),
+            _ => None,
+        });
+        let ctor_code = match explicit_ctor {
+            Some(func) => {
+                let mut f_strict = func.clone();
+                f_strict.strict = true;
+                let base = self.function(&f_strict, class_name)?;
+                Rc::new(FunctionCode {
+                    name: base.name.clone(),
+                    code: base.code.clone(),
+                    consts: base.consts.clone(),
+                    functions: base.functions.clone(),
+                    length: base.length,
+                    nlocals: base.nlocals,
+                    strict: true,
+                    is_arrow: false,
+                    is_constructor: true,
+                    is_class_constructor: true,
+                    is_derived_constructor: has_super,
+                    is_generator: false,
+                    is_async: false,
+                    lines: base.lines.clone(),
+                    global_ic: (0..base.consts.len()).map(|_| Cell::new(0)).collect(),
+                })
+            }
+            None => {
+                self.new_fn(true, false, HashSet::new());
+                self.f().line = line;
+                if has_super {
+                    self.emit(Op::RestArgs(0));
+                    self.emit(Op::SuperCallSpread);
+                    self.emit(Op::BindThis);
+                    self.emit(Op::Pop);
+                }
+                self.emit(Op::Undefined);
+                self.emit(Op::Return);
+                self.finish_fn_flags(class_name, 0, false, true, true, has_super, false, false)
+            }
+        };
+        let parent = self.f();
+        parent.functions.push(ctor_code);
+        let ctor_idx = parent.functions.len() as u32 - 1;
+        // Stack: `[Class, Class.prototype]`
+        self.emit(Op::DefineClass { has_super, ctor: ctor_idx });
+
+        // Initialize inner class name binding (visible to methods/fields/static blocks).
+        if let Some(n) = &c.name {
+            self.emit(Op::Dup2);
+            self.emit(Op::Pop);
+            self.emit_store_name(n, true)?;
+            self.emit(Op::Pop);
+        }
+
+        // Partition members while evaluating computed keys & installing public/static methods in order.
+        enum InstPrivMethod<'a> {
+            Method { name: String, func: &'a Function },
+            Accessor { name: String, func: &'a Function, is_get: bool },
+        }
+        enum FieldSpec<'a> {
+            PublicStatic { name: String, value: Option<&'a Expr> },
+            PublicComputed { key_var: String, value: Option<&'a Expr> },
+            Private { name: String, value: Option<&'a Expr> },
+        }
+        enum StaticStep<'a> {
+            Field(FieldSpec<'a>),
+            Block(&'a [Stmt]),
+        }
+
+        let mut inst_priv_methods: Vec<InstPrivMethod<'_>> = Vec::new();
+        let mut inst_fields: Vec<FieldSpec<'_>> = Vec::new();
+        let mut static_steps: Vec<StaticStep<'_>> = Vec::new();
+
+        for (idx, m) in c.members.iter().enumerate() {
+            match m {
+                ClassMember::Method { kind: MethodKind::Constructor, is_static: false, .. } => {}
+                ClassMember::Method { key, func, kind, is_static, .. } => match key {
+                    PropKey::Private(pname) => {
+                        if *is_static {
+                            // Stack: `[Class, proto]` -> Swap -> `[proto, Class]`
+                            self.emit(Op::Swap);
+                            self.class_method(func, &format!("#{pname}"))?;
+                            // `[proto, Class, fn]` -> SetHomeObject sets `fn.home = Class`
+                            self.emit(Op::SetHomeObject);
+                            let bv = brand_var.as_ref().expect("brand");
+                            self.emit_load_name(bv)?;
+                            // `[proto, Class, fn, brand]` -> Swap -> `[proto, Class, brand, fn]`
+                            self.emit(Op::Swap);
+                            let sc = self.str_const(pname);
+                            match kind {
+                                MethodKind::Get => self.emit(Op::DefinePrivateAccessor { name: sc, is_get: true }),
+                                MethodKind::Set => self.emit(Op::DefinePrivateAccessor { name: sc, is_get: false }),
+                                _ => self.emit(Op::DefinePrivateField(sc)),
+                            };
+                            self.emit(Op::Swap);
+                        } else {
+                            match kind {
+                                MethodKind::Get => inst_priv_methods.push(InstPrivMethod::Accessor { name: pname.clone(), func, is_get: true }),
+                                MethodKind::Set => inst_priv_methods.push(InstPrivMethod::Accessor { name: pname.clone(), func, is_get: false }),
+                                _ => inst_priv_methods.push(InstPrivMethod::Method { name: pname.clone(), func }),
+                            }
+                        }
+                    }
+                    _ => {
+                        if *is_static {
+                            self.emit(Op::Swap);
+                        }
+                        match key {
+                            PropKey::Computed(k) => {
+                                self.expr(k)?;
+                                self.class_method(func, "")?;
+                                self.emit(match kind {
+                                    MethodKind::Get => Op::DefineClassAccessorComputed(true),
+                                    MethodKind::Set => Op::DefineClassAccessorComputed(false),
+                                    _ => Op::DefineMethodComputed,
+                                });
+                            }
+                            other => {
+                                let name = static_key(other).unwrap_or_default();
+                                self.class_method(func, &name)?;
+                                let sc = self.str_const(&name);
+                                self.emit(match kind {
+                                    MethodKind::Get => Op::DefineClassAccessor { name: sc, is_get: true },
+                                    MethodKind::Set => Op::DefineClassAccessor { name: sc, is_get: false },
+                                    _ => Op::DefineMethod(sc),
+                                });
+                            }
+                        }
+                        if *is_static {
+                            self.emit(Op::Swap);
+                        }
+                    }
+                },
+                ClassMember::Field { key, value, is_static, .. } => {
+                    let spec = match key {
+                        PropKey::Computed(k) => {
+                            let kv = computed_key_vars[idx].clone().expect("ckey");
+                            self.expr(k)?;
+                            self.emit_store_name(&kv, true)?;
+                            self.emit(Op::Pop);
+                            FieldSpec::PublicComputed { key_var: kv, value: value.as_deref() }
+                        }
+                        PropKey::Private(pname) => {
+                            FieldSpec::Private { name: pname.clone(), value: value.as_deref() }
+                        }
+                        other => {
+                            let name = static_key(other).unwrap_or_default();
+                            FieldSpec::PublicStatic { name, value: value.as_deref() }
+                        }
+                    };
+                    if *is_static {
+                        static_steps.push(StaticStep::Field(spec));
+                    } else {
+                        inst_fields.push(spec);
+                    }
+                }
+                ClassMember::StaticBlock(stmts, _) => {
+                    static_steps.push(StaticStep::Block(stmts));
+                }
+            }
+        }
+
+        // Compile instance field + private instance method initializer (if any).
+        if !inst_priv_methods.is_empty() || !inst_fields.is_empty() {
+            let mut refs = Refs::default();
+            for pm in &inst_priv_methods {
+                match pm {
+                    InstPrivMethod::Method { func, .. } | InstPrivMethod::Accessor { func, .. } => refs.func(func),
+                }
+            }
+            for f in &inst_fields {
+                match f {
+                    FieldSpec::PublicStatic { value: Some(v), .. }
+                    | FieldSpec::PublicComputed { value: Some(v), .. }
+                    | FieldSpec::Private { value: Some(v), .. } => refs.expr(v),
+                    _ => {}
+                }
+            }
+            self.new_fn(true, false, refs.nested);
+            self.f().line = line;
+            for pm in &inst_priv_methods {
+                let bv = brand_var.as_ref().expect("brand");
+                match pm {
+                    InstPrivMethod::Method { name, func } => {
+                        self.emit(Op::This);
+                        self.emit_load_name(bv)?;
+                        self.class_method(func, &format!("#{name}"))?;
+                        let sc = self.str_const(name);
+                        self.emit(Op::DefinePrivateField(sc));
+                        self.emit(Op::Pop);
+                    }
+                    InstPrivMethod::Accessor { name, func, is_get } => {
+                        self.emit(Op::This);
+                        self.emit_load_name(bv)?;
+                        self.class_method(func, &format!("#{name}"))?;
+                        let sc = self.str_const(name);
+                        self.emit(Op::DefinePrivateAccessor { name: sc, is_get: *is_get });
+                        self.emit(Op::Pop);
+                    }
+                }
+            }
+            for f in &inst_fields {
+                match f {
+                    FieldSpec::PublicStatic { name, value } => {
+                        self.emit(Op::This);
+                        match value {
+                            Some(v) => self.expr_named(v, name)?,
+                            None => {
+                                self.emit(Op::Undefined);
+                            }
+                        }
+                        let sc = self.str_const(name);
+                        self.emit(Op::DefineField(sc));
+                        self.emit(Op::Pop);
+                    }
+                    FieldSpec::PublicComputed { key_var, value } => {
+                        self.emit(Op::This);
+                        self.emit_load_name(key_var)?;
+                        match value {
+                            Some(v) => self.expr(v)?,
+                            None => {
+                                self.emit(Op::Undefined);
+                            }
+                        }
+                        self.emit(Op::DefineComputed);
+                        self.emit(Op::Pop);
+                    }
+                    FieldSpec::Private { name, value } => {
+                        let bv = brand_var.as_ref().expect("brand");
+                        self.emit(Op::This);
+                        self.emit_load_name(bv)?;
+                        match value {
+                            Some(v) => self.expr_named(v, &format!("#{name}"))?,
+                            None => {
+                                self.emit(Op::Undefined);
+                            }
+                        }
+                        let sc = self.str_const(name);
+                        self.emit(Op::DefinePrivateField(sc));
+                        self.emit(Op::Pop);
+                    }
+                }
+            }
+            self.emit(Op::Undefined);
+            self.emit(Op::Return);
+            let init_code = self.finish_fn("<field_init>", 0, false, false);
+            let parent = self.f();
+            parent.functions.push(init_code);
+            let init_idx = parent.functions.len() as u32 - 1;
+            // Stack: `[Class, proto]` -> `[Class, proto, init_fn]`
+            self.emit(Op::Closure(init_idx));
+            self.emit(Op::SetHomeObject);
+            self.emit(Op::SetClassFieldInit);
+        }
+
+        // Pop `Class.prototype`; stack is now `[Class]`.
+        self.emit(Op::Pop);
+
+        // Run static field initializers and `static { ... }` blocks in source order with `this = Class`.
+        if !static_steps.is_empty() {
+            let mut refs = Refs::default();
+            for st in &static_steps {
+                match st {
+                    StaticStep::Field(
+                        FieldSpec::PublicStatic { value: Some(v), .. }
+                        | FieldSpec::PublicComputed { value: Some(v), .. }
+                        | FieldSpec::Private { value: Some(v), .. },
+                    ) => refs.expr(v),
+                    StaticStep::Field(_) => {}
+                    StaticStep::Block(stmts) => refs.stmts(stmts),
+                }
+            }
+            self.new_fn(true, false, refs.nested);
+            self.f().line = line;
+            for st in &static_steps {
+                match st {
+                    StaticStep::Field(FieldSpec::PublicStatic { name, value }) => {
+                        self.emit(Op::This);
+                        match value {
+                            Some(v) => self.expr_named(v, name)?,
+                            None => {
+                                self.emit(Op::Undefined);
+                            }
+                        }
+                        let sc = self.str_const(name);
+                        self.emit(Op::DefineField(sc));
+                        self.emit(Op::Pop);
+                    }
+                    StaticStep::Field(FieldSpec::PublicComputed { key_var, value }) => {
+                        self.emit(Op::This);
+                        self.emit_load_name(key_var)?;
+                        match value {
+                            Some(v) => self.expr(v)?,
+                            None => {
+                                self.emit(Op::Undefined);
+                            }
+                        }
+                        self.emit(Op::DefineComputed);
+                        self.emit(Op::Pop);
+                    }
+                    StaticStep::Field(FieldSpec::Private { name, value }) => {
+                        let bv = brand_var.as_ref().expect("brand");
+                        self.emit(Op::This);
+                        self.emit_load_name(bv)?;
+                        match value {
+                            Some(v) => self.expr_named(v, &format!("#{name}"))?,
+                            None => {
+                                self.emit(Op::Undefined);
+                            }
+                        }
+                        let sc = self.str_const(name);
+                        self.emit(Op::DefinePrivateField(sc));
+                        self.emit(Op::Pop);
+                    }
+                    StaticStep::Block(stmts) => {
+                        self.block(stmts)?;
+                    }
+                }
+            }
+            self.emit(Op::Undefined);
+            self.emit(Op::Return);
+            let sinit_code = self.finish_fn("<static_init>", 0, false, false);
+            let parent = self.f();
+            parent.functions.push(sinit_code);
+            let sinit_idx = parent.functions.len() as u32 - 1;
+            // Stack: `[Class]` -> `[Class, Class, fn]` -> SetHomeObject -> `[Class, fn, Class]` -> Call(0) -> Pop -> `[Class]`
+            self.emit(Op::Dup);
+            self.emit(Op::Closure(sinit_idx));
+            self.emit(Op::SetHomeObject);
+            self.emit(Op::Swap);
+            self.emit(Op::Call(0));
+            self.emit(Op::Pop);
+        }
+
+        if brand_var.is_some() {
+            self.private_scopes.pop();
+        }
+        if has_scope {
+            self.exit_scope();
+        }
         Ok(())
     }
 
@@ -636,11 +1119,13 @@ impl Compiler {
         let line = self.line();
         match s {
             Stmt::Expr(e, _) => {
-                self.expr(e)?;
                 if let Some(c) = self.fr().completion {
+                    self.expr(e)?;
                     self.emit(Op::StoreLocal(c));
+                    self.emit(Op::Pop);
+                } else {
+                    self.emit_expr_discard(e)?;
                 }
-                self.emit(Op::Pop);
             }
             Stmt::Directive(..) | Stmt::Empty(_) => {}
             Stmt::Debugger(_) => {
@@ -656,7 +1141,14 @@ impl Compiler {
                     self.emit_annex_b_copy(n)?;
                 }
             }
-            Stmt::Class(_) => return unsupported("classes", line),
+            Stmt::Class(c) => {
+                let name = c.name.clone().unwrap_or_default();
+                self.compile_class(c, &name)?;
+                if !name.is_empty() {
+                    self.emit_store_name(&name, true)?;
+                }
+                self.emit(Op::Pop);
+            }
             Stmt::Return(arg, _) => {
                 match arg {
                     Some(e) => self.expr(e)?,
@@ -674,8 +1166,7 @@ impl Compiler {
                 self.emit(Op::Return);
             }
             Stmt::If { test, cons, alt, .. } => {
-                self.expr(test)?;
-                let jf = self.emit(Op::JumpIfFalse(0));
+                let jf = self.emit_jump_if_false(test)?;
                 self.sub_stmt(cons)?;
                 if let Some(alt) = alt {
                     let j = self.emit(Op::Jump(0));
@@ -707,8 +1198,7 @@ impl Compiler {
             Stmt::Try { block, handler, finalizer, .. } => self.try_stmt(block, handler.as_ref(), finalizer.as_deref())?,
             Stmt::While { test, body, .. } => {
                 let top = self.here();
-                self.expr(test)?;
-                let jf = self.emit(Op::JumpIfFalse(0));
+                let jf = self.emit_jump_if_false(test)?;
                 self.loop_control(0);
                 self.sub_stmt(body)?;
                 self.emit(Op::Jump(top as u32));
@@ -883,19 +1373,13 @@ impl Compiler {
         };
         match init {
             Some(ForInit::Var(d)) => self.var_decl(d)?,
-            Some(ForInit::Expr(e)) => {
-                self.expr(e)?;
-                self.emit(Op::Pop);
-            }
+            Some(ForInit::Expr(e)) => self.emit_expr_discard(e)?,
             None => {}
         }
         let per_iteration = lexical && self.fr().scopes.last().is_some_and(|s| s.has_ctx);
         let top = self.here();
         let jf = match test {
-            Some(t) => {
-                self.expr(t)?;
-                Some(self.emit(Op::JumpIfFalse(0)))
-            }
+            Some(t) => Some(self.emit_jump_if_false(t)?),
             None => None,
         };
         self.loop_control(0);
@@ -905,8 +1389,7 @@ impl Compiler {
             self.emit(Op::CloneContext);
         }
         if let Some(u) = update {
-            self.expr(u)?;
-            self.emit(Op::Pop);
+            self.emit_expr_discard(u)?;
         }
         self.emit(Op::Jump(top as u32));
         if let Some(jf) = jf {
@@ -1122,7 +1605,15 @@ impl Compiler {
                         self.emit(Op::SetElem);
                         self.emit(Op::Pop);
                     }
-                    MemberProp::Private(_) => return unsupported("private fields", line),
+                    MemberProp::Private(p) => {
+                        self.expr(object)?;
+                        self.emit_load_private_brand(p)?;
+                        self.emit(Op::Rot3);
+                        self.emit(Op::Rot3);
+                        let c = self.str_const(p);
+                        self.emit(Op::SetPrivate(c));
+                        self.emit(Op::Pop);
+                    }
                 },
                 Expr::Ident(n, _) => {
                     self.emit_store_name(n, init)?;
@@ -1202,11 +1693,105 @@ impl Compiler {
     // -----------------------------------------------------------------------
     // Expressions
 
+    /// Emits a branch taken when `cond` is falsy, fusing common `local < const/local`
+    /// and `local <= const/local` comparisons into a single superinstruction.
+    fn emit_jump_if_false(&mut self, cond: &Expr) -> CResult<usize> {
+        if let Expr::Binary { op: op @ (BinaryOp::Lt | BinaryOp::LtEq), left, right, .. } = strip_paren(cond)
+            && let Expr::Ident(lhs_name, _) = strip_paren(left)
+            && let Some(lhs_slot) = self.plain_read_local(lhs_name)?
+            && lhs_slot <= u16::MAX as u32
+        {
+            let is_lte = *op == BinaryOp::LtEq;
+            match strip_paren(right) {
+                Expr::Number(n, _) => {
+                    let k = self.num_const(*n);
+                    if k <= u16::MAX as u32 {
+                        return Ok(self.emit(if is_lte {
+                            Op::JumpIfLocalNotLtEqConst { slot: lhs_slot as u16, k: k as u16, target: 0 }
+                        } else {
+                            Op::JumpIfLocalNotLtConst { slot: lhs_slot as u16, k: k as u16, target: 0 }
+                        }));
+                    }
+                }
+                Expr::Ident(rhs_name, _) => {
+                    if let Some(rhs_slot) = self.plain_read_local(rhs_name)?
+                        && rhs_slot <= u16::MAX as u32
+                    {
+                        return Ok(self.emit(if is_lte {
+                            Op::JumpIfLocalNotLtEqLocal { a: lhs_slot as u16, b: rhs_slot as u16, target: 0 }
+                        } else {
+                            Op::JumpIfLocalNotLtLocal { a: lhs_slot as u16, b: rhs_slot as u16, target: 0 }
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.expr(cond)?;
+        Ok(self.emit(Op::JumpIfFalse(0)))
+    }
+
+    /// Evaluates `e` for side effects and discards its value, fusing common local updates.
+    fn emit_expr_discard(&mut self, e: &Expr) -> CResult<()> {
+        let line = e.span().line;
+        if line > 0 {
+            self.f().line = line;
+        }
+        match strip_paren(e) {
+            Expr::Update { op, arg, .. } => {
+                if let Expr::Ident(n, _) = strip_paren(arg)
+                    && let Some(slot) = self.plain_local(n)?
+                {
+                    self.emit(if *op == UpdateOp::Inc { Op::IncLocal(slot) } else { Op::DecLocal(slot) });
+                    return Ok(());
+                }
+            }
+            Expr::Assign { op: AssignOp::Binary(BinaryOp::Add), target, value, .. } => {
+                let name = match &**target {
+                    Pattern::Ident(n, _) => Some(n.as_str()),
+                    Pattern::Expr(pe) => match strip_paren(pe) {
+                        Expr::Ident(n, _) => Some(n.as_str()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(n) = name
+                    && let Some(dst) = self.plain_local(n)?
+                    && dst <= u16::MAX as u32
+                {
+                    match strip_paren(value) {
+                        Expr::Number(num, _) => {
+                            let k = self.num_const(*num);
+                            if k <= u16::MAX as u32 {
+                                self.emit(Op::AddLocalConst { slot: dst as u16, k: k as u16 });
+                                return Ok(());
+                            }
+                        }
+                        Expr::Ident(m, _) => {
+                            if let Some(src) = self.plain_read_local(m)?
+                                && src <= u16::MAX as u32
+                            {
+                                self.emit(Op::AddLocalLocal { dst: dst as u16, src: src as u16 });
+                                return Ok(());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.expr(e)?;
+        self.emit(Op::Pop);
+        Ok(())
+    }
+
     /// Compiles `e`, naming it `name` if it is an anonymous function.
     fn expr_named(&mut self, e: &Expr, name: &str) -> CResult<()> {
         match e {
             Expr::Function(f) if f.name.is_none() => self.emit_closure(f, name),
             Expr::Arrow(f) => self.emit_closure(f, name),
+            Expr::Class(c) if c.name.is_none() => self.compile_class(c, name),
             _ => self.expr(e),
         }
     }
@@ -1254,6 +1839,21 @@ impl Compiler {
     fn callee(&mut self, callee: &Expr) -> CResult<()> {
         let line = self.line();
         match callee {
+            Expr::Member { object, prop, optional, .. } if matches!(strip_paren(object), Expr::Super(_)) => {
+                let _ = optional;
+                match prop {
+                    MemberProp::Ident(n) => {
+                        let c = self.str_const(n);
+                        self.emit(Op::GetSuperProp(c));
+                    }
+                    MemberProp::Computed(k) => {
+                        self.expr(k)?;
+                        self.emit(Op::GetSuperElem);
+                    }
+                    MemberProp::Private(_) => return unsupported("private fields on super", line),
+                }
+                self.emit(Op::This);
+            }
             Expr::Member { object, prop, optional, .. } => {
                 self.expr(object)?;
                 if *optional {
@@ -1269,7 +1869,11 @@ impl Compiler {
                         self.expr(k)?;
                         self.emit(Op::GetElem);
                     }
-                    MemberProp::Private(_) => return unsupported("private fields", line),
+                    MemberProp::Private(p) => {
+                        self.emit_load_private_brand(p)?;
+                        let c = self.str_const(p);
+                        self.emit(Op::GetPrivate(c));
+                    }
                 }
                 self.emit(Op::Swap);
             }
@@ -1308,7 +1912,13 @@ impl Compiler {
                 self.emit(Op::Const(c));
             }
             Expr::BigInt(..) => return unsupported("BigInt", line),
-            Expr::RegExp { .. } => return unsupported("regular expressions", line),
+            Expr::RegExp { pattern, flags, .. } => {
+                crate::regexp::CompiledRegExp::compile(pattern, flags)
+                    .map_err(|message| CompileError { message, line })?;
+                let pc = self.str_const(pattern);
+                let fc = self.str_const(flags);
+                self.emit(Op::NewRegExp(pc, fc));
+            }
             Expr::Template { quasis, exprs, .. } => {
                 let mut n = 0;
                 for (i, q) in quasis.iter().enumerate() {
@@ -1325,7 +1935,37 @@ impl Compiler {
                 }
                 self.emit(Op::ConcatN(n));
             }
-            Expr::TaggedTemplate { .. } => return unsupported("tagged templates", line),
+            Expr::TaggedTemplate { tag, quasis, exprs, .. } => {
+                // Evaluate tag (preserving `this` for `obj.tag\`...\``).
+                self.callee(tag)?;
+                // Build template strings object (cooked array + `.raw` array).
+                self.emit(Op::NewArray);
+                for q in quasis {
+                    match &q.cooked {
+                        Some(s) => {
+                            let c = self.str_const(s);
+                            self.emit(Op::Const(c));
+                        }
+                        None => {
+                            self.emit(Op::Undefined);
+                        }
+                    }
+                    self.emit(Op::ArrayPush);
+                }
+                self.emit(Op::NewArray);
+                for q in quasis {
+                    let c = self.str_const(&q.raw);
+                    self.emit(Op::Const(c));
+                    self.emit(Op::ArrayPush);
+                }
+                let raw_c = self.str_const("raw");
+                self.emit(Op::DefineField(raw_c));
+                // Evaluate substitution expressions as remaining arguments.
+                for e in exprs {
+                    self.expr(e)?;
+                }
+                self.emit(Op::Call((1 + exprs.len()) as u32));
+            }
             Expr::Array(elems, _) => {
                 self.emit(Op::NewArray);
                 for el in elems {
@@ -1350,7 +1990,7 @@ impl Compiler {
                 self.emit_closure(f, &name)?;
             }
             Expr::Arrow(f) => self.emit_closure(f, "")?,
-            Expr::Class(_) => return unsupported("classes", line),
+            Expr::Class(c) => self.compile_class(c, "")?,
             Expr::Unary { op, arg, .. } => self.unary(*op, arg)?,
             Expr::Update { op, prefix, arg, .. } => self.update(*op, *prefix, arg)?,
             Expr::Binary { op, left, right, .. } => {
@@ -1358,7 +1998,12 @@ impl Compiler {
                 self.expr(right)?;
                 self.emit(binary_op(*op));
             }
-            Expr::PrivateIn { .. } => return unsupported("private fields", line),
+            Expr::PrivateIn { name, right, .. } => {
+                self.expr(right)?;
+                self.emit_load_private_brand(name)?;
+                let c = self.str_const(name);
+                self.emit(Op::HasPrivate(c));
+            }
             Expr::Logical { op, left, right, .. } => {
                 self.expr(left)?;
                 let j = self.emit(logical_jump(*op));
@@ -1367,8 +2012,7 @@ impl Compiler {
             }
             Expr::Assign { op, target, value, .. } => self.assign(*op, target, value)?,
             Expr::Conditional { test, cons, alt, .. } => {
-                self.expr(test)?;
-                let jf = self.emit(Op::JumpIfFalse(0));
+                let jf = self.emit_jump_if_false(test)?;
                 self.expr(cons)?;
                 let j = self.emit(Op::Jump(0));
                 self.patch_here(jf);
@@ -1376,8 +2020,29 @@ impl Compiler {
                 self.patch_here(j);
             }
             Expr::Member { object, prop, optional, .. } => {
-                if matches!(**object, Expr::Super(_)) {
-                    return unsupported("super", line);
+                if matches!(strip_paren(object), Expr::Super(_)) {
+                    match prop {
+                        MemberProp::Ident(n) => {
+                            let c = self.str_const(n);
+                            self.emit(Op::GetSuperProp(c));
+                        }
+                        MemberProp::Computed(k) => {
+                            self.expr(k)?;
+                            self.emit(Op::GetSuperElem);
+                        }
+                        MemberProp::Private(_) => return unsupported("private fields on super", line),
+                    }
+                    return Ok(());
+                }
+                if !*optional
+                    && let MemberProp::Ident(n) = prop
+                    && let Expr::Ident(obj_name, _) = strip_paren(object)
+                    && let Some(slot) = self.plain_read_local(obj_name)?
+                    && slot <= u16::MAX as u32
+                {
+                    let c = self.str_const(n);
+                    self.emit(Op::LoadLocalGetProp { slot: slot as u16, name: c });
+                    return Ok(());
                 }
                 self.expr(object)?;
                 if *optional {
@@ -1392,10 +2057,22 @@ impl Compiler {
                         self.expr(k)?;
                         self.emit(Op::GetElem);
                     }
-                    MemberProp::Private(_) => return unsupported("private fields", line),
+                    MemberProp::Private(p) => {
+                        self.emit_load_private_brand(p)?;
+                        let c = self.str_const(p);
+                        self.emit(Op::GetPrivate(c));
+                    }
                 }
             }
             Expr::Call { callee, args, optional, .. } => {
+                if matches!(strip_paren(callee), Expr::Super(_)) {
+                    match self.args(args)? {
+                        Some(n) => self.emit(Op::SuperCall(n)),
+                        None => self.emit(Op::SuperCallSpread),
+                    };
+                    self.emit(Op::BindThis);
+                    return Ok(());
+                }
                 self.callee(callee)?;
                 if *optional {
                     // Stack is [f, this]; test f, which is under `this`.
@@ -1431,10 +2108,68 @@ impl Compiler {
                     }
                 }
             }
-            Expr::Yield { .. } => return unsupported("generators", line),
-            Expr::Await(..) => return unsupported("await", line),
-            Expr::Super(_) => return unsupported("super", line),
-            Expr::NewTarget(_) => return unsupported("new.target", line),
+            Expr::Yield { arg, delegate, .. } => {
+                if *delegate {
+                    // `yield* iterable`: drive inner iterator, forwarding sent values,
+                    // evaluating to the inner iterator's final return value.
+                    let it_slot = self.new_local();
+                    let sent_slot = self.new_local();
+                    let res_slot = self.new_local();
+                    match arg {
+                        Some(e) => self.expr(e)?,
+                        None => {
+                            self.emit(Op::Undefined);
+                        }
+                    }
+                    self.emit(Op::GetIterator);
+                    self.emit(Op::StoreLocal(it_slot));
+                    self.emit(Op::Pop);
+                    self.emit(Op::Undefined);
+                    self.emit(Op::StoreLocal(sent_slot));
+                    self.emit(Op::Pop);
+
+                    let next_c = self.str_const("next");
+                    let done_c = self.str_const("done");
+                    let val_c = self.str_const("value");
+
+                    let loop_top = self.here();
+                    // Call `it.next(sent)` -> [fn, it, sent] -> Call(1)
+                    self.emit(Op::LoadLocal(it_slot));
+                    self.emit(Op::Dup);
+                    self.emit(Op::GetProp(next_c));
+                    self.emit(Op::Swap);
+                    self.emit(Op::LoadLocal(sent_slot));
+                    self.emit(Op::Call(1));
+                    self.emit(Op::StoreLocal(res_slot));
+                    self.emit(Op::GetProp(done_c));
+                    let j_done = self.emit(Op::JumpIfTrue(0));
+                    self.emit(Op::LoadLocal(res_slot));
+                    self.emit(Op::GetProp(val_c));
+                    self.emit(Op::Yield);
+                    self.emit(Op::StoreLocal(sent_slot));
+                    self.emit(Op::Pop);
+                    self.emit(Op::Jump(loop_top as u32));
+                    self.patch_here(j_done);
+                    self.emit(Op::LoadLocal(res_slot));
+                    self.emit(Op::GetProp(val_c));
+                } else {
+                    match arg {
+                        Some(e) => self.expr(e)?,
+                        None => {
+                            self.emit(Op::Undefined);
+                        }
+                    }
+                    self.emit(Op::Yield);
+                }
+            }
+            Expr::Await(arg, _) => {
+                self.expr(arg)?;
+                self.emit(Op::Await);
+            }
+            Expr::Super(_) => return unsupported("bare super", line),
+            Expr::NewTarget(_) => {
+                self.emit(Op::NewTarget);
+            }
             Expr::ImportMeta(_) | Expr::ImportCall { .. } => return unsupported("modules", line),
             Expr::Paren(inner, _) => self.expr(inner)?,
         }
@@ -1573,6 +2308,38 @@ impl Compiler {
                     self.emit(Op::Pop);
                 }
             }
+            Expr::Member { object, prop: MemberProp::Ident(n), .. } if matches!(strip_paren(object), Expr::Super(_)) => {
+                let c = self.str_const(n);
+                self.emit(Op::GetSuperProp(c));
+                self.emit(Op::ToNumeric);
+                if prefix {
+                    self.emit(step);
+                    self.emit(Op::SetSuperProp(c));
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(step);
+                    self.emit(Op::SetSuperProp(c));
+                    self.emit(Op::Pop);
+                }
+            }
+            Expr::Member { object, prop: MemberProp::Private(p), .. } => {
+                let c = self.str_const(p);
+                self.expr(object)?;
+                self.emit_load_private_brand(p)?;
+                self.emit(Op::Dup2);
+                self.emit(Op::GetPrivate(c));
+                self.emit(Op::ToNumeric);
+                if prefix {
+                    self.emit(step);
+                    self.emit(Op::SetPrivate(c));
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(Op::Rot4);
+                    self.emit(step);
+                    self.emit(Op::SetPrivate(c));
+                    self.emit(Op::Pop);
+                }
+            }
             Expr::Member { object, prop: MemberProp::Ident(n), .. } => {
                 let c = self.str_const(n);
                 self.expr(object)?;
@@ -1650,6 +2417,62 @@ impl Compiler {
             return Ok(());
         }
         if let Some(Expr::Member { object, prop, optional: false, .. }) = simple {
+            if matches!(strip_paren(object), Expr::Super(_)) {
+                match prop {
+                    MemberProp::Ident(n) => {
+                        let c = self.str_const(n);
+                        match op {
+                            AssignOp::Assign => {
+                                self.expr(value)?;
+                                self.emit(Op::SetSuperProp(c));
+                            }
+                            AssignOp::Binary(b) => {
+                                self.emit(Op::GetSuperProp(c));
+                                self.expr(value)?;
+                                self.emit(binary_op(b));
+                                self.emit(Op::SetSuperProp(c));
+                            }
+                            AssignOp::Logical(l) => {
+                                self.emit(Op::GetSuperProp(c));
+                                let short = self.emit(logical_jump(l));
+                                self.expr(value)?;
+                                self.emit(Op::SetSuperProp(c));
+                                self.patch_here(short);
+                            }
+                        }
+                    }
+                    MemberProp::Computed(k) => {
+                        self.expr(k)?;
+                        match op {
+                            AssignOp::Assign => {
+                                self.expr(value)?;
+                                self.emit(Op::SetSuperElem);
+                            }
+                            AssignOp::Binary(b) => {
+                                self.emit(Op::Dup);
+                                self.emit(Op::GetSuperElem);
+                                self.expr(value)?;
+                                self.emit(binary_op(b));
+                                self.emit(Op::SetSuperElem);
+                            }
+                            AssignOp::Logical(l) => {
+                                self.emit(Op::Dup);
+                                self.emit(Op::GetSuperElem);
+                                let short = self.emit(logical_jump(l));
+                                self.expr(value)?;
+                                self.emit(Op::SetSuperElem);
+                                let end = self.emit(Op::Jump(0));
+                                self.patch_here(short);
+                                self.emit(Op::Swap);
+                                self.emit(Op::Pop);
+                                self.patch_here(end);
+                            }
+                        }
+                    }
+                    MemberProp::Private(_) => return unsupported("private fields on super", line),
+                }
+                return Ok(());
+            }
             match prop {
                 MemberProp::Ident(n) => {
                     let c = self.str_const(n);
@@ -1711,7 +2534,37 @@ impl Compiler {
                         }
                     }
                 }
-                MemberProp::Private(_) => return unsupported("private fields", line),
+                MemberProp::Private(p) => {
+                    let c = self.str_const(p);
+                    self.expr(object)?;
+                    self.emit_load_private_brand(p)?;
+                    match op {
+                        AssignOp::Assign => {
+                            self.expr(value)?;
+                            self.emit(Op::SetPrivate(c));
+                        }
+                        AssignOp::Binary(b) => {
+                            self.emit(Op::Dup2);
+                            self.emit(Op::GetPrivate(c));
+                            self.expr(value)?;
+                            self.emit(binary_op(b));
+                            self.emit(Op::SetPrivate(c));
+                        }
+                        AssignOp::Logical(l) => {
+                            self.emit(Op::Dup2);
+                            self.emit(Op::GetPrivate(c));
+                            let short = self.emit(logical_jump(l));
+                            self.expr(value)?;
+                            self.emit(Op::SetPrivate(c));
+                            let end = self.emit(Op::Jump(0));
+                            self.patch_here(short);
+                            self.emit(Op::Rot3);
+                            self.emit(Op::Pop);
+                            self.emit(Op::Pop);
+                            self.patch_here(end);
+                        }
+                    }
+                }
             }
             return Ok(());
         }

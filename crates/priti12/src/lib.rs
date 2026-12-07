@@ -8,11 +8,13 @@
 pub mod ast;
 pub mod builtins;
 pub mod bytecode;
+pub mod collections;
 pub mod compiler;
 pub mod heap;
 pub mod lexer;
 pub mod numconv;
 pub mod parser;
+pub mod regexp;
 pub mod span;
 pub mod token;
 pub mod value;
