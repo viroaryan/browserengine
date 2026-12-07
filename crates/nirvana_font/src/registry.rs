@@ -489,6 +489,14 @@ impl FontRegistry {
         "arial", "helvetica", "liberation sans", "dejavu sans", "roboto", "segoe ui", "noto sans",
         "open sans", "lato",
     ];
+    /// `system-ui`: the platform's interface font, as Chrome picks it.
+    #[cfg(target_os = "android")]
+    const GENERIC_SYSTEM_UI: &'static [&'static str] = &["roboto", "noto sans", "arial"];
+    #[cfg(windows)]
+    const GENERIC_SYSTEM_UI: &'static [&'static str] = &["segoe ui", "arial"];
+    #[cfg(not(any(windows, target_os = "android")))]
+    const GENERIC_SYSTEM_UI: &'static [&'static str] =
+        &["cantarell", "ubuntu", "noto sans", "dejavu sans", "roboto", "arial"];
     #[cfg(target_os = "android")]
     const GENERIC_SERIF: &'static [&'static str] =
         &["noto serif", "droid serif", "times new roman", "times", "georgia", "dejavu serif"];
@@ -512,6 +520,7 @@ impl FontRegistry {
 
     fn generic_chain(generic: &str) -> &'static [&'static str] {
         match generic {
+            "system-ui" | "ui-sans-serif" => Self::GENERIC_SYSTEM_UI,
             "serif" | "ui-serif" => Self::GENERIC_SERIF,
             "monospace" | "ui-monospace" => Self::GENERIC_MONO,
             "cursive" | "fantasy" => Self::GENERIC_SCRIPT,
@@ -539,6 +548,11 @@ impl FontRegistry {
                 continue;
             }
             let generic = trimmed.to_ascii_lowercase();
+            // Apple-only aliases: Chrome on Windows and Android does not know them and
+            // moves on to the next family in the list.
+            if matches!(generic.as_str(), "-apple-system" | "blinkmacsystemfont") {
+                continue;
+            }
             if matches!(
                 generic.as_str(),
                 "sans-serif" | "serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "ui-sans-serif" | "ui-serif" | "ui-monospace" | "-apple-system"

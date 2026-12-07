@@ -17,6 +17,8 @@ pub struct Font {
     inner: InnerFont,
     raw_bytes: Arc<Vec<u8>>,
     units_per_em: f32,
+    /// Platform line metrics in font units: (ascent, descent as a positive distance, line gap).
+    vmetrics: Option<(f32, f32, f32)>,
     pub(crate) glyph_cache: Mutex<HashMap<(char, u16), Arc<GlyphBitmap>>>,
     pub(crate) indexed_glyph_cache: Mutex<HashMap<(u16, u16), Arc<GlyphBitmap>>>,
 }
@@ -29,10 +31,12 @@ impl Font {
             .map(|f| f.units_per_em() as f32)
             .filter(|&u| u > 0.0)
             .unwrap_or(1000.0);
+        let vmetrics = platform_vertical_metrics(data);
         Ok(Self {
             inner,
             raw_bytes: Arc::new(data.to_vec()),
             units_per_em,
+            vmetrics,
             glyph_cache: Mutex::new(HashMap::with_capacity(512)),
             indexed_glyph_cache: Mutex::new(HashMap::with_capacity(512)),
         })
@@ -59,6 +63,14 @@ impl Font {
     /// Returns the font's design units per em (`head.unitsPerEm`).
     pub fn units_per_em(&self) -> f32 {
         self.units_per_em
+    }
+
+    /// Line metrics in px (ascent, descent as a negative offset, line gap), read the way
+    /// Chrome reads them on this platform; `None` when the font has no usable tables.
+    pub fn platform_line_metrics(&self, font_size_px: f32) -> Option<(f32, f32, f32)> {
+        let (a, d, g) = self.vmetrics?;
+        let scale = font_size_px / self.units_per_em;
+        Some((a * scale, -d * scale, g * scale))
     }
 
     /// Returns a reference to the underlying `fontdue::Font`.
@@ -166,4 +178,50 @@ pub fn read_face_info(bytes: &[u8]) -> Option<FaceInfo> {
         weight,
         italic,
     })
+}
+
+fn be_i16(b: &[u8], at: usize) -> Option<i16> {
+    be_u16(b, at).map(|v| v as i16)
+}
+
+/// Picks the vertical metrics Chrome uses for this font on the current platform.
+///
+/// Windows (DirectWrite): `OS/2` typo metrics when `USE_TYPO_METRICS` is set, otherwise
+/// `usWinAscent`/`usWinDescent`, with any extra `hhea` spacing as the line gap.
+/// Elsewhere (FreeType, as on Android and Linux): the `hhea` ascender, descender and gap.
+fn platform_vertical_metrics(b: &[u8]) -> Option<(f32, f32, f32)> {
+    let hhea = table_offset(b, b"hhea").and_then(|h| {
+        Some((
+            be_i16(b, h + 4)? as f32,
+            -(be_i16(b, h + 6)? as f32),
+            be_i16(b, h + 8)?.max(0) as f32,
+        ))
+    });
+    let os2 = table_offset(b, b"OS/2").and_then(|o| {
+        Some((
+            be_u16(b, o + 62)?,
+            be_i16(b, o + 68)? as f32,
+            -(be_i16(b, o + 70)? as f32),
+            be_i16(b, o + 72)?.max(0) as f32,
+            be_u16(b, o + 74)? as f32,
+            be_u16(b, o + 76)? as f32,
+        ))
+    });
+    if cfg!(windows)
+        && let Some((fs_selection, ta, td, tg, wa, wd)) = os2
+    {
+        if fs_selection & (1 << 7) != 0 && ta > 0.0 {
+            return Some((ta, td, tg));
+        }
+        if wa + wd > 0.0 {
+            let gap = hhea
+                .map(|(ha, hd, hg)| ((ha + hd + hg) - (wa + wd)).max(0.0))
+                .unwrap_or(0.0);
+            return Some((wa, wd, gap));
+        }
+    }
+    match hhea {
+        Some((a, d, g)) if a + d > 0.0 => Some((a, d, g)),
+        _ => os2.map(|(_, ta, td, tg, _, _)| (ta, td, tg)).filter(|m| m.0 + m.1 > 0.0),
+    }
 }

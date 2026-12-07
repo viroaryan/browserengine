@@ -15,6 +15,7 @@ nirvana_font = { path = "../nirvana_font" }
 nirvana_html = { path = "../nirvana_html" }
 nirvana_net = { path = "../nirvana_net" }
 nirvana_url = { path = "../nirvana_url" }
+priti12 = { path = "../priti12" }
 boa_engine = { version = "0.22.0", features = ["jsvalue-enum", "annex-b"] }
 boa_gc = "0.22.0"
 boa_wintertc = "0.22.0"

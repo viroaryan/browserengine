@@ -1,0 +1,524 @@
+//! The abstract syntax tree, modelled on ESTree.
+
+use crate::span::Span;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Program {
+    pub body: Vec<Stmt>,
+    pub module: bool,
+    pub strict: bool,
+    pub span: Span,
+}
+
+// ---------------------------------------------------------------------------
+// Statements
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    Expr(Box<Expr>, Span),
+    /// A directive prologue entry such as `"use strict"` (kept for its raw text).
+    Directive(String, Span),
+    Block(Vec<Stmt>, Span),
+    Empty(Span),
+    Debugger(Span),
+    Var(VarDecl),
+    Function(Box<Function>),
+    Class(Box<Class>),
+    Return(Option<Box<Expr>>, Span),
+    If {
+        test: Box<Expr>,
+        cons: Box<Stmt>,
+        alt: Option<Box<Stmt>>,
+        span: Span,
+    },
+    Labeled {
+        label: String,
+        body: Box<Stmt>,
+        span: Span,
+    },
+    Break(Option<String>, Span),
+    Continue(Option<String>, Span),
+    With {
+        object: Box<Expr>,
+        body: Box<Stmt>,
+        span: Span,
+    },
+    Switch {
+        discriminant: Box<Expr>,
+        cases: Vec<SwitchCase>,
+        span: Span,
+    },
+    Throw(Box<Expr>, Span),
+    Try {
+        block: Vec<Stmt>,
+        handler: Option<CatchClause>,
+        finalizer: Option<Vec<Stmt>>,
+        span: Span,
+    },
+    While {
+        test: Box<Expr>,
+        body: Box<Stmt>,
+        span: Span,
+    },
+    DoWhile {
+        body: Box<Stmt>,
+        test: Box<Expr>,
+        span: Span,
+    },
+    For {
+        init: Option<ForInit>,
+        test: Option<Box<Expr>>,
+        update: Option<Box<Expr>>,
+        body: Box<Stmt>,
+        span: Span,
+    },
+    ForIn {
+        left: ForHead,
+        right: Box<Expr>,
+        body: Box<Stmt>,
+        span: Span,
+    },
+    ForOf {
+        left: ForHead,
+        right: Box<Expr>,
+        body: Box<Stmt>,
+        is_await: bool,
+        span: Span,
+    },
+    Import(Box<ImportDecl>),
+    Export(Box<ExportDecl>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarKind {
+    Var,
+    Let,
+    Const,
+    Using,
+    AwaitUsing,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarDecl {
+    pub kind: VarKind,
+    pub decls: Vec<VarDeclarator>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarDeclarator {
+    pub target: Pattern,
+    pub init: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForInit {
+    Var(VarDecl),
+    Expr(Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForHead {
+    Var(VarKind, Pattern),
+    Pattern(Pattern),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwitchCase {
+    pub test: Option<Box<Expr>>,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatchClause {
+    pub param: Option<Pattern>,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+// ---------------------------------------------------------------------------
+// Functions and classes
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    pub name: Option<String>,
+    pub params: Vec<Param>,
+    pub body: FunctionBody,
+    pub is_async: bool,
+    pub is_generator: bool,
+    pub is_arrow: bool,
+    /// Body is strict, either inherited or from its own `"use strict"`.
+    pub strict: bool,
+    /// Parameters are a plain list of identifiers (no defaults, rest or patterns).
+    pub simple_params: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FunctionBody {
+    Block(Vec<Stmt>),
+    /// An arrow function's expression body.
+    Expr(Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub pattern: Pattern,
+    pub default: Option<Box<Expr>>,
+    pub rest: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Class {
+    pub name: Option<String>,
+    pub super_class: Option<Box<Expr>>,
+    pub members: Vec<ClassMember>,
+    pub decorators: Vec<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodKind {
+    Method,
+    Get,
+    Set,
+    Constructor,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClassMember {
+    Method {
+        key: PropKey,
+        func: Box<Function>,
+        kind: MethodKind,
+        is_static: bool,
+        decorators: Vec<Expr>,
+        span: Span,
+    },
+    Field {
+        key: PropKey,
+        value: Option<Box<Expr>>,
+        is_static: bool,
+        /// `accessor x = 1` (decorators proposal auto-accessor).
+        is_accessor: bool,
+        decorators: Vec<Expr>,
+        span: Span,
+    },
+    StaticBlock(Vec<Stmt>, Span),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PropKey {
+    Ident(String),
+    Str(String),
+    Number(f64),
+    BigInt(String),
+    Computed(Box<Expr>),
+    Private(String),
+}
+
+// ---------------------------------------------------------------------------
+// Modules
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportDecl {
+    pub specifiers: Vec<ImportSpecifier>,
+    pub source: String,
+    pub attributes: Vec<(String, String)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportSpecifier {
+    Default(String),
+    Namespace(String),
+    Named { imported: String, local: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExportDecl {
+    /// `export var/let/const/function/class ...`
+    Decl(Stmt, Span),
+    /// `export default <expr | function | class>`
+    Default(Stmt, Span),
+    /// `export { a as b, c }` optionally `from "x"`.
+    Named {
+        specifiers: Vec<(String, String)>,
+        source: Option<String>,
+        span: Span,
+    },
+    /// `export * from "x"` / `export * as ns from "x"`.
+    All {
+        alias: Option<String>,
+        source: String,
+        span: Span,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Patterns (binding and assignment targets)
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pattern {
+    Ident(String, Span),
+    Object {
+        props: Vec<ObjectPatternProp>,
+        rest: Option<Box<Pattern>>,
+        span: Span,
+    },
+    Array {
+        elems: Vec<Option<PatternElem>>,
+        rest: Option<Box<Pattern>>,
+        span: Span,
+    },
+    /// An assignment target that is a member expression (`a.b = ...` in destructuring).
+    Expr(Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatternElem {
+    pub target: Pattern,
+    pub default: Option<Box<Expr>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectPatternProp {
+    pub key: PropKey,
+    pub value: Pattern,
+    pub default: Option<Box<Expr>>,
+    pub shorthand: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Expressions
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Minus,
+    Plus,
+    Not,
+    BitNot,
+    TypeOf,
+    Void,
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateOp {
+    Inc,
+    Dec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Exp,
+    Shl,
+    Shr,
+    UShr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Eq,
+    NotEq,
+    StrictEq,
+    StrictNotEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    In,
+    InstanceOf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogicalOp {
+    And,
+    Or,
+    Nullish,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    Binary(BinaryOp),
+    Logical(LogicalOp),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Ident(String, Span),
+    This(Span),
+    Super(Span),
+    Null(Span),
+    Bool(bool, Span),
+    Number(f64, Span),
+    BigInt(String, Span),
+    Str(String, Span),
+    RegExp {
+        pattern: String,
+        flags: String,
+        span: Span,
+    },
+    Template {
+        quasis: Vec<TemplatePart>,
+        exprs: Vec<Expr>,
+        span: Span,
+    },
+    TaggedTemplate {
+        tag: Box<Expr>,
+        quasis: Vec<TemplatePart>,
+        exprs: Vec<Expr>,
+        span: Span,
+    },
+    Array(Vec<Option<ArrayElem>>, Span),
+    Object(Vec<ObjectProp>, Span),
+    Function(Box<Function>),
+    Arrow(Box<Function>),
+    Class(Box<Class>),
+    Unary {
+        op: UnaryOp,
+        arg: Box<Expr>,
+        span: Span,
+    },
+    Update {
+        op: UpdateOp,
+        prefix: bool,
+        arg: Box<Expr>,
+        span: Span,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+        span: Span,
+    },
+    /// `#x in obj`
+    PrivateIn {
+        name: String,
+        right: Box<Expr>,
+        span: Span,
+    },
+    Logical {
+        op: LogicalOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+        span: Span,
+    },
+    Assign {
+        op: AssignOp,
+        target: Box<Pattern>,
+        value: Box<Expr>,
+        span: Span,
+    },
+    Conditional {
+        test: Box<Expr>,
+        cons: Box<Expr>,
+        alt: Box<Expr>,
+        span: Span,
+    },
+    Member {
+        object: Box<Expr>,
+        prop: MemberProp,
+        optional: bool,
+        span: Span,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<ArrayElem>,
+        optional: bool,
+        span: Span,
+    },
+    /// Wraps an optional chain (`a?.b.c`) so short-circuiting stops at its end.
+    OptionalChain(Box<Expr>, Span),
+    New {
+        callee: Box<Expr>,
+        args: Vec<ArrayElem>,
+        span: Span,
+    },
+    Sequence(Vec<Expr>, Span),
+    Yield {
+        arg: Option<Box<Expr>>,
+        delegate: bool,
+        span: Span,
+    },
+    Await(Box<Expr>, Span),
+    /// `new.target`
+    NewTarget(Span),
+    /// `import.meta`
+    ImportMeta(Span),
+    /// `import(specifier, options?)`
+    ImportCall {
+        source: Box<Expr>,
+        options: Option<Box<Expr>>,
+        span: Span,
+    },
+    /// Parenthesised expression, kept so `(a) = 1` and `(a, b) => x` can be checked.
+    Paren(Box<Expr>, Span),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplatePart {
+    pub cooked: Option<String>,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArrayElem {
+    Expr(Expr),
+    Spread(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MemberProp {
+    Ident(String),
+    Private(String),
+    Computed(Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObjectProp {
+    KeyValue(PropKey, Expr),
+    /// `{ a }` and, while the object may still become a pattern, `{ a = 1 }`.
+    Shorthand(String, Option<Box<Expr>>, Span),
+    Method {
+        key: PropKey,
+        func: Box<Function>,
+        kind: MethodKind,
+    },
+    Spread(Expr),
+}
+
+impl Expr {
+    pub fn span(&self) -> Span {
+        use Expr::*;
+        match self {
+            Ident(_, s) | This(s) | Super(s) | Null(s) | Bool(_, s) | Number(_, s)
+            | BigInt(_, s) | Str(_, s) | Array(_, s) | Object(_, s) | Sequence(_, s)
+            | Await(_, s) | NewTarget(s) | ImportMeta(s) | Paren(_, s) | OptionalChain(_, s) => *s,
+            RegExp { span, .. }
+            | Template { span, .. }
+            | TaggedTemplate { span, .. }
+            | Unary { span, .. }
+            | Update { span, .. }
+            | Binary { span, .. }
+            | PrivateIn { span, .. }
+            | Logical { span, .. }
+            | Assign { span, .. }
+            | Conditional { span, .. }
+            | Member { span, .. }
+            | Call { span, .. }
+            | New { span, .. }
+            | Yield { span, .. }
+            | ImportCall { span, .. } => *span,
+            Function(f) | Arrow(f) => f.span,
+            Class(c) => c.span,
+        }
+    }
+}

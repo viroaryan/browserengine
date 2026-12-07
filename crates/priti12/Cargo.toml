@@ -1,0 +1,12 @@
+[package]
+name = "priti12"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "priti12: Nirvana's own JavaScript engine (lexer, parser, bytecode compiler and VM)."
+
+[lints]
+workspace = true
+
+[dependencies]

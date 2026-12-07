@@ -98,14 +98,7 @@ pub(crate) fn flow_text_node(
     let letter_spacing = style.letter_spacing;
     let rtl = style.direction == Direction::Rtl;
     let text = style.text_transform.apply(&text);
-    let face = &font.face.font;
-    let line_h = if style.line_height > 0.0 {
-        style.line_height.max(font_size * 1.1)
-    } else {
-        face.measure_text("Ay", font_size)
-            .line_height
-            .max(font_size * 1.28)
-    };
+    let line_h = used_line_height(style);
 
     lbox.text_runs.clear();
 
@@ -375,4 +368,14 @@ fn flush_run(
         font: font.clone(),
         letter_spacing,
     })
+}
+
+/// The used line-height in px: the computed length, or for `normal` the font's own
+/// rounded ascent + descent + line gap, as Blink resolves it.
+pub(crate) fn used_line_height(style: &ComputedValues) -> f32 {
+    if style.line_height > 0.0 {
+        style.line_height
+    } else {
+        style.font.face.font.normal_line_height(style.font_size)
+    }
 }

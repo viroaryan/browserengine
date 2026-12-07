@@ -21,7 +21,9 @@ impl Font {
     /// Measures the dimensions of a text string at the specified font size in CSS pixels.
     pub fn measure_text(&self, text: &str, font_size_px: f32) -> TextMetrics {
         let (ascent, descent, _line_gap, line_height) =
-            if let Some(lm) = self.inner().horizontal_line_metrics(font_size_px) {
+            if let Some((asc, desc, gap)) = self.platform_line_metrics(font_size_px) {
+                (asc, desc, gap, asc - desc + gap)
+            } else if let Some(lm) = self.inner().horizontal_line_metrics(font_size_px) {
                 let asc = lm.ascent;
                 let desc = lm.descent;
                 let gap = lm.line_gap;
@@ -65,6 +67,9 @@ impl Font {
 
     /// Returns the font descent (negative, distance below the baseline) in pixels.
     pub fn descent(&self, font_size_px: f32) -> f32 {
+        if let Some((_, d, _)) = self.platform_line_metrics(font_size_px) {
+            return d;
+        }
         self.inner()
             .horizontal_line_metrics(font_size_px)
             .map(|lm| lm.descent)
@@ -78,9 +83,43 @@ impl Font {
 
     /// Returns the font ascent in pixels for the specified font size in O(1).
     pub fn ascent(&self, font_size_px: f32) -> f32 {
+        if let Some((a, _, _)) = self.platform_line_metrics(font_size_px) {
+            return a;
+        }
         self.inner()
             .horizontal_line_metrics(font_size_px)
             .map(|lm| lm.ascent)
             .unwrap_or(font_size_px * 0.8)
+    }
+}
+
+impl Font {
+    /// Ascent rounded to whole pixels, as Blink's `SimpleFontData` does before laying out lines.
+    pub fn rounded_ascent(&self, font_size_px: f32) -> f32 {
+        self.ascent(font_size_px).round()
+    }
+
+    /// Descent as a positive distance below the baseline, rounded to whole pixels.
+    pub fn rounded_descent(&self, font_size_px: f32) -> f32 {
+        (-self.descent(font_size_px)).round()
+    }
+
+    /// The used value of `line-height: normal`: rounded ascent + descent + line gap,
+    /// matching Blink's `FontMetrics::LineSpacing`.
+    pub fn normal_line_height(&self, font_size_px: f32) -> f32 {
+        let gap = self
+            .platform_line_metrics(font_size_px)
+            .map(|(_, _, g)| g)
+            .or_else(|| self.inner().horizontal_line_metrics(font_size_px).map(|lm| lm.line_gap))
+            .unwrap_or(0.0)
+            .round();
+        self.rounded_ascent(font_size_px) + self.rounded_descent(font_size_px) + gap
+    }
+
+    /// Where the baseline sits below the top of a line box `line_h` tall: half the leading
+    /// (floored, and negative when the line is shorter than the glyphs) plus the ascent.
+    pub fn baseline_offset(&self, font_size_px: f32, line_h: f32) -> f32 {
+        let content = self.rounded_ascent(font_size_px) + self.rounded_descent(font_size_px);
+        ((line_h - content) / 2.0).floor() + self.rounded_ascent(font_size_px)
     }
 }

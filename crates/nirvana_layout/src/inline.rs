@@ -36,7 +36,7 @@ impl InlineFlowCursor {
     }
 
     pub(crate) fn new_line(&mut self, min_h: f32) {
-        let step = self.line_height.max(min_h).max(16.0);
+        let step = self.line_height.max(min_h);
         self.cursor_y += step;
         self.cursor_x = self.origin_x;
         self.line_height = 0.0;
@@ -65,7 +65,7 @@ pub(crate) fn flow_inline_box(
 
     if lbox.is_line_break {
         lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, 0.0, 0.0);
-        cursor.new_line(style.font_size * 1.25);
+        cursor.new_line(crate::block_flow_text::used_line_height(&style));
         return;
     }
 
@@ -295,7 +295,7 @@ pub(crate) fn flow_inline_box(
         + lbox.dimensions.margin.right;
 
     if cursor.cursor_x + lead_x > cursor.max_right && cursor.cursor_x > cursor.origin_x {
-        cursor.new_line(style.font_size * 1.25);
+        cursor.new_line(crate::block_flow_text::used_line_height(&style));
     }
 
     let start_y = cursor.cursor_y;

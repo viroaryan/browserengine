@@ -355,6 +355,7 @@ impl JsRuntime {
         self.context
             .runtime_limits_mut()
             .set_loop_iteration_limit(slice);
+        priti12_probe(code, true);
         let result = self.eval_module(code, url);
         self.context
             .runtime_limits_mut()
@@ -393,6 +394,7 @@ impl JsRuntime {
         self.context
             .runtime_limits_mut()
             .set_loop_iteration_limit(slice);
+        priti12_probe(code, false);
         let started = std::time::Instant::now();
         let result = self.eval(code);
         if std::env::var_os("NIRVANA_PROFILE").is_some() {
@@ -891,3 +893,26 @@ fn init_storage(
 
 #[allow(dead_code)]
 fn _ensure_js_object_used(_: &JsObject) {}
+
+/// With `NIRVANA_PRITI12` set, also parses each page script with priti12 (Nirvana's own
+/// engine, being built to replace Boa) and logs the result, to measure it on real pages.
+fn priti12_probe(code: &str, module: bool) {
+    if std::env::var_os("NIRVANA_PRITI12").is_none() {
+        return;
+    }
+    if let Some(dir) = std::env::var_os("NIRVANA_PRITI12_DUMP") {
+        let name = format!("{}-{}.js", if module { "module" } else { "script" }, code.len());
+        let _ = std::fs::write(std::path::Path::new(&dir).join(name), code);
+    }
+    let started = std::time::Instant::now();
+    let result = if module { priti12::parse_module(code) } else { priti12::parse_script(code) };
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    match result {
+        Ok(_) => eprintln!("[priti12] ok {} bytes {ms:.1} ms", code.len()),
+        Err(e) => {
+            let col = (e.span.start as usize).min(code.len());
+            let near: String = code[code.floor_char_boundary(col.saturating_sub(40))..code.floor_char_boundary((col + 40).min(code.len()))].replace(['\n', '\r'], " ");
+            eprintln!("[priti12] FAIL {} bytes: {e} near `{near}`", code.len());
+        }
+    }
+}

@@ -437,7 +437,7 @@ fn build_box(
                     style.letter_spacing,
                     max_w,
                 );
-                let line_height = font.face.font.measure_text("Ay", font_size).line_height.max(font_size * 1.25);
+                let line_height = font.face.font.normal_line_height(font_size);
                 let max_line_w = lines
                     .iter()
                     .map(|l| nirvana_font::measure_run(font, l, font_size, style.letter_spacing))

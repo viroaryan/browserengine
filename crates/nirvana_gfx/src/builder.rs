@@ -960,7 +960,7 @@ fn paint_box_self(
 
             let content_rect = layout_box.dimensions.content;
             let face = &font.face.font;
-            let glyph_h = (face.ascent(font_size) - face.descent(font_size)).max(font_size);
+            let glyph_h = face.rounded_ascent(font_size) + face.rounded_descent(font_size);
             let v_center_y = if !is_textarea && content_rect.height() > glyph_h {
                 content_rect.origin.y + (content_rect.height() - glyph_h) * 0.5
             } else {
@@ -1021,8 +1021,7 @@ fn paint_box_self(
         let color = pseudo.painted_color();
         for run in &layout_box.text_runs {
             let face = &run.font.face.font;
-            let glyph_h = (face.ascent(run.font_size) - face.descent(run.font_size)).max(run.font_size);
-            let half_leading = ((run.rect.height() - glyph_h) * 0.5).max(0.0);
+            let half_leading = ((run.rect.height() - (face.ascent(run.font_size) - face.descent(run.font_size)).max(run.font_size)) * 0.5).max(0.0);
             list.push(DisplayCommand::Text {
                 text: run.text.clone(),
                 origin: Point::new(run.rect.origin.x, run.rect.origin.y + half_leading),
@@ -1065,9 +1064,7 @@ fn paint_box_self(
         if !layout_box.text_runs.is_empty() {
             for run in &layout_box.text_runs {
                 let face = &run.font.face.font;
-                let glyph_h =
-                    (face.ascent(run.font_size) - face.descent(run.font_size)).max(run.font_size);
-                let half_leading = ((run.rect.height() - glyph_h) * 0.5).max(0.0);
+                let half_leading = ((run.rect.height() - (face.ascent(run.font_size) - face.descent(run.font_size)).max(run.font_size)) * 0.5).max(0.0);
                 let text_origin = Point::new(run.rect.origin.x, run.rect.origin.y + half_leading);
                 if let Some((sx, sy, _sb, sc)) = text_shadow
                     && sc.a > 0
@@ -1108,12 +1105,7 @@ fn paint_box_self(
                     0.0,
                     max_w,
                 );
-                let line_h = font
-                    .face
-                    .font
-                    .measure_text("Ay", text_font_size)
-                    .line_height
-                    .max(text_font_size * 1.28);
+                let line_h = font.face.font.normal_line_height(text_font_size);
 
                 let mut cur_y = layout_box.dimensions.content.origin.y;
                 for line in lines {
