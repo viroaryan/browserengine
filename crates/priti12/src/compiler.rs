@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::bytecode::{FunctionCode, Op};
+use crate::bytecode::{FunctionCode, Op, PropIc};
 use crate::numconv::number_to_string;
 use crate::value::Value;
 
@@ -39,6 +39,7 @@ enum BindKind {
     Class,
     Catch,
     Callee,
+    Import,
 }
 
 impl BindKind {
@@ -47,11 +48,12 @@ impl BindKind {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Loc {
     Local(u32),
     Ctx(u32),
     Global,
+    Import { ns_var: String, prop: String },
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +100,7 @@ enum Resolved {
     Local(u32, BindKind, bool),
     Ctx(u16, u32, BindKind),
     Global(Option<BindKind>),
+    Import(String, String),
 }
 
 struct FnState {
@@ -127,13 +130,25 @@ pub struct Compiler {
     fns: Vec<FnState>,
     private_scopes: Vec<PrivateScope>,
     next_synth: u32,
+    module_url: Option<Rc<str>>,
 }
 
 /// Compiles a classic script. Top-level `var`/functions become global object
 /// properties; top-level `let`/`const` go in the global lexical scope.
 pub fn compile_script(program: &Program) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0 };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None };
     c.script(program)
+}
+
+/// Compiles an ES module. The module's namespace object is passed as argument 0.
+pub fn compile_module(program: &Program, url: &str) -> CResult<Rc<FunctionCode>> {
+    let mut c = Compiler {
+        fns: Vec::new(),
+        private_scopes: Vec::new(),
+        next_synth: 0,
+        module_url: Some(Rc::from(url)),
+    };
+    c.module(program)
 }
 
 fn unsupported<T>(what: &str, line: u32) -> CResult<T> {
@@ -251,6 +266,7 @@ impl Compiler {
     ) -> Rc<FunctionCode> {
         let f = self.fns.pop().expect("function state");
         let nconsts = f.consts.len();
+        let nops = f.code.len();
         Rc::new(FunctionCode {
             name: Rc::from(name),
             code: f.code,
@@ -265,8 +281,10 @@ impl Compiler {
             is_derived_constructor,
             is_generator,
             is_async,
+            module_url: self.module_url.clone(),
             lines: f.lines,
             global_ic: (0..nconsts).map(|_| Cell::new(0)).collect(),
+            prop_ic: (0..nops).map(|_| Cell::new(PropIc::default())).collect(),
         })
     }
 
@@ -356,14 +374,15 @@ impl Compiler {
         for (fi, f) in self.fns.iter().enumerate().rev() {
             for s in f.scopes.iter().rev() {
                 if let Some(b) = s.bindings.iter().rev().find(|b| b.name == name) {
-                    return match b.loc {
-                        Loc::Local(i) if fi == last => Ok(Resolved::Local(i, b.kind, b.ready)),
+                    return match &b.loc {
+                        Loc::Local(i) if fi == last => Ok(Resolved::Local(*i, b.kind, b.ready)),
                         Loc::Local(_) => Err(CompileError {
                             message: format!("internal: '{name}' captured but not in a context"),
                             line: self.fr().line,
                         }),
-                        Loc::Ctx(i) => Ok(Resolved::Ctx(depth, i, b.kind)),
+                        Loc::Ctx(i) => Ok(Resolved::Ctx(depth, *i, b.kind)),
                         Loc::Global => Ok(Resolved::Global(Some(b.kind))),
+                        Loc::Import { ns_var, prop } => Ok(Resolved::Import(ns_var.clone(), prop.clone())),
                     };
                 }
                 if s.has_ctx {
@@ -416,6 +435,11 @@ impl Compiler {
                     self.emit(Op::LoadGlobal(n))
                 }
             }
+            Resolved::Import(ns_var, prop) => {
+                self.emit_load_name(&ns_var)?;
+                let p = self.str_const(&prop);
+                self.emit(Op::GetProp(p))
+            }
         };
         Ok(())
     }
@@ -426,6 +450,9 @@ impl Compiler {
         let n = self.str_const(name);
         let strict = self.fr().strict;
         match self.resolve(name)? {
+            Resolved::Import(..) => {
+                self.emit(Op::ThrowConstAssign(n));
+            }
             Resolved::Local(_, BindKind::Callee, _) | Resolved::Ctx(_, _, BindKind::Callee) if !init => {
                 if strict {
                     self.emit(Op::ThrowConstAssign(n));
@@ -479,6 +506,7 @@ impl Compiler {
                 let n = self.str_const(name);
                 self.emit(Op::StoreGlobal(n))
             }
+            Loc::Import { .. } => 0,
         };
         self.emit(Op::Pop);
         Ok(())
@@ -528,6 +556,242 @@ impl Compiler {
         Ok(self.finish_fn("", 0, false, false))
     }
 
+    /// Compiles an ES module body.
+    /// Argument 0 is the module namespace object (`__exports`).
+    fn module(&mut self, p: &Program) -> CResult<Rc<FunctionCode>> {
+        let mut refs = Refs::default();
+        refs.stmts(&p.body);
+
+        // Collect all static import sources and local/re-export metadata.
+        let mut import_sources: Vec<String> = Vec::new();
+        let mut source_var: HashMap<String, String> = HashMap::new();
+        let mut import_bindings: Vec<(String, String, String)> = Vec::new(); // (local, ns_var, prop)
+        let mut namespace_imports: Vec<(String, String)> = Vec::new(); // (local, source)
+        let mut local_exports: Vec<(String, String)> = Vec::new(); // (local, exported)
+        let mut reexports: Vec<(String, String, String)> = Vec::new(); // (source, imported, exported)
+        let mut star_exports: Vec<(Option<String>, String)> = Vec::new(); // (alias, source)
+        let mut has_default_expr = false;
+
+        let mut register_source = |src: &str| -> String {
+            if let Some(v) = source_var.get(src) {
+                return v.clone();
+            }
+            let var = format!("\0mod_{}", import_sources.len());
+            import_sources.push(src.to_string());
+            source_var.insert(src.to_string(), var.clone());
+            var
+        };
+
+        for s in &p.body {
+            match s {
+                Stmt::Import(imp) => {
+                    let ns_var = register_source(&imp.source);
+                    for sp in &imp.specifiers {
+                        match sp {
+                            ImportSpecifier::Default(local) => {
+                                import_bindings.push((local.clone(), ns_var.clone(), "default".to_string()));
+                            }
+                            ImportSpecifier::Named { imported, local } => {
+                                import_bindings.push((local.clone(), ns_var.clone(), imported.clone()));
+                            }
+                            ImportSpecifier::Namespace(local) => {
+                                namespace_imports.push((local.clone(), imp.source.clone()));
+                            }
+                        }
+                    }
+                }
+                Stmt::Export(exp) => match &**exp {
+                    ExportDecl::Decl(inner, _) => {
+                        let mut names = Vec::new();
+                        match inner {
+                            Stmt::Var(d) => {
+                                for decl in &d.decls {
+                                    collect_names(&decl.target, &mut names);
+                                }
+                            }
+                            Stmt::Function(f) => {
+                                if let Some(n) = &f.name {
+                                    names.push(n.clone());
+                                }
+                            }
+                            Stmt::Class(c) => {
+                                if let Some(n) = &c.name {
+                                    names.push(n.clone());
+                                }
+                            }
+                            _ => {}
+                        }
+                        for n in names {
+                            local_exports.push((n.clone(), n));
+                        }
+                    }
+                    ExportDecl::Default(inner, _) => match inner {
+                        Stmt::Function(f) if f.name.is_some() => {
+                            let n = f.name.clone().unwrap();
+                            local_exports.push((n, "default".to_string()));
+                        }
+                        Stmt::Class(c) if c.name.is_some() => {
+                            let n = c.name.clone().unwrap();
+                            local_exports.push((n, "default".to_string()));
+                        }
+                        _ => {
+                            has_default_expr = true;
+                            local_exports.push(("\0default".to_string(), "default".to_string()));
+                        }
+                    },
+                    ExportDecl::Named { specifiers, source: None, .. } => {
+                        for (local, exported) in specifiers {
+                            local_exports.push((local.clone(), exported.clone()));
+                        }
+                    }
+                    ExportDecl::Named { specifiers, source: Some(src), .. } => {
+                        register_source(src);
+                        for (imported, exported) in specifiers {
+                            reexports.push((src.clone(), imported.clone(), exported.clone()));
+                        }
+                    }
+                    ExportDecl::All { alias, source, .. } => {
+                        register_source(source);
+                        star_exports.push((alias.clone(), source.clone()));
+                    }
+                },
+                _ => {}
+            }
+        }
+
+        // Force all exported locals and imported module namespace vars into the module Context
+        // so live-binding getter closures and nested functions can access them.
+        for v in source_var.values() {
+            refs.nested.insert(v.clone());
+        }
+        for (local, _) in &local_exports {
+            refs.nested.insert(local.clone());
+        }
+        for (local, _) in &namespace_imports {
+            refs.nested.insert(local.clone());
+        }
+
+        self.new_fn(true, false, refs.nested);
+
+        let mut vars = Vec::new();
+        var_declared_names(&p.body, false, &mut vars);
+        let funcs = function_decls(&p.body);
+        let lex = lexical_decls(&p.body, false);
+        let mut decls: Vec<(String, BindKind)> = Vec::new();
+        for src in &import_sources {
+            decls.push((source_var[src].clone(), BindKind::Let));
+        }
+        for (local, _) in &namespace_imports {
+            decls.push((local.clone(), BindKind::Const));
+        }
+        if has_default_expr {
+            decls.push(("\0default".to_string(), BindKind::Let));
+        }
+        decls.extend(vars.iter().map(|n| (n.clone(), BindKind::Var)));
+        decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+        decls.extend(lex.iter().cloned());
+
+        self.enter_scope(&decls, false);
+
+        // Attach imported live-binding entries to the module's top-level scope.
+        if let Some(scope) = self.f().scopes.last_mut() {
+            for (local, ns_var, prop) in &import_bindings {
+                scope.bindings.push(Binding {
+                    name: local.clone(),
+                    kind: BindKind::Import,
+                    loc: Loc::Import { ns_var: ns_var.clone(), prop: prop.clone() },
+                    ready: true,
+                });
+            }
+        }
+
+        // 1. Load all static dependencies in source order.
+        for src in &import_sources {
+            let sc = self.str_const(src);
+            self.emit(Op::ImportModule(sc));
+            let var = source_var[src].clone();
+            self.emit_store_name(&var, true)?;
+            self.emit(Op::Pop);
+        }
+        for (local, src) in &namespace_imports {
+            let var = source_var[src].clone();
+            self.emit_load_name(&var)?;
+            self.emit_store_name(local, true)?;
+            self.emit(Op::Pop);
+        }
+
+        // 2. Define live-binding getters on namespace object (arg 0) for every local export.
+        for (local, exported) in &local_exports {
+            let getter = self.compile_module_getter(local, None)?;
+            let parent = self.f();
+            parent.functions.push(getter);
+            let idx = parent.functions.len() as u32 - 1;
+            let ec = self.str_const(exported);
+            self.emit(Op::LoadArg(0));
+            self.emit(Op::Closure(idx));
+            self.emit(Op::DefineGetter(ec));
+            self.emit(Op::Pop);
+        }
+
+        // 3. Define forwarding getters for `export { a as b } from "src"`.
+        for (src, imported, exported) in &reexports {
+            let var = source_var[src].clone();
+            let getter = self.compile_module_getter(&var, Some(imported))?;
+            let parent = self.f();
+            parent.functions.push(getter);
+            let idx = parent.functions.len() as u32 - 1;
+            let ec = self.str_const(exported);
+            self.emit(Op::LoadArg(0));
+            self.emit(Op::Closure(idx));
+            self.emit(Op::DefineGetter(ec));
+            self.emit(Op::Pop);
+        }
+
+        // 4. `export * from "src"` and `export * as alias from "src"`.
+        for (alias, src) in &star_exports {
+            let var = source_var[src].clone();
+            match alias {
+                Some(name) => {
+                    let nc = self.str_const(name);
+                    self.emit(Op::LoadArg(0));
+                    self.emit_load_name(&var)?;
+                    self.emit(Op::DefineField(nc));
+                    self.emit(Op::Pop);
+                }
+                None => {
+                    self.emit(Op::LoadArg(0));
+                    self.emit_load_name(&var)?;
+                    self.emit(Op::ExportStar);
+                }
+            }
+        }
+
+        // 5. Hoist top-level function declarations (including exported functions).
+        self.hoist_functions(&funcs)?;
+
+        // 6. Execute module body statements.
+        for s in &p.body {
+            self.stmt(s)?;
+        }
+
+        self.emit(Op::Undefined);
+        self.emit(Op::Return);
+        Ok(self.finish_fn("<module>", 0, false, false))
+    }
+
+    /// Compiles a zero-arg getter closure for a module export live binding:
+    /// `() => local` (when `prop` is None) or `() => ns_var[prop]` (when `prop` is Some).
+    fn compile_module_getter(&mut self, var: &str, prop: Option<&str>) -> CResult<Rc<FunctionCode>> {
+        self.new_fn(true, false, HashSet::new());
+        self.emit_load_name(var)?;
+        if let Some(p) = prop {
+            let pc = self.str_const(p);
+            self.emit(Op::GetProp(pc));
+        }
+        self.emit(Op::Return);
+        Ok(self.finish_fn("get", 0, true, false))
+    }
+
     fn hoist_functions(&mut self, funcs: &[&Function]) -> CResult<()> {
         for f in funcs {
             let name = f.name.clone().unwrap_or_default();
@@ -549,9 +813,6 @@ impl Compiler {
 
     fn function(&mut self, func: &Function, name: &str) -> CResult<Rc<FunctionCode>> {
         let line = func.span.line;
-        if func.is_generator && func.is_async {
-            return unsupported("async generator functions", line);
-        }
         let mut refs = Refs::default();
         for p in &func.params {
             refs.pattern(&p.pattern);
@@ -675,8 +936,10 @@ impl Compiler {
             is_derived_constructor: false,
             is_generator: code.is_generator,
             is_async: code.is_async,
+            module_url: code.module_url.clone(),
             lines: code.lines.clone(),
             global_ic: (0..code.consts.len()).map(|_| Cell::new(0)).collect(),
+            prop_ic: (0..code.code.len()).map(|_| Cell::new(PropIc::default())).collect(),
         });
         let parent = self.f();
         parent.functions.push(code);
@@ -771,8 +1034,10 @@ impl Compiler {
                     is_derived_constructor: has_super,
                     is_generator: false,
                     is_async: false,
+                    module_url: base.module_url.clone(),
                     lines: base.lines.clone(),
                     global_ic: (0..base.consts.len()).map(|_| Cell::new(0)).collect(),
+                    prop_ic: (0..base.code.len()).map(|_| Cell::new(PropIc::default())).collect(),
                 })
             }
             None => {
@@ -1218,13 +1483,42 @@ impl Compiler {
             Stmt::ForIn { left, right, body, .. } => self.for_in_of(left, right, body, false)?,
             Stmt::ForOf { left, right, body, is_await, .. } => {
                 if *is_await {
-                    return unsupported("for await", line);
+                    self.for_await_of(left, right, body)?;
+                } else {
+                    self.for_in_of(left, right, body, true)?;
                 }
-                self.for_in_of(left, right, body, true)?
             }
             Stmt::Switch { discriminant, cases, .. } => self.switch_stmt(discriminant, cases)?,
             Stmt::With { .. } => return unsupported("'with'", line),
-            Stmt::Import(_) | Stmt::Export(_) => return unsupported("modules", line),
+            Stmt::Import(_) => {}
+            Stmt::Export(exp) => match &**exp {
+                ExportDecl::Decl(inner, _) => self.stmt(inner)?,
+                ExportDecl::Default(inner, _) => match inner {
+                    Stmt::Function(f) if f.name.is_some() => {
+                        // Already hoisted in module().
+                    }
+                    Stmt::Class(c) if c.name.is_some() => {
+                        self.stmt(inner)?;
+                    }
+                    Stmt::Expr(e, _) => {
+                        self.expr_named(e, "default")?;
+                        self.emit_store_name("\0default", true)?;
+                        self.emit(Op::Pop);
+                    }
+                    Stmt::Function(f) => {
+                        self.emit_closure(f, "default")?;
+                        self.emit_store_name("\0default", true)?;
+                        self.emit(Op::Pop);
+                    }
+                    Stmt::Class(c) => {
+                        self.compile_class(c, "default")?;
+                        self.emit_store_name("\0default", true)?;
+                        self.emit(Op::Pop);
+                    }
+                    other => self.stmt(other)?,
+                },
+                ExportDecl::Named { .. } | ExportDecl::All { .. } => {}
+            },
         }
         Ok(())
     }
@@ -1436,6 +1730,52 @@ impl Compiler {
         self.patch_here(next);
         self.pop_control(Some(cont));
         self.emit(Op::Pop);
+        Ok(())
+    }
+
+    fn for_await_of(&mut self, left: &ForHead, right: &Expr, body: &Stmt) -> CResult<()> {
+        self.expr(right)?;
+        self.emit(Op::GetAsyncIterator);
+        let done_c = self.str_const("done");
+        let val_c = self.str_const("value");
+        let top = self.here();
+        self.emit(Op::Dup);
+        self.emit(Op::AsyncIterNext);
+        self.emit(Op::Await);
+        self.emit(Op::Dup);
+        self.emit(Op::GetProp(done_c));
+        let done_jump = self.emit(Op::JumpIfTrue(0));
+        self.emit(Op::GetProp(val_c));
+        self.loop_control(1);
+        let lexical = match left {
+            ForHead::Var(VarKind::Var, p) => {
+                self.destructure(p, false)?;
+                false
+            }
+            ForHead::Var(kind, p) => {
+                let k = if *kind == VarKind::Let { BindKind::Let } else { BindKind::Const };
+                let mut names = Vec::new();
+                collect_names(p, &mut names);
+                let decls: Vec<_> = names.into_iter().map(|n| (n, k)).collect();
+                self.enter_scope(&decls, false);
+                self.destructure(p, true)?;
+                true
+            }
+            ForHead::Pattern(p) => {
+                self.destructure(p, false)?;
+                false
+            }
+        };
+        self.sub_stmt(body)?;
+        if lexical {
+            self.exit_scope();
+        }
+        let cont = self.here();
+        self.emit(Op::Jump(top as u32));
+        self.patch_here(done_jump);
+        self.emit(Op::Pop); // pop { value, done: true }
+        self.pop_control(Some(cont));
+        self.emit(Op::Pop); // pop async iterator
         Ok(())
     }
 
@@ -1911,7 +2251,14 @@ impl Compiler {
                 let c = self.str_const(s);
                 self.emit(Op::Const(c));
             }
-            Expr::BigInt(..) => return unsupported("BigInt", line),
+            Expr::BigInt(raw, _) => {
+                let bi = crate::bigint::BigInt::parse_literal(raw)
+                    .map_err(|message| CompileError { message: message.to_string(), line })?;
+                let f = self.f();
+                f.consts.push(Value::BigInt(Rc::new(bi)));
+                let c = f.consts.len() as u32 - 1;
+                self.emit(Op::Const(c));
+            }
             Expr::RegExp { pattern, flags, .. } => {
                 crate::regexp::CompiledRegExp::compile(pattern, flags)
                     .map_err(|message| CompileError { message, line })?;
@@ -2170,7 +2517,13 @@ impl Compiler {
             Expr::NewTarget(_) => {
                 self.emit(Op::NewTarget);
             }
-            Expr::ImportMeta(_) | Expr::ImportCall { .. } => return unsupported("modules", line),
+            Expr::ImportMeta(_) => {
+                self.emit(Op::ImportMeta);
+            }
+            Expr::ImportCall { source, .. } => {
+                self.expr(source)?;
+                self.emit(Op::DynamicImport);
+            }
             Expr::Paren(inner, _) => self.expr(inner)?,
         }
         Ok(())
@@ -2690,6 +3043,11 @@ fn var_names_in(s: &Stmt, annex_b: bool, out: &mut Vec<String>, top: bool) {
                 collect_names(&decl.target, out);
             }
         }
+        Stmt::Export(e) => {
+            if let ExportDecl::Decl(inner, _) = &**e {
+                var_names_in(inner, annex_b, out, top);
+            }
+        }
         Stmt::Function(f) if !top && annex_b => {
             if let Some(n) = &f.name {
                 out.push(n.clone());
@@ -2744,6 +3102,11 @@ fn function_decls(stmts: &[Stmt]) -> Vec<&Function> {
         .iter()
         .filter_map(|s| match s {
             Stmt::Function(f) => Some(&**f),
+            Stmt::Export(e) => match &**e {
+                ExportDecl::Decl(Stmt::Function(f), _) => Some(&**f),
+                ExportDecl::Default(Stmt::Function(f), _) if f.name.is_some() => Some(&**f),
+                _ => None,
+            },
             _ => None,
         })
         .collect()
@@ -2753,7 +3116,15 @@ fn function_decls(stmts: &[Stmt]) -> Vec<&Function> {
 fn lexical_decls(stmts: &[Stmt], include_functions: bool) -> Vec<(String, BindKind)> {
     let mut out = Vec::new();
     for s in stmts {
-        match s {
+        let target = match s {
+            Stmt::Export(e) => match &**e {
+                ExportDecl::Decl(inner, _) => inner,
+                ExportDecl::Default(inner @ Stmt::Class(c), _) if c.name.is_some() => inner,
+                _ => continue,
+            },
+            other => other,
+        };
+        match target {
             Stmt::Var(d) if d.kind != VarKind::Var => {
                 let k = if d.kind == VarKind::Let { BindKind::Let } else { BindKind::Const };
                 let mut names = Vec::new();

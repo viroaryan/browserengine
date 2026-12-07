@@ -221,9 +221,45 @@ pub enum Op {
     Yield,
     /// Pops value to await, suspends the current async frame onto its promise.
     Await,
+    /// Pops iterable -> pushes async iterator (or async-from-sync adapter).
+    GetAsyncIterator,
+    /// Pops async iterator -> pushes Promise<{ value, done }>.
+    AsyncIterNext,
+
+    // ES Modules
+    /// Loads and evaluates static module specifier `consts[n]` -> pushes namespace object.
+    ImportModule(u32),
+    /// Pops specifier -> pushes Promise resolving to module namespace object.
+    DynamicImport,
+    /// Pushes `import.meta` for the current module.
+    ImportMeta,
+    /// `[dst_ns, src_ns]` -> `[]` (copies all non-default bindings from `src_ns` to `dst_ns`).
+    ExportStar,
 
     Debugger,
 }
+
+/// Monomorphic inline cache for property access (`GetProp`, `LoadLocalGetProp`, `SetProp`, `DefineField`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PropIc {
+    /// Expected receiver `ShapeId.0` (`0` = empty/uninitialized).
+    pub shape: u32,
+    /// Expected receiver `proto` (`ObjRef.0`, or `u32::MAX` for `None`).
+    pub proto: u32,
+    /// For `PROP_IC_PROTO`: holder `ObjRef.0`. For `PROP_IC_TRANSITION`: target `ShapeId.0`.
+    pub aux: u32,
+    /// For `PROP_IC_PROTO` / `PROP_IC_TRANSITION`: expected `heap.proto_epoch`.
+    pub epoch: u32,
+    /// Slot offset in `obj.slots` or `holder.slots`.
+    pub slot: u16,
+    /// 0 = empty, 1 = own data (writable), 2 = own data (read-only), 3 = proto data hit, 4 = shape transition add.
+    pub kind: u8,
+}
+
+pub const PROP_IC_OWN_WRITABLE: u8 = 1;
+pub const PROP_IC_OWN_READONLY: u8 = 2;
+pub const PROP_IC_PROTO: u8 = 3;
+pub const PROP_IC_TRANSITION: u8 = 4;
 
 /// A compiled function (or script).
 #[derive(Debug)]
@@ -245,8 +281,12 @@ pub struct FunctionCode {
     pub is_derived_constructor: bool,
     pub is_generator: bool,
     pub is_async: bool,
+    /// Resolved module URL when compiled inside an ES module (used by `import()`, `import.meta`).
+    pub module_url: Option<Rc<str>>,
     /// Source line of each instruction, for error messages.
     pub lines: Vec<u32>,
     /// Inline caches for global-name instructions, indexed by the name's constant index.
     pub global_ic: Vec<Cell<u64>>,
+    /// Inline caches for property instructions, indexed by instruction offset `ip`.
+    pub prop_ic: Vec<Cell<PropIc>>,
 }

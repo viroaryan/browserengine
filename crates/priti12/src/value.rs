@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use crate::bigint::BigInt;
 use crate::heap::ObjRef;
 
 /// Unique identifier for a JavaScript `Symbol`.
@@ -16,6 +17,7 @@ pub enum Value {
     Null,
     Bool(bool),
     Number(f64),
+    BigInt(Rc<BigInt>),
     String(Rc<str>),
     Symbol(SymId),
     Object(ObjRef),
@@ -50,6 +52,7 @@ impl Value {
             Value::Undefined | Value::Null | Value::Empty => false,
             Value::Bool(b) => *b,
             Value::Number(n) => !(*n == 0.0 || n.is_nan()),
+            Value::BigInt(b) => !b.is_zero(),
             Value::String(s) => !s.is_empty(),
             Value::Symbol(_) | Value::Object(_) => true,
         }
@@ -62,6 +65,7 @@ pub fn strict_equals(a: &Value, b: &Value) -> bool {
         (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
         (Value::Number(x), Value::Number(y)) => x == y,
+        (Value::BigInt(x), Value::BigInt(y)) => x == y,
         (Value::String(x), Value::String(y)) => x == y,
         (Value::Symbol(x), Value::Symbol(y)) => x == y,
         (Value::Object(x), Value::Object(y)) => x == y,

@@ -1,6 +1,6 @@
 //! End-to-end tests: parse, compile and run real programs.
 
-use priti12::Vm;
+use priti12::{Value, Vm};
 
 /// Runs `src` and returns what it printed with `console.log`, one line per call.
 fn out(src: &str) -> String {
@@ -757,4 +757,313 @@ fn date_utc_iso_parse_and_getters_setters() {
         "2026-12-07T15:30:45.123Z 2026 11 7 1 15 30 45 123\n2024-02-29T00:00:00.000Z Thu, 29 Feb 2024 00:00:00 GMT\n2026-12-07T13:00:00.000Z\n2030-01-01T15:30:45.123Z {\"d\":\"2030-01-01T15:30:45.123Z\"} true\ntrue null Invalid Date"
     );
     assert!(err("new Date(NaN).toISOString()").starts_with("RangeError"));
+}
+
+#[test]
+fn gc_reclaims_cycles_closures_and_weak_collections() {
+    let mut vm = Vm::new();
+    let src = "
+        // Keep a live closure and WeakMap key across heavy allocation churn.
+        let keep = { tag: 'alive' };
+        const wm = new WeakMap();
+        const ws = new WeakSet();
+        wm.set(keep, { secret: 777 });
+        ws.add(keep);
+
+        let sum = 0;
+        for (let i = 0; i < 60000; i++) {
+            // Cyclic garbage + temporary WeakMap/WeakSet entries + temporary closure contexts.
+            const a = { n: i };
+            const b = { ref: a };
+            a.ref = b;
+            wm.set(a, { tmp: i });
+            ws.add(b);
+            sum += a.n;
+        }
+        console.log(sum, keep.tag, wm.get(keep).secret, ws.has(keep));
+    ";
+    vm.eval(src).unwrap();
+    vm.collect_garbage();
+    assert_eq!(vm.console.join("\n"), "1799970000 alive 777 true");
+    assert!(vm.heap.gc_collections >= 2, "expected multiple GC cycles, got {}", vm.heap.gc_collections);
+    assert!(vm.heap.gc_freed_objects > 100_000, "expected >100k freed objects, got {}", vm.heap.gc_freed_objects);
+    assert!(vm.heap.live_objects < 2_000, "expected low live object count, got {}", vm.heap.live_objects);
+
+    // Host root pinning and release.
+    let h = vm.new_host_object(42, None);
+    vm.add_host_root(h);
+    vm.collect_garbage();
+    assert!(vm.heap.is_live(h));
+    assert_eq!(vm.host_id(h), Some(42));
+    vm.remove_host_root(h);
+    vm.collect_garbage();
+    assert!(!vm.heap.is_live(h));
+}
+
+#[test]
+fn eval_function_constructor_and_uri_globals() {
+    let res = out(
+        r#"
+        console.log(eval("2 + 3 * 4"), eval(99));
+        let caught = "";
+        try { eval("function ( {"); } catch (e) { caught = e.name; }
+        console.log(caught);
+
+        const mul = new Function("a", "b = 3", "return a * b;");
+        console.log(mul(6), mul(6, 7));
+        const sum = Function("a, b", "return a + b;");
+        console.log(sum(10, 15));
+
+        let inj = "";
+        try { new Function("a) { return 1; } (function(b", "return 2;"); } catch (e) { inj = e.name; }
+        console.log(inj);
+
+        const u = "https://example.com/a b?q=hi&x=1#é";
+        console.log(decodeURI(encodeURI(u)) === u);
+        const c = "a=1&b=hello world/é";
+        console.log(encodeURIComponent(c).includes("%26"), decodeURIComponent(encodeURIComponent(c)) === c);
+        let uriErr = "";
+        try { decodeURIComponent("%ZZ"); } catch (e) { uriErr = e.name; }
+        console.log(uriErr);
+        "#,
+    );
+    assert_eq!(res, "14 99\nSyntaxError\n18 42\n25\nSyntaxError\ntrue\ntrue true\nURIError");
+}
+
+#[test]
+fn bigint_arithmetic_bitwise_comparisons_and_errors() {
+    let res = out(
+        r#"
+        const big = 2n ** 128n;
+        console.log(big.toString());
+        console.log((big / 1000000000000000000000000000000n).toString(), (-7n / 2n).toString(), (-7n % 2n).toString());
+        console.log((0xffn & 0x0fn).toString(16), (1n << 70n) >> 68n, (~0n).toString(), (-5n >> 1n).toString());
+        console.log(typeof 1n, 1n == 1, 1n === 1, 1n < 1.5, 2n > 1.5, 9007199254740993n > 9007199254740992);
+        console.log(BigInt("0xff").toString(), BigInt(42).toString(), Number(42n));
+        console.log(BigInt.asIntN(8, 255n).toString(), BigInt.asUintN(8, -1n).toString());
+        let x = 10n;
+        const prev = x++;
+        const next = ++x;
+        console.log(prev.toString(), next.toString(), x.toString());
+
+        const errs = [];
+        for (const fn of [
+            () => 1n + 1,
+            () => +1n,
+            () => 1n >>> 1n,
+            () => 1n / 0n,
+            () => 2n ** -1n,
+            () => BigInt(1.5),
+            () => new BigInt(1),
+            () => JSON.stringify({ a: 1n }),
+        ]) {
+            try { fn(); errs.push("ok"); } catch (e) { errs.push(e.name); }
+        }
+        console.log(errs.join(","));
+        "#,
+    );
+    assert_eq!(
+        res,
+        "340282366920938463463374607431768211456\n340282366 -3 -1\nf 4n -1 -3\nbigint true false true true true\n255 42 42\n-1 255\n10 12 12\nTypeError,TypeError,TypeError,RangeError,RangeError,RangeError,TypeError,TypeError"
+    );
+}
+
+#[test]
+fn array_buffer_dataview_and_typed_arrays() {
+    let res = out(
+        r#"
+        const buf = new ArrayBuffer(16);
+        const dv = new DataView(buf);
+        dv.setUint32(0, 0x12345678, false);
+        dv.setFloat64(8, 3.25, true);
+        console.log(dv.getUint8(0).toString(16), dv.getUint32(0, false).toString(16), dv.getFloat64(8, true));
+        console.log(ArrayBuffer.isView(dv), ArrayBuffer.isView(buf));
+
+        const u8 = new Uint8Array(buf, 0, 4);
+        console.log(u8[0].toString(16), u8[3].toString(16), ArrayBuffer.isView(u8));
+        const sub = u8.subarray(1, 3);
+        sub[0] = 0xaa;
+        console.log(u8[1].toString(16), u8.slice(1, 3)[0].toString(16));
+
+        const clamped = new Uint8ClampedArray([-10, 2.5, 3.5, 300]);
+        console.log([...clamped].join(","));
+
+        const nums = new Int32Array([10, 2, -5, 100, 1]);
+        nums.sort();
+        console.log(nums.join(","), nums.map(x => x * 2).reduce((a, b) => a + b, 0));
+
+        const bi = new BigInt64Array([1n, -2n, (1n << 62n)]);
+        console.log(bi.length, bi[1].toString(), bi.reduce((a, b) => a + b, 0n).toString());
+
+        const b2 = buf.transfer(8);
+        console.log(buf.detached, buf.byteLength, b2.byteLength, new Uint8Array(b2)[0].toString(16));
+        "#,
+    );
+    assert_eq!(
+        res,
+        "12 12345678 3.25\ntrue false\n12 78 true\naa aa\n0,2,4,255\n-5,1,2,10,100 216\n3 -2 4611686018427387903\ntrue 0 8 12"
+    );
+}
+
+#[test]
+fn proxy_revocable_and_reflect_traps() {
+    let res = out(
+        r#"
+        const log = [];
+        const target = { a: 1, b: 2 };
+        const p = new Proxy(target, {
+            get(t, k, r) { log.push("get:" + String(k)); return Reflect.get(t, k, r); },
+            set(t, k, v, r) { log.push("set:" + String(k) + "=" + v); return Reflect.set(t, k, v, r); },
+            has(t, k) { log.push("has:" + String(k)); return Reflect.has(t, k); },
+            deleteProperty(t, k) { log.push("del:" + String(k)); return Reflect.deleteProperty(t, k); },
+            ownKeys(t) { log.push("keys"); return Reflect.ownKeys(t); },
+        });
+        p.c = p.a + 9;
+        const hasB = "b" in p;
+        delete p.b;
+        const ks = Object.keys(p);
+        console.log(hasB, ks.join(","), p.c);
+        console.log(log.join("|"));
+
+        // Function apply & construct traps
+        class Base { constructor(x) { this.x = x; } }
+        const PBase = new Proxy(Base, {
+            construct(T, args, nt) {
+                const inst = Reflect.construct(T, [args[0] * 10], nt);
+                inst.proxied = true;
+                return inst;
+            }
+        });
+        const inst = new PBase(7);
+        console.log(inst.x, inst.proxied, inst instanceof Base);
+
+        const pfn = new Proxy((a, b) => a + b, {
+            apply(t, thisArg, args) { return Reflect.apply(t, thisArg, args) * 2; }
+        });
+        console.log(pfn(3, 4));
+
+        // Revocable proxy
+        const { proxy, revoke } = Proxy.revocable({ k: 42 }, {});
+        console.log(proxy.k);
+        revoke();
+        let revErr = "";
+        try { proxy.k; } catch (e) { revErr = e.name; }
+        console.log(revErr);
+
+        // Reflect.get with custom receiver
+        const obj = { _v: 5, get v() { return this._v * 2; } };
+        console.log(Reflect.get(obj, "v", { _v: 21 }));
+        "#,
+    );
+    assert_eq!(
+        res,
+        "true a,c 10\nget:a|set:c=10|has:b|del:b|keys|get:c\n70 true true\n14\n42\nTypeError\n42"
+    );
+}
+
+#[test]
+fn async_generators_and_for_await_of() {
+    let res = out(
+        r#"
+        async function* gen(n) {
+            for (let i = 1; i <= n; i++) {
+                const doubled = await Promise.resolve(i * 2);
+                yield doubled;
+            }
+            return 99;
+        }
+        async function main() {
+            const got = [];
+            for await (const v of gen(4)) {
+                got.push(v);
+            }
+            console.log("gen:" + got.join(","));
+
+            const syncPromises = [Promise.resolve("a"), "b", Promise.resolve("c")];
+            const got2 = [];
+            for await (const s of syncPromises) {
+                got2.push(s);
+            }
+            console.log("sync:" + got2.join(","));
+
+            const g = gen(2);
+            const r1 = await g.next();
+            const r2 = await g.return(55);
+            const r3 = await g.next();
+            console.log(r1.value, r1.done, r2.value, r2.done, r3.done);
+        }
+        main();
+        "#,
+    );
+    assert_eq!(res, "gen:2,4,6,8\nsync:a,b,c\n2 false 55 true true");
+}
+
+#[test]
+fn es_modules_live_bindings_reexports_meta_and_dynamic_import() {
+    let mut vm = Vm::new();
+    vm.register_module(
+        "/app/lib/counter.js",
+        r#"
+        export let count = 0;
+        export function inc(by = 1) { count += by; return count; }
+        export default "counter-default";
+        export const metaUrl = import.meta.url;
+        "#,
+    );
+    vm.register_module(
+        "/app/lib/barrel.js",
+        r#"
+        export * from "./counter.js";
+        export { default as counterName, count as currentCount } from "./counter.js";
+        export * as ns from "./counter.js";
+        "#,
+    );
+    vm.register_module(
+        "/app/lazy.js",
+        r#"
+        export const answer = 42;
+        "#,
+    );
+    let entry_ns = vm
+        .eval_module(
+            "/app/main.js",
+            r#"
+            import def, { count, inc, metaUrl } from "./lib/counter.js";
+            import { counterName, currentCount, ns } from "./lib/barrel.js";
+
+            const before = [def, counterName, count, currentCount, ns.count].join("|");
+            inc(5);
+            inc(2);
+            const after = [count, currentCount, ns.count].join("|");
+
+            let roErr = "";
+            try { count = 100; } catch (e) { roErr = e.name; }
+
+            export const summary = `${before} => ${after} (${roErr}) [${metaUrl}]`;
+            export const myUrl = import.meta.url;
+
+            globalThis.__dyn = "";
+            (async () => {
+                const mod = await import("./lazy.js");
+                let miss = "";
+                try { await import("./does-not-exist.js"); } catch (e) { miss = e.name; }
+                globalThis.__dyn = mod.answer + ":" + miss;
+            })();
+            "#,
+        )
+        .unwrap();
+
+    // Verify GC keeps evaluated module namespaces and live bindings alive.
+    vm.collect_garbage();
+    let summary = vm.get(&Value::Object(entry_ns), "summary").unwrap();
+    let my_url = vm.get(&Value::Object(entry_ns), "myUrl").unwrap();
+    let g = vm.global;
+    let dyn_out = vm.get(&Value::Object(g), "__dyn").unwrap();
+
+    assert_eq!(
+        vm.display(&summary),
+        "counter-default|counter-default|0|0|0 => 7|7|7 (TypeError) [/app/lib/counter.js]"
+    );
+    assert_eq!(vm.display(&my_url), "/app/main.js");
+    assert_eq!(vm.display(&dyn_out), "42:TypeError");
 }

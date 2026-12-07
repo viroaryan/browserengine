@@ -8,7 +8,7 @@ use std::rc::Rc;
 use crate::heap::*;
 use crate::numconv::*;
 use crate::value::*;
-use crate::vm::{Vm, js_pow};
+use crate::vm::{Hint, Vm, js_pow};
 
 type R = Result<Value, Value>;
 
@@ -18,10 +18,9 @@ fn arg(args: &[Value], i: usize) -> Value {
 
 fn make_native(vm: &mut Vm, name: &str, len: u32, f: NativeFn, ctor: bool) -> ObjRef {
     let o = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), ObjectKind::Native { f, ctor }));
-    let props = &mut vm.heap.get_mut(o).props;
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
-    props.insert(Rc::from("length"), ro(Value::Number(len as f64)));
-    props.insert(Rc::from("name"), ro(Value::str(name)));
+    vm.heap.insert_prop(o, Rc::from("length"), ro(Value::Number(len as f64)));
+    vm.heap.insert_prop(o, Rc::from("name"), ro(Value::str(name)));
     o
 }
 
@@ -33,7 +32,7 @@ fn method(vm: &mut Vm, target: ObjRef, name: &str, len: u32, f: NativeFn) {
 /// Installs a global constructor linked with its prototype object.
 fn constructor(vm: &mut Vm, name: &str, len: u32, f: NativeFn, proto: ObjRef) -> ObjRef {
     let c = make_native(vm, name, len, f, true);
-    vm.heap.get_mut(c).props.insert(Rc::from("prototype"), Property::frozen(Value::Object(proto)));
+    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Value::Object(proto)));
     vm.define_hidden(proto, "constructor", Value::Object(c));
     let g = vm.global;
     vm.define_hidden(g, name, Value::Object(c));
@@ -58,15 +57,16 @@ pub fn install(vm: &mut Vm) {
     let realm = vm.realm;
     let g = vm.global;
     vm.define_hidden(g, "globalThis", Value::Object(g));
-    vm.heap.get_mut(g).props.insert(Rc::from("undefined"), Property::frozen(Value::Undefined));
-    vm.heap.get_mut(g).props.insert(Rc::from("NaN"), Property::frozen(Value::Number(f64::NAN)));
-    vm.heap.get_mut(g).props.insert(Rc::from("Infinity"), Property::frozen(Value::Number(f64::INFINITY)));
+    vm.heap.insert_prop(g, Rc::from("undefined"), Property::frozen(Value::Undefined));
+    vm.heap.insert_prop(g, Rc::from("NaN"), Property::frozen(Value::Number(f64::NAN)));
+    vm.heap.insert_prop(g, Rc::from("Infinity"), Property::frozen(Value::Number(f64::INFINITY)));
 
     install_object(vm, realm);
     install_function(vm, realm);
     install_array(vm, realm);
     install_string(vm, realm);
     install_number(vm, realm);
+    install_bigint(vm, realm);
     install_boolean(vm, realm);
     install_regexp(vm, realm);
     install_promise(vm, realm);
@@ -76,6 +76,8 @@ pub fn install(vm: &mut Vm) {
     install_console(vm);
     install_globals(vm);
     crate::collections::install(vm);
+    crate::typed_array::install(vm);
+    crate::proxy::install(vm);
 
     let it = realm.iterator_proto;
     method(vm, it, "next", 0, iterator_next);
@@ -83,6 +85,18 @@ pub fn install(vm: &mut Vm) {
     method(vm, gp, "next", 1, generator_next);
     method(vm, gp, "return", 1, generator_return);
     method(vm, gp, "throw", 1, generator_throw);
+    let agp = realm.async_generator_proto;
+    method(vm, agp, "next", 1, async_generator_next);
+    method(vm, agp, "return", 1, async_generator_return);
+    method(vm, agp, "throw", 1, async_generator_throw);
+    let sym_async_it = realm.sym_async_iterator;
+    let self_it = make_native(vm, "[Symbol.asyncIterator]", 0, |_, this, _, _| Ok(this), false);
+    vm.heap.get_mut(agp).insert_sym(sym_async_it, Property::hidden(Value::Object(self_it)));
+    let tag_sym = realm.sym_to_string_tag;
+    vm.heap.get_mut(agp).insert_sym(
+        tag_sym,
+        Property { slot: Slot::Data(Value::str("AsyncGenerator")), enumerable: false, writable: false, configurable: true },
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -128,14 +142,14 @@ fn object_ctor(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -
 
 fn object_keys(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object(&arg(args, 0))?;
-    let keys = vm.own_keys(o, true).into_iter().map(Value::String).collect();
+    let keys = vm.own_string_keys_trapped(o, true)?.into_iter().map(Value::String).collect();
     Ok(vm.new_array(keys))
 }
 
 fn object_values(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object(&arg(args, 0))?;
     let mut out = Vec::new();
-    for k in vm.own_keys(o, true) {
+    for k in vm.own_string_keys_trapped(o, true)? {
         out.push(vm.get(&Value::Object(o), &k)?);
     }
     Ok(vm.new_array(out))
@@ -144,7 +158,7 @@ fn object_values(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>)
 fn object_entries(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object(&arg(args, 0))?;
     let mut out = Vec::new();
-    for k in vm.own_keys(o, true) {
+    for k in vm.own_string_keys_trapped(o, true)? {
         let v = vm.get(&Value::Object(o), &k)?;
         out.push(vm.new_array(vec![Value::String(k), v]));
     }
@@ -158,7 +172,7 @@ fn object_assign(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>)
             continue;
         }
         let s = vm.to_object(src)?;
-        for k in vm.own_keys(s, true) {
+        for k in vm.own_string_keys_trapped(s, true)? {
             let v = vm.get(&Value::Object(s), &k)?;
             vm.set(&Value::Object(target), k, v, true)?;
         }
@@ -169,39 +183,32 @@ fn object_assign(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>)
 fn object_freeze(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let v = arg(args, 0);
     if let Value::Object(o) = v {
-        let obj = vm.heap.get_mut(o);
-        obj.extensible = false;
-        let keys: Vec<Rc<str>> = obj.props.iter().map(|(k, _)| k.clone()).collect();
-        for k in keys {
-            if let Some(p) = obj.props.get_mut(&k) {
-                p.configurable = false;
-                if matches!(p.slot, Slot::Data(_)) {
-                    p.writable = false;
-                }
-            }
-        }
+        vm.heap.freeze_props(o);
     }
     Ok(v)
 }
 
 fn object_is_frozen(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let Value::Object(o) = arg(args, 0) else { return Ok(Value::Bool(true)) };
-    let obj = vm.heap.get(o);
-    let frozen = !obj.extensible
-        && obj.props.iter().all(|(_, p)| !p.configurable && (!p.writable || matches!(p.slot, Slot::Accessor { .. })));
-    Ok(Value::Bool(frozen))
+    Ok(Value::Bool(vm.heap.all_props_frozen(o)))
 }
 
 fn object_prevent_extensions(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let v = arg(args, 0);
-    if let Value::Object(o) = v {
-        vm.heap.get_mut(o).extensible = false;
+    if let Value::Object(o) = v
+        && !vm.prevent_extensions_obj(o)?
+    {
+        return Err(vm.type_error("Cannot prevent extensions on object"));
     }
     Ok(v)
 }
 
 fn object_is_extensible(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(matches!(arg(args, 0), Value::Object(o) if vm.heap.get(o).extensible)))
+    let res = match arg(args, 0) {
+        Value::Object(o) => vm.is_extensible_obj(o)?,
+        _ => false,
+    };
+    Ok(Value::Bool(res))
 }
 
 fn object_create(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
@@ -220,7 +227,7 @@ fn object_create(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>)
 
 fn object_get_proto(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object(&arg(args, 0))?;
-    Ok(vm.heap.get(o).proto.map(Value::Object).unwrap_or(Value::Null))
+    Ok(vm.get_proto_of(o)?.map(Value::Object).unwrap_or(Value::Null))
 }
 
 fn object_set_proto(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
@@ -231,15 +238,9 @@ fn object_set_proto(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRe
             Value::Null => None,
             _ => return Err(vm.type_error("Object prototype may only be an Object or null")),
         };
-        // Refuse cycles.
-        let mut p = proto;
-        while let Some(x) = p {
-            if x == o {
-                return Err(vm.type_error("Cyclic __proto__ value"));
-            }
-            p = vm.heap.get(x).proto;
+        if !vm.set_proto_of(o, proto)? {
+            return Err(vm.type_error("Could not set prototype of object"));
         }
-        vm.heap.get_mut(o).proto = proto;
     }
     Ok(v)
 }
@@ -294,7 +295,7 @@ fn to_descriptor(vm: &mut Vm, existing: Option<Property>, desc: &Value) -> Resul
 }
 
 fn define_property(vm: &mut Vm, o: ObjRef, key: Rc<str>, desc: &Value) -> Result<(), Value> {
-    let existing = vm.heap.get(o).props.get(&key).cloned();
+    let existing = vm.heap.get_prop(o, &key);
     if let Some(e) = &existing
         && !e.configurable
     {
@@ -307,7 +308,7 @@ fn define_property(vm: &mut Vm, o: ObjRef, key: Rc<str>, desc: &Value) -> Result
         }
         return Ok(());
     }
-    vm.heap.get_mut(o).props.insert(key, prop);
+    vm.heap.insert_prop(o, key, prop);
     Ok(())
 }
 
@@ -324,8 +325,11 @@ fn object_define_property(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option
     let Value::Object(o) = arg(args, 0) else {
         return Err(vm.type_error("Object.defineProperty called on non-object"));
     };
-    let key = vm.to_property_key(&arg(args, 1))?;
-    define_property(vm, o, key, &arg(args, 2))?;
+    let key = arg(args, 1);
+    let desc = arg(args, 2);
+    if !vm.define_own_property(o, &key, &desc)? {
+        return Err(vm.type_error("Cannot define property on object"));
+    }
     Ok(Value::Object(o))
 }
 
@@ -339,28 +343,14 @@ fn object_define_properties(vm: &mut Vm, _this: Value, args: &[Value], _nt: Opti
 
 fn object_own_names(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object(&arg(args, 0))?;
-    let keys = vm.own_keys(o, false).into_iter().map(Value::String).collect();
+    let keys = vm.own_string_keys_trapped(o, false)?.into_iter().map(Value::String).collect();
     Ok(vm.new_array(keys))
 }
 
 fn object_own_descriptor(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object(&arg(args, 0))?;
-    let key = vm.to_property_key(&arg(args, 1))?;
-    let Some(p) = vm.get_own_property(o, &key) else { return Ok(Value::Undefined) };
-    let d = new_plain(vm);
-    match p.slot {
-        Slot::Data(v) => {
-            vm.define(d, Rc::from("value"), v);
-            vm.define(d, Rc::from("writable"), Value::Bool(p.writable));
-        }
-        Slot::Accessor { get, set } => {
-            vm.define(d, Rc::from("get"), get.map(Value::Object).unwrap_or(Value::Undefined));
-            vm.define(d, Rc::from("set"), set.map(Value::Object).unwrap_or(Value::Undefined));
-        }
-    }
-    vm.define(d, Rc::from("enumerable"), Value::Bool(p.enumerable));
-    vm.define(d, Rc::from("configurable"), Value::Bool(p.configurable));
-    Ok(Value::Object(d))
+    let key = arg(args, 1);
+    vm.get_own_property_descriptor_val(o, &key)
 }
 
 fn object_is(_vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
@@ -413,7 +403,7 @@ fn object_prop_is_enumerable(vm: &mut Vm, this: Value, args: &[Value], _nt: Opti
 
 fn object_own_symbols(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object(&arg(args, 0))?;
-    let syms = vm.heap.get(o).props.sym_keys().into_iter().map(Value::Symbol).collect();
+    let syms = vm.heap.get(o).sym_keys().into_iter().map(Value::Symbol).collect();
     Ok(vm.new_array(syms))
 }
 
@@ -429,6 +419,7 @@ fn object_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRe
         Value::Null => "Null",
         Value::String(_) => "String",
         Value::Number(_) => "Number",
+        Value::BigInt(_) => "BigInt",
         Value::Bool(_) => "Boolean",
         Value::Symbol(_) => "Symbol",
         Value::Object(o) => match &vm.heap.get(*o).kind {
@@ -437,6 +428,7 @@ fn object_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRe
             ObjectKind::Error => "Error",
             ObjectKind::BooleanBox(_) => "Boolean",
             ObjectKind::NumberBox(_) => "Number",
+            ObjectKind::BigIntBox(_) => "BigInt",
             ObjectKind::StringBox(_) => "String",
             ObjectKind::SymbolBox(_) => "Symbol",
             ObjectKind::RegExp(_) => "RegExp",
@@ -465,7 +457,7 @@ fn object_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef
 fn install_function(vm: &mut Vm, realm: crate::vm::Realm) {
     let p = realm.function_proto;
     let c = make_native(vm, "Function", 1, function_ctor, true);
-    vm.heap.get_mut(c).props.insert(Rc::from("prototype"), Property::frozen(Value::Object(p)));
+    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Value::Object(p)));
     vm.define_hidden(p, "constructor", Value::Object(c));
     let g = vm.global;
     vm.define_hidden(g, "Function", Value::Object(c));
@@ -475,8 +467,31 @@ fn install_function(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "toString", 0, function_to_string);
 }
 
-fn function_ctor(vm: &mut Vm, _this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Err(vm.type_error("the Function constructor is not supported yet"))
+fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+    let mut params = String::new();
+    let body = if args.is_empty() {
+        String::new()
+    } else {
+        for (i, a) in args[..args.len() - 1].iter().enumerate() {
+            if i > 0 {
+                params.push(',');
+            }
+            params.push_str(&vm.to_string(a)?);
+        }
+        vm.to_string(&args[args.len() - 1])?.to_string()
+    };
+    // Validate parameter list independently so body syntax cannot leak out of parens.
+    let param_check = format!("(function({params}\n){{}})");
+    if let Err(e) = crate::parser::parse_script(&param_check) {
+        return Err(vm.syntax_error(&e.to_string()));
+    }
+    let src = format!("(function anonymous({params}\n) {{\n{body}\n}})");
+    let val = vm.eval_script(&src)?;
+    if let (Some(n), Value::Object(f)) = (nt, &val) {
+        let proto = proto_from(vm, Some(n), vm.realm.function_proto)?;
+        vm.heap.set_proto(*f, Some(proto));
+    }
+    Ok(val)
 }
 
 fn function_call(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
@@ -525,8 +540,8 @@ fn function_bind(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) 
     let kind = ObjectKind::Bound { target, this: arg(args, 0), args: bound_args };
     let f = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), kind));
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
-    vm.heap.get_mut(f).props.insert(Rc::from("length"), ro(Value::Number(len)));
-    vm.heap.get_mut(f).props.insert(Rc::from("name"), ro(Value::String(Rc::from(format!("bound {name}")))));
+    vm.heap.insert_prop(f, Rc::from("length"), ro(Value::Number(len)));
+    vm.heap.insert_prop(f, Rc::from("name"), ro(Value::String(Rc::from(format!("bound {name}")))));
     Ok(Value::Object(f))
 }
 
@@ -1842,7 +1857,8 @@ fn string_search(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) 
 
 fn define_getter(vm: &mut Vm, target: ObjRef, name: &str, f: NativeFn) {
     let g = make_native(vm, &format!("get {name}"), 0, f, false);
-    vm.heap.get_mut(target).props.insert(
+    vm.heap.insert_prop(
+        target,
         Rc::from(name),
         Property { slot: Slot::Accessor { get: Some(g), set: None }, enumerable: false, writable: true, configurable: true },
     );
@@ -2352,6 +2368,27 @@ fn generator_throw(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>
     vm.resume_generator(g, crate::vm::GenResume::Throw, arg(args, 0))
 }
 
+fn async_generator_next(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let Some(g) = this.as_object() else {
+        return Err(vm.type_error("AsyncGenerator.prototype.next called on non-object"));
+    };
+    Ok(Value::Object(vm.async_gen_enqueue(g, crate::vm::GenResume::Next, arg(args, 0))))
+}
+
+fn async_generator_return(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let Some(g) = this.as_object() else {
+        return Err(vm.type_error("AsyncGenerator.prototype.return called on non-object"));
+    };
+    Ok(Value::Object(vm.async_gen_enqueue(g, crate::vm::GenResume::Return, arg(args, 0))))
+}
+
+fn async_generator_throw(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let Some(g) = this.as_object() else {
+        return Err(vm.type_error("AsyncGenerator.prototype.throw called on non-object"));
+    };
+    Ok(Value::Object(vm.async_gen_enqueue(g, crate::vm::GenResume::Throw, arg(args, 0))))
+}
+
 fn string_locale_compare(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let a = this_str(vm, &this)?;
     let b = vm.to_string(&arg(args, 0))?;
@@ -2390,7 +2427,7 @@ fn install_number(vm: &mut Vm, realm: crate::vm::Realm) {
         ("NaN", f64::NAN),
     ];
     for (k, v) in consts {
-        vm.heap.get_mut(c).props.insert(Rc::from(k), Property::frozen(Value::Number(v)));
+        vm.heap.insert_prop(c, Rc::from(k), Property::frozen(Value::Number(v)));
     }
     method(vm, c, "isInteger", 1, number_is_integer);
     method(vm, c, "isSafeInteger", 1, number_is_safe_integer);
@@ -2416,7 +2453,15 @@ fn this_number(vm: &mut Vm, this: &Value) -> Result<f64, Value> {
 }
 
 fn number_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
-    let n = if args.is_empty() { 0.0 } else { vm.to_number(&args[0])? };
+    let n = if args.is_empty() {
+        0.0
+    } else {
+        match vm.to_numeric(&args[0])? {
+            Value::Number(x) => x,
+            Value::BigInt(b) => b.to_f64(),
+            _ => unreachable!(),
+        }
+    };
     match nt {
         None => Ok(Value::Number(n)),
         Some(_) => {
@@ -2424,6 +2469,93 @@ fn number_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) ->
             Ok(Value::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::NumberBox(n)))))
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// BigInt
+
+fn install_bigint(vm: &mut Vm, realm: crate::vm::Realm) {
+    let p = realm.bigint_proto;
+    let c = make_native(vm, "BigInt", 1, bigint_ctor, false);
+    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Value::Object(p)));
+    vm.define_hidden(p, "constructor", Value::Object(c));
+    let g = vm.global;
+    vm.define_hidden(g, "BigInt", Value::Object(c));
+    method(vm, c, "asIntN", 2, bigint_as_int_n);
+    method(vm, c, "asUintN", 2, bigint_as_uint_n);
+    method(vm, p, "toString", 0, bigint_to_string);
+    method(vm, p, "toLocaleString", 0, bigint_to_string);
+    method(vm, p, "valueOf", 0, bigint_value_of);
+    let tag_sym = realm.sym_to_string_tag;
+    vm.heap.get_mut(p).insert_sym(
+        tag_sym,
+        Property { slot: Slot::Data(Value::str("BigInt")), enumerable: false, writable: false, configurable: true },
+    );
+}
+
+fn bigint_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+    if nt.is_some() {
+        return Err(vm.type_error("BigInt is not a constructor"));
+    }
+    let prim = vm.to_primitive(&arg(args, 0), Hint::Number)?;
+    match prim {
+        Value::Number(n) => crate::bigint::BigInt::from_f64_exact(n)
+            .map(|b| Value::BigInt(Rc::new(b)))
+            .map_err(|m| vm.range_error(m)),
+        _ => Ok(Value::BigInt(vm.to_bigint(&prim)?)),
+    }
+}
+
+fn this_bigint(vm: &mut Vm, this: &Value) -> Result<Rc<crate::bigint::BigInt>, Value> {
+    match this {
+        Value::BigInt(b) => Ok(Rc::clone(b)),
+        Value::Object(o) => match &vm.heap.get(*o).kind {
+            ObjectKind::BigIntBox(b) => Ok(Rc::clone(b)),
+            _ => Err(vm.type_error("BigInt.prototype method requires a BigInt")),
+        },
+        _ => Err(vm.type_error("BigInt.prototype method requires a BigInt")),
+    }
+}
+
+fn bigint_to_string(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let b = this_bigint(vm, &this)?;
+    let radix = if arg(args, 0).is_undefined() {
+        10
+    } else {
+        let r = vm.to_number(&arg(args, 0))?.trunc();
+        if !(2.0..=36.0).contains(&r) {
+            return Err(vm.range_error("toString() radix must be between 2 and 36"));
+        }
+        r as u32
+    };
+    Ok(Value::String(Rc::from(b.to_radix_string(radix))))
+}
+
+fn bigint_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    Ok(Value::BigInt(this_bigint(vm, &this)?))
+}
+
+fn bigint_bit_index(vm: &mut Vm, v: &Value) -> Result<usize, Value> {
+    let n = vm.to_number(v)?;
+    if n.is_nan() || n == 0.0 {
+        return Ok(0);
+    }
+    if n < 0.0 || !n.is_finite() || n > (crate::bigint::MAX_BIGINT_BITS as f64) {
+        return Err(vm.range_error("Invalid bit width for BigInt.asIntN / asUintN"));
+    }
+    Ok(n.trunc() as usize)
+}
+
+fn bigint_as_int_n(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let bits = bigint_bit_index(vm, &arg(args, 0))?;
+    let b = vm.to_bigint(&arg(args, 1))?;
+    Ok(Value::BigInt(Rc::new(b.as_int_n(bits))))
+}
+
+fn bigint_as_uint_n(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let bits = bigint_bit_index(vm, &arg(args, 0))?;
+    let b = vm.to_bigint(&arg(args, 1))?;
+    Ok(Value::BigInt(Rc::new(b.as_uint_n(bits))))
 }
 
 fn number_is_integer(_vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
@@ -2513,12 +2645,13 @@ fn boolean_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRe
 // Errors
 
 fn install_errors(vm: &mut Vm, realm: crate::vm::Realm) {
-    let list: [(&str, ObjRef, NativeFn); 5] = [
+    let list: [(&str, ObjRef, NativeFn); 6] = [
         ("Error", realm.error_proto, error_ctor),
         ("TypeError", realm.type_error_proto, type_error_ctor),
         ("RangeError", realm.range_error_proto, range_error_ctor),
         ("ReferenceError", realm.reference_error_proto, reference_error_ctor),
         ("SyntaxError", realm.syntax_error_proto, syntax_error_ctor),
+        ("URIError", realm.uri_error_proto, uri_error_ctor),
     ];
     let mut base = None;
     for (name, proto, f) in list {
@@ -2576,6 +2709,11 @@ fn syntax_error_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRe
     construct_error(vm, args, nt, p)
 }
 
+fn uri_error_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+    let p = vm.realm.uri_error_proto;
+    construct_error(vm, args, nt, p)
+}
+
 fn error_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
     if !matches!(this, Value::Object(_)) {
         return Err(vm.type_error("Error.prototype.toString called on non-object"));
@@ -2613,7 +2751,7 @@ fn install_math(vm: &mut Vm) {
         ("SQRT1_2", std::f64::consts::FRAC_1_SQRT_2),
     ];
     for (k, v) in consts {
-        vm.heap.get_mut(m).props.insert(Rc::from(k), Property::frozen(Value::Number(v)));
+        vm.heap.insert_prop(m, Rc::from(k), Property::frozen(Value::Number(v)));
     }
     let fns: &[(&str, u32, NativeFn)] = &[
         ("abs", 1, |vm, _, a, _| unary(vm, a, f64::abs)),
@@ -2784,6 +2922,7 @@ impl JsonWriter {
         if let Value::Object(o) = v {
             match vm.heap.get(o).kind.clone() {
                 ObjectKind::NumberBox(_) => v = Value::Number(vm.to_number(&v)?),
+                ObjectKind::BigIntBox(b) => v = Value::BigInt(b),
                 ObjectKind::StringBox(_) => v = Value::String(vm.to_string(&v)?),
                 ObjectKind::BooleanBox(b) => v = Value::Bool(b),
                 _ => {}
@@ -2794,6 +2933,7 @@ impl JsonWriter {
             Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Value::Number(n) if n.is_finite() => out.push_str(&number_to_string(*n)),
             Value::Number(_) => out.push_str("null"),
+            Value::BigInt(_) => return Err(vm.type_error("Do not know how to serialize a BigInt")),
             Value::String(s) => json_quote(s, out),
             Value::Object(o) if !vm.is_callable(&v) => {
                 let o = *o;
@@ -2911,7 +3051,7 @@ impl JsonParser<'_> {
                     self.i += 1;
                     let v = self.value(vm)?;
                     if &*k == "__proto__" {
-                        vm.heap.get_mut(o).props.insert(k, Property::data(v));
+                        vm.heap.insert_prop(o, k, Property::data(v));
                     } else {
                         vm.define(o, k, v);
                     }
@@ -3084,10 +3224,136 @@ fn console_log(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -
 
 fn install_globals(vm: &mut Vm) {
     let g = vm.global;
+    method(vm, g, "eval", 1, global_eval);
     method(vm, g, "parseInt", 2, global_parse_int);
     method(vm, g, "parseFloat", 1, global_parse_float);
     method(vm, g, "isNaN", 1, global_is_nan);
     method(vm, g, "isFinite", 1, global_is_finite);
+    method(vm, g, "encodeURI", 1, global_encode_uri);
+    method(vm, g, "decodeURI", 1, global_decode_uri);
+    method(vm, g, "encodeURIComponent", 1, global_encode_uri_component);
+    method(vm, g, "decodeURIComponent", 1, global_decode_uri_component);
+}
+
+fn global_eval(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let v = arg(args, 0);
+    let Value::String(s) = v else {
+        return Ok(v);
+    };
+    vm.eval_script(&s)
+}
+
+fn is_uri_unescaped(b: u8, full_uri: bool) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')')
+        || (full_uri && matches!(b, b';' | b',' | b'/' | b'?' | b':' | b'@' | b'&' | b'=' | b'+' | b'$' | b'#'))
+}
+
+fn uri_encode(s: &str, full_uri: bool) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let mut buf = [0u8; 4];
+        let bytes = ch.encode_utf8(&mut buf).as_bytes();
+        if bytes.len() == 1 && is_uri_unescaped(bytes[0], full_uri) {
+            out.push(ch);
+        } else {
+            for &b in bytes {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0xF) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
+fn uri_decode(vm: &mut Vm, s: &str, reserve_uri: bool) -> Result<String, Value> {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    let hex_val = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    let read_pct = |pos: usize| -> Option<u8> {
+        if pos + 2 >= bytes.len() || bytes[pos] != b'%' {
+            return None;
+        }
+        Some((hex_val(bytes[pos + 1])? << 4) | hex_val(bytes[pos + 2])?)
+    };
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            let ch = s[i..].chars().next().expect("utf8");
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        let Some(first) = read_pct(i) else {
+            return Err(vm.uri_error("URI malformed"));
+        };
+        if first < 0x80 {
+            if reserve_uri
+                && matches!(first, b';' | b',' | b'/' | b'?' | b':' | b'@' | b'&' | b'=' | b'+' | b'$' | b'#')
+            {
+                out.push_str(&s[i..i + 3]);
+            } else {
+                out.push(first as char);
+            }
+            i += 3;
+        } else {
+            let seq_len = if first & 0xE0 == 0xC0 {
+                2
+            } else if first & 0xF0 == 0xE0 {
+                3
+            } else if first & 0xF8 == 0xF0 {
+                4
+            } else {
+                return Err(vm.uri_error("URI malformed"));
+            };
+            let mut utf8 = [0u8; 4];
+            utf8[0] = first;
+            for j in 1..seq_len {
+                let Some(b) = read_pct(i + j * 3) else {
+                    return Err(vm.uri_error("URI malformed"));
+                };
+                if b & 0xC0 != 0x80 {
+                    return Err(vm.uri_error("URI malformed"));
+                }
+                utf8[j] = b;
+            }
+            let Ok(piece) = std::str::from_utf8(&utf8[..seq_len]) else {
+                return Err(vm.uri_error("URI malformed"));
+            };
+            out.push_str(piece);
+            i += seq_len * 3;
+        }
+    }
+    Ok(out)
+}
+
+fn global_encode_uri(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string(&arg(args, 0))?;
+    Ok(Value::String(Rc::from(uri_encode(&s, true))))
+}
+
+fn global_decode_uri(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string(&arg(args, 0))?;
+    Ok(Value::String(Rc::from(uri_decode(vm, &s, true)?)))
+}
+
+fn global_encode_uri_component(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string(&arg(args, 0))?;
+    Ok(Value::String(Rc::from(uri_encode(&s, false))))
+}
+
+fn global_decode_uri_component(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string(&arg(args, 0))?;
+    Ok(Value::String(Rc::from(uri_decode(vm, &s, false)?)))
 }
 
 fn global_parse_int(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {

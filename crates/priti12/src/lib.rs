@@ -6,6 +6,7 @@
 //! the page harness before the next one starts.
 
 pub mod ast;
+pub mod bigint;
 pub mod builtins;
 pub mod bytecode;
 pub mod collections;
@@ -14,9 +15,11 @@ pub mod heap;
 pub mod lexer;
 pub mod numconv;
 pub mod parser;
+pub mod proxy;
 pub mod regexp;
 pub mod span;
 pub mod token;
+pub mod typed_array;
 pub mod value;
 pub mod vm;
 

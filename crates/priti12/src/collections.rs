@@ -17,10 +17,9 @@ fn arg(args: &[Value], i: usize) -> Value {
 
 fn make_native(vm: &mut Vm, name: &str, len: u32, f: NativeFn, ctor: bool) -> ObjRef {
     let o = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), ObjectKind::Native { f, ctor }));
-    let props = &mut vm.heap.get_mut(o).props;
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
-    props.insert(Rc::from("length"), ro(Value::Number(len as f64)));
-    props.insert(Rc::from("name"), ro(Value::str(name)));
+    vm.heap.insert_prop(o, Rc::from("length"), ro(Value::Number(len as f64)));
+    vm.heap.insert_prop(o, Rc::from("name"), ro(Value::str(name)));
     o
 }
 
@@ -31,7 +30,8 @@ fn method(vm: &mut Vm, target: ObjRef, name: &str, len: u32, f: NativeFn) {
 
 fn getter(vm: &mut Vm, target: ObjRef, name: &str, f: NativeFn) {
     let g = make_native(vm, &format!("get {name}"), 0, f, false);
-    vm.heap.get_mut(target).props.insert(
+    vm.heap.insert_prop(
+        target,
         Rc::from(name),
         Property { slot: Slot::Accessor { get: Some(g), set: None }, enumerable: false, writable: true, configurable: true },
     );
@@ -39,7 +39,7 @@ fn getter(vm: &mut Vm, target: ObjRef, name: &str, f: NativeFn) {
 
 fn ctor(vm: &mut Vm, name: &str, len: u32, f: NativeFn, proto: ObjRef) -> ObjRef {
     let c = make_native(vm, name, len, f, true);
-    vm.heap.get_mut(c).props.insert(Rc::from("prototype"), Property::frozen(Value::Object(proto)));
+    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Value::Object(proto)));
     vm.define_hidden(proto, "constructor", Value::Object(c));
     let g = vm.global;
     vm.define_hidden(g, name, Value::Object(c));
@@ -74,14 +74,13 @@ fn install_symbol(vm: &mut Vm, realm: crate::vm::Realm) {
     let c = ctor(vm, "Symbol", 0, symbol_ctor, p);
     method(vm, c, "for", 1, symbol_for);
     method(vm, c, "keyFor", 1, symbol_key_for);
-    let frozen = |v| Property::frozen(v);
-    let cp = &mut vm.heap.get_mut(c).props;
-    cp.insert(Rc::from("iterator"), frozen(Value::Symbol(realm.sym_iterator)));
-    cp.insert(Rc::from("asyncIterator"), frozen(Value::Symbol(realm.sym_async_iterator)));
-    cp.insert(Rc::from("toPrimitive"), frozen(Value::Symbol(realm.sym_to_primitive)));
-    cp.insert(Rc::from("hasInstance"), frozen(Value::Symbol(realm.sym_has_instance)));
-    cp.insert(Rc::from("toStringTag"), frozen(Value::Symbol(realm.sym_to_string_tag)));
-    cp.insert(Rc::from("species"), frozen(Value::Symbol(realm.sym_species)));
+    let frozen = Property::frozen;
+    vm.heap.insert_prop(c, Rc::from("iterator"), frozen(Value::Symbol(realm.sym_iterator)));
+    vm.heap.insert_prop(c, Rc::from("asyncIterator"), frozen(Value::Symbol(realm.sym_async_iterator)));
+    vm.heap.insert_prop(c, Rc::from("toPrimitive"), frozen(Value::Symbol(realm.sym_to_primitive)));
+    vm.heap.insert_prop(c, Rc::from("hasInstance"), frozen(Value::Symbol(realm.sym_has_instance)));
+    vm.heap.insert_prop(c, Rc::from("toStringTag"), frozen(Value::Symbol(realm.sym_to_string_tag)));
+    vm.heap.insert_prop(c, Rc::from("species"), frozen(Value::Symbol(realm.sym_species)));
     method(vm, p, "toString", 0, symbol_to_string);
     method(vm, p, "valueOf", 0, symbol_value_of);
     getter(vm, p, "description", symbol_description);

@@ -5,7 +5,7 @@
 <br/>
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024_edition-b7410e?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests](https://img.shields.io/badge/tests-442_passing-2f855a?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-495_passing-2f855a?style=flat-square)](#testing)
 [![html5lib](https://img.shields.io/badge/html5lib-8%2C701%2F8%2C701-2f855a?style=flat-square)](#what-is-actually-ours)
 [![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-41.4%2F100-c05621?style=flat-square)](#how-close-is-it-to-chrome)
 [![Download APK](https://img.shields.io/badge/Android_APK-arm64--v8a-3b5bdb?style=flat-square&logo=android&logoColor=white)](https://github.com/viroaryan/browserengine/releases/latest)
@@ -51,13 +51,13 @@ This table is the honest split.
 | SVG | ✅ | `tiny-skia` for drawing | Own parser and renderer: styles, gradients, clip paths, `<use>`, inline `display: inline` |
 | Fonts | ✅ matching | [`fontdue`](https://github.com/mooman219/fontdue), [`rustybuzz`](https://github.com/RazrFalcon/rustybuzz) | On-demand CJK/Arabic/Hebrew/Indic/Thai fallbacks, RTL BiDi shaping, icon fonts prioritized |
 | Images (PNG/JPEG/WebP/GIF) | | [`image`](https://github.com/image-rs/image) | Lazy-image hydration, 2048px decode cap |
-| JavaScript | DOM bindings ✅ | [`boa_engine`](https://github.com/boa-dev/boa) | ES module scripts with import maps, Canvas 2D context (paths, gradients, text, images, clipping), real `fetch()` & `XMLHttpRequest`, full DOM prototype chain, live `getBoundingClientRect()`/`getComputedStyle()`/`MutationObserver`, Annex-B |
+| JavaScript | `priti12` engine ✅ + DOM bindings ✅ | [`boa_engine`](https://github.com/boa-dev/boa) *(bridge)* | Own pure-Rust JS engine [`priti12`](crates/priti12) (ES2025 parser, bytecode VM, Shapes + inline caches, mark-sweep GC, RegExp, BigInt, TypedArrays/DataView, Proxy/Reflect, async generators, ES modules — **1.1×–3.2× faster than Boa** on 6/6 microbenchmarks). Live pages still run on Boa while `nirvana_js` migrates onto `priti12` behind `JsEngine` (`NIRVANA_JS_ENGINE=own`) |
 | Networking + TLS | HTTP layer ✅ | [`ureq`](https://github.com/algesten/ureq), `rustls` (Android), OS TLS (Windows) | All HTTP methods (`GET`/`POST`/etc.), same-origin cookies, CSP & ad-block gating |
 | Ad and tracker blocking | ✅ | — | Parses uBlock/AdBlock-style filter lists |
 | Android app (Kotlin) | ✅ | AndroidX | Tabs, reader view, native `<video>` player, loading bar, find-in-page, themes |
 | Test harness (vs Chrome) | ✅ | — | Talks to headless Chrome over the DevTools Protocol with its own WebSocket client |
 
-13 of the 14 crates are compiled with `#![forbid(unsafe_code)]`. The exception is
+14 of the 15 crates are compiled with `#![forbid(unsafe_code)]`. The exception is
 `nirvana_android`, the JNI bridge to Kotlin, where every exported function is wrapped in
 `catch_unwind` so a Rust panic cannot crash the app.
 
@@ -76,7 +76,7 @@ flowchart TB
     end
     subgraph RUN[" Compute "]
         STYLE["nirvana_style<br/>cascade"]
-        JS["nirvana_js<br/>DOM + Web APIs on Boa"]
+        JS["nirvana_js + priti12<br/>DOM/Web APIs & own JS engine"]
         LAYOUT["nirvana_layout<br/>block, inline, flex, table, grid"]
         FONT["nirvana_font<br/>matching, shaping"]
     end
@@ -159,12 +159,13 @@ Real screenshots captured by `nirvana-harness` at `412×915` (mobile viewport) o
 
 ## Codebase
 
-<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. 54,694 lines of Rust, JS prelude, and Kotlin source in total (66,273 including tests)." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. 73,240 lines of Rust, JS prelude, and Kotlin source in total (85,811 including tests)." width="100%"/></p>
 
-**54,694 lines of source code** (`45,769` Rust across 14 crates + `2,078` embedded JS DOM/Net/Canvas prelude + `6,847` Android Kotlin) plus **11,579 lines of automated tests** (**66,273 lines total**, excluding XML layouts and generated files).
+**73,240 lines of source code** (`64,957` Rust across 15 crates — including `21,484` lines in `priti12` — + `2,030` embedded JS DOM/Net/Canvas prelude + `6,253` Android Kotlin) plus **12,571 lines of automated tests** (**85,811 lines total**, excluding XML layouts and generated files).
 
 ```
 crates/
+  priti12           own pure-Rust JS engine (parser, bytecode VM, Shapes/ICs, GC, ES modules)
   nirvana_html      HTML5 tokenizer and tree builder
   nirvana_dom       DOM tree
   nirvana_css       CSS tokenizer, parser, calc()
@@ -172,7 +173,7 @@ crates/
   nirvana_layout    block, inline, flex, table, grid, positioning
   nirvana_font      font matching, fallback, text runs
   nirvana_gfx       display list, painting, SVG, images
-  nirvana_js        DOM and Web API bindings for the Boa JS engine
+  nirvana_js        DOM, Web APIs, and JsEngine seam (Boa bridge → priti12)
   nirvana_net       HTTP, cookies, CSP, same-origin checks
   nirvana_adblock   filter-list ad and tracker blocking
   nirvana_url       URL parsing
@@ -207,7 +208,7 @@ cargo build --release -p nirvana_harness
 
 | Suite | Result |
 | :--- | :--- |
-| `cargo test --release --workspace` | **442 passed, 0 failed** (120 test suites, 2 ignored live-network tests) |
+| `cargo test --release --workspace` | **495 passed, 0 failed** (125 test suites, 2 ignored live-network tests) |
 | html5lib tokenizer | **7,028 / 7,028** (4 skipped: tests for invalid lone surrogates, which Rust strings cannot hold) |
 | html5lib tree construction | **1,673 / 1,673** |
 | Android unit tests (`:app:testDebugUnitTest`) | **Passing** (`BrowserModelsTest`, `BrowserThemeTest`, `SearchTextTest`) |
@@ -217,10 +218,10 @@ cargo build --release -p nirvana_harness
 
 ```mermaid
 flowchart LR
-    A["✅ Done<br/>Spec HTML parser<br/>CSS cascade, calc(), color-mix()<br/>JS fetch/XHR, ES modules, live DOM<br/>Canvas 2D, per-line inline, RTL & SVG"]
-    B["🔨 Now<br/>Real @container sizes<br/>Shadow DOM trees<br/>WebSocket & Workers"]
+    A["✅ Done<br/>Spec HTML parser, CSS cascade<br/>Own JS engine priti12 (parser, VM,<br/>Shapes/ICs, GC, ES modules, BigInt,<br/>TypedArrays, Proxy/Reflect)"]
+    B["🔨 Now<br/>Port nirvana_js DOM/Web APIs<br/>onto priti12 + Test262 harness<br/>Shadow DOM & real @container"]
     C["⏭️ Next<br/>Own Grid layout<br/>(replace taffy)<br/>own image decoders"]
-    D["🔭 Later<br/>Own rasterizer<br/>Own text shaping<br/>Own JS engine"]
+    D["🔭 Later<br/>Baseline JIT for priti12<br/>Own rasterizer<br/>Own text shaping"]
     A --> B --> C --> D
     style A fill:#e8f8ef,stroke:#7fd1a0,color:#1f2937
     style B fill:#eef5ff,stroke:#84b9f3,color:#1f2937
