@@ -2,22 +2,18 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="40dp"
     android:height="40dp"
-    android:viewportWidth="40"
-    android:viewportHeight="40">
-    <!-- Rounded Squircle Container -->
+    android:viewportWidth="32"
+    android:viewportHeight="32">
     <path
-        android:fillColor="#0F172A"
-        android:pathData="M11,2L29,2C34,2 38,6 38,11L38,29C38,34 34,38 29,38L11,38C6,38 2,34 2,29L2,11C2,6 6,2 11,2Z" />
-    <!-- Left Pillar (Royal Blue) -->
+        android:fillColor="#FBD9BF"
+        android:pathData="M8.00,1.00h16.00a7.00,7.00 0,0 1,7.00,7.00v16.00a7.00,7.00 0,0 1,-7.00,7.00h-16.00a7.00,7.00 0,0 1,-7.00,-7.00v-16.00a7.00,7.00 0,0 1,7.00,-7.00z" />
     <path
-        android:fillColor="#3B82F6"
-        android:pathData="M11,29.5L11,10.5L15.6,10.5L15.6,29.5Z" />
-    <!-- Right Pillar (Sky Cyan) -->
+        android:fillColor="#FBE7B0"
+        android:pathData="M11.00,6.00h10.00a5.00,5.00 0,0 1,5.00,5.00v10.00a5.00,5.00 0,0 1,-5.00,5.00h-10.00a5.00,5.00 0,0 1,-5.00,-5.00v-10.00a5.00,5.00 0,0 1,5.00,-5.00z" />
     <path
-        android:fillColor="#38BDF8"
-        android:pathData="M24.4,29.5L24.4,10.5L29,10.5L29,29.5Z" />
-    <!-- Crisp Diagonal Wing -->
+        android:fillColor="#DCEBC4"
+        android:pathData="M12.50,9.00h7.00a3.50,3.50 0,0 1,3.50,3.50v7.00a3.50,3.50 0,0 1,-3.50,3.50h-7.00a3.50,3.50 0,0 1,-3.50,-3.50v-7.00a3.50,3.50 0,0 1,3.50,-3.50z" />
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M11,10.5L16.2,10.5L29,29.5L23.8,29.5Z" />
+        android:fillColor="#2F6FD0"
+        android:pathData="M14.00,12.00h4.00a2.00,2.00 0,0 1,2.00,2.00v4.00a2.00,2.00 0,0 1,-2.00,2.00h-4.00a2.00,2.00 0,0 1,-2.00,-2.00v-4.00a2.00,2.00 0,0 1,2.00,-2.00z" />
 </vector>

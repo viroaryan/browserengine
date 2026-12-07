@@ -28,6 +28,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityOptionsCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -41,10 +42,13 @@ import com.nirvana.browser.data.ShortcutItem
 import com.nirvana.browser.data.SmartSearchService
 import com.nirvana.browser.engine.NirvanaEngine
 import com.nirvana.browser.engine.NirvanaView
-import com.nirvana.browser.ui.AuroraBackdropView
 import com.nirvana.browser.ui.chrome.DrawableFactory
 import com.nirvana.browser.ui.chrome.ToolbarScrollBehavior
 import com.nirvana.browser.ui.home.HomeController
+import com.nirvana.browser.ui.icons.SiteIcons
+import com.nirvana.browser.ui.kit.Ui
+import com.nirvana.browser.ui.theme.TextRole
+import com.nirvana.browser.ui.theme.Type
 import com.nirvana.browser.ui.sheets.BrowserListsSheet
 import com.nirvana.browser.ui.sheets.OverflowMenuSheet
 import com.nirvana.browser.ui.sheets.PageDialogs
@@ -57,9 +61,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Editorial Chrome/Firefox/Claude-grade Android Browser UI wrapping the Sovereign Pure-Rust Nirvana Engine.
- * Supports Lock-free Async Network Prefetching, Multi-Tab Switching, Private Mode, Live Omnibox Suggestions,
- * Universal SSR Search Resolution, Bookmarks, History, Find-in-Page, Reader View, Desktop Mode, Dark Mode, & Settings.
+ * The browser window: address bar, start page, page view drawn by the Nirvana engine, bottom bar.
+ *
+ * Tabs, private tabs, address suggestions, bookmarks, history, find in page, reader view,
+ * desktop site, dark web pages and settings all hang off this activity.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -70,8 +75,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootLayout: LinearLayout
     private lateinit var toolbarLayout: LinearLayout
     private lateinit var omniboxContainer: LinearLayout
-    private lateinit var btnOmniboxBadge: LinearLayout
-    private lateinit var tvEngineBadge: TextView
+    private lateinit var btnOmniboxBadge: View
+    private lateinit var ivEngineBadge: ImageView
     private lateinit var ivSecurityLock: ImageView
     private lateinit var etUrl: EditText
     private lateinit var btnClearUrl: ImageView
@@ -94,7 +99,6 @@ class MainActivity : AppCompatActivity() {
     // Viewports & Overlays
     private lateinit var nirvanaView: NirvanaView
     private lateinit var homeContainer: FrameLayout
-    private lateinit var auroraBackdrop: AuroraBackdropView
     private lateinit var homeLayout: ScrollView
     private lateinit var btnHomePrivateToggle: LinearLayout
     private lateinit var ivPrivateToggleIcon: ImageView
@@ -104,14 +108,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeSearchCard: LinearLayout
     private lateinit var tvHomeSearchPlaceholder: TextView
     private lateinit var ivHomeSearchIcon: ImageView
-    private lateinit var tvHomeEngineChip: TextView
+    private lateinit var btnHomeEngine: View
+    private lateinit var ivHomeSearchGlyph: ImageView
+    private lateinit var ivHomeEmblem: ImageView
     private lateinit var shortcutsSection: LinearLayout
     private lateinit var shortcutsGridContainer: LinearLayout
     private lateinit var cardShieldStatus: LinearLayout
     private lateinit var ivHomeShieldIcon: ImageView
     private lateinit var tvHomeShieldTitle: TextView
     private lateinit var tvHomeShieldSub: TextView
-    private lateinit var tvHomeShieldCount: TextView
+    private lateinit var shieldIconWell: View
+    private lateinit var ivHomeShieldChevron: ImageView
     private lateinit var suggestionsScroll: ScrollView
     private lateinit var suggestionsPanel: LinearLayout
 
@@ -123,13 +130,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHome: ImageButton
     private lateinit var btnBookmark: ImageButton
     private lateinit var btnRefresh: ImageButton
-
-    // Home Engine Pills
-    private lateinit var pillGoogle: TextView
-    private lateinit var pillDuckDuckGo: TextView
-    private lateinit var pillBing: TextView
-    private lateinit var pillBrave: TextView
-    private lateinit var pillEcosia: TextView
 
     // Browser State
     private val tabs = mutableListOf<BrowserTab>()
@@ -165,6 +165,7 @@ class MainActivity : AppCompatActivity() {
             d.getStringExtra(SettingsActivity.EXTRA_NEW_AD_RULE)?.let { rule ->
                 forEachTabEngine { it.addAdBlockRule(rule) }
             }
+            d.getStringExtra(SettingsActivity.EXTRA_OPEN_URL)?.let { url -> navigateTo(url) }
         }
     }
 
@@ -238,7 +239,7 @@ class MainActivity : AppCompatActivity() {
         toolbarLayout = findViewById(R.id.toolbarLayout)
         omniboxContainer = findViewById(R.id.omniboxContainer)
         btnOmniboxBadge = findViewById(R.id.btnOmniboxBadge)
-        tvEngineBadge = findViewById(R.id.tvEngineBadge)
+        ivEngineBadge = findViewById(R.id.ivEngineBadge)
         ivSecurityLock = findViewById(R.id.ivSecurityLock)
         etUrl = findViewById(R.id.etUrl)
         btnClearUrl = findViewById(R.id.btnClearUrl)
@@ -260,7 +261,6 @@ class MainActivity : AppCompatActivity() {
 
         nirvanaView = findViewById(R.id.nirvanaView)
         homeContainer = findViewById(R.id.homeContainer)
-        auroraBackdrop = findViewById(R.id.auroraBackdrop)
         homeLayout = findViewById(R.id.homeLayout)
         btnHomePrivateToggle = findViewById(R.id.btnHomePrivateToggle)
         ivPrivateToggleIcon = findViewById(R.id.ivPrivateToggleIcon)
@@ -270,14 +270,17 @@ class MainActivity : AppCompatActivity() {
         homeSearchCard = findViewById(R.id.homeSearchCard)
         ivHomeSearchIcon = findViewById(R.id.ivHomeSearchIcon)
         tvHomeSearchPlaceholder = findViewById(R.id.tvHomeSearchPlaceholder)
-        tvHomeEngineChip = findViewById(R.id.tvHomeEngineChip)
+        btnHomeEngine = findViewById(R.id.btnHomeEngine)
+        ivHomeSearchGlyph = findViewById(R.id.ivHomeSearchGlyph)
+        ivHomeEmblem = findViewById(R.id.ivHomeEmblem)
         shortcutsSection = findViewById(R.id.shortcutsSection)
         shortcutsGridContainer = findViewById(R.id.shortcutsGridContainer)
         cardShieldStatus = findViewById(R.id.cardShieldStatus)
         ivHomeShieldIcon = findViewById(R.id.ivHomeShieldIcon)
         tvHomeShieldTitle = findViewById(R.id.tvHomeShieldTitle)
         tvHomeShieldSub = findViewById(R.id.tvHomeShieldSub)
-        tvHomeShieldCount = findViewById(R.id.tvHomeShieldCount)
+        shieldIconWell = findViewById(R.id.shieldIconWell)
+        ivHomeShieldChevron = findViewById(R.id.ivHomeShieldChevron)
         suggestionsScroll = findViewById(R.id.suggestionsScroll)
         suggestionsPanel = findViewById(R.id.suggestionsPanel)
 
@@ -289,11 +292,17 @@ class MainActivity : AppCompatActivity() {
         btnBookmark = findViewById(R.id.btnBookmark)
         btnRefresh = findViewById(R.id.btnRefresh)
 
-        pillGoogle = findViewById(R.id.pillGoogle)
-        pillDuckDuckGo = findViewById(R.id.pillDuckDuckGo)
-        pillBing = findViewById(R.id.pillBing)
-        pillBrave = findViewById(R.id.pillBrave)
-        pillEcosia = findViewById(R.id.pillEcosia)
+        Type.apply(tvHomeBrand, TextRole.DISPLAY)
+        Type.apply(tvHomeSubtitle, TextRole.SUPPORTING)
+        Type.apply(tvHomeSearchPlaceholder, TextRole.BODY)
+        Type.apply(tvHomeShieldTitle, TextRole.BODY_STRONG)
+        Type.apply(tvHomeShieldSub, TextRole.SUPPORTING)
+        Type.apply(tvPrivateToggleLabel, TextRole.LABEL)
+        Type.apply(tvTabCount, TextRole.MICRO)
+        Type.apply(tvBlockedBadge, TextRole.MICRO)
+        Type.apply(tvFindCount, TextRole.SUPPORTING)
+        etUrl.typeface = Type.face(this, 400)
+        etFindQuery.typeface = Type.face(this, 400)
 
         toolbarScrollBehavior = ToolbarScrollBehavior(this, bottomNavBar)
         toolbarScrollBehavior.allowBottomBar = prefs.showBottomBar
@@ -370,6 +379,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Night mode can change while the browser is open (system theme, or a theme picked in
+        // Settings); restyle in place instead of recreating and losing tab state.
+        if (tabs.isNotEmpty()) applyPrefsToUiAndEngine()
+    }
+
     override fun onResume() {
         super.onResume()
         if (tabs.isNotEmpty()) {
@@ -392,39 +408,45 @@ class MainActivity : AppCompatActivity() {
     private fun applyThemeStyling() {
         val tab = currentTab()
         val pal = currentPalette()
-        auroraBackdrop.themeMode = prefs.appTheme
-        auroraBackdrop.isIncognito = tab.isIncognito
-
-        val darkChrome = pal.isDark
         val barColor = pal.barBg
-        val surfaceColor = pal.surfaceBg
-        val controlFill = pal.controlBg
-        val borderColor = pal.borderColor
         val primaryText = pal.primaryText
         val secondaryText = pal.secondaryText
+        val r = { v: Int -> Ui.dp(this, v).toFloat() }
 
-        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !darkChrome
+        val insets = WindowInsetsControllerCompat(window, window.decorView)
+        insets.isAppearanceLightStatusBars = !pal.isDark
+        insets.isAppearanceLightNavigationBars = !pal.isDark
         window.statusBarColor = barColor
+        window.navigationBarColor = barColor
 
         rootLayout.setBackgroundColor(barColor)
         toolbarLayout.setBackgroundColor(barColor)
         bottomNavBar.setBackgroundColor(barColor)
-        topDivider.setBackgroundColor(borderColor)
-        bottomDivider.setBackgroundColor(borderColor)
+        homeContainer.setBackgroundColor(pal.backdropBase)
+        topDivider.setBackgroundColor(pal.borderColor)
+        bottomDivider.setBackgroundColor(pal.borderColor)
 
-        omniboxContainer.background = DrawableFactory.strokeBox(this, pal.omniboxBg, borderColor, 22f)
-        homeSearchCard.background = DrawableFactory.strokeBox(this, surfaceColor, borderColor, 24f)
-        suggestionsScroll.background = DrawableFactory.strokeBox(this, surfaceColor, borderColor, 16f)
-        cardShieldStatus.background = DrawableFactory.strokeBox(this, surfaceColor, borderColor, 16f)
-        tvHomeShieldCount.background = DrawableFactory.strokeBox(this, controlFill, borderColor, 12f)
-        btnHomePrivateToggle.background = DrawableFactory.strokeBox(
-            this,
-            if (tab.isIncognito) pal.accentColor else surfaceColor,
-            if (tab.isIncognito) pal.accentColor else borderColor,
-            18f
+        omniboxContainer.background = Ui.rounded(pal.omniboxBg, r(23))
+        btnOmniboxBadge.background = Ui.ripple(pal, null, r(19))
+        btnClearUrl.background = Ui.ripple(pal, null, r(17))
+        layoutShield.foreground = Ui.ripple(pal, null, r(21))
+        btnTabs.foreground = Ui.ripple(pal, null, r(21))
+        btnMenu.background = Ui.ripple(pal, null, r(21))
+
+        homeSearchCard.background = Ui.ripple(pal, Ui.rounded(pal.controlBg, r(28)), r(28))
+        btnHomeEngine.background = Ui.ripple(pal, null, r(21))
+        suggestionsScroll.background = Ui.rounded(pal.surfaceBg, r(20), pal.borderColor, maxOf(1, Ui.dp(this, 0.7f)))
+        cardShieldStatus.background = Ui.ripple(pal, Ui.rounded(pal.controlBg, r(20)), r(20))
+        shieldIconWell.background = Ui.oval(pal.shieldSoftBg)
+        btnHomePrivateToggle.background = Ui.ripple(
+            pal,
+            Ui.rounded(if (tab.isIncognito) pal.accentSoftBg else pal.controlBg, r(18)),
+            r(18)
         )
+        tvBlockedBadge.background = Ui.rounded(pal.accentColor, r(8))
+        tvBlockedBadge.setTextColor(pal.onAccent)
 
-        findInPageBar.setBackgroundColor(controlFill)
+        findInPageBar.setBackgroundColor(pal.controlBg)
         etFindQuery.setTextColor(primaryText)
         etFindQuery.setHintTextColor(secondaryText)
         tvFindCount.setTextColor(secondaryText)
@@ -434,21 +456,32 @@ class MainActivity : AppCompatActivity() {
 
         etUrl.setTextColor(primaryText)
         etUrl.setHintTextColor(secondaryText)
+        etUrl.highlightColor = pal.accentSoftBg
         tvTabCount.setTextColor(primaryText)
-        tvTabCount.background = DrawableFactory.strokeBox(this, Color.TRANSPARENT, primaryText, 6f, 1.6f)
+        tvTabCount.background = Ui.rounded(0, r(6), primaryText, Ui.dp(this, 1.6f))
 
         tvHomeBrand.setTextColor(primaryText)
-        tvHomeSubtitle.setTextColor(if (tab.isIncognito) pal.accentColor else secondaryText)
+        tvHomeBrand.text = if (tab.isIncognito) "Private tab" else "Nirvana"
+        tvHomeSubtitle.text = if (tab.isIncognito) {
+            "History, cookies and site data from this tab are forgotten when you close it"
+        } else {
+            "A browser engine built from scratch"
+        }
+        tvHomeSubtitle.gravity = Gravity.CENTER
+        tvHomeSubtitle.setTextColor(secondaryText)
+        ivHomeEmblem.setImageResource(if (tab.isIncognito) R.drawable.ic_incognito else R.drawable.ic_nirvana_emblem)
+        if (tab.isIncognito) ivHomeEmblem.setColorFilter(pal.accentColor) else ivHomeEmblem.clearColorFilter()
         tvHomeSearchPlaceholder.setTextColor(secondaryText)
-        ivHomeSearchIcon.setColorFilter(secondaryText)
+        ivHomeSearchGlyph.setColorFilter(secondaryText)
 
-        tvPrivateToggleLabel.text = if (tab.isIncognito) "Exit Private" else "Private"
-        val toggleInk = if (tab.isIncognito) Color.WHITE else primaryText
+        tvPrivateToggleLabel.text = if (tab.isIncognito) "Leave private" else "Private"
+        val toggleInk = if (tab.isIncognito) pal.accentColor else primaryText
         tvPrivateToggleLabel.setTextColor(toggleInk)
         ivPrivateToggleIcon.setColorFilter(toggleInk)
 
         tvHomeShieldTitle.setTextColor(primaryText)
         tvHomeShieldSub.setTextColor(secondaryText)
+        ivHomeShieldChevron.setColorFilter(secondaryText)
 
         btnBack.setColorFilter(primaryText)
         btnForward.setColorFilter(primaryText)
@@ -456,14 +489,14 @@ class MainActivity : AppCompatActivity() {
         btnRefresh.setColorFilter(primaryText)
         btnMenu.setColorFilter(primaryText)
         btnClearUrl.setColorFilter(secondaryText)
-        btnBookmark.clearColorFilter()
         btnBookmark.setColorFilter(primaryText)
-        ivHomeShieldIcon.setColorFilter(
-            if (nirvanaView.engine.isAdBlockEnabled()) pal.shieldColor else secondaryText
-        )
-        ivShield.setColorFilter(
-            if (nirvanaView.engine.isAdBlockEnabled()) pal.shieldColor else secondaryText
-        )
+        val adOn = nirvanaView.engine.isAdBlockEnabled()
+        ivHomeShieldIcon.setImageResource(if (adOn) R.drawable.ic_shield else R.drawable.ic_shield_off)
+        ivHomeShieldIcon.setColorFilter(if (adOn) pal.shieldColor else secondaryText)
+        shieldIconWell.background = Ui.oval(if (adOn) pal.shieldSoftBg else pal.borderColor)
+        ivShield.setImageResource(if (adOn) R.drawable.ic_shield else R.drawable.ic_shield_off)
+        ivShield.setColorFilter(if (adOn) pal.shieldColor else secondaryText)
+        progressBar.indeterminateTintList = android.content.res.ColorStateList.valueOf(pal.accentColor)
     }
 
     private fun setupListeners() {
@@ -476,12 +509,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         homeSearchCard.setOnClickListener {
+            omniboxContainer.visibility = View.VISIBLE
             etUrl.requestFocus()
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.showSoftInput(etUrl, InputMethodManager.SHOW_IMPLICIT)
         }
 
-        tvHomeEngineChip.setOnClickListener {
+        btnHomeEngine.setOnClickListener {
             showSearchEngineSheet()
         }
 
@@ -554,6 +588,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 btnClearUrl.visibility = View.GONE
                 suggestionsScroll.visibility = View.GONE
+                syncOmniboxVisibility()
                 if (!tab.isOnHome && !tab.isSearchSerp && tab.url.isNotEmpty()) {
                     etUrl.setText(formatOmniboxDisplay(tab.url))
                 }
@@ -587,12 +622,6 @@ class MainActivity : AppCompatActivity() {
                 false
             }
         }
-
-        pillGoogle.setOnClickListener { selectSearchEngine(SearchEngine.GOOGLE) }
-        pillDuckDuckGo.setOnClickListener { selectSearchEngine(SearchEngine.DUCKDUCKGO) }
-        pillBing.setOnClickListener { selectSearchEngine(SearchEngine.BING) }
-        pillBrave.setOnClickListener { selectSearchEngine(SearchEngine.BRAVE) }
-        pillEcosia.setOnClickListener { selectSearchEngine(SearchEngine.ECOSIA) }
 
         etFindQuery.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -954,25 +983,34 @@ class MainActivity : AppCompatActivity() {
         updateShieldBadge()
     }
 
+    /**
+     * The start page has its own big search box, so the toolbar address field steps aside
+     * there (as in Chrome) and comes back while typing or on any web page.
+     */
+    private fun syncOmniboxVisibility() {
+        val hide = currentTab().isOnHome && !etUrl.hasFocus()
+        omniboxContainer.visibility = if (hide) View.INVISIBLE else View.VISIBLE
+    }
+
     private fun updateTabUiState() {
         val tab = currentTab()
         val pal = currentPalette()
+        syncOmniboxVisibility()
         if (tab.isOnHome) {
             homeContainer.visibility = View.VISIBLE
             nirvanaView.visibility = View.GONE
-            tvEngineBadge.visibility = View.VISIBLE
+            ivEngineBadge.visibility = View.VISIBLE
             ivSecurityLock.visibility = View.GONE
-            tvEngineBadge.text = prefs.searchEngine.shortCode
-            tvEngineBadge.background = DrawableFactory.circleBadge(pal.accentColor)
+            HomeController.bindEngineLogo(ivEngineBadge, prefs.searchEngine, pal)
         } else {
             homeContainer.visibility = View.GONE
             nirvanaView.visibility = View.VISIBLE
-            tvEngineBadge.visibility = View.GONE
+            ivEngineBadge.visibility = View.GONE
             ivSecurityLock.visibility = View.VISIBLE
             val isHttps = tab.url.startsWith("https://")
             ivSecurityLock.setImageResource(if (isHttps) R.drawable.ic_lock else R.drawable.ic_lock_open)
             ivSecurityLock.setColorFilter(
-                if (isHttps) pal.shieldColor else pal.dangerColor
+                if (isHttps) pal.secondaryText else pal.dangerColor
             )
         }
 
@@ -1000,27 +1038,20 @@ class MainActivity : AppCompatActivity() {
         updateEnginePillsUi()
         updateSearchHints()
         updateTabUiState()
-        Toast.makeText(this, "Search engine set to ${engine.displayName}", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Searching with ${engine.displayName}", Toast.LENGTH_SHORT).show()
     }
 
     private fun updateEnginePillsUi() {
-        val pills = listOf(
-            pillGoogle to SearchEngine.GOOGLE,
-            pillDuckDuckGo to SearchEngine.DUCKDUCKGO,
-            pillBing to SearchEngine.BING,
-            pillBrave to SearchEngine.BRAVE,
-            pillEcosia to SearchEngine.ECOSIA
-        )
-        HomeController.updateSearchPills(this, prefs.searchEngine, currentPalette(), pills)
+        val pal = currentPalette()
+        HomeController.bindEngineLogo(ivHomeSearchIcon, prefs.searchEngine, pal)
+        if (currentTab().isOnHome) HomeController.bindEngineLogo(ivEngineBadge, prefs.searchEngine, pal)
     }
 
     private fun updateSearchHints() {
         val name = prefs.searchEngine.displayName
-        val accent = currentPalette().accentColor
-        etUrl.hint = if (currentTab().isIncognito) "Private search ($name) or URL" else "Search with $name or enter URL"
-        tvHomeSearchPlaceholder.text = "Search with $name or enter URL"
-        tvHomeEngineChip.text = name
-        tvHomeEngineChip.background = DrawableFactory.filledBox(this, accent, 14f)
+        etUrl.hint = if (currentTab().isIncognito) "Search privately with $name" else "Search or type a web address"
+        tvHomeSearchPlaceholder.text = if (currentTab().isIncognito) "Search privately" else "Search or type a web address"
+        btnHomeEngine.contentDescription = "Search engine: $name. Tap to change."
     }
 
     private fun updateShieldBadge() {
@@ -1032,8 +1063,13 @@ class MainActivity : AppCompatActivity() {
             tvBlockedBadge.visibility = View.GONE
         }
         val active = nirvanaView.engine.isAdBlockEnabled()
-        tvHomeShieldTitle.text = if (active) "Tracker Protection Active" else "Tracker Protection Paused"
-        tvHomeShieldCount.text = "$blockedCount blocked"
+        tvHomeShieldTitle.text = if (active) "Ad and tracker blocking is on" else "Ad and tracker blocking is off"
+        tvHomeShieldSub.text = when {
+            !active -> "Tap to turn it back on"
+            blockedCount == 0L -> "Nothing blocked on this tab yet"
+            blockedCount == 1L -> "1 request blocked on this tab"
+            else -> "$blockedCount requests blocked on this tab"
+        }
     }
 
     private fun rebuildHomeShortcutsGrid() {
@@ -1065,7 +1101,7 @@ class MainActivity : AppCompatActivity() {
             list.add(0, ShortcutItem(title, finalUrl, key, colorHex))
             storage.saveShortcuts(list)
             rebuildHomeShortcutsGrid()
-            Toast.makeText(this, "Pinned to Home", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Added to start page", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1110,7 +1146,7 @@ class MainActivity : AppCompatActivity() {
         var count = 0
 
         val isUrl = looksLikeUrl(query)
-        val primaryLabel = if (isUrl) "Open $query" else "Search \"$query\" with ${prefs.searchEngine.displayName}"
+        val primaryLabel = if (isUrl) "Open $query" else "Search \"$query\""
         suggestionsPanel.addView(
             buildSuggestionRow(
                 iconRes = if (isUrl) R.drawable.ic_globe else R.drawable.ic_search,
@@ -1158,48 +1194,56 @@ class MainActivity : AppCompatActivity() {
         onClick: () -> Unit
     ): View {
         val pal = currentPalette()
-        val padH = DrawableFactory.dp(this, 14)
-        val padV = DrawableFactory.dp(this, 10)
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(padH, padV, padH, padV)
-            val typed = TypedValue()
-            context.theme.resolveAttribute(android.R.attr.selectableItemBackground, typed, true)
-            setBackgroundResource(typed.resourceId)
+            minimumHeight = Ui.dp(this@MainActivity, 52)
+            setPadding(Ui.dp(this@MainActivity, 16), Ui.dp(this@MainActivity, 8), Ui.dp(this@MainActivity, 6), Ui.dp(this@MainActivity, 8))
+            background = Ui.ripple(pal)
+            isClickable = true
             setOnClickListener { onClick() }
         }
+        val siteIcon = subtitle?.let { SiteIcons.cached(this, it) }
         val iv = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                DrawableFactory.dp(this@MainActivity, 18),
-                DrawableFactory.dp(this@MainActivity, 18)
-            ).apply { marginEnd = DrawableFactory.dp(this@MainActivity, 12) }
-            setImageResource(iconRes)
-            setColorFilter(
-                if (iconRes == R.drawable.ic_star_filled) pal.accentColor
-                else pal.secondaryText
-            )
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 20), Ui.dp(this@MainActivity, 20)).apply {
+                marginEnd = Ui.dp(this@MainActivity, 16)
+            }
+            if (siteIcon != null) {
+                setImageDrawable(siteIcon)
+            } else {
+                setImageResource(iconRes)
+                setColorFilter(if (iconRes == R.drawable.ic_star_filled) pal.accentColor else pal.secondaryText)
+            }
         }
         val textCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        textCol.addView(TextView(this).apply {
-            text = title
-            textSize = 13.5f
-            maxLines = 1
-            setTextColor(pal.primaryText)
-        })
+        textCol.addView(Ui.text(this, TextRole.BODY, pal.primaryText, title, 1))
         if (!subtitle.isNullOrEmpty()) {
-            textCol.addView(TextView(this).apply {
-                text = subtitle
-                textSize = 11.5f
-                maxLines = 1
-                setTextColor(pal.secondaryText)
+            textCol.addView(Ui.text(this, TextRole.SUPPORTING, pal.secondaryText, formatOmniboxDisplay(subtitle), 1).apply {
+                setPadding(0, Ui.dp(this@MainActivity, 2), 0, 0)
             })
         }
         row.addView(iv)
         row.addView(textCol)
+        // Copy the suggestion into the address field to keep editing it, as other browsers do.
+        val fillText = subtitle ?: title.takeUnless { it.startsWith("Search \"") || it.startsWith("Open ") }
+        if (fillText != null) {
+            row.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_arrow_insert)
+                setColorFilter(pal.secondaryText)
+                val pad = Ui.dp(this@MainActivity, 11)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 42), Ui.dp(this@MainActivity, 42))
+                background = Ui.ripple(pal, null, Ui.dp(this@MainActivity, 21).toFloat())
+                contentDescription = "Edit $fillText"
+                setOnClickListener {
+                    etUrl.setText(fillText)
+                    etUrl.setSelection(etUrl.text.length)
+                }
+            })
+        }
         return row
     }
 
@@ -1379,7 +1423,7 @@ class MainActivity : AppCompatActivity() {
                     tab.desktopMode = !tab.desktopMode
                     Toast.makeText(
                         this@MainActivity,
-                        if (tab.desktopMode) "Desktop mode enabled" else "Mobile mode enabled",
+                        if (tab.desktopMode) "Showing desktop site" else "Showing mobile site",
                         Toast.LENGTH_SHORT
                     ).show()
                     reloadCurrentTab()
@@ -1389,7 +1433,7 @@ class MainActivity : AppCompatActivity() {
                     applyPrefsToUiAndEngine()
                     Toast.makeText(
                         this@MainActivity,
-                        if (prefs.forceDarkWeb) "Web dark mode enabled" else "Web dark mode off",
+                        if (prefs.forceDarkWeb) "Dark web pages on" else "Dark web pages off",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -1406,8 +1450,12 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this@MainActivity, "Browsing data cleared", Toast.LENGTH_SHORT).show()
                     }
                 }
-                override fun onOpenSettings() {
-                    settingsLauncher.launch(Intent(this@MainActivity, SettingsActivity::class.java))
+                override fun onOpenSettings(anchor: View) {
+                    // Settings grows out of the row that was tapped.
+                    val options = ActivityOptionsCompat.makeClipRevealAnimation(
+                        anchor, 0, 0, anchor.width, anchor.height
+                    )
+                    settingsLauncher.launch(Intent(this@MainActivity, SettingsActivity::class.java), options)
                 }
             }
         )
@@ -1545,6 +1593,7 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             tab = tab,
             jsEnabled = prefs.jsEnabled,
+            palette = currentPalette(),
             metrics = metrics,
             onOpenShield = { showShieldDialog() }
         )
@@ -1555,10 +1604,12 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             adBlockEnabled = nirvanaView.engine.isAdBlockEnabled(),
             blockedCount = nirvanaView.engine.getBlockedRequestsCount(),
+            palette = currentPalette(),
             onToggleAdBlock = { next ->
                 prefs.adBlockEnabled = next
-                nirvanaView.engine.setAdBlockEnabled(next)
+                forEachTabEngine { it.setAdBlockEnabled(next) }
                 updateShieldBadge()
+                applyThemeStyling()
             },
             onResetCount = {
                 nirvanaView.engine.resetBlockedCount()
@@ -1574,13 +1625,13 @@ class MainActivity : AppCompatActivity() {
             <!DOCTYPE html>
             <html>
             <head><title>Unable to load page</title></head>
-            <body style="background-color:#FFFFFF; padding:24px; color:#0F172A;">
-                <h2 style="color:#DC2626; font-size:21px; margin-bottom:8px;">Unable to load page</h2>
-                <p style="color:#64748B; font-size:14px;">$safeUrl</p>
-                <div style="background-color:#FFFFFF; border:1px solid #E2E8F0; padding:14px; border-radius:12px; margin-top:14px;">
+            <body style="background-color:#FFFFFF; padding:24px; color:#18223A; font-family:sans-serif;">
+                <h2 style="color:#C8413A; font-size:21px; margin-bottom:8px;">Unable to load page</h2>
+                <p style="color:#5E6B82; font-size:14px;">$safeUrl</p>
+                <div style="background-color:#FFFFFF; border:1px solid #E3E8F0; padding:14px; border-radius:16px; margin-top:14px;">
                     <b>Detail:</b> $safeErr
                 </div>
-                <p style="margin-top:16px;"><a href="$safeUrl" style="color:#2563EB; font-weight:bold;">Try loading again</a></p>
+                <p style="margin-top:16px;"><a href="$safeUrl" style="color:#2F6FD0; font-weight:bold;">Try again</a></p>
             </body>
             </html>
         """.trimIndent()

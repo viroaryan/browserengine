@@ -2,12 +2,18 @@ package com.nirvana.browser
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
-import android.widget.ImageButton
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -17,6 +23,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -24,11 +31,19 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.nirvana.browser.data.BrowserPrefs
 import com.nirvana.browser.data.BrowserStorage
 import com.nirvana.browser.data.SearchEngine
-import com.nirvana.browser.ui.chrome.DrawableFactory
+import com.nirvana.browser.ui.home.HomeController
+import com.nirvana.browser.ui.kit.Ui
+import com.nirvana.browser.ui.theme.BrowserPalette
 import com.nirvana.browser.ui.theme.BrowserTheme
+import com.nirvana.browser.ui.theme.TextRole
 
 /**
- * Editorial Settings Screen for Nirvana Browser with full engine, theme, zoom, privacy, and rules control.
+ * Settings, built in code from one row kit so every row has the same height, type and touch
+ * feedback. Opens by growing out of the menu row that was tapped (see MainActivity) and closes
+ * by shrinking back.
+ *
+ * Changes are written to [BrowserPrefs] immediately; actions that need a live engine (clearing
+ * cookies, adding a filter rule, opening a link) are handed back to MainActivity as result extras.
  */
 class SettingsActivity : AppCompatActivity() {
 
@@ -37,295 +52,626 @@ class SettingsActivity : AppCompatActivity() {
         const val EXTRA_CLEAR_STORAGE = "clear_storage"
         const val EXTRA_CLEAR_CACHE = "clear_cache"
         const val EXTRA_NEW_AD_RULE = "new_ad_rule"
+        const val EXTRA_OPEN_URL = "open_url"
+
+        private const val WEBSITE = "https://web.arivna.com"
+        private const val SOURCE = "https://github.com/viroaryan/browserengine"
+        private const val INSTAGRAM = "https://www.instagram.com/viro.coder.aryan/"
     }
 
     private lateinit var prefs: BrowserPrefs
     private lateinit var storage: BrowserStorage
+    private lateinit var pal: BrowserPalette
 
     private var clearCookiesRequested = false
     private var clearStorageRequested = false
     private var clearCacheRequested = false
     private var addedAdRule: String? = null
+    private var openUrl: String? = null
+
+    private lateinit var root: LinearLayout
+    private lateinit var column: LinearLayout
+    private var query = ""
+    private var scrollY = 0
+
+    /** A row plus the words a search should find it by. */
+    private class Entry(val view: View, val words: String, val divider: View?)
+    private class Section(val header: View, val card: View, val entries: List<Entry>)
+
+    private val sections = mutableListOf<Section>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_settings)
-
-        val root = findViewById<View>(R.id.settingsRoot)
-        val minTop = (34 * resources.displayMetrics.density).toInt()
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, windowInsets ->
-            val insets = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            view.setPadding(insets.left, insets.top.coerceAtLeast(minTop), insets.right, insets.bottom)
-            windowInsets
-        }
-
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                finishWithResult()
-            }
-        })
-
         prefs = BrowserPrefs(this)
         storage = BrowserStorage(this)
 
-        findViewById<ImageButton>(R.id.btnSettingsBack).setOnClickListener {
-            finishWithResult()
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, R.anim.settings_hold, R.anim.settings_close)
         }
 
-        bindControls()
-        applySettingsTheme()
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        setContentView(root)
+        val minTop = Ui.dp(this, 24)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(bars.left, bars.top.coerceAtLeast(minTop), bars.right, 0)
+            column.setPadding(column.paddingLeft, column.paddingTop, column.paddingRight, bars.bottom + Ui.dp(this, 32))
+            insets
+        }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = finishWithResult()
+        })
+
+        build()
+        if (savedInstanceState == null) playEntrance()
     }
 
-    private fun bindControls() {
-        val tvSearch = findViewById<TextView>(R.id.tvCurrentSearchEngine)
-        tvSearch.text = prefs.searchEngine.displayName
-        findViewById<View>(R.id.rowSearchEngine).setOnClickListener {
-            val engines = SearchEngine.values()
-            val names = engines.map { it.displayName }.toTypedArray()
-            AlertDialog.Builder(this)
-                .setTitle("Default Search Engine")
-                .setSingleChoiceItems(names, prefs.searchEngine.ordinal) { dlg, which ->
-                    prefs.searchEngine = engines[which]
-                    tvSearch.text = prefs.searchEngine.displayName
-                    dlg.dismiss()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        rebuild()
+    }
 
-        findViewById<SwitchCompat>(R.id.switchSmartSearch).apply {
-            isChecked = prefs.smartSearchFallback
-            setOnCheckedChangeListener { _, checked -> prefs.smartSearchFallback = checked }
+    private fun rebuild() {
+        val scroller = root.findViewWithTag<ScrollView>("scroll")
+        scrollY = scroller?.scrollY ?: 0
+        build()
+        root.findViewWithTag<ScrollView>("scroll")?.post {
+            root.findViewWithTag<ScrollView>("scroll")?.scrollTo(0, scrollY)
         }
+        ViewCompat.requestApplyInsets(root)
+    }
 
-        findViewById<SwitchCompat>(R.id.switchShortcuts).apply {
-            isChecked = prefs.showShortcuts
-            setOnCheckedChangeListener { _, checked -> prefs.showShortcuts = checked }
-        }
+    /** Rows settle into place just after the window has grown open. */
+    private fun playEntrance() {
+        column.alpha = 0f
+        column.translationY = Ui.dp(this, 14).toFloat()
+        column.animate().alpha(1f).translationY(0f).setStartDelay(120).setDuration(260)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+    }
 
-        findViewById<SwitchCompat>(R.id.switchBottomBar).apply {
-            isChecked = prefs.showBottomBar
-            setOnCheckedChangeListener { _, checked -> prefs.showBottomBar = checked }
-        }
+    // ---- layout ---------------------------------------------------------------------------
 
-        val themes = BrowserTheme.SUPPORTED_MODES.toTypedArray()
-        val tvTheme = findViewById<TextView>(R.id.tvCurrentTheme)
-        tvTheme.text = BrowserTheme.displayLabel(prefs.appTheme)
-        findViewById<View>(R.id.rowTheme).setOnClickListener {
-            val labels = themes.map { it.first }.toTypedArray()
-            val cur = themes.indexOfFirst { it.second == prefs.appTheme }.coerceAtLeast(0)
-            AlertDialog.Builder(this)
-                .setTitle("Browser Theme")
-                .setSingleChoiceItems(labels, cur) { dlg, which ->
-                    prefs.appTheme = themes[which].second
-                    tvTheme.text = themes[which].first
-                    applySettingsTheme()
-                    dlg.dismiss()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+    private fun build() {
+        pal = BrowserTheme.resolveForContext(this, prefs.appTheme, isIncognito = false)
+        val pageBg = Ui.groupedPageBg(pal)
+        window.statusBarColor = pageBg
+        window.navigationBarColor = pageBg
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !pal.isDark
+            isAppearanceLightNavigationBars = !pal.isDark
         }
+        root.removeAllViews()
+        root.setBackgroundColor(pageBg)
+        sections.clear()
 
-        findViewById<SwitchCompat>(R.id.switchForceDark).apply {
-            isChecked = prefs.forceDarkWeb
-            setOnCheckedChangeListener { _, checked -> prefs.forceDarkWeb = checked }
-        }
+        root.addView(header())
+        root.addView(searchField())
 
-        val tvZoom = findViewById<TextView>(R.id.tvZoomPercent)
-        val seekZoom = findViewById<SeekBar>(R.id.seekBarZoom)
-        fun updateZoomUi(pct: Int) {
-            val bounded = pct.coerceIn(60, 160)
-            prefs.textZoomPercent = bounded
-            tvZoom.text = "${bounded}%"
-            seekZoom.progress = bounded - 60
+        column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 4), Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 32))
         }
-        tvZoom.text = "${prefs.textZoomPercent}%"
-        seekZoom.progress = (prefs.textZoomPercent - 60).coerceIn(0, 100)
-        seekZoom.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                val pct = 60 + progress
-                tvZoom.text = "${pct}%"
-                if (fromUser) prefs.textZoomPercent = pct
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        val scroll = ScrollView(this).apply {
+            tag = "scroll"
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(column)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        root.addView(scroll)
+
+        searchSection()
+        appearanceSection()
+        privacySection()
+        siteSection()
+        aboutSection()
+        column.addView(emptyState())
+        applyFilter()
+    }
+
+    private fun header(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(Ui.dp(this@SettingsActivity, 8), Ui.dp(this@SettingsActivity, 4), Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 4))
+        val back = ImageView(this@SettingsActivity).apply {
+            setImageResource(R.drawable.ic_back)
+            setColorFilter(pal.primaryText)
+            val pad = Ui.dp(this@SettingsActivity, 12)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@SettingsActivity, 48), Ui.dp(this@SettingsActivity, 48))
+            background = Ui.ripple(pal, null, Ui.dp(this@SettingsActivity, 24).toFloat())
+            contentDescription = "Back"
+            setOnClickListener { finishWithResult() }
+        }
+        addView(back)
+        addView(Ui.text(this@SettingsActivity, TextRole.TITLE, pal.primaryText, "Settings").apply {
+            setPadding(Ui.dp(this@SettingsActivity, 4), 0, 0, 0)
         })
-        findViewById<View>(R.id.btnZoomMinus).setOnClickListener { updateZoomUi(prefs.textZoomPercent - 10) }
-        findViewById<View>(R.id.btnZoomPlus).setOnClickListener { updateZoomUi(prefs.textZoomPercent + 10) }
+    }
 
-        findViewById<SwitchCompat>(R.id.switchAdBlock).apply {
-            isChecked = prefs.adBlockEnabled
-            setOnCheckedChangeListener { _, checked -> prefs.adBlockEnabled = checked }
+    private fun searchField(): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Ui.rounded(pal.surfaceBg, Ui.dp(this@SettingsActivity, 24).toFloat())
+            setPadding(Ui.dp(this@SettingsActivity, 16), 0, Ui.dp(this@SettingsActivity, 8), 0)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@SettingsActivity, 48)).apply {
+                setMargins(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 6), Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 10))
+            }
+        }
+        box.addView(Ui.icon(this, R.drawable.ic_search, 20, pal.secondaryText))
+        val field = EditText(this).apply {
+            hint = "Search settings"
+            setText(query)
+            background = null
+            setSingleLine()
+            setTextColor(pal.primaryText)
+            setHintTextColor(pal.secondaryText)
+            com.nirvana.browser.ui.theme.Type.apply(this, TextRole.BODY)
+            setPadding(Ui.dp(this@SettingsActivity, 12), 0, Ui.dp(this@SettingsActivity, 4), 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    query = s?.toString()?.trim() ?: ""
+                    applyFilter()
+                }
+            })
+        }
+        box.addView(field)
+        return box
+    }
+
+    private fun emptyState(): View = Ui.text(this, TextRole.SUPPORTING, pal.secondaryText, "").apply {
+        tag = "empty"
+        gravity = Gravity.CENTER
+        setPadding(0, Ui.dp(this@SettingsActivity, 48), 0, 0)
+        visibility = View.GONE
+    }
+
+    // ---- building blocks ------------------------------------------------------------------
+
+    private inner class SectionBuilder(title: String) {
+        val header: TextView = Ui.text(this@SettingsActivity, TextRole.LABEL, pal.secondaryText, title).apply {
+            setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 20), 0, Ui.dp(this@SettingsActivity, 8))
+        }
+        val card: LinearLayout = Ui.card(this@SettingsActivity, pal)
+        val entries = mutableListOf<Entry>()
+
+        fun add(view: View, words: String) {
+            val divider = if (entries.isEmpty()) null else Ui.insetDivider(this@SettingsActivity, pal, 54).also { card.addView(it) }
+            card.addView(view)
+            entries += Entry(view, words.lowercase(), divider)
         }
 
-        val tvRules = findViewById<TextView>(R.id.tvCustomRulesCount)
-        tvRules.text = "${prefs.getCustomAdRules().size} custom rules configured"
-        findViewById<View>(R.id.rowCustomAdRule).setOnClickListener {
-            val input = EditText(this).apply {
-                hint = "||ads.example.com^ or ##.ad-banner"
-                setPadding(40, 28, 40, 28)
-            }
-            AlertDialog.Builder(this)
-                .setTitle("Add Custom Filter Rule")
-                .setView(input)
-                .setPositiveButton("Add") { _, _ ->
-                    val rule = input.text.toString().trim()
-                    if (rule.isNotEmpty()) {
-                        prefs.addCustomAdRule(rule)
-                        addedAdRule = rule
-                        tvRules.text = "${prefs.getCustomAdRules().size} custom rules configured"
-                        Toast.makeText(this, "Filter rule added", Toast.LENGTH_SHORT).show()
+        fun done() {
+            column.addView(header)
+            column.addView(card)
+            sections += Section(header, card, entries.toList())
+        }
+    }
+
+    private fun section(title: String, body: SectionBuilder.() -> Unit) {
+        SectionBuilder(title).apply(body).done()
+    }
+
+    private fun SectionBuilder.toggle(
+        icon: Int,
+        title: String,
+        subtitle: String?,
+        get: () -> Boolean,
+        set: (Boolean) -> Unit,
+        extraWords: String = ""
+    ) {
+        val sw: SwitchCompat = Ui.switch(this@SettingsActivity, pal, get())
+        val row = Ui.row(this@SettingsActivity, pal, icon, title, subtitle, sw) {
+            val next = !get()
+            set(next)
+            sw.isChecked = next
+        }
+        row.contentDescription = title
+        add(row, "$title ${subtitle ?: ""} $extraWords")
+    }
+
+    private fun SectionBuilder.action(
+        icon: Int,
+        title: String,
+        subtitle: String? = null,
+        value: String? = null,
+        color: Int = pal.primaryText,
+        external: Boolean = false,
+        extraWords: String = "",
+        onClick: () -> Unit
+    ) {
+        val trailing = if (external) {
+            Ui.icon(this@SettingsActivity, R.drawable.ic_open_external, 18, pal.secondaryText)
+        } else {
+            Ui.valueTrailing(this@SettingsActivity, pal, value)
+        }
+        val row = Ui.row(this@SettingsActivity, pal, icon, title, subtitle, trailing, titleColor = color,
+            iconTint = color, onClick = onClick)
+        add(row, "$title ${subtitle ?: ""} ${value ?: ""} $extraWords")
+    }
+
+    // ---- sections -------------------------------------------------------------------------
+
+    private fun searchSection() = section("Search") {
+        val list = LinearLayout(this@SettingsActivity).apply { orientation = LinearLayout.VERTICAL }
+        fun render() {
+            list.removeAllViews()
+            for ((i, engine) in SearchEngine.values().withIndex()) {
+                if (i > 0) list.addView(Ui.insetDivider(this@SettingsActivity, pal, 54))
+                val logo = ImageView(this@SettingsActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(this@SettingsActivity, 22), Ui.dp(this@SettingsActivity, 22)).apply {
+                        marginEnd = Ui.dp(this@SettingsActivity, 16)
                     }
                 }
-                .setNegativeButton("Cancel", null)
-                .show()
+                HomeController.bindEngineLogo(logo, engine, pal)
+                val selected = engine == prefs.searchEngine
+                val check = Ui.icon(this@SettingsActivity, R.drawable.ic_check, 20, pal.accentColor).apply {
+                    visibility = if (selected) View.VISIBLE else View.INVISIBLE
+                }
+                val row = Ui.row(this@SettingsActivity, pal, null, engine.displayName, null, check) {
+                    prefs.searchEngine = engine
+                    render()
+                }
+                row.addView(logo, 0)
+                row.contentDescription = engine.displayName + if (selected) ", selected" else ""
+                list.addView(row)
+            }
         }
-
-        findViewById<SwitchCompat>(R.id.switchHttpsOnly).apply {
-            isChecked = prefs.httpsOnly
-            setOnCheckedChangeListener { _, checked -> prefs.httpsOnly = checked }
+        render()
+        val title = Ui.text(this@SettingsActivity, TextRole.SUPPORTING, pal.secondaryText, "Search engine used from the address bar").apply {
+            setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 14), Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 2))
         }
-
-        findViewById<SwitchCompat>(R.id.switchDnt).apply {
-            isChecked = prefs.doNotTrack
-            setOnCheckedChangeListener { _, checked -> prefs.doNotTrack = checked }
+        val block = LinearLayout(this@SettingsActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(title)
+            addView(list)
         }
+        add(block, "search engine google duckduckgo bing brave ecosia default")
+        toggle(
+            R.drawable.ic_sparkle_search,
+            "Simple results fallback",
+            "When a search site insists on full JavaScript, show its results as a plain list instead",
+            { prefs.smartSearchFallback }, { prefs.smartSearchFallback = it },
+            "javascript google results"
+        )
+    }
 
-        findViewById<SwitchCompat>(R.id.switchJsEnabled).apply {
-            isChecked = prefs.jsEnabled
-            setOnCheckedChangeListener { _, checked -> prefs.jsEnabled = checked }
+    private fun appearanceSection() = section("Appearance") {
+        add(themePicker(), "theme light dark system paper appearance colour color mode")
+        toggle(
+            R.drawable.ic_dark_mode,
+            "Dark web pages",
+            "Darken pages that only come in a light design",
+            { prefs.forceDarkWeb }, { prefs.forceDarkWeb = it },
+            "night"
+        )
+        add(textSizeRow(), "text size zoom font bigger smaller")
+        toggle(
+            R.drawable.ic_grid,
+            "Shortcuts on the start page",
+            null,
+            { prefs.showShortcuts }, { prefs.showShortcuts = it },
+            "speed dial home"
+        )
+        toggle(
+            R.drawable.ic_layout_bottom,
+            "Bottom toolbar",
+            "Back, forward, start page, bookmark and reload at the bottom of the screen",
+            { prefs.showBottomBar }, { prefs.showBottomBar = it },
+            "navigation bar"
+        )
+    }
+
+    private fun privacySection() = section("Privacy and security") {
+        toggle(
+            R.drawable.ic_shield,
+            "Block ads and trackers",
+            "Checks every request against the built-in filter list",
+            { prefs.adBlockEnabled }, { prefs.adBlockEnabled = it },
+            "adblock shield protection"
+        )
+        val rules = prefs.getCustomAdRules().size
+        action(
+            R.drawable.ic_filter,
+            "Custom filter rules",
+            if (rules == 0) "Block more with your own rules" else if (rules == 1) "1 rule added" else "$rules rules added",
+            extraWords = "adblock filter rule"
+        ) { showAddRuleDialog() }
+        toggle(
+            R.drawable.ic_lock,
+            "HTTPS-only mode",
+            "Always ask for the secure version of a site",
+            { prefs.httpsOnly }, { prefs.httpsOnly = it },
+            "secure ssl tls"
+        )
+        toggle(
+            R.drawable.ic_eye_off,
+            "Ask sites not to track you",
+            "Sends the Do Not Track signal. Sites may ignore it.",
+            { prefs.doNotTrack }, { prefs.doNotTrack = it },
+            "dnt do not track"
+        )
+        action(
+            R.drawable.ic_trash,
+            "Clear browsing data",
+            "History, cookies, site storage, cached images",
+            color = pal.dangerColor,
+            extraWords = "delete history cookies cache"
+        ) { showClearDataDialog() }
+    }
+
+    private fun siteSection() = section("Sites") {
+        toggle(
+            R.drawable.ic_code,
+            "JavaScript",
+            "Let sites run scripts. Many pages need this to work.",
+            { prefs.jsEnabled }, { prefs.jsEnabled = it },
+            "js scripts"
+        )
+        toggle(
+            R.drawable.ic_desktop,
+            "Desktop site by default",
+            "Ask for the version of a site made for computers",
+            { prefs.desktopModeDefault }, { prefs.desktopModeDefault = it },
+            "user agent"
+        )
+    }
+
+    private fun aboutSection() = section("About") {
+        add(aboutHeader(), "about nirvana version")
+        action(R.drawable.ic_info, "How Nirvana works",
+            "Its own HTML parser, CSS, layout, SVG and painting, written in Rust", extraWords = "engine rust") {
+            showHowItWorks()
         }
+        action(R.drawable.ic_globe, "Project website", "web.arivna.com", external = true) { openLink(WEBSITE) }
+        action(R.drawable.ic_site_github, "Source code", "github.com/viroaryan/browserengine", external = true) { openLink(SOURCE) }
+        action(R.drawable.ic_instagram, "Instagram", "@viro.coder.aryan", external = true) { openLink(INSTAGRAM) }
+        action(R.drawable.ic_scale, "Open-source licences", extraWords = "license notice") { showLicences() }
+    }
 
-        findViewById<SwitchCompat>(R.id.switchDesktopDefault).apply {
-            isChecked = prefs.desktopModeDefault
-            setOnCheckedChangeListener { _, checked -> prefs.desktopModeDefault = checked }
+    // ---- custom rows ----------------------------------------------------------------------
+
+    private fun themePicker(): View {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 14), Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 16))
         }
-
-        findViewById<View>(R.id.rowClearData).setOnClickListener {
-            showClearDataDialog()
+        wrap.addView(Ui.text(this, TextRole.BODY, pal.primaryText, "Theme"))
+        val track = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = Ui.rounded(pal.controlBg, Ui.dp(this@SettingsActivity, 14).toFloat())
+            setPadding(Ui.dp(this@SettingsActivity, 4), Ui.dp(this@SettingsActivity, 4), Ui.dp(this@SettingsActivity, 4), Ui.dp(this@SettingsActivity, 4))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@SettingsActivity, 44)).apply {
+                topMargin = Ui.dp(this@SettingsActivity, 12)
+            }
         }
+        for ((label, mode) in BrowserTheme.SUPPORTED_MODES) {
+            val selected = prefs.appTheme == mode
+            val seg = Ui.text(this, if (selected) TextRole.BODY_STRONG else TextRole.BODY,
+                if (selected) pal.primaryText else pal.secondaryText, label, 1).apply {
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                background = if (selected) {
+                    Ui.rounded(if (pal.isDark) pal.borderColor else pal.surfaceBg, Ui.dp(this@SettingsActivity, 10).toFloat())
+                } else {
+                    Ui.ripple(pal, null, Ui.dp(this@SettingsActivity, 10).toFloat())
+                }
+                if (selected) elevation = Ui.dp(this@SettingsActivity, 1).toFloat()
+                isClickable = true
+                contentDescription = "$label theme" + if (selected) ", selected" else ""
+                setOnClickListener {
+                    if (prefs.appTheme == mode) return@setOnClickListener
+                    prefs.appTheme = mode
+                    AppCompatDelegate.setDefaultNightMode(BrowserTheme.nightModeFor(mode))
+                    rebuild()
+                }
+            }
+            track.addView(seg)
+        }
+        wrap.addView(track)
+        return wrap
+    }
 
-        findViewById<View>(R.id.rowAbout).setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("Nirvana Browser v2.1")
-                .setMessage(
-                    "Sovereign Pure-Rust Web Browser Engine\n\n" +
-                        "Core Crates: nirvana_html, nirvana_css, nirvana_style, nirvana_layout, nirvana_gfx, nirvana_net, nirvana_adblock\n" +
-                        "Memory Safety: #![forbid(unsafe_code)] across all 12 core crates\n" +
-                        "JavaScript: Boa ES2024 Sandboxed Runtime\n" +
-                        "Filtering: Native Network + Cosmetic Blocker"
-                )
-                .setPositiveButton("OK", null)
-                .show()
+    private fun textSizeRow(): View {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 14), Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 12))
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(Ui.icon(this, R.drawable.ic_text_size, 22, pal.primaryText).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = Ui.dp(this@SettingsActivity, 16)
+        })
+        top.addView(Ui.text(this, TextRole.BODY, pal.primaryText, "Text size").apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val value = Ui.text(this, TextRole.BODY_STRONG, pal.primaryText, "${prefs.textZoomPercent}%")
+        top.addView(value)
+        wrap.addView(top)
+
+        val sample = Ui.text(this, TextRole.SUPPORTING, pal.secondaryText,
+            "Web pages will show text at this size.").apply {
+            setPadding(Ui.dp(this@SettingsActivity, 38), Ui.dp(this@SettingsActivity, 8), 0, 0)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * prefs.textZoomPercent / 100f)
+        }
+        wrap.addView(sample)
+
+        val seek = SeekBar(this).apply {
+            max = 10
+            progress = ((prefs.textZoomPercent - 60) / 10).coerceIn(0, 10)
+            progressTintList = android.content.res.ColorStateList.valueOf(pal.accentColor)
+            thumbTintList = android.content.res.ColorStateList.valueOf(pal.accentColor)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(pal.borderColor)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Ui.dp(this@SettingsActivity, 10)
+                marginStart = Ui.dp(this@SettingsActivity, 22)
+            }
+            contentDescription = "Text size"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val pct = 60 + p * 10
+                    value.text = "$pct%"
+                    sample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * pct / 100f)
+                    if (fromUser) prefs.textZoomPercent = pct
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        wrap.addView(seek)
+        return wrap
+    }
+
+    private fun aboutHeader(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 16))
+        addView(Ui.icon(this@SettingsActivity, R.drawable.ic_nirvana_emblem, 44, null).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = Ui.dp(this@SettingsActivity, 14)
+        })
+        val col = LinearLayout(this@SettingsActivity).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(Ui.text(this@SettingsActivity, TextRole.HEADLINE, pal.primaryText, "Nirvana"))
+        col.addView(Ui.text(this@SettingsActivity, TextRole.SUPPORTING, pal.secondaryText, versionLabel()).apply {
+            setPadding(0, Ui.dp(this@SettingsActivity, 3), 0, 0)
+        })
+        addView(col)
+    }
+
+    private fun versionLabel(): String = try {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        "Version ${info.versionName} · Work in progress"
+    } catch (_: Exception) {
+        "Work in progress"
+    }
+
+    // ---- search filter --------------------------------------------------------------------
+
+    private fun applyFilter() {
+        val q = query.lowercase()
+        var anyVisible = false
+        for (s in sections) {
+            var first = true
+            var visibleInSection = 0
+            for (e in s.entries) {
+                val show = q.isEmpty() || q.split(' ').all { it.isEmpty() || e.words.contains(it) }
+                e.view.visibility = if (show) View.VISIBLE else View.GONE
+                e.divider?.visibility = if (show && !first) View.VISIBLE else View.GONE
+                if (show) {
+                    first = false
+                    visibleInSection++
+                }
+            }
+            val vis = if (visibleInSection > 0) View.VISIBLE else View.GONE
+            s.header.visibility = vis
+            s.card.visibility = vis
+            if (visibleInSection > 0) anyVisible = true
+        }
+        column.findViewWithTag<TextView>("empty")?.apply {
+            text = "No settings match “$query”"
+            visibility = if (anyVisible) View.GONE else View.VISIBLE
         }
     }
 
-    private fun showClearDataDialog() {
-        val items = arrayOf(
-            "Browsing History",
-            "Cookies & Site Data",
-            "Web Storage (localStorage / sessionStorage)",
-            "Cached Images"
-        )
-        val checked = booleanArrayOf(true, true, true, true)
+    // ---- dialogs --------------------------------------------------------------------------
+
+    private fun showAddRuleDialog() {
+        val input = EditText(this).apply {
+            hint = "||ads.example.com^  or  ##.ad-banner"
+            setSingleLine()
+            com.nirvana.browser.ui.theme.Type.apply(this, TextRole.BODY)
+        }
+        val box = FrameLayout(this).apply {
+            setPadding(Ui.dp(this@SettingsActivity, 24), Ui.dp(this@SettingsActivity, 8), Ui.dp(this@SettingsActivity, 24), 0)
+            addView(input)
+        }
         AlertDialog.Builder(this)
-            .setTitle("Clear Browsing Data")
-            .setMultiChoiceItems(items, checked) { _, which, isChecked ->
-                checked[which] = isChecked
-            }
-            .setPositiveButton("Clear Data") { _, _ ->
-                if (checked[0]) storage.clearHistory()
-                if (checked[1]) clearCookiesRequested = true
-                if (checked[2]) clearStorageRequested = true
-                if (checked[3]) clearCacheRequested = true
-                Toast.makeText(this, "Selected browsing data cleared", Toast.LENGTH_SHORT).show()
+            .setTitle("Add a filter rule")
+            .setMessage("Uses the same syntax as common ad-block lists. Network rules start with ||, element rules with ##.")
+            .setView(box)
+            .setPositiveButton("Add rule") { _, _ ->
+                val rule = input.text.toString().trim()
+                if (rule.isNotEmpty()) {
+                    prefs.addCustomAdRule(rule)
+                    addedAdRule = rule
+                    Toast.makeText(this, "Rule added", Toast.LENGTH_SHORT).show()
+                    rebuild()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun applySettingsTheme() {
-        val palette = BrowserTheme.resolveForContext(this, prefs.appTheme, isIncognito = false)
-        val isDark = palette.isDark
-        val bgColor = palette.barBg
-        val cardColor = palette.surfaceBg
-        val controlFill = palette.controlBg
-        val borderColor = palette.borderColor
-        val primaryText = palette.primaryText
-        val secondaryText = palette.secondaryText
-
-        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !isDark
-        window.statusBarColor = bgColor
-
-        val root = findViewById<ViewGroup>(R.id.settingsRoot)
-        root.setBackgroundColor(bgColor)
-
-        fun strokeBox(fill: Int, stroke: Int, radDp: Int) =
-            DrawableFactory.strokeBox(this, fill, stroke, radDp.toFloat())
-
-        // First child of root is the header bar, second is top divider, third is ScrollView
-        if (root.childCount >= 2) {
-            root.getChildAt(0).setBackgroundColor(bgColor)
-            root.getChildAt(1).setBackgroundColor(borderColor)
-        }
-        findViewById<ImageButton>(R.id.btnSettingsBack).setColorFilter(primaryText)
-
-        fun styleTree(v: View) {
-            when (v) {
-                is SwitchCompat -> return
-                is TextView -> {
-                    val role = (v.getTag(R.id.settingsRoot) as? String) ?: run {
-                        val c = v.currentTextColor
-                        val r = when (c) {
-                            Color.parseColor("#2563EB") -> "accent"
-                            Color.parseColor("#DC2626") -> "danger"
-                            Color.parseColor("#64748B") -> "secondary"
-                            else -> "primary"
-                        }
-                        v.setTag(R.id.settingsRoot, r)
-                        r
-                    }
-                    when (role) {
-                        "primary" -> v.setTextColor(primaryText)
-                        "secondary" -> v.setTextColor(secondaryText)
-                    }
-                }
-                is ImageView -> {
-                    if (v.id != R.id.btnSettingsBack) {
-                        val isShieldRow = (v.parent as? ViewGroup)?.findViewById<View>(R.id.switchAdBlock) != null
-                        if (!isShieldRow) v.setColorFilter(primaryText)
-                    }
-                }
+    private fun showClearDataDialog() {
+        val items = arrayOf("History", "Cookies and site data", "Site storage (localStorage)", "Cached images")
+        val checked = booleanArrayOf(true, true, true, true)
+        AlertDialog.Builder(this)
+            .setTitle("Clear browsing data")
+            .setMultiChoiceItems(items, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("Clear data") { _, _ ->
+                if (checked[0]) storage.clearHistory()
+                if (checked[1]) clearCookiesRequested = true
+                if (checked[2]) clearStorageRequested = true
+                if (checked[3]) clearCacheRequested = true
+                Toast.makeText(this, "Browsing data cleared", Toast.LENGTH_SHORT).show()
             }
-            if (v is ViewGroup) {
-                for (i in 0 until v.childCount) {
-                    styleTree(v.getChildAt(i))
-                }
-            }
-        }
-        styleTree(root)
-
-        val scroll = root.getChildAt(2) as? ScrollView
-        val col = scroll?.getChildAt(0) as? ViewGroup
-        if (col != null) {
-            for (i in 0 until col.childCount) {
-                val child = col.getChildAt(i)
-                if (child is LinearLayout) {
-                    child.background = strokeBox(cardColor, borderColor, 16)
-                    for (j in 0 until child.childCount) {
-                        val inner = child.getChildAt(j)
-                        if (inner !is ViewGroup && inner.layoutParams?.height in 1..4) {
-                            inner.setBackgroundColor(borderColor)
-                        }
-                    }
-                }
-            }
-        }
-        findViewById<View>(R.id.btnZoomMinus).background = strokeBox(controlFill, borderColor, 14)
-        findViewById<View>(R.id.btnZoomPlus).background = strokeBox(controlFill, borderColor, 14)
+            .setNegativeButton("Cancel", null)
+            .show()
     }
+
+    private fun showHowItWorks() {
+        AlertDialog.Builder(this)
+            .setTitle("How Nirvana works")
+            .setMessage(
+                "Nirvana does not use Android's WebView, Chromium or WebKit. Pages go through an " +
+                    "engine written from scratch in Rust:\n\n" +
+                    "1. Download the page\n" +
+                    "2. Parse the HTML into a document tree\n" +
+                    "3. Work out which CSS rules apply to each element\n" +
+                    "4. Lay out every box on the screen\n" +
+                    "5. Paint text, images and SVG into pixels\n\n" +
+                    "JavaScript runs on the Boa interpreter. Many sites still look different from " +
+                    "Chrome; the project website tracks how close each one is."
+            )
+            .setPositiveButton("Done", null)
+            .setNeutralButton("Open website") { _, _ -> openLink(WEBSITE) }
+            .show()
+    }
+
+    private fun showLicences() {
+        val text = listOf(
+            "Geist font" to "SIL Open Font License 1.1",
+            "Arimo font" to "SIL Open Font License 1.1",
+            "Boa (JavaScript)" to "Unlicense or MIT",
+            "tiny-skia (rasterizing)" to "BSD-3-Clause",
+            "taffy (CSS grid)" to "MIT",
+            "fontdue (glyphs)" to "MIT, Apache-2.0 or Zlib",
+            "rustybuzz (text shaping)" to "MIT",
+            "image (image decoding)" to "MIT or Apache-2.0",
+            "ureq (HTTP)" to "MIT or Apache-2.0",
+            "rustls, ring (TLS)" to "Apache-2.0, ISC, MIT",
+            "AndroidX, Material Components" to "Apache-2.0"
+        ).joinToString("\n\n") { (name, lic) -> "$name\n$lic" }
+        AlertDialog.Builder(this)
+            .setTitle("Open-source licences")
+            .setMessage(text + "\n\nThe full list is in the NOTICE file of the source repository.")
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
+    private fun openLink(url: String) {
+        openUrl = url
+        finishWithResult()
+    }
+
+    // ---- close ----------------------------------------------------------------------------
 
     private fun finishWithResult() {
         val data = Intent().apply {
@@ -333,8 +679,17 @@ class SettingsActivity : AppCompatActivity() {
             putExtra(EXTRA_CLEAR_STORAGE, clearStorageRequested)
             putExtra(EXTRA_CLEAR_CACHE, clearCacheRequested)
             addedAdRule?.let { putExtra(EXTRA_NEW_AD_RULE, it) }
+            openUrl?.let { putExtra(EXTRA_OPEN_URL, it) }
         }
         setResult(Activity.RESULT_OK, data)
         finish()
+    }
+
+    override fun finish() {
+        super.finish()
+        if (Build.VERSION.SDK_INT < 34) {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(R.anim.settings_hold, R.anim.settings_close)
+        }
     }
 }

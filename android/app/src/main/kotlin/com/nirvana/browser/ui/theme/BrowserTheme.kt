@@ -2,12 +2,13 @@ package com.nirvana.browser.ui.theme
 
 import android.content.Context
 import android.content.res.Configuration
+import androidx.appcompat.app.AppCompatDelegate
 
 /**
- * Immutable UI color tokens across Pure Light, Soft Slate, Midnight Dark, and Incognito modes.
+ * Colour tokens for the browser chrome in one theme.
  *
- * Uses raw ARGB ints rather than `android.graphics.Color.parseColor` so resolution logic
- * executes natively under standard JVM unit tests without Robolectric mocks.
+ * Raw ARGB ints rather than `Color.parseColor` so the resolver runs under plain JVM
+ * unit tests without Robolectric.
  */
 data class BrowserPalette(
     val resolvedMode: String,
@@ -28,27 +29,45 @@ data class BrowserPalette(
     val backdropBase: Int,
     val backdropGlowCenter: Int,
     val backdropGlowEdge: Int
-)
+) {
+    /** Text drawn on top of [accentColor]. */
+    val onAccent: Int get() = if (isDark && !isIncognito) 0xFF0F1420.toInt() else 0xFFFFFFFF.toInt()
+
+    /** Soft tint behind the shield icon. */
+    val shieldSoftBg: Int get() = if (isDark) 0xFF173326.toInt() else 0xFFE5F4EC.toInt()
+}
 
 /**
- * Central theme resolver supporting `"system"` (default OS dark/light detection),
- * `"light"`, `"dark"`, and `"paper"` (Soft Slate), plus Incognito private overrides.
+ * Resolves the palette for `"system"`, `"light"`, `"dark"` and `"paper"`, plus private tabs.
+ *
+ * Light is the default: white bars, cool-grey controls and one blue accent. Dark is a
+ * neutral graphite rather than navy. Private tabs use a violet-tinted graphite so they
+ * are never mistaken for a normal tab.
  */
 object BrowserTheme {
 
+    const val DEFAULT_MODE = "light"
+
     val SUPPORTED_MODES: List<Pair<String, String>> = listOf(
-        "Follow System" to "system",
-        "Pure Light" to "light",
-        "Midnight Dark" to "dark",
-        "Soft Slate" to "paper"
+        "Light" to "light",
+        "Dark" to "dark",
+        "System" to "system",
+        "Paper" to "paper"
     )
 
     fun displayLabel(mode: String): String =
-        SUPPORTED_MODES.find { it.second == mode }?.first ?: "Follow System"
+        SUPPORTED_MODES.find { it.second == mode }?.first ?: "System"
 
     fun isSystemNight(context: Context): Boolean {
         val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         return uiMode == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    /** AppCompat night mode that makes dialogs and sheets match [appTheme]. */
+    fun nightModeFor(appTheme: String): Int = when (appTheme) {
+        "dark" -> AppCompatDelegate.MODE_NIGHT_YES
+        "light", "paper" -> AppCompatDelegate.MODE_NIGHT_NO
+        else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
     }
 
     fun resolveEffectiveMode(appTheme: String, isSystemNight: Boolean): String = when (appTheme) {
@@ -64,51 +83,50 @@ object BrowserTheme {
         isIncognito: Boolean = false
     ): BrowserPalette {
         val mode = resolveEffectiveMode(appTheme, isSystemNight)
-        val isDark = isIncognito || mode == "dark"
 
         if (isIncognito) {
             return BrowserPalette(
                 resolvedMode = "incognito",
                 isDark = true,
                 isIncognito = true,
-                barBg = 0xFF111118.toInt(),
-                surfaceBg = 0xFF181822.toInt(),
-                omniboxBg = 0xFF1F1E2C.toInt(),
-                controlBg = 0xFF282738.toInt(),
-                activeRowBg = 0xFF2B2840.toInt(),
-                borderColor = 0xFF2F2D42.toInt(),
-                primaryText = 0xFFF8FAFC.toInt(),
-                secondaryText = 0xFF94A3B8.toInt(),
-                accentColor = 0xFFA855F7.toInt(),
-                accentSoftBg = 0xFF2E1065.toInt(),
-                dangerColor = 0xFFF87171.toInt(),
-                shieldColor = 0xFF34D399.toInt(),
-                backdropBase = 0xFF111118.toInt(),
-                backdropGlowCenter = 0xFF241F3A.toInt(),
-                backdropGlowEdge = 0x00111118
+                barBg = 0xFF17151F.toInt(),
+                surfaceBg = 0xFF1F1C29.toInt(),
+                omniboxBg = 0xFF2A2636.toInt(),
+                controlBg = 0xFF2A2636.toInt(),
+                activeRowBg = 0xFF2F2940.toInt(),
+                borderColor = 0xFF332E40.toInt(),
+                primaryText = 0xFFEFEDF5.toInt(),
+                secondaryText = 0xFFA49FB3.toInt(),
+                accentColor = 0xFFB79CF5.toInt(),
+                accentSoftBg = 0xFF2E2547.toInt(),
+                dangerColor = 0xFFF0807A.toInt(),
+                shieldColor = 0xFF4CC38A.toInt(),
+                backdropBase = 0xFF17151F.toInt(),
+                backdropGlowCenter = 0xFF17151F.toInt(),
+                backdropGlowEdge = 0x0017151F
             )
         }
 
-        if (isDark) {
+        if (mode == "dark") {
             return BrowserPalette(
                 resolvedMode = "dark",
                 isDark = true,
                 isIncognito = false,
-                barBg = 0xFF0B0F17.toInt(),
-                surfaceBg = 0xFF131926.toInt(),
-                omniboxBg = 0xFF1E293B.toInt(),
-                controlBg = 0xFF1E293B.toInt(),
-                activeRowBg = 0xFF1E293B.toInt(),
-                borderColor = 0xFF334155.toInt(),
-                primaryText = 0xFFF8FAFC.toInt(),
-                secondaryText = 0xFF94A3B8.toInt(),
-                accentColor = 0xFF3B82F6.toInt(),
-                accentSoftBg = 0xFF172554.toInt(),
-                dangerColor = 0xFFF87171.toInt(),
-                shieldColor = 0xFF34D399.toInt(),
-                backdropBase = 0xFF0B0F17.toInt(),
-                backdropGlowCenter = 0xFF172554.toInt(),
-                backdropGlowEdge = 0x000B0F17
+                barBg = 0xFF131418.toInt(),
+                surfaceBg = 0xFF1B1C21.toInt(),
+                omniboxBg = 0xFF24262C.toInt(),
+                controlBg = 0xFF24262C.toInt(),
+                activeRowBg = 0xFF262C38.toInt(),
+                borderColor = 0xFF2C2F36.toInt(),
+                primaryText = 0xFFECEEF2.toInt(),
+                secondaryText = 0xFF9AA1AE.toInt(),
+                accentColor = 0xFF7AA7F0.toInt(),
+                accentSoftBg = 0xFF1E2A40.toInt(),
+                dangerColor = 0xFFF0807A.toInt(),
+                shieldColor = 0xFF4CC38A.toInt(),
+                backdropBase = 0xFF131418.toInt(),
+                backdropGlowCenter = 0xFF131418.toInt(),
+                backdropGlowEdge = 0x00131418
             )
         }
 
@@ -117,21 +135,21 @@ object BrowserTheme {
             resolvedMode = mode,
             isDark = false,
             isIncognito = false,
-            barBg = if (isPaper) 0xFFF8FAFC.toInt() else 0xFFFFFFFF.toInt(),
+            barBg = if (isPaper) 0xFFF7F8FB.toInt() else 0xFFFFFFFF.toInt(),
             surfaceBg = 0xFFFFFFFF.toInt(),
-            omniboxBg = if (isPaper) 0xFFEFF6FF.toInt() else 0xFFF1F5F9.toInt(),
-            controlBg = 0xFFF1F5F9.toInt(),
-            activeRowBg = 0xFFEFF6FF.toInt(),
-            borderColor = 0xFFE2E8F0.toInt(),
-            primaryText = 0xFF0F172A.toInt(),
-            secondaryText = 0xFF64748B.toInt(),
-            accentColor = 0xFF2563EB.toInt(),
-            accentSoftBg = 0xFFDBEAFE.toInt(),
-            dangerColor = 0xFFDC2626.toInt(),
-            shieldColor = 0xFF059669.toInt(),
-            backdropBase = if (isPaper) 0xFFF8FAFC.toInt() else 0xFFFFFFFF.toInt(),
-            backdropGlowCenter = if (isPaper) 0xFFEFF6FF.toInt() else 0xFFF1F5F9.toInt(),
-            backdropGlowEdge = if (isPaper) 0x00F8FAFC else 0x00FFFFFF
+            omniboxBg = if (isPaper) 0xFFECEFF5.toInt() else 0xFFF1F4F9.toInt(),
+            controlBg = if (isPaper) 0xFFECEFF5.toInt() else 0xFFF1F4F9.toInt(),
+            activeRowBg = 0xFFE6EFFC.toInt(),
+            borderColor = 0xFFE3E8F0.toInt(),
+            primaryText = 0xFF18223A.toInt(),
+            secondaryText = 0xFF5E6B82.toInt(),
+            accentColor = 0xFF2F6FD0.toInt(),
+            accentSoftBg = 0xFFE6EFFC.toInt(),
+            dangerColor = 0xFFC8413A.toInt(),
+            shieldColor = 0xFF1F8A5B.toInt(),
+            backdropBase = if (isPaper) 0xFFF7F8FB.toInt() else 0xFFFFFFFF.toInt(),
+            backdropGlowCenter = if (isPaper) 0xFFF7F8FB.toInt() else 0xFFFFFFFF.toInt(),
+            backdropGlowEdge = if (isPaper) 0x00F7F8FB else 0x00FFFFFF
         )
     }
 

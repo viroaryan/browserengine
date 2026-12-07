@@ -127,7 +127,7 @@ class BrowserPrefs(context: Context) {
         set(value) = prefs.edit().putBoolean("smart_search_fallback", value).apply()
 
     var appTheme: String
-        get() = prefs.getString("app_theme", "system") ?: "system"
+        get() = prefs.getString("app_theme", com.nirvana.browser.ui.theme.BrowserTheme.DEFAULT_MODE) ?: com.nirvana.browser.ui.theme.BrowserTheme.DEFAULT_MODE
         set(value) = prefs.edit().putString("app_theme", value).apply()
 
     var forceDarkWeb: Boolean
@@ -356,14 +356,13 @@ class BrowserStorage(context: Context) {
     }
 
     private fun defaultShortcuts() = mutableListOf(
-        ShortcutItem("Google", "https://www.google.com", "google", "#191918"),
-        ShortcutItem("Wikipedia", "https://en.m.wikipedia.org", "wiki", "#191918"),
-        ShortcutItem("Hacker News", "https://news.ycombinator.com", "hn", "#D97757"),
-        ShortcutItem("GitHub", "https://github.com", "github", "#191918"),
-        ShortcutItem("YouTube", "https://www.youtube.com", "youtube", "#B83A3A"),
-        ShortcutItem("Reddit", "https://www.reddit.com", "reddit", "#D97757"),
-        ShortcutItem("DuckDuckGo", "https://html.duckduckgo.com/html/", "ddg", "#D97757"),
-        ShortcutItem("Claude Docs", "https://docs.anthropic.com", "claude", "#D97757")
+        ShortcutItem("Google", "https://www.google.com", "google", "#4285F4"),
+        ShortcutItem("YouTube", "https://www.youtube.com", "youtube", "#FF0000"),
+        ShortcutItem("Wikipedia", "https://en.m.wikipedia.org", "wiki", "#18223A"),
+        ShortcutItem("GitHub", "https://github.com", "github", "#181717"),
+        ShortcutItem("Reddit", "https://www.reddit.com", "reddit", "#FF4500"),
+        ShortcutItem("Hacker News", "https://news.ycombinator.com", "hn", "#FF6600"),
+        ShortcutItem("DuckDuckGo", "https://html.duckduckgo.com/html/", "ddg", "#DE5833")
     )
 }
 

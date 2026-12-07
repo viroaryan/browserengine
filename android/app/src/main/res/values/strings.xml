@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nirvana</string>
-    <string name="omnibox_hint">Search or enter website</string>
+    <string name="omnibox_hint">Search or type a web address</string>
     <string name="shield_title">Protection Shield</string>
     <string name="ads_blocked">Trackers &amp; ads blocked</string>
     <string name="enable_adblock">Native Rust Network Protection</string>

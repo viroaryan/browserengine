@@ -1,23 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Flagship Modern Neutral Slate + Precision Royal Blue Palette -->
-    <color name="primary">#2563EB</color>
-    <color name="primary_dark">#1D4ED8</color>
-    <color name="primary_tint">#EFF6FF</color>
-    <color name="accent">#2563EB</color>
+    <!-- Light palette. Runtime chrome colours come from BrowserTheme; these cover
+         XML defaults, dialogs and system bars before the first theme pass. -->
+    <color name="primary">#2F6FD0</color>
+    <color name="primary_dark">#2259AE</color>
+    <color name="primary_tint">#E6EFFC</color>
+    <color name="accent">#2F6FD0</color>
 
     <color name="bg_paper">#FFFFFF</color>
     <color name="surface">#FFFFFF</color>
-    <color name="surface_variant">#F1F5F9</color>
-    <color name="surface_muted">#E2E8F0</color>
-    <color name="divider">#E2E8F0</color>
+    <color name="surface_variant">#F1F4F9</color>
+    <color name="surface_muted">#E3E8F0</color>
+    <color name="divider">#E3E8F0</color>
 
-    <color name="text_primary">#0F172A</color>
-    <color name="text_secondary">#64748B</color>
-    <color name="text_muted">#94A3B8</color>
+    <color name="text_primary">#18223A</color>
+    <color name="text_secondary">#5E6B82</color>
+    <color name="text_muted">#8C96A8</color>
 
-    <color name="shield_active">#10B981</color>
-    <color name="shield_tint">#ECFDF5</color>
-    <color name="shield_badge_bg">#2563EB</color>
-    <color name="danger">#DC2626</color>
+    <color name="shield_active">#1F8A5B</color>
+    <color name="shield_tint">#E5F4EC</color>
+    <color name="shield_badge_bg">#2F6FD0</color>
+    <color name="danger">#C8413A</color>
 </resources>

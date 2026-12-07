@@ -1,0 +1,194 @@
+package com.nirvana.browser.ui.kit
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.appcompat.widget.SwitchCompat
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import com.nirvana.browser.R
+import com.nirvana.browser.ui.theme.BrowserPalette
+import com.nirvana.browser.ui.theme.TextRole
+import com.nirvana.browser.ui.theme.Type
+
+/**
+ * Small view kit shared by the start page, menus and settings so every surface uses the
+ * same spacing, radii, ripples, switches and type.
+ */
+object Ui {
+
+    fun dp(context: Context, value: Float): Int =
+        (value * context.resources.displayMetrics.density + 0.5f).toInt()
+
+    fun dp(context: Context, value: Int): Int = dp(context, value.toFloat())
+
+    /** Page background behind grouped cards (a step darker than the cards in light themes). */
+    fun groupedPageBg(p: BrowserPalette): Int = when {
+        p.isIncognito -> p.barBg
+        p.isDark -> p.barBg
+        p.resolvedMode == "paper" -> 0xFFF0F2F7.toInt()
+        else -> 0xFFF3F5F9.toInt()
+    }
+
+    fun rounded(fill: Int, radiusPx: Float, stroke: Int = 0, strokePx: Int = 0): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx
+            setColor(fill)
+            if (strokePx > 0) setStroke(strokePx, stroke)
+        }
+
+    fun oval(fill: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(fill)
+    }
+
+    /** Ripple in the palette's ink, clipped to [radiusPx] (or unbounded when negative). */
+    fun ripple(p: BrowserPalette, content: Drawable? = null, radiusPx: Float = 0f): Drawable {
+        val ink = ColorUtils.setAlphaComponent(p.primaryText, if (p.isDark) 0x24 else 0x16)
+        val mask = if (radiusPx < 0) null else rounded(Color.WHITE, radiusPx)
+        return RippleDrawable(ColorStateList.valueOf(ink), content, mask ?: if (content == null) null else ColorDrawable(Color.WHITE))
+    }
+
+    fun text(
+        context: Context,
+        role: TextRole,
+        color: Int,
+        value: CharSequence = "",
+        maxLines: Int = 0
+    ): TextView = TextView(context).apply {
+        Type.apply(this, role)
+        setTextColor(color)
+        text = value
+        if (maxLines > 0) {
+            this.maxLines = maxLines
+            ellipsize = TextUtils.TruncateAt.END
+        }
+    }
+
+    fun icon(context: Context, res: Int, sizeDp: Int, tint: Int?): ImageView = ImageView(context).apply {
+        setImageDrawable(ContextCompat.getDrawable(context, res))
+        if (tint != null) setColorFilter(tint)
+        layoutParams = LinearLayout.LayoutParams(dp(context, sizeDp), dp(context, sizeDp))
+        scaleType = ImageView.ScaleType.FIT_CENTER
+    }
+
+    fun switch(context: Context, p: BrowserPalette, checked: Boolean): SwitchCompat =
+        SwitchCompat(context).apply {
+            isChecked = checked
+            showText = false
+            // Drawables first: SwitchCompat only tints the drawable it holds when the tint is set.
+            thumbDrawable = ContextCompat.getDrawable(context, R.drawable.switch_thumb)
+            trackDrawable = ContextCompat.getDrawable(context, R.drawable.switch_track)
+            val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+            thumbTintList = ColorStateList(
+                states,
+                intArrayOf(Color.WHITE, if (p.isDark) 0xFFC9CDD6.toInt() else Color.WHITE)
+            )
+            trackTintList = ColorStateList(
+                states,
+                intArrayOf(p.accentColor, if (p.isDark) 0xFF3A3E47.toInt() else 0xFFCDD4DF.toInt())
+            )
+            switchMinWidth = dp(context, 48)
+            switchPadding = 0
+            minHeight = 0
+            minimumHeight = 0
+            // The row handles taps; the switch only shows state.
+            isClickable = false
+            isFocusable = false
+        }
+
+    /** White (or surface) rounded group for settings and menu sections. */
+    fun card(context: Context, p: BrowserPalette): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(p.surfaceBg, dp(context, 20).toFloat())
+        clipToOutline = true
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+    }
+
+    fun insetDivider(context: Context, p: BrowserPalette, startDp: Int): View = View(context).apply {
+        setBackgroundColor(p.borderColor)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxOf(1, dp(context, 0.7f))).apply {
+            marginStart = dp(context, startDp)
+        }
+    }
+
+    /**
+     * A list row: optional leading icon in a soft square, title, optional supporting line,
+     * optional trailing view.
+     */
+    fun row(
+        context: Context,
+        p: BrowserPalette,
+        iconRes: Int?,
+        title: String,
+        subtitle: String? = null,
+        trailing: View? = null,
+        titleColor: Int = p.primaryText,
+        iconTint: Int = p.primaryText,
+        enabled: Boolean = true,
+        onClick: (() -> Unit)? = null
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(context, if (subtitle == null) 54 else 64)
+        setPadding(dp(context, 16), dp(context, 10), dp(context, 16), dp(context, 10))
+        alpha = if (enabled) 1f else 0.38f
+        if (onClick != null && enabled) {
+            background = ripple(p)
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
+        if (iconRes != null) {
+            addView(icon(context, iconRes, 22, iconTint).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(context, 16)
+            })
+        }
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(text(context, TextRole.BODY, titleColor, title, 2))
+        if (!subtitle.isNullOrEmpty()) {
+            col.addView(text(context, TextRole.SUPPORTING, p.secondaryText, subtitle, 3).apply {
+                setPadding(0, dp(context, 3), 0, 0)
+                setLineSpacing(0f, 1.15f)
+            })
+        }
+        addView(col)
+        if (trailing != null) {
+            val lp = trailing.layoutParams as? LinearLayout.LayoutParams
+                ?: LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            lp.marginStart = dp(context, 12)
+            addView(trailing, lp)
+        }
+    }
+
+    /** Muted value text with a chevron, for rows that open a choice. */
+    fun valueTrailing(context: Context, p: BrowserPalette, value: String?): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            if (!value.isNullOrEmpty()) addView(text(context, TextRole.SUPPORTING, p.secondaryText, value, 1))
+            addView(icon(context, R.drawable.ic_chevron_right, 18, p.secondaryText).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginStart = dp(context, 4)
+            })
+        }
+}

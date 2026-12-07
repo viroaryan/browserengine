@@ -5,7 +5,8 @@ use fontdue::{Font as InnerFont, FontSettings};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// Embedded default fallback font bytes (Arial Regular, metric-compatible core face).
+/// Embedded default fallback font bytes: Arimo Regular (SIL OFL 1.1, see assets/ARIMO-OFL.txt),
+/// which has the same advance widths as Arial, so pages lay out the same without shipping Arial.
 pub static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../assets/default_font.ttf");
 
 static GLOBAL_DEFAULT_FONT: OnceLock<Font> = OnceLock::new();

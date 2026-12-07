@@ -2,28 +2,90 @@ package com.nirvana.browser.ui.sheets
 
 import android.app.Activity
 import android.graphics.Color
-import android.graphics.Typeface
-import android.net.Uri
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.content.ContextCompat
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.nirvana.browser.R
 import com.nirvana.browser.data.BookmarkItem
 import com.nirvana.browser.data.BrowserTab
 import com.nirvana.browser.data.HistoryItem
 import com.nirvana.browser.data.SearchEngine
-import com.nirvana.browser.ui.chrome.DrawableFactory
+import com.nirvana.browser.ui.home.HomeController
+import com.nirvana.browser.ui.icons.SiteIcons
+import com.nirvana.browser.ui.kit.Ui
 import com.nirvana.browser.ui.theme.BrowserPalette
+import com.nirvana.browser.ui.theme.TextRole
+import java.text.DateFormat
+import java.util.Calendar
+import java.util.Date
 
-/**
- * Modular bottom sheets for Bookmarks, Browsing History, and Search Engine selection.
- */
+/** Bottom sheets for bookmarks, history and the search engine choice. */
 object BrowserListsSheet {
+
+    /** Shared sheet frame: handle, title row with an optional text action, scrolling body. */
+    class Frame(val dialog: BottomSheetDialog, val body: LinearLayout, val action: TextView)
+
+    fun frame(activity: Activity, p: BrowserPalette, title: String, fullHeight: Boolean = false): Frame {
+        val dialog = BottomSheetDialog(activity)
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.rounded(p.surfaceBg, 0f).apply {
+                val r = Ui.dp(activity, 28).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(0, Ui.dp(activity, 10), 0, Ui.dp(activity, 12))
+        }
+        root.addView(View(activity).apply {
+            background = Ui.rounded(p.borderColor, Ui.dp(activity, 2).toFloat())
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 32), Ui.dp(activity, 4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = Ui.dp(activity, 8)
+            }
+        })
+        val head = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = Ui.dp(activity, 52)
+            setPadding(Ui.dp(activity, 20), 0, Ui.dp(activity, 8), 0)
+        }
+        head.addView(Ui.text(activity, TextRole.HEADLINE, p.primaryText, title).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val action = Ui.text(activity, TextRole.LABEL, p.accentColor, "").apply {
+            setPadding(Ui.dp(activity, 14), Ui.dp(activity, 10), Ui.dp(activity, 14), Ui.dp(activity, 10))
+            background = Ui.ripple(p, null, Ui.dp(activity, 18).toFloat())
+            visibility = View.GONE
+        }
+        head.addView(action)
+        root.addView(head)
+
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, Ui.dp(activity, 2), 0, Ui.dp(activity, 4))
+        }
+        root.addView(ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(body)
+        })
+        dialog.setContentView(root)
+        dialog.setOnShowListener {
+            dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheet ->
+                sheet.setBackgroundColor(Color.TRANSPARENT)
+                val behavior = BottomSheetBehavior.from(sheet)
+                behavior.skipCollapsed = true
+                if (fullHeight) behavior.state = BottomSheetBehavior.STATE_EXPANDED
+            }
+        }
+        dialog.window?.navigationBarColor = p.surfaceBg
+        return Frame(dialog, body, action)
+    }
 
     fun showBookmarks(
         activity: Activity,
@@ -34,69 +96,38 @@ object BrowserListsSheet {
         onAddBookmark: () -> Unit,
         onDeleteBookmark: (BookmarkItem) -> Unit
     ) {
-        val dialog = BottomSheetDialog(activity)
-        val view = activity.layoutInflater.inflate(R.layout.sheet_list, null)
-        prepareSheetSurface(dialog, view, palette)
+        val f = frame(activity, palette, "Bookmarks", fullHeight = bookmarks.size > 6)
 
-        view.findViewById<ImageView>(R.id.ivSheetHeaderIcon).apply {
-            setImageResource(R.drawable.ic_bookmarks)
-            setColorFilter(palette.primaryText)
-        }
-        view.findViewById<TextView>(R.id.tvSheetTitle).apply {
-            text = "Bookmarks"
-            setTextColor(palette.primaryText)
-        }
-
-        val btnAdd = view.findViewById<TextView>(R.id.btnSheetActionPrimary)
-        val container = view.findViewById<LinearLayout>(R.id.sheetListContainer)
-
-        fun renderList() {
-            container.removeAllViews()
-            val canBookmark = !currentTab.isOnHome &&
-                currentTab.url.isNotEmpty() &&
+        fun render() {
+            f.body.removeAllViews()
+            val canBookmark = !currentTab.isOnHome && currentTab.url.isNotEmpty() &&
                 bookmarks.none { it.url == currentTab.url }
-            if (canBookmark) {
-                btnAdd.visibility = View.VISIBLE
-                btnAdd.text = "+ This Page"
-                btnAdd.setTextColor(Color.WHITE)
-                btnAdd.background = DrawableFactory.filledBox(activity, palette.accentColor, 16f)
-                btnAdd.setOnClickListener {
-                    onAddBookmark()
-                    dialog.dismiss()
-                }
-            } else {
-                btnAdd.visibility = View.GONE
+            f.action.visibility = if (canBookmark) View.VISIBLE else View.GONE
+            f.action.text = "Bookmark this page"
+            f.action.setOnClickListener {
+                onAddBookmark()
+                f.dialog.dismiss()
             }
-
             if (bookmarks.isEmpty()) {
-                container.addView(emptyMessage(activity, "No saved bookmarks yet", palette))
+                f.body.addView(empty(activity, palette, R.drawable.ic_bookmarks,
+                    "No bookmarks yet", "Tap the star on any page to keep it here."))
                 return
             }
-
             for (item in bookmarks.toList()) {
-                container.addView(
-                    buildLinkRow(
-                        activity = activity,
-                        title = item.title,
-                        url = item.url,
-                        palette = palette,
-                        onOpen = {
-                            dialog.dismiss()
-                            onOpenUrl(item.url)
-                        },
-                        onDelete = {
-                            onDeleteBookmark(item)
-                            bookmarks.removeAll { it.url == item.url }
-                            renderList()
-                        }
-                    )
-                )
+                f.body.addView(linkRow(activity, palette, item.title, item.url, null, fetchIcon = true,
+                    onOpen = {
+                        f.dialog.dismiss()
+                        onOpenUrl(item.url)
+                    },
+                    onDelete = {
+                        onDeleteBookmark(item)
+                        bookmarks.removeAll { it.url == item.url }
+                        render()
+                    }))
             }
         }
-
-        renderList()
-        dialog.setContentView(view)
-        dialog.show()
+        render()
+        f.dialog.show()
     }
 
     fun showHistory(
@@ -107,67 +138,47 @@ object BrowserListsSheet {
         onClearAll: () -> Unit,
         onDeleteItem: (HistoryItem) -> Unit
     ) {
-        val dialog = BottomSheetDialog(activity)
-        val view = activity.layoutInflater.inflate(R.layout.sheet_list, null)
-        prepareSheetSurface(dialog, view, palette)
+        val f = frame(activity, palette, "History", fullHeight = history.size > 6)
 
-        view.findViewById<ImageView>(R.id.ivSheetHeaderIcon).apply {
-            setImageResource(R.drawable.ic_history)
-            setColorFilter(palette.primaryText)
-        }
-        view.findViewById<TextView>(R.id.tvSheetTitle).apply {
-            text = "History"
-            setTextColor(palette.primaryText)
-        }
-
-        val btnClear = view.findViewById<TextView>(R.id.btnSheetActionPrimary)
-        val container = view.findViewById<LinearLayout>(R.id.sheetListContainer)
-
-        fun renderList() {
-            container.removeAllViews()
-            if (history.isNotEmpty()) {
-                btnClear.visibility = View.VISIBLE
-                btnClear.text = "Clear"
-                btnClear.setTextColor(Color.WHITE)
-                btnClear.background = DrawableFactory.filledBox(activity, palette.dangerColor, 16f)
-                btnClear.setOnClickListener {
-                    onClearAll()
-                    history.clear()
-                    renderList()
-                }
-            } else {
-                btnClear.visibility = View.GONE
+        fun render() {
+            f.body.removeAllViews()
+            f.action.visibility = if (history.isEmpty()) View.GONE else View.VISIBLE
+            f.action.text = "Clear all"
+            f.action.setTextColor(palette.dangerColor)
+            f.action.setOnClickListener {
+                onClearAll()
+                history.clear()
+                render()
             }
-
             if (history.isEmpty()) {
-                container.addView(emptyMessage(activity, "Browsing history is empty", palette))
+                f.body.addView(empty(activity, palette, R.drawable.ic_history,
+                    "No history", "Pages you visit in normal tabs show up here."))
                 return
             }
-
+            var lastDay = ""
             for (item in history.toList()) {
-                container.addView(
-                    buildLinkRow(
-                        activity = activity,
-                        title = item.title,
-                        url = item.url,
-                        palette = palette,
-                        onOpen = {
-                            dialog.dismiss()
-                            onOpenUrl(item.url)
-                        },
-                        onDelete = {
-                            onDeleteItem(item)
-                            history.remove(item)
-                            renderList()
-                        }
-                    )
-                )
+                val day = dayLabel(item.visitedAt)
+                if (day != lastDay) {
+                    f.body.addView(Ui.text(activity, TextRole.LABEL, palette.secondaryText, day).apply {
+                        setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), 0, Ui.dp(activity, 4))
+                    })
+                    lastDay = day
+                }
+                f.body.addView(linkRow(activity, palette, item.title, item.url, timeLabel(item.visitedAt),
+                    fetchIcon = false,
+                    onOpen = {
+                        f.dialog.dismiss()
+                        onOpenUrl(item.url)
+                    },
+                    onDelete = {
+                        onDeleteItem(item)
+                        history.remove(item)
+                        render()
+                    }))
             }
         }
-
-        renderList()
-        dialog.setContentView(view)
-        dialog.show()
+        render()
+        f.dialog.show()
     }
 
     fun showSearchEngines(
@@ -176,228 +187,89 @@ object BrowserListsSheet {
         palette: BrowserPalette,
         onSelect: (SearchEngine) -> Unit
     ) {
-        val dialog = BottomSheetDialog(activity)
-        val view = activity.layoutInflater.inflate(R.layout.sheet_list, null)
-        prepareSheetSurface(dialog, view, palette)
-
-        view.findViewById<ImageView>(R.id.ivSheetHeaderIcon).apply {
-            setImageResource(R.drawable.ic_search)
-            setColorFilter(palette.primaryText)
-        }
-        view.findViewById<TextView>(R.id.tvSheetTitle).apply {
-            text = "Search Engine"
-            setTextColor(palette.primaryText)
-        }
-
-        val container = view.findViewById<LinearLayout>(R.id.sheetListContainer)
+        val f = frame(activity, palette, "Search engine")
         for (engine in SearchEngine.entries) {
             val isSelected = engine == selected
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(
-                    DrawableFactory.dp(activity, 18),
-                    DrawableFactory.dp(activity, 14),
-                    DrawableFactory.dp(activity, 18),
-                    DrawableFactory.dp(activity, 14)
-                )
-                if (isSelected) {
-                    setBackgroundColor(palette.activeRowBg)
-                } else {
-                    val tv = android.util.TypedValue()
-                    if (activity.theme.resolveAttribute(
-                            android.R.attr.selectableItemBackground,
-                            tv,
-                            true
-                        )
-                    ) {
-                        setBackgroundResource(tv.resourceId)
-                    }
-                }
-                setOnClickListener {
-                    dialog.dismiss()
-                    onSelect(engine)
+            val check = Ui.icon(activity, R.drawable.ic_check, 20, palette.accentColor).apply {
+                visibility = if (isSelected) View.VISIBLE else View.INVISIBLE
+            }
+            val host = SiteIcons.hostOf(HomeController.engineSiteUrl(engine)) ?: ""
+            val row = Ui.row(activity, palette, null, engine.displayName, host, check) {
+                f.dialog.dismiss()
+                onSelect(engine)
+            }
+            row.setPadding(Ui.dp(activity, 20), row.paddingTop, Ui.dp(activity, 20), row.paddingBottom)
+            val logo = ImageView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 28), Ui.dp(activity, 28)).apply {
+                    marginEnd = Ui.dp(activity, 16)
                 }
             }
+            HomeController.bindEngineLogo(logo, engine, palette)
+            row.addView(logo, 0)
+            row.contentDescription = engine.displayName + if (isSelected) ", selected" else ""
+            f.body.addView(row)
+        }
+        f.dialog.show()
+    }
 
-            val badge = TextView(activity).apply {
-                text = engine.shortCode
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
+    private fun empty(activity: Activity, p: BrowserPalette, icon: Int, title: String, body: String): View =
+        LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(Ui.dp(activity, 32), Ui.dp(activity, 28), Ui.dp(activity, 32), Ui.dp(activity, 36))
+            addView(Ui.icon(activity, icon, 28, p.secondaryText))
+            addView(Ui.text(activity, TextRole.BODY_STRONG, p.primaryText, title).apply {
                 gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
-                background = DrawableFactory.circleBadge(
-                    if (isSelected) palette.accentColor else palette.secondaryText
-                )
-                layoutParams = LinearLayout.LayoutParams(
-                    DrawableFactory.dp(activity, 34),
-                    DrawableFactory.dp(activity, 34)
-                )
-            }
-
-            val col = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    1f
-                ).apply { marginStart = DrawableFactory.dp(activity, 14) }
-            }
-            col.addView(TextView(activity).apply {
-                text = engine.displayName
-                textSize = 15f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(palette.primaryText)
+                setPadding(0, Ui.dp(activity, 12), 0, Ui.dp(activity, 4))
             })
-            val subtitleHost = try {
-                Uri.parse(engine.homeUrl).host?.removePrefix("www.") ?: engine.homeUrl
-            } catch (_: Exception) {
-                engine.homeUrl
-            }
-            col.addView(TextView(activity).apply {
-                text = subtitleHost
-                textSize = 12f
-                setTextColor(palette.secondaryText)
-            })
-
-            row.addView(badge)
-            row.addView(col)
-
-            if (isSelected) {
-                row.addView(ImageView(activity).apply {
-                    setImageResource(R.drawable.ic_check)
-                    setColorFilter(palette.accentColor)
-                    layoutParams = LinearLayout.LayoutParams(
-                        DrawableFactory.dp(activity, 20),
-                        DrawableFactory.dp(activity, 20)
-                    )
-                })
-            }
-
-            container.addView(row)
+            addView(Ui.text(activity, TextRole.SUPPORTING, p.secondaryText, body).apply { gravity = Gravity.CENTER })
         }
 
-        dialog.setContentView(view)
-        dialog.show()
-    }
-
-    private fun prepareSheetSurface(
-        dialog: BottomSheetDialog,
-        view: View,
-        palette: BrowserPalette
-    ) {
-        view.findViewById<View>(R.id.listSheetRoot)?.background =
-            DrawableFactory.topRoundedBox(view.context, palette.surfaceBg, 22f)
-        dialog.setOnShowListener {
-            dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
-                ?.setBackgroundColor(Color.TRANSPARENT)
-        }
-    }
-
-    private fun emptyMessage(activity: Activity, msg: String, palette: BrowserPalette): View =
-        TextView(activity).apply {
-            text = msg
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setTextColor(palette.secondaryText)
-            setPadding(0, DrawableFactory.dp(activity, 32), 0, DrawableFactory.dp(activity, 32))
-        }
-
-    private fun buildLinkRow(
+    private fun linkRow(
         activity: Activity,
+        p: BrowserPalette,
         title: String,
         url: String,
-        palette: BrowserPalette,
+        meta: String?,
+        fetchIcon: Boolean,
         onOpen: () -> Unit,
         onDelete: () -> Unit
     ): View {
-        val host = try {
-            Uri.parse(url).host?.removePrefix("www.") ?: url
-        } catch (_: Exception) {
-            url
-        }
-        val initial = host.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "W"
-
-        val row = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(
-                DrawableFactory.dp(activity, 18),
-                DrawableFactory.dp(activity, 11),
-                DrawableFactory.dp(activity, 10),
-                DrawableFactory.dp(activity, 11)
-            )
-            val tv = android.util.TypedValue()
-            if (activity.theme.resolveAttribute(
-                    android.R.attr.selectableItemBackground,
-                    tv,
-                    true
-                )
-            ) {
-                setBackgroundResource(tv.resourceId)
-            }
-            setOnClickListener { onOpen() }
-        }
-
-        val badge = TextView(activity).apply {
-            text = initial
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = DrawableFactory.circleBadge(palette.accentColor)
-            layoutParams = LinearLayout.LayoutParams(
-                DrawableFactory.dp(activity, 34),
-                DrawableFactory.dp(activity, 34)
-            )
-        }
-
-        val col = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
-            ).apply {
-                marginStart = DrawableFactory.dp(activity, 13)
-                marginEnd = DrawableFactory.dp(activity, 8)
-            }
-        }
-        col.addView(TextView(activity).apply {
-            text = title.ifBlank { host }
-            textSize = 14.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(palette.primaryText)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        col.addView(TextView(activity).apply {
-            text = url
-            textSize = 11.5f
-            setTextColor(palette.secondaryText)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        })
-
-        val btnDelete = ImageView(activity).apply {
-            setImageDrawable(ContextCompat.getDrawable(activity, R.drawable.ic_close))
-            setColorFilter(palette.secondaryText)
-            setPadding(
-                DrawableFactory.dp(activity, 8),
-                DrawableFactory.dp(activity, 8),
-                DrawableFactory.dp(activity, 8),
-                DrawableFactory.dp(activity, 8)
-            )
-            layoutParams = LinearLayout.LayoutParams(
-                DrawableFactory.dp(activity, 34),
-                DrawableFactory.dp(activity, 34)
-            )
+        val host = SiteIcons.hostOf(url) ?: url
+        val remove = ImageView(activity).apply {
+            setImageResource(R.drawable.ic_close)
+            setColorFilter(p.secondaryText)
+            val pad = Ui.dp(activity, 11)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 40), Ui.dp(activity, 40))
+            background = Ui.ripple(p, null, Ui.dp(activity, 20).toFloat())
+            contentDescription = "Remove $host"
             setOnClickListener { onDelete() }
         }
-
-        row.addView(badge)
-        row.addView(col)
-        row.addView(btnDelete)
+        val subtitle = if (meta != null) "$host  ·  $meta" else host
+        val row = Ui.row(activity, p, null, title.ifBlank { host }, subtitle, remove, onClick = onOpen)
+        row.setPadding(Ui.dp(activity, 20), Ui.dp(activity, 8), Ui.dp(activity, 6), Ui.dp(activity, 8))
+        val icon = ImageView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 28), Ui.dp(activity, 28)).apply {
+                marginEnd = Ui.dp(activity, 16)
+            }
+        }
+        SiteIcons.bind(icon, url, null, title.ifBlank { host }, p, fetch = fetchIcon)
+        row.addView(icon, 0)
         return row
     }
+
+    private fun dayLabel(ts: Long): String {
+        val now = Calendar.getInstance()
+        val then = Calendar.getInstance().apply { timeInMillis = ts }
+        val sameYear = now.get(Calendar.YEAR) == then.get(Calendar.YEAR)
+        val dayDiff = now.get(Calendar.DAY_OF_YEAR) - then.get(Calendar.DAY_OF_YEAR)
+        return when {
+            sameYear && dayDiff == 0 -> "Today"
+            sameYear && dayDiff == 1 -> "Yesterday"
+            else -> DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(ts))
+        }
+    }
+
+    private fun timeLabel(ts: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(ts))
 }

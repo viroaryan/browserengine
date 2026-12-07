@@ -27,7 +27,17 @@ time of writing.
   rayon              parallel style and painting           MIT OR Apache-2.0
   jni                Rust <-> Java bridge                  MIT OR Apache-2.0
 
-The Android application also uses AndroidX libraries (Apache-2.0).
+The Android application also uses AndroidX and Material Components libraries
+(Apache-2.0).
+
+FONTS
+
+  Font    Where                                        License
+  ------  -------------------------------------------  ---------------------------
+  Arimo   engine fallback face, crates/nirvana_font/   SIL Open Font License 1.1
+          assets (license: ARIMO-OFL.txt)
+  Geist   Android app interface, res/font              SIL Open Font License 1.1
+          (license: assets/licenses/Geist-OFL.txt)
 
 The complete dependency tree, including transitive dependencies, can be listed
 with `cargo tree` and its licenses with `cargo metadata`.

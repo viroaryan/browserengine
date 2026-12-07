@@ -389,7 +389,7 @@ impl FontRegistry {
         self.default
             .get_or_init(|| {
                 Arc::new(FontFace {
-                    family: "Arial".to_string(),
+                    family: "Arimo".to_string(),
                     weight: 400,
                     italic: false,
                     font: Font::from_bytes(crate::font::DEFAULT_FONT_BYTES)
