@@ -1,632 +1,375 @@
 //! `document`, `window` event target, and `location` JS bindings.
 
-use boa_engine::{
-    js_string,
-    native_function::NativeFunction,
-    object::builtins::JsArray,
-    object::ObjectInitializer,
-    property::Attribute,
-    Context, JsArgs, JsResult, JsValue, Source,
-};
 use nirvana_dom::{NodeId, NodeType};
+use priti12::{ObjRef, Value, Vm};
 
-use crate::dom::element::create_element_object;
+use crate::dom::element::{wrap, wrap_all};
 use crate::dom::helpers::{collect_text_content, set_text_content};
 use crate::dom::selector::selector_matches_node;
 use crate::dom::{parse_listener_options, DomHandle, ScrollIntent};
 use crate::events::EventTargetId;
+use crate::host::{arg, arg_num, arg_str, get, global_set, host_fn, js_str, node_id, to_str};
 
-pub fn init_dom(context: &mut Context, handle: DomHandle) -> JsResult<()> {
-    let global = context.global_object();
-    global.set(js_string!("window"), global.clone(), false, context)?;
-    global.set(js_string!("self"), global.clone(), false, context)?;
-
-    // Install __createStyleProxy & __createDatasetProxy helpers
-    let proxy_script = r#"
-        globalThis.__createStyleProxy = function(target) {
-            return new Proxy(target, {
-                get(t, p) {
-                    if (typeof p === 'string' && !(p in t)) {
-                        return t.getProperty(p);
-                    }
-                    return t[p];
-                },
-                set(t, p, v) {
-                    if (typeof p === 'string') {
-                        t.setProperty(p, String(v));
-                        return true;
-                    }
-                    t[p] = v;
+const PROXY_HELPERS: &str = r#"
+    globalThis.__createStyleProxy = function(target) {
+        return new Proxy(target, {
+            get(t, p) {
+                if (typeof p === 'string' && !(p in t)) {
+                    return t.getProperty(p);
+                }
+                return t[p];
+            },
+            set(t, p, v) {
+                if (typeof p === 'string') {
+                    t.setProperty(p, String(v));
                     return true;
                 }
-            });
+                t[p] = v;
+                return true;
+            }
+        });
+    };
+    globalThis.__createDatasetProxy = function(el) {
+        function toDataAttr(prop) {
+            return 'data-' + String(prop).replace(/[A-Z]/g, function(m) { return '-' + m.toLowerCase(); });
+        }
+        return new Proxy({}, {
+            get(_t, p) {
+                if (typeof p !== 'string') return undefined;
+                var v = el.getAttribute(toDataAttr(p));
+                return v === null ? undefined : v;
+            },
+            set(_t, p, v) {
+                if (typeof p === 'string') {
+                    el.setAttribute(toDataAttr(p), String(v));
+                }
+                return true;
+            },
+            deleteProperty(_t, p) {
+                if (typeof p === 'string') {
+                    el.removeAttribute(toDataAttr(p));
+                }
+                return true;
+            }
+        });
+    };
+"#;
+
+fn listener_fns(vm: &mut Vm, obj: ObjRef, handle: &DomHandle, target: EventTargetId) {
+    let h = handle.clone();
+    vm.define_host_fn(obj, "addEventListener", 2, move |vm, _this, args, _| {
+        let ty = arg_str(vm, args, 0)?;
+        if let Value::Object(cb) = arg(args, 1) {
+            let (capture, once) = parse_listener_options(vm, &arg(args, 2));
+            h.events.add_target_listener(target, &ty, cb, capture, once);
+        }
+        Ok(Value::Undefined)
+    });
+    let h = handle.clone();
+    vm.define_host_fn(obj, "removeEventListener", 2, move |vm, _this, args, _| {
+        let ty = arg_str(vm, args, 0)?;
+        if let Value::Object(cb) = arg(args, 1) {
+            let (capture, _) = parse_listener_options(vm, &arg(args, 2));
+            h.events.remove_target_listener(target, &ty, cb, capture);
+        }
+        Ok(Value::Undefined)
+    });
+}
+
+/// Defines a function on `obj` that receives the handle.
+fn method<F>(vm: &mut Vm, obj: ObjRef, handle: &DomHandle, name: &str, len: u32, f: F)
+where
+    F: Fn(&mut Vm, &DomHandle, &[Value]) -> Result<Value, Value> + 'static,
+{
+    let h = handle.clone();
+    vm.define_host_fn(obj, name, len, move |vm, _this, args, _| f(vm, &h, args));
+}
+
+/// Defines an accessor on `obj` whose getter (and optional setter) receive the handle.
+fn accessor<G>(vm: &mut Vm, obj: ObjRef, handle: &DomHandle, name: &str, get: G, set: Option<Box<dyn Fn(&mut Vm, &DomHandle, &[Value]) -> Result<Value, Value>>>)
+where
+    G: Fn(&mut Vm, &DomHandle) -> Result<Value, Value> + 'static,
+{
+    let h = handle.clone();
+    let g = host_fn(vm, name, 0, move |vm, _this, _args, _| get(vm, &h));
+    let s = set.map(|f| {
+        let h = handle.clone();
+        host_fn(vm, name, 1, move |vm, _this, args, _| f(vm, &h, args))
+    });
+    vm.define_host_accessor(obj, name, Some(g), s);
+}
+
+fn first_element(handle: &DomHandle, pred: impl Fn(&nirvana_dom::DomTree, NodeId) -> bool) -> Option<NodeId> {
+    let dom = handle.dom.borrow();
+    dom.nodes().find(|&n| pred(&dom, n))
+}
+
+fn all_elements(handle: &DomHandle, pred: impl Fn(&nirvana_dom::DomTree, NodeId) -> bool) -> Vec<NodeId> {
+    let dom = handle.dom.borrow();
+    dom.nodes().filter(|&n| pred(&dom, n)).collect()
+}
+
+fn is_tag(dom: &nirvana_dom::DomTree, n: NodeId, tag: &str) -> bool {
+    dom.node_type(n) == Some(NodeType::Element) && dom.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case(tag))
+}
+
+pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
+    let global = vm.global;
+    global_set(vm, "window", Value::Object(global));
+    global_set(vm, "self", Value::Object(global));
+    vm.eval(PROXY_HELPERS)?;
+
+    // window.addEventListener / removeEventListener / scrollTo
+    listener_fns(vm, global, &handle, EventTargetId::Window);
+    let h = handle.clone();
+    let scroll = host_fn(vm, "scrollTo", 2, move |vm, _this, args, _| {
+        let a0 = arg(args, 0);
+        let (x, y) = if a0.as_object().is_some() {
+            let left = get(vm, &a0, "left");
+            let top = get(vm, &a0, "top");
+            let num = |v: Value| if let Value::Number(n) = v { n } else { 0.0 };
+            (num(left) as f32, num(top) as f32)
+        } else {
+            (arg_num(vm, args, 0, 0.0) as f32, arg_num(vm, args, 1, 0.0) as f32)
         };
-        globalThis.__createDatasetProxy = function(el) {
-            function toDataAttr(prop) {
-                return 'data-' + String(prop).replace(/[A-Z]/g, function(m) { return '-' + m.toLowerCase(); });
-            }
-            return new Proxy({}, {
-                get(_t, p) {
-                    if (typeof p !== 'string') return undefined;
-                    var v = el.getAttribute(toDataAttr(p));
-                    return v === null ? undefined : v;
-                },
-                set(_t, p, v) {
-                    if (typeof p === 'string') {
-                        el.setAttribute(toDataAttr(p), String(v));
-                    }
-                    return true;
-                },
-                deleteProperty(_t, p) {
-                    if (typeof p === 'string') {
-                        el.removeAttribute(toDataAttr(p));
-                    }
-                    return true;
-                }
-            });
+        if x.is_finite() && y.is_finite() {
+            *h.pending_scroll.borrow_mut() = Some(ScrollIntent::Coords(x.max(0.0), y.max(0.0)));
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "scrollTo", Value::Object(scroll));
+    global_set(vm, "scroll", Value::Object(scroll));
+
+    let location = build_location_object(vm, &handle);
+    global_set(vm, "location", Value::Object(location));
+
+    let doc = vm.new_object();
+    let Value::Object(d) = doc else { return Err("no document object".into()) };
+    vm.define_hidden(d, "nodeType", Value::Number(9.0));
+    vm.define_hidden(d, "nodeName", js_str("#document"));
+    vm.define(d, "location".into(), Value::Object(location));
+    vm.define_hidden(d, "defaultView", Value::Object(global));
+
+    method(vm, d, &handle, "getElementById", 1, |vm, h, args| {
+        let id = arg_str(vm, args, 0)?;
+        let found = first_element(h, |dom, n| {
+            dom.node_type(n) == Some(NodeType::Element) && dom.get_attribute(n, "id") == Some(id.as_str())
+        });
+        wrap(vm, h, found)
+    });
+    method(vm, d, &handle, "querySelector", 1, |vm, h, args| {
+        let sel = arg_str(vm, args, 0)?;
+        let found = first_element(h, |dom, n| selector_matches_node(dom, n, &sel));
+        wrap(vm, h, found)
+    });
+    method(vm, d, &handle, "querySelectorAll", 1, |vm, h, args| {
+        let sel = arg_str(vm, args, 0)?;
+        let ids = all_elements(h, |dom, n| selector_matches_node(dom, n, &sel));
+        wrap_all(vm, h, ids)
+    });
+    method(vm, d, &handle, "getElementsByTagName", 1, |vm, h, args| {
+        let tag = arg_str(vm, args, 0)?;
+        let ids = all_elements(h, |dom, n| {
+            dom.node_type(n) == Some(NodeType::Element)
+                && (tag == "*" || dom.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case(&tag)))
+        });
+        wrap_all(vm, h, ids)
+    });
+    method(vm, d, &handle, "getElementsByClassName", 1, |vm, h, args| {
+        let cls = arg_str(vm, args, 0)?;
+        let wanted: Vec<&str> = cls.split_whitespace().collect();
+        let ids = all_elements(h, |dom, n| {
+            dom.node_type(n) == Some(NodeType::Element)
+                && !wanted.is_empty()
+                && dom
+                    .get_attribute(n, "class")
+                    .is_some_and(|c| wanted.iter().all(|w| c.split_whitespace().any(|x| x == *w)))
+        });
+        wrap_all(vm, h, ids)
+    });
+    method(vm, d, &handle, "createElement", 1, |vm, h, args| {
+        let tag = arg_str(vm, args, 0)?;
+        let n = h.dom.borrow_mut().create_element(&tag);
+        wrap(vm, h, Some(n))
+    });
+    method(vm, d, &handle, "createElementNS", 2, |vm, h, args| {
+        let ns_uri = arg_str(vm, args, 0)?;
+        let tag = arg_str(vm, args, 1)?;
+        // Qualified names may carry a prefix (`svg:rect`); the local name is stored.
+        let local = tag.rsplit(':').next().unwrap_or(&tag).to_string();
+        let namespace = match ns_uri.as_str() {
+            "http://www.w3.org/2000/svg" => nirvana_dom::Namespace::Svg,
+            "http://www.w3.org/1998/Math/MathML" => nirvana_dom::Namespace::MathMl,
+            _ => nirvana_dom::Namespace::Html,
         };
-    "#;
-    let _ = context.eval(Source::from_bytes(proxy_script.as_bytes()));
+        let n = h.dom.borrow_mut().create_element_ns(&local, namespace);
+        wrap(vm, h, Some(n))
+    });
+    method(vm, d, &handle, "createTextNode", 1, |vm, h, args| {
+        let text = arg_str(vm, args, 0)?;
+        let n = h.dom.borrow_mut().create_text(&text);
+        wrap(vm, h, Some(n))
+    });
+    method(vm, d, &handle, "createComment", 1, |vm, h, args| {
+        let text = arg_str(vm, args, 0)?;
+        let n = h.dom.borrow_mut().create_comment(&text);
+        wrap(vm, h, Some(n))
+    });
+    method(vm, d, &handle, "createDocumentFragment", 0, |vm, h, _args| {
+        let n = h.dom.borrow_mut().create_element("__fragment__");
+        wrap(vm, h, Some(n))
+    });
+    listener_fns(vm, d, &handle, EventTargetId::Document);
 
-    // Wire window.addEventListener / removeEventListener / scrollTo
-    let win_add = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let ev_type = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            if let Some(cb) = args.get_or_undefined(1).as_object() {
-                let (capture, once) = parse_listener_options(args.get_or_undefined(2), ctx);
-                handle.events.add_target_listener(
-                    EventTargetId::Window,
-                    &ev_type,
-                    cb.clone(),
-                    capture,
-                    once,
-                );
+    accessor(
+        vm,
+        d,
+        &handle,
+        "title",
+        |_vm, h| {
+            let dom = h.dom.borrow();
+            let title = dom.nodes().find(|&n| is_tag(&dom, n, "title"));
+            Ok(js_str(&title.map(|n| collect_text_content(&dom, n)).unwrap_or_default()))
+        },
+        Some(Box::new(|vm, h, args| {
+            let text = arg_str(vm, args, 0)?;
+            let title = first_element(h, |dom, n| is_tag(dom, n, "title"));
+            if let Some(n) = title {
+                set_text_content(&mut h.dom.borrow_mut(), n, &text);
+                *h.mutated.borrow_mut() = true;
             }
-            Ok(JsValue::undefined())
-        },
-        handle.clone(),
+            Ok(Value::Undefined)
+        })),
     );
-    let win_rem = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let ev_type = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            if let Some(cb) = args.get_or_undefined(1).as_object() {
-                let (capture, _) = parse_listener_options(args.get_or_undefined(2), ctx);
-                handle
-                    .events
-                    .remove_target_listener(EventTargetId::Window, &ev_type, &cb, capture);
-            }
-            Ok(JsValue::undefined())
-        },
-        handle.clone(),
-    );
-    let win_scroll = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let a0 = args.get_or_undefined(0);
-            let (x, y) = if let Some(obj) = a0.as_object() {
-                let left = obj
-                    .get(js_string!("left"), ctx)
-                    .ok()
-                    .and_then(|v| v.as_number())
-                    .unwrap_or(0.0) as f32;
-                let top = obj
-                    .get(js_string!("top"), ctx)
-                    .ok()
-                    .and_then(|v| v.as_number())
-                    .unwrap_or(0.0) as f32;
-                (left, top)
-            } else {
-                let x = a0.to_number(ctx).unwrap_or(0.0) as f32;
-                let y = args.get_or_undefined(1).to_number(ctx).unwrap_or(0.0) as f32;
-                (x, y)
-            };
-            if x.is_finite() && y.is_finite() {
-                *handle.pending_scroll.borrow_mut() = Some(ScrollIntent::Coords(x.max(0.0), y.max(0.0)));
-            }
-            Ok(JsValue::undefined())
-        },
-        handle.clone(),
-    );
-    let win_add_fn = win_add.to_js_function(context.realm());
-    let win_rem_fn = win_rem.to_js_function(context.realm());
-    let win_scroll_fn = win_scroll.to_js_function(context.realm());
-    global.set(js_string!("addEventListener"), win_add_fn, false, context)?;
-    global.set(js_string!("removeEventListener"), win_rem_fn, false, context)?;
-    global.set(js_string!("scrollTo"), win_scroll_fn.clone(), false, context)?;
-    global.set(js_string!("scroll"), win_scroll_fn, false, context)?;
-
-    // Build `location` object shared by `window.location` and `document.location`
-    let location_obj = build_location_object(context, handle.clone())?;
-    global.set(js_string!("location"), location_obj.clone(), false, context)?;
-
-    // Document lookup & creation methods
-    let get_element_by_id = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let id_str = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let found = {
-                let dom = handle.dom.borrow();
-                dom.nodes().find(|&nid| {
-                    dom.node_type(nid) == Some(NodeType::Element)
-                        && dom.get_attribute(nid, "id") == Some(&id_str)
-                })
-            };
-            match found {
-                Some(nid) => Ok(create_element_object(ctx, handle.clone(), nid)?.into()),
-                None => Ok(JsValue::null()),
-            }
-        },
-        handle.clone(),
-    );
-
-    let query_selector = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let sel = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let found = {
-                let dom = handle.dom.borrow();
-                dom.nodes().find(|&nid| selector_matches_node(&dom, nid, &sel))
-            };
-            match found {
-                Some(nid) => Ok(create_element_object(ctx, handle.clone(), nid)?.into()),
-                None => Ok(JsValue::null()),
-            }
-        },
-        handle.clone(),
-    );
-
-    let query_selector_all = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let sel = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let ids: Vec<NodeId> = {
-                let dom = handle.dom.borrow();
-                dom.nodes()
-                    .filter(|&nid| selector_matches_node(&dom, nid, &sel))
-                    .collect()
-            };
-            let arr = JsArray::new(ctx)?;
-            for nid in ids {
-                let el = create_element_object(ctx, handle.clone(), nid)?;
-                arr.push(el, ctx)?;
-            }
-            Ok(arr.into())
-        },
-        handle.clone(),
-    );
-
-    let get_elements_by_tag = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let tag = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let ids: Vec<NodeId> = {
-                let dom = handle.dom.borrow();
-                dom.nodes()
-                    .filter(|&nid| {
-                        dom.node_type(nid) == Some(NodeType::Element)
-                            && (tag == "*"
-                                || dom
-                                    .tag_name(nid)
-                                    .is_some_and(|t| t.eq_ignore_ascii_case(&tag)))
-                    })
-                    .collect()
-            };
-            let arr = JsArray::new(ctx)?;
-            for nid in ids {
-                let el = create_element_object(ctx, handle.clone(), nid)?;
-                arr.push(el, ctx)?;
-            }
-            Ok(arr.into())
-        },
-        handle.clone(),
-    );
-
-    let get_elements_by_class = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let cls = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let ids: Vec<NodeId> = {
-                let dom = handle.dom.borrow();
-                dom.nodes()
-                    .filter(|&nid| {
-                        dom.node_type(nid) == Some(NodeType::Element)
-                            && dom
-                                .get_attribute(nid, "class")
-                                .is_some_and(|c| c.split_whitespace().any(|w| w == cls))
-                    })
-                    .collect()
-            };
-            let arr = JsArray::new(ctx)?;
-            for nid in ids {
-                let el = create_element_object(ctx, handle.clone(), nid)?;
-                arr.push(el, ctx)?;
-            }
-            Ok(arr.into())
-        },
-        handle.clone(),
-    );
-
-    let create_element = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let tag = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let nid = handle.dom.borrow_mut().create_element(&tag);
-            Ok(create_element_object(ctx, handle.clone(), nid)?.into())
-        },
-        handle.clone(),
-    );
-
-    let create_element_ns = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let ns_uri = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let tag = args.get_or_undefined(1).to_string(ctx)?.to_std_string_escaped();
-            // Qualified names may carry a prefix (`svg:rect`); the local name is stored.
-            let local = tag.rsplit(':').next().unwrap_or(&tag).to_string();
-            let namespace = match ns_uri.as_str() {
-                "http://www.w3.org/2000/svg" => nirvana_dom::Namespace::Svg,
-                "http://www.w3.org/1998/Math/MathML" => nirvana_dom::Namespace::MathMl,
-                _ => nirvana_dom::Namespace::Html,
-            };
-            let nid = handle.dom.borrow_mut().create_element_ns(&local, namespace);
-            Ok(create_element_object(ctx, handle.clone(), nid)?.into())
-        },
-        handle.clone(),
-    );
-
-    let create_text_node = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let text = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let nid = handle.dom.borrow_mut().create_text(&text);
-            Ok(create_element_object(ctx, handle.clone(), nid)?.into())
-        },
-        handle.clone(),
-    );
-
-    let create_comment = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let text = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let nid = handle.dom.borrow_mut().create_comment(&text);
-            Ok(create_element_object(ctx, handle.clone(), nid)?.into())
-        },
-        handle.clone(),
-    );
-
-    let create_fragment = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, ctx| {
-            let nid = handle.dom.borrow_mut().create_element("__fragment__");
-            Ok(create_element_object(ctx, handle.clone(), nid)?.into())
-        },
-        handle.clone(),
-    );
-
-    let doc_add_ev = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let ev_type = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            if let Some(cb) = args.get_or_undefined(1).as_object() {
-                let (capture, once) = parse_listener_options(args.get_or_undefined(2), ctx);
-                handle.events.add_target_listener(
-                    EventTargetId::Document,
-                    &ev_type,
-                    cb.clone(),
-                    capture,
-                    once,
-                );
-            }
-            Ok(JsValue::undefined())
-        },
-        handle.clone(),
-    );
-
-    let doc_rem_ev = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let ev_type = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            if let Some(cb) = args.get_or_undefined(1).as_object() {
-                let (capture, _) = parse_listener_options(args.get_or_undefined(2), ctx);
-                handle
-                    .events
-                    .remove_target_listener(EventTargetId::Document, &ev_type, &cb, capture);
-            }
-            Ok(JsValue::undefined())
-        },
-        handle.clone(),
-    );
-
-    let get_title = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let dom = handle.dom.borrow();
-            for n in dom.nodes() {
-                if dom.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case("title")) {
-                    let text = collect_text_content(&dom, n);
-                    return Ok(js_string!(text).into());
-                }
-            }
-            Ok(js_string!("").into())
-        },
-        handle.clone(),
-    );
-    let set_title = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let text = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let title_node = {
-                let dom = handle.dom.borrow();
-                dom.nodes()
-                    .find(|&n| dom.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case("title")))
-            };
-            if let Some(n) = title_node {
-                let mut dom = handle.dom.borrow_mut();
-                set_text_content(&mut dom, n, &text);
-                *handle.mutated.borrow_mut() = true;
-            }
-            Ok(JsValue::undefined())
-        },
-        handle.clone(),
-    );
-
-    let get_body = make_tag_getter(handle.clone(), "body");
-    let get_doc_el = make_tag_getter(handle.clone(), "html");
-    let get_head_el = make_tag_getter(handle.clone(), "head");
-
-    let get_ready = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let state = handle.ready_state.borrow().clone();
-            Ok(js_string!(state).into())
-        },
-        handle.clone(),
-    );
-
-    let get_cookie = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let url_str = handle.current_url.borrow().clone();
-            let jar = handle.cookie_jar.borrow();
+    for (prop, tag) in [("body", "body"), ("documentElement", "html"), ("head", "head")] {
+        accessor(vm, d, &handle, prop, move |vm, h| {
+            let found = first_element(h, |dom, n| is_tag(dom, n, tag));
+            wrap(vm, h, found)
+        }, None);
+    }
+    accessor(vm, d, &handle, "readyState", |_vm, h| Ok(js_str(&h.ready_state.borrow())), None);
+    accessor(
+        vm,
+        d,
+        &handle,
+        "cookie",
+        |_vm, h| {
+            let url_str = h.current_url.borrow().clone();
+            let jar = h.cookie_jar.borrow();
             let cookies = jar.get_cookies_for_url_str(&url_str, false);
-            let cookie_str = cookies
+            let s = cookies
                 .iter()
                 .filter(|c| !c.http_only)
                 .map(|c| format!("{}={}", c.name, c.value))
                 .collect::<Vec<_>>()
                 .join("; ");
-            Ok(JsValue::from(js_string!(cookie_str.as_str())))
+            Ok(js_str(&s))
         },
-        handle.clone(),
-    );
-    let set_cookie = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let cookie_header = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let url_str = handle.current_url.borrow().clone();
-            if let Ok(parsed_url) = nirvana_url::Url::parse(&url_str) {
-                let default_domain = parsed_url.host().unwrap_or("");
-                let default_path = parsed_url.path();
-                if let Some(mut cookie) = nirvana_net::cookie::parse_set_cookie(
-                    &cookie_header,
-                    default_domain,
-                    default_path,
-                ) {
+        Some(Box::new(|vm, h, args| {
+            let header = arg_str(vm, args, 0)?;
+            let url_str = h.current_url.borrow().clone();
+            if let Ok(url) = nirvana_url::Url::parse(&url_str) {
+                let domain = url.host().unwrap_or("");
+                let path = url.path();
+                if let Some(mut cookie) = nirvana_net::cookie::parse_set_cookie(&header, domain, path) {
                     cookie.http_only = false;
-                    handle
-                        .cookie_jar
-                        .borrow_mut()
-                        .store_with_context(cookie, &parsed_url, false);
+                    h.cookie_jar.borrow_mut().store_with_context(cookie, &url, false);
                 }
             }
-            Ok(JsValue::undefined())
-        },
-        handle.clone(),
+            Ok(Value::Undefined)
+        })),
     );
 
-    let realm = context.realm().clone();
-    let get_title_fn = get_title.to_js_function(&realm);
-    let set_title_fn = set_title.to_js_function(&realm);
-    let get_body_fn = get_body.to_js_function(&realm);
-    let get_doc_el_fn = get_doc_el.to_js_function(&realm);
-    let get_head_el_fn = get_head_el.to_js_function(&realm);
-    let get_cookie_fn = get_cookie.to_js_function(&realm);
-    let set_cookie_fn = set_cookie.to_js_function(&realm);
-    let get_ready_fn = get_ready.to_js_function(&realm);
-
-    let document = ObjectInitializer::new(context)
-        .property(js_string!("nodeType"), 9, Attribute::READONLY)
-        .property(js_string!("nodeName"), js_string!("#document"), Attribute::READONLY)
-        .property(js_string!("location"), location_obj, Attribute::all())
-        .property(js_string!("defaultView"), global.clone(), Attribute::READONLY)
-        .function(get_element_by_id, js_string!("getElementById"), 1)
-        .function(query_selector, js_string!("querySelector"), 1)
-        .function(query_selector_all, js_string!("querySelectorAll"), 1)
-        .function(get_elements_by_tag, js_string!("getElementsByTagName"), 1)
-        .function(get_elements_by_class, js_string!("getElementsByClassName"), 1)
-        .function(create_element, js_string!("createElement"), 1)
-        .function(create_element_ns, js_string!("createElementNS"), 2)
-        .function(create_text_node, js_string!("createTextNode"), 1)
-        .function(create_comment, js_string!("createComment"), 1)
-        .function(create_fragment, js_string!("createDocumentFragment"), 0)
-        .function(doc_add_ev, js_string!("addEventListener"), 2)
-        .function(doc_rem_ev, js_string!("removeEventListener"), 2)
-        .accessor(js_string!("title"), Some(get_title_fn), Some(set_title_fn), Attribute::all())
-        .accessor(js_string!("body"), Some(get_body_fn), None, Attribute::READONLY)
-        .accessor(js_string!("documentElement"), Some(get_doc_el_fn), None, Attribute::READONLY)
-        .accessor(js_string!("head"), Some(get_head_el_fn), None, Attribute::READONLY)
-        .accessor(js_string!("readyState"), Some(get_ready_fn), None, Attribute::READONLY)
-        .accessor(js_string!("cookie"), Some(get_cookie_fn), Some(set_cookie_fn), Attribute::all())
-        .build();
-
-    let computed_prop_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let Some(el_val) = args.first() else {
-                return Ok(JsValue::undefined());
-            };
-            let Some(nid) = crate::dom::get_node_id_from_this(el_val, ctx) else {
-                return Ok(JsValue::undefined());
-            };
-            let prop_raw = args
-                .get(1)
-                .and_then(|v| v.to_string(ctx).ok())
-                .map(|s| s.to_std_string_escaped())
-                .unwrap_or_default();
-            if prop_raw.is_empty() {
-                return Ok(JsValue::undefined());
-            }
-            // Convert JS camelCase (`backgroundColor`) to CSS kebab-case (`background-color`).
-            let prop_kebab = if prop_raw.starts_with("--") {
-                prop_raw
-            } else {
-                let mut out = String::with_capacity(prop_raw.len() + 4);
-                for ch in prop_raw.chars() {
-                    if ch.is_ascii_uppercase() {
-                        out.push('-');
-                        out.push(ch.to_ascii_lowercase());
-                    } else {
-                        out.push(ch);
-                    }
+    let h = handle.clone();
+    let computed = host_fn(vm, "__nirvanaComputedStyleProp", 2, move |vm, _this, args, _| {
+        let Some(nid) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Undefined) };
+        let prop_raw = match args.get(1) {
+            Some(v) => to_str(vm, v).unwrap_or_default(),
+            None => String::new(),
+        };
+        if prop_raw.is_empty() {
+            return Ok(Value::Undefined);
+        }
+        // Convert JS camelCase (`backgroundColor`) to CSS kebab-case (`background-color`).
+        let prop = if prop_raw.starts_with("--") {
+            prop_raw
+        } else {
+            let mut out = String::with_capacity(prop_raw.len() + 4);
+            for ch in prop_raw.chars() {
+                if ch.is_ascii_uppercase() {
+                    out.push('-');
+                    out.push(ch.to_ascii_lowercase());
+                } else {
+                    out.push(ch);
                 }
-                out
-            };
-            if let Some(ref lookup) = *handle.computed_style_lookup.borrow()
-                && let Some(val) = lookup(nid, &prop_kebab)
-            {
-                return Ok(js_string!(val).into());
             }
-            Ok(JsValue::undefined())
-        },
-        handle.clone(),
-    );
-    let computed_prop_js = computed_prop_fn.to_js_function(&realm);
-    global.set(js_string!("__nirvanaComputedStyleProp"), computed_prop_js, false, context)?;
-    global.set(js_string!("document"), document, false, context)?;
-    crate::dom::extras::install_dom_extras(context, handle.clone());
+            out
+        };
+        if let Some(ref lookup) = *h.computed_style_lookup.borrow()
+            && let Some(val) = lookup(nid, &prop)
+        {
+            return Ok(js_str(&val));
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaComputedStyleProp", Value::Object(computed));
+    global_set(vm, "document", doc);
+    // The document object is reachable from the global, but keep it pinned: the host
+    // dispatches events to it even if a page deletes `window.document`.
+    vm.add_host_root(d);
+    crate::dom::extras::install_dom_extras(vm, handle);
     Ok(())
 }
 
-fn make_tag_getter(handle: DomHandle, tag: &'static str) -> NativeFunction {
-    NativeFunction::from_copy_closure_with_captures(
-        move |_this, _args, handle, ctx| {
-            let found = {
-                let dom = handle.dom.borrow();
-                dom.nodes().find(|&nid| {
-                    dom.node_type(nid) == Some(NodeType::Element)
-                        && dom.tag_name(nid).is_some_and(|t| t.eq_ignore_ascii_case(tag))
-                })
-            };
-            match found {
-                Some(nid) => Ok(create_element_object(ctx, handle.clone(), nid)?.into()),
-                None => Ok(JsValue::null()),
-            }
-        },
-        handle,
-    )
-}
-
-fn build_location_object(context: &mut Context, handle: DomHandle) -> JsResult<boa_engine::JsObject> {
-    let get_href = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let u = handle.current_url.borrow().clone();
-            Ok(js_string!(u).into())
-        },
-        handle.clone(),
-    );
-    let set_href = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let target = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            if !target.trim().is_empty() {
-                *handle.pending_navigation.borrow_mut() = Some(target);
-            }
-            Ok(JsValue::undefined())
-        },
-        handle.clone(),
-    );
-    let assign_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, handle, ctx| {
-            let target = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            if !target.trim().is_empty() {
-                *handle.pending_navigation.borrow_mut() = Some(target);
-            }
-            Ok(JsValue::undefined())
-        },
-        handle.clone(),
-    );
-    let get_pathname = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let u = handle.current_url.borrow().clone();
-            let path = nirvana_url::Url::parse(&u)
-                .map(|p| p.path().to_string())
-                .unwrap_or_else(|_| "/".to_string());
-            Ok(js_string!(path).into())
-        },
-        handle.clone(),
-    );
-    let get_host = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let u = handle.current_url.borrow().clone();
-            let host = nirvana_url::Url::parse(&u)
-                .ok()
-                .and_then(|p| p.host().map(|h| h.to_string()))
-                .unwrap_or_default();
-            Ok(js_string!(host).into())
-        },
-        handle.clone(),
-    );
-    let get_hash = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let u = handle.current_url.borrow().clone();
-            let hash = u
-                .split_once('#')
-                .map(|(_, f)| format!("#{f}"))
-                .unwrap_or_default();
-            Ok(js_string!(hash).into())
-        },
-        handle.clone(),
-    );
-    let get_search = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let u = handle.current_url.borrow().clone();
-            let before_hash = u.split('#').next().unwrap_or(&u);
-            let search = before_hash
-                .split_once('?')
-                .map(|(_, q)| format!("?{q}"))
-                .unwrap_or_default();
-            Ok(js_string!(search).into())
-        },
-        handle.clone(),
-    );
-    let get_origin = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let u = handle.current_url.borrow().clone();
-            let origin = nirvana_url::Url::parse(&u)
-                .map(|p| nirvana_net::security::Origin::from_url(&p).storage_key())
-                .unwrap_or_else(|_| "null".to_string());
-            Ok(js_string!(origin).into())
-        },
-        handle.clone(),
-    );
-    let get_protocol = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let u = handle.current_url.borrow().clone();
-            let proto = u
-                .split_once(':')
-                .map(|(s, _)| format!("{s}:"))
-                .unwrap_or_else(|| "https:".to_string());
-            Ok(js_string!(proto).into())
-        },
-        handle.clone(),
-    );
-    let reload_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, handle, _ctx| {
-            let cur = handle.current_url.borrow().clone();
-            *handle.pending_navigation.borrow_mut() = Some(cur);
-            Ok(JsValue::undefined())
-        },
-        handle,
-    );
-
-    let realm = context.realm().clone();
-    let loc = ObjectInitializer::new(context)
-        .accessor(
-            js_string!("href"),
-            Some(get_href.to_js_function(&realm)),
-            Some(set_href.to_js_function(&realm)),
-            Attribute::all(),
-        )
-        .accessor(js_string!("pathname"), Some(get_pathname.to_js_function(&realm)), None, Attribute::READONLY)
-        .accessor(js_string!("host"), Some(get_host.clone().to_js_function(&realm)), None, Attribute::READONLY)
-        .accessor(js_string!("hostname"), Some(get_host.to_js_function(&realm)), None, Attribute::READONLY)
-        .accessor(js_string!("hash"), Some(get_hash.to_js_function(&realm)), None, Attribute::READONLY)
-        .accessor(js_string!("search"), Some(get_search.to_js_function(&realm)), None, Attribute::READONLY)
-        .accessor(js_string!("origin"), Some(get_origin.to_js_function(&realm)), None, Attribute::READONLY)
-        .accessor(js_string!("protocol"), Some(get_protocol.to_js_function(&realm)), None, Attribute::READONLY)
-        .function(assign_fn.clone(), js_string!("assign"), 1)
-        .function(assign_fn, js_string!("replace"), 1)
-        .function(reload_fn, js_string!("reload"), 0)
-        .build();
-    Ok(loc)
+fn build_location_object(vm: &mut Vm, handle: &DomHandle) -> ObjRef {
+    let loc = vm.new_object();
+    let Value::Object(l) = loc else { unreachable!("new_object returns an object") };
+    let url_of = |h: &DomHandle| h.current_url.borrow().clone();
+    let navigate: fn(&mut Vm, &DomHandle, &[Value]) -> Result<Value, Value> = |vm, h, args| {
+        let target = arg_str(vm, args, 0)?;
+        if !target.trim().is_empty() {
+            *h.pending_navigation.borrow_mut() = Some(target);
+        }
+        Ok(Value::Undefined)
+    };
+    accessor(vm, l, handle, "href", move |_vm, h| Ok(js_str(&url_of(h))), Some(Box::new(navigate)));
+    accessor(vm, l, handle, "pathname", move |_vm, h| {
+        let path = nirvana_url::Url::parse(&url_of(h)).map(|p| p.path().to_string()).unwrap_or_else(|_| "/".into());
+        Ok(js_str(&path))
+    }, None);
+    for prop in ["host", "hostname"] {
+        accessor(vm, l, handle, prop, move |_vm, h| {
+            let host = nirvana_url::Url::parse(&url_of(h)).ok().and_then(|p| p.host().map(str::to_string)).unwrap_or_default();
+            Ok(js_str(&host))
+        }, None);
+    }
+    accessor(vm, l, handle, "hash", move |_vm, h| {
+        let u = url_of(h);
+        Ok(js_str(&u.split_once('#').map(|(_, f)| format!("#{f}")).unwrap_or_default()))
+    }, None);
+    accessor(vm, l, handle, "search", move |_vm, h| {
+        let u = url_of(h);
+        let before_hash = u.split('#').next().unwrap_or(&u);
+        Ok(js_str(&before_hash.split_once('?').map(|(_, q)| format!("?{q}")).unwrap_or_default()))
+    }, None);
+    accessor(vm, l, handle, "origin", move |_vm, h| {
+        let origin = nirvana_url::Url::parse(&url_of(h))
+            .map(|p| nirvana_net::security::Origin::from_url(&p).storage_key())
+            .unwrap_or_else(|_| "null".into());
+        Ok(js_str(&origin))
+    }, None);
+    accessor(vm, l, handle, "protocol", move |_vm, h| {
+        let u = url_of(h);
+        Ok(js_str(&u.split_once(':').map(|(s, _)| format!("{s}:")).unwrap_or_else(|| "https:".into())))
+    }, None);
+    method(vm, l, handle, "assign", 1, navigate);
+    method(vm, l, handle, "replace", 1, navigate);
+    method(vm, l, handle, "reload", 0, |_vm, h, _args| {
+        let cur = h.current_url.borrow().clone();
+        *h.pending_navigation.borrow_mut() = Some(cur);
+        Ok(Value::Undefined)
+    });
+    method(vm, l, handle, "toString", 0, move |_vm, h, _args| Ok(js_str(&url_of(h))));
+    vm.add_host_root(l);
+    l
 }

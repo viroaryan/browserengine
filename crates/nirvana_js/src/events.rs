@@ -5,9 +5,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use boa_engine::JsObject;
-use boa_gc::{Finalize, Trace};
 use nirvana_dom::NodeId;
+use priti12::ObjRef;
 
 /// Identifies any DOM `EventTarget` in the realm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -20,14 +19,13 @@ pub enum EventTargetId {
 /// One registered event listener entry.
 #[derive(Clone)]
 pub struct EventListenerEntry {
-    pub callback: JsObject,
+    pub callback: ObjRef,
     pub capture: bool,
     pub once: bool,
 }
 
-#[derive(Default, Clone, Trace, Finalize)]
+#[derive(Default, Clone)]
 pub struct EventRegistry {
-    #[unsafe_ignore_trace]
     pub listeners: Rc<RefCell<HashMap<(EventTargetId, String), Vec<EventListenerEntry>>>>,
 }
 
@@ -39,7 +37,7 @@ impl EventRegistry {
     }
 
     /// Registers a bubble-phase listener on a DOM node (backwards-compatible helper).
-    pub fn add_listener(&self, node_id: NodeId, event_type: &str, callback: JsObject) {
+    pub fn add_listener(&self, node_id: NodeId, event_type: &str, callback: ObjRef) {
         self.add_target_listener(EventTargetId::Node(node_id), event_type, callback, false, false);
     }
 
@@ -48,7 +46,7 @@ impl EventRegistry {
         &self,
         target: EventTargetId,
         event_type: &str,
-        callback: JsObject,
+        callback: ObjRef,
         capture: bool,
         once: bool,
     ) {
@@ -58,7 +56,7 @@ impl EventRegistry {
         // Per DOM spec §2.7: ignore duplicate (callback, capture) pairs on the same target/type.
         if list
             .iter()
-            .any(|e| e.capture == capture && JsObject::equals(&e.callback, &callback))
+            .any(|e| e.capture == capture && e.callback == callback)
         {
             return;
         }
@@ -74,13 +72,13 @@ impl EventRegistry {
         &self,
         target: EventTargetId,
         event_type: &str,
-        callback: &JsObject,
+        callback: ObjRef,
         capture: bool,
     ) {
         let mut map = self.listeners.borrow_mut();
         let key = (target, event_type.to_ascii_lowercase());
         if let Some(list) = map.get_mut(&key) {
-            list.retain(|e| !(e.capture == capture && JsObject::equals(&e.callback, callback)));
+            list.retain(|e| !(e.capture == capture && e.callback == callback));
             if list.is_empty() {
                 map.remove(&key);
             }
@@ -88,11 +86,11 @@ impl EventRegistry {
     }
 
     /// Returns all listeners registered on a node (legacy helper).
-    pub fn get_listeners(&self, node_id: NodeId, event_type: &str) -> Vec<JsObject> {
+    pub fn get_listeners(&self, node_id: NodeId, event_type: &str) -> Vec<ObjRef> {
         self.listeners
             .borrow()
             .get(&(EventTargetId::Node(node_id), event_type.to_ascii_lowercase()))
-            .map(|list| list.iter().map(|e| e.callback.clone()).collect())
+            .map(|list| list.iter().map(|e| e.callback).collect())
             .unwrap_or_default()
     }
 
@@ -102,7 +100,7 @@ impl EventRegistry {
         target: EventTargetId,
         event_type: &str,
         capture: Option<bool>,
-    ) -> Vec<JsObject> {
+    ) -> Vec<ObjRef> {
         let mut map = self.listeners.borrow_mut();
         let key = (target, event_type.to_ascii_lowercase());
         let Some(list) = map.get_mut(&key) else {
@@ -116,7 +114,7 @@ impl EventRegistry {
                 None => true,
             };
             if phase_ok {
-                matched.push(entry.callback.clone());
+                matched.push(entry.callback);
                 if !entry.once {
                     remaining.push(entry);
                 }
@@ -130,6 +128,13 @@ impl EventRegistry {
             *list = remaining;
         }
         matched
+    }
+
+    /// Every registered callback, for the GC root set.
+    pub fn roots(&self, out: &mut Vec<ObjRef>) {
+        for list in self.listeners.borrow().values() {
+            out.extend(list.iter().map(|e| e.callback));
+        }
     }
 
     pub fn clear(&self) {

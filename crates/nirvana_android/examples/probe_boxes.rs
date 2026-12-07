@@ -36,8 +36,12 @@ fn dump(engine: &NirvanaEngine, b: &LayoutBox, depth: usize) {
 
 fn probe() {
     let mut engine = NirvanaEngine::new(400, 300);
-    let html = r#"<div style="padding: 20px;"><a href="https://nirvanabrowser.org" style="width: 100px; height: 30px;">Open Nirvana</a></div>"#;
-    engine.load_html(html, Some("body { margin: 0; }"));
+    // usage: probe_boxes [file.html]
+    let html = match std::env::args().nth(1) {
+        Some(path) => std::fs::read_to_string(path).expect("read html file"),
+        None => r#"<div style="padding: 20px;"><a href="https://nirvanabrowser.org" style="width: 100px; height: 30px;">Open Nirvana</a></div>"#.to_string(),
+    };
+    engine.load_html(&html, Some("body { margin: 0; }"));
     engine.render();
     if let Some(root) = engine.layout_root() {
         dump(&engine, root, 0);

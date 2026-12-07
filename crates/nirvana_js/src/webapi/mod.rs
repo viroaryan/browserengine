@@ -1,59 +1,15 @@
 //! Modular Web API browser globals installed per document realm.
 
-use boa_engine::{Context, Source};
+use priti12::Vm;
 
 /// Installs standard Web API constructors, observers, `URL`, `queueMicrotask`,
-/// `Event`/`MouseEvent`/`KeyboardEvent`, and safe non-panicking `Array.prototype.sort`.
-pub fn install_web_apis(context: &mut Context) {
+/// and `Event`/`MouseEvent`/`KeyboardEvent`.
+pub fn install_web_apis(vm: &mut Vm) {
     let shim_src = r#"
     (function() {
         var g = globalThis;
         if (typeof g.window === 'undefined') g.window = g;
         if (typeof g.self === 'undefined') g.self = g;
-
-        // Safe pure-JS merge/insertion sort so non-transitive comparators never panic Rust's sort_by.
-        var origSort = Array.prototype.sort;
-        Array.prototype.sort = function(cmp) {
-            if (typeof cmp !== 'function') return origSort.call(this);
-            var O = Object(this);
-            var len = O.length >>> 0;
-            if (len <= 1) return this;
-            var items = [];
-            for (var i = 0; i < len; i++) {
-                if (i in O) items.push(O[i]);
-            }
-            var n = items.length;
-            if (n <= 32) {
-                for (var i = 1; i < n; i++) {
-                    var key = items[i];
-                    var j = i - 1;
-                    while (j >= 0 && Number(cmp(items[j], key)) > 0) {
-                        items[j + 1] = items[j];
-                        j--;
-                    }
-                    items[j + 1] = key;
-                }
-            } else {
-                var tmp = new Array(n);
-                for (var width = 1; width < n; width *= 2) {
-                    for (var left = 0; left < n; left += 2 * width) {
-                        var mid = Math.min(left + width, n);
-                        var right = Math.min(left + 2 * width, n);
-                        var l = left, r = mid, k = left;
-                        while (l < mid && r < right) {
-                            if (Number(cmp(items[l], items[r])) <= 0) tmp[k++] = items[l++];
-                            else tmp[k++] = items[r++];
-                        }
-                        while (l < mid) tmp[k++] = items[l++];
-                        while (r < right) tmp[k++] = items[r++];
-                    }
-                    for (var c = 0; c < n; c++) items[c] = tmp[c];
-                }
-            }
-            for (var k = 0; k < n; k++) O[k] = items[k];
-            for (var k = n; k < len; k++) delete O[k];
-            return this;
-        };
 
         if (typeof g.queueMicrotask !== 'function') {
             g.queueMicrotask = function(cb) {
@@ -783,5 +739,7 @@ pub fn install_web_apis(context: &mut Context) {
         }
     })();
     "#;
-    let _ = context.eval(Source::from_bytes(shim_src.as_bytes()));
+    if let Err(e) = vm.eval(shim_src) {
+        eprintln!("nirvana_js: web API shims failed: {e}");
+    }
 }

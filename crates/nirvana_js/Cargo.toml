@@ -16,6 +16,8 @@ nirvana_html = { path = "../nirvana_html" }
 nirvana_net = { path = "../nirvana_net" }
 nirvana_url = { path = "../nirvana_url" }
 priti12 = { path = "../priti12" }
-boa_engine = { version = "0.22.0", features = ["jsvalue-enum", "annex-b"] }
-boa_gc = "0.22.0"
-boa_wintertc = "0.22.0"
+
+# Boa is not part of the browser. It stays only as a dev-dependency so the benchmark
+# examples can compare priti12 against it.
+[dev-dependencies]
+boa_engine = { version = "0.22.0", features = ["annex-b"] }

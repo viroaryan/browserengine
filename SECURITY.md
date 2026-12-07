@@ -12,7 +12,7 @@ security bug would hurt you. Use a mainstream browser for that.
 | :--- | :--- |
 | Memory safety | 13 of 14 crates are compiled with `#![forbid(unsafe_code)]`. `nirvana_android` uses `unsafe` only for JNI and wraps every exported function in `catch_unwind`. |
 | Parsing | Tree depth is capped at 512; image dimensions and response bodies are bounded; malformed input returns errors instead of panicking. |
-| JavaScript | Runs in the Boa interpreter with per-document realms, loop and recursion limits and a time budget per page. |
+| JavaScript | Runs in priti12, the engine's own interpreter, with a fresh realm per document, tick and wall-clock budgets, a call-depth limit, a heap cap and a RegExp step budget. |
 | Web security | Same-origin checks, Content Security Policy, mixed-content blocking, HttpOnly/Secure cookies (RFC 6265), origin-partitioned storage with quotas. |
 | Network | TLS through `rustls` (Android) or the operating system (Windows). Redirects are re-checked against the security rules. |
 

@@ -248,7 +248,7 @@ fn plain_eval_still_has_the_hard_loop_guard() {
 
     let err = runtime.eval("while (true) { }").expect_err("hard limit must abort");
     assert!(
-        err.contains("RuntimeLimitError") || err.contains("iteration"),
+        err.contains("script terminated"),
         "unexpected error: {err}"
     );
     assert_eq!(

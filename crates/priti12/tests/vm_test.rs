@@ -1118,3 +1118,59 @@ fn object_rest_with_computed_keys() {
         .unwrap();
     assert_eq!(vm.display(&r), "1|2|3|d,e|1");
 }
+
+#[test]
+fn symbol_keys_work_with_has_own_property() {
+    assert_eq!(val("var s = Symbol('k'); var o = {}; o[s] = 1; [o.hasOwnProperty(s), Object.prototype.propertyIsEnumerable.call(o, s)].join()"), "true,true");
+}
+
+#[test]
+fn array_mutators_work_on_array_likes() {
+    assert_eq!(val("var o = {length: 0}; Array.prototype.push.call(o, 'a', 'b'); Array.prototype.reverse.call(o); [o.length, o[0], o[1]].join()"), "2,b,a");
+    assert_eq!(val("var o = {0: 3, 1: 1, 2: 2, length: 3}; Array.prototype.sort.call(o); [o[0], o[1], o[2]].join()"), "1,2,3");
+}
+
+#[test]
+fn calling_a_non_function_names_the_callee() {
+    assert!(err("var a = {b: {}}; a.b.c()").contains("a.b.c is not a function"));
+    assert!(err("var x = 1; x()").contains("x is not a function"));
+}
+
+#[test]
+fn number_precision_and_exponential() {
+    assert_eq!(val("[(123.456).toPrecision(4), (0.00001234).toPrecision(2), (123456).toPrecision(2), (1e21).toExponential(), (123.456).toExponential(2)].join(' ')"), "123.5 0.000012 1.2e+5 1e+21 1.23e+2");
+}
+
+#[test]
+fn prelude_built_ins_exist_and_are_not_enumerable() {
+    assert_eq!(val("var n = 0; for (var k in []) n++; for (var k in {}) n++; for (var k in '') n++; n"), "0");
+    assert_eq!(val("[1,2,3].with(1, 9).toSorted().toReversed().join()"), "9,3,1");
+    assert_eq!(val("[...new Set([1,2]).union(new Set([2,3]))].join()"), "1,2,3");
+    assert_eq!(val("[1,2,3,4].values().map(x => x * 2).filter(x => x > 2).toArray().join()"), "4,6,8");
+    assert_eq!(val("Object.getOwnPropertyDescriptors({a: 1}).a.writable"), "true");
+    assert_eq!(val("new Date(0).toString()"), "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)");
+    assert_eq!(val("(1234567.891).toLocaleString()"), "1,234,567.891");
+    assert_eq!(val("new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'}).format(12.5)"), "$12.50");
+    assert_eq!(val("escape('a b') + unescape('%41')"), "a%20bA");
+}
+
+#[test]
+fn function_declarations_can_reassign_their_own_name() {
+    // Babel's `_extends` / `_typeof` helpers rely on this.
+    assert_eq!(val("(function () { 'use strict'; function r() { return r = function () { return 'b'; }, 'a'; } return r() + r(); })()"), "ab");
+    assert_eq!(val("(function () { function r() { r = 1; return 0; } r(); return r; })()"), "1");
+    // A named function expression's own name stays immutable.
+    assert_eq!(val("(function () { var f = function r() { r = 5; return typeof r; }; return f(); })()"), "function");
+    assert_eq!(err("(function () { 'use strict'; var f = function r() { r = 5; }; f(); })()"), "TypeError: Assignment to constant variable 'r'.");
+}
+
+#[test]
+fn errors_carry_a_stack_with_function_names_and_lines() {
+    let s = val("function foo() {\n  null.x;\n}\nfunction bar() { foo(); }\nvar s; try { bar(); } catch (e) { s = e.stack; } s");
+    assert!(s.starts_with("TypeError: "), "{s}");
+    assert!(s.contains("at foo (<anonymous>:2)"), "{s}");
+    assert!(s.contains("at bar (<anonymous>:4)"), "{s}");
+    assert_eq!(val("typeof new Error('x').stack"), "string");
+    assert_eq!(val("Object.keys(new Error('x')).length"), "0");
+    assert_eq!(val("var o = {}; Error.captureStackTrace(o); typeof o.stack"), "string");
+}

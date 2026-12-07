@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(string_to_number("-Infinity"), f64::NEG_INFINITY);
         assert_eq!(parse_int("  -42px", 0), -42.0);
         assert_eq!(parse_int("0x1A", 0), 26.0);
-        assert_eq!(parse_float("3.14abc"), 3.14);
+        assert_eq!(parse_float("2.5abc"), 2.5);
         assert_eq!(to_int32(4294967297.0), 1);
         assert_eq!(to_int32(-1.0), -1);
         assert_eq!(array_index("0"), Some(0));

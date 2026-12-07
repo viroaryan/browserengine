@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="364" viewBox="0 0 880 364" role="img" aria-label="DOM scripts: priti12 build vs Boa build" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<title>DOM scripts: priti12 build vs Boa build</title>
+<rect x="0.5" y="0.5" width="879" height="363" rx="14" fill="#f8fbff" stroke="#d6e6fb"/>
+<text x="32" y="40" font-size="20" font-weight="600" fill="#1f2937">DOM scripts: priti12 build vs Boa build</text>
+<text x="32" y="66" font-size="14" fill="#5b6575">Same nirvana_js DOM bindings, two engines. Boa time ÷ priti12 time (higher is better). Geomean 2.09×.</text>
+<line x1="250.0" y1="86" x2="250.0" y2="274" stroke="#e3ecf8" stroke-width="1"/>
+<text x="250.0" y="294" font-size="12" text-anchor="middle" fill="#5b6575">0×</text>
+<line x1="390.0" y1="86" x2="390.0" y2="274" stroke="#e3ecf8" stroke-width="1"/>
+<text x="390.0" y="294" font-size="12" text-anchor="middle" fill="#5b6575">1×</text>
+<line x1="530.0" y1="86" x2="530.0" y2="274" stroke="#e3ecf8" stroke-width="1"/>
+<text x="530.0" y="294" font-size="12" text-anchor="middle" fill="#5b6575">2×</text>
+<line x1="670.0" y1="86" x2="670.0" y2="274" stroke="#e3ecf8" stroke-width="1"/>
+<text x="670.0" y="294" font-size="12" text-anchor="middle" fill="#5b6575">3×</text>
+<line x1="810.0" y1="86" x2="810.0" y2="274" stroke="#e3ecf8" stroke-width="1"/>
+<text x="810.0" y="294" font-size="12" text-anchor="middle" fill="#5b6575">4×</text>
+<line x1="390.0" y1="86" x2="390.0" y2="274" stroke="#5b6575" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="396.0" y="82" font-size="12" fill="#5b6575">same speed as Boa</text>
+<text x="238" y="106" font-size="13" text-anchor="end" fill="#1f2937">realm startup</text>
+<path d="M250.0,93 H527.3 Q531.3,93 531.3,97 V106 Q531.3,110 527.3,110 H250.0 Z" fill="#338ced"/>
+<text x="539.3" y="106" font-size="12" fill="#5b6575">2.01×</text>
+<text x="238" y="132" font-size="13" text-anchor="end" fill="#1f2937">create append 2000</text>
+<path d="M250.0,119 H647.9 Q651.9,119 651.9,123 V132 Q651.9,136 647.9,136 H250.0 Z" fill="#338ced"/>
+<text x="659.9" y="132" font-size="12" fill="#5b6575">2.87×</text>
+<text x="238" y="158" font-size="13" text-anchor="end" fill="#1f2937">query selector all x200</text>
+<path d="M250.0,145 H716.7 Q720.7,145 720.7,149 V158 Q720.7,162 716.7,162 H250.0 Z" fill="#338ced"/>
+<text x="728.7" y="158" font-size="12" fill="#5b6575">3.36×</text>
+<text x="238" y="184" font-size="13" text-anchor="end" fill="#1f2937">attributes and classlist</text>
+<path d="M250.0,171 H454.1 Q458.1,171 458.1,175 V184 Q458.1,188 454.1,188 H250.0 Z" fill="#338ced"/>
+<text x="466.1" y="184" font-size="12" fill="#5b6575">1.49×</text>
+<text x="238" y="210" font-size="13" text-anchor="end" fill="#1f2937">inner html rebuild</text>
+<path d="M250.0,197 H470.2 Q474.2,197 474.2,201 V210 Q474.2,214 470.2,214 H250.0 Z" fill="#338ced"/>
+<text x="482.2" y="210" font-size="12" fill="#5b6575">1.60×</text>
+<text x="238" y="236" font-size="13" text-anchor="end" fill="#1f2937">events dispatch 2000</text>
+<path d="M250.0,223 H625.6 Q629.6,223 629.6,227 V236 Q629.6,240 625.6,240 H250.0 Z" fill="#338ced"/>
+<text x="637.6" y="236" font-size="12" fill="#5b6575">2.71×</text>
+<text x="238" y="262" font-size="13" text-anchor="end" fill="#1f2937">style writes 3000</text>
+<path d="M250.0,249 H443.3 Q447.3,249 447.3,253 V262 Q447.3,266 443.3,266 H250.0 Z" fill="#338ced"/>
+<text x="455.3" y="262" font-size="12" fill="#5b6575">1.41×</text>
+<text x="32" y="326" font-size="13" fill="#5b6575">examples/dom_bench.rs, best of 5, release builds on the same machine.</text>
+</svg>

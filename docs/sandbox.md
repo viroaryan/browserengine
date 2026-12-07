@@ -13,7 +13,7 @@ independent layers, each enforced in code that the page cannot reach, each with 
 ## L1 — script isolation
 
 * **One realm per document.** Every load builds a new `JsRuntime`, which owns a fresh
-  Boa `Context`, console buffer, timer queue, DOM binding, and event registry. No global,
+  priti12 `Vm` (its own realm and heap), console buffer, timer queue, DOM binding, and event registry. No global,
   shim, or pending timer crosses a navigation. Only origin-keyed state (storage, cookies)
   outlives a document, and only inside its partition.
 * **Partitioned storage.** `localStorage`/`sessionStorage` are keyed by the document
@@ -27,11 +27,13 @@ independent layers, each enforced in code that the page cannot reach, each with 
   quota too small for eviction to help is refused. Rejections are counted.
 * **Frame script budget.** Each document load creates a `ScriptBudget` (wall-clock
   deadline, loop-iteration allowance, script allowance). Before every script the remaining
-  time is translated into Boa's loop-iteration limit, so a `while (true)` aborts via
-  `RuntimeLimitError` long before the deadline; once the budget is spent, later scripts and
+  allowance is armed in priti12 as a tick budget plus a wall-clock deadline (ticks are
+  counted at calls and loop back-edges), so a `while (true)` aborts with
+  `RangeError: script terminated` long before the deadline; once the budget is spent, later scripts and
   timers are skipped and counted. Aborted scripts leave the DOM as it was at the abort, so
-  the page renders partially instead of vanishing. A separate hard 200k-iteration guard
-  covers plain `eval` outside a budget.
+  the page renders partially instead of vanishing. Work outside a frame budget is
+  capped too: event listeners get 1 s, a microtask drain or network pump 500 ms, timers
+  300 ms per callback, and a heap cap of 4 million live objects stops runaway allocation.
 
 ## L2 — network and origin isolation
 

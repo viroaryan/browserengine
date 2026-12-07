@@ -18,11 +18,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use boa_engine::native_function::NativeFunction;
-use boa_engine::object::ObjectInitializer;
-use boa_engine::property::Attribute;
-use boa_engine::{js_string, Context, JsArgs, JsNativeError, JsObject, JsValue};
-use boa_gc::{Finalize, Trace};
+use priti12::{Value, Vm};
+
+use crate::host::{arg, arg_str, js_str};
 use nirvana_net::sandbox::SandboxCounters;
 
 /// Default total Web Storage quota across all origins and both storage types (5 MiB).
@@ -296,160 +294,64 @@ impl StorageBackend {
     }
 }
 
-/// Capture struct for Boa NativeFunctions managing Web Storage.
-#[derive(Clone, Trace, Finalize)]
-pub struct StorageCapture {
-    #[unsafe_ignore_trace]
-    pub backend: Rc<RefCell<StorageBackend>>,
-    pub is_session: bool,
-    #[unsafe_ignore_trace]
-    pub current_origin: Rc<RefCell<String>>,
-}
-
-/// Builds the `QuotaExceededError` raised by `setItem` on a refused write.
-fn quota_error(err: QuotaError) -> boa_engine::JsError {
-    JsNativeError::typ()
-        .with_message(format!("QuotaExceededError: storage write rejected ({})", err.label()))
-        .into()
-}
-
 /// Creates a new `Storage` JavaScript object for either `localStorage` or `sessionStorage`.
 pub fn create_storage_object(
-    context: &mut Context,
+    vm: &mut Vm,
     backend: Rc<RefCell<StorageBackend>>,
     is_session: bool,
     current_origin: Rc<RefCell<String>>,
-) -> Result<JsObject, boa_engine::JsError> {
-    let realm = context.realm().clone();
+) -> Value {
+    let storage = vm.new_object();
+    let Value::Object(obj) = storage else { return storage };
 
-    let cap_get = StorageCapture {
-        backend: backend.clone(),
-        is_session,
-        current_origin: current_origin.clone(),
-    };
-    let get_item_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, cap, ctx| {
-            let key = args.get_or_undefined(0).to_string(ctx)?;
-            let key_str = key.to_std_string_escaped();
-            let origin = cap.current_origin.borrow().clone();
-            let backend = cap.backend.borrow();
-            if let Some(val) = backend.get_entry(&origin, cap.is_session, &key_str) {
-                return Ok(JsValue::from(js_string!(val.as_str())));
-            }
-            Ok(JsValue::null())
-        },
-        cap_get,
-    );
-
-    let cap_set = StorageCapture {
-        backend: backend.clone(),
-        is_session,
-        current_origin: current_origin.clone(),
-    };
-    let set_item_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, cap, ctx| {
-            let key = args.get_or_undefined(0).to_string(ctx)?;
-            let key_str = key.to_std_string_escaped();
-            let val = args.get_or_undefined(1).to_string(ctx)?;
-            let val_str = val.to_std_string_escaped();
-            let origin = cap.current_origin.borrow().clone();
-            let mut backend = cap.backend.borrow_mut();
-            backend
-                .set_entry(&origin, cap.is_session, &key_str, &val_str)
-                .map_err(quota_error)?;
-            Ok(JsValue::undefined())
-        },
-        cap_set,
-    );
-
-    let cap_rem = StorageCapture {
-        backend: backend.clone(),
-        is_session,
-        current_origin: current_origin.clone(),
-    };
-    let remove_item_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, cap, ctx| {
-            let key = args.get_or_undefined(0).to_string(ctx)?;
-            let key_str = key.to_std_string_escaped();
-            let origin = cap.current_origin.borrow().clone();
-            cap.backend
-                .borrow_mut()
-                .remove_entry(&origin, cap.is_session, &key_str);
-            Ok(JsValue::undefined())
-        },
-        cap_rem,
-    );
-
-    let cap_clear = StorageCapture {
-        backend: backend.clone(),
-        is_session,
-        current_origin: current_origin.clone(),
-    };
-    let clear_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, cap, _ctx| {
-            let origin = cap.current_origin.borrow().clone();
-            let mut backend = cap.backend.borrow_mut();
-            let entries = backend.get_entries_mut(&origin, cap.is_session);
-            entries.clear();
-            Ok(JsValue::undefined())
-        },
-        cap_clear,
-    );
-
-    let cap_key = StorageCapture {
-        backend: backend.clone(),
-        is_session,
-        current_origin: current_origin.clone(),
-    };
-    let key_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, cap, ctx| {
-            let index_val = args.get_or_undefined(0).to_numeric_number(ctx)?;
-            let index = index_val as usize;
-            let origin = cap.current_origin.borrow().clone();
-            let backend = cap.backend.borrow();
-            if let Some(entries) = backend.get_entries(&origin, cap.is_session)
-                && index < entries.len()
-            {
-                return Ok(JsValue::from(js_string!(entries[index].0.as_str())));
-            }
-            Ok(JsValue::null())
-        },
-        cap_key,
-    );
-
-    let cap_len = StorageCapture {
-        backend,
-        is_session,
-        current_origin,
-    };
-    let length_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, _args, cap, _ctx| {
-            let origin = cap.current_origin.borrow().clone();
-            let backend = cap.backend.borrow();
-            let len = backend
-                .get_entries(&origin, cap.is_session)
-                .map(|e| e.len())
-                .unwrap_or(0);
-            Ok(JsValue::from(len as i32))
-        },
-        cap_len,
-    );
-
-    let length_getter_js = length_fn.to_js_function(&realm);
-
-    let storage_obj = ObjectInitializer::new(context)
-        .function(get_item_fn, js_string!("getItem"), 1)
-        .function(set_item_fn, js_string!("setItem"), 2)
-        .function(remove_item_fn, js_string!("removeItem"), 1)
-        .function(clear_fn, js_string!("clear"), 0)
-        .function(key_fn, js_string!("key"), 1)
-        .accessor(
-            js_string!("length"),
-            Some(length_getter_js),
-            None,
-            Attribute::READONLY,
-        )
-        .build();
-
-    Ok(storage_obj)
+    let (b, o) = (backend.clone(), current_origin.clone());
+    vm.define_host_fn(obj, "getItem", 1, move |vm, _this, args, _| {
+        let key = arg_str(vm, args, 0)?;
+        let origin = o.borrow().clone();
+        Ok(b.borrow().get_entry(&origin, is_session, &key).map(|v| js_str(&v)).unwrap_or(Value::Null))
+    });
+    let (b, o) = (backend.clone(), current_origin.clone());
+    vm.define_host_fn(obj, "setItem", 2, move |vm, _this, args, _| {
+        let key = arg_str(vm, args, 0)?;
+        let val = arg_str(vm, args, 1)?;
+        let origin = o.borrow().clone();
+        let result = b.borrow_mut().set_entry(&origin, is_session, &key, &val);
+        match result {
+            Ok(()) => Ok(Value::Undefined),
+            Err(e) => Err(vm.type_error(&format!("QuotaExceededError: storage write rejected ({})", e.label()))),
+        }
+    });
+    let (b, o) = (backend.clone(), current_origin.clone());
+    vm.define_host_fn(obj, "removeItem", 1, move |vm, _this, args, _| {
+        let key = arg_str(vm, args, 0)?;
+        let origin = o.borrow().clone();
+        b.borrow_mut().remove_entry(&origin, is_session, &key);
+        Ok(Value::Undefined)
+    });
+    let (b, o) = (backend.clone(), current_origin.clone());
+    vm.define_host_fn(obj, "clear", 0, move |_vm, _this, _args, _| {
+        let origin = o.borrow().clone();
+        b.borrow_mut().get_entries_mut(&origin, is_session).clear();
+        Ok(Value::Undefined)
+    });
+    let (b, o) = (backend.clone(), current_origin.clone());
+    vm.define_host_fn(obj, "key", 1, move |vm, _this, args, _| {
+        let index = vm.to_number(&arg(args, 0))?;
+        let origin = o.borrow().clone();
+        let backend = b.borrow();
+        if index >= 0.0
+            && let Some(entries) = backend.get_entries(&origin, is_session)
+            && let Some(entry) = entries.get(index as usize)
+        {
+            return Ok(js_str(&entry.0));
+        }
+        Ok(Value::Null)
+    });
+    let length = vm.new_host_fn("get length", 0, move |_vm, _this, _args, _| {
+        let origin = current_origin.borrow().clone();
+        let len = backend.borrow().get_entries(&origin, is_session).map(|e| e.len()).unwrap_or(0);
+        Ok(Value::Number(len as f64))
+    });
+    vm.define_host_accessor(obj, "length", Some(length), None);
+    storage
 }

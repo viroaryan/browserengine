@@ -568,20 +568,26 @@ fn build_box(
         let mut coalesced = Vec::new();
         let mut inline_run = Vec::new();
 
+        // CSS 2.1 §16.6.1: a run holding only collapsible spaces sits at the start and end
+        // of its line, so the spaces are removed and the run makes no line box at all.
+        let only_collapsible_space = |run: &[LayoutBox]| {
+            run.iter().all(|c| c.children.is_empty() && !c.is_replaced() && c.text_content.as_deref() == Some(" "))
+        };
         for child in raw_children {
             if child.is_inline_level() {
                 inline_run.push(child);
             } else {
-                if !inline_run.is_empty() {
+                if !inline_run.is_empty() && !only_collapsible_space(&inline_run) {
                     let mut anon = LayoutBox::new(BoxType::AnonymousBlock);
                     anon.children = std::mem::take(&mut inline_run);
                     coalesced.push(anon);
                 }
+                inline_run.clear();
                 coalesced.push(child);
             }
         }
 
-        if !inline_run.is_empty() {
+        if !inline_run.is_empty() && !only_collapsible_space(&inline_run) {
             let mut anon = LayoutBox::new(BoxType::AnonymousBlock);
             anon.children = inline_run;
             coalesced.push(anon);

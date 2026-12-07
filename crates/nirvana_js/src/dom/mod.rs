@@ -10,9 +10,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use boa_engine::{js_string, Context, JsObject, JsValue};
-use boa_gc::{Finalize, Trace};
 use nirvana_dom::{DomTree, NodeId};
+use priti12::{ObjRef, Value, Vm};
 
 pub use document::init_dom;
 pub use element::create_element_object;
@@ -33,38 +32,29 @@ pub enum ScrollIntent {
 /// Live computed-style property resolver backed by the engine's `StyleTree`.
 pub type ComputedStyleLookup = Rc<dyn Fn(NodeId, &str) -> Option<String>>;
 
-#[derive(Clone, Trace, Finalize)]
+#[derive(Clone)]
 pub struct DomHandle {
-    #[unsafe_ignore_trace]
     pub dom: SharedDom,
-    #[unsafe_ignore_trace]
     pub mutated: Rc<RefCell<bool>>,
     pub events: crate::events::EventRegistry,
-    #[unsafe_ignore_trace]
     pub cookie_jar: Rc<RefCell<nirvana_net::cookie::CookieJar>>,
-    #[unsafe_ignore_trace]
     pub current_url: Rc<RefCell<String>>,
     /// Per-realm wrapper cache ensuring `getElementById(x) === getElementById(x)`
     /// and preserving JS framework expandos (e.g. React `__reactFiber$...`).
-    #[unsafe_ignore_trace]
-    pub node_wrappers: Rc<RefCell<HashMap<NodeId, JsObject>>>,
+    pub node_wrappers: Rc<RefCell<HashMap<NodeId, ObjRef>>>,
+    /// Native methods shared by every node wrapper, built on first use.
+    pub(crate) natives: Rc<RefCell<Option<Rc<element::NodeNatives>>>>,
     /// Pending navigation URL triggered by `window.location.href = ...` / `location.assign(...)`.
-    #[unsafe_ignore_trace]
     pub pending_navigation: Rc<RefCell<Option<String>>>,
     /// Pending scroll action triggered by `window.scrollTo(...)` or `el.scrollIntoView()`.
-    #[unsafe_ignore_trace]
     pub pending_scroll: Rc<RefCell<Option<ScrollIntent>>>,
     /// Document lifecycle readiness (`"loading"`, `"interactive"`, `"complete"`).
-    #[unsafe_ignore_trace]
     pub ready_state: Rc<RefCell<String>>,
     /// Layout border-box rects `[x, y, width, height, is_fixed]` in CSS px, populated after layout.
-    #[unsafe_ignore_trace]
     pub layout_rects: Rc<RefCell<HashMap<NodeId, [f32; 5]>>>,
     /// Current viewport scroll offset `(scroll_x, scroll_y)` in CSS px.
-    #[unsafe_ignore_trace]
     pub scroll_offset: Rc<RefCell<(f32, f32)>>,
     /// Optional live `StyleTree`-backed computed style lookup for `window.getComputedStyle(el)`.
-    #[unsafe_ignore_trace]
     pub computed_style_lookup: Rc<RefCell<Option<ComputedStyleLookup>>>,
 }
 
@@ -89,6 +79,7 @@ impl DomHandle {
             cookie_jar,
             current_url,
             node_wrappers: Rc::new(RefCell::new(HashMap::new())),
+            natives: Rc::new(RefCell::new(None)),
             pending_navigation: Rc::new(RefCell::new(None)),
             pending_scroll: Rc::new(RefCell::new(None)),
             ready_state: Rc::new(RefCell::new("loading".to_string())),
@@ -99,28 +90,26 @@ impl DomHandle {
     }
 }
 
-/// Extracts `(capture, once)` from the 3rd `addEventListener` / `removeEventListener` argument.
-pub(crate) fn parse_listener_options(arg: &JsValue, ctx: &mut Context) -> (bool, bool) {
-    if let Some(b) = arg.as_boolean() {
-        return (b, false);
+impl DomHandle {
+    /// Every JS object this handle keeps alive: node wrappers and shared natives.
+    pub(crate) fn roots(&self, out: &mut Vec<ObjRef>) {
+        out.extend(self.node_wrappers.borrow().values().copied());
+        if let Some(n) = self.natives.borrow().as_ref() {
+            out.extend(n.all());
+        }
+        self.events.roots(out);
     }
-    if let Some(obj) = arg.as_object() {
-        let capture = obj
-            .get(js_string!("capture"), ctx)
-            .ok()
-            .is_some_and(|v| v.to_boolean());
-        let once = obj
-            .get(js_string!("once"), ctx)
-            .ok()
-            .is_some_and(|v| v.to_boolean());
-        return (capture, once);
-    }
-    (false, false)
 }
 
-pub(crate) fn get_node_id_from_this(this: &JsValue, ctx: &mut Context) -> Option<NodeId> {
-    let obj = this.as_object()?;
-    let val = obj.get(js_string!("__nodeId"), ctx).ok()?;
-    let raw = val.as_number()? as u32;
-    Some(NodeId::from_raw(raw))
+/// Extracts `(capture, once)` from the 3rd `addEventListener` / `removeEventListener` argument.
+pub(crate) fn parse_listener_options(vm: &mut Vm, arg: &Value) -> (bool, bool) {
+    match arg {
+        Value::Bool(b) => (*b, false),
+        Value::Object(_) => {
+            let capture = crate::host::get(vm, arg, "capture").truthy();
+            let once = crate::host::get(vm, arg, "once").truthy();
+            (capture, once)
+        }
+        _ => (false, false),
+    }
 }

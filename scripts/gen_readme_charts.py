@@ -145,6 +145,7 @@ def main():
         "handoff-batch1": "inline + RTL",
         "handoff-batch2": "grid + contents",
         "youtube-clip-fonts": "canvas + modules",
+        "priti12-final": "own JS engine",
     }
     progress = []
     for r in raw_runs:

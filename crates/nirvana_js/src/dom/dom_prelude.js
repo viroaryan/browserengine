@@ -656,30 +656,95 @@
       try { return new URL(this.href, g.location.href)[part]; } catch (e) { return ''; }
     });
   });
+  // Splits style sheet text into its top-level rules (aware of braces, strings, comments).
+  g.__nirvanaSplitRules = function (text) {
+    var out = [], depth = 0, start = 0, quote = null;
+    text = String(text).replace(/\/\*[\s\S]*?\*\//g, '');
+    for (var i = 0; i < text.length; i++) {
+      var c = text[i];
+      if (quote) { if (c === '\\') i++; else if (c === quote) quote = null; continue; }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === '{') depth++;
+      else if (c === '}') {
+        depth--;
+        if (depth === 0) { out.push(text.slice(start, i + 1).trim()); start = i + 1; }
+        if (depth < 0) depth = 0;
+      } else if (c === ';' && depth === 0) {
+        // Statement at-rules: @import, @charset, @namespace, @layer a, b;
+        var stmt = text.slice(start, i + 1).trim();
+        if (stmt) out.push(stmt);
+        start = i + 1;
+      }
+    }
+    return out.filter(function (r) { return r.length > 0; });
+  };
+  // A CSSRule-like object for one rule's text, with the same normalised cssText shape
+  // browsers produce: `sel { a: b; c: d; }`.
+  g.__nirvanaCssRule = function (text) {
+    text = String(text).trim();
+    var open = text.indexOf('{');
+    var head = (open < 0 ? text : text.slice(0, open)).replace(/\s+/g, ' ').trim();
+    var body = open < 0 ? '' : text.slice(open + 1, text.lastIndexOf('}'));
+    var nested = /^@(media|supports|container|layer|document|scope)/i.test(head);
+    var decls = nested ? body.trim() : body.split(';').map(function (d) { return d.replace(/\s+/g, ' ').trim(); }).filter(Boolean)
+      .map(function (d) { var k = d.indexOf(':'); return k < 0 ? d : d.slice(0, k).trim() + ': ' + d.slice(k + 1).trim(); });
+    var cssText = open < 0 ? head : nested ? head + ' { ' + decls + ' }' : head + ' { ' + decls.join('; ') + (decls.length ? '; ' : '') + '}';
+    var type = /^@media/i.test(head) ? 4 : /^@font-face/i.test(head) ? 5 : /^@import/i.test(head) ? 3 : /^@keyframes|^@-webkit-keyframes/i.test(head) ? 7 : /^@supports/i.test(head) ? 12 : head[0] === '@' ? 0 : 1;
+    var rule = { type: type, cssText: cssText, parentStyleSheet: null };
+    if (type === 1) rule.selectorText = head;
+    if (type === 4) rule.media = { mediaText: head.replace(/^@media\s*/i, ''), length: 1 };
+    if (type === 1 || type === 5) {
+      var style = { cssText: nested ? '' : decls.join('; ') + (decls.length ? ';' : '') };
+      decls.forEach && !nested && decls.forEach(function (d) {
+        var k = d.indexOf(':');
+        if (k > 0) style[d.slice(0, k).trim().replace(/-([a-z])/g, function (m, ch) { return ch.toUpperCase(); })] = d.slice(k + 1).trim();
+      });
+      style.getPropertyValue = function (p) {
+        for (var j = 0; j < decls.length; j++) { var k = decls[j].indexOf(':'); if (decls[j].slice(0, k).trim() === p) return decls[j].slice(k + 1).trim(); }
+        return '';
+      };
+      rule.style = style;
+    }
+    if (nested) rule.cssRules = __nirvanaSplitRules(body).map(__nirvanaCssRule);
+    return rule;
+  };
   var SP = g.HTMLScriptElement.prototype;
   getter(SP, 'text', function () { return this.textContent; }, function (v) { this.textContent = v; });
   getter(g.HTMLStyleElement.prototype, 'sheet', function () {
     var el = this;
     if (!el.__sheet) {
       var rules = [];
-      var sync = function () { el.textContent = rules.join('\n'); };
+      var sync = function () { el.__sheetText = rules.map(function (r) { return r.cssText; }).join('\n'); el.textContent = el.__sheetText; };
+      var load = function (text) {
+        rules.length = 0;
+        __nirvanaSplitRules(text).forEach(function (t) { rules.push(__nirvanaCssRule(t)); });
+      };
       var sheet = {
         ownerNode: el,
         cssRules: rules,
         rules: rules,
+        disabled: false,
+        type: 'text/css',
         insertRule: function (rule, idx) {
-          var i = (idx === undefined || idx === null) ? rules.length : Math.max(0, Math.min(rules.length, idx | 0));
-          rules.splice(i, 0, String(rule));
+          var i = (idx === undefined || idx === null) ? 0 : idx | 0;
+          if (i < 0 || i > rules.length) throw new RangeError('IndexSizeError: index ' + idx + ' is out of range');
+          rules.splice(i, 0, __nirvanaCssRule(String(rule)));
           sync();
           return i;
         },
         deleteRule: function (idx) {
           if (idx >= 0 && idx < rules.length) { rules.splice(idx, 1); sync(); }
         },
-        replaceSync: function (text) { rules.length = 0; if (text) rules.push(String(text)); sync(); },
+        addRule: function (sel, body, idx) { return this.insertRule(sel + ' { ' + body + ' }', idx === undefined ? rules.length : idx); },
+        replaceSync: function (text) { load(String(text)); sync(); },
         replace: function (text) { this.replaceSync(text); return Promise.resolve(this); }
       };
+      load(el.textContent || '');
+      el.__sheetText = el.textContent;
       Object.defineProperty(el, '__sheet', { value: sheet, writable: true, configurable: true, enumerable: false });
+    } else if (el.__sheetText !== el.textContent) {
+      // The element's text changed since: re-read its rules.
+      el.__sheet.replaceSync(el.textContent || '');
     }
     return el.__sheet;
   });

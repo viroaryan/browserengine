@@ -1,59 +1,97 @@
-//! A single document realm backed by Boa.
+//! A single document realm backed by priti12, Nirvana's own JavaScript engine.
 //!
-//! One [`JsRuntime`] is one realm: it owns a fresh `Context`, its own console buffer,
+//! One [`JsRuntime`] is one realm: it owns a fresh [`priti12::Vm`], its own console buffer,
 //! timer queue, identity-cached DOM bindings, and capture/bubble event registry.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use boa_engine::{
-    builtins::promise::PromiseState,
-    js_string,
-    module::Module,
-    native_function::NativeFunction,
-    object::ObjectInitializer,
-    property::Attribute,
-    Context, JsObject, JsValue, Source,
-};
-use boa_gc::{Finalize, Trace};
 use nirvana_dom::NodeId;
 use nirvana_net::sandbox::SandboxCounters;
+use priti12::{ObjRef, Value, Vm};
 
 use crate::budget::ScriptBudget;
 use crate::console::{init_console, LogEntry, LogStore};
 use crate::dom::{create_element_object, init_dom, DomHandle, ScrollIntent, SharedDom};
 use crate::events::EventTargetId;
+use crate::host::{get, global_get, js_str, plain_object, set, to_str};
 use crate::storage::{create_storage_object, StorageBackend};
 use crate::timers::{init_timers, TimerQueue};
 
 static REALM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Trace, Finalize)]
-struct FlagCapture {
-    #[unsafe_ignore_trace]
-    flag: Rc<RefCell<bool>>,
-}
-
-#[derive(Clone, Trace, Finalize)]
-struct DualFlagCapture {
-    #[unsafe_ignore_trace]
-    stop: Rc<RefCell<bool>>,
-    #[unsafe_ignore_trace]
-    stop_immediate: Rc<RefCell<bool>>,
-}
-
+/// priti12 counts work in ticks (loop back-edges and calls). Boa, which Nirvana used
+/// before, limited each loop separately; a script budget "iteration" is worth this many
+/// ticks so whole scripts get comparable room.
+const TICKS_PER_ITERATION: u64 = 16;
+/// Work allowed for one script or callback run without a frame budget.
+const DEFAULT_TICKS: u64 = 40_000_000;
 /// Loop-iteration ceiling for one timer callback.
 const TIMER_LOOP_LIMIT: u64 = 400_000;
 /// A timer callback running longer than this is treated as a runaway.
 const RUNAWAY_TIMER_MS: u64 = 300;
+/// Wall-clock cap for one microtask drain or network pump. A page whose promise chain
+/// keeps scheduling itself is cut off here instead of freezing the engine.
+const MICROTASK_DRAIN_MS: u64 = 500;
+/// Wall-clock cap for one host-initiated call (an event listener, an observer callback).
+const HOST_CALL_MS: u64 = 1000;
+/// Live-object ceiling for one realm (the engine collects garbage before refusing).
+const MAX_LIVE_OBJECTS: usize = 4_000_000;
+
+/// True for the error priti12 raises when a script runs out of budget or time.
+fn is_budget_abort(err: &str) -> bool {
+    err.contains("script terminated")
+}
+
+/// Every JS object the host keeps between calls into the engine. The VM asks for them
+/// at each garbage collection.
+#[derive(Clone, Default)]
+struct HostRoots {
+    dom: Rc<RefCell<Option<DomHandle>>>,
+    timers: TimerQueue,
+    runaway: Rc<RefCell<Vec<ObjRef>>>,
+    temp: Rc<RefCell<Vec<ObjRef>>>,
+}
+
+impl HostRoots {
+    fn collect(&self, out: &mut Vec<ObjRef>) {
+        if let Some(h) = self.dom.borrow().as_ref() {
+            h.roots(out);
+        }
+        self.timers.roots(out);
+        out.extend(self.runaway.borrow().iter().copied());
+        out.extend(self.temp.borrow().iter().copied());
+    }
+
+    /// Keeps `objs` alive until the returned guard is dropped.
+    fn pin(&self, objs: impl IntoIterator<Item = ObjRef>) -> TempRoots {
+        let mut t = self.temp.borrow_mut();
+        let mark = t.len();
+        t.extend(objs);
+        TempRoots { temp: self.temp.clone(), mark }
+    }
+}
+
+struct TempRoots {
+    temp: Rc<RefCell<Vec<ObjRef>>>,
+    mark: usize,
+}
+
+impl Drop for TempRoots {
+    fn drop(&mut self) {
+        self.temp.borrow_mut().truncate(self.mark);
+    }
+}
 
 pub struct JsRuntime {
-    context: Context,
+    vm: Vm,
     log_store: LogStore,
     timer_queue: TimerQueue,
     /// Timer callbacks that hit the loop limit or ran too long; they are not run again.
-    runaway_timers: Vec<JsObject>,
+    runaway_timers: Rc<RefCell<Vec<ObjRef>>>,
+    roots: HostRoots,
     dom_handle: Option<DomHandle>,
     storage_backend: Rc<RefCell<StorageBackend>>,
     current_origin: Rc<RefCell<String>>,
@@ -63,6 +101,7 @@ pub struct JsRuntime {
     realm_id: u64,
     net: crate::net::NetBridge,
     module_loader: Rc<crate::module_loader::NirvanaModuleLoader>,
+    inline_modules: Cell<u32>,
 }
 
 impl Default for JsRuntime {
@@ -96,25 +135,33 @@ impl JsRuntime {
             current_url.clone(),
             net.clone(),
         ));
+        let runaway_timers = Rc::new(RefCell::new(Vec::new()));
+        let roots = HostRoots {
+            dom: Rc::new(RefCell::new(None)),
+            timers: timer_queue.clone(),
+            runaway: runaway_timers.clone(),
+            temp: Rc::new(RefCell::new(Vec::new())),
+        };
 
-        let mut context = Context::builder()
-            .module_loader(module_loader.clone())
-            .build()
-            .unwrap_or_default();
-        context.runtime_limits_mut().set_loop_iteration_limit(2_000_000);
-        context.runtime_limits_mut().set_recursion_limit(512);
+        let mut vm = Vm::new();
+        vm.max_live_objects = MAX_LIVE_OBJECTS;
+        vm.budget = DEFAULT_TICKS;
+        let provider_roots = roots.clone();
+        vm.root_provider = Some(Rc::new(move |out: &mut Vec<ObjRef>| provider_roots.collect(out)));
+        vm.module_host = Some(Rc::new(crate::module_loader::ModuleHostBridge(module_loader.clone())));
 
-        let _ = init_console(&mut context, log_store.clone());
-        let _ = init_timers(&mut context, timer_queue.clone());
-        init_storage(&mut context, storage_backend.clone(), current_origin.clone());
-        crate::webapi::install_web_apis(&mut context);
-        crate::net::install_net(&mut context, net.clone());
+        init_console(&mut vm, log_store.clone());
+        init_timers(&mut vm, timer_queue.clone());
+        init_storage(&mut vm, storage_backend.clone(), current_origin.clone());
+        crate::webapi::install_web_apis(&mut vm);
+        crate::net::install_net(&mut vm, net.clone());
 
         Self {
-            context,
+            vm,
             log_store,
             timer_queue,
-            runaway_timers: Vec::new(),
+            runaway_timers,
+            roots,
             dom_handle: None,
             storage_backend,
             current_origin,
@@ -124,6 +171,7 @@ impl JsRuntime {
             realm_id: REALM_COUNTER.fetch_add(1, Ordering::Relaxed),
             net,
             module_loader,
+            inline_modules: Cell::new(0),
         }
     }
 
@@ -194,12 +242,10 @@ impl JsRuntime {
     }
 
     pub fn attach_dom(&mut self, dom: SharedDom) -> Result<(), String> {
-        let handle = DomHandle::new_with_cookies(
-            dom,
-            self.cookie_jar.clone(),
-            self.current_url.clone(),
-        );
-        init_dom(&mut self.context, handle.clone()).map_err(|e| format!("{e}"))?;
+        let handle = DomHandle::new_with_cookies(dom, self.cookie_jar.clone(), self.current_url.clone());
+        *self.roots.dom.borrow_mut() = Some(handle.clone());
+        self.vm.budget = DEFAULT_TICKS;
+        init_dom(&mut self.vm, handle.clone())?;
         self.dom_handle = Some(handle);
         Ok(())
     }
@@ -232,7 +278,10 @@ impl JsRuntime {
         self.cookie_jar = jar.clone();
         *self.net.cookie_jar.borrow_mut() = jar.clone();
         if let Some(ref mut handle) = self.dom_handle {
-            handle.cookie_jar = jar;
+            handle.cookie_jar = jar.clone();
+        }
+        if let Some(h) = self.roots.dom.borrow_mut().as_mut() {
+            h.cookie_jar = jar;
         }
     }
 
@@ -242,45 +291,74 @@ impl JsRuntime {
 
     /// Consumes a pending JS-initiated navigation (`window.location.href = ...`), if any.
     pub fn take_pending_navigation(&self) -> Option<String> {
-        self.dom_handle
-            .as_ref()
-            .and_then(|h| h.pending_navigation.borrow_mut().take())
+        self.dom_handle.as_ref().and_then(|h| h.pending_navigation.borrow_mut().take())
     }
 
     /// Consumes a pending JS-initiated scroll (`window.scrollTo` / `el.scrollIntoView`), if any.
     pub fn take_pending_scroll(&self) -> Option<ScrollIntent> {
-        self.dom_handle
-            .as_ref()
-            .and_then(|h| h.pending_scroll.borrow_mut().take())
+        self.dom_handle.as_ref().and_then(|h| h.pending_scroll.borrow_mut().take())
     }
 
-    /// Drains the ES Promise / `queueMicrotask` job queue safely inside `catch_unwind`.
+    /// Sets the work allowance for the next run: `ticks`, and an optional wall-clock limit.
+    fn arm(&mut self, ticks: u64, deadline: Option<Instant>) {
+        self.vm.budget = ticks.max(1);
+        self.vm.deadline = deadline;
+    }
+
+    fn disarm(&mut self) {
+        self.vm.budget = DEFAULT_TICKS;
+        self.vm.deadline = None;
+    }
+
+    /// Drains the Promise / `queueMicrotask` job queue.
     pub fn flush_microtasks(&mut self) {
+        self.arm(DEFAULT_TICKS, Some(Instant::now() + Duration::from_millis(MICROTASK_DRAIN_MS)));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = self.context.run_jobs();
+            let _ = self.vm.run_jobs_toplevel();
         }));
+        self.disarm();
     }
 
     /// Evaluates `code` in this realm and drains microtasks.
     pub fn eval(&mut self, code: &str) -> Result<String, String> {
-        let source = Source::from_bytes(code.as_bytes());
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match self.context.eval(source) {
-                Ok(val) => {
-                    let _ = self.context.run_jobs();
-                    let res = val
-                        .to_string(&mut self.context)
-                        .map(|s| s.to_std_string_escaped())
-                        .unwrap_or_else(|e| format!("[Conversion Error: {e}]"));
-                    Ok(res)
-                }
-                Err(err) => Err(format!("{err}")),
-            }
-        }));
-        match outcome {
-            Ok(res) => res,
-            Err(_) => Err("JS execution aborted safely (runtime panic recovered)".to_string()),
+        self.arm(DEFAULT_TICKS, None);
+        let r = self.eval_armed(code);
+        self.disarm();
+        r
+    }
+
+    /// Appends the frames of the last uncaught error's `stack` to an error message.
+    fn with_stack(&mut self, msg: String) -> String {
+        match self.vm.last_error_stack.take() {
+            Some(stack) => match stack.split_once('\n') {
+                Some((_, frames)) => format!("{msg}\n{frames}"),
+                None => msg,
+            },
+            None => msg,
         }
+    }
+
+    /// Names the script that the next `eval_budgeted` runs (its URL), for `error.stack`
+    /// frames and `import()` referrers. Cleared after that run.
+    pub fn set_script_name(&mut self, url: Option<&str>) {
+        self.vm.script_name = url.map(Rc::from);
+    }
+
+    /// Evaluates `code` with whatever budget is already armed.
+    fn eval_armed(&mut self, code: &str) -> Result<String, String> {
+        let vm = &mut self.vm;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let v = vm.eval(code)?;
+            Ok(match &v {
+                Value::String(s) => s.to_string(),
+                Value::Symbol(_) => vm.display(&v),
+                _ => vm.to_string(&v).map(|s| s.to_string()).unwrap_or_else(|e| {
+                    let msg = vm.describe_error(&e);
+                    format!("[Conversion Error: {msg}]")
+                }),
+            })
+        }));
+        outcome.unwrap_or_else(|_| Err("JS execution aborted safely (runtime panic recovered)".to_string()))
     }
 
     /// Registers a `<script type="importmap">` JSON payload for ES module resolution.
@@ -294,45 +372,59 @@ impl JsRuntime {
     }
 
     /// Evaluates an ECMAScript module (`<script type="module">`), resolving imports through
-    /// [`NirvanaModuleLoader`] and draining all microtask / module-evaluation jobs.
+    /// the module loader and draining all microtask / module-evaluation jobs.
     pub fn eval_module(&mut self, code: &str, url: Option<&str>) -> Result<(), String> {
+        self.arm(DEFAULT_TICKS, None);
+        let r = self.eval_module_armed(code, url);
+        self.disarm();
+        r
+    }
+
+    fn eval_module_armed(&mut self, code: &str, url: Option<&str>) -> Result<(), String> {
+        let specifier = match url {
+            Some(u) => u.to_string(),
+            None => {
+                // Inline modules resolve their imports against the document URL.
+                let n = self.inline_modules.get() + 1;
+                self.inline_modules.set(n);
+                let doc = self.current_url.borrow().clone();
+                let base = doc.split('#').next().unwrap_or(&doc).to_string();
+                format!("{base}#inline-module-{n}")
+            }
+        };
+        let vm = &mut self.vm;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let path_buf = url.map(std::path::PathBuf::from);
-            let src = Source::from_reader(code.as_bytes(), path_buf.as_deref());
-            let module = Module::parse(src, None, &mut self.context).map_err(|e| format!("{e}"))?;
-            if let Some(u) = url {
-                self.module_loader.insert_cached(u, module.clone());
-            }
-            let promise = module.load_link_evaluate(&mut self.context);
-            let _ = self.context.run_jobs();
-            match promise.state() {
-                PromiseState::Rejected(err) => {
-                    let mut msg = err
-                        .to_string(&mut self.context)
-                        .map(|s| s.to_std_string_escaped())
-                        .unwrap_or_else(|_| "Module evaluation rejected".to_string());
-                    if let Some(obj) = err.as_object() {
-                        if let Ok(stack) = obj.get(js_string!("stack"), &mut self.context) {
-                            if !stack.is_undefined() {
-                                if let Ok(st) = stack.to_string(&mut self.context) {
-                                    let s = st.to_std_string_escaped();
-                                    let trimmed: String = s.chars().take(400).collect();
-                                    if !trimmed.is_empty() {
-                                        msg.push_str(" | ");
-                                        msg.push_str(&trimmed.replace('\n', " <- "));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(msg)
-                }
-                _ => Ok(()),
-            }
+            vm.eval_module(&specifier, code).map(|_| ())
         }));
-        match outcome {
-            Ok(res) => res,
-            Err(_) => Err("ES module aborted safely (runtime panic recovered)".to_string()),
+        outcome.unwrap_or_else(|_| Err("ES module aborted safely (runtime panic recovered)".to_string()))
+    }
+
+    /// Converts a frame budget's script slice into an engine allowance and runs `f`.
+    fn run_sliced<T>(
+        &mut self,
+        budget: &mut ScriptBudget,
+        f: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let slice = match budget.reserve_script() {
+            Ok(slice) => slice,
+            Err(reason) => {
+                self.counters.add_blocked_scripts(1);
+                return Err(reason.to_string());
+            }
+        };
+        let deadline = Instant::now() + Duration::from_millis(budget.remaining_ms().max(1));
+        self.arm(slice.saturating_mul(TICKS_PER_ITERATION), Some(deadline));
+        let result = f(self);
+        self.disarm();
+
+        let hit_runtime_limit = matches!(&result, Err(err) if is_budget_abort(err));
+        budget.finish_script(hit_runtime_limit);
+        if hit_runtime_limit || budget.is_exhausted() {
+            self.counters.add_script_budget_aborts(1);
+        }
+        match result {
+            Err(err) if hit_runtime_limit => Err(format!("script aborted by frame budget: {err}")),
+            other => other,
         }
     }
 
@@ -343,61 +435,17 @@ impl JsRuntime {
         url: Option<&str>,
         budget: &mut ScriptBudget,
     ) -> Result<(), String> {
-        let slice = match budget.reserve_script() {
-            Ok(slice) => slice,
-            Err(reason) => {
-                self.counters.add_blocked_scripts(1);
-                return Err(reason.to_string());
-            }
-        };
-
-        let previous_limit = self.context.runtime_limits().loop_iteration_limit();
-        self.context
-            .runtime_limits_mut()
-            .set_loop_iteration_limit(slice);
-        priti12_probe(code, true);
-        let result = self.eval_module(code, url);
-        self.context
-            .runtime_limits_mut()
-            .set_loop_iteration_limit(previous_limit);
-
-        let hit_runtime_limit = matches!(&result, Err(err) if err.contains("RuntimeLimitError"));
-        budget.finish_script(hit_runtime_limit);
-        if hit_runtime_limit || budget.is_exhausted() {
-            self.counters.add_script_budget_aborts(1);
-        }
-
-        match result {
-            Ok(()) => Ok(()),
-            Err(err) if hit_runtime_limit => {
-                Err(format!("script aborted by frame budget: {err}"))
-            }
-            Err(err) => Err(err),
-        }
+        self.run_sliced(budget, |rt| rt.eval_module_armed(code, url))
     }
 
     /// Evaluates `code` inside a frame [`ScriptBudget`].
-    pub fn eval_budgeted(
-        &mut self,
-        code: &str,
-        budget: &mut ScriptBudget,
-    ) -> Result<String, String> {
-        let slice = match budget.reserve_script() {
-            Ok(slice) => slice,
-            Err(reason) => {
-                self.counters.add_blocked_scripts(1);
-                return Err(reason.to_string());
-            }
-        };
-
-        let previous_limit = self.context.runtime_limits().loop_iteration_limit();
-        self.context
-            .runtime_limits_mut()
-            .set_loop_iteration_limit(slice);
-        priti12_probe(code, false);
-        let started = std::time::Instant::now();
-        let result = self.eval(code);
-        if std::env::var_os("NIRVANA_PROFILE").is_some() {
+    pub fn eval_budgeted(&mut self, code: &str, budget: &mut ScriptBudget) -> Result<String, String> {
+        let profile = std::env::var_os("NIRVANA_PROFILE").is_some();
+        let started = Instant::now();
+        self.vm.last_error_stack = None;
+        let result = self.run_sliced(budget, |rt| rt.eval_armed(code)).map_err(|e| self.with_stack(e));
+        self.vm.script_name = None;
+        if profile {
             let head: String = code.chars().take(70).collect::<String>().replace('\n', " ");
             eprintln!(
                 "PROFILE script {} ms, {} bytes, {}: {head}",
@@ -406,23 +454,7 @@ impl JsRuntime {
                 if result.is_ok() { "ok" } else { "err" }
             );
         }
-        self.context
-            .runtime_limits_mut()
-            .set_loop_iteration_limit(previous_limit);
-
-        let hit_runtime_limit = matches!(&result, Err(err) if err.contains("RuntimeLimitError"));
-        budget.finish_script(hit_runtime_limit);
-        if hit_runtime_limit || budget.is_exhausted() {
-            self.counters.add_script_budget_aborts(1);
-        }
-
-        match result {
-            Ok(value) => Ok(value),
-            Err(err) if hit_runtime_limit => {
-                Err(format!("script aborted by frame budget: {err}"))
-            }
-            Err(err) => Err(err),
-        }
+        result
     }
 
     /// Fires `DOMContentLoaded` and `load` document lifecycle events and drains microtasks + 0ms timers.
@@ -430,8 +462,8 @@ impl JsRuntime {
         if let Some(ref handle) = self.dom_handle {
             *handle.ready_state.borrow_mut() = "interactive".to_string();
         }
-        let _ = self.dispatch_global_event(EventTargetId::Document, "DOMContentLoaded");
-        let _ = self.dispatch_global_event(EventTargetId::Window, "DOMContentLoaded");
+        self.dispatch_global_event(EventTargetId::Document, "DOMContentLoaded");
+        self.dispatch_global_event(EventTargetId::Window, "DOMContentLoaded");
         self.flush_microtasks();
         if let Some(b) = budget {
             let _ = self.step_timers_with_budget(0, b);
@@ -441,44 +473,59 @@ impl JsRuntime {
         if let Some(ref handle) = self.dom_handle {
             *handle.ready_state.borrow_mut() = "complete".to_string();
         }
-        let _ = self.dispatch_global_event(EventTargetId::Window, "load");
+        self.dispatch_global_event(EventTargetId::Window, "load");
         self.flush_microtasks();
     }
 
-    fn dispatch_global_event(&mut self, target: EventTargetId, event_type: &str) -> Result<(), String> {
-        let Some(ref handle) = self.dom_handle.clone() else {
-            return Ok(());
-        };
+    /// The JS object for an event target.
+    fn target_value(&mut self, handle: &DomHandle, target: EventTargetId) -> Result<Value, String> {
+        Ok(match target {
+            EventTargetId::Window => Value::Object(self.vm.global),
+            EventTargetId::Document => match global_get(&mut self.vm, "document") {
+                Value::Object(d) => Value::Object(d),
+                _ => Value::Object(self.vm.global),
+            },
+            EventTargetId::Node(nid) => Value::Object(
+                create_element_object(&mut self.vm, handle.clone(), nid).map_err(|e| self.vm.describe_error(&e))?,
+            ),
+        })
+    }
+
+    /// Calls `f` from the host's top level with the default allowance.
+    fn call_host(&mut self, f: &Value, this: Value, args: &[Value]) -> Result<Value, Value> {
+        self.arm(DEFAULT_TICKS, Some(Instant::now() + Duration::from_millis(HOST_CALL_MS)));
+        let vm = &mut self.vm;
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.call_toplevel(f, this, args)))
+            .unwrap_or_else(|_| Err(Value::str("JS execution aborted safely (runtime panic recovered)")));
+        self.disarm();
+        r
+    }
+
+    fn dispatch_global_event(&mut self, target: EventTargetId, event_type: &str) {
+        let Some(handle) = self.dom_handle.clone() else { return };
         let listeners = handle.events.take_phase_listeners(target, event_type, None);
         if listeners.is_empty() {
-            return Ok(());
+            return;
         }
-        let target_val = match target {
-            EventTargetId::Window => self.context.global_object().into(),
-            EventTargetId::Document => self
-                .context
-                .global_object()
-                .get(js_string!("document"), &mut self.context)
-                .unwrap_or_else(|_| self.context.global_object().into()),
-            EventTargetId::Node(nid) => create_element_object(&mut self.context, handle.clone(), nid)
-                .map_err(|e| format!("{e}"))?
-                .into(),
-        };
-        let event_obj = ObjectInitializer::new(&mut self.context)
-            .property(js_string!("type"), js_string!(event_type), Attribute::all())
-            .property(js_string!("target"), target_val.clone(), Attribute::all())
-            .property(js_string!("currentTarget"), target_val.clone(), Attribute::all())
-            .property(js_string!("bubbles"), true, Attribute::all())
-            .property(js_string!("defaultPrevented"), false, Attribute::all())
-            .build();
+        let Ok(target_val) = self.target_value(&handle, target) else { return };
+        let event = plain_object(
+            &mut self.vm,
+            &[
+                ("type", js_str(event_type)),
+                ("target", target_val.clone()),
+                ("currentTarget", target_val.clone()),
+                ("bubbles", Value::Bool(true)),
+                ("defaultPrevented", Value::Bool(false)),
+            ],
+        );
+        let _pin = self.roots.pin(listeners.iter().copied().chain(event.as_object()));
         for cb in listeners {
-            if cb.is_callable() {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = cb.call(&target_val, &[event_obj.clone().into()], &mut self.context);
-                }));
+            let cb = Value::Object(cb);
+            if self.vm.is_callable(&cb) {
+                let _ = self.call_host(&cb, target_val.clone(), std::slice::from_ref(&event));
             }
         }
-        Ok(())
+        self.vm.gc_if_needed();
     }
 
     /// Lets the host veto script requests (`fetch` / XHR): `(request_url, page_url) -> allowed`.
@@ -489,8 +536,11 @@ impl JsRuntime {
     /// Settles `fetch` / XHR requests whose responses have arrived. Returns how many settled.
     pub fn pump_network(&mut self) -> usize {
         let net = self.net.clone();
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.pump(&mut self.context)))
-            .unwrap_or(0)
+        self.arm(DEFAULT_TICKS, Some(Instant::now() + Duration::from_millis(MICROTASK_DRAIN_MS)));
+        let vm = &mut self.vm;
+        let n = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.pump(vm))).unwrap_or(0);
+        self.disarm();
+        n
     }
 
     /// Script requests still waiting for a response.
@@ -506,11 +556,7 @@ impl JsRuntime {
         self.step_timers_budgeted(delta_ms, Some(budget))
     }
 
-    fn step_timers_budgeted(
-        &mut self,
-        delta_ms: u64,
-        mut budget: Option<&mut ScriptBudget>,
-    ) -> usize {
+    fn step_timers_budgeted(&mut self, delta_ms: u64, mut budget: Option<&mut ScriptBudget>) -> usize {
         let settled = self.pump_network();
         let mut to_fire = Vec::new();
         {
@@ -518,7 +564,8 @@ impl JsRuntime {
             let mut i = 0;
             while i < timers.len() {
                 if timers[i].remaining_ms <= delta_ms {
-                    to_fire.push((timers[i].id, timers[i].is_interval, timers[i].callback.clone()));
+                    let t = &timers[i];
+                    to_fire.push((t.id, t.is_interval, t.callback, t.args.clone()));
                     if timers[i].is_interval {
                         timers[i].remaining_ms = timers[i].delay_ms;
                         i += 1;
@@ -531,60 +578,62 @@ impl JsRuntime {
                 }
             }
         }
+        // One-shot timers have left the queue; keep their callbacks alive until they run.
+        let _pin = self.roots.pin(
+            to_fire
+                .iter()
+                .flat_map(|(_, _, cb, args)| std::iter::once(*cb).chain(args.iter().filter_map(Value::as_object)))
+                .collect::<Vec<_>>(),
+        );
 
         let count = to_fire.len();
-        for (timer_id, is_interval, cb) in to_fire {
-            if !cb.is_callable() || self.runaway_timers.iter().any(|r| JsObject::equals(r, &cb)) {
+        for (timer_id, is_interval, cb, args) in to_fire {
+            let cb_val = Value::Object(cb);
+            if !self.vm.is_callable(&cb_val) || self.runaway_timers.borrow().contains(&cb) {
                 continue;
             }
-            let limit = match budget.as_deref_mut() {
+            let (limit, deadline) = match budget.as_deref_mut() {
                 Some(budget) => match budget.reserve_script() {
-                    Ok(slice) => slice,
+                    Ok(slice) => (slice, Some(Instant::now() + Duration::from_millis(budget.remaining_ms().max(1)))),
                     Err(_) => {
                         self.counters.add_blocked_scripts(1);
                         continue;
                     }
                 },
-                None => 0,
+                None => (0, None),
             };
-            let previous_limit = self.context.runtime_limits().loop_iteration_limit();
             // Timer callbacks run in small slices; a callback that spins is stopped early
             // instead of costing the full page-script allowance on every tick.
             let limit = if limit > 0 { limit.min(TIMER_LOOP_LIMIT) } else { TIMER_LOOP_LIMIT };
-            self.context.runtime_limits_mut().set_loop_iteration_limit(limit);
-            let started = std::time::Instant::now();
+            let runaway_deadline = Instant::now() + Duration::from_millis(RUNAWAY_TIMER_MS);
+            let deadline = Some(deadline.map_or(runaway_deadline, |d| d.min(runaway_deadline)));
+            self.arm(limit.saturating_mul(TICKS_PER_ITERATION), deadline);
+            let started = Instant::now();
+            let vm = &mut self.vm;
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let r = cb.call(&JsValue::undefined(), &[], &mut self.context);
-                let _ = self.context.run_jobs();
+                let r = vm.call_toplevel(&cb_val, Value::Undefined, &args).map_err(|e| vm.describe_error(&e));
+                let _ = vm.run_jobs_toplevel();
                 r
             }));
-            self.context
-                .runtime_limits_mut()
-                .set_loop_iteration_limit(previous_limit);
+            self.disarm();
             if let Ok(Err(err)) = &outcome {
                 self.report_error(&format!("timer: {err}"));
             }
             let aborted = match &outcome {
-                Ok(Err(err)) => err.to_string().contains("RuntimeLimitError"),
+                Ok(Err(err)) => is_budget_abort(err),
                 Err(_) => true,
                 Ok(Ok(_)) => false,
             };
-            // A callback that ran away (or hogged the thread) will do it again when it is
-            // re-armed: drop its pending timers and never run that function again.
             if std::env::var_os("NIRVANA_PROFILE").is_some() && started.elapsed().as_millis() > 50 {
-                let src = JsValue::from(cb.clone())
-                    .to_string(&mut self.context)
-                    .map(|s| s.to_std_string_escaped())
-                    .unwrap_or_default();
+                let src = self.vm.display(&cb_val);
                 let head: String = src.chars().take(160).collect();
                 eprintln!("PROFILE slow timer {} ms aborted={aborted}: {head}", started.elapsed().as_millis());
             }
-            if aborted || started.elapsed() > std::time::Duration::from_millis(RUNAWAY_TIMER_MS) {
-                self.timer_queue
-                    .timers
-                    .borrow_mut()
-                    .retain(|t| t.id != timer_id && !JsObject::equals(&t.callback, &cb));
-                self.runaway_timers.push(cb.clone());
+            // A callback that ran away (or hogged the thread) will do it again when it is
+            // re-armed: drop its pending timers and never run that function again.
+            if aborted || started.elapsed() > Duration::from_millis(RUNAWAY_TIMER_MS) {
+                self.timer_queue.timers.borrow_mut().retain(|t| t.id != timer_id && t.callback != cb);
+                self.runaway_timers.borrow_mut().push(cb);
             } else if aborted && is_interval {
                 self.timer_queue.timers.borrow_mut().retain(|t| t.id != timer_id);
             }
@@ -594,6 +643,7 @@ impl JsRuntime {
                     self.counters.add_script_budget_aborts(1);
                 }
             }
+            self.vm.gc_if_needed();
         }
         count + settled
     }
@@ -602,6 +652,7 @@ impl JsRuntime {
     /// 1. Capture: `Window -> Document -> ancestors`
     /// 2. Target: `target_node` (listeners + inline `on<type>` attribute)
     /// 3. Bubble: `ancestors -> Document -> Window` (listeners + inline `on<type>`)
+    ///
     /// Returns `Ok(true)` if the default action is allowed, `Ok(false)` if `preventDefault()` was called.
     pub fn dispatch_event(&mut self, target_node: NodeId, event_type: &str) -> Result<bool, String> {
         let Some(handle) = self.dom_handle.clone() else {
@@ -609,211 +660,155 @@ impl JsRuntime {
         };
 
         // Ancestors from target up to root (excluding Document root node)
-        let mut ancestors_from_target = Vec::new();
+        let mut ancestors = Vec::new();
         {
             let dom = handle.dom.borrow();
             let mut curr = dom.parent(target_node);
             while let Some(node_id) = curr {
                 if dom.node_type(node_id) != Some(nirvana_dom::NodeType::Document) {
-                    ancestors_from_target.push(node_id);
+                    ancestors.push(node_id);
                 }
                 curr = dom.parent(node_id);
             }
         }
 
-        let target_obj = create_element_object(&mut self.context, handle.clone(), target_node)
-            .map_err(|e| format!("{e}"))?;
+        let target_val = self.target_value(&handle, EventTargetId::Node(target_node))?;
+        let stopped = Rc::new(Cell::new(false));
+        let stopped_now = Rc::new(Cell::new(false));
+        let prevented = Rc::new(Cell::new(false));
 
-        let stopped_flag = Rc::new(RefCell::new(false));
-        let stopped_immediate_flag = Rc::new(RefCell::new(false));
-        let prevented_flag = Rc::new(RefCell::new(false));
-
-        let stop_prop_fn = NativeFunction::from_copy_closure_with_captures(
-            |_this, _args, cap, _ctx| {
-                *cap.flag.borrow_mut() = true;
-                Ok(JsValue::undefined())
-            },
-            FlagCapture { flag: stopped_flag.clone() },
+        let event = plain_object(
+            &mut self.vm,
+            &[
+                ("type", js_str(event_type)),
+                ("target", target_val.clone()),
+                ("currentTarget", target_val.clone()),
+                ("bubbles", Value::Bool(true)),
+                ("cancelable", Value::Bool(true)),
+                ("defaultPrevented", Value::Bool(false)),
+                ("eventPhase", Value::Number(0.0)),
+            ],
         );
-        let stop_imm_fn = NativeFunction::from_copy_closure_with_captures(
-            |_this, _args, cap, _ctx| {
-                *cap.stop.borrow_mut() = true;
-                *cap.stop_immediate.borrow_mut() = true;
-                Ok(JsValue::undefined())
-            },
-            DualFlagCapture {
-                stop: stopped_flag.clone(),
-                stop_immediate: stopped_immediate_flag.clone(),
-            },
-        );
-        let prevent_def_fn = NativeFunction::from_copy_closure_with_captures(
-            |this, _args, cap, ctx| {
-                *cap.flag.borrow_mut() = true;
-                if let Some(obj) = this.as_object() {
-                    let _ = obj.set(js_string!("defaultPrevented"), true, false, ctx);
-                }
-                Ok(JsValue::undefined())
-            },
-            FlagCapture { flag: prevented_flag.clone() },
-        );
-
-        let event_obj = ObjectInitializer::new(&mut self.context)
-            .property(js_string!("type"), js_string!(event_type), Attribute::all())
-            .property(js_string!("target"), target_obj.clone(), Attribute::all())
-            .property(js_string!("currentTarget"), target_obj.clone(), Attribute::all())
-            .property(js_string!("bubbles"), true, Attribute::all())
-            .property(js_string!("cancelable"), true, Attribute::all())
-            .property(js_string!("defaultPrevented"), false, Attribute::all())
-            .property(js_string!("eventPhase"), 0, Attribute::all())
-            .function(stop_prop_fn, js_string!("stopPropagation"), 0)
-            .function(stop_imm_fn, js_string!("stopImmediatePropagation"), 0)
-            .function(prevent_def_fn, js_string!("preventDefault"), 0)
-            .build();
-
+        let Value::Object(ev) = event else { return Ok(true) };
+        {
+            let s = stopped.clone();
+            self.vm.define_host_fn(ev, "stopPropagation", 0, move |_, _, _, _| {
+                s.set(true);
+                Ok(Value::Undefined)
+            });
+            let (s, sn) = (stopped.clone(), stopped_now.clone());
+            self.vm.define_host_fn(ev, "stopImmediatePropagation", 0, move |_, _, _, _| {
+                s.set(true);
+                sn.set(true);
+                Ok(Value::Undefined)
+            });
+            let p = prevented.clone();
+            self.vm.define_host_fn(ev, "preventDefault", 0, move |vm, this, _, _| {
+                p.set(true);
+                set(vm, &this, "defaultPrevented", Value::Bool(true));
+                Ok(Value::Undefined)
+            });
+        }
+        let _pin_event = self.roots.pin([ev]);
         let inline_attr = format!("on{}", event_type.to_ascii_lowercase());
 
-        // Helper closure to invoke listeners on one target
-        let fire_target = |ctx_self: &mut Self,
-                               target: EventTargetId,
-                               phase: i32,
-                               capture_filter: Option<bool>,
-                               run_inline: bool|
-         -> Result<(), String> {
-            let listeners = handle
-                .events
-                .take_phase_listeners(target, event_type, capture_filter);
-            let inline_code = if run_inline {
-                if let EventTargetId::Node(nid) = target {
-                    handle
-                        .dom
-                        .borrow()
-                        .get_attribute(nid, &inline_attr)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                } else {
-                    None
-                }
-            } else {
-                None
+        let fire = |rt: &mut Self, target: EventTargetId, phase: i32, capture: Option<bool>, run_inline: bool| -> Result<(), String> {
+            let listeners = handle.events.take_phase_listeners(target, event_type, capture);
+            let inline_code = match target {
+                EventTargetId::Node(nid) if run_inline => handle
+                    .dom
+                    .borrow()
+                    .get_attribute(nid, &inline_attr)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                _ => None,
             };
-            if listeners.is_empty() && inline_code.is_none() {
+            // `el.onclick = fn` handlers live on the wrapper; cheap to skip when absent.
+            if listeners.is_empty() && inline_code.is_none() && !run_inline {
                 return Ok(());
             }
+            let curr = rt.target_value(&handle, target)?;
+            let prop_handler = if run_inline { get(&mut rt.vm, &curr, &inline_attr) } else { Value::Undefined };
+            let has_prop = rt.vm.is_callable(&prop_handler);
+            if listeners.is_empty() && inline_code.is_none() && !has_prop {
+                return Ok(());
+            }
+            let _pin = rt.roots.pin(listeners.iter().copied().chain(prop_handler.as_object()));
+            set(&mut rt.vm, &event, "currentTarget", curr.clone());
+            set(&mut rt.vm, &event, "eventPhase", Value::Number(phase as f64));
 
-            let curr_val: JsValue = match target {
-                EventTargetId::Window => ctx_self.context.global_object().into(),
-                EventTargetId::Document => ctx_self
-                    .context
-                    .global_object()
-                    .get(js_string!("document"), &mut ctx_self.context)
-                    .unwrap_or_else(|_| ctx_self.context.global_object().into()),
-                EventTargetId::Node(nid) => {
-                    create_element_object(&mut ctx_self.context, handle.clone(), nid)
-                        .map_err(|e| format!("{e}"))?
-                        .into()
-                }
-            };
-            let _ = event_obj.set(js_string!("currentTarget"), curr_val.clone(), false, &mut ctx_self.context);
-            let _ = event_obj.set(js_string!("eventPhase"), phase, false, &mut ctx_self.context);
-
-            // Execute inline HTML `on<type>="..."` handler if present
+            // Inline HTML `on<type>="..."` handler.
             if let Some(code) = inline_code {
                 let wrapped = format!("(function(event){{ {code} }})");
-                let ret_false = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if let Ok(fn_val) = ctx_self.context.eval(Source::from_bytes(wrapped.as_bytes()))
-                        && let Some(callable) = fn_val.as_callable()
-                        && let Ok(res) = callable.call(&curr_val, &[event_obj.clone().into()], &mut ctx_self.context)
-                    {
-                        return res.as_boolean() == Some(false);
+                rt.arm(DEFAULT_TICKS, None);
+                let compiled = rt.vm.eval(&wrapped);
+                rt.disarm();
+                if let Ok(f) = compiled
+                    && rt.vm.is_callable(&f)
+                {
+                    let _pin_f = rt.roots.pin(f.as_object());
+                    if let Ok(Value::Bool(false)) = rt.call_host(&f, curr.clone(), std::slice::from_ref(&event)) {
+                        prevented.set(true);
+                        set(&mut rt.vm, &event, "defaultPrevented", Value::Bool(true));
                     }
-                    false
-                }))
-                .unwrap_or(false);
-                if ret_false {
-                    *prevented_flag.borrow_mut() = true;
-                    let _ = event_obj.set(js_string!("defaultPrevented"), true, false, &mut ctx_self.context);
                 }
             }
-
-            // Execute JS property handler `el.onclick` if assigned as a function
-            if run_inline
-                && let Some(obj) = curr_val.as_object()
-                && let Ok(prop_fn) = obj.get(js_string!(inline_attr.as_str()), &mut ctx_self.context)
-                && let Some(callable) = prop_fn.as_callable()
+            // `el.on<type>` property handler.
+            if has_prop
+                && let Ok(Value::Bool(false)) = rt.call_host(&prop_handler, curr.clone(), std::slice::from_ref(&event))
             {
-                let ret_false = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    callable
-                        .call(&curr_val, &[event_obj.clone().into()], &mut ctx_self.context)
-                        .ok()
-                        .and_then(|v| v.as_boolean())
-                        == Some(false)
-                }))
-                .unwrap_or(false);
-                if ret_false {
-                    *prevented_flag.borrow_mut() = true;
-                    let _ = event_obj.set(js_string!("defaultPrevented"), true, false, &mut ctx_self.context);
-                }
+                prevented.set(true);
+                set(&mut rt.vm, &event, "defaultPrevented", Value::Bool(true));
             }
-
             for listener in listeners {
-                if *stopped_immediate_flag.borrow() {
+                if stopped_now.get() {
                     break;
                 }
-                if listener.is_callable() {
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let _ = listener.call(
-                            &curr_val,
-                            &[event_obj.clone().into()],
-                            &mut ctx_self.context,
-                        );
-                    }));
+                let l = Value::Object(listener);
+                if rt.vm.is_callable(&l) {
+                    let _ = rt.call_host(&l, curr.clone(), std::slice::from_ref(&event));
                 }
             }
             Ok(())
         };
 
         // Phase 1: Capture (Window -> Document -> top-down ancestors)
-        fire_target(self, EventTargetId::Window, 1, Some(true), false)?;
-        if !*stopped_flag.borrow() {
-            fire_target(self, EventTargetId::Document, 1, Some(true), false)?;
+        fire(self, EventTargetId::Window, 1, Some(true), false)?;
+        if !stopped.get() {
+            fire(self, EventTargetId::Document, 1, Some(true), false)?;
         }
-        for &anc in ancestors_from_target.iter().rev() {
-            if *stopped_flag.borrow() {
+        for &anc in ancestors.iter().rev() {
+            if stopped.get() {
                 break;
             }
-            fire_target(self, EventTargetId::Node(anc), 1, Some(true), false)?;
+            fire(self, EventTargetId::Node(anc), 1, Some(true), false)?;
         }
-
         // Phase 2: Target
-        if !*stopped_flag.borrow() {
-            fire_target(self, EventTargetId::Node(target_node), 2, None, true)?;
+        if !stopped.get() {
+            fire(self, EventTargetId::Node(target_node), 2, None, true)?;
         }
-
         // Phase 3: Bubble (bottom-up ancestors -> Document -> Window)
-        for &anc in &ancestors_from_target {
-            if *stopped_flag.borrow() {
+        for &anc in &ancestors {
+            if stopped.get() {
                 break;
             }
-            fire_target(self, EventTargetId::Node(anc), 3, Some(false), true)?;
+            fire(self, EventTargetId::Node(anc), 3, Some(false), true)?;
         }
-        if !*stopped_flag.borrow() {
-            fire_target(self, EventTargetId::Document, 3, Some(false), false)?;
+        if !stopped.get() {
+            fire(self, EventTargetId::Document, 3, Some(false), false)?;
         }
-        if !*stopped_flag.borrow() {
-            fire_target(self, EventTargetId::Window, 3, Some(false), false)?;
+        if !stopped.get() {
+            fire(self, EventTargetId::Window, 3, Some(false), false)?;
         }
 
         // Drain microtasks queued by click/event handlers (Promises, React state updates)
         self.flush_microtasks();
-
-        Ok(!*prevented_flag.borrow())
+        self.vm.gc_if_needed();
+        Ok(!prevented.get())
     }
 
     pub fn has_mutated(&self) -> bool {
-        self.dom_handle
-            .as_ref()
-            .map(|h| *h.mutated.borrow())
-            .unwrap_or(false)
+        self.dom_handle.as_ref().map(|h| *h.mutated.borrow()).unwrap_or(false)
     }
 
     pub fn clear_mutated(&self) {
@@ -828,13 +823,13 @@ impl JsRuntime {
 
     /// Records an uncaught script error in the console buffer (`console.error` level).
     pub fn report_error(&self, message: &str) {
-        if let Ok(mut logs) = self.log_store.lock() {
-            if logs.len() < 500 {
-                logs.push(LogEntry {
-                    level: crate::console::LogLevel::Error,
-                    message: message.to_string(),
-                });
-            }
+        if let Ok(mut logs) = self.log_store.lock()
+            && logs.len() < 500
+        {
+            logs.push(LogEntry {
+                level: crate::console::LogLevel::Error,
+                message: message.to_string(),
+            });
         }
     }
 
@@ -844,8 +839,18 @@ impl JsRuntime {
         }
     }
 
-    pub fn context_mut(&mut self) -> &mut Context {
-        &mut self.context
+    /// The engine behind this realm.
+    pub fn vm_mut(&mut self) -> &mut Vm {
+        &mut self.vm
+    }
+
+    /// Reads a global as a string (`None` if it is `undefined`); handy for host probes.
+    pub fn global_string(&mut self, name: &str) -> Option<String> {
+        let v = global_get(&mut self.vm, name);
+        if v.is_undefined() {
+            return None;
+        }
+        to_str(&mut self.vm, &v).ok()
     }
 }
 
@@ -858,61 +863,10 @@ impl std::fmt::Debug for JsRuntime {
     }
 }
 
-fn init_storage(
-    context: &mut Context,
-    backend: Rc<RefCell<StorageBackend>>,
-    origin: Rc<RefCell<String>>,
-) {
-    if let Ok(local) = create_storage_object(context, backend.clone(), false, origin.clone()) {
-        let _ = context.register_global_property(
-            js_string!("localStorage"),
-            local.clone(),
-            Attribute::all(),
-        );
-        let global = context.global_object();
-        if let Ok(win) = global.get(js_string!("window"), context)
-            && let Some(win_obj) = win.as_object()
-        {
-            let _ = win_obj.set(js_string!("localStorage"), local, false, context);
-        }
-    }
-    if let Ok(session) = create_storage_object(context, backend, true, origin) {
-        let _ = context.register_global_property(
-            js_string!("sessionStorage"),
-            session.clone(),
-            Attribute::all(),
-        );
-        let global = context.global_object();
-        if let Ok(win) = global.get(js_string!("window"), context)
-            && let Some(win_obj) = win.as_object()
-        {
-            let _ = win_obj.set(js_string!("sessionStorage"), session, false, context);
-        }
-    }
-}
-
-#[allow(dead_code)]
-fn _ensure_js_object_used(_: &JsObject) {}
-
-/// With `NIRVANA_PRITI12` set, also parses each page script with priti12 (Nirvana's own
-/// engine, being built to replace Boa) and logs the result, to measure it on real pages.
-fn priti12_probe(code: &str, module: bool) {
-    if std::env::var_os("NIRVANA_PRITI12").is_none() {
-        return;
-    }
-    if let Some(dir) = std::env::var_os("NIRVANA_PRITI12_DUMP") {
-        let name = format!("{}-{}.js", if module { "module" } else { "script" }, code.len());
-        let _ = std::fs::write(std::path::Path::new(&dir).join(name), code);
-    }
-    let started = std::time::Instant::now();
-    let result = if module { priti12::parse_module(code) } else { priti12::parse_script(code) };
-    let ms = started.elapsed().as_secs_f64() * 1000.0;
-    match result {
-        Ok(_) => eprintln!("[priti12] ok {} bytes {ms:.1} ms", code.len()),
-        Err(e) => {
-            let col = (e.span.start as usize).min(code.len());
-            let near: String = code[code.floor_char_boundary(col.saturating_sub(40))..code.floor_char_boundary((col + 40).min(code.len()))].replace(['\n', '\r'], " ");
-            eprintln!("[priti12] FAIL {} bytes: {e} near `{near}`", code.len());
-        }
-    }
+fn init_storage(vm: &mut Vm, backend: Rc<RefCell<StorageBackend>>, origin: Rc<RefCell<String>>) {
+    let local = create_storage_object(vm, backend.clone(), false, origin.clone());
+    let session = create_storage_object(vm, backend, true, origin);
+    let g = vm.global;
+    vm.define(g, "localStorage".into(), local);
+    vm.define(g, "sessionStorage".into(), session);
 }

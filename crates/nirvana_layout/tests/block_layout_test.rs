@@ -106,3 +106,22 @@ fn test_block_overconstrained_ltr_resolution() {
     let available = body.dimensions.content.width();
     assert_eq!(div.dimensions.margin.right, available - 300.0 - 50.0);
 }
+
+#[test]
+fn whitespace_around_blocks_inside_an_inline_makes_no_line_boxes() {
+    // GitHub's <react-partial> holds only whitespace, a JSON <script> and an empty <div>:
+    // Chrome gives it zero height (CSS 2.1 §16.6.1 removes the collapsible spaces).
+    let html = "<div><x-partial>\n  \n  <script type=\"application/json\">{}</script>\n  <div></div>\n</x-partial><p style=\"margin:0\">after</p></div>";
+    let dom = parse_html(html);
+    let style_tree = compute_styles(&dom, &[]);
+    let mut layout_root = build_layout_tree(&dom, &style_tree).unwrap();
+    let viewport = Dimensions { content: Rect::new(0.0, 0.0, 800.0, 600.0), ..Default::default() };
+    layout_root.layout(&viewport, &style_tree);
+
+    let body = &layout_root.children[0];
+    let wrapper = &body.children[0];
+    let partial = &wrapper.children[0];
+    assert_eq!(partial.dimensions.content.height(), 0.0);
+    let after = &wrapper.children[1];
+    assert_eq!(after.dimensions.content.y(), partial.dimensions.content.y());
+}

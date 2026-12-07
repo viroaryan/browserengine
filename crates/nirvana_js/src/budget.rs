@@ -7,10 +7,10 @@
 //! * a total loop-iteration allowance, and
 //! * a maximum number of script executions.
 //!
-//! The wall-clock part cannot preempt a running script (Boa has no interrupt hook in
-//! this version), so the remaining time is translated into a per-script loop-iteration
-//! limit before every execution: a `while (true)` script hits Boa's `RuntimeLimitError`
-//! long before the deadline, while normal scripts finish untouched. When the budget is
+//! Before every execution the remaining allowance is armed in priti12 as a tick budget
+//! (ticks are counted at calls and loop back-edges) together with the wall-clock
+//! deadline: a `while (true)` script ends with `RangeError: script terminated` long
+//! before the page deadline, while normal scripts finish untouched. When the budget is
 //! spent, further scripts are skipped instead of run, and the already applied DOM
 //! mutations survive — the page renders partially rather than being lost.
 
@@ -46,7 +46,7 @@ impl std::fmt::Display for BudgetAbort {
 
 /// Loop iterations granted per millisecond of remaining wall-clock time.
 ///
-/// A Boa loop iteration costs well under a microsecond for typical page scripts, so this
+/// A loop iteration costs well under a microsecond for typical page scripts, so this
 /// ratio leaves normal code unlimited in practice while stopping a runaway loop within a
 /// small multiple of the remaining deadline.
 const ITERATIONS_PER_MILLI: u64 = 1_500;
@@ -158,8 +158,8 @@ impl ScriptBudget {
 
     /// Records that a script consumed its whole slice or overran the deadline.
     ///
-    /// `aborted_by_runtime` is true when Boa reported a runtime limit error, i.e. the
-    /// script looped past the granted iterations.
+    /// `aborted_by_runtime` is true when the engine stopped the script for running past
+    /// its granted ticks or the deadline.
     pub fn finish_script(&mut self, aborted_by_runtime: bool) {
         if aborted_by_runtime {
             self.iterations_left = 0;

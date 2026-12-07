@@ -1,26 +1,27 @@
+//! `setTimeout` / `setInterval` queue for one realm. The host advances it with
+//! [`crate::JsRuntime::step_timers`].
+
 use std::cell::RefCell;
 use std::rc::Rc;
-use boa_engine::{
-    js_string,
-    native_function::NativeFunction,
-    Context, JsArgs, JsObject, JsResult, JsValue,
-};
-use boa_gc::{Finalize, Trace};
 
-#[derive(Clone, Trace, Finalize)]
+use priti12::{ObjRef, Value, Vm};
+
+use crate::host::{arg, arg_num, global_set, host_fn};
+
+#[derive(Clone)]
 pub struct Timer {
     pub id: u32,
-    pub callback: JsObject,
+    pub callback: ObjRef,
+    /// Extra arguments passed to the callback (`setTimeout(fn, ms, a, b)`).
+    pub args: Vec<Value>,
     pub delay_ms: u64,
     pub remaining_ms: u64,
     pub is_interval: bool,
 }
 
-#[derive(Default, Clone, Trace, Finalize)]
+#[derive(Default, Clone)]
 pub struct TimerQueue {
-    #[unsafe_ignore_trace]
     pub next_id: Rc<RefCell<u32>>,
-    #[unsafe_ignore_trace]
     pub timers: Rc<RefCell<Vec<Timer>>>,
 }
 
@@ -32,86 +33,62 @@ impl TimerQueue {
         }
     }
 
-    pub fn add_timer(&self, callback: JsObject, delay_ms: u64, is_interval: bool) -> u32 {
+    pub fn add_timer(&self, callback: ObjRef, args: Vec<Value>, delay_ms: u64, is_interval: bool) -> u32 {
         let mut id_guard = self.next_id.borrow_mut();
         let id = *id_guard;
         *id_guard += 1;
-
         self.timers.borrow_mut().push(Timer {
             id,
             callback,
+            args,
             delay_ms,
             remaining_ms: delay_ms,
             is_interval,
         });
-
         id
     }
 
     pub fn remove_timer(&self, id: u32) {
-        let mut timers = self.timers.borrow_mut();
-        timers.retain(|t| t.id != id);
+        self.timers.borrow_mut().retain(|t| t.id != id);
     }
 
     pub fn clear(&self) {
         self.timers.borrow_mut().clear();
     }
+
+    /// Every callback and argument object, for the GC root set.
+    pub fn roots(&self, out: &mut Vec<ObjRef>) {
+        for t in self.timers.borrow().iter() {
+            out.push(t.callback);
+            out.extend(t.args.iter().filter_map(Value::as_object));
+        }
+    }
 }
 
-pub fn init_timers(context: &mut Context, queue: TimerQueue) -> JsResult<()> {
-    let q_timeout = queue.clone();
-    let set_timeout = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, queue, ctx| {
-            let callback_val = args.get_or_undefined(0);
-            let Some(cb_obj) = callback_val.as_object() else {
-                return Ok(JsValue::new(0));
-            };
-            let delay = args.get_or_undefined(1).to_number(ctx).unwrap_or(0.0).max(0.0) as u64;
-            let id = queue.add_timer(cb_obj.clone(), delay, false);
-            Ok(JsValue::new(id))
-        },
-        q_timeout,
-    );
-
-    let q_clear = queue.clone();
-    let clear_timeout = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, queue, ctx| {
-            let id = args.get_or_undefined(0).to_number(ctx).unwrap_or(0.0) as u32;
-            queue.remove_timer(id);
-            Ok(JsValue::undefined())
-        },
-        q_clear,
-    );
-
-    let q_interval = queue.clone();
-    let set_interval = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, queue, ctx| {
-            let callback_val = args.get_or_undefined(0);
-            let Some(cb_obj) = callback_val.as_object() else {
-                return Ok(JsValue::new(0));
-            };
-            let delay = args.get_or_undefined(1).to_number(ctx).unwrap_or(0.0).max(0.0) as u64;
-            let id = queue.add_timer(cb_obj.clone(), delay, true);
-            Ok(JsValue::new(id))
-        },
-        q_interval,
-    );
-
-    let q_clear_int = queue;
-    let clear_interval = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, queue, ctx| {
-            let id = args.get_or_undefined(0).to_number(ctx).unwrap_or(0.0) as u32;
-            queue.remove_timer(id);
-            Ok(JsValue::undefined())
-        },
-        q_clear_int,
-    );
-
-    let global = context.global_object();
-    global.set(js_string!("setTimeout"), set_timeout.to_js_function(context.realm()), false, context)?;
-    global.set(js_string!("clearTimeout"), clear_timeout.to_js_function(context.realm()), false, context)?;
-    global.set(js_string!("setInterval"), set_interval.to_js_function(context.realm()), false, context)?;
-    global.set(js_string!("clearInterval"), clear_interval.to_js_function(context.realm()), false, context)?;
-
-    Ok(())
+pub fn init_timers(vm: &mut Vm, queue: TimerQueue) {
+    for (name, is_interval) in [("setTimeout", false), ("setInterval", true)] {
+        let q = queue.clone();
+        let f = host_fn(vm, name, 2, move |vm, _this, args, _| {
+            let Value::Object(cb) = arg(args, 0) else { return Ok(Value::Number(0.0)) };
+            if !vm.is_callable(&Value::Object(cb)) {
+                return Ok(Value::Number(0.0));
+            }
+            let delay = arg_num(vm, args, 1, 0.0);
+            let delay = if delay.is_finite() { delay.max(0.0) as u64 } else { 0 };
+            let extra = args.get(2..).map(<[Value]>::to_vec).unwrap_or_default();
+            Ok(Value::Number(q.add_timer(cb, extra, delay, is_interval) as f64))
+        });
+        global_set(vm, name, Value::Object(f));
+    }
+    for name in ["clearTimeout", "clearInterval"] {
+        let q = queue.clone();
+        let f = host_fn(vm, name, 1, move |vm, _this, args, _| {
+            let id = arg_num(vm, args, 0, 0.0);
+            if id.is_finite() && id > 0.0 {
+                q.remove_timer(id as u32);
+            }
+            Ok(Value::Undefined)
+        });
+        global_set(vm, name, Value::Object(f));
+    }
 }

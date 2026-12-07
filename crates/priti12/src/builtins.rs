@@ -369,6 +369,9 @@ fn object_from_entries(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<Ob
 }
 
 fn has_own(vm: &mut Vm, o: ObjRef, key: &Value) -> Result<bool, Value> {
+    if let Value::Symbol(sym) = key {
+        return Ok(vm.heap.get(o).get_sym(*sym).is_some());
+    }
     let key = vm.to_property_key(key)?;
     Ok(vm.get_own_property(o, &key).is_some())
 }
@@ -397,6 +400,9 @@ fn object_is_prototype_of(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<
 
 fn object_prop_is_enumerable(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object(&this)?;
+    if let Value::Symbol(sym) = arg(args, 0) {
+        return Ok(Value::Bool(vm.heap.get(o).get_sym(sym).is_some_and(|p| p.enumerable)));
+    }
     let key = vm.to_property_key(&arg(args, 0))?;
     Ok(Value::Bool(vm.get_own_property(o, &key).is_some_and(|p| p.enumerable)))
 }
@@ -625,6 +631,78 @@ fn elem(vm: &mut Vm, o: ObjRef, i: usize) -> Result<Option<Value>, Value> {
     if vm.has_property(o, &k)? { Ok(Some(vm.get(&Value::Object(o), &k)?)) } else { Ok(None) }
 }
 
+fn is_real_array(vm: &Vm, this: &Value) -> bool {
+    matches!(this, Value::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)))
+}
+
+/// Runs an array mutator on an array-like object (`{length, 0: ..}`, `arguments`, jQuery
+/// collections): copies its elements into a real array, applies `f`, and writes the
+/// elements and `length` back, as the generic algorithms in the spec do.
+fn generic_mutator(vm: &mut Vm, this: &Value, args: &[Value], f: fn(&mut Vm, Value, &[Value], Option<ObjRef>) -> R) -> R {
+    let o = vm.to_object(this)?;
+    let old_len = length_of(vm, o)?;
+    if old_len > 10_000_000 {
+        return Err(vm.range_error("Invalid array length"));
+    }
+    let mut items = Vec::with_capacity(old_len);
+    for i in 0..old_len {
+        items.push(elem(vm, o, i)?.unwrap_or(Value::Empty));
+    }
+    let tmp = vm.new_array(items);
+    let result = f(vm, tmp.clone(), args, None)?;
+    let Value::Object(t) = tmp else { unreachable!("new_array returns an object") };
+    let new_items = match &vm.heap.get(t).kind {
+        ObjectKind::Array(el) => el.clone(),
+        _ => Vec::new(),
+    };
+    let target = Value::Object(o);
+    for (i, v) in new_items.iter().enumerate() {
+        let key: Rc<str> = Rc::from(i.to_string());
+        if matches!(v, Value::Empty) {
+            vm.delete_property(o, &key);
+        } else {
+            vm.set(&target, key, v.clone(), true)?;
+        }
+    }
+    for i in new_items.len()..old_len {
+        vm.delete_property(o, &i.to_string());
+    }
+    vm.set(&target, Rc::from("length"), Value::Number(new_items.len() as f64), true)?;
+    Ok(if result.as_object() == Some(t) { target } else { result })
+}
+
+/// `Array.prototype.push` on an array-like, per spec: O(arguments), no copy.
+fn generic_push(vm: &mut Vm, this: &Value, args: &[Value]) -> R {
+    let o = vm.to_object(this)?;
+    let len = length_of(vm, o)?;
+    if len + args.len() > 9_007_199_254_740_991 {
+        return Err(vm.type_error("Pushing too many elements onto an array-like"));
+    }
+    let target = Value::Object(o);
+    for (i, v) in args.iter().enumerate() {
+        vm.set(&target, Rc::from((len + i).to_string()), v.clone(), true)?;
+    }
+    let n = Value::Number((len + args.len()) as f64);
+    vm.set(&target, Rc::from("length"), n.clone(), true)?;
+    Ok(n)
+}
+
+/// `Array.prototype.pop` on an array-like, per spec.
+fn generic_pop(vm: &mut Vm, this: &Value) -> R {
+    let o = vm.to_object(this)?;
+    let len = length_of(vm, o)?;
+    let target = Value::Object(o);
+    if len == 0 {
+        vm.set(&target, Rc::from("length"), Value::Number(0.0), true)?;
+        return Ok(Value::Undefined);
+    }
+    let key = (len - 1).to_string();
+    let v = vm.get(&target, &key)?;
+    vm.delete_property(o, &key);
+    vm.set(&target, Rc::from("length"), Value::Number((len - 1) as f64), true)?;
+    Ok(v)
+}
+
 fn array_mut(vm: &mut Vm, this: &Value) -> Result<ObjRef, Value> {
     match this {
         Value::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)) => Ok(*o),
@@ -703,6 +781,9 @@ fn array_from(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) ->
 }
 
 fn array_push(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    if !is_real_array(vm, &this) {
+        return generic_push(vm, &this, args);
+    }
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
     el.extend_from_slice(args);
@@ -710,12 +791,18 @@ fn array_push(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> 
 }
 
 fn array_pop(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    if !is_real_array(vm, &this) {
+        return generic_pop(vm, &this);
+    }
     let o = array_mut(vm, &this)?;
     let v = elements(vm, o).pop().unwrap_or(Value::Undefined);
     Ok(if matches!(v, Value::Empty) { Value::Undefined } else { v })
 }
 
 fn array_shift(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    if !is_real_array(vm, &this) {
+        return generic_mutator(vm, &this, _args, array_shift);
+    }
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
     if el.is_empty() {
@@ -726,6 +813,9 @@ fn array_shift(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -
 }
 
 fn array_unshift(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    if !is_real_array(vm, &this) {
+        return generic_mutator(vm, &this, args, array_unshift);
+    }
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
     el.splice(0..0, args.iter().cloned());
@@ -962,6 +1052,9 @@ fn array_slice(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) ->
 }
 
 fn array_splice(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    if !is_real_array(vm, &this) {
+        return generic_mutator(vm, &this, args, array_splice);
+    }
     let o = array_mut(vm, &this)?;
     let n = elements(vm, o).len();
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
@@ -995,6 +1088,9 @@ fn array_concat(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
 }
 
 fn array_reverse(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    if !is_real_array(vm, &this) {
+        return generic_mutator(vm, &this, _args, array_reverse);
+    }
     let o = array_mut(vm, &this)?;
     elements(vm, o).reverse();
     Ok(this)
@@ -1049,6 +1145,9 @@ fn merge_sort(vm: &mut Vm, v: Vec<Value>, cmp: &Value) -> Result<Vec<Value>, Val
 }
 
 fn array_sort(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    if !is_real_array(vm, &this) {
+        return generic_mutator(vm, &this, args, array_sort);
+    }
     let cmp = arg(args, 0);
     if !cmp.is_undefined() && !vm.is_callable(&cmp) {
         return Err(vm.type_error("The comparison function must be either a function or undefined"));
@@ -1064,6 +1163,9 @@ fn array_sort(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> 
 }
 
 fn array_fill(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    if !is_real_array(vm, &this) {
+        return generic_mutator(vm, &this, args, array_fill);
+    }
     let o = array_mut(vm, &this)?;
     let n = elements(vm, o).len();
     let start = rel_index(vm, &arg(args, 1), n, 0)?;
@@ -2448,6 +2550,8 @@ fn install_number(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "toString", 1, number_to_string_m);
     method(vm, p, "toLocaleString", 0, number_to_string_m);
     method(vm, p, "toFixed", 1, number_to_fixed);
+    method(vm, p, "toExponential", 1, number_to_exponential);
+    method(vm, p, "toPrecision", 1, number_to_precision);
     method(vm, p, "valueOf", 0, number_value_of);
 }
 
@@ -2610,6 +2714,60 @@ fn number_to_fixed(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>
     Ok(Value::String(Rc::from(format!("{:.*}", d as usize, x))))
 }
 
+/// Rust's `{:e}` output (`1.5e3`, `2e-7`) in JavaScript's form (`1.5e+3`, `2e-7`).
+fn js_exponent(s: String) -> String {
+    match s.split_once('e') {
+        Some((m, e)) if !e.starts_with('-') => format!("{m}e+{e}"),
+        _ => s,
+    }
+}
+
+fn number_to_exponential(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let x = this_number(vm, &this)?;
+    let fd = arg(args, 0);
+    let digits = if fd.is_undefined() { None } else { Some(to_integer_or_infinity(vm.to_number(&fd)?)) };
+    if !x.is_finite() {
+        return Ok(Value::String(Rc::from(number_to_string(x))));
+    }
+    if let Some(d) = digits
+        && !(0.0..=100.0).contains(&d)
+    {
+        return Err(vm.range_error("toExponential() argument must be between 0 and 100"));
+    }
+    let x = if x == 0.0 { 0.0 } else { x };
+    let s = match digits {
+        Some(d) => format!("{:.*e}", d as usize, x),
+        None => format!("{x:e}"),
+    };
+    Ok(Value::String(Rc::from(js_exponent(s))))
+}
+
+fn number_to_precision(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    let x = this_number(vm, &this)?;
+    let pv = arg(args, 0);
+    if pv.is_undefined() {
+        return Ok(Value::String(Rc::from(number_to_string(x))));
+    }
+    let p = to_integer_or_infinity(vm.to_number(&pv)?);
+    if !x.is_finite() {
+        return Ok(Value::String(Rc::from(number_to_string(x))));
+    }
+    if !(1.0..=100.0).contains(&p) {
+        return Err(vm.range_error("toPrecision() argument must be between 1 and 100"));
+    }
+    let p = p as usize;
+    let x = if x == 0.0 { 0.0 } else { x };
+    // Exponent of the value once rounded to `p` significant digits.
+    let sci = format!("{:.*e}", p - 1, x);
+    let e: i32 = sci.split_once('e').and_then(|(_, e)| e.parse().ok()).unwrap_or(0);
+    let out = if e < -6 || e >= p as i32 {
+        js_exponent(sci)
+    } else {
+        format!("{:.*}", (p as i32 - 1 - e).max(0) as usize, x)
+    };
+    Ok(Value::String(Rc::from(out)))
+}
+
 fn number_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
     Ok(Value::Number(this_number(vm, &this)?))
 }
@@ -2675,6 +2833,26 @@ fn install_errors(vm: &mut Vm, realm: crate::vm::Realm) {
         }
     }
     method(vm, realm.error_proto, "toString", 0, error_to_string);
+    // `stack` is formatted on first read from the frames captured at creation or throw.
+    let get = make_native(vm, "get stack", 0, error_stack_get, false);
+    let set = make_native(vm, "set stack", 1, error_stack_set, false);
+    vm.heap.insert_prop(
+        realm.error_proto,
+        Rc::from("stack"),
+        Property { slot: Slot::Accessor { get: Some(get), set: Some(set) }, enumerable: false, writable: true, configurable: true },
+    );
+}
+
+fn error_stack_get(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+    let Value::Object(o) = this else { return Ok(Value::Undefined) };
+    Ok(vm.materialize_stack(o).unwrap_or(Value::Undefined))
+}
+
+fn error_stack_set(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+    if let Value::Object(o) = this {
+        vm.define_hidden(o, "stack", arg(args, 0));
+    }
+    Ok(Value::Undefined)
 }
 
 fn construct_error(vm: &mut Vm, args: &[Value], nt: Option<ObjRef>, default: ObjRef) -> R {
@@ -2691,6 +2869,7 @@ fn construct_error(vm: &mut Vm, args: &[Value], nt: Option<ObjRef>, default: Obj
         let cause = vm.get(&Value::Object(opts), "cause")?;
         vm.define_hidden(o, "cause", cause);
     }
+    vm.attach_stack(o);
     Ok(Value::Object(o))
 }
 

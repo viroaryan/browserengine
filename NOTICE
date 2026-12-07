@@ -11,7 +11,6 @@ time of writing.
 
   Library            Used for                              License
   -----------------  ------------------------------------  ---------------------------
-  boa_engine         JavaScript interpreter                Unlicense OR MIT
   tiny-skia          anti-aliased rasterizing              BSD-3-Clause
   taffy              CSS Grid layout                       MIT
   fontdue            glyph rasterizing, font metrics       MIT OR Apache-2.0 OR Zlib

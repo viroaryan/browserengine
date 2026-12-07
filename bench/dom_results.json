@@ -1,0 +1,37 @@
+[
+ {
+  "name": "realm_startup",
+  "boa": 46.32,
+  "priti12": 23.05
+ },
+ {
+  "name": "create_append_2000",
+  "boa": 113.61,
+  "priti12": 39.58
+ },
+ {
+  "name": "query_selector_all_x200",
+  "boa": 37.29,
+  "priti12": 11.09
+ },
+ {
+  "name": "attributes_and_classlist",
+  "boa": 12.89,
+  "priti12": 8.67
+ },
+ {
+  "name": "inner_html_rebuild",
+  "boa": 28.42,
+  "priti12": 17.75
+ },
+ {
+  "name": "events_dispatch_2000",
+  "boa": 66.33,
+  "priti12": 24.46
+ },
+ {
+  "name": "style_writes_3000",
+  "boa": 19.34,
+  "priti12": 13.72
+ }
+]

@@ -113,8 +113,11 @@ graph TD
 - Intermediate `DisplayList` representation: decouples layout from rasterization, enabling fast viewport scrolling without re-layout.
 - Software decoding for PNG and JPEG images with safety guards (`MAX_IMAGE_DIMENSION = 8192px`).
 
-### 2.9. `nirvana_js` (Boa ECMAScript Engine & Bindings)
-- Integrates the pure-Rust `boa_engine`.
+### 2.9. `nirvana_js` (DOM & Web API bindings on `priti12`)
+- Runs every page script on `priti12`, the engine's own JavaScript engine (parser, bytecode
+  VM, inline caches, mark-sweep GC, ES modules). No third-party JS engine is linked.
+- Host objects (nodes, `document`, `location`, storage, `fetch`/XHR) are native priti12
+  host functions; their wrappers are GC roots for as long as the document lives.
 - Exposes standard DOM interfaces: `document.getElementById`, `document.querySelector`, `textContent`, `setAttribute`, `getAttribute`.
 - Supports cooperative timer event loop: `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`.
 - Origin-isolated Web Storage: `window.localStorage` and `window.sessionStorage`.

@@ -1,5 +1,4 @@
-//! Dual-engine parity tests verifying that BoaEngine and Priti12Engine behave
-//! identically behind the `nirvana_js::engine::JsEngine` seam.
+//! Tests for the `nirvana_js::engine::JsEngine` seam, which priti12 implements.
 
 use std::time::Duration;
 
@@ -94,11 +93,7 @@ fn run_parity_suite(engine: &mut dyn JsEngine) {
 }
 
 #[test]
-fn boa_and_priti12_pass_identical_engine_seam_suite() {
-    let mut boa = create_engine(EngineKind::Boa);
-    assert_eq!(boa.kind(), EngineKind::Boa);
-    run_parity_suite(&mut *boa);
-
+fn priti12_passes_engine_seam_suite() {
     let mut priti = create_engine(EngineKind::Priti12);
     assert_eq!(priti.kind(), EngineKind::Priti12);
     run_parity_suite(&mut *priti);

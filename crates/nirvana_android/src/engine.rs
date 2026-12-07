@@ -1158,6 +1158,7 @@ impl NirvanaEngine {
                 }
                 script_bytes += code.len();
                 set_current_script(&mut js, index);
+                js.set_script_name(s.src.as_deref());
                 if let Err(err) = js.eval_budgeted(&code, &mut script_budget) {
                     let origin = s.src.as_deref().unwrap_or("inline script");
                     js.report_error(&format!("{origin}: {err}"));
@@ -2765,6 +2766,7 @@ impl NirvanaEngine {
                     ScriptKind::Classic => {
                         if s.src.is_some() {
                             if let Some((u, code)) = fetched_code.remove(&i) {
+                                js.set_script_name(Some(&u));
                                 if let Err(err) = js.eval_budgeted(&code, &mut wave_budget) {
                                     js.report_error(&format!("{u}: {err}"));
                                 }

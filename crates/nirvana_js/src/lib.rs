@@ -1,4 +1,4 @@
-//! JavaScript realm sandbox for Nirvana.
+//! JavaScript realm sandbox for Nirvana, running on priti12 (Nirvana's own engine).
 //!
 //! One realm per document (see [`runtime::JsRuntime`]), origin-keyed and quota-limited
 //! Web Storage, modular DOM/Web API bindings, and a cooperative per-frame script budget.
@@ -10,6 +10,7 @@ pub mod dom;
 pub mod dom_binding;
 pub mod engine;
 pub mod events;
+pub(crate) mod host;
 pub mod module_loader;
 pub mod net;
 pub mod runtime;

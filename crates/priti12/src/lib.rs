@@ -28,4 +28,5 @@ pub use parser::{ParseError, Parser, parse_module, parse_script};
 pub use span::Span;
 pub use token::{Token, TokenKind};
 pub use value::Value;
-pub use vm::Vm;
+pub use heap::ObjRef;
+pub use vm::{ModuleHost, RootProvider, Vm};

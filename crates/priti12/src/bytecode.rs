@@ -289,4 +289,40 @@ pub struct FunctionCode {
     pub global_ic: Vec<Cell<u64>>,
     /// Inline caches for property instructions, indexed by instruction offset `ip`.
     pub prop_ic: Vec<Cell<PropIc>>,
+    /// Source text of each call's callee (`obj.method`), by instruction offset, for
+    /// "x is not a function" messages. Sorted by offset.
+    pub call_names: Rc<[(u32, Rc<str>)]>,
+}
+
+impl FunctionCode {
+    /// A copy of this code and every nested function with empty inline caches, so one
+    /// compilation can be run in another realm (caches hold heap-specific shape ids).
+    pub fn fresh_copy(&self) -> Rc<FunctionCode> {
+        Rc::new(FunctionCode {
+            name: self.name.clone(),
+            code: self.code.clone(),
+            consts: self.consts.clone(),
+            functions: self.functions.iter().map(|f| f.fresh_copy()).collect(),
+            length: self.length,
+            nlocals: self.nlocals,
+            strict: self.strict,
+            is_arrow: self.is_arrow,
+            is_constructor: self.is_constructor,
+            is_class_constructor: self.is_class_constructor,
+            is_derived_constructor: self.is_derived_constructor,
+            is_generator: self.is_generator,
+            is_async: self.is_async,
+            module_url: self.module_url.clone(),
+            lines: self.lines.clone(),
+            global_ic: (0..self.global_ic.len()).map(|_| Cell::new(0)).collect(),
+            prop_ic: (0..self.prop_ic.len()).map(|_| Cell::new(PropIc::default())).collect(),
+            call_names: self.call_names.clone(),
+        })
+    }
+
+    /// The callee text of the call instruction at `ip`, if it was a plain name or member.
+    pub fn call_name(&self, ip: usize) -> Option<&str> {
+        let i = self.call_names.binary_search_by_key(&(ip as u32), |e| e.0).ok()?;
+        Some(&self.call_names[i].1)
+    }
 }

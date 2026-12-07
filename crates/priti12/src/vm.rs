@@ -13,6 +13,8 @@ use crate::heap::*;
 use crate::numconv::*;
 use crate::value::*;
 
+/// Built-ins written in JavaScript, run once per realm after the native ones.
+const PRELUDE: &str = include_str!("prelude.js");
 const MAX_FRAMES: usize = 10_000;
 
 /// A top-level `let`/`const`/`class` binding, shared by every script in the realm.
@@ -217,6 +219,30 @@ pub struct Vm {
     module_cache: HashMap<Rc<str>, ObjRef>,
     /// `import.meta` objects keyed by normalized module URL.
     module_meta_cache: HashMap<Rc<str>, ObjRef>,
+    /// Extra GC roots owned by the embedder (listener tables, timer queues, DOM wrapper
+    /// caches). Called at the start of every collection.
+    pub root_provider: Option<RootProvider>,
+    /// Embedder hook that resolves and fetches ES modules not registered up front.
+    pub module_host: Option<Rc<dyn ModuleHost>>,
+    /// URL of the classic script the next `eval` runs. Its functions keep it: it labels
+    /// their `error.stack` frames and is the referrer of their `import()` calls.
+    pub script_name: Option<Rc<str>>,
+    /// The `stack` of the last error that escaped `eval`, if it had one.
+    pub last_error_stack: Option<String>,
+    /// Call frames captured when an Error was created or thrown, formatted into its
+    /// `stack` string only when a script reads it (capturing is cheap, formatting is not).
+    error_traces: HashMap<ObjRef, Box<[(Rc<FunctionCode>, u32)]>>,
+}
+
+/// Pushes every object the embedder holds into the given list, so the collector keeps it.
+pub type RootProvider = Rc<dyn Fn(&mut Vec<ObjRef>)>;
+
+/// Resolves and loads ES module sources for an embedder (a browser fetches them).
+pub trait ModuleHost {
+    /// Turns `specifier`, imported from `referrer`, into a canonical URL.
+    fn resolve(&self, referrer: Option<&str>, specifier: &str) -> Option<String>;
+    /// Returns the source text of the module at `url`.
+    fn fetch(&self, url: &str) -> Result<String, String>;
 }
 
 impl Default for Vm {
@@ -346,16 +372,41 @@ impl Vm {
             module_sources: HashMap::new(),
             module_cache: HashMap::new(),
             module_meta_cache: HashMap::new(),
+            root_provider: None,
+            module_host: None,
+            script_name: None,
+            last_error_stack: None,
+            error_traces: HashMap::new(),
         };
         crate::builtins::install(&mut vm);
+        if let Err(e) = vm.run_prelude() {
+            debug_assert!(false, "priti12 prelude failed: {e}");
+            eprintln!("priti12: prelude failed: {e}");
+        }
         vm
     }
 
     /// Parses, compiles and runs a classic script. Returns its completion value, or the
     /// uncaught exception rendered as `Name: message`.
+    /// Runs the JavaScript part of the standard library. It is parsed and compiled once
+    /// per thread; each realm runs its own copy.
+    fn run_prelude(&mut self) -> Result<(), String> {
+        thread_local! {
+            static COMPILED: Result<Rc<FunctionCode>, String> = crate::parser::parse_script(PRELUDE)
+                .map_err(|e| e.to_string())
+                .and_then(|p| crate::compiler::compile_script(&p).map_err(|e| e.to_string()));
+        }
+        let code = COMPILED.with(|c| c.as_ref().map(|c| c.fresh_copy()).map_err(Clone::clone))?;
+        let global = Value::Object(self.global);
+        self.push_frame(code, None, global, Vec::new(), None, None, None, None, None, true).map_err(|e| self.describe_error(&e))?;
+        let r = self.run().map(|_| ()).map_err(|e| self.describe_error(&e));
+        self.terminating = false;
+        r
+    }
+
     pub fn eval(&mut self, src: &str) -> Result<Value, String> {
         let program = crate::parser::parse_script(src).map_err(|e| e.to_string())?;
-        let code = crate::compiler::compile_script(&program).map_err(|e| format!("SyntaxError: {e}"))?;
+        let code = crate::compiler::compile_script_from(&program, self.script_name.as_deref()).map_err(|e| format!("SyntaxError: {e}"))?;
         self.terminating = false;
         let global = Value::Object(self.global);
         self.push_frame(code, None, global, Vec::new(), None, None, None, None, None, true).map_err(|e| self.describe_error(&e))?;
@@ -363,15 +414,24 @@ impl Vm {
             Ok(v) => {
                 if let Err(e) = self.run_jobs() {
                     self.terminating = false;
+                    self.last_error_stack = self.error_stack(&e);
                     return Err(self.describe_error(&e));
                 }
                 if self.native_depth == 0 && self.heap.should_gc() {
-                    self.collect_garbage();
+                    // The result is only on the Rust stack here; keep it alive.
+                    if let Value::Object(o) = v {
+                        self.host_roots.push(o);
+                        self.collect_garbage();
+                        self.host_roots.pop();
+                    } else {
+                        self.collect_garbage();
+                    }
                 }
                 Ok(v)
             }
             Err(e) => {
                 self.terminating = false;
+                self.last_error_stack = self.error_stack(&e);
                 Err(self.describe_error(&e))
             }
         }
@@ -404,10 +464,11 @@ impl Vm {
         let key = resolve_module_specifier(None, specifier);
         self.module_sources.insert(Rc::clone(&key), Rc::from(src));
         self.terminating = false;
-        match self.load_module(None, &key) {
+        match self.load_resolved_module(Rc::clone(&key), &key) {
             Ok(ns) => {
                 if let Err(e) = self.run_jobs() {
                     self.terminating = false;
+                    self.last_error_stack = self.error_stack(&e);
                     return Err(self.describe_error(&e));
                 }
                 if self.native_depth == 0 && self.heap.should_gc() {
@@ -424,12 +485,28 @@ impl Vm {
 
     /// Loads (or returns cached) ES module namespace object for `specifier` relative to `referrer`.
     pub fn load_module(&mut self, referrer: Option<&str>, specifier: &str) -> Result<ObjRef, Value> {
-        let resolved = resolve_module_specifier(referrer, specifier);
+        let resolved = match self.module_host.as_ref().and_then(|h| h.resolve(referrer, specifier)) {
+            Some(url) => Rc::from(url.as_str()),
+            None => resolve_module_specifier(referrer, specifier),
+        };
+        self.load_resolved_module(resolved, specifier)
+    }
+
+    /// Loads (or returns cached) the module whose canonical URL is `resolved`.
+    fn load_resolved_module(&mut self, resolved: Rc<str>, specifier: &str) -> Result<ObjRef, Value> {
+        let host = self.module_host.clone();
         if let Some(&ns) = self.module_cache.get(&resolved) {
             return Ok(ns);
         }
-        let Some(src) = self.module_sources.get(&resolved).cloned() else {
-            return Err(self.type_error(&format!("Cannot find module '{specifier}' (resolved '{resolved}')")));
+        let src = match self.module_sources.get(&resolved).cloned() {
+            Some(src) => src,
+            None => match host {
+                Some(h) => match h.fetch(&resolved) {
+                    Ok(text) => Rc::from(text.as_str()),
+                    Err(e) => return Err(self.type_error(&format!("Failed to load module '{resolved}': {e}"))),
+                },
+                None => return Err(self.type_error(&format!("Cannot find module '{specifier}' (resolved '{resolved}')"))),
+            },
         };
         let program = match crate::parser::parse_module(&src) {
             Ok(p) => p,
@@ -480,6 +557,51 @@ impl Vm {
 
     // -----------------------------------------------------------------------
     // Errors
+
+    /// The current call stack in V8's `error.stack` frame format, innermost first, at
+    /// most 10 frames: `    at name (url:line)`.
+    pub fn stack_trace(&self) -> String {
+        let frames: Vec<(Rc<FunctionCode>, u32)> = self.capture_frames();
+        format_frames(&frames)
+    }
+
+    fn capture_frames(&self) -> Vec<(Rc<FunctionCode>, u32)> {
+        self.frames.iter().rev().take(10).map(|f| (f.code.clone(), f.ip as u32)).collect()
+    }
+
+    /// Records the current frames for an Error object's `stack`, unless it already has one.
+    pub fn attach_stack(&mut self, o: ObjRef) {
+        if !matches!(self.heap.get(o).kind, ObjectKind::Error)
+            || self.error_traces.contains_key(&o)
+            || self.heap.get_prop(o, "stack").is_some()
+        {
+            return;
+        }
+        let frames = self.capture_frames().into_boxed_slice();
+        self.error_traces.insert(o, frames);
+    }
+
+    /// Formats (once) the captured stack of an Error object: `Name: message` plus its
+    /// frames. The result is stored on the object as an own `stack` data property.
+    pub(crate) fn materialize_stack(&mut self, o: ObjRef) -> Option<Value> {
+        let frames = self.error_traces.remove(&o)?;
+        let header = self.describe_error(&Value::Object(o));
+        let v = Value::String(Rc::from(header + &format_frames(&frames)));
+        self.heap.insert_prop(o, Rc::from("stack"), Property::hidden(v.clone()));
+        Some(v)
+    }
+
+    /// The `stack` string of an error value, if it is an object that has one.
+    pub fn error_stack(&mut self, e: &Value) -> Option<String> {
+        let Value::Object(o) = e else { return None };
+        if let Some(Value::String(s)) = self.materialize_stack(*o) {
+            return Some(s.to_string());
+        }
+        match &self.heap.get_prop(*o, "stack")?.slot {
+            Slot::Data(Value::String(s)) => Some(s.to_string()),
+            _ => None,
+        }
+    }
 
     pub fn make_error(&mut self, proto: ObjRef, msg: &str) -> Value {
         let o = self.heap.alloc(Object::new(Some(proto), ObjectKind::Error));
@@ -734,6 +856,30 @@ impl Vm {
         res
     }
 
+    /// Calls a function from the embedder's top level, outside any native frame. Unlike
+    /// [`Vm::call`] the collector may run during the call, so every object the embedder
+    /// keeps across it must be reachable from a host root or the [`Vm::root_provider`].
+    pub fn call_toplevel(&mut self, callee: &Value, this: Value, args: &[Value]) -> Result<Value, Value> {
+        if self.native_depth > 0 {
+            return self.call(callee, this, args);
+        }
+        let res = match self.prepare_call(callee.clone(), this, args.to_vec(), true) {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => self.run(),
+            Err(e) => Err(e),
+        };
+        self.terminating = false;
+        res
+    }
+
+    /// Runs a collection if enough has been allocated since the last one. Embedders call
+    /// this between top-level tasks (timers, events) where no unrooted handles are live.
+    pub fn gc_if_needed(&mut self) {
+        if self.native_depth == 0 && self.heap.should_gc() {
+            self.collect_garbage();
+        }
+    }
+
     /// Sets up `new callee(...args)`. Script constructors get a frame (returns None).
     fn prepare_construct(&mut self, callee: Value, args: Vec<Value>, new_target: ObjRef, stop: bool) -> Result<Option<Value>, Value> {
         let not_ctor = |vm: &mut Vm, v: &Value| {
@@ -844,6 +990,11 @@ impl Vm {
                     Err(e) => e,
                 },
             };
+            if !self.terminating
+                && let Value::Object(o) = err
+            {
+                self.attach_stack(o);
+            }
             // Unwind to the nearest handler, or out of this run.
             loop {
                 let Some(frame) = self.frames.last_mut() else {
@@ -1314,6 +1465,14 @@ impl Vm {
     }
 
     /// Drains all queued microtasks (Promise reactions, `async`/`await`, `queueMicrotask`).
+    /// Drains the job queue from the embedder's top level. A job that runs out of budget
+    /// ends the drain, and the VM is left ready for the next script.
+    pub fn run_jobs_toplevel(&mut self) -> Result<(), Value> {
+        let r = self.run_jobs();
+        self.terminating = false;
+        r
+    }
+
     pub fn run_jobs(&mut self) -> Result<(), Value> {
         while let Some(job) = self.jobs.pop_front() {
             self.ticks += 1;
@@ -1760,6 +1919,15 @@ impl Vm {
                     let this = pop!();
                     let callee = pop!();
                     self.frames[fi].ip = ip;
+                    if !self.is_callable(&callee) {
+                        let shown = self.display(&callee);
+                        let msg = match self.frames[fi].code.call_name(ip - 1) {
+                            Some(name) => format!("{name} is not a function (it is {shown})"),
+                            None => format!("{shown} is not a function"),
+                        };
+                        let e = self.type_error(&msg);
+                        tri!(Err(e));
+                    }
                     match tri!(self.prepare_call(callee, this, args, false)) {
                         Some(v) => self.stack.push(v),
                         None => return Ok(StepOutcome::SwitchFrame),
@@ -5116,6 +5284,13 @@ impl Vm {
         for &hr in &self.host_roots {
             mark_obj(hr, &mut obj_marks, &mut obj_work);
         }
+        if let Some(provider) = self.root_provider.clone() {
+            let mut extra = Vec::new();
+            provider(&mut extra);
+            for o in extra {
+                mark_obj(o, &mut obj_marks, &mut obj_work);
+            }
+        }
         for v in &self.stack {
             mark_val(v, &mut obj_marks, &mut obj_work);
         }
@@ -5385,7 +5560,8 @@ impl Vm {
             }
         }
 
-        // 3. Prune dead WeakMap / WeakSet entries.
+        // 3. Prune dead WeakMap / WeakSet entries and the stacks of dead errors.
+        self.error_traces.retain(|k, _| obj_marks.get(k.0 as usize).copied().unwrap_or(false));
         for wm in weak_maps {
             if let ObjectKind::WeakMap(map) = &mut self.heap.objects[wm.0 as usize].kind {
                 map.retain(|k, _| obj_marks.get(k.0 as usize).copied().unwrap_or(false));
@@ -5425,6 +5601,21 @@ impl Vm {
         // Invalidate any prototype-chain ICs that might reference a swept ObjRef.
         self.heap.proto_epoch = self.heap.proto_epoch.wrapping_add(1);
     }
+}
+
+/// Formats captured frames as V8 does: one `\n    at name (url:line)` per frame.
+fn format_frames(frames: &[(Rc<FunctionCode>, u32)]) -> String {
+    let mut out = String::new();
+    for (code, ip) in frames {
+        let line = code.lines.get((*ip as usize).saturating_sub(1)).copied().unwrap_or(0);
+        let url = code.module_url.as_deref().unwrap_or("<anonymous>");
+        if code.name.is_empty() {
+            out.push_str(&format!("\n    at {url}:{line}"));
+        } else {
+            out.push_str(&format!("\n    at {} ({url}:{line})", code.name));
+        }
+    }
+    out
 }
 
 pub fn primitive_to_string(v: &Value) -> String {

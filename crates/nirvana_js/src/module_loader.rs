@@ -7,13 +7,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
-use boa_engine::property::Attribute;
-use boa_engine::{js_string, Context, JsNativeError, JsObject, JsResult, Source};
 use nirvana_url::Url;
 
 use crate::net::NetBridge;
@@ -47,7 +42,7 @@ impl ImportMap {
                     self.imports.push((k.clone(), resolved));
                 }
             }
-            self.imports.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+            self.imports.sort_by_key(|b| std::cmp::Reverse(b.0.len()));
         }
 
         if let Some(JsonVal::Obj(scopes)) = map.get("scopes") {
@@ -64,11 +59,11 @@ impl ImportMap {
                             list.push((k.clone(), resolved));
                         }
                     }
-                    list.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+                    list.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
                     self.scopes.push((scope_url, list));
                 }
             }
-            self.scopes.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+            self.scopes.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
         }
     }
 
@@ -107,13 +102,11 @@ fn resolve_against(base: Option<&Url>, raw: &str) -> Option<String> {
     base.and_then(|b| b.join(raw).ok()).map(|u| u.as_str().to_string())
 }
 
-/// Boa [`ModuleLoader`] backed by [`NetBridge`], an in-memory module cache, and [`ImportMap`].
+/// priti12 [`priti12::ModuleHost`] backed by [`NetBridge`], an in-memory module cache, and [`ImportMap`].
 pub struct NirvanaModuleLoader {
     current_url: Rc<RefCell<String>>,
     net: NetBridge,
     import_map: RefCell<ImportMap>,
-    /// Canonical URL -> parsed `Module` cache (also used to pre-register inline/virtual modules).
-    cache: RefCell<HashMap<String, Module>>,
     /// Canonical URL -> already-fetched UTF-8 module source (from `<link rel="modulepreload">`).
     prefetched_sources: RefCell<HashMap<String, String>>,
     /// Counter of network module fetches performed in this realm.
@@ -126,7 +119,6 @@ impl NirvanaModuleLoader {
             current_url,
             net,
             import_map: RefCell::new(ImportMap::default()),
-            cache: RefCell::new(HashMap::new()),
             prefetched_sources: RefCell::new(HashMap::new()),
             fetched_count: Cell::new(0),
         }
@@ -136,11 +128,6 @@ impl NirvanaModuleLoader {
     pub fn register_import_map(&self, json: &str) {
         let base = self.current_url.borrow().clone();
         self.import_map.borrow_mut().merge_json(json, &base);
-    }
-
-    /// Inserts an already-parsed module into the cache under `url`.
-    pub fn insert_cached(&self, url: &str, module: Module) {
-        self.cache.borrow_mut().insert(url.to_string(), module);
     }
 
     /// Pre-registers a prefetched module source (`<link rel="modulepreload">`) so `import`
@@ -194,128 +181,45 @@ impl NirvanaModuleLoader {
         None
     }
 
-    fn load_sync(
-        &self,
-        referrer: &Referrer,
-        request: &ModuleRequest,
-        context: &mut Context,
-    ) -> JsResult<Module> {
-        let specifier = request.specifier().to_std_string_escaped();
-        let referrer_str = referrer.path().and_then(|p| p.to_str()).map(str::to_string);
-        let Some(resolved) = self.resolve_specifier(&specifier, referrer_str.as_deref()) else {
-            return Err(JsNativeError::typ()
-                .with_message(format!("Failed to resolve module specifier '{specifier}'"))
-                .into());
-        };
-
-        // Return cached module if already loaded (per ECMAScript module identity rules).
-        if let Some(cached) = self.cache.borrow().get(&resolved).cloned() {
-            return Ok(cached);
-        }
-
-        let is_json = request
-            .get_attribute("type")
-            .is_some_and(|v| v.to_std_string_escaped().eq_ignore_ascii_case("json"));
-        let is_css = request
-            .get_attribute("type")
-            .is_some_and(|v| v.to_std_string_escaped().eq_ignore_ascii_case("css"));
-
-        // Handle inline `data:` module URLs or `<link rel="modulepreload">` cache first.
-        let prefetched = self.prefetched_sources.borrow_mut().remove(&resolved);
+    /// Returns the source text for the module at `resolved`: a preloaded copy, a `data:`
+    /// URL, or a network fetch. JSON and CSS modules are wrapped as ES modules.
+    fn load_source(&self, resolved: &str) -> Result<String, String> {
+        let prefetched = self.prefetched_sources.borrow_mut().remove(resolved);
         let code = if let Some(pre) = prefetched {
             pre
         } else if resolved.starts_with("data:") {
-            decode_data_url_text(&resolved).ok_or_else(|| {
-                JsNativeError::typ().with_message("Invalid data: module URL")
-            })?
+            decode_data_url_text(resolved).ok_or("Invalid data: module URL")?
         } else {
             if self.fetched_count.get() >= MAX_MODULES_PER_PAGE {
-                return Err(JsNativeError::typ()
-                    .with_message("Module load limit reached for this document")
-                    .into());
+                return Err("Module load limit reached for this document".into());
             }
-            let url = Url::parse(&resolved).map_err(|_| {
-                JsNativeError::typ().with_message(format!("Invalid module URL '{resolved}'"))
-            })?;
+            let url = Url::parse(resolved).map_err(|_| format!("Invalid module URL '{resolved}'"))?;
             self.fetched_count.set(self.fetched_count.get() + 1);
-            self.net.fetch_module_sync(&url).map_err(|e| {
-                JsNativeError::typ().with_message(format!("Failed to fetch module '{resolved}': {e}"))
-            })?
+            self.net.fetch_module_sync(&url)?
         };
-
-        let module = if is_json {
-            Module::parse_json(js_string!(code.as_str()), context)?
-        } else if is_css {
+        let path = resolved.split(['?', '#']).next().unwrap_or(resolved).to_ascii_lowercase();
+        Ok(if path.ends_with(".json") || resolved.starts_with("data:application/json") {
+            format!("export default {};", code.trim())
+        } else if path.ends_with(".css") || resolved.starts_with("data:text/css") {
             // CSS module scripts export a CSSStyleSheet default export.
             let escaped = serde_escape_js_string(&code);
-            let wrapper = format!(
-                "const s = new CSSStyleSheet(); s.replaceSync({escaped}); export default s;"
-            );
-            let path = PathBuf::from(&resolved);
-            Module::parse(
-                Source::from_reader(wrapper.as_bytes(), Some(Path::new(&path))),
-                None,
-                context,
-            )?
+            format!("const s = new CSSStyleSheet(); s.replaceSync({escaped}); export default s;")
         } else {
-            let path = PathBuf::from(&resolved);
-            Module::parse(
-                Source::from_reader(code.as_bytes(), Some(Path::new(&path))),
-                None,
-                context,
-            )?
-        };
-
-        self.cache.borrow_mut().insert(resolved, module.clone());
-        Ok(module)
+            code
+        })
     }
 }
 
-impl ModuleLoader for NirvanaModuleLoader {
-    fn load_imported_module(
-        self: Rc<Self>,
-        referrer: Referrer,
-        request: ModuleRequest,
-        context: &RefCell<&mut Context>,
-    ) -> impl Future<Output = JsResult<Module>> {
-        let result = self.load_sync(&referrer, &request, &mut context.borrow_mut());
-        std::future::ready(result)
+/// Shares one loader between the runtime (import maps, preloads) and the VM.
+pub struct ModuleHostBridge(pub Rc<NirvanaModuleLoader>);
+
+impl priti12::ModuleHost for ModuleHostBridge {
+    fn resolve(&self, referrer: Option<&str>, specifier: &str) -> Option<String> {
+        self.0.resolve_specifier(specifier, referrer)
     }
 
-    fn init_import_meta(
-        self: Rc<Self>,
-        import_meta: &JsObject,
-        module: &Module,
-        context: &mut Context,
-    ) {
-        let url_str = module
-            .path()
-            .and_then(|p| p.to_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.current_url.borrow().clone());
-        let _ = import_meta.create_data_property_or_throw(
-            js_string!("url"),
-            js_string!(url_str.as_str()),
-            context,
-        );
-        let _ = import_meta.define_property_or_throw(
-            js_string!("resolve"),
-            boa_engine::property::PropertyDescriptor::builder()
-                .value(boa_engine::JsValue::undefined())
-                .configurable(true)
-                .writable(true)
-                .enumerable(false)
-                .build(),
-            context,
-        );
-        // Set import.meta.resolve via a tiny JS function bound to url_str.
-        let escaped = serde_escape_js_string(&url_str);
-        if let Ok(fn_val) = context.eval(Source::from_bytes(
-            format!("(function(s){{try{{return new URL(s,{escaped}).href}}catch(_){{return String(s)}}}})").as_bytes(),
-        )) {
-            let _ = import_meta.set(js_string!("resolve"), fn_val, false, context);
-        }
-        let _ = Attribute::all();
+    fn fetch(&self, url: &str) -> Result<String, String> {
+        self.0.load_source(url)
     }
 }
 

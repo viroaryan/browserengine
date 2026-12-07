@@ -113,6 +113,7 @@ enum Resolved {
 struct FnState {
     code: Vec<Op>,
     lines: Vec<u32>,
+    call_names: Vec<(u32, Rc<str>)>,
     consts: Vec<Value>,
     str_consts: HashMap<String, u32>,
     functions: Vec<Rc<FunctionCode>>,
@@ -138,12 +139,21 @@ pub struct Compiler {
     private_scopes: Vec<PrivateScope>,
     next_synth: u32,
     module_url: Option<Rc<str>>,
+    /// The next `function()` compiles a function declaration: its name is bound in the
+    /// enclosing scope (mutable), not inside its own body like a function expression's.
+    decl_fn: bool,
 }
 
 /// Compiles a classic script. Top-level `var`/functions become global object
 /// properties; top-level `let`/`const` go in the global lexical scope.
 pub fn compile_script(program: &Program) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None };
+    compile_script_from(program, None)
+}
+
+/// Compiles a classic script that was loaded from `url` (shown in `error.stack` and used
+/// as the referrer of its `import()` calls).
+pub fn compile_script_from(program: &Program, url: Option<&str>) -> CResult<Rc<FunctionCode>> {
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false };
     c.script(program)
 }
 
@@ -154,6 +164,7 @@ pub fn compile_module(program: &Program, url: &str) -> CResult<Rc<FunctionCode>>
         private_scopes: Vec::new(),
         next_synth: 0,
         module_url: Some(Rc::from(url)),
+        decl_fn: false,
     };
     c.module(program)
 }
@@ -240,6 +251,7 @@ impl Compiler {
         self.fns.push(FnState {
             code: Vec::new(),
             lines: Vec::new(),
+            call_names: Vec::new(),
             consts: Vec::new(),
             str_consts: HashMap::new(),
             functions: Vec::new(),
@@ -290,6 +302,7 @@ impl Compiler {
             is_async,
             module_url: self.module_url.clone(),
             lines: f.lines,
+            call_names: f.call_names.into(),
             global_ic: (0..nconsts).map(|_| Cell::new(0)).collect(),
             prop_ic: (0..nops).map(|_| Cell::new(PropIc::default())).collect(),
         })
@@ -802,6 +815,7 @@ impl Compiler {
     fn hoist_functions(&mut self, funcs: &[&Function]) -> CResult<()> {
         for f in funcs {
             let name = f.name.clone().unwrap_or_default();
+            self.decl_fn = true;
             self.emit_closure(f, &name)?;
             self.emit_store_name(&name, true)?;
             self.emit(Op::Pop);
@@ -819,6 +833,7 @@ impl Compiler {
     }
 
     fn function(&mut self, func: &Function, name: &str) -> CResult<Rc<FunctionCode>> {
+        let is_decl = std::mem::take(&mut self.decl_fn);
         let line = func.span.line;
         let mut refs = Refs::default();
         for p in &func.params {
@@ -849,7 +864,7 @@ impl Compiler {
         let funcs = function_decls(body);
         let lex = lexical_decls(body, false);
         let declared = |n: &str| param_names.iter().any(|p| p == n) || vars.iter().any(|v| v == n) || funcs.iter().any(|f| f.name.as_deref() == Some(n)) || lex.iter().any(|(l, _)| l == n);
-        let self_name = (!func.is_arrow && func.name.is_some() && !declared(name)).then(|| name.to_string());
+        let self_name = (!is_decl && !func.is_arrow && func.name.is_some() && !declared(name)).then(|| name.to_string());
         if let Some(n) = &self_name {
             decls.push((n.clone(), BindKind::Callee));
         }
@@ -945,6 +960,7 @@ impl Compiler {
             is_async: code.is_async,
             module_url: code.module_url.clone(),
             lines: code.lines.clone(),
+            call_names: code.call_names.clone(),
             global_ic: (0..code.consts.len()).map(|_| Cell::new(0)).collect(),
             prop_ic: (0..code.code.len()).map(|_| Cell::new(PropIc::default())).collect(),
         });
@@ -1043,6 +1059,7 @@ impl Compiler {
                     is_async: false,
                     module_url: base.module_url.clone(),
                     lines: base.lines.clone(),
+                    call_names: base.call_names.clone(),
                     global_ic: (0..base.consts.len()).map(|_| Cell::new(0)).collect(),
                     prop_ic: (0..base.code.len()).map(|_| Cell::new(PropIc::default())).collect(),
                 })
@@ -1513,6 +1530,7 @@ impl Compiler {
                         self.emit(Op::Pop);
                     }
                     Stmt::Function(f) => {
+                        self.decl_fn = true;
                         self.emit_closure(f, "default")?;
                         self.emit_store_name("\0default", true)?;
                         self.emit(Op::Pop);
@@ -2444,10 +2462,13 @@ impl Compiler {
                     self.optional_check(2);
                     self.emit(Op::Swap);
                 }
-                match self.args(args)? {
+                let at = match self.args(args)? {
                     Some(n) => self.emit(Op::Call(n)),
                     None => self.emit(Op::CallSpread),
                 };
+                if let Some(name) = callee_text(callee, 0) {
+                    self.f().call_names.push((at as u32, Rc::from(name)));
+                }
             }
             Expr::OptionalChain(inner, _) => {
                 self.f().chain_jumps.push(Vec::new());
@@ -3442,5 +3463,25 @@ impl Refs {
             }
             Expr::This(_) | Expr::Super(_) | Expr::Null(_) | Expr::Bool(..) | Expr::Number(..) | Expr::BigInt(..) | Expr::Str(..) | Expr::RegExp { .. } | Expr::NewTarget(_) | Expr::ImportMeta(_) => {}
         }
+    }
+}
+
+/// Short source text for a callee (`a.b.c`, `foo`), used in error messages.
+fn callee_text(e: &Expr, depth: u32) -> Option<String> {
+    if depth > 6 {
+        return None;
+    }
+    match strip_paren(e) {
+        Expr::Ident(n, _) => Some(n.clone()),
+        Expr::This(_) => Some("this".into()),
+        Expr::Member { object, prop: MemberProp::Ident(p), .. } => {
+            let base = callee_text(object, depth + 1).unwrap_or_else(|| "(intermediate value)".into());
+            Some(format!("{base}.{p}"))
+        }
+        Expr::Member { object, prop: MemberProp::Computed(_), .. } => {
+            let base = callee_text(object, depth + 1).unwrap_or_else(|| "(intermediate value)".into());
+            Some(format!("{base}[...]"))
+        }
+        _ => None,
     }
 }

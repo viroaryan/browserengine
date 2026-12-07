@@ -16,15 +16,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use boa_engine::{
-    js_string, native_function::NativeFunction, object::builtins::JsArray, Context, JsArgs,
-    JsError, JsNativeError, JsResult, JsValue, Source,
-};
-use boa_gc::{Finalize, Trace};
+use priti12::{Value, Vm};
 use nirvana_net::cookie::CookieJar;
 use nirvana_net::security::Origin;
 use nirvana_net::HttpHandler;
 use nirvana_url::Url;
+
+use crate::host::{arg, arg_str, array, get, global_get, global_set, host_fn, js_str, plain_object, to_str};
 
 pub const MAX_REQUESTS_PER_PAGE: usize = 400;
 pub const MAX_IN_FLIGHT: usize = 12;
@@ -40,25 +38,16 @@ struct Finished {
 }
 
 /// Shared state between the JS-facing native functions and the runtime's pump.
-#[derive(Clone, Trace, Finalize)]
+#[derive(Clone)]
 pub struct NetBridge {
-    #[unsafe_ignore_trace]
     next_id: Rc<Cell<u32>>,
-    #[unsafe_ignore_trace]
     started: Rc<Cell<usize>>,
-    #[unsafe_ignore_trace]
     in_flight: Rc<Cell<usize>>,
-    #[unsafe_ignore_trace]
     queued: Rc<RefCell<Vec<Pending>>>,
-    #[unsafe_ignore_trace]
     done: Arc<Mutex<Vec<Finished>>>,
-    #[unsafe_ignore_trace]
     pub(crate) cookie_jar: Rc<RefCell<Rc<RefCell<CookieJar>>>>,
-    #[unsafe_ignore_trace]
     current_url: Rc<RefCell<String>>,
-    #[unsafe_ignore_trace]
     pub(crate) filter: Rc<RefCell<Option<RequestFilter>>>,
-    #[unsafe_ignore_trace]
     http: HttpHandler,
 }
 
@@ -165,7 +154,7 @@ impl NetBridge {
     }
 
     /// Settles finished requests in JS. Returns how many were delivered.
-    pub fn pump(&self, context: &mut Context) -> usize {
+    pub fn pump(&self, vm: &mut Vm) -> usize {
         let finished: Vec<Finished> = match self.done.lock() {
             Ok(mut q) => std::mem::take(&mut *q),
             Err(_) => return 0,
@@ -175,190 +164,167 @@ impl NetBridge {
             return 0;
         }
         let count = finished.len();
-        let global = context.global_object();
-        let done_fn = global
-            .get(js_string!("__nirvanaHttpDone"), context)
-            .ok()
-            .and_then(|v| v.as_callable());
+        let done_fn = global_get(vm, "__nirvanaHttpDone");
         for f in finished {
             self.in_flight.set(self.in_flight.get().saturating_sub(1));
-            let (resp_val, err_val): (JsValue, JsValue) = match f.result {
+            let (resp_val, err_val) = match f.result {
                 Ok(resp) => {
                     if f.store_cookies {
-                        let origin_url = resp
-                            .final_url
-                            .as_deref()
-                            .and_then(|u| Url::parse(u).ok());
-                        if let Some(origin_url) = origin_url {
-                            let jar_rc = self.cookie_jar.borrow().clone();
-                            let mut jar = jar_rc.borrow_mut();
-                            let host = origin_url.host().unwrap_or("").to_string();
-                            for (k, v) in &resp.raw_headers {
-                                if k == "set-cookie"
-                                    && let Some(c) = nirvana_net::parse_set_cookie(v, &host, "/")
-                                {
-                                    jar.store_with_context(c, &origin_url, true);
-                                }
-                            }
-                        }
+                        self.store_response_cookies(&resp);
                     }
-                    match response_to_js(&resp, context) {
-                        Ok(v) => (v, JsValue::null()),
-                        Err(e) => (JsValue::null(), js_string!(e.to_string()).into()),
-                    }
+                    (response_to_js(vm, &resp), Value::Null)
                 }
-                Err(e) => (JsValue::null(), js_string!(e).into()),
+                Err(e) => (Value::Null, js_str(&e)),
             };
-            if let Some(cb) = &done_fn {
-                let _ = cb.call(&JsValue::undefined(), &[f.id.into(), resp_val, err_val], context);
-                let _ = context.run_jobs();
+            if vm.is_callable(&done_fn) {
+                let _ = vm.call_toplevel(&done_fn, Value::Undefined, &[Value::Number(f.id as f64), resp_val, err_val]);
+                let _ = vm.run_jobs();
             }
         }
         self.start_queued();
         count
     }
+
+    fn store_response_cookies(&self, resp: &nirvana_net::Response) {
+        let Some(origin_url) = resp.final_url.as_deref().and_then(|u| Url::parse(u).ok()) else {
+            return;
+        };
+        let jar_rc = self.cookie_jar.borrow().clone();
+        let mut jar = jar_rc.borrow_mut();
+        let host = origin_url.host().unwrap_or("").to_string();
+        for (k, v) in &resp.raw_headers {
+            if k == "set-cookie"
+                && let Some(c) = nirvana_net::parse_set_cookie(v, &host, "/")
+            {
+                jar.store_with_context(c, &origin_url, true);
+            }
+        }
+    }
 }
 
-fn response_to_js(resp: &nirvana_net::Response, context: &mut Context) -> JsResult<JsValue> {
-    let headers = JsArray::new(context)?;
+fn response_to_js(vm: &mut Vm, resp: &nirvana_net::Response) -> Value {
+    let mut headers = Vec::new();
     for (k, v) in &resp.raw_headers {
         if k == "set-cookie" || k == "set-cookie2" {
             continue; // forbidden response header names
         }
-        let pair = JsArray::from_iter(
-            [js_string!(k.as_str()).into(), js_string!(v.as_str()).into()],
-            context,
-        );
-        headers.push(pair, context)?;
+        headers.push(array(vm, vec![js_str(k), js_str(v)]));
     }
-    let obj = boa_engine::object::ObjectInitializer::new(context)
-        .property(js_string!("status"), resp.status, boa_engine::property::Attribute::all())
-        .property(
-            js_string!("url"),
-            js_string!(resp.final_url.clone().unwrap_or_default()),
-            boa_engine::property::Attribute::all(),
-        )
-        .property(js_string!("headers"), headers, boa_engine::property::Attribute::all())
-        .property(
-            js_string!("body"),
-            js_string!(String::from_utf8_lossy(&resp.body).into_owned()),
-            boa_engine::property::Attribute::all(),
-        )
-        .build();
-    Ok(obj.into())
+    let headers = array(vm, headers);
+    plain_object(
+        vm,
+        &[
+            ("status", Value::Number(resp.status as f64)),
+            ("url", js_str(resp.final_url.as_deref().unwrap_or(""))),
+            ("headers", headers),
+            ("body", js_str(&String::from_utf8_lossy(&resp.body))),
+        ],
+    )
 }
 
-fn type_error(msg: &str) -> JsError {
-    JsNativeError::typ().with_message(msg.to_string()).into()
-}
 
 /// Installs `__nirvanaHttpStart` and the JS `fetch` / `XMLHttpRequest` built on it.
-pub fn install_net(context: &mut Context, bridge: NetBridge) {
+pub fn install_net(vm: &mut Vm, bridge: NetBridge) {
     // __nirvanaHttpStart(method, url, headers[[k,v]], body|null, credentials) -> id
-    let start_fn = NativeFunction::from_copy_closure_with_captures(
-        |_this, args, bridge, ctx| {
-            let method = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
-            let raw_url = args.get_or_undefined(1).to_string(ctx)?.to_std_string_escaped();
-            let page_url = bridge.current_url.borrow().clone();
-            let url = Url::parse(&page_url)
-                .ok()
-                .and_then(|base| base.join(&raw_url).ok())
-                .or_else(|| Url::parse(&raw_url).ok())
-                .ok_or_else(|| type_error("Failed to fetch: invalid URL"))?;
-            if url.scheme() != "http" && url.scheme() != "https" {
-                return Err(type_error("Failed to fetch: unsupported URL scheme"));
-            }
-            if !matches!(
-                method.to_ascii_uppercase().as_str(),
-                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
-            ) {
-                return Err(type_error("Failed to fetch: unsupported method"));
-            }
-            if bridge.started.get() >= MAX_REQUESTS_PER_PAGE {
-                return Err(type_error("Failed to fetch: request limit reached"));
-            }
-            if let Some(filter) = bridge.filter.borrow().as_ref()
-                && !filter(&url, &page_url)
-            {
-                return Err(type_error("Failed to fetch: blocked by the browser"));
-            }
+    let start_fn = host_fn(vm, "__nirvanaHttpStart", 5, move |vm, _this, args, _| {
+        let method = arg_str(vm, args, 0)?;
+        let raw_url = arg_str(vm, args, 1)?;
+        let page_url = bridge.current_url.borrow().clone();
+        let Some(url) = Url::parse(&page_url)
+            .ok()
+            .and_then(|base| base.join(&raw_url).ok())
+            .or_else(|| Url::parse(&raw_url).ok())
+        else {
+            return Err(vm.type_error("Failed to fetch: invalid URL"));
+        };
+        if url.scheme() != "http" && url.scheme() != "https" {
+            return Err(vm.type_error("Failed to fetch: unsupported URL scheme"));
+        }
+        if !matches!(
+            method.to_ascii_uppercase().as_str(),
+            "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+        ) {
+            return Err(vm.type_error("Failed to fetch: unsupported method"));
+        }
+        if bridge.started.get() >= MAX_REQUESTS_PER_PAGE {
+            return Err(vm.type_error("Failed to fetch: request limit reached"));
+        }
+        if let Some(filter) = bridge.filter.borrow().as_ref()
+            && !filter(&url, &page_url)
+        {
+            return Err(vm.type_error("Failed to fetch: blocked by the browser"));
+        }
 
-            let mut headers: Vec<(String, String)> = Vec::new();
-            if let Some(arr) = args.get_or_undefined(2).as_object() {
-                let len = arr
-                    .get(js_string!("length"), ctx)?
-                    .to_number(ctx)
-                    .unwrap_or(0.0) as u32;
-                for i in 0..len.min(64) {
-                    let Some(pair) = arr.get(i, ctx)?.as_object() else { continue };
-                    let k = pair.get(0, ctx)?.to_string(ctx)?.to_std_string_escaped();
-                    let v = pair.get(1, ctx)?.to_string(ctx)?.to_std_string_escaped();
-                    let lk = k.to_ascii_lowercase();
-                    // Forbidden request headers stay under the browser's control.
-                    if matches!(
-                        lk.as_str(),
-                        "cookie" | "host" | "content-length" | "connection" | "referer" | "origin"
-                            | "accept-encoding" | "transfer-encoding" | "keep-alive"
-                    ) || lk.starts_with("sec-")
-                        || lk.starts_with("proxy-")
-                    {
-                        continue;
-                    }
-                    if k.chars().all(|c| c.is_ascii_graphic()) && !v.contains(['\r', '\n']) {
-                        headers.push((k, v));
-                    }
+        let mut headers: Vec<(String, String)> = Vec::new();
+        let list = arg(args, 2);
+        if list.as_object().is_some() {
+            let len_val = get(vm, &list, "length");
+            let len = vm.to_number(&len_val).unwrap_or(0.0);
+            let len = if len.is_finite() && len > 0.0 { (len as u32).min(64) } else { 0 };
+            for i in 0..len {
+                let pair = get(vm, &list, &i.to_string());
+                if pair.as_object().is_none() {
+                    continue;
+                }
+                let k_val = get(vm, &pair, "0");
+                let k = to_str(vm, &k_val)?;
+                let v_val = get(vm, &pair, "1");
+                let v = to_str(vm, &v_val)?;
+                let lk = k.to_ascii_lowercase();
+                // Forbidden request headers stay under the browser's control.
+                if matches!(
+                    lk.as_str(),
+                    "cookie" | "host" | "content-length" | "connection" | "referer" | "origin"
+                        | "accept-encoding" | "transfer-encoding" | "keep-alive"
+                ) || lk.starts_with("sec-")
+                    || lk.starts_with("proxy-")
+                {
+                    continue;
+                }
+                if k.chars().all(|c| c.is_ascii_graphic()) && !v.contains(['\r', '\n']) {
+                    headers.push((k, v));
                 }
             }
-            let body_val = args.get_or_undefined(3);
-            let body = if body_val.is_null_or_undefined() {
-                None
-            } else {
-                Some(body_val.to_string(ctx)?.to_std_string_escaped().into_bytes())
-            };
-            let credentials = args.get_or_undefined(4).to_string(ctx)?.to_std_string_escaped();
+        }
+        let body_val = arg(args, 3);
+        let body = if body_val.is_nullish() { None } else { Some(to_str(vm, &body_val)?.into_bytes()) };
+        let credentials = arg_str(vm, args, 4)?;
 
-            let page_origin = Url::parse(&page_url).ok().map(|u| Origin::from_url(&u));
-            let req_origin = Origin::from_url(&url);
-            let same_origin = page_origin.as_ref().is_some_and(|o| o.is_same_origin(&req_origin));
-            let send_cookies = credentials != "omit" && same_origin;
+        let page_origin = Url::parse(&page_url).ok().map(|u| Origin::from_url(&u));
+        let req_origin = Origin::from_url(&url);
+        let same_origin = page_origin.as_ref().is_some_and(|o| o.is_same_origin(&req_origin));
+        let send_cookies = credentials != "omit" && same_origin;
 
-            if send_cookies {
-                let jar_rc = bridge.cookie_jar.borrow().clone();
-                if let Some(c) = jar_rc.borrow().get_cookie_header_value(&url, true) {
-                    headers.push(("Cookie".into(), c));
-                }
+        if send_cookies {
+            let jar_rc = bridge.cookie_jar.borrow().clone();
+            if let Some(c) = jar_rc.borrow().get_cookie_header_value(&url, true) {
+                headers.push(("Cookie".into(), c));
             }
-            if let Some(po) = &page_origin
-                && !po.is_opaque()
-            {
-                headers.push(("Referer".into(), page_url.clone()));
-                if !same_origin || method.to_ascii_uppercase() != "GET" {
-                    headers.push(("Origin".into(), po.as_string()));
-                }
+        }
+        if let Some(po) = &page_origin
+            && !po.is_opaque()
+        {
+            headers.push(("Referer".into(), page_url.clone()));
+            if !same_origin || !method.eq_ignore_ascii_case("GET") {
+                headers.push(("Origin".into(), po.as_string()));
             }
+        }
 
-            let id = bridge.next_id.get();
-            bridge.next_id.set(id + 1);
-            bridge.started.set(bridge.started.get() + 1);
-            let pending = Pending { id, method, url, headers, body, store_cookies: send_cookies };
-            if bridge.in_flight.get() >= MAX_IN_FLIGHT {
-                bridge.queued.borrow_mut().push(pending);
-            } else {
-                bridge.spawn(pending);
-            }
-            Ok(JsValue::from(id))
-        },
-        bridge,
-    );
-    let realm = context.realm().clone();
-    let global = context.global_object();
-    let _ = global.set(
-        js_string!("__nirvanaHttpStart"),
-        start_fn.to_js_function(&realm),
-        false,
-        context,
-    );
-    let _ = context.eval(Source::from_bytes(NET_PRELUDE.as_bytes()));
+        let id = bridge.next_id.get();
+        bridge.next_id.set(id + 1);
+        bridge.started.set(bridge.started.get() + 1);
+        let pending = Pending { id, method, url, headers, body, store_cookies: send_cookies };
+        if bridge.in_flight.get() >= MAX_IN_FLIGHT {
+            bridge.queued.borrow_mut().push(pending);
+        } else {
+            bridge.spawn(pending);
+        }
+        Ok(Value::Number(id as f64))
+    });
+    global_set(vm, "__nirvanaHttpStart", Value::Object(start_fn));
+    if let Err(e) = vm.eval(NET_PRELUDE) {
+        eprintln!("nirvana_js: network prelude failed: {e}");
+    }
 }
 
 const NET_PRELUDE: &str = include_str!("net_prelude.js");
