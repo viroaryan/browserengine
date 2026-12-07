@@ -1560,6 +1560,8 @@ fn replace(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> R {
     let template = if func { Rc::from("") } else { vm.to_string(&replacement)? };
     let mut out = String::new();
     let mut start = 0;
+    // UTF-16 offset of `counted` bytes, advanced incrementally (not re-measured per match).
+    let (mut counted, mut pos16) = (0usize, 0usize);
     loop {
         let found = if pattern.is_empty() {
             (start <= s.len()).then_some(start)
@@ -1570,7 +1572,9 @@ fn replace(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> R {
         out.push_str(&s[start..i]);
         let end = i + pattern.len();
         if func {
-            let pos = utf16_len(&s[..i]) as f64;
+            pos16 += utf16_len(&s[counted..i]);
+            counted = i;
+            let pos = pos16 as f64;
             let r = vm.call(&replacement, Value::Undefined, &[Value::String(pattern.clone()), Value::Number(pos), Value::String(s.clone())])?;
             out.push_str(&vm.to_string(&r)?);
         } else {
@@ -1615,9 +1619,10 @@ fn expand_regexp_replacement(
     m: &crate::regexp::MatchResult,
     named: &[(Rc<str>, usize)],
 ) -> String {
-    let matched = String::from_utf16_lossy(&u[m.start..m.end]);
-    let before = String::from_utf16_lossy(&u[..m.start]);
-    let after = String::from_utf16_lossy(&u[m.end..]);
+    // Most templates have no `$`: copy them as they are.
+    if !template.contains('$') {
+        return template.to_string();
+    }
     let mut out = String::new();
     let chars: Vec<char> = template.chars().collect();
     let mut i = 0;
@@ -1632,16 +1637,18 @@ fn expand_regexp_replacement(
                 out.push('$');
                 i += 2;
             }
+            // Each piece is built only when the template uses it: `before`/`after` are
+            // as long as the input, and building them for every match was quadratic.
             '&' => {
-                out.push_str(&matched);
+                out.push_str(&String::from_utf16_lossy(&u[m.start..m.end]));
                 i += 2;
             }
             '`' => {
-                out.push_str(&before);
+                out.push_str(&String::from_utf16_lossy(&u[..m.start]));
                 i += 2;
             }
             '\'' => {
-                out.push_str(&after);
+                out.push_str(&String::from_utf16_lossy(&u[m.end..]));
                 i += 2;
             }
             '<' if !named.is_empty() => {
@@ -1696,7 +1703,7 @@ fn string_replace_regexp(
 ) -> R {
     let func = vm.is_callable(replacement);
     let template = if func { Rc::from("") } else { vm.to_string(replacement)? };
-    let u = units(s);
+    let u = units_cached(vm, s);
     let global = re.flags.global;
     let mut matches = Vec::new();
     if global {
@@ -1747,7 +1754,7 @@ fn string_replace_regexp(
 }
 
 fn string_split_regexp(vm: &mut Vm, s: &Rc<str>, re: &crate::regexp::CompiledRegExp, limit: usize) -> R {
-    let u = units(s);
+    let u = units_cached(vm, s);
     if u.is_empty() {
         if rx(vm, re, s, 0)?.is_some() {
             return Ok(vm.new_array(Vec::new()));
@@ -1802,7 +1809,7 @@ fn string_match(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
         return regexp_exec_on(vm, ro, &re, &s);
     }
     vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
-    let u = units(&s);
+    let u = units_cached(vm, &s);
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos <= u.len() {
@@ -1831,7 +1838,7 @@ fn string_match_all(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef
     } else {
         to_regexp_obj(vm, &a0, "g")?
     };
-    let u = units(&s);
+    let u = units_cached(vm, &s);
     let mut results = Vec::new();
     let mut pos = 0usize;
     while pos <= u.len() {
@@ -1928,7 +1935,7 @@ fn regexp_exec_raw(
     vm: &mut Vm,
     ro: ObjRef,
     re: &crate::regexp::CompiledRegExp,
-    s: &str,
+    s: &Rc<str>,
 ) -> Result<Option<crate::regexp::MatchResult>, Value> {
     let stateful = re.flags.global || re.flags.sticky;
     let last_index = if stateful {
@@ -2004,7 +2011,7 @@ fn regexp_exec_on(vm: &mut Vm, ro: ObjRef, re: &crate::regexp::CompiledRegExp, s
     let Some(m) = regexp_exec_raw(vm, ro, re, s)? else {
         return Ok(Value::Null);
     };
-    let u = units(s);
+    let u = units_cached(vm, s);
     Ok(build_match_array(vm, s, &u, &m, &re.named_groups))
 }
 
@@ -3382,8 +3389,31 @@ fn global_is_finite(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRe
 fn rx(
     vm: &mut Vm,
     re: &crate::regexp::CompiledRegExp,
-    s: &str,
+    s: &Rc<str>,
     pos: usize,
 ) -> Result<Option<crate::regexp::MatchResult>, Value> {
-    re.exec(s, pos).map_err(|_| vm.range_error("Maximum regular expression backtracking exceeded"))
+    let unicode = re.is_unicode();
+    // Reuse the encoding of the last searched string (a `g` loop searches it many times).
+    // The cache holds the `Rc`, so pointer equality means the very same string.
+    let enc = match &vm.regex_input {
+        Some((k, e)) if Rc::ptr_eq(k, s) && e.unicode == unicode => e.clone(),
+        _ => {
+            let e = Rc::new(crate::regexp::Encoded::new(s, unicode));
+            vm.regex_input = Some((s.clone(), e.clone()));
+            e
+        }
+    };
+    re.exec_encoded(&enc, pos).map_err(|_| vm.range_error("Maximum regular expression backtracking exceeded"))
+}
+
+/// The UTF-16 units of `s`, cached for the last string asked for.
+fn units_cached(vm: &mut Vm, s: &Rc<str>) -> Rc<[u16]> {
+    if let Some((k, u)) = &vm.utf16_units
+        && Rc::ptr_eq(k, s)
+    {
+        return u.clone();
+    }
+    let u: Rc<[u16]> = s.encode_utf16().collect();
+    vm.utf16_units = Some((s.clone(), u.clone()));
+    u
 }

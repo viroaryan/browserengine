@@ -167,13 +167,25 @@ impl CompiledRegExp {
     /// `Err` means the pattern backtracked past the step budget (catastrophic backtracking):
     /// the caller throws instead of hanging or silently reporting "no match".
     pub fn exec(&self, input: &str, start_utf16: usize) -> Result<Option<MatchResult>, BacktrackLimit> {
+        let enc = Encoded::new(input, self.is_unicode());
+        self.exec_encoded(&enc, start_utf16)
+    }
+
+    /// Whether matching works on code points (`u`/`v` flags) rather than UTF-16 units.
+    pub fn is_unicode(&self) -> bool {
+        self.flags.unicode || self.flags.unicode_sets
+    }
+
+    /// Like [`Self::exec`] on an input encoded once with [`Encoded::new`]: global searches
+    /// over a long string reuse one encoding instead of re-encoding it per match.
+    pub fn exec_encoded(&self, enc: &Encoded, start_utf16: usize) -> Result<Option<MatchResult>, BacktrackLimit> {
         let mut steps = 0;
-        let r = self.exec_inner(input, start_utf16, &mut steps);
+        let r = self.exec_inner(enc, start_utf16, &mut steps);
         if steps > MAX_BACKTRACK_STEPS { Err(BacktrackLimit) } else { Ok(r) }
     }
 
-    fn exec_inner(&self, input: &str, start_utf16: usize, steps_out: &mut usize) -> Option<MatchResult> {
-        let (units, idx_to_utf16, utf16_to_idx) = encode_input(input, self.flags.unicode || self.flags.unicode_sets);
+    fn exec_inner(&self, enc: &Encoded, start_utf16: usize, steps_out: &mut usize) -> Option<MatchResult> {
+        let (units, idx_to_utf16, utf16_to_idx) = (&enc.units, &enc.idx_to_utf16, &enc.utf16_to_idx);
         let len_utf16 = *idx_to_utf16.last().unwrap_or(&0);
         if start_utf16 > len_utf16 {
             return None;
@@ -182,16 +194,16 @@ impl CompiledRegExp {
 
         let mut caps = vec![None; self.group_count];
         if self.flags.sticky {
-            let mut m = Matcher { units: &units, flags: self.flags, steps: 0 };
+            let mut m = Matcher { units, flags: self.flags, steps: 0 };
             let r = m.match_node(&self.root, start_idx, &mut caps, false);
             *steps_out = m.steps;
             if let Some(end_idx) = r {
-                return Some(build_result(start_idx, end_idx, &caps, &idx_to_utf16));
+                return Some(build_result(start_idx, end_idx, &caps, idx_to_utf16));
             }
             return None;
         }
 
-        let mut m = Matcher { units: &units, flags: self.flags, steps: 0 };
+        let mut m = Matcher { units, flags: self.flags, steps: 0 };
         for pos in start_idx..=units.len() {
             if !m.tick() {
                 break;
@@ -203,7 +215,7 @@ impl CompiledRegExp {
                 return None;
             }
             if let Some(end_idx) = r {
-                return Some(build_result(pos, end_idx, &caps, &idx_to_utf16));
+                return Some(build_result(pos, end_idx, &caps, idx_to_utf16));
             }
         }
         *steps_out = m.steps;
@@ -260,6 +272,22 @@ fn escape_source(pattern: &str) -> String {
 
 /// Encodes `input` into either Unicode code points (`unicode = true`) or UTF-16 code units,
 /// along with bidirectional index maps between match units and UTF-16 code unit offsets.
+/// A regex input converted to the matcher's units, with UTF-16 offset maps.
+#[derive(Debug)]
+pub struct Encoded {
+    units: Vec<u32>,
+    idx_to_utf16: Vec<usize>,
+    utf16_to_idx: Vec<usize>,
+    pub unicode: bool,
+}
+
+impl Encoded {
+    pub fn new(input: &str, unicode: bool) -> Self {
+        let (units, idx_to_utf16, utf16_to_idx) = encode_input(input, unicode);
+        Self { units, idx_to_utf16, utf16_to_idx, unicode }
+    }
+}
+
 fn encode_input(input: &str, unicode: bool) -> (Vec<u32>, Vec<usize>, Vec<usize>) {
     if !unicode {
         let units: Vec<u32> = input.encode_utf16().map(u32::from).collect();

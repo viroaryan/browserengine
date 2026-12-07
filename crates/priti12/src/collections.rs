@@ -208,7 +208,7 @@ fn map_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R 
         return Err(vm.type_error("Constructor Map requires 'new'"));
     }
     let proto = proto_from(vm, nt, vm.realm.map_proto)?;
-    let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Map(Vec::new())));
+    let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Map(OrderedMap::default())));
     let init = arg(args, 0);
     if !init.is_nullish() {
         let items = vm.iterate_to_vec(&init)?;
@@ -227,25 +227,17 @@ fn map_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R 
 fn map_insert(vm: &mut Vm, o: ObjRef, k: Value, v: Value) {
     let k = normalize_zero(k);
     if let ObjectKind::Map(entries) = &mut vm.heap.get_mut(o).kind {
-        for (ek, ev) in entries.iter_mut() {
-            if same_value_zero(ek, &k) {
-                *ev = v;
-                return;
-            }
-        }
-        entries.push((k, v));
+        entries.insert(k, v);
     }
 }
 
 fn map_get(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     let k = arg(args, 0);
-    if let ObjectKind::Map(entries) = &vm.heap.get(o).kind {
-        for (ek, ev) in entries {
-            if same_value_zero(ek, &k) {
-                return Ok(ev.clone());
-            }
-        }
+    if let ObjectKind::Map(entries) = &vm.heap.get(o).kind
+        && let Some(v) = entries.get(&k)
+    {
+        return Ok(v.clone());
     }
     Ok(Value::Undefined)
 }
@@ -260,7 +252,7 @@ fn map_has(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     let k = arg(args, 0);
     let found = match &vm.heap.get(o).kind {
-        ObjectKind::Map(entries) => entries.iter().any(|(ek, _)| same_value_zero(ek, &k)),
+        ObjectKind::Map(entries) => entries.contains(&k),
         _ => false,
     };
     Ok(Value::Bool(found))
@@ -269,11 +261,8 @@ fn map_has(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
 fn map_delete(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     let k = arg(args, 0);
-    if let ObjectKind::Map(entries) = &mut vm.heap.get_mut(o).kind
-        && let Some(pos) = entries.iter().position(|(ek, _)| same_value_zero(ek, &k))
-    {
-        entries.remove(pos);
-        return Ok(Value::Bool(true));
+    if let ObjectKind::Map(entries) = &mut vm.heap.get_mut(o).kind {
+        return Ok(Value::Bool(entries.remove(&k)));
     }
     Ok(Value::Bool(false))
 }
@@ -303,7 +292,7 @@ fn map_for_each(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
     }
     let this_arg = arg(args, 1);
     let snap = match &vm.heap.get(o).kind {
-        ObjectKind::Map(entries) => entries.clone(),
+        ObjectKind::Map(entries) => entries.to_vec(),
         _ => Vec::new(),
     };
     for (k, v) in snap {
@@ -335,7 +324,7 @@ fn map_values(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) ->
 fn map_entries(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     let pairs: Vec<(Value, Value)> = match &vm.heap.get(o).kind {
-        ObjectKind::Map(e) => e.clone(),
+        ObjectKind::Map(e) => e.to_vec(),
         _ => Vec::new(),
     };
     let items: Vec<Value> = pairs.into_iter().map(|(k, v)| vm.new_array(vec![k, v])).collect();
@@ -349,11 +338,11 @@ fn map_group_by(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) 
     if !vm.is_callable(&cb) {
         return Err(vm.type_error("Map.groupBy callback is not a function"));
     }
-    let m = vm.heap.alloc(Object::new(Some(vm.realm.map_proto), ObjectKind::Map(Vec::new())));
+    let m = vm.heap.alloc(Object::new(Some(vm.realm.map_proto), ObjectKind::Map(OrderedMap::default())));
     for (i, item) in items.into_iter().enumerate() {
         let key = normalize_zero(vm.call(&cb, Value::Undefined, &[item.clone(), Value::Number(i as f64)])?);
         let existing = match &vm.heap.get(m).kind {
-            ObjectKind::Map(e) => e.iter().find(|(k, _)| same_value_zero(k, &key)).and_then(|(_, v)| v.as_object()),
+            ObjectKind::Map(e) => e.get(&key).and_then(Value::as_object),
             _ => None,
         };
         if let Some(arr) = existing {
@@ -399,10 +388,9 @@ fn this_set(vm: &mut Vm, this: &Value) -> Result<ObjRef, Value> {
 
 fn set_insert(vm: &mut Vm, o: ObjRef, v: Value) {
     let v = normalize_zero(v);
-    if let ObjectKind::Set(items) = &mut vm.heap.get_mut(o).kind
-        && !items.iter().any(|x| same_value_zero(x, &v)) {
-            items.push(v);
-        }
+    if let ObjectKind::Set(items) = &mut vm.heap.get_mut(o).kind {
+        items.insert(v);
+    }
 }
 
 fn set_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
@@ -410,7 +398,7 @@ fn set_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R 
         return Err(vm.type_error("Constructor Set requires 'new'"));
     }
     let proto = proto_from(vm, nt, vm.realm.set_proto)?;
-    let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Set(Vec::new())));
+    let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Set(OrderedSet::default())));
     let init = arg(args, 0);
     if !init.is_nullish() {
         let items = vm.iterate_to_vec(&init)?;
@@ -431,7 +419,7 @@ fn set_has(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     let v = arg(args, 0);
     let found = match &vm.heap.get(o).kind {
-        ObjectKind::Set(items) => items.iter().any(|x| same_value_zero(x, &v)),
+        ObjectKind::Set(items) => items.contains(&v),
         _ => false,
     };
     Ok(Value::Bool(found))
@@ -440,11 +428,8 @@ fn set_has(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
 fn set_delete(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     let v = arg(args, 0);
-    if let ObjectKind::Set(items) = &mut vm.heap.get_mut(o).kind
-        && let Some(pos) = items.iter().position(|x| same_value_zero(x, &v))
-    {
-        items.remove(pos);
-        return Ok(Value::Bool(true));
+    if let ObjectKind::Set(items) = &mut vm.heap.get_mut(o).kind {
+        return Ok(Value::Bool(items.remove(&v)));
     }
     Ok(Value::Bool(false))
 }
@@ -474,7 +459,7 @@ fn set_for_each(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
     }
     let this_arg = arg(args, 1);
     let snap = match &vm.heap.get(o).kind {
-        ObjectKind::Set(items) => items.clone(),
+        ObjectKind::Set(items) => items.to_vec(),
         _ => Vec::new(),
     };
     for v in snap {
@@ -486,7 +471,7 @@ fn set_for_each(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
 fn set_values(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     let items = match &vm.heap.get(o).kind {
-        ObjectKind::Set(items) => items.clone(),
+        ObjectKind::Set(items) => items.to_vec(),
         _ => Vec::new(),
     };
     let Value::Object(arr) = vm.new_array(items) else { unreachable!() };
@@ -496,7 +481,7 @@ fn set_values(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) ->
 fn set_entries(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     let items = match &vm.heap.get(o).kind {
-        ObjectKind::Set(items) => items.clone(),
+        ObjectKind::Set(items) => items.to_vec(),
         _ => Vec::new(),
     };
     let pairs: Vec<Value> = items.into_iter().map(|v| vm.new_array(vec![v.clone(), v])).collect();

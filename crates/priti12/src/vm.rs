@@ -192,6 +192,10 @@ pub struct Vm {
     pub budget: u64,
     /// Maximum live heap objects allowed after GC before terminating with `RangeError`.
     pub max_live_objects: usize,
+    /// The last string a regex searched, encoded (see `builtins::rx`).
+    pub(crate) regex_input: Option<(Rc<str>, Rc<crate::regexp::Encoded>)>,
+    /// The last string split into UTF-16 units for regex results.
+    pub(crate) utf16_units: Option<(Rc<str>, Rc<[u16]>)>,
     /// Wall-clock time after which the script is terminated.
     pub deadline: Option<Instant>,
     terminating: bool,
@@ -328,6 +332,8 @@ impl Vm {
             console: Vec::new(),
             budget: u64::MAX,
             max_live_objects: 2_000_000,
+            regex_input: None,
+            utf16_units: None,
             deadline: None,
             terminating: false,
             ticks: 0,
@@ -5235,13 +5241,13 @@ impl Vm {
                             }
                         }
                         ObjectKind::Map(entries) => {
-                            for (k, v) in entries {
+                            for (k, v) in entries.iter() {
                                 mark_val(k, &mut obj_marks, &mut obj_work);
                                 mark_val(v, &mut obj_marks, &mut obj_work);
                             }
                         }
                         ObjectKind::Set(items) => {
-                            for v in items {
+                            for v in items.iter() {
                                 mark_val(v, &mut obj_marks, &mut obj_work);
                             }
                         }

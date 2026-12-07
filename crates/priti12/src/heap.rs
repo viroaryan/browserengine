@@ -355,8 +355,8 @@ pub enum ObjectKind {
     StringBox(Rc<str>),
     SymbolBox(SymId),
     RegExp(Rc<crate::regexp::CompiledRegExp>),
-    Map(Vec<(Value, Value)>),
-    Set(Vec<Value>),
+    Map(OrderedMap),
+    Set(OrderedSet),
     WeakMap(HashMap<ObjRef, Value>),
     WeakSet(HashSet<ObjRef>),
     Date(f64),
@@ -918,5 +918,153 @@ impl Heap {
     #[inline]
     pub fn ctx_mut(&mut self, r: CtxRef) -> &mut Context {
         &mut self.contexts[r.0 as usize]
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Map and Set storage: insertion-ordered with a hash index (O(1) get/set/delete).
+
+/// A `SameValueZero` hash key: -0 and +0 are one key, every NaN is one key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum MapKey {
+    Undefined,
+    Null,
+    Bool(bool),
+    Num(u64),
+    Str(Rc<str>),
+    Sym(u32),
+    Obj(u32),
+    BigInt(Rc<crate::bigint::BigInt>),
+}
+
+fn map_key(v: &Value) -> MapKey {
+    match v {
+        Value::Undefined | Value::Empty => MapKey::Undefined,
+        Value::Null => MapKey::Null,
+        Value::Bool(b) => MapKey::Bool(*b),
+        Value::Number(n) if n.is_nan() => MapKey::Num(f64::NAN.to_bits()),
+        Value::Number(n) if *n == 0.0 => MapKey::Num(0),
+        Value::Number(n) => MapKey::Num(n.to_bits()),
+        Value::String(s) => MapKey::Str(s.clone()),
+        Value::Symbol(s) => MapKey::Sym(s.0),
+        Value::Object(o) => MapKey::Obj(o.0),
+        Value::BigInt(b) => MapKey::BigInt(b.clone()),
+    }
+}
+
+/// Entries in insertion order. Deleted entries leave a tombstone, so positions stay
+/// stable; the table compacts itself when more than half of it is tombstones.
+#[derive(Clone, Debug, Default)]
+pub struct OrderedMap {
+    entries: Vec<Option<(Value, Value)>>,
+    index: HashMap<MapKey, usize>,
+    live: usize,
+}
+
+impl OrderedMap {
+    pub fn get(&self, k: &Value) -> Option<&Value> {
+        let i = *self.index.get(&map_key(k))?;
+        self.entries[i].as_ref().map(|(_, v)| v)
+    }
+
+    pub fn contains(&self, k: &Value) -> bool {
+        self.index.contains_key(&map_key(k))
+    }
+
+    pub fn insert(&mut self, k: Value, v: Value) {
+        let key = map_key(&k);
+        if let Some(&i) = self.index.get(&key) {
+            if let Some((_, slot)) = &mut self.entries[i] {
+                *slot = v;
+            }
+            return;
+        }
+        self.index.insert(key, self.entries.len());
+        self.entries.push(Some((k, v)));
+        self.live += 1;
+    }
+
+    pub fn remove(&mut self, k: &Value) -> bool {
+        let Some(i) = self.index.remove(&map_key(k)) else { return false };
+        self.entries[i] = None;
+        self.live -= 1;
+        if self.entries.len() > 16 && self.live * 2 < self.entries.len() {
+            self.compact();
+        }
+        true
+    }
+
+    fn compact(&mut self) {
+        self.entries.retain(Option::is_some);
+        self.index.clear();
+        for (i, e) in self.entries.iter().enumerate() {
+            if let Some((k, _)) = e {
+                self.index.insert(map_key(k), i);
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.index.clear();
+        self.live = 0;
+    }
+
+    pub fn len(&self) -> usize {
+        self.live
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &(Value, Value)> {
+        self.entries.iter().flatten()
+    }
+
+    pub fn to_vec(&self) -> Vec<(Value, Value)> {
+        self.iter().cloned().collect()
+    }
+}
+
+/// A `Set`: an [`OrderedMap`] whose values are unused.
+#[derive(Clone, Debug, Default)]
+pub struct OrderedSet(OrderedMap);
+
+impl OrderedSet {
+    pub fn contains(&self, v: &Value) -> bool {
+        self.0.contains(v)
+    }
+
+    /// Adds `v` unless present.
+    pub fn insert(&mut self, v: Value) {
+        if !self.0.contains(&v) {
+            self.0.insert(v, Value::Undefined);
+        }
+    }
+
+    pub fn remove(&mut self, v: &Value) -> bool {
+        self.0.remove(v)
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Value> {
+        self.0.iter().map(|(k, _)| k)
+    }
+
+    pub fn to_vec(&self) -> Vec<Value> {
+        self.iter().cloned().collect()
     }
 }
