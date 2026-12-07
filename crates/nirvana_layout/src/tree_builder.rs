@@ -187,7 +187,7 @@ fn build_box(
                 .unwrap_or(1);
 
             let b_type = match display_mode {
-                Display::None => return None,
+                Display::None | Display::Contents => return None,
                 Display::Block
                 | Display::ListItem
                 | Display::Flex
@@ -466,7 +466,22 @@ fn build_box(
                     continue;
                 }
             }
-            if let Some(child_box) = build_box(child, dom, style_tree, context, depth + 1) {
+            // CSS Display L3 §2.8: `display: contents` generates no box of its own; its
+            // children are spliced directly into the parent's formatting context (essential
+            // for responsive CSS Grid/Flex wrappers like BBC News).
+            if style_tree
+                .get_style(child)
+                .is_some_and(|s| s.display == Display::Contents)
+            {
+                append_display_contents_children(
+                    child,
+                    dom,
+                    style_tree,
+                    context,
+                    depth + 1,
+                    &mut raw_children,
+                );
+            } else if let Some(child_box) = build_box(child, dom, style_tree, context, depth + 1) {
                 raw_children.push(child_box);
             }
         }
@@ -484,9 +499,56 @@ fn build_box(
             display_mode = Display::Block;
         }
     }
-    let is_block_container = matches!(box_type, BoxType::BlockNode(_));
+    let is_flex_or_grid_container = display_mode.is_flex() || display_mode.is_grid();
+    let is_table_container = matches!(display_mode, Display::Table | Display::TableRowGroup);
+    let is_block_container = matches!(box_type, BoxType::BlockNode(_))
+        && !is_flex_or_grid_container
+        && !is_table_container;
 
-    let final_children = if is_block_container && has_block_child && has_inline_child {
+    let final_children = if is_flex_or_grid_container {
+        // W3C CSS Flexbox §4 & CSS Grid §4: direct children of flex/grid containers are
+        // blockified flex/grid items (never wrapped in AnonymousBlock), and whitespace-only
+        // text runs between items do not generate flex/grid items.
+        raw_children
+            .into_iter()
+            .filter(|c| {
+                !(c.children.is_empty()
+                    && !c.is_replaced()
+                    && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty()))
+            })
+            .collect()
+    } else if is_table_container && raw_children.iter().any(|c| c.display_mode == Display::TableCell) {
+        // CSS 2.1 §17.2.1: consecutive direct `display: table-cell` children inside a
+        // `display: table` or `display: table-row-group` generate an anonymous `table-row`.
+        let mut grouped = Vec::new();
+        let mut cell_run = Vec::new();
+        for child in raw_children {
+            if child.children.is_empty()
+                && !child.is_replaced()
+                && child.text_content.as_deref().is_some_and(|t| t.trim().is_empty())
+            {
+                continue;
+            }
+            if child.display_mode == Display::TableCell {
+                cell_run.push(child);
+            } else {
+                if !cell_run.is_empty() {
+                    let mut anon_row = LayoutBox::new(BoxType::AnonymousBlock);
+                    anon_row.display_mode = Display::TableRow;
+                    anon_row.children = std::mem::take(&mut cell_run);
+                    grouped.push(anon_row);
+                }
+                grouped.push(child);
+            }
+        }
+        if !cell_run.is_empty() {
+            let mut anon_row = LayoutBox::new(BoxType::AnonymousBlock);
+            anon_row.display_mode = Display::TableRow;
+            anon_row.children = cell_run;
+            grouped.push(anon_row);
+        }
+        grouped
+    } else if is_block_container && has_block_child && has_inline_child {
         // Coalesce inline children into AnonymousBlock boxes per CSS 2.1 §9.2.1.1
         let mut coalesced = Vec::new();
         let mut inline_run = Vec::new();
@@ -579,6 +641,29 @@ fn collect_descendant_text(dom: &DomTree, node_id: Id<Node>) -> String {
         }
     }
     s
+}
+
+fn append_display_contents_children(
+    node_id: Id<Node>,
+    dom: &DomTree,
+    style_tree: &StyleTree,
+    context: &LayoutContext,
+    depth: usize,
+    out: &mut Vec<LayoutBox>,
+) {
+    if depth >= MAX_LAYOUT_DEPTH {
+        return;
+    }
+    for child in dom.children(node_id) {
+        if style_tree
+            .get_style(child)
+            .is_some_and(|s| s.display == Display::Contents)
+        {
+            append_display_contents_children(child, dom, style_tree, context, depth + 1, out);
+        } else if let Some(child_box) = build_box(child, dom, style_tree, context, depth + 1) {
+            out.push(child_box);
+        }
+    }
 }
 
 fn find_selected_option_text(dom: &DomTree, select_id: Id<Node>) -> String {

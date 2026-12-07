@@ -122,12 +122,21 @@ pub fn install_web_apis(context: &mut Context) {
         if (typeof g.getComputedStyle !== 'function') {
             g.getComputedStyle = function(el) {
                 var st = (el && el.style) ? el.style : {};
+                var lookup = function(name) {
+                    if (typeof name !== 'string' || !name) return '';
+                    if (el && typeof g.__nirvanaComputedStyleProp === 'function') {
+                        var v = g.__nirvanaComputedStyleProp(el, name);
+                        if (v !== undefined && v !== null && v !== '') return String(v);
+                    }
+                    return st[name] || '';
+                };
                 return new Proxy(st, {
                     get: function(target, prop) {
                         if (prop === 'getPropertyValue') {
-                            return function(name) { return target[name] || ''; };
+                            return function(name) { return lookup(name); };
                         }
-                        return target[prop] || '';
+                        if (typeof prop === 'symbol') return target[prop];
+                        return lookup(String(prop));
                     }
                 });
             };
@@ -142,17 +151,21 @@ pub fn install_web_apis(context: &mut Context) {
                     var self = this;
                     if (self._cb) {
                         g.queueMicrotask(function() {
+                            var vw = g.innerWidth || 392;
+                            var vh = g.innerHeight || 844;
                             var rect = (typeof el.getBoundingClientRect === 'function')
                                 ? el.getBoundingClientRect()
-                                : { x: 0, y: 0, top: 0, left: 0, right: 392, bottom: 200, width: 392, height: 200 };
+                                : { x: 0, y: 0, top: 0, left: 0, right: vw, bottom: 200, width: vw, height: 200 };
+                            var hasLayout = rect && (rect.width > 0 || rect.height > 0);
+                            var inView = !hasLayout || (rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw);
                             try {
                                 self._cb([{
                                     target: el,
-                                    isIntersecting: true,
-                                    intersectionRatio: 1.0,
+                                    isIntersecting: inView,
+                                    intersectionRatio: inView ? 1.0 : 0.0,
                                     boundingClientRect: rect,
-                                    intersectionRect: rect,
-                                    rootBounds: { x: 0, y: 0, top: 0, left: 0, right: 392, bottom: 844, width: 392, height: 844 },
+                                    intersectionRect: inView ? rect : { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 },
+                                    rootBounds: { x: 0, y: 0, top: 0, left: 0, right: vw, bottom: vh, width: vw, height: vh },
                                     time: g.performance.now()
                                 }], self);
                             } catch (_) {}
@@ -187,11 +200,74 @@ pub fn install_web_apis(context: &mut Context) {
             };
         }
         if (typeof g.MutationObserver === 'undefined') {
+            var moList = [];
+            g.__nirvanaHasObservers = false;
+            g.__nirvanaEmitMutation = function(type, target, attrName, addedNodes, removedNodes) {
+                if (!moList.length) return;
+                for (var i = 0; i < moList.length; i++) {
+                    var obs = moList[i];
+                    for (var j = 0; j < obs._entries.length; j++) {
+                        var entry = obs._entries[j];
+                        var matches = entry.target === target;
+                        if (!matches && entry.opts && entry.opts.subtree) {
+                            var p = target && target.parentNode;
+                            while (p) {
+                                if (p === entry.target) { matches = true; break; }
+                                p = p.parentNode;
+                            }
+                        }
+                        if (!matches) continue;
+                        if (type === 'attributes' && (!entry.opts || !entry.opts.attributes)) continue;
+                        if (type === 'childList' && (!entry.opts || !entry.opts.childList)) continue;
+                        if (type === 'characterData' && (!entry.opts || !entry.opts.characterData)) continue;
+                        obs._queue.push({
+                            type: type,
+                            target: target,
+                            addedNodes: addedNodes || [],
+                            removedNodes: removedNodes || [],
+                            previousSibling: null,
+                            nextSibling: null,
+                            attributeName: attrName || null,
+                            attributeNamespace: null,
+                            oldValue: null
+                        });
+                        if (!obs._scheduled) {
+                            obs._scheduled = true;
+                            (function(o) {
+                                g.queueMicrotask(function() {
+                                    o._scheduled = false;
+                                    var recs = o._queue.splice(0, o._queue.length);
+                                    if (recs.length && typeof o._cb === 'function') {
+                                        try { o._cb(recs, o); } catch (_) {}
+                                    }
+                                });
+                            })(obs);
+                        }
+                        break;
+                    }
+                }
+            };
             g.MutationObserver = function MutationObserver(cb) {
                 this._cb = cb;
-                this.observe = function() {};
-                this.disconnect = function() {};
-                this.takeRecords = function() { return []; };
+                this._entries = [];
+                this._queue = [];
+                this._scheduled = false;
+                this.observe = function(target, opts) {
+                    if (!target) return;
+                    this._entries.push({ target: target, opts: opts || { childList: true, attributes: true } });
+                    if (moList.indexOf(this) === -1) moList.push(this);
+                    g.__nirvanaHasObservers = moList.length > 0;
+                };
+                this.disconnect = function() {
+                    this._entries = [];
+                    this._queue = [];
+                    var idx = moList.indexOf(this);
+                    if (idx !== -1) moList.splice(idx, 1);
+                    g.__nirvanaHasObservers = moList.length > 0;
+                };
+                this.takeRecords = function() {
+                    return this._queue.splice(0, this._queue.length);
+                };
             };
         }
         if (typeof g.requestIdleCallback !== 'function') {

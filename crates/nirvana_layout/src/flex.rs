@@ -164,7 +164,11 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 .and_then(|id| style_tree.get_style(id))
                 .cloned()
                 .unwrap_or_default();
-            if cs.flex_grow > 0.0 && !force_wrap && !is_horizontal_carousel {
+            let has_zero_basis = matches!(cs.flex_basis, Length::Px(v) | Length::Percent(v) if v.abs() <= 0.5);
+            if cs.flex_grow > 0.0
+                && !is_horizontal_carousel
+                && (!force_wrap || has_zero_basis || cs.overflow_hidden)
+            {
                 is_growing[idx] = true;
                 total_grow += cs.flex_grow;
             }
@@ -213,7 +217,9 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             for &idx in &ordered_indices {
                 assigned_widths[idx] = natural_widths[idx].max(min_content_floors[idx]).min(container_w);
             }
-        } else if total_grow > 0.0 && !force_wrap {
+        } else if total_grow > 0.0
+            && (!force_wrap || non_grow_sum + row_gaps + 32.0 <= container_w)
+        {
             let grow_free = (container_w - non_grow_sum - row_gaps).max(0.0);
             for &idx in &ordered_indices {
                 if is_growing[idx] {
@@ -533,6 +539,13 @@ pub(crate) fn estimate_flex_item_natural_width(
     {
         let trimmed = text.trim();
         if trimmed.is_empty() {
+            // Inter-element whitespace renders as one space inside an inline flow; account for
+            // its advance so inline icon groups (e.g. two `<a>` icons separated by whitespace)
+            // don't under-estimate their natural width and wrap onto a second line.
+            if !text.is_empty() {
+                let sp = nirvana_font::measure_run(&style.font, " ", style.font_size, 0.0);
+                return (sp + h_chrome).min(max_w);
+            }
             return 0.0;
         }
         let transformed = style.text_transform.apply(trimmed);
@@ -612,7 +625,7 @@ pub(crate) fn estimate_flex_item_natural_width(
 
 /// Estimates the widest unbreakable word or replaced child width inside a flex item
 /// (W3C CSS Flexbox §4.5 automatic `min-width: auto` floor).
-fn estimate_min_word_width(
+pub(crate) fn estimate_min_word_width(
     lbox: &LayoutBox,
     parent_style: &ComputedValues,
     style_tree: &StyleTree,
@@ -638,8 +651,19 @@ fn estimate_min_word_width(
         }
         return widest.min(220.0);
     }
+    // CSS Flexbox §4.5: a definite specified width caps the content-size suggestion.
+    let specified = match style.width {
+        Length::Px(w) if w > 0.5 => Some(w),
+        _ => None,
+    };
     if let Some(intr) = lbox.intrinsic_size {
-        return intr.width.min(220.0);
+        // A replaced element's min-content width is its used width, not its natural size:
+        // a 256px icon styled `width: 18px` contributes 18px.
+        let used = specified.unwrap_or_else(|| match style.height {
+            Length::Px(h) if h > 0.5 && intr.height > 0.0 => h * (intr.width / intr.height),
+            _ => intr.width,
+        });
+        return used.min(220.0);
     }
     let mut best = 0.0f32;
     for child in &lbox.children {
@@ -651,5 +675,8 @@ fn estimate_min_word_width(
             best = cw;
         }
     }
-    best
+    match specified {
+        Some(w) => best.min(w),
+        None => best,
+    }
 }

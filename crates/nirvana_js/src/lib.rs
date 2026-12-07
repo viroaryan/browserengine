@@ -9,6 +9,7 @@ pub mod console;
 pub mod dom;
 pub mod dom_binding;
 pub mod events;
+pub mod net;
 pub mod runtime;
 pub mod storage;
 pub mod timers;

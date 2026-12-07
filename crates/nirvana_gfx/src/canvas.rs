@@ -576,6 +576,7 @@ impl Canvas {
         color: Rgba,
         letter_spacing: f32,
         underline: bool,
+        rtl: bool,
     ) {
         if color.a == 0 || text.is_empty() || !font_size_px.is_finite() {
             return;
@@ -590,7 +591,7 @@ impl Canvas {
         };
         let shear = if font.synthetic_italic { 0.22 } else { 0.0 };
 
-        let glyphs = nirvana_font::rasterize_run(font, text, font_size_px, letter_spacing);
+        let glyphs = nirvana_font::rasterize_run_directed(font, text, font_size_px, letter_spacing, rtl);
         let mut run_width = 0.0f32;
         let (clip_x0, clip_y0, clip_x1, clip_y1) = self.active_clip();
         if clip_x0 >= clip_x1 || clip_y0 >= clip_y1 {
@@ -705,7 +706,7 @@ impl Canvas {
         color: Rgba,
     ) {
         let font = nirvana_font::default_resolved();
-        self.draw_text(&font, text, origin_x, origin_y, font_size_px, color, 0.0, false);
+        self.draw_text(&font, text, origin_x, origin_y, font_size_px, color, 0.0, false, false);
     }
 
     /// Fills a rectangle with a parsed CSS gradient (linear or radial).
@@ -1007,6 +1008,7 @@ impl Canvas {
                     font,
                     letter_spacing,
                     underline,
+                    rtl,
                 } => {
                     self.draw_text(
                         font,
@@ -1017,6 +1019,7 @@ impl Canvas {
                         *color,
                         *letter_spacing,
                         *underline,
+                        *rtl,
                     );
                 }
                 DisplayCommand::Gradient { rect, gradient } => {
@@ -1349,6 +1352,7 @@ impl Canvas {
                     font,
                     letter_spacing,
                     underline,
+                    rtl,
                 } => {
                     let ox = (origin.x + off_x) * s;
                     let oy = (origin.y + off_y) * s;
@@ -1365,6 +1369,7 @@ impl Canvas {
                         *color,
                         *letter_spacing * s,
                         *underline,
+                        *rtl,
                     );
                 }
                 DisplayCommand::Gradient { rect, gradient } => {

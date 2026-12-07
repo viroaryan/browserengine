@@ -86,7 +86,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTabs: FrameLayout
     private lateinit var tvTabCount: TextView
     private lateinit var btnMenu: ImageButton
-    private lateinit var progressBar: ProgressBar
+    private lateinit var progressBar: com.nirvana.browser.ui.chrome.LoadProgressBar
     private lateinit var topDivider: View
 
     private lateinit var findInPageBar: LinearLayout
@@ -496,7 +496,7 @@ class MainActivity : AppCompatActivity() {
         shieldIconWell.background = Ui.oval(if (adOn) pal.shieldSoftBg else pal.borderColor)
         ivShield.setImageResource(if (adOn) R.drawable.ic_shield else R.drawable.ic_shield_off)
         ivShield.setColorFilter(if (adOn) pal.shieldColor else secondaryText)
-        progressBar.indeterminateTintList = android.content.res.ColorStateList.valueOf(pal.accentColor)
+        progressBar.setColor(pal.accentColor)
     }
 
     private fun setupListeners() {
@@ -655,6 +655,11 @@ class MainActivity : AppCompatActivity() {
                 navigateTo(clean)
             }
         }
+        nirvanaView.onMediaClickListener = { mediaUrl, pageUrl ->
+            runOnUiThread {
+                com.nirvana.browser.ui.media.VideoPlayerDialog.show(this, mediaUrl, pageUrl)
+            }
+        }
     }
 
     private fun formatOmniboxDisplay(rawUrl: String): String {
@@ -693,13 +698,14 @@ class MainActivity : AppCompatActivity() {
     private fun stopLoading() {
         navGeneration.incrementAndGet()
         isLoading = false
-        progressBar.visibility = View.GONE
+        progressBar.cancel()
         btnRefresh.setImageResource(R.drawable.ic_refresh)
     }
 
     private fun setLoadingState(loading: Boolean) {
+        val wasLoading = isLoading
         isLoading = loading
-        progressBar.visibility = if (loading) View.VISIBLE else View.GONE
+        if (loading) progressBar.start() else if (wasLoading) progressBar.finish()
         btnRefresh.setImageResource(if (loading) R.drawable.ic_stop else R.drawable.ic_refresh)
     }
 
@@ -753,6 +759,7 @@ class MainActivity : AppCompatActivity() {
                 tab.cachedHtml = serpHtml
                 tab.url = targetUrl
                 tabEngine.loadHtml(serpHtml, "")
+                tabEngine.render()
                 runOnUiThread {
                     tabEngine.close()
                     if (!tab.isIncognito) {
@@ -761,8 +768,12 @@ class MainActivity : AppCompatActivity() {
                     if (currentTab().id != targetTabId) return@runOnUiThread
                     setLoadingState(false)
                     etUrl.setText(query)
+                    nirvanaView.markContentLoaded()
+                    nirvanaView.requestRender()
                     updateShieldBadge()
                     updateTabUiState()
+                    toolbarScrollBehavior.resetVisible()
+                    nirvanaView.postDelayed({ captureCurrentTabThumbnail() }, 180)
                 }
                 return@submit
             }
@@ -783,6 +794,7 @@ class MainActivity : AppCompatActivity() {
                 tab.cachedHtml = serpHtml
                 tab.url = targetUrl
                 tabEngine.loadHtml(serpHtml, "")
+                tabEngine.render()
                 runOnUiThread {
                     tabEngine.close()
                     if (!tab.isIncognito) {
@@ -791,6 +803,8 @@ class MainActivity : AppCompatActivity() {
                     if (currentTab().id != targetTabId) return@runOnUiThread
                     setLoadingState(false)
                     etUrl.setText(query)
+                    nirvanaView.markContentLoaded()
+                    nirvanaView.requestRender()
                     updateShieldBadge()
                     updateTabUiState()
                     toolbarScrollBehavior.resetVisible()
@@ -808,6 +822,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     val errorHtml = buildErrorPageHtml(targetUrl, err ?: "Network error")
                     tabEngine.loadHtml(errorHtml, "")
+                    tabEngine.render()
                 }
                 runOnUiThread {
                     tabEngine.close()
@@ -821,7 +836,9 @@ class MainActivity : AppCompatActivity() {
                         toolbarScrollBehavior.resetVisible()
                         nirvanaView.postDelayed({ captureCurrentTabThumbnail() }, 180)
                     } else {
-                        Toast.makeText(this, "Search failed: ${err ?: "Network error"}", Toast.LENGTH_LONG).show()
+                        nirvanaView.markContentLoaded()
+                    nirvanaView.requestRender()
+                    Toast.makeText(this, "Search failed: ${err ?: "Network error"}", Toast.LENGTH_LONG).show()
                     }
                     updateTabUiState()
                 }
@@ -876,6 +893,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 val errorHtml = buildErrorPageHtml(url, navError ?: "Connection failed")
                 tabEngine.loadHtml(errorHtml, "")
+                tabEngine.render()
             }
 
             runOnUiThread {
@@ -890,6 +908,8 @@ class MainActivity : AppCompatActivity() {
                     toolbarScrollBehavior.resetVisible()
                     nirvanaView.postDelayed({ captureCurrentTabThumbnail() }, 180)
                 } else {
+                    nirvanaView.markContentLoaded()
+                    nirvanaView.requestRender()
                     Toast.makeText(this, "Unable to load: ${navError ?: "Network error"}", Toast.LENGTH_SHORT).show()
                 }
                 updateTabUiState()

@@ -102,6 +102,27 @@ pub fn apply_css_wide_keyword(
             computed.display = src.display;
             computed.is_grid = src.display.is_grid();
         }
+        "grid-template-columns" => {
+            computed.grid_tracks = src.grid_tracks.clone();
+            computed.grid_cols = src.grid_cols;
+            computed.grid_auto_fit_min = src.grid_auto_fit_min;
+        }
+        "grid-template-rows" => {
+            computed.grid_rows = src.grid_rows.clone();
+        }
+        "grid-template-areas" => {
+            computed.grid_template_areas = src.grid_template_areas.clone();
+        }
+        "grid-column" => {
+            computed.grid_col_start = src.grid_col_start;
+            computed.grid_col_end = src.grid_col_end;
+            computed.grid_col_span = src.grid_col_span;
+        }
+        "grid-row" => {
+            computed.grid_row_start = src.grid_row_start;
+            computed.grid_row_end = src.grid_row_end;
+            computed.grid_row_span = src.grid_row_span;
+        }
         "position" => computed.position = src.position,
         "color" => computed.color = src.color,
         "background-color" => computed.background_color = src.background_color,
@@ -181,6 +202,7 @@ pub fn apply_css_wide_keyword(
         "text-align" => computed.text_align = src.text_align,
         "text-indent" => computed.text_indent = src.text_indent,
         "text-overflow" => computed.text_overflow = src.text_overflow,
+        "line-clamp" | "-webkit-line-clamp" => computed.line_clamp = src.line_clamp,
         "overflow-wrap" | "word-wrap" => computed.overflow_wrap = src.overflow_wrap,
         "word-break" => computed.word_break = src.word_break,
         "direction" => computed.direction = src.direction,

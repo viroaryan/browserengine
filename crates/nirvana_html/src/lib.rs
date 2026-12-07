@@ -7,11 +7,13 @@
 
 pub mod entities;
 pub mod entity_table;
+pub mod lazy_media;
 pub mod preload;
 pub mod token;
 pub mod tokenizer;
 pub mod tree_builder;
 
+pub use lazy_media::{best_srcset_candidate, hydrate_lazy_media};
 pub use preload::{PreloadHints, scan_preload_hints};
 
 pub use token::{DoctypeData, TagData, Token};

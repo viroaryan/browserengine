@@ -1,0 +1,1026 @@
+// DOM APIs built in JS on top of the native element bindings.
+//
+// Every node wrapper's prototype is one of the constructor prototypes set up here
+// (HTMLElement.prototype -> Element.prototype -> Node.prototype -> EventTarget.prototype),
+// so `el instanceof HTMLElement` works and polyfills added by pages reach every node.
+// Natives used: __nirvanaTakeListeners(target, type, capture), __nirvanaAttrNames(el).
+(function () {
+  var g = globalThis;
+  var doc = g.document;
+  var takeListeners = g.__nirvanaTakeListeners;
+  var attrNames = g.__nirvanaAttrNames;
+
+  function def(proto, name, value) {
+    if (Object.prototype.hasOwnProperty.call(proto, name)) return;
+    Object.defineProperty(proto, name, { value: value, writable: true, configurable: true, enumerable: false });
+  }
+  function getter(proto, name, get, set) {
+    if (Object.prototype.hasOwnProperty.call(proto, name)) return;
+    // Read-only properties still get a quiet setter so strict-mode code that assigns them
+    // (as some libraries do defensively) doesn't throw where Chrome would accept it.
+    Object.defineProperty(proto, name, { get: get, set: set || function () {}, configurable: true, enumerable: true });
+  }
+  function ctor(name, parent) {
+    var existing = g[name];
+    var F = typeof existing === 'function' ? existing : function () {};
+    try { Object.defineProperty(F, 'name', { value: name }); } catch (e) {}
+    if (parent) {
+      F.prototype = Object.create(parent.prototype, { constructor: { value: F, writable: true, configurable: true } });
+      try { Object.setPrototypeOf(F, parent); } catch (e) {}
+    } else if (!F.prototype) {
+      F.prototype = {};
+    }
+    g[name] = F;
+    return F;
+  }
+
+  // ---- Events -------------------------------------------------------------------------
+  class Event {
+    constructor(type, init) {
+      init = init || {};
+      this.type = String(type);
+      this.bubbles = !!init.bubbles;
+      this.cancelable = !!init.cancelable;
+      this.composed = !!init.composed;
+      this.defaultPrevented = false;
+      this.isTrusted = false;
+      this.eventPhase = 0;
+      this.target = null;
+      this.currentTarget = null;
+      this.timeStamp = (g.performance && performance.now) ? performance.now() : Date.now();
+      this._stop = false;
+      this._stopNow = false;
+    }
+    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+    stopPropagation() { this._stop = true; }
+    stopImmediatePropagation() { this._stop = true; this._stopNow = true; }
+    composedPath() { return this._path ? this._path.slice() : []; }
+    initEvent(type, bubbles, cancelable) { this.type = String(type); this.bubbles = !!bubbles; this.cancelable = !!cancelable; }
+    get returnValue() { return !this.defaultPrevented; }
+    get srcElement() { return this.target; }
+    get cancelBubble() { return this._stop; }
+    set cancelBubble(v) { if (v) this._stop = true; }
+  }
+  Event.NONE = 0; Event.CAPTURING_PHASE = 1; Event.AT_TARGET = 2; Event.BUBBLING_PHASE = 3;
+  g.Event = Event;
+  function ev(name, parent, fields) {
+    var C = class extends parent {
+      constructor(type, init) {
+        super(type, init);
+        init = init || {};
+        for (var k in fields) this[k] = init[k] !== undefined ? init[k] : fields[k];
+      }
+    };
+    Object.defineProperty(C, 'name', { value: name });
+    g[name] = C;
+    return C;
+  }
+  var UIEvent = ev('UIEvent', Event, { detail: 0, view: null });
+  ev('CustomEvent', Event, { detail: null });
+  g.CustomEvent.prototype.initCustomEvent = function (t, b, c, d) { this.initEvent(t, b, c); this.detail = d; };
+  var MouseEvent = ev('MouseEvent', UIEvent, { button: 0, buttons: 0, clientX: 0, clientY: 0, pageX: 0, pageY: 0, screenX: 0, screenY: 0, offsetX: 0, offsetY: 0, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, relatedTarget: null });
+  ev('PointerEvent', MouseEvent, { pointerId: 1, pointerType: 'touch', isPrimary: true, width: 1, height: 1, pressure: 0 });
+  ev('WheelEvent', MouseEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
+  ev('KeyboardEvent', UIEvent, { key: '', code: '', keyCode: 0, which: 0, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, repeat: false });
+  ev('FocusEvent', UIEvent, { relatedTarget: null });
+  ev('InputEvent', UIEvent, { data: null, inputType: '', isComposing: false });
+  ev('TouchEvent', UIEvent, { touches: [], targetTouches: [], changedTouches: [] });
+  ev('ErrorEvent', Event, { message: '', filename: '', lineno: 0, colno: 0, error: null });
+  ev('PopStateEvent', Event, { state: null });
+  ev('HashChangeEvent', Event, { oldURL: '', newURL: '' });
+  ev('MessageEvent', Event, { data: null, origin: '', lastEventId: '', source: null, ports: [] });
+  ev('ProgressEvent', Event, { lengthComputable: false, loaded: 0, total: 0 });
+  ev('AnimationEvent', Event, { animationName: '', elapsedTime: 0, pseudoElement: '' });
+  ev('TransitionEvent', Event, { propertyName: '', elapsedTime: 0, pseudoElement: '' });
+  ev('StorageEvent', Event, { key: null, oldValue: null, newValue: null, url: '', storageArea: null });
+  ev('SubmitEvent', Event, { submitter: null });
+  ev('PageTransitionEvent', Event, { persisted: false });
+
+  function callListener(cb, target, event) {
+    try {
+      if (typeof cb === 'function') cb.call(target, event);
+      else if (cb && typeof cb.handleEvent === 'function') cb.handleEvent(event);
+    } catch (e) {
+      if (g.console) console.error(e && e.stack ? e.stack : String(e));
+    }
+  }
+  function fire(target, event, phase, capture) {
+    if (event._stopNow) return;
+    event.currentTarget = target;
+    event.eventPhase = phase;
+    var list = takeListeners(target, event.type, capture) || [];
+    for (var i = 0; i < list.length; i++) {
+      callListener(list[i], target, event);
+      if (event._stopNow) break;
+    }
+    if (capture !== true && !event._stopNow) {
+      var h = target['on' + event.type];
+      if (typeof h === 'function') {
+        try {
+          var r = h.call(target, event);
+          if (r === false) event.preventDefault();
+        } catch (e) { if (g.console) console.error(String(e)); }
+      }
+    }
+  }
+  function dispatch(target, event) {
+    if (!event || typeof event.type !== 'string') throw new TypeError('dispatchEvent: parameter 1 is not of type Event');
+    if (!('_stop' in event)) { event._stop = false; event._stopNow = false; }
+    try { event.target = target; } catch (e) {}
+    var path = [];
+    if (target === g) path = [g];
+    else if (target === doc) path = [doc, g];
+    else {
+      var n = target;
+      while (n) {
+        if (n === doc || n.nodeType === 9) { path.push(doc); break; }
+        path.push(n);
+        n = n.parentNode;
+      }
+      if (path[path.length - 1] === doc) path.push(g);
+    }
+    event._path = path;
+    for (var i = path.length - 1; i > 0 && !event._stop; i--) fire(path[i], event, 1, true);
+    if (!event._stop) fire(path[0], event, 2, undefined);
+    if (event.bubbles) for (var j = 1; j < path.length && !event._stop; j++) fire(path[j], event, 3, false);
+    event.eventPhase = 0;
+    event.currentTarget = null;
+    return !event.defaultPrevented;
+  }
+
+  // ---- Constructor hierarchy ------------------------------------------------------------
+  var EventTarget = ctor('EventTarget');
+  var Node = ctor('Node', EventTarget);
+  var CharacterData = ctor('CharacterData', Node);
+  var Text = ctor('Text', CharacterData);
+  ctor('CDATASection', Text);
+  var Comment = ctor('Comment', CharacterData);
+  var Document = ctor('Document', Node);
+  ctor('HTMLDocument', Document);
+  var DocumentFragment = ctor('DocumentFragment', Node);
+  ctor('ShadowRoot', DocumentFragment);
+  var Element = ctor('Element', Node);
+  var HTMLElement = ctor('HTMLElement', Element);
+  ctor('SVGElement', Element);
+  ctor('SVGSVGElement', g.SVGElement);
+  ctor('SVGGraphicsElement', g.SVGElement);
+  ctor('MathMLElement', Element);
+  var NODE_CONSTS = { ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTION_NODE: 4, PROCESSING_INSTRUCTION_NODE: 7, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_TYPE_NODE: 10, DOCUMENT_FRAGMENT_NODE: 11, DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16 };
+  Object.keys(NODE_CONSTS).forEach(function (k) { Node[k] = NODE_CONSTS[k]; Node.prototype[k] = NODE_CONSTS[k]; });
+
+  var TAGS = {
+    a: 'Anchor', area: 'Area', audio: 'Audio', base: 'Base', body: 'Body', br: 'BR', button: 'Button',
+    canvas: 'Canvas', data: 'Data', datalist: 'DataList', details: 'Details', dialog: 'Dialog', div: 'Div',
+    dl: 'DList', embed: 'Embed', fieldset: 'FieldSet', form: 'Form', h1: 'Heading', h2: 'Heading',
+    h3: 'Heading', h4: 'Heading', h5: 'Heading', h6: 'Heading', head: 'Head', hr: 'HR', html: 'Html',
+    iframe: 'IFrame', img: 'Image', input: 'Input', label: 'Label', legend: 'Legend', li: 'LI',
+    link: 'Link', map: 'Map', menu: 'Menu', meta: 'Meta', meter: 'Meter', object: 'Object', ol: 'OList',
+    optgroup: 'OptGroup', option: 'Option', output: 'Output', p: 'Paragraph', picture: 'Picture',
+    pre: 'Pre', progress: 'Progress', blockquote: 'Quote', q: 'Quote', script: 'Script', select: 'Select',
+    slot: 'Slot', source: 'Source', span: 'Span', style: 'Style', table: 'Table', tbody: 'TableSection',
+    thead: 'TableSection', tfoot: 'TableSection', td: 'TableCell', th: 'TableCell', tr: 'TableRow',
+    template: 'Template', textarea: 'TextArea', time: 'Time', title: 'Title', track: 'Track', ul: 'UList',
+    video: 'Video', caption: 'TableCaption', col: 'TableCol', colgroup: 'TableCol'
+  };
+  var HTMLMediaElement = ctor('HTMLMediaElement', HTMLElement);
+  var tagProtos = Object.create(null);
+  Object.keys(TAGS).forEach(function (tag) {
+    var name = 'HTML' + TAGS[tag] + 'Element';
+    var parent = (tag === 'audio' || tag === 'video') ? HTMLMediaElement : HTMLElement;
+    var C = (g[name] && g[name].prototype && Object.getPrototypeOf(g[name].prototype) === parent.prototype) ? g[name] : ctor(name, parent);
+    tagProtos[tag] = C.prototype;
+  });
+  ctor('HTMLUnknownElement', HTMLElement);
+  var svgTags = ['svg', 'path', 'g', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse', 'use', 'defs', 'symbol', 'text', 'tspan', 'clippath', 'mask', 'lineargradient', 'radialgradient', 'stop', 'image', 'foreignobject', 'title', 'desc', 'filter', 'pattern', 'marker'];
+  Object.defineProperty(g, '__NirvanaProtoFor', {
+    value: function (nodeType, tag) {
+      if (nodeType === 3) return Text.prototype;
+      if (nodeType === 8) return Comment.prototype;
+      if (nodeType === 9) return Document.prototype;
+      if (tag === '__fragment__' || tag === '#document-fragment') return DocumentFragment.prototype;
+      var t = String(tag || '').toLowerCase();
+      if (t === 'svg') return g.SVGSVGElement.prototype;
+      if (svgTags.indexOf(t) >= 0 && t !== 'title' && t !== 'image') return g.SVGGraphicsElement.prototype;
+      return tagProtos[t] || HTMLElement.prototype;
+    },
+    enumerable: false
+  });
+
+  // ---- Node -----------------------------------------------------------------------------
+  var NP = Node.prototype;
+  var EP = Element.prototype;
+  var HP = HTMLElement.prototype;
+  // DOM nodes, window and document carry native listener lists; plain objects that extend
+  // EventTarget (event buses, AbortSignal-likes) keep theirs in JS.
+  function isNative(t) { return t === g || t === doc || (t && t.__nodeId !== undefined); }
+  function jsListeners(t) {
+    if (!Object.prototype.hasOwnProperty.call(t, '__nl')) Object.defineProperty(t, '__nl', { value: {}, enumerable: false });
+    return t.__nl;
+  }
+  def(EventTarget.prototype, 'addEventListener', function (type, fn, opts) {
+    if (!fn) return;
+    var m = jsListeners(this), l = m[type] = m[type] || [];
+    for (var i = 0; i < l.length; i++) if (l[i].fn === fn) return;
+    l.push({ fn: fn, once: !!(opts && typeof opts === 'object' && opts.once) });
+    if (opts && opts.signal && typeof opts.signal.addEventListener === 'function') {
+      var self = this;
+      opts.signal.addEventListener('abort', function () { self.removeEventListener(type, fn); });
+    }
+  });
+  def(EventTarget.prototype, 'removeEventListener', function (type, fn) {
+    var l = jsListeners(this)[type]; if (!l) return;
+    for (var i = 0; i < l.length; i++) if (l[i].fn === fn) { l.splice(i, 1); return; }
+  });
+  def(EventTarget.prototype, 'dispatchEvent', function (event) {
+    if (isNative(this)) return dispatch(this, event);
+    if (!('_stop' in event)) { event._stop = false; event._stopNow = false; }
+    try { event.target = this; event.currentTarget = this; event.eventPhase = 2; } catch (e) {}
+    var l = (jsListeners(this)[event.type] || []).slice();
+    for (var i = 0; i < l.length; i++) {
+      if (l[i].once) this.removeEventListener(event.type, l[i].fn);
+      callListener(l[i].fn, this, event);
+      if (event._stopNow) break;
+    }
+    var h = this['on' + event.type];
+    if (typeof h === 'function') { try { h.call(this, event); } catch (e) { if (g.console) console.error(String(e)); } }
+    return !event.defaultPrevented;
+  });
+
+  function isEl(n) { return n && n.nodeType === 1; }
+  function toNode(x) { return (x && typeof x === 'object' && 'nodeType' in x) ? x : doc.createTextNode(String(x)); }
+  function fragmentOf(nodes) {
+    if (nodes.length === 1) return toNode(nodes[0]);
+    var f = doc.createDocumentFragment();
+    for (var i = 0; i < nodes.length; i++) f.appendChild(toNode(nodes[i]));
+    return f;
+  }
+  getter(NP, 'isConnected', function () {
+    var n = this;
+    while (n) { if (n === doc || n.nodeType === 9) return true; n = n.parentNode; }
+    return false;
+  });
+  getter(NP, 'baseURI', function () { return String(g.location && g.location.href || ''); });
+  def(NP, 'hasChildNodes', function () { return !!this.firstChild; });
+  def(NP, 'getRootNode', function () { var n = this; while (n.parentNode) n = n.parentNode; return n; });
+  def(NP, 'isSameNode', function (o) { return this === o; });
+  def(NP, 'isEqualNode', function (o) {
+    if (!o || o.nodeType !== this.nodeType) return false;
+    if (this.nodeType === 1) return this.outerHTML === o.outerHTML;
+    return this.textContent === o.textContent;
+  });
+  def(NP, 'normalize', function () {});
+  def(NP, 'lookupNamespaceURI', function () { return null; });
+  def(NP, 'compareDocumentPosition', function (other) {
+    if (other === this) return 0;
+    if (this.contains && this.contains(other)) return 20;
+    if (other.contains && other.contains(this)) return 10;
+    if (this.getRootNode() !== other.getRootNode()) return 1 | 32;
+    var all = doc.getElementsByTagName('*');
+    var list = Array.prototype.slice.call(all);
+    var a = list.indexOf(isEl(this) ? this : this.parentNode), b = list.indexOf(isEl(other) ? other : other.parentNode);
+    return a < b ? 4 : 2;
+  });
+
+  // ChildNode / ParentNode mixins.
+  getter(NP, 'firstElementChild', function () { var c = this.firstChild; while (c && c.nodeType !== 1) c = c.nextSibling; return c || null; });
+  getter(NP, 'lastElementChild', function () { var c = this.lastChild; while (c && c.nodeType !== 1) c = c.previousSibling; return c || null; });
+  getter(NP, 'nextElementSibling', function () { var c = this.nextSibling; while (c && c.nodeType !== 1) c = c.nextSibling; return c || null; });
+  getter(NP, 'previousElementSibling', function () { var c = this.previousSibling; while (c && c.nodeType !== 1) c = c.previousSibling; return c || null; });
+  getter(NP, 'childElementCount', function () { var n = 0, c = this.firstChild; while (c) { if (c.nodeType === 1) n++; c = c.nextSibling; } return n; });
+  def(NP, 'append', function () { this.appendChild(fragmentOf(arguments)); });
+  def(NP, 'prepend', function () { var f = fragmentOf(arguments); var first = this.firstChild; if (first) this.insertBefore(f, first); else this.appendChild(f); });
+  def(NP, 'replaceChildren', function () { while (this.firstChild) this.removeChild(this.firstChild); if (arguments.length) this.appendChild(fragmentOf(arguments)); });
+  def(NP, 'before', function () { var p = this.parentNode; if (p) p.insertBefore(fragmentOf(arguments), this); });
+  def(NP, 'after', function () {
+    var p = this.parentNode; if (!p) return;
+    var next = this.nextSibling; var f = fragmentOf(arguments);
+    if (next) p.insertBefore(f, next); else p.appendChild(f);
+  });
+  def(NP, 'replaceWith', function () { var p = this.parentNode; if (!p) return; p.insertBefore(fragmentOf(arguments), this); p.removeChild(this); });
+  def(NP, 'getElementsByTagName', function (t) { return this.querySelectorAll(t === '*' ? '*' : String(t)); });
+  def(NP, 'getElementsByClassName', function (c) {
+    var sel = String(c).trim().split(/\s+/).filter(Boolean).map(function (x) { return '.' + (g.CSS && CSS.escape ? CSS.escape(x) : x); }).join('');
+    return sel ? this.querySelectorAll(sel) : [];
+  });
+
+  // ---- Element --------------------------------------------------------------------------
+  getter(EP, 'localName', function () { return String(this.tagName || '').toLowerCase(); });
+  getter(EP, 'namespaceURI', function () { return 'http://www.w3.org/1999/xhtml'; });
+  getter(EP, 'prefix', function () { return null; });
+  def(EP, 'getAttributeNames', function () { return attrNames(this) || []; });
+  def(EP, 'hasAttributes', function () { return (attrNames(this) || []).length > 0; });
+  getter(EP, 'attributes', function () {
+    var el = this;
+    var list = (attrNames(el) || []).map(function (n) {
+      return { name: n, localName: n, nodeName: n, value: el.getAttribute(n), nodeValue: el.getAttribute(n), specified: true, ownerElement: el, namespaceURI: null, prefix: null };
+    });
+    list.item = function (i) { return list[i] || null; };
+    list.getNamedItem = function (n) { n = String(n).toLowerCase(); for (var i = 0; i < list.length; i++) if (list[i].name === n) return list[i]; return null; };
+    return list;
+  });
+  def(EP, 'toggleAttribute', function (name, force) {
+    var has = this.hasAttribute(name);
+    if (force === undefined) force = !has;
+    if (force && !has) this.setAttribute(name, '');
+    if (!force && has) this.removeAttribute(name);
+    return !!force;
+  });
+  def(EP, 'getAttributeNS', function (_ns, n) { return this.getAttribute(n); });
+  def(EP, 'setAttributeNS', function (_ns, n, v) { var i = String(n).indexOf(':'); this.setAttribute(i >= 0 && !/^xmlns/.test(n) && !/^xlink/.test(n) ? n.slice(i + 1) : n, v); });
+  def(EP, 'removeAttributeNS', function (_ns, n) { this.removeAttribute(n); });
+  def(EP, 'hasAttributeNS', function (_ns, n) { return this.hasAttribute(n); });
+  def(EP, 'getAttributeNode', function (n) { var v = this.getAttribute(n); return v === null ? null : { name: n, value: v }; });
+  def(EP, 'insertAdjacentHTML', function (pos, html) {
+    var tpl = doc.createElement(this.parentNode && /^(beforebegin|afterend)$/i.test(pos) && this.parentNode.tagName ? this.parentNode.tagName : (this.tagName || 'div'));
+    tpl.innerHTML = String(html);
+    var f = doc.createDocumentFragment();
+    while (tpl.firstChild) f.appendChild(tpl.firstChild);
+    insertAdjacent(this, pos, f);
+  });
+  function insertAdjacent(el, pos, node) {
+    switch (String(pos).toLowerCase()) {
+      case 'beforebegin': if (!el.parentNode) return null; el.parentNode.insertBefore(node, el); break;
+      case 'afterbegin': if (el.firstChild) el.insertBefore(node, el.firstChild); else el.appendChild(node); break;
+      case 'beforeend': el.appendChild(node); break;
+      case 'afterend':
+        if (!el.parentNode) return null;
+        if (el.nextSibling) el.parentNode.insertBefore(node, el.nextSibling); else el.parentNode.appendChild(node);
+        break;
+      default: throw new SyntaxError("insertAdjacent: '" + pos + "' is not a valid position");
+    }
+    return node;
+  }
+  def(EP, 'insertAdjacentElement', function (pos, el) { return insertAdjacent(this, pos, el); });
+  def(EP, 'insertAdjacentText', function (pos, text) { insertAdjacent(this, pos, doc.createTextNode(String(text))); });
+  def(EP, 'getClientRects', function () { var r = this.getBoundingClientRect(); return r && (r.width || r.height) ? [r] : []; });
+  def(EP, 'scroll', function () {});
+  def(EP, 'scrollTo', function () {});
+  def(EP, 'scrollBy', function () {});
+  def(EP, 'setPointerCapture', function () {});
+  def(EP, 'releasePointerCapture', function () {});
+  def(EP, 'hasPointerCapture', function () { return false; });
+  def(EP, 'requestFullscreen', function () { return Promise.reject(new TypeError('Fullscreen is not available')); });
+  def(EP, 'checkVisibility', function () { var r = this.getBoundingClientRect(); return !!(r && (r.width || r.height)); });
+  def(EP, 'animate', function () {
+    var a = { playState: 'finished', currentTime: 0, effect: null, onfinish: null, oncancel: null,
+      play: function () {}, pause: function () {}, cancel: function () {}, finish: function () {}, reverse: function () {},
+      addEventListener: function () {}, removeEventListener: function () {}, commitStyles: function () {}, persist: function () {} };
+    a.finished = Promise.resolve(a); a.ready = Promise.resolve(a);
+    return a;
+  });
+  def(EP, 'getAnimations', function () { return []; });
+  def(EP, 'attachShadow', function (init) {
+    // No separate shadow tree: content goes into the element itself so it still renders.
+    var host = this;
+    try { Object.defineProperty(host, 'shadowRoot', { value: init && init.mode === 'closed' ? null : host, configurable: true }); } catch (e) {}
+    return host;
+  });
+  getter(EP, 'shadowRoot', function () { return null; });
+  getter(EP, 'assignedSlot', function () { return null; });
+  getter(EP, 'slot', function () { return this.getAttribute('slot') || ''; }, function (v) { this.setAttribute('slot', v); });
+  def(EP, 'webkitMatchesSelector', function (s) { return this.matches(s); });
+  def(EP, 'msMatchesSelector', function (s) { return this.matches(s); });
+
+  function num(v, d) { var n = parseFloat(v); return isNaN(n) ? d : n; }
+  function rect(el) { try { return el.getBoundingClientRect() || {}; } catch (e) { return {}; } }
+  getter(EP, 'clientWidth', function () { return Math.round(num(rect(this).width, 0)); });
+  getter(EP, 'clientHeight', function () { return Math.round(num(rect(this).height, 0)); });
+  getter(EP, 'clientTop', function () { return 0; });
+  getter(EP, 'clientLeft', function () { return 0; });
+  getter(EP, 'scrollWidth', function () { return Math.round(num(rect(this).width, 0)); });
+  getter(EP, 'scrollHeight', function () { return Math.round(num(rect(this).height, 0)); });
+  getter(EP, 'scrollTop', function () { return this.__scrollTop || 0; }, function (v) { this.__scrollTop = +v || 0; });
+  getter(EP, 'scrollLeft', function () { return this.__scrollLeft || 0; }, function (v) { this.__scrollLeft = +v || 0; });
+  getter(HP, 'offsetWidth', function () { return Math.round(num(rect(this).width, 0)); });
+  getter(HP, 'offsetHeight', function () { return Math.round(num(rect(this).height, 0)); });
+  getter(HP, 'offsetTop', function () { return Math.round(num(rect(this).top, 0) + (g.scrollY || 0)); });
+  getter(HP, 'offsetLeft', function () { return Math.round(num(rect(this).left, 0)); });
+  getter(HP, 'offsetParent', function () { return this.parentNode && this.parentNode.nodeType === 1 ? (doc.body || null) : null; });
+
+  // Reflected string attributes.
+  ['title', 'lang', 'dir', 'alt', 'rel', 'target', 'placeholder', 'accessKey', 'autocomplete', 'enctype',
+   'action', 'method', 'download', 'hreflang', 'media', 'sizes', 'srcset', 'poster', 'role', 'crossOrigin',
+   'referrerPolicy', 'loading', 'decoding', 'inputMode', 'enterKeyHint', 'pattern', 'min', 'max', 'step',
+   'accept', 'label', 'integrity', 'charset', 'content', 'httpEquiv', 'wrap', 'scope', 'headers', 'abbr',
+   'kind', 'srclang', 'preload', 'formAction', 'formMethod', 'nonce'].forEach(function (prop) {
+    var attr = { accessKey: 'accesskey', crossOrigin: 'crossorigin', referrerPolicy: 'referrerpolicy', inputMode: 'inputmode', enterKeyHint: 'enterkeyhint', httpEquiv: 'http-equiv', formAction: 'formaction', formMethod: 'formmethod' }[prop] || prop.toLowerCase();
+    getter(HP, prop, function () { var v = this.getAttribute(attr); return v === null ? '' : v; },
+      function (v) { this.setAttribute(attr, String(v)); });
+  });
+  getter(HP, 'htmlFor', function () { return this.getAttribute('for') || ''; }, function (v) { this.setAttribute('for', v); });
+  // Reflected boolean attributes.
+  ['hidden', 'disabled', 'selected', 'required', 'readOnly', 'multiple', 'autofocus', 'autoplay', 'controls',
+   'loop', 'muted', 'defaultMuted', 'playsInline', 'open', 'async', 'defer', 'noValidate', 'reversed', 'inert',
+   'formNoValidate', 'isMap', 'noModule', 'allowFullscreen', 'default', 'indeterminate'].forEach(function (prop) {
+    var attr = { readOnly: 'readonly', defaultMuted: 'muted', playsInline: 'playsinline', noValidate: 'novalidate', formNoValidate: 'formnovalidate', isMap: 'ismap', noModule: 'nomodule', allowFullscreen: 'allowfullscreen' }[prop] || prop;
+    getter(HP, prop, function () { return this.hasAttribute(attr); },
+      function (v) { if (v) this.setAttribute(attr, ''); else this.removeAttribute(attr); });
+  });
+  // Reflected numeric attributes.
+  function protosOf(tags) { return tags.map(function (t) { return tagProtos[t]; }).filter(Boolean); }
+  [['tabIndex', 'tabindex', -1, null], ['width', 'width', 0, ['img', 'canvas', 'video', 'iframe', 'embed', 'object', 'input']],
+   ['height', 'height', 0, ['img', 'canvas', 'video', 'iframe', 'embed', 'object', 'input']],
+   ['maxLength', 'maxlength', -1, ['input', 'textarea']], ['minLength', 'minlength', -1, ['input', 'textarea']],
+   ['size', 'size', 20, ['input', 'select']], ['rows', 'rows', 2, ['textarea']], ['cols', 'cols', 20, ['textarea']],
+   ['colSpan', 'colspan', 1, ['td', 'th']], ['rowSpan', 'rowspan', 1, ['td', 'th']], ['start', 'start', 1, ['ol']],
+   ['span', 'span', 1, ['col', 'colgroup']]].forEach(function (p) {
+    (p[3] ? protosOf(p[3]) : [HP]).forEach(function (proto) { getter(proto, p[0], function () {
+      var v = parseInt(this.getAttribute(p[1]), 10);
+      if (isNaN(v) && (p[0] === 'width' || p[0] === 'height')) {
+        var r = rect(this); return Math.round(num(p[0] === 'width' ? r.width : r.height, 0));
+      }
+      return isNaN(v) ? p[2] : v;
+    }, function (v) { this.setAttribute(p[1], String(v)); }); });
+  });
+  getter(HP, 'innerText', function () { return this.textContent; }, function (v) { this.textContent = v == null ? '' : String(v); });
+  getter(HP, 'outerText', function () { return this.textContent; });
+  getter(HP, 'contentEditable', function () { return this.getAttribute('contenteditable') || 'inherit'; }, function (v) { this.setAttribute('contenteditable', v); });
+  getter(HP, 'isContentEditable', function () { var v = this.getAttribute('contenteditable'); return v === '' || v === 'true'; });
+  getter(HP, 'draggable', function () { return this.getAttribute('draggable') === 'true'; }, function (v) { this.setAttribute('draggable', v ? 'true' : 'false'); });
+  getter(HP, 'spellcheck', function () { return this.getAttribute('spellcheck') !== 'false'; }, function (v) { this.setAttribute('spellcheck', v ? 'true' : 'false'); });
+  getter(HP, 'translate', function () { return this.getAttribute('translate') !== 'no'; }, function (v) { this.setAttribute('translate', v ? 'yes' : 'no'); });
+  getter(HP, 'dataset', function () { return {}; });
+  def(HP, 'click', function () {
+    var e = new g.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    return this.dispatchEvent(e);
+  });
+  // Forms and inputs.
+  protosOf(['input', 'select', 'textarea', 'button', 'fieldset', 'output', 'label', 'object', 'option', 'legend']).forEach(function (P) {
+    getter(P, 'form', function () { return this.closest ? this.closest('form') : null; });
+  });
+  getter(HP, 'defaultValue', function () { return this.getAttribute('value') || ''; }, function (v) { this.setAttribute('value', v); });
+  getter(HP, 'defaultChecked', function () { return this.hasAttribute('checked'); });
+  getter(HP, 'validity', function () { return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false }; });
+  getter(HP, 'validationMessage', function () { return ''; });
+  getter(HP, 'willValidate', function () { return true; });
+  getter(HP, 'labels', function () { return this.id ? doc.querySelectorAll('label[for="' + this.id + '"]') : []; });
+  protosOf(['input', 'textarea']).forEach(function (P) {
+    getter(P, 'selectionStart', function () { return String(this.value || '').length; });
+    getter(P, 'selectionEnd', function () { return String(this.value || '').length; });
+    getter(P, 'selectionDirection', function () { return 'none'; });
+    def(P, 'select', function () {});
+    def(P, 'setSelectionRange', function () {});
+    def(P, 'setRangeText', function () {});
+  });
+  def(HP, 'checkValidity', function () { return true; });
+  def(HP, 'reportValidity', function () { return true; });
+  def(HP, 'setCustomValidity', function () {});
+  def(tagProtos.input, 'showPicker', function () {});
+  var FormP = tagProtos.form, SelP = tagProtos.select, DlgP = tagProtos.dialog;
+  getter(FormP, 'elements', function () { return this.querySelectorAll('input,select,textarea,button,fieldset,output,object'); });
+  getter(FormP, 'length', function () { return this.elements.length; });
+  def(FormP, 'submit', function () {});
+  def(FormP, 'requestSubmit', function () { this.dispatchEvent(new g.SubmitEvent('submit', { bubbles: true, cancelable: true })); });
+  def(FormP, 'reset', function () {});
+  getter(SelP, 'options', function () { return this.querySelectorAll('option'); });
+  getter(SelP, 'length', function () { return this.querySelectorAll('option').length; });
+  getter(SelP, 'selectedIndex', function () {
+    var o = this.querySelectorAll('option');
+    for (var i = 0; i < o.length; i++) if (o[i].hasAttribute('selected')) return i;
+    return o.length ? 0 : -1;
+  }, function (idx) {
+    var o = this.querySelectorAll('option');
+    for (var i = 0; i < o.length; i++) { if (i === +idx) o[i].setAttribute('selected', ''); else o[i].removeAttribute('selected'); }
+  });
+  getter(SelP, 'selectedOptions', function () { return this.querySelectorAll('option[selected]'); });
+  def(SelP, 'add', function (opt, before) { if (before && before.parentNode === this) this.insertBefore(opt, before); else this.appendChild(opt); });
+  def(SelP, 'item', function (i) { return this.querySelectorAll('option')[i] || null; });
+  ['a', 'option', 'title'].forEach(function (t) {
+    getter(tagProtos[t], 'text', function () { return this.textContent; }, function (v) { this.textContent = v; });
+  });
+  getter(tagProtos.option, 'index', function () {
+    var sel = this.closest && this.closest('select');
+    if (!sel) return 0;
+    return Array.prototype.indexOf.call(sel.querySelectorAll('option'), this);
+  });
+  // Dialog.
+  def(DlgP, 'show', function () { this.setAttribute('open', ''); });
+  def(DlgP, 'showModal', function () { this.setAttribute('open', ''); });
+  def(DlgP, 'close', function (v) { if (v !== undefined) this.returnValue = v; this.removeAttribute('open'); this.dispatchEvent(new g.Event('close')); });
+  def(HP, 'showPopover', function () {});
+  def(HP, 'hidePopover', function () {});
+  def(HP, 'togglePopover', function () { return false; });
+  // Media (the engine shows posters; playback happens in the native player).
+  var MP = HTMLMediaElement.prototype;
+  def(MP, 'play', function () { return Promise.resolve(); });
+  def(MP, 'pause', function () {});
+  def(MP, 'load', function () {});
+  def(MP, 'canPlayType', function (t) { return /mp4|webm|mpeg|ogg|aac/.test(String(t)) ? 'maybe' : ''; });
+  def(MP, 'addTextTrack', function () { return { mode: 'disabled', cues: [], addCue: function () {} }; });
+  getter(MP, 'paused', function () { return true; });
+  getter(MP, 'ended', function () { return false; });
+  getter(MP, 'currentTime', function () { return this.__t || 0; }, function (v) { this.__t = +v || 0; });
+  getter(MP, 'duration', function () { return NaN; });
+  getter(MP, 'readyState', function () { return 0; });
+  getter(MP, 'networkState', function () { return 0; });
+  getter(MP, 'volume', function () { return this.__v === undefined ? 1 : this.__v; }, function (v) { this.__v = +v; });
+  getter(MP, 'playbackRate', function () { return 1; }, function () {});
+  getter(MP, 'buffered', function () { return { length: 0, start: function () { return 0; }, end: function () { return 0; } }; });
+  getter(MP, 'textTracks', function () { return []; });
+  getter(MP, 'currentSrc', function () { return this.src || ''; });
+  // Images.
+  var IP = g.HTMLImageElement.prototype;
+  getter(IP, 'complete', function () { return true; });
+  getter(IP, 'naturalWidth', function () { return parseInt(this.getAttribute('width'), 10) || 0; });
+  getter(IP, 'naturalHeight', function () { return parseInt(this.getAttribute('height'), 10) || 0; });
+  getter(IP, 'currentSrc', function () { return this.src || ''; });
+  def(IP, 'decode', function () { return Promise.resolve(); });
+  // Canvas: no 2D drawing surface yet; scripts get null and fall back.
+  var CP = g.HTMLCanvasElement.prototype;
+  def(CP, 'getContext', function () { return null; });
+  def(CP, 'toDataURL', function () { return 'data:,'; });
+  def(CP, 'toBlob', function (cb) { if (typeof cb === 'function') setTimeout(function () { cb(null); }, 0); });
+  // Templates: their content is the element itself (parsed children).
+  var TP = g.HTMLTemplateElement.prototype;
+  getter(TP, 'content', function () {
+    var f = doc.createDocumentFragment();
+    var kids = Array.prototype.slice.call(this.childNodes || []);
+    for (var i = 0; i < kids.length; i++) f.appendChild(kids[i].cloneNode(true));
+    return f;
+  });
+  // iframes: content stays empty in this engine.
+  var FP = g.HTMLIFrameElement.prototype;
+  getter(FP, 'contentWindow', function () { return null; });
+  getter(FP, 'contentDocument', function () { return null; });
+  // Links and anchors expose URL parts.
+  ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (part) {
+    getter(g.HTMLAnchorElement.prototype, part, function () {
+      try { return new URL(this.href, g.location.href)[part]; } catch (e) { return ''; }
+    });
+  });
+  var SP = g.HTMLScriptElement.prototype;
+  getter(SP, 'text', function () { return this.textContent; }, function (v) { this.textContent = v; });
+  getter(g.HTMLStyleElement.prototype, 'sheet', function () { return { cssRules: [], insertRule: function () { return 0; }, deleteRule: function () {} }; });
+  getter(g.HTMLLinkElement.prototype, 'sheet', function () { return null; });
+
+  // ---- Document -------------------------------------------------------------------------
+  if (doc) {
+    try { Object.setPrototypeOf(doc, g.HTMLDocument.prototype); } catch (e) {}
+    var D = doc;
+    function dget(name, get) { if (!(name in D)) Object.defineProperty(D, name, { get: get, configurable: true }); }
+    function dval(name, v) { if (!(name in D)) Object.defineProperty(D, name, { value: v, writable: true, configurable: true }); }
+    dval('currentScript', null);
+    dget('visibilityState', function () { return 'visible'; });
+    dget('hidden', function () { return false; });
+    dget('webkitHidden', function () { return false; });
+    dget('scrollingElement', function () { return D.documentElement; });
+    dget('activeElement', function () { return D.__active || D.body; });
+    dget('forms', function () { return D.querySelectorAll('form'); });
+    dget('images', function () { return D.querySelectorAll('img'); });
+    dget('links', function () { return D.querySelectorAll('a[href],area[href]'); });
+    dget('scripts', function () { return D.querySelectorAll('script'); });
+    dget('embeds', function () { return D.querySelectorAll('embed'); });
+    dget('plugins', function () { return []; });
+    dget('anchors', function () { return D.querySelectorAll('a[name]'); });
+    dget('styleSheets', function () { return []; });
+    dget('URL', function () { return String(g.location.href); });
+    dget('documentURI', function () { return String(g.location.href); });
+    dget('domain', function () { return String(g.location.hostname); });
+    dget('baseURI', function () { var b = D.querySelector('base[href]'); return b ? new URL(b.getAttribute('href'), g.location.href).href : String(g.location.href); });
+    dget('firstElementChild', function () { return D.documentElement; });
+    dget('lastElementChild', function () { return D.documentElement; });
+    dget('childElementCount', function () { return 1; });
+    dget('children', function () { return [D.documentElement]; });
+    dget('childNodes', function () { return [D.documentElement]; });
+    dget('firstChild', function () { return D.documentElement; });
+    dget('lastChild', function () { return D.documentElement; });
+    dget('parentNode', function () { return null; });
+    dget('ownerDocument', function () { return null; });
+    dval('referrer', '');
+    dval('characterSet', 'UTF-8');
+    dval('charset', 'UTF-8');
+    dval('inputEncoding', 'UTF-8');
+    dval('contentType', 'text/html');
+    dval('compatMode', 'CSS1Compat');
+    dval('designMode', 'off');
+    dval('dir', '');
+    dval('fullscreenEnabled', false);
+    dval('fullscreenElement', null);
+    dval('pictureInPictureEnabled', false);
+    dval('pointerLockElement', null);
+    dval('adoptedStyleSheets', []);
+    dval('timeline', { currentTime: 0 });
+    dval('lastModified', new Date().toLocaleString());
+    dval('doctype', { name: 'html', publicId: '', systemId: '', nodeType: 10 });
+    dval('implementation', {
+      hasFeature: function () { return true; },
+      // Never hand back the live document: scripts write into these freely
+      // (jQuery's startup sets `createHTMLDocument('').body.innerHTML`).
+      createHTMLDocument: function (title) { return detachedDocument('', title); },
+      createDocument: function () { return detachedDocument(''); },
+      createDocumentType: function (n) { return { name: n, nodeType: 10 }; }
+    });
+    dval('fonts', (function () {
+      var f = { status: 'loaded', size: 0, onloadingdone: null,
+        load: function () { return Promise.resolve([]); }, check: function () { return true; },
+        add: function () { return f; }, delete: function () { return false; }, clear: function () {},
+        forEach: function () {}, has: function () { return false; }, values: function () { return [][Symbol.iterator](); },
+        addEventListener: function () {}, removeEventListener: function () {} };
+      f.ready = Promise.resolve(f);
+      return f;
+    })());
+    dval('hasFocus', function () { return true; });
+    dval('getElementsByName', function (n) { return D.querySelectorAll('[name="' + String(n).replace(/"/g, '\\"') + '"]'); });
+    dval('createEvent', function (type) {
+      var map = { mouseevents: 'MouseEvent', mouseevent: 'MouseEvent', keyboardevent: 'KeyboardEvent', uievents: 'UIEvent', uievent: 'UIEvent', customevent: 'CustomEvent', focusevent: 'FocusEvent', touchevent: 'TouchEvent' };
+      var C = g[map[String(type).toLowerCase()] || 'Event'] || Event;
+      return new C('');
+    });
+    dval('createElementNS', D.createElementNS || function (_ns, tag) { return D.createElement(tag); });
+    dval('createAttribute', function (n) { return { name: n, value: '' }; });
+    dval('createRange', function () { return new g.Range(); });
+    dval('createTreeWalker', function (root, whatToShow, filter) { return makeWalker(root, whatToShow, filter); });
+    dval('createNodeIterator', function (root, whatToShow, filter) {
+      var w = makeWalker(root, whatToShow, filter);
+      return { nextNode: function () { return w.nextNode(); }, previousNode: function () { return w.previousNode(); }, detach: function () {} };
+    });
+    dval('importNode', function (n, deep) { return n.cloneNode(!!deep); });
+    dval('adoptNode', function (n) { if (n.parentNode) n.parentNode.removeChild(n); return n; });
+    dval('elementFromPoint', function () { return null; });
+    dval('elementsFromPoint', function () { return []; });
+    dval('caretRangeFromPoint', function () { return null; });
+    dval('getSelection', function () { return g.getSelection(); });
+    dval('execCommand', function () { return false; });
+    dval('queryCommandSupported', function () { return false; });
+    dval('open', function () { return D; });
+    dval('close', function () {});
+    dval('write', function () {
+      // Late document.write: append the markup to the body instead of replacing the page.
+      var html = Array.prototype.join.call(arguments, '');
+      if (D.body && html) D.body.insertAdjacentHTML('beforeend', html);
+    });
+    dval('writeln', function () { D.write(Array.prototype.join.call(arguments, '') + '\n'); });
+    dval('exitFullscreen', function () { return Promise.resolve(); });
+    dval('startViewTransition', function (cb) {
+      var p = Promise.resolve().then(function () { if (typeof cb === 'function') return cb(); });
+      return { finished: p, ready: p, updateCallbackDone: p, skipTransition: function () {} };
+    });
+    dval('dispatchEvent', function (e) { return dispatch(D, e); });
+    dval('contains', function (n) { return !!n && (n === D || (n.isConnected === true)); });
+    dval('hasChildNodes', function () { return true; });
+    dval('append', function () {});
+    dval('prepend', function () {});
+  }
+
+  // The host points document.currentScript at each classic script while it runs.
+  Object.defineProperty(g, '__nirvanaSetCurrentScript', {
+    value: function (index) {
+      var all = doc.querySelectorAll('script'), k = 0;
+      for (var i = 0; i < all.length; i++) {
+        var t = String(all[i].getAttribute('type') || '').toLowerCase().split(';')[0].trim();
+        if (t && !/^(text|application)\/(x-)?(java|ecma|j|live)script$/.test(t)) continue;
+        if (k === index) { doc.currentScript = all[i]; return; }
+        k++;
+      }
+      doc.currentScript = null;
+    },
+    enumerable: false
+  });
+
+  // A document-like object over a detached <html> tree (createHTMLDocument, DOMParser).
+  function detachedDocument(markup, title) {
+    var root = doc.createElement('html');
+    var head = doc.createElement('head');
+    var body = doc.createElement('body');
+    root.appendChild(head); root.appendChild(body);
+    if (markup) {
+      var headPart = (/<head[^>]*>([\s\S]*?)<\/head>/i.exec(markup) || [])[1];
+      if (headPart) head.innerHTML = headPart;
+      body.innerHTML = markup.replace(/^[\s\S]*?<body[^>]*>/i, '').replace(/<\/body>[\s\S]*$/i, '')
+        .replace(/<head[^>]*>[\s\S]*?<\/head>/i, '').replace(/<\/?html[^>]*>/gi, '').replace(/<!doctype[^>]*>/i, '');
+    }
+    if (title !== undefined) { var t = doc.createElement('title'); t.textContent = String(title); head.appendChild(t); }
+    var d = {
+      nodeType: 9, nodeName: '#document', documentElement: root, head: head, body: body,
+      readyState: 'complete', contentType: 'text/html', characterSet: 'UTF-8', compatMode: 'CSS1Compat',
+      location: null, defaultView: null, childNodes: [root], firstChild: root, lastChild: root,
+      get title() { var t = head.querySelector('title'); return t ? t.textContent : ''; },
+      createElement: function (t) { return doc.createElement(t); },
+      createElementNS: function (ns, t) { return doc.createElementNS ? doc.createElementNS(ns, t) : doc.createElement(t); },
+      createTextNode: function (t) { return doc.createTextNode(t); },
+      createComment: function (t) { return doc.createComment(t); },
+      createDocumentFragment: function () { return doc.createDocumentFragment(); },
+      createEvent: function (t) { return doc.createEvent(t); },
+      createRange: function () { return new g.Range(); },
+      importNode: function (n, deep) { return n.cloneNode(!!deep); },
+      adoptNode: function (n) { return n; },
+      querySelector: function (s) { return root.querySelector(s); },
+      querySelectorAll: function (s) { return root.querySelectorAll(s); },
+      getElementById: function (id) { return root.querySelector('#' + (g.CSS && CSS.escape ? CSS.escape(id) : id)); },
+      getElementsByTagName: function (t) { return root.querySelectorAll(t); },
+      getElementsByClassName: function (c) { return root.getElementsByClassName(c); },
+      getElementsByName: function (n) { return root.querySelectorAll('[name="' + n + '"]'); },
+      addEventListener: function () {}, removeEventListener: function () {},
+      contains: function (n) { return n === d || root.contains(n); },
+      hasFocus: function () { return false; }
+    };
+    d.implementation = doc.implementation;
+    try { Object.setPrototypeOf(d, g.Document.prototype); } catch (e) {}
+    return d;
+  }
+
+  function makeWalker(root, whatToShow, filter) {
+    whatToShow = whatToShow === undefined ? 0xFFFFFFFF : whatToShow;
+    var order = [];
+    (function walk(n) {
+      var c = n.firstChild;
+      while (c) { order.push(c); walk(c); c = c.nextSibling; }
+    })(root);
+    function accept(n) {
+      var bit = 1 << (n.nodeType - 1);
+      if (!(whatToShow & bit)) return false;
+      if (!filter) return true;
+      var fn = typeof filter === 'function' ? filter : filter.acceptNode;
+      var r = fn ? fn.call(filter, n) : 1;
+      return r === 1 || r === true;
+    }
+    var i = -1;
+    var w = {
+      root: root, whatToShow: whatToShow, filter: filter || null, currentNode: root,
+      nextNode: function () { while (++i < order.length) { if (accept(order[i])) { w.currentNode = order[i]; return order[i]; } } return null; },
+      previousNode: function () { while (--i >= 0) { if (accept(order[i])) { w.currentNode = order[i]; return order[i]; } } return null; },
+      firstChild: function () { var c = w.currentNode.firstChild; while (c && !accept(c)) c = c.nextSibling; if (c) { w.currentNode = c; i = order.indexOf(c); } return c || null; },
+      lastChild: function () { var c = w.currentNode.lastChild; while (c && !accept(c)) c = c.previousSibling; if (c) { w.currentNode = c; i = order.indexOf(c); } return c || null; },
+      nextSibling: function () { var c = w.currentNode.nextSibling; while (c && !accept(c)) c = c.nextSibling; if (c) { w.currentNode = c; i = order.indexOf(c); } return c || null; },
+      previousSibling: function () { var c = w.currentNode.previousSibling; while (c && !accept(c)) c = c.previousSibling; if (c) { w.currentNode = c; i = order.indexOf(c); } return c || null; },
+      parentNode: function () { var p = w.currentNode.parentNode; if (p && p !== root.parentNode) { w.currentNode = p; i = order.indexOf(p); return p; } return null; }
+    };
+    return w;
+  }
+  g.NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, SHOW_PROCESSING_INSTRUCTION: 64, SHOW_COMMENT: 128, SHOW_DOCUMENT: 256, SHOW_DOCUMENT_TYPE: 512, SHOW_DOCUMENT_FRAGMENT: 1024 };
+
+  // ---- Window extras --------------------------------------------------------------------
+  if (typeof g.dispatchEvent !== 'function') g.dispatchEvent = function (e) { return dispatch(g, e); };
+  function wval(name, v) { if (typeof g[name] === 'undefined') g[name] = v; }
+  wval('scrollX', 0); wval('scrollY', 0); wval('pageXOffset', 0); wval('pageYOffset', 0);
+  wval('outerWidth', g.innerWidth || 392); wval('outerHeight', g.innerHeight || 844);
+  wval('screenX', 0); wval('screenY', 0); wval('screenLeft', 0); wval('screenTop', 0);
+  wval('opener', null); wval('frameElement', null); wval('name', '');
+  wval('isSecureContext', /^https:/.test(String(g.location && g.location.href)));
+  wval('closed', false); wval('length', 0); wval('status', '');
+  if (typeof g.top === 'undefined' || g.top === null) g.top = g;
+  if (typeof g.parent === 'undefined' || g.parent === null) g.parent = g;
+  if (typeof g.frames === 'undefined') g.frames = g;
+  if (typeof g.origin === 'undefined') { try { g.origin = g.location.origin; } catch (e) {} }
+  wval('scrollBy', function () {});
+  wval('focus', function () {});
+  wval('blur', function () {});
+  wval('print', function () {});
+  wval('stop', function () {});
+  wval('alert', function () {});
+  wval('confirm', function () { return false; });
+  wval('prompt', function () { return null; });
+  wval('open', function () { return null; });
+  wval('close', function () {});
+  wval('postMessage', function (data, _origin) {
+    setTimeout(function () { dispatch(g, new g.MessageEvent('message', { data: data, origin: String(g.location && g.location.origin), source: g })); }, 0);
+  });
+  wval('moveTo', function () {}); wval('resizeTo', function () {});
+  wval('getSelection', function () {
+    return { rangeCount: 0, isCollapsed: true, type: 'None', anchorNode: null, focusNode: null,
+      toString: function () { return ''; }, removeAllRanges: function () {}, addRange: function () {},
+      getRangeAt: function () { return new g.Range(); }, collapse: function () {}, selectAllChildren: function () {},
+      empty: function () {}, containsNode: function () { return false; }, deleteFromDocument: function () {} };
+  });
+  wval('Range', function Range() {
+    this.collapsed = true; this.startOffset = 0; this.endOffset = 0;
+    this.startContainer = doc; this.endContainer = doc; this.commonAncestorContainer = doc;
+  });
+  var RP = g.Range.prototype;
+  ['setStart', 'setEnd', 'setStartBefore', 'setStartAfter', 'setEndBefore', 'setEndAfter', 'selectNode', 'selectNodeContents', 'collapse', 'detach', 'insertNode', 'surroundContents', 'deleteContents'].forEach(function (m) { def(RP, m, function () {}); });
+  def(RP, 'cloneRange', function () { return new g.Range(); });
+  def(RP, 'getBoundingClientRect', function () { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; });
+  def(RP, 'getClientRects', function () { return []; });
+  def(RP, 'toString', function () { return ''; });
+  def(RP, 'createContextualFragment', function (html) {
+    var t = doc.createElement('div'); t.innerHTML = String(html);
+    var f = doc.createDocumentFragment();
+    while (t.firstChild) f.appendChild(t.firstChild);
+    return f;
+  });
+  def(RP, 'cloneContents', function () { return doc.createDocumentFragment(); });
+  def(RP, 'extractContents', function () { return doc.createDocumentFragment(); });
+
+  if (typeof g.DOMException === 'undefined') {
+    g.DOMException = class DOMException extends Error {
+      constructor(message, name) { super(message || ''); this.name = name || 'Error'; this.message = message || ''; }
+    };
+  }
+  if (typeof g.Image === 'undefined' || !g.Image.prototype || !(g.Image.prototype instanceof HTMLElement)) {
+    g.Image = function Image(w, h) {
+      var img = doc.createElement('img');
+      if (w !== undefined) img.setAttribute('width', w);
+      if (h !== undefined) img.setAttribute('height', h);
+      setTimeout(function () { if (typeof img.onload === 'function') img.onload({ type: 'load', target: img }); }, 0);
+      return img;
+    };
+    g.Image.prototype = g.HTMLImageElement.prototype;
+  }
+  if (typeof g.Option === 'undefined') {
+    g.Option = function Option(text, value, defSel, sel) {
+      var o = doc.createElement('option');
+      if (text !== undefined) o.textContent = text;
+      if (value !== undefined) o.setAttribute('value', value);
+      if (sel || defSel) o.setAttribute('selected', '');
+      return o;
+    };
+  }
+  if (typeof g.Blob === 'undefined') {
+    g.Blob = class Blob {
+      constructor(parts, opts) {
+        this._text = (parts || []).map(function (p) { return typeof p === 'string' ? p : (p && p._text !== undefined ? p._text : String(p)); }).join('');
+        this.type = (opts && opts.type) || '';
+        this.size = this._text.length;
+      }
+      text() { return Promise.resolve(this._text); }
+      arrayBuffer() { return Promise.resolve(new TextEncoder().encode(this._text).buffer); }
+      slice(a, b, t) { return new g.Blob([this._text.slice(a, b)], { type: t || this.type }); }
+    };
+  }
+  if (typeof g.File === 'undefined') {
+    g.File = class File extends g.Blob {
+      constructor(parts, name, opts) { super(parts, opts); this.name = String(name); this.lastModified = Date.now(); }
+    };
+  }
+  if (typeof g.FileReader === 'undefined') {
+    g.FileReader = class FileReader {
+      constructor() { this.readyState = 0; this.result = null; this.error = null; }
+      _done(v) { var s = this; setTimeout(function () { s.readyState = 2; s.result = v; if (s.onload) s.onload({ target: s }); if (s.onloadend) s.onloadend({ target: s }); }, 0); }
+      readAsText(b) { this._done(b && b._text !== undefined ? b._text : ''); }
+      readAsDataURL(b) { this._done('data:' + ((b && b.type) || 'application/octet-stream') + ';base64,' + btoa(unescape(encodeURIComponent((b && b._text) || '')))); }
+      readAsArrayBuffer(b) { this._done(new TextEncoder().encode((b && b._text) || '').buffer); }
+      abort() {}
+      addEventListener(t, fn) { this['on' + t] = fn; }
+      removeEventListener() {}
+    };
+  }
+  if (typeof g.FormData === 'undefined') {
+    g.FormData = class FormData {
+      constructor(form) {
+        this._e = [];
+        if (form && form.querySelectorAll) {
+          var els = form.querySelectorAll('input[name],select[name],textarea[name]');
+          for (var i = 0; i < els.length; i++) {
+            var el = els[i], t = String(el.type || '').toLowerCase();
+            if ((t === 'checkbox' || t === 'radio') && !el.checked) continue;
+            this._e.push([el.getAttribute('name'), el.value || '']);
+          }
+        }
+      }
+      append(k, v) { this._e.push([String(k), v instanceof g.Blob ? v : String(v)]); }
+      set(k, v) { this.delete(k); this.append(k, v); }
+      get(k) { for (var i = 0; i < this._e.length; i++) if (this._e[i][0] === k) return this._e[i][1]; return null; }
+      getAll(k) { return this._e.filter(function (e) { return e[0] === k; }).map(function (e) { return e[1]; }); }
+      has(k) { return this.get(k) !== null; }
+      delete(k) { this._e = this._e.filter(function (e) { return e[0] !== k; }); }
+      forEach(fn, t) { var s = this; this._e.forEach(function (e) { fn.call(t, e[1], e[0], s); }); }
+      entries() { return this._e.slice()[Symbol.iterator](); }
+      keys() { return this._e.map(function (e) { return e[0]; })[Symbol.iterator](); }
+      values() { return this._e.map(function (e) { return e[1]; })[Symbol.iterator](); }
+      [Symbol.iterator]() { return this.entries(); }
+    };
+  }
+  if (typeof g.DOMParser === 'undefined') {
+    g.DOMParser = class DOMParser {
+      parseFromString(str) { return detachedDocument(String(str)); }
+    };
+  }
+  if (typeof g.XMLSerializer === 'undefined') {
+    g.XMLSerializer = class XMLSerializer { serializeToString(n) { return n && n.outerHTML !== undefined ? n.outerHTML : String(n && n.textContent || ''); } };
+  }
+  if (typeof g.CSS === 'undefined') g.CSS = {};
+  if (typeof g.CSS.supports !== 'function') {
+    g.CSS.supports = function (prop, value) {
+      var s = value === undefined ? String(prop) : prop + ':' + value;
+      return !/(^|[^-])(container-type|anchor-name|view-transition|@container|:has\()/.test(s);
+    };
+  }
+  if (typeof g.CSS.escape !== 'function') {
+    g.CSS.escape = function (v) {
+      return String(v).replace(/^-?\d/, function (m) { return '\\3' + m.slice(-1) + ' '; }).replace(/[^a-zA-Z0-9_\- -￿]/g, function (c) { return '\\' + c; });
+    };
+  }
+  if (typeof g.MessageChannel === 'undefined') {
+    g.MessageChannel = function MessageChannel() {
+      function port() { return { onmessage: null, _peer: null, postMessage: function (d) { var p = this._peer; setTimeout(function () { if (p && typeof p.onmessage === 'function') p.onmessage({ data: d, target: p }); }, 0); }, start: function () {}, close: function () {}, addEventListener: function (t, fn) { if (t === 'message') this.onmessage = fn; }, removeEventListener: function () {} }; }
+      this.port1 = port(); this.port2 = port();
+      this.port1._peer = this.port2; this.port2._peer = this.port1;
+    };
+  }
+  if (typeof g.BroadcastChannel === 'undefined') {
+    g.BroadcastChannel = function BroadcastChannel(name) { this.name = name; this.onmessage = null; this.postMessage = function () {}; this.close = function () {}; this.addEventListener = function () {}; this.removeEventListener = function () {}; };
+  }
+  if (typeof g.Worker === 'undefined') {
+    g.Worker = function Worker() { throw new g.DOMException('Workers are not supported', 'NotSupportedError'); };
+  }
+  if (typeof g.WebSocket === 'undefined') {
+    g.WebSocket = function WebSocket(url) {
+      var ws = this; this.url = String(url); this.readyState = 3; this.protocol = ''; this.extensions = ''; this.bufferedAmount = 0; this.binaryType = 'blob';
+      this.send = function () {}; this.close = function () {};
+      this.addEventListener = function (t, fn) { ws['on' + t] = fn; }; this.removeEventListener = function () {};
+      setTimeout(function () { if (typeof ws.onerror === 'function') ws.onerror({ type: 'error', target: ws }); if (typeof ws.onclose === 'function') ws.onclose({ type: 'close', code: 1006, target: ws }); }, 0);
+    };
+    g.WebSocket.CONNECTING = 0; g.WebSocket.OPEN = 1; g.WebSocket.CLOSING = 2; g.WebSocket.CLOSED = 3;
+  }
+  if (typeof g.EventSource === 'undefined') {
+    g.EventSource = function EventSource(url) { this.url = String(url); this.readyState = 2; this.close = function () {}; this.addEventListener = function () {}; this.removeEventListener = function () {}; };
+  }
+  // Interface objects that feature-detection code looks up by name.
+  ['DOMTokenList', 'NamedNodeMap', 'Attr', 'CSSStyleDeclaration', 'CSSRule', 'CSSStyleRule',
+   'CSSMediaRule', 'StyleSheet', 'StyleSheetList', 'MediaList', 'MediaQueryList', 'Selection',
+   'TreeWalker', 'NodeIterator', 'Location', 'History', 'Navigator', 'Screen', 'Storage',
+   'DOMStringMap', 'DOMImplementation', 'HTMLAllCollection', 'HTMLFormControlsCollection',
+   'HTMLOptionsCollection', 'RadioNodeList', 'ValidityState', 'TextMetrics', 'TimeRanges',
+   'MediaError', 'TextTrack', 'PerformanceEntry', 'Crypto', 'SubtleCrypto', 'CryptoKey',
+   'FontFaceSet', 'DocumentTimeline', 'TouchList', 'CustomElementRegistry', 'Plugin',
+   'PluginArray', 'MimeType', 'MimeTypeArray', 'BarProp', 'VisualViewport', 'Geolocation',
+   'Permissions', 'PermissionStatus', 'NetworkInformation', 'MediaDevices', 'HTMLFrameSetElement',
+   'HTMLFrameElement', 'HTMLMarqueeElement', 'HTMLFontElement', 'HTMLDirectoryElement',
+   'SVGPathElement', 'SVGGElement', 'SVGUseElement', 'SVGImageElement', 'SVGTextElement',
+   'SVGAnimatedString', 'SVGAnimatedLength'
+  ].forEach(function (name) {
+    if (typeof g[name] === 'undefined') {
+      var F = function () { throw new TypeError('Illegal constructor'); };
+      try { Object.defineProperty(F, 'name', { value: name }); } catch (e) {}
+      g[name] = F;
+    }
+  });
+  ['toggle', 'contains', 'add', 'remove', 'replace', 'supports', 'item', 'forEach', 'entries', 'keys', 'values'].forEach(function (m) {
+    def(g.DOMTokenList.prototype, m, function () {});
+  });
+  if (typeof g.PerformanceObserver === 'undefined') {
+    g.PerformanceObserver = class PerformanceObserver {
+      constructor(cb) { this._cb = cb; }
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    };
+    g.PerformanceObserver.supportedEntryTypes = [];
+  }
+  if (typeof g.FontFace === 'undefined') {
+    g.FontFace = class FontFace {
+      constructor(family, source, desc) {
+        this.family = family; this.source = source; this.status = 'loaded';
+        Object.assign(this, desc || {});
+        this.loaded = Promise.resolve(this);
+      }
+      load() { return Promise.resolve(this); }
+    };
+  }
+  if (typeof g.NodeList === 'undefined') g.NodeList = function NodeList() {};
+  if (typeof g.HTMLCollection === 'undefined') g.HTMLCollection = function HTMLCollection() {};
+  if (typeof g.DOMRect === 'undefined') {
+    g.DOMRect = function DOMRect(x, y, w, h) {
+      this.x = this.left = x || 0; this.y = this.top = y || 0; this.width = w || 0; this.height = h || 0;
+      this.right = this.x + this.width; this.bottom = this.y + this.height;
+    };
+    g.DOMRectReadOnly = g.DOMRect;
+  }
+  if (typeof g.DOMMatrix === 'undefined') {
+    g.DOMMatrix = function DOMMatrix() { this.a = 1; this.b = 0; this.c = 0; this.d = 1; this.e = 0; this.f = 0; this.m41 = 0; this.m42 = 0; this.is2D = true; this.isIdentity = true; };
+    g.WebKitCSSMatrix = g.DOMMatrix;
+  }
+  if (typeof g.CSSStyleSheet === 'undefined') {
+    g.CSSStyleSheet = function CSSStyleSheet() { this.cssRules = []; this.insertRule = function () { return 0; }; this.deleteRule = function () {}; this.replace = function () { return Promise.resolve(this); }; this.replaceSync = function () {}; };
+  }
+  if (typeof g.visualViewport === 'undefined') {
+    g.visualViewport = { width: g.innerWidth, height: g.innerHeight, scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, addEventListener: function () {}, removeEventListener: function () {} };
+  }
+  if (typeof g.speechSynthesis === 'undefined') {
+    g.speechSynthesis = { speak: function () {}, cancel: function () {}, getVoices: function () { return []; }, addEventListener: function () {} };
+  }
+  if (typeof g.Notification === 'undefined') {
+    g.Notification = function Notification() {};
+    g.Notification.permission = 'denied';
+    g.Notification.requestPermission = function () { return Promise.resolve('denied'); };
+  }
+  if (g.navigator) {
+    var nav = g.navigator;
+    function nval(name, v) { try { if (typeof nav[name] === 'undefined') nav[name] = v; } catch (e) {} }
+    nval('onLine', true);
+    nval('cookieEnabled', true);
+    nval('maxTouchPoints', 5);
+    nval('hardwareConcurrency', 8);
+    nval('deviceMemory', 8);
+    nval('webdriver', false);
+    nval('pdfViewerEnabled', false);
+    nval('doNotTrack', null);
+    nval('vendor', 'Google Inc.');
+    nval('languages', ['en-US', 'en']);
+    nval('plugins', []);
+    nval('mimeTypes', []);
+    nval('javaEnabled', function () { return false; });
+    nval('vibrate', function () { return false; });
+    nval('share', function () { return Promise.reject(new g.DOMException('Share is not available', 'NotAllowedError')); });
+    nval('canShare', function () { return false; });
+    nval('clipboard', { writeText: function () { return Promise.resolve(); }, readText: function () { return Promise.resolve(''); } });
+    nval('permissions', { query: function () { return Promise.resolve({ state: 'prompt', onchange: null, addEventListener: function () {} }); } });
+    nval('serviceWorker', { register: function () { return Promise.reject(new Error('Service workers are not supported')); }, getRegistrations: function () { return Promise.resolve([]); }, getRegistration: function () { return Promise.resolve(undefined); }, ready: new Promise(function () {}), controller: null, addEventListener: function () {} });
+    nval('storage', { estimate: function () { return Promise.resolve({ quota: 0, usage: 0 }); }, persist: function () { return Promise.resolve(false); }, persisted: function () { return Promise.resolve(false); } });
+    nval('connection', { effectiveType: '4g', downlink: 10, rtt: 50, saveData: false, addEventListener: function () {} });
+    nval('mediaDevices', { enumerateDevices: function () { return Promise.resolve([]); }, getUserMedia: function () { return Promise.reject(new g.DOMException('Not allowed', 'NotAllowedError')); }, addEventListener: function () {} });
+    nval('geolocation', { getCurrentPosition: function (_s, e) { if (typeof e === 'function') setTimeout(function () { e({ code: 1, message: 'User denied Geolocation' }); }, 0); }, watchPosition: function () { return 0; }, clearWatch: function () {} });
+    nval('userActivation', { isActive: false, hasBeenActive: false });
+    nval('scheduling', { isInputPending: function () { return false; } });
+  }
+})();

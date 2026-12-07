@@ -85,9 +85,23 @@ impl LayoutBox {
             content: pb,
             ..Default::default()
         };
+        let vp = crate::layout::current_viewport();
+        let fixed_cb = if vp.width > 0.0 && vp.height > 0.0 {
+            Dimensions {
+                content: Rect::new(0.0, 0.0, vp.width, vp.height),
+                ..Default::default()
+            }
+        } else {
+            abs_cb.clone()
+        };
         for child in &mut self.children {
             if child.is_out_of_flow() {
-                crate::position::layout_out_of_flow_child(child, &abs_cb, style_tree);
+                let cb = if child.position_mode == nirvana_style::values::Position::Fixed {
+                    &fixed_cb
+                } else {
+                    &abs_cb
+                };
+                crate::position::layout_out_of_flow_child(child, cb, style_tree);
             }
         }
     }
@@ -574,6 +588,13 @@ impl LayoutBox {
             _ => None,
         };
         let origin_y = self.dimensions.content.y();
+        // `line-clamp`: cut the text after N lines; the block ends at the last kept line.
+        let clamp_bottom = if style.line_clamp > 0 {
+            let right = self.dimensions.content.x() + self.dimensions.content.width();
+            crate::line_clamp::apply_line_clamp(self, style.line_clamp, right)
+        } else {
+            None
+        };
         let children_h = self
             .children
             .iter()
@@ -615,7 +636,11 @@ impl LayoutBox {
                     };
                     h.max(min_h)
                 } else {
-                    let mut auto_h = children_h.max(min_h).max(0.0);
+                    let content_h = match clamp_bottom {
+                        Some(bottom) => (bottom - origin_y).max(0.0),
+                        None => children_h,
+                    };
+                    let mut auto_h = content_h.max(min_h).max(0.0);
                     if style.aspect_ratio > 0.0 && self.dimensions.content.size.width > 0.0 {
                         let ratio_h = self.dimensions.content.size.width / style.aspect_ratio;
                         auto_h = auto_h.max(ratio_h);

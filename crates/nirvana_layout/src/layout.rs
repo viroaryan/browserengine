@@ -6,6 +6,17 @@ use crate::tree_builder::{build_layout_tree_with_context, LayoutContext};
 use nirvana_core::geometry::{Rect, Size};
 use nirvana_dom::DomTree;
 use nirvana_style::compute::StyleTree;
+use std::cell::Cell;
+
+thread_local! {
+    static CURRENT_VIEWPORT: Cell<Size> = const { Cell::new(Size { width: 0.0, height: 0.0 }) };
+}
+
+/// Returns the active document viewport size during a `layout_document*` pass,
+/// used as the containing block for `position: fixed` elements (CSS Positioned Layout §3).
+pub(crate) fn current_viewport() -> Size {
+    CURRENT_VIEWPORT.with(|v| v.get())
+}
 
 /// Performs full document layout given a DOM tree, computed style tree, and viewport size.
 /// Returns the root `LayoutBox` with fully calculated coordinates and dimensions.
@@ -35,7 +46,9 @@ pub fn layout_document_with_context(
         ..Default::default()
     };
 
+    let prev_vp = CURRENT_VIEWPORT.with(|v| v.replace(viewport));
     root_box.layout(&initial_containing_block, style_tree);
+    CURRENT_VIEWPORT.with(|v| v.set(prev_vp));
     crate::block::apply_root_fixed_header_clearance(&mut root_box, viewport.width);
     Some(root_box)
 }

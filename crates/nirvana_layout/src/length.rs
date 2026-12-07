@@ -11,7 +11,11 @@ pub(crate) fn translate_layout_box(box_ref: &mut LayoutBox, dx: f32, dy: f32) {
         run.rect.origin.y += dy;
     }
     for child in &mut box_ref.children {
-        translate_layout_box(child, dx, dy);
+        // `position: fixed` descendants are anchored to the viewport initial containing block,
+        // never shifted by an ancestor's flow position or offset.
+        if child.position_mode != nirvana_style::values::Position::Fixed {
+            translate_layout_box(child, dx, dy);
+        }
     }
 }
 

@@ -87,8 +87,67 @@ pub struct FontRegistry {
     /// when chosen, since parsing builds every glyph outline.
     parsed: Mutex<HashMap<PathBuf, Arc<FontFace>>>,
     fallback: Vec<Arc<FontFace>>,
+    /// Bit per [`SCRIPT_FALLBACKS`] entry whose font has been looked up already.
+    scripts_tried: u32,
     default: OnceLock<Arc<FontFace>>,
 }
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x11FF | 0x2E80..=0x2FFF | 0x3000..=0x30FF | 0x3100..=0x31FF | 0x3200..=0x9FFF
+        | 0xA960..=0xA97F | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF
+        | 0x20000..=0x3FFFF)
+}
+fn is_arabic(c: char) -> bool {
+    matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
+}
+fn is_hebrew(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x05FF | 0xFB1D..=0xFB4F)
+}
+fn is_devanagari(c: char) -> bool {
+    matches!(c as u32, 0x0900..=0x097F | 0xA8E0..=0xA8FF)
+}
+fn is_bengali(c: char) -> bool {
+    matches!(c as u32, 0x0980..=0x09FF)
+}
+fn is_gurmukhi(c: char) -> bool {
+    matches!(c as u32, 0x0A00..=0x0A7F)
+}
+fn is_gujarati(c: char) -> bool {
+    matches!(c as u32, 0x0A80..=0x0AFF)
+}
+fn is_tamil(c: char) -> bool {
+    matches!(c as u32, 0x0B80..=0x0BFF)
+}
+fn is_telugu(c: char) -> bool {
+    matches!(c as u32, 0x0C00..=0x0C7F)
+}
+fn is_kannada(c: char) -> bool {
+    matches!(c as u32, 0x0C80..=0x0CFF)
+}
+fn is_malayalam(c: char) -> bool {
+    matches!(c as u32, 0x0D00..=0x0D7F)
+}
+fn is_thai(c: char) -> bool {
+    matches!(c as u32, 0x0E00..=0x0E7F)
+}
+
+/// Script-specific fallback fonts, loaded only once a page shows that script: large
+/// faces such as CJK collections cost hundreds of milliseconds and many megabytes to parse.
+const SCRIPT_FALLBACKS: &[(fn(char) -> bool, &[&str])] = &[
+    (is_cjk, &["noto sans cjk", "noto sans cjk sc", "noto sans sc", "source han sans", "microsoft yahei", "yu gothic", "malgun gothic", "ms gothic", "simsun", "pingfang sc", "hiragino sans", "droid sans fallback"]),
+    (is_arabic, &["noto naskh arabic", "noto sans arabic", "segoe ui", "arial", "tahoma"]),
+    (is_hebrew, &["noto sans hebrew", "segoe ui", "arial"]),
+    (is_devanagari, &["noto sans devanagari", "nirmala ui", "mangal"]),
+    (is_bengali, &["noto sans bengali", "nirmala ui", "vrinda"]),
+    (is_gurmukhi, &["noto sans gurmukhi", "nirmala ui", "raavi"]),
+    (is_gujarati, &["noto sans gujarati", "nirmala ui", "shruti"]),
+    (is_tamil, &["noto sans tamil", "nirmala ui", "latha"]),
+    (is_telugu, &["noto sans telugu", "nirmala ui", "gautami"]),
+    (is_kannada, &["noto sans kannada", "nirmala ui", "tunga"]),
+    (is_malayalam, &["noto sans malayalam", "nirmala ui", "kartika"]),
+    (is_thai, &["noto sans thai", "leelawadee ui", "tahoma"]),
+];
 
 /// Normalizes a family or file stem for matching: lowercase, alphanumerics only.
 pub fn normalize_family(name: &str) -> String {
@@ -239,6 +298,7 @@ impl FontRegistry {
             meta: Mutex::new(HashMap::new()),
             parsed: Mutex::new(HashMap::new()),
             fallback: Vec::new(),
+            scripts_tried: 0,
             default: OnceLock::new(),
         }
     }
@@ -507,6 +567,41 @@ impl FontRegistry {
     /// Returns faces used for per-character fallback when the primary face lacks a glyph.
     pub fn glyph_fallback_chain(&self) -> &[Arc<FontFace>] {
         &self.fallback
+    }
+
+    /// Makes sure the fallback chain covers the scripts used in `text`, loading a
+    /// script's font the first time one of its characters appears.
+    pub fn ensure_script_fallbacks(&mut self, text: &str) {
+        let all = (1u32 << SCRIPT_FALLBACKS.len()) - 1;
+        if self.scripts_tried == all || text.is_ascii() {
+            return;
+        }
+        for c in text.chars() {
+            if (c as u32) < 0x0590 {
+                continue;
+            }
+            for (i, (covers, families)) in SCRIPT_FALLBACKS.iter().enumerate() {
+                let bit = 1u32 << i;
+                if self.scripts_tried & bit != 0 || !covers(c) {
+                    continue;
+                }
+                self.scripts_tried |= bit;
+                // Skip when a face already in the chain draws this character.
+                if self.fallback.iter().any(|f| f.font.has_glyph(c)) {
+                    continue;
+                }
+                for family in families.iter() {
+                    let key = normalize_family(family);
+                    if let Some(resolved) = self.resolve_in_family(&key, 400, false)
+                        && resolved.face.font.has_glyph(c)
+                    {
+                        let at = self.fallback.len().saturating_sub(1);
+                        self.fallback.insert(at, resolved.face);
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     fn build_implicit_fallback(&mut self) {

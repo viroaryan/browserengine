@@ -7,7 +7,7 @@ use nirvana_font::ResolvedFont;
 use nirvana_style::values::{ComputedValues, Direction, OverflowWrap, TextOverflow, WordBreak};
 
 /// Measures a run with the face, letter spacing, and writing direction of a computed style.
-fn measure_styled(
+pub(crate) fn measure_styled(
     font: &ResolvedFont,
     text: &str,
     font_size: f32,
@@ -18,7 +18,7 @@ fn measure_styled(
 }
 
 /// Truncates `text` cleanly with an ellipsis (`…`) to fit within `max_w` CSS pixels.
-fn truncate_with_ellipsis(
+pub(crate) fn truncate_with_ellipsis(
     text: &str,
     font: &ResolvedFont,
     font_size: f32,
@@ -46,12 +46,15 @@ fn truncate_with_ellipsis(
 
 /// Splits a segment into UAX #14 breakable chunks when CJK/punctuation or `word-break: break-all`
 /// applies; falls back to whitespace tokens for ordinary Latin prose.
-fn segment_breakable_tokens(segment: &str, preserve: bool, break_all: bool) -> Vec<String> {
+///
+/// Each token says whether whitespace preceded it: CJK text breaks between characters
+/// that have no space between them, so the pieces must be rejoined without one.
+fn segment_breakable_tokens(segment: &str, preserve: bool, break_all: bool) -> Vec<(String, bool)> {
     if preserve {
-        return segment.split_inclusive(' ').map(|s| s.to_string()).collect();
+        return segment.split_inclusive(' ').map(|s| (s.to_string(), false)).collect();
     }
     if break_all {
-        return segment.chars().map(|c| c.to_string()).collect();
+        return segment.chars().map(|c| (c.to_string(), false)).collect();
     }
     let has_cjk_or_complex = segment.chars().any(|c| {
         matches!(
@@ -62,24 +65,26 @@ fn segment_breakable_tokens(segment: &str, preserve: bool, break_all: bool) -> V
     if has_cjk_or_complex {
         let mut out = Vec::new();
         let mut start = 0usize;
+        let mut space_before = false;
+        let mut push = |slice: &str, space_before: &mut bool| {
+            let t = slice.trim();
+            if !t.is_empty() {
+                out.push((t.to_string(), *space_before));
+            }
+            *space_before = slice.ends_with(char::is_whitespace) || (t.is_empty() && !slice.is_empty());
+        };
         for (offset, _) in nirvana_font::line_break_opportunities(segment) {
             if offset > start && let Some(slice) = segment.get(start..offset) {
-                let t = slice.trim();
-                if !t.is_empty() {
-                    out.push(t.to_string());
-                }
+                push(slice, &mut space_before);
                 start = offset;
             }
         }
         if start < segment.len() && let Some(slice) = segment.get(start..) {
-            let t = slice.trim();
-            if !t.is_empty() {
-                out.push(t.to_string());
-            }
+            push(slice, &mut space_before);
         }
         return out;
     }
-    segment.split_whitespace().map(|s| s.to_string()).collect()
+    segment.split_whitespace().map(|s| (s.to_string(), true)).collect()
 }
 
 pub(crate) fn flow_text_node(
@@ -192,7 +197,14 @@ pub(crate) fn flow_text_node(
             let collapsed = if preserve {
                 segment.clone()
             } else {
-                words.join(" ")
+                let mut joined = String::new();
+                for (i, (w, space_before)) in words.iter().enumerate() {
+                    if i > 0 && *space_before {
+                        joined.push(' ');
+                    }
+                    joined.push_str(w);
+                }
+                joined
             };
             let prefix_sp = if leading_space { " " } else { "" };
             let seg_w = measure_styled(
@@ -211,7 +223,7 @@ pub(crate) fn flow_text_node(
 
         let mut emitted_word = false;
         let break_all = style.word_break == WordBreak::BreakAll;
-        for word in words {
+        for (word, space_before) in words {
             if word.trim().is_empty() && !preserve {
                 continue;
             }
@@ -220,7 +232,7 @@ pub(crate) fn flow_text_node(
             } else if !emitted_word {
                 leading_space && cursor.cursor_x > cursor.origin_x && !preserve
             } else {
-                !preserve
+                !preserve && space_before
             };
             let mut token_str = if need_space {
                 format!(" {word}")

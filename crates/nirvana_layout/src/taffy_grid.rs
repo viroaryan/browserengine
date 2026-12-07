@@ -8,8 +8,8 @@
 
 use crate::box_type::LayoutBox;
 use crate::dimensions::Dimensions;
-use crate::flex::estimate_flex_item_natural_width;
-use crate::length::{resolve_optional_length, translate_layout_box};
+use crate::flex::{estimate_flex_item_natural_width, estimate_min_word_width};
+use crate::length::{length_to_px_or_pct, resolve_optional_length, translate_layout_box};
 use nirvana_core::geometry::Rect;
 use nirvana_style::compute::StyleTree;
 use nirvana_style::values::{AlignSelf, ComputedValues, GridTrack, Length};
@@ -27,22 +27,33 @@ fn to_taffy_track(t: &GridTrack) -> GridTemplateComponent<String> {
     }
 }
 
-fn to_taffy_dim(len: &Length) -> Dimension {
+fn to_taffy_dim(len: &Length, basis: f32) -> Dimension {
     match *len {
         Length::Auto => Dimension::auto(),
         Length::Px(px) => Dimension::length(px.max(0.0)),
         Length::Percent(pct) => Dimension::percent((pct / 100.0).max(0.0)),
-        // Percentage-dependent math has no basis here yet; size it from content.
-        Length::Calc(_) => Dimension::auto(),
+        Length::Calc(c) => {
+            if basis > 0.0 {
+                Dimension::length(c.resolve(basis).max(0.0))
+            } else {
+                Dimension::auto()
+            }
+        }
     }
 }
 
-fn to_taffy_lpa(len: &Length) -> LengthPercentageAuto {
+fn to_taffy_lpa(len: &Length, basis: f32) -> LengthPercentageAuto {
     match *len {
         Length::Auto => LengthPercentageAuto::auto(),
         Length::Px(px) => LengthPercentageAuto::length(px),
         Length::Percent(pct) => LengthPercentageAuto::percent(pct / 100.0),
-        Length::Calc(_) => LengthPercentageAuto::auto(),
+        Length::Calc(c) => {
+            if basis > 0.0 {
+                LengthPercentageAuto::length(c.resolve(basis))
+            } else {
+                LengthPercentageAuto::auto()
+            }
+        }
     }
 }
 
@@ -183,11 +194,26 @@ pub(crate) fn layout_grid_taffy(
     let mut taffy: TaffyTree<usize> = TaffyTree::new();
     let mut child_nodes: Vec<(usize, NodeId)> = Vec::with_capacity(ordered.len());
 
-    // Pre-estimate intrinsic widths for measure callback (avoids borrow issues during Taffy solve)
+    // Pre-estimate intrinsic max-content and min-content widths for Taffy's measure callback
     let mut nat_widths = vec![0.0f32; lbox.children.len()];
+    let mut min_widths = vec![0.0f32; lbox.children.len()];
     for &idx in &ordered {
+        let child = &lbox.children[idx];
         nat_widths[idx] =
-            estimate_flex_item_natural_width(&lbox.children[idx], style, style_tree, container_w);
+            estimate_flex_item_natural_width(child, style, style_tree, container_w);
+        let cs = child
+            .node_id()
+            .and_then(|id| style_tree.get_style(id))
+            .unwrap_or(style);
+        min_widths[idx] = if cs.overflow_hidden {
+            0.0
+        } else if let Some(ew) = resolve_optional_length(&cs.width, container_w) {
+            ew.min(container_w).max(0.0)
+        } else if let Some(intr) = child.intrinsic_size {
+            intr.width.min(container_w).max(0.0)
+        } else {
+            estimate_min_word_width(child, cs, style_tree).min(nat_widths[idx]).min(container_w)
+        };
     }
 
     for &idx in &ordered {
@@ -228,22 +254,22 @@ pub(crate) fn layout_grid_taffy(
 
         let child_tstyle = taffy::Style {
             size: taffy::Size {
-                width: to_taffy_dim(&cs.width),
-                height: to_taffy_dim(&cs.height),
+                width: to_taffy_dim(&cs.width, container_w),
+                height: to_taffy_dim(&cs.height, 0.0),
             },
             min_size: taffy::Size {
-                width: to_taffy_lpa(&cs.min_width),
-                height: to_taffy_lpa(&cs.min_height),
+                width: to_taffy_lpa(&cs.min_width, container_w),
+                height: to_taffy_lpa(&cs.min_height, 0.0),
             },
             max_size: taffy::Size {
-                width: to_taffy_lpa(&cs.max_width),
-                height: to_taffy_lpa(&cs.max_height),
+                width: to_taffy_lpa(&cs.max_width, container_w),
+                height: to_taffy_lpa(&cs.max_height, 0.0),
             },
             margin: taffy::Rect {
-                left: to_taffy_lpa(&cs.margin_left),
-                right: to_taffy_lpa(&cs.margin_right),
-                top: to_taffy_lpa(&cs.margin_top),
-                bottom: to_taffy_lpa(&cs.margin_bottom),
+                left: to_taffy_lpa(&cs.margin_left, container_w),
+                right: to_taffy_lpa(&cs.margin_right, container_w),
+                top: to_taffy_lpa(&cs.margin_top, container_w),
+                bottom: to_taffy_lpa(&cs.margin_bottom, container_w),
             },
             grid_column,
             grid_row,
@@ -335,10 +361,11 @@ pub(crate) fn layout_grid_taffy(
                 return taffy::LayoutOutput::HIDDEN;
             };
             let nat_w: f32 = nat_widths.get(idx).copied().unwrap_or(20.0);
+            let min_w: f32 = min_widths.get(idx).copied().unwrap_or(0.0);
             let avail_w: f32 = inputs.known_dimensions.width.unwrap_or_else(|| {
                 match inputs.available_space.width {
                     AvailableSpace::Definite(w) => w.max(8.0),
-                    AvailableSpace::MinContent => nat_w.min(container_w).max(8.0),
+                    AvailableSpace::MinContent => min_w.min(container_w).max(0.0),
                     AvailableSpace::MaxContent => nat_w.max(8.0),
                 }
             });
@@ -357,7 +384,7 @@ pub(crate) fn layout_grid_taffy(
                 && !matches!(inputs.available_space.width, AvailableSpace::Definite(_))
             {
                 let est_w = match inputs.available_space.width {
-                    AvailableSpace::MinContent => nat_w.min(container_w).max(8.0),
+                    AvailableSpace::MinContent => min_w.min(container_w).max(0.0),
                     _ => nat_w.max(8.0),
                 };
                 if let Some(&(_, cached_h)) = measure_cache.get(&(idx, est_w.round() as i32)) {
@@ -412,12 +439,27 @@ pub(crate) fn layout_grid_taffy(
         let cell_w = lo.size.width.max(1.0);
         let cell_h = lo.size.height.max(0.0);
 
+        // Taffy already subtracted child margins when computing `cell_w` (border-box width),
+        // so add horizontal margins back to the containing block width passed to `layout_block`
+        // to prevent `calculate_block_width` from subtracting margins a second time.
+        let (ml, mr) = lbox.children[idx]
+            .node_id()
+            .and_then(|id| style_tree.get_style(id))
+            .map(|cs| {
+                (
+                    length_to_px_or_pct(&cs.margin_left, container_w),
+                    length_to_px_or_pct(&cs.margin_right, container_w),
+                )
+            })
+            .unwrap_or((0.0, 0.0));
+        let cb_w = (cell_w + ml + mr).max(1.0);
+
         let already_same_w = last_laid_out_w
             .get(&idx)
-            .is_some_and(|&prev_w| (prev_w - cell_w).abs() < 0.75);
+            .is_some_and(|&prev_w| (prev_w - cb_w).abs() < 0.75);
         if !already_same_w {
             let cb = Dimensions {
-                content: Rect::new(cell_x, cell_y, cell_w, cell_h),
+                content: Rect::new(cell_x, cell_y, cb_w, cell_h),
                 ..Default::default()
             };
             lbox.children[idx].layout_block(&cb, style_tree);

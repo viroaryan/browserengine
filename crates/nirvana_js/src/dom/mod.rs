@@ -2,6 +2,7 @@
 
 pub mod document;
 pub mod element;
+pub mod extras;
 pub mod helpers;
 pub mod selector;
 
@@ -29,6 +30,9 @@ pub enum ScrollIntent {
     Element(NodeId),
 }
 
+/// Live computed-style property resolver backed by the engine's `StyleTree`.
+pub type ComputedStyleLookup = Rc<dyn Fn(NodeId, &str) -> Option<String>>;
+
 #[derive(Clone, Trace, Finalize)]
 pub struct DomHandle {
     #[unsafe_ignore_trace]
@@ -53,6 +57,15 @@ pub struct DomHandle {
     /// Document lifecycle readiness (`"loading"`, `"interactive"`, `"complete"`).
     #[unsafe_ignore_trace]
     pub ready_state: Rc<RefCell<String>>,
+    /// Layout border-box rects `[x, y, width, height, is_fixed]` in CSS px, populated after layout.
+    #[unsafe_ignore_trace]
+    pub layout_rects: Rc<RefCell<HashMap<NodeId, [f32; 5]>>>,
+    /// Current viewport scroll offset `(scroll_x, scroll_y)` in CSS px.
+    #[unsafe_ignore_trace]
+    pub scroll_offset: Rc<RefCell<(f32, f32)>>,
+    /// Optional live `StyleTree`-backed computed style lookup for `window.getComputedStyle(el)`.
+    #[unsafe_ignore_trace]
+    pub computed_style_lookup: Rc<RefCell<Option<ComputedStyleLookup>>>,
 }
 
 impl DomHandle {
@@ -79,6 +92,9 @@ impl DomHandle {
             pending_navigation: Rc::new(RefCell::new(None)),
             pending_scroll: Rc::new(RefCell::new(None)),
             ready_state: Rc::new(RefCell::new("loading".to_string())),
+            layout_rects: Rc::new(RefCell::new(HashMap::new())),
+            scroll_offset: Rc::new(RefCell::new((0.0, 0.0))),
+            computed_style_lookup: Rc::new(RefCell::new(None)),
         }
     }
 }

@@ -170,6 +170,82 @@ impl HttpHandler {
     }
 }
 
+impl HttpHandler {
+    /// Performs a script-initiated request (`fetch` / `XMLHttpRequest`) with any method and body.
+    ///
+    /// Unlike navigation fetches this sends `Accept: */*` by default and never adds
+    /// `Upgrade-Insecure-Requests`; the caller supplies cookies and the referrer.
+    pub fn request(
+        &self,
+        method: &str,
+        url: &Url,
+        req_headers: &[(String, String)],
+        body: Option<Vec<u8>>,
+        body_limit: usize,
+    ) -> Result<Response, NetError> {
+        let use_any_first = self.prefer_any_ip.load(Ordering::Relaxed);
+        let (primary, fallback) = if use_any_first {
+            (&self.any_agent, &self.ipv4_agent)
+        } else {
+            (&self.ipv4_agent, &self.any_agent)
+        };
+        let run = |agent: &ureq::Agent| -> Result<Response, ureq::Error> {
+            let mut builder = ureq::http::Request::builder()
+                .method(method.to_ascii_uppercase().as_str())
+                .uri(url.as_str());
+            let has = |n: &str| req_headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(n));
+            if !has("user-agent") {
+                builder = builder.header("User-Agent", DEFAULT_MOBILE_UA);
+            }
+            if !has("accept") {
+                builder = builder.header("Accept", "*/*");
+            }
+            if !has("accept-language") {
+                builder = builder.header("Accept-Language", "en-US,en;q=0.9");
+            }
+            for (k, v) in req_headers {
+                builder = builder.header(k.as_str(), v.as_str());
+            }
+            let req = builder
+                .body(body.clone().unwrap_or_default())
+                .map_err(|e| ureq::Error::BadUri(e.to_string()))?;
+            let resp = agent.run(req)?;
+            let status = resp.status().as_u16();
+            let final_url = Some(resp.get_uri().to_string());
+            let mut headers = HashMap::new();
+            let mut raw_headers = Vec::new();
+            let mut mime_type = None;
+            for (name, val) in resp.headers() {
+                let key = name.as_str().to_ascii_lowercase();
+                if let Ok(val_str) = val.to_str() {
+                    if key == "content-type" {
+                        mime_type = Some(val_str.split(';').next().unwrap_or(val_str).trim().to_string());
+                    }
+                    headers.insert(key.clone(), val_str.to_string());
+                    raw_headers.push((key, val_str.to_string()));
+                }
+            }
+            let body = resp
+                .into_body()
+                .with_config()
+                .limit(body_limit as u64)
+                .read_to_vec()?;
+            Ok(Response { status, headers, raw_headers, body, mime_type, final_url })
+        };
+        match run(primary) {
+            Ok(r) => Ok(r),
+            Err(err) if should_retry_alt_ip(&err) => match run(fallback) {
+                Ok(r) => {
+                    self.prefer_any_ip.store(!use_any_first, Ordering::Relaxed);
+                    Ok(r)
+                }
+                Err(e2) => Err(NetError::NetworkFailure(e2.to_string())),
+            },
+            Err(err) => Err(NetError::NetworkFailure(err.to_string())),
+        }
+    }
+}
+
 fn should_retry_alt_ip(err: &ureq::Error) -> bool {
     matches!(
         err,

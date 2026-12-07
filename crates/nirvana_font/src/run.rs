@@ -130,8 +130,9 @@ fn segment_by_face<'a>(
             continue;
         }
         let ch = if c == '\u{00A0}' { ' ' } else { c };
-        // Keep combining marks / ZWJ / ZWNJ attached to the preceding script face when supported
-        let face = if is_combining_or_joiner(ch)
+        // Keep combining marks / ZWJ / ZWNJ / spaces attached to the preceding script face when
+        // supported so RTL Arabic/Hebrew runs and Indic clusters stay in one contiguous shaping run.
+        let face = if (is_combining_or_joiner(ch) || ch == ' ')
             && let Some((prev_face, _)) = spans.last()
             && (ch == '\u{200C}' || ch == '\u{200D}' || prev_face.font.has_glyph(ch))
         {
@@ -208,14 +209,19 @@ pub fn measure_run_directed(
         return width.max(0.0);
     }
 
-    let reg = registry();
+    let mut reg = registry();
+    reg.ensure_script_fallbacks(text);
     let fallback = reg.glyph_fallback_chain();
     let visual_runs = build_visual_bidi_runs(text, base_rtl);
     let mut total_width = 0.0f32;
     let mut glyph_count = 0usize;
 
     for (run_text, is_rtl) in visual_runs {
-        for (face, seg) in segment_by_face(&resolved.face, fallback, &run_text) {
+        let mut segments = segment_by_face(&resolved.face, fallback, &run_text);
+        if is_rtl {
+            segments.reverse();
+        }
+        for (face, seg) in segments {
             if !is_rtl && is_plain_ascii(&seg) {
                 let inner = face.font.inner();
                 let mut prev: Option<char> = None;
@@ -317,14 +323,19 @@ pub fn rasterize_run_directed(
         return out;
     }
 
-    let reg = registry();
+    let mut reg = registry();
+    reg.ensure_script_fallbacks(text);
     let fallback = reg.glyph_fallback_chain();
     let visual_runs = build_visual_bidi_runs(text, base_rtl);
     let mut out = Vec::with_capacity(text.chars().count());
     let mut cursor = 0.0f32;
 
     for (run_text, is_rtl) in visual_runs {
-        for (face, seg) in segment_by_face(&resolved.face, fallback, &run_text) {
+        let mut segments = segment_by_face(&resolved.face, fallback, &run_text);
+        if is_rtl {
+            segments.reverse();
+        }
+        for (face, seg) in segments {
             if !is_rtl && is_plain_ascii(&seg) {
                 let inner = face.font.inner();
                 let mut prev: Option<char> = None;
@@ -394,7 +405,9 @@ pub fn rasterize_run_directed(
 
 /// Returns the font used for the given character, honouring the fallback chain.
 pub fn font_for_char(resolved: &ResolvedFont, c: char) -> Arc<FontFace> {
-    let guard = registry();
+    let mut guard = registry();
+    let mut buf = [0u8; 4];
+    guard.ensure_script_fallbacks(c.encode_utf8(&mut buf));
     let fallback = guard.glyph_fallback_chain();
     pick_face(&resolved.face, fallback, c).clone()
 }

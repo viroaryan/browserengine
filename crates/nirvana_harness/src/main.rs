@@ -60,6 +60,10 @@ fn cmd_shot(args: &[String]) -> i32 {
     let start = Instant::now();
     let mut engine = nirvana_engine::engine::NirvanaEngine::new(width, height);
     engine.set_scale_factor(1.0);
+    // A/B switch for measuring what page scripts change.
+    if std::env::var_os("NIRVANA_NO_JS").is_some() {
+        engine.set_js_enabled(false);
+    }
     let local = Path::new(target);
     let result = if local.is_file() {
         match fs::read_to_string(local) {
@@ -76,7 +80,24 @@ fn cmd_shot(args: &[String]) -> i32 {
         println!("ERROR {}", e.replace('\n', " "));
         return 1;
     }
+    // Let the page's timers run for about a second, as they would on the phone.
+    for _ in 0..20 {
+        engine.step_timers(50);
+    }
     engine.render();
+    // Debug aid: evaluate an expression in the page after load.
+    if let Ok(expr) = std::env::var("NIRVANA_JS_EVAL") {
+        match engine.evaluate_js(&expr) {
+            Ok(v) => eprintln!("EVAL {v}"),
+            Err(e) => eprintln!("EVAL error: {e}"),
+        }
+    }
+    if std::env::var_os("NIRVANA_JS_LOG").is_some() {
+        for line in engine.js_logs() {
+            let short: String = line.chars().take(400).collect();
+            eprintln!("JS {short}");
+        }
+    }
     let (w, h) = engine.dimensions();
     let png = png::encode_rgba(w, h, engine.pixels());
     if let Err(e) = fs::write(&out, png) {

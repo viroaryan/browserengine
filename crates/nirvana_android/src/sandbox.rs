@@ -84,9 +84,11 @@ impl BudgetLimits {
                 max_dom_nodes: 2_500_000,
                 max_stylesheets: 128,
                 max_stylesheet_bytes: 4 * 1024 * 1024,
-                max_images: 60,
-                max_image_bytes: 4 * 1024 * 1024,
-                max_total_image_bytes: 24 * 1024 * 1024,
+                // Decoded images are capped at 2048 px on the long side, so a page can hold
+                // more of them; big hero photos (often 4-8 MB) still load.
+                max_images: 120,
+                max_image_bytes: 8 * 1024 * 1024,
+                max_total_image_bytes: 48 * 1024 * 1024,
                 max_layout_boxes: 400_000,
                 frame_script_deadline_ms: 1_500,
                 frame_script_iterations: 3_000_000,

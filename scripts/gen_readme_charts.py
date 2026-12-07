@@ -75,7 +75,7 @@ def hbar_chart(rows, title, subtitle, unit, t, max_value=None, ticks=None, note=
 
 def line_chart(points, title, subtitle, t, note):
     """points: list of (label, value). One series, 2px line, 8px markers, end label."""
-    width, height, left, right, top, bottom = 880, 340, 110, 110, 92, 70
+    width, height, left, right, top, bottom = 880, 340, 80, 70, 92, 70
     plot_w, plot_h = width - left - right, height - top - bottom
     lo, hi = 0, 50
     xs = [left + i * plot_w / (len(points) - 1) for i in range(len(points))]
@@ -97,7 +97,7 @@ def line_chart(points, title, subtitle, t, note):
     for i, (x, (label, v)) in enumerate(zip(xs, points)):
         out.append(f'<circle cx="{x:.1f}" cy="{y(v):.1f}" r="5" fill="{t["bar"]}" '
                    f'stroke="{t["surface"]}" stroke-width="2"/>')
-        out.append(f'<text x="{x:.1f}" y="{top + plot_h + 22}" font-size="12" text-anchor="middle" '
+        out.append(f'<text x="{x:.1f}" y="{top + plot_h + 22}" font-size="10.5" text-anchor="middle" '
                    f'fill="{t["ink2"]}">{escape(label)}</text>')
         if i in (0, len(points) - 1):
             out.append(f'<text x="{x:.1f}" y="{y(v) - 14:.1f}" font-size="13" font-weight="600" '
@@ -132,10 +132,23 @@ def main():
     overall = results["overall"]
 
     with open(os.path.join(ROOT, "harness", "out", "history.csv"), encoding="utf-8") as fh:
-        runs = [r for r in csv.DictReader(fh) if int(r["sites"]) >= 20]
-    labels = ["old parser", "WHATWG parser", "CSS fixes", "UA sheet + viewport",
-              "margin collapse", "SVG + fonts + calc"]
-    progress = list(zip(labels, [float(r["overall"]) for r in runs]))
+        raw_runs = [r for r in csv.DictReader(fh) if int(r["sites"]) >= 20]
+    label_map = {
+        "before: old parser": "old parser",
+        "after: WHATWG parser": "WHATWG parser",
+        "css-fixes+cdp-ref": "CSS fixes",
+        "ua-spec+viewport+pre": "UA + viewport",
+        "margin-collapse": "margin collapse",
+        "svg-fonts-calc": "SVG + fonts",
+        "lazy-img+nowrap+clamp+flexmin": "lazy img",
+        "js-bridge-fixed": "JS fetch + DOM",
+        "handoff-batch1": "inline + RTL",
+        "handoff-batch2": "grid + contents",
+    }
+    progress = []
+    for r in raw_runs:
+        if r["label"] in label_map:
+            progress.append((label_map[r["label"]], float(r["overall"])))
 
     crates = []
     for name in sorted(os.listdir(os.path.join(ROOT, "crates"))):

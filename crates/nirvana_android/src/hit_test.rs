@@ -30,6 +30,20 @@ pub fn resolve_hit_target(dom: &DomTree, hit_node_id: Id<Node>) -> HitTestResult
             if primary_element_id.is_none() {
                 primary_element_id = Some(curr_id);
             }
+            // A tap on a <video> plays it: report the media address so the app can hand it
+            // to the platform player (the engine draws only the poster frame).
+            if dom
+                .tag_name(curr_id)
+                .is_some_and(|t| t.eq_ignore_ascii_case("video"))
+                && let Some(src) = video_source(dom, curr_id)
+            {
+                return HitTestResult {
+                    node_id: curr_id,
+                    tag: "video".to_string(),
+                    href: Some(src),
+                    text: None,
+                };
+            }
             if dom
                 .tag_name(curr_id)
                 .map(|t| t.eq_ignore_ascii_case("a"))
@@ -79,6 +93,34 @@ pub fn resolve_hit_target(dom: &DomTree, hit_node_id: Id<Node>) -> HitTestResult
             text: None,
         }
     }
+}
+
+/// The playable address of a `<video>`: its `src`, else the first `<source>` whose type the
+/// platform player handles (MP4, WebM, HLS), else the first `<source>` with a `src`.
+pub fn video_source(dom: &DomTree, video: Id<Node>) -> Option<String> {
+    let attr = |id, name| {
+        dom.get_attribute(id, name)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("blob:"))
+            .map(String::from)
+    };
+    if let Some(src) = attr(video, "src").or_else(|| attr(video, "data-src")) {
+        return Some(src);
+    }
+    let sources: Vec<_> = dom
+        .children(video)
+        .into_iter()
+        .filter(|&c| dom.tag_name(c).is_some_and(|t| t.eq_ignore_ascii_case("source")))
+        .collect();
+    let playable = |id| {
+        let ty = dom.get_attribute(id, "type").unwrap_or("").to_ascii_lowercase();
+        ty.is_empty() || ty.contains("mp4") || ty.contains("webm") || ty.contains("mpegurl") || ty.contains("3gpp")
+    };
+    sources
+        .iter()
+        .find(|&&s| playable(s))
+        .or(sources.first())
+        .and_then(|&s| attr(s, "src").or_else(|| attr(s, "data-src")))
 }
 
 fn collect_element_text(dom: &DomTree, node_id: Id<Node>) -> String {

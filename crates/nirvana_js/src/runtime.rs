@@ -52,6 +52,7 @@ pub struct JsRuntime {
     cookie_jar: Rc<RefCell<nirvana_net::cookie::CookieJar>>,
     counters: SandboxCounters,
     realm_id: u64,
+    net: crate::net::NetBridge,
 }
 
 impl Default for JsRuntime {
@@ -89,6 +90,8 @@ impl JsRuntime {
         let _ = init_timers(&mut context, timer_queue.clone());
         init_storage(&mut context, storage_backend.clone(), current_origin.clone());
         crate::webapi::install_web_apis(&mut context);
+        let net = crate::net::NetBridge::new(cookie_jar.clone(), current_url.clone());
+        crate::net::install_net(&mut context, net.clone());
 
         Self {
             context,
@@ -101,6 +104,7 @@ impl JsRuntime {
             cookie_jar,
             counters: SandboxCounters::default(),
             realm_id: REALM_COUNTER.fetch_add(1, Ordering::Relaxed),
+            net,
         }
     }
 
@@ -115,6 +119,28 @@ impl JsRuntime {
 
     pub fn counters(&self) -> &SandboxCounters {
         &self.counters
+    }
+
+    /// Publishes laid-out border-box rectangles `[x, y, w, h, is_fixed]` in CSS px to JS so
+    /// `getBoundingClientRect()`, `offsetWidth/Height`, and `IntersectionObserver` see real layout.
+    pub fn set_layout_rects(&self, rects: std::collections::HashMap<NodeId, [f32; 5]>) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.layout_rects.borrow_mut() = rects;
+        }
+    }
+
+    /// Updates the viewport scroll offset seen by `getBoundingClientRect()`.
+    pub fn set_scroll_offset(&self, x: f32, y: f32) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.scroll_offset.borrow_mut() = (x, y);
+        }
+    }
+
+    /// Installs a live `StyleTree`-backed computed property lookup for `window.getComputedStyle(el)`.
+    pub fn set_computed_style_lookup(&self, lookup: crate::dom::ComputedStyleLookup) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.computed_style_lookup.borrow_mut() = Some(lookup);
+        }
     }
 
     pub fn with_full_context(
@@ -185,6 +211,7 @@ impl JsRuntime {
 
     pub fn set_cookie_jar(&mut self, jar: Rc<RefCell<nirvana_net::cookie::CookieJar>>) {
         self.cookie_jar = jar.clone();
+        *self.net.cookie_jar.borrow_mut() = jar.clone();
         if let Some(ref mut handle) = self.dom_handle {
             handle.cookie_jar = jar;
         }
@@ -331,6 +358,23 @@ impl JsRuntime {
         Ok(())
     }
 
+    /// Lets the host veto script requests (`fetch` / XHR): `(request_url, page_url) -> allowed`.
+    pub fn set_request_filter(&mut self, filter: crate::net::RequestFilter) {
+        *self.net.filter.borrow_mut() = Some(filter);
+    }
+
+    /// Settles `fetch` / XHR requests whose responses have arrived. Returns how many settled.
+    pub fn pump_network(&mut self) -> usize {
+        let net = self.net.clone();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.pump(&mut self.context)))
+            .unwrap_or(0)
+    }
+
+    /// Script requests still waiting for a response.
+    pub fn pending_network(&self) -> usize {
+        self.net.pending()
+    }
+
     pub fn step_timers(&mut self, delta_ms: u64) -> usize {
         self.step_timers_budgeted(delta_ms, None)
     }
@@ -344,6 +388,7 @@ impl JsRuntime {
         delta_ms: u64,
         mut budget: Option<&mut ScriptBudget>,
     ) -> usize {
+        let settled = self.pump_network();
         let mut to_fire = Vec::new();
         {
             let mut timers = self.timer_queue.timers.borrow_mut();
@@ -393,6 +438,9 @@ impl JsRuntime {
                     .runtime_limits_mut()
                     .set_loop_iteration_limit(previous_limit);
             }
+            if let Ok(Err(err)) = &outcome {
+                self.report_error(&format!("timer: {err}"));
+            }
             let aborted = match &outcome {
                 Ok(Err(err)) => err.to_string().contains("RuntimeLimitError"),
                 Err(_) => true,
@@ -405,7 +453,7 @@ impl JsRuntime {
                 }
             }
         }
-        count
+        count + settled
     }
 
     /// Dispatches a DOM event through the full W3C 3-phase path:
@@ -634,6 +682,18 @@ impl JsRuntime {
 
     pub fn logs(&self) -> Vec<LogEntry> {
         self.log_store.lock().map(|l| l.clone()).unwrap_or_default()
+    }
+
+    /// Records an uncaught script error in the console buffer (`console.error` level).
+    pub fn report_error(&self, message: &str) {
+        if let Ok(mut logs) = self.log_store.lock() {
+            if logs.len() < 500 {
+                logs.push(LogEntry {
+                    level: crate::console::LogLevel::Error,
+                    message: message.to_string(),
+                });
+            }
+        }
     }
 
     pub fn clear_logs(&self) {

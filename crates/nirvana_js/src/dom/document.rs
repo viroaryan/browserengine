@@ -441,7 +441,50 @@ pub fn init_dom(context: &mut Context, handle: DomHandle) -> JsResult<()> {
         .accessor(js_string!("cookie"), Some(get_cookie_fn), Some(set_cookie_fn), Attribute::all())
         .build();
 
+    let computed_prop_fn = NativeFunction::from_copy_closure_with_captures(
+        |_this, args, handle, ctx| {
+            let Some(el_val) = args.first() else {
+                return Ok(JsValue::undefined());
+            };
+            let Some(nid) = crate::dom::get_node_id_from_this(el_val, ctx) else {
+                return Ok(JsValue::undefined());
+            };
+            let prop_raw = args
+                .get(1)
+                .and_then(|v| v.to_string(ctx).ok())
+                .map(|s| s.to_std_string_escaped())
+                .unwrap_or_default();
+            if prop_raw.is_empty() {
+                return Ok(JsValue::undefined());
+            }
+            // Convert JS camelCase (`backgroundColor`) to CSS kebab-case (`background-color`).
+            let prop_kebab = if prop_raw.starts_with("--") {
+                prop_raw
+            } else {
+                let mut out = String::with_capacity(prop_raw.len() + 4);
+                for ch in prop_raw.chars() {
+                    if ch.is_ascii_uppercase() {
+                        out.push('-');
+                        out.push(ch.to_ascii_lowercase());
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                out
+            };
+            if let Some(ref lookup) = *handle.computed_style_lookup.borrow()
+                && let Some(val) = lookup(nid, &prop_kebab)
+            {
+                return Ok(js_string!(val).into());
+            }
+            Ok(JsValue::undefined())
+        },
+        handle.clone(),
+    );
+    let computed_prop_js = computed_prop_fn.to_js_function(&realm);
+    global.set(js_string!("__nirvanaComputedStyleProp"), computed_prop_js, false, context)?;
     global.set(js_string!("document"), document, false, context)?;
+    crate::dom::extras::install_dom_extras(context, handle.clone());
     Ok(())
 }
 

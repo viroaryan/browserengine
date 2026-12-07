@@ -332,3 +332,143 @@ fn wpt_disjoint_nested_clips_with_tiled_parallel_raster_never_panic() {
     engine.render();
     assert!(!engine.is_crashed(), "disjoint nested clips must never panic");
 }
+
+#[test]
+fn wpt_wrapped_inline_background_paints_per_line_without_extra_blank_line() {
+    let html = r#"<html><body style="margin:0; width:180px; font-size:16px; line-height:20px;">
+        <p id="p1" style="margin:0;">Intro text <code style="background:#cccccc; padding:2px 4px;">edition = "2024"</code> more text after.</p>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(200, 300);
+    engine.set_scale_factor(1.0);
+    engine.load_html(html, None);
+    engine.render();
+
+    let dl = engine.display_list().expect("display list");
+    let grey_rects: Vec<_> = dl
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            nirvana_gfx::display_list::DisplayCommand::SolidColor { rect, color }
+                if color.r == 204 && color.g == 204 && color.b == 204 =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        grey_rects.len() >= 2,
+        "wrapped inline <code> should paint separate per-line background rects, got {grey_rects:?}"
+    );
+    for r in &grey_rects {
+        assert!(
+            r.height() < 32.0,
+            "each inline fragment rect should be single-line height, got {r:?}"
+        );
+    }
+    let p_h: f64 = engine
+        .evaluate_js("document.getElementById('p1').getBoundingClientRect().height")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        p_h < 75.0,
+        "wrapped inline must not insert an extra blank line (paragraph height={p_h})"
+    );
+}
+
+#[test]
+fn wpt_display_contents_splices_children_into_css_grid() {
+    let html = r#"<html><body style="margin:0;">
+        <div style="display:grid; grid-template-columns:repeat(2, 1fr); width:200px;">
+            <div style="display:contents;">
+                <div id="a" style="height:30px;">A</div>
+                <div id="b" style="height:30px;">B</div>
+            </div>
+        </div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(300, 200);
+    engine.set_scale_factor(1.0);
+    engine.load_html(html, None);
+    engine.render();
+
+    let ax: f64 = engine.evaluate_js("document.getElementById('a').getBoundingClientRect().x").unwrap().parse().unwrap();
+    let bx: f64 = engine.evaluate_js("document.getElementById('b').getBoundingClientRect().x").unwrap().parse().unwrap();
+    let ay: f64 = engine.evaluate_js("document.getElementById('a').getBoundingClientRect().y").unwrap().parse().unwrap();
+    let by: f64 = engine.evaluate_js("document.getElementById('b').getBoundingClientRect().y").unwrap().parse().unwrap();
+    assert!((ax - 0.0).abs() < 2.0 && (bx - 100.0).abs() < 2.0, "expected side-by-side grid cols: ax={ax}, bx={bx}");
+    assert!((ay - by).abs() < 2.0, "expected same row: ay={ay}, by={by}");
+}
+
+#[test]
+fn wpt_css_table_wraps_direct_table_cells_into_anonymous_row() {
+    let html = r#"<html><body style="margin:0;">
+        <div style="display:table; width:300px;">
+            <div id="c1" style="display:table-cell;">Left</div>
+            <div id="c2" style="display:table-cell;">Right</div>
+        </div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(320, 200);
+    engine.set_scale_factor(1.0);
+    engine.load_html(html, None);
+    engine.render();
+
+    let c1x: f64 = engine.evaluate_js("document.getElementById('c1').getBoundingClientRect().x").unwrap().parse().unwrap();
+    let c2x: f64 = engine.evaluate_js("document.getElementById('c2').getBoundingClientRect().x").unwrap().parse().unwrap();
+    let c1y: f64 = engine.evaluate_js("document.getElementById('c1').getBoundingClientRect().y").unwrap().parse().unwrap();
+    let c2y: f64 = engine.evaluate_js("document.getElementById('c2').getBoundingClientRect().y").unwrap().parse().unwrap();
+    assert!(c2x > c1x + 50.0, "direct table-cells must sit side by side: c1x={c1x}, c2x={c2x}");
+    assert!((c1y - c2y).abs() < 2.0, "direct table-cells must share the same row: c1y={c1y}, c2y={c2y}");
+}
+
+#[test]
+fn wpt_nested_position_fixed_uses_viewport_cb_without_cascading_offsets() {
+    let html = r#"<html><body style="margin:0;">
+        <div id="bar1" style="position:fixed; top:56px; left:0; width:100%; height:32px;">
+            <div id="bar2" style="position:fixed; top:56px; left:0; width:40px; height:32px;">M</div>
+        </div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(400, 600);
+    engine.set_scale_factor(1.0);
+    engine.load_html(html, None);
+    engine.render();
+
+    let y1: f64 = engine.evaluate_js("document.getElementById('bar1').getBoundingClientRect().y").unwrap().parse().unwrap();
+    let y2: f64 = engine.evaluate_js("document.getElementById('bar2').getBoundingClientRect().y").unwrap().parse().unwrap();
+    assert!((y1 - 56.0).abs() < 1.5, "bar1 top should be 56px, got {y1}");
+    assert!((y2 - 56.0).abs() < 1.5, "nested fixed bar2 top must stay 56px (not 112px), got {y2}");
+}
+
+#[test]
+fn wpt_live_get_computed_style_rects_and_mutation_observer() {
+    let html = r#"<html><body style="margin:0;">
+        <div id="box" style="width:120px; height:40px; display:flex; color:#112233;"></div>
+    </body></html>"#;
+    let mut engine = NirvanaEngine::new(400, 300);
+    engine.set_scale_factor(1.0);
+    engine.load_html(html, None);
+    engine.render();
+
+    let res = engine
+        .evaluate_js(
+            r#"(function() {
+                var el = document.getElementById('box');
+                var r = el.getBoundingClientRect();
+                var cs = getComputedStyle(el);
+                var seen = [];
+                var mo = new MutationObserver(function(recs) {
+                    for (var i = 0; i < recs.length; i++) seen.push(recs[i].type + ':' + recs[i].attributeName);
+                });
+                mo.observe(el, { attributes: true, childList: true });
+                el.setAttribute('data-x', '1');
+                var c = document.createElement('span');
+                el.appendChild(c);
+                var syncRecs = mo.takeRecords().map(function(x){ return x.type + ':' + x.attributeName; });
+                return JSON.stringify({ w: r.width, h: r.height, ow: el.offsetWidth, disp: cs.display, col: cs.color, recs: syncRecs });
+            })()"#,
+        )
+        .unwrap();
+    assert!(res.contains("\"w\":120") && res.contains("\"h\":40") && res.contains("\"ow\":120"), "expected real layout rect: {res}");
+    assert!(res.contains("\"disp\":\"flex\"") && res.contains("rgb(17, 34, 51)"), "expected real computed style: {res}");
+    assert!(res.contains("attributes:data-x") && res.contains("childList:null"), "expected live MutationObserver records: {res}");
+}

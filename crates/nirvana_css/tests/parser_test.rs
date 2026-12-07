@@ -148,3 +148,20 @@ fn test_combinators_media_rgb_border_and_important() {
     assert_eq!(rule.get_property("font-size"), Some(&PropertyValue::Em(1.25)));
     assert!(rule.declarations.iter().any(|d| d.name == "display" && d.important));
 }
+
+#[test]
+fn light_dark_picks_the_light_value() {
+    let sheet = parse_css("html{background:light-dark(#eee,#222);color:light-dark(rgb(1,2,3), white)}");
+    let rule = &sheet.rules[0];
+    assert_eq!(rule.get_property("background-color"), Some(&PropertyValue::Color(Rgba::new(0xee, 0xee, 0xee, 255))));
+    assert_eq!(rule.get_property("color"), Some(&PropertyValue::Color(Rgba::new(1, 2, 3, 255))));
+}
+
+#[test]
+fn font_shorthand_with_var_family_still_resets_style() {
+    let sheet = parse_css("cite{font:400 .6rem/.9rem var(--main-font)}");
+    let rule = &sheet.rules[0];
+    assert_eq!(rule.get_property("font-style"), Some(&PropertyValue::Keyword("normal".into())));
+    assert_eq!(rule.get_property("font-size"), Some(&PropertyValue::Rem(0.6)));
+    assert_eq!(rule.get_property("line-height"), Some(&PropertyValue::Rem(0.9)));
+}

@@ -173,7 +173,11 @@ pub(crate) fn flow_inline_box(
             + lbox.dimensions.border.bottom
             + lbox.dimensions.margin.bottom;
 
-        if cursor.cursor_x > cursor.origin_x && cursor.cursor_x + total_w > cursor.max_right {
+        // No soft wrap opportunity around atomic inlines inside `white-space: nowrap|pre`.
+        if parent_style.white_space.wraps()
+            && cursor.cursor_x > cursor.origin_x
+            && cursor.cursor_x + total_w > cursor.max_right
+        {
             cursor.new_line(height);
         }
 
@@ -255,7 +259,12 @@ pub(crate) fn flow_inline_box(
 
         let total_w = lbox.dimensions.margin_box().width();
         let total_h = lbox.dimensions.margin_box().height();
-        if cursor.cursor_x > cursor.origin_x && cursor.cursor_x + total_w > cursor.max_right {
+        // No soft wrap opportunity around atomic inlines inside `white-space: nowrap|pre`,
+        // so horizontally scrolling tab rows stay on one line.
+        if parent_style.white_space.wraps()
+            && cursor.cursor_x > cursor.origin_x
+            && cursor.cursor_x + total_w > cursor.max_right
+        {
             cursor.new_line(total_h);
         }
 
@@ -274,7 +283,11 @@ pub(crate) fn flow_inline_box(
         return;
     }
 
-    // 4. Non-replaced Inline wrapper (<a>, <span>, <b>, etc.)
+    // 4. Non-replaced Inline wrapper (<a>, <span>, <b>, <code>, etc.)
+    // CSS 2.1 §8.3: top and bottom margins do not apply to non-replaced inline elements.
+    lbox.dimensions.margin.top = 0.0;
+    lbox.dimensions.margin.bottom = 0.0;
+
     let lead_x =
         lbox.dimensions.margin.left + lbox.dimensions.border.left + lbox.dimensions.padding.left;
     let trail_x = lbox.dimensions.padding.right
@@ -285,8 +298,8 @@ pub(crate) fn flow_inline_box(
         cursor.new_line(style.font_size * 1.25);
     }
 
+    let start_y = cursor.cursor_y;
     let entry_y = cursor.cursor_y
-        + lbox.dimensions.margin.top
         + lbox.dimensions.border.top
         + lbox.dimensions.padding.top;
     cursor.cursor_x += lead_x;
@@ -315,8 +328,17 @@ pub(crate) fn flow_inline_box(
     }
 
     lbox.children = children;
-    let mb_h = lbox.dimensions.margin_box().height();
-    cursor.line_height = cursor.line_height.max(mb_h);
+    // CSS 2.1 §10.6.1: vertical padding/border on non-replaced inlines does not expand the
+    // line box, and when an inline wraps across lines we must never feed its full multi-line
+    // bounding height into the final line's `cursor.line_height` (which would insert blank lines).
+    if cursor.cursor_y > start_y + 0.5 {
+        if max_y.is_finite() {
+            let last_line_h = (max_y - cursor.cursor_y).max(0.0);
+            cursor.line_height = cursor.line_height.max(last_line_h);
+        }
+    } else {
+        cursor.line_height = cursor.line_height.max(lbox.dimensions.content.height());
+    }
 }
 
 /// Aligns every visual line independently:

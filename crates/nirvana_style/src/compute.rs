@@ -941,6 +941,13 @@ fn apply_html_presentational_attrs(
             _ => {}
         }
     }
+    if let Some(dir) = dom.get_attribute(node_id, "dir") {
+        match dir.trim().to_ascii_lowercase().as_str() {
+            "rtl" => computed.direction = Direction::Rtl,
+            "ltr" => computed.direction = Direction::Ltr,
+            _ => {}
+        }
+    }
     if computed.background_color.a == 0
         && let Some(bg) = dom.get_attribute(node_id, "bgcolor")
         && let Ok(c) = Rgba::from_hex(bg.trim())
@@ -1222,6 +1229,10 @@ fn apply_declaration(
                     }
                     "table-cell" => {
                         computed.display = Display::TableCell;
+                        computed.is_grid = false;
+                    }
+                    "contents" => {
+                        computed.display = Display::Contents;
                         computed.is_grid = false;
                     }
                     "none" => computed.display = Display::None,
@@ -1625,6 +1636,13 @@ fn apply_declaration(
                 };
             }
         }
+        "line-clamp" | "-webkit-line-clamp" => {
+            if let Some(n) = unitless_number(&decl.value) {
+                computed.line_clamp = if n >= 1.0 { n.round().min(1000.0) as u32 } else { 0 };
+            } else if matches!(&decl.value, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none")) {
+                computed.line_clamp = 0;
+            }
+        }
         "text-overflow" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 computed.text_overflow = if k.eq_ignore_ascii_case("ellipsis") {
@@ -1924,6 +1942,8 @@ fn apply_declaration(
                     computed.grid_col_span = (sp as usize).max(1);
                 } else if pl.end == Some(-1) {
                     computed.grid_col_span = 64;
+                } else {
+                    computed.grid_col_span = 1;
                 }
             }
             PropertyValue::Number(n) if n.is_finite() => {
@@ -1968,6 +1988,8 @@ fn apply_declaration(
                 computed.grid_row_end = pl.end;
                 if let Some(sp) = pl.span {
                     computed.grid_row_span = (sp as usize).max(1);
+                } else {
+                    computed.grid_row_span = 1;
                 }
             }
             PropertyValue::Number(n) if n.is_finite() => {

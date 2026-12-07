@@ -30,6 +30,8 @@ pub enum DisplayCommand {
         letter_spacing: f32,
         /// Whether to paint a text-decoration underline.
         underline: bool,
+        /// Whether this run has right-to-left base direction (`direction: rtl` / `dir="rtl"`).
+        rtl: bool,
     },
     /// Draws a rounded colored rectangle.
     RoundedRect {

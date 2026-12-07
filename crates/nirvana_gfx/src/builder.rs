@@ -360,6 +360,126 @@ fn walk_in_stacking_context<'a>(
 
 /// Paints a layout box's own chrome and replaced/text content. Returns `true` if children
 /// should be traversed, or `false` if this box is hidden, replaced, or an atomic SVG.
+/// Returns `img` with its alpha scaled by an element's `opacity` (a copy only when needed).
+fn with_opacity(
+    img: &std::sync::Arc<crate::image::DecodedImage>,
+    opacity: f32,
+) -> std::sync::Arc<crate::image::DecodedImage> {
+    if opacity >= 0.999 {
+        return img.clone();
+    }
+    let mut pixels = img.rgba_pixels.clone();
+    for px in pixels.chunks_exact_mut(4) {
+        px[3] = (px[3] as f32 * opacity).round() as u8;
+    }
+    std::sync::Arc::new(crate::image::DecodedImage {
+        width: img.width,
+        height: img.height,
+        rgba_pixels: pixels,
+    })
+}
+
+/// Groups a wrapped non-replaced `display: inline` box's descendant text runs and atomic inline
+/// boxes by visual line so its background and border paint as tight per-line fragments instead of
+/// one full-width union rectangle. Returns `None` when the inline fits on a single line (or is not
+/// a non-replaced inline element).
+fn inline_line_fragments(
+    layout_box: &LayoutBox,
+    style: &nirvana_style::values::ComputedValues,
+) -> Option<Vec<(Rect, EdgeSizes)>> {
+    use nirvana_style::values::Display;
+    if style.display != Display::Inline || layout_box.is_replaced() {
+        return None;
+    }
+
+    struct LineBand {
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+    }
+
+    fn add_rect(bands: &mut Vec<LineBand>, r: Rect) {
+        if r.width() <= 0.0 && r.height() <= 0.0 {
+            return;
+        }
+        let top = r.y();
+        let bottom = r.bottom();
+        let left = r.x();
+        let right = r.right();
+        for band in bands.iter_mut() {
+            let overlaps = top < band.max_y - 1.0 && band.min_y < bottom - 1.0;
+            let close_top = (top - band.min_y).abs() <= 4.0;
+            if overlaps || close_top {
+                band.min_x = band.min_x.min(left);
+                band.min_y = band.min_y.min(top);
+                band.max_x = band.max_x.max(right);
+                band.max_y = band.max_y.max(bottom);
+                return;
+            }
+        }
+        bands.push(LineBand {
+            min_x: left,
+            min_y: top,
+            max_x: right,
+            max_y: bottom,
+        });
+    }
+
+    fn collect_descendant_rects(b: &LayoutBox, bands: &mut Vec<LineBand>) {
+        if !b.text_runs.is_empty() {
+            for run in &b.text_runs {
+                add_rect(bands, run.rect);
+            }
+            return;
+        }
+        if b.is_replaced()
+            || matches!(
+                b.display_mode,
+                Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
+            )
+        {
+            add_rect(bands, b.dimensions.border_box());
+            return;
+        }
+        for child in &b.children {
+            collect_descendant_rects(child, bands);
+        }
+    }
+
+    let mut bands = Vec::new();
+    collect_descendant_rects(layout_box, &mut bands);
+    if bands.len() <= 1 {
+        return None;
+    }
+    bands.sort_by(|a, b| a.min_y.total_cmp(&b.min_y));
+
+    let pad = layout_box.dimensions.padding;
+    let brd = layout_box.dimensions.border;
+    let last_idx = bands.len() - 1;
+    let fragments = bands
+        .into_iter()
+        .enumerate()
+        .map(|(idx, band)| {
+            let is_first = idx == 0;
+            let is_last = idx == last_idx;
+            let lp = if is_first { pad.left } else { 0.0 };
+            let lb = if is_first { brd.left } else { 0.0 };
+            let rp = if is_last { pad.right } else { 0.0 };
+            let rb = if is_last { brd.right } else { 0.0 };
+            let rect = Rect::new(
+                band.min_x - lp - lb,
+                band.min_y - pad.top - brd.top,
+                (band.max_x - band.min_x).max(0.0) + lp + lb + rp + rb,
+                (band.max_y - band.min_y).max(0.0) + pad.top + pad.bottom + brd.top + brd.bottom,
+            );
+            let widths = EdgeSizes::new(brd.top, rb, brd.bottom, lb);
+            (rect, widths)
+        })
+        .collect();
+    Some(fragments)
+}
+
 fn paint_box_self(
     layout_box: &LayoutBox,
     style_tree: &StyleTree,
@@ -410,47 +530,101 @@ fn paint_box_self(
             });
         }
 
-        if s.background_color.a > 0 {
-            let bg = s.fade(s.background_color);
-            if eff_radius > 0.5 {
-                list.push(DisplayCommand::RoundedRect { rect: bbox, radius: eff_radius, color: bg });
-            } else {
-                list.push(DisplayCommand::SolidColor { rect: bbox, color: bg });
-            }
-        }
-
-        if let Some(url) = &s.background_image_url && let Some(img) = images.get(url) {
-            list.push(DisplayCommand::DrawImage { rect: bbox, image: img.clone() });
-        }
-
-        if let Some(gradient) = &s.background_image {
-            let mut painted = gradient.clone();
-            if s.opacity < 1.0 {
-                for stop in &mut painted.stops { stop.color = s.fade(stop.color); }
-            }
-            if let nirvana_style::values::BackgroundSize::Explicit(tw, th) = s.background_size
-                && tw >= 2.0
-                && th >= 2.0
-                && s.background_repeat != nirvana_style::values::BackgroundRepeat::NoRepeat
-            {
-                list.push(DisplayCommand::TiledGradient {
-                    rect: bbox,
-                    tile_w: tw,
-                    tile_h: th,
-                    gradient: painted,
-                });
-            } else {
-                list.push(DisplayCommand::Gradient { rect: bbox, gradient: painted });
-            }
-        }
-
-        let b = layout_box.dimensions.border;
-        if b.top > 0.0 || b.right > 0.0 || b.bottom > 0.0 || b.left > 0.0 {
+        if let Some(fragments) = inline_line_fragments(layout_box, s) {
+            let bg = (s.background_color.a > 0).then(|| s.fade(s.background_color));
             let b_color = s.fade(s.border_color.unwrap_or(s.color));
-            if eff_radius > 0.5 {
-                list.push(DisplayCommand::RoundedBorder { rect: bbox, radius: eff_radius, widths: b, color: b_color });
-            } else {
-                list.push(DisplayCommand::Border { rect: bbox, widths: b, color: b_color });
+            let gradient_opt = s.background_image.as_ref().map(|gradient| {
+                let mut painted = gradient.clone();
+                if s.opacity < 1.0 {
+                    for stop in &mut painted.stops {
+                        stop.color = s.fade(stop.color);
+                    }
+                }
+                painted
+            });
+            for (frag_rect, frag_b) in fragments {
+                let frag_radius = s.resolved_border_radius(frag_rect.width(), frag_rect.height());
+                if let Some(bg_col) = bg {
+                    if frag_radius > 0.5 {
+                        list.push(DisplayCommand::RoundedRect {
+                            rect: frag_rect,
+                            radius: frag_radius,
+                            color: bg_col,
+                        });
+                    } else {
+                        list.push(DisplayCommand::SolidColor {
+                            rect: frag_rect,
+                            color: bg_col,
+                        });
+                    }
+                }
+                if let Some(ref painted) = gradient_opt {
+                    list.push(DisplayCommand::Gradient {
+                        rect: frag_rect,
+                        gradient: painted.clone(),
+                    });
+                }
+                if frag_b.top > 0.0 || frag_b.right > 0.0 || frag_b.bottom > 0.0 || frag_b.left > 0.0
+                {
+                    if frag_radius > 0.5 {
+                        list.push(DisplayCommand::RoundedBorder {
+                            rect: frag_rect,
+                            radius: frag_radius,
+                            widths: frag_b,
+                            color: b_color,
+                        });
+                    } else {
+                        list.push(DisplayCommand::Border {
+                            rect: frag_rect,
+                            widths: frag_b,
+                            color: b_color,
+                        });
+                    }
+                }
+            }
+        } else {
+            if s.background_color.a > 0 {
+                let bg = s.fade(s.background_color);
+                if eff_radius > 0.5 {
+                    list.push(DisplayCommand::RoundedRect { rect: bbox, radius: eff_radius, color: bg });
+                } else {
+                    list.push(DisplayCommand::SolidColor { rect: bbox, color: bg });
+                }
+            }
+
+            if let Some(url) = &s.background_image_url && let Some(img) = images.get(url) {
+                list.push(DisplayCommand::DrawImage { rect: bbox, image: with_opacity(img, s.opacity) });
+            }
+
+            if let Some(gradient) = &s.background_image {
+                let mut painted = gradient.clone();
+                if s.opacity < 1.0 {
+                    for stop in &mut painted.stops { stop.color = s.fade(stop.color); }
+                }
+                if let nirvana_style::values::BackgroundSize::Explicit(tw, th) = s.background_size
+                    && tw >= 2.0
+                    && th >= 2.0
+                    && s.background_repeat != nirvana_style::values::BackgroundRepeat::NoRepeat
+                {
+                    list.push(DisplayCommand::TiledGradient {
+                        rect: bbox,
+                        tile_w: tw,
+                        tile_h: th,
+                        gradient: painted,
+                    });
+                } else {
+                    list.push(DisplayCommand::Gradient { rect: bbox, gradient: painted });
+                }
+            }
+
+            let b = layout_box.dimensions.border;
+            if b.top > 0.0 || b.right > 0.0 || b.bottom > 0.0 || b.left > 0.0 {
+                let b_color = s.fade(s.border_color.unwrap_or(s.color));
+                if eff_radius > 0.5 {
+                    list.push(DisplayCommand::RoundedBorder { rect: bbox, radius: eff_radius, widths: b, color: b_color });
+                } else {
+                    list.push(DisplayCommand::Border { rect: bbox, widths: b, color: b_color });
+                }
             }
         }
 
@@ -491,9 +665,10 @@ fn paint_box_self(
         let rect = layout_box.dimensions.content;
         let current_color = style.map(|s| s.color).unwrap_or_else(|| Rgba::new(0, 0, 0, 255));
         if let Some(img) = crate::svg::rasterize_svg_dom(dom, id, rect.width(), rect.height(), current_color) {
+            let opacity = style.map(|s| s.opacity).unwrap_or(1.0);
             list.push(DisplayCommand::DrawImage {
                 rect,
-                image: std::sync::Arc::new(img),
+                image: with_opacity(&std::sync::Arc::new(img), opacity),
             });
         }
         return false;
@@ -598,7 +773,7 @@ fn paint_box_self(
             }
             list.push(DisplayCommand::DrawImage {
                 rect: draw_rect,
-                image: img.clone(),
+                image: with_opacity(img, style.map(|s| s.opacity).unwrap_or(1.0)),
             });
             if needs_clip {
                 list.push(DisplayCommand::PopClip);
@@ -619,6 +794,7 @@ fn paint_box_self(
                 font: style.map(|s| s.font.clone()).unwrap_or_else(nirvana_font::default_resolved),
                 letter_spacing: 0.0,
                 underline: false,
+                rtl: false,
             });
         }
     }
@@ -631,29 +807,26 @@ fn paint_box_self(
         let rect = layout_box.dimensions.content;
         if rect.width() > 8.0 && rect.height() > 8.0 {
             if let Some(poster_url) = dom.get_attribute(id, "poster").map(|s| s.trim()) && let Some(img) = images.get(poster_url) {
-                list.push(DisplayCommand::DrawImage { rect, image: img.clone() });
+                // Posters are letterboxed inside the player box (object-fit: contain).
+                list.push(DisplayCommand::SolidColor { rect, color: Rgba::new(0, 0, 0, 255) });
+                let (iw, ih) = (img.width as f32, img.height as f32);
+                let fitted = if iw > 0.0 && ih > 0.0 {
+                    let scale = (rect.width() / iw).min(rect.height() / ih);
+                    let (w, h) = (iw * scale, ih * scale);
+                    Rect::new(rect.x() + (rect.width() - w) * 0.5, rect.y() + (rect.height() - h) * 0.5, w, h)
+                } else {
+                    rect
+                };
+                list.push(DisplayCommand::DrawImage { rect: fitted, image: img.clone() });
             } else {
                 list.push(DisplayCommand::RoundedRect { rect, radius: 8.0, color: Rgba::new(15, 23, 42, 255) });
             }
-            let badge_d = rect.width().min(rect.height()).clamp(28.0, 52.0);
+            let badge_d = rect.width().min(rect.height()).clamp(28.0, 56.0);
             let bx = rect.x() + (rect.width() - badge_d) * 0.5;
             let by = rect.y() + (rect.height() - badge_d) * 0.5;
-            list.push(DisplayCommand::RoundedRect {
+            list.push(DisplayCommand::DrawImage {
                 rect: Rect::new(bx, by, badge_d, badge_d),
-                radius: badge_d * 0.5,
-                color: Rgba::new(15, 23, 42, 185),
-            });
-            let fs = (badge_d * 0.42).clamp(12.0, 22.0);
-            let font = nirvana_font::default_resolved();
-            let tw = nirvana_font::measure_run(&font, "▶", fs, 0.0);
-            list.push(DisplayCommand::Text {
-                text: "▶".to_string(),
-                origin: Point::new(bx + (badge_d - tw) * 0.5 + 1.5, by + (badge_d - fs) * 0.5),
-                color: Rgba::WHITE,
-                font_size: fs,
-                font,
-                letter_spacing: 0.0,
-                underline: false,
+                image: play_badge_image(),
             });
         }
     }
@@ -761,6 +934,7 @@ fn paint_box_self(
                     font: font.clone(),
                     letter_spacing,
                     underline: false,
+                    rtl: false,
                 });
             } else if let Some(placeholder) = dom.get_attribute(id, "placeholder") && !placeholder.is_empty() {
                 list.push(DisplayCommand::Text {
@@ -771,6 +945,7 @@ fn paint_box_self(
                     font: font.clone(),
                     letter_spacing,
                     underline: false,
+                    rtl: false,
                 });
             }
 
@@ -806,6 +981,7 @@ fn paint_box_self(
                 font: run.font.clone(),
                 letter_spacing: run.letter_spacing,
                 underline: pseudo.text_decoration_underline,
+                rtl: pseudo.direction == nirvana_style::values::Direction::Rtl,
             });
         }
         return false;
@@ -818,6 +994,7 @@ fn paint_box_self(
         let mut text_color = Rgba::new(0, 0, 0, 255);
         let mut text_font_size = 16.0;
         let mut underline = false;
+        let mut rtl = false;
         let mut text_shadow: Option<(f32, f32, f32, Rgba)> = None;
         let mut curr = Some(id);
         while let Some(node_id) = curr {
@@ -828,6 +1005,7 @@ fn paint_box_self(
                 text_color = s.painted_color();
                 text_font_size = s.font_size;
                 underline = s.text_decoration_underline;
+                rtl = s.direction == nirvana_style::values::Direction::Rtl;
                 text_shadow = s.text_shadow.map(|(sx, sy, sb, sc)| (sx, sy, sb, s.fade(sc)));
                 break;
             }
@@ -852,6 +1030,7 @@ fn paint_box_self(
                         font: run.font.clone(),
                         letter_spacing: run.letter_spacing,
                         underline: false,
+                        rtl,
                     });
                 }
                 list.push(DisplayCommand::Text {
@@ -862,6 +1041,7 @@ fn paint_box_self(
                     font: run.font.clone(),
                     letter_spacing: run.letter_spacing,
                     underline,
+                    rtl,
                 });
             }
         } else if let Some(node) = dom.get_node(id)
@@ -895,6 +1075,7 @@ fn paint_box_self(
                         font: font.clone(),
                         letter_spacing: 0.0,
                         underline,
+                        rtl,
                     });
                     cur_y += line_h;
                 }
@@ -953,7 +1134,9 @@ fn paint_list_marker(
         return;
     }
     let Some(style) = style else { return };
-    if style.display == nirvana_style::values::Display::None || style.list_style_none {
+    // Only `display: list-item` boxes get a marker (CSS Lists §3); an `<li>` restyled as
+    // `inline-block`, `flex` or `block` has none.
+    if style.display != nirvana_style::values::Display::ListItem || style.list_style_none {
         return;
     }
     let Some(parent) = dom.parent(id) else { return };
@@ -996,5 +1179,71 @@ fn paint_list_marker(
         font: font.clone(),
         letter_spacing: 0.0,
         underline: false,
+        rtl: false,
     });
+}
+
+/// Round play badge (translucent dark disc, white triangle) drawn over `<video>` posters.
+///
+/// Rendered once at 160 px with 4x4 supersampling so it stays smooth at any size, and drawn
+/// as an image so it doesn't depend on the page font having a "play" glyph.
+fn play_badge_image() -> std::sync::Arc<crate::image::DecodedImage> {
+    static BADGE: std::sync::OnceLock<std::sync::Arc<crate::image::DecodedImage>> =
+        std::sync::OnceLock::new();
+    BADGE
+        .get_or_init(|| {
+            const N: u32 = 160;
+            const SS: u32 = 4;
+            let size = N as f32;
+            let c = size / 2.0;
+            let r = size / 2.0 - 1.0;
+            // Triangle pointing right, nudged right so it looks optically centred.
+            let (ax, ay) = (size * 0.40, size * 0.30);
+            let (bx, by) = (size * 0.40, size * 0.70);
+            let (tx, ty) = (size * 0.72, size * 0.50);
+            let edge = |px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32| {
+                (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0)
+            };
+            let mut px = vec![0u8; (N * N * 4) as usize];
+            for y in 0..N {
+                for x in 0..N {
+                    let (mut disc, mut tri) = (0u32, 0u32);
+                    for sy in 0..SS {
+                        for sx in 0..SS {
+                            let fx = x as f32 + (sx as f32 + 0.5) / SS as f32;
+                            let fy = y as f32 + (sy as f32 + 0.5) / SS as f32;
+                            if (fx - c).powi(2) + (fy - c).powi(2) <= r * r {
+                                disc += 1;
+                            }
+                            let e0 = edge(fx, fy, ax, ay, tx, ty);
+                            let e1 = edge(fx, fy, tx, ty, bx, by);
+                            let e2 = edge(fx, fy, bx, by, ax, ay);
+                            if (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0) {
+                                tri += 1;
+                            }
+                        }
+                    }
+                    let n = (SS * SS) as f32;
+                    let tri_a = tri as f32 / n;
+                    let disc_a = (disc as f32 / n) * 0.62;
+                    // White triangle composited over the dark disc.
+                    let out_a = tri_a + disc_a * (1.0 - tri_a);
+                    let i = ((y * N + x) * 4) as usize;
+                    if out_a > 0.0 {
+                        let lum = (255.0 * tri_a + 18.0 * disc_a * (1.0 - tri_a)) / out_a;
+                        let v = lum.round().clamp(0.0, 255.0) as u8;
+                        px[i] = v;
+                        px[i + 1] = v;
+                        px[i + 2] = v;
+                        px[i + 3] = (out_a * 255.0).round() as u8;
+                    }
+                }
+            }
+            std::sync::Arc::new(crate::image::DecodedImage {
+                width: N,
+                height: N,
+                rgba_pixels: px,
+            })
+        })
+        .clone()
 }

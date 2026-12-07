@@ -71,6 +71,8 @@ impl std::error::Error for ImageError {}
 
 /// Maximum supported width and height for decoded images (8192px).
 pub const MAX_IMAGE_DIMENSION: u32 = 8192;
+/// Longest side, in pixels, an image is kept at after decoding; larger images are scaled down.
+pub const MAX_DECODED_LONG_SIDE: u32 = 2048;
 /// Maximum uncompressed image buffer size (64 MiB).
 pub const MAX_IMAGE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
@@ -83,8 +85,19 @@ pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
         return crate::svg::decode_svg(bytes);
     }
 
-    let dyn_img = image::load_from_memory(bytes)
+    let mut dyn_img = image::load_from_memory(bytes)
         .map_err(|e| ImageError::DecodeFailed(e.to_string()))?;
+
+    // A phone never shows an image wider than ~2000 device pixels: shrink huge photos while
+    // decoding so a page of camera-sized JPEGs stays within memory.
+    let (w0, h0) = (dyn_img.width(), dyn_img.height());
+    let long = w0.max(h0);
+    if long > MAX_DECODED_LONG_SIDE {
+        let scale = MAX_DECODED_LONG_SIDE as f32 / long as f32;
+        let nw = ((w0 as f32 * scale).round() as u32).max(1);
+        let nh = ((h0 as f32 * scale).round() as u32).max(1);
+        dyn_img = dyn_img.resize_exact(nw, nh, image::imageops::FilterType::Triangle);
+    }
 
     let rgba = dyn_img.to_rgba8();
     let (width, height) = rgba.dimensions();

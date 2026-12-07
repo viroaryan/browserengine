@@ -1177,6 +1177,9 @@ impl CssParser {
                     }
                     if let Some(b) = basis {
                         push("flex-basis", b, decls);
+                    } else if !numbers.is_empty() {
+                        // CSS Flexbox §7.1.1: `flex: <number>` (e.g. `flex: 1`) sets `flex-basis: 0%`.
+                        push("flex-basis", PropertyValue::Percent(0.0), decls);
                     }
                 }
             }
@@ -1238,7 +1241,6 @@ impl CssParser {
             if lens.len() >= 2 {
                 push("row-gap", lens[0].clone(), decls);
                 push("column-gap", lens[1].clone(), decls);
-                push("gap", lens[0].clone(), decls);
                 return;
             }
         }
@@ -1371,6 +1373,25 @@ fn parse_value_list(tokens: &[Token]) -> Vec<PropertyValue> {
                         other => inner.push(other.clone()),
                     }
                     i += 1;
+                }
+                if fn_lower == "light-dark" {
+                    // Pages render in the light scheme: keep the first argument.
+                    let mut depth = 0usize;
+                    let first: Vec<Token> = inner
+                        .iter()
+                        .take_while(|t| {
+                            match t {
+                                Token::Function(_) | Token::OpenParen => depth += 1,
+                                Token::CloseParen => depth = depth.saturating_sub(1),
+                                Token::Comma if depth == 0 => return false,
+                                _ => {}
+                            }
+                            true
+                        })
+                        .cloned()
+                        .collect();
+                    values.extend(parse_value_list(&first));
+                    continue;
                 }
                 if matches!(
                     fn_lower.as_str(),
@@ -1589,7 +1610,13 @@ fn parse_grid_track_list(tokens: &[Token]) -> PropertyValue {
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
-            Token::Ident(s) if s.eq_ignore_ascii_case("none") || s.eq_ignore_ascii_case("subgrid") => {
+            Token::Ident(s)
+                if s.eq_ignore_ascii_case("none")
+                    || s.eq_ignore_ascii_case("subgrid")
+                    || s.eq_ignore_ascii_case("unset")
+                    || s.eq_ignore_ascii_case("initial")
+                    || s.eq_ignore_ascii_case("revert") =>
+            {
                 return PropertyValue::GridTracks(Vec::new());
             }
             Token::Function(f) if f.eq_ignore_ascii_case("repeat") => {
@@ -1709,18 +1736,22 @@ fn expand_font_shorthand(tokens: &[Token]) -> Vec<(&'static str, PropertyValue)>
             ];
         }
     }
-    // Values built from functions (var(), calc()) cannot be split reliably here.
-    if words.iter().any(|t| matches!(t, Token::Function(_))) {
-        return Vec::new();
-    }
-
     let mut style = kw("normal");
     let mut weight = kw("normal");
     let mut size: Option<PropertyValue> = None;
-    let mut line_height = kw("normal");
+    let mut line_height: Option<PropertyValue> = Some(kw("normal"));
     let mut i = 0;
     while i < words.len() {
         match words[i] {
+            // A function (var(), calc()) before the size can't be split here. After the size
+            // it belongs to the family list (handled separately), so stop scanning.
+            Token::Function(_) if size.is_none() => return Vec::new(),
+            Token::Function(_) => break,
+            Token::Slash if size.is_some() && matches!(words.get(i + 1), Some(Token::Function(_))) => {
+                // `/var(--lh)`: leave line-height to other declarations.
+                line_height = None;
+                break;
+            }
             Token::Ident(k) if size.is_none() => {
                 let low = k.to_ascii_lowercase();
                 match low.as_str() {
@@ -1745,12 +1776,12 @@ fn expand_font_shorthand(tokens: &[Token]) -> Vec<(&'static str, PropertyValue)>
                 if let Some(next) = words.get(i + 1) {
                     match next {
                         Token::Ident(k) if k.eq_ignore_ascii_case("normal") => {
-                            line_height = kw("normal");
+                            line_height = Some(kw("normal"));
                         }
-                        Token::Number(n) => line_height = PropertyValue::Number(*n),
+                        Token::Number(n) => line_height = Some(PropertyValue::Number(*n)),
                         other => {
                             if let Some(v) = token_to_property_value(other) {
-                                line_height = v;
+                                line_height = Some(v);
                             }
                         }
                     }
@@ -1764,12 +1795,15 @@ fn expand_font_shorthand(tokens: &[Token]) -> Vec<(&'static str, PropertyValue)>
 
     // A shorthand without a size is invalid and must be dropped entirely.
     let Some(size) = size else { return Vec::new() };
-    vec![
+    let mut out = vec![
         ("font-style", style),
         ("font-weight", weight),
         ("font-size", size),
-        ("line-height", line_height),
-    ]
+    ];
+    if let Some(lh) = line_height {
+        out.push(("line-height", lh));
+    }
+    out
 }
 
 fn token_to_property_value(tok: &Token) -> Option<PropertyValue> {

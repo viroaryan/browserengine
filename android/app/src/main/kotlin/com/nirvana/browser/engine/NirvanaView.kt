@@ -160,10 +160,12 @@ class NirvanaView @JvmOverloads constructor(
     private var pixelBitmap: Bitmap? = null
     private var directPixelBuffer: ByteBuffer? = null
     private val bitmapPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-    private var currentHtml: String = "<html><body><h1>Nirvana Browser</h1></body></html>"
+    private var currentHtml: String = "<html><body></body></html>"
     private var currentCss: String = ""
 
     var onLinkClickListener: ((String) -> Unit)? = null
+    /** Called with (media address, page address) when the user taps a `<video>`. */
+    var onMediaClickListener: ((String, String?) -> Unit)? = null
     /** Called on user touch scrolls (`dy > 0` when scrolling down the page). */
     var onScrollDeltaListener: ((dyPx: Float) -> Unit)? = null
     private val networkExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -335,6 +337,14 @@ class NirvanaView @JvmOverloads constructor(
                     imm?.hideSoftInputFromWindow(windowToken, 0)
                 }
 
+                if (hit != null && hit.tag == "video" && !hit.href.isNullOrEmpty()) {
+                    val media = resolveUrl(baseHref, hit.href)
+                    val handler = onMediaClickListener
+                    if (handler != null) {
+                        handler.invoke(media, baseHref)
+                        return true
+                    }
+                }
                 if (hit != null && !hit.href.isNullOrEmpty()) {
                     val resolved = resolveUrl(baseHref, hit.href)
                     val listener = onLinkClickListener

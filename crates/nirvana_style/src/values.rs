@@ -122,6 +122,7 @@ pub enum Display {
     TableRow,
     TableCell,
     ListItem,
+    Contents,
     None,
 }
 
@@ -506,6 +507,8 @@ pub struct ComputedValues {
     pub clear: ClearMode,
     pub vertical_align: VerticalAlign,
     pub text_overflow: TextOverflow,
+    /// `line-clamp` / `-webkit-line-clamp`: maximum lines shown before an ellipsis (0 = none).
+    pub line_clamp: u32,
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
     pub object_fit: ObjectFit,
@@ -676,6 +679,7 @@ impl Default for ComputedValues {
             clear: ClearMode::None,
             vertical_align: VerticalAlign::Baseline,
             text_overflow: TextOverflow::Clip,
+            line_clamp: 0,
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             object_fit: ObjectFit::Fill,

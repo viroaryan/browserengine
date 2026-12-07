@@ -10,6 +10,7 @@ pub mod hit_test;
 pub mod inline;
 pub mod layout;
 pub mod length;
+mod line_clamp;
 pub mod position;
 pub mod table;
 pub mod taffy_grid;

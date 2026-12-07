@@ -15,7 +15,7 @@ dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup {
     display: block;
 }
 
-head, script, style, noscript, link, meta, title, template, datalist, dialog, svg, desc,
+head, script, style, noscript, link, meta, title, template, datalist, dialog, desc,
 defs, symbol, clippath, lineargradient, radialgradient, metadata, mask, option, optgroup,
 source, area, track, param, base, col, colgroup, rp {
     display: none;
@@ -198,7 +198,7 @@ th {
     text-align: center;
 }
 
-img {
+img, svg {
     display: inline;
 }
 

@@ -462,85 +462,141 @@ object SmartSearchService {
         }
     }
 
+    /** Where a results page's links came from, named on the page. */
+    enum class ResultSource(val label: String) {
+        DUCKDUCKGO("DuckDuckGo"),
+        BING("Bing"),
+        WIKIPEDIA("Wikipedia")
+    }
+
     /**
-     * Fetches real search results via clean SSR DuckDuckGo HTML endpoint, Bing SSR backup,
-     * and Wikipedia OpenSearch fallback, formatting a Chrome-style mobile SERP HTML page.
+     * Builds Nirvana's own results page for engines whose results page can't be drawn yet.
+     *
+     * Results come from DuckDuckGo's HTML endpoint (Bing first when Bing is the engine),
+     * with Wikipedia search as the last resort. The page says which service supplied them.
      */
     fun fetchFormattedChromeSerpHtml(query: String, activeEngine: SearchEngine): String {
+        var source = ResultSource.DUCKDUCKGO
         val results = if (activeEngine == SearchEngine.BING) {
-            fetchBingSsrResults(query)
-                .ifEmpty { fetchDuckDuckGoSsrResults(query) }
-                .ifEmpty { fetchWikipediaFallbackResults(query) }
+            fetchBingSsrResults(query).also { source = ResultSource.BING }
+                .ifEmpty { fetchDuckDuckGoSsrResults(query).also { source = ResultSource.DUCKDUCKGO } }
+                .ifEmpty { fetchWikipediaFallbackResults(query).also { source = ResultSource.WIKIPEDIA } }
         } else {
-            fetchDuckDuckGoSsrResults(query)
-                .ifEmpty { fetchBingSsrResults(query) }
-                .ifEmpty { fetchWikipediaFallbackResults(query) }
+            fetchDuckDuckGoSsrResults(query).also { source = ResultSource.DUCKDUCKGO }
+                .ifEmpty { fetchBingSsrResults(query).also { source = ResultSource.BING } }
+                .ifEmpty { fetchWikipediaFallbackResults(query).also { source = ResultSource.WIKIPEDIA } }
         }
-        val encodedQ = escapeHtml(query)
-        val engineName = escapeHtml(activeEngine.displayName)
+        return buildResultsPageHtml(query, activeEngine, results, source)
+    }
 
-        val cardsHtml = if (results.isEmpty()) {
+    /** Page markup for [fetchFormattedChromeSerpHtml]; separate so it can be tested offline. */
+    internal fun buildResultsPageHtml(
+        query: String,
+        activeEngine: SearchEngine,
+        results: List<SerpResultItem>,
+        source: ResultSource
+    ): String {
+        val q = escapeHtml(query)
+        val enc = URLEncoder.encode(query, "UTF-8")
+
+        val note = when {
+            results.isEmpty() -> ""
+            source.label == activeEngine.displayName -> "Results from ${source.label}"
+            activeEngine == SearchEngine.GOOGLE ->
+                "Results from ${source.label}. Google's results page needs JavaScript that Nirvana can't run yet."
+            else -> "Results from ${source.label}. ${escapeHtml(activeEngine.displayName)} didn't return a page Nirvana could show."
+        }
+
+        val body = if (results.isEmpty()) {
             """
-            <div class="empty-card">
-                <h2>No results retrieved for "$encodedQ"</h2>
-                <p>Check your internet connection or try tapping Retry / opening DuckDuckGo directly.</p>
-                <p><a href="https://html.duckduckgo.com/html/?q=${URLEncoder.encode(query, "UTF-8")}">Open DuckDuckGo Direct &rarr;</a></p>
+            <div class="empty">
+              <div class="empty-t">No results for "$q"</div>
+              <div class="empty-s">Check your connection and try again, or search on DuckDuckGo directly.</div>
+              <a class="pill" href="https://html.duckduckgo.com/html/?q=$enc">Search on DuckDuckGo</a>
             </div>
             """.trimIndent()
         } else {
-            results.joinToString("\n") { item ->
-                val safeTitle = escapeHtml(item.title)
-                val safeHref = escapeHtml(item.url)
-                val safeUrl = escapeHtml(item.displayUrl)
-                val safeSnippet = escapeHtml(item.snippet)
-                """
-                <div class="result-card">
-                    <div class="result-url">$safeUrl</div>
-                    <div class="result-title-wrap"><a class="result-title" href="$safeHref">$safeTitle</a></div>
-                    <p class="result-snippet">$safeSnippet</p>
-                </div>
-                """.trimIndent()
-            }
+            results.joinToString("\n") { item -> resultHtml(item) }
         }
 
-        val altBingUrl = "https://www.bing.com/search?q=${URLEncoder.encode(query, "UTF-8")}"
-        val altWikiUrl = "https://en.m.wikipedia.org/w/index.php?search=${URLEncoder.encode(query, "UTF-8")}"
+        val sourceLink = when (source) {
+            ResultSource.BING -> "https://www.bing.com/search?q=$enc"
+            ResultSource.WIKIPEDIA -> "https://en.m.wikipedia.org/w/index.php?search=$enc"
+            ResultSource.DUCKDUCKGO -> "https://html.duckduckgo.com/html/?q=$enc"
+        }
 
         return """
         <!DOCTYPE html>
         <html>
         <head>
-            <title>$encodedQ - Nirvana Search</title>
-            <style>
-                body { background-color: #F2F4F7; color: #202124; font-size: 15px; margin: 0; padding: 0; }
-                .serp-header { background-color: #FFFFFF; padding: 14px 16px 10px 16px; border-bottom: 1px solid #E8EAED; }
-                .serp-query-pill { background-color: #F1F3F4; color: #202124; font-size: 15px; padding: 10px 14px; border-radius: 22px; border: 1px solid #DFE1E5; }
-                .serp-sub { color: #70757A; font-size: 12px; margin-top: 8px; }
-                .nav-tabs { background-color: #FFFFFF; padding: 8px 16px 10px 16px; border-bottom: 1px solid #E8EAED; }
-                .nav-pill { color: #1A73E8; font-size: 13px; font-weight: bold; margin-right: 16px; text-decoration: none; }
-                .results-wrap { padding: 10px 10px 24px 10px; }
-                .result-card { background-color: #FFFFFF; padding: 14px 16px; margin-bottom: 10px; border: 1px solid #E8EAED; border-radius: 14px; }
-                .result-url { color: #202124; font-size: 12px; margin-bottom: 4px; }
-                .result-title-wrap { margin-bottom: 4px; }
-                .result-title { color: #1A0DAB; font-size: 18px; font-weight: bold; text-decoration: none; }
-                .result-snippet { color: #4D5156; font-size: 14px; line-height: 1.42; margin: 4px 0 0 0; }
-                .empty-card { background-color: #FFFFFF; padding: 18px; margin: 14px; border-radius: 14px; border: 1px solid #E8EAED; }
-            </style>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>$q - Search</title>
+        <style>
+          body { margin: 0; background: #FFFFFF; color: #1F1F1F; font-family: Roboto, Arial, sans-serif; font-size: 14px; }
+          a { text-decoration: none; }
+          .top { padding: 12px 16px 0 16px; border-bottom: 1px solid #EBEBEB; }
+          .q { display: flex; align-items: center; height: 44px; padding: 0 16px; border-radius: 22px; background: #F1F3F4; color: #1F1F1F; font-size: 16px; }
+          .tabs { display: flex; margin-top: 6px; }
+          .tab { padding: 12px 12px 10px 12px; color: #5F6368; font-size: 14px; }
+          .tab.on { color: #1F1F1F; border-bottom: 3px solid #1F1F1F; padding-bottom: 7px; }
+          .note { color: #70757A; font-size: 12px; line-height: 17px; padding: 12px 16px 2px 16px; }
+          .r { padding: 14px 16px 16px 16px; border-bottom: 1px solid #F1F3F4; }
+          .site { display: flex; align-items: center; margin-bottom: 8px; }
+          .fav { width: 28px; height: 28px; border-radius: 14px; background: #F1F3F4; border: 1px solid #E8EAED; display: flex; align-items: center; justify-content: center; margin-right: 12px; }
+          .fav img { width: 18px; height: 18px; }
+          .sn { color: #1F1F1F; font-size: 14px; line-height: 20px; }
+          .crumb { color: #4D5156; font-size: 12px; line-height: 18px; }
+          .t { color: #1A0DAB; font-size: 20px; line-height: 26px; }
+          .s { color: #474747; font-size: 14px; line-height: 22px; margin: 6px 0 0 0; }
+          .more { padding: 20px 16px 28px 16px; }
+          .pill { display: block; text-align: center; padding: 12px; border-radius: 22px; background: #F1F3F4; color: #1F1F1F; font-size: 14px; }
+          .empty { padding: 32px 16px; }
+          .empty-t { font-size: 18px; line-height: 24px; color: #1F1F1F; }
+          .empty-s { font-size: 14px; line-height: 21px; color: #474747; margin: 8px 0 20px 0; }
+        </style>
         </head>
         <body>
-            <div class="serp-header">
-                <div class="serp-query-pill">$encodedQ</div>
-                <div class="serp-sub">${results.size} web results &middot; $engineName</div>
+          <div class="top">
+            <div class="q">$q</div>
+            <div class="tabs">
+              <span class="tab on">All</span>
+              <a class="tab" href="https://www.bing.com/images/search?q=$enc">Images</a>
+              <a class="tab" href="https://www.bing.com/videos/search?q=$enc">Videos</a>
+              <a class="tab" href="https://www.bing.com/news/search?q=$enc">News</a>
             </div>
-            <div class="nav-tabs">
-                <a class="nav-pill" href="$altBingUrl">Try Bing Results</a>
-                <a class="nav-pill" href="$altWikiUrl">Search Wikipedia</a>
-            </div>
-            <div class="results-wrap">
-                $cardsHtml
-            </div>
+          </div>
+          ${if (note.isNotEmpty()) "<div class=\"note\">$note</div>" else ""}
+          $body
+          ${if (results.isNotEmpty()) "<div class=\"more\"><a class=\"pill\" href=\"$sourceLink\">More results on ${source.label}</a></div>" else ""}
         </body>
         </html>
+        """.trimIndent()
+    }
+
+    private fun resultHtml(item: SerpResultItem): String {
+        val uri = try { Uri.parse(item.url) } catch (_: Exception) { null }
+        val host = uri?.host.orEmpty()
+        val bareHost = host.removePrefix("www.").removePrefix("m.")
+        val segments = uri?.pathSegments.orEmpty().filter { it.isNotBlank() }.take(2)
+        val crumb = buildString {
+            append(uri?.scheme ?: "https").append("://").append(host.ifEmpty { item.displayUrl })
+            for (seg in segments) {
+                append(" › ").append(Uri.decode(seg).take(28))
+            }
+        }
+        val icon = if (bareHost.isNotEmpty()) {
+            "<img src=\"https://external-content.duckduckgo.com/ip3/${escapeHtml(host)}.ico\" alt=\"\">"
+        } else ""
+        val snippet = if (item.snippet.isNotBlank()) "<p class=\"s\">${escapeHtml(item.snippet)}</p>" else ""
+        return """
+            <div class="r">
+              <div class="site">
+                <div class="fav">$icon</div>
+                <div><div class="sn">${escapeHtml(bareHost.ifEmpty { item.displayUrl })}</div><div class="crumb">${escapeHtml(crumb)}</div></div>
+              </div>
+              <a class="t" href="${escapeHtml(item.url)}">${escapeHtml(item.title)}</a>
+              $snippet
+            </div>
         """.trimIndent()
     }
 
@@ -682,23 +738,39 @@ object SmartSearchService {
         return list
     }
 
-    private fun cleanTagText(raw: String): String {
-        val noTags = raw.replace(Regex("<[^>]+>"), " ")
+    private val inlineTag = Regex("</?(?:b|strong|em|i|u|span|mark|small|wbr|abbr|code)(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
+    private val anyTag = Regex("<[^>]+>")
+
+    /** Visible text of an HTML fragment: inline tags vanish, other tags become spaces. */
+    internal fun cleanTagText(raw: String): String {
+        val noTags = raw.replace(inlineTag, "").replace(anyTag, " ")
         return decodeHtmlBasic(noTags).replace(Regex("\\s+"), " ").trim()
     }
 
-    private fun decodeHtmlBasic(input: String): String {
-        return input
-            .replace("&amp;", "&")
+    private val numericEntity = Regex("&#(x[0-9a-fA-F]+|[0-9]+);")
+
+    internal fun decodeHtmlBasic(input: String): String {
+        val named = input
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
-            .replace("&#39;", "'")
             .replace("&apos;", "'")
-            .replace("&ndash;", "-")
-            .replace("&mdash;", "--")
-            .replace("&hellip;", "...")
+            .replace("&ndash;", "–")
+            .replace("&mdash;", "—")
+            .replace("&hellip;", "…")
+            .replace("&rsquo;", "’")
+            .replace("&lsquo;", "‘")
+            .replace("&rdquo;", "”")
+            .replace("&ldquo;", "“")
+            .replace("&middot;", "·")
             .replace("&nbsp;", " ")
+        val numeric = numericEntity.replace(named) { m ->
+            val v = m.groupValues[1]
+            val code = if (v.startsWith("x") || v.startsWith("X")) v.substring(1).toIntOrNull(16) else v.toIntOrNull()
+            if (code != null && code in 1..0x10FFFF && Character.isValidCodePoint(code)) String(Character.toChars(code)) else m.value
+        }
+        // `&amp;` last so `&amp;lt;` stays the literal text "&lt;".
+        return numeric.replace("&amp;", "&")
     }
 
     private fun escapeHtml(input: String): String {

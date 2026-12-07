@@ -19,6 +19,7 @@ Thumbs.db
 
 # Android build artifacts
 android/.gradle/
+android/build/
 android/app/build/
 android/local.properties
 android/app/src/main/jniLibs/
@@ -28,6 +29,9 @@ android/app/src/main/jniLibs/
 # Temporary debug screenshots and logs in repo root
 /*.png
 *.log
+.claude/
+--inspect-x/
+final-*.txt
 
 
 probes/

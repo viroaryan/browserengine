@@ -66,6 +66,7 @@ pub fn create_element_object(
             let val = args.get_or_undefined(1).to_string(ctx)?.to_std_string_escaped();
             let _ = handle.dom.borrow_mut().set_attribute(eid, &name, &val);
             *handle.mutated.borrow_mut() = true;
+            emit_dom_mutation(ctx, "attributes", this, Some(&name), None, None);
             Ok(JsValue::undefined())
         },
         handle.clone(),
@@ -79,6 +80,7 @@ pub fn create_element_object(
             let name = args.get_or_undefined(0).to_string(ctx)?.to_std_string_escaped();
             let _ = handle.dom.borrow_mut().remove_attribute(eid, &name);
             *handle.mutated.borrow_mut() = true;
+            emit_dom_mutation(ctx, "attributes", this, Some(&name), None, None);
             Ok(JsValue::undefined())
         },
         handle.clone(),
@@ -331,6 +333,7 @@ pub fn create_element_object(
                 }
             }
             *handle.mutated.borrow_mut() = true;
+            emit_dom_mutation(ctx, "childList", this, None, Some(child_val.clone()), None);
             Ok(child_val.clone())
         },
         handle.clone(),
@@ -356,6 +359,7 @@ pub fn create_element_object(
                 }
             }
             *handle.mutated.borrow_mut() = true;
+            emit_dom_mutation(ctx, "childList", this, None, Some(new_val.clone()), None);
             Ok(new_val.clone())
         },
         handle.clone(),
@@ -369,6 +373,7 @@ pub fn create_element_object(
             if let Some(child_id) = get_node_id_from_this(child_val, ctx) {
                 let _ = handle.dom.borrow_mut().remove_child(parent_id, child_id);
                 *handle.mutated.borrow_mut() = true;
+                emit_dom_mutation(ctx, "childList", this, None, None, Some(child_val.clone()));
             }
             Ok(child_val.clone())
         },
@@ -587,19 +592,34 @@ pub fn create_element_object(
         },
         handle.clone(),
     );
-    let rect_fn = NativeFunction::from_fn_ptr(|_this, _args, ctx| {
-        let r = ObjectInitializer::new(ctx)
-            .property(js_string!("x"), 0.0, Attribute::all())
-            .property(js_string!("y"), 0.0, Attribute::all())
-            .property(js_string!("top"), 0.0, Attribute::all())
-            .property(js_string!("left"), 0.0, Attribute::all())
-            .property(js_string!("width"), 0.0, Attribute::all())
-            .property(js_string!("height"), 0.0, Attribute::all())
-            .property(js_string!("right"), 0.0, Attribute::all())
-            .property(js_string!("bottom"), 0.0, Attribute::all())
-            .build();
-        Ok(r.into())
-    });
+    let rect_fn = NativeFunction::from_copy_closure_with_captures(
+        |this, _args, handle, ctx| {
+            let (x, y, w, h) = if let Some(eid) = get_node_id_from_this(this, ctx)
+                && let Some(&[rx, ry, rw, rh, is_fixed]) = handle.layout_rects.borrow().get(&eid)
+            {
+                let (sx, sy) = *handle.scroll_offset.borrow();
+                if is_fixed != 0.0 {
+                    (rx as f64, ry as f64, rw as f64, rh as f64)
+                } else {
+                    ((rx - sx) as f64, (ry - sy) as f64, rw as f64, rh as f64)
+                }
+            } else {
+                (0.0, 0.0, 0.0, 0.0)
+            };
+            let r = ObjectInitializer::new(ctx)
+                .property(js_string!("x"), x, Attribute::all())
+                .property(js_string!("y"), y, Attribute::all())
+                .property(js_string!("top"), y, Attribute::all())
+                .property(js_string!("left"), x, Attribute::all())
+                .property(js_string!("width"), w, Attribute::all())
+                .property(js_string!("height"), h, Attribute::all())
+                .property(js_string!("right"), x + w, Attribute::all())
+                .property(js_string!("bottom"), y + h, Attribute::all())
+                .build();
+            Ok(r.into())
+        },
+        handle.clone(),
+    );
     let noop_fn = NativeFunction::from_fn_ptr(|_this, _args, _ctx| Ok(JsValue::undefined()));
 
     let realm = context.realm().clone();
@@ -681,6 +701,9 @@ pub fn create_element_object(
     {
         let _ = element.set(js_string!("dataset"), ds, false, context);
     }
+
+    let tag = handle.dom.borrow().tag_name(node_id).map(str::to_string);
+    crate::dom::extras::assign_prototype(context, &element, node_type_num, tag.as_deref());
 
     handle.node_wrappers.borrow_mut().insert(node_id, element.clone());
     Ok(element)
@@ -801,4 +824,45 @@ fn build_class_list_object(
         .function(has_fn, js_string!("contains"), 1)
         .build();
     Ok(obj.into())
+}
+
+fn emit_dom_mutation(
+    ctx: &mut Context,
+    kind: &str,
+    target: &JsValue,
+    attr_name: Option<&str>,
+    added: Option<JsValue>,
+    removed: Option<JsValue>,
+) {
+    let global = ctx.global_object();
+    let has_obs = global
+        .get(js_string!("__nirvanaHasObservers"), ctx)
+        .ok()
+        .is_some_and(|v| v.to_boolean());
+    if !has_obs {
+        return;
+    }
+    let Ok(func_val) = global.get(js_string!("__nirvanaEmitMutation"), ctx) else {
+        return;
+    };
+    let Some(func_obj) = func_val.as_object() else {
+        return;
+    };
+    let added_arr: JsValue = match added {
+        Some(v) => boa_engine::object::builtins::JsArray::from_iter([v], ctx).into(),
+        None => boa_engine::object::builtins::JsArray::from_iter(std::iter::empty::<JsValue>(), ctx).into(),
+    };
+    let removed_arr: JsValue = match removed {
+        Some(v) => boa_engine::object::builtins::JsArray::from_iter([v], ctx).into(),
+        None => boa_engine::object::builtins::JsArray::from_iter(std::iter::empty::<JsValue>(), ctx).into(),
+    };
+    let attr_val = match attr_name {
+        Some(a) => js_string!(a).into(),
+        None => JsValue::null(),
+    };
+    let _ = func_obj.call(
+        &JsValue::undefined(),
+        &[js_string!(kind).into(), target.clone(), attr_val, added_arr, removed_arr],
+        ctx,
+    );
 }

@@ -72,10 +72,12 @@ pub struct NirvanaEngine {
     stylesheets: Vec<StyleSheet>,
     external_stylesheets: Vec<StyleSheet>,
     external_stylesheet_sources: Vec<String>,
+    /// Request URL of each external sheet, to honour `<link disabled>` on rebuilds.
+    external_stylesheet_urls: Vec<String>,
     author_css: Option<StyleSheet>,
     author_css_source: Option<String>,
     last_media_viewport: (f32, f32),
-    style_tree: Option<StyleTree>,
+    style_tree: Option<std::sync::Arc<StyleTree>>,
     layout_root: Option<LayoutBox>,
     display_list: Option<DisplayList>,
     cached_doc_extent: (f32, f32),
@@ -156,6 +158,7 @@ pub struct PreparedNavigation {
     pub raw_set_cookies: Vec<(Url, String)>,
     pub external_stylesheets: Vec<StyleSheet>,
     pub external_stylesheet_sources: Vec<String>,
+    pub external_stylesheet_urls: Vec<String>,
     pub decoded_images: Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>)>,
     pub ordered_scripts: Vec<(Option<String>, Option<String>, Option<String>)>,
     pub loaded_web_fonts: Vec<(String, u16, bool, Vec<u8>)>,
@@ -178,6 +181,7 @@ impl NirvanaEngine {
             stylesheets: Vec::new(),
             external_stylesheets: Vec::new(),
             external_stylesheet_sources: Vec::new(),
+            external_stylesheet_urls: Vec::new(),
             author_css: None,
             author_css_source: None,
             last_media_viewport: (width as f32, height as f32),
@@ -797,7 +801,7 @@ impl NirvanaEngine {
     /// Returns a reference to the computed style tree, if any.
     #[inline]
     pub fn style_tree(&self) -> Option<&StyleTree> {
-        self.style_tree.as_ref()
+        self.style_tree.as_deref()
     }
 
     /// Returns the first `NodeId` whose element matches the given class name.
@@ -853,6 +857,7 @@ impl NirvanaEngine {
         if pruned > 0 {
             self.budget.record_dom_truncation(pruned);
         }
+        nirvana_html::hydrate_lazy_media(&mut dom);
         self.record_budget_exhaustion();
         self.last_metrics.parse_time_ms = parse_start.elapsed().as_secs_f32() * 1000.0;
         self.page_title = discover_title(&dom);
@@ -875,6 +880,7 @@ impl NirvanaEngine {
         self.last_media_viewport = (vw, vh);
         self.external_stylesheets.clear();
         self.external_stylesheet_sources.clear();
+        self.external_stylesheet_urls.clear();
         self.author_css_source = css.map(|s| s.to_string());
         self.author_css = css.map(|s| parse_css_for_viewport(s, vw, vh));
         self.rebuild_stylesheets(&dom);
@@ -900,13 +906,19 @@ impl NirvanaEngine {
             &url_str,
         );
         js.set_counters(self.counters.clone());
+        self.install_js_request_filter(&mut js);
 
         let base_url = self.current_url.clone();
         if self.js_enabled {
             self.fetch_and_run_scripts(&shared_dom, base_url.as_deref(), &mut js);
         }
 
-        self.dom = Some(shared_dom.borrow().clone());
+        let scripted_dom = shared_dom.borrow().clone();
+        if js.has_mutated() {
+            // Scripts may have added <style> elements (or removed them) during load.
+            self.rebuild_stylesheets(&scripted_dom);
+        }
+        self.dom = Some(scripted_dom);
         self.shared_dom = Some(shared_dom);
         js.clear_mutated();
         self.js_runtime = Some(js);
@@ -1009,6 +1021,7 @@ impl NirvanaEngine {
 
         self.external_stylesheets = nav.external_stylesheets;
         self.external_stylesheet_sources = nav.external_stylesheet_sources;
+        self.external_stylesheet_urls = nav.external_stylesheet_urls;
         self.author_css = None;
         self.author_css_source = None;
         // The prefetch evaluated @media against the device width; a meta viewport that
@@ -1052,6 +1065,7 @@ impl NirvanaEngine {
             &final_url_str,
         );
         js.set_counters(self.counters.clone());
+        self.install_js_request_filter(&mut js);
 
         if self.js_enabled {
             let limits = self.budget.limits();
@@ -1065,18 +1079,28 @@ impl NirvanaEngine {
                 let _ = js.eval_budgeted(defusers, &mut script_budget);
             }
             let mut script_bytes = 0usize;
-            for (_src_opt, code_opt, _nonce) in nav.ordered_scripts {
+            for (index, (src_opt, code_opt, _nonce)) in nav.ordered_scripts.into_iter().enumerate() {
                 let Some(code) = code_opt else { continue };
-                if script_bytes + code.len() > 4 * 1024 * 1024 {
+                if script_bytes + code.len() > 8 * 1024 * 1024 {
                     break;
                 }
                 script_bytes += code.len();
-                let _ = js.eval_budgeted(&code, &mut script_budget);
+                set_current_script(&mut js, index);
+                if let Err(err) = js.eval_budgeted(&code, &mut script_budget) {
+                    let origin = src_opt.as_deref().unwrap_or("inline script");
+                    js.report_error(&format!("{origin}: {err}"));
+                }
             }
+            let _ = js.eval("document.currentScript = null;");
             js.dispatch_document_ready(Some(&mut script_budget));
         }
 
-        self.dom = Some(shared_dom.borrow().clone());
+        let scripted_dom = shared_dom.borrow().clone();
+        if js.has_mutated() {
+            // Scripts may have added <style> elements (or removed them) during load.
+            self.rebuild_stylesheets(&scripted_dom);
+        }
+        self.dom = Some(scripted_dom);
         self.shared_dom = Some(shared_dom);
         js.clear_mutated();
         self.js_runtime = Some(js);
@@ -1241,10 +1265,24 @@ impl NirvanaEngine {
         self.last_metrics.raster_time_ms = raster_time_ms;
         self.last_metrics.total_frame_time_ms = total_frame_time_ms;
 
+        let style_tree_arc = std::sync::Arc::new(style_tree);
+        if let Some(ref js) = self.js_runtime {
+            let mut rects: HashMap<NodeId, [f32; 5]> = HashMap::new();
+            if let Some(ref root) = layout_root {
+                collect_js_layout_rects(root, &mut rects);
+            }
+            js.set_layout_rects(rects);
+            js.set_scroll_offset(self.scroll_x, self.scroll_y);
+            let st_for_js = style_tree_arc.clone();
+            js.set_computed_style_lookup(std::rc::Rc::new(move |nid, prop| {
+                lookup_computed_style_prop(&st_for_js, nid, prop)
+            }));
+        }
+
         self.cached_doc_extent = layout_root
             .as_ref()
             .map_or((self.width as f32, self.height as f32), calculate_content_extent);
-        self.style_tree = Some(style_tree);
+        self.style_tree = Some(style_tree_arc);
         self.layout_root = layout_root;
         self.display_list = display_list;
         self.dom = Some(dom);
@@ -1519,6 +1557,9 @@ impl NirvanaEngine {
 
         self.scroll_x = target_x;
         self.scroll_y = target_y;
+        if let Some(ref js) = self.js_runtime {
+            js.set_scroll_offset(self.scroll_x, self.scroll_y);
+        }
 
         if let Some(ref list) = self.display_list {
             let s = self.render_scale();
@@ -2033,7 +2074,22 @@ impl NirvanaEngine {
                 .map(|url| SecurityGate::new(&url, self.csp_policy.clone(), self.counters.clone()))
         });
 
-        let mut sheets = self.external_stylesheets.clone();
+        // `<link disabled>` (often toggled by theme switchers) keeps its sheet out.
+        let disabled = disabled_stylesheet_urls(dom, self.current_url.as_deref());
+        let mut sheets: Vec<StyleSheet> = if disabled.is_empty() {
+            self.external_stylesheets.clone()
+        } else {
+            self.external_stylesheets
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| {
+                    self.external_stylesheet_urls
+                        .get(*i)
+                        .is_none_or(|u| !disabled.contains(u))
+                })
+                .map(|(_, s)| s.clone())
+                .collect()
+        };
         self.budget.reset_stylesheet_usage(sheets.len());
         let mut refused_budget = 0usize;
         for (css_text, nonce) in discover_inline_stylesheets(dom) {
@@ -2168,7 +2224,8 @@ impl NirvanaEngine {
         // Inline blocks are subject to CSP too; without a policy they always run.
         let enforce_inline = gate.is_some() && self.csp_policy.is_some();
 
-        for (src_opt, content_opt, nonce) in scripts {
+        for (index, (src_opt, content_opt, nonce)) in scripts.into_iter().enumerate() {
+            set_current_script(js, index);
             if let Some(src) = src_opt {
                 let script_url_opt = if let Some(ref base) = base_url {
                     base.join(&src).ok()
@@ -2199,7 +2256,9 @@ impl NirvanaEngine {
                         && resp.body.len() <= limits.max_image_bytes
                     {
                         let script_code = resp.decoded_text();
-                        let _ = js.eval_budgeted(&script_code, &mut script_budget);
+                        if let Err(err) = js.eval_budgeted(&script_code, &mut script_budget) {
+                            js.report_error(&format!("{script_url}: {err}"));
+                        }
                     }
                 }
             } else if let Some(code) = content_opt {
@@ -2210,10 +2269,35 @@ impl NirvanaEngine {
                     gate.block_inline(RequestKind::Script);
                     continue;
                 }
-                let _ = js.eval_budgeted(&code, &mut script_budget);
+                if let Err(err) = js.eval_budgeted(&code, &mut script_budget) {
+                    js.report_error(&format!("inline script: {err}"));
+                }
             }
         }
+        let _ = js.eval("document.currentScript = null;");
         js.dispatch_document_ready(Some(&mut script_budget));
+    }
+
+    /// Routes page `fetch()` / XHR through the same checks as other subresources:
+    /// the sandbox gate (CSP `connect-src`, mixed content) and the ad blocker.
+    fn install_js_request_filter(&self, js: &mut nirvana_js::JsRuntime) {
+        let adblock = self.adblock.clone();
+        let csp = self.csp_policy.clone();
+        let counters = self.counters.clone();
+        js.set_request_filter(std::rc::Rc::new(move |url: &Url, page_url: &str| {
+            if let Ok(page) = Url::parse(page_url)
+                && SecurityGate::new(&page, csp.clone(), counters.clone())
+                    .check(RequestKind::Connect, url)
+                    .is_err()
+            {
+                return false;
+            }
+            !adblock.borrow().should_block(
+                url,
+                Some(page_url),
+                nirvana_adblock::ContentType(nirvana_adblock::ContentType::XMLHTTPREQUEST),
+            )
+        }));
     }
 
     /// Evaluates a JavaScript string in the active JS runtime context.
@@ -2254,6 +2338,19 @@ impl NirvanaEngine {
             self.render_guarded();
         }
         executed
+    }
+
+    /// Console messages of the current document (`[level] message`), oldest first.
+    pub fn js_logs(&self) -> Vec<String> {
+        self.js_runtime
+            .as_ref()
+            .map(|js| {
+                js.logs()
+                    .into_iter()
+                    .map(|e| format!("[{:?}] {}", e.level, e.message))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Returns a reference to the active JS runtime, if available.
@@ -2380,6 +2477,27 @@ fn stylesheet_media_matches(media: &str) -> bool {
     true
 }
 
+/// Absolute URLs of `<link rel=stylesheet>` elements that carry `disabled`.
+fn disabled_stylesheet_urls(dom: &DomTree, base: Option<&str>) -> HashSet<String> {
+    let base = base.and_then(|b| Url::parse(b).ok());
+    dom.nodes()
+        .filter(|&id| {
+            dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("link"))
+                && dom.get_attribute(id, "disabled").is_some()
+                && dom
+                    .get_attribute(id, "rel")
+                    .is_some_and(|r| r.to_ascii_lowercase().contains("stylesheet"))
+        })
+        .filter_map(|id| {
+            let href = dom.get_attribute(id, "href")?;
+            match &base {
+                Some(b) => b.join(href).ok().map(|u| u.as_str().to_string()),
+                None => Url::parse(href).ok().map(|u| u.as_str().to_string()),
+            }
+        })
+        .collect()
+}
+
 fn discover_linked_stylesheets(dom: &DomTree) -> Vec<String> {
     let mut hrefs = Vec::new();
     let mut stack = vec![dom.root_id()];
@@ -2392,6 +2510,7 @@ fn discover_linked_stylesheets(dom: &DomTree) -> Vec<String> {
             && tag.eq_ignore_ascii_case("link")
             && let Some(rel) = dom.get_attribute(node_id, "rel")
             && rel.to_ascii_lowercase().contains("stylesheet")
+            && !rel.to_ascii_lowercase().contains("alternate")
             && let Some(href) = dom.get_attribute(node_id, "href")
         {
             let media_ok = dom
@@ -2553,6 +2672,37 @@ fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>)> {
     sheets
 }
 
+/// `true` for `<script>` types that run as classic scripts (HTML §4.12.1.1).
+///
+/// Data blocks (`application/ld+json`, templates) are skipped, and so are ES modules: the
+/// engine has no module loader yet, so it runs the `nomodule` fallback bundles instead,
+/// which sites ship for browsers without module support.
+fn is_classic_script(ty: Option<&str>) -> bool {
+    let Some(t) = ty.map(|t| t.trim().to_ascii_lowercase()) else {
+        return true;
+    };
+    let essence = t.split(';').next().unwrap_or("").trim();
+    matches!(
+        essence,
+        "" | "text/javascript"
+            | "application/javascript"
+            | "application/x-javascript"
+            | "application/ecmascript"
+            | "text/ecmascript"
+            | "text/jscript"
+            | "text/x-javascript"
+            | "text/livescript"
+    )
+}
+
+/// Points `document.currentScript` at the `index`-th classic script in document order,
+/// so bundles that locate their own URL (webpack `publicPath: "auto"`) load their chunks.
+fn set_current_script(js: &mut nirvana_js::JsRuntime, index: usize) {
+    let _ = js.eval(&format!(
+        "typeof __nirvanaSetCurrentScript === 'function' && __nirvanaSetCurrentScript({index});"
+    ));
+}
+
 fn discover_scripts(dom: &DomTree) -> Vec<(Option<String>, Option<String>, Option<String>)> {
     let mut scripts = Vec::new();
     let mut stack = vec![dom.root_id()];
@@ -2563,6 +2713,7 @@ fn discover_scripts(dom: &DomTree) -> Vec<(Option<String>, Option<String>, Optio
         if dom.node_type(node_id) == Some(NodeType::Element)
             && let Some(tag) = dom.tag_name(node_id)
             && tag.eq_ignore_ascii_case("script")
+            && is_classic_script(dom.get_attribute(node_id, "type"))
         {
             let src = dom.get_attribute(node_id, "src").map(|s| s.to_string());
             let mut inline = String::new();
@@ -2713,6 +2864,7 @@ pub fn fetch_navigation_offline_safe(
             raw_set_cookies: Vec::new(),
             external_stylesheets: Vec::new(),
             external_stylesheet_sources: Vec::new(),
+            external_stylesheet_urls: Vec::new(),
             decoded_images: Vec::new(),
             ordered_scripts: Vec::new(),
             loaded_web_fonts: Vec::new(),
@@ -2853,6 +3005,8 @@ pub fn fetch_navigation_offline_safe(
     if dom_truncated {
         let _ = prune_dom_tree(&mut dom, snap.limits.max_dom_nodes);
     }
+    // Swap lazy-load placeholders for the real image addresses before images are fetched.
+    nirvana_html::hydrate_lazy_media(&mut dom);
     let mut budget_truncations: Vec<&'static str> = if dom_truncated {
         vec!["dom_nodes"]
     } else {
@@ -2880,6 +3034,7 @@ pub fn fetch_navigation_offline_safe(
     let mut seen_css = HashSet::new();
     let mut css_count = 0usize;
     let mut css_refused = 0usize;
+    let mut css_requested: Vec<String> = Vec::new();
     for href in discover_linked_stylesheets(&dom) {
         let Ok(css_url) = url.join(&href) else { continue };
         let canonical = css_url.as_str();
@@ -2900,6 +3055,7 @@ pub fn fetch_navigation_offline_safe(
             css_refused += 1;
             continue;
         }
+        css_requested.push(css_url.as_str().to_string());
         jobs.push(SubJob::Css(css_count, css_url));
         css_count += 1;
     }
@@ -3064,7 +3220,7 @@ pub fn fetch_navigation_offline_safe(
                                     {
                                         continue;
                                     }
-                                    if r.status >= 200 && r.status < 300 && r.body.len() <= 524_288 {
+                                    if r.status >= 200 && r.status < 300 && r.body.len() <= 2 * 1024 * 1024 {
                                         script_results
                                             .lock()
                                             .unwrap()
@@ -3099,7 +3255,9 @@ pub fn fetch_navigation_offline_safe(
     );
     let mut external_stylesheet_sources = Vec::with_capacity(css_vec.len());
     let mut external_stylesheets = Vec::with_capacity(css_vec.len());
-    for (_, _, raw, sheet) in css_vec {
+    let mut external_stylesheet_urls = Vec::with_capacity(css_vec.len());
+    for (idx, _, raw, sheet) in css_vec {
+        external_stylesheet_urls.push(css_requested.get(idx).cloned().unwrap_or_default());
         external_stylesheet_sources.push(raw);
         external_stylesheets.push(sheet);
     }
@@ -3119,6 +3277,7 @@ pub fn fetch_navigation_offline_safe(
         raw_set_cookies,
         external_stylesheets,
         external_stylesheet_sources,
+        external_stylesheet_urls,
         decoded_images: img_results.into_inner().unwrap(),
         ordered_scripts,
         loaded_web_fonts,
@@ -3176,6 +3335,16 @@ pub fn meta_viewport_layout_width(dom: &DomTree, device_w: f32) -> Option<f32> {
     }
 }
 
+/// Heuristic for icon fonts (Font Awesome, Material Icons, Bootstrap Icons, IcoMoon...).
+fn is_icon_font_family(family: &str) -> bool {
+    let f = family.to_ascii_lowercase();
+    ["awesome", "icon", "glyph", "symbol", "material", "fa-", "fa ", "remix", "feather", "ionic",
+     "dashicons", "genericons", "entypo", "fontello", "octicon", "lucide", "tabler", "phosphor"]
+        .iter()
+        .any(|k| f.contains(k))
+        || f == "fa"
+}
+
 fn is_unsupported_font_format(src: &str) -> bool {
     let lower = src.trim().to_ascii_lowercase();
     if lower.starts_with("data:") {
@@ -3200,7 +3369,7 @@ fn fetch_web_fonts_from_sheets(
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    const MAX_WEB_FONTS: usize = 8;
+    const MAX_WEB_FONTS: usize = 12;
     const MAX_FONT_BYTES: usize = 2 * 1024 * 1024;
 
     let doc_url_str = doc_url.as_str();
@@ -3219,8 +3388,15 @@ fn fetch_web_fonts_from_sheets(
         .map(|(_, base, sheet)| (base, *sheet))
         .chain(inline_sheets.iter().map(|sheet| (doc_url, sheet)));
 
-    for (base_url, sheet) in all_sheets {
-        for ff in &sheet.font_faces {
+    // Icon fonts first: a missing text font falls back to a similar face, but a missing
+    // icon font draws empty boxes (private-use code points have no fallback glyph).
+    let mut faces: Vec<(&Url, &nirvana_css::ast::FontFaceRule)> = all_sheets
+        .flat_map(|(base, sheet)| sheet.font_faces.iter().map(move |ff| (base, ff)))
+        .collect();
+    faces.sort_by_key(|(_, ff)| !is_icon_font_family(&ff.family));
+
+    for (base_url, ff) in faces {
+        {
             if jobs.len() >= MAX_WEB_FONTS {
                 break;
             }
@@ -3276,7 +3452,7 @@ fn fetch_web_fonts_from_sheets(
                     headers.push(("DNT", "1"));
                 }
                 loop {
-                    if budget_start.elapsed().as_secs_f32() > 0.8 {
+                    if budget_start.elapsed().as_secs_f32() > 1.5 {
                         break;
                     }
                     let i = next_idx.fetch_add(1, Ordering::Relaxed);
@@ -3344,4 +3520,156 @@ fn extract_meta_refresh_url(html: &str) -> Option<String> {
         search_pos = start + end_rel + 1;
     }
     None
+}
+
+fn collect_js_layout_rects(b: &LayoutBox, out: &mut HashMap<NodeId, [f32; 5]>) {
+    if let Some(id) = b.node_id() {
+        let bb = b.dimensions.border_box();
+        let is_fixed = if b.position_mode == nirvana_style::values::Position::Fixed {
+            1.0
+        } else {
+            0.0
+        };
+        out.insert(id, [bb.x(), bb.y(), bb.width(), bb.height(), is_fixed]);
+    }
+    for c in &b.children {
+        collect_js_layout_rects(c, out);
+    }
+}
+
+fn format_css_rgba(c: nirvana_core::color::Rgba) -> String {
+    if c.a == 255 {
+        format!("rgb({}, {}, {})", c.r, c.g, c.b)
+    } else {
+        let alpha = (c.a as f32 / 255.0 * 1000.0).round() / 1000.0;
+        format!("rgba({}, {}, {}, {alpha})", c.r, c.g, c.b)
+    }
+}
+
+fn format_css_len(l: &nirvana_style::values::Length) -> String {
+    use nirvana_style::values::Length;
+    match l {
+        Length::Auto => "auto".to_string(),
+        Length::Px(p) => format!("{p}px"),
+        Length::Percent(pct) => format!("{pct}%"),
+        Length::Calc(c) => format!("{}px", c.resolve(0.0)),
+    }
+}
+
+fn lookup_computed_style_prop(
+    style_tree: &StyleTree,
+    nid: NodeId,
+    prop: &str,
+) -> Option<String> {
+    use nirvana_style::values::{Direction, Display, FloatMode, Position, TextAlign, TextOverflow, WhiteSpace};
+    let s = style_tree.get_style(nid)?;
+    let val = match prop {
+        "display" => match s.display {
+            Display::Block => "block",
+            Display::Inline => "inline",
+            Display::InlineBlock => "inline-block",
+            Display::ListItem => "list-item",
+            Display::Flex => "flex",
+            Display::InlineFlex => "inline-flex",
+            Display::Grid => "grid",
+            Display::InlineGrid => "inline-grid",
+            Display::Table => "table",
+            Display::TableRowGroup => "table-row-group",
+            Display::TableRow => "table-row",
+            Display::TableCell => "table-cell",
+            Display::Contents => "contents",
+            Display::None => "none",
+        }
+        .to_string(),
+        "position" => match s.position {
+            Position::Static => "static",
+            Position::Relative => "relative",
+            Position::Absolute => "absolute",
+            Position::Fixed => "fixed",
+            Position::Sticky => "sticky",
+        }
+        .to_string(),
+        "visibility" => if s.visibility_hidden { "hidden" } else { "visible" }.to_string(),
+        "opacity" => format!("{}", s.opacity),
+        "z-index" => s.z_index.map_or_else(|| "auto".to_string(), |z| z.to_string()),
+        "color" => format_css_rgba(s.color),
+        "background-color" => format_css_rgba(s.background_color),
+        "font-size" => format!("{}px", s.font_size),
+        "font-weight" => format!("{}", s.font_weight),
+        "font-style" => if s.font_style_italic { "italic" } else { "normal" }.to_string(),
+        "font-family" => s.font_family.join(", "),
+        "line-height" => if s.line_height > 0.0 { format!("{}px", s.line_height) } else { "normal".to_string() },
+        "text-align" => match s.text_align {
+            TextAlign::Left => "left",
+            TextAlign::Center => "center",
+            TextAlign::Right => "right",
+        }
+        .to_string(),
+        "white-space" => match s.white_space {
+            WhiteSpace::Normal => "normal",
+            WhiteSpace::Nowrap => "nowrap",
+            WhiteSpace::Pre => "pre",
+            WhiteSpace::PreWrap => "pre-wrap",
+            WhiteSpace::PreLine => "pre-line",
+        }
+        .to_string(),
+        "overflow" | "overflow-x" | "overflow-y" => {
+            if s.overflow_x_scroll && prop != "overflow-y" {
+                "auto".to_string()
+            } else if s.overflow_hidden {
+                "hidden".to_string()
+            } else {
+                "visible".to_string()
+            }
+        }
+        "text-overflow" => match s.text_overflow {
+            TextOverflow::Clip => "clip",
+            TextOverflow::Ellipsis => "ellipsis",
+        }
+        .to_string(),
+        "direction" => match s.direction {
+            Direction::Ltr => "ltr",
+            Direction::Rtl => "rtl",
+        }
+        .to_string(),
+        "box-sizing" => if s.box_sizing_border_box { "border-box" } else { "content-box" }.to_string(),
+        "float" => match s.float_mode {
+            FloatMode::None => "none",
+            FloatMode::Left => "left",
+            FloatMode::Right => "right",
+        }
+        .to_string(),
+        "width" => format_css_len(&s.width),
+        "height" => format_css_len(&s.height),
+        "min-width" => format_css_len(&s.min_width),
+        "max-width" => format_css_len(&s.max_width),
+        "min-height" => format_css_len(&s.min_height),
+        "max-height" => format_css_len(&s.max_height),
+        "margin-top" => format_css_len(&s.margin_top),
+        "margin-right" => format_css_len(&s.margin_right),
+        "margin-bottom" => format_css_len(&s.margin_bottom),
+        "margin-left" => format_css_len(&s.margin_left),
+        "padding-top" => format_css_len(&s.padding_top),
+        "padding-right" => format_css_len(&s.padding_right),
+        "padding-bottom" => format_css_len(&s.padding_bottom),
+        "padding-left" => format_css_len(&s.padding_left),
+        "top" => format_css_len(&s.top),
+        "right" => format_css_len(&s.right),
+        "bottom" => format_css_len(&s.bottom),
+        "left" => format_css_len(&s.left),
+        "border-top-width" => format!("{}px", s.border_top_width),
+        "border-right-width" => format!("{}px", s.border_right_width),
+        "border-bottom-width" => format!("{}px", s.border_bottom_width),
+        "border-left-width" => format!("{}px", s.border_left_width),
+        "flex-direction" => if s.flex_direction_column { "column" } else { "row" }.to_string(),
+        "flex-wrap" => if s.flex_wrap { "wrap" } else { "nowrap" }.to_string(),
+        "flex-grow" => format!("{}", s.flex_grow),
+        "flex-shrink" => format!("{}", s.flex_shrink),
+        "flex-basis" => format_css_len(&s.flex_basis),
+        "gap" => format!("{}px", s.gap),
+        "row-gap" => format!("{}px", s.row_gap),
+        "column-gap" => format!("{}px", s.column_gap),
+        _ => return None,
+    };
+    Some(val)
 }

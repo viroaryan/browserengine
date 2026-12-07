@@ -23,6 +23,7 @@ fn test_display_list_commands() {
         font: nirvana_font::default_resolved(),
         letter_spacing: 0.0,
         underline: false,
+        rtl: false,
     });
 
     assert_eq!(list.commands.len(), 3);
