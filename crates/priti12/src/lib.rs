@@ -6,12 +6,21 @@
 //! the page harness before the next one starts.
 
 pub mod ast;
+pub mod builtins;
+pub mod bytecode;
+pub mod compiler;
+pub mod heap;
 pub mod lexer;
+pub mod numconv;
 pub mod parser;
 pub mod span;
 pub mod token;
+pub mod value;
+pub mod vm;
 
 pub use lexer::{LexError, Lexer};
 pub use parser::{ParseError, Parser, parse_module, parse_script};
 pub use span::Span;
 pub use token::{Token, TokenKind};
+pub use value::Value;
+pub use vm::Vm;

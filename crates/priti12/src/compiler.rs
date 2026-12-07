@@ -1,0 +1,2205 @@
+//! The compiler: AST to bytecode.
+//!
+//! Each function is compiled once. Variables go in frame-local slots unless an inner
+//! function mentions their name, in which case they live in a heap context (the test
+//! is by name, so it is conservative: shadowing only costs a context slot, never
+//! correctness). Jumps out of `try`/`finally`, loops with iterators on the stack and
+//! scopes with contexts emit the needed cleanup inline.
+
+use std::collections::{HashMap, HashSet};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::ast::*;
+use crate::bytecode::{FunctionCode, Op};
+use crate::numconv::number_to_string;
+use crate::value::Value;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompileError {
+    pub message: String,
+    pub line: u32,
+}
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (line {})", self.message, self.line)
+    }
+}
+
+type CResult<T> = Result<T, CompileError>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BindKind {
+    Var,
+    Let,
+    Const,
+    Function,
+    Param,
+    Class,
+    Catch,
+    Callee,
+}
+
+impl BindKind {
+    fn lexical(self) -> bool {
+        matches!(self, BindKind::Let | BindKind::Const | BindKind::Class)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Loc {
+    Local(u32),
+    Ctx(u32),
+    Global,
+}
+
+#[derive(Clone, Debug)]
+struct Binding {
+    name: String,
+    kind: BindKind,
+    loc: Loc,
+    /// A lexical local whose declaration has been compiled: later references in the
+    /// same function cannot see it uninitialised, so they skip the TDZ check.
+    ready: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Scope {
+    bindings: Vec<Binding>,
+    has_ctx: bool,
+    /// `switch` bodies: a case can be entered past a declaration, so keep every check.
+    keep_tdz_checks: bool,
+}
+
+#[derive(Clone, Debug)]
+enum ControlKind {
+    Loop,
+    Switch,
+    Label,
+    Try,
+    Finally(Vec<Stmt>),
+}
+
+#[derive(Clone, Debug)]
+struct Control {
+    kind: ControlKind,
+    labels: Vec<String>,
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+    /// Number of scopes active where a jump to this construct lands.
+    scope_len: usize,
+    /// Values this construct keeps on the stack (popped when a jump crosses it).
+    stack_items: u32,
+}
+
+enum Resolved {
+    /// Slot, kind, and whether the binding is known to be initialised here.
+    Local(u32, BindKind, bool),
+    Ctx(u16, u32, BindKind),
+    Global(Option<BindKind>),
+}
+
+struct FnState {
+    code: Vec<Op>,
+    lines: Vec<u32>,
+    consts: Vec<Value>,
+    str_consts: HashMap<String, u32>,
+    functions: Vec<Rc<FunctionCode>>,
+    scopes: Vec<Scope>,
+    nlocals: u32,
+    captured: HashSet<String>,
+    strict: bool,
+    is_script: bool,
+    controls: Vec<Control>,
+    pending_labels: Vec<String>,
+    completion: Option<u32>,
+    line: u32,
+    chain_jumps: Vec<Vec<usize>>,
+}
+
+pub struct Compiler {
+    fns: Vec<FnState>,
+}
+
+/// Compiles a classic script. Top-level `var`/functions become global object
+/// properties; top-level `let`/`const` go in the global lexical scope.
+pub fn compile_script(program: &Program) -> CResult<Rc<FunctionCode>> {
+    let mut c = Compiler { fns: Vec::new() };
+    c.script(program)
+}
+
+fn unsupported<T>(what: &str, line: u32) -> CResult<T> {
+    Err(CompileError { message: format!("priti12 does not support {what} yet"), line })
+}
+
+impl Compiler {
+    fn f(&mut self) -> &mut FnState {
+        self.fns.last_mut().expect("function state")
+    }
+
+    fn fr(&self) -> &FnState {
+        self.fns.last().expect("function state")
+    }
+
+    fn emit(&mut self, op: Op) -> usize {
+        let f = self.f();
+        f.code.push(op);
+        f.lines.push(f.line);
+        f.code.len() - 1
+    }
+
+    fn here(&self) -> usize {
+        self.fr().code.len()
+    }
+
+    fn patch(&mut self, at: usize, target: usize) {
+        let t = target as u32;
+        let op = &mut self.f().code[at];
+        *op = match *op {
+            Op::Jump(_) => Op::Jump(t),
+            Op::JumpIfFalse(_) => Op::JumpIfFalse(t),
+            Op::JumpIfTrue(_) => Op::JumpIfTrue(t),
+            Op::JumpIfFalseKeep(_) => Op::JumpIfFalseKeep(t),
+            Op::JumpIfTrueKeep(_) => Op::JumpIfTrueKeep(t),
+            Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(t),
+            Op::JumpIfNotNullish(_) => Op::JumpIfNotNullish(t),
+            Op::JumpIfNotUndefinedKeep(_) => Op::JumpIfNotUndefinedKeep(t),
+            Op::EnterTry(_) => Op::EnterTry(t),
+            Op::IterNext(_) => Op::IterNext(t),
+            other => other,
+        };
+    }
+
+    fn patch_here(&mut self, at: usize) {
+        let h = self.here();
+        self.patch(at, h);
+    }
+
+    fn str_const(&mut self, s: &str) -> u32 {
+        if let Some(&i) = self.fr().str_consts.get(s) {
+            return i;
+        }
+        let f = self.f();
+        f.consts.push(Value::str(s));
+        let i = f.consts.len() as u32 - 1;
+        f.str_consts.insert(s.to_string(), i);
+        i
+    }
+
+    fn num_const(&mut self, n: f64) -> u32 {
+        let f = self.f();
+        f.consts.push(Value::Number(n));
+        f.consts.len() as u32 - 1
+    }
+
+    fn new_local(&mut self) -> u32 {
+        let f = self.f();
+        f.nlocals += 1;
+        f.nlocals - 1
+    }
+
+    fn line(&self) -> u32 {
+        self.fr().line
+    }
+
+    fn new_fn(&mut self, strict: bool, is_script: bool, captured: HashSet<String>) {
+        self.fns.push(FnState {
+            code: Vec::new(),
+            lines: Vec::new(),
+            consts: Vec::new(),
+            str_consts: HashMap::new(),
+            functions: Vec::new(),
+            scopes: Vec::new(),
+            nlocals: 0,
+            captured,
+            strict,
+            is_script,
+            controls: Vec::new(),
+            pending_labels: Vec::new(),
+            completion: None,
+            line: 1,
+            chain_jumps: Vec::new(),
+        });
+    }
+
+    fn finish_fn(&mut self, name: &str, length: u32, is_arrow: bool, is_constructor: bool) -> Rc<FunctionCode> {
+        let f = self.fns.pop().expect("function state");
+        let nconsts = f.consts.len();
+        Rc::new(FunctionCode {
+            name: Rc::from(name),
+            code: f.code,
+            consts: f.consts,
+            functions: f.functions,
+            length,
+            nlocals: f.nlocals,
+            strict: f.strict,
+            is_arrow,
+            is_constructor,
+            lines: f.lines,
+            global_ic: (0..nconsts).map(|_| Cell::new(0)).collect(),
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Scopes
+
+    fn enter_scope(&mut self, decls: &[(String, BindKind)], global: bool) {
+        let mut scope = Scope::default();
+        let mut ctx_slots = 0u32;
+        let mut seen = HashSet::new();
+        for (name, kind) in decls {
+            if !seen.insert(name.clone()) {
+                // A later declaration of the same name (e.g. `var x; function x(){}`)
+                // keeps the stronger kind.
+                if let Some(b) = scope.bindings.iter_mut().find(|b| &b.name == name)
+                    && (*kind == BindKind::Function || kind.lexical())
+                {
+                    b.kind = *kind;
+                }
+                continue;
+            }
+            let loc = if global {
+                Loc::Global
+            } else if self.fr().captured.contains(name) {
+                ctx_slots += 1;
+                Loc::Ctx(ctx_slots - 1)
+            } else {
+                Loc::Local(self.new_local())
+            };
+            scope.bindings.push(Binding { name: name.clone(), kind: *kind, loc, ready: false });
+        }
+        scope.has_ctx = ctx_slots > 0;
+        if scope.has_ctx {
+            self.emit(Op::PushContext(ctx_slots));
+        }
+        // Lexical locals start uninitialised; var-like context slots start undefined.
+        for b in scope.bindings.clone() {
+            match (b.loc, b.kind.lexical()) {
+                (Loc::Local(i), true) => {
+                    self.emit(Op::Empty);
+                    self.emit(Op::StoreLocal(i));
+                    self.emit(Op::Pop);
+                }
+                (Loc::Ctx(i), false) => {
+                    self.emit(Op::Undefined);
+                    self.emit(Op::StoreCtx(0, i));
+                    self.emit(Op::Pop);
+                }
+                _ => {}
+            }
+        }
+        self.f().scopes.push(scope);
+    }
+
+    fn exit_scope(&mut self) {
+        if let Some(s) = self.f().scopes.pop()
+            && s.has_ctx
+        {
+            self.emit(Op::PopContext);
+        }
+    }
+
+    fn resolve(&self, name: &str) -> CResult<Resolved> {
+        let mut depth: u16 = 0;
+        let last = self.fns.len() - 1;
+        for (fi, f) in self.fns.iter().enumerate().rev() {
+            for s in f.scopes.iter().rev() {
+                if let Some(b) = s.bindings.iter().rev().find(|b| b.name == name) {
+                    return match b.loc {
+                        Loc::Local(i) if fi == last => Ok(Resolved::Local(i, b.kind, b.ready)),
+                        Loc::Local(_) => Err(CompileError {
+                            message: format!("internal: '{name}' captured but not in a context"),
+                            line: self.fr().line,
+                        }),
+                        Loc::Ctx(i) => Ok(Resolved::Ctx(depth, i, b.kind)),
+                        Loc::Global => Ok(Resolved::Global(Some(b.kind))),
+                    };
+                }
+                if s.has_ctx {
+                    depth += 1;
+                }
+            }
+        }
+        Ok(Resolved::Global(None))
+    }
+
+    /// Marks the innermost local binding `name` as initialised (see `Binding::ready`).
+    fn mark_ready(&mut self, name: &str) {
+        for s in self.f().scopes.iter_mut().rev() {
+            if let Some(b) = s.bindings.iter_mut().rev().find(|b| b.name == name) {
+                b.ready = !s.keep_tdz_checks;
+                return;
+            }
+        }
+    }
+
+    /// The local slot of `name` if it can be read and written without checks.
+    fn plain_local(&self, name: &str) -> CResult<Option<u32>> {
+        Ok(match self.resolve(name)? {
+            Resolved::Local(i, BindKind::Var | BindKind::Param | BindKind::Function | BindKind::Catch, _) => Some(i),
+            Resolved::Local(i, BindKind::Let, true) => Some(i),
+            _ => None,
+        })
+    }
+
+    fn emit_load_name(&mut self, name: &str) -> CResult<()> {
+        let n = self.str_const(name);
+        match self.resolve(name)? {
+            Resolved::Local(i, k, false) if k.lexical() => self.emit(Op::LoadLocalChecked(i, n)),
+            Resolved::Local(i, _, _) => self.emit(Op::LoadLocal(i)),
+            Resolved::Ctx(d, i, k) if k.lexical() => self.emit(Op::LoadCtxChecked(d, i, n)),
+            Resolved::Ctx(d, i, _) => self.emit(Op::LoadCtx(d, i)),
+            Resolved::Global(_) => {
+                if name == "undefined" {
+                    self.emit(Op::Undefined)
+                } else {
+                    self.emit(Op::LoadGlobal(n))
+                }
+            }
+        };
+        Ok(())
+    }
+
+    /// Stores the top of the stack into `name`, leaving it on the stack.
+    /// `init` is true for the binding's own declaration.
+    fn emit_store_name(&mut self, name: &str, init: bool) -> CResult<()> {
+        let n = self.str_const(name);
+        let strict = self.fr().strict;
+        match self.resolve(name)? {
+            Resolved::Local(_, BindKind::Callee, _) | Resolved::Ctx(_, _, BindKind::Callee) if !init => {
+                if strict {
+                    self.emit(Op::ThrowConstAssign(n));
+                }
+            }
+            Resolved::Local(_, BindKind::Const, _) | Resolved::Ctx(_, _, BindKind::Const) if !init => {
+                self.emit(Op::ThrowConstAssign(n));
+            }
+            Resolved::Local(i, k, false) if k.lexical() && !init => {
+                self.emit(Op::StoreLocalChecked(i, n));
+            }
+            Resolved::Local(i, k, _) => {
+                self.emit(Op::StoreLocal(i));
+                if init && k.lexical() {
+                    self.mark_ready(name);
+                }
+            }
+            Resolved::Ctx(d, i, k) if k.lexical() && !init => {
+                self.emit(Op::StoreCtxChecked(d, i, n));
+            }
+            Resolved::Ctx(d, i, _) => {
+                self.emit(Op::StoreCtx(d, i));
+            }
+            Resolved::Global(Some(BindKind::Const)) if !init => {
+                self.emit(Op::ThrowConstAssign(n));
+            }
+            Resolved::Global(Some(k)) if k.lexical() && init => {
+                self.emit(Op::InitGlobalLex(n));
+            }
+            Resolved::Global(_) => {
+                self.emit(Op::StoreGlobal(n));
+            }
+        }
+        Ok(())
+    }
+
+    /// Annex B: a function declared in a block is also assigned to the enclosing
+    /// function's `var` of the same name when its declaration is reached.
+    fn emit_annex_b_copy(&mut self, name: &str) -> CResult<()> {
+        let f = self.fr();
+        let Some(func_scope) = f.scopes.first() else { return Ok(()) };
+        let Some(b) = func_scope.bindings.iter().find(|b| b.name == name && b.kind == BindKind::Var).cloned() else {
+            return Ok(());
+        };
+        let depth = f.scopes[1..].iter().filter(|s| s.has_ctx).count() as u16;
+        self.emit_load_name(name)?;
+        match b.loc {
+            Loc::Local(i) => self.emit(Op::StoreLocal(i)),
+            Loc::Ctx(i) => self.emit(Op::StoreCtx(depth, i)),
+            Loc::Global => {
+                let n = self.str_const(name);
+                self.emit(Op::StoreGlobal(n))
+            }
+        };
+        self.emit(Op::Pop);
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Scripts and functions
+
+    fn script(&mut self, p: &Program) -> CResult<Rc<FunctionCode>> {
+        if p.module {
+            return unsupported("modules", 1);
+        }
+        let mut refs = Refs::default();
+        refs.stmts(&p.body);
+        self.new_fn(p.strict, true, refs.nested);
+
+        let mut vars = Vec::new();
+        var_declared_names(&p.body, !p.strict, &mut vars);
+        let funcs = function_decls(&p.body);
+        let lex = lexical_decls(&p.body, false);
+        let mut decls: Vec<(String, BindKind)> = vars.iter().map(|n| (n.clone(), BindKind::Var)).collect();
+        decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+        decls.extend(lex.iter().cloned());
+        for n in &vars {
+            let c = self.str_const(n);
+            self.emit(Op::DeclareVar(c));
+        }
+        for f in &funcs {
+            if let Some(n) = &f.name {
+                let c = self.str_const(n);
+                self.emit(Op::DeclareVar(c));
+            }
+        }
+        for (n, k) in &lex {
+            let c = self.str_const(n);
+            self.emit(Op::DeclareLex(c, *k == BindKind::Const));
+        }
+        self.enter_scope(&decls, true);
+        let completion = self.new_local();
+        self.f().completion = Some(completion);
+        self.hoist_functions(&funcs)?;
+        for s in &p.body {
+            self.stmt(s)?;
+        }
+        self.emit(Op::LoadLocal(completion));
+        self.emit(Op::Return);
+        Ok(self.finish_fn("", 0, false, false))
+    }
+
+    fn hoist_functions(&mut self, funcs: &[&Function]) -> CResult<()> {
+        for f in funcs {
+            let name = f.name.clone().unwrap_or_default();
+            self.emit_closure(f, &name)?;
+            self.emit_store_name(&name, true)?;
+            self.emit(Op::Pop);
+        }
+        Ok(())
+    }
+
+    fn emit_closure(&mut self, f: &Function, name: &str) -> CResult<()> {
+        let code = self.function(f, name)?;
+        let parent = self.f();
+        parent.functions.push(code);
+        let i = parent.functions.len() as u32 - 1;
+        self.emit(Op::Closure(i));
+        Ok(())
+    }
+
+    fn function(&mut self, func: &Function, name: &str) -> CResult<Rc<FunctionCode>> {
+        let line = func.span.line;
+        if func.is_generator {
+            return unsupported("generator functions", line);
+        }
+        if func.is_async {
+            return unsupported("async functions", line);
+        }
+        let mut refs = Refs::default();
+        for p in &func.params {
+            refs.pattern(&p.pattern);
+            if let Some(d) = &p.default {
+                refs.expr(d);
+            }
+        }
+        match &func.body {
+            FunctionBody::Block(b) => refs.stmts(b),
+            FunctionBody::Expr(e) => refs.expr(e),
+        }
+        let uses_arguments = !func.is_arrow && refs.all.contains("arguments");
+        self.new_fn(func.strict, false, refs.nested);
+        self.f().line = line;
+
+        let body: &[Stmt] = match &func.body {
+            FunctionBody::Block(b) => b,
+            FunctionBody::Expr(_) => &[],
+        };
+        let mut decls: Vec<(String, BindKind)> = Vec::new();
+        let mut param_names = Vec::new();
+        for p in &func.params {
+            collect_names(&p.pattern, &mut param_names);
+        }
+        let mut vars = Vec::new();
+        var_declared_names(body, !func.strict, &mut vars);
+        let funcs = function_decls(body);
+        let lex = lexical_decls(body, false);
+        let declared = |n: &str| param_names.iter().any(|p| p == n) || vars.iter().any(|v| v == n) || funcs.iter().any(|f| f.name.as_deref() == Some(n)) || lex.iter().any(|(l, _)| l == n);
+        let self_name = (!func.is_arrow && func.name.is_some() && !declared(name)).then(|| name.to_string());
+        if let Some(n) = &self_name {
+            decls.push((n.clone(), BindKind::Callee));
+        }
+        let make_arguments = uses_arguments && !declared("arguments");
+        if make_arguments {
+            decls.push(("arguments".into(), BindKind::Var));
+        }
+        decls.extend(param_names.iter().map(|n| (n.clone(), BindKind::Param)));
+        decls.extend(vars.iter().map(|n| (n.clone(), BindKind::Var)));
+        decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+        decls.extend(lex.iter().cloned());
+        self.enter_scope(&decls, false);
+
+        if let Some(n) = &self_name {
+            self.emit(Op::Callee);
+            self.emit_store_name(n, true)?;
+            self.emit(Op::Pop);
+        }
+        if make_arguments {
+            self.emit(Op::CreateArguments);
+            self.emit_store_name("arguments", true)?;
+            self.emit(Op::Pop);
+        }
+        let mut length = 0u32;
+        let mut counting = true;
+        for (i, p) in func.params.iter().enumerate() {
+            if p.rest {
+                counting = false;
+                self.emit(Op::RestArgs(i as u32));
+            } else {
+                if p.default.is_some() {
+                    counting = false;
+                }
+                if counting {
+                    length += 1;
+                }
+                self.emit(Op::LoadArg(i as u32));
+                let hint = match &p.pattern {
+                    Pattern::Ident(n, _) => n.clone(),
+                    _ => String::new(),
+                };
+                self.emit_default(&p.default, &hint)?;
+            }
+            self.destructure(&p.pattern, true)?;
+        }
+        self.hoist_functions(&funcs)?;
+        match &func.body {
+            FunctionBody::Block(b) => {
+                for s in b {
+                    self.stmt(s)?;
+                }
+                self.emit(Op::Undefined);
+            }
+            FunctionBody::Expr(e) => self.expr(e)?,
+        }
+        self.emit(Op::Return);
+        let is_ctor = !func.is_arrow;
+        Ok(self.finish_fn(name, length, func.is_arrow, is_ctor))
+    }
+
+    fn method(&mut self, func: &Function, name: &str) -> CResult<()> {
+        let code = self.function(func, name)?;
+        // Methods, getters and setters are not constructors.
+        let code = Rc::new(FunctionCode {
+            name: code.name.clone(),
+            code: code.code.clone(),
+            consts: code.consts.clone(),
+            functions: code.functions.clone(),
+            length: code.length,
+            nlocals: code.nlocals,
+            strict: code.strict,
+            is_arrow: false,
+            is_constructor: false,
+            lines: code.lines.clone(),
+            global_ic: (0..code.consts.len()).map(|_| Cell::new(0)).collect(),
+        });
+        let parent = self.f();
+        parent.functions.push(code);
+        let i = parent.functions.len() as u32 - 1;
+        self.emit(Op::Closure(i));
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Statements
+
+    fn block(&mut self, stmts: &[Stmt]) -> CResult<()> {
+        let lex = lexical_decls(stmts, true);
+        let funcs = function_decls(stmts);
+        let scoped = !lex.is_empty();
+        if scoped {
+            self.enter_scope(&lex, false);
+            self.hoist_functions(&funcs)?;
+        }
+        for s in stmts {
+            self.stmt(s)?;
+        }
+        if scoped {
+            self.exit_scope();
+        }
+        Ok(())
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> CResult<()> {
+        if let Some(line) = stmt_line(s) {
+            self.f().line = line;
+        }
+        let line = self.line();
+        match s {
+            Stmt::Expr(e, _) => {
+                self.expr(e)?;
+                if let Some(c) = self.fr().completion {
+                    self.emit(Op::StoreLocal(c));
+                }
+                self.emit(Op::Pop);
+            }
+            Stmt::Directive(..) | Stmt::Empty(_) => {}
+            Stmt::Debugger(_) => {
+                self.emit(Op::Debugger);
+            }
+            Stmt::Block(stmts, _) => self.block(stmts)?,
+            Stmt::Var(d) => self.var_decl(d)?,
+            Stmt::Function(f) => {
+                // Hoisted at scope entry; in sloppy blocks also copied to the var (Annex B).
+                if !self.fr().strict && self.fr().scopes.len() > 1 && !self.fr().is_script_top()
+                    && let Some(n) = &f.name
+                {
+                    self.emit_annex_b_copy(n)?;
+                }
+            }
+            Stmt::Class(_) => return unsupported("classes", line),
+            Stmt::Return(arg, _) => {
+                match arg {
+                    Some(e) => self.expr(e)?,
+                    None => {
+                        self.emit(Op::Undefined);
+                    }
+                }
+                if self.fr().controls.iter().any(|c| matches!(c.kind, ControlKind::Try | ControlKind::Finally(_))) {
+                    let tmp = self.new_local();
+                    self.emit(Op::StoreLocal(tmp));
+                    self.emit(Op::Pop);
+                    self.emit_cleanup(None)?;
+                    self.emit(Op::LoadLocal(tmp));
+                }
+                self.emit(Op::Return);
+            }
+            Stmt::If { test, cons, alt, .. } => {
+                self.expr(test)?;
+                let jf = self.emit(Op::JumpIfFalse(0));
+                self.sub_stmt(cons)?;
+                if let Some(alt) = alt {
+                    let j = self.emit(Op::Jump(0));
+                    self.patch_here(jf);
+                    self.sub_stmt(alt)?;
+                    self.patch_here(j);
+                } else {
+                    self.patch_here(jf);
+                }
+            }
+            Stmt::Labeled { label, body, .. } => {
+                self.f().pending_labels.push(label.clone());
+                let is_loop = matches!(**body, Stmt::For { .. } | Stmt::ForIn { .. } | Stmt::ForOf { .. } | Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::Labeled { .. });
+                if is_loop {
+                    self.stmt(body)?;
+                } else {
+                    let labels = std::mem::take(&mut self.f().pending_labels);
+                    self.push_control(ControlKind::Label, labels, 0);
+                    self.sub_stmt(body)?;
+                    self.pop_control(None);
+                }
+            }
+            Stmt::Break(label, _) => self.jump_out(label.as_deref(), false)?,
+            Stmt::Continue(label, _) => self.jump_out(label.as_deref(), true)?,
+            Stmt::Throw(e, _) => {
+                self.expr(e)?;
+                self.emit(Op::Throw);
+            }
+            Stmt::Try { block, handler, finalizer, .. } => self.try_stmt(block, handler.as_ref(), finalizer.as_deref())?,
+            Stmt::While { test, body, .. } => {
+                let top = self.here();
+                self.expr(test)?;
+                let jf = self.emit(Op::JumpIfFalse(0));
+                self.loop_control(0);
+                self.sub_stmt(body)?;
+                self.emit(Op::Jump(top as u32));
+                self.patch_here(jf);
+                self.pop_control(Some(top));
+            }
+            Stmt::DoWhile { body, test, .. } => {
+                let top = self.here();
+                self.loop_control(0);
+                self.sub_stmt(body)?;
+                let cont = self.here();
+                self.expr(test)?;
+                self.emit(Op::JumpIfTrue(top as u32));
+                self.pop_control(Some(cont));
+            }
+            Stmt::For { init, test, update, body, .. } => self.for_stmt(init.as_ref(), test.as_deref(), update.as_deref(), body)?,
+            Stmt::ForIn { left, right, body, .. } => self.for_in_of(left, right, body, false)?,
+            Stmt::ForOf { left, right, body, is_await, .. } => {
+                if *is_await {
+                    return unsupported("for await", line);
+                }
+                self.for_in_of(left, right, body, true)?
+            }
+            Stmt::Switch { discriminant, cases, .. } => self.switch_stmt(discriminant, cases)?,
+            Stmt::With { .. } => return unsupported("'with'", line),
+            Stmt::Import(_) | Stmt::Export(_) => return unsupported("modules", line),
+        }
+        Ok(())
+    }
+
+    /// A statement in a position that is not a statement list (if/loop bodies).
+    fn sub_stmt(&mut self, s: &Stmt) -> CResult<()> {
+        if let Stmt::Function(f) = s {
+            // Annex B `if (x) function f(){}`: as if wrapped in a block.
+            self.block(std::slice::from_ref(s))?;
+            let _ = f;
+            return Ok(());
+        }
+        self.stmt(s)
+    }
+
+    fn var_decl(&mut self, d: &VarDecl) -> CResult<()> {
+        let init_kind = d.kind != VarKind::Var;
+        for decl in &d.decls {
+            match &decl.init {
+                Some(init) => {
+                    let hint = match &decl.target {
+                        Pattern::Ident(n, _) => n.clone(),
+                        _ => String::new(),
+                    };
+                    self.expr_named(init, &hint)?;
+                    self.destructure(&decl.target, init_kind)?;
+                }
+                None if d.kind == VarKind::Var => {}
+                None => {
+                    self.emit(Op::Undefined);
+                    self.destructure(&decl.target, true)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn push_control(&mut self, kind: ControlKind, labels: Vec<String>, stack_items: u32) {
+        let scope_len = self.fr().scopes.len();
+        self.f().controls.push(Control { kind, labels, breaks: Vec::new(), continues: Vec::new(), scope_len, stack_items });
+    }
+
+    fn loop_control(&mut self, stack_items: u32) {
+        let labels = std::mem::take(&mut self.f().pending_labels);
+        self.push_control(ControlKind::Loop, labels, stack_items);
+    }
+
+    /// Pops the innermost control; breaks go to the current position, continues to `cont`.
+    fn pop_control(&mut self, cont: Option<usize>) {
+        let c = self.f().controls.pop().expect("control");
+        for b in c.breaks {
+            self.patch_here(b);
+        }
+        if let Some(cont) = cont {
+            for j in c.continues {
+                self.patch(j, cont);
+            }
+        }
+    }
+
+    /// Emits the cleanup for leaving every control above `target` (all of them if None):
+    /// closing contexts, popping kept stack values, leaving `try`s and running `finally`s.
+    fn emit_cleanup(&mut self, target: Option<usize>) -> CResult<()> {
+        let controls = self.fr().controls.clone();
+        let first = target.map(|t| t + 1).unwrap_or(0);
+        let mut cur_scopes = self.fr().scopes.len();
+        for i in (first..controls.len()).rev() {
+            let c = &controls[i];
+            self.pop_scopes(cur_scopes, c.scope_len);
+            cur_scopes = cur_scopes.min(c.scope_len);
+            for _ in 0..c.stack_items {
+                self.emit(Op::Pop);
+            }
+            match &c.kind {
+                ControlKind::Try => {
+                    self.emit(Op::ExitTry);
+                }
+                ControlKind::Finally(body) => self.inline_finally(body, i, c.scope_len)?,
+                _ => {}
+            }
+        }
+        if let Some(t) = target {
+            self.pop_scopes(cur_scopes, controls[t].scope_len);
+        }
+        Ok(())
+    }
+
+    fn pop_scopes(&mut self, from: usize, to: usize) {
+        for i in (to..from).rev() {
+            if self.fr().scopes.get(i).is_some_and(|s| s.has_ctx) {
+                self.emit(Op::PopContext);
+            }
+        }
+    }
+
+    fn inline_finally(&mut self, body: &[Stmt], control_index: usize, scope_len: usize) -> CResult<()> {
+        let saved_scopes = self.fr().scopes.clone();
+        let saved_controls = self.fr().controls.clone();
+        self.f().scopes.truncate(scope_len);
+        self.f().controls.truncate(control_index);
+        let r = self.block(body);
+        let inner = std::mem::take(&mut self.f().controls);
+        let f = self.f();
+        f.scopes = saved_scopes;
+        f.controls = saved_controls;
+        for (i, c) in inner.into_iter().enumerate() {
+            f.controls[i] = c;
+        }
+        r
+    }
+
+    fn jump_out(&mut self, label: Option<&str>, is_continue: bool) -> CResult<()> {
+        let line = self.line();
+        let controls = &self.fr().controls;
+        let target = controls.iter().rposition(|c| match label {
+            Some(l) => c.labels.iter().any(|x| x == l) && (!is_continue || matches!(c.kind, ControlKind::Loop)),
+            None => matches!(c.kind, ControlKind::Loop) || (!is_continue && matches!(c.kind, ControlKind::Switch)),
+        });
+        let Some(target) = target else {
+            return Err(CompileError { message: "jump target not found".into(), line });
+        };
+        self.emit_cleanup(Some(target))?;
+        let j = self.emit(Op::Jump(0));
+        let c = &mut self.f().controls[target];
+        if is_continue {
+            c.continues.push(j);
+        } else {
+            c.breaks.push(j);
+        }
+        Ok(())
+    }
+
+    fn for_stmt(&mut self, init: Option<&ForInit>, test: Option<&Expr>, update: Option<&Expr>, body: &Stmt) -> CResult<()> {
+        let lexical = match init {
+            Some(ForInit::Var(d)) if d.kind != VarKind::Var => {
+                let kind = if d.kind == VarKind::Let { BindKind::Let } else { BindKind::Const };
+                let mut names = Vec::new();
+                for decl in &d.decls {
+                    collect_names(&decl.target, &mut names);
+                }
+                let decls: Vec<_> = names.into_iter().map(|n| (n, kind)).collect();
+                self.enter_scope(&decls, false);
+                true
+            }
+            _ => false,
+        };
+        match init {
+            Some(ForInit::Var(d)) => self.var_decl(d)?,
+            Some(ForInit::Expr(e)) => {
+                self.expr(e)?;
+                self.emit(Op::Pop);
+            }
+            None => {}
+        }
+        let per_iteration = lexical && self.fr().scopes.last().is_some_and(|s| s.has_ctx);
+        let top = self.here();
+        let jf = match test {
+            Some(t) => {
+                self.expr(t)?;
+                Some(self.emit(Op::JumpIfFalse(0)))
+            }
+            None => None,
+        };
+        self.loop_control(0);
+        self.sub_stmt(body)?;
+        let cont = self.here();
+        if per_iteration {
+            self.emit(Op::CloneContext);
+        }
+        if let Some(u) = update {
+            self.expr(u)?;
+            self.emit(Op::Pop);
+        }
+        self.emit(Op::Jump(top as u32));
+        if let Some(jf) = jf {
+            self.patch_here(jf);
+        }
+        self.pop_control(Some(cont));
+        if lexical {
+            self.exit_scope();
+        }
+        Ok(())
+    }
+
+    fn for_in_of(&mut self, left: &ForHead, right: &Expr, body: &Stmt, is_of: bool) -> CResult<()> {
+        self.expr(right)?;
+        self.emit(if is_of { Op::GetIterator } else { Op::ForInPrepare });
+        let top = self.here();
+        let next = self.emit(Op::IterNext(0));
+        self.loop_control(1);
+        let lexical = match left {
+            ForHead::Var(VarKind::Var, p) => {
+                self.destructure(p, false)?;
+                false
+            }
+            ForHead::Var(kind, p) => {
+                let k = if *kind == VarKind::Let { BindKind::Let } else { BindKind::Const };
+                let mut names = Vec::new();
+                collect_names(p, &mut names);
+                let decls: Vec<_> = names.into_iter().map(|n| (n, k)).collect();
+                self.enter_scope(&decls, false);
+                self.destructure(p, true)?;
+                true
+            }
+            ForHead::Pattern(p) => {
+                self.destructure(p, false)?;
+                false
+            }
+        };
+        self.sub_stmt(body)?;
+        if lexical {
+            self.exit_scope();
+        }
+        let cont = self.here();
+        self.emit(Op::Jump(top as u32));
+        self.patch_here(next);
+        self.pop_control(Some(cont));
+        self.emit(Op::Pop);
+        Ok(())
+    }
+
+    fn switch_stmt(&mut self, disc: &Expr, cases: &[SwitchCase]) -> CResult<()> {
+        self.expr(disc)?;
+        let all: Vec<Stmt> = cases.iter().flat_map(|c| c.body.iter().cloned()).collect();
+        let lex = lexical_decls(&all, true);
+        let funcs = function_decls(&all);
+        let labels = std::mem::take(&mut self.f().pending_labels);
+        self.push_control(ControlKind::Switch, labels, 1);
+        let scoped = !lex.is_empty();
+        if scoped {
+            self.enter_scope(&lex, false);
+            if let Some(s) = self.f().scopes.last_mut() {
+                s.keep_tdz_checks = true;
+            }
+            self.hoist_functions(&funcs)?;
+        }
+        let mut case_jumps = Vec::new();
+        for c in cases {
+            if let Some(t) = &c.test {
+                self.emit(Op::Dup);
+                self.expr(t)?;
+                self.emit(Op::StrictEq);
+                case_jumps.push(Some(self.emit(Op::JumpIfTrue(0))));
+            } else {
+                case_jumps.push(None);
+            }
+        }
+        let to_default = self.emit(Op::Jump(0));
+        let mut default_target = None;
+        for (c, j) in cases.iter().zip(case_jumps) {
+            match j {
+                Some(j) => self.patch_here(j),
+                None => default_target = Some(self.here()),
+            }
+            for s in &c.body {
+                self.stmt(s)?;
+            }
+        }
+        // No match and no default: land here, before the scope is closed.
+        let bodies_end = self.here();
+        if scoped {
+            self.exit_scope();
+        }
+        self.patch(to_default, default_target.unwrap_or(bodies_end));
+        self.pop_control(None);
+        self.emit(Op::Pop);
+        Ok(())
+    }
+
+    fn try_stmt(&mut self, block: &[Stmt], handler: Option<&CatchClause>, finalizer: Option<&[Stmt]>) -> CResult<()> {
+        if let Some(fin) = finalizer {
+            self.push_control(ControlKind::Finally(fin.to_vec()), Vec::new(), 0);
+        }
+        let h1 = self.emit(Op::EnterTry(0));
+        self.push_control(ControlKind::Try, Vec::new(), 0);
+        self.block(block)?;
+        self.f().controls.pop();
+        self.emit(Op::ExitTry);
+        let to_after = self.emit(Op::Jump(0));
+        self.patch_here(h1);
+        let mut fin_exc_handler = None;
+        match handler {
+            Some(h) => {
+                let h2 = if finalizer.is_some() {
+                    let h2 = self.emit(Op::EnterTry(0));
+                    self.push_control(ControlKind::Try, Vec::new(), 0);
+                    Some(h2)
+                } else {
+                    None
+                };
+                match &h.param {
+                    Some(p) => {
+                        let mut names = Vec::new();
+                        collect_names(p, &mut names);
+                        let decls: Vec<_> = names.into_iter().map(|n| (n, BindKind::Catch)).collect();
+                        self.enter_scope(&decls, false);
+                        self.destructure(p, true)?;
+                        self.block(&h.body)?;
+                        self.exit_scope();
+                    }
+                    None => {
+                        self.emit(Op::Pop);
+                        self.block(&h.body)?;
+                    }
+                }
+                if let Some(h2) = h2 {
+                    self.f().controls.pop();
+                    self.emit(Op::ExitTry);
+                    fin_exc_handler = Some(h2);
+                }
+            }
+            None => {
+                // try/finally: the first handler is the exceptional finally path.
+                fin_exc_handler = Some(usize::MAX);
+            }
+        }
+        let after_catch_jump = if handler.is_none() { Some(self.emit(Op::Jump(0))) } else { None };
+        self.patch_here(to_after);
+        if let Some(j) = after_catch_jump {
+            // try/finally without catch: the code just emitted above was not reachable
+            // as a handler; route the handler to the exceptional path below instead.
+            let _ = j;
+        }
+        if let Some(fin) = finalizer {
+            self.f().controls.pop();
+            self.block(fin)?;
+            let to_end = self.emit(Op::Jump(0));
+            // Exceptional path: keep the exception, run finally, rethrow.
+            let exc_path = self.here();
+            match fin_exc_handler {
+                Some(usize::MAX) => self.patch(h1, exc_path),
+                Some(h2) => self.patch(h2, exc_path),
+                None => {}
+            }
+            if let Some(j) = after_catch_jump {
+                // Normal completion of the try block in try/finally reaches `to_after`;
+                // this jump is dead code but must not fall into the exception path.
+                self.patch(j, exc_path);
+            }
+            let tmp = self.new_local();
+            self.emit(Op::StoreLocal(tmp));
+            self.emit(Op::Pop);
+            self.block(fin)?;
+            self.emit(Op::LoadLocal(tmp));
+            self.emit(Op::Throw);
+            self.patch_here(to_end);
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Patterns
+
+    fn emit_default(&mut self, default: &Option<Box<Expr>>, hint: &str) -> CResult<()> {
+        if let Some(d) = default {
+            let j = self.emit(Op::JumpIfNotUndefinedKeep(0));
+            self.expr_named(d, hint)?;
+            self.patch_here(j);
+        }
+        Ok(())
+    }
+
+    /// Binds or assigns the value on top of the stack to `pat`, consuming it.
+    fn destructure(&mut self, pat: &Pattern, init: bool) -> CResult<()> {
+        let line = self.line();
+        match pat {
+            Pattern::Ident(name, _) => {
+                self.emit_store_name(name, init)?;
+                self.emit(Op::Pop);
+            }
+            Pattern::Expr(e) => match strip_paren(e) {
+                Expr::Member { object, prop, optional: false, .. } => match prop {
+                    MemberProp::Ident(n) => {
+                        self.expr(object)?;
+                        self.emit(Op::Swap);
+                        let c = self.str_const(n);
+                        self.emit(Op::SetProp(c));
+                        self.emit(Op::Pop);
+                    }
+                    MemberProp::Computed(k) => {
+                        self.expr(object)?;
+                        self.expr(k)?;
+                        self.emit(Op::Rot3);
+                        self.emit(Op::Rot3);
+                        self.emit(Op::SetElem);
+                        self.emit(Op::Pop);
+                    }
+                    MemberProp::Private(_) => return unsupported("private fields", line),
+                },
+                Expr::Ident(n, _) => {
+                    self.emit_store_name(n, init)?;
+                    self.emit(Op::Pop);
+                }
+                _ => return unsupported("this assignment target", line),
+            },
+            Pattern::Object { props, rest, .. } => {
+                self.emit(Op::RequireObjectCoercible);
+                let mut keys = Vec::new();
+                for p in props {
+                    self.emit(Op::Dup);
+                    match &p.key {
+                        PropKey::Computed(k) => {
+                            if rest.is_some() {
+                                return unsupported("computed keys with an object rest pattern", line);
+                            }
+                            self.expr(k)?;
+                            self.emit(Op::GetElem);
+                        }
+                        key => {
+                            let name = static_key(key).unwrap_or_default();
+                            keys.push(name.clone());
+                            let c = self.str_const(&name);
+                            self.emit(Op::GetProp(c));
+                        }
+                    }
+                    let hint = match &p.value {
+                        Pattern::Ident(n, _) => n.clone(),
+                        _ => String::new(),
+                    };
+                    self.emit_default(&p.default, &hint)?;
+                    self.destructure(&p.value, init)?;
+                }
+                match rest {
+                    Some(r) => {
+                        for k in &keys {
+                            let c = self.str_const(k);
+                            self.emit(Op::Const(c));
+                        }
+                        self.emit(Op::ObjectRest(keys.len() as u32));
+                        self.destructure(r, init)?;
+                    }
+                    None => {
+                        self.emit(Op::Pop);
+                    }
+                }
+            }
+            Pattern::Array { elems, rest, .. } => {
+                self.emit(Op::GetIterator);
+                for el in elems {
+                    self.emit(Op::IterStep);
+                    match el {
+                        None => {
+                            self.emit(Op::Pop);
+                        }
+                        Some(el) => {
+                            let hint = match &el.target {
+                                Pattern::Ident(n, _) => n.clone(),
+                                _ => String::new(),
+                            };
+                            self.emit_default(&el.default, &hint)?;
+                            self.destructure(&el.target, init)?;
+                        }
+                    }
+                }
+                if let Some(r) = rest {
+                    self.emit(Op::IterRest);
+                    self.destructure(r, init)?;
+                }
+                self.emit(Op::Pop);
+            }
+        }
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Expressions
+
+    /// Compiles `e`, naming it `name` if it is an anonymous function.
+    fn expr_named(&mut self, e: &Expr, name: &str) -> CResult<()> {
+        match e {
+            Expr::Function(f) if f.name.is_none() => self.emit_closure(f, name),
+            Expr::Arrow(f) => self.emit_closure(f, name),
+            _ => self.expr(e),
+        }
+    }
+
+    fn args(&mut self, args: &[ArrayElem]) -> CResult<Option<u32>> {
+        if args.iter().any(|a| matches!(a, ArrayElem::Spread(_))) {
+            self.emit(Op::NewArray);
+            for a in args {
+                match a {
+                    ArrayElem::Expr(e) => {
+                        self.expr(e)?;
+                        self.emit(Op::ArrayPush);
+                    }
+                    ArrayElem::Spread(e) => {
+                        self.expr(e)?;
+                        self.emit(Op::ArrayPushSpread);
+                    }
+                }
+            }
+            return Ok(None);
+        }
+        for a in args {
+            if let ArrayElem::Expr(e) = a {
+                self.expr(e)?;
+            }
+        }
+        Ok(Some(args.len() as u32))
+    }
+
+    /// Short-circuits the current optional chain when the top `k` stack items' top is nullish.
+    fn optional_check(&mut self, k: u32) {
+        let cont = self.emit(Op::JumpIfNotNullish(0));
+        for _ in 0..k {
+            self.emit(Op::Pop);
+        }
+        self.emit(Op::Undefined);
+        let j = self.emit(Op::Jump(0));
+        if let Some(list) = self.f().chain_jumps.last_mut() {
+            list.push(j);
+        }
+        self.patch_here(cont);
+    }
+
+    /// Pushes `[function, this]` for a call.
+    fn callee(&mut self, callee: &Expr) -> CResult<()> {
+        let line = self.line();
+        match callee {
+            Expr::Member { object, prop, optional, .. } => {
+                self.expr(object)?;
+                if *optional {
+                    self.optional_check(1);
+                }
+                self.emit(Op::Dup);
+                match prop {
+                    MemberProp::Ident(n) => {
+                        let c = self.str_const(n);
+                        self.emit(Op::GetProp(c));
+                    }
+                    MemberProp::Computed(k) => {
+                        self.expr(k)?;
+                        self.emit(Op::GetElem);
+                    }
+                    MemberProp::Private(_) => return unsupported("private fields", line),
+                }
+                self.emit(Op::Swap);
+            }
+            Expr::Super(_) => return unsupported("super", line),
+            Expr::Paren(inner, _) if matches!(**inner, Expr::Member { .. }) => self.callee(inner)?,
+            other => {
+                self.expr(other)?;
+                self.emit(Op::Undefined);
+            }
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, e: &Expr) -> CResult<()> {
+        let line = e.span().line;
+        if line > 0 {
+            self.f().line = line;
+        }
+        match e {
+            Expr::Ident(n, _) => self.emit_load_name(n)?,
+            Expr::This(_) => {
+                self.emit(Op::This);
+            }
+            Expr::Null(_) => {
+                self.emit(Op::Null);
+            }
+            Expr::Bool(b, _) => {
+                self.emit(if *b { Op::True } else { Op::False });
+            }
+            Expr::Number(n, _) => {
+                let c = self.num_const(*n);
+                self.emit(Op::Const(c));
+            }
+            Expr::Str(s, _) => {
+                let c = self.str_const(s);
+                self.emit(Op::Const(c));
+            }
+            Expr::BigInt(..) => return unsupported("BigInt", line),
+            Expr::RegExp { .. } => return unsupported("regular expressions", line),
+            Expr::Template { quasis, exprs, .. } => {
+                let mut n = 0;
+                for (i, q) in quasis.iter().enumerate() {
+                    let text = q.cooked.clone().unwrap_or_default();
+                    if !text.is_empty() || exprs.is_empty() {
+                        let c = self.str_const(&text);
+                        self.emit(Op::Const(c));
+                        n += 1;
+                    }
+                    if let Some(e) = exprs.get(i) {
+                        self.expr(e)?;
+                        n += 1;
+                    }
+                }
+                self.emit(Op::ConcatN(n));
+            }
+            Expr::TaggedTemplate { .. } => return unsupported("tagged templates", line),
+            Expr::Array(elems, _) => {
+                self.emit(Op::NewArray);
+                for el in elems {
+                    match el {
+                        None => {
+                            self.emit(Op::ArrayPushHole);
+                        }
+                        Some(ArrayElem::Expr(e)) => {
+                            self.expr(e)?;
+                            self.emit(Op::ArrayPush);
+                        }
+                        Some(ArrayElem::Spread(e)) => {
+                            self.expr(e)?;
+                            self.emit(Op::ArrayPushSpread);
+                        }
+                    }
+                }
+            }
+            Expr::Object(props, _) => self.object_literal(props)?,
+            Expr::Function(f) => {
+                let name = f.name.clone().unwrap_or_default();
+                self.emit_closure(f, &name)?;
+            }
+            Expr::Arrow(f) => self.emit_closure(f, "")?,
+            Expr::Class(_) => return unsupported("classes", line),
+            Expr::Unary { op, arg, .. } => self.unary(*op, arg)?,
+            Expr::Update { op, prefix, arg, .. } => self.update(*op, *prefix, arg)?,
+            Expr::Binary { op, left, right, .. } => {
+                self.expr(left)?;
+                self.expr(right)?;
+                self.emit(binary_op(*op));
+            }
+            Expr::PrivateIn { .. } => return unsupported("private fields", line),
+            Expr::Logical { op, left, right, .. } => {
+                self.expr(left)?;
+                let j = self.emit(logical_jump(*op));
+                self.expr(right)?;
+                self.patch_here(j);
+            }
+            Expr::Assign { op, target, value, .. } => self.assign(*op, target, value)?,
+            Expr::Conditional { test, cons, alt, .. } => {
+                self.expr(test)?;
+                let jf = self.emit(Op::JumpIfFalse(0));
+                self.expr(cons)?;
+                let j = self.emit(Op::Jump(0));
+                self.patch_here(jf);
+                self.expr(alt)?;
+                self.patch_here(j);
+            }
+            Expr::Member { object, prop, optional, .. } => {
+                if matches!(**object, Expr::Super(_)) {
+                    return unsupported("super", line);
+                }
+                self.expr(object)?;
+                if *optional {
+                    self.optional_check(1);
+                }
+                match prop {
+                    MemberProp::Ident(n) => {
+                        let c = self.str_const(n);
+                        self.emit(Op::GetProp(c));
+                    }
+                    MemberProp::Computed(k) => {
+                        self.expr(k)?;
+                        self.emit(Op::GetElem);
+                    }
+                    MemberProp::Private(_) => return unsupported("private fields", line),
+                }
+            }
+            Expr::Call { callee, args, optional, .. } => {
+                self.callee(callee)?;
+                if *optional {
+                    // Stack is [f, this]; test f, which is under `this`.
+                    self.emit(Op::Swap);
+                    self.optional_check(2);
+                    self.emit(Op::Swap);
+                }
+                match self.args(args)? {
+                    Some(n) => self.emit(Op::Call(n)),
+                    None => self.emit(Op::CallSpread),
+                };
+            }
+            Expr::OptionalChain(inner, _) => {
+                self.f().chain_jumps.push(Vec::new());
+                self.expr(inner)?;
+                let jumps = self.f().chain_jumps.pop().unwrap_or_default();
+                for j in jumps {
+                    self.patch_here(j);
+                }
+            }
+            Expr::New { callee, args, .. } => {
+                self.expr(callee)?;
+                match self.args(args)? {
+                    Some(n) => self.emit(Op::New(n)),
+                    None => self.emit(Op::NewSpread),
+                };
+            }
+            Expr::Sequence(list, _) => {
+                for (i, e) in list.iter().enumerate() {
+                    self.expr(e)?;
+                    if i + 1 < list.len() {
+                        self.emit(Op::Pop);
+                    }
+                }
+            }
+            Expr::Yield { .. } => return unsupported("generators", line),
+            Expr::Await(..) => return unsupported("await", line),
+            Expr::Super(_) => return unsupported("super", line),
+            Expr::NewTarget(_) => return unsupported("new.target", line),
+            Expr::ImportMeta(_) | Expr::ImportCall { .. } => return unsupported("modules", line),
+            Expr::Paren(inner, _) => self.expr(inner)?,
+        }
+        Ok(())
+    }
+
+    fn object_literal(&mut self, props: &[ObjectProp]) -> CResult<()> {
+        let line = self.line();
+        self.emit(Op::NewObject);
+        for p in props {
+            match p {
+                ObjectProp::KeyValue(PropKey::Computed(k), v) => {
+                    self.expr(k)?;
+                    self.expr(v)?;
+                    self.emit(Op::DefineComputed);
+                }
+                ObjectProp::KeyValue(key, v) => {
+                    let name = static_key(key).unwrap_or_default();
+                    self.expr_named(v, &name)?;
+                    let c = self.str_const(&name);
+                    self.emit(Op::DefineField(c));
+                }
+                ObjectProp::Shorthand(name, None, _) => {
+                    self.emit_load_name(name)?;
+                    let c = self.str_const(name);
+                    self.emit(Op::DefineField(c));
+                }
+                ObjectProp::Shorthand(_, Some(_), _) => return unsupported("this shorthand initializer", line),
+                ObjectProp::Method { key, func, kind } => {
+                    if let PropKey::Computed(k) = key {
+                        self.expr(k)?;
+                        self.method(func, "")?;
+                        self.emit(match kind {
+                            MethodKind::Get => Op::DefineGetterComputed,
+                            MethodKind::Set => Op::DefineSetterComputed,
+                            _ => Op::DefineComputed,
+                        });
+                    } else {
+                        let name = static_key(key).unwrap_or_default();
+                        self.method(func, &name)?;
+                        let c = self.str_const(&name);
+                        self.emit(match kind {
+                            MethodKind::Get => Op::DefineGetter(c),
+                            MethodKind::Set => Op::DefineSetter(c),
+                            _ => Op::DefineField(c),
+                        });
+                    }
+                }
+                ObjectProp::Spread(e) => {
+                    self.expr(e)?;
+                    self.emit(Op::CopyDataProps);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn unary(&mut self, op: UnaryOp, arg: &Expr) -> CResult<()> {
+        let line = self.line();
+        match op {
+            UnaryOp::TypeOf => {
+                if let Expr::Ident(n, _) = strip_paren(arg)
+                    && matches!(self.resolve(n)?, Resolved::Global(_))
+                {
+                    let c = self.str_const(n);
+                    self.emit(Op::TypeofGlobal(c));
+                } else {
+                    self.expr(arg)?;
+                    self.emit(Op::TypeOf);
+                }
+            }
+            UnaryOp::Void => {
+                self.expr(arg)?;
+                self.emit(Op::Pop);
+                self.emit(Op::Undefined);
+            }
+            UnaryOp::Delete => match strip_paren(arg) {
+                Expr::Member { object, prop, .. } => {
+                    self.expr(object)?;
+                    match prop {
+                        MemberProp::Ident(n) => {
+                            let c = self.str_const(n);
+                            self.emit(Op::DeleteProp(c));
+                        }
+                        MemberProp::Computed(k) => {
+                            self.expr(k)?;
+                            self.emit(Op::DeleteElem);
+                        }
+                        MemberProp::Private(_) => return unsupported("private fields", line),
+                    }
+                }
+                Expr::Ident(n, _) => {
+                    if matches!(self.resolve(n)?, Resolved::Global(None)) {
+                        let c = self.str_const(n);
+                        self.emit(Op::DeleteGlobal(c));
+                    } else {
+                        self.emit(Op::False);
+                    }
+                }
+                other => {
+                    self.expr(other)?;
+                    self.emit(Op::Pop);
+                    self.emit(Op::True);
+                }
+            },
+            _ => {
+                self.expr(arg)?;
+                self.emit(match op {
+                    UnaryOp::Minus => Op::Neg,
+                    UnaryOp::Plus => Op::Plus,
+                    UnaryOp::Not => Op::Not,
+                    _ => Op::BitNot,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, op: UpdateOp, prefix: bool, arg: &Expr) -> CResult<()> {
+        let line = self.line();
+        let step = if op == UpdateOp::Inc { Op::Inc } else { Op::Dec };
+        match strip_paren(arg) {
+            Expr::Ident(n, _) if self.plain_local(n)?.is_some() => {
+                let slot = self.plain_local(n)?.expect("checked");
+                self.emit(Op::UpdateLocal { slot, inc: op == UpdateOp::Inc, prefix });
+            }
+            Expr::Ident(n, _) => {
+                self.emit_load_name(n)?;
+                self.emit(Op::ToNumeric);
+                if !prefix {
+                    self.emit(Op::Dup);
+                }
+                self.emit(step);
+                self.emit_store_name(n, false)?;
+                if !prefix {
+                    self.emit(Op::Pop);
+                }
+            }
+            Expr::Member { object, prop: MemberProp::Ident(n), .. } => {
+                let c = self.str_const(n);
+                self.expr(object)?;
+                self.emit(Op::Dup);
+                self.emit(Op::GetProp(c));
+                self.emit(Op::ToNumeric);
+                if prefix {
+                    self.emit(step);
+                    self.emit(Op::SetProp(c));
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(Op::Rot3);
+                    self.emit(step);
+                    self.emit(Op::SetProp(c));
+                    self.emit(Op::Pop);
+                }
+            }
+            Expr::Member { object, prop: MemberProp::Computed(k), .. } => {
+                self.expr(object)?;
+                self.expr(k)?;
+                self.emit(Op::Dup2);
+                self.emit(Op::GetElem);
+                self.emit(Op::ToNumeric);
+                if prefix {
+                    self.emit(step);
+                    self.emit(Op::SetElem);
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(Op::Rot4);
+                    self.emit(step);
+                    self.emit(Op::SetElem);
+                    self.emit(Op::Pop);
+                }
+            }
+            _ => return unsupported("this update target", line),
+        }
+        Ok(())
+    }
+
+    fn assign(&mut self, op: AssignOp, target: &Pattern, value: &Expr) -> CResult<()> {
+        let line = self.line();
+        // Simple targets.
+        let simple: Option<&Expr> = match target {
+            Pattern::Expr(e) => Some(strip_paren(e)),
+            _ => None,
+        };
+        let ident = match target {
+            Pattern::Ident(n, _) => Some(n.as_str()),
+            Pattern::Expr(e) => match strip_paren(e) {
+                Expr::Ident(n, _) => Some(n.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(name) = ident {
+            match op {
+                AssignOp::Assign => {
+                    self.expr_named(value, name)?;
+                    self.emit_store_name(name, false)?;
+                }
+                AssignOp::Binary(b) => {
+                    self.emit_load_name(name)?;
+                    self.expr(value)?;
+                    self.emit(binary_op(b));
+                    self.emit_store_name(name, false)?;
+                }
+                AssignOp::Logical(l) => {
+                    self.emit_load_name(name)?;
+                    let j = self.emit(logical_jump(l));
+                    self.expr_named(value, name)?;
+                    self.emit_store_name(name, false)?;
+                    self.patch_here(j);
+                }
+            }
+            return Ok(());
+        }
+        if let Some(Expr::Member { object, prop, optional: false, .. }) = simple {
+            match prop {
+                MemberProp::Ident(n) => {
+                    let c = self.str_const(n);
+                    self.expr(object)?;
+                    match op {
+                        AssignOp::Assign => {
+                            self.expr(value)?;
+                            self.emit(Op::SetProp(c));
+                        }
+                        AssignOp::Binary(b) => {
+                            self.emit(Op::Dup);
+                            self.emit(Op::GetProp(c));
+                            self.expr(value)?;
+                            self.emit(binary_op(b));
+                            self.emit(Op::SetProp(c));
+                        }
+                        AssignOp::Logical(l) => {
+                            self.emit(Op::Dup);
+                            self.emit(Op::GetProp(c));
+                            let short = self.emit(logical_jump(l));
+                            self.expr(value)?;
+                            self.emit(Op::SetProp(c));
+                            let end = self.emit(Op::Jump(0));
+                            self.patch_here(short);
+                            self.emit(Op::Swap);
+                            self.emit(Op::Pop);
+                            self.patch_here(end);
+                        }
+                    }
+                }
+                MemberProp::Computed(k) => {
+                    self.expr(object)?;
+                    self.expr(k)?;
+                    match op {
+                        AssignOp::Assign => {
+                            self.expr(value)?;
+                            self.emit(Op::SetElem);
+                        }
+                        AssignOp::Binary(b) => {
+                            self.emit(Op::Dup2);
+                            self.emit(Op::GetElem);
+                            self.expr(value)?;
+                            self.emit(binary_op(b));
+                            self.emit(Op::SetElem);
+                        }
+                        AssignOp::Logical(l) => {
+                            self.emit(Op::Dup2);
+                            self.emit(Op::GetElem);
+                            let short = self.emit(logical_jump(l));
+                            self.expr(value)?;
+                            self.emit(Op::SetElem);
+                            let end = self.emit(Op::Jump(0));
+                            self.patch_here(short);
+                            // [obj key v] -> [v]
+                            self.emit(Op::Rot3);
+                            self.emit(Op::Pop);
+                            self.emit(Op::Pop);
+                            self.patch_here(end);
+                        }
+                    }
+                }
+                MemberProp::Private(_) => return unsupported("private fields", line),
+            }
+            return Ok(());
+        }
+        if op != AssignOp::Assign {
+            return unsupported("this compound assignment target", line);
+        }
+        // Destructuring assignment: the expression's value is the right-hand side.
+        self.expr(value)?;
+        self.emit(Op::Dup);
+        self.destructure(target, false)?;
+        Ok(())
+    }
+}
+
+impl FnState {
+    /// True while compiling directly in the script's top-level scope.
+    fn is_script_top(&self) -> bool {
+        self.is_script && self.scopes.len() == 1
+    }
+}
+
+fn binary_op(op: BinaryOp) -> Op {
+    use BinaryOp::*;
+    match op {
+        Add => Op::Add,
+        Sub => Op::Sub,
+        Mul => Op::Mul,
+        Div => Op::Div,
+        Mod => Op::Mod,
+        Exp => Op::Exp,
+        Shl => Op::Shl,
+        Shr => Op::Shr,
+        UShr => Op::UShr,
+        BitAnd => Op::BitAnd,
+        BitOr => Op::BitOr,
+        BitXor => Op::BitXor,
+        Eq => Op::Eq,
+        NotEq => Op::NotEq,
+        StrictEq => Op::StrictEq,
+        StrictNotEq => Op::StrictNotEq,
+        Lt => Op::Lt,
+        LtEq => Op::LtEq,
+        Gt => Op::Gt,
+        GtEq => Op::GtEq,
+        In => Op::In,
+        InstanceOf => Op::InstanceOf,
+    }
+}
+
+fn logical_jump(op: LogicalOp) -> Op {
+    match op {
+        LogicalOp::And => Op::JumpIfFalseKeep(0),
+        LogicalOp::Or => Op::JumpIfTrueKeep(0),
+        LogicalOp::Nullish => Op::JumpIfNotNullishKeep(0),
+    }
+}
+
+fn strip_paren(e: &Expr) -> &Expr {
+    match e {
+        Expr::Paren(i, _) => strip_paren(i),
+        other => other,
+    }
+}
+
+fn static_key(k: &PropKey) -> Option<String> {
+    match k {
+        PropKey::Ident(s) | PropKey::Str(s) => Some(s.clone()),
+        PropKey::Number(n) => Some(number_to_string(*n)),
+        PropKey::BigInt(b) => Some(b.clone()),
+        PropKey::Computed(_) | PropKey::Private(_) => None,
+    }
+}
+
+fn stmt_line(s: &Stmt) -> Option<u32> {
+    let span = match s {
+        Stmt::Expr(_, sp) | Stmt::Block(_, sp) | Stmt::Return(_, sp) | Stmt::Throw(_, sp) | Stmt::Break(_, sp) | Stmt::Continue(_, sp) => *sp,
+        Stmt::Var(d) => d.span,
+        Stmt::If { span, .. } | Stmt::While { span, .. } | Stmt::DoWhile { span, .. } | Stmt::For { span, .. } | Stmt::ForIn { span, .. } | Stmt::ForOf { span, .. } | Stmt::Try { span, .. } | Stmt::Switch { span, .. } | Stmt::Labeled { span, .. } => *span,
+        Stmt::Function(f) => f.span,
+        _ => return None,
+    };
+    (span.line > 0).then_some(span.line)
+}
+
+// ---------------------------------------------------------------------------
+// Declaration collection
+
+fn collect_names(p: &Pattern, out: &mut Vec<String>) {
+    match p {
+        Pattern::Ident(n, _) => out.push(n.clone()),
+        Pattern::Object { props, rest, .. } => {
+            for prop in props {
+                collect_names(&prop.value, out);
+            }
+            if let Some(r) = rest {
+                collect_names(r, out);
+            }
+        }
+        Pattern::Array { elems, rest, .. } => {
+            for el in elems.iter().flatten() {
+                collect_names(&el.target, out);
+            }
+            if let Some(r) = rest {
+                collect_names(r, out);
+            }
+        }
+        Pattern::Expr(_) => {}
+    }
+}
+
+/// Names declared with `var` anywhere in `stmts` (not inside nested functions), plus,
+/// in sloppy code, functions declared in blocks (Annex B).
+fn var_declared_names(stmts: &[Stmt], annex_b: bool, out: &mut Vec<String>) {
+    for s in stmts {
+        var_names_in(s, annex_b, out, true);
+    }
+}
+
+fn var_names_in(s: &Stmt, annex_b: bool, out: &mut Vec<String>, top: bool) {
+    match s {
+        Stmt::Var(d) if d.kind == VarKind::Var => {
+            for decl in &d.decls {
+                collect_names(&decl.target, out);
+            }
+        }
+        Stmt::Function(f) if !top && annex_b => {
+            if let Some(n) = &f.name {
+                out.push(n.clone());
+            }
+        }
+        Stmt::Block(b, _) => b.iter().for_each(|s| var_names_in(s, annex_b, out, false)),
+        Stmt::If { cons, alt, .. } => {
+            var_names_in(cons, annex_b, out, false);
+            if let Some(a) = alt {
+                var_names_in(a, annex_b, out, false);
+            }
+        }
+        Stmt::Labeled { body, .. } => var_names_in(body, annex_b, out, top),
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::With { body, .. } => var_names_in(body, annex_b, out, false),
+        Stmt::For { init, body, .. } => {
+            if let Some(ForInit::Var(d)) = init
+                && d.kind == VarKind::Var
+            {
+                for decl in &d.decls {
+                    collect_names(&decl.target, out);
+                }
+            }
+            var_names_in(body, annex_b, out, false);
+        }
+        Stmt::ForIn { left, body, .. } | Stmt::ForOf { left, body, .. } => {
+            if let ForHead::Var(VarKind::Var, p) = left {
+                collect_names(p, out);
+            }
+            var_names_in(body, annex_b, out, false);
+        }
+        Stmt::Try { block, handler, finalizer, .. } => {
+            block.iter().for_each(|s| var_names_in(s, annex_b, out, false));
+            if let Some(h) = handler {
+                h.body.iter().for_each(|s| var_names_in(s, annex_b, out, false));
+            }
+            if let Some(f) = finalizer {
+                f.iter().for_each(|s| var_names_in(s, annex_b, out, false));
+            }
+        }
+        Stmt::Switch { cases, .. } => {
+            for c in cases {
+                c.body.iter().for_each(|s| var_names_in(s, annex_b, out, false));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Function declarations directly in a statement list (hoisted to its scope).
+fn function_decls(stmts: &[Stmt]) -> Vec<&Function> {
+    stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Function(f) => Some(&**f),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `let`/`const`/`class` (and, for blocks, function) declarations of a statement list.
+fn lexical_decls(stmts: &[Stmt], include_functions: bool) -> Vec<(String, BindKind)> {
+    let mut out = Vec::new();
+    for s in stmts {
+        match s {
+            Stmt::Var(d) if d.kind != VarKind::Var => {
+                let k = if d.kind == VarKind::Let { BindKind::Let } else { BindKind::Const };
+                let mut names = Vec::new();
+                for decl in &d.decls {
+                    collect_names(&decl.target, &mut names);
+                }
+                out.extend(names.into_iter().map(|n| (n, k)));
+            }
+            Stmt::Class(c) => {
+                if let Some(n) = &c.name {
+                    out.push((n.clone(), BindKind::Class));
+                }
+            }
+            Stmt::Function(f) if include_functions => {
+                if let Some(n) = &f.name {
+                    out.push((n.clone(), BindKind::Function));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Reference collection: which names do nested functions mention?
+
+#[derive(Default)]
+struct Refs {
+    depth: u32,
+    nested: HashSet<String>,
+    all: HashSet<String>,
+}
+
+impl Refs {
+    fn name(&mut self, n: &str) {
+        if self.depth > 0 {
+            self.nested.insert(n.to_string());
+        }
+        self.all.insert(n.to_string());
+    }
+
+    fn func(&mut self, f: &Function) {
+        self.depth += 1;
+        if let Some(n) = &f.name {
+            self.name(n);
+        }
+        for p in &f.params {
+            self.pattern(&p.pattern);
+            if let Some(d) = &p.default {
+                self.expr(d);
+            }
+        }
+        match &f.body {
+            FunctionBody::Block(b) => self.stmts(b),
+            FunctionBody::Expr(e) => self.expr(e),
+        }
+        self.depth -= 1;
+    }
+
+    fn stmts(&mut self, list: &[Stmt]) {
+        for s in list {
+            self.stmt(s);
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Expr(e, _) | Stmt::Throw(e, _) => self.expr(e),
+            Stmt::Block(b, _) => self.stmts(b),
+            Stmt::Var(d) => self.var_decl(d),
+            Stmt::Function(f) => self.func(f),
+            Stmt::Class(c) => self.class(c),
+            Stmt::Return(e, _) => {
+                if let Some(e) = e {
+                    self.expr(e)
+                }
+            }
+            Stmt::If { test, cons, alt, .. } => {
+                self.expr(test);
+                self.stmt(cons);
+                if let Some(a) = alt {
+                    self.stmt(a);
+                }
+            }
+            Stmt::Labeled { body, .. } => self.stmt(body),
+            Stmt::With { object, body, .. } => {
+                self.expr(object);
+                self.stmt(body);
+            }
+            Stmt::Switch { discriminant, cases, .. } => {
+                self.expr(discriminant);
+                for c in cases {
+                    if let Some(t) = &c.test {
+                        self.expr(t);
+                    }
+                    self.stmts(&c.body);
+                }
+            }
+            Stmt::Try { block, handler, finalizer, .. } => {
+                self.stmts(block);
+                if let Some(h) = handler {
+                    if let Some(p) = &h.param {
+                        self.pattern(p);
+                    }
+                    self.stmts(&h.body);
+                }
+                if let Some(f) = finalizer {
+                    self.stmts(f);
+                }
+            }
+            Stmt::While { test, body, .. } | Stmt::DoWhile { body, test, .. } => {
+                self.expr(test);
+                self.stmt(body);
+            }
+            Stmt::For { init, test, update, body, .. } => {
+                match init {
+                    Some(ForInit::Var(d)) => self.var_decl(d),
+                    Some(ForInit::Expr(e)) => self.expr(e),
+                    None => {}
+                }
+                if let Some(t) = test {
+                    self.expr(t);
+                }
+                if let Some(u) = update {
+                    self.expr(u);
+                }
+                self.stmt(body);
+            }
+            Stmt::ForIn { left, right, body, .. } | Stmt::ForOf { left, right, body, .. } => {
+                match left {
+                    ForHead::Var(_, p) | ForHead::Pattern(p) => self.pattern(p),
+                }
+                self.expr(right);
+                self.stmt(body);
+            }
+            Stmt::Export(e) => match &**e {
+                ExportDecl::Decl(s, _) | ExportDecl::Default(s, _) => self.stmt(s),
+                _ => {}
+            },
+            Stmt::Directive(..) | Stmt::Empty(_) | Stmt::Debugger(_) | Stmt::Break(..) | Stmt::Continue(..) | Stmt::Import(_) => {}
+        }
+    }
+
+    fn var_decl(&mut self, d: &VarDecl) {
+        for decl in &d.decls {
+            self.pattern(&decl.target);
+            if let Some(i) = &decl.init {
+                self.expr(i);
+            }
+        }
+    }
+
+    fn class(&mut self, c: &Class) {
+        if let Some(n) = &c.name {
+            self.name(n);
+        }
+        if let Some(s) = &c.super_class {
+            self.expr(s);
+        }
+        self.depth += 1;
+        for m in &c.members {
+            match m {
+                ClassMember::Method { key, func, .. } => {
+                    self.key(key);
+                    self.func(func);
+                }
+                ClassMember::Field { key, value, .. } => {
+                    self.key(key);
+                    if let Some(v) = value {
+                        self.expr(v);
+                    }
+                }
+                ClassMember::StaticBlock(b, _) => self.stmts(b),
+            }
+        }
+        self.depth -= 1;
+    }
+
+    fn key(&mut self, k: &PropKey) {
+        if let PropKey::Computed(e) = k {
+            self.expr(e);
+        }
+    }
+
+    fn pattern(&mut self, p: &Pattern) {
+        match p {
+            Pattern::Ident(n, _) => self.name(n),
+            Pattern::Expr(e) => self.expr(e),
+            Pattern::Object { props, rest, .. } => {
+                for prop in props {
+                    self.key(&prop.key);
+                    self.pattern(&prop.value);
+                    if let Some(d) = &prop.default {
+                        self.expr(d);
+                    }
+                }
+                if let Some(r) = rest {
+                    self.pattern(r);
+                }
+            }
+            Pattern::Array { elems, rest, .. } => {
+                for el in elems.iter().flatten() {
+                    self.pattern(&el.target);
+                    if let Some(d) = &el.default {
+                        self.expr(d);
+                    }
+                }
+                if let Some(r) = rest {
+                    self.pattern(r);
+                }
+            }
+        }
+    }
+
+    fn elems(&mut self, list: &[ArrayElem]) {
+        for a in list {
+            match a {
+                ArrayElem::Expr(e) | ArrayElem::Spread(e) => self.expr(e),
+            }
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Ident(n, _) => self.name(n),
+            Expr::Template { exprs, .. } => exprs.iter().for_each(|e| self.expr(e)),
+            Expr::TaggedTemplate { tag, exprs, .. } => {
+                self.expr(tag);
+                exprs.iter().for_each(|e| self.expr(e));
+            }
+            Expr::Array(elems, _) => {
+                for el in elems.iter().flatten() {
+                    match el {
+                        ArrayElem::Expr(e) | ArrayElem::Spread(e) => self.expr(e),
+                    }
+                }
+            }
+            Expr::Object(props, _) => {
+                for p in props {
+                    match p {
+                        ObjectProp::KeyValue(k, v) => {
+                            self.key(k);
+                            self.expr(v);
+                        }
+                        ObjectProp::Shorthand(n, init, _) => {
+                            self.name(n);
+                            if let Some(i) = init {
+                                self.expr(i);
+                            }
+                        }
+                        ObjectProp::Method { key, func, .. } => {
+                            self.key(key);
+                            self.func(func);
+                        }
+                        ObjectProp::Spread(e) => self.expr(e),
+                    }
+                }
+            }
+            Expr::Function(f) | Expr::Arrow(f) => self.func(f),
+            Expr::Class(c) => self.class(c),
+            Expr::Unary { arg, .. } | Expr::Update { arg, .. } | Expr::Await(arg, _) | Expr::Paren(arg, _) | Expr::OptionalChain(arg, _) => self.expr(arg),
+            Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            Expr::PrivateIn { right, .. } => self.expr(right),
+            Expr::Assign { target, value, .. } => {
+                self.pattern(target);
+                self.expr(value);
+            }
+            Expr::Conditional { test, cons, alt, .. } => {
+                self.expr(test);
+                self.expr(cons);
+                self.expr(alt);
+            }
+            Expr::Member { object, prop, .. } => {
+                self.expr(object);
+                if let MemberProp::Computed(k) = prop {
+                    self.expr(k);
+                }
+            }
+            Expr::Call { callee, args, .. } | Expr::New { callee, args, .. } => {
+                self.expr(callee);
+                self.elems(args);
+            }
+            Expr::Sequence(list, _) => list.iter().for_each(|e| self.expr(e)),
+            Expr::Yield { arg, .. } => {
+                if let Some(a) = arg {
+                    self.expr(a);
+                }
+            }
+            Expr::ImportCall { source, options, .. } => {
+                self.expr(source);
+                if let Some(o) = options {
+                    self.expr(o);
+                }
+            }
+            Expr::This(_) | Expr::Super(_) | Expr::Null(_) | Expr::Bool(..) | Expr::Number(..) | Expr::BigInt(..) | Expr::Str(..) | Expr::RegExp { .. } | Expr::NewTarget(_) | Expr::ImportMeta(_) => {}
+        }
+    }
+}
