@@ -10,10 +10,13 @@ use nirvana_dom::{NodeId, NodeType};
 use priti12::{ObjRef, Value, Vm};
 
 use crate::dom::helpers::{
-    clone_node_subtree, collect_text_content, get_style_property, serialize_inner_html,
-    serialize_outer_html, set_inner_html, set_style_property, set_text_content,
+    clone_node_with_templates, collect_text_content, get_style_property,
+    serialize_inner_html_with_templates, serialize_outer_html, set_inner_html_with_templates,
+    set_style_property, set_text_content,
 };
-use crate::dom::selector::{collect_descendants, selector_matches_node};
+use crate::dom::selector::{
+    collect_matching_descendants, find_descendant, visit_descendants, CompiledSelector,
+};
 use crate::dom::{parse_listener_options, DomHandle, ScrollIntent};
 use crate::events::EventTargetId;
 use crate::host::{
@@ -30,6 +33,10 @@ pub struct NodeNatives {
     null_value: (ObjRef, ObjRef),
     style: Vec<(&'static str, ObjRef)>,
     class_list: Vec<(&'static str, ObjRef)>,
+    class_list_len: ObjRef,
+    /// Whether the methods and accessors were installed on `Node.prototype` (the normal
+    /// case). If the DOM prelude is missing they are copied onto every wrapper instead.
+    adopted: std::cell::Cell<bool>,
 }
 
 impl NodeNatives {
@@ -39,7 +46,13 @@ impl NodeNatives {
         for (_, g, s) in &self.accessors {
             out.extend(g.iter().chain(s.iter()).copied());
         }
-        out.extend([self.char_data.0, self.char_data.1, self.null_value.0, self.null_value.1]);
+        out.extend([
+            self.char_data.0,
+            self.char_data.1,
+            self.null_value.0,
+            self.null_value.1,
+            self.class_list_len,
+        ]);
         out.extend(self.style.iter().map(|m| m.1));
         out.extend(self.class_list.iter().map(|m| m.1));
         out
@@ -113,23 +126,26 @@ pub fn create_element_object(vm: &mut Vm, handle: DomHandle, node_id: NodeId) ->
         for (name, f) in &natives.class_list {
             vm.define_hidden(cl, name, Value::Object(*f));
         }
+        vm.define_host_accessor(cl, "length", Some(natives.class_list_len), None);
     }
     vm.define_hidden(element, "classList", class_list);
 
-    for (name, f) in &natives.methods {
-        vm.define_hidden(element, name, Value::Object(*f));
-    }
-    for (name, g, s) in &natives.accessors {
-        vm.define_host_accessor(element, name, *g, *s);
-    }
-    // Per WHATWG DOM §4.4 / §4.10, `data` and writable `nodeValue` belong ONLY on
-    // CharacterData (`Text` / `Comment`), NEVER on `Element` (where Polymer/YouTube/Web
-    // Components store JS data models on `el.data = {...}`!).
-    if kind == 3 || kind == 8 {
-        vm.define_host_accessor(element, "data", Some(natives.char_data.0), Some(natives.char_data.1));
-        vm.define_host_accessor(element, "nodeValue", Some(natives.char_data.0), Some(natives.char_data.1));
-    } else {
-        vm.define_host_accessor(element, "nodeValue", Some(natives.null_value.0), Some(natives.null_value.1));
+    if !natives.adopted.get() {
+        for (name, f) in &natives.methods {
+            vm.define_hidden(element, name, Value::Object(*f));
+        }
+        for (name, g, s) in &natives.accessors {
+            vm.define_host_accessor(element, name, *g, *s);
+        }
+        // Per WHATWG DOM §4.4 / §4.10, `data` and writable `nodeValue` belong ONLY on
+        // CharacterData (`Text` / `Comment`), NEVER on `Element` (where Polymer/YouTube/Web
+        // Components store JS data models on `el.data = {...}`!).
+        if kind == 3 || kind == 8 {
+            vm.define_host_accessor(element, "data", Some(natives.char_data.0), Some(natives.char_data.1));
+            vm.define_host_accessor(element, "nodeValue", Some(natives.char_data.0), Some(natives.char_data.1));
+        } else {
+            vm.define_host_accessor(element, "nodeValue", Some(natives.null_value.0), Some(natives.null_value.1));
+        }
     }
 
     if let Some(Ok(ds)) = call_global(vm, "__createDatasetProxy", &[Value::Object(element)]) {
@@ -147,7 +163,34 @@ fn natives(vm: &mut Vm, handle: &DomHandle) -> Rc<NodeNatives> {
     }
     let n = Rc::new(build_natives(vm, handle));
     *handle.natives.borrow_mut() = Some(n.clone());
+    adopt_on_prototypes(vm, &n);
     n
+}
+
+/// Installs the shared natives on `Node.prototype` / `CharacterData.prototype` through the
+/// DOM prelude's `__nirvanaAdoptNatives`, once per realm.
+fn adopt_on_prototypes(vm: &mut Vm, n: &NodeNatives) {
+    let methods: Vec<Value> = n
+        .methods
+        .iter()
+        .map(|(name, f)| array(vm, vec![js_str(name), Value::Object(*f)]))
+        .collect();
+    let accessors: Vec<Value> = n
+        .accessors
+        .iter()
+        .map(|(name, g, s)| {
+            let g = g.map_or(Value::Undefined, Value::Object);
+            let s = s.map_or(Value::Undefined, Value::Object);
+            array(vm, vec![js_str(name), g, s])
+        })
+        .collect();
+    let methods = array(vm, methods);
+    let accessors = array(vm, accessors);
+    let char_data = array(vm, vec![Value::Object(n.char_data.0), Value::Object(n.char_data.1)]);
+    let null_value = array(vm, vec![Value::Object(n.null_value.0), Value::Object(n.null_value.1)]);
+    if let Some(Ok(Value::Bool(true))) = call_global(vm, "__nirvanaAdoptNatives", &[methods, accessors, char_data, null_value]) {
+        n.adopted.set(true);
+    }
 }
 
 fn mark(handle: &DomHandle) {
@@ -179,15 +222,39 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
     node_method!(vm, m, handle, "setAttribute", 2, Value::Undefined, |vm, this, args, h, id| {
         let name = arg_str(vm, args, 0)?;
         let val = arg_str(vm, args, 1)?;
-        let _ = h.dom.borrow_mut().set_attribute(id, &name, &val);
+        let (old_val, notify_ce) = {
+            let mut dom = h.dom.borrow_mut();
+            let ce = dom.has_defined_custom_elements()
+                && h.node_wrappers.borrow().contains_key(&id)
+                && dom.tag_name(id).is_some_and(|t| dom.is_custom_element_defined(t));
+            let old = if ce { dom.get_attribute(id, &name).map(str::to_string) } else { None };
+            let _ = dom.set_attribute(id, &name, &val);
+            (old, ce)
+        };
         mark(h);
+        if notify_ce {
+            let old_v = old_val.as_deref().map(js_str).unwrap_or(Value::Null);
+            let _ = call_global(vm, "__nirvanaAttrChanged", &[this.clone(), js_str(&name), old_v, js_str(&val)]);
+        }
         emit_dom_mutation(vm, "attributes", &this, Some(&name), None, None);
         Ok(Value::Undefined)
     });
     node_method!(vm, m, handle, "removeAttribute", 1, Value::Undefined, |vm, this, args, h, id| {
         let name = arg_str(vm, args, 0)?;
-        let _ = h.dom.borrow_mut().remove_attribute(id, &name);
+        let (old_val, notify_ce) = {
+            let mut dom = h.dom.borrow_mut();
+            let ce = dom.has_defined_custom_elements()
+                && h.node_wrappers.borrow().contains_key(&id)
+                && dom.tag_name(id).is_some_and(|t| dom.is_custom_element_defined(t));
+            let old = if ce { dom.get_attribute(id, &name).map(str::to_string) } else { None };
+            let _ = dom.remove_attribute(id, &name);
+            (old, ce)
+        };
         mark(h);
+        if notify_ce {
+            let old_v = old_val.as_deref().map(js_str).unwrap_or(Value::Null);
+            let _ = call_global(vm, "__nirvanaAttrChanged", &[this.clone(), js_str(&name), old_v, Value::Null]);
+        }
         emit_dom_mutation(vm, "attributes", &this, Some(&name), None, None);
         Ok(Value::Undefined)
     });
@@ -198,17 +265,22 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
     node_method!(vm, m, handle, "appendChild", 1, Value::Null, |vm, this, args, h, parent| {
         let child = arg(args, 0);
         let Some(child_id) = node_id(vm, &child) else { return Ok(Value::Null) };
-        {
+        let ce_nodes = {
             let mut dom = h.dom.borrow_mut();
-            if dom.tag_name(child_id) == Some("__fragment__") {
-                for kid in dom.children(child_id) {
+            let inserted = if dom.tag_name(child_id) == Some("__fragment__") {
+                let kids = dom.children(child_id);
+                for &kid in &kids {
                     let _ = dom.append_child(parent, kid);
                 }
+                kids
             } else {
                 let _ = dom.append_child(parent, child_id);
-            }
-        }
+                vec![child_id]
+            };
+            collect_connected_custom_elements(&dom, parent, &inserted)
+        };
         mark(h);
+        notify_custom_elements(vm, h, &ce_nodes, "__nirvanaConnectCustomElement");
         emit_dom_mutation(vm, "childList", &this, None, Some(child.clone()), None);
         Ok(child)
     });
@@ -216,25 +288,36 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         let new_val = arg(args, 0);
         let Some(new_id) = node_id(vm, &new_val) else { return Ok(Value::Null) };
         let ref_id = node_id(vm, &arg(args, 1));
-        {
+        let ce_nodes = {
             let mut dom = h.dom.borrow_mut();
-            if dom.tag_name(new_id) == Some("__fragment__") {
-                for kid in dom.children(new_id) {
+            let inserted = if dom.tag_name(new_id) == Some("__fragment__") {
+                let kids = dom.children(new_id);
+                for &kid in &kids {
                     let _ = dom.insert_before(parent, kid, ref_id);
                 }
+                kids
             } else {
                 let _ = dom.insert_before(parent, new_id, ref_id);
-            }
-        }
+                vec![new_id]
+            };
+            collect_connected_custom_elements(&dom, parent, &inserted)
+        };
         mark(h);
+        notify_custom_elements(vm, h, &ce_nodes, "__nirvanaConnectCustomElement");
         emit_dom_mutation(vm, "childList", &this, None, Some(new_val.clone()), None);
         Ok(new_val)
     });
     node_method!(vm, m, handle, "removeChild", 1, Value::Null, |vm, this, args, h, parent| {
         let child = arg(args, 0);
         if let Some(child_id) = node_id(vm, &child) {
-            let _ = h.dom.borrow_mut().remove_child(parent, child_id);
+            let ce_nodes = {
+                let mut dom = h.dom.borrow_mut();
+                let disc = collect_connected_custom_elements(&dom, parent, &[child_id]);
+                let _ = dom.remove_child(parent, child_id);
+                disc
+            };
             mark(h);
+            notify_custom_elements(vm, h, &ce_nodes, "__nirvanaDisconnectCustomElement");
             emit_dom_mutation(vm, "childList", &this, None, None, Some(child.clone()));
         }
         Ok(child)
@@ -243,23 +326,37 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         let new_val = arg(args, 0);
         let old_val = arg(args, 1);
         if let (Some(new_id), Some(old_id)) = (node_id(vm, &new_val), node_id(vm, &old_val)) {
-            let mut dom = h.dom.borrow_mut();
-            if dom.tag_name(new_id) == Some("__fragment__") {
-                for kid in dom.children(new_id) {
-                    let _ = dom.insert_before(parent, kid, Some(old_id));
-                }
-            } else {
-                let _ = dom.insert_before(parent, new_id, Some(old_id));
-            }
-            let _ = dom.remove_child(parent, old_id);
-            drop(dom);
+            let (disc, conn) = {
+                let mut dom = h.dom.borrow_mut();
+                let disc = collect_connected_custom_elements(&dom, parent, &[old_id]);
+                let inserted = if dom.tag_name(new_id) == Some("__fragment__") {
+                    let kids = dom.children(new_id);
+                    for &kid in &kids {
+                        let _ = dom.insert_before(parent, kid, Some(old_id));
+                    }
+                    kids
+                } else {
+                    let _ = dom.insert_before(parent, new_id, Some(old_id));
+                    vec![new_id]
+                };
+                let _ = dom.remove_child(parent, old_id);
+                let conn = collect_connected_custom_elements(&dom, parent, &inserted);
+                (disc, conn)
+            };
             mark(h);
+            notify_custom_elements(vm, h, &disc, "__nirvanaDisconnectCustomElement");
+            notify_custom_elements(vm, h, &conn, "__nirvanaConnectCustomElement");
         }
         Ok(old_val)
     });
     node_method!(vm, m, handle, "cloneNode", 1, Value::Null, |vm, _this, args, h, id| {
         let deep = arg(args, 0).truthy();
-        let cloned = clone_node_subtree(&mut h.dom.borrow_mut(), id, deep);
+        let cloned = clone_node_with_templates(
+            &mut h.dom.borrow_mut(),
+            &mut h.template_contents.borrow_mut(),
+            id,
+            deep,
+        );
         wrap(vm, h, cloned)
     });
     node_method!(vm, m, handle, "contains", 1, Value::Bool(false), |vm, _this, args, h, root| {
@@ -292,32 +389,35 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
     });
     node_method!(vm, m, handle, "querySelector", 1, Value::Null, |vm, _this, args, h, root| {
         let sel = arg_str(vm, args, 0)?;
+        let compiled = CompiledSelector::parse(&sel);
         let found = {
             let dom = h.dom.borrow();
-            collect_descendants(&dom, root).into_iter().find(|&n| selector_matches_node(&dom, n, &sel))
+            find_descendant(&dom, root, |n| compiled.matches(&dom, n))
         };
         wrap(vm, h, found)
     });
     node_method!(vm, m, handle, "querySelectorAll", 1, Value::Undefined, |vm, _this, args, h, root| {
         let sel = arg_str(vm, args, 0)?;
+        let compiled = CompiledSelector::parse(&sel);
         let ids: Vec<NodeId> = {
             let dom = h.dom.borrow();
-            collect_descendants(&dom, root).into_iter().filter(|&n| selector_matches_node(&dom, n, &sel)).collect()
+            collect_matching_descendants(&dom, root, |n| compiled.matches(&dom, n))
         };
         wrap_all(vm, h, ids)
     });
     node_method!(vm, m, handle, "matches", 1, Value::Bool(false), |vm, _this, args, h, id| {
         let sel = arg_str(vm, args, 0)?;
-        Ok(Value::Bool(selector_matches_node(&h.dom.borrow(), id, &sel)))
+        Ok(Value::Bool(CompiledSelector::parse(&sel).matches(&h.dom.borrow(), id)))
     });
     node_method!(vm, m, handle, "closest", 1, Value::Null, |vm, _this, args, h, id| {
         let sel = arg_str(vm, args, 0)?;
+        let compiled = CompiledSelector::parse(&sel);
         let found = {
             let dom = h.dom.borrow();
             let mut cur = Some(id);
             let mut hit = None;
             while let Some(n) = cur {
-                if selector_matches_node(&dom, n, &sel) {
+                if compiled.matches(&dom, n) {
                     hit = Some(n);
                     break;
                 }
@@ -327,9 +427,15 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         };
         wrap(vm, h, found)
     });
-    node_method!(vm, m, handle, "remove", 0, Value::Undefined, |_vm, _this, _args, h, id| {
-        let _ = h.dom.borrow_mut().detach_node(id);
+    node_method!(vm, m, handle, "remove", 0, Value::Undefined, |vm, _this, _args, h, id| {
+        let disc = {
+            let mut dom = h.dom.borrow_mut();
+            let disc = dom.parent(id).map(|p| collect_connected_custom_elements(&dom, p, &[id])).unwrap_or_default();
+            let _ = dom.detach_node(id);
+            disc
+        };
         mark(h);
+        notify_custom_elements(vm, h, &disc, "__nirvanaDisconnectCustomElement");
         Ok(Value::Undefined)
     });
     node_method!(vm, m, handle, "scrollIntoView", 0, Value::Undefined, |_vm, _this, _args, h, id| {
@@ -397,7 +503,11 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         let h = handle.clone();
         host_fn(vm, "get innerHTML", 0, move |vm, this, _args, _| {
             let Some(id) = node_id(vm, &this) else { return Ok(js_str("")) };
-            Ok(js_str(&serialize_inner_html(&h.dom.borrow(), id)))
+            Ok(js_str(&serialize_inner_html_with_templates(
+                &h.dom.borrow(),
+                &h.template_contents.borrow(),
+                id,
+            )))
         })
     };
     let set_ih = {
@@ -406,8 +516,18 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
             let Some(id) = node_id(vm, &this) else { return Ok(Value::Undefined) };
             let v = arg(args, 0);
             let html = if v.is_nullish() { String::new() } else { crate::host::to_str(vm, &v)? };
-            set_inner_html(&mut h.dom.borrow_mut(), id, &html);
+            let ce_nodes = {
+                let mut dom = h.dom.borrow_mut();
+                set_inner_html_with_templates(&mut dom, &mut h.template_contents.borrow_mut(), id, &html);
+                if dom.has_defined_custom_elements() && is_node_connected(&dom, id) {
+                    let kids = dom.children(id);
+                    collect_connected_custom_elements(&dom, id, &kids)
+                } else {
+                    Vec::new()
+                }
+            };
             mark(&h);
+            notify_custom_elements(vm, &h, &ce_nodes, "__nirvanaConnectCustomElement");
             Ok(Value::Undefined)
         })
     };
@@ -563,6 +683,20 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         style.push(("removeProperty", remove));
     }
 
+    let class_list_len = {
+        let h = handle.clone();
+        host_fn(vm, "get length", 0, move |vm, this, _args, _| {
+            let Some(id) = node_id(vm, &this) else { return Ok(Value::Number(0.0)) };
+            let n = h
+                .dom
+                .borrow()
+                .get_attribute(id, "class")
+                .map(|c| c.split_whitespace().count())
+                .unwrap_or(0);
+            Ok(Value::Number(n as f64))
+        })
+    };
+
     NodeNatives {
         methods: m,
         accessors: a,
@@ -570,6 +704,8 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         null_value: (null_get, null_set),
         style,
         class_list: build_class_list(vm, handle),
+        class_list_len,
+        adopted: std::cell::Cell::new(false),
     }
 }
 
@@ -642,7 +778,95 @@ fn build_class_list(vm: &mut Vm, handle: &DomHandle) -> Vec<(&'static str, ObjRe
         let cls = arg_str(vm, args, 0)?;
         Ok(Value::Bool(classes_of(h, id).iter().any(|c| c == &cls)))
     });
+    node_method!(vm, out, handle, "replace", 2, Value::Bool(false), |vm, _this, args, h, id| {
+        let old_cls = arg_str(vm, args, 0)?;
+        let new_cls = arg_str(vm, args, 1)?;
+        let mut classes = classes_of(h, id);
+        if let Some(pos) = classes.iter().position(|c| c == &old_cls) {
+            if !new_cls.is_empty() && !classes.iter().any(|c| c == &new_cls) {
+                classes[pos] = new_cls;
+            } else {
+                classes.remove(pos);
+            }
+            store_classes(h, id, &classes);
+            Ok(Value::Bool(true))
+        } else {
+            Ok(Value::Bool(false))
+        }
+    });
+    node_method!(vm, out, handle, "item", 1, Value::Null, |vm, _this, args, h, id| {
+        let idx = crate::host::arg_num(vm, args, 0, -1.0);
+        if idx < 0.0 || !idx.is_finite() {
+            return Ok(Value::Null);
+        }
+        let classes = classes_of(h, id);
+        Ok(classes.get(idx as usize).map(|s| js_str(s)).unwrap_or(Value::Null))
+    });
+    node_method!(vm, out, handle, "forEach", 1, Value::Undefined, |vm, this, args, h, id| {
+        let cb = arg(args, 0);
+        if !vm.is_callable(&cb) {
+            return Ok(Value::Undefined);
+        }
+        let this_arg = arg(args, 1);
+        let classes = classes_of(h, id);
+        for (idx, cls) in classes.iter().enumerate() {
+            let _ = vm.call(&cb, this_arg.clone(), &[js_str(cls), Value::Number(idx as f64), this.clone()]);
+        }
+        Ok(Value::Undefined)
+    });
     out
+}
+
+fn is_node_connected(dom: &nirvana_dom::DomTree, id: NodeId) -> bool {
+    let mut cur = Some(id);
+    while let Some(n) = cur {
+        if n == dom.root_id() || dom.node_type(n) == Some(NodeType::Document) {
+            return true;
+        }
+        cur = dom.parent(n);
+    }
+    false
+}
+
+fn collect_connected_custom_elements(
+    dom: &nirvana_dom::DomTree,
+    parent: NodeId,
+    roots: &[NodeId],
+) -> Vec<NodeId> {
+    if !dom.has_defined_custom_elements() || !is_node_connected(dom, parent) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for &r in roots {
+        if dom.tag_name(r).is_some_and(|t| dom.is_custom_element_defined(t)) {
+            found.push(r);
+        }
+        visit_descendants(dom, r, |nid| {
+            if dom.tag_name(nid).is_some_and(|t| dom.is_custom_element_defined(t)) {
+                found.push(nid);
+            }
+            true
+        });
+    }
+    found
+}
+
+fn notify_custom_elements(vm: &mut Vm, handle: &DomHandle, nodes: &[NodeId], hook: &str) {
+    if nodes.is_empty() {
+        return;
+    }
+    let fn_val = global_get(vm, hook);
+    if !vm.is_callable(&fn_val) {
+        return;
+    }
+    for &nid in nodes {
+        if hook == "__nirvanaDisconnectCustomElement" && !handle.node_wrappers.borrow().contains_key(&nid) {
+            continue;
+        }
+        if let Ok(obj) = create_element_object(vm, handle.clone(), nid) {
+            let _ = vm.call(&fn_val, Value::Undefined, &[Value::Object(obj)]);
+        }
+    }
 }
 
 fn emit_dom_mutation(

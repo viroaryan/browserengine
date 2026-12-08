@@ -2,9 +2,10 @@
 
 use priti12::{ObjRef, Value, Vm};
 
+use crate::dom::element::wrap;
 use crate::dom::DomHandle;
 use crate::events::EventTargetId;
-use crate::host::{arg, arg_num, arg_str, array, global_get, global_set, host_fn, js_str, node_id};
+use crate::host::{arg, arg_num, arg_str, array, eval_cached_prelude, global_get, global_set, host_fn, js_str, node_id};
 
 const DOM_PRELUDE: &str = include_str!("dom_prelude.js");
 const CANVAS_PRELUDE: &str = include_str!("canvas_prelude.js");
@@ -37,7 +38,7 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     global_set(vm, "__nirvanaTakeListeners", Value::Object(take));
 
     // __nirvanaAttrNames(el) -> [name...]
-    let h = handle;
+    let h = handle.clone();
     let names = host_fn(vm, "__nirvanaAttrNames", 1, move |vm, _this, args, _| {
         let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(array(vm, Vec::new())) };
         let list: Vec<Value> = {
@@ -50,6 +51,63 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
         Ok(array(vm, list))
     });
     global_set(vm, "__nirvanaAttrNames", Value::Object(names));
+
+    // __nirvanaDefineCustomElement(name) -> marks custom element tag as :defined
+    let h = handle.clone();
+    let define_ce = host_fn(vm, "__nirvanaDefineCustomElement", 1, move |vm, _this, args, _| {
+        let name = arg_str(vm, args, 0)?;
+        h.dom.borrow_mut().define_custom_element(&name);
+        *h.mutated.borrow_mut() = true;
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaDefineCustomElement", Value::Object(define_ce));
+
+    // __nirvanaMarkShadowHost(el) -> marks element as hosting a shadow root (:host)
+    let h = handle.clone();
+    let mark_host = host_fn(vm, "__nirvanaMarkShadowHost", 1, move |vm, _this, args, _| {
+        if let Some(id) = node_id(vm, &arg(args, 0)) {
+            h.dom.borrow_mut().mark_shadow_host(id);
+            *h.mutated.borrow_mut() = true;
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaMarkShadowHost", Value::Object(mark_host));
+
+    // __nirvanaMarkShadowNode(node) -> records a host child as part of its shadow tree, so
+    // rendering shows the shadow tree and distributes light children into its slots.
+    let h = handle.clone();
+    let mark_node = host_fn(vm, "__nirvanaMarkShadowNode", 1, move |vm, _this, args, _| {
+        if let Some(id) = node_id(vm, &arg(args, 0)) {
+            if matches!(arg(args, 1), Value::Bool(false)) {
+                h.dom.borrow_mut().unmark_shadow_node(id);
+            } else {
+                h.dom.borrow_mut().mark_shadow_node(id);
+            }
+            *h.mutated.borrow_mut() = true;
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaMarkShadowNode", Value::Object(mark_node));
+
+    // __nirvanaTemplateContent(el) -> canonical DocumentFragment for HTMLTemplateElement.content
+    let h = handle;
+    let tpl_content = host_fn(vm, "__nirvanaTemplateContent", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Null) };
+        if let Some(&frag_id) = h.template_contents.borrow().get(&id) {
+            return wrap(vm, &h, Some(frag_id));
+        }
+        let frag_id = {
+            let mut dom = h.dom.borrow_mut();
+            let frag = dom.create_element("__fragment__");
+            for child in dom.children(id) {
+                let _ = dom.append_child(frag, child);
+            }
+            frag
+        };
+        h.template_contents.borrow_mut().insert(id, frag_id);
+        wrap(vm, &h, Some(frag_id))
+    });
+    global_set(vm, "__nirvanaTemplateContent", Value::Object(tpl_content));
 
     // __nirvanaMeasureText(family, weight, italic, sizePx, text) -> advance width in px
     let measure = host_fn(vm, "__nirvanaMeasureText", 5, |vm, _this, args, _| {
@@ -72,11 +130,11 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaMeasureText", Value::Object(measure));
 
-    if let Err(e) = vm.eval(DOM_PRELUDE) {
+    if let Err(e) = eval_cached_prelude!(vm, DOM_PRELUDE, "nirvana:dom_prelude") {
         eprintln!("nirvana_js: DOM prelude failed: {e}");
     }
     if std::env::var("NIRVANA_NO_CANVAS").is_err()
-        && let Err(e) = vm.eval(CANVAS_PRELUDE)
+        && let Err(e) = eval_cached_prelude!(vm, CANVAS_PRELUDE, "nirvana:canvas_prelude")
     {
         eprintln!("nirvana_js: canvas prelude failed: {e}");
     }

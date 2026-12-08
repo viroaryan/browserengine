@@ -11,9 +11,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::bytecode::{FunctionCode, Op, PropIc};
+use crate::bytecode::{build_prop_ic_map, FunctionCode, Op, PropIc};
 use crate::numconv::number_to_string;
-use crate::value::Value;
+use crate::value::Val;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompileError {
@@ -70,6 +70,7 @@ struct Binding {
 struct Scope {
     bindings: Vec<Binding>,
     has_ctx: bool,
+    is_with: bool,
     /// `switch` bodies: a case can be entered past a declaration, so keep every check.
     keep_tdz_checks: bool,
 }
@@ -113,8 +114,9 @@ enum Resolved {
 struct FnState {
     code: Vec<Op>,
     lines: Vec<u32>,
+    cols: Vec<u32>,
     call_names: Vec<(u32, Rc<str>)>,
-    consts: Vec<Value>,
+    consts: Vec<Val>,
     str_consts: HashMap<String, u32>,
     functions: Vec<Rc<FunctionCode>>,
     scopes: Vec<Scope>,
@@ -126,6 +128,7 @@ struct FnState {
     pending_labels: Vec<String>,
     completion: Option<u32>,
     line: u32,
+    col: u32,
     chain_jumps: Vec<Vec<usize>>,
 }
 
@@ -186,6 +189,7 @@ impl Compiler {
         let f = self.f();
         f.code.push(op);
         f.lines.push(f.line);
+        f.cols.push(f.col);
         f.code.len() - 1
     }
 
@@ -209,6 +213,7 @@ impl Compiler {
             Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(t),
             Op::JumpIfNotNullish(_) => Op::JumpIfNotNullish(t),
             Op::JumpIfNotUndefinedKeep(_) => Op::JumpIfNotUndefinedKeep(t),
+            Op::JumpIfEmpty(_) => Op::JumpIfEmpty(t),
             Op::EnterTry(_) => Op::EnterTry(t),
             Op::IterNext(_) => Op::IterNext(t),
             other => other,
@@ -225,7 +230,7 @@ impl Compiler {
             return i;
         }
         let f = self.f();
-        f.consts.push(Value::str(s));
+        f.consts.push(Val::str(s));
         let i = f.consts.len() as u32 - 1;
         f.str_consts.insert(s.to_string(), i);
         i
@@ -233,7 +238,7 @@ impl Compiler {
 
     fn num_const(&mut self, n: f64) -> u32 {
         let f = self.f();
-        f.consts.push(Value::Number(n));
+        f.consts.push(Val::Number(n));
         f.consts.len() as u32 - 1
     }
 
@@ -251,6 +256,7 @@ impl Compiler {
         self.fns.push(FnState {
             code: Vec::new(),
             lines: Vec::new(),
+            cols: Vec::new(),
             call_names: Vec::new(),
             consts: Vec::new(),
             str_consts: HashMap::new(),
@@ -264,6 +270,7 @@ impl Compiler {
             pending_labels: Vec::new(),
             completion: None,
             line: 1,
+            col: 0,
             chain_jumps: Vec::new(),
         });
     }
@@ -285,7 +292,7 @@ impl Compiler {
     ) -> Rc<FunctionCode> {
         let f = self.fns.pop().expect("function state");
         let nconsts = f.consts.len();
-        let nops = f.code.len();
+        let (prop_ic_map, prop_ic_len) = build_prop_ic_map(&f.code);
         Rc::new(FunctionCode {
             name: Rc::from(name),
             code: f.code,
@@ -302,9 +309,11 @@ impl Compiler {
             is_async,
             module_url: self.module_url.clone(),
             lines: f.lines,
+            cols: f.cols,
             call_names: f.call_names.into(),
             global_ic: (0..nconsts).map(|_| Cell::new(0)).collect(),
-            prop_ic: (0..nops).map(|_| Cell::new(PropIc::default())).collect(),
+            prop_ic_map,
+            prop_ic: vec![PropIc::default(); prop_ic_len],
         })
     }
 
@@ -388,29 +397,38 @@ impl Compiler {
         }
     }
 
-    fn resolve(&self, name: &str) -> CResult<Resolved> {
+    fn resolve_full(&self, name: &str) -> CResult<(Resolved, Option<u16>)> {
         let mut depth: u16 = 0;
+        let mut ctx_hops: u16 = 0;
+        let mut saw_with = false;
         let last = self.fns.len() - 1;
         for (fi, f) in self.fns.iter().enumerate().rev() {
             for s in f.scopes.iter().rev() {
+                if s.is_with {
+                    saw_with = true;
+                }
                 if let Some(b) = s.bindings.iter().rev().find(|b| b.name == name) {
-                    return match &b.loc {
-                        Loc::Local(i) if fi == last => Ok(Resolved::Local(*i, b.kind, b.ready)),
-                        Loc::Local(_) => Err(CompileError {
-                            message: format!("internal: '{name}' captured but not in a context"),
-                            line: self.fr().line,
-                        }),
-                        Loc::Ctx(i) => Ok(Resolved::Ctx(depth, *i, b.kind)),
-                        Loc::Global => Ok(Resolved::Global(Some(b.kind))),
-                        Loc::Import { ns_var, prop } => Ok(Resolved::Import(ns_var.clone(), prop.clone())),
+                    let resolved = match &b.loc {
+                        Loc::Local(i) if fi == last => Resolved::Local(*i, b.kind, b.ready),
+                        Loc::Local(_) => {
+                            return Err(CompileError {
+                                message: format!("internal: '{name}' captured but not in a context"),
+                                line: self.fr().line,
+                            });
+                        }
+                        Loc::Ctx(i) => Resolved::Ctx(depth, *i, b.kind),
+                        Loc::Global => Resolved::Global(Some(b.kind)),
+                        Loc::Import { ns_var, prop } => Resolved::Import(ns_var.clone(), prop.clone()),
                     };
+                    return Ok((resolved, saw_with.then_some(ctx_hops)));
                 }
                 if s.has_ctx {
                     depth += 1;
+                    ctx_hops = ctx_hops.saturating_add(1);
                 }
             }
         }
-        Ok(Resolved::Global(None))
+        Ok((Resolved::Global(None), saw_with.then_some(ctx_hops)))
     }
 
     /// Marks the innermost local binding `name` as initialised (see `Binding::ready`).
@@ -425,7 +443,11 @@ impl Compiler {
 
     /// The local slot of `name` if it can be read and written without checks.
     fn plain_local(&self, name: &str) -> CResult<Option<u32>> {
-        Ok(match self.resolve(name)? {
+        let (res, with_hops) = self.resolve_full(name)?;
+        if with_hops.is_some() {
+            return Ok(None);
+        }
+        Ok(match res {
             Resolved::Local(i, BindKind::Var | BindKind::Param | BindKind::Function | BindKind::Catch, _) => Some(i),
             Resolved::Local(i, BindKind::Let, true) => Some(i),
             _ => None,
@@ -434,42 +456,69 @@ impl Compiler {
 
     /// The local slot of `name` if it can be read without a TDZ check (includes ready `const`).
     fn plain_read_local(&self, name: &str) -> CResult<Option<u32>> {
-        Ok(match self.resolve(name)? {
+        let (res, with_hops) = self.resolve_full(name)?;
+        if with_hops.is_some() {
+            return Ok(None);
+        }
+        Ok(match res {
             Resolved::Local(i, BindKind::Var | BindKind::Param | BindKind::Function | BindKind::Catch | BindKind::Callee, _) => Some(i),
             Resolved::Local(i, BindKind::Let | BindKind::Const | BindKind::Class, true) => Some(i),
             _ => None,
         })
     }
 
-    fn emit_load_name(&mut self, name: &str) -> CResult<()> {
+    fn emit_load_resolved(&mut self, name: &str, r: &Resolved) -> CResult<()> {
         let n = self.str_const(name);
-        match self.resolve(name)? {
-            Resolved::Local(i, k, false) if k.lexical() => self.emit(Op::LoadLocalChecked(i, n)),
-            Resolved::Local(i, _, _) => self.emit(Op::LoadLocal(i)),
-            Resolved::Ctx(d, i, k) if k.lexical() && i <= u16::MAX as u32 => self.emit(Op::LoadCtxChecked(d, i as u16, n)),
-            Resolved::Ctx(d, i, _) => self.emit(Op::LoadCtx(d, i)),
+        match r {
+            Resolved::Local(i, k, false) if k.lexical() => {
+                self.emit(Op::LoadLocalChecked(*i, n));
+            }
+            Resolved::Local(i, _, _) => {
+                self.emit(Op::LoadLocal(*i));
+            }
+            Resolved::Ctx(d, i, k) if k.lexical() && *i <= u16::MAX as u32 => {
+                self.emit(Op::LoadCtxChecked(*d, *i as u16, n));
+            }
+            Resolved::Ctx(d, i, _) => {
+                self.emit(Op::LoadCtx(*d, *i));
+            }
             Resolved::Global(_) => {
                 if name == "undefined" {
-                    self.emit(Op::Undefined)
+                    self.emit(Op::Undefined);
                 } else {
-                    self.emit(Op::LoadGlobal(n))
+                    self.emit(Op::LoadGlobal(n));
                 }
             }
             Resolved::Import(ns_var, prop) => {
-                self.emit_load_name(&ns_var)?;
-                let p = self.str_const(&prop);
-                self.emit(Op::GetProp(p))
+                self.emit_load_name(ns_var)?;
+                let p = self.str_const(prop);
+                self.emit(Op::GetProp(p));
             }
-        };
+        }
         Ok(())
     }
 
-    /// Stores the top of the stack into `name`, leaving it on the stack.
-    /// `init` is true for the binding's own declaration.
-    fn emit_store_name(&mut self, name: &str, init: bool) -> CResult<()> {
+    fn emit_load_name(&mut self, name: &str) -> CResult<()> {
+        let (res, with_hops) = self.resolve_full(name)?;
+        if let Some(limit) = with_hops {
+            let n = self.str_const(name);
+            self.emit(Op::FindWith { name: n, limit });
+            let jf = self.emit(Op::JumpIfEmpty(0));
+            self.emit(Op::GetProp(n));
+            let done = self.emit(Op::Jump(0));
+            self.patch_here(jf);
+            self.emit(Op::Pop);
+            self.emit_load_resolved(name, &res)?;
+            self.patch_here(done);
+            return Ok(());
+        }
+        self.emit_load_resolved(name, &res)
+    }
+
+    fn emit_store_resolved(&mut self, name: &str, r: &Resolved, init: bool) -> CResult<()> {
         let n = self.str_const(name);
         let strict = self.fr().strict;
-        match self.resolve(name)? {
+        match r {
             Resolved::Import(..) => {
                 self.emit(Op::ThrowConstAssign(n));
             }
@@ -482,19 +531,19 @@ impl Compiler {
                 self.emit(Op::ThrowConstAssign(n));
             }
             Resolved::Local(i, k, false) if k.lexical() && !init => {
-                self.emit(Op::StoreLocalChecked(i, n));
+                self.emit(Op::StoreLocalChecked(*i, n));
             }
             Resolved::Local(i, k, _) => {
-                self.emit(Op::StoreLocal(i));
+                self.emit(Op::StoreLocal(*i));
                 if init && k.lexical() {
                     self.mark_ready(name);
                 }
             }
-            Resolved::Ctx(d, i, k) if k.lexical() && !init && i <= u16::MAX as u32 => {
-                self.emit(Op::StoreCtxChecked(d, i as u16, n));
+            Resolved::Ctx(d, i, k) if k.lexical() && !init && *i <= u16::MAX as u32 => {
+                self.emit(Op::StoreCtxChecked(*d, *i as u16, n));
             }
             Resolved::Ctx(d, i, _) => {
-                self.emit(Op::StoreCtx(d, i));
+                self.emit(Op::StoreCtx(*d, *i));
             }
             Resolved::Global(Some(BindKind::Const)) if !init => {
                 self.emit(Op::ThrowConstAssign(n));
@@ -507,6 +556,26 @@ impl Compiler {
             }
         }
         Ok(())
+    }
+
+    /// Stores the top of the stack into `name`, leaving it on the stack.
+    /// `init` is true for the binding's own declaration.
+    fn emit_store_name(&mut self, name: &str, init: bool) -> CResult<()> {
+        let (res, with_hops) = self.resolve_full(name)?;
+        if !init && let Some(limit) = with_hops {
+            let n = self.str_const(name);
+            self.emit(Op::FindWith { name: n, limit });
+            let jf = self.emit(Op::JumpIfEmpty(0));
+            self.emit(Op::Swap);
+            self.emit(Op::SetProp(n));
+            let done = self.emit(Op::Jump(0));
+            self.patch_here(jf);
+            self.emit(Op::Pop);
+            self.emit_store_resolved(name, &res, init)?;
+            self.patch_here(done);
+            return Ok(());
+        }
+        self.emit_store_resolved(name, &res, init)
     }
 
     /// Annex B: a function declared in a block is also assigned to the enclosing
@@ -835,6 +904,7 @@ impl Compiler {
     fn function(&mut self, func: &Function, name: &str) -> CResult<Rc<FunctionCode>> {
         let is_decl = std::mem::take(&mut self.decl_fn);
         let line = func.span.line;
+        let col = func.span.col;
         let mut refs = Refs::default();
         for p in &func.params {
             refs.pattern(&p.pattern);
@@ -849,6 +919,7 @@ impl Compiler {
         let uses_arguments = !func.is_arrow && refs.all.contains("arguments");
         self.new_fn(func.strict, false, refs.nested);
         self.f().line = line;
+        self.f().col = col;
 
         let body: &[Stmt] = match &func.body {
             FunctionBody::Block(b) => b,
@@ -960,9 +1031,11 @@ impl Compiler {
             is_async: code.is_async,
             module_url: code.module_url.clone(),
             lines: code.lines.clone(),
+            cols: code.cols.clone(),
             call_names: code.call_names.clone(),
             global_ic: (0..code.consts.len()).map(|_| Cell::new(0)).collect(),
-            prop_ic: (0..code.code.len()).map(|_| Cell::new(PropIc::default())).collect(),
+            prop_ic_map: Rc::clone(&code.prop_ic_map),
+            prop_ic: vec![PropIc::default(); code.prop_ic.len()],
         });
         let parent = self.f();
         parent.functions.push(code);
@@ -975,6 +1048,7 @@ impl Compiler {
         let line = c.span.line;
         if line > 0 {
             self.f().line = line;
+            self.f().col = c.span.col;
         }
         let class_name = c.name.as_deref().unwrap_or(name_hint);
         let has_super = c.super_class.is_some();
@@ -1059,9 +1133,11 @@ impl Compiler {
                     is_async: false,
                     module_url: base.module_url.clone(),
                     lines: base.lines.clone(),
+                    cols: base.cols.clone(),
                     call_names: base.call_names.clone(),
                     global_ic: (0..base.consts.len()).map(|_| Cell::new(0)).collect(),
-                    prop_ic: (0..base.code.len()).map(|_| Cell::new(PropIc::default())).collect(),
+                    prop_ic_map: Rc::clone(&base.prop_ic_map),
+                    prop_ic: vec![PropIc::default(); base.prop_ic.len()],
                 })
             }
             None => {
@@ -1402,10 +1478,10 @@ impl Compiler {
     }
 
     fn stmt(&mut self, s: &Stmt) -> CResult<()> {
-        if let Some(line) = stmt_line(s) {
+        if let Some((line, col)) = stmt_line(s) {
             self.f().line = line;
+            self.f().col = col;
         }
-        let line = self.line();
         match s {
             Stmt::Expr(e, _) => {
                 if let Some(c) = self.fr().completion {
@@ -1513,7 +1589,13 @@ impl Compiler {
                 }
             }
             Stmt::Switch { discriminant, cases, .. } => self.switch_stmt(discriminant, cases)?,
-            Stmt::With { .. } => return unsupported("'with'", line),
+            Stmt::With { object, body, .. } => {
+                self.expr(object)?;
+                self.emit(Op::PushWith);
+                self.f().scopes.push(Scope { bindings: Vec::new(), has_ctx: true, is_with: true, keep_tdz_checks: false });
+                self.sub_stmt(body)?;
+                self.exit_scope();
+            }
             Stmt::Import(_) => {}
             Stmt::Export(exp) => match &**exp {
                 ExportDecl::Decl(inner, _) => self.stmt(inner)?,
@@ -2108,9 +2190,11 @@ impl Compiler {
 
     /// Evaluates `e` for side effects and discards its value, fusing common local updates.
     fn emit_expr_discard(&mut self, e: &Expr) -> CResult<()> {
-        let line = e.span().line;
+        let sp = e.span();
+        let line = sp.line;
         if line > 0 {
             self.f().line = line;
+            self.f().col = sp.col;
         }
         match strip_paren(e) {
             Expr::Update { op, arg, .. } => {
@@ -2254,6 +2338,26 @@ impl Compiler {
             }
             Expr::Super(_) => return unsupported("super", line),
             Expr::Paren(inner, _) if matches!(**inner, Expr::Member { .. }) => self.callee(inner)?,
+            Expr::Ident(n, _) => {
+                let (res, with_hops) = self.resolve_full(n)?;
+                if let Some(limit) = with_hops {
+                    let c = self.str_const(n);
+                    self.emit(Op::FindWith { name: c, limit });
+                    let jf = self.emit(Op::JumpIfEmpty(0));
+                    self.emit(Op::Dup);
+                    self.emit(Op::GetProp(c));
+                    self.emit(Op::Swap);
+                    let done = self.emit(Op::Jump(0));
+                    self.patch_here(jf);
+                    self.emit(Op::Pop);
+                    self.emit_load_resolved(n, &res)?;
+                    self.emit(Op::Undefined);
+                    self.patch_here(done);
+                } else {
+                    self.emit_load_resolved(n, &res)?;
+                    self.emit(Op::Undefined);
+                }
+            }
             other => {
                 self.expr(other)?;
                 self.emit(Op::Undefined);
@@ -2263,9 +2367,11 @@ impl Compiler {
     }
 
     fn expr(&mut self, e: &Expr) -> CResult<()> {
-        let line = e.span().line;
+        let sp = e.span();
+        let line = sp.line;
         if line > 0 {
             self.f().line = line;
+            self.f().col = sp.col;
         }
         match e {
             Expr::Ident(n, _) => self.emit_load_name(n)?,
@@ -2290,7 +2396,7 @@ impl Compiler {
                 let bi = crate::bigint::BigInt::parse_literal(raw)
                     .map_err(|message| CompileError { message: message.to_string(), line })?;
                 let f = self.f();
-                f.consts.push(Value::BigInt(Rc::new(bi)));
+                f.consts.push(Val::from_bigint(bi));
                 let c = f.consts.len() as u32 - 1;
                 self.emit(Op::Const(c));
             }
@@ -2622,11 +2728,31 @@ impl Compiler {
         let line = self.line();
         match op {
             UnaryOp::TypeOf => {
-                if let Expr::Ident(n, _) = strip_paren(arg)
-                    && matches!(self.resolve(n)?, Resolved::Global(_))
-                {
-                    let c = self.str_const(n);
-                    self.emit(Op::TypeofGlobal(c));
+                if let Expr::Ident(n, _) = strip_paren(arg) {
+                    let (res, with_hops) = self.resolve_full(n)?;
+                    if let Some(limit) = with_hops {
+                        let c = self.str_const(n);
+                        self.emit(Op::FindWith { name: c, limit });
+                        let jf = self.emit(Op::JumpIfEmpty(0));
+                        self.emit(Op::GetProp(c));
+                        self.emit(Op::TypeOf);
+                        let done = self.emit(Op::Jump(0));
+                        self.patch_here(jf);
+                        self.emit(Op::Pop);
+                        if matches!(res, Resolved::Global(_)) {
+                            self.emit(Op::TypeofGlobal(c));
+                        } else {
+                            self.emit_load_resolved(n, &res)?;
+                            self.emit(Op::TypeOf);
+                        }
+                        self.patch_here(done);
+                    } else if matches!(res, Resolved::Global(_)) {
+                        let c = self.str_const(n);
+                        self.emit(Op::TypeofGlobal(c));
+                    } else {
+                        self.emit_load_resolved(n, &res)?;
+                        self.emit(Op::TypeOf);
+                    }
                 } else {
                     self.expr(arg)?;
                     self.emit(Op::TypeOf);
@@ -2653,7 +2779,22 @@ impl Compiler {
                     }
                 }
                 Expr::Ident(n, _) => {
-                    if matches!(self.resolve(n)?, Resolved::Global(None)) {
+                    let (res, with_hops) = self.resolve_full(n)?;
+                    if let Some(limit) = with_hops {
+                        let c = self.str_const(n);
+                        self.emit(Op::FindWith { name: c, limit });
+                        let jf = self.emit(Op::JumpIfEmpty(0));
+                        self.emit(Op::DeleteProp(c));
+                        let done = self.emit(Op::Jump(0));
+                        self.patch_here(jf);
+                        self.emit(Op::Pop);
+                        if matches!(res, Resolved::Global(None)) {
+                            self.emit(Op::DeleteGlobal(c));
+                        } else {
+                            self.emit(Op::False);
+                        }
+                        self.patch_here(done);
+                    } else if matches!(res, Resolved::Global(None)) {
                         let c = self.str_const(n);
                         self.emit(Op::DeleteGlobal(c));
                     } else {
@@ -2688,15 +2829,48 @@ impl Compiler {
                 self.emit(Op::UpdateLocal { slot, inc: op == UpdateOp::Inc, prefix });
             }
             Expr::Ident(n, _) => {
-                self.emit_load_name(n)?;
-                self.emit(Op::ToNumeric);
-                if !prefix {
+                let (res, with_hops) = self.resolve_full(n)?;
+                if let Some(limit) = with_hops {
+                    let c = self.str_const(n);
+                    let target_slot = self.new_local();
+                    self.emit(Op::FindWith { name: c, limit });
                     self.emit(Op::Dup);
-                }
-                self.emit(step);
-                self.emit_store_name(n, false)?;
-                if !prefix {
+                    self.emit(Op::StoreLocal(target_slot));
+                    let jf = self.emit(Op::JumpIfEmpty(0));
+                    self.emit(Op::GetProp(c));
+                    let got = self.emit(Op::Jump(0));
+                    self.patch_here(jf);
                     self.emit(Op::Pop);
+                    self.emit_load_resolved(n, &res)?;
+                    self.patch_here(got);
+                    self.emit(Op::ToNumeric);
+                    if !prefix {
+                        self.emit(Op::Dup);
+                    }
+                    self.emit(step);
+                    self.emit(Op::LoadLocal(target_slot));
+                    let sf = self.emit(Op::JumpIfEmpty(0));
+                    self.emit(Op::Swap);
+                    self.emit(Op::SetProp(c));
+                    let sdone = self.emit(Op::Jump(0));
+                    self.patch_here(sf);
+                    self.emit(Op::Pop);
+                    self.emit_store_resolved(n, &res, false)?;
+                    self.patch_here(sdone);
+                    if !prefix {
+                        self.emit(Op::Pop);
+                    }
+                } else {
+                    self.emit_load_resolved(n, &res)?;
+                    self.emit(Op::ToNumeric);
+                    if !prefix {
+                        self.emit(Op::Dup);
+                    }
+                    self.emit(step);
+                    self.emit_store_resolved(n, &res, false)?;
+                    if !prefix {
+                        self.emit(Op::Pop);
+                    }
                 }
             }
             Expr::Member { object, prop: MemberProp::Ident(n), .. } if matches!(strip_paren(object), Expr::Super(_)) => {
@@ -2786,22 +2960,73 @@ impl Compiler {
             _ => None,
         };
         if let Some(name) = ident {
+            let (res, with_hops) = self.resolve_full(name)?;
+            if let Some(limit) = with_hops {
+                let c = self.str_const(name);
+                let target_slot = self.new_local();
+                self.emit(Op::FindWith { name: c, limit });
+                self.emit(Op::StoreLocal(target_slot));
+                self.emit(Op::Pop);
+                let emit_read = |c_self: &mut Self| -> CResult<()> {
+                    c_self.emit(Op::LoadLocal(target_slot));
+                    let jf = c_self.emit(Op::JumpIfEmpty(0));
+                    c_self.emit(Op::GetProp(c));
+                    let done = c_self.emit(Op::Jump(0));
+                    c_self.patch_here(jf);
+                    c_self.emit(Op::Pop);
+                    c_self.emit_load_resolved(name, &res)?;
+                    c_self.patch_here(done);
+                    Ok(())
+                };
+                let emit_write = |c_self: &mut Self| -> CResult<()> {
+                    c_self.emit(Op::LoadLocal(target_slot));
+                    let jf = c_self.emit(Op::JumpIfEmpty(0));
+                    c_self.emit(Op::Swap);
+                    c_self.emit(Op::SetProp(c));
+                    let done = c_self.emit(Op::Jump(0));
+                    c_self.patch_here(jf);
+                    c_self.emit(Op::Pop);
+                    c_self.emit_store_resolved(name, &res, false)?;
+                    c_self.patch_here(done);
+                    Ok(())
+                };
+                match op {
+                    AssignOp::Assign => {
+                        self.expr_named(value, name)?;
+                        emit_write(self)?;
+                    }
+                    AssignOp::Binary(b) => {
+                        emit_read(self)?;
+                        self.expr(value)?;
+                        self.emit(binary_op(b));
+                        emit_write(self)?;
+                    }
+                    AssignOp::Logical(l) => {
+                        emit_read(self)?;
+                        let j = self.emit(logical_jump(l));
+                        self.expr_named(value, name)?;
+                        emit_write(self)?;
+                        self.patch_here(j);
+                    }
+                }
+                return Ok(());
+            }
             match op {
                 AssignOp::Assign => {
                     self.expr_named(value, name)?;
-                    self.emit_store_name(name, false)?;
+                    self.emit_store_resolved(name, &res, false)?;
                 }
                 AssignOp::Binary(b) => {
-                    self.emit_load_name(name)?;
+                    self.emit_load_resolved(name, &res)?;
                     self.expr(value)?;
                     self.emit(binary_op(b));
-                    self.emit_store_name(name, false)?;
+                    self.emit_store_resolved(name, &res, false)?;
                 }
                 AssignOp::Logical(l) => {
-                    self.emit_load_name(name)?;
+                    self.emit_load_resolved(name, &res)?;
                     let j = self.emit(logical_jump(l));
                     self.expr_named(value, name)?;
-                    self.emit_store_name(name, false)?;
+                    self.emit_store_resolved(name, &res, false)?;
                     self.patch_here(j);
                 }
             }
@@ -3029,7 +3254,7 @@ fn static_key(k: &PropKey) -> Option<String> {
     }
 }
 
-fn stmt_line(s: &Stmt) -> Option<u32> {
+fn stmt_line(s: &Stmt) -> Option<(u32, u32)> {
     let span = match s {
         Stmt::Expr(_, sp) | Stmt::Block(_, sp) | Stmt::Return(_, sp) | Stmt::Throw(_, sp) | Stmt::Break(_, sp) | Stmt::Continue(_, sp) => *sp,
         Stmt::Var(d) => d.span,
@@ -3037,7 +3262,7 @@ fn stmt_line(s: &Stmt) -> Option<u32> {
         Stmt::Function(f) => f.span,
         _ => return None,
     };
-    (span.line > 0).then_some(span.line)
+    (span.line > 0).then_some((span.line, span.col))
 }
 
 // ---------------------------------------------------------------------------

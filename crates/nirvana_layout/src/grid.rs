@@ -68,6 +68,11 @@ pub(crate) fn resolve_grid_column_widths(
                     fixed_sum += widths[i];
                     fr_sum += max_fr.max(0.1);
                 }
+                GridTrack::MinMaxPx(min_px, max_px) => {
+                    // Grows toward its maximum before `fr` tracks take the leftover.
+                    widths[i] = max_px.min((avail - fixed_sum).max(0.0)).max(min_px).max(0.0);
+                    fixed_sum += widths[i];
+                }
             }
         }
 

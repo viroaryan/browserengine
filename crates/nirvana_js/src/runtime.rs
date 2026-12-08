@@ -32,6 +32,9 @@ const DEFAULT_TICKS: u64 = 40_000_000;
 const TIMER_LOOP_LIMIT: u64 = 400_000;
 /// A timer callback running longer than this is treated as a runaway.
 const RUNAWAY_TIMER_MS: u64 = 300;
+/// Most timer callbacks one `step_timers` call runs: a page can re-arm zero-delay timers
+/// forever, and the virtual clock does not advance while it does.
+const MAX_TIMER_FIRES_PER_STEP: usize = 2048;
 /// Wall-clock cap for one microtask drain or network pump. A page whose promise chain
 /// keeps scheduling itself is cut off here instead of freezing the engine.
 const MICROTASK_DRAIN_MS: u64 = 500;
@@ -186,6 +189,23 @@ impl JsRuntime {
 
     pub fn counters(&self) -> &SandboxCounters {
         &self.counters
+    }
+
+    /// Sets `document.currentScript` directly to the JS wrapper for `node_id` (or `null` when `None`).
+    pub fn set_current_script_node(&mut self, node_id: Option<NodeId>) {
+        let Value::Object(doc) = global_get(&mut self.vm, "document") else {
+            return;
+        };
+        let next = match (node_id, &self.dom_handle) {
+            (Some(nid), Some(handle)) => {
+                match create_element_object(&mut self.vm, handle.clone(), nid) {
+                    Ok(obj) => Value::Object(obj),
+                    Err(_) => Value::Null,
+                }
+            }
+            _ => Value::Null,
+        };
+        let _ = self.vm.set(&Value::Object(doc), "currentScript".into(), next, false);
     }
 
     /// Publishes laid-out border-box rectangles `[x, y, w, h, is_fixed]` in CSS px to JS so
@@ -558,48 +578,70 @@ impl JsRuntime {
 
     fn step_timers_budgeted(&mut self, delta_ms: u64, mut budget: Option<&mut ScriptBudget>) -> usize {
         let settled = self.pump_network();
-        let mut to_fire = Vec::new();
-        {
-            let mut timers = self.timer_queue.timers.borrow_mut();
-            let mut i = 0;
-            while i < timers.len() {
-                if timers[i].remaining_ms <= delta_ms {
-                    let t = &timers[i];
-                    to_fire.push((t.id, t.is_interval, t.callback, t.args.clone()));
-                    if timers[i].is_interval {
-                        timers[i].remaining_ms = timers[i].delay_ms;
-                        i += 1;
-                    } else {
-                        timers.remove(i);
-                    }
-                } else {
-                    timers[i].remaining_ms -= delta_ms;
-                    i += 1;
-                }
+        // The step advances a virtual clock by `delta_ms`, firing timers in due order. A
+        // timer a callback schedules inside the step (a `setTimeout(0)` chain, React's
+        // MessageChannel scheduler) runs in the same step once its own delay has elapsed,
+        // as in a browser, instead of waiting for the next step. The frame budget and
+        // MAX_TIMER_FIRES_PER_STEP bound a page that keeps re-arming zero-delay timers.
+        let mut elapsed = 0u64;
+        let mut count = 0usize;
+        let cap = MAX_TIMER_FIRES_PER_STEP;
+        loop {
+            if count >= cap {
+                break;
             }
-        }
-        // One-shot timers have left the queue; keep their callbacks alive until they run.
-        let _pin = self.roots.pin(
-            to_fire
-                .iter()
-                .flat_map(|(_, _, cb, args)| std::iter::once(*cb).chain(args.iter().filter_map(Value::as_object)))
-                .collect::<Vec<_>>(),
-        );
-
-        let count = to_fire.len();
-        for (timer_id, is_interval, cb, args) in to_fire {
-            let cb_val = Value::Object(cb);
-            if !self.vm.is_callable(&cb_val) || self.runaway_timers.borrow().contains(&cb) {
-                continue;
-            }
-            let (limit, deadline) = match budget.as_deref_mut() {
+            let next = {
+                let timers = self.timer_queue.timers.borrow();
+                timers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.remaining_ms <= delta_ms - elapsed)
+                    .min_by_key(|(i, t)| (t.remaining_ms, *i))
+                    .map(|(i, t)| (i, t.remaining_ms))
+            };
+            let Some((idx, due)) = next else { break };
+            // Check the budget before taking the timer, so a timer the frame cannot run
+            // stays queued for the next step instead of being dropped.
+            let reserved = match budget.as_deref_mut() {
                 Some(budget) => match budget.reserve_script() {
-                    Ok(slice) => (slice, Some(Instant::now() + Duration::from_millis(budget.remaining_ms().max(1)))),
+                    Ok(slice) => Some((slice, Instant::now() + Duration::from_millis(budget.remaining_ms().max(1)))),
                     Err(_) => {
                         self.counters.add_blocked_scripts(1);
-                        continue;
+                        break;
                     }
                 },
+                None => None,
+            };
+            let (timer_id, cb, args) = {
+                let mut timers = self.timer_queue.timers.borrow_mut();
+                for t in timers.iter_mut() {
+                    t.remaining_ms = t.remaining_ms.saturating_sub(due);
+                }
+                elapsed += due;
+                let t = &mut timers[idx];
+                let fired = (t.id, t.callback, t.args.clone());
+                if t.is_interval {
+                    // Browsers clamp repeating timers to at least 4 ms.
+                    t.remaining_ms = t.delay_ms.max(4);
+                } else {
+                    timers.remove(idx);
+                }
+                fired
+            };
+            count += 1;
+            // A one-shot timer has left the queue; keep its callback alive until it runs.
+            let _pin = self.roots.pin(
+                std::iter::once(cb).chain(args.iter().filter_map(Value::as_object)).collect::<Vec<_>>(),
+            );
+            let cb_val = Value::Object(cb);
+            if !self.vm.is_callable(&cb_val) || self.runaway_timers.borrow().contains(&cb) {
+                if let Some(budget) = budget.as_deref_mut() {
+                    budget.finish_script(false);
+                }
+                continue;
+            }
+            let (limit, deadline) = match reserved {
+                Some((slice, deadline)) => (slice, Some(deadline)),
                 None => (0, None),
             };
             // Timer callbacks run in small slices; a callback that spins is stopped early
@@ -634,8 +676,6 @@ impl JsRuntime {
             if aborted || started.elapsed() > Duration::from_millis(RUNAWAY_TIMER_MS) {
                 self.timer_queue.timers.borrow_mut().retain(|t| t.id != timer_id && t.callback != cb);
                 self.runaway_timers.borrow_mut().push(cb);
-            } else if aborted && is_interval {
-                self.timer_queue.timers.borrow_mut().retain(|t| t.id != timer_id);
             }
             if let Some(budget) = budget.as_deref_mut() {
                 budget.finish_script(aborted);
@@ -644,6 +684,10 @@ impl JsRuntime {
                 }
             }
             self.vm.gc_if_needed();
+        }
+        let rest = delta_ms.saturating_sub(elapsed);
+        for t in self.timer_queue.timers.borrow_mut().iter_mut() {
+            t.remaining_ms = t.remaining_ms.saturating_sub(rest);
         }
         count + settled
     }
@@ -655,6 +699,15 @@ impl JsRuntime {
     ///
     /// Returns `Ok(true)` if the default action is allowed, `Ok(false)` if `preventDefault()` was called.
     pub fn dispatch_event(&mut self, target_node: NodeId, event_type: &str) -> Result<bool, String> {
+        self.dispatch_event_impl(target_node, event_type, true)
+    }
+
+    /// Dispatches a non-bubbling DOM event (e.g. `<script>` / `<link>` `load` or `error`) directly on `target_node`.
+    pub fn dispatch_event_non_bubbling(&mut self, target_node: NodeId, event_type: &str) -> Result<bool, String> {
+        self.dispatch_event_impl(target_node, event_type, false)
+    }
+
+    fn dispatch_event_impl(&mut self, target_node: NodeId, event_type: &str, bubbles: bool) -> Result<bool, String> {
         let Some(handle) = self.dom_handle.clone() else {
             return Ok(true);
         };
@@ -683,7 +736,7 @@ impl JsRuntime {
                 ("type", js_str(event_type)),
                 ("target", target_val.clone()),
                 ("currentTarget", target_val.clone()),
-                ("bubbles", Value::Bool(true)),
+                ("bubbles", Value::Bool(bubbles)),
                 ("cancelable", Value::Bool(true)),
                 ("defaultPrevented", Value::Bool(false)),
                 ("eventPhase", Value::Number(0.0)),
@@ -788,17 +841,19 @@ impl JsRuntime {
             fire(self, EventTargetId::Node(target_node), 2, None, true)?;
         }
         // Phase 3: Bubble (bottom-up ancestors -> Document -> Window)
-        for &anc in &ancestors {
-            if stopped.get() {
-                break;
+        if bubbles {
+            for &anc in &ancestors {
+                if stopped.get() {
+                    break;
+                }
+                fire(self, EventTargetId::Node(anc), 3, Some(false), true)?;
             }
-            fire(self, EventTargetId::Node(anc), 3, Some(false), true)?;
-        }
-        if !stopped.get() {
-            fire(self, EventTargetId::Document, 3, Some(false), false)?;
-        }
-        if !stopped.get() {
-            fire(self, EventTargetId::Window, 3, Some(false), false)?;
+            if !stopped.get() {
+                fire(self, EventTargetId::Document, 3, Some(false), false)?;
+            }
+            if !stopped.get() {
+                fire(self, EventTargetId::Window, 3, Some(false), false)?;
+            }
         }
 
         // Drain microtasks queued by click/event handlers (Promises, React state updates)

@@ -5,14 +5,86 @@ use priti12::{ObjRef, Value, Vm};
 
 use crate::dom::element::{wrap, wrap_all};
 use crate::dom::helpers::{collect_text_content, set_text_content};
-use crate::dom::selector::selector_matches_node;
+use crate::dom::selector::{collect_matching_descendants, find_descendant, CompiledSelector};
 use crate::dom::{parse_listener_options, DomHandle, ScrollIntent};
 use crate::events::EventTargetId;
-use crate::host::{arg, arg_num, arg_str, get, global_set, host_fn, js_str, node_id, to_str};
+use crate::host::{arg, arg_num, arg_str, eval_cached_prelude, get, global_set, host_fn, js_str, node_id, to_str};
 
 const PROXY_HELPERS: &str = r#"
+    // Standard CSS property names, so `'opacity' in el.style` is true as in browsers.
+    // Animation libraries (GSAP's CSSPlugin, Velocity, jQuery's vendor-prefix probe) use
+    // that check to decide whether a key is a style or a plain property.
+    var __cssProps = (function () {
+        var names = ('align-content align-items align-self all animation animation-composition animation-delay animation-direction ' +
+            'animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state animation-timing-function ' +
+            'appearance aspect-ratio backdrop-filter backface-visibility background background-attachment background-blend-mode ' +
+            'background-clip background-color background-image background-origin background-position background-position-x ' +
+            'background-position-y background-repeat background-size block-size border border-block border-block-color ' +
+            'border-block-end border-block-start border-block-style border-block-width border-bottom border-bottom-color ' +
+            'border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse ' +
+            'border-color border-end-end-radius border-end-start-radius border-image border-image-outset border-image-repeat ' +
+            'border-image-slice border-image-source border-image-width border-inline border-inline-color border-inline-end ' +
+            'border-inline-start border-inline-style border-inline-width border-left border-left-color border-left-style ' +
+            'border-left-width border-radius border-right border-right-color border-right-style border-right-width border-spacing ' +
+            'border-start-end-radius border-start-start-radius border-style border-top border-top-color border-top-left-radius ' +
+            'border-top-right-radius border-top-style border-top-width border-width bottom box-decoration-break box-shadow ' +
+            'box-sizing break-after break-before break-inside caption-side caret-color clear clip clip-path clip-rule color ' +
+            'color-scheme column-count column-fill column-gap column-rule column-rule-color column-rule-style column-rule-width ' +
+            'column-span column-width columns contain contain-intrinsic-size container container-name container-type content ' +
+            'content-visibility counter-increment counter-reset counter-set cursor cx cy d direction display dominant-baseline ' +
+            'empty-cells fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink ' +
+            'flex-wrap float flood-color flood-opacity font font-display font-family font-feature-settings font-kerning ' +
+            'font-optical-sizing font-size font-size-adjust font-stretch font-style font-synthesis font-variant ' +
+            'font-variant-caps font-variant-east-asian font-variant-ligatures font-variant-numeric font-variation-settings ' +
+            'font-weight forced-color-adjust gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column ' +
+            'grid-column-end grid-column-gap grid-column-start grid-gap grid-row grid-row-end grid-row-gap grid-row-start ' +
+            'grid-template grid-template-areas grid-template-columns grid-template-rows height hyphens image-rendering ' +
+            'inline-size inset inset-block inset-block-end inset-block-start inset-inline inset-inline-end inset-inline-start ' +
+            'isolation justify-content justify-items justify-self left letter-spacing lighting-color line-break line-height ' +
+            'list-style list-style-image list-style-position list-style-type margin margin-block margin-block-end ' +
+            'margin-block-start margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right ' +
+            'margin-top marker marker-end marker-mid marker-start mask mask-clip mask-composite mask-image mask-mode mask-origin ' +
+            'mask-position mask-repeat mask-size mask-type max-block-size max-height max-inline-size max-width min-block-size ' +
+            'min-height min-inline-size min-width mix-blend-mode object-fit object-position offset offset-distance offset-path ' +
+            'offset-rotate opacity order orphans outline outline-color outline-offset outline-style outline-width overflow ' +
+            'overflow-anchor overflow-clip-margin overflow-wrap overflow-x overflow-y overscroll-behavior overscroll-behavior-x ' +
+            'overscroll-behavior-y padding padding-block padding-block-end padding-block-start padding-bottom padding-inline ' +
+            'padding-inline-end padding-inline-start padding-left padding-right padding-top page-break-after page-break-before ' +
+            'page-break-inside paint-order perspective perspective-origin place-content place-items place-self pointer-events ' +
+            'position quotes r resize right rotate row-gap rx ry scale scroll-behavior scroll-margin scroll-margin-bottom ' +
+            'scroll-margin-left scroll-margin-right scroll-margin-top scroll-padding scroll-padding-bottom scroll-padding-left ' +
+            'scroll-padding-right scroll-padding-top scroll-snap-align scroll-snap-stop scroll-snap-type scrollbar-color ' +
+            'scrollbar-gutter scrollbar-width shape-image-threshold shape-margin shape-outside shape-rendering stop-color ' +
+            'stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit ' +
+            'stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-anchor text-combine-upright ' +
+            'text-decoration text-decoration-color text-decoration-line text-decoration-skip-ink text-decoration-style ' +
+            'text-decoration-thickness text-emphasis text-emphasis-color text-emphasis-position text-emphasis-style text-indent ' +
+            'text-orientation text-overflow text-rendering text-shadow text-transform text-underline-offset ' +
+            'text-underline-position text-wrap top touch-action transform transform-box transform-origin transform-style ' +
+            'transition transition-behavior transition-delay transition-duration transition-property transition-timing-function ' +
+            'translate unicode-bidi user-select vector-effect vertical-align view-transition-name visibility white-space ' +
+            'widows width will-change word-break word-spacing word-wrap writing-mode x y z-index zoom ' +
+            '-webkit-appearance -webkit-backdrop-filter -webkit-background-clip -webkit-box-orient -webkit-font-smoothing ' +
+            '-webkit-line-clamp -webkit-mask -webkit-mask-image -webkit-tap-highlight-color -webkit-text-fill-color ' +
+            '-webkit-text-size-adjust -webkit-text-stroke -webkit-text-stroke-color -webkit-text-stroke-width ' +
+            '-webkit-transform -webkit-transform-origin -webkit-transition -webkit-user-select').split(' ');
+        var set = Object.create(null);
+        for (var i = 0; i < names.length; i++) {
+            var n = names[i];
+            set[n] = true;
+            var camel = n.replace(/-([a-z])/g, function (_, c) { return c.toUpperCase(); });
+            // `-webkit-foo` is exposed as `webkitFoo` and `WebkitFoo`.
+            if (n.charAt(0) === '-') { camel = camel.charAt(0).toLowerCase() + camel.slice(1); set[camel.charAt(0).toUpperCase() + camel.slice(1)] = true; }
+            set[camel] = true;
+        }
+        ['cssText', 'cssFloat', 'length', 'parentRule'].forEach(function (k) { set[k] = true; });
+        return set;
+    })();
     globalThis.__createStyleProxy = function(target) {
         return new Proxy(target, {
+            has(t, p) {
+                return (typeof p === 'string' && __cssProps[p] === true) || (p in t);
+            },
             get(t, p) {
                 if (typeof p === 'string' && !(p in t)) {
                     return t.getProperty(p);
@@ -99,14 +171,14 @@ where
     vm.define_host_accessor(obj, name, Some(g), s);
 }
 
-fn first_element(handle: &DomHandle, pred: impl Fn(&nirvana_dom::DomTree, NodeId) -> bool) -> Option<NodeId> {
+fn first_element(handle: &DomHandle, mut pred: impl FnMut(&nirvana_dom::DomTree, NodeId) -> bool) -> Option<NodeId> {
     let dom = handle.dom.borrow();
-    dom.nodes().find(|&n| pred(&dom, n))
+    find_descendant(&dom, dom.root_id(), |n| pred(&dom, n))
 }
 
-fn all_elements(handle: &DomHandle, pred: impl Fn(&nirvana_dom::DomTree, NodeId) -> bool) -> Vec<NodeId> {
+fn all_elements(handle: &DomHandle, mut pred: impl FnMut(&nirvana_dom::DomTree, NodeId) -> bool) -> Vec<NodeId> {
     let dom = handle.dom.borrow();
-    dom.nodes().filter(|&n| pred(&dom, n)).collect()
+    collect_matching_descendants(&dom, dom.root_id(), |n| pred(&dom, n))
 }
 
 fn is_tag(dom: &nirvana_dom::DomTree, n: NodeId, tag: &str) -> bool {
@@ -117,7 +189,7 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
     let global = vm.global;
     global_set(vm, "window", Value::Object(global));
     global_set(vm, "self", Value::Object(global));
-    vm.eval(PROXY_HELPERS)?;
+    eval_cached_prelude!(vm, PROXY_HELPERS, "nirvana:proxy_helpers")?;
 
     // window.addEventListener / removeEventListener / scrollTo
     listener_fns(vm, global, &handle, EventTargetId::Window);
@@ -159,12 +231,14 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
     });
     method(vm, d, &handle, "querySelector", 1, |vm, h, args| {
         let sel = arg_str(vm, args, 0)?;
-        let found = first_element(h, |dom, n| selector_matches_node(dom, n, &sel));
+        let compiled = CompiledSelector::parse(&sel);
+        let found = first_element(h, |dom, n| compiled.matches(dom, n));
         wrap(vm, h, found)
     });
     method(vm, d, &handle, "querySelectorAll", 1, |vm, h, args| {
         let sel = arg_str(vm, args, 0)?;
-        let ids = all_elements(h, |dom, n| selector_matches_node(dom, n, &sel));
+        let compiled = CompiledSelector::parse(&sel);
+        let ids = all_elements(h, |dom, n| compiled.matches(dom, n));
         wrap_all(vm, h, ids)
     });
     method(vm, d, &handle, "getElementsByTagName", 1, |vm, h, args| {
@@ -228,7 +302,7 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
         "title",
         |_vm, h| {
             let dom = h.dom.borrow();
-            let title = dom.nodes().find(|&n| is_tag(&dom, n, "title"));
+            let title = find_descendant(&dom, dom.root_id(), |n| is_tag(&dom, n, "title"));
             Ok(js_str(&title.map(|n| collect_text_content(&dom, n)).unwrap_or_default()))
         },
         Some(Box::new(|vm, h, args| {

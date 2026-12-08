@@ -112,17 +112,27 @@ pub(crate) fn flow_inline_box(
 
     // 2. Replaced inline elements (<img>, <svg>, <input>, <button>, <textarea>, <select>, <video>)
     if let Some(intrinsic) = lbox.intrinsic_size {
+        let eff_ratio = if style.aspect_ratio > 0.0 {
+            Some(style.aspect_ratio)
+        } else if intrinsic.width > 0.0 && intrinsic.height > 0.0 {
+            Some(intrinsic.width / intrinsic.height)
+        } else {
+            None
+        };
         let mut width = match resolve_optional_length(&style.width, cursor.max_width) {
             Some(w) => w,
             None => match resolve_optional_length(&style.height, cursor.max_width) {
-                Some(h) if intrinsic.height > 0.0 => h * (intrinsic.width / intrinsic.height),
+                Some(h) if eff_ratio.is_some() => h * eff_ratio.unwrap(),
                 _ => intrinsic.width,
             },
         };
         let mut height = match resolve_optional_length(&style.height, cursor.max_width) {
             Some(h) => h,
             None => match resolve_optional_length(&style.width, cursor.max_width) {
-                Some(w) if intrinsic.width > 0.0 => w * (intrinsic.height / intrinsic.width),
+                Some(w) if eff_ratio.is_some() => w / eff_ratio.unwrap(),
+                _ if style.aspect_ratio > 0.0 && intrinsic.width > 0.0 => {
+                    intrinsic.width / style.aspect_ratio
+                }
                 _ => intrinsic.height,
             },
         };

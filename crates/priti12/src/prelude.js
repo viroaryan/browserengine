@@ -483,16 +483,29 @@
       var l = Array.isArray(locales) ? locales[0] : locales;
       return typeof l === 'string' && l ? l : 'en-US';
     }
-    class NumberFormat {
-      constructor(locales, opts) { this._locale = resolved(locales); this._o = O.assign({}, opts || {}); }
-      format(x) { return formatNumber(x, this._o); }
-      formatToParts(x) { return [{ type: 'literal', value: this.format(x) }]; }
-      resolvedOptions() { return O.assign({ locale: this._locale, numberingSystem: 'latn', style: 'decimal' }, this._o); }
-      static supportedLocalesOf(l) { return [].concat(l || []); }
+    function defIntl(C, methods) {
+      C.supportedLocalesOf = function (l) { return [].concat(l || []); };
+      var ks = O.keys(methods);
+      for (var i = 0; i < ks.length; i++) {
+        O.defineProperty(C.prototype, ks[i], { value: methods[ks[i]], writable: true, enumerable: false, configurable: true });
+      }
+      return C;
     }
-    class DateTimeFormat {
-      constructor(locales, opts) { this._locale = resolved(locales); this._o = opts || {}; }
-      format(d) {
+    var NumberFormat = defIntl(function NumberFormat(locales, opts) {
+      if (!(this instanceof NumberFormat)) return new NumberFormat(locales, opts);
+      this._locale = resolved(locales);
+      this._o = O.assign({}, opts || {});
+    }, {
+      format: function (x) { return formatNumber(x, this._o); },
+      formatToParts: function (x) { return [{ type: 'literal', value: this.format(x) }]; },
+      resolvedOptions: function () { return O.assign({ locale: this._locale, numberingSystem: 'latn', style: 'decimal' }, this._o); }
+    });
+    var DateTimeFormat = defIntl(function DateTimeFormat(locales, opts) {
+      if (!(this instanceof DateTimeFormat)) return new DateTimeFormat(locales, opts);
+      this._locale = resolved(locales);
+      this._o = opts || {};
+    }, {
+      format: function (d) {
         var date = d === undefined ? new Date() : new Date(typeof d === 'number' ? d : +d);
         if (!valid(date)) throw new RangeError('Invalid time value');
         var o = this._o;
@@ -507,15 +520,16 @@
         }
         var hasAny = o.weekday || o.year || o.month || o.day || o.hour || o.minute || o.second;
         return formatDate(date, hasAny ? o : { month: 'numeric', day: 'numeric', year: 'numeric' });
-      }
-      formatToParts(d) { return [{ type: 'literal', value: this.format(d) }]; }
-      formatRange(a, b) { return this.format(a) + ' – ' + this.format(b); }
-      resolvedOptions() { return O.assign({ locale: this._locale, calendar: 'gregory', numberingSystem: 'latn', timeZone: 'UTC' }, this._o); }
-      static supportedLocalesOf(l) { return [].concat(l || []); }
-    }
-    class Collator {
-      constructor(locales, opts) { this._o = opts || {}; }
-      compare(a, b) {
+      },
+      formatToParts: function (d) { return [{ type: 'literal', value: this.format(d) }]; },
+      formatRange: function (a, b) { return this.format(a) + ' – ' + this.format(b); },
+      resolvedOptions: function () { return O.assign({ locale: this._locale, calendar: 'gregory', numberingSystem: 'latn', timeZone: 'UTC' }, this._o); }
+    });
+    var Collator = defIntl(function Collator(locales, opts) {
+      if (!(this instanceof Collator)) return new Collator(locales, opts);
+      this._o = opts || {};
+    }, {
+      compare: function (a, b) {
         a = String(a); b = String(b);
         if (this._o.sensitivity === 'base' || this._o.sensitivity === 'accent') { a = a.toLowerCase(); b = b.toLowerCase(); }
         if (this._o.numeric) {
@@ -523,10 +537,9 @@
           if (!isNaN(na) && !isNaN(nb) && na !== nb) return na < nb ? -1 : 1;
         }
         return a < b ? -1 : a > b ? 1 : 0;
-      }
-      resolvedOptions() { return O.assign({ locale: 'en-US', usage: 'sort', sensitivity: 'variant' }, this._o); }
-      static supportedLocalesOf(l) { return [].concat(l || []); }
-    }
+      },
+      resolvedOptions: function () { return O.assign({ locale: 'en-US', usage: 'sort', sensitivity: 'variant' }, this._o); }
+    });
     class PluralRules {
       constructor(locales, opts) { this._o = opts || {}; }
       select(n) {

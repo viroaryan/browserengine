@@ -57,6 +57,9 @@ pub struct LayoutBox {
     pub colspan: usize,
     /// Computed style for generated `::before` / `::after` boxes.
     pub pseudo_style: Option<nirvana_style::values::ComputedValues>,
+    /// Block-level boxes that still size to their content when `width: auto`
+    /// (HTML §15.5.2: a `<button>` laid out as a block or flex container).
+    pub shrink_to_fit: bool,
 }
 
 impl LayoutBox {
@@ -78,6 +81,7 @@ impl LayoutBox {
             is_line_break: false,
             colspan: 1,
             pseudo_style: None,
+            shrink_to_fit: false,
         }
     }
 
@@ -104,15 +108,28 @@ impl LayoutBox {
 
     /// Returns `true` if this is a block-level box (`BlockNode` or `AnonymousBlock`).
     pub fn is_block_level(&self) -> bool {
-        matches!(self.box_type, BoxType::BlockNode(_) | BoxType::AnonymousBlock)
+        match self.box_type {
+            BoxType::BlockNode(_) | BoxType::AnonymousBlock => true,
+            // A generated box is block-level when its `display` is (e.g. `display: block`).
+            BoxType::PseudoElement { .. } => !self.pseudo_display_is_inline(),
+            BoxType::InlineNode(_) => false,
+        }
+    }
+
+    fn pseudo_display_is_inline(&self) -> bool {
+        matches!(
+            self.display_mode,
+            Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid | Display::None
+        )
     }
 
     /// Returns `true` if this is an inline-level box (`InlineNode`).
     pub fn is_inline_level(&self) -> bool {
-        matches!(
-            self.box_type,
-            BoxType::InlineNode(_) | BoxType::PseudoElement { .. }
-        )
+        match self.box_type {
+            BoxType::InlineNode(_) => true,
+            BoxType::PseudoElement { .. } => self.pseudo_display_is_inline(),
+            _ => false,
+        }
     }
 
     /// Returns the generated-content style when this is a pseudo-element box.

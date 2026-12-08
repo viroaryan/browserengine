@@ -1,5 +1,7 @@
 //! Arena-backed DOM Tree with cycle prevention and traversal operations.
 
+use std::collections::HashSet;
+
 use nirvana_core::arena::Arena;
 use crate::node::{ElementData, Namespace, Node, NodeData, NodeId, NodeType};
 
@@ -40,6 +42,11 @@ pub struct DomTree {
     arena: Arena<Node>,
     root: NodeId,
     quirks_mode: QuirksMode,
+    defined_custom_elements: HashSet<String>,
+    shadow_hosts: HashSet<NodeId>,
+    /// Top-level nodes of shadow trees: children of a host inserted through its shadow
+    /// root. The engine stores them beside the host's light children.
+    shadow_nodes: HashSet<NodeId>,
 }
 
 impl Default for DomTree {
@@ -56,7 +63,112 @@ impl DomTree {
             arena,
             root,
             quirks_mode: QuirksMode::NoQuirks,
+            defined_custom_elements: HashSet::new(),
+            shadow_hosts: HashSet::new(),
+            shadow_nodes: HashSet::new(),
         }
+    }
+
+    /// Registers an autonomous custom element tag name as defined (`:defined` pseudo-class).
+    pub fn define_custom_element(&mut self, tag: &str) {
+        let lower = tag.trim().to_ascii_lowercase();
+        if lower.contains('-') {
+            self.defined_custom_elements.insert(lower);
+        }
+    }
+
+    /// Returns `true` if `tag` is an autonomous custom element registered via `customElements.define`.
+    pub fn is_custom_element_defined(&self, tag: &str) -> bool {
+        if self.defined_custom_elements.is_empty() {
+            return false;
+        }
+        if tag.bytes().any(|b| b.is_ascii_uppercase()) {
+            self.defined_custom_elements.contains(&tag.to_ascii_lowercase())
+        } else {
+            self.defined_custom_elements.contains(tag)
+        }
+    }
+
+    /// Returns `true` if any custom element tags have been defined in this document.
+    #[inline]
+    pub fn has_defined_custom_elements(&self) -> bool {
+        !self.defined_custom_elements.is_empty()
+    }
+
+    /// Marks `id` as a shadow root host (`:host` pseudo-class).
+    pub fn mark_shadow_host(&mut self, id: NodeId) {
+        self.shadow_hosts.insert(id);
+    }
+
+    /// Returns `true` if `id` hosts a shadow root (`attachShadow` or declarative `shadowrootmode`).
+    #[inline]
+    pub fn is_shadow_host(&self, id: NodeId) -> bool {
+        self.shadow_hosts.contains(&id)
+    }
+
+    /// Marks `id`, a child of a shadow host, as part of the host's shadow tree.
+    pub fn mark_shadow_node(&mut self, id: NodeId) {
+        self.shadow_nodes.insert(id);
+    }
+
+    /// Forgets that `id` belongs to a shadow tree (it was removed from it).
+    pub fn unmark_shadow_node(&mut self, id: NodeId) {
+        self.shadow_nodes.remove(&id);
+    }
+
+    /// Returns `true` if `id` is a top-level node of a shadow tree.
+    #[inline]
+    pub fn is_shadow_node(&self, id: NodeId) -> bool {
+        !self.shadow_nodes.is_empty() && self.shadow_nodes.contains(&id)
+    }
+
+    /// Children in the flat tree that rendering uses (CSS Scoping §2.2, HTML slots):
+    /// a shadow host shows its shadow tree, not its light children; a `<slot>` in that
+    /// tree shows the light children assigned to it (`slot="name"`, or unnamed ones for
+    /// the default slot), or its own fallback content when none are assigned. Other
+    /// nodes, and hosts whose shadow tree is not tracked, keep their DOM children.
+    pub fn composed_children(&self, id: NodeId) -> Vec<NodeId> {
+        if self.shadow_nodes.is_empty() {
+            return self.children(id);
+        }
+        let kids = self.children(id);
+        if self.is_shadow_host(id) && kids.iter().any(|&c| self.shadow_nodes.contains(&c)) {
+            return kids.into_iter().filter(|c| self.shadow_nodes.contains(c)).collect();
+        }
+        if self.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("slot"))
+            && let Some(host) = self.shadow_host_of(id)
+        {
+            let name = self.get_attribute(id, "name").unwrap_or("").trim().to_string();
+            let assigned: Vec<NodeId> = self
+                .children(host)
+                .into_iter()
+                .filter(|&c| !self.shadow_nodes.contains(&c))
+                .filter(|&c| match self.node_type(c) {
+                    Some(NodeType::Element) => {
+                        self.get_attribute(c, "slot").unwrap_or("").trim() == name
+                    }
+                    // Text goes to the default slot; whitespace-only text renders nothing.
+                    Some(NodeType::Text) => name.is_empty(),
+                    _ => false,
+                })
+                .collect();
+            if !assigned.is_empty() {
+                return assigned;
+            }
+        }
+        kids
+    }
+
+    /// The host whose shadow tree contains `id`, if any.
+    fn shadow_host_of(&self, id: NodeId) -> Option<NodeId> {
+        let mut cur = id;
+        while let Some(parent) = self.parent(cur) {
+            if self.shadow_nodes.contains(&cur) && self.is_shadow_host(parent) {
+                return Some(parent);
+            }
+            cur = parent;
+        }
+        None
     }
 
     /// Returns the document's compatibility mode.

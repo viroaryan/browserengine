@@ -240,6 +240,7 @@ impl<'a> Parser<'a> {
             start: start.start,
             end: self.prev_end.max(start.start),
             line: start.line,
+            col: start.col,
         }
     }
 
@@ -1895,7 +1896,7 @@ impl<'a> Parser<'a> {
             let inner = if exprs.len() == 1 {
                 exprs.pop().unwrap_or(Expr::Null(paren_span))
             } else {
-                let s = Span { start: paren_span.start + 1, end: paren_span.end.saturating_sub(1), line: paren_span.line };
+                let s = Span { start: paren_span.start + 1, end: paren_span.end.saturating_sub(1), line: paren_span.line, col: paren_span.col + 1 };
                 Expr::Sequence(exprs, s)
             };
             Expr::Paren(Box::new(inner), paren_span)

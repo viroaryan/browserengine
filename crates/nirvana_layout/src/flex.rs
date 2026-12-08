@@ -92,8 +92,38 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 .and_then(|id| style_tree.get_style(id))
                 .map(|s| s.align_self)
                 .unwrap_or(AlignSelf::Auto);
+            // CSS Flexbox §9.4: an item that is not stretched (align-self center/end, or
+            // `align-items: center|end`) and has `width: auto` is sized to its max-content
+            // width capped by the container, not filled to the line. Estimate it before
+            // layout: laying the item out splits its text into line fragments.
+            let stretched = match item_align {
+                AlignSelf::Stretch => true,
+                AlignSelf::Center | AlignSelf::Start | AlignSelf::End => false,
+                AlignSelf::Auto => !(style.align_center || style.align_end),
+            };
+            let mut item_w = container_w;
+            if !stretched
+                && lbox.children[idx].text_content.is_none()
+                && !lbox.children[idx].is_replaced()
+                && lbox.children[idx]
+                    .node_id()
+                    .and_then(|id| style_tree.get_style(id))
+                    .is_some_and(|s| {
+                        s.width == Length::Auto
+                            && !matches!(
+                                s.position,
+                                nirvana_style::values::Position::Absolute | nirvana_style::values::Position::Fixed
+                            )
+                    })
+            {
+                let natural =
+                    estimate_flex_item_natural_width(&lbox.children[idx], style, style_tree, container_w);
+                if natural > 0.5 {
+                    item_w = (natural.ceil() + 1.0).min(container_w);
+                }
+            }
             let child_cb = Dimensions {
-                content: Rect::new(origin_x, cursor_y, container_w, 0.0),
+                content: Rect::new(origin_x, cursor_y, item_w, 0.0),
                 ..Default::default()
             };
             if let Some(ref text) = lbox.children[idx].text_content.clone()
@@ -108,20 +138,42 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 lbox.children[idx].layout(&child_cb, style_tree);
             }
 
-            let cw = lbox.children[idx].dimensions.margin_box().width();
-            let dx = match item_align {
-                AlignSelf::Center => ((container_w - cw) * 0.5).max(0.0),
-                AlignSelf::End => (container_w - cw).max(0.0),
-                AlignSelf::Start | AlignSelf::Stretch => 0.0,
+            // Auto margins absorb the free space first (CSS Flexbox §8.1), which block
+            // layout has already done; otherwise place the item by its own margins, since
+            // block layout widens an over-constrained box's right margin to fill the line.
+            let (cw, ml, auto_margins) = {
+                let child = &lbox.children[idx];
+                let d = &child.dimensions;
+                match child.node_id().and_then(|id| style_tree.get_style(id)) {
+                    Some(cs) => {
+                        let auto = cs.margin_left == Length::Auto || cs.margin_right == Length::Auto;
+                        let ml = length_to_px_or_pct(&cs.margin_left, container_w).max(0.0);
+                        let mr = length_to_px_or_pct(&cs.margin_right, container_w).max(0.0);
+                        (d.border_box().width() + ml + mr, ml, auto)
+                    }
+                    None => (d.margin_box().width(), d.margin.left, false),
+                }
+            };
+            let offset = match item_align {
+                AlignSelf::Center => Some(((container_w - cw) * 0.5).max(0.0)),
+                AlignSelf::End => Some((container_w - cw).max(0.0)),
+                AlignSelf::Start | AlignSelf::Stretch => None,
                 AlignSelf::Auto => {
                     if style.align_center {
-                        ((container_w - cw) * 0.5).max(0.0)
+                        Some(((container_w - cw) * 0.5).max(0.0))
                     } else if style.align_end {
-                        (container_w - cw).max(0.0)
+                        Some((container_w - cw).max(0.0))
                     } else {
-                        0.0
+                        None
                     }
                 }
+            };
+            let dx = match offset {
+                Some(off) if !auto_margins => {
+                    let current_left = lbox.children[idx].dimensions.border_box().x() - ml;
+                    origin_x + off - current_left
+                }
+                _ => 0.0,
             };
             if dx.abs() > 0.1 {
                 translate_layout_box(&mut lbox.children[idx], dx, 0.0);
@@ -172,14 +224,15 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 is_growing[idx] = true;
                 total_grow += cs.flex_grow;
             }
-            let has_explicit_w = resolve_optional_length(&cs.flex_basis, container_w)
-                .or_else(|| resolve_optional_length(&cs.width, container_w))
-                .is_some_and(|w| w > 0.5);
+            let is_small_explicit_px = matches!(cs.flex_basis, Length::Px(w) if w > 0.5 && w <= 64.0)
+                || (cs.flex_basis == Length::Auto
+                    && matches!(cs.width, Length::Px(w) if w > 0.5 && w <= 64.0));
             let nat = estimate_flex_item_natural_width(child, style, style_tree, container_w);
             let is_small_replaced = child.intrinsic_size.is_some() && nat <= 64.0;
             let nowrap = has_nowrap_subtree(child, style, style_tree, 2);
             if cs.flex_shrink_zero
-                || has_explicit_w
+                || cs.flex_shrink <= 0.0
+                || is_small_explicit_px
                 || cs.min_width_fit_content
                 || is_small_replaced
                 || nowrap
@@ -187,8 +240,13 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 is_rigid[idx] = true;
             }
             // W3C CSS Flexbox §4.5 automatic minimum size floor prevents text collisions
-            // in flex nav bars (`overflow-x: auto` on an ancestor) when items shrink.
-            if !cs.overflow_hidden && cs.min_width == Length::Auto {
+            // in flex nav bars (`overflow-x: auto` on an ancestor) when items shrink, while
+            // honoring explicit `min-width` (including `min-width: 0`) and `overflow != visible`.
+            if let Some(explicit_min) = resolve_optional_length(&cs.min_width, container_w) {
+                min_content_floors[idx] = explicit_min.max(0.0).min(container_w);
+            } else if cs.overflow_hidden {
+                min_content_floors[idx] = 0.0;
+            } else {
                 let h_chrome = length_to_px_or_pct(&cs.margin_left, container_w).max(0.0)
                     + length_to_px_or_pct(&cs.margin_right, container_w).max(0.0)
                     + resolve_px_nonneg(&cs.padding_left, container_w)

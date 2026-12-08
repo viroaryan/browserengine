@@ -6,12 +6,16 @@ use crate::token::{DimensionUnit, Token};
 pub struct CssTokenizer<'a> {
     input: &'a str,
     pos: usize,
+    /// Tokens already produced but not yet returned (popped from the end).
+    pending: Vec<Token>,
+    /// Inside a `unicode-range` declaration, where `U+0-7F` style ranges are single tokens.
+    in_unicode_range: bool,
 }
 
 impl<'a> CssTokenizer<'a> {
     /// Creates a new `CssTokenizer` for the given input.
     pub fn new(input: &'a str) -> Self {
-        Self { input, pos: 0 }
+        Self { input, pos: 0, pending: Vec::new(), in_unicode_range: false }
     }
 
     fn remaining(&self) -> &'a str {
@@ -70,6 +74,9 @@ impl<'a> CssTokenizer<'a> {
 
     /// Consumes and returns the next CSS token along with whether whitespace preceded it.
     pub fn next_token_spanned(&mut self) -> (Token, bool) {
+        if let Some(t) = self.pending.pop() {
+            return (t, false);
+        }
         loop {
             let had_ws = self.skip_whitespace_and_comments();
 
@@ -77,6 +84,14 @@ impl<'a> CssTokenizer<'a> {
                 Some(c) => c,
                 None => return (Token::Eof, had_ws),
             };
+
+            if self.in_unicode_range {
+                if matches!(ch, ';' | '}' | '!') {
+                    self.in_unicode_range = false;
+                } else if let Some(range) = self.consume_unicode_range() {
+                    return (Token::Ident(range), had_ws);
+                }
+            }
 
             // Number check: starts with digit, or '+' / '-' / '.' followed by digit
             if ch.is_ascii_digit()
@@ -248,8 +263,19 @@ impl<'a> CssTokenizer<'a> {
                 }
                 _ if is_ident_start(ch) => {
                     let ident = self.consume_ident_chars();
+                    if ident.eq_ignore_ascii_case("unicode-range") {
+                        self.in_unicode_range = true;
+                    }
                     if self.peek_char() == Some('(') {
                         self.advance();
+                        if ident.eq_ignore_ascii_case("url")
+                            && let Some(url) = self.consume_unquoted_url()
+                        {
+                            // Handed out as `url(` String `)` so value parsing needs no
+                            // separate url-token case.
+                            self.pending.push(Token::CloseParen);
+                            self.pending.push(Token::String(url));
+                        }
                         return (Token::Function(ident), had_ws);
                     }
                     return (Token::Ident(ident), had_ws);
@@ -262,6 +288,63 @@ impl<'a> CssTokenizer<'a> {
     }
 
     /// Consumes and returns the next CSS token.
+    /// CSS Syntax §4.3.6 "consume a url token": after `url(`, an unquoted URL runs to the
+    /// closing `)` (slashes, colons and the like included). Returns `None`, consuming
+    /// nothing, when the argument is a quoted string, which tokenizes normally.
+    fn consume_unquoted_url(&mut self) -> Option<String> {
+        let rest = &self.input[self.pos..];
+        let body = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if body.is_empty() || body.starts_with('"') || body.starts_with('\'') {
+            return None;
+        }
+        let mut url = String::new();
+        let mut chars = body.char_indices();
+        let mut end = body.len();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                ')' => {
+                    end = i + 1;
+                    break;
+                }
+                '\\' => {
+                    if let Some((_, n)) = chars.next() {
+                        url.push(n);
+                    }
+                }
+                _ => url.push(c),
+            }
+        }
+        self.pos += (rest.len() - body.len()) + end;
+        Some(url.trim_end().to_string())
+    }
+
+    /// CSS Syntax §7.1 `<urange>`: `U+` followed by hex digits and `?` wildcards, or a
+    /// `start-end` hex pair. Returned as the raw text, e.g. `U+0460-052F`.
+    fn consume_unicode_range(&mut self) -> Option<String> {
+        let rest = &self.input[self.pos..];
+        let b = rest.as_bytes();
+        if b.len() < 3 || !matches!(b[0], b'u' | b'U') || b[1] != b'+' {
+            return None;
+        }
+        let is_hexq = |c: u8| c.is_ascii_hexdigit() || c == b'?';
+        let mut i = 2;
+        while i < b.len() && is_hexq(b[i]) && i < 8 {
+            i += 1;
+        }
+        if i == 2 {
+            return None;
+        }
+        if i + 1 < b.len() && b[i] == b'-' && b[i + 1].is_ascii_hexdigit() {
+            i += 1;
+            let start = i;
+            while i < b.len() && b[i].is_ascii_hexdigit() && i - start < 6 {
+                i += 1;
+            }
+        }
+        self.pos += i;
+        Some(rest[..i].to_string())
+    }
+
     pub fn next_token(&mut self) -> Token {
         self.next_token_spanned().0
     }
@@ -327,6 +410,24 @@ impl<'a> CssTokenizer<'a> {
             && self.peek_char_at(1).is_some_and(|c| c.is_ascii_digit())
         {
             self.advance(); // consume '.'
+            while let Some(ch) = self.peek_char() {
+                if ch.is_ascii_digit() {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+
+        if let Some('e' | 'E') = self.peek_char()
+            && (self.peek_char_at(1).is_some_and(|c| c.is_ascii_digit())
+                || (matches!(self.peek_char_at(1), Some('+' | '-'))
+                    && self.peek_char_at(2).is_some_and(|c| c.is_ascii_digit())))
+        {
+            self.advance(); // consume 'e'/'E'
+            if matches!(self.peek_char(), Some('+' | '-')) {
+                self.advance();
+            }
             while let Some(ch) = self.peek_char() {
                 if ch.is_ascii_digit() {
                     self.advance();

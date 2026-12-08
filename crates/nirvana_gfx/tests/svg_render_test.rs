@@ -110,3 +110,32 @@ fn display_none_hides_subtree() {
     let img = decode_image(svg).unwrap();
     assert!(img.rgba_pixels.iter().all(|&b| b == 0));
 }
+
+#[test]
+fn rasterize_svg_dom_resolves_external_symbol_sprite() {
+    let html = r##"<html><body>
+      <svg style="display:none"><defs><symbol id="ext-box" viewBox="0 0 10 10"><rect width="10" height="10" fill="#00ff00"/></symbol></defs></svg>
+      <svg id="icon" width="32" height="32"><use href="#ext-box" width="32" height="32"/></svg>
+    </body></html>"##;
+    let dom = nirvana_html::parse_html(html);
+    let mut stack = vec![dom.root_id()];
+    let mut icon_id = None;
+    while let Some(id) = stack.pop() {
+        if dom.get_attribute(id, "id") == Some("icon") {
+            icon_id = Some(id);
+            break;
+        }
+        for c in dom.children(id) {
+            stack.push(c);
+        }
+    }
+    let img = nirvana_gfx::svg::rasterize_svg_dom(
+        &dom,
+        icon_id.unwrap(),
+        32.0,
+        32.0,
+        nirvana_core::color::Rgba::new(0, 0, 0, 255),
+    )
+    .expect("external symbol SVG should rasterize");
+    assert!(near(px(&img, img.width / 2, img.height / 2), [0, 255, 0, 255]));
+}

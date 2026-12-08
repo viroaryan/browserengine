@@ -38,13 +38,17 @@ impl LayoutBox {
 
     pub(crate) fn layout_block(&mut self, containing_block: &Dimensions, style_tree: &StyleTree) {
         let default_style = ComputedValues::default();
-        let style = self
-            .node_id()
-            .and_then(|id| style_tree.get_style(id))
+        let pseudo = self.pseudo_style.take();
+        let style = pseudo
+            .as_ref()
+            .or_else(|| self.node_id().and_then(|id| style_tree.get_style(id)))
             .unwrap_or(&default_style);
 
         // 1. Resolve width, margins, padding, borders
         self.calculate_block_width(containing_block, style);
+        if self.shrink_to_fit && !self.is_replaced() && resolve_optional_length(&style.width, containing_block.content.width()).is_none() {
+            self.shrink_width_to_content(containing_block, style, style_tree);
+        }
 
         // 2. Resolve top-left content origin
         self.calculate_block_position(containing_block);
@@ -72,8 +76,14 @@ impl LayoutBox {
         // 5. Pass 2: Lay out out-of-flow (`absolute` / `fixed`) children against this box's final padding box
         self.layout_absolute_children(style_tree);
 
-        // 6. Apply `relative` / `absolute` / `fixed` `top`, `right`, `bottom`, `left` offsets
-        crate::position::apply_positioned_offsets(self, containing_block, style);
+        // 6. Apply `relative` offsets directly here; `absolute` / `fixed` boxes apply offsets
+        // against their true containing block at the end of `layout_out_of_flow_child`.
+        if !self.is_out_of_flow() {
+            crate::position::apply_positioned_offsets(self, containing_block, style);
+        }
+        if pseudo.is_some() {
+            self.pseudo_style = pseudo;
+        }
     }
 
     pub(crate) fn layout_absolute_children(&mut self, style_tree: &StyleTree) {
@@ -213,6 +223,28 @@ impl LayoutBox {
                     self.dimensions.content.size.width = auto_w;
                 }
             }
+        }
+    }
+
+    /// Narrows an auto-width block box to its shrink-to-fit width (CSS 2.1 §10.3.5) and
+    /// re-solves its horizontal margins, so `margin: auto` centres it.
+    fn shrink_width_to_content(&mut self, containing_block: &Dimensions, style: &ComputedValues, style_tree: &StyleTree) {
+        let container_width = containing_block.content.width();
+        let natural = crate::flex::estimate_flex_item_natural_width(self, style, style_tree, container_width);
+        let ml = length_to_px_or_pct(&style.margin_left, container_width).max(0.0);
+        let mr = length_to_px_or_pct(&style.margin_right, container_width).max(0.0);
+        let chrome = self.dimensions.padding.left
+            + self.dimensions.padding.right
+            + self.dimensions.border.left
+            + self.dimensions.border.right;
+        let fit = (natural - ml - mr - chrome).ceil().max(0.0);
+        if fit + 0.5 < self.dimensions.content.width() {
+            let min_w = resolve_optional_length(&style.min_width, container_width).unwrap_or(0.0);
+            let max_w = resolve_optional_length(&style.max_width, container_width).unwrap_or(f32::INFINITY);
+            let w = css_clamp_size(fit, min_w, max_w);
+            let (mt, mb) = (self.dimensions.margin.top, self.dimensions.margin.bottom);
+            self.solve_horizontal_margins(w, mt, mb, container_width, style);
+            self.dimensions.content.size.width = w;
         }
     }
 
@@ -629,15 +661,18 @@ impl LayoutBox {
             }
             None => {
                 if let Some(intrinsic) = self.intrinsic_size {
-                    let h = if let Length::Px(w) = style.width {
-                        if intrinsic.width > 0.0 {
-                            (w * (intrinsic.height / intrinsic.width)).max(0.0)
-                        } else {
-                            intrinsic.height
-                        }
-                    } else if self.dimensions.content.size.width > 0.0 && intrinsic.width > 0.0 {
-                        (self.dimensions.content.size.width * (intrinsic.height / intrinsic.width))
-                            .max(0.0)
+                    let eff_ratio = if style.aspect_ratio > 0.0 {
+                        Some(style.aspect_ratio)
+                    } else if intrinsic.width > 0.0 && intrinsic.height > 0.0 {
+                        Some(intrinsic.width / intrinsic.height)
+                    } else {
+                        None
+                    };
+                    let w_used = resolve_optional_length(&style.width, self.dimensions.content.size.width)
+                        .filter(|&w| w > 0.0)
+                        .unwrap_or(self.dimensions.content.size.width);
+                    let h = if let Some(ratio) = eff_ratio && w_used > 0.0 {
+                        (w_used / ratio).max(0.0)
                     } else {
                         intrinsic.height
                     };

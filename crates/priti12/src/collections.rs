@@ -9,23 +9,23 @@ use crate::numconv::to_integer_or_infinity;
 use crate::value::*;
 use crate::vm::Vm;
 
-type R = Result<Value, Value>;
+type R = Result<Val, Val>;
 
-fn arg(args: &[Value], i: usize) -> Value {
-    args.get(i).cloned().unwrap_or(Value::Undefined)
+fn arg(args: &[Val], i: usize) -> Val {
+    args.get(i).cloned().unwrap_or(Val::Undefined)
 }
 
 fn make_native(vm: &mut Vm, name: &str, len: u32, f: NativeFn, ctor: bool) -> ObjRef {
     let o = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), ObjectKind::Native { f, ctor }));
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
-    vm.heap.insert_prop(o, Rc::from("length"), ro(Value::Number(len as f64)));
-    vm.heap.insert_prop(o, Rc::from("name"), ro(Value::str(name)));
+    vm.heap.insert_prop(o, Rc::from("length"), ro(Val::Number(len as f64)));
+    vm.heap.insert_prop(o, Rc::from("name"), ro(Val::str(name)));
     o
 }
 
 fn method(vm: &mut Vm, target: ObjRef, name: &str, len: u32, f: NativeFn) {
     let m = make_native(vm, name, len, f, false);
-    vm.define_hidden(target, name, Value::Object(m));
+    vm.define_hidden_v(target, name, Val::Object(m));
 }
 
 fn getter(vm: &mut Vm, target: ObjRef, name: &str, f: NativeFn) {
@@ -39,16 +39,16 @@ fn getter(vm: &mut Vm, target: ObjRef, name: &str, f: NativeFn) {
 
 fn ctor(vm: &mut Vm, name: &str, len: u32, f: NativeFn, proto: ObjRef) -> ObjRef {
     let c = make_native(vm, name, len, f, true);
-    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Value::Object(proto)));
-    vm.define_hidden(proto, "constructor", Value::Object(c));
+    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Val::Object(proto)));
+    vm.define_hidden_v(proto, "constructor", Val::Object(c));
     let g = vm.global;
-    vm.define_hidden(g, name, Value::Object(c));
+    vm.define_hidden_v(g, name, Val::Object(c));
     c
 }
 
-fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Value> {
+fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Val> {
     if let Some(n) = nt
-        && let Value::Object(p) = vm.get(&Value::Object(n), "prototype")?
+        && let Val::Object(p) = vm.get_v(&Val::Object(n), "prototype")?
     {
         return Ok(p);
     }
@@ -75,93 +75,94 @@ fn install_symbol(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, c, "for", 1, symbol_for);
     method(vm, c, "keyFor", 1, symbol_key_for);
     let frozen = Property::frozen;
-    vm.heap.insert_prop(c, Rc::from("iterator"), frozen(Value::Symbol(realm.sym_iterator)));
-    vm.heap.insert_prop(c, Rc::from("asyncIterator"), frozen(Value::Symbol(realm.sym_async_iterator)));
-    vm.heap.insert_prop(c, Rc::from("toPrimitive"), frozen(Value::Symbol(realm.sym_to_primitive)));
-    vm.heap.insert_prop(c, Rc::from("hasInstance"), frozen(Value::Symbol(realm.sym_has_instance)));
-    vm.heap.insert_prop(c, Rc::from("toStringTag"), frozen(Value::Symbol(realm.sym_to_string_tag)));
-    vm.heap.insert_prop(c, Rc::from("species"), frozen(Value::Symbol(realm.sym_species)));
+    vm.heap.insert_prop(c, Rc::from("iterator"), frozen(Val::Symbol(realm.sym_iterator)));
+    vm.heap.insert_prop(c, Rc::from("asyncIterator"), frozen(Val::Symbol(realm.sym_async_iterator)));
+    vm.heap.insert_prop(c, Rc::from("toPrimitive"), frozen(Val::Symbol(realm.sym_to_primitive)));
+    vm.heap.insert_prop(c, Rc::from("hasInstance"), frozen(Val::Symbol(realm.sym_has_instance)));
+    vm.heap.insert_prop(c, Rc::from("toStringTag"), frozen(Val::Symbol(realm.sym_to_string_tag)));
+    vm.heap.insert_prop(c, Rc::from("species"), frozen(Val::Symbol(realm.sym_species)));
+    vm.heap.insert_prop(c, Rc::from("unscopables"), frozen(Val::Symbol(realm.sym_unscopables)));
     method(vm, p, "toString", 0, symbol_to_string);
     method(vm, p, "valueOf", 0, symbol_value_of);
     getter(vm, p, "description", symbol_description);
-    vm.define_sym_hidden(p, realm.sym_to_string_tag, Value::str("Symbol"));
+    vm.define_sym_hidden_v(p, realm.sym_to_string_tag, Val::str("Symbol"));
 }
 
 fn install_builtin_iterators(vm: &mut Vm, realm: crate::vm::Realm) {
     let sym_it = realm.sym_iterator;
     let arr_it = make_native(vm, "values", 0, array_sym_iterator, false);
-    vm.define_sym_hidden(realm.array_proto, sym_it, Value::Object(arr_it));
+    vm.define_sym_hidden_v(realm.array_proto, sym_it, Val::Object(arr_it));
     let str_it = make_native(vm, "[Symbol.iterator]", 0, string_sym_iterator, false);
-    vm.define_sym_hidden(realm.string_proto, sym_it, Value::Object(str_it));
+    vm.define_sym_hidden_v(realm.string_proto, sym_it, Val::Object(str_it));
     let self_it = make_native(vm, "[Symbol.iterator]", 0, iter_return_this, false);
-    vm.define_sym_hidden(realm.iterator_proto, sym_it, Value::Object(self_it));
+    vm.define_sym_hidden_v(realm.iterator_proto, sym_it, Val::Object(self_it));
 }
 
-fn array_sym_iterator(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
-    Ok(vm.new_iterator(IterState::Array { target: o, index: 0 }))
+fn array_sym_iterator(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    Ok(vm.new_iterator_v(IterState::Array { target: o, index: 0 }))
 }
 
-fn string_sym_iterator(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    let s = vm.to_string(&this)?;
-    Ok(vm.new_iterator(IterState::String { s, pos: 0 }))
+fn string_sym_iterator(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string_v(&this)?;
+    Ok(vm.new_iterator_v(IterState::String { s, pos: 0 }))
 }
 
-fn iter_return_this(_vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn iter_return_this(_vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(this)
 }
 
-fn symbol_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn symbol_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     if nt.is_some() {
-        return Err(vm.type_error("Symbol is not a constructor"));
+        return Err(vm.type_error_v("Symbol is not a constructor"));
     }
     let desc = match arg(args, 0) {
-        Value::Undefined => None,
-        v => Some(vm.to_string(&v)?),
+        Val::Undefined => None,
+        v => Some(vm.to_string_v(&v)?),
     };
-    Ok(Value::Symbol(vm.new_symbol(desc)))
+    Ok(Val::Symbol(vm.new_symbol(desc)))
 }
 
-fn symbol_for(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let key = vm.to_string(&arg(args, 0))?;
-    Ok(Value::Symbol(vm.symbol_for(key)))
+fn symbol_for(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let key = vm.to_string_v(&arg(args, 0))?;
+    Ok(Val::Symbol(vm.symbol_for(key)))
 }
 
-fn symbol_key_for(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let Value::Symbol(id) = arg(args, 0) else {
-        return Err(vm.type_error("Symbol.keyFor requires a symbol"));
+fn symbol_key_for(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let Val::Symbol(id) = arg(args, 0) else {
+        return Err(vm.type_error_v("Symbol.keyFor requires a symbol"));
     };
     Ok(match vm.symbol_key_for(id) {
-        Some(k) => Value::String(k),
-        None => Value::Undefined,
+        Some(k) => Val::String(k),
+        None => Val::Undefined,
     })
 }
 
-fn this_symbol(vm: &mut Vm, this: &Value) -> Result<SymId, Value> {
+fn this_symbol(vm: &mut Vm, this: &Val) -> Result<SymId, Val> {
     match this {
-        Value::Symbol(id) => Ok(*id),
-        Value::Object(o) => match vm.heap.get(*o).kind {
+        Val::Symbol(id) => Ok(*id),
+        Val::Object(o) => match vm.heap.get(*o).kind {
             ObjectKind::SymbolBox(id) => Ok(id),
-            _ => Err(vm.type_error("Symbol.prototype method requires a Symbol")),
+            _ => Err(vm.type_error_v("Symbol.prototype method requires a Symbol")),
         },
-        _ => Err(vm.type_error("Symbol.prototype method requires a Symbol")),
+        _ => Err(vm.type_error_v("Symbol.prototype method requires a Symbol")),
     }
 }
 
-fn symbol_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn symbol_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let id = this_symbol(vm, &this)?;
-    Ok(Value::String(Rc::from(vm.symbol_to_string(id))))
+    Ok(Val::String(Rc::from(vm.symbol_to_string(id))))
 }
 
-fn symbol_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Symbol(this_symbol(vm, &this)?))
+fn symbol_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Symbol(this_symbol(vm, &this)?))
 }
 
-fn symbol_description(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn symbol_description(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let id = this_symbol(vm, &this)?;
     Ok(match vm.symbol_description(id) {
-        Some(d) => Value::String(d),
-        None => Value::Undefined,
+        Some(d) => Val::String(d),
+        None => Val::Undefined,
     })
 }
 
@@ -181,57 +182,57 @@ fn install_map(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "keys", 0, map_keys);
     method(vm, p, "values", 0, map_values);
     let entries_fn = make_native(vm, "entries", 0, map_entries, false);
-    vm.define_hidden(p, "entries", Value::Object(entries_fn));
-    vm.define_sym_hidden(p, realm.sym_iterator, Value::Object(entries_fn));
-    vm.define_sym_hidden(p, realm.sym_to_string_tag, Value::str("Map"));
+    vm.define_hidden_v(p, "entries", Val::Object(entries_fn));
+    vm.define_sym_hidden_v(p, realm.sym_iterator, Val::Object(entries_fn));
+    vm.define_sym_hidden_v(p, realm.sym_to_string_tag, Val::str("Map"));
     getter(vm, p, "size", map_size);
 }
 
-fn normalize_zero(v: Value) -> Value {
+fn normalize_zero(v: Val) -> Val {
     match v {
-        Value::Number(n) if n == 0.0 => Value::Number(0.0),
+        Val::Number(n) if n == 0.0 => Val::Number(0.0),
         other => other,
     }
 }
 
-fn this_map(vm: &mut Vm, this: &Value) -> Result<ObjRef, Value> {
-    if let Value::Object(o) = this
+fn this_map(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
+    if let Val::Object(o) = this
         && matches!(vm.heap.get(*o).kind, ObjectKind::Map(_))
     {
         return Ok(*o);
     }
-    Err(vm.type_error("Method Map.prototype called on incompatible receiver"))
+    Err(vm.type_error_v("Method Map.prototype called on incompatible receiver"))
 }
 
-fn map_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn map_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     if nt.is_none() {
-        return Err(vm.type_error("Constructor Map requires 'new'"));
+        return Err(vm.type_error_v("Constructor Map requires 'new'"));
     }
     let proto = proto_from(vm, nt, vm.realm.map_proto)?;
     let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Map(OrderedMap::default())));
     let init = arg(args, 0);
     if !init.is_nullish() {
-        let items = vm.iterate_to_vec(&init)?;
+        let items = vm.iterate_to_vec_v(&init)?;
         for entry in items {
-            if !matches!(entry, Value::Object(_)) {
-                return Err(vm.type_error("Iterator value is not an entry object"));
+            if !matches!(entry, Val::Object(_)) {
+                return Err(vm.type_error_v("Iterator value is not an entry object"));
             }
-            let k = normalize_zero(vm.get(&entry, "0")?);
-            let v = vm.get(&entry, "1")?;
+            let k = normalize_zero(vm.get_v(&entry, "0")?);
+            let v = vm.get_v(&entry, "1")?;
             map_insert(vm, o, k, v);
         }
     }
-    Ok(Value::Object(o))
+    Ok(Val::Object(o))
 }
 
-fn map_insert(vm: &mut Vm, o: ObjRef, k: Value, v: Value) {
+fn map_insert(vm: &mut Vm, o: ObjRef, k: Val, v: Val) {
     let k = normalize_zero(k);
     if let ObjectKind::Map(entries) = &mut vm.heap.get_mut(o).kind {
         entries.insert(k, v);
     }
 }
 
-fn map_get(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn map_get(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     let k = arg(args, 0);
     if let ObjectKind::Map(entries) = &vm.heap.get(o).kind
@@ -239,56 +240,56 @@ fn map_get(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
     {
         return Ok(v.clone());
     }
-    Ok(Value::Undefined)
+    Ok(Val::Undefined)
 }
 
-fn map_set(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn map_set(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     map_insert(vm, o, arg(args, 0), arg(args, 1));
     Ok(this)
 }
 
-fn map_has(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn map_has(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     let k = arg(args, 0);
     let found = match &vm.heap.get(o).kind {
         ObjectKind::Map(entries) => entries.contains(&k),
         _ => false,
     };
-    Ok(Value::Bool(found))
+    Ok(Val::Bool(found))
 }
 
-fn map_delete(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn map_delete(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     let k = arg(args, 0);
     if let ObjectKind::Map(entries) = &mut vm.heap.get_mut(o).kind {
-        return Ok(Value::Bool(entries.remove(&k)));
+        return Ok(Val::Bool(entries.remove(&k)));
     }
-    Ok(Value::Bool(false))
+    Ok(Val::Bool(false))
 }
 
-fn map_clear(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn map_clear(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     if let ObjectKind::Map(entries) = &mut vm.heap.get_mut(o).kind {
         entries.clear();
     }
-    Ok(Value::Undefined)
+    Ok(Val::Undefined)
 }
 
-fn map_size(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn map_size(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     let n = match &vm.heap.get(o).kind {
         ObjectKind::Map(entries) => entries.len(),
         _ => 0,
     };
-    Ok(Value::Number(n as f64))
+    Ok(Val::Number(n as f64))
 }
 
-fn map_for_each(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn map_for_each(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
     let cb = arg(args, 0);
-    if !vm.is_callable(&cb) {
-        return Err(vm.type_error("Map.prototype.forEach callback is not a function"));
+    if !vm.is_callable_v(&cb) {
+        return Err(vm.type_error_v("Map.prototype.forEach callback is not a function"));
     }
     let this_arg = arg(args, 1);
     let snap = match &vm.heap.get(o).kind {
@@ -296,53 +297,53 @@ fn map_for_each(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
         _ => Vec::new(),
     };
     for (k, v) in snap {
-        vm.call(&cb, this_arg.clone(), &[v, k, this.clone()])?;
+        vm.call_v(&cb, this_arg.clone(), &[v, k, this.clone()])?;
     }
-    Ok(Value::Undefined)
+    Ok(Val::Undefined)
 }
 
-fn map_keys(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn map_keys(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
-    let items: Vec<Value> = match &vm.heap.get(o).kind {
+    let items: Vec<Val> = match &vm.heap.get(o).kind {
         ObjectKind::Map(e) => e.iter().map(|(k, _)| k.clone()).collect(),
         _ => Vec::new(),
     };
-    let Value::Object(arr) = vm.new_array(items) else { unreachable!() };
-    Ok(vm.new_iterator(IterState::Array { target: arr, index: 0 }))
+    let Val::Object(arr) = vm.new_array_v(items) else { unreachable!() };
+    Ok(vm.new_iterator_v(IterState::Array { target: arr, index: 0 }))
 }
 
-fn map_values(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn map_values(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
-    let items: Vec<Value> = match &vm.heap.get(o).kind {
+    let items: Vec<Val> = match &vm.heap.get(o).kind {
         ObjectKind::Map(e) => e.iter().map(|(_, v)| v.clone()).collect(),
         _ => Vec::new(),
     };
-    let Value::Object(arr) = vm.new_array(items) else { unreachable!() };
-    Ok(vm.new_iterator(IterState::Array { target: arr, index: 0 }))
+    let Val::Object(arr) = vm.new_array_v(items) else { unreachable!() };
+    Ok(vm.new_iterator_v(IterState::Array { target: arr, index: 0 }))
 }
 
-fn map_entries(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn map_entries(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_map(vm, &this)?;
-    let pairs: Vec<(Value, Value)> = match &vm.heap.get(o).kind {
+    let pairs: Vec<(Val, Val)> = match &vm.heap.get(o).kind {
         ObjectKind::Map(e) => e.to_vec(),
         _ => Vec::new(),
     };
-    let items: Vec<Value> = pairs.into_iter().map(|(k, v)| vm.new_array(vec![k, v])).collect();
-    let Value::Object(arr) = vm.new_array(items) else { unreachable!() };
-    Ok(vm.new_iterator(IterState::Array { target: arr, index: 0 }))
+    let items: Vec<Val> = pairs.into_iter().map(|(k, v)| vm.new_array_v(vec![k, v])).collect();
+    let Val::Object(arr) = vm.new_array_v(items) else { unreachable!() };
+    Ok(vm.new_iterator_v(IterState::Array { target: arr, index: 0 }))
 }
 
-fn map_group_by(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let items = vm.iterate_to_vec(&arg(args, 0))?;
+fn map_group_by(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let items = vm.iterate_to_vec_v(&arg(args, 0))?;
     let cb = arg(args, 1);
-    if !vm.is_callable(&cb) {
-        return Err(vm.type_error("Map.groupBy callback is not a function"));
+    if !vm.is_callable_v(&cb) {
+        return Err(vm.type_error_v("Map.groupBy callback is not a function"));
     }
     let m = vm.heap.alloc(Object::new(Some(vm.realm.map_proto), ObjectKind::Map(OrderedMap::default())));
     for (i, item) in items.into_iter().enumerate() {
-        let key = normalize_zero(vm.call(&cb, Value::Undefined, &[item.clone(), Value::Number(i as f64)])?);
+        let key = normalize_zero(vm.call_v(&cb, Val::Undefined, &[item.clone(), Val::Number(i as f64)])?);
         let existing = match &vm.heap.get(m).kind {
-            ObjectKind::Map(e) => e.get(&key).and_then(Value::as_object),
+            ObjectKind::Map(e) => e.get(&key).and_then(Val::as_object),
             _ => None,
         };
         if let Some(arr) = existing {
@@ -350,11 +351,11 @@ fn map_group_by(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) 
                 el.push(item);
             }
         } else {
-            let arr = vm.new_array(vec![item]);
+            let arr = vm.new_array_v(vec![item]);
             map_insert(vm, m, key, arr);
         }
     }
-    Ok(Value::Object(m))
+    Ok(Val::Object(m))
 }
 
 // ---------------------------------------------------------------------------
@@ -370,92 +371,92 @@ fn install_set(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "forEach", 1, set_for_each);
     method(vm, p, "entries", 0, set_entries);
     let values_fn = make_native(vm, "values", 0, set_values, false);
-    vm.define_hidden(p, "values", Value::Object(values_fn));
-    vm.define_hidden(p, "keys", Value::Object(values_fn));
-    vm.define_sym_hidden(p, realm.sym_iterator, Value::Object(values_fn));
-    vm.define_sym_hidden(p, realm.sym_to_string_tag, Value::str("Set"));
+    vm.define_hidden_v(p, "values", Val::Object(values_fn));
+    vm.define_hidden_v(p, "keys", Val::Object(values_fn));
+    vm.define_sym_hidden_v(p, realm.sym_iterator, Val::Object(values_fn));
+    vm.define_sym_hidden_v(p, realm.sym_to_string_tag, Val::str("Set"));
     getter(vm, p, "size", set_size);
 }
 
-fn this_set(vm: &mut Vm, this: &Value) -> Result<ObjRef, Value> {
-    if let Value::Object(o) = this
+fn this_set(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
+    if let Val::Object(o) = this
         && matches!(vm.heap.get(*o).kind, ObjectKind::Set(_))
     {
         return Ok(*o);
     }
-    Err(vm.type_error("Method Set.prototype called on incompatible receiver"))
+    Err(vm.type_error_v("Method Set.prototype called on incompatible receiver"))
 }
 
-fn set_insert(vm: &mut Vm, o: ObjRef, v: Value) {
+fn set_insert(vm: &mut Vm, o: ObjRef, v: Val) {
     let v = normalize_zero(v);
     if let ObjectKind::Set(items) = &mut vm.heap.get_mut(o).kind {
         items.insert(v);
     }
 }
 
-fn set_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn set_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     if nt.is_none() {
-        return Err(vm.type_error("Constructor Set requires 'new'"));
+        return Err(vm.type_error_v("Constructor Set requires 'new'"));
     }
     let proto = proto_from(vm, nt, vm.realm.set_proto)?;
     let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Set(OrderedSet::default())));
     let init = arg(args, 0);
     if !init.is_nullish() {
-        let items = vm.iterate_to_vec(&init)?;
+        let items = vm.iterate_to_vec_v(&init)?;
         for item in items {
             set_insert(vm, o, item);
         }
     }
-    Ok(Value::Object(o))
+    Ok(Val::Object(o))
 }
 
-fn set_add(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn set_add(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     set_insert(vm, o, arg(args, 0));
     Ok(this)
 }
 
-fn set_has(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn set_has(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     let v = arg(args, 0);
     let found = match &vm.heap.get(o).kind {
         ObjectKind::Set(items) => items.contains(&v),
         _ => false,
     };
-    Ok(Value::Bool(found))
+    Ok(Val::Bool(found))
 }
 
-fn set_delete(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn set_delete(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     let v = arg(args, 0);
     if let ObjectKind::Set(items) = &mut vm.heap.get_mut(o).kind {
-        return Ok(Value::Bool(items.remove(&v)));
+        return Ok(Val::Bool(items.remove(&v)));
     }
-    Ok(Value::Bool(false))
+    Ok(Val::Bool(false))
 }
 
-fn set_clear(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn set_clear(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     if let ObjectKind::Set(items) = &mut vm.heap.get_mut(o).kind {
         items.clear();
     }
-    Ok(Value::Undefined)
+    Ok(Val::Undefined)
 }
 
-fn set_size(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn set_size(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     let n = match &vm.heap.get(o).kind {
         ObjectKind::Set(items) => items.len(),
         _ => 0,
     };
-    Ok(Value::Number(n as f64))
+    Ok(Val::Number(n as f64))
 }
 
-fn set_for_each(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn set_for_each(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     let cb = arg(args, 0);
-    if !vm.is_callable(&cb) {
-        return Err(vm.type_error("Set.prototype.forEach callback is not a function"));
+    if !vm.is_callable_v(&cb) {
+        return Err(vm.type_error_v("Set.prototype.forEach callback is not a function"));
     }
     let this_arg = arg(args, 1);
     let snap = match &vm.heap.get(o).kind {
@@ -463,30 +464,30 @@ fn set_for_each(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
         _ => Vec::new(),
     };
     for v in snap {
-        vm.call(&cb, this_arg.clone(), &[v.clone(), v, this.clone()])?;
+        vm.call_v(&cb, this_arg.clone(), &[v.clone(), v, this.clone()])?;
     }
-    Ok(Value::Undefined)
+    Ok(Val::Undefined)
 }
 
-fn set_values(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn set_values(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     let items = match &vm.heap.get(o).kind {
         ObjectKind::Set(items) => items.to_vec(),
         _ => Vec::new(),
     };
-    let Value::Object(arr) = vm.new_array(items) else { unreachable!() };
-    Ok(vm.new_iterator(IterState::Array { target: arr, index: 0 }))
+    let Val::Object(arr) = vm.new_array_v(items) else { unreachable!() };
+    Ok(vm.new_iterator_v(IterState::Array { target: arr, index: 0 }))
 }
 
-fn set_entries(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn set_entries(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_set(vm, &this)?;
     let items = match &vm.heap.get(o).kind {
         ObjectKind::Set(items) => items.to_vec(),
         _ => Vec::new(),
     };
-    let pairs: Vec<Value> = items.into_iter().map(|v| vm.new_array(vec![v.clone(), v])).collect();
-    let Value::Object(arr) = vm.new_array(pairs) else { unreachable!() };
-    Ok(vm.new_iterator(IterState::Array { target: arr, index: 0 }))
+    let pairs: Vec<Val> = items.into_iter().map(|v| vm.new_array_v(vec![v.clone(), v])).collect();
+    let Val::Object(arr) = vm.new_array_v(pairs) else { unreachable!() };
+    Ok(vm.new_iterator_v(IterState::Array { target: arr, index: 0 }))
 }
 
 // ---------------------------------------------------------------------------
@@ -499,54 +500,54 @@ fn install_weak_map(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "set", 2, weak_map_set);
     method(vm, p, "has", 1, weak_map_has);
     method(vm, p, "delete", 1, weak_map_delete);
-    vm.define_sym_hidden(p, realm.sym_to_string_tag, Value::str("WeakMap"));
+    vm.define_sym_hidden_v(p, realm.sym_to_string_tag, Val::str("WeakMap"));
 }
 
-fn this_weak_map(vm: &mut Vm, this: &Value) -> Result<ObjRef, Value> {
-    if let Value::Object(o) = this
+fn this_weak_map(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
+    if let Val::Object(o) = this
         && matches!(vm.heap.get(*o).kind, ObjectKind::WeakMap(_))
     {
         return Ok(*o);
     }
-    Err(vm.type_error("Method WeakMap.prototype called on incompatible receiver"))
+    Err(vm.type_error_v("Method WeakMap.prototype called on incompatible receiver"))
 }
 
-fn weak_map_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn weak_map_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     if nt.is_none() {
-        return Err(vm.type_error("Constructor WeakMap requires 'new'"));
+        return Err(vm.type_error_v("Constructor WeakMap requires 'new'"));
     }
     let proto = proto_from(vm, nt, vm.realm.weak_map_proto)?;
     let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::WeakMap(HashMap::new())));
     let init = arg(args, 0);
     if !init.is_nullish() {
-        let items = vm.iterate_to_vec(&init)?;
+        let items = vm.iterate_to_vec_v(&init)?;
         for entry in items {
-            let k = vm.get(&entry, "0")?;
+            let k = vm.get_v(&entry, "0")?;
             let Some(ko) = k.as_object() else {
-                return Err(vm.type_error("Invalid value used as weak map key"));
+                return Err(vm.type_error_v("Invalid value used as weak map key"));
             };
-            let v = vm.get(&entry, "1")?;
+            let v = vm.get_v(&entry, "1")?;
             if let ObjectKind::WeakMap(m) = &mut vm.heap.get_mut(o).kind {
                 m.insert(ko, v);
             }
         }
     }
-    Ok(Value::Object(o))
+    Ok(Val::Object(o))
 }
 
-fn weak_map_get(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn weak_map_get(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_weak_map(vm, &this)?;
-    let Some(k) = arg(args, 0).as_object() else { return Ok(Value::Undefined) };
+    let Some(k) = arg(args, 0).as_object() else { return Ok(Val::Undefined) };
     Ok(match &vm.heap.get(o).kind {
-        ObjectKind::WeakMap(m) => m.get(&k).cloned().unwrap_or(Value::Undefined),
-        _ => Value::Undefined,
+        ObjectKind::WeakMap(m) => m.get(&k).cloned().unwrap_or(Val::Undefined),
+        _ => Val::Undefined,
     })
 }
 
-fn weak_map_set(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn weak_map_set(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_weak_map(vm, &this)?;
     let Some(k) = arg(args, 0).as_object() else {
-        return Err(vm.type_error("Invalid value used as weak map key"));
+        return Err(vm.type_error_v("Invalid value used as weak map key"));
     };
     let v = arg(args, 1);
     if let ObjectKind::WeakMap(m) = &mut vm.heap.get_mut(o).kind {
@@ -555,20 +556,20 @@ fn weak_map_set(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
     Ok(this)
 }
 
-fn weak_map_has(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn weak_map_has(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_weak_map(vm, &this)?;
-    let Some(k) = arg(args, 0).as_object() else { return Ok(Value::Bool(false)) };
-    Ok(Value::Bool(matches!(&vm.heap.get(o).kind, ObjectKind::WeakMap(m) if m.contains_key(&k))))
+    let Some(k) = arg(args, 0).as_object() else { return Ok(Val::Bool(false)) };
+    Ok(Val::Bool(matches!(&vm.heap.get(o).kind, ObjectKind::WeakMap(m) if m.contains_key(&k))))
 }
 
-fn weak_map_delete(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn weak_map_delete(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_weak_map(vm, &this)?;
-    let Some(k) = arg(args, 0).as_object() else { return Ok(Value::Bool(false)) };
+    let Some(k) = arg(args, 0).as_object() else { return Ok(Val::Bool(false)) };
     let removed = match &mut vm.heap.get_mut(o).kind {
         ObjectKind::WeakMap(m) => m.remove(&k).is_some(),
         _ => false,
     };
-    Ok(Value::Bool(removed))
+    Ok(Val::Bool(removed))
 }
 
 fn install_weak_set(vm: &mut Vm, realm: crate::vm::Realm) {
@@ -577,43 +578,43 @@ fn install_weak_set(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "add", 1, weak_set_add);
     method(vm, p, "has", 1, weak_set_has);
     method(vm, p, "delete", 1, weak_set_delete);
-    vm.define_sym_hidden(p, realm.sym_to_string_tag, Value::str("WeakSet"));
+    vm.define_sym_hidden_v(p, realm.sym_to_string_tag, Val::str("WeakSet"));
 }
 
-fn this_weak_set(vm: &mut Vm, this: &Value) -> Result<ObjRef, Value> {
-    if let Value::Object(o) = this
+fn this_weak_set(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
+    if let Val::Object(o) = this
         && matches!(vm.heap.get(*o).kind, ObjectKind::WeakSet(_))
     {
         return Ok(*o);
     }
-    Err(vm.type_error("Method WeakSet.prototype called on incompatible receiver"))
+    Err(vm.type_error_v("Method WeakSet.prototype called on incompatible receiver"))
 }
 
-fn weak_set_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn weak_set_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     if nt.is_none() {
-        return Err(vm.type_error("Constructor WeakSet requires 'new'"));
+        return Err(vm.type_error_v("Constructor WeakSet requires 'new'"));
     }
     let proto = proto_from(vm, nt, vm.realm.weak_set_proto)?;
     let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::WeakSet(HashSet::new())));
     let init = arg(args, 0);
     if !init.is_nullish() {
-        let items = vm.iterate_to_vec(&init)?;
+        let items = vm.iterate_to_vec_v(&init)?;
         for item in items {
             let Some(io) = item.as_object() else {
-                return Err(vm.type_error("Invalid value used in weak set"));
+                return Err(vm.type_error_v("Invalid value used in weak set"));
             };
             if let ObjectKind::WeakSet(s) = &mut vm.heap.get_mut(o).kind {
                 s.insert(io);
             }
         }
     }
-    Ok(Value::Object(o))
+    Ok(Val::Object(o))
 }
 
-fn weak_set_add(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn weak_set_add(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_weak_set(vm, &this)?;
     let Some(v) = arg(args, 0).as_object() else {
-        return Err(vm.type_error("Invalid value used in weak set"));
+        return Err(vm.type_error_v("Invalid value used in weak set"));
     };
     if let ObjectKind::WeakSet(s) = &mut vm.heap.get_mut(o).kind {
         s.insert(v);
@@ -621,20 +622,20 @@ fn weak_set_add(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
     Ok(this)
 }
 
-fn weak_set_has(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn weak_set_has(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_weak_set(vm, &this)?;
-    let Some(v) = arg(args, 0).as_object() else { return Ok(Value::Bool(false)) };
-    Ok(Value::Bool(matches!(&vm.heap.get(o).kind, ObjectKind::WeakSet(s) if s.contains(&v))))
+    let Some(v) = arg(args, 0).as_object() else { return Ok(Val::Bool(false)) };
+    Ok(Val::Bool(matches!(&vm.heap.get(o).kind, ObjectKind::WeakSet(s) if s.contains(&v))))
 }
 
-fn weak_set_delete(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn weak_set_delete(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_weak_set(vm, &this)?;
-    let Some(v) = arg(args, 0).as_object() else { return Ok(Value::Bool(false)) };
+    let Some(v) = arg(args, 0).as_object() else { return Ok(Val::Bool(false)) };
     let removed = match &mut vm.heap.get_mut(o).kind {
         ObjectKind::WeakSet(s) => s.remove(&v),
         _ => false,
     };
-    Ok(Value::Bool(removed))
+    Ok(Val::Bool(removed))
 }
 
 // ---------------------------------------------------------------------------
@@ -901,23 +902,24 @@ fn install_date(vm: &mut Vm, realm: crate::vm::Realm) {
     }
 }
 
-fn date_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn date_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     if nt.is_none() {
-        return Ok(Value::String(Rc::from(format_utc_string(now_ms()))));
+        return Ok(Val::String(Rc::from(format_utc_string(now_ms()))));
     }
     let ms = if args.is_empty() {
         now_ms()
     } else if args.len() == 1 {
         let a0 = &args[0];
-        if let Value::Object(o) = a0
+        if let Val::Object(o) = a0
             && let ObjectKind::Date(t) = vm.heap.get(*o).kind
         {
             t
         } else {
-            let p = vm.to_primitive(a0, crate::vm::Hint::Default)?;
-            match p {
-                Value::String(s) => parse_date_string(&s),
-                other => time_clip(vm.to_number(&other)?),
+            let p = vm.to_primitive_v(a0, crate::vm::Hint::Default)?;
+            if let Some(s) = p.flatten_str() {
+                parse_date_string(&s)
+            } else {
+                time_clip(vm.to_number_v(&p)?)
             }
         }
     } else {
@@ -925,17 +927,17 @@ fn date_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R
     };
     let proto = proto_from(vm, nt, vm.realm.date_proto)?;
     let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Date(ms)));
-    Ok(Value::Object(o))
+    Ok(Val::Object(o))
 }
 
-fn date_args_to_ms(vm: &mut Vm, args: &[Value]) -> Result<f64, Value> {
-    let mut y = vm.to_number(&arg(args, 0))?;
-    let m = if args.len() >= 2 { vm.to_number(&arg(args, 1))? } else { 0.0 };
-    let d = if args.len() >= 3 { vm.to_number(&arg(args, 2))? } else { 1.0 };
-    let h = if args.len() >= 4 { vm.to_number(&arg(args, 3))? } else { 0.0 };
-    let min = if args.len() >= 5 { vm.to_number(&arg(args, 4))? } else { 0.0 };
-    let s = if args.len() >= 6 { vm.to_number(&arg(args, 5))? } else { 0.0 };
-    let ms = if args.len() >= 7 { vm.to_number(&arg(args, 6))? } else { 0.0 };
+fn date_args_to_ms(vm: &mut Vm, args: &[Val]) -> Result<f64, Val> {
+    let mut y = vm.to_number_v(&arg(args, 0))?;
+    let m = if args.len() >= 2 { vm.to_number_v(&arg(args, 1))? } else { 0.0 };
+    let d = if args.len() >= 3 { vm.to_number_v(&arg(args, 2))? } else { 1.0 };
+    let h = if args.len() >= 4 { vm.to_number_v(&arg(args, 3))? } else { 0.0 };
+    let min = if args.len() >= 5 { vm.to_number_v(&arg(args, 4))? } else { 0.0 };
+    let s = if args.len() >= 6 { vm.to_number_v(&arg(args, 5))? } else { 0.0 };
+    let ms = if args.len() >= 7 { vm.to_number_v(&arg(args, 6))? } else { 0.0 };
     if y.is_finite() {
         let yi = to_integer_or_infinity(y);
         if (0.0..=99.0).contains(&yi) {
@@ -945,145 +947,145 @@ fn date_args_to_ms(vm: &mut Vm, args: &[Value]) -> Result<f64, Value> {
     Ok(make_utc_ms(y, m, d, h, min, s, ms))
 }
 
-fn date_now(_vm: &mut Vm, _this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Number(now_ms()))
+fn date_now(_vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Number(now_ms()))
 }
 
-fn date_utc(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_utc(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if args.is_empty() {
-        return Ok(Value::Number(f64::NAN));
+        return Ok(Val::Number(f64::NAN));
     }
-    Ok(Value::Number(date_args_to_ms(vm, args)?))
+    Ok(Val::Number(date_args_to_ms(vm, args)?))
 }
 
-fn date_parse(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let s = vm.to_string(&arg(args, 0))?;
-    Ok(Value::Number(parse_date_string(&s)))
+fn date_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string_v(&arg(args, 0))?;
+    Ok(Val::Number(parse_date_string(&s)))
 }
 
-fn this_date(vm: &mut Vm, this: &Value) -> Result<(ObjRef, f64), Value> {
-    if let Value::Object(o) = this
+fn this_date(vm: &mut Vm, this: &Val) -> Result<(ObjRef, f64), Val> {
+    if let Val::Object(o) = this
         && let ObjectKind::Date(t) = vm.heap.get(*o).kind
     {
         return Ok((*o, t));
     }
-    Err(vm.type_error("Method Date.prototype called on incompatible receiver"))
+    Err(vm.type_error_v("Method Date.prototype called on incompatible receiver"))
 }
 
-fn date_get_time(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Number(this_date(vm, &this)?.1))
+fn date_get_time(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Number(this_date(vm, &this)?.1))
 }
 
-fn date_set_time(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_set_time(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (o, _) = this_date(vm, &this)?;
-    let t = time_clip(vm.to_number(&arg(args, 0))?);
+    let t = time_clip(vm.to_number_v(&arg(args, 0))?);
     vm.heap.get_mut(o).kind = ObjectKind::Date(t);
-    Ok(Value::Number(t))
+    Ok(Val::Number(t))
 }
 
-fn date_to_iso(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_to_iso(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let (_, t) = this_date(vm, &this)?;
     match format_iso(t) {
-        Some(s) => Ok(Value::String(Rc::from(s))),
-        None => Err(vm.range_error("Invalid time value")),
+        Some(s) => Ok(Val::String(Rc::from(s))),
+        None => Err(vm.range_error_v("Invalid time value")),
     }
 }
 
-fn date_to_json(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_to_json(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let (_, t) = this_date(vm, &this)?;
     match format_iso(t) {
-        Some(s) => Ok(Value::String(Rc::from(s))),
-        None => Ok(Value::Null),
+        Some(s) => Ok(Val::String(Rc::from(s))),
+        None => Ok(Val::Null),
     }
 }
 
-fn date_to_utc_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_to_utc_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let (_, t) = this_date(vm, &this)?;
-    Ok(Value::String(Rc::from(format_utc_string(t))))
+    Ok(Val::String(Rc::from(format_utc_string(t))))
 }
 
-fn date_get_tz_offset(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_get_tz_offset(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let (_, t) = this_date(vm, &this)?;
-    Ok(Value::Number(if t.is_finite() { 0.0 } else { f64::NAN }))
+    Ok(Val::Number(if t.is_finite() { 0.0 } else { f64::NAN }))
 }
 
-fn date_part(vm: &mut Vm, this: &Value, pick: fn((i64, u32, u32, u32, u32, u32, u32, u32)) -> f64) -> R {
+fn date_part(vm: &mut Vm, this: &Val, pick: fn((i64, u32, u32, u32, u32, u32, u32, u32)) -> f64) -> R {
     let (_, t) = this_date(vm, this)?;
-    Ok(Value::Number(match decompose_utc(t) {
+    Ok(Val::Number(match decompose_utc(t) {
         Some(parts) => pick(parts),
         None => f64::NAN,
     }))
 }
 
-fn date_get_year(vm: &mut Vm, this: Value, _a: &[Value], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.0 as f64) }
-fn date_get_month(vm: &mut Vm, this: Value, _a: &[Value], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| (p.1 - 1) as f64) }
-fn date_get_date(vm: &mut Vm, this: Value, _a: &[Value], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.2 as f64) }
-fn date_get_day(vm: &mut Vm, this: Value, _a: &[Value], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.3 as f64) }
-fn date_get_hours(vm: &mut Vm, this: Value, _a: &[Value], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.4 as f64) }
-fn date_get_minutes(vm: &mut Vm, this: Value, _a: &[Value], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.5 as f64) }
-fn date_get_seconds(vm: &mut Vm, this: Value, _a: &[Value], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.6 as f64) }
-fn date_get_ms(vm: &mut Vm, this: Value, _a: &[Value], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.7 as f64) }
+fn date_get_year(vm: &mut Vm, this: Val, _a: &[Val], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.0 as f64) }
+fn date_get_month(vm: &mut Vm, this: Val, _a: &[Val], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| (p.1 - 1) as f64) }
+fn date_get_date(vm: &mut Vm, this: Val, _a: &[Val], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.2 as f64) }
+fn date_get_day(vm: &mut Vm, this: Val, _a: &[Val], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.3 as f64) }
+fn date_get_hours(vm: &mut Vm, this: Val, _a: &[Val], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.4 as f64) }
+fn date_get_minutes(vm: &mut Vm, this: Val, _a: &[Val], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.5 as f64) }
+fn date_get_seconds(vm: &mut Vm, this: Val, _a: &[Val], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.6 as f64) }
+fn date_get_ms(vm: &mut Vm, this: Val, _a: &[Val], _nt: Option<ObjRef>) -> R { date_part(vm, &this, |p| p.7 as f64) }
 
 fn update_date(vm: &mut Vm, o: ObjRef, t: f64) -> R {
     vm.heap.get_mut(o).kind = ObjectKind::Date(t);
-    Ok(Value::Number(t))
+    Ok(Val::Number(t))
 }
 
-fn date_set_year(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_set_year(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (o, t) = this_date(vm, &this)?;
     let (y0, m0, d0, _, h, min, s, ms) = decompose_utc(if t.is_finite() { t } else { 0.0 }).unwrap();
-    let y = vm.to_number(&arg(args, 0))?;
-    let m = if args.len() >= 2 { vm.to_number(&arg(args, 1))? } else { (m0 - 1) as f64 };
-    let d = if args.len() >= 3 { vm.to_number(&arg(args, 2))? } else { d0 as f64 };
+    let y = vm.to_number_v(&arg(args, 0))?;
+    let m = if args.len() >= 2 { vm.to_number_v(&arg(args, 1))? } else { (m0 - 1) as f64 };
+    let d = if args.len() >= 3 { vm.to_number_v(&arg(args, 2))? } else { d0 as f64 };
     let _ = y0;
     update_date(vm, o, make_utc_ms(y, m, d, h as f64, min as f64, s as f64, ms as f64))
 }
 
-fn date_set_month(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_set_month(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (o, t) = this_date(vm, &this)?;
-    let Some((y, _, d0, _, h, min, s, ms)) = decompose_utc(t) else { return Ok(Value::Number(f64::NAN)) };
-    let m = vm.to_number(&arg(args, 0))?;
-    let d = if args.len() >= 2 { vm.to_number(&arg(args, 1))? } else { d0 as f64 };
+    let Some((y, _, d0, _, h, min, s, ms)) = decompose_utc(t) else { return Ok(Val::Number(f64::NAN)) };
+    let m = vm.to_number_v(&arg(args, 0))?;
+    let d = if args.len() >= 2 { vm.to_number_v(&arg(args, 1))? } else { d0 as f64 };
     update_date(vm, o, make_utc_ms(y as f64, m, d, h as f64, min as f64, s as f64, ms as f64))
 }
 
-fn date_set_date(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_set_date(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (o, t) = this_date(vm, &this)?;
-    let Some((y, m, _, _, h, min, s, ms)) = decompose_utc(t) else { return Ok(Value::Number(f64::NAN)) };
-    let d = vm.to_number(&arg(args, 0))?;
+    let Some((y, m, _, _, h, min, s, ms)) = decompose_utc(t) else { return Ok(Val::Number(f64::NAN)) };
+    let d = vm.to_number_v(&arg(args, 0))?;
     update_date(vm, o, make_utc_ms(y as f64, (m - 1) as f64, d, h as f64, min as f64, s as f64, ms as f64))
 }
 
-fn date_set_hours(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_set_hours(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (o, t) = this_date(vm, &this)?;
-    let Some((y, m, d, _, _, min0, s0, ms0)) = decompose_utc(t) else { return Ok(Value::Number(f64::NAN)) };
-    let h = vm.to_number(&arg(args, 0))?;
-    let min = if args.len() >= 2 { vm.to_number(&arg(args, 1))? } else { min0 as f64 };
-    let s = if args.len() >= 3 { vm.to_number(&arg(args, 2))? } else { s0 as f64 };
-    let ms = if args.len() >= 4 { vm.to_number(&arg(args, 3))? } else { ms0 as f64 };
+    let Some((y, m, d, _, _, min0, s0, ms0)) = decompose_utc(t) else { return Ok(Val::Number(f64::NAN)) };
+    let h = vm.to_number_v(&arg(args, 0))?;
+    let min = if args.len() >= 2 { vm.to_number_v(&arg(args, 1))? } else { min0 as f64 };
+    let s = if args.len() >= 3 { vm.to_number_v(&arg(args, 2))? } else { s0 as f64 };
+    let ms = if args.len() >= 4 { vm.to_number_v(&arg(args, 3))? } else { ms0 as f64 };
     update_date(vm, o, make_utc_ms(y as f64, (m - 1) as f64, d as f64, h, min, s, ms))
 }
 
-fn date_set_minutes(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_set_minutes(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (o, t) = this_date(vm, &this)?;
-    let Some((y, m, d, _, h, _, s0, ms0)) = decompose_utc(t) else { return Ok(Value::Number(f64::NAN)) };
-    let min = vm.to_number(&arg(args, 0))?;
-    let s = if args.len() >= 2 { vm.to_number(&arg(args, 1))? } else { s0 as f64 };
-    let ms = if args.len() >= 3 { vm.to_number(&arg(args, 2))? } else { ms0 as f64 };
+    let Some((y, m, d, _, h, _, s0, ms0)) = decompose_utc(t) else { return Ok(Val::Number(f64::NAN)) };
+    let min = vm.to_number_v(&arg(args, 0))?;
+    let s = if args.len() >= 2 { vm.to_number_v(&arg(args, 1))? } else { s0 as f64 };
+    let ms = if args.len() >= 3 { vm.to_number_v(&arg(args, 2))? } else { ms0 as f64 };
     update_date(vm, o, make_utc_ms(y as f64, (m - 1) as f64, d as f64, h as f64, min, s, ms))
 }
 
-fn date_set_seconds(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_set_seconds(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (o, t) = this_date(vm, &this)?;
-    let Some((y, m, d, _, h, min, _, ms0)) = decompose_utc(t) else { return Ok(Value::Number(f64::NAN)) };
-    let s = vm.to_number(&arg(args, 0))?;
-    let ms = if args.len() >= 2 { vm.to_number(&arg(args, 1))? } else { ms0 as f64 };
+    let Some((y, m, d, _, h, min, _, ms0)) = decompose_utc(t) else { return Ok(Val::Number(f64::NAN)) };
+    let s = vm.to_number_v(&arg(args, 0))?;
+    let ms = if args.len() >= 2 { vm.to_number_v(&arg(args, 1))? } else { ms0 as f64 };
     update_date(vm, o, make_utc_ms(y as f64, (m - 1) as f64, d as f64, h as f64, min as f64, s, ms))
 }
 
-fn date_set_ms(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn date_set_ms(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (o, t) = this_date(vm, &this)?;
-    let Some((y, m, d, _, h, min, s, _)) = decompose_utc(t) else { return Ok(Value::Number(f64::NAN)) };
-    let ms = vm.to_number(&arg(args, 0))?;
+    let Some((y, m, d, _, h, min, s, _)) = decompose_utc(t) else { return Ok(Val::Number(f64::NAN)) };
+    let ms = vm.to_number_v(&arg(args, 0))?;
     update_date(vm, o, make_utc_ms(y as f64, (m - 1) as f64, d as f64, h as f64, min as f64, s as f64, ms))
 }

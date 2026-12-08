@@ -5,11 +5,109 @@ use priti12::Vm;
 /// Installs standard Web API constructors, observers, `URL`, `queueMicrotask`,
 /// and `Event`/`MouseEvent`/`KeyboardEvent`.
 pub fn install_web_apis(vm: &mut Vm) {
-    let shim_src = r#"
+    if let Err(e) = crate::host::eval_cached_prelude!(vm, WEBAPI_SHIM, "nirvana:webapi") {
+        eprintln!("nirvana_js: web API shims failed: {e}");
+    }
+}
+
+const WEBAPI_SHIM: &str = r#"
     (function() {
         var g = globalThis;
         if (typeof g.window === 'undefined') g.window = g;
         if (typeof g.self === 'undefined') g.self = g;
+
+        if (typeof g.atob !== 'function') {
+            var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+            g.btoa = function btoa(str) {
+                var s = String(str);
+                var out = '';
+                for (var i = 0; i < s.length; i += 3) {
+                    var a = s.charCodeAt(i);
+                    var b = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+                    var c = i + 2 < s.length ? s.charCodeAt(i + 2) : 0;
+                    if (a > 255 || b > 255 || c > 255) throw new Error('InvalidCharacterError');
+                    var n = (a << 16) | (b << 8) | c;
+                    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63]
+                        + (i + 1 < s.length ? B64[(n >> 6) & 63] : '=')
+                        + (i + 2 < s.length ? B64[n & 63] : '=');
+                }
+                return out;
+            };
+            g.atob = function atob(str) {
+                var s = String(str).replace(/[\t\n\f\r ]+/g, '');
+                if (s.length % 4 === 1) throw new Error('InvalidCharacterError');
+                var out = '';
+                var i = 0;
+                while (i < s.length) {
+                    var c1 = B64.indexOf(s[i++]);
+                    var c2 = B64.indexOf(s[i++]);
+                    var ch3 = s[i++];
+                    var ch4 = s[i++];
+                    var c3 = ch3 === '=' ? -1 : B64.indexOf(ch3);
+                    var c4 = ch4 === '=' ? -1 : B64.indexOf(ch4);
+                    if (c1 < 0 || c2 < 0 || (ch3 !== '=' && c3 < 0) || (ch4 !== '=' && c4 < 0)) {
+                        throw new Error('InvalidCharacterError');
+                    }
+                    var n = (c1 << 18) | (c2 << 12) | ((c3 < 0 ? 0 : c3) << 6) | (c4 < 0 ? 0 : c4);
+                    out += String.fromCharCode((n >> 16) & 255);
+                    if (c3 >= 0) out += String.fromCharCode((n >> 8) & 255);
+                    if (c4 >= 0) out += String.fromCharCode(n & 255);
+                }
+                return out;
+            };
+        }
+        if (typeof g.escape !== 'function') {
+            g.escape = function escape(str) {
+                return String(str).replace(/[^A-Za-z0-9@*_+\-./]/g, function(ch) {
+                    var c = ch.charCodeAt(0);
+                    return c < 256 ? '%' + ('0' + c.toString(16).toUpperCase()).slice(-2) : '%u' + ('000' + c.toString(16).toUpperCase()).slice(-4);
+                });
+            };
+            g.unescape = function unescape(str) {
+                return String(str).replace(/%u([0-9A-Fa-f]{4})|%([0-9A-Fa-f]{2})/g, function(_, u, h) {
+                    return String.fromCharCode(parseInt(u || h, 16));
+                });
+            };
+        }
+        if (typeof g.Intl === 'undefined') {
+            function makeLocaleCtor(name, optsBuilder, fmtFn) {
+                function Ctor(locales, options) {
+                    if (!(this instanceof Ctor)) return new Ctor(locales, options);
+                    this._locale = Array.isArray(locales) ? (locales[0] || 'en-US') : (locales || 'en-US');
+                    this._opts = options || {};
+                }
+                Ctor.prototype.format = fmtFn;
+                Ctor.prototype.formatToParts = function(v) { return [{ type: 'literal', value: this.format(v) }]; };
+                Ctor.prototype.resolvedOptions = function() { return optsBuilder(this._locale, this._opts); };
+                Ctor.supportedLocalesOf = function(l) { return Array.isArray(l) ? l.slice() : (l ? [String(l)] : ['en-US']); };
+                try { Object.defineProperty(Ctor, 'name', { value: name }); } catch (_) {}
+                return Ctor;
+            }
+            g.Intl = {
+                DateTimeFormat: makeLocaleCtor('DateTimeFormat', function(loc, o) {
+                    return { locale: String(loc), calendar: 'gregory', numberingSystem: 'latn', timeZone: o.timeZone || 'UTC' };
+                }, function(d) { return new Date(d === undefined ? Date.now() : d).toUTCString(); }),
+                NumberFormat: makeLocaleCtor('NumberFormat', function(loc, o) {
+                    return { locale: String(loc), numberingSystem: 'latn', style: o.style || 'decimal' };
+                }, function(n) { return String(Number(n)); }),
+                Collator: makeLocaleCtor('Collator', function(loc) {
+                    return { locale: String(loc), usage: 'sort', sensitivity: 'variant' };
+                }, function() { return { compare: function(a, b) { return a < b ? -1 : (a > b ? 1 : 0); } }; }),
+                PluralRules: makeLocaleCtor('PluralRules', function(loc) {
+                    return { locale: String(loc), type: 'cardinal', pluralCategories: ['one', 'other'] };
+                }, function() { return 'other'; }),
+                RelativeTimeFormat: makeLocaleCtor('RelativeTimeFormat', function(loc) {
+                    return { locale: String(loc), numeric: 'always', style: 'long' };
+                }, function(v, u) { return v + ' ' + u; }),
+                ListFormat: makeLocaleCtor('ListFormat', function(loc) {
+                    return { locale: String(loc), type: 'conjunction', style: 'long' };
+                }, function(list) { return Array.from(list || []).join(', '); }),
+                getCanonicalLocales: function(l) { return Array.isArray(l) ? l.slice() : (l ? [String(l)] : []); },
+                supportedValuesOf: function() { return []; }
+            };
+            g.Intl.Collator.prototype.compare = function(a, b) { return a < b ? -1 : (a > b ? 1 : 0); };
+            g.Intl.PluralRules.prototype.select = function(n) { return n === 1 ? 'one' : 'other'; };
+        }
 
         if (typeof g.queueMicrotask !== 'function') {
             g.queueMicrotask = function(cb) {
@@ -52,12 +150,26 @@ pub fn install_web_apis(vm: &mut Vm) {
         if (typeof g.navigator === 'undefined') {
             g.navigator = {
                 userAgent: 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 Nirvana/1.0',
+                appVersion: '5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+                appName: 'Netscape',
+                appCodeName: 'Mozilla',
+                product: 'Gecko',
+                productSub: '20030107',
+                vendor: 'Google Inc.',
+                vendorSub: '',
                 language: 'en-US',
                 languages: ['en-US', 'en'],
                 onLine: true,
                 cookieEnabled: true,
                 platform: 'Linux aarch64',
-                maxTouchPoints: 5
+                maxTouchPoints: 5,
+                hardwareConcurrency: 8,
+                deviceMemory: 8,
+                webdriver: false,
+                pdfViewerEnabled: false,
+                doNotTrack: null,
+                plugins: [],
+                mimeTypes: []
             };
         }
         if (typeof g.performance === 'undefined') {
@@ -99,13 +211,22 @@ pub fn install_web_apis(vm: &mut Vm) {
                 var w = g.innerWidth || 392;
                 var h = g.innerHeight || 844;
                 var matched = false;
-                var minW = query.match(/min-width\s*:\s*([0-9.]+)px/i);
-                var maxW = query.match(/max-width\s*:\s*([0-9.]+)px/i);
-                if (minW || maxW) {
+                var parseLen = function(m) {
+                    if (!m) return null;
+                    var v = parseFloat(m[1]);
+                    return (m[2] === 'em' || m[2] === 'rem') ? v * 16 : v;
+                };
+                var minW = parseLen(query.match(/min-width\s*:\s*([0-9.]+)(px|em|rem)/i));
+                var maxW = parseLen(query.match(/max-width\s*:\s*([0-9.]+)(px|em|rem)/i));
+                if (minW !== null || maxW !== null) {
                     matched = true;
-                    if (minW && w < parseFloat(minW[1])) matched = false;
-                    if (maxW && w > parseFloat(maxW[1])) matched = false;
-                } else if (/prefers-color-scheme\s*:\s*light/i.test(query)) {
+                    if (minW !== null && w < minW) matched = false;
+                    if (maxW !== null && w > maxW) matched = false;
+                } else if (/prefers-color-scheme\s*:\s*light/i.test(query)
+                    || /prefers-reduced-motion\s*:\s*no-preference/i.test(query)
+                    || /hover\s*:\s*none/i.test(query)
+                    || /pointer\s*:\s*coarse/i.test(query)
+                    || /^(all|screen)$/i.test(query.trim())) {
                     matched = true;
                 } else if (/orientation\s*:\s*portrait/i.test(query)) {
                     matched = h >= w;
@@ -115,6 +236,7 @@ pub fn install_web_apis(vm: &mut Vm) {
                 return {
                     matches: matched,
                     media: query,
+                    onchange: null,
                     addListener: function() {},
                     removeListener: function() {},
                     addEventListener: function() {},
@@ -315,7 +437,16 @@ pub fn install_web_apis(vm: &mut Vm) {
                 this._scheduled = false;
                 this.observe = function(target, opts) {
                     if (!target) return;
-                    this._entries.push({ target: target, opts: opts || { childList: true, attributes: true } });
+                    var normalized = opts || { childList: true, attributes: true };
+                    var replaced = false;
+                    for (var i = 0; i < this._entries.length; i++) {
+                        if (this._entries[i].target === target) {
+                            this._entries[i].opts = normalized;
+                            replaced = true;
+                            break;
+                        }
+                    }
+                    if (!replaced) this._entries.push({ target: target, opts: normalized });
                     if (moList.indexOf(this) === -1) moList.push(this);
                     g.__nirvanaHasObservers = moList.length > 0;
                 };
@@ -341,6 +472,7 @@ pub fn install_web_apis(vm: &mut Vm) {
         }
         if (typeof g.customElements === 'undefined') {
             var ceMap = Object.create(null);
+            var ceObserved = Object.create(null);
             var ceWaiters = Object.create(null);
             var ceUpgraded = new WeakSet();
             function upgradeElement(el, ctor) {
@@ -356,15 +488,30 @@ pub fn install_web_apis(vm: &mut Vm) {
                     } finally {
                         g.__nirvanaUpgradingEl = null;
                     }
-                } catch (_) {
+                } catch (err) {
+                    // Spec: a failed upgrade reports the exception and the element gets no
+                    // callbacks (they would only trip over fields the constructor never set).
+                    if (g.console) console.error('customElements: constructing <' + String(el.tagName || '').toLowerCase() + '> failed:', (err && err.stack) ? err.stack : String(err));
                     try {
                         if (ctor.prototype && Object.getPrototypeOf(el) !== ctor.prototype) {
                             Object.setPrototypeOf(el, ctor.prototype);
                         }
                     } catch (_2) {}
+                    return;
+                }
+                var tag = el.tagName ? String(el.tagName).toLowerCase() : '';
+                var obs = ceObserved[tag];
+                if (obs && obs.length && typeof el.attributeChangedCallback === 'function') {
+                    for (var i = 0; i < obs.length; i++) {
+                        var v = el.getAttribute(obs[i]);
+                        if (v !== null) {
+                            try { el.attributeChangedCallback(obs[i], null, v); } catch (_) {}
+                        }
+                    }
                 }
                 try {
-                    if (typeof el.connectedCallback === 'function' && el.isConnected !== false) {
+                    if (typeof el.connectedCallback === 'function' && el.isConnected !== false && !el.__ceConnected) {
+                        el.__ceConnected = true;
                         el.connectedCallback();
                     }
                 } catch (e) {
@@ -372,14 +519,50 @@ pub fn install_web_apis(vm: &mut Vm) {
                 }
             }
             g.__nirvanaUpgradeCustomElement = function(el) {
-                if (!el || !el.tagName) return;
+                if (!el || !el.tagName || g.__nirvanaSkipUpgrade) return;
                 var ctor = ceMap[String(el.tagName).toLowerCase()];
                 if (ctor) upgradeElement(el, ctor);
+            };
+            g.__nirvanaConnectCustomElement = function(el) {
+                if (!el || !el.tagName) return;
+                var ctor = ceMap[String(el.tagName).toLowerCase()];
+                if (!ctor) return;
+                if (!ceUpgraded.has(el)) {
+                    upgradeElement(el, ctor);
+                } else if (typeof el.connectedCallback === 'function' && !el.__ceConnected) {
+                    el.__ceConnected = true;
+                    try { el.connectedCallback(); } catch (e) { if (g.console) console.error('customElements connectedCallback:', String(e)); }
+                }
+            };
+            g.__nirvanaDisconnectCustomElement = function(el) {
+                if (!el || !el.__ceConnected) return;
+                el.__ceConnected = false;
+                if (typeof el.disconnectedCallback === 'function') {
+                    try { el.disconnectedCallback(); } catch (e) { if (g.console) console.error('customElements disconnectedCallback:', String(e)); }
+                }
+            };
+            g.__nirvanaAttrChanged = function(el, name, oldVal, newVal) {
+                if (!el || !el.tagName || oldVal === newVal) return;
+                var obs = ceObserved[String(el.tagName).toLowerCase()];
+                var attr = String(name).toLowerCase();
+                if (obs && obs.indexOf(attr) >= 0 && typeof el.attributeChangedCallback === 'function') {
+                    try { el.attributeChangedCallback(attr, oldVal, newVal); } catch (e) { if (g.console) console.error('customElements attributeChangedCallback:', String(e)); }
+                }
             };
             g.customElements = {
                 define: function(name, ctor) {
                     var key = String(name).toLowerCase();
                     ceMap[key] = ctor;
+                    if (ctor) {
+                        try { ctor.__ceTag = key; } catch (_) {}
+                        try {
+                            var obs = ctor.observedAttributes;
+                            if (Array.isArray(obs)) ceObserved[key] = obs.map(function(x) { return String(x).toLowerCase(); });
+                        } catch (_) {}
+                    }
+                    if (typeof g.__nirvanaDefineCustomElement === 'function') {
+                        g.__nirvanaDefineCustomElement(key);
+                    }
                     if (g.document && typeof g.document.querySelectorAll === 'function') {
                         try {
                             var existing = g.document.querySelectorAll(key);
@@ -561,6 +744,9 @@ pub fn install_web_apis(vm: &mut Vm) {
             };
         }
         if (typeof g.crypto === 'undefined') {
+            var subtleNotSupported = function() {
+                return Promise.reject(new Error('NotSupportedError'));
+            };
             g.crypto = {
                 getRandomValues: function(arr) {
                     for (var i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
@@ -571,13 +757,31 @@ pub fn install_web_apis(vm: &mut Vm) {
                         var r = (Math.random() * 16) | 0;
                         return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
                     });
+                },
+                subtle: {
+                    digest: subtleNotSupported,
+                    importKey: subtleNotSupported,
+                    exportKey: subtleNotSupported,
+                    sign: subtleNotSupported,
+                    verify: subtleNotSupported,
+                    encrypt: subtleNotSupported,
+                    decrypt: subtleNotSupported,
+                    deriveBits: subtleNotSupported,
+                    deriveKey: subtleNotSupported,
+                    generateKey: subtleNotSupported
                 }
             };
         }
         if (typeof g.innerWidth === 'undefined') g.innerWidth = 392;
         if (typeof g.innerHeight === 'undefined') g.innerHeight = 844;
         if (typeof g.devicePixelRatio === 'undefined') g.devicePixelRatio = 2.75;
-        if (typeof g.screen === 'undefined') g.screen = { width: 392, height: 844, availWidth: 392, availHeight: 844 };
+        if (typeof g.screen === 'undefined') {
+            g.screen = {
+                width: 392, height: 844, availWidth: 392, availHeight: 844,
+                availLeft: 0, availTop: 0, colorDepth: 24, pixelDepth: 24,
+                orientation: { type: 'portrait-primary', angle: 0, addEventListener: function() {}, removeEventListener: function() {} }
+            };
+        }
         if (typeof g.history === 'undefined') {
             g.history = {
                 length: 1,
@@ -692,36 +896,130 @@ pub fn install_web_apis(vm: &mut Vm) {
             };
         }
         if (typeof g.URL === 'undefined') {
+            function normalizeUrlPath(path) {
+                if (!path) return '/';
+                var segs = String(path).split('/');
+                var out = [];
+                for (var i = 0; i < segs.length; i++) {
+                    var s = segs[i];
+                    if (s === '.' || (s === '' && i > 0 && i < segs.length - 1)) continue;
+                    if (s === '..') { if (out.length > 1) out.pop(); }
+                    else out.push(s);
+                }
+                var res = out.join('/');
+                return res[0] === '/' ? res : '/' + res;
+            }
+            function parseUrlInto(self, raw) {
+                var m = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/);
+                if (m) {
+                    self._proto = m[1].toLowerCase();
+                    self._host = m[2];
+                    self._hasSlashes = true;
+                    self._path = normalizeUrlPath((m[3] || '/').replace(/ /g, '%20'));
+                    self._search = m[4] && m[4] !== '?' ? m[4] : '';
+                    self._hash = m[5] && m[5] !== '#' ? m[5] : '';
+                } else {
+                    var mo = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)([^?#]*)(\?[^#]*)?(#.*)?$/);
+                    if (!mo) throw new TypeError('Invalid URL: ' + raw);
+                    self._proto = mo[1].toLowerCase();
+                    self._host = '';
+                    self._hasSlashes = false;
+                    self._path = mo[2] || '';
+                    self._search = mo[3] && mo[3] !== '?' ? mo[3] : '';
+                    self._hash = mo[4] && mo[4] !== '#' ? mo[4] : '';
+                }
+                self._params = new g.URLSearchParams(self._search);
+            }
             g.URL = function URL(input, base) {
-                var raw = String(input || '');
-                if (base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
-                    var b = String(base);
-                    var mBase = b.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/?#]+)/);
-                    if (raw.startsWith('//')) {
-                        var proto = (b.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)/) || ['', 'https:'])[1];
-                        raw = proto + raw;
-                    } else if (raw.startsWith('/') && mBase) {
-                        raw = mBase[1] + raw;
-                    } else {
-                        raw = b.replace(/[?#].*$/, '').replace(/[^\/]*$/, '') + raw;
+                var raw = String(input === undefined ? '' : input);
+                if (base !== undefined) {
+                    var b = base instanceof g.URL ? base : new g.URL(base);
+                    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
+                        if (raw === '') {
+                            raw = b.href;
+                        } else if (raw.startsWith('//')) {
+                            raw = b._proto + raw;
+                        } else if (raw.startsWith('/')) {
+                            raw = b._proto + (b._hasSlashes ? '//' + b._host : '') + raw;
+                        } else if (raw.startsWith('?')) {
+                            raw = b._proto + (b._hasSlashes ? '//' + b._host : '') + b._path + raw;
+                        } else if (raw.startsWith('#')) {
+                            raw = b._proto + (b._hasSlashes ? '//' + b._host : '') + b._path + b._search + raw;
+                        } else {
+                            var dir = b._path.replace(/[^\/]*$/, '');
+                            raw = b._proto + (b._hasSlashes ? '//' + b._host : '') + dir + raw;
+                        }
                     }
                 }
-                this.href = raw;
-                var m = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/);
-                this.protocol = m ? m[1] : '';
-                this.host = m ? m[2] : '';
-                this.hostname = this.host.split(':')[0] || '';
-                this.port = this.host.indexOf(':') >= 0 ? this.host.split(':')[1] : '';
-                this.origin = this.protocol && this.host ? (this.protocol + '//' + this.host) : 'null';
-                this.pathname = m ? (m[3] || '/') : raw;
-                this.search = m && m[4] ? m[4] : '';
-                this.hash = m && m[5] ? m[5] : '';
-                this.searchParams = new g.URLSearchParams(this.search);
-                this.toString = function() { return this.href; };
-                this.toJSON = function() { return this.href; };
+                parseUrlInto(this, raw);
             };
+            var UP = g.URL.prototype;
+            Object.defineProperty(UP, 'href', {
+                get: function() {
+                    var q = this._params ? this._params.toString() : '';
+                    var s = q ? ('?' + q) : this._search;
+                    return this._proto + (this._hasSlashes ? '//' + this._host : '') + this._path + s + this._hash;
+                },
+                set: function(v) { parseUrlInto(this, String(v)); },
+                configurable: true, enumerable: true
+            });
+            Object.defineProperty(UP, 'protocol', {
+                get: function() { return this._proto; },
+                set: function(v) { var p = String(v).replace(/:$/, '').toLowerCase(); if (/^[a-z][a-z0-9+.-]*$/.test(p)) this._proto = p + ':'; },
+                configurable: true, enumerable: true
+            });
+            Object.defineProperty(UP, 'host', {
+                get: function() { return this._host; },
+                set: function(v) { this._host = String(v); },
+                configurable: true, enumerable: true
+            });
+            Object.defineProperty(UP, 'hostname', {
+                get: function() { return this._host.split(':')[0] || ''; },
+                set: function(v) { var p = this.port; this._host = String(v).split(':')[0] + (p ? ':' + p : ''); },
+                configurable: true, enumerable: true
+            });
+            Object.defineProperty(UP, 'port', {
+                get: function() { var i = this._host.indexOf(':'); return i >= 0 ? this._host.slice(i + 1) : ''; },
+                set: function(v) { var h = this.hostname; var p = String(v).replace(/\D/g, ''); this._host = p ? (h + ':' + p) : h; },
+                configurable: true, enumerable: true
+            });
+            Object.defineProperty(UP, 'origin', {
+                get: function() { return this._hasSlashes && this._host ? (this._proto + '//' + this._host) : 'null'; },
+                configurable: true, enumerable: true
+            });
+            Object.defineProperty(UP, 'pathname', {
+                get: function() { return this._path; },
+                set: function(v) {
+                    var s = String(v).replace(/ /g, '%20');
+                    this._path = this._hasSlashes ? normalizeUrlPath(s[0] === '/' ? s : '/' + s) : s;
+                },
+                configurable: true, enumerable: true
+            });
+            Object.defineProperty(UP, 'search', {
+                get: function() {
+                    var q = this._params ? this._params.toString() : '';
+                    return q ? ('?' + q) : this._search;
+                },
+                set: function(v) {
+                    var s = String(v);
+                    this._search = s && s !== '?' ? (s[0] === '?' ? s : '?' + s) : '';
+                    this._params = new g.URLSearchParams(this._search);
+                },
+                configurable: true, enumerable: true
+            });
+            Object.defineProperty(UP, 'hash', {
+                get: function() { return this._hash; },
+                set: function(v) { var s = String(v); this._hash = s && s !== '#' ? (s[0] === '#' ? s : '#' + s) : ''; },
+                configurable: true, enumerable: true
+            });
+            Object.defineProperty(UP, 'searchParams', {
+                get: function() { return this._params; },
+                configurable: true, enumerable: true
+            });
+            UP.toString = function() { return this.href; };
+            UP.toJSON = function() { return this.href; };
             g.URL.canParse = function(input, base) {
-                try { var u = new g.URL(input, base); return !!u.protocol; } catch (_) { return false; }
+                try { new g.URL(input, base); return true; } catch (_) { return false; }
             };
             g.URL.createObjectURL = function() { return 'blob:nirvana/' + Math.random().toString(36).slice(2); };
             g.URL.revokeObjectURL = function() {};
@@ -738,8 +1036,4 @@ pub fn install_web_apis(vm: &mut Vm) {
             };
         }
     })();
-    "#;
-    if let Err(e) = vm.eval(shim_src) {
-        eprintln!("nirvana_js: web API shims failed: {e}");
-    }
-}
+"#;

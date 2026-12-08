@@ -219,6 +219,8 @@ pub enum GridTrackDef {
     MinContent,
     MaxContent,
     MinMax(f32, f32),
+    /// `minmax(<length>, <length>)`: both bounds in px.
+    MinMaxPx(f32, f32),
 }
 
 /// Typed CSS Grid line placement (`grid-column`, `grid-row`, `*-start`, `*-end`).
@@ -238,6 +240,8 @@ pub enum PropertyValue {
     FontFamily(Vec<String>),
     /// Typed CSS Grid track list (`grid-template-columns` / `grid-template-rows`).
     GridTracks(Vec<GridTrackDef>),
+    /// A track list with `[name]` line names: `(1-based line, name)` pairs.
+    GridTracksNamed(Vec<GridTrackDef>, Vec<(u16, String)>),
     /// Typed CSS Grid `repeat(auto-fit|auto-fill, minmax(min_px, 1fr))`.
     GridAutoFit(f32),
     /// Typed CSS Grid `grid-template-areas` rows of area names.
@@ -345,6 +349,15 @@ pub struct FontFaceRule {
     pub weight: u16,
     pub italic: bool,
     pub src_urls: Vec<String>,
+    /// `unicode-range` as inclusive code point ranges; empty means every code point.
+    pub unicode_ranges: Vec<(u32, u32)>,
+}
+
+impl FontFaceRule {
+    /// Whether this face's `unicode-range` covers `cp` (no range covers everything).
+    pub fn covers(&self, cp: u32) -> bool {
+        self.unicode_ranges.is_empty() || self.unicode_ranges.iter().any(|&(lo, hi)| lo <= cp && cp <= hi)
+    }
 }
 
 /// A complete parsed CSS stylesheet.
@@ -355,4 +368,31 @@ pub struct StyleSheet {
     /// Ordered cascade layer names in declaration order (earlier = lower normal priority,
     /// higher `!important` priority per CSS Cascade Level 5).
     pub layer_order: Vec<String>,
+}
+
+impl StyleSheet {
+    /// Rewrites every image `url()` in the sheet's declarations through `resolve`, which
+    /// returns the replacement or `None` to keep a URL. A stylesheet's relative URLs are
+    /// relative to the stylesheet itself, not the document (CSS Values 4 §4.5.1).
+    pub fn map_image_urls(&mut self, resolve: impl Fn(&str) -> Option<String>) {
+        fn visit(v: &mut PropertyValue, resolve: &dyn Fn(&str) -> Option<String>) {
+            match v {
+                PropertyValue::ImageUrl(u) => {
+                    if let Some(abs) = resolve(u) {
+                        *u = abs;
+                    }
+                }
+                PropertyValue::LightDark(a, b) => {
+                    visit(a, resolve);
+                    visit(b, resolve);
+                }
+                _ => {}
+            }
+        }
+        for rule in &mut self.rules {
+            for decl in &mut rule.declarations {
+                visit(&mut decl.value, &resolve);
+            }
+        }
+    }
 }

@@ -70,6 +70,33 @@ fn polyfills_on_prototypes_reach_existing_nodes() {
 }
 
 #[test]
+fn native_dom_methods_live_on_prototypes_and_can_be_wrapped() {
+    // GitHub's popover polyfill does `let n = Element.prototype.querySelector;` and
+    // redefines it to call `n`: the native methods must be reachable on the prototypes.
+    let mut rt = runtime_with("<html><body><div id=a class=k><p>t</p></div></body></html>", "https://example.com/");
+    let out = eval(
+        &mut rt,
+        r#"
+        var a = document.getElementById('a');
+        var seen = 0;
+        [Document.prototype, Element.prototype, DocumentFragment.prototype].forEach(function (P) {
+            ['querySelector', 'querySelectorAll'].forEach(function (m) {
+                var n = P[m];
+                Object.defineProperty(P, m, { value: function (s) { seen++; return n.call(this, s); }, configurable: true, writable: true });
+            });
+        });
+        var n2 = Element.prototype.closest;
+        Object.defineProperty(Element.prototype, 'closest', { value: function (s) { seen++; return n2.call(this, s); }, configurable: true, writable: true });
+        [typeof Element.prototype.matches, Object.prototype.hasOwnProperty.call(a, 'querySelector'),
+         a.querySelector('p').tagName, document.querySelectorAll('div').length,
+         a.querySelector('p').closest('.k').id, seen,
+         document.createTextNode('x').nodeValue, a.nodeValue, typeof Node.prototype.appendChild].join(',')
+        "#,
+    );
+    assert_eq!(out, "function,false,P,1,a,4,x,,function");
+}
+
+#[test]
 fn dispatch_event_captures_and_bubbles() {
     let mut rt = runtime_with(
         "<html><body><div id=outer><button id=b>go</button></div></body></html>",
@@ -285,4 +312,255 @@ fn offset_parent_and_parent_element_chains_end() {
         "#,
     );
     assert_eq!(out, "true,4,,,");
+}
+
+#[test]
+fn document_type_and_processing_instruction_webidl() {
+    let mut rt = runtime_with("<!DOCTYPE html><html><body></body></html>", "https://example.com/");
+    let out = eval(
+        &mut rt,
+        r#"
+        var dt = document.doctype;
+        var dt2 = document.implementation.createDocumentType('svg', '-//W3C//DTD SVG 1.1//EN', 'http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd');
+        var pi = document.createProcessingInstruction('xml-stylesheet', 'href="x.css"');
+        var xmlDoc = new DOMParser().parseFromString('<svg viewBox="0 0 10 10"><circle id="c"/></svg>', 'image/svg+xml');
+        [
+            typeof DocumentType,
+            dt instanceof DocumentType,
+            dt instanceof Node,
+            dt.nodeType,
+            dt.name,
+            document.implementation instanceof DOMImplementation,
+            dt2 instanceof DocumentType,
+            dt2.name + '|' + dt2.publicId,
+            pi instanceof ProcessingInstruction,
+            pi instanceof Node,
+            pi.nodeType + ':' + pi.target + ':' + pi.data,
+            xmlDoc.documentElement.tagName.toLowerCase(),
+            !!xmlDoc.getElementById('c')
+        ].join(',')
+        "#,
+    );
+    assert_eq!(
+        out,
+        "function,true,true,10,html,true,true,svg|-//W3C//DTD SVG 1.1//EN,true,true,7:xml-stylesheet:href=\"x.css\",svg,true"
+    );
+}
+
+#[test]
+fn custom_elements_define_and_lifecycle_wire_dom_tree() {
+    let dom = Rc::new(RefCell::new(parse_html(
+        "<html><body><x-widget id=pre attr='1'></x-widget></body></html>",
+    )));
+    let mut rt = JsRuntime::new();
+    rt.set_url("https://example.com/");
+    rt.bind_dom(dom.clone()).unwrap();
+
+    assert!(!dom.borrow().is_custom_element_defined("x-widget"));
+
+    let out = eval(
+        &mut rt,
+        r#"
+        var log = [];
+        class XWidget extends HTMLElement {
+            static get observedAttributes() { return ['attr', 'data-x']; }
+            constructor() { super(); log.push('ctor'); }
+            connectedCallback() { log.push('conn:' + this.id); }
+            disconnectedCallback() { log.push('disc:' + this.id); }
+            attributeChangedCallback(name, oldV, newV) { log.push('attr:' + name + '=' + oldV + '->' + newV); }
+        }
+        customElements.define('x-widget', XWidget);
+        var dyn = document.createElement('x-widget');
+        dyn.id = 'dyn';
+        document.body.appendChild(dyn);
+        dyn.setAttribute('data-x', '42');
+        dyn.remove();
+        [log.join('|'), dyn instanceof XWidget, dyn instanceof HTMLElement].join(';')
+        "#,
+    );
+    assert!(dom.borrow().is_custom_element_defined("x-widget"));
+    assert_eq!(
+        out,
+        "ctor|attr:attr=null->1|conn:pre|ctor|conn:dyn|attr:data-x=null->42|disc:dyn;true;true"
+    );
+}
+
+#[test]
+fn shadow_root_and_deduplicated_adopted_stylesheets() {
+    let dom = Rc::new(RefCell::new(parse_html(
+        "<html><head></head><body><x-card id=c1></x-card><x-card id=c2></x-card></body></html>",
+    )));
+    let mut rt = JsRuntime::new();
+    rt.set_url("https://example.com/");
+    rt.bind_dom(dom.clone()).unwrap();
+
+    let out = eval(
+        &mut rt,
+        r#"
+        var c1 = document.getElementById('c1');
+        var c2 = document.getElementById('c2');
+        var sr1 = c1.attachShadow({ mode: 'open' });
+        var sr2 = c2.attachShadow({ mode: 'open' });
+        var sheet = new CSSStyleSheet();
+        sheet.replaceSync(':host { display: block; } :host(.hi, [active]) { color: red; }');
+        sr1.adoptedStyleSheets = [sheet];
+        sr2.adoptedStyleSheets = [sheet];
+        var styles = document.head.querySelectorAll('style[data-nirvana-adopted]');
+        [
+            sr1 instanceof ShadowRoot,
+            sr1.host === c1,
+            c1.host === undefined,
+            sr1.getRootNode() === sr1,
+            c1.getRootNode() === document,
+            styles.length,
+            styles[0].textContent.indexOf('x-card { display: block; }') >= 0,
+            styles[0].textContent.indexOf('x-card:is(.hi, [active])') >= 0
+        ].join(',')
+        "#,
+    );
+    assert_eq!(out, "true,true,true,true,true,1,true,true");
+    let tree = dom.borrow();
+    let shadow_count = tree.nodes().filter(|&id| tree.is_shadow_host(id)).count();
+    assert_eq!(shadow_count, 2);
+}
+
+#[test]
+fn webcomponents_loader_feature_checks_and_template_clone() {
+    let mut rt = runtime_with("<html><body></body></html>", "https://example.com/");
+    let out = eval(
+        &mut rt,
+        r#"
+        var u1 = new URL('b', 'http://a');
+        var u2 = new URL('http://a/');
+        u2.pathname = 'c%20d';
+        var tpl = document.createElement('template');
+        tpl.innerHTML = '<div><template><span>nested</span></template></div>';
+        var clone = tpl.cloneNode(true);
+        var nested = clone.content.firstChild.firstChild;
+        var link = document.createElement('link');
+        [
+            u1.href,
+            u2.href,
+            typeof NodeList.prototype.forEach,
+            'content' in tpl,
+            !!(nested && nested.content && nested.content.firstChild && nested.content.firstChild.textContent === 'nested'),
+            link.relList.supports('modulepreload'),
+            document.createElement('template').content.nodeType
+        ].join(',')
+        "#,
+    );
+    assert_eq!(out, "http://a/b,http://a/c%20d,function,true,true,true,11");
+}
+
+#[test]
+fn botguard_web_apis_and_detached_query_isolation() {
+    let mut rt = runtime_with(
+        "<html><body><div id='live' class='item'>ok</div></body></html>",
+        "https://www.youtube.com/watch?v=1",
+    );
+    let out = eval(
+        &mut rt,
+        r#"
+        var frag = document.createDocumentFragment();
+        var hidden = document.createElement('div');
+        hidden.className = 'item';
+        frag.appendChild(hidden);
+        var enc = btoa('hello!');
+        var dec = atob(enc);
+        var tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        [
+            document.querySelectorAll('.item').length,
+            enc + ':' + dec,
+            escape('a b+c') + ':' + unescape('a%20b+c'),
+            typeof tz === 'string' && tz.length > 0,
+            typeof screen.colorDepth === 'number' && screen.colorDepth >= 24,
+            typeof crypto.subtle.digest === 'function'
+        ].join(',')
+        "#,
+    );
+    assert_eq!(out, "1,aGVsbG8h:hello!,a%20b+c:a b+c,true,true,true");
+}
+
+#[test]
+fn tree_walker_honours_current_node_and_live_mutation() {
+    // lit-html walks a template's content by reassigning `currentNode` on a document walker.
+    let mut rt = runtime_with("<html><body><p>x</p></body></html>", "https://example.com/");
+    let out = eval(
+        &mut rt,
+        r#"
+        var t = document.createElement('template');
+        t.innerHTML = '<b a="1"><!--m--></b><i>y</i>';
+        var w = document.createTreeWalker(document, 129);
+        w.currentNode = t.content;
+        var seen = [], n;
+        while ((n = w.nextNode())) {
+            seen.push(n.nodeName);
+            if (n.nodeType === 8) n.parentNode.insertBefore(document.createElement('u'), n.nextSibling);
+        }
+        var r = document.createTreeWalker(document.body, 1, { acceptNode: function (n) { return n.tagName === 'P' ? 2 : 1; } });
+        var first = r.nextNode();
+        var it = document.createNodeIterator(document.body, 1);
+        [seen.join(','), first === null, it.nextNode() === document.body].join('|')
+        "#,
+    );
+    assert_eq!(out, "B,#comment,U,I|true|true");
+}
+
+#[test]
+fn style_in_operator_and_animate_api() {
+    let mut rt = runtime_with("<html><body><div id=d></div></body></html>", "https://example.com/");
+    let out = eval(
+        &mut rt,
+        r#"
+        var d = document.getElementById('d');
+        var a = d.animate([{ opacity: 0 }, { opacity: 0.5 }], { duration: 10, fill: 'forwards' });
+        window.done = 'no';
+        a.finished.then(function () { window.done = d.style.opacity; });
+        ['transform' in d.style, 'backgroundColor' in d.style, 'notAProp' in d.style, typeof a.cancel].join(',')
+        "#,
+    );
+    assert_eq!(out, "true,true,false,function");
+    rt.step_timers(50);
+    assert_eq!(eval(&mut rt, "window.done"), "0.5");
+}
+
+#[test]
+fn timers_fire_in_due_order_within_one_step() {
+    let mut rt = runtime_with("<html><body></body></html>", "https://example.com/");
+    eval(
+        &mut rt,
+        r#"
+        window.order = [];
+        setTimeout(function () { order.push('30'); }, 30);
+        setTimeout(function () { order.push('10'); setTimeout(function () { order.push('10+5'); }, 5); }, 10);
+        setTimeout(function () { order.push('20'); }, 20);
+        "#,
+    );
+    rt.step_timers(50);
+    assert_eq!(eval(&mut rt, "order.join(',')"), "10,10+5,20,30");
+}
+
+#[test]
+fn shadow_children_and_slots_compose_for_rendering() {
+    let dom = Rc::new(RefCell::new(parse_html(
+        "<html><body><x-h id=h><span slot=a>A</span><em>D</em></x-h></body></html>",
+    )));
+    let mut rt = JsRuntime::new();
+    rt.set_url("https://example.com/");
+    rt.bind_dom(dom.clone()).unwrap();
+    let out = eval(
+        &mut rt,
+        r#"
+        var h = document.getElementById('h');
+        var sr = h.attachShadow({ mode: 'open' });
+        sr.innerHTML = '<div id=in><slot name=a></slot><slot></slot></div>';
+        [sr.childNodes.length, h.childNodes.length, sr.firstChild.parentNode === sr].join(',')
+        "#,
+    );
+    assert_eq!(out, "1,2,true");
+    let tree = dom.borrow();
+    let host = tree.nodes().find(|&id| tree.get_attribute(id, "id") == Some("h")).unwrap();
+    let composed = tree.composed_children(host);
+    assert_eq!(composed.len(), 1);
+    assert_eq!(tree.get_attribute(composed[0], "id"), Some("in"));
 }

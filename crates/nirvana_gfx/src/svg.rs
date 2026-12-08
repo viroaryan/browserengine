@@ -10,7 +10,7 @@
 use crate::image::{DecodedImage, ImageError, MAX_IMAGE_DIMENSION};
 use nirvana_core::color::Rgba;
 use nirvana_dom::{DomTree, NodeId, NodeType};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
@@ -118,14 +118,118 @@ pub fn rasterize_svg_dom(
         root.attrs.push(("viewBox".to_string(), format!("0 0 {target_w} {target_h}")));
     }
     let mut pixmap = Pixmap::new(pw, ph)?;
-    render_root(&root, pw, ph, current_color, &mut pixmap);
+    let externals = collect_external_svg_defs(dom, svg_id, &root);
+    render_root_with_externals(&root, &externals, pw, ph, current_color, &mut pixmap);
     Some(pixmap_to_decoded_image(&pixmap))
+}
+
+fn extract_fragment_id(raw: &str) -> Option<&str> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("url(")
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(raw)
+        .trim()
+        .trim_matches(['"', '\'']);
+    trimmed.strip_prefix('#').filter(|s| !s.is_empty())
+}
+
+fn collect_refs_in_xml(node: &XmlNode, defined: &mut HashSet<String>, referenced: &mut Vec<String>) {
+    if let Some(id) = node.attr("id") {
+        defined.insert(id.to_string());
+    }
+    for (k, v) in &node.attrs {
+        if (k.eq_ignore_ascii_case("href") || k.eq_ignore_ascii_case("xlink:href"))
+            && let Some(id) = extract_fragment_id(v)
+        {
+            referenced.push(id.to_string());
+        } else if v.contains('#') {
+            let mut rest = v.as_str();
+            while let Some(pos) = rest.find("url(") {
+                rest = &rest[pos + 4..];
+                if let Some(end) = rest.find(')') {
+                    if let Some(id) = extract_fragment_id(&rest[..end]) {
+                        referenced.push(id.to_string());
+                    }
+                    rest = &rest[end + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    for c in &node.children {
+        collect_refs_in_xml(c, defined, referenced);
+    }
+}
+
+/// Resolves document-wide `<symbol>`/`<defs>`/`<g>`/`<linearGradient>` `#id` targets defined
+/// in sibling SVG sprites (e.g. YouTube's icon sprite sheet) when missing inside `svg_id`.
+fn collect_external_svg_defs(dom: &DomTree, svg_id: NodeId, root: &XmlNode) -> Vec<XmlNode> {
+    let mut defined = HashSet::new();
+    let mut referenced = Vec::new();
+    collect_refs_in_xml(root, &mut defined, &mut referenced);
+    if referenced.iter().all(|id| defined.contains(id)) {
+        return Vec::new();
+    }
+
+    let mut doc_root = svg_id;
+    while let Some(parent) = dom.parent(doc_root) {
+        doc_root = parent;
+    }
+
+    let mut externals = Vec::new();
+    let mut visited = HashSet::new();
+    for _ in 0..4 {
+        let missing: HashSet<String> = referenced
+            .drain(..)
+            .filter(|id| !defined.contains(id) && visited.insert(id.clone()))
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
+        let mut remaining = missing.len();
+        let mut stack = vec![doc_root];
+        while let Some(nid) = stack.pop() {
+            if nid == svg_id {
+                continue;
+            }
+            if dom.node_type(nid) == Some(NodeType::Element)
+                && let Some(id_attr) = dom.get_attribute(nid, "id")
+                && missing.contains(id_attr)
+                && let Some(xml) = xml_from_dom(dom, nid, 0)
+            {
+                collect_refs_in_xml(&xml, &mut defined, &mut referenced);
+                externals.push(xml);
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+                continue;
+            }
+            for child in dom.children(nid) {
+                stack.push(child);
+            }
+        }
+    }
+    externals
 }
 
 /// Renders an outermost `<svg>` element into a `pw`×`ph` pixmap. `current_color` is
 /// also the initial fill: inline icons are routinely coloured with page CSS such as
 /// `svg { fill: currentColor }`, which the SVG subtree itself does not carry.
 fn render_root(root: &XmlNode, pw: u32, ph: u32, current_color: Rgba, pixmap: &mut Pixmap) {
+    render_root_with_externals(root, &[], pw, ph, current_color, pixmap);
+}
+
+fn render_root_with_externals(
+    root: &XmlNode,
+    externals: &[XmlNode],
+    pw: u32,
+    ph: u32,
+    current_color: Rgba,
+    pixmap: &mut Pixmap,
+) {
     let root_tx = match root.attr("viewBox").and_then(parse_view_box) {
         Some((vx, vy, vw, vh)) => {
             let stretch = root
@@ -139,7 +243,7 @@ fn render_root(root: &XmlNode, pw: u32, ph: u32, current_color: Rgba, pixmap: &m
         }
         None => Transform::identity(),
     };
-    let doc = SvgDoc::new(root, pw, ph);
+    let doc = SvgDoc::with_externals(root, externals, pw, ph);
     let mut state = SvgPaintState::root(current_color, root_tx);
     state.fill = Some(SvgPaint::Color(current_color));
     state.apply_element(root, &doc);
@@ -390,9 +494,12 @@ struct SvgDoc<'a> {
 }
 
 impl<'a> SvgDoc<'a> {
-    fn new(root: &'a XmlNode, width: u32, height: u32) -> Self {
+    fn with_externals(root: &'a XmlNode, externals: &'a [XmlNode], width: u32, height: u32) -> Self {
         let mut doc = SvgDoc { ids: HashMap::new(), rules: Vec::new(), width, height };
         doc.index(root);
+        for ext in externals {
+            doc.index(ext);
+        }
         // Lower specificity first, so later application lets the more specific win.
         doc.rules.sort_by_key(|(sel, _)| sel.specificity());
         doc

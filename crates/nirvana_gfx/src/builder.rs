@@ -184,7 +184,7 @@ fn render_stacking_context(
     if paint_box_self(sc_root, style_tree, dom, images, form_state, list) {
         paint_list_marker(sc_root, style, dom, list);
 
-        let clip_overflow = style.is_some_and(|s| s.overflow_hidden)
+        let clip_overflow = style.is_some_and(|s| s.overflow_hidden || s.overflow_x_scroll)
             && !sc_root.children.is_empty()
             && sc_root.dimensions.border_box().width() > 0.0
             && sc_root.dimensions.border_box().height() > 0.0;
@@ -335,7 +335,7 @@ fn walk_in_stacking_context<'a>(
 
     paint_list_marker(layout_box, style, dom, normal_list);
 
-    let clip_overflow = style.is_some_and(|s| s.overflow_hidden)
+    let clip_overflow = style.is_some_and(|s| s.overflow_hidden || s.overflow_x_scroll)
         && !layout_box.children.is_empty()
         && layout_box.dimensions.border_box().width() > 0.0
         && layout_box.dimensions.border_box().height() > 0.0;
@@ -521,17 +521,35 @@ fn paint_box_self(
         let eff_radius = s.resolved_border_radius(bbox.width(), bbox.height());
 
         if let Some((sx, sy, blur, color)) = s.box_shadow {
+            // An outer shadow is clipped to outside the border box (CSS Backgrounds 3
+            // §7.1.1). An opaque background hides the part underneath; a box without one
+            // gets the shadow drawn only as bands around it, so it does not show through.
+            let opaque_bg = s.background_color.a == 255 || s.background_image.is_some();
             let layers = 4;
             for i in (0..layers).rev() {
                 let frac = (i as f32 + 1.0) / layers as f32;
                 let spread = blur * frac * 0.85;
                 let alpha = ((color.a as f32) * (1.0 - frac * 0.65) / layers as f32).round() as u8;
                 if alpha == 0 { continue; }
-                list.push(DisplayCommand::RoundedRect {
-                    rect: Rect::new(bbox.x() + sx - spread, bbox.y() + sy - spread, bbox.width() + spread * 2.0, bbox.height() + spread * 2.0),
-                    radius: eff_radius + spread,
-                    color: Rgba::new(color.r, color.g, color.b, alpha),
-                });
+                let shade = Rgba::new(color.r, color.g, color.b, alpha);
+                let outer = Rect::new(bbox.x() + sx - spread, bbox.y() + sy - spread, bbox.width() + spread * 2.0, bbox.height() + spread * 2.0);
+                if opaque_bg {
+                    list.push(DisplayCommand::RoundedRect { rect: outer, radius: eff_radius + spread, color: shade });
+                    continue;
+                }
+                let (ox0, oy0, ox1, oy1) = (outer.x(), outer.y(), outer.x() + outer.width(), outer.y() + outer.height());
+                let (ix0, iy0, ix1, iy1) = (bbox.x(), bbox.y(), bbox.x() + bbox.width(), bbox.y() + bbox.height());
+                let bands = [
+                    (ox0, oy0, ox1, iy0.max(oy0).min(oy1)),
+                    (ox0, iy1.max(oy0).min(oy1), ox1, oy1),
+                    (ox0, iy0.max(oy0), ix0.max(ox0).min(ox1), iy1.min(oy1)),
+                    (ix1.max(ox0).min(ox1), iy0.max(oy0), ox1, iy1.min(oy1)),
+                ];
+                for (x0, y0, x1, y1) in bands {
+                    if x1 - x0 > 0.01 && y1 - y0 > 0.01 {
+                        list.push(DisplayCommand::SolidColor { rect: Rect::new(x0, y0, x1 - x0, y1 - y0), color: shade });
+                    }
+                }
             }
         }
 
@@ -888,11 +906,7 @@ fn paint_box_self(
     {
         let is_input = tag.eq_ignore_ascii_case("input");
         let is_textarea = tag.eq_ignore_ascii_case("textarea");
-        let is_button = tag.eq_ignore_ascii_case("button")
-            && !dom
-                .children(id)
-                .into_iter()
-                .any(|c| dom.node_type(c) == Some(NodeType::Element));
+        let is_button = tag.eq_ignore_ascii_case("button") && layout_box.is_replaced();
         let is_select = tag.eq_ignore_ascii_case("select");
 
         if is_input || is_textarea || is_button || is_select {
@@ -915,7 +929,10 @@ fn paint_box_self(
             } else if let Some(val) = dom.get_attribute(id, "value") {
                 (val.to_string(), val.chars().count(), None)
             } else {
-                let child_text = collect_text_recursive(dom, id);
+                let mut child_text = collect_text_recursive(dom, id);
+                if is_button && !style.is_some_and(|s| s.white_space.preserves_spaces() || s.white_space.preserves_newlines()) {
+                    child_text = child_text.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+                }
                 let len = child_text.chars().count();
                 (child_text, len, None)
             };
@@ -1033,7 +1050,8 @@ fn paint_box_self(
                 rtl: pseudo.direction == nirvana_style::values::Direction::Rtl,
             });
         }
-        return false;
+        // A block-level pseudo keeps its text in an anonymous child box.
+        return !layout_box.children.is_empty();
     }
 
     // 5. Paint text content from laid-out per-line TextRuns (or fallback trimmed text)
@@ -1131,11 +1149,7 @@ fn paint_box_self(
             t.eq_ignore_ascii_case("input")
                 || t.eq_ignore_ascii_case("textarea")
                 || t.eq_ignore_ascii_case("select")
-                || (t.eq_ignore_ascii_case("button")
-                    && !dom
-                        .children(id)
-                        .into_iter()
-                        .any(|c| dom.node_type(c) == Some(NodeType::Element)))
+                || (t.eq_ignore_ascii_case("button") && layout_box.is_replaced())
         })
     });
     !is_replaced_form

@@ -365,9 +365,11 @@ impl<'a> RuleIndex<'a> {
             order += 1;
         }
 
-        // Build unified author cascade layer priority table in first-seen declaration order
+        // Build unified author cascade layer priority table in first-seen declaration order.
+        // `@property` defaults sit at rank 0 so any explicit author layer or unlayered rule wins.
         let mut layer_ranks: HashMap<&'a str, u32> = HashMap::new();
-        let mut next_rank = 0u32;
+        layer_ranks.insert("__property_defaults", 0);
+        let mut next_rank = 1u32;
         for sheet in author_sheets {
             for name in &sheet.layer_order {
                 if !layer_ranks.contains_key(name.as_str()) {
@@ -769,7 +771,12 @@ fn compute_pseudo_style<'a>(
     }
     matched.sort_by(compare_matched_decl);
 
-    let mut computed = parent_style.cloned().unwrap_or_default();
+    // The pseudo-element is a child of its originating element: it inherits only the
+    // inherited properties (padding, borders, backgrounds etc. start at initial values).
+    let mut computed = ComputedValues::default();
+    if let Some(parent) = parent_style {
+        inherit_from_parent(&mut computed, parent);
+    }
     computed.display = Display::Inline;
     computed.content = ContentKind::None;
     let font_size = computed.font_size;
@@ -1021,6 +1028,26 @@ fn apply_html_presentational_attrs(
     }
 }
 
+fn is_single_var_call(trimmed: &str) -> bool {
+    let Some(after) = trimmed.strip_prefix("var(") else {
+        return false;
+    };
+    let mut depth = 1usize;
+    for (idx, ch) in after.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return idx + 1 == after.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn resolve_var_value(
     prop_name: &str,
     val: &PropertyValue,
@@ -1028,17 +1055,15 @@ fn resolve_var_value(
     root_vars: &VarScope,
 ) -> Option<PropertyValue> {
     let mut cur = val.clone();
-    for _ in 0..6 {
+    for _ in 0..8 {
         let PropertyValue::Keyword(ref k) = cur else {
             return Some(cur);
         };
         let trimmed = k.trim();
-        let Some(inner) = trimmed
-            .strip_prefix("var(")
-            .and_then(|s| s.strip_suffix(')'))
-        else {
+        if !is_single_var_call(trimmed) {
             return Some(cur);
-        };
+        }
+        let inner = &trimmed[4..trimmed.len() - 1];
         let mut parts = inner.splitn(2, ',');
         let var_name = parts.next().unwrap_or("").trim().to_ascii_lowercase();
         let fallback_str = parts.next().map(str::trim);
@@ -1052,9 +1077,12 @@ fn resolve_var_value(
         if let Some(fb) = fallback_str
             && !fb.is_empty()
         {
-            if fb.starts_with("var(") && fb.ends_with(')') {
+            if is_single_var_call(fb) {
                 cur = PropertyValue::Keyword(fb.to_string());
                 continue;
+            }
+            if fb.contains("var(") {
+                return Some(PropertyValue::Keyword(fb.to_string()));
             }
             let parse_prop = if prop_name.is_empty() { "color" } else { prop_name };
             let parsed = nirvana_css::parse_inline_declarations(&format!("{parse_prop}: {fb}"));
@@ -1069,39 +1097,30 @@ fn resolve_var_value(
     Some(cur)
 }
 
-/// Substitutes every `var()` in a math expression with the variable's value as CSS
-/// text, then re-parses it, so percentages and font units in variables survive.
-fn resolve_calc_with_vars(
-    expr: &str,
-    local_vars: &HashMap<String, PropertyValue>,
-    root_vars: &VarScope,
-    _ref_font_size: f32,
-) -> Option<PropertyValue> {
-    let expanded = expand_vars_to_css(expr, local_vars, root_vars)?;
-    let parsed = nirvana_css::parse_inline_declarations(&format!("width: {expanded}"));
-    parsed.into_iter().next().map(|d| d.value)
-}
-
 /// Replaces every `var(--x[, fallback])` in `expr` with the variable's value as CSS text.
 fn expand_vars_to_css(
+    prop_name: &str,
     expr: &str,
     local_vars: &HashMap<String, PropertyValue>,
     root_vars: &VarScope,
+    depth: u8,
 ) -> Option<String> {
+    if depth >= 8 {
+        return None;
+    }
     let mut expanded = String::with_capacity(expr.len());
     let mut rest = expr.trim();
     while let Some(idx) = rest.find("var(") {
         expanded.push_str(&rest[..idx]);
         let after = &rest[idx + 4..];
-        // Matching close paren (fallbacks may hold nested functions).
-        let mut depth = 1usize;
+        let mut pdepth = 1usize;
         let mut close = None;
         for (i, ch) in after.char_indices() {
             match ch {
-                '(' => depth += 1,
+                '(' => pdepth += 1,
                 ')' => {
-                    depth -= 1;
-                    if depth == 0 {
+                    pdepth -= 1;
+                    if pdepth == 0 {
                         close = Some(i);
                         break;
                     }
@@ -1111,8 +1130,14 @@ fn expand_vars_to_css(
         }
         let close = close?;
         let var_expr = PropertyValue::Keyword(format!("var({})", &after[..close]));
-        let val = resolve_var_value("width", &var_expr, local_vars, root_vars)?;
-        expanded.push_str(&value_to_css(&val)?);
+        let val = resolve_var_value(prop_name, &var_expr, local_vars, root_vars)?;
+        let css = match &val {
+            PropertyValue::Keyword(inner) if inner.contains("var(") => {
+                expand_vars_to_css(prop_name, inner, local_vars, root_vars, depth + 1)?
+            }
+            other => value_to_css(other)?,
+        };
+        expanded.push_str(&css);
         rest = &after[close + 1..];
     }
     expanded.push_str(rest);
@@ -1132,6 +1157,7 @@ fn value_to_css(v: &PropertyValue) -> Option<String> {
         PropertyValue::Vh(n) => format!("{n}vh"),
         PropertyValue::Calc(node) => node.to_css(),
         PropertyValue::Keyword(k) => k.clone(),
+        PropertyValue::FontFamily(list) => list.join(", "),
         PropertyValue::Color(c) => format!(
             "rgba({}, {}, {}, {})",
             c.r,
@@ -1152,11 +1178,34 @@ fn apply_decl_with_vars(
     root_vars: &VarScope,
     allow_var_bg: bool,
 ) -> bool {
-    if decl.name.starts_with("--") {
+    apply_decl_with_vars_inner(
+        computed,
+        decl,
+        parent_font_size,
+        parent_style,
+        local_vars,
+        root_vars,
+        allow_var_bg,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_decl_with_vars_inner(
+    computed: &mut ComputedValues,
+    decl: &Declaration,
+    parent_font_size: f32,
+    parent_style: Option<&ComputedValues>,
+    local_vars: &HashMap<String, PropertyValue>,
+    root_vars: &VarScope,
+    allow_var_bg: bool,
+    depth: u8,
+) -> bool {
+    if decl.name.starts_with("--") || depth >= 8 {
         return false;
     }
     // CSS Color 5: resolve `light-dark(<light>, <dark>)` against inherited `color-scheme`,
-    // then recurse through `apply_decl_with_vars` so inner `var(--...)` arguments resolve too.
+    // then recurse so inner `var(--...)` arguments resolve too.
     if let PropertyValue::LightDark(ref light, ref dark) = decl.value {
         let picked = if computed.color_scheme_dark {
             dark.as_ref().clone()
@@ -1168,7 +1217,7 @@ fn apply_decl_with_vars(
             value: picked,
             important: decl.important,
         };
-        return apply_decl_with_vars(
+        return apply_decl_with_vars_inner(
             computed,
             &resolved_decl,
             parent_font_size,
@@ -1176,58 +1225,13 @@ fn apply_decl_with_vars(
             local_vars,
             root_vars,
             allow_var_bg,
+            depth + 1,
         );
     }
-    if let PropertyValue::Keyword(ref k) = decl.value {
+    if let PropertyValue::Keyword(ref k) = decl.value
+        && k.contains("var(")
+    {
         let low = k.trim();
-        // `color-mix()` with `var()` arguments: substitute, then parse the mix again.
-        if low.starts_with("color-mix(") && low.contains("var(") {
-            let Some(text) = expand_vars_to_css(low, local_vars, root_vars) else {
-                return false;
-            };
-            let parsed = nirvana_css::parse_inline_declarations(&format!("{}: {text}", decl.name));
-            let Some(value) = parsed.into_iter().next().map(|d| d.value) else {
-                return false;
-            };
-            if matches!(value, PropertyValue::Keyword(_)) {
-                return false;
-            }
-            let resolved_decl = Declaration {
-                name: decl.name.clone(),
-                value,
-                important: decl.important,
-            };
-            return apply_declaration(computed, &resolved_decl, parent_font_size, parent_style);
-        }
-        if low.starts_with("var(") {
-            if !allow_var_bg && decl.name == "background-color" {
-                return false;
-            }
-            if let Some(resolved) =
-                resolve_var_value(&decl.name, &decl.value, local_vars, root_vars)
-            {
-                let resolved_decl = Declaration {
-                    name: decl.name.clone(),
-                    value: resolved,
-                    important: decl.important,
-                };
-                let mix_keyword = matches!(&resolved_decl.value,
-                    PropertyValue::Keyword(k) if k.trim_start().starts_with("color-mix(") && k.contains("var("));
-                if mix_keyword || matches!(resolved_decl.value, PropertyValue::LightDark(_, _)) {
-                    return apply_decl_with_vars(
-                        computed,
-                        &resolved_decl,
-                        parent_font_size,
-                        parent_style,
-                        local_vars,
-                        root_vars,
-                        allow_var_bg,
-                    );
-                }
-                return apply_declaration(computed, &resolved_decl, parent_font_size, parent_style);
-            }
-            return false;
-        }
         if decl.name == "transform" && low.contains("var(--tw-translate-x") {
             if let Some(val) = local_vars
                 .get("--tw-translate-x")
@@ -1240,19 +1244,85 @@ fn apply_decl_with_vars(
                 return false;
             }
         }
-        if ["calc(", "min(", "max(", "clamp("].iter().any(|f| low.starts_with(f)) && low.contains("var(") {
-            if let Some(resolved) =
-                resolve_calc_with_vars(low, local_vars, root_vars, computed.font_size)
+        if is_single_var_call(low) {
+            if !allow_var_bg && decl.name == "background-color" {
+                return false;
+            }
+            let Some(resolved) = resolve_var_value(&decl.name, &decl.value, local_vars, root_vars) else {
+                return false;
+            };
+            let target_name = if decl.name == "background-color"
+                && matches!(resolved, PropertyValue::Gradient(_) | PropertyValue::ImageUrl(_))
             {
-                let resolved_decl = Declaration {
-                    name: decl.name.clone(),
+                "background-image".to_string()
+            } else {
+                decl.name.clone()
+            };
+            if matches!(resolved, PropertyValue::LightDark(_, _))
+                || matches!(&resolved, PropertyValue::Keyword(s) if s.contains("var("))
+            {
+                let next = Declaration {
+                    name: target_name,
                     value: resolved,
                     important: decl.important,
                 };
-                return apply_declaration(computed, &resolved_decl, parent_font_size, parent_style);
+                return apply_decl_with_vars_inner(
+                    computed,
+                    &next,
+                    parent_font_size,
+                    parent_style,
+                    local_vars,
+                    root_vars,
+                    allow_var_bg,
+                    depth + 1,
+                );
             }
-            return false;
+            if let PropertyValue::Keyword(ref rk) = resolved
+                && decl.name != "content"
+            {
+                let parsed = nirvana_css::parse_inline_declarations(&format!("{}: {rk}", target_name));
+                if !parsed.is_empty() {
+                    let mut dirty = false;
+                    for mut d in parsed {
+                        d.important = decl.important;
+                        let unchanged = matches!(&d.value, PropertyValue::Keyword(s) if s == rk);
+                        if unchanged {
+                            dirty |= apply_declaration(computed, &d, parent_font_size, parent_style);
+                        } else {
+                            dirty |= apply_decl_with_vars_inner(
+                                computed,
+                                &d,
+                                parent_font_size,
+                                parent_style,
+                                local_vars,
+                                root_vars,
+                                allow_var_bg,
+                                depth + 1,
+                            );
+                        }
+                    }
+                    return dirty;
+                }
+            }
+            let resolved_decl = Declaration {
+                name: target_name,
+                value: resolved,
+                important: decl.important,
+            };
+            return apply_declaration(computed, &resolved_decl, parent_font_size, parent_style);
         }
+
+        // Compound value containing `var(...)` (`calc(...)`, `rgba(...)`, `box-shadow`, `border`, etc.)
+        let Some(text) = expand_vars_to_css(&decl.name, low, local_vars, root_vars, depth + 1) else {
+            return false;
+        };
+        let parsed = nirvana_css::parse_inline_declarations(&format!("{}: {text}", decl.name));
+        let mut dirty = false;
+        for mut d in parsed {
+            d.important = decl.important;
+            dirty |= apply_declaration(computed, &d, parent_font_size, parent_style);
+        }
+        return dirty;
     }
     apply_declaration(computed, decl, parent_font_size, parent_style)
 }
@@ -1496,11 +1566,24 @@ fn apply_declaration(
             }
         }
         "overflow" | "overflow-x" | "overflow-y" => {
-            if let PropertyValue::Keyword(k) = &decl.value {
+            let kw = match &decl.value {
+                PropertyValue::Keyword(k) => Some(k.as_str()),
+                PropertyValue::Auto => Some("auto"),
+                _ => None,
+            };
+            if let Some(k) = kw {
                 let low = k.to_ascii_lowercase();
-                computed.overflow_hidden = matches!(low.as_str(), "hidden" | "clip" | "auto" | "scroll" | "overlay");
-                if decl.name != "overflow-y" {
+                let is_clip = matches!(low.as_str(), "hidden" | "clip" | "auto" | "scroll" | "overlay");
+                if decl.name == "overflow" {
+                    computed.overflow_hidden = is_clip;
                     computed.overflow_x_scroll = matches!(low.as_str(), "auto" | "scroll" | "overlay");
+                } else {
+                    if is_clip {
+                        computed.overflow_hidden = true;
+                    }
+                    if decl.name == "overflow-x" {
+                        computed.overflow_x_scroll = matches!(low.as_str(), "auto" | "scroll" | "overlay");
+                    }
                 }
             }
         }
@@ -1558,19 +1641,32 @@ fn apply_declaration(
             },
             _ => {}
         },
-        "box-shadow" => {
-            match &decl.value {
-                PropertyValue::Shadow {
-                    x,
-                    y,
-                    blur,
-                    color,
-                } => computed.box_shadow = Some((*x, *y, *blur, *color)),
-                PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
-                    computed.box_shadow = None
-                }
-                _ => {}
+        "box-shadow" => match &decl.value {
+            PropertyValue::Shadow {
+                x,
+                y,
+                blur,
+                color,
+            } => computed.box_shadow = Some((*x, *y, *blur, *color)),
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
+                computed.box_shadow = None
             }
+            PropertyValue::Keyword(k) => {
+                let first_layer = k.split(',').next().unwrap_or(k);
+                let nums: Vec<f32> = first_layer
+                    .split_whitespace()
+                    .filter_map(|t| parse_css_len_str(t, elem_fs))
+                    .collect();
+                if nums.len() >= 2 && computed.color.a > 0 {
+                    computed.box_shadow = Some((
+                        nums[0],
+                        nums[1],
+                        nums.get(2).copied().unwrap_or(0.0).max(0.0),
+                        computed.color,
+                    ));
+                }
+            }
+            _ => {}
         }
         "color-scheme" => {
             if let PropertyValue::Keyword(k) = &decl.value {
@@ -2030,28 +2126,39 @@ fn apply_declaration(
             }
         }
         "grid-template-columns" => match &decl.value {
-            PropertyValue::GridTracks(defs) => {
-                let parsed: Vec<GridTrack> = defs.iter().map(grid_track_from_def).collect();
-                if parsed.is_empty() {
-                    computed.grid_cols = 1;
-                    computed.grid_tracks.clear();
-                    computed.grid_auto_fit_min = 0.0;
-                } else {
-                    computed.grid_cols = parsed.len();
-                    computed.grid_tracks = parsed;
-                    computed.grid_auto_fit_min = 0.0;
-                }
-            }
             PropertyValue::GridAutoFit(min_px) => {
                 computed.grid_auto_fit_min = min_px.max(40.0);
                 computed.grid_tracks.clear();
                 computed.grid_cols = 2;
             }
-            _ => {}
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
+                computed.grid_tracks.clear();
+                computed.grid_cols = 1;
+                computed.grid_auto_fit_min = 0.0;
+            }
+            val => {
+                computed.grid_col_line_names = grid_line_names_from_value(val);
+                if let Some(parsed) = grid_tracks_from_value(val) {
+                    if parsed.is_empty() {
+                        computed.grid_cols = 1;
+                        computed.grid_tracks.clear();
+                    } else {
+                        computed.grid_cols = parsed.len();
+                        computed.grid_tracks = parsed;
+                    }
+                    computed.grid_auto_fit_min = 0.0;
+                }
+            }
         },
         "grid-template-rows" => {
-            if let PropertyValue::GridTracks(defs) = &decl.value {
-                computed.grid_rows = defs.iter().map(grid_track_from_def).collect();
+            computed.grid_row_line_names = grid_line_names_from_value(&decl.value);
+            if let Some(parsed) = grid_tracks_from_value(&decl.value) {
+                computed.grid_rows = parsed;
+            }
+        }
+        "grid-auto-columns" => {
+            if let Some(parsed) = grid_tracks_from_value(&decl.value) {
+                computed.grid_auto_columns = parsed;
             }
         }
         "grid-auto-flow" => {
@@ -2103,6 +2210,8 @@ fn apply_declaration(
             PropertyValue::GridLine(pl) => {
                 computed.grid_col_start = pl.start;
                 computed.grid_col_end = pl.end;
+                computed.grid_col_start_name = None;
+                computed.grid_col_end_name = None;
                 if let Some(sp) = pl.span {
                     computed.grid_col_span = (sp as usize).max(1);
                 } else if pl.end == Some(-1) {
@@ -2114,21 +2223,38 @@ fn apply_declaration(
             PropertyValue::Number(n) if n.is_finite() => {
                 computed.grid_col_span = (n.round() as usize).max(1);
             }
+            PropertyValue::Keyword(k) => {
+                if let Some(p) = parse_named_grid_placement(k) {
+                    computed.grid_col_start = p.start;
+                    computed.grid_col_end = p.end;
+                    computed.grid_col_start_name = p.start_name;
+                    computed.grid_col_end_name = p.end_name;
+                    computed.grid_col_span = p.span.unwrap_or(1);
+                }
+            }
             _ => {}
         },
         "grid-column-start" => {
-            if let Some(n) = unitless_number(&decl.value) {
+            if let Some(name) = grid_line_ident(&decl.value) {
+                computed.grid_col_start = None;
+                computed.grid_col_start_name = Some(name);
+            } else if let Some(n) = unitless_number(&decl.value) {
                 let v = n.round() as i16;
                 if v != 0 {
                     computed.grid_col_start = Some(v);
+                    computed.grid_col_start_name = None;
                 }
             }
         }
         "grid-column-end" => {
-            if let Some(n) = unitless_number(&decl.value) {
+            if let Some(name) = grid_line_ident(&decl.value) {
+                computed.grid_col_end = None;
+                computed.grid_col_end_name = Some(name);
+            } else if let Some(n) = unitless_number(&decl.value) {
                 let v = n.round() as i16;
                 if v != 0 {
                     computed.grid_col_end = Some(v);
+                    computed.grid_col_end_name = None;
                     if v == -1 {
                         computed.grid_col_span = 64;
                     } else if v > 1 {
@@ -2151,6 +2277,8 @@ fn apply_declaration(
             PropertyValue::GridLine(pl) => {
                 computed.grid_row_start = pl.start;
                 computed.grid_row_end = pl.end;
+                computed.grid_row_start_name = None;
+                computed.grid_row_end_name = None;
                 if let Some(sp) = pl.span {
                     computed.grid_row_span = (sp as usize).max(1);
                 } else {
@@ -2160,21 +2288,38 @@ fn apply_declaration(
             PropertyValue::Number(n) if n.is_finite() => {
                 computed.grid_row_span = (n.round() as usize).max(1);
             }
+            PropertyValue::Keyword(k) => {
+                if let Some(p) = parse_named_grid_placement(k) {
+                    computed.grid_row_start = p.start;
+                    computed.grid_row_end = p.end;
+                    computed.grid_row_start_name = p.start_name;
+                    computed.grid_row_end_name = p.end_name;
+                    computed.grid_row_span = p.span.unwrap_or(1);
+                }
+            }
             _ => {}
         },
         "grid-row-start" => {
-            if let Some(n) = unitless_number(&decl.value) {
+            if let Some(name) = grid_line_ident(&decl.value) {
+                computed.grid_row_start = None;
+                computed.grid_row_start_name = Some(name);
+            } else if let Some(n) = unitless_number(&decl.value) {
                 let v = n.round() as i16;
                 if v != 0 {
                     computed.grid_row_start = Some(v);
+                    computed.grid_row_start_name = None;
                 }
             }
         }
         "grid-row-end" => {
-            if let Some(n) = unitless_number(&decl.value) {
+            if let Some(name) = grid_line_ident(&decl.value) {
+                computed.grid_row_end = None;
+                computed.grid_row_end_name = Some(name);
+            } else if let Some(n) = unitless_number(&decl.value) {
                 let v = n.round() as i16;
                 if v != 0 {
                     computed.grid_row_end = Some(v);
+                    computed.grid_row_end_name = None;
                     let start = computed.grid_row_start.unwrap_or(1).max(1);
                     if v > start {
                         computed.grid_row_span = (v - start) as usize;
@@ -2404,6 +2549,112 @@ fn apply_declaration(
 }
 
 #[inline]
+/// `[name]` line names carried by a track-list value (empty for unnamed lists).
+fn grid_line_names_from_value(val: &PropertyValue) -> Vec<(u16, String)> {
+    match val {
+        PropertyValue::GridTracksNamed(_, names) => names.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// A custom-ident grid line (`grid-column-end: content-end`); not `auto`, `span ...`
+/// or an unresolved `var()`.
+fn grid_line_ident(val: &PropertyValue) -> Option<String> {
+    let PropertyValue::Keyword(k) = val else { return None };
+    let t = k.trim();
+    let is_ident = !t.is_empty()
+        && !t.contains(['(', ' ', '/'])
+        && !t.eq_ignore_ascii_case("auto")
+        && t.parse::<f32>().is_err()
+        && t.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '-');
+    is_ident.then(|| t.to_string())
+}
+
+/// A grid placement whose sides may name lines (`content`, `full-start / full-end`).
+struct NamedGridPlacement {
+    start: Option<i16>,
+    end: Option<i16>,
+    start_name: Option<String>,
+    end_name: Option<String>,
+    span: Option<usize>,
+}
+
+/// Parses `grid-column` / `grid-row` text that names lines (CSS Grid §8.3). A single
+/// `<custom-ident>` sets both sides to that name: the start resolves to `name-start`
+/// (or `name`), the end to `name-end` (or `name`).
+fn parse_named_grid_placement(text: &str) -> Option<NamedGridPlacement> {
+    if text.contains('(') {
+        return None;
+    }
+    let side = |part: &str| -> (Option<i16>, Option<String>, Option<usize>) {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        if let Some(pos) = words.iter().position(|w| w.eq_ignore_ascii_case("span")) {
+            let n = words.get(pos + 1).and_then(|w| w.parse::<usize>().ok()).unwrap_or(1);
+            return (None, None, Some(n.clamp(1, 64)));
+        }
+        let mut line = None;
+        let mut name = None;
+        for w in words {
+            if let Ok(n) = w.parse::<i16>() {
+                if n != 0 {
+                    line = Some(n);
+                }
+            } else if !w.eq_ignore_ascii_case("auto") {
+                name = Some(w.to_string());
+            }
+        }
+        (line, name, None)
+    };
+    let mut parts = text.splitn(2, '/');
+    let (s_line, s_name, s_span) = side(parts.next().unwrap_or(""));
+    let right = parts.next();
+    let (e_line, e_name, e_span) = match right {
+        Some(r) => side(r),
+        // `grid-column: name` ends at the same name; a lone number or span leaves end auto.
+        None => (None, s_name.clone(), None),
+    };
+    if s_name.is_none() && e_name.is_none() {
+        return None;
+    }
+    Some(NamedGridPlacement {
+        start: s_line,
+        end: e_line,
+        start_name: s_name,
+        end_name: e_name,
+        span: s_span.or(e_span),
+    })
+}
+
+fn grid_tracks_from_value(val: &PropertyValue) -> Option<Vec<GridTrack>> {
+    Some(match val {
+        PropertyValue::GridTracks(defs) | PropertyValue::GridTracksNamed(defs, _) => {
+            defs.iter().map(grid_track_from_def).collect()
+        }
+        PropertyValue::Px(px) => vec![GridTrack::Px(px.max(0.0))],
+        PropertyValue::Percent(pct) => vec![GridTrack::Percent(pct.max(0.0))],
+        PropertyValue::Auto => vec![GridTrack::Auto],
+        PropertyValue::Keyword(k) => {
+            let low = k.trim().to_ascii_lowercase();
+            if low == "auto" {
+                vec![GridTrack::Auto]
+            } else if low == "min-content" {
+                vec![GridTrack::MinContent]
+            } else if low == "max-content" || low == "fit-content" {
+                vec![GridTrack::MaxContent]
+            } else if let Some(fr_str) = low.strip_suffix("fr")
+                && let Ok(n) = fr_str.trim().parse::<f32>()
+                && n.is_finite()
+            {
+                vec![GridTrack::Fr(n.max(0.01))]
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    })
+}
+
+#[inline]
 fn grid_track_from_def(def: &GridTrackDef) -> GridTrack {
     match *def {
         GridTrackDef::Px(v) => GridTrack::Px(v),
@@ -2413,6 +2664,7 @@ fn grid_track_from_def(def: &GridTrackDef) -> GridTrack {
         GridTrackDef::MinContent => GridTrack::MinContent,
         GridTrackDef::MaxContent => GridTrack::MaxContent,
         GridTrackDef::MinMax(a, b) => GridTrack::MinMax(a, b),
+        GridTrackDef::MinMaxPx(a, b) => GridTrack::MinMaxPx(a, b),
     }
 }
 
@@ -2430,6 +2682,7 @@ fn unitless_number(val: &PropertyValue) -> Option<f32> {
 fn resolve_px(val: &PropertyValue, ref_font_size: f32) -> Option<f32> {
     let raw = match val {
         PropertyValue::Px(p) => Some(*p),
+        PropertyValue::Number(n) if *n == 0.0 => Some(0.0),
         PropertyValue::Em(e) => Some(*e * ref_font_size),
         PropertyValue::Rem(r) => Some(*r * rem_px()),
         PropertyValue::Pt(pt) => Some(*pt * (4.0 / 3.0)),

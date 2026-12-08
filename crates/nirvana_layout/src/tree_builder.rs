@@ -148,6 +148,7 @@ fn build_box(
     let node_type = dom.node_type(node_id)?;
     let mut initial_size = None;
     let mut intrinsic_size = None;
+    let mut shrink_button = false;
     let mut display_mode = Display::Inline;
     let mut position_mode = Position::Static;
     let mut text_content = None;
@@ -310,7 +311,19 @@ fn build_box(
                         .children(node_id)
                         .into_iter()
                         .any(|c| dom.node_type(c) == Some(NodeType::Element));
-                    if !has_element_child {
+                    // A styled button (flex/grid, or with ::before/::after content) lays out
+                    // its children like any box; only a plain text button is a replaced control.
+                    let styled_layout = style.display.is_flex()
+                        || style.display.is_grid()
+                        || [nirvana_style::compute::PseudoKind::Before, nirvana_style::compute::PseudoKind::After]
+                            .into_iter()
+                            .any(|k| {
+                                style_tree
+                                    .pseudo_style(node_id, k)
+                                    .is_some_and(|p| p.content.resolve(dom, node_id).is_some())
+                            });
+                    shrink_button = true;
+                    if !has_element_child && !styled_layout {
                         let attr_w = dom.get_attribute(node_id, "width").and_then(parse_html_dim);
                         let attr_h = dom.get_attribute(node_id, "height").and_then(parse_html_dim);
                         let label = collect_descendant_text(dom, node_id);
@@ -469,7 +482,7 @@ fn build_box(
     let mut raw_children = Vec::new();
     if !skip_children {
         let mut saw_summary = false;
-        for child in dom.children(node_id) {
+        for child in dom.composed_children(node_id) {
             if closed_details {
                 if !saw_summary
                     && dom
@@ -502,6 +515,22 @@ fn build_box(
         }
     }
 
+    // Generated content (`::before` / `::after`) joins the children before anonymous-box
+    // generation, so a block-level pseudo splits the inline flow like any block child.
+    let parent_is_flex_or_grid = display_mode.is_flex() || display_mode.is_grid();
+    for (kind, after) in [
+        (nirvana_style::compute::PseudoKind::Before, false),
+        (nirvana_style::compute::PseudoKind::After, true),
+    ] {
+        if let Some(pseudo_box) = build_pseudo_box(node_id, kind, after, parent_is_flex_or_grid, dom, style_tree) {
+            if after {
+                raw_children.push(pseudo_box);
+            } else {
+                raw_children.insert(0, pseudo_box);
+            }
+        }
+    }
+
     let has_block_child = raw_children.iter().any(|c| c.is_block_level());
     let has_inline_child = raw_children.iter().any(|c| c.is_inline_level());
 
@@ -529,6 +558,7 @@ fn build_box(
             .filter(|c| {
                 !(c.children.is_empty()
                     && !c.is_replaced()
+                    && !matches!(c.box_type, BoxType::PseudoElement { .. })
                     && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty()))
             })
             .collect()
@@ -570,9 +600,9 @@ fn build_box(
 
         // CSS 2.1 §16.6.1: a run holding only collapsible spaces sits at the start and end
         // of its line, so the spaces are removed and the run makes no line box at all.
-        let only_collapsible_space = |run: &[LayoutBox]| {
-            run.iter().all(|c| c.children.is_empty() && !c.is_replaced() && c.text_content.as_deref() == Some(" "))
-        };
+        // CSS 2.1 §9.4.2 also treats a line as empty when it only holds inlines with no
+        // margins, borders or padding (e.g. a custom element whose shadow tree is hidden).
+        let only_collapsible_space = |run: &[LayoutBox]| run.iter().all(|c| is_phantom_inline(c, style_tree));
         for child in raw_children {
             if child.is_inline_level() {
                 inline_run.push(child);
@@ -602,6 +632,7 @@ fn build_box(
     layout_box.display_mode = display_mode;
     layout_box.position_mode = position_mode;
     layout_box.intrinsic_size = intrinsic_size;
+    layout_box.shrink_to_fit = shrink_button;
     layout_box.text_content = text_content;
     layout_box.is_line_break = is_line_break;
     layout_box.colspan = cell_colspan;
@@ -609,35 +640,80 @@ fn build_box(
         layout_box.dimensions.content.size = size;
     }
 
-    // Generated content (`::before` / `::after`) becomes synthetic inline child boxes.
-    let mut final_children = final_children;
-    if let Some(node_id) = layout_box.node_id() {
-        for (kind, after) in [
-            (nirvana_style::compute::PseudoKind::Before, false),
-            (nirvana_style::compute::PseudoKind::After, true),
-        ] {
-            let Some(pseudo_style) = style_tree.pseudo_style(node_id, kind) else {
-                continue;
-            };
-            let Some(text) = pseudo_style.content.resolve(dom, node_id) else {
-                continue;
-            };
-            let mut pseudo_box = LayoutBox::new(BoxType::PseudoElement {
-                host: node_id,
-                after,
-            });
-            pseudo_box.display_mode = pseudo_style.display;
-            pseudo_box.text_content = Some(text);
-            pseudo_box.pseudo_style = Some(pseudo_style.clone());
-            if after {
-                final_children.push(pseudo_box);
-            } else {
-                final_children.insert(0, pseudo_box);
-            }
-        }
-    }
     layout_box.children = final_children;
     Some(layout_box)
+}
+
+/// Builds the box for a `::before` / `::after` pseudo-element, if it generates one.
+fn build_pseudo_box(
+    host: Id<Node>,
+    kind: nirvana_style::compute::PseudoKind,
+    after: bool,
+    parent_is_flex_or_grid: bool,
+    dom: &DomTree,
+    style_tree: &StyleTree,
+) -> Option<LayoutBox> {
+    let pseudo_style = style_tree.pseudo_style(host, kind)?;
+    if pseudo_style.display == Display::None {
+        return None;
+    }
+    // `content: ""` still generates a box (CSS Generated Content §2). Icons and clearfixes
+    // rely on it; an empty plain inline adds nothing, so it is skipped.
+    let empty_box = matches!(&pseudo_style.content, nirvana_style::values::ContentKind::Text(t) if t.is_empty())
+        && (parent_is_flex_or_grid || pseudo_style.display != Display::Inline);
+    let text = match pseudo_style.content.resolve(dom, host) {
+        Some(text) => text,
+        None if empty_box => String::new(),
+        None => return None,
+    };
+    let mut pseudo_box = LayoutBox::new(BoxType::PseudoElement { host, after });
+    pseudo_box.display_mode = pseudo_style.display;
+    pseudo_box.pseudo_style = Some(pseudo_style.clone());
+    if text.is_empty() {
+        // An empty generated box has no text run; it is sized from its own style.
+    } else if pseudo_box.is_block_level() {
+        // A block-level pseudo holds its text in an anonymous inline child that only
+        // carries the inherited properties (no second background or border).
+        let mut text_style = nirvana_style::values::ComputedValues::default();
+        nirvana_style::properties::inherit_from_parent(&mut text_style, pseudo_style);
+        text_style.display = Display::Inline;
+        let mut text_box = LayoutBox::new(BoxType::PseudoElement { host, after });
+        text_box.display_mode = Display::Inline;
+        text_box.text_content = Some(text);
+        text_box.pseudo_style = Some(text_style);
+        pseudo_box.children.push(text_box);
+    } else {
+        pseudo_box.text_content = Some(text);
+    }
+    Some(pseudo_box)
+}
+
+/// Whether an inline-level box contributes nothing to a line box: a collapsible space, or a
+/// plain inline element without margins, borders or padding whose content is itself phantom.
+fn is_phantom_inline(b: &LayoutBox, style_tree: &StyleTree) -> bool {
+    use nirvana_style::values::Length;
+    if b.is_replaced() || b.is_line_break {
+        return false;
+    }
+    if let Some(t) = b.text_content.as_deref() {
+        return b.children.is_empty() && t == " ";
+    }
+    let BoxType::InlineNode(id) = b.box_type else { return false };
+    if b.display_mode != Display::Inline {
+        return false;
+    }
+    let Some(st) = style_tree.get_style(id) else { return false };
+    let zero = |l: &Length| match l {
+        Length::Auto => true,
+        Length::Px(v) | Length::Percent(v) => *v == 0.0,
+        Length::Calc(_) => false,
+    };
+    [&st.margin_left, &st.margin_right, &st.padding_left, &st.padding_right, &st.padding_top, &st.padding_bottom]
+        .iter()
+        .all(|l| zero(l))
+        && st.border_left_width == 0.0
+        && st.border_right_width == 0.0
+        && b.children.iter().all(|c| is_phantom_inline(c, style_tree))
 }
 
 fn parse_html_dim(val: &str) -> Option<f32> {
@@ -675,7 +751,7 @@ fn append_display_contents_children(
     if depth >= MAX_LAYOUT_DEPTH {
         return;
     }
-    for child in dom.children(node_id) {
+    for child in dom.composed_children(node_id) {
         if style_tree
             .get_style(child)
             .is_some_and(|s| s.display == Display::Contents)

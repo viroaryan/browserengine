@@ -186,6 +186,14 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
                 // unless the caller explicitly ignores pseudo elements.
                 IGNORE_PSEUDO_ELEMENTS.with(|flag| flag.get())
             }
+            "defined" => dom.tag_name(node_id).is_some_and(|tag| {
+                !tag.contains('-')
+                    || dom
+                        .namespace(node_id)
+                        .is_some_and(|ns| ns != nirvana_dom::Namespace::Html)
+                    || dom.is_custom_element_defined(tag)
+            }),
+            "host" => is_shadow_host_node(dom, node_id),
             "link" => {
                 dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("a"))
                     && dom.get_attribute(node_id, "href").is_some()
@@ -242,12 +250,26 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
                 {
                     let pos = element_index_from_end(dom, node_id);
                     matches_an_plus_b(arg, pos)
+                } else if let Some(arg) = pseudo
+                    .strip_prefix("host(")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    is_shadow_host_node(dom, node_id)
+                        && nirvana_css::parser::parse_selector_list(arg)
+                            .iter()
+                            .any(|sel| matches_selector(node_id, sel, dom))
                 } else {
                     false
                 }
             }
         },
     }
+}
+
+fn is_shadow_host_node(dom: &DomTree, node_id: Id<Node>) -> bool {
+    dom.is_shadow_host(node_id)
+        || dom.get_attribute(node_id, "shadowrootmode").is_some()
+        || dom.get_attribute(node_id, "shadowroot").is_some()
 }
 
 fn element_index_from_start(dom: &DomTree, node_id: Id<Node>) -> i32 {

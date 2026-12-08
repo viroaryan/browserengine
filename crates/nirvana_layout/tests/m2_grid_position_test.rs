@@ -121,3 +121,138 @@ fn flexbox_order_and_space_evenly_work_accurately() {
     assert!((second.x() - 66.67).abs() < 2.0, "second.x={}", second.x());
     assert!((first.x() - 183.33).abs() < 2.0, "first.x={}", first.x());
 }
+
+#[test]
+fn abs_positioned_auto_width_shrinks_to_fit_and_anchors_right() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <div style="position:relative; width:412px; height:64px;">
+            <a id="search" style="position:absolute; top:0; right:40px; display:block; padding-left:8px; padding-right:8px;">
+              <svg width="24" height="24"></svg>
+            </a>
+            <div id="badge" style="position:absolute; bottom:0; left:0; display:grid; min-width:24px;">
+              <div style="width:20px; height:20px;"></div>
+            </div>
+          </div>
+        </body></html>"#,
+    );
+    let sheet = parse_css("");
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(412.0, 800.0)).unwrap();
+
+    let search = find_by_id(&root, &dom, "search").unwrap().dimensions.border_box();
+    let badge = find_by_id(&root, &dom, "badge").unwrap().dimensions.border_box();
+    // Search link should shrink to 8 + 24 + 8 = 40px and anchor at 412 - 40 - 40 = 332px
+    assert!(search.width() <= 45.0, "search should shrink-to-fit, got w={}", search.width());
+    assert!(search.x() >= 325.0, "search should anchor right, got x={}", search.x());
+    assert!(badge.width() <= 30.0, "badge should shrink to ~24px, got w={}", badge.width());
+}
+
+#[test]
+fn fixed_header_clearance_ignores_invisible_skip_and_preserves_footer_with_fixed_child() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <a id="invisible-fixed" style="position:fixed; top:4px; right:8px; left:0; height:26px; opacity:0;">Skip</a>
+          <div id="header" style="height:64px;">Header</div>
+          <main id="main" style="height:200px;">Main</main>
+        </body></html>"#,
+    );
+    let sheet = parse_css("");
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(412.0, 800.0)).unwrap();
+    let header = find_by_id(&root, &dom, "header").unwrap().dimensions.border_box();
+    assert!(header.y() < 1.0, "opacity:0 fixed element must not shift page down, header.y={}", header.y());
+
+    // When a real visible fixed bar triggers clearance, a parent footer containing a fixed child
+    // must still shift along with siblings above it so it doesn't overlap `main`.
+    let dom2 = parse_html(
+        r#"<html><body style="margin:0">
+          <div style="position:fixed; top:0; left:0; right:0; height:40px; background-color:#123456;">NavBar</div>
+          <main id="m2" style="height:200px;">Hero text</main>
+          <footer id="f2" style="height:80px;"><button style="position:fixed; bottom:8px; right:8px;">Top</button></footer>
+        </body></html>"#,
+    );
+    let styles2 = compute_styles(&dom2, &[&sheet]);
+    let root2 = layout_document(&dom2, &styles2, Size::new(412.0, 800.0)).unwrap();
+    let m2 = find_by_id(&root2, &dom2, "m2").unwrap().dimensions.border_box();
+    let f2 = find_by_id(&root2, &dom2, "f2").unwrap().dimensions.border_box();
+    assert!(m2.y() >= 40.0, "m2 should clear visible fixed nav bar, m2.y={}", m2.y());
+    assert!(f2.y() >= m2.bottom() - 0.5, "footer with fixed child must not overlap m2: m2.bottom={}, f2.y={}", m2.bottom(), f2.y());
+}
+
+#[test]
+fn flex_percent_width_with_min_width_zero_shrinks_without_overflow() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <form style="display:flex; width:412px;">
+            <input id="inp" style="width:100%; min-width:0px; height:36px;">
+            <button id="btn" style="width:48px; height:36px; flex-shrink:0;">Go</button>
+          </form>
+        </body></html>"#,
+    );
+    let sheet = parse_css("");
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(412.0, 800.0)).unwrap();
+
+    let inp = find_by_id(&root, &dom, "inp").unwrap().dimensions.border_box();
+    let btn = find_by_id(&root, &dom, "btn").unwrap().dimensions.border_box();
+    assert!(inp.width() <= 365.0, "input must shrink below 100%, got w={}", inp.width());
+    assert!(btn.right() <= 413.0, "button must stay inside 412px form, right={}", btn.right());
+}
+
+#[test]
+fn replaced_image_honors_css_aspect_ratio() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <div><img id="img-inline" src="ph.png" width="100" height="100" style="width:320px; height:auto; aspect-ratio:16/9;"></div>
+          <img id="img-block" src="ph.png" width="100" height="100" style="display:block; width:320px; height:auto; aspect-ratio:16/9;">
+        </body></html>"#,
+    );
+    let sheet = parse_css("");
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(400.0, 800.0)).unwrap();
+
+    let inline_bb = find_by_id(&root, &dom, "img-inline").unwrap().dimensions.border_box();
+    let block_bb = find_by_id(&root, &dom, "img-block").unwrap().dimensions.border_box();
+    assert!((inline_bb.width() - 320.0).abs() < 1.5);
+    assert!((inline_bb.height() - 180.0).abs() < 2.0, "inline img h={}", inline_bb.height());
+    assert!((block_bb.width() - 320.0).abs() < 1.5);
+    assert!((block_bb.height() - 180.0).abs() < 2.0, "block img h={}", block_bb.height());
+}
+
+#[test]
+fn grid_auto_columns_var_and_single_colon_after_pseudo_work() {
+    let css = r#"
+        .carousel { display: grid; grid-auto-flow: column; grid-auto-columns: var(--cols); overflow-x: var(--sx); overflow-y: hidden; }
+        .slide { height: 180px; }
+        #more:after { content: "\226B"; font-size: 16px; line-height: 24px; }
+    "#;
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <div id="c" class="carousel" style="--cols:100%; --sx:auto;">
+            <div id="s0" class="slide">A</div>
+            <div id="s1" class="slide">B</div>
+            <div id="s2" class="slide">C</div>
+          </div>
+          <div style="overflow:hidden;">
+            <a id="more" style="float:right; display:block;"><span>More</span></a>
+          </div>
+        </body></html>"#,
+    );
+    let sheet = parse_css(css);
+    let styles = compute_styles(&dom, &[&sheet]);
+    let c_nid = find_by_id(&layout_document(&dom, &styles, Size::new(392.0, 800.0)).unwrap(), &dom, "c")
+        .unwrap()
+        .node_id()
+        .unwrap();
+    let c_style = styles.get_style(c_nid).unwrap();
+    assert!(c_style.overflow_hidden && c_style.overflow_x_scroll, "overflow-x: var(--sx) failed");
+
+    let root = layout_document(&dom, &styles, Size::new(392.0, 800.0)).unwrap();
+    let s0 = find_by_id(&root, &dom, "s0").unwrap().dimensions.border_box();
+    let s1 = find_by_id(&root, &dom, "s1").unwrap().dimensions.border_box();
+    let more = find_by_id(&root, &dom, "more").unwrap().dimensions.border_box();
+    assert!((s0.width() - 392.0).abs() < 2.0, "slide 0 w={}", s0.width());
+    assert!(s1.x() >= 390.0 && (s1.width() - 392.0).abs() < 2.0, "slide 1 x={} w={}", s1.x(), s1.width());
+    assert!(more.height() >= 12.0, "single-colon :after must yield non-zero height, got {}", more.height());
+}

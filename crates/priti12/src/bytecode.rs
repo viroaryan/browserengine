@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::value::Value;
+use crate::value::Val;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Op {
@@ -53,6 +53,10 @@ pub enum Op {
     PopContext,
     /// Fresh copy of the innermost context (per-iteration `let` bindings).
     CloneContext,
+    /// Pops object, converts via ToObject, pushes `with` scope context.
+    PushWith,
+    /// Walks up at most `limit` context links checking `with` objects for `consts[name]` (pushes `Object` or `Empty`).
+    FindWith { name: u32, limit: u16 },
     LoadGlobal(u32),
     StoreGlobal(u32),
     TypeofGlobal(u32),
@@ -202,6 +206,8 @@ pub enum Op {
     JumpIfNotNullish(u32),
     /// Defaults: jump keeping the value if it is not undefined, otherwise pop it.
     JumpIfNotUndefinedKeep(u32),
+    /// Jumps if the top of stack is `Val::Empty` (without popping; used by `FindWith`).
+    JumpIfEmpty(u32),
     Throw,
     EnterTry(u32),
     ExitTry,
@@ -239,11 +245,9 @@ pub enum Op {
     Debugger,
 }
 
-/// Monomorphic inline cache for property access (`GetProp`, `LoadLocalGetProp`, `SetProp`, `DefineField`).
+/// One entry in a 4-way polymorphic inline cache for property access.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct PropIc {
-    /// Expected receiver `ShapeId.0` (`0` = empty/uninitialized).
-    pub shape: u32,
+pub struct PropIcEntry {
     /// Expected receiver `proto` (`ObjRef.0`, or `u32::MAX` for `None`).
     pub proto: u32,
     /// For `PROP_IC_PROTO`: holder `ObjRef.0`. For `PROP_IC_TRANSITION`: target `ShapeId.0`.
@@ -256,17 +260,78 @@ pub struct PropIc {
     pub kind: u8,
 }
 
+pub const PROP_IC_CAP: usize = 4;
+
+/// 4-entry polymorphic inline cache for property access (`GetProp`, `LoadLocalGetProp`, `SetProp`, `DefineField`).
+#[derive(Clone, Debug, Default)]
+pub struct PropIc {
+    pub shapes: [Cell<u32>; PROP_IC_CAP],
+    pub entries: [Cell<PropIcEntry>; PROP_IC_CAP],
+    pub next: Cell<u8>,
+}
+
+impl PropIc {
+    /// Inserts or updates a polymorphic inline cache entry for `shape`.
+    pub fn insert(&self, shape: u32, entry: PropIcEntry) {
+        if shape == 0 {
+            return;
+        }
+        let check_proto = entry.kind == PROP_IC_PROTO || entry.kind == PROP_IC_TRANSITION;
+        for i in 0..PROP_IC_CAP {
+            let s = self.shapes[i].get();
+            if s == 0 {
+                self.shapes[i].set(shape);
+                self.entries[i].set(entry);
+                return;
+            }
+            if s == shape && (!check_proto || self.entries[i].get().proto == entry.proto) {
+                self.entries[i].set(entry);
+                return;
+            }
+        }
+        let idx = (self.next.get() as usize) & (PROP_IC_CAP - 1);
+        self.shapes[idx].set(shape);
+        self.entries[idx].set(entry);
+        self.next.set(((idx + 1) & (PROP_IC_CAP - 1)) as u8);
+    }
+}
+
 pub const PROP_IC_OWN_WRITABLE: u8 = 1;
 pub const PROP_IC_OWN_READONLY: u8 = 2;
 pub const PROP_IC_PROTO: u8 = 3;
 pub const PROP_IC_TRANSITION: u8 = 4;
+/// Sentinel in `FunctionCode::prop_ic_map` for instructions without a property inline cache.
+pub const NO_PROP_IC: u32 = u32::MAX;
+
+/// Builds a sparse mapping from instruction index `ip` to `prop_ic` slot (or `NO_PROP_IC`),
+/// returning `(map, prop_ic_count)`. Only property-access opcodes allocate a `PropIc`.
+pub fn build_prop_ic_map(code: &[Op]) -> (Rc<[u32]>, usize) {
+    let mut map = Vec::with_capacity(code.len());
+    let mut count = 0usize;
+    for op in code {
+        if matches!(
+            op,
+            Op::LoadLocalGetProp { .. } | Op::GetProp(_) | Op::SetProp(_) | Op::DefineField(_)
+        ) {
+            if let Ok(slot) = u32::try_from(count) {
+                map.push(slot);
+                count += 1;
+            } else {
+                map.push(NO_PROP_IC);
+            }
+        } else {
+            map.push(NO_PROP_IC);
+        }
+    }
+    (Rc::from(map), count)
+}
 
 /// A compiled function (or script).
 #[derive(Debug)]
 pub struct FunctionCode {
     pub name: Rc<str>,
     pub code: Vec<Op>,
-    pub consts: Vec<Value>,
+    pub(crate) consts: Vec<Val>,
     pub functions: Vec<Rc<FunctionCode>>,
     /// Declared parameter count before the first default or rest (the `length` property).
     pub length: u32,
@@ -285,10 +350,14 @@ pub struct FunctionCode {
     pub module_url: Option<Rc<str>>,
     /// Source line of each instruction, for error messages.
     pub lines: Vec<u32>,
+    /// 1-based source column per instruction (0 = unknown), parallel to `lines`.
+    pub cols: Vec<u32>,
     /// Inline caches for global-name instructions, indexed by the name's constant index.
     pub global_ic: Vec<Cell<u64>>,
-    /// Inline caches for property instructions, indexed by instruction offset `ip`.
-    pub prop_ic: Vec<Cell<PropIc>>,
+    /// Sparse map from instruction index `ip` to index in `prop_ic` (or `NO_PROP_IC`).
+    pub prop_ic_map: Rc<[u32]>,
+    /// Inline caches for property instructions, allocated only for property ops.
+    pub prop_ic: Vec<PropIc>,
     /// Source text of each call's callee (`obj.method`), by instruction offset, for
     /// "x is not a function" messages. Sorted by offset.
     pub call_names: Rc<[(u32, Rc<str>)]>,
@@ -314,8 +383,10 @@ impl FunctionCode {
             is_async: self.is_async,
             module_url: self.module_url.clone(),
             lines: self.lines.clone(),
+            cols: self.cols.clone(),
             global_ic: (0..self.global_ic.len()).map(|_| Cell::new(0)).collect(),
-            prop_ic: (0..self.prop_ic.len()).map(|_| Cell::new(PropIc::default())).collect(),
+            prop_ic_map: Rc::clone(&self.prop_ic_map),
+            prop_ic: vec![PropIc::default(); self.prop_ic.len()],
             call_names: self.call_names.clone(),
         })
     }

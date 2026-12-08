@@ -10,32 +10,32 @@ use crate::numconv::*;
 use crate::value::*;
 use crate::vm::{Hint, Vm, js_pow};
 
-type R = Result<Value, Value>;
+type R = Result<Val, Val>;
 
-fn arg(args: &[Value], i: usize) -> Value {
-    args.get(i).cloned().unwrap_or(Value::Undefined)
+fn arg(args: &[Val], i: usize) -> Val {
+    args.get(i).cloned().unwrap_or(Val::Undefined)
 }
 
 fn make_native(vm: &mut Vm, name: &str, len: u32, f: NativeFn, ctor: bool) -> ObjRef {
     let o = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), ObjectKind::Native { f, ctor }));
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
-    vm.heap.insert_prop(o, Rc::from("length"), ro(Value::Number(len as f64)));
-    vm.heap.insert_prop(o, Rc::from("name"), ro(Value::str(name)));
+    vm.heap.insert_prop(o, Rc::from("length"), ro(Val::Number(len as f64)));
+    vm.heap.insert_prop(o, Rc::from("name"), ro(Val::str(name)));
     o
 }
 
 fn method(vm: &mut Vm, target: ObjRef, name: &str, len: u32, f: NativeFn) {
     let m = make_native(vm, name, len, f, false);
-    vm.define_hidden(target, name, Value::Object(m));
+    vm.define_hidden_v(target, name, Val::Object(m));
 }
 
 /// Installs a global constructor linked with its prototype object.
 fn constructor(vm: &mut Vm, name: &str, len: u32, f: NativeFn, proto: ObjRef) -> ObjRef {
     let c = make_native(vm, name, len, f, true);
-    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Value::Object(proto)));
-    vm.define_hidden(proto, "constructor", Value::Object(c));
+    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Val::Object(proto)));
+    vm.define_hidden_v(proto, "constructor", Val::Object(c));
     let g = vm.global;
-    vm.define_hidden(g, name, Value::Object(c));
+    vm.define_hidden_v(g, name, Val::Object(c));
     c
 }
 
@@ -44,9 +44,9 @@ fn new_plain(vm: &mut Vm) -> ObjRef {
 }
 
 /// The prototype for `new X()`: `newTarget.prototype`, or the built-in default.
-fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Value> {
+fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Val> {
     if let Some(n) = nt
-        && let Value::Object(p) = vm.get(&Value::Object(n), "prototype")?
+        && let Val::Object(p) = vm.get_v(&Val::Object(n), "prototype")?
     {
         return Ok(p);
     }
@@ -56,10 +56,10 @@ fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef
 pub fn install(vm: &mut Vm) {
     let realm = vm.realm;
     let g = vm.global;
-    vm.define_hidden(g, "globalThis", Value::Object(g));
-    vm.heap.insert_prop(g, Rc::from("undefined"), Property::frozen(Value::Undefined));
-    vm.heap.insert_prop(g, Rc::from("NaN"), Property::frozen(Value::Number(f64::NAN)));
-    vm.heap.insert_prop(g, Rc::from("Infinity"), Property::frozen(Value::Number(f64::INFINITY)));
+    vm.define_hidden_v(g, "globalThis", Val::Object(g));
+    vm.heap.insert_prop(g, Rc::from("undefined"), Property::frozen(Val::Undefined));
+    vm.heap.insert_prop(g, Rc::from("NaN"), Property::frozen(Val::Number(f64::NAN)));
+    vm.heap.insert_prop(g, Rc::from("Infinity"), Property::frozen(Val::Number(f64::INFINITY)));
 
     install_object(vm, realm);
     install_function(vm, realm);
@@ -91,11 +91,11 @@ pub fn install(vm: &mut Vm) {
     method(vm, agp, "throw", 1, async_generator_throw);
     let sym_async_it = realm.sym_async_iterator;
     let self_it = make_native(vm, "[Symbol.asyncIterator]", 0, |_, this, _, _| Ok(this), false);
-    vm.heap.get_mut(agp).insert_sym(sym_async_it, Property::hidden(Value::Object(self_it)));
+    vm.heap.get_mut(agp).insert_sym(sym_async_it, Property::hidden(Val::Object(self_it)));
     let tag_sym = realm.sym_to_string_tag;
     vm.heap.get_mut(agp).insert_sym(
         tag_sym,
-        Property { slot: Slot::Data(Value::str("AsyncGenerator")), enumerable: false, writable: false, configurable: true },
+        Property { slot: Slot::Data(Val::str("AsyncGenerator")), enumerable: false, writable: false, configurable: true },
     );
 }
 
@@ -132,303 +132,240 @@ fn install_object(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "valueOf", 0, object_value_of);
 }
 
-fn object_ctor(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn object_ctor(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let v = arg(args, 0);
     if v.is_nullish() {
-        return Ok(Value::Object(new_plain(vm)));
+        return Ok(Val::Object(new_plain(vm)));
     }
-    Ok(Value::Object(vm.to_object(&v)?))
+    Ok(Val::Object(vm.to_object_v(&v)?))
 }
 
-fn object_keys(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&arg(args, 0))?;
-    let keys = vm.own_string_keys_trapped(o, true)?.into_iter().map(Value::String).collect();
-    Ok(vm.new_array(keys))
+fn object_keys(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&arg(args, 0))?;
+    let keys = vm.own_string_keys_trapped_v(o, true)?.into_iter().map(Val::String).collect();
+    Ok(vm.new_array_v(keys))
 }
 
-fn object_values(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&arg(args, 0))?;
+fn object_values(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&arg(args, 0))?;
     let mut out = Vec::new();
-    for k in vm.own_string_keys_trapped(o, true)? {
-        out.push(vm.get(&Value::Object(o), &k)?);
+    for k in vm.own_string_keys_trapped_v(o, true)? {
+        out.push(vm.get_v(&Val::Object(o), &k)?);
     }
-    Ok(vm.new_array(out))
+    Ok(vm.new_array_v(out))
 }
 
-fn object_entries(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&arg(args, 0))?;
+fn object_entries(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&arg(args, 0))?;
     let mut out = Vec::new();
-    for k in vm.own_string_keys_trapped(o, true)? {
-        let v = vm.get(&Value::Object(o), &k)?;
-        out.push(vm.new_array(vec![Value::String(k), v]));
+    for k in vm.own_string_keys_trapped_v(o, true)? {
+        let v = vm.get_v(&Val::Object(o), &k)?;
+        out.push(vm.new_array_v(vec![Val::String(k), v]));
     }
-    Ok(vm.new_array(out))
+    Ok(vm.new_array_v(out))
 }
 
-fn object_assign(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let target = vm.to_object(&arg(args, 0))?;
+fn object_assign(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let target = vm.to_object_v(&arg(args, 0))?;
     for src in args.iter().skip(1) {
         if src.is_nullish() {
             continue;
         }
-        let s = vm.to_object(src)?;
-        for k in vm.own_string_keys_trapped(s, true)? {
-            let v = vm.get(&Value::Object(s), &k)?;
-            vm.set(&Value::Object(target), k, v, true)?;
+        let s = vm.to_object_v(src)?;
+        for k in vm.own_string_keys_trapped_v(s, true)? {
+            let v = vm.get_v(&Val::Object(s), &k)?;
+            vm.set_v(&Val::Object(target), k, v, true)?;
         }
     }
-    Ok(Value::Object(target))
+    Ok(Val::Object(target))
 }
 
-fn object_freeze(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn object_freeze(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let v = arg(args, 0);
-    if let Value::Object(o) = v {
+    if let Val::Object(o) = v {
         vm.heap.freeze_props(o);
     }
     Ok(v)
 }
 
-fn object_is_frozen(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let Value::Object(o) = arg(args, 0) else { return Ok(Value::Bool(true)) };
-    Ok(Value::Bool(vm.heap.all_props_frozen(o)))
+fn object_is_frozen(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let Val::Object(o) = arg(args, 0) else { return Ok(Val::Bool(true)) };
+    Ok(Val::Bool(vm.heap.all_props_frozen(o)))
 }
 
-fn object_prevent_extensions(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn object_prevent_extensions(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let v = arg(args, 0);
-    if let Value::Object(o) = v
-        && !vm.prevent_extensions_obj(o)?
+    if let Val::Object(o) = v
+        && !vm.prevent_extensions_obj_v(o)?
     {
-        return Err(vm.type_error("Cannot prevent extensions on object"));
+        return Err(vm.type_error_v("Cannot prevent extensions on object"));
     }
     Ok(v)
 }
 
-fn object_is_extensible(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn object_is_extensible(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let res = match arg(args, 0) {
-        Value::Object(o) => vm.is_extensible_obj(o)?,
+        Val::Object(o) => vm.is_extensible_obj_v(o)?,
         _ => false,
     };
-    Ok(Value::Bool(res))
+    Ok(Val::Bool(res))
 }
 
-fn object_create(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn object_create(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let proto = match arg(args, 0) {
-        Value::Object(p) => Some(p),
-        Value::Null => None,
-        _ => return Err(vm.type_error("Object prototype may only be an Object or null")),
+        Val::Object(p) => Some(p),
+        Val::Null => None,
+        _ => return Err(vm.type_error_v("Object prototype may only be an Object or null")),
     };
     let o = vm.heap.alloc(Object::new(proto, ObjectKind::Ordinary));
     let props = arg(args, 1);
     if !props.is_undefined() {
         define_properties(vm, o, &props)?;
     }
-    Ok(Value::Object(o))
+    Ok(Val::Object(o))
 }
 
-fn object_get_proto(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&arg(args, 0))?;
-    Ok(vm.get_proto_of(o)?.map(Value::Object).unwrap_or(Value::Null))
+fn object_get_proto(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&arg(args, 0))?;
+    Ok(vm.get_proto_of_v(o)?.map(Val::Object).unwrap_or(Val::Null))
 }
 
-fn object_set_proto(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn object_set_proto(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let v = arg(args, 0);
-    if let Value::Object(o) = v {
+    if let Val::Object(o) = v {
         let proto = match arg(args, 1) {
-            Value::Object(p) => Some(p),
-            Value::Null => None,
-            _ => return Err(vm.type_error("Object prototype may only be an Object or null")),
+            Val::Object(p) => Some(p),
+            Val::Null => None,
+            _ => return Err(vm.type_error_v("Object prototype may only be an Object or null")),
         };
-        if !vm.set_proto_of(o, proto)? {
-            return Err(vm.type_error("Could not set prototype of object"));
+        if !vm.set_proto_of_v(o, proto)? {
+            return Err(vm.type_error_v("Could not set prototype of object"));
         }
     }
     Ok(v)
 }
 
-fn to_descriptor(vm: &mut Vm, existing: Option<Property>, desc: &Value) -> Result<Property, Value> {
-    if !matches!(desc, Value::Object(_)) {
-        return Err(vm.type_error("Property description must be an object"));
-    }
-    let field = |vm: &mut Vm, k: &str| -> Result<Option<Value>, Value> {
-        let d = desc.as_object().expect("object");
-        if vm.has_property(d, k)? { Ok(Some(vm.get(desc, k)?)) } else { Ok(None) }
-    };
-    let get = field(vm, "get")?;
-    let set = field(vm, "set")?;
-    let value = field(vm, "value")?;
-    let writable = field(vm, "writable")?.map(|v| v.truthy());
-    let enumerable = field(vm, "enumerable")?.map(|v| v.truthy());
-    let configurable = field(vm, "configurable")?.map(|v| v.truthy());
-    let base = existing.unwrap_or(Property { slot: Slot::Data(Value::Undefined), enumerable: false, writable: false, configurable: false });
-    let callable_or_none = |vm: &mut Vm, v: Option<Value>| -> Result<Option<Option<ObjRef>>, Value> {
-        match v {
-            None => Ok(None),
-            Some(Value::Undefined) => Ok(Some(None)),
-            Some(f) if vm.is_callable(&f) => Ok(Some(f.as_object())),
-            Some(_) => Err(vm.type_error("Getter and setter must be functions")),
-        }
-    };
-    let slot = if get.is_some() || set.is_some() {
-        if value.is_some() || writable.is_some() {
-            return Err(vm.type_error("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute"));
-        }
-        let (old_g, old_s) = match base.slot {
-            Slot::Accessor { get, set } => (get, set),
-            _ => (None, None),
-        };
-        let g = callable_or_none(vm, get)?.unwrap_or(old_g);
-        let s = callable_or_none(vm, set)?.unwrap_or(old_s);
-        Slot::Accessor { get: g, set: s }
-    } else {
-        match (value, base.slot) {
-            (Some(v), _) => Slot::Data(v),
-            (None, Slot::Data(v)) => Slot::Data(v),
-            (None, Slot::Accessor { .. }) => Slot::Data(Value::Undefined),
-        }
-    };
-    Ok(Property {
-        slot,
-        enumerable: enumerable.unwrap_or(base.enumerable),
-        writable: writable.unwrap_or(base.writable),
-        configurable: configurable.unwrap_or(base.configurable),
-    })
-}
-
-fn define_property(vm: &mut Vm, o: ObjRef, key: Rc<str>, desc: &Value) -> Result<(), Value> {
-    let existing = vm.heap.get_prop(o, &key);
-    if let Some(e) = &existing
-        && !e.configurable
-    {
-        return Err(vm.type_error(&format!("Cannot redefine property: {key}")));
-    }
-    let prop = to_descriptor(vm, existing, desc)?;
-    if matches!(vm.heap.get(o).kind, ObjectKind::Array(_)) && (array_index(&key).is_some() || &*key == "length") {
-        if let Slot::Data(v) = prop.slot {
-            vm.set(&Value::Object(o), key, v, true)?;
-        }
-        return Ok(());
-    }
-    vm.heap.insert_prop(o, key, prop);
-    Ok(())
-}
-
-fn define_properties(vm: &mut Vm, o: ObjRef, props: &Value) -> Result<(), Value> {
-    let p = vm.to_object(props)?;
+fn define_properties(vm: &mut Vm, o: ObjRef, props: &Val) -> Result<(), Val> {
+    let p = vm.to_object_v(props)?;
     for k in vm.own_keys(p, true) {
-        let d = vm.get(&Value::Object(p), &k)?;
-        define_property(vm, o, k, &d)?;
+        let d = vm.get_v(&Val::Object(p), &k)?;
+        if !vm.define_own_property_v(o, &Val::String(k.clone()), &d)? {
+            return Err(vm.type_error_v(&format!("Cannot redefine property: {k}")));
+        }
     }
     Ok(())
 }
 
-fn object_define_property(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let Value::Object(o) = arg(args, 0) else {
-        return Err(vm.type_error("Object.defineProperty called on non-object"));
+fn object_define_property(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let Val::Object(o) = arg(args, 0) else {
+        return Err(vm.type_error_v("Object.defineProperty called on non-object"));
     };
     let key = arg(args, 1);
     let desc = arg(args, 2);
-    if !vm.define_own_property(o, &key, &desc)? {
-        return Err(vm.type_error("Cannot define property on object"));
+    if !vm.define_own_property_v(o, &key, &desc)? {
+        return Err(vm.type_error_v("Cannot define property on object"));
     }
-    Ok(Value::Object(o))
+    Ok(Val::Object(o))
 }
 
-fn object_define_properties(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let Value::Object(o) = arg(args, 0) else {
-        return Err(vm.type_error("Object.defineProperties called on non-object"));
+fn object_define_properties(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let Val::Object(o) = arg(args, 0) else {
+        return Err(vm.type_error_v("Object.defineProperties called on non-object"));
     };
     define_properties(vm, o, &arg(args, 1))?;
-    Ok(Value::Object(o))
+    Ok(Val::Object(o))
 }
 
-fn object_own_names(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&arg(args, 0))?;
-    let keys = vm.own_string_keys_trapped(o, false)?.into_iter().map(Value::String).collect();
-    Ok(vm.new_array(keys))
+fn object_own_names(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&arg(args, 0))?;
+    let keys = vm.own_string_keys_trapped_v(o, false)?.into_iter().map(Val::String).collect();
+    Ok(vm.new_array_v(keys))
 }
 
-fn object_own_descriptor(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&arg(args, 0))?;
+fn object_own_descriptor(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&arg(args, 0))?;
     let key = arg(args, 1);
-    vm.get_own_property_descriptor_val(o, &key)
+    vm.get_own_property_descriptor_v(o, &key)
 }
 
-fn object_is(_vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(same_value(&arg(args, 0), &arg(args, 1))))
+fn object_is(_vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(val_same_value(&arg(args, 0), &arg(args, 1))))
 }
 
-fn object_from_entries(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn object_from_entries(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = new_plain(vm);
-    for entry in vm.iterate_to_vec(&arg(args, 0))? {
-        let k = vm.get_elem(&entry, &Value::Number(0.0))?;
-        let v = vm.get_elem(&entry, &Value::Number(1.0))?;
-        let key = vm.to_property_key(&k)?;
-        vm.define(o, key, v);
+    for entry in vm.iterate_to_vec_v(&arg(args, 0))? {
+        let k = vm.get_elem_v(&entry, &Val::Number(0.0))?;
+        let v = vm.get_elem_v(&entry, &Val::Number(1.0))?;
+        let key = vm.to_property_key_v(&k)?;
+        vm.define_v(o, key, v);
     }
-    Ok(Value::Object(o))
+    Ok(Val::Object(o))
 }
 
-fn has_own(vm: &mut Vm, o: ObjRef, key: &Value) -> Result<bool, Value> {
-    if let Value::Symbol(sym) = key {
+fn has_own(vm: &mut Vm, o: ObjRef, key: &Val) -> Result<bool, Val> {
+    if let Val::Symbol(sym) = key {
         return Ok(vm.heap.get(o).get_sym(*sym).is_some());
     }
-    let key = vm.to_property_key(key)?;
+    let key = vm.to_property_key_v(key)?;
     Ok(vm.get_own_property(o, &key).is_some())
 }
 
-fn object_has_own(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
-    Ok(Value::Bool(has_own(vm, o, &arg(args, 0))?))
+fn object_has_own(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    Ok(Val::Bool(has_own(vm, o, &arg(args, 0))?))
 }
 
-fn object_has_own_static(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&arg(args, 0))?;
-    Ok(Value::Bool(has_own(vm, o, &arg(args, 1))?))
+fn object_has_own_static(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&arg(args, 0))?;
+    Ok(Val::Bool(has_own(vm, o, &arg(args, 1))?))
 }
 
-fn object_is_prototype_of(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let Value::Object(mut v) = arg(args, 0) else { return Ok(Value::Bool(false)) };
-    let o = vm.to_object(&this)?;
+fn object_is_prototype_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let Val::Object(mut v) = arg(args, 0) else { return Ok(Val::Bool(false)) };
+    let o = vm.to_object_v(&this)?;
     while let Some(p) = vm.heap.get(v).proto {
         if p == o {
-            return Ok(Value::Bool(true));
+            return Ok(Val::Bool(true));
         }
         v = p;
     }
-    Ok(Value::Bool(false))
+    Ok(Val::Bool(false))
 }
 
-fn object_prop_is_enumerable(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
-    if let Value::Symbol(sym) = arg(args, 0) {
-        return Ok(Value::Bool(vm.heap.get(o).get_sym(sym).is_some_and(|p| p.enumerable)));
+fn object_prop_is_enumerable(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    if let Val::Symbol(sym) = arg(args, 0) {
+        return Ok(Val::Bool(vm.heap.get(o).get_sym(sym).is_some_and(|p| p.enumerable)));
     }
-    let key = vm.to_property_key(&arg(args, 0))?;
-    Ok(Value::Bool(vm.get_own_property(o, &key).is_some_and(|p| p.enumerable)))
+    let key = vm.to_property_key_v(&arg(args, 0))?;
+    Ok(Val::Bool(vm.get_own_property(o, &key).is_some_and(|p| p.enumerable)))
 }
 
-fn object_own_symbols(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&arg(args, 0))?;
-    let syms = vm.heap.get(o).sym_keys().into_iter().map(Value::Symbol).collect();
-    Ok(vm.new_array(syms))
+fn object_own_symbols(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&arg(args, 0))?;
+    let syms = vm.heap.get(o).sym_keys().into_iter().map(Val::Symbol).collect();
+    Ok(vm.new_array_v(syms))
 }
 
-fn object_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    if matches!(this, Value::Object(_)) {
+fn object_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    if matches!(this, Val::Object(_)) {
         let sym = vm.realm.sym_to_string_tag;
-        if let Ok(Value::String(custom)) = vm.get_sym(&this, sym) {
-            return Ok(Value::String(Rc::from(format!("[object {custom}]"))));
+        if let Ok(tag_val) = vm.get_sym_v(&this, sym)
+            && let Some(custom) = tag_val.flatten_str()
+        {
+            return Ok(Val::String(Rc::from(format!("[object {custom}]"))));
         }
     }
     let tag = match &this {
-        Value::Undefined => "Undefined",
-        Value::Null => "Null",
-        Value::String(_) => "String",
-        Value::Number(_) => "Number",
-        Value::BigInt(_) => "BigInt",
-        Value::Bool(_) => "Boolean",
-        Value::Symbol(_) => "Symbol",
-        Value::Object(o) => match &vm.heap.get(*o).kind {
+        Val::Undefined => "Undefined",
+        Val::Null => "Null",
+        Val::String(_) | Val::Rope(_) => "String",
+        Val::Number(_) => "Number",
+        Val::SmallBigInt(_) | Val::BigInt(_) => "BigInt",
+        Val::Bool(_) => "Boolean",
+        Val::Symbol(_) => "Symbol",
+        Val::Object(o) => match &vm.heap.get(*o).kind {
             ObjectKind::Array(_) => "Array",
             ObjectKind::Closure { .. }
             | ObjectKind::Native { .. }
@@ -451,13 +388,13 @@ fn object_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRe
             ObjectKind::PromiseResolver { .. } | ObjectKind::PromiseHelper(_) => "Function",
             _ => "Object",
         },
-        Value::Empty => "Undefined",
+        Val::Empty => "Undefined",
     };
-    Ok(Value::String(Rc::from(format!("[object {tag}]"))))
+    Ok(Val::String(Rc::from(format!("[object {tag}]"))))
 }
 
-fn object_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Object(vm.to_object(&this)?))
+fn object_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Object(vm.to_object_v(&this)?))
 }
 
 // ---------------------------------------------------------------------------
@@ -466,17 +403,17 @@ fn object_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef
 fn install_function(vm: &mut Vm, realm: crate::vm::Realm) {
     let p = realm.function_proto;
     let c = make_native(vm, "Function", 1, function_ctor, true);
-    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Value::Object(p)));
-    vm.define_hidden(p, "constructor", Value::Object(c));
+    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Val::Object(p)));
+    vm.define_hidden_v(p, "constructor", Val::Object(c));
     let g = vm.global;
-    vm.define_hidden(g, "Function", Value::Object(c));
+    vm.define_hidden_v(g, "Function", Val::Object(c));
     method(vm, p, "call", 1, function_call);
     method(vm, p, "apply", 2, function_apply);
     method(vm, p, "bind", 1, function_bind);
     method(vm, p, "toString", 0, function_to_string);
 }
 
-fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn function_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let mut params = String::new();
     let body = if args.is_empty() {
         String::new()
@@ -485,84 +422,79 @@ fn function_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) 
             if i > 0 {
                 params.push(',');
             }
-            params.push_str(&vm.to_string(a)?);
+            params.push_str(&vm.to_string_v(a)?);
         }
-        vm.to_string(&args[args.len() - 1])?.to_string()
+        vm.to_string_v(&args[args.len() - 1])?.to_string()
     };
     // Validate parameter list independently so body syntax cannot leak out of parens.
     let param_check = format!("(function({params}\n){{}})");
     if let Err(e) = crate::parser::parse_script(&param_check) {
-        return Err(vm.syntax_error(&e.to_string()));
+        return Err(vm.syntax_error_v(&e.to_string()));
     }
     let src = format!("(function anonymous({params}\n) {{\n{body}\n}})");
-    let val = vm.eval_script(&src)?;
-    if let (Some(n), Value::Object(f)) = (nt, &val) {
+    let val = vm.eval_script_v(&src)?;
+    if let (Some(n), Val::Object(f)) = (nt, &val) {
         let proto = proto_from(vm, Some(n), vm.realm.function_proto)?;
         vm.heap.set_proto(*f, Some(proto));
     }
     Ok(val)
 }
 
-fn function_call(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn function_call(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
-    vm.call(&this, arg(args, 0), rest)
+    vm.call_v(&this, arg(args, 0), rest)
 }
 
 /// The elements of an array or array-like (`apply`, `Array.from`).
-fn list_from_array_like(vm: &mut Vm, v: &Value) -> Result<Vec<Value>, Value> {
+fn list_from_array_like(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
     match v {
-        Value::Undefined | Value::Null => Ok(Vec::new()),
-        Value::Object(o) => {
+        Val::Undefined | Val::Null => Ok(Vec::new()),
+        Val::Object(o) => {
             if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)) {
-                return Ok(vm.array_values(v));
+                return Ok(vm.array_values_v(v));
             }
             let n = length_of(vm, *o)?;
-            let mut out = Vec::with_capacity(n);
+            let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
             for i in 0..n {
-                out.push(vm.get(v, &i.to_string())?);
+                vm.native_tick()?;
+                out.push(vm.get_v(v, &i.to_string())?);
             }
             Ok(out)
         }
-        _ => Err(vm.type_error("CreateListFromArrayLike called on non-object")),
+        _ => Err(vm.type_error_v("CreateListFromArrayLike called on non-object")),
     }
 }
 
-fn function_apply(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn function_apply(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let list = list_from_array_like(vm, &arg(args, 1))?;
-    vm.call(&this, arg(args, 0), &list)
+    vm.call_v(&this, arg(args, 0), &list)
 }
 
-fn function_bind(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let Some(target) = this.as_object().filter(|_| vm.is_callable(&this)) else {
-        return Err(vm.type_error("Bind must be called on a function"));
+fn function_bind(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let Some(target) = this.as_object().filter(|_| vm.is_callable_v(&this)) else {
+        return Err(vm.type_error_v("Bind must be called on a function"));
     };
-    let bound_args: Vec<Value> = args.iter().skip(1).cloned().collect();
-    let target_len = match vm.get(&this, "length")? {
-        Value::Number(n) => n,
+    let bound_args: Vec<Val> = args.iter().skip(1).cloned().collect();
+    let target_len = match vm.get_v(&this, "length")? {
+        Val::Number(n) => n,
         _ => 0.0,
     };
-    let name = match vm.get(&this, "name")? {
-        Value::String(s) => s,
-        _ => Rc::from(""),
-    };
+    let name = vm.get_v(&this, "name")?.flatten_str().unwrap_or_else(|| Rc::from(""));
     let len = (target_len - bound_args.len() as f64).max(0.0);
     let kind = ObjectKind::Bound { target, this: arg(args, 0), args: bound_args };
     let f = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), kind));
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
-    vm.heap.insert_prop(f, Rc::from("length"), ro(Value::Number(len)));
-    vm.heap.insert_prop(f, Rc::from("name"), ro(Value::String(Rc::from(format!("bound {name}")))));
-    Ok(Value::Object(f))
+    vm.heap.insert_prop(f, Rc::from("length"), ro(Val::Number(len)));
+    vm.heap.insert_prop(f, Rc::from("name"), ro(Val::String(Rc::from(format!("bound {name}")))));
+    Ok(Val::Object(f))
 }
 
-fn function_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    if !vm.is_callable(&this) {
-        return Err(vm.type_error("Function.prototype.toString requires that 'this' be a Function"));
+fn function_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    if !vm.is_callable_v(&this) {
+        return Err(vm.type_error_v("Function.prototype.toString requires that 'this' be a Function"));
     }
-    let name = match vm.get(&this, "name")? {
-        Value::String(s) => s,
-        _ => Rc::from(""),
-    };
-    Ok(Value::String(Rc::from(format!("function {name}() {{ [native code] }}"))))
+    let name = vm.get_v(&this, "name")?.flatten_str().unwrap_or_else(|| Rc::from(""));
+    Ok(Val::String(Rc::from(format!("function {name}() {{ [native code] }}"))))
 }
 
 // ---------------------------------------------------------------------------
@@ -613,104 +545,106 @@ fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
     }
 }
 
-fn length_of(vm: &mut Vm, o: ObjRef) -> Result<usize, Value> {
+fn length_of(vm: &mut Vm, o: ObjRef) -> Result<usize, Val> {
     if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
         return Ok(el.len());
     }
-    let l = vm.get(&Value::Object(o), "length")?;
-    let n = to_integer_or_infinity(vm.to_number(&l)?);
+    let l = vm.get_v(&Val::Object(o), "length")?;
+    let n = to_integer_or_infinity(vm.to_number_v(&l)?);
     Ok(n.clamp(0.0, 9007199254740991.0) as usize)
 }
 
 /// Element `i` of an array or array-like, or None for a hole.
-fn elem(vm: &mut Vm, o: ObjRef, i: usize) -> Result<Option<Value>, Value> {
+fn elem(vm: &mut Vm, o: ObjRef, i: usize) -> Result<Option<Val>, Val> {
     if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
-        return Ok(el.get(i).filter(|v| !matches!(v, Value::Empty)).cloned());
+        return Ok(el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned());
     }
+    vm.native_tick()?;
     let k = i.to_string();
-    if vm.has_property(o, &k)? { Ok(Some(vm.get(&Value::Object(o), &k)?)) } else { Ok(None) }
+    if vm.has_property_v(o, &k)? { Ok(Some(vm.get_v(&Val::Object(o), &k)?)) } else { Ok(None) }
 }
 
-fn is_real_array(vm: &Vm, this: &Value) -> bool {
-    matches!(this, Value::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)))
+fn is_real_array(vm: &Vm, this: &Val) -> bool {
+    matches!(this, Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)))
 }
 
 /// Runs an array mutator on an array-like object (`{length, 0: ..}`, `arguments`, jQuery
 /// collections): copies its elements into a real array, applies `f`, and writes the
 /// elements and `length` back, as the generic algorithms in the spec do.
-fn generic_mutator(vm: &mut Vm, this: &Value, args: &[Value], f: fn(&mut Vm, Value, &[Value], Option<ObjRef>) -> R) -> R {
-    let o = vm.to_object(this)?;
+fn generic_mutator(vm: &mut Vm, this: &Val, args: &[Val], f: fn(&mut Vm, Val, &[Val], Option<ObjRef>) -> R) -> R {
+    let o = vm.to_object_v(this)?;
     let old_len = length_of(vm, o)?;
     if old_len > 10_000_000 {
-        return Err(vm.range_error("Invalid array length"));
+        return Err(vm.range_error_v("Invalid array length"));
     }
     let mut items = Vec::with_capacity(old_len);
     for i in 0..old_len {
-        items.push(elem(vm, o, i)?.unwrap_or(Value::Empty));
+        items.push(elem(vm, o, i)?.unwrap_or(Val::Empty));
     }
-    let tmp = vm.new_array(items);
+    let tmp = vm.new_array_v(items);
     let result = f(vm, tmp.clone(), args, None)?;
-    let Value::Object(t) = tmp else { unreachable!("new_array returns an object") };
+    let Val::Object(t) = tmp else { unreachable!("new_array returns an object") };
     let new_items = match &vm.heap.get(t).kind {
         ObjectKind::Array(el) => el.clone(),
         _ => Vec::new(),
     };
-    let target = Value::Object(o);
+    let target = Val::Object(o);
     for (i, v) in new_items.iter().enumerate() {
         let key: Rc<str> = Rc::from(i.to_string());
-        if matches!(v, Value::Empty) {
+        if matches!(v, Val::Empty) {
             vm.delete_property(o, &key);
         } else {
-            vm.set(&target, key, v.clone(), true)?;
+            vm.set_v(&target, key, v.clone(), true)?;
         }
     }
     for i in new_items.len()..old_len {
+        vm.native_tick()?;
         vm.delete_property(o, &i.to_string());
     }
-    vm.set(&target, Rc::from("length"), Value::Number(new_items.len() as f64), true)?;
+    vm.set_v(&target, Rc::from("length"), Val::Number(new_items.len() as f64), true)?;
     Ok(if result.as_object() == Some(t) { target } else { result })
 }
 
 /// `Array.prototype.push` on an array-like, per spec: O(arguments), no copy.
-fn generic_push(vm: &mut Vm, this: &Value, args: &[Value]) -> R {
-    let o = vm.to_object(this)?;
+fn generic_push(vm: &mut Vm, this: &Val, args: &[Val]) -> R {
+    let o = vm.to_object_v(this)?;
     let len = length_of(vm, o)?;
     if len + args.len() > 9_007_199_254_740_991 {
-        return Err(vm.type_error("Pushing too many elements onto an array-like"));
+        return Err(vm.type_error_v("Pushing too many elements onto an array-like"));
     }
-    let target = Value::Object(o);
+    let target = Val::Object(o);
     for (i, v) in args.iter().enumerate() {
-        vm.set(&target, Rc::from((len + i).to_string()), v.clone(), true)?;
+        vm.set_v(&target, Rc::from((len + i).to_string()), v.clone(), true)?;
     }
-    let n = Value::Number((len + args.len()) as f64);
-    vm.set(&target, Rc::from("length"), n.clone(), true)?;
+    let n = Val::Number((len + args.len()) as f64);
+    vm.set_v(&target, Rc::from("length"), n.clone(), true)?;
     Ok(n)
 }
 
 /// `Array.prototype.pop` on an array-like, per spec.
-fn generic_pop(vm: &mut Vm, this: &Value) -> R {
-    let o = vm.to_object(this)?;
+fn generic_pop(vm: &mut Vm, this: &Val) -> R {
+    let o = vm.to_object_v(this)?;
     let len = length_of(vm, o)?;
-    let target = Value::Object(o);
+    let target = Val::Object(o);
     if len == 0 {
-        vm.set(&target, Rc::from("length"), Value::Number(0.0), true)?;
-        return Ok(Value::Undefined);
+        vm.set_v(&target, Rc::from("length"), Val::Number(0.0), true)?;
+        return Ok(Val::Undefined);
     }
     let key = (len - 1).to_string();
-    let v = vm.get(&target, &key)?;
+    let v = vm.get_v(&target, &key)?;
     vm.delete_property(o, &key);
-    vm.set(&target, Rc::from("length"), Value::Number((len - 1) as f64), true)?;
+    vm.set_v(&target, Rc::from("length"), Val::Number((len - 1) as f64), true)?;
     Ok(v)
 }
 
-fn array_mut(vm: &mut Vm, this: &Value) -> Result<ObjRef, Value> {
+fn array_mut(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
     match this {
-        Value::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)) => Ok(*o),
-        _ => Err(vm.type_error("Array.prototype method called on a non-array object")),
+        Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)) => Ok(*o),
+        _ => Err(vm.type_error_v("Array.prototype method called on a non-array object")),
     }
 }
 
-fn elements(vm: &mut Vm, o: ObjRef) -> &mut Vec<Value> {
+fn elements(vm: &mut Vm, o: ObjRef) -> &mut Vec<Val> {
     match &mut vm.heap.get_mut(o).kind {
         ObjectKind::Array(el) => el,
         _ => unreachable!("checked by array_mut"),
@@ -718,117 +652,121 @@ fn elements(vm: &mut Vm, o: ObjRef) -> &mut Vec<Value> {
 }
 
 /// Resolves a relative index argument (negative counts from the end) into 0..=len.
-fn rel_index(vm: &mut Vm, v: &Value, len: usize, default: usize) -> Result<usize, Value> {
+fn rel_index(vm: &mut Vm, v: &Val, len: usize, default: usize) -> Result<usize, Val> {
     if v.is_undefined() {
         return Ok(default);
     }
-    let n = to_integer_or_infinity(vm.to_number(v)?);
+    let n = to_integer_or_infinity(vm.to_number_v(v)?);
     let len_f = len as f64;
     Ok(if n < 0.0 { (len_f + n).max(0.0) as usize } else { n.min(len_f) as usize })
 }
 
-fn callback(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
+fn callback(vm: &mut Vm, args: &[Val]) -> Result<Val, Val> {
     let f = arg(args, 0);
-    if !vm.is_callable(&f) {
-        let s = vm.display(&f);
-        return Err(vm.type_error(&format!("{s} is not a function")));
+    if !vm.is_callable_v(&f) {
+        let s = vm.display_v(&f);
+        return Err(vm.type_error_v(&format!("{s} is not a function")));
     }
     Ok(f)
 }
 
-fn array_ctor(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    if let [Value::Number(n)] = args {
+fn array_ctor(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if let [Val::Number(n)] = args {
         if *n < 0.0 || n.fract() != 0.0 || *n > 4294967295.0 {
-            return Err(vm.range_error("Invalid array length"));
+            return Err(vm.range_error_v("Invalid array length"));
         }
-        return Ok(vm.new_array(vec![Value::Empty; *n as usize]));
+        vm.check_dense_len(*n as usize)?;
+        return Ok(vm.new_array_v(vec![Val::Empty; *n as usize]));
     }
-    Ok(vm.new_array(args.to_vec()))
+    Ok(vm.new_array_v(args.to_vec()))
 }
 
-fn array_is_array(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(matches!(arg(args, 0), Value::Object(o) if matches!(vm.heap.get(o).kind, ObjectKind::Array(_)))))
+fn array_is_array(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(matches!(arg(args, 0), Val::Object(o) if matches!(vm.heap.get(o).kind, ObjectKind::Array(_)))))
 }
 
-fn array_of(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(vm.new_array(args.to_vec()))
+fn array_of(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(vm.new_array_v(args.to_vec()))
 }
 
-fn array_from(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_from(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let src = arg(args, 0);
     let items = match &src {
-        Value::Undefined | Value::Null => return Err(vm.type_error("Array.from requires an array-like or iterable object")),
-        Value::Object(o) if !matches!(vm.heap.get(*o).kind, ObjectKind::Array(_) | ObjectKind::Iterator(_)) => {
-            let next = vm.get(&src, "next")?;
-            if vm.is_callable(&next) { vm.iterate_to_vec(&src)? } else { list_from_array_like(vm, &src)? }
+        Val::Undefined | Val::Null => return Err(vm.type_error_v("Array.from requires an array-like or iterable object")),
+        Val::Object(o) if !matches!(vm.heap.get(*o).kind, ObjectKind::Array(_) | ObjectKind::Iterator(_)) => {
+            let next = vm.get_v(&src, "next")?;
+            if vm.is_callable_v(&next) { vm.iterate_to_vec_v(&src)? } else { list_from_array_like(vm, &src)? }
         }
-        Value::Number(_) | Value::Bool(_) => Vec::new(),
-        _ => vm.iterate_to_vec(&src)?,
+        Val::Number(_) | Val::Bool(_) => Vec::new(),
+        _ => vm.iterate_to_vec_v(&src)?,
     };
     let map = arg(args, 1);
     if map.is_undefined() {
-        return Ok(vm.new_array(items));
+        return Ok(vm.new_array_v(items));
     }
-    if !vm.is_callable(&map) {
-        return Err(vm.type_error("Array.from: when provided, the second argument must be a function"));
+    if !vm.is_callable_v(&map) {
+        return Err(vm.type_error_v("Array.from: when provided, the second argument must be a function"));
     }
     let this_arg = arg(args, 2);
     let mut out = Vec::with_capacity(items.len());
     for (i, v) in items.into_iter().enumerate() {
-        out.push(vm.call(&map, this_arg.clone(), &[v, Value::Number(i as f64)])?);
+        out.push(vm.call_v(&map, this_arg.clone(), &[v, Val::Number(i as f64)])?);
     }
-    Ok(vm.new_array(out))
+    Ok(vm.new_array_v(out))
 }
 
-fn array_push(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_push(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !is_real_array(vm, &this) {
         return generic_push(vm, &this, args);
     }
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
     el.extend_from_slice(args);
-    Ok(Value::Number(el.len() as f64))
+    Ok(Val::Number(el.len() as f64))
 }
 
-fn array_pop(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_pop(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     if !is_real_array(vm, &this) {
         return generic_pop(vm, &this);
     }
     let o = array_mut(vm, &this)?;
-    let v = elements(vm, o).pop().unwrap_or(Value::Undefined);
-    Ok(if matches!(v, Value::Empty) { Value::Undefined } else { v })
+    let v = elements(vm, o).pop().unwrap_or(Val::Undefined);
+    Ok(if matches!(v, Val::Empty) { Val::Undefined } else { v })
 }
 
-fn array_shift(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_shift(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     if !is_real_array(vm, &this) {
         return generic_mutator(vm, &this, _args, array_shift);
     }
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
     if el.is_empty() {
-        return Ok(Value::Undefined);
+        return Ok(Val::Undefined);
     }
     let v = el.remove(0);
-    Ok(if matches!(v, Value::Empty) { Value::Undefined } else { v })
+    Ok(if matches!(v, Val::Empty) { Val::Undefined } else { v })
 }
 
-fn array_unshift(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_unshift(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !is_real_array(vm, &this) {
         return generic_mutator(vm, &this, args, array_unshift);
     }
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
     el.splice(0..0, args.iter().cloned());
-    Ok(Value::Number(el.len() as f64))
+    Ok(Val::Number(el.len() as f64))
 }
 
-fn join(vm: &mut Vm, this: &Value, sep: &str) -> Result<String, Value> {
-    let o = vm.to_object(this)?;
+fn join(vm: &mut Vm, this: &Val, sep: &str) -> Result<String, Val> {
+    let o = vm.to_object_v(this)?;
     let n = length_of(vm, o)?;
     let mut out = String::new();
     for i in 0..n {
         if i > 0 {
             out.push_str(sep);
+            if out.len() > crate::value::MAX_ROPE_BYTES {
+                return Err(vm.range_error_v("Invalid string length"));
+            }
         }
         if let Some(v) = elem(vm, o, i)?
             && !v.is_nullish()
@@ -836,47 +774,47 @@ fn join(vm: &mut Vm, this: &Value, sep: &str) -> Result<String, Value> {
             if v.as_object() == Some(o) {
                 continue;
             }
-            out.push_str(&vm.to_string(&v)?);
+            out.push_str(&vm.to_string_v(&v)?);
         }
     }
     Ok(out)
 }
 
-fn array_join(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_join(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let sep = match arg(args, 0) {
-        Value::Undefined => Rc::from(","),
-        v => vm.to_string(&v)?,
+        Val::Undefined => Rc::from(","),
+        v => vm.to_string_v(&v)?,
     };
-    Ok(Value::String(Rc::from(join(vm, &this, &sep)?)))
+    Ok(Val::String(Rc::from(join(vm, &this, &sep)?)))
 }
 
-fn array_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::String(Rc::from(join(vm, &this, ",")?)))
+fn array_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::String(Rc::from(join(vm, &this, ",")?)))
 }
 
-fn array_index_of(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
+fn array_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
     let start = rel_index(vm, &arg(args, 1), n, 0)?;
     let target = arg(args, 0);
     for i in start..n {
         if let Some(v) = elem(vm, o, i)?
-            && strict_equals(&v, &target)
+            && val_strict_equals(&v, &target)
         {
-            return Ok(Value::Number(i as f64));
+            return Ok(Val::Number(i as f64));
         }
     }
-    Ok(Value::Number(-1.0))
+    Ok(Val::Number(-1.0))
 }
 
-fn array_last_index_of(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
+fn array_last_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
     if n == 0 {
-        return Ok(Value::Number(-1.0));
+        return Ok(Val::Number(-1.0));
     }
     let from = if args.len() > 1 {
-        let k = to_integer_or_infinity(vm.to_number(&args[1])?);
+        let k = to_integer_or_infinity(vm.to_number_v(&args[1])?);
         if k < 0.0 { n as f64 + k } else { k.min(n as f64 - 1.0) }
     } else {
         n as f64 - 1.0
@@ -885,39 +823,55 @@ fn array_last_index_of(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<Obj
     let mut i = from;
     while i >= 0.0 {
         if let Some(v) = elem(vm, o, i as usize)?
-            && strict_equals(&v, &target)
+            && val_strict_equals(&v, &target)
         {
-            return Ok(Value::Number(i));
+            return Ok(Val::Number(i));
         }
         i -= 1.0;
     }
-    Ok(Value::Number(-1.0))
+    Ok(Val::Number(-1.0))
 }
 
-fn array_includes(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
+fn array_includes(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
     let start = rel_index(vm, &arg(args, 1), n, 0)?;
     let target = arg(args, 0);
     for i in start..n {
-        let v = elem(vm, o, i)?.unwrap_or(Value::Undefined);
-        if same_value_zero(&v, &target) {
-            return Ok(Value::Bool(true));
+        let v = elem(vm, o, i)?.unwrap_or(Val::Undefined);
+        if val_same_value_zero(&v, &target) {
+            return Ok(Val::Bool(true));
         }
     }
-    Ok(Value::Bool(false))
+    Ok(Val::Bool(false))
 }
 
 /// Runs `f(element, index, array)` over the present elements in order.
-fn each(vm: &mut Vm, this: &Value, args: &[Value], mut visit: impl FnMut(&mut Vm, usize, Value, Value) -> Result<bool, Value>) -> Result<(), Value> {
-    let o = vm.to_object(this)?;
+fn each(
+    vm: &mut Vm,
+    this: &Val,
+    args: &[Val],
+    need_elem: bool,
+    mut visit: impl FnMut(&mut Vm, usize, Val, Val) -> Result<bool, Val>,
+) -> Result<(), Val> {
+    let o = vm.to_object_v(this)?;
     let f = callback(vm, args)?;
     let this_arg = arg(args, 1);
     let n = length_of(vm, o)?;
+    let closure = vm.closure_parts(&f, &this_arg);
     for i in 0..n {
         if let Some(v) = elem(vm, o, i)? {
-            let r = vm.call(&f, this_arg.clone(), &[v.clone(), Value::Number(i as f64), Value::Object(o)])?;
-            if !visit(vm, i, v, r)? {
+            let kept = if need_elem { v.clone() } else { Val::Undefined };
+            let mut buf = vm.take_args_buf(3);
+            buf.push(v);
+            buf.push(Val::Number(i as f64));
+            buf.push(Val::Object(o));
+            let r = if let Some((f_obj, ref code, ctx, ref eff_this)) = closure {
+                vm.call_closure_fast(f_obj, Rc::clone(code), ctx, eff_this.clone(), buf)?
+            } else {
+                vm.call_with_buf_v(&f, this_arg.clone(), buf)?
+            };
+            if !visit(vm, i, kept, r)? {
                 break;
             }
         }
@@ -925,61 +879,71 @@ fn each(vm: &mut Vm, this: &Value, args: &[Value], mut visit: impl FnMut(&mut Vm
     Ok(())
 }
 
-fn array_map(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
+fn array_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
-    let mut out = vec![Value::Empty; n];
-    each(vm, &this, args, |_, i, _, r| {
+    vm.check_dense_len(n)?;
+    let mut out = vec![Val::Empty; n];
+    each(vm, &this, args, false, |_, i, _, r| {
         out[i] = r;
         Ok(true)
     })?;
-    Ok(vm.new_array(out))
+    Ok(vm.new_array_v(out))
 }
 
-fn array_for_each(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    each(vm, &this, args, |_, _, _, _| Ok(true))?;
-    Ok(Value::Undefined)
+fn array_for_each(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    each(vm, &this, args, false, |_, _, _, _| Ok(true))?;
+    Ok(Val::Undefined)
 }
 
-fn array_filter(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut out = Vec::new();
-    each(vm, &this, args, |_, _, v, r| {
+    each(vm, &this, args, true, |_, _, v, r| {
         if r.truthy() {
             out.push(v);
         }
         Ok(true)
     })?;
-    Ok(vm.new_array(out))
+    Ok(vm.new_array_v(out))
 }
 
-fn array_some(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_some(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut found = false;
-    each(vm, &this, args, |_, _, _, r| {
+    each(vm, &this, args, false, |_, _, _, r| {
         found = r.truthy();
         Ok(!found)
     })?;
-    Ok(Value::Bool(found))
+    Ok(Val::Bool(found))
 }
 
-fn array_every(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_every(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut all = true;
-    each(vm, &this, args, |_, _, _, r| {
+    each(vm, &this, args, false, |_, _, _, r| {
         all = r.truthy();
         Ok(all)
     })?;
-    Ok(Value::Bool(all))
+    Ok(Val::Bool(all))
 }
 
 /// `find` family: visits holes too, front to back or back to front.
-fn find(vm: &mut Vm, this: &Value, args: &[Value], reverse: bool) -> Result<Option<(usize, Value)>, Value> {
-    let o = vm.to_object(this)?;
+fn find(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> Result<Option<(usize, Val)>, Val> {
+    let o = vm.to_object_v(this)?;
     let f = callback(vm, args)?;
     let this_arg = arg(args, 1);
     let n = length_of(vm, o)?;
+    let closure = vm.closure_parts(&f, &this_arg);
     for k in 0..n {
         let i = if reverse { n - 1 - k } else { k };
-        let v = elem(vm, o, i)?.unwrap_or(Value::Undefined);
-        let r = vm.call(&f, this_arg.clone(), &[v.clone(), Value::Number(i as f64), Value::Object(o)])?;
+        let v = elem(vm, o, i)?.unwrap_or(Val::Undefined);
+        let mut buf = vm.take_args_buf(3);
+        buf.push(v.clone());
+        buf.push(Val::Number(i as f64));
+        buf.push(Val::Object(o));
+        let r = if let Some((f_obj, ref code, ctx, ref eff_this)) = closure {
+            vm.call_closure_fast(f_obj, Rc::clone(code), ctx, eff_this.clone(), buf)?
+        } else {
+            vm.call_with_buf_v(&f, this_arg.clone(), buf)?
+        };
         if r.truthy() {
             return Ok(Some((i, v)));
         }
@@ -987,71 +951,87 @@ fn find(vm: &mut Vm, this: &Value, args: &[Value], reverse: bool) -> Result<Opti
     Ok(None)
 }
 
-fn array_find(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(find(vm, &this, args, false)?.map(|(_, v)| v).unwrap_or(Value::Undefined))
+fn array_find(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(find(vm, &this, args, false)?.map(|(_, v)| v).unwrap_or(Val::Undefined))
 }
 
-fn array_find_index(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Number(find(vm, &this, args, false)?.map(|(i, _)| i as f64).unwrap_or(-1.0)))
+fn array_find_index(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Number(find(vm, &this, args, false)?.map(|(i, _)| i as f64).unwrap_or(-1.0)))
 }
 
-fn array_find_last(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(find(vm, &this, args, true)?.map(|(_, v)| v).unwrap_or(Value::Undefined))
+fn array_find_last(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(find(vm, &this, args, true)?.map(|(_, v)| v).unwrap_or(Val::Undefined))
 }
 
-fn array_find_last_index(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Number(find(vm, &this, args, true)?.map(|(i, _)| i as f64).unwrap_or(-1.0)))
+fn array_find_last_index(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Number(find(vm, &this, args, true)?.map(|(i, _)| i as f64).unwrap_or(-1.0)))
 }
 
-fn reduce(vm: &mut Vm, this: &Value, args: &[Value], reverse: bool) -> R {
-    let o = vm.to_object(this)?;
+fn reduce(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> R {
+    let o = vm.to_object_v(this)?;
     let f = callback(vm, args)?;
     let n = length_of(vm, o)?;
-    let order: Vec<usize> = if reverse { (0..n).rev().collect() } else { (0..n).collect() };
-    let mut it = order.into_iter();
+    let mut k = 0usize;
     let mut acc = if args.len() >= 2 {
         args[1].clone()
     } else {
         loop {
-            match it.next() {
-                Some(i) => {
-                    if let Some(v) = elem(vm, o, i)? {
-                        break v;
-                    }
-                }
-                None => return Err(vm.type_error("Reduce of empty array with no initial value")),
+            if k >= n {
+                return Err(vm.type_error_v("Reduce of empty array with no initial value"));
+            }
+            let i = if reverse { n - 1 - k } else { k };
+            k += 1;
+            if let Some(v) = elem(vm, o, i)? {
+                break v;
             }
         }
     };
-    for i in it {
+    let closure = vm.closure_parts(&f, &Val::Undefined);
+    while k < n {
+        let i = if reverse { n - 1 - k } else { k };
+        k += 1;
         if let Some(v) = elem(vm, o, i)? {
-            acc = vm.call(&f, Value::Undefined, &[acc, v, Value::Number(i as f64), Value::Object(o)])?;
+            let mut buf = vm.take_args_buf(4);
+            buf.push(acc);
+            buf.push(v);
+            buf.push(Val::Number(i as f64));
+            buf.push(Val::Object(o));
+            acc = if let Some((f_obj, ref code, ctx, ref eff_this)) = closure {
+                vm.call_closure_fast(f_obj, Rc::clone(code), ctx, eff_this.clone(), buf)?
+            } else {
+                vm.call_with_buf_v(&f, Val::Undefined, buf)?
+            };
         }
     }
     Ok(acc)
 }
 
-fn array_reduce(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_reduce(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     reduce(vm, &this, args, false)
 }
 
-fn array_reduce_right(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_reduce_right(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     reduce(vm, &this, args, true)
 }
 
-fn array_slice(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
+fn array_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
     let end = rel_index(vm, &arg(args, 1), n, n)?;
-    let mut out = Vec::new();
-    for i in start..end.max(start) {
-        out.push(elem(vm, o, i)?.unwrap_or(Value::Empty));
+    let count = end.saturating_sub(start);
+    if count > 4294967295 {
+        return Err(vm.range_error_v("Invalid array length"));
     }
-    Ok(vm.new_array(out))
+    vm.check_dense_len(count)?;
+    let mut out = Vec::with_capacity(count.min(crate::vm::CAPACITY_HINT_MAX));
+    for i in start..end.max(start) {
+        out.push(elem(vm, o, i)?.unwrap_or(Val::Empty));
+    }
+    Ok(vm.new_array_v(out))
 }
 
-fn array_splice(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_splice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !is_real_array(vm, &this) {
         return generic_mutator(vm, &this, args, array_splice);
     }
@@ -1062,21 +1042,21 @@ fn array_splice(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
         0 => 0,
         1 => n - start,
         _ => {
-            let c = to_integer_or_infinity(vm.to_number(&args[1])?);
+            let c = to_integer_or_infinity(vm.to_number_v(&args[1])?);
             c.clamp(0.0, (n - start) as f64) as usize
         }
     };
-    let items: Vec<Value> = args.iter().skip(2).cloned().collect();
-    let removed: Vec<Value> = elements(vm, o).splice(start..start + count, items).collect();
-    Ok(vm.new_array(removed))
+    let items: Vec<Val> = args.iter().skip(2).cloned().collect();
+    let removed: Vec<Val> = elements(vm, o).splice(start..start + count, items).collect();
+    Ok(vm.new_array_v(removed))
 }
 
-fn array_concat(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_concat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut out = Vec::new();
-    let first = Value::Object(vm.to_object(&this)?);
+    let first = Val::Object(vm.to_object_v(&this)?);
     for v in std::iter::once(&first).chain(args.iter()) {
         match v {
-            Value::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)) => {
+            Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)) => {
                 if let ObjectKind::Array(el) = &vm.heap.get(*o).kind {
                     out.extend(el.iter().cloned());
                 }
@@ -1084,10 +1064,10 @@ fn array_concat(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
             other => out.push(other.clone()),
         }
     }
-    Ok(vm.new_array(out))
+    Ok(vm.new_array_v(out))
 }
 
-fn array_reverse(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_reverse(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     if !is_real_array(vm, &this) {
         return generic_mutator(vm, &this, _args, array_reverse);
     }
@@ -1096,7 +1076,7 @@ fn array_reverse(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>)
     Ok(this)
 }
 
-fn sort_compare(vm: &mut Vm, cmp: &Value, a: &Value, b: &Value) -> Result<Ordering, Value> {
+fn sort_compare(vm: &mut Vm, cmp: &Val, a: &Val, b: &Val) -> Result<Ordering, Val> {
     match (a.is_undefined(), b.is_undefined()) {
         (true, true) => return Ok(Ordering::Equal),
         (true, false) => return Ok(Ordering::Greater),
@@ -1104,12 +1084,12 @@ fn sort_compare(vm: &mut Vm, cmp: &Value, a: &Value, b: &Value) -> Result<Orderi
         _ => {}
     }
     if cmp.is_undefined() {
-        let x = vm.to_string(a)?;
-        let y = vm.to_string(b)?;
+        let x = vm.to_string_v(a)?;
+        let y = vm.to_string_v(b)?;
         return Ok(x.encode_utf16().cmp(y.encode_utf16()));
     }
-    let r = vm.call(cmp, Value::Undefined, &[a.clone(), b.clone()])?;
-    let n = vm.to_number(&r)?;
+    let r = vm.call_v(cmp, Val::Undefined, &[a.clone(), b.clone()])?;
+    let n = vm.to_number_v(&r)?;
     Ok(if n > 0.0 {
         Ordering::Greater
     } else if n < 0.0 {
@@ -1120,7 +1100,7 @@ fn sort_compare(vm: &mut Vm, cmp: &Value, a: &Value, b: &Value) -> Result<Orderi
 }
 
 /// A stable merge sort that can call back into script.
-fn merge_sort(vm: &mut Vm, v: Vec<Value>, cmp: &Value) -> Result<Vec<Value>, Value> {
+fn merge_sort(vm: &mut Vm, v: Vec<Val>, cmp: &Val) -> Result<Vec<Val>, Val> {
     if v.len() <= 1 {
         return Ok(v);
     }
@@ -1144,25 +1124,25 @@ fn merge_sort(vm: &mut Vm, v: Vec<Value>, cmp: &Value) -> Result<Vec<Value>, Val
     Ok(out)
 }
 
-fn array_sort(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_sort(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !is_real_array(vm, &this) {
         return generic_mutator(vm, &this, args, array_sort);
     }
     let cmp = arg(args, 0);
-    if !cmp.is_undefined() && !vm.is_callable(&cmp) {
-        return Err(vm.type_error("The comparison function must be either a function or undefined"));
+    if !cmp.is_undefined() && !vm.is_callable_v(&cmp) {
+        return Err(vm.type_error_v("The comparison function must be either a function or undefined"));
     }
     let o = array_mut(vm, &this)?;
     let all = elements(vm, o).clone();
-    let holes = all.iter().filter(|v| matches!(v, Value::Empty)).count();
-    let values: Vec<Value> = all.into_iter().filter(|v| !matches!(v, Value::Empty)).collect();
+    let holes = all.iter().filter(|v| matches!(v, Val::Empty)).count();
+    let values: Vec<Val> = all.into_iter().filter(|v| !matches!(v, Val::Empty)).collect();
     let mut sorted = merge_sort(vm, values, &cmp)?;
-    sorted.extend(std::iter::repeat_n(Value::Empty, holes));
+    sorted.extend(std::iter::repeat_n(Val::Empty, holes));
     *elements(vm, o) = sorted;
     Ok(this)
 }
 
-fn array_fill(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !is_real_array(vm, &this) {
         return generic_mutator(vm, &this, args, array_fill);
     }
@@ -1177,93 +1157,94 @@ fn array_fill(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> 
     Ok(this)
 }
 
-fn flatten_into(vm: &mut Vm, out: &mut Vec<Value>, items: Vec<Value>, depth: f64) {
+fn flatten_into(vm: &mut Vm, out: &mut Vec<Val>, items: Vec<Val>, depth: f64) {
     for v in items {
         if depth >= 1.0
-            && let Value::Object(o) = &v
+            && let Val::Object(o) = &v
             && matches!(vm.heap.get(*o).kind, ObjectKind::Array(_))
         {
-            let inner: Vec<Value> = match &vm.heap.get(*o).kind {
-                ObjectKind::Array(el) => el.iter().filter(|x| !matches!(x, Value::Empty)).cloned().collect(),
+            let inner: Vec<Val> = match &vm.heap.get(*o).kind {
+                ObjectKind::Array(el) => el.iter().filter(|x| !matches!(x, Val::Empty)).cloned().collect(),
                 _ => Vec::new(),
             };
             flatten_into(vm, out, inner, depth - 1.0);
-        } else if !matches!(v, Value::Empty) {
+        } else if !matches!(v, Val::Empty) {
             out.push(v);
         }
     }
 }
 
-fn array_flat(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_flat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let depth = match arg(args, 0) {
-        Value::Undefined => 1.0,
-        v => to_integer_or_infinity(vm.to_number(&v)?),
+        Val::Undefined => 1.0,
+        v => to_integer_or_infinity(vm.to_number_v(&v)?),
     };
-    let o = vm.to_object(&this)?;
-    let items = list_from_array_like(vm, &Value::Object(o))?;
+    let o = vm.to_object_v(&this)?;
+    let items = list_from_array_like(vm, &Val::Object(o))?;
     let mut out = Vec::new();
     flatten_into(vm, &mut out, items, depth);
-    Ok(vm.new_array(out))
+    Ok(vm.new_array_v(out))
 }
 
-fn array_flat_map(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn array_flat_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mapped = array_map(vm, this, args, None)?;
-    let items = vm.array_values(&mapped);
+    let items = vm.array_values_v(&mapped);
     let mut out = Vec::new();
     flatten_into(vm, &mut out, items, 1.0);
-    Ok(vm.new_array(out))
+    Ok(vm.new_array_v(out))
 }
 
-fn array_at(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
+fn array_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)? as f64;
-    let k = to_integer_or_infinity(vm.to_number(&arg(args, 0))?);
+    let k = to_integer_or_infinity(vm.to_number_v(&arg(args, 0))?);
     let i = if k < 0.0 { n + k } else { k };
     if i < 0.0 || i >= n {
-        return Ok(Value::Undefined);
+        return Ok(Val::Undefined);
     }
-    Ok(elem(vm, o, i as usize)?.unwrap_or(Value::Undefined))
+    Ok(elem(vm, o, i as usize)?.unwrap_or(Val::Undefined))
 }
 
-fn array_keys(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
+fn array_keys(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
-    let keys = (0..n).map(|i| Value::Number(i as f64)).collect();
-    let a = vm.new_array(keys);
+    vm.check_dense_len(n)?;
+    let keys = (0..n).map(|i| Val::Number(i as f64)).collect();
+    let a = vm.new_array_v(keys);
     let target = a.as_object().expect("array");
-    Ok(vm.new_iterator(IterState::Array { target, index: 0 }))
+    Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }))
 }
 
-fn array_values_iter(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    let target = vm.to_object(&this)?;
+fn array_values_iter(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let target = vm.to_object_v(&this)?;
     if !matches!(vm.heap.get(target).kind, ObjectKind::Array(_)) {
         let items = list_from_array_like(vm, &this)?;
-        let a = vm.new_array(items);
+        let a = vm.new_array_v(items);
         let target = a.as_object().expect("array");
-        return Ok(vm.new_iterator(IterState::Array { target, index: 0 }));
+        return Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }));
     }
-    Ok(vm.new_iterator(IterState::Array { target, index: 0 }))
+    Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }))
 }
 
-fn array_entries(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object(&this)?;
-    let items = list_from_array_like(vm, &Value::Object(o))?;
+fn array_entries(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let items = list_from_array_like(vm, &Val::Object(o))?;
     let mut pairs = Vec::with_capacity(items.len());
     for (i, v) in items.into_iter().enumerate() {
-        pairs.push(vm.new_array(vec![Value::Number(i as f64), v]));
+        pairs.push(vm.new_array_v(vec![Val::Number(i as f64), v]));
     }
-    let a = vm.new_array(pairs);
+    let a = vm.new_array_v(pairs);
     let target = a.as_object().expect("array");
-    Ok(vm.new_iterator(IterState::Array { target, index: 0 }))
+    Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }))
 }
 
-fn iterator_next(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    let next = vm.iter_next(&this)?;
+fn iterator_next(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let next = vm.iter_next_v(&this)?;
     let r = new_plain(vm);
     let done = next.is_none();
-    vm.define(r, Rc::from("value"), next.unwrap_or(Value::Undefined));
-    vm.define(r, Rc::from("done"), Value::Bool(done));
-    Ok(Value::Object(r))
+    vm.define_v(r, Rc::from("value"), next.unwrap_or(Val::Undefined));
+    vm.define_v(r, Rc::from("done"), Val::Bool(done));
+    Ok(Val::Object(r))
 }
 
 // ---------------------------------------------------------------------------
@@ -1313,17 +1294,18 @@ fn install_string(vm: &mut Vm, realm: crate::vm::Realm) {
     }
 }
 
-fn this_str(vm: &mut Vm, this: &Value) -> Result<Rc<str>, Value> {
+fn this_str(vm: &mut Vm, this: &Val) -> Result<Rc<str>, Val> {
     match this {
-        Value::String(s) => Ok(s.clone()),
-        Value::Undefined | Value::Null => Err(vm.type_error("String.prototype method called on null or undefined")),
-        Value::Object(o) => {
+        Val::String(s) => Ok(s.clone()),
+        Val::Rope(r) => Ok(r.flatten()),
+        Val::Undefined | Val::Null => Err(vm.type_error_v("String.prototype method called on null or undefined")),
+        Val::Object(o) => {
             if let ObjectKind::StringBox(s) = &vm.heap.get(*o).kind {
                 return Ok(s.clone());
             }
-            vm.to_string(this)
+            vm.to_string_v(this)
         }
-        _ => vm.to_string(this),
+        _ => vm.to_string_v(this),
     }
 }
 
@@ -1331,8 +1313,8 @@ fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-fn from_units(u: &[u16]) -> Value {
-    Value::String(Rc::from(String::from_utf16_lossy(u)))
+fn from_units(u: &[u16]) -> Val {
+    Val::String(Rc::from(String::from_utf16_lossy(u)))
 }
 
 fn find_units(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
@@ -1345,74 +1327,81 @@ fn find_units(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     (from..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
 }
 
-fn string_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn string_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let s = if args.is_empty() {
         Rc::from("")
     } else if nt.is_none()
-        && let Value::Symbol(id) = args[0]
+        && let Val::Symbol(id) = args[0]
     {
         Rc::from(vm.symbol_to_string(id))
     } else {
-        vm.to_string(&args[0])?
+        vm.to_string_v(&args[0])?
     };
     match nt {
-        None => Ok(Value::String(s)),
+        None => Ok(Val::String(s)),
         Some(_) => {
             let proto = proto_from(vm, nt, vm.realm.string_proto)?;
-            Ok(Value::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::StringBox(s)))))
+            Ok(Val::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::StringBox(s)))))
         }
     }
 }
 
-fn string_from_char_code(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_from_char_code(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if args.len() == 1 {
+        let code = to_uint32(vm.to_number_v(&args[0])?) as u16;
+        if code < 128 {
+            return Ok(Val::String(Rc::clone(&vm.ascii_chars[code as usize])));
+        }
+        return Ok(from_units(&[code]));
+    }
     let mut u = Vec::with_capacity(args.len());
     for a in args {
-        u.push(to_uint32(vm.to_number(a)?) as u16);
+        u.push(to_uint32(vm.to_number_v(a)?) as u16);
     }
     Ok(from_units(&u))
 }
 
-fn string_from_code_point(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_from_code_point(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut s = String::new();
     for a in args {
-        let n = vm.to_number(a)?;
+        let n = vm.to_number_v(a)?;
         match (n.fract() == 0.0 && (0.0..=1114111.0).contains(&n)).then(|| char::from_u32(n as u32)) {
             Some(Some(c)) => s.push(c),
             Some(None) => s.push('\u{FFFD}'),
-            None => return Err(vm.range_error(&format!("Invalid code point {}", number_to_string(n)))),
+            None => return Err(vm.range_error_v(&format!("Invalid code point {}", number_to_string(n)))),
         }
     }
-    Ok(Value::String(Rc::from(s)))
+    Ok(Val::String(Rc::from(s)))
 }
 
-fn pos_arg(vm: &mut Vm, args: &[Value], i: usize) -> Result<f64, Value> {
-    Ok(to_integer_or_infinity(vm.to_number(&arg(args, i))?))
+fn pos_arg(vm: &mut Vm, args: &[Val], i: usize) -> Result<f64, Val> {
+    Ok(to_integer_or_infinity(vm.to_number_v(&arg(args, i))?))
 }
 
-fn string_char_at(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_char_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let i = pos_arg(vm, args, 0)?;
     if i < 0.0 {
-        return Ok(Value::str(""));
+        return Ok(Val::str(""));
     }
-    Ok(utf16_at(&s, i as usize).map(|u| from_units(&[u])).unwrap_or(Value::str("")))
+    Ok(utf16_at(&s, i as usize).map(|u| from_units(&[u])).unwrap_or(Val::str("")))
 }
 
-fn string_char_code_at(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_char_code_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let i = pos_arg(vm, args, 0)?;
     if i < 0.0 {
-        return Ok(Value::Number(f64::NAN));
+        return Ok(Val::Number(f64::NAN));
     }
-    Ok(Value::Number(utf16_at(&s, i as usize).map(|u| u as f64).unwrap_or(f64::NAN)))
+    Ok(Val::Number(utf16_at(&s, i as usize).map(|u| u as f64).unwrap_or(f64::NAN)))
 }
 
-fn string_code_point_at(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_code_point_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let i = pos_arg(vm, args, 0)?;
     let u = units(&s);
     if i < 0.0 || i as usize >= u.len() {
-        return Ok(Value::Undefined);
+        return Ok(Val::Undefined);
     }
     let i = i as usize;
     let first = u[i];
@@ -1421,195 +1410,199 @@ fn string_code_point_at(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<Ob
         && (0xDC00..0xE000).contains(&second)
     {
         let cp = 0x10000 + ((first as u32 - 0xD800) << 10) + (second as u32 - 0xDC00);
-        return Ok(Value::Number(cp as f64));
+        return Ok(Val::Number(cp as f64));
     }
-    Ok(Value::Number(first as f64))
+    Ok(Val::Number(first as f64))
 }
 
-fn string_index_of(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = units(&this_str(vm, &this)?);
-    let needle = units(&vm.to_string(&arg(args, 0))?);
+    let needle = units(&vm.to_string_v(&arg(args, 0))?);
     let from = pos_arg(vm, args, 1)?.clamp(0.0, s.len() as f64) as usize;
-    Ok(Value::Number(find_units(&s, &needle, from).map(|i| i as f64).unwrap_or(-1.0)))
+    Ok(Val::Number(find_units(&s, &needle, from).map(|i| i as f64).unwrap_or(-1.0)))
 }
 
-fn string_last_index_of(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_last_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = units(&this_str(vm, &this)?);
-    let needle = units(&vm.to_string(&arg(args, 0))?);
-    let n = vm.to_number(&arg(args, 1))?;
+    let needle = units(&vm.to_string_v(&arg(args, 0))?);
+    let n = vm.to_number_v(&arg(args, 1))?;
     let from = if n.is_nan() { f64::INFINITY } else { to_integer_or_infinity(n) };
     if needle.len() > s.len() {
-        return Ok(Value::Number(-1.0));
+        return Ok(Val::Number(-1.0));
     }
     let max = from.clamp(0.0, (s.len() - needle.len()) as f64) as usize;
     let found = (0..=max).rev().find(|&i| s[i..i + needle.len()] == needle[..]);
-    Ok(Value::Number(found.map(|i| i as f64).unwrap_or(-1.0)))
+    Ok(Val::Number(found.map(|i| i as f64).unwrap_or(-1.0)))
 }
 
-fn string_includes(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_includes(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let r = string_index_of(vm, this, args, None)?;
-    Ok(Value::Bool(!matches!(r, Value::Number(n) if n < 0.0)))
+    Ok(Val::Bool(!matches!(r, Val::Number(n) if n < 0.0)))
 }
 
-fn string_starts_with(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_starts_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = units(&this_str(vm, &this)?);
-    let needle = units(&vm.to_string(&arg(args, 0))?);
+    let needle = units(&vm.to_string_v(&arg(args, 0))?);
     let from = pos_arg(vm, args, 1)?.clamp(0.0, s.len() as f64) as usize;
-    Ok(Value::Bool(s[from..].starts_with(&needle)))
+    Ok(Val::Bool(s[from..].starts_with(&needle)))
 }
 
-fn string_ends_with(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_ends_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = units(&this_str(vm, &this)?);
-    let needle = units(&vm.to_string(&arg(args, 0))?);
+    let needle = units(&vm.to_string_v(&arg(args, 0))?);
     let end = match arg(args, 1) {
-        Value::Undefined => s.len(),
-        v => to_integer_or_infinity(vm.to_number(&v)?).clamp(0.0, s.len() as f64) as usize,
+        Val::Undefined => s.len(),
+        v => to_integer_or_infinity(vm.to_number_v(&v)?).clamp(0.0, s.len() as f64) as usize,
     };
-    Ok(Value::Bool(s[..end].ends_with(&needle)))
+    Ok(Val::Bool(s[..end].ends_with(&needle)))
 }
 
-fn string_slice(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let n = utf16_len(&s);
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
     let end = rel_index(vm, &arg(args, 1), n, n)?;
-    Ok(Value::String(Rc::from(utf16_slice(&s, start, end.max(start)))))
+    Ok(Val::String(Rc::from(utf16_slice(&s, start, end.max(start)))))
 }
 
-fn string_substring(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_substring(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let n = utf16_len(&s) as f64;
     let a = pos_arg(vm, args, 0)?.clamp(0.0, n) as usize;
     let b = match arg(args, 1) {
-        Value::Undefined => n as usize,
-        v => to_integer_or_infinity(vm.to_number(&v)?).clamp(0.0, n) as usize,
+        Val::Undefined => n as usize,
+        v => to_integer_or_infinity(vm.to_number_v(&v)?).clamp(0.0, n) as usize,
     };
-    Ok(Value::String(Rc::from(utf16_slice(&s, a.min(b), a.max(b)))))
+    Ok(Val::String(Rc::from(utf16_slice(&s, a.min(b), a.max(b)))))
 }
 
-fn string_substr(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_substr(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let n = utf16_len(&s);
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
     let len = match arg(args, 1) {
-        Value::Undefined => n - start,
-        v => to_integer_or_infinity(vm.to_number(&v)?).clamp(0.0, (n - start) as f64) as usize,
+        Val::Undefined => n - start,
+        v => to_integer_or_infinity(vm.to_number_v(&v)?).clamp(0.0, (n - start) as f64) as usize,
     };
-    Ok(Value::String(Rc::from(utf16_slice(&s, start, start + len))))
+    Ok(Val::String(Rc::from(utf16_slice(&s, start, start + len))))
 }
 
-fn string_to_upper(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::String(Rc::from(this_str(vm, &this)?.to_uppercase())))
+fn string_to_upper(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::String(Rc::from(this_str(vm, &this)?.to_uppercase())))
 }
 
-fn string_to_lower(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::String(Rc::from(this_str(vm, &this)?.to_lowercase())))
+fn string_to_lower(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::String(Rc::from(this_str(vm, &this)?.to_lowercase())))
 }
 
-fn string_trim(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::str(this_str(vm, &this)?.trim_matches(is_js_whitespace)))
+fn string_trim(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::str(this_str(vm, &this)?.trim_matches(is_js_whitespace)))
 }
 
-fn string_trim_start(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::str(this_str(vm, &this)?.trim_start_matches(is_js_whitespace)))
+fn string_trim_start(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::str(this_str(vm, &this)?.trim_start_matches(is_js_whitespace)))
 }
 
-fn string_trim_end(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::str(this_str(vm, &this)?.trim_end_matches(is_js_whitespace)))
+fn string_trim_end(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::str(this_str(vm, &this)?.trim_end_matches(is_js_whitespace)))
 }
 
-fn string_split(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_split(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let limit = match arg(args, 1) {
-        Value::Undefined => u32::MAX as usize,
-        v => to_uint32(vm.to_number(&v)?) as usize,
+        Val::Undefined => u32::MAX as usize,
+        v => to_uint32(vm.to_number_v(&v)?) as usize,
     };
     let sep = arg(args, 0);
     let mut out = Vec::new();
     if limit == 0 {
-        return Ok(vm.new_array(out));
+        return Ok(vm.new_array_v(out));
     }
     if sep.is_undefined() {
-        return Ok(vm.new_array(vec![Value::String(s)]));
+        return Ok(vm.new_array_v(vec![Val::String(s)]));
     }
-    if let Value::Object(ro) = sep
+    if let Val::Object(ro) = sep
         && let ObjectKind::RegExp(re) = &vm.heap.get(ro).kind
     {
         let re = Rc::clone(re);
         return string_split_regexp(vm, &s, &re, limit);
     }
-    let sep = units(&vm.to_string(&sep)?);
+    let sep = units(&vm.to_string_v(&sep)?);
     let u = units(&s);
     if sep.is_empty() {
         out.extend(u.iter().take(limit).map(|c| from_units(&[*c])));
-        return Ok(vm.new_array(out));
+        return Ok(vm.new_array_v(out));
     }
     let mut start = 0;
     while let Some(i) = find_units(&u, &sep, start) {
         out.push(from_units(&u[start..i]));
         if out.len() >= limit {
-            return Ok(vm.new_array(out));
+            return Ok(vm.new_array_v(out));
         }
         start = i + sep.len();
     }
     out.push(from_units(&u[start..]));
-    Ok(vm.new_array(out))
+    Ok(vm.new_array_v(out))
 }
 
-fn string_repeat(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_repeat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let n = pos_arg(vm, args, 0)?;
     if n < 0.0 || n.is_infinite() || n * s.len() as f64 > (1u64 << 29) as f64 {
-        return Err(vm.range_error(&format!("Invalid count value: {}", number_to_string(n))));
+        return Err(vm.range_error_v(&format!("Invalid count value: {}", number_to_string(n))));
     }
-    Ok(Value::String(Rc::from(s.repeat(n as usize))))
+    Ok(Val::String(Rc::from(s.repeat(n as usize))))
 }
 
-fn pad(vm: &mut Vm, this: Value, args: &[Value], at_start: bool) -> R {
+fn pad(vm: &mut Vm, this: Val, args: &[Val], at_start: bool) -> R {
     let s = this_str(vm, &this)?;
-    let target = to_integer_or_infinity(vm.to_number(&arg(args, 0))?);
+    let target = to_integer_or_infinity(vm.to_number_v(&arg(args, 0))?);
     let len = utf16_len(&s);
     let filler = match arg(args, 1) {
-        Value::Undefined => units(" "),
-        v => units(&vm.to_string(&v)?),
+        Val::Undefined => units(" "),
+        v => units(&vm.to_string_v(&v)?),
     };
     if target <= len as f64 || filler.is_empty() {
-        return Ok(Value::String(s));
+        return Ok(Val::String(s));
     }
     if target > (1u64 << 29) as f64 {
-        return Err(vm.range_error("Invalid string length"));
+        return Err(vm.range_error_v("Invalid string length"));
     }
     let need = target as usize - len;
     let fill: Vec<u16> = filler.iter().cycle().take(need).copied().collect();
     let fill = String::from_utf16_lossy(&fill);
-    Ok(Value::String(Rc::from(if at_start { format!("{fill}{s}") } else { format!("{s}{fill}") })))
+    Ok(Val::String(Rc::from(if at_start { format!("{fill}{s}") } else { format!("{s}{fill}") })))
 }
 
-fn string_pad_start(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_pad_start(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     pad(vm, this, args, true)
 }
 
-fn string_pad_end(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_pad_end(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     pad(vm, this, args, false)
 }
 
-fn string_concat(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let mut s = this_str(vm, &this)?.to_string();
-    for a in args {
-        s.push_str(&vm.to_string(a)?);
+fn string_concat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if matches!(this, Val::Undefined | Val::Null) {
+        return Err(vm.type_error_v("String.prototype.concat called on null or undefined"));
     }
-    Ok(Value::String(Rc::from(s)))
+    let mut acc = vm.to_str_val(&this)?;
+    for a in args {
+        let next = vm.to_str_val(a)?;
+        acc = concat_str_vals(acc, next).ok_or_else(|| vm.range_error_v("Invalid string length"))?;
+    }
+    Ok(acc)
 }
 
-fn string_at(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let n = utf16_len(&s) as f64;
     let k = pos_arg(vm, args, 0)?;
     let i = if k < 0.0 { n + k } else { k };
     if i < 0.0 || i >= n {
-        return Ok(Value::Undefined);
+        return Ok(Val::Undefined);
     }
-    Ok(utf16_at(&s, i as usize).map(|u| from_units(&[u])).unwrap_or(Value::Undefined))
+    Ok(utf16_at(&s, i as usize).map(|u| from_units(&[u])).unwrap_or(Val::Undefined))
 }
 
 /// Expands `$&`, `$$`, `` $` `` and `$'` in a replacement string.
@@ -1644,22 +1637,22 @@ fn expand_replacement(template: &str, matched: &str, before: &str, after: &str) 
     out
 }
 
-fn replace(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> R {
+fn replace(vm: &mut Vm, this: Val, args: &[Val], all: bool) -> R {
     let s = this_str(vm, &this)?;
     let search = arg(args, 0);
     let replacement = arg(args, 1);
-    if let Value::Object(ro) = search
+    if let Val::Object(ro) = search
         && let ObjectKind::RegExp(re) = &vm.heap.get(ro).kind
     {
         let re = Rc::clone(re);
         if all && !re.flags.global {
-            return Err(vm.type_error("String.prototype.replaceAll called with a non-global RegExp argument"));
+            return Err(vm.type_error_v("String.prototype.replaceAll called with a non-global RegExp argument"));
         }
         return string_replace_regexp(vm, &s, ro, &re, &replacement);
     }
-    let pattern = vm.to_string(&search)?;
-    let func = vm.is_callable(&replacement);
-    let template = if func { Rc::from("") } else { vm.to_string(&replacement)? };
+    let pattern = vm.to_string_v(&search)?;
+    let func = vm.is_callable_v(&replacement);
+    let template = if func { Rc::from("") } else { vm.to_string_v(&replacement)? };
     let mut out = String::new();
     let mut start = 0;
     // UTF-16 offset of `counted` bytes, advanced incrementally (not re-measured per match).
@@ -1677,8 +1670,8 @@ fn replace(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> R {
             pos16 += utf16_len(&s[counted..i]);
             counted = i;
             let pos = pos16 as f64;
-            let r = vm.call(&replacement, Value::Undefined, &[Value::String(pattern.clone()), Value::Number(pos), Value::String(s.clone())])?;
-            out.push_str(&vm.to_string(&r)?);
+            let r = vm.call_v(&replacement, Val::Undefined, &[Val::String(pattern.clone()), Val::Number(pos), Val::String(s.clone())])?;
+            out.push_str(&vm.to_string_v(&r)?);
         } else {
             out.push_str(&expand_replacement(&template, &pattern, &s[..i], &s[end..]));
         }
@@ -1704,14 +1697,14 @@ fn replace(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> R {
     if start <= s.len() {
         out.push_str(&s[start..]);
     }
-    Ok(Value::String(Rc::from(out)))
+    Ok(Val::String(Rc::from(out)))
 }
 
-fn string_replace(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_replace(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     replace(vm, this, args, false)
 }
 
-fn string_replace_all(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_replace_all(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     replace(vm, this, args, true)
 }
 
@@ -1801,15 +1794,15 @@ fn string_replace_regexp(
     s: &Rc<str>,
     ro: ObjRef,
     re: &crate::regexp::CompiledRegExp,
-    replacement: &Value,
+    replacement: &Val,
 ) -> R {
-    let func = vm.is_callable(replacement);
-    let template = if func { Rc::from("") } else { vm.to_string(replacement)? };
+    let func = vm.is_callable_v(replacement);
+    let template = if func { Rc::from("") } else { vm.to_string_v(replacement)? };
     let u = units_cached(vm, s);
     let global = re.flags.global;
     let mut matches = Vec::new();
     if global {
-        vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+        vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
         let mut pos = 0usize;
         while pos <= u.len() {
             let Some(m) = rx(vm, re, s, pos)? else { break };
@@ -1817,7 +1810,7 @@ fn string_replace_regexp(
             matches.push(m);
             pos = next_pos;
         }
-        vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+        vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
     } else if let Some(m) = regexp_exec_raw(vm, ro, re, s)? {
         matches.push(m);
     }
@@ -1833,16 +1826,16 @@ fn string_replace_regexp(
                 for cap in &m.captures {
                     cb_args.push(match cap {
                         Some((a, b)) => from_units(&u[*a..*b]),
-                        None => Value::Undefined,
+                        None => Val::Undefined,
                     });
                 }
-                cb_args.push(Value::Number(m.start as f64));
-                cb_args.push(Value::String(Rc::clone(s)));
+                cb_args.push(Val::Number(m.start as f64));
+                cb_args.push(Val::String(Rc::clone(s)));
                 if !re.named_groups.is_empty() {
                     cb_args.push(build_groups_obj(vm, &u, m, &re.named_groups));
                 }
-                let r = vm.call(replacement, Value::Undefined, &cb_args)?;
-                out.push_str(&vm.to_string(&r)?);
+                let r = vm.call_v(replacement, Val::Undefined, &cb_args)?;
+                out.push_str(&vm.to_string_v(&r)?);
             } else {
                 out.push_str(&expand_regexp_replacement(&template, &u, m, &re.named_groups));
             }
@@ -1852,16 +1845,16 @@ fn string_replace_regexp(
     if cursor <= u.len() {
         out.push_str(&String::from_utf16_lossy(&u[cursor..]));
     }
-    Ok(Value::String(Rc::from(out)))
+    Ok(Val::String(Rc::from(out)))
 }
 
 fn string_split_regexp(vm: &mut Vm, s: &Rc<str>, re: &crate::regexp::CompiledRegExp, limit: usize) -> R {
     let u = units_cached(vm, s);
     if u.is_empty() {
         if rx(vm, re, s, 0)?.is_some() {
-            return Ok(vm.new_array(Vec::new()));
+            return Ok(vm.new_array_v(Vec::new()));
         }
-        return Ok(vm.new_array(vec![Value::String(Rc::clone(s))]));
+        return Ok(vm.new_array_v(vec![Val::String(Rc::clone(s))]));
     }
     let mut out = Vec::new();
     let mut p = 0usize;
@@ -1874,43 +1867,43 @@ fn string_split_regexp(vm: &mut Vm, s: &Rc<str>, re: &crate::regexp::CompiledReg
         }
         out.push(from_units(&u[p..m.start]));
         if out.len() >= limit {
-            return Ok(vm.new_array(out));
+            return Ok(vm.new_array_v(out));
         }
         for cap in &m.captures {
             out.push(match cap {
                 Some((a, b)) => from_units(&u[*a..*b]),
-                None => Value::Undefined,
+                None => Val::Undefined,
             });
             if out.len() >= limit {
-                return Ok(vm.new_array(out));
+                return Ok(vm.new_array_v(out));
             }
         }
         p = m.end;
         q = if m.end == m.start { re.advance_index(s, m.end) } else { m.end };
     }
     out.push(from_units(&u[p..]));
-    Ok(vm.new_array(out))
+    Ok(vm.new_array_v(out))
 }
 
-fn to_regexp_obj(vm: &mut Vm, v: &Value, default_flags: &str) -> Result<(ObjRef, Rc<crate::regexp::CompiledRegExp>), Value> {
-    if let Value::Object(o) = v
+fn to_regexp_obj(vm: &mut Vm, v: &Val, default_flags: &str) -> Result<(ObjRef, Rc<crate::regexp::CompiledRegExp>), Val> {
+    if let Val::Object(o) = v
         && let ObjectKind::RegExp(re) = &vm.heap.get(*o).kind
     {
         return Ok((*o, Rc::clone(re)));
     }
-    let pat = if v.is_undefined() { Rc::from("") } else { vm.to_string(v)? };
-    let o = vm.new_regexp(&pat, default_flags, None)?;
+    let pat = if v.is_undefined() { Rc::from("") } else { vm.to_string_v(v)? };
+    let o = vm.new_regexp_v(&pat, default_flags, None)?;
     let ObjectKind::RegExp(re) = &vm.heap.get(o).kind else { unreachable!() };
     Ok((o, Rc::clone(re)))
 }
 
-fn string_match(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_match(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let (ro, re) = to_regexp_obj(vm, &arg(args, 0), "")?;
     if !re.flags.global {
         return regexp_exec_on(vm, ro, &re, &s);
     }
-    vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+    vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
     let u = units_cached(vm, &s);
     let mut out = Vec::new();
     let mut pos = 0usize;
@@ -1919,22 +1912,22 @@ fn string_match(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -
         out.push(from_units(&u[m.start..m.end]));
         pos = if m.end == m.start { re.advance_index(&s, m.end) } else { m.end };
     }
-    vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+    vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
     if out.is_empty() {
-        Ok(Value::Null)
+        Ok(Val::Null)
     } else {
-        Ok(vm.new_array(out))
+        Ok(vm.new_array_v(out))
     }
 }
 
-fn string_match_all(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_match_all(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let a0 = arg(args, 0);
-    let (_, re) = if let Value::Object(o) = a0
+    let (_, re) = if let Val::Object(o) = a0
         && let ObjectKind::RegExp(re) = &vm.heap.get(o).kind
     {
         if !re.flags.global {
-            return Err(vm.type_error("String.prototype.matchAll called with a non-global RegExp argument"));
+            return Err(vm.type_error_v("String.prototype.matchAll called with a non-global RegExp argument"));
         }
         (o, Rc::clone(re))
     } else {
@@ -1949,19 +1942,19 @@ fn string_match_all(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef
         results.push(build_match_array(vm, &s, &u, &m, &re.named_groups));
         pos = next_pos;
     }
-    let Value::Object(arr) = vm.new_array(results) else { unreachable!() };
+    let Val::Object(arr) = vm.new_array_v(results) else { unreachable!() };
     let it = vm.heap.alloc(Object::new(
         Some(vm.realm.iterator_proto),
         ObjectKind::Iterator(IterState::Array { target: arr, index: 0 }),
     ));
-    Ok(Value::Object(it))
+    Ok(Val::Object(it))
 }
 
-fn string_search(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_search(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let (_, re) = to_regexp_obj(vm, &arg(args, 0), "")?;
     let idx = rx(vm, &re, &s, 0)?.map(|m| m.start as f64).unwrap_or(-1.0);
-    Ok(Value::Number(idx))
+    Ok(Val::Number(idx))
 }
 
 // ---------------------------------------------------------------------------
@@ -1994,43 +1987,43 @@ fn install_regexp(vm: &mut Vm, realm: crate::vm::Realm) {
     define_getter(vm, p, "unicodeSets", regexp_get_unicode_sets);
 }
 
-fn regexp_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn regexp_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let pat_arg = arg(args, 0);
     let flags_arg = arg(args, 1);
     if nt.is_none()
         && flags_arg.is_undefined()
-        && let Value::Object(o) = pat_arg
+        && let Val::Object(o) = pat_arg
         && matches!(vm.heap.get(o).kind, ObjectKind::RegExp(_))
     {
-        return Ok(Value::Object(o));
+        return Ok(Val::Object(o));
     }
-    let (pattern, flags) = if let Value::Object(o) = pat_arg
+    let (pattern, flags) = if let Val::Object(o) = pat_arg
         && let ObjectKind::RegExp(re) = &vm.heap.get(o).kind
     {
         let src = re.source.to_string();
         let fl = if flags_arg.is_undefined() {
             re.flags.to_canonical_string()
         } else {
-            vm.to_string(&flags_arg)?.to_string()
+            vm.to_string_v(&flags_arg)?.to_string()
         };
         (src, fl)
     } else {
-        let src = if pat_arg.is_undefined() { String::new() } else { vm.to_string(&pat_arg)?.to_string() };
-        let fl = if flags_arg.is_undefined() { String::new() } else { vm.to_string(&flags_arg)?.to_string() };
+        let src = if pat_arg.is_undefined() { String::new() } else { vm.to_string_v(&pat_arg)?.to_string() };
+        let fl = if flags_arg.is_undefined() { String::new() } else { vm.to_string_v(&flags_arg)?.to_string() };
         (src, fl)
     };
     let proto = proto_from(vm, nt, vm.realm.regexp_proto)?;
-    let obj = vm.new_regexp(&pattern, &flags, Some(proto))?;
-    Ok(Value::Object(obj))
+    let obj = vm.new_regexp_v(&pattern, &flags, Some(proto))?;
+    Ok(Val::Object(obj))
 }
 
-fn this_regexp(vm: &mut Vm, this: &Value) -> Result<(ObjRef, Rc<crate::regexp::CompiledRegExp>), Value> {
-    if let Value::Object(o) = this
+fn this_regexp(vm: &mut Vm, this: &Val) -> Result<(ObjRef, Rc<crate::regexp::CompiledRegExp>), Val> {
+    if let Val::Object(o) = this
         && let ObjectKind::RegExp(re) = &vm.heap.get(*o).kind
     {
         return Ok((*o, Rc::clone(re)));
     }
-    Err(vm.type_error("Method RegExp.prototype called on incompatible receiver"))
+    Err(vm.type_error_v("Method RegExp.prototype called on incompatible receiver"))
 }
 
 fn regexp_exec_raw(
@@ -2038,46 +2031,46 @@ fn regexp_exec_raw(
     ro: ObjRef,
     re: &crate::regexp::CompiledRegExp,
     s: &Rc<str>,
-) -> Result<Option<crate::regexp::MatchResult>, Value> {
+) -> Result<Option<crate::regexp::MatchResult>, Val> {
     let stateful = re.flags.global || re.flags.sticky;
     let last_index = if stateful {
-        let li_val = vm.get(&Value::Object(ro), "lastIndex")?;
-        let n = to_integer_or_infinity(vm.to_number(&li_val)?);
+        let li_val = vm.get_v(&Val::Object(ro), "lastIndex")?;
+        let n = to_integer_or_infinity(vm.to_number_v(&li_val)?);
         if n < 0.0 { 0usize } else { n.min(u32::MAX as f64) as usize }
     } else {
         0
     };
     let len16 = utf16_len(s);
     if stateful && last_index > len16 {
-        vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+        vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
         return Ok(None);
     }
     match rx(vm, re, s, last_index)? {
         Some(m) => {
             if stateful {
-                vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(m.end as f64), false)?;
+                vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(m.end as f64), false)?;
             }
             Ok(Some(m))
         }
         None => {
             if stateful {
-                vm.set(&Value::Object(ro), Rc::from("lastIndex"), Value::Number(0.0), false)?;
+                vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
             }
             Ok(None)
         }
     }
 }
 
-fn build_groups_obj(vm: &mut Vm, u: &[u16], m: &crate::regexp::MatchResult, named: &[(Rc<str>, usize)]) -> Value {
+fn build_groups_obj(vm: &mut Vm, u: &[u16], m: &crate::regexp::MatchResult, named: &[(Rc<str>, usize)]) -> Val {
     let g = vm.heap.alloc(Object::new(None, ObjectKind::Ordinary));
     for (name, idx) in named {
         let val = match m.captures.get(*idx).copied().flatten() {
             Some((a, b)) => from_units(&u[a..b]),
-            None => Value::Undefined,
+            None => Val::Undefined,
         };
-        vm.define(g, Rc::clone(name), val);
+        vm.define_v(g, Rc::clone(name), val);
     }
-    Value::Object(g)
+    Val::Object(g)
 }
 
 fn build_match_array(
@@ -2086,94 +2079,94 @@ fn build_match_array(
     u: &[u16],
     m: &crate::regexp::MatchResult,
     named: &[(Rc<str>, usize)],
-) -> Value {
+) -> Val {
     let mut items = Vec::with_capacity(1 + m.captures.len());
     items.push(from_units(&u[m.start..m.end]));
     for cap in &m.captures {
         items.push(match cap {
             Some((a, b)) => from_units(&u[*a..*b]),
-            None => Value::Undefined,
+            None => Val::Undefined,
         });
     }
-    let arr = vm.new_array(items);
-    if let Value::Object(ao) = arr {
-        vm.define(ao, Rc::from("index"), Value::Number(m.start as f64));
-        vm.define(ao, Rc::from("input"), Value::String(Rc::clone(s)));
+    let arr = vm.new_array_v(items);
+    if let Val::Object(ao) = arr {
+        vm.define_v(ao, Rc::from("index"), Val::Number(m.start as f64));
+        vm.define_v(ao, Rc::from("input"), Val::String(Rc::clone(s)));
         let groups = if named.is_empty() {
-            Value::Undefined
+            Val::Undefined
         } else {
             build_groups_obj(vm, u, m, named)
         };
-        vm.define(ao, Rc::from("groups"), groups);
+        vm.define_v(ao, Rc::from("groups"), groups);
     }
     arr
 }
 
 fn regexp_exec_on(vm: &mut Vm, ro: ObjRef, re: &crate::regexp::CompiledRegExp, s: &Rc<str>) -> R {
     let Some(m) = regexp_exec_raw(vm, ro, re, s)? else {
-        return Ok(Value::Null);
+        return Ok(Val::Null);
     };
     let u = units_cached(vm, s);
     Ok(build_match_array(vm, s, &u, &m, &re.named_groups))
 }
 
-fn regexp_exec(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn regexp_exec(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (ro, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string(&arg(args, 0))?;
+    let s = vm.to_string_v(&arg(args, 0))?;
     regexp_exec_on(vm, ro, &re, &s)
 }
 
-fn regexp_test(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn regexp_test(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (ro, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string(&arg(args, 0))?;
-    Ok(Value::Bool(regexp_exec_raw(vm, ro, &re, &s)?.is_some()))
+    let s = vm.to_string_v(&arg(args, 0))?;
+    Ok(Val::Bool(regexp_exec_raw(vm, ro, &re, &s)?.is_some()))
 }
 
-fn regexp_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    let src = vm.get(&this, "source")?;
-    let fl = vm.get(&this, "flags")?;
-    let s = vm.to_string(&src)?;
-    let f = vm.to_string(&fl)?;
-    Ok(Value::String(Rc::from(format!("/{s}/{f}"))))
+fn regexp_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let src = vm.get_v(&this, "source")?;
+    let fl = vm.get_v(&this, "flags")?;
+    let s = vm.to_string_v(&src)?;
+    let f = vm.to_string_v(&fl)?;
+    Ok(Val::String(Rc::from(format!("/{s}/{f}"))))
 }
 
-fn regexp_get_source(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    if let Value::Object(o) = this
+fn regexp_get_source(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    if let Val::Object(o) = this
         && let ObjectKind::RegExp(re) = &vm.heap.get(o).kind
     {
-        return Ok(Value::String(Rc::clone(&re.source)));
+        return Ok(Val::String(Rc::clone(&re.source)));
     }
-    Ok(Value::str("(?:)"))
+    Ok(Val::str("(?:)"))
 }
 
-fn regexp_get_flags(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn regexp_get_flags(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let (_, re) = this_regexp(vm, &this)?;
-    Ok(Value::String(Rc::from(re.flags.to_canonical_string())))
+    Ok(Val::String(Rc::from(re.flags.to_canonical_string())))
 }
 
-fn regexp_get_global(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.global))
+fn regexp_get_global(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(this_regexp(vm, &this)?.1.flags.global))
 }
-fn regexp_get_ignore_case(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.ignore_case))
+fn regexp_get_ignore_case(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(this_regexp(vm, &this)?.1.flags.ignore_case))
 }
-fn regexp_get_multiline(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.multiline))
+fn regexp_get_multiline(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(this_regexp(vm, &this)?.1.flags.multiline))
 }
-fn regexp_get_dot_all(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.dot_all))
+fn regexp_get_dot_all(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(this_regexp(vm, &this)?.1.flags.dot_all))
 }
-fn regexp_get_unicode(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.unicode))
+fn regexp_get_unicode(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(this_regexp(vm, &this)?.1.flags.unicode))
 }
-fn regexp_get_sticky(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.sticky))
+fn regexp_get_sticky(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(this_regexp(vm, &this)?.1.flags.sticky))
 }
-fn regexp_get_has_indices(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.has_indices))
+fn regexp_get_has_indices(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(this_regexp(vm, &this)?.1.flags.has_indices))
 }
-fn regexp_get_unicode_sets(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(this_regexp(vm, &this)?.1.flags.unicode_sets))
+fn regexp_get_unicode_sets(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(this_regexp(vm, &this)?.1.flags.unicode_sets))
 }
 
 // ---------------------------------------------------------------------------
@@ -2196,62 +2189,62 @@ fn install_promise(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, g, "queueMicrotask", 1, global_queue_microtask);
 }
 
-fn global_queue_microtask(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn global_queue_microtask(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let f = arg(args, 0);
-    if !vm.is_callable(&f) {
-        return Err(vm.type_error("queueMicrotask argument is not a function"));
+    if !vm.is_callable_v(&f) {
+        return Err(vm.type_error_v("queueMicrotask argument is not a function"));
     }
-    vm.jobs.push_back(crate::vm::Job::Callback { func: f, this: Value::Undefined, args: Vec::new() });
-    Ok(Value::Undefined)
+    vm.jobs.push_back(crate::vm::Job::Callback { func: f, this: Val::Undefined, args: Vec::new() });
+    Ok(Val::Undefined)
 }
 
-fn promise_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn promise_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     if nt.is_none() {
-        return Err(vm.type_error("Promise constructor cannot be invoked without 'new'"));
+        return Err(vm.type_error_v("Promise constructor cannot be invoked without 'new'"));
     }
     let executor = arg(args, 0);
-    if !vm.is_callable(&executor) {
-        return Err(vm.type_error("Promise resolver is not a function"));
+    if !vm.is_callable_v(&executor) {
+        return Err(vm.type_error_v("Promise resolver is not a function"));
     }
     let proto = proto_from(vm, nt, vm.realm.promise_proto)?;
     let p = vm.new_promise(Some(proto));
     let (res, rej) = vm.make_promise_resolvers(p);
-    if let Err(e) = vm.call(&executor, Value::Undefined, &[res, rej]) {
-        vm.reject_promise(p, e);
+    if let Err(e) = vm.call_v(&executor, Val::Undefined, &[res, rej]) {
+        vm.reject_promise_v(p, e);
     }
-    Ok(Value::Object(p))
+    Ok(Val::Object(p))
 }
 
-fn this_promise(vm: &mut Vm, this: &Value) -> Result<ObjRef, Value> {
-    if let Value::Object(o) = this
+fn this_promise(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
+    if let Val::Object(o) = this
         && matches!(vm.heap.get(*o).kind, ObjectKind::Promise(_))
     {
         return Ok(*o);
     }
-    Err(vm.type_error("Method Promise.prototype called on incompatible receiver"))
+    Err(vm.type_error_v("Method Promise.prototype called on incompatible receiver"))
 }
 
-fn promise_proto_then(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn promise_proto_then(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let p = this_promise(vm, &this)?;
     let f1 = arg(args, 0);
     let f2 = arg(args, 1);
-    let on_ful = vm.is_callable(&f1).then_some(f1);
-    let on_rej = vm.is_callable(&f2).then_some(f2);
+    let on_ful = vm.is_callable_v(&f1).then_some(f1);
+    let on_rej = vm.is_callable_v(&f2).then_some(f2);
     let next = vm.promise_then(p, on_ful, on_rej);
-    Ok(Value::Object(next))
+    Ok(Val::Object(next))
 }
 
-fn promise_proto_catch(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let then = vm.get(&this, "then")?;
-    vm.call(&then, this, &[Value::Undefined, arg(args, 0)])
+fn promise_proto_catch(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let then = vm.get_v(&this, "then")?;
+    vm.call_v(&then, this, &[Val::Undefined, arg(args, 0)])
 }
 
-fn promise_proto_finally(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn promise_proto_finally(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let p = this_promise(vm, &this)?;
     let cb = arg(args, 0);
-    if !vm.is_callable(&cb) {
+    if !vm.is_callable_v(&cb) {
         let next = vm.promise_then(p, None, None);
-        return Ok(Value::Object(next));
+        return Ok(Val::Object(next));
     }
     let f_ful = vm.heap.alloc(Object::new(
         Some(vm.realm.function_proto),
@@ -2261,46 +2254,46 @@ fn promise_proto_finally(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<O
         Some(vm.realm.function_proto),
         ObjectKind::PromiseHelper(PromiseHelperKind::Finally { on_finally: cb, is_reject: true }),
     ));
-    let next = vm.promise_then(p, Some(Value::Object(f_ful)), Some(Value::Object(f_rej)));
-    Ok(Value::Object(next))
+    let next = vm.promise_then(p, Some(Val::Object(f_ful)), Some(Val::Object(f_rej)));
+    Ok(Val::Object(next))
 }
 
-fn promise_static_resolve(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn promise_static_resolve(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let p = vm.promise_resolve_value(arg(args, 0))?;
-    Ok(Value::Object(p))
+    Ok(Val::Object(p))
 }
 
-fn promise_static_reject(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn promise_static_reject(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let p = vm.new_promise(None);
-    vm.reject_promise(p, arg(args, 0));
-    Ok(Value::Object(p))
+    vm.reject_promise_v(p, arg(args, 0));
+    Ok(Val::Object(p))
 }
 
-fn promise_static_with_resolvers(vm: &mut Vm, _this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn promise_static_with_resolvers(vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let p = vm.new_promise(None);
     let (resolve, reject) = vm.make_promise_resolvers(p);
     let obj = new_plain(vm);
-    vm.define(obj, Rc::from("promise"), Value::Object(p));
-    vm.define(obj, Rc::from("resolve"), resolve);
-    vm.define(obj, Rc::from("reject"), reject);
-    Ok(Value::Object(obj))
+    vm.define_v(obj, Rc::from("promise"), Val::Object(p));
+    vm.define_v(obj, Rc::from("resolve"), resolve);
+    vm.define_v(obj, Rc::from("reject"), reject);
+    Ok(Val::Object(obj))
 }
 
-fn promise_static_all(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn promise_static_all(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec(&arg(args, 0)) {
+    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
         Ok(v) => v,
         Err(e) => {
-            vm.reject_promise(out_p, e);
-            return Ok(Value::Object(out_p));
+            vm.reject_promise_v(out_p, e);
+            return Ok(Val::Object(out_p));
         }
     };
     if items.is_empty() {
-        let arr = vm.new_array(Vec::new());
-        vm.resolve_promise(out_p, arr)?;
-        return Ok(Value::Object(out_p));
+        let arr = vm.new_array_v(Vec::new());
+        vm.resolve_promise_v(out_p, arr)?;
+        return Ok(Val::Object(out_p));
     }
-    let Value::Object(results) = vm.new_array(vec![Value::Undefined; items.len()]) else { unreachable!() };
+    let Val::Object(results) = vm.new_array_v(vec![Val::Undefined; items.len()]) else { unreachable!() };
     let remaining = Rc::new(Cell::new(items.len()));
     let settled = Rc::new(Cell::new(false));
     let rej_fn = vm.heap.alloc(Object::new(
@@ -2322,31 +2315,31 @@ fn promise_static_all(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<Obj
         vm.attach_promise_reaction(
             p,
             PromiseReaction {
-                on_fulfilled: Some(Value::Object(on_ful)),
-                on_rejected: Some(Value::Object(rej_fn)),
+                on_fulfilled: Some(Val::Object(on_ful)),
+                on_rejected: Some(Val::Object(rej_fn)),
                 next: None,
                 async_resume: None,
             },
         );
     }
-    Ok(Value::Object(out_p))
+    Ok(Val::Object(out_p))
 }
 
-fn promise_static_all_settled(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn promise_static_all_settled(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec(&arg(args, 0)) {
+    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
         Ok(v) => v,
         Err(e) => {
-            vm.reject_promise(out_p, e);
-            return Ok(Value::Object(out_p));
+            vm.reject_promise_v(out_p, e);
+            return Ok(Val::Object(out_p));
         }
     };
     if items.is_empty() {
-        let arr = vm.new_array(Vec::new());
-        vm.resolve_promise(out_p, arr)?;
-        return Ok(Value::Object(out_p));
+        let arr = vm.new_array_v(Vec::new());
+        vm.resolve_promise_v(out_p, arr)?;
+        return Ok(Val::Object(out_p));
     }
-    let Value::Object(results) = vm.new_array(vec![Value::Undefined; items.len()]) else { unreachable!() };
+    let Val::Object(results) = vm.new_array_v(vec![Val::Undefined; items.len()]) else { unreachable!() };
     let remaining = Rc::new(Cell::new(items.len()));
     for (idx, item) in items.into_iter().enumerate() {
         let p = vm.promise_resolve_value(item)?;
@@ -2373,23 +2366,23 @@ fn promise_static_all_settled(vm: &mut Vm, _this: Value, args: &[Value], _nt: Op
         vm.attach_promise_reaction(
             p,
             PromiseReaction {
-                on_fulfilled: Some(Value::Object(on_ful)),
-                on_rejected: Some(Value::Object(on_rej)),
+                on_fulfilled: Some(Val::Object(on_ful)),
+                on_rejected: Some(Val::Object(on_rej)),
                 next: None,
                 async_resume: None,
             },
         );
     }
-    Ok(Value::Object(out_p))
+    Ok(Val::Object(out_p))
 }
 
-fn promise_static_race(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn promise_static_race(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec(&arg(args, 0)) {
+    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
         Ok(v) => v,
         Err(e) => {
-            vm.reject_promise(out_p, e);
-            return Ok(Value::Object(out_p));
+            vm.reject_promise_v(out_p, e);
+            return Ok(Val::Object(out_p));
         }
     };
     let (res, rej) = vm.make_promise_resolvers(out_p);
@@ -2405,29 +2398,29 @@ fn promise_static_race(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<Ob
             },
         );
     }
-    Ok(Value::Object(out_p))
+    Ok(Val::Object(out_p))
 }
 
-fn promise_static_any(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn promise_static_any(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec(&arg(args, 0)) {
+    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
         Ok(v) => v,
         Err(e) => {
-            vm.reject_promise(out_p, e);
-            return Ok(Value::Object(out_p));
+            vm.reject_promise_v(out_p, e);
+            return Ok(Val::Object(out_p));
         }
     };
     if items.is_empty() {
-        let errs = vm.new_array(Vec::new());
-        let err = vm.make_error(vm.realm.error_proto, "All promises were rejected");
-        if let Value::Object(eo) = err {
-            vm.define_hidden(eo, "name", Value::str("AggregateError"));
-            vm.define(eo, Rc::from("errors"), errs);
+        let errs = vm.new_array_v(Vec::new());
+        let err = vm.make_error_v(vm.realm.error_proto, "All promises were rejected");
+        if let Val::Object(eo) = err {
+            vm.define_hidden_v(eo, "name", Val::str("AggregateError"));
+            vm.define_v(eo, Rc::from("errors"), errs);
         }
-        vm.reject_promise(out_p, err);
-        return Ok(Value::Object(out_p));
+        vm.reject_promise_v(out_p, err);
+        return Ok(Val::Object(out_p));
     }
-    let Value::Object(errors) = vm.new_array(vec![Value::Undefined; items.len()]) else { unreachable!() };
+    let Val::Object(errors) = vm.new_array_v(vec![Val::Undefined; items.len()]) else { unreachable!() };
     let remaining = Rc::new(Cell::new(items.len()));
     let settled = Rc::new(Cell::new(false));
     let res_fn = vm.heap.alloc(Object::new(
@@ -2449,76 +2442,76 @@ fn promise_static_any(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<Obj
         vm.attach_promise_reaction(
             p,
             PromiseReaction {
-                on_fulfilled: Some(Value::Object(res_fn)),
-                on_rejected: Some(Value::Object(on_rej)),
+                on_fulfilled: Some(Val::Object(res_fn)),
+                on_rejected: Some(Val::Object(on_rej)),
                 next: None,
                 async_resume: None,
             },
         );
     }
-    Ok(Value::Object(out_p))
+    Ok(Val::Object(out_p))
 }
 
-fn generator_next(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn generator_next(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Some(g) = this.as_object() else {
-        return Err(vm.type_error("Generator.prototype.next called on non-object"));
+        return Err(vm.type_error_v("Generator.prototype.next called on non-object"));
     };
-    vm.resume_generator(g, crate::vm::GenResume::Next, arg(args, 0))
+    vm.resume_generator_v(g, crate::vm::GenResume::Next, arg(args, 0))
 }
 
-fn generator_return(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn generator_return(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Some(g) = this.as_object() else {
-        return Err(vm.type_error("Generator.prototype.return called on non-object"));
+        return Err(vm.type_error_v("Generator.prototype.return called on non-object"));
     };
-    vm.resume_generator(g, crate::vm::GenResume::Return, arg(args, 0))
+    vm.resume_generator_v(g, crate::vm::GenResume::Return, arg(args, 0))
 }
 
-fn generator_throw(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn generator_throw(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Some(g) = this.as_object() else {
-        return Err(vm.type_error("Generator.prototype.throw called on non-object"));
+        return Err(vm.type_error_v("Generator.prototype.throw called on non-object"));
     };
-    vm.resume_generator(g, crate::vm::GenResume::Throw, arg(args, 0))
+    vm.resume_generator_v(g, crate::vm::GenResume::Throw, arg(args, 0))
 }
 
-fn async_generator_next(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn async_generator_next(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Some(g) = this.as_object() else {
-        return Err(vm.type_error("AsyncGenerator.prototype.next called on non-object"));
+        return Err(vm.type_error_v("AsyncGenerator.prototype.next called on non-object"));
     };
-    Ok(Value::Object(vm.async_gen_enqueue(g, crate::vm::GenResume::Next, arg(args, 0))))
+    Ok(Val::Object(vm.async_gen_enqueue_v(g, crate::vm::GenResume::Next, arg(args, 0))))
 }
 
-fn async_generator_return(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn async_generator_return(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Some(g) = this.as_object() else {
-        return Err(vm.type_error("AsyncGenerator.prototype.return called on non-object"));
+        return Err(vm.type_error_v("AsyncGenerator.prototype.return called on non-object"));
     };
-    Ok(Value::Object(vm.async_gen_enqueue(g, crate::vm::GenResume::Return, arg(args, 0))))
+    Ok(Val::Object(vm.async_gen_enqueue_v(g, crate::vm::GenResume::Return, arg(args, 0))))
 }
 
-fn async_generator_throw(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn async_generator_throw(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Some(g) = this.as_object() else {
-        return Err(vm.type_error("AsyncGenerator.prototype.throw called on non-object"));
+        return Err(vm.type_error_v("AsyncGenerator.prototype.throw called on non-object"));
     };
-    Ok(Value::Object(vm.async_gen_enqueue(g, crate::vm::GenResume::Throw, arg(args, 0))))
+    Ok(Val::Object(vm.async_gen_enqueue_v(g, crate::vm::GenResume::Throw, arg(args, 0))))
 }
 
-fn string_locale_compare(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_locale_compare(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let a = this_str(vm, &this)?;
-    let b = vm.to_string(&arg(args, 0))?;
-    Ok(Value::Number(match a.cmp(&b) {
+    let b = vm.to_string_v(&arg(args, 0))?;
+    Ok(Val::Number(match a.cmp(&b) {
         Ordering::Less => -1.0,
         Ordering::Equal => 0.0,
         Ordering::Greater => 1.0,
     }))
 }
 
-fn string_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn string_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     match &this {
-        Value::String(_) => Ok(this),
-        Value::Object(o) => match &vm.heap.get(*o).kind {
-            ObjectKind::StringBox(s) => Ok(Value::String(s.clone())),
-            _ => Err(vm.type_error("String.prototype.valueOf requires that 'this' be a String")),
+        Val::String(_) | Val::Rope(_) => Ok(this),
+        Val::Object(o) => match &vm.heap.get(*o).kind {
+            ObjectKind::StringBox(s) => Ok(Val::String(s.clone())),
+            _ => Err(vm.type_error_v("String.prototype.valueOf requires that 'this' be a String")),
         },
-        _ => Err(vm.type_error("String.prototype.valueOf requires that 'this' be a String")),
+        _ => Err(vm.type_error_v("String.prototype.valueOf requires that 'this' be a String")),
     }
 }
 
@@ -2539,7 +2532,7 @@ fn install_number(vm: &mut Vm, realm: crate::vm::Realm) {
         ("NaN", f64::NAN),
     ];
     for (k, v) in consts {
-        vm.heap.insert_prop(c, Rc::from(k), Property::frozen(Value::Number(v)));
+        vm.heap.insert_prop(c, Rc::from(k), Property::frozen(Val::Number(v)));
     }
     method(vm, c, "isInteger", 1, number_is_integer);
     method(vm, c, "isSafeInteger", 1, number_is_safe_integer);
@@ -2555,32 +2548,33 @@ fn install_number(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "valueOf", 0, number_value_of);
 }
 
-fn this_number(vm: &mut Vm, this: &Value) -> Result<f64, Value> {
+fn this_number(vm: &mut Vm, this: &Val) -> Result<f64, Val> {
     match this {
-        Value::Number(n) => Ok(*n),
-        Value::Object(o) => match vm.heap.get(*o).kind {
+        Val::Number(n) => Ok(*n),
+        Val::Object(o) => match vm.heap.get(*o).kind {
             ObjectKind::NumberBox(n) => Ok(n),
-            _ => Err(vm.type_error("Number.prototype method requires that 'this' be a Number")),
+            _ => Err(vm.type_error_v("Number.prototype method requires that 'this' be a Number")),
         },
-        _ => Err(vm.type_error("Number.prototype method requires that 'this' be a Number")),
+        _ => Err(vm.type_error_v("Number.prototype method requires that 'this' be a Number")),
     }
 }
 
-fn number_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn number_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let n = if args.is_empty() {
         0.0
     } else {
-        match vm.to_numeric(&args[0])? {
-            Value::Number(x) => x,
-            Value::BigInt(b) => b.to_f64(),
+        match vm.to_numeric_v(&args[0])? {
+            Val::Number(x) => x,
+            Val::SmallBigInt(n) => n as f64,
+            Val::BigInt(b) => b.to_f64(),
             _ => unreachable!(),
         }
     };
     match nt {
-        None => Ok(Value::Number(n)),
+        None => Ok(Val::Number(n)),
         Some(_) => {
             let proto = proto_from(vm, nt, vm.realm.number_proto)?;
-            Ok(Value::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::NumberBox(n)))))
+            Ok(Val::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::NumberBox(n)))))
         }
     }
 }
@@ -2591,10 +2585,10 @@ fn number_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) ->
 fn install_bigint(vm: &mut Vm, realm: crate::vm::Realm) {
     let p = realm.bigint_proto;
     let c = make_native(vm, "BigInt", 1, bigint_ctor, false);
-    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Value::Object(p)));
-    vm.define_hidden(p, "constructor", Value::Object(c));
+    vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Val::Object(p)));
+    vm.define_hidden_v(p, "constructor", Val::Object(c));
     let g = vm.global;
-    vm.define_hidden(g, "BigInt", Value::Object(c));
+    vm.define_hidden_v(g, "BigInt", Val::Object(c));
     method(vm, c, "asIntN", 2, bigint_as_int_n);
     method(vm, c, "asUintN", 2, bigint_as_uint_n);
     method(vm, p, "toString", 0, bigint_to_string);
@@ -2603,115 +2597,125 @@ fn install_bigint(vm: &mut Vm, realm: crate::vm::Realm) {
     let tag_sym = realm.sym_to_string_tag;
     vm.heap.get_mut(p).insert_sym(
         tag_sym,
-        Property { slot: Slot::Data(Value::str("BigInt")), enumerable: false, writable: false, configurable: true },
+        Property { slot: Slot::Data(Val::str("BigInt")), enumerable: false, writable: false, configurable: true },
     );
 }
 
-fn bigint_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn bigint_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     if nt.is_some() {
-        return Err(vm.type_error("BigInt is not a constructor"));
+        return Err(vm.type_error_v("BigInt is not a constructor"));
     }
-    let prim = vm.to_primitive(&arg(args, 0), Hint::Number)?;
+    let prim = vm.to_primitive_v(&arg(args, 0), Hint::Number)?;
     match prim {
-        Value::Number(n) => crate::bigint::BigInt::from_f64_exact(n)
-            .map(|b| Value::BigInt(Rc::new(b)))
-            .map_err(|m| vm.range_error(m)),
-        _ => Ok(Value::BigInt(vm.to_bigint(&prim)?)),
+        Val::Number(n) => crate::bigint::BigInt::from_f64_exact(n)
+            .map(Val::from_bigint)
+            .map_err(|m| vm.range_error_v(m)),
+        _ => vm.to_bigint_v(&prim).map(Val::from_bigint_rc),
     }
 }
 
-fn this_bigint(vm: &mut Vm, this: &Value) -> Result<Rc<crate::bigint::BigInt>, Value> {
+fn this_bigint(vm: &mut Vm, this: &Val) -> Result<Rc<crate::bigint::BigInt>, Val> {
     match this {
-        Value::BigInt(b) => Ok(Rc::clone(b)),
-        Value::Object(o) => match &vm.heap.get(*o).kind {
+        Val::SmallBigInt(n) => Ok(Rc::new(crate::bigint::BigInt::from_i64(*n))),
+        Val::BigInt(b) => Ok(Rc::clone(b)),
+        Val::Object(o) => match &vm.heap.get(*o).kind {
             ObjectKind::BigIntBox(b) => Ok(Rc::clone(b)),
-            _ => Err(vm.type_error("BigInt.prototype method requires a BigInt")),
+            _ => Err(vm.type_error_v("BigInt.prototype method requires a BigInt")),
         },
-        _ => Err(vm.type_error("BigInt.prototype method requires a BigInt")),
+        _ => Err(vm.type_error_v("BigInt.prototype method requires a BigInt")),
     }
 }
 
-fn bigint_to_string(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let b = this_bigint(vm, &this)?;
+fn bigint_to_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let radix = if arg(args, 0).is_undefined() {
         10
     } else {
-        let r = vm.to_number(&arg(args, 0))?.trunc();
+        let r = vm.to_number_v(&arg(args, 0))?.trunc();
         if !(2.0..=36.0).contains(&r) {
-            return Err(vm.range_error("toString() radix must be between 2 and 36"));
+            return Err(vm.range_error_v("toString() radix must be between 2 and 36"));
         }
         r as u32
     };
-    Ok(Value::String(Rc::from(b.to_radix_string(radix))))
+    if let Val::SmallBigInt(n) = this {
+        if radix == 10 {
+            return Ok(Val::String(Rc::from(n.to_string())));
+        }
+        return Ok(Val::String(Rc::from(crate::bigint::BigInt::from_i64(n).to_radix_string(radix))));
+    }
+    let b = this_bigint(vm, &this)?;
+    Ok(Val::String(Rc::from(b.to_radix_string(radix))))
 }
 
-fn bigint_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::BigInt(this_bigint(vm, &this)?))
+fn bigint_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    if let Val::SmallBigInt(n) = this {
+        return Ok(Val::SmallBigInt(n));
+    }
+    Ok(Val::from_bigint_rc(this_bigint(vm, &this)?))
 }
 
-fn bigint_bit_index(vm: &mut Vm, v: &Value) -> Result<usize, Value> {
-    let n = vm.to_number(v)?;
+fn bigint_bit_index(vm: &mut Vm, v: &Val) -> Result<usize, Val> {
+    let n = vm.to_number_v(v)?;
     if n.is_nan() || n == 0.0 {
         return Ok(0);
     }
     if n < 0.0 || !n.is_finite() || n > (crate::bigint::MAX_BIGINT_BITS as f64) {
-        return Err(vm.range_error("Invalid bit width for BigInt.asIntN / asUintN"));
+        return Err(vm.range_error_v("Invalid bit width for BigInt.asIntN / asUintN"));
     }
     Ok(n.trunc() as usize)
 }
 
-fn bigint_as_int_n(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn bigint_as_int_n(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let bits = bigint_bit_index(vm, &arg(args, 0))?;
-    let b = vm.to_bigint(&arg(args, 1))?;
-    Ok(Value::BigInt(Rc::new(b.as_int_n(bits))))
+    let b = vm.to_bigint_v(&arg(args, 1))?;
+    Ok(Val::from_bigint(b.as_int_n(bits)))
 }
 
-fn bigint_as_uint_n(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn bigint_as_uint_n(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let bits = bigint_bit_index(vm, &arg(args, 0))?;
-    let b = vm.to_bigint(&arg(args, 1))?;
-    Ok(Value::BigInt(Rc::new(b.as_uint_n(bits))))
+    let b = vm.to_bigint_v(&arg(args, 1))?;
+    Ok(Val::from_bigint(b.as_uint_n(bits)))
 }
 
-fn number_is_integer(_vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(matches!(arg(args, 0), Value::Number(n) if n.is_finite() && n.fract() == 0.0)))
+fn number_is_integer(_vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(matches!(arg(args, 0), Val::Number(n) if n.is_finite() && n.fract() == 0.0)))
 }
 
-fn number_is_safe_integer(_vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(matches!(arg(args, 0), Value::Number(n) if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9007199254740991.0)))
+fn number_is_safe_integer(_vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(matches!(arg(args, 0), Val::Number(n) if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9007199254740991.0)))
 }
 
-fn number_is_finite(_vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(matches!(arg(args, 0), Value::Number(n) if n.is_finite())))
+fn number_is_finite(_vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(matches!(arg(args, 0), Val::Number(n) if n.is_finite())))
 }
 
-fn number_is_nan(_vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(matches!(arg(args, 0), Value::Number(n) if n.is_nan())))
+fn number_is_nan(_vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(matches!(arg(args, 0), Val::Number(n) if n.is_nan())))
 }
 
-fn number_to_string_m(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn number_to_string_m(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let x = this_number(vm, &this)?;
     let radix = match arg(args, 0) {
-        Value::Undefined => 10.0,
-        v => to_integer_or_infinity(vm.to_number(&v)?),
+        Val::Undefined => 10.0,
+        v => to_integer_or_infinity(vm.to_number_v(&v)?),
     };
     if !(2.0..=36.0).contains(&radix) {
-        return Err(vm.range_error("toString() radix must be between 2 and 36"));
+        return Err(vm.range_error_v("toString() radix must be between 2 and 36"));
     }
     let s = if radix == 10.0 { number_to_string(x) } else { number_to_string_radix(x, radix as u32) };
-    Ok(Value::String(Rc::from(s)))
+    Ok(Val::String(Rc::from(s)))
 }
 
-fn number_to_fixed(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn number_to_fixed(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let x = this_number(vm, &this)?;
     let d = pos_arg(vm, args, 0)?;
     if !(0.0..=100.0).contains(&d) {
-        return Err(vm.range_error("toFixed() digits argument must be between 0 and 100"));
+        return Err(vm.range_error_v("toFixed() digits argument must be between 0 and 100"));
     }
     if !x.is_finite() || x.abs() >= 1e21 {
-        return Ok(Value::String(Rc::from(number_to_string(x))));
+        return Ok(Val::String(Rc::from(number_to_string(x))));
     }
     let x = if x == 0.0 { 0.0 } else { x };
-    Ok(Value::String(Rc::from(format!("{:.*}", d as usize, x))))
+    Ok(Val::String(Rc::from(format!("{:.*}", d as usize, x))))
 }
 
 /// Rust's `{:e}` output (`1.5e3`, `2e-7`) in JavaScript's form (`1.5e+3`, `2e-7`).
@@ -2722,38 +2726,38 @@ fn js_exponent(s: String) -> String {
     }
 }
 
-fn number_to_exponential(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn number_to_exponential(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let x = this_number(vm, &this)?;
     let fd = arg(args, 0);
-    let digits = if fd.is_undefined() { None } else { Some(to_integer_or_infinity(vm.to_number(&fd)?)) };
+    let digits = if fd.is_undefined() { None } else { Some(to_integer_or_infinity(vm.to_number_v(&fd)?)) };
     if !x.is_finite() {
-        return Ok(Value::String(Rc::from(number_to_string(x))));
+        return Ok(Val::String(Rc::from(number_to_string(x))));
     }
     if let Some(d) = digits
         && !(0.0..=100.0).contains(&d)
     {
-        return Err(vm.range_error("toExponential() argument must be between 0 and 100"));
+        return Err(vm.range_error_v("toExponential() argument must be between 0 and 100"));
     }
     let x = if x == 0.0 { 0.0 } else { x };
     let s = match digits {
         Some(d) => format!("{:.*e}", d as usize, x),
         None => format!("{x:e}"),
     };
-    Ok(Value::String(Rc::from(js_exponent(s))))
+    Ok(Val::String(Rc::from(js_exponent(s))))
 }
 
-fn number_to_precision(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn number_to_precision(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let x = this_number(vm, &this)?;
     let pv = arg(args, 0);
     if pv.is_undefined() {
-        return Ok(Value::String(Rc::from(number_to_string(x))));
+        return Ok(Val::String(Rc::from(number_to_string(x))));
     }
-    let p = to_integer_or_infinity(vm.to_number(&pv)?);
+    let p = to_integer_or_infinity(vm.to_number_v(&pv)?);
     if !x.is_finite() {
-        return Ok(Value::String(Rc::from(number_to_string(x))));
+        return Ok(Val::String(Rc::from(number_to_string(x))));
     }
     if !(1.0..=100.0).contains(&p) {
-        return Err(vm.range_error("toPrecision() argument must be between 1 and 100"));
+        return Err(vm.range_error_v("toPrecision() argument must be between 1 and 100"));
     }
     let p = p as usize;
     let x = if x == 0.0 { 0.0 } else { x };
@@ -2765,11 +2769,11 @@ fn number_to_precision(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<Obj
     } else {
         format!("{:.*}", (p as i32 - 1 - e).max(0) as usize, x)
     };
-    Ok(Value::String(Rc::from(out)))
+    Ok(Val::String(Rc::from(out)))
 }
 
-fn number_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Number(this_number(vm, &this)?))
+fn number_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Number(this_number(vm, &this)?))
 }
 
 fn install_boolean(vm: &mut Vm, realm: crate::vm::Realm) {
@@ -2779,34 +2783,34 @@ fn install_boolean(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "valueOf", 0, boolean_value_of);
 }
 
-fn this_bool(vm: &mut Vm, this: &Value) -> Result<bool, Value> {
+fn this_bool(vm: &mut Vm, this: &Val) -> Result<bool, Val> {
     match this {
-        Value::Bool(b) => Ok(*b),
-        Value::Object(o) => match vm.heap.get(*o).kind {
+        Val::Bool(b) => Ok(*b),
+        Val::Object(o) => match vm.heap.get(*o).kind {
             ObjectKind::BooleanBox(b) => Ok(b),
-            _ => Err(vm.type_error("Boolean.prototype method requires that 'this' be a Boolean")),
+            _ => Err(vm.type_error_v("Boolean.prototype method requires that 'this' be a Boolean")),
         },
-        _ => Err(vm.type_error("Boolean.prototype method requires that 'this' be a Boolean")),
+        _ => Err(vm.type_error_v("Boolean.prototype method requires that 'this' be a Boolean")),
     }
 }
 
-fn boolean_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn boolean_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let b = arg(args, 0).truthy();
     match nt {
-        None => Ok(Value::Bool(b)),
+        None => Ok(Val::Bool(b)),
         Some(_) => {
             let proto = proto_from(vm, nt, vm.realm.boolean_proto)?;
-            Ok(Value::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::BooleanBox(b)))))
+            Ok(Val::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::BooleanBox(b)))))
         }
     }
 }
 
-fn boolean_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::str(if this_bool(vm, &this)? { "true" } else { "false" }))
+fn boolean_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::str(if this_bool(vm, &this)? { "true" } else { "false" }))
 }
 
-fn boolean_value_of(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(this_bool(vm, &this)?))
+fn boolean_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(this_bool(vm, &this)?))
 }
 
 // ---------------------------------------------------------------------------
@@ -2824,8 +2828,8 @@ fn install_errors(vm: &mut Vm, realm: crate::vm::Realm) {
     let mut base = None;
     for (name, proto, f) in list {
         let c = constructor(vm, name, 1, f, proto);
-        vm.define_hidden(proto, "name", Value::str(name));
-        vm.define_hidden(proto, "message", Value::str(""));
+        vm.define_hidden_v(proto, "name", Val::str(name));
+        vm.define_hidden_v(proto, "message", Val::str(""));
         match base {
             None => base = Some(c),
             // Subclass constructors inherit from Error.
@@ -2843,79 +2847,79 @@ fn install_errors(vm: &mut Vm, realm: crate::vm::Realm) {
     );
 }
 
-fn error_stack_get(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    let Value::Object(o) = this else { return Ok(Value::Undefined) };
-    Ok(vm.materialize_stack(o).unwrap_or(Value::Undefined))
+fn error_stack_get(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let Val::Object(o) = this else { return Ok(Val::Undefined) };
+    Ok(vm.materialize_stack(o).unwrap_or(Val::Undefined))
 }
 
-fn error_stack_set(vm: &mut Vm, this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    if let Value::Object(o) = this {
-        vm.define_hidden(o, "stack", arg(args, 0));
+fn error_stack_set(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if let Val::Object(o) = this {
+        vm.define_hidden_v(o, "stack", arg(args, 0));
     }
-    Ok(Value::Undefined)
+    Ok(Val::Undefined)
 }
 
-fn construct_error(vm: &mut Vm, args: &[Value], nt: Option<ObjRef>, default: ObjRef) -> R {
+fn construct_error(vm: &mut Vm, args: &[Val], nt: Option<ObjRef>, default: ObjRef) -> R {
     let proto = proto_from(vm, nt, default)?;
     let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Error));
     let msg = arg(args, 0);
     if !msg.is_undefined() {
-        let m = vm.to_string(&msg)?;
-        vm.define_hidden(o, "message", Value::String(m));
+        let m = vm.to_string_v(&msg)?;
+        vm.define_hidden_v(o, "message", Val::String(m));
     }
-    if let Value::Object(opts) = arg(args, 1)
-        && vm.has_property(opts, "cause")?
+    if let Val::Object(opts) = arg(args, 1)
+        && vm.has_property_v(opts, "cause")?
     {
-        let cause = vm.get(&Value::Object(opts), "cause")?;
-        vm.define_hidden(o, "cause", cause);
+        let cause = vm.get_v(&Val::Object(opts), "cause")?;
+        vm.define_hidden_v(o, "cause", cause);
     }
     vm.attach_stack(o);
-    Ok(Value::Object(o))
+    Ok(Val::Object(o))
 }
 
-fn error_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let p = vm.realm.error_proto;
     construct_error(vm, args, nt, p)
 }
 
-fn type_error_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn type_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let p = vm.realm.type_error_proto;
     construct_error(vm, args, nt, p)
 }
 
-fn range_error_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn range_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let p = vm.realm.range_error_proto;
     construct_error(vm, args, nt, p)
 }
 
-fn reference_error_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn reference_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let p = vm.realm.reference_error_proto;
     construct_error(vm, args, nt, p)
 }
 
-fn syntax_error_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn syntax_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let p = vm.realm.syntax_error_proto;
     construct_error(vm, args, nt, p)
 }
 
-fn uri_error_ctor(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn uri_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let p = vm.realm.uri_error_proto;
     construct_error(vm, args, nt, p)
 }
 
-fn error_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
-    if !matches!(this, Value::Object(_)) {
-        return Err(vm.type_error("Error.prototype.toString called on non-object"));
+fn error_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    if !matches!(this, Val::Object(_)) {
+        return Err(vm.type_error_v("Error.prototype.toString called on non-object"));
     }
-    let name = match vm.get(&this, "name")? {
-        Value::Undefined => Rc::from("Error"),
-        v => vm.to_string(&v)?,
+    let name = match vm.get_v(&this, "name")? {
+        Val::Undefined => Rc::from("Error"),
+        v => vm.to_string_v(&v)?,
     };
-    let msg = match vm.get(&this, "message")? {
-        Value::Undefined => Rc::from(""),
-        v => vm.to_string(&v)?,
+    let msg = match vm.get_v(&this, "message")? {
+        Val::Undefined => Rc::from(""),
+        v => vm.to_string_v(&v)?,
     };
-    Ok(Value::String(Rc::from(match (name.is_empty(), msg.is_empty()) {
+    Ok(Val::String(Rc::from(match (name.is_empty(), msg.is_empty()) {
         (_, true) => name.to_string(),
         (true, false) => msg.to_string(),
         _ => format!("{name}: {msg}"),
@@ -2928,7 +2932,7 @@ fn error_to_string(vm: &mut Vm, this: Value, _args: &[Value], _nt: Option<ObjRef
 fn install_math(vm: &mut Vm) {
     let m = new_plain(vm);
     let g = vm.global;
-    vm.define_hidden(g, "Math", Value::Object(m));
+    vm.define_hidden_v(g, "Math", Val::Object(m));
     let consts = [
         ("PI", std::f64::consts::PI),
         ("E", std::f64::consts::E),
@@ -2940,7 +2944,7 @@ fn install_math(vm: &mut Vm) {
         ("SQRT1_2", std::f64::consts::FRAC_1_SQRT_2),
     ];
     for (k, v) in consts {
-        vm.heap.insert_prop(m, Rc::from(k), Property::frozen(Value::Number(v)));
+        vm.heap.insert_prop(m, Rc::from(k), Property::frozen(Val::Number(v)));
     }
     let fns: &[(&str, u32, NativeFn)] = &[
         ("abs", 1, |vm, _, a, _| unary(vm, a, f64::abs)),
@@ -2984,15 +2988,15 @@ fn install_math(vm: &mut Vm) {
     }
 }
 
-fn unary(vm: &mut Vm, args: &[Value], f: fn(f64) -> f64) -> R {
-    let x = vm.to_number(&arg(args, 0))?;
-    Ok(Value::Number(f(x)))
+fn unary(vm: &mut Vm, args: &[Val], f: fn(f64) -> f64) -> R {
+    let x = vm.to_number_v(&arg(args, 0))?;
+    Ok(Val::Number(f(x)))
 }
 
-fn binary(vm: &mut Vm, args: &[Value], f: fn(f64, f64) -> f64) -> R {
-    let x = vm.to_number(&arg(args, 0))?;
-    let y = vm.to_number(&arg(args, 1))?;
-    Ok(Value::Number(f(x, y)))
+fn binary(vm: &mut Vm, args: &[Val], f: fn(f64, f64) -> f64) -> R {
+    let x = vm.to_number_v(&arg(args, 0))?;
+    let y = vm.to_number_v(&arg(args, 1))?;
+    Ok(Val::Number(f(x, y)))
 }
 
 /// `Math.round`: halves round up, and results in (-0.5, 0] are -0.
@@ -3007,43 +3011,43 @@ fn js_round(x: f64) -> f64 {
     if x - f >= 0.5 { f + 1.0 } else { f }
 }
 
-fn math_max(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn math_max(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut r = f64::NEG_INFINITY;
     let mut nan = false;
     for a in args {
-        let x = vm.to_number(a)?;
+        let x = vm.to_number_v(a)?;
         if x.is_nan() {
             nan = true;
         } else if x > r || (x == 0.0 && r == 0.0 && r.is_sign_negative()) {
             r = x;
         }
     }
-    Ok(Value::Number(if nan { f64::NAN } else { r }))
+    Ok(Val::Number(if nan { f64::NAN } else { r }))
 }
 
-fn math_min(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn math_min(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut r = f64::INFINITY;
     let mut nan = false;
     for a in args {
-        let x = vm.to_number(a)?;
+        let x = vm.to_number_v(a)?;
         if x.is_nan() {
             nan = true;
         } else if x < r || (x == 0.0 && r == 0.0 && x.is_sign_negative()) {
             r = x;
         }
     }
-    Ok(Value::Number(if nan { f64::NAN } else { r }))
+    Ok(Val::Number(if nan { f64::NAN } else { r }))
 }
 
-fn math_hypot(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn math_hypot(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut nums = Vec::with_capacity(args.len());
     for a in args {
-        nums.push(vm.to_number(a)?);
+        nums.push(vm.to_number_v(a)?);
     }
     if nums.iter().any(|x| x.is_infinite()) {
-        return Ok(Value::Number(f64::INFINITY));
+        return Ok(Val::Number(f64::INFINITY));
     }
-    Ok(Value::Number(nums.iter().map(|x| x * x).sum::<f64>().sqrt()))
+    Ok(Val::Number(nums.iter().map(|x| x * x).sum::<f64>().sqrt()))
 }
 
 thread_local! {
@@ -3054,7 +3058,7 @@ thread_local! {
 }
 
 /// xorshift64*: fast and good enough for `Math.random` (not for cryptography).
-fn math_random(_vm: &mut Vm, _this: Value, _args: &[Value], _nt: Option<ObjRef>) -> R {
+fn math_random(_vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let r = RNG.with(|s| {
         let mut x = s.get();
         x ^= x >> 12;
@@ -3063,7 +3067,7 @@ fn math_random(_vm: &mut Vm, _this: Value, _args: &[Value], _nt: Option<ObjRef>)
         s.set(x);
         x.wrapping_mul(0x2545F4914F6CDD1D)
     });
-    Ok(Value::Number((r >> 11) as f64 / (1u64 << 53) as f64))
+    Ok(Val::Number((r >> 11) as f64 / (1u64 << 53) as f64))
 }
 
 // ---------------------------------------------------------------------------
@@ -3072,7 +3076,7 @@ fn math_random(_vm: &mut Vm, _this: Value, _args: &[Value], _nt: Option<ObjRef>)
 fn install_json(vm: &mut Vm) {
     let j = new_plain(vm);
     let g = vm.global;
-    vm.define_hidden(g, "JSON", Value::Object(j));
+    vm.define_hidden_v(g, "JSON", Val::Object(j));
     method(vm, j, "stringify", 3, json_stringify);
     method(vm, j, "parse", 2, json_parse);
 }
@@ -3101,33 +3105,34 @@ struct JsonWriter {
 }
 
 impl JsonWriter {
-    fn write(&mut self, vm: &mut Vm, key: &str, mut v: Value, indent: &str, out: &mut String) -> Result<bool, Value> {
-        if let Value::Object(_) = v {
-            let to_json = vm.get(&v, "toJSON")?;
-            if vm.is_callable(&to_json) {
-                v = vm.call(&to_json, v, &[Value::str(key)])?;
+    fn write(&mut self, vm: &mut Vm, key: &str, mut v: Val, indent: &str, out: &mut String) -> Result<bool, Val> {
+        if let Val::Object(_) = v {
+            let to_json = vm.get_v(&v, "toJSON")?;
+            if vm.is_callable_v(&to_json) {
+                v = vm.call_v(&to_json, v, &[Val::str(key)])?;
             }
         }
-        if let Value::Object(o) = v {
+        if let Val::Object(o) = v {
             match vm.heap.get(o).kind.clone() {
-                ObjectKind::NumberBox(_) => v = Value::Number(vm.to_number(&v)?),
-                ObjectKind::BigIntBox(b) => v = Value::BigInt(b),
-                ObjectKind::StringBox(_) => v = Value::String(vm.to_string(&v)?),
-                ObjectKind::BooleanBox(b) => v = Value::Bool(b),
+                ObjectKind::NumberBox(_) => v = Val::Number(vm.to_number_v(&v)?),
+                ObjectKind::BigIntBox(b) => v = Val::BigInt(b),
+                ObjectKind::StringBox(_) => v = Val::String(vm.to_string_v(&v)?),
+                ObjectKind::BooleanBox(b) => v = Val::Bool(b),
                 _ => {}
             }
         }
         match &v {
-            Value::Null => out.push_str("null"),
-            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Value::Number(n) if n.is_finite() => out.push_str(&number_to_string(*n)),
-            Value::Number(_) => out.push_str("null"),
-            Value::BigInt(_) => return Err(vm.type_error("Do not know how to serialize a BigInt")),
-            Value::String(s) => json_quote(s, out),
-            Value::Object(o) if !vm.is_callable(&v) => {
+            Val::Null => out.push_str("null"),
+            Val::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Val::Number(n) if n.is_finite() => out.push_str(&number_to_string(*n)),
+            Val::Number(_) => out.push_str("null"),
+            Val::SmallBigInt(_) | Val::BigInt(_) => return Err(vm.type_error_v("Do not know how to serialize a BigInt")),
+            Val::String(s) => json_quote(s, out),
+            Val::Rope(r) => json_quote(&r.flatten(), out),
+            Val::Object(o) if !vm.is_callable_v(&v) => {
                 let o = *o;
                 if self.stack.contains(&o) {
-                    return Err(vm.type_error("Converting circular structure to JSON"));
+                    return Err(vm.type_error_v("Converting circular structure to JSON"));
                 }
                 self.stack.push(o);
                 let inner = format!("{indent}{}", self.gap);
@@ -3136,7 +3141,8 @@ impl JsonWriter {
                 if is_array {
                     let n = length_of(vm, o)?;
                     for i in 0..n {
-                        let item = vm.get(&v, &i.to_string())?;
+                        vm.native_tick()?;
+                        let item = vm.get_v(&v, &i.to_string())?;
                         let mut s = String::new();
                         if !self.write(vm, &i.to_string(), item, &inner, &mut s)? {
                             s = "null".into();
@@ -3145,7 +3151,7 @@ impl JsonWriter {
                     }
                 } else {
                     for k in vm.own_keys(o, true) {
-                        let item = vm.get(&v, &k)?;
+                        let item = vm.get_v(&v, &k)?;
                         let mut s = String::new();
                         json_quote(&k, &mut s);
                         s.push(':');
@@ -3180,18 +3186,19 @@ impl JsonWriter {
     }
 }
 
-fn json_stringify(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn json_stringify(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let gap = match arg(args, 2) {
-        Value::Number(n) => " ".repeat(n.clamp(0.0, 10.0) as usize),
-        Value::String(s) => s.chars().take(10).collect(),
+        Val::Number(n) => " ".repeat(n.clamp(0.0, 10.0) as usize),
+        Val::String(s) => s.chars().take(10).collect(),
+        Val::Rope(r) => r.flatten().chars().take(10).collect(),
         _ => String::new(),
     };
     let mut w = JsonWriter { gap, stack: Vec::new() };
     let mut out = String::new();
     if w.write(vm, "", arg(args, 0), "", &mut out)? {
-        Ok(Value::String(Rc::from(out)))
+        Ok(Val::String(Rc::from(out)))
     } else {
-        Ok(Value::Undefined)
+        Ok(Val::Undefined)
     }
 }
 
@@ -3208,10 +3215,10 @@ impl JsonParser<'_> {
         }
     }
 
-    fn fail(&self, vm: &mut Vm) -> Value {
+    fn fail(&self, vm: &mut Vm) -> Val {
         match self.src[self.i.min(self.src.len())..].chars().next() {
-            Some(c) => vm.syntax_error(&format!("Unexpected token '{c}' in JSON at position {}", self.i)),
-            None => vm.syntax_error("Unexpected end of JSON input"),
+            Some(c) => vm.syntax_error_v(&format!("Unexpected token '{c}' in JSON at position {}", self.i)),
+            None => vm.syntax_error_v("Unexpected end of JSON input"),
         }
     }
 
@@ -3225,7 +3232,7 @@ impl JsonParser<'_> {
                 self.ws();
                 if self.s.get(self.i) == Some(&b'}') {
                     self.i += 1;
-                    return Ok(Value::Object(o));
+                    return Ok(Val::Object(o));
                 }
                 loop {
                     self.ws();
@@ -3242,14 +3249,14 @@ impl JsonParser<'_> {
                     if &*k == "__proto__" {
                         vm.heap.insert_prop(o, k, Property::data(v));
                     } else {
-                        vm.define(o, k, v);
+                        vm.define_v(o, k, v);
                     }
                     self.ws();
                     match self.s.get(self.i) {
                         Some(b',') => self.i += 1,
                         Some(b'}') => {
                             self.i += 1;
-                            return Ok(Value::Object(o));
+                            return Ok(Val::Object(o));
                         }
                         _ => return Err(self.fail(vm)),
                     }
@@ -3261,7 +3268,7 @@ impl JsonParser<'_> {
                 self.ws();
                 if self.s.get(self.i) == Some(&b']') {
                     self.i += 1;
-                    return Ok(vm.new_array(items));
+                    return Ok(vm.new_array_v(items));
                 }
                 loop {
                     items.push(self.value(vm)?);
@@ -3270,24 +3277,24 @@ impl JsonParser<'_> {
                         Some(b',') => self.i += 1,
                         Some(b']') => {
                             self.i += 1;
-                            return Ok(vm.new_array(items));
+                            return Ok(vm.new_array_v(items));
                         }
                         _ => return Err(self.fail(vm)),
                     }
                 }
             }
-            b'"' => Ok(Value::String(self.string(vm)?)),
+            b'"' => Ok(Val::String(self.string(vm)?)),
             b't' if self.s[self.i..].starts_with(b"true") => {
                 self.i += 4;
-                Ok(Value::Bool(true))
+                Ok(Val::Bool(true))
             }
             b'f' if self.s[self.i..].starts_with(b"false") => {
                 self.i += 5;
-                Ok(Value::Bool(false))
+                Ok(Val::Bool(false))
             }
             b'n' if self.s[self.i..].starts_with(b"null") => {
                 self.i += 4;
-                Ok(Value::Null)
+                Ok(Val::Null)
             }
             b'-' | b'0'..=b'9' => self.number(vm),
             _ => Err(self.fail(vm)),
@@ -3328,10 +3335,10 @@ impl JsonParser<'_> {
                 return Err(self.fail(vm));
             }
         }
-        Ok(Value::Number(self.src[start..self.i].parse().unwrap_or(f64::NAN)))
+        Ok(Val::Number(self.src[start..self.i].parse().unwrap_or(f64::NAN)))
     }
 
-    fn string(&mut self, vm: &mut Vm) -> Result<Rc<str>, Value> {
+    fn string(&mut self, vm: &mut Vm) -> Result<Rc<str>, Val> {
         self.i += 1;
         let mut u: Vec<u16> = Vec::new();
         loop {
@@ -3382,8 +3389,8 @@ impl JsonParser<'_> {
     }
 }
 
-fn json_parse(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let text = vm.to_string(&arg(args, 0))?;
+fn json_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let text = vm.to_string_v(&arg(args, 0))?;
     let mut p = JsonParser { s: text.as_bytes(), src: &text, i: 0 };
     let v = p.value(vm)?;
     p.ws();
@@ -3399,16 +3406,16 @@ fn json_parse(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) ->
 fn install_console(vm: &mut Vm) {
     let c = new_plain(vm);
     let g = vm.global;
-    vm.define_hidden(g, "console", Value::Object(c));
+    vm.define_hidden_v(g, "console", Val::Object(c));
     for name in ["log", "info", "warn", "error", "debug"] {
         method(vm, c, name, 0, console_log);
     }
 }
 
-fn console_log(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let parts: Vec<String> = args.iter().map(|a| vm.display(a)).collect();
+fn console_log(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let parts: Vec<String> = args.iter().map(|a| vm.display_v(a)).collect();
     vm.console.push(parts.join(" "));
-    Ok(Value::Undefined)
+    Ok(Val::Undefined)
 }
 
 fn install_globals(vm: &mut Vm) {
@@ -3424,12 +3431,12 @@ fn install_globals(vm: &mut Vm) {
     method(vm, g, "decodeURIComponent", 1, global_decode_uri_component);
 }
 
-fn global_eval(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn global_eval(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let v = arg(args, 0);
-    let Value::String(s) = v else {
+    let Some(s) = v.flatten_str() else {
         return Ok(v);
     };
-    vm.eval_script(&s)
+    vm.eval_script_v(&s)
 }
 
 fn is_uri_unescaped(b: u8, full_uri: bool) -> bool {
@@ -3457,7 +3464,7 @@ fn uri_encode(s: &str, full_uri: bool) -> String {
     out
 }
 
-fn uri_decode(vm: &mut Vm, s: &str, reserve_uri: bool) -> Result<String, Value> {
+fn uri_decode(vm: &mut Vm, s: &str, reserve_uri: bool) -> Result<String, Val> {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
@@ -3483,7 +3490,7 @@ fn uri_decode(vm: &mut Vm, s: &str, reserve_uri: bool) -> Result<String, Value> 
             continue;
         }
         let Some(first) = read_pct(i) else {
-            return Err(vm.uri_error("URI malformed"));
+            return Err(vm.uri_error_v("URI malformed"));
         };
         if first < 0x80 {
             if reserve_uri
@@ -3502,21 +3509,21 @@ fn uri_decode(vm: &mut Vm, s: &str, reserve_uri: bool) -> Result<String, Value> 
             } else if first & 0xF8 == 0xF0 {
                 4
             } else {
-                return Err(vm.uri_error("URI malformed"));
+                return Err(vm.uri_error_v("URI malformed"));
             };
             let mut utf8 = [0u8; 4];
             utf8[0] = first;
             for j in 1..seq_len {
                 let Some(b) = read_pct(i + j * 3) else {
-                    return Err(vm.uri_error("URI malformed"));
+                    return Err(vm.uri_error_v("URI malformed"));
                 };
                 if b & 0xC0 != 0x80 {
-                    return Err(vm.uri_error("URI malformed"));
+                    return Err(vm.uri_error_v("URI malformed"));
                 }
                 utf8[j] = b;
             }
             let Ok(piece) = std::str::from_utf8(&utf8[..seq_len]) else {
-                return Err(vm.uri_error("URI malformed"));
+                return Err(vm.uri_error_v("URI malformed"));
             };
             out.push_str(piece);
             i += seq_len * 3;
@@ -3525,43 +3532,43 @@ fn uri_decode(vm: &mut Vm, s: &str, reserve_uri: bool) -> Result<String, Value> 
     Ok(out)
 }
 
-fn global_encode_uri(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let s = vm.to_string(&arg(args, 0))?;
-    Ok(Value::String(Rc::from(uri_encode(&s, true))))
+fn global_encode_uri(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string_v(&arg(args, 0))?;
+    Ok(Val::String(Rc::from(uri_encode(&s, true))))
 }
 
-fn global_decode_uri(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let s = vm.to_string(&arg(args, 0))?;
-    Ok(Value::String(Rc::from(uri_decode(vm, &s, true)?)))
+fn global_decode_uri(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string_v(&arg(args, 0))?;
+    Ok(Val::String(Rc::from(uri_decode(vm, &s, true)?)))
 }
 
-fn global_encode_uri_component(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let s = vm.to_string(&arg(args, 0))?;
-    Ok(Value::String(Rc::from(uri_encode(&s, false))))
+fn global_encode_uri_component(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string_v(&arg(args, 0))?;
+    Ok(Val::String(Rc::from(uri_encode(&s, false))))
 }
 
-fn global_decode_uri_component(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let s = vm.to_string(&arg(args, 0))?;
-    Ok(Value::String(Rc::from(uri_decode(vm, &s, false)?)))
+fn global_decode_uri_component(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string_v(&arg(args, 0))?;
+    Ok(Val::String(Rc::from(uri_decode(vm, &s, false)?)))
 }
 
-fn global_parse_int(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let s = vm.to_string(&arg(args, 0))?;
-    let radix = to_int32(vm.to_number(&arg(args, 1))?);
-    Ok(Value::Number(parse_int(&s, radix)))
+fn global_parse_int(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string_v(&arg(args, 0))?;
+    let radix = to_int32(vm.to_number_v(&arg(args, 1))?);
+    Ok(Val::Number(parse_int(&s, radix)))
 }
 
-fn global_parse_float(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    let s = vm.to_string(&arg(args, 0))?;
-    Ok(Value::Number(parse_float(&s)))
+fn global_parse_float(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let s = vm.to_string_v(&arg(args, 0))?;
+    Ok(Val::Number(parse_float(&s)))
 }
 
-fn global_is_nan(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(vm.to_number(&arg(args, 0))?.is_nan()))
+fn global_is_nan(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(vm.to_number_v(&arg(args, 0))?.is_nan()))
 }
 
-fn global_is_finite(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
-    Ok(Value::Bool(vm.to_number(&arg(args, 0))?.is_finite()))
+fn global_is_finite(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(vm.to_number_v(&arg(args, 0))?.is_finite()))
 }
 
 /// Runs a regex search, turning a blown backtracking budget into a catchable error.
@@ -3570,7 +3577,7 @@ fn rx(
     re: &crate::regexp::CompiledRegExp,
     s: &Rc<str>,
     pos: usize,
-) -> Result<Option<crate::regexp::MatchResult>, Value> {
+) -> Result<Option<crate::regexp::MatchResult>, Val> {
     let unicode = re.is_unicode();
     // Reuse the encoding of the last searched string (a `g` loop searches it many times).
     // The cache holds the `Rc`, so pointer equality means the very same string.
@@ -3582,7 +3589,7 @@ fn rx(
             e
         }
     };
-    re.exec_encoded(&enc, pos).map_err(|_| vm.range_error("Maximum regular expression backtracking exceeded"))
+    re.exec_encoded(&enc, pos).map_err(|_| vm.range_error_v("Maximum regular expression backtracking exceeded"))
 }
 
 /// The UTF-16 units of `s`, cached for the last string asked for.

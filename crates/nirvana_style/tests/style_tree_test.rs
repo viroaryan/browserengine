@@ -298,3 +298,86 @@ fn percentage_size_attributes_on_images_become_hints() {
     assert_eq!(s.width, Length::Percent(100.0));
     assert_eq!(s.height, Length::Percent(50.0));
 }
+
+#[test]
+fn reddit_defined_prevents_visibility_hidden_on_html_and_body() {
+    let dom = parse_html("<html><body><div>Visible</div><x-unreg></x-unreg></body></html>");
+    let sheet = parse_css(":not(:defined):not(faceplate-auto-height-animator){visibility:hidden}");
+    let tree = compute_styles(&dom, &[&sheet]);
+    let html = find_first_by_tag(&dom, dom.root_id(), "html").unwrap();
+    let div = find_first_by_tag(&dom, dom.root_id(), "div").unwrap();
+    let unreg = find_first_by_tag(&dom, dom.root_id(), "x-unreg").unwrap();
+    assert!(!tree.get_style(html).unwrap().visibility_hidden);
+    assert!(!tree.get_style(div).unwrap().visibility_hidden);
+    assert!(tree.get_style(unreg).unwrap().visibility_hidden);
+}
+
+#[test]
+fn tailwind_utilities_and_youtube_css_vars_resolve() {
+    let dom = parse_html(
+        r#"<html><body>
+            <div class="flex">
+                <input class="min-w-[0px] w-full border-1 right-10">
+            </div>
+            <div id="pill"></div>
+        </body></html>"#,
+    );
+    let css = r#"
+        @property --tw-border-style { syntax: "*"; inherits: false; initial-value: solid; }
+        @layer theme, base, components, utilities;
+        @layer theme { :root, :host { --spacing: 0.25rem; } }
+        @layer base { *, ::before, ::after { border: 0 solid; } }
+        @layer utilities {
+            .min-w-\[0px\] { min-width: 0px; }
+            .w-full { width: 100%; }
+            .border-1 { border-style: var(--tw-border-style); border-width: 1px; }
+            .right-10 { right: calc(var(--spacing) * 10); }
+        }
+        :root {
+            --yt-rgb: 33, 33, 33;
+            --yt-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+            --yt-border: 1px solid rgba(var(--yt-rgb), 0.5);
+        }
+        #pill {
+            background: rgba(var(--yt-rgb), 0.1);
+            box-shadow: var(--yt-shadow);
+            border: var(--yt-border);
+        }
+    "#;
+    let sheet = parse_css(css);
+    let tree = compute_styles(&dom, &[&sheet]);
+
+    let inp = find_first_by_tag(&dom, dom.root_id(), "input").unwrap();
+    let inp_s = tree.get_style(inp).unwrap();
+    assert_eq!(inp_s.min_width, Length::Px(0.0));
+    assert_eq!(inp_s.width, Length::Percent(100.0));
+    assert_eq!(inp_s.border_width, 1.0);
+    assert_eq!(inp_s.right, Length::Px(40.0));
+
+    let pill = dom
+        .nodes()
+        .find(|&id| dom.get_attribute(id, "id") == Some("pill"))
+        .unwrap();
+    let pill_s = tree.get_style(pill).unwrap();
+    assert_eq!(pill_s.background_color, Rgba::new(33, 33, 33, 26));
+    assert_eq!(
+        pill_s.box_shadow,
+        Some((0.0, 2.0, 6.0, Rgba::new(0, 0, 0, 64)))
+    );
+    assert_eq!(pill_s.border_width, 1.0);
+    assert_eq!(pill_s.border_color, Some(Rgba::new(33, 33, 33, 128)));
+}
+
+#[test]
+fn mask_image_from_custom_property_reaches_pseudo_elements() {
+    let dom = nirvana_html::parse_html(r#"<html><body><div class=w><button class=b data-m=x>X</button></div></body></html>"#);
+    let sheet = nirvana_css::parser::parse_css(
+        r#".w{--ic:url(/icons/a.svg)} .b:before{content:"";background:currentcolor;mask-image:var(--ic)} .b{-webkit-mask-image:var(--ic)}"#,
+    );
+    let st = nirvana_style::compute::compute_styles(&dom, &[&sheet]);
+    let b = dom.nodes().find(|&id| dom.get_attribute(id, "data-m").is_some()).unwrap();
+    let pseudo = st.pseudo_style(b, nirvana_style::compute::PseudoKind::Before).unwrap();
+    assert_eq!(pseudo.mask_image_url.as_deref(), Some("/icons/a.svg"));
+    assert_eq!(st.get_style(b).unwrap().mask_image_url.as_deref(), Some("/icons/a.svg"));
+    assert!(st.background_image_urls().iter().any(|u| u == "/icons/a.svg"));
+}

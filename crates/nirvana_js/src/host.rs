@@ -100,3 +100,19 @@ pub(crate) fn call_global(vm: &mut Vm, name: &str, args: &[Value]) -> Option<R> 
     }
     Some(vm.call(&f, Value::Undefined, args))
 }
+
+/// Evaluates a static prelude script from a thread-local compiled bytecode cache.
+macro_rules! eval_cached_prelude {
+    ($vm:expr, $src:expr, $name:expr) => {{
+        thread_local! {
+            static COMPILED: Result<std::rc::Rc<priti12::bytecode::FunctionCode>, String> =
+                priti12::Vm::precompile_script($src, Some($name));
+        }
+        let code = COMPILED.with(|c| c.as_ref().map(|c| c.fresh_copy()).map_err(Clone::clone));
+        match code {
+            Ok(c) => $vm.eval_code(c).map(|_| ()),
+            Err(e) => Err(e),
+        }
+    }};
+}
+pub(crate) use eval_cached_prelude;

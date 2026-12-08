@@ -197,6 +197,26 @@ impl CssParser {
             return;
         }
 
+        if kw_lower == "property" {
+            let decls = self.parse_declarations();
+            if let Some(prop_name) = header_tokens.iter().find_map(|t| match t {
+                Token::Ident(s) if s.starts_with("--") => Some(s.clone()),
+                _ => None,
+            }) && let Some(init) = decls
+                .into_iter()
+                .find(|d| d.name.eq_ignore_ascii_case("initial-value"))
+            {
+                let layer_name = "__property_defaults".to_string();
+                self.register_layer(layer_name.clone());
+                rules.push(RuleSet {
+                    selectors: vec![Selector::new(vec![SimpleSelector::Universal])],
+                    declarations: vec![Declaration::new(prop_name, init.value)],
+                    layer: Some(layer_name),
+                });
+            }
+            return;
+        }
+
         if kw_lower == "layer" {
             let names = extract_layer_names(&header_tokens);
             let seg = if let Some(first) = names.into_iter().next() {
@@ -534,10 +554,19 @@ impl CssParser {
                     match self.peek().clone() {
                         Token::Ident(name) => {
                             self.advance();
-                            let prefix = if is_pseudo_elem { ":" } else { "" };
+                            let low = name.to_ascii_lowercase();
+                            let prefix = if is_pseudo_elem
+                                || matches!(
+                                    low.as_str(),
+                                    "before" | "after" | "first-line" | "first-letter"
+                                )
+                            {
+                                ":"
+                            } else {
+                                ""
+                            };
                             current_compound.push(SimpleSelector::PseudoClass(format!(
-                                "{prefix}{}",
-                                name.to_ascii_lowercase()
+                                "{prefix}{low}"
                             )));
                         }
                         Token::Function(fname) => {
@@ -752,24 +781,40 @@ impl CssParser {
             out.push(Declaration::with_importance(name, value, important));
         };
 
-        // A custom property holding a comma-separated list of names (a font stack) keeps
-        // the whole list, so `font-family: var(--font)` gets every fallback.
-        if prop.starts_with("--")
-            && clean_tokens.iter().any(|t| matches!(t, Token::Comma))
-            && clean_tokens
-                .iter()
-                .all(|t| matches!(t, Token::Comma | Token::Ident(_) | Token::String(_)))
-        {
-            let families = font_family_list(clean_tokens);
-            if !families.is_empty() {
-                push(prop, PropertyValue::FontFamily(families), decls);
+        // Custom properties (--*) and @property initial-value: preserve multi-token / comma-separated
+        // CSS text (e.g. shadows, RGB triples, borders, grid tracks) as well as font stacks.
+        if prop.starts_with("--") || prop_lower == "initial-value" {
+            let target_name = if prop.starts_with("--") { prop } else { prop_lower.as_str() };
+            let has_comma = clean_tokens.iter().any(|t| matches!(t, Token::Comma));
+            if has_comma
+                && clean_tokens
+                    .iter()
+                    .all(|t| matches!(t, Token::Comma | Token::Ident(_) | Token::String(_)))
+            {
+                let families = font_family_list(clean_tokens);
+                if !families.is_empty() {
+                    push(target_name, PropertyValue::FontFamily(families), decls);
+                    return;
+                }
+            }
+            if clean_tokens.len() == 1 && matches!(clean_tokens[0], Token::Number(n) if n == 0.0) {
+                push(target_name, PropertyValue::Number(0.0), decls);
                 return;
             }
+            if values.len() > 1 || has_comma {
+                let formatted = format_tokens(clean_tokens);
+                if !formatted.trim().is_empty() {
+                    push(target_name, PropertyValue::Keyword(formatted), decls);
+                    return;
+                }
+            }
+            if let Some(v) = values.into_iter().next() {
+                push(target_name, v, decls);
+            }
+            return;
         }
         // `font-family: var(--x)` is resolved during the cascade.
-        if prop_lower == "font-family"
-            && clean_tokens.iter().any(|t| matches!(t, Token::Function(f) if f.eq_ignore_ascii_case("var")))
-        {
+        if prop_lower == "font-family" && tokens_have_var(clean_tokens) {
             push("font-family", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
             return;
         }
@@ -819,7 +864,7 @@ impl CssParser {
             return;
         }
 
-        // 1.055. box-shadow & text-shadow: <x> <y> [blur] <color>
+        // 1.055. box-shadow & text-shadow: <x> <y> [blur] [spread] <color>
         if prop_lower == "box-shadow" || prop_lower == "text-shadow" {
             if values.iter().any(|v| {
                 matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
@@ -827,33 +872,29 @@ impl CssParser {
                 push(&prop_lower, PropertyValue::Keyword("none".to_string()), decls);
                 return;
             }
-            let mut nums: Vec<f32> = Vec::new();
-            let mut color: Option<Rgba> = None;
-            for v in &values {
-                match v {
-                    PropertyValue::Px(p) => nums.push(*p),
-                    PropertyValue::Number(n) => nums.push(*n),
-                    PropertyValue::Color(c) => color = Some(*c),
-                    _ => {}
-                }
-            }
-            if nums.len() >= 2 && let Some(c) = color.filter(|c| c.a > 0) {
-                push(
-                    &prop_lower,
-                    PropertyValue::Shadow {
-                        x: nums[0],
-                        y: nums[1],
-                        blur: nums.get(2).copied().unwrap_or(0.0).max(0.0),
-                        color: c,
-                    },
-                    decls,
-                );
+            if tokens_have_var(clean_tokens) {
+                push(&prop_lower, PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
                 return;
             }
+            if let Some(shadow) = parse_shadow_layers(clean_tokens) {
+                push(&prop_lower, shadow, decls);
+                return;
+            }
+            let raw = format_tokens(clean_tokens);
+            if !raw.trim().is_empty() {
+                push(&prop_lower, PropertyValue::Keyword(raw), decls);
+            }
+            return;
         }
 
-        // 1.056. outline shorthand (`outline: none | 0 | 2px solid #2563eb`)
+        // 1.056. outline shorthand (`outline: none | 0 | 2px solid #2563eb | var(--o)`)
         if prop_lower == "outline" {
+            if values.len() == 1
+                && matches!(&values[0], PropertyValue::Keyword(k) if k.trim_start().starts_with("var("))
+            {
+                push("outline", values[0].clone(), decls);
+                return;
+            }
             let is_none = values.iter().any(|v| {
                 matches!(
                     v,
@@ -865,8 +906,8 @@ impl CssParser {
                 push("outline-width", PropertyValue::Px(0.0), decls);
                 return;
             }
-            if let Some(w) = values.iter().find(|v| is_valid_length_or_auto(v)) {
-                push("outline-width", (*w).clone(), decls);
+            if let Some(w) = values.iter().find_map(border_width_value) {
+                push("outline-width", w, decls);
             }
             if let Some(PropertyValue::Color(c)) = values
                 .iter()
@@ -876,10 +917,15 @@ impl CssParser {
             } else if let Some(PropertyValue::Keyword(k)) = values
                 .iter()
                 .rev()
-                .find(|v| matches!(v, PropertyValue::Keyword(s) if s.trim_start().starts_with("var(")))
+                .find(|v| matches!(v, PropertyValue::Keyword(s) if s.contains("var(") || s.eq_ignore_ascii_case("currentcolor")))
             {
                 push("outline-color", PropertyValue::Keyword(k.clone()), decls);
             }
+            return;
+        }
+
+        if prop_lower == "unicode-range" {
+            push("unicode-range", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
             return;
         }
 
@@ -893,6 +939,10 @@ impl CssParser {
                 _ => None,
             }) {
                 push("mask-image", PropertyValue::ImageUrl(url), decls);
+            } else if tokens_have_var(clean_tokens) {
+                // Icon systems keep the URL in a custom property (`mask-image: var(--icon)`);
+                // it is resolved at cascade time.
+                push("mask-image", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
             } else if values.iter().any(|v| {
                 matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
             }) {
@@ -915,6 +965,10 @@ impl CssParser {
                 PropertyValue::ImageUrl(u) => Some(u.clone()),
                 _ => None,
             });
+            let grad_var = values.iter().find_map(|v| match v {
+                PropertyValue::Keyword(k) if k.contains("gradient(") && k.contains("var(") => Some(k.clone()),
+                _ => None,
+            });
             let is_none_img = values.iter().any(|v| {
                 matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
             });
@@ -922,6 +976,10 @@ impl CssParser {
                 push("background-image", PropertyValue::Gradient(gradient), decls);
             } else if let Some(url) = img_url {
                 push("background-image", PropertyValue::ImageUrl(url), decls);
+            } else if let Some(gv) = grad_var {
+                push("background-image", PropertyValue::Keyword(gv), decls);
+            } else if prop_lower == "background-image" && tokens_have_var(clean_tokens) {
+                push("background-image", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
             } else if is_none_img || prop_lower == "background" {
                 push("background-image", PropertyValue::Keyword("none".to_string()), decls);
             }
@@ -938,7 +996,7 @@ impl CssParser {
                 }) {
                     push("background-color", PropertyValue::Color(color), decls);
                 } else if let Some(var_kw) = values.iter().find_map(|v| match v {
-                    PropertyValue::Keyword(k) if k.trim_start().starts_with("var(") => Some(k.clone()),
+                    PropertyValue::Keyword(k) if k.contains("var(") && !k.contains("gradient(") => Some(k.clone()),
                     _ => None,
                 }) {
                     push("background-color", PropertyValue::Keyword(var_kw), decls);
@@ -1075,7 +1133,7 @@ impl CssParser {
             return;
         }
 
-        // 2c. inset shorthand (inset: 0 | inset: 10px 20px)
+        // 2c. inset and logical inset shorthands (inset, inset-inline, inset-block, inset-*-start/end)
         if prop_lower == "inset" {
             let lens: Vec<&PropertyValue> = values
                 .iter()
@@ -1094,12 +1152,63 @@ impl CssParser {
             push("left", l.clone(), decls);
             return;
         }
+        if prop_lower == "inset-inline" || prop_lower == "inset-block" {
+            let lens: Vec<&PropertyValue> = values.iter().filter(|v| is_valid_length_or_auto(v)).collect();
+            let (a, b) = match lens.len() {
+                1 => (lens[0], lens[0]),
+                n if n >= 2 => (lens[0], lens[1]),
+                _ => return,
+            };
+            if prop_lower == "inset-inline" {
+                push("left", a.clone(), decls);
+                push("right", b.clone(), decls);
+            } else {
+                push("top", a.clone(), decls);
+                push("bottom", b.clone(), decls);
+            }
+            return;
+        }
+        if let Some(mapped) = match prop_lower.as_str() {
+            "inset-inline-start" => Some("left"),
+            "inset-inline-end" => Some("right"),
+            "inset-block-start" => Some("top"),
+            "inset-block-end" => Some("bottom"),
+            "inline-size" => Some("width"),
+            "min-inline-size" => Some("min-width"),
+            "max-inline-size" => Some("max-width"),
+            "block-size" => Some("height"),
+            "min-block-size" => Some("min-height"),
+            "max-block-size" => Some("max-height"),
+            "grid-gap" => Some("gap"),
+            "grid-row-gap" => Some("row-gap"),
+            "grid-column-gap" => Some("column-gap"),
+            _ => None,
+        } {
+            if mapped == "gap" {
+                let lens: Vec<&PropertyValue> = values.iter().filter(|v| is_valid_length_or_auto(v)).collect();
+                if lens.len() >= 2 {
+                    push("row-gap", lens[0].clone(), decls);
+                    push("column-gap", lens[1].clone(), decls);
+                    return;
+                }
+            }
+            if let Some(v) = values.into_iter().find(is_valid_length_or_auto) {
+                push(mapped, v, decls);
+            }
+            return;
+        }
 
         // 3. Border shorthands (border, border-top, border-right, border-bottom, border-left)
         if matches!(
             prop_lower.as_str(),
             "border" | "border-top" | "border-right" | "border-bottom" | "border-left"
         ) {
+            if values.len() == 1
+                && matches!(&values[0], PropertyValue::Keyword(k) if k.trim_start().starts_with("var("))
+            {
+                push(&prop_lower, values[0].clone(), decls);
+                return;
+            }
             let is_none = values.iter().any(|v| {
                 matches!(
                     v,
@@ -1117,8 +1226,8 @@ impl CssParser {
                 push(&width_prop, PropertyValue::Px(0.0), decls);
                 return;
             }
-            if let Some(w) = values.iter().find(|v| is_valid_length_or_auto(v)) {
-                push(&width_prop, (*w).clone(), decls);
+            if let Some(w) = values.iter().find_map(border_width_value) {
+                push(&width_prop, w, decls);
             }
             if let Some(PropertyValue::Color(c)) = values
                 .iter()
@@ -1128,7 +1237,7 @@ impl CssParser {
             } else if let Some(PropertyValue::Keyword(k)) = values
                 .iter()
                 .rev()
-                .find(|v| matches!(v, PropertyValue::Keyword(s) if s.trim_start().starts_with("var(")))
+                .find(|v| matches!(v, PropertyValue::Keyword(s) if s.contains("var(") || s.eq_ignore_ascii_case("currentcolor")))
             {
                 push("border-color", PropertyValue::Keyword(k.clone()), decls);
             }
@@ -1175,31 +1284,69 @@ impl CssParser {
 
         // 4.55. Flex shorthand (flex: 1 | flex: 0 0 240px | flex: 1 0 auto | flex: auto | flex: none)
         if prop_lower == "flex" {
+            if values.len() == 1
+                && matches!(&values[0], PropertyValue::Keyword(k) if k.trim_start().starts_with("var("))
+            {
+                push("flex", values[0].clone(), decls);
+                return;
+            }
             let mut numbers: Vec<f32> = Vec::new();
             let mut basis: Option<PropertyValue> = None;
             let mut keyword_mode: Option<&str> = None;
-
-            for v in &values {
-                match v {
-                    PropertyValue::Number(n) if n.is_finite() => numbers.push((*n).max(0.0)),
-                    PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("auto") => {
-                        if values.len() == 1 {
+            let mut ti = 0usize;
+            while ti < clean_tokens.len() {
+                match &clean_tokens[ti] {
+                    Token::Number(n) if n.is_finite() => {
+                        if numbers.len() < 2 {
+                            numbers.push((*n).max(0.0));
+                        } else if *n == 0.0 {
+                            basis = Some(PropertyValue::Px(0.0));
+                        }
+                    }
+                    Token::Ident(k) if k.eq_ignore_ascii_case("auto") => {
+                        if clean_tokens.len() == 1 {
                             keyword_mode = Some("auto");
                         } else {
                             basis = Some(PropertyValue::Auto);
                         }
                     }
-                    PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
+                    Token::Ident(k) if k.eq_ignore_ascii_case("none") && clean_tokens.len() == 1 => {
                         keyword_mode = Some("none");
                     }
-                    PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("initial") => {
+                    Token::Ident(k) if k.eq_ignore_ascii_case("initial") && clean_tokens.len() == 1 => {
                         keyword_mode = Some("initial");
                     }
-                    v if is_valid_length_or_auto(v) => {
-                        basis = Some(v.clone());
+                    Token::Dimension(..) => {
+                        if let Some(v) = token_to_property_value(&clean_tokens[ti]) {
+                            basis = Some(v);
+                        }
+                    }
+                    Token::Function(_) => {
+                        let start = ti;
+                        let mut depth = 1usize;
+                        ti += 1;
+                        while ti < clean_tokens.len() && depth > 0 {
+                            match &clean_tokens[ti] {
+                                Token::Function(_) | Token::OpenParen => depth += 1,
+                                Token::CloseParen => depth -= 1,
+                                _ => {}
+                            }
+                            ti += 1;
+                        }
+                        if let Some(v) = parse_value_list(&clean_tokens[start..ti]).into_iter().next() {
+                            basis = Some(v);
+                        }
+                        continue;
+                    }
+                    Token::Ident(k) if matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "content" | "fit-content" | "max-content" | "min-content"
+                    ) => {
+                        basis = Some(PropertyValue::Keyword(k.to_ascii_lowercase()));
                     }
                     _ => {}
                 }
+                ti += 1;
             }
 
             match keyword_mode {
@@ -1268,9 +1415,30 @@ impl CssParser {
         }
 
         // 4.6. Typed CSS Grid track lists, template areas, line placements, and gap shorthand
-        if prop_lower == "grid-template-columns" || prop_lower == "grid-template-rows" {
-            let parsed = parse_grid_track_list(clean_tokens);
-            push(&prop_lower, parsed, decls);
+        if prop_lower == "grid-template-columns"
+            || prop_lower == "grid-template-rows"
+            || prop_lower == "grid-auto-columns"
+            || prop_lower == "grid-auto-rows"
+        {
+            if tokens_have_var(clean_tokens) {
+                push(&prop_lower, PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+            } else {
+                let parsed = parse_grid_track_list(clean_tokens);
+                push(&prop_lower, parsed, decls);
+            }
+            return;
+        }
+        if prop_lower == "grid-template" {
+            if tokens_have_var(clean_tokens) {
+                push("grid-template", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+                return;
+            }
+            if let Some(slash) = find_top_level_slash(clean_tokens) {
+                let rows_toks = &clean_tokens[..slash];
+                let cols_toks = &clean_tokens[slash + 1..];
+                push("grid-template-rows", parse_grid_track_list(rows_toks), decls);
+                push("grid-template-columns", parse_grid_track_list(cols_toks), decls);
+            }
             return;
         }
         if prop_lower == "grid-template-areas" {
@@ -1281,8 +1449,17 @@ impl CssParser {
             }
         }
         if prop_lower == "grid-column" || prop_lower == "grid-row" {
-            let placement = parse_grid_line_placement(clean_tokens);
-            push(&prop_lower, PropertyValue::GridLine(placement), decls);
+            // Named lines (`grid-column: content`, `full-start / full-end`) stay as text
+            // for the style system to resolve against the container's line names.
+            let names_line = clean_tokens.iter().any(|t| {
+                matches!(t, Token::Ident(s) if !s.eq_ignore_ascii_case("span") && !s.eq_ignore_ascii_case("auto"))
+            });
+            if tokens_have_var(clean_tokens) || names_line {
+                push(&prop_lower, PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+            } else {
+                let placement = parse_grid_line_placement(clean_tokens);
+                push(&prop_lower, PropertyValue::GridLine(placement), decls);
+            }
             return;
         }
         if prop_lower == "gap" {
@@ -1295,6 +1472,21 @@ impl CssParser {
                 push("column-gap", lens[1].clone(), decls);
                 return;
             }
+        }
+
+        if matches!(
+            prop_lower.as_str(),
+            "border-width"
+                | "border-top-width"
+                | "border-right-width"
+                | "border-bottom-width"
+                | "border-left-width"
+                | "outline-width"
+        ) {
+            if let Some(v) = values.into_iter().find_map(|v| border_width_value(&v)) {
+                push(&prop_lower, v, decls);
+            }
+            return;
         }
 
         // 5. Strict CSS length property filter (rejects nonzero unitless numbers for dimensions)
@@ -1660,38 +1852,166 @@ fn parse_grid_line_placement(tokens: &[Token]) -> GridPlacement {
     placement
 }
 
+fn tokens_have_var(tokens: &[Token]) -> bool {
+    tokens
+        .iter()
+        .any(|t| matches!(t, Token::Function(f) if f.eq_ignore_ascii_case("var")))
+}
+
+fn find_top_level_slash(tokens: &[Token]) -> Option<usize> {
+    let mut depth = 0usize;
+    for (idx, tok) in tokens.iter().enumerate() {
+        match tok {
+            Token::Function(_) | Token::OpenParen => depth += 1,
+            Token::CloseParen => depth = depth.saturating_sub(1),
+            Token::Slash if depth == 0 => return Some(idx),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn border_width_value(val: &PropertyValue) -> Option<PropertyValue> {
+    if is_valid_length_or_auto(val) {
+        return Some(val.clone());
+    }
+    if let PropertyValue::Keyword(k) = val {
+        return match k.to_ascii_lowercase().as_str() {
+            "thin" => Some(PropertyValue::Px(1.0)),
+            "medium" => Some(PropertyValue::Px(3.0)),
+            "thick" => Some(PropertyValue::Px(5.0)),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn parse_shadow_layers(tokens: &[Token]) -> Option<PropertyValue> {
+    let mut layers: Vec<&[Token]> = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (idx, tok) in tokens.iter().enumerate() {
+        match tok {
+            Token::Function(_) | Token::OpenParen => depth += 1,
+            Token::CloseParen => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                layers.push(&tokens[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    layers.push(&tokens[start..]);
+
+    let mut fallback_inset: Option<PropertyValue> = None;
+    for layer in layers {
+        let parsed = parse_value_list(layer);
+        let mut nums: Vec<f32> = Vec::new();
+        let mut color: Option<Rgba> = None;
+        let mut is_inset = false;
+        for v in &parsed {
+            match v {
+                PropertyValue::Px(p) => nums.push(*p),
+                PropertyValue::Number(n) => nums.push(*n),
+                PropertyValue::Em(e) | PropertyValue::Rem(e) => nums.push(*e * 16.0),
+                PropertyValue::Pt(pt) => nums.push(*pt * (4.0 / 3.0)),
+                PropertyValue::Color(c) => color = Some(*c),
+                PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("inset") => is_inset = true,
+                _ => {}
+            }
+        }
+        if nums.len() >= 2
+            && let Some(c) = color.filter(|c| c.a > 0)
+        {
+            let val = PropertyValue::Shadow {
+                x: nums[0],
+                y: nums[1],
+                blur: nums.get(2).copied().unwrap_or(0.0).max(0.0),
+                color: c,
+            };
+            if !is_inset {
+                return Some(val);
+            }
+            if fallback_inset.is_none() {
+                fallback_inset = Some(val);
+            }
+        }
+    }
+    fallback_inset
+}
+
 fn parse_single_grid_track(tokens: &[Token]) -> Option<GridTrackDef> {
     if tokens.is_empty() {
         return None;
     }
     match &tokens[0] {
+        Token::Number(v) if *v == 0.0 => Some(GridTrackDef::Px(0.0)),
         Token::Dimension(v, DimensionUnit::Px) => Some(GridTrackDef::Px(v.max(0.0))),
         Token::Dimension(v, DimensionUnit::Rem | DimensionUnit::Em) => {
             Some(GridTrackDef::Px((v * 16.0).max(0.0)))
         }
+        Token::Dimension(v, DimensionUnit::Pt) => Some(GridTrackDef::Px((v * 4.0 / 3.0).max(0.0))),
+        Token::Dimension(v, DimensionUnit::Vw) => Some(GridTrackDef::Px((v * 3.92).max(0.0))),
+        Token::Dimension(v, DimensionUnit::Vh) => Some(GridTrackDef::Px((v * 8.0).max(0.0))),
         Token::Dimension(v, DimensionUnit::Percent) => Some(GridTrackDef::Percent(v.max(0.0))),
         Token::Dimension(v, DimensionUnit::Fr) => Some(GridTrackDef::Fr(v.max(0.01))),
         Token::Ident(s) if s.eq_ignore_ascii_case("auto") => Some(GridTrackDef::Auto),
         Token::Ident(s) if s.eq_ignore_ascii_case("min-content") => Some(GridTrackDef::MinContent),
         Token::Ident(s) if s.eq_ignore_ascii_case("max-content") => Some(GridTrackDef::MaxContent),
         Token::Function(f) if f.eq_ignore_ascii_case("fit-content") => Some(GridTrackDef::MaxContent),
+        Token::Function(f)
+            if matches!(f.to_ascii_lowercase().as_str(), "calc" | "min" | "max" | "clamp") =>
+        {
+            let inner = tokens.get(1..tokens.len().saturating_sub(1)).unwrap_or(&[]);
+            match math_function_value(&f.to_ascii_lowercase(), inner)? {
+                PropertyValue::Px(p) => Some(GridTrackDef::Px(p.max(0.0))),
+                PropertyValue::Rem(r) | PropertyValue::Em(r) => Some(GridTrackDef::Px((r * 16.0).max(0.0))),
+                PropertyValue::Percent(pct) => Some(GridTrackDef::Percent(pct.max(0.0))),
+                PropertyValue::Vw(vw) => Some(GridTrackDef::Px((vw * 3.92).max(0.0))),
+                PropertyValue::Vh(vh) => Some(GridTrackDef::Px((vh * 8.0).max(0.0))),
+                PropertyValue::Calc(node) => {
+                    let cx = crate::calc::CalcContext {
+                        font_size: 16.0,
+                        root_font_size: 16.0,
+                        viewport_w: DEFAULT_MEDIA_VIEWPORT_WIDTH,
+                        viewport_h: DEFAULT_MEDIA_VIEWPORT_HEIGHT,
+                        percent_basis: DEFAULT_MEDIA_VIEWPORT_WIDTH,
+                    };
+                    if node.has_percent() {
+                        Some(GridTrackDef::Fr((node.eval(&cx) / DEFAULT_MEDIA_VIEWPORT_WIDTH).max(0.01)))
+                    } else {
+                        Some(GridTrackDef::Px(node.eval(&cx).max(0.0)))
+                    }
+                }
+                _ => None,
+            }
+        }
         Token::Function(f) if f.eq_ignore_ascii_case("minmax") => {
             let mut min_px = 0.0f32;
             let mut max_fr = 1.0f32;
+            let mut max_px: Option<f32> = None;
             let mut saw_comma = false;
             for tok in &tokens[1..] {
                 match tok {
                     Token::Comma => saw_comma = true,
                     Token::CloseParen => break,
+                    Token::Number(v) if !saw_comma && *v == 0.0 => min_px = 0.0,
                     Token::Dimension(v, DimensionUnit::Px) if !saw_comma => min_px = v.max(0.0),
                     Token::Dimension(v, DimensionUnit::Rem | DimensionUnit::Em) if !saw_comma => {
                         min_px = (v * 16.0).max(0.0);
                     }
                     Token::Dimension(v, DimensionUnit::Fr) if saw_comma => max_fr = v.max(0.01),
+                    Token::Dimension(v, DimensionUnit::Px) if saw_comma => max_px = Some(v.max(0.0)),
+                    Token::Dimension(v, DimensionUnit::Rem | DimensionUnit::Em) if saw_comma => {
+                        max_px = Some((v * 16.0).max(0.0));
+                    }
                     _ => {}
                 }
             }
-            Some(GridTrackDef::MinMax(min_px, max_fr))
+            Some(match max_px {
+                Some(mx) => GridTrackDef::MinMaxPx(min_px, mx),
+                None => GridTrackDef::MinMax(min_px, max_fr),
+            })
         }
         _ => None,
     }
@@ -1699,9 +2019,23 @@ fn parse_single_grid_track(tokens: &[Token]) -> Option<GridTrackDef> {
 
 fn parse_grid_track_list(tokens: &[Token]) -> PropertyValue {
     let mut tracks: Vec<GridTrackDef> = Vec::new();
+    // `[name]` line names, keyed by the 1-based line they precede (CSS Grid §7.2.2).
+    let mut line_names: Vec<(u16, String)> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
+            Token::OpenBracket => {
+                i += 1;
+                while i < tokens.len() && !matches!(tokens[i], Token::CloseBracket) {
+                    if let Token::Ident(name) = &tokens[i] {
+                        let line = u16::try_from(tracks.len() + 1).unwrap_or(u16::MAX);
+                        line_names.push((line, name.clone()));
+                    }
+                    i += 1;
+                }
+                i += 1;
+                continue;
+            }
             Token::Ident(s)
                 if s.eq_ignore_ascii_case("none")
                     || s.eq_ignore_ascii_case("subgrid")
@@ -1746,15 +2080,28 @@ fn parse_grid_track_list(tokens: &[Token]) -> PropertyValue {
                     }
                     if let Some(Token::Number(n)) = count_tok {
                         let rep = (*n as usize).clamp(1, 64);
-                        let item = parse_single_grid_track(body).unwrap_or(GridTrackDef::Fr(1.0));
-                        for _ in 0..rep {
-                            tracks.push(item);
+                        let sub = match parse_grid_track_list(body) {
+                            PropertyValue::GridTracks(sub) => Some(sub),
+                            // Line names inside `repeat()` are not tracked; the tracks are.
+                            PropertyValue::GridTracksNamed(sub, _) => Some(sub),
+                            _ => None,
+                        };
+                        if let Some(sub) = sub {
+                            let items = if sub.is_empty() { vec![GridTrackDef::Fr(1.0)] } else { sub };
+                            for _ in 0..rep {
+                                tracks.extend_from_slice(&items);
+                            }
                         }
                     }
                 }
                 continue;
             }
-            Token::Function(f) if f.eq_ignore_ascii_case("minmax") => {
+            Token::Function(f)
+                if matches!(
+                    f.to_ascii_lowercase().as_str(),
+                    "minmax" | "calc" | "min" | "max" | "clamp"
+                ) =>
+            {
                 let start = i;
                 let mut depth = 1usize;
                 i += 1;
@@ -1785,7 +2132,7 @@ fn parse_grid_track_list(tokens: &[Token]) -> PropertyValue {
                 tracks.push(GridTrackDef::MaxContent);
                 continue;
             }
-            Token::Dimension(..) | Token::Ident(_) => {
+            Token::Dimension(..) | Token::Ident(_) | Token::Number(_) => {
                 if let Some(t) = parse_single_grid_track(&tokens[i..=i]) {
                     tracks.push(t);
                 }
@@ -1794,7 +2141,11 @@ fn parse_grid_track_list(tokens: &[Token]) -> PropertyValue {
         }
         i += 1;
     }
-    PropertyValue::GridTracks(tracks)
+    if line_names.is_empty() {
+        PropertyValue::GridTracks(tracks)
+    } else {
+        PropertyValue::GridTracksNamed(tracks, line_names)
+    }
 }
 /// Expands the `font` shorthand (CSS Fonts 4 §2.8) into its longhands, except
 /// `font-family`, which the caller extracts separately.
@@ -2969,6 +3320,9 @@ fn parse_color_function(name: &str, inner: &[Token]) -> Option<Rgba> {
 
 /// Parses `linear-gradient()` / `radial-gradient()` (and `repeating-*` aliases) into a gradient.
 fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gradient> {
+    if tokens_have_var(inner) {
+        return None;
+    }
     let lower = name.to_ascii_lowercase();
     let kind = if lower.contains("radial") {
         crate::ast::GradientKind::Radial
@@ -2978,11 +3332,20 @@ fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gr
         return None;
     };
 
-    let mut parts: Vec<Vec<&Token>> = vec![Vec::new()];
+    let mut parts: Vec<Vec<Token>> = vec![Vec::new()];
+    let mut depth = 0usize;
     for tok in inner {
         match tok {
-            Token::Comma => parts.push(Vec::new()),
-            other => parts.last_mut()?.push(other),
+            Token::Comma if depth == 0 => parts.push(Vec::new()),
+            Token::Function(_) | Token::OpenParen => {
+                depth += 1;
+                parts.last_mut()?.push(tok.clone());
+            }
+            Token::CloseParen => {
+                depth = depth.saturating_sub(1);
+                parts.last_mut()?.push(tok.clone());
+            }
+            other => parts.last_mut()?.push(other.clone()),
         }
     }
     if parts.len() < 2 {
@@ -2992,7 +3355,7 @@ fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gr
     // Direction / shape part is optional; a first part without colours is a direction.
     let mut angle = 180.0f32; // default: top-to-bottom
     let mut start = 0usize;
-    let has_color = |part: &Vec<&Token>| {
+    let has_color = |part: &Vec<Token>| {
         part.iter().any(|t| match t {
             Token::Hash(_) => true,
             Token::Ident(s) => parse_named_color(s).is_some() || s.eq_ignore_ascii_case("currentcolor"),
@@ -3029,23 +3392,11 @@ fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gr
     for part in parts.iter().skip(start) {
         let mut color: Option<Rgba> = None;
         let mut position: Option<f32> = None;
-        for tok in part {
-            match tok {
-                Token::Hash(hex) => {
-                    color = Rgba::from_hex(&format!("#{hex}")).ok().or(color);
-                }
-                Token::Ident(word) => {
-                    if let Some(c) = parse_named_color(word) {
-                        color = Some(c);
-                    }
-                }
-                Token::Function(fname) => {
-                    if let Some(c) = parse_color_function(fname, &[]) {
-                        color = Some(c);
-                    }
-                }
-                Token::Dimension(v, DimensionUnit::Percent) => position = Some(*v / 100.0),
-                Token::Number(v) if color.is_some() => position = Some(*v),
+        for val in parse_value_list(part) {
+            match val {
+                PropertyValue::Color(c) => color = Some(c),
+                PropertyValue::Percent(v) => position = Some(v / 100.0),
+                PropertyValue::Number(v) if color.is_some() => position = Some(v),
                 _ => {}
             }
         }
@@ -3082,6 +3433,7 @@ fn extract_font_face(decls: &[Declaration]) -> Option<FontFaceRule> {
     let mut weight = 400u16;
     let mut italic = false;
     let mut src_urls = Vec::new();
+    let mut unicode_ranges = Vec::new();
     for d in decls {
         match d.name.as_str() {
             "font-family" => match &d.value {
@@ -3103,6 +3455,11 @@ fn extract_font_face(decls: &[Declaration]) -> Option<FontFaceRule> {
             "font-style" => {
                 if let PropertyValue::Keyword(k) = &d.value {
                     italic = k.eq_ignore_ascii_case("italic") || k.eq_ignore_ascii_case("oblique");
+                }
+            }
+            "unicode-range" => {
+                if let PropertyValue::Keyword(k) = &d.value {
+                    unicode_ranges = parse_unicode_ranges(k);
                 }
             }
             "src" => match &d.value {
@@ -3127,6 +3484,29 @@ fn extract_font_face(decls: &[Declaration]) -> Option<FontFaceRule> {
             weight,
             italic,
             src_urls,
+            unicode_ranges,
         })
     }
+}
+
+/// Parses `U+26`, `U+0-7F`, `U+4??` items (comma separated) into inclusive ranges.
+pub fn parse_unicode_ranges(text: &str) -> Vec<(u32, u32)> {
+    text.split(',')
+        .filter_map(|item| {
+            let item = item.trim();
+            let body = item.strip_prefix("U+").or_else(|| item.strip_prefix("u+"))?;
+            if let Some((a, b)) = body.split_once('-') {
+                let lo = u32::from_str_radix(a.trim(), 16).ok()?;
+                let hi = u32::from_str_radix(b.trim(), 16).ok()?;
+                (lo <= hi).then_some((lo, hi))
+            } else if body.contains('?') {
+                let lo = u32::from_str_radix(&body.replace('?', "0"), 16).ok()?;
+                let hi = u32::from_str_radix(&body.replace('?', "F"), 16).ok()?;
+                Some((lo, hi))
+            } else {
+                let v = u32::from_str_radix(body, 16).ok()?;
+                Some((v, v))
+            }
+        })
+        .collect()
 }

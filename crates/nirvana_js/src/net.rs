@@ -22,7 +22,7 @@ use nirvana_net::security::Origin;
 use nirvana_net::HttpHandler;
 use nirvana_url::Url;
 
-use crate::host::{arg, arg_str, array, get, global_get, global_set, host_fn, js_str, plain_object, to_str};
+use crate::host::{arg, arg_str, array, eval_cached_prelude, get, global_get, global_set, host_fn, js_str, plain_object, to_str};
 
 pub const MAX_REQUESTS_PER_PAGE: usize = 400;
 pub const MAX_IN_FLIGHT: usize = 12;
@@ -110,7 +110,7 @@ impl NetBridge {
         }
         let resp = self
             .http
-            .request("GET", url, &headers, None, 2 * 1024 * 1024)
+            .request("GET", url, &headers, None, 8 * 1024 * 1024)
             .map_err(|e| e.to_string())?;
         if resp.status < 200 || resp.status >= 300 {
             return Err(format!("HTTP {}", resp.status));
@@ -322,7 +322,7 @@ pub fn install_net(vm: &mut Vm, bridge: NetBridge) {
         Ok(Value::Number(id as f64))
     });
     global_set(vm, "__nirvanaHttpStart", Value::Object(start_fn));
-    if let Err(e) = vm.eval(NET_PRELUDE) {
+    if let Err(e) = eval_cached_prelude!(vm, NET_PRELUDE, "nirvana:net_prelude") {
         eprintln!("nirvana_js: network prelude failed: {e}");
     }
 }

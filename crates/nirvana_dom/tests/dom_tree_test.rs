@@ -61,3 +61,23 @@ fn test_invalid_node_id_returns_none_type() {
     let invalid_id = nirvana_core::arena::Id::from_raw(9999);
     assert_eq!(tree.node_type(invalid_id), None);
 }
+
+#[test]
+fn test_custom_element_and_shadow_host_tracking() {
+    let mut tree = DomTree::new();
+    let host = tree.create_element("x-widget");
+    assert!(!tree.has_defined_custom_elements());
+    assert!(!tree.is_custom_element_defined("x-widget"));
+    tree.define_custom_element("X-Widget");
+    assert!(tree.has_defined_custom_elements());
+    assert!(tree.is_custom_element_defined("x-widget"));
+    assert!(tree.is_custom_element_defined("X-WIDGET"));
+
+    // Built-in tags without '-' are never recorded as custom elements.
+    tree.define_custom_element("div");
+    assert!(!tree.is_custom_element_defined("div"));
+
+    assert!(!tree.is_shadow_host(host));
+    tree.mark_shadow_host(host);
+    assert!(tree.is_shadow_host(host));
+}

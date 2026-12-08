@@ -201,3 +201,87 @@ fn container_queries_use_the_viewport_and_supports_not_is_skipped() {
     assert!(!has("e"));
     assert!(has("f"));
 }
+
+#[test]
+fn parses_flex_zero_shorthand_multi_token_vars_and_grid_features() {
+    let css = r#"
+        .flex0 { flex: 0 1 auto; }
+        .flex00 { flex: 0 0 120px; }
+        .grid2 { display: grid; grid-template-columns: repeat(2, 1fr 2fr); grid-gap: 12px; }
+        .vars { --shadow: 0 2px 6px rgba(0, 0, 0, 0.2); --rgb: 10, 20, 30; }
+        .grad { background-image: linear-gradient(to right, rgba(255, 0, 0, 0.5), rgba(0, 0, 255, 1)); }
+    "#;
+    let sheet = parse_css(css);
+    let r_flex0 = &sheet.rules[0];
+    assert_eq!(r_flex0.get_property("flex-grow"), Some(&PropertyValue::Number(0.0)));
+    assert_eq!(r_flex0.get_property("flex-shrink"), Some(&PropertyValue::Number(1.0)));
+    assert_eq!(r_flex0.get_property("flex-basis"), Some(&PropertyValue::Auto));
+
+    let r_flex00 = &sheet.rules[1];
+    assert_eq!(r_flex00.get_property("flex-grow"), Some(&PropertyValue::Number(0.0)));
+    assert_eq!(r_flex00.get_property("flex-shrink"), Some(&PropertyValue::Number(0.0)));
+    assert_eq!(r_flex00.get_property("flex-basis"), Some(&PropertyValue::Px(120.0)));
+
+    let r_grid2 = &sheet.rules[2];
+    assert_eq!(
+        r_grid2.get_property("grid-template-columns"),
+        Some(&PropertyValue::GridTracks(vec![
+            nirvana_css::ast::GridTrackDef::Fr(1.0),
+            nirvana_css::ast::GridTrackDef::Fr(2.0),
+            nirvana_css::ast::GridTrackDef::Fr(1.0),
+            nirvana_css::ast::GridTrackDef::Fr(2.0),
+        ]))
+    );
+    assert_eq!(r_grid2.get_property("gap"), Some(&PropertyValue::Px(12.0)));
+
+    let r_vars = &sheet.rules[3];
+    assert!(matches!(
+        r_vars.get_property("--shadow"),
+        Some(PropertyValue::Keyword(k)) if k.contains("rgba(0, 0, 0, 0.2)")
+    ));
+    assert!(matches!(
+        r_vars.get_property("--rgb"),
+        Some(PropertyValue::Keyword(k)) if k == "10, 20, 30"
+    ));
+
+    let r_grad = &sheet.rules[4];
+    assert!(matches!(r_grad.get_property("background-image"), Some(PropertyValue::Gradient(_))));
+}
+
+#[test]
+fn unquoted_url_keeps_slashes_and_colons() {
+    use nirvana_css::ast::PropertyValue;
+    let cases = [
+        (".a{mask-image:url(/static/ssr/search.svg)}", "/static/ssr/search.svg"),
+        (".a{background-image:url( https://x.org/a.png?x=1 )}", "https://x.org/a.png?x=1"),
+        (".a{mask:url(/i/a.svg) no-repeat center/contain}", "/i/a.svg"),
+        (".a{background-image:url('q.png')}", "q.png"),
+        (r".a{background-image:url(a\)b.png)}", "a)b.png"),
+    ];
+    for (css, want) in cases {
+        let sheet = nirvana_css::parser::parse_css(css);
+        let rule = sheet.rules.first().expect(css);
+        let got = format!("{rule:?}");
+        assert!(
+            got.contains(&format!("{:?}", PropertyValue::ImageUrl(want.to_string()))),
+            "{css} -> {got}"
+        );
+    }
+}
+
+#[test]
+fn font_face_unicode_range_is_parsed() {
+    let sheet = nirvana_css::parser::parse_css(
+        "@font-face{font-family:Inter;src:url(cyr.woff2) format('woff2');unicode-range:U+0460-052F, U+1C80-1C88, U+20B4}\
+         @font-face{font-family:Inter;src:url(lat.woff2);unicode-range:U+0000-00FF,U+0131,U+4??}\
+         u+b{color:red}",
+    );
+    assert_eq!(sheet.font_faces.len(), 2);
+    assert_eq!(sheet.font_faces[0].unicode_ranges, vec![(0x460, 0x52F), (0x1C80, 0x1C88), (0x20B4, 0x20B4)]);
+    assert!(!sheet.font_faces[0].covers('a' as u32));
+    assert!(sheet.font_faces[1].covers('a' as u32));
+    assert!(sheet.font_faces[1].covers(0x4AB));
+    assert_eq!(sheet.font_faces[1].src_urls, vec!["lat.woff2".to_string()]);
+    // A `u+b` selector outside unicode-range still tokenizes as an adjacent-sibling selector.
+    assert_eq!(sheet.rules.len(), 1);
+}

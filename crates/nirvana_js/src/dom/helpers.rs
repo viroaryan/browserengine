@@ -1,5 +1,7 @@
 //! Shared DOM text, HTML serialization, innerHTML parsing, and inline style helpers.
 
+use std::collections::HashMap;
+
 use nirvana_dom::{DomTree, NodeData, NodeId};
 use nirvana_html::parse_fragment;
 
@@ -52,6 +54,20 @@ pub fn serialize_inner_html(dom: &DomTree, node_id: NodeId) -> String {
         serialize_node_html(dom, child, &mut out);
     }
     out
+}
+
+pub(crate) fn serialize_inner_html_with_templates(
+    dom: &DomTree,
+    template_contents: &HashMap<NodeId, NodeId>,
+    node_id: NodeId,
+) -> String {
+    if dom.tag_name(node_id) == Some("template")
+        && let Some(&frag_id) = template_contents.get(&node_id)
+        && dom.get_node(node_id).is_some_and(|n| n.first_child.is_none())
+    {
+        return serialize_inner_html(dom, frag_id);
+    }
+    serialize_inner_html(dom, node_id)
 }
 
 pub fn serialize_outer_html(dom: &DomTree, node_id: NodeId) -> String {
@@ -127,20 +143,68 @@ fn serialize_node_html(dom: &DomTree, node_id: NodeId, out: &mut String) {
 }
 
 pub fn set_inner_html(dom: &mut DomTree, node_id: NodeId, html: &str) {
-    for child in dom.children(node_id) {
+    set_inner_html_target(dom, node_id, node_id, html);
+}
+
+pub(crate) fn set_inner_html_with_templates(
+    dom: &mut DomTree,
+    template_contents: &mut HashMap<NodeId, NodeId>,
+    node_id: NodeId,
+    html: &str,
+) {
+    if dom.tag_name(node_id) == Some("template") {
+        let target = if let Some(&frag_id) = template_contents.get(&node_id) {
+            for child in dom.children(node_id) {
+                let _ = dom.detach_node(child);
+            }
+            frag_id
+        } else {
+            let frag = dom.create_element("__fragment__");
+            template_contents.insert(node_id, frag);
+            for child in dom.children(node_id) {
+                let _ = dom.detach_node(child);
+            }
+            frag
+        };
+        set_inner_html_target(dom, target, node_id, html);
+        return;
+    }
+    set_inner_html_target(dom, node_id, node_id, html);
+}
+
+fn set_inner_html_target(dom: &mut DomTree, target_id: NodeId, context_id: NodeId, html: &str) {
+    for child in dom.children(target_id) {
         let _ = dom.detach_node(child);
     }
     // WHATWG fragment parsing in the context of the target element, so `<tr>`/`<td>`
     // markup assigned to table parts and `<li>` assigned to lists parse correctly.
-    let context_tag = dom.tag_name(node_id).unwrap_or("body").to_string();
+    let context_tag = dom.tag_name(context_id).unwrap_or("body").to_string();
     let (parsed, fragment_root) = parse_fragment(html, &context_tag);
     let fragment_children = parsed.children(fragment_root);
     for child in fragment_children {
-        clone_and_append_subtree(&parsed, child, dom, node_id);
+        clone_and_append_subtree(&parsed, child, dom, target_id);
     }
 }
 
 pub fn clone_node_subtree(dom: &mut DomTree, src_node: NodeId, deep: bool) -> Option<NodeId> {
+    clone_node_inner(dom, None, src_node, deep)
+}
+
+pub(crate) fn clone_node_with_templates(
+    dom: &mut DomTree,
+    template_contents: &mut HashMap<NodeId, NodeId>,
+    src_node: NodeId,
+    deep: bool,
+) -> Option<NodeId> {
+    clone_node_inner(dom, Some(template_contents), src_node, deep)
+}
+
+fn clone_node_inner(
+    dom: &mut DomTree,
+    mut template_contents: Option<&mut HashMap<NodeId, NodeId>>,
+    src_node: NodeId,
+    deep: bool,
+) -> Option<NodeId> {
     let data_clone = dom.get_node(src_node)?.data.clone();
     let new_id = match data_clone {
         NodeData::Element(elem) => {
@@ -156,9 +220,17 @@ pub fn clone_node_subtree(dom: &mut DomTree, src_node: NodeId, deep: bool) -> Op
     };
     if deep {
         for child in dom.children(src_node) {
-            if let Some(cloned_child) = clone_node_subtree(dom, child, true) {
+            if let Some(cloned_child) =
+                clone_node_inner(dom, template_contents.as_deref_mut(), child, true)
+            {
                 let _ = dom.append_child(new_id, cloned_child);
             }
+        }
+        if let Some(map) = template_contents.as_deref_mut()
+            && let Some(&src_frag) = map.get(&src_node)
+            && let Some(cloned_frag) = clone_node_inner(dom, Some(map), src_frag, true)
+        {
+            map.insert(new_id, cloned_frag);
         }
     }
     Some(new_id)

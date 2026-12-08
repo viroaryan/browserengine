@@ -26,6 +26,7 @@ impl std::error::Error for LexError {}
 pub struct LexState {
     pos: usize,
     line: u32,
+    line_start: usize,
     line_has_token: bool,
 }
 
@@ -33,6 +34,8 @@ pub struct Lexer<'a> {
     src: &'a str,
     pos: usize,
     line: u32,
+    /// Byte offset where the current line begins (for column numbers).
+    line_start: usize,
     /// Whether a token has been produced on the current line (for `-->` comments).
     line_has_token: bool,
     /// Module code: HTML-like comments are not recognised.
@@ -53,7 +56,23 @@ fn is_whitespace(c: char) -> bool {
 
 /// ID_Start plus `$` and `_`. Unicode letters are approximated with `is_alphabetic`.
 pub(crate) fn is_id_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '$' || c == '_' || (!c.is_ascii() && c.is_alphabetic())
+    c.is_ascii_alphabetic()
+        || c == '$'
+        || c == '_'
+        || (!c.is_ascii() && (c.is_alphabetic() || is_other_id_start(c)))
+}
+
+/// Unicode `Other_ID_Start`: symbols kept as identifier starts for backward compatibility
+/// (`℘`, `℮`, the Japanese sound marks), which `char::is_alphabetic` does not cover.
+fn is_other_id_start(c: char) -> bool {
+    matches!(c, '\u{1885}' | '\u{1886}' | '\u{2118}' | '\u{212E}' | '\u{309B}' | '\u{309C}')
+}
+
+/// Unicode `Other_ID_Continue` and connector punctuation (`Pc`) outside ASCII.
+fn is_other_id_continue(c: char) -> bool {
+    matches!(c,
+        '\u{00B7}' | '\u{0387}' | '\u{1369}'..='\u{1371}' | '\u{19DA}' | '\u{30FB}' | '\u{FF65}'
+        | '\u{203F}' | '\u{2040}' | '\u{2054}' | '\u{FE33}' | '\u{FE34}' | '\u{FE4D}'..='\u{FE4F}' | '\u{FF3F}')
 }
 
 /// ID_Continue plus `$`, ZWNJ and ZWJ.
@@ -63,7 +82,8 @@ pub(crate) fn is_id_continue(c: char) -> bool {
         || c == '_'
         || c == '\u{200C}'
         || c == '\u{200D}'
-        || (!c.is_ascii() && (c.is_alphanumeric() || is_combining_mark(c)))
+        || (!c.is_ascii()
+            && (c.is_alphanumeric() || is_combining_mark(c) || is_other_id_start(c) || is_other_id_continue(c)))
 }
 
 fn is_combining_mark(c: char) -> bool {
@@ -84,6 +104,7 @@ impl<'a> Lexer<'a> {
             src,
             pos: 0,
             line: 1,
+            line_start: 0,
             line_has_token: false,
             module: false,
         };
@@ -107,6 +128,12 @@ impl<'a> Lexer<'a> {
         self.src
     }
 
+    /// 1-based column of byte offset `at` on the current line.
+    #[inline]
+    fn col_of(&self, at: usize) -> u32 {
+        (at.saturating_sub(self.line_start) + 1) as u32
+    }
+
     /// Byte offset of the next unread character.
     pub fn pos(&self) -> usize {
         self.pos
@@ -116,6 +143,7 @@ impl<'a> Lexer<'a> {
         LexState {
             pos: self.pos,
             line: self.line,
+            line_start: self.line_start,
             line_has_token: self.line_has_token,
         }
     }
@@ -123,6 +151,7 @@ impl<'a> Lexer<'a> {
     pub fn restore(&mut self, state: LexState) {
         self.pos = state.pos;
         self.line = state.line;
+        self.line_start = state.line_start;
         self.line_has_token = state.line_has_token;
     }
 
@@ -173,7 +202,7 @@ impl<'a> Lexer<'a> {
     fn error(&self, start: usize, message: impl Into<String>) -> LexError {
         LexError {
             message: message.into(),
-            span: Span::new(start, self.pos, self.line),
+            span: Span::new(start, self.pos, self.line, self.col_of(start)),
         }
     }
 
@@ -184,6 +213,7 @@ impl<'a> Lexer<'a> {
             self.eat('\n');
         }
         self.line += 1;
+        self.line_start = self.pos;
         self.line_has_token = false;
     }
 
@@ -258,6 +288,7 @@ impl<'a> Lexer<'a> {
         let newline_before = self.skip_trivia()?;
         let start = self.pos;
         let line = self.line;
+        let col = self.col_of(start);
         let kind = match self.peek() {
             None => TokenKind::Eof,
             Some(c) => self.scan_token(c, start)?,
@@ -265,7 +296,7 @@ impl<'a> Lexer<'a> {
         self.line_has_token = true;
         Ok(Token {
             kind,
-            span: Span::new(start, self.pos, line),
+            span: Span::new(start, self.pos, line, col),
             newline_before,
         })
     }
@@ -669,11 +700,12 @@ impl<'a> Lexer<'a> {
     pub fn rescan_template_continuation(&mut self, brace: &Token) -> Result<Token, LexError> {
         self.pos = brace.span.start as usize + 1;
         self.line = brace.span.line;
+        self.line_start = (brace.span.start as usize + 1).saturating_sub(brace.span.col as usize);
         let start = brace.span.start as usize;
         let kind = self.scan_template_part(start)?;
         Ok(Token {
             kind,
-            span: Span::new(start, self.pos, brace.span.line),
+            span: Span::new(start, self.pos, brace.span.line, brace.span.col),
             newline_before: brace.newline_before,
         })
     }
@@ -683,6 +715,7 @@ impl<'a> Lexer<'a> {
         let start = slash.span.start as usize;
         self.pos = start + 1;
         self.line = slash.span.line;
+        self.line_start = (start + 1).saturating_sub(slash.span.col as usize);
         let mut in_class = false;
         let mut pattern = String::new();
         loop {
@@ -722,7 +755,7 @@ impl<'a> Lexer<'a> {
         }
         Ok(Token {
             kind: TokenKind::RegExp { pattern, flags },
-            span: Span::new(start, self.pos, slash.span.line),
+            span: Span::new(start, self.pos, slash.span.line, slash.span.col),
             newline_before: slash.newline_before,
         })
     }

@@ -25,6 +25,10 @@ template[shadowrootmode], template[shadowroot] {
     display: contents;
 }
 
+slot {
+    display: contents;
+}
+
 [hidden] {
     display: none !important;
 }

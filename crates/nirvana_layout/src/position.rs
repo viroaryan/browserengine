@@ -31,10 +31,24 @@ pub(crate) fn layout_out_of_flow_child(
     let top_opt = resolve_optional_length(&child_style.top, cb_h);
     let bottom_opt = resolve_optional_length(&child_style.bottom, cb_h);
 
-    let avail_w = if child_style.width == Length::Auto
-        && let (Some(l), Some(r)) = (left_opt, right_opt)
-    {
-        (cb_w - l - r).max(0.0)
+    let avail_w = if child_style.width == Length::Auto {
+        if let (Some(l), Some(r)) = (left_opt, right_opt) {
+            (cb_w - l - r).max(0.0)
+        } else {
+            // CSS 2.1 §10.3.7 shrink-to-fit width when at most one horizontal inset is definite.
+            let used_inset = left_opt.filter(|&x| x > 0.0).unwrap_or(0.0)
+                + right_opt.filter(|&x| x > 0.0).unwrap_or(0.0);
+            let max_avail = if cb_w - used_inset > 24.0 { cb_w - used_inset } else { cb_w };
+            let pref_w = crate::flex::estimate_flex_item_natural_width(
+                child,
+                &child_style,
+                style_tree,
+                max_avail,
+            );
+            let min_w = resolve_optional_length(&child_style.min_width, cb_w).unwrap_or(0.0);
+            let max_w = resolve_optional_length(&child_style.max_width, cb_w).unwrap_or(max_avail);
+            pref_w.clamp(min_w, max_w.min(cb_w).max(min_w))
+        }
     } else {
         cb_w
     };
@@ -74,6 +88,10 @@ pub(crate) fn layout_out_of_flow_child(
             child.dimensions.content.size.height = stretched_h;
         }
     }
+
+    // Apply `top`/`right`/`bottom`/`left` against the true containing block using the child's
+    // final resolved width and height (after shrink-to-fit / percentage / top+bottom sizing).
+    apply_positioned_offsets(child, containing_block, &child_style);
 }
 
 /// Applies `top`/`right`/`bottom`/`left` offsets after box geometry is computed.
@@ -139,21 +157,50 @@ pub(crate) fn apply_positioned_offsets(
 
 /// Post-layout pass: if the document has a top-pinned `position: fixed` header bar
 /// and normal-flow text starts underneath it, push non-fixed flow content down cleanly below the header.
-pub fn apply_root_fixed_header_clearance(root: &mut LayoutBox, viewport_w: f32) {
-    fn find_top_fixed_header_bottom(b: &LayoutBox, viewport_w: f32, max_bottom: &mut f32) {
+pub fn apply_root_fixed_header_clearance(root: &mut LayoutBox, style_tree: &StyleTree, viewport_w: f32) {
+    fn has_visible_content_or_bg(b: &LayoutBox, style_tree: &StyleTree) -> bool {
+        if let Some(s) = b.node_id().and_then(|id| style_tree.get_style(id)) {
+            if s.opacity <= 0.05 || s.visibility_hidden || s.offscreen_hidden {
+                return false;
+            }
+            if s.background_color.a > 0 {
+                return true;
+            }
+        }
+        if b.intrinsic_size.is_some() {
+            return true;
+        }
+        if b.text_runs.iter().any(|r| !r.text.trim().is_empty() && r.rect.height() > 0.0) {
+            return true;
+        }
+        b.children.iter().any(|c| has_visible_content_or_bg(c, style_tree))
+    }
+
+    fn find_top_fixed_header_bottom(
+        b: &LayoutBox,
+        style_tree: &StyleTree,
+        viewport_w: f32,
+        max_bottom: &mut f32,
+    ) {
         if b.position_mode == Position::Fixed {
+            if let Some(s) = b.node_id().and_then(|id| style_tree.get_style(id))
+                && (s.opacity <= 0.05 || s.visibility_hidden || s.offscreen_hidden)
+            {
+                return;
+            }
             let bb = b.dimensions.border_box();
             if bb.y() <= 8.0
                 && bb.width() >= viewport_w * 0.55
                 && bb.height() >= 22.0
                 && bb.height() <= 96.0
+                && has_visible_content_or_bg(b, style_tree)
             {
                 *max_bottom = max_bottom.max(bb.y().max(0.0) + bb.height());
             }
             return;
         }
         for c in &b.children {
-            find_top_fixed_header_bottom(c, viewport_w, max_bottom);
+            find_top_fixed_header_bottom(c, style_tree, viewport_w, max_bottom);
         }
     }
 
@@ -192,6 +239,7 @@ pub fn apply_root_fixed_header_clearance(root: &mut LayoutBox, viewport_w: f32) 
         if !contains_fixed(b) {
             translate_layout_box(b, 0.0, dy);
         } else {
+            b.dimensions.content.origin.y += dy;
             for c in &mut b.children {
                 shift_non_fixed_subtrees(c, dy);
             }
@@ -199,7 +247,7 @@ pub fn apply_root_fixed_header_clearance(root: &mut LayoutBox, viewport_w: f32) 
     }
 
     let mut header_bottom = 0.0f32;
-    find_top_fixed_header_bottom(root, viewport_w, &mut header_bottom);
+    find_top_fixed_header_bottom(root, style_tree, viewport_w, &mut header_bottom);
     if header_bottom <= 0.0 {
         return;
     }

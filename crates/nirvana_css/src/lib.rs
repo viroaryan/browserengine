@@ -3,6 +3,7 @@
 pub mod ast;
 pub mod calc;
 pub mod parser;
+pub mod shadow;
 pub mod token;
 pub mod tokenizer;
 

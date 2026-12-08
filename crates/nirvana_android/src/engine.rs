@@ -344,7 +344,14 @@ impl NirvanaEngine {
             self.external_stylesheets = self
                 .external_stylesheet_sources
                 .iter()
-                .map(|src| parse_css_for_viewport(src, vw, vh))
+                .enumerate()
+                .map(|(i, src)| {
+                    let mut sheet = parse_css_for_viewport(src, vw, vh);
+                    if let Some(url) = self.external_stylesheet_urls.get(i) {
+                        rebase_sheet_urls(&mut sheet, url);
+                    }
+                    sheet
+                })
                 .collect();
         }
         if let Some(ref src) = self.author_css_source {
@@ -1083,7 +1090,14 @@ impl NirvanaEngine {
             self.external_stylesheets = self
                 .external_stylesheet_sources
                 .iter()
-                .map(|src| parse_css_for_viewport(src, vw, vh))
+                .enumerate()
+                .map(|(i, src)| {
+                    let mut sheet = parse_css_for_viewport(src, vw, vh);
+                    if let Some(url) = self.external_stylesheet_urls.get(i) {
+                        rebase_sheet_urls(&mut sheet, url);
+                    }
+                    sheet
+                })
                 .collect();
         }
         self.last_media_viewport = (vw, vh);
@@ -1151,22 +1165,25 @@ impl NirvanaEngine {
             }
             // Pass 2: classic scripts in document order.
             let mut script_bytes = 0usize;
-            for (index, s) in classic_scripts.into_iter().enumerate() {
+            for s in classic_scripts {
                 let Some(code) = s.code else { continue };
                 if script_bytes + code.len() > 12 * 1024 * 1024 {
                     break;
                 }
                 script_bytes += code.len();
-                set_current_script(&mut js, index);
+                js.set_current_script_node(Some(s.node_id));
                 js.set_script_name(s.src.as_deref());
                 if let Err(err) = js.eval_budgeted(&code, &mut script_budget) {
                     let origin = s.src.as_deref().unwrap_or("inline script");
                     js.report_error(&format!("{origin}: {err}"));
                 }
             }
-            let _ = js.eval("document.currentScript = null;");
+            js.set_current_script_node(None);
             // Pass 3: deferred `<script type="module">` scripts in document order.
             for s in module_scripts {
+                if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                    eprintln!("PROFILE module {:?}: {} bytes", s.src, s.code.as_ref().map_or(0, |c| c.len()));
+                }
                 let Some(code) = s.code else { continue };
                 if script_bytes + code.len() > 12 * 1024 * 1024 {
                     break;
@@ -1177,7 +1194,12 @@ impl NirvanaEngine {
                     .as_ref()
                     .map(|u| u.as_str())
                     .unwrap_or_else(|| final_url_str.clone());
-                if let Err(err) = js.eval_module_budgeted(&code, Some(mod_url_str.as_str()), &mut script_budget) {
+                let started = std::time::Instant::now();
+                let res = js.eval_module_budgeted(&code, Some(mod_url_str.as_str()), &mut script_budget);
+                if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                    eprintln!("PROFILE module eval {} ms: {:?}", started.elapsed().as_millis(), res.as_ref().err().map(|e| e.chars().take(300).collect::<String>()));
+                }
+                if let Err(err) = res {
                     let origin = s.src.as_deref().unwrap_or("inline module");
                     js.report_error(&format!("{origin}: {err}"));
                 }
@@ -1552,7 +1574,19 @@ impl NirvanaEngine {
             }
         });
 
-        for (raw, canonical, arc) in decoded_out.into_inner().unwrap() {
+        let decoded = decoded_out.into_inner().unwrap();
+        if std::env::var_os("NIRVANA_PROFILE").is_some() {
+            let failed = failed_out.lock().unwrap();
+            eprintln!(
+                "[profile] css images: {} jobs, {} decoded, {} failed, {:.0} ms {:?}",
+                jobs.len(),
+                decoded.len(),
+                failed.len(),
+                budget_start.elapsed().as_secs_f64() * 1000.0,
+                failed.iter().map(|u| u.chars().take(80).collect::<String>()).collect::<Vec<_>>()
+            );
+        }
+        for (raw, canonical, arc) in decoded {
             self.images.insert(raw, arc.clone());
             self.images.insert(canonical, arc);
         }
@@ -2448,8 +2482,8 @@ impl NirvanaEngine {
             }
         }
 
-        for (index, s) in classic_scripts.into_iter().enumerate() {
-            set_current_script(js, index);
+        for s in classic_scripts {
+            js.set_current_script_node(Some(s.node_id));
             if let Some(src) = s.src {
                 let script_url_opt = if let Some(ref base) = base_url {
                     base.join(&src).ok()
@@ -2495,7 +2529,7 @@ impl NirvanaEngine {
                 }
             }
         }
-        let _ = js.eval("document.currentScript = null;");
+        js.set_current_script_node(None);
 
         for s in module_scripts {
             if let Some(src) = s.src {
@@ -2569,7 +2603,7 @@ impl NirvanaEngine {
             .map(|base| SecurityGate::new(base, self.csp_policy.clone(), self.counters.clone()));
         let enforce_inline = gate.is_some() && self.csp_policy.is_some();
         let (vw, vh) = self.css_viewport();
-        let max_script_bytes = 3 * 1024 * 1024usize;
+        let max_script_bytes = MAX_SCRIPT_BYTES;
         let max_css_bytes = self.budget.limits().max_stylesheet_bytes;
 
         for _wave in 0..6 {
@@ -2645,7 +2679,8 @@ impl NirvanaEngine {
                     && resp.body.len() <= max_css_bytes
                 {
                     let raw = resp.decoded_text();
-                    let sheet = parse_css_for_viewport(&raw, vw, vh);
+                    let mut sheet = parse_css_for_viewport(&raw, vw, vh);
+                    rebase_sheet_urls(&mut sheet, &absolute);
                     self.external_stylesheet_urls.push(absolute);
                     self.external_stylesheet_sources.push(raw);
                     self.external_stylesheets.push(sheet);
@@ -2766,10 +2801,12 @@ impl NirvanaEngine {
                     ScriptKind::Classic => {
                         if s.src.is_some() {
                             if let Some((u, code)) = fetched_code.remove(&i) {
+                                js.set_current_script_node(Some(s.node_id));
                                 js.set_script_name(Some(&u));
                                 if let Err(err) = js.eval_budgeted(&code, &mut wave_budget) {
                                     js.report_error(&format!("{u}: {err}"));
                                 }
+                                js.set_current_script_node(None);
                                 dispatch_dom_node_event(js, s.node_id, "load");
                             } else {
                                 dispatch_dom_node_event(js, s.node_id, "error");
@@ -2782,9 +2819,12 @@ impl NirvanaEngine {
                                 g.block_inline(RequestKind::Script);
                                 continue;
                             }
+                            js.set_current_script_node(Some(s.node_id));
+                            js.set_script_name(None);
                             if let Err(err) = js.eval_budgeted(&code, &mut wave_budget) {
                                 js.report_error(&format!("dynamic inline script: {err}"));
                             }
+                            js.set_current_script_node(None);
                             dispatch_dom_node_event(js, s.node_id, "load");
                         }
                     }
@@ -3190,6 +3230,18 @@ fn discover_images(dom: &DomTree) -> Vec<(NodeId, String)> {
     images
 }
 
+/// Tag name of the nearest shadow host above `node_id`, if it sits in a shadow tree.
+fn shadow_host_tag(dom: &DomTree, node_id: NodeId) -> Option<String> {
+    let mut cur = dom.parent(node_id);
+    while let Some(id) = cur {
+        if dom.is_shadow_host(id) {
+            return dom.tag_name(id).map(|t| t.to_ascii_lowercase());
+        }
+        cur = dom.parent(id);
+    }
+    None
+}
+
 fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>)> {
     let mut sheets = Vec::new();
     let mut stack = vec![dom.root_id()];
@@ -3211,6 +3263,10 @@ fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>)> {
                 }
             }
             if !css_text.trim().is_empty() {
+                // A `<style>` inside a shadow root styles only that root's content.
+                if let Some(host_tag) = shadow_host_tag(dom, node_id) {
+                    css_text = nirvana_css::shadow::scope_shadow_css(&css_text, &host_tag);
+                }
                 let nonce = dom.get_attribute(node_id, "nonce").map(|s| s.to_string());
                 sheets.push((css_text, nonce));
             }
@@ -3221,6 +3277,11 @@ fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>)> {
     }
     sheets
 }
+
+/// Largest single script or module the engine downloads and runs. Real sites ship
+/// bundles past 2 MiB (GitHub's landing page bundle is 2.5 MiB and mounts the whole page),
+/// so a smaller cap silently leaves those pages unhydrated.
+const MAX_SCRIPT_BYTES: usize = 8 * 1024 * 1024;
 
 /// `true` for `<script>` types that run as classic scripts (HTML §4.12.1.1).
 ///
@@ -3245,20 +3306,9 @@ fn is_classic_script(ty: Option<&str>) -> bool {
     )
 }
 
-/// Points `document.currentScript` at the `index`-th classic script in document order,
-/// so bundles that locate their own URL (webpack `publicPath: "auto"`) load their chunks.
-fn set_current_script(js: &mut nirvana_js::JsRuntime, index: usize) {
-    let _ = js.eval(&format!(
-        "typeof __nirvanaSetCurrentScript === 'function' && __nirvanaSetCurrentScript({index});"
-    ));
-}
-
 /// Dispatches a `load` or `error` event on a specific DOM element (`<script>` or `<link>`).
 fn dispatch_dom_node_event(js: &mut nirvana_js::JsRuntime, node_id: NodeId, event_type: &str) {
-    let raw_id = node_id.raw();
-    let _ = js.eval(&format!(
-        "(function(){{var el=null;var all=document.querySelectorAll('script,link');for(var i=0;i<all.length;i++){{if(all[i].__nodeId==={raw_id}){{el=all[i];break;}}}}if(el){{var ev=new Event('{event_type}');el.dispatchEvent(ev);}}}})();"
-    ));
+    let _ = js.dispatch_event_non_bubbling(node_id, event_type);
 }
 
 fn discover_scripts(dom: &DomTree) -> Vec<DiscoveredScript> {
@@ -3794,11 +3844,12 @@ pub fn fetch_navigation_offline_safe(
                                         && r.body.len() <= limits.max_stylesheet_bytes
                                     {
                                         let raw_css = r.decoded_text();
-                                        let sheet = parse_css_for_viewport(
+                                        let mut sheet = parse_css_for_viewport(
                                             &raw_css,
                                             snap.viewport_w,
                                             snap.viewport_h,
                                         );
+                                        rebase_sheet_urls(&mut sheet, &landed.as_str());
                                         css_results
                                             .lock()
                                             .unwrap()
@@ -3846,7 +3897,7 @@ pub fn fetch_navigation_offline_safe(
                                     {
                                         continue;
                                     }
-                                    if r.status >= 200 && r.status < 300 && r.body.len() <= 2 * 1024 * 1024 {
+                                    if r.status >= 200 && r.status < 300 && r.body.len() <= MAX_SCRIPT_BYTES {
                                         script_results
                                             .lock()
                                             .unwrap()
@@ -3863,7 +3914,7 @@ pub fn fetch_navigation_offline_safe(
                                     {
                                         continue;
                                     }
-                                    if r.status >= 200 && r.status < 300 && r.body.len() <= 2 * 1024 * 1024 {
+                                    if r.status >= 200 && r.status < 300 && r.body.len() <= MAX_SCRIPT_BYTES {
                                         let code = r.decoded_text();
                                         module_preload_results
                                             .lock()
@@ -3998,6 +4049,18 @@ fn is_unsupported_font_format(src: &str) -> bool {
     }
     let path_only = lower.split(['?', '#']).next().unwrap_or("");
     path_only.ends_with(".eot") || path_only.ends_with(".svg")
+}
+
+/// Makes an external stylesheet's relative image URLs absolute against the sheet's URL.
+fn rebase_sheet_urls(sheet: &mut StyleSheet, sheet_url: &str) {
+    let Ok(base) = Url::parse(sheet_url) else { return };
+    sheet.map_image_urls(|u| {
+        let t = u.trim();
+        if t.starts_with("data:") || t.starts_with('#') {
+            return None;
+        }
+        base.join(t).ok().map(|abs| abs.as_str().to_string())
+    });
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use crate::bytecode::FunctionCode;
-use crate::value::{SymId, Value};
+use crate::value::{SymId, Val, Value};
 use crate::vm::Vm;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -17,7 +17,7 @@ pub struct ObjRef(pub u32);
 pub struct CtxRef(pub u32);
 
 /// A native (Rust) function: `(vm, this, args, new_target)`.
-pub type NativeFn = fn(&mut Vm, Value, &[Value], Option<ObjRef>) -> Result<Value, Value>;
+pub(crate) type NativeFn = fn(&mut Vm, Val, &[Val], Option<ObjRef>) -> Result<Val, Val>;
 
 /// A closure-capturing host function (`nirvana_js` DOM, timers, fetch, storage bindings).
 #[derive(Clone)]
@@ -30,13 +30,13 @@ impl std::fmt::Debug for HostClosure {
 }
 
 #[derive(Clone, Debug)]
-pub enum Slot {
-    Data(Value),
+pub(crate) enum Slot {
+    Data(Val),
     Accessor { get: Option<ObjRef>, set: Option<ObjRef> },
 }
 
 #[derive(Clone, Debug)]
-pub struct Property {
+pub(crate) struct Property {
     pub slot: Slot,
     pub enumerable: bool,
     pub writable: bool,
@@ -44,16 +44,16 @@ pub struct Property {
 }
 
 impl Property {
-    pub fn data(v: Value) -> Self {
+    pub fn data(v: Val) -> Self {
         Self { slot: Slot::Data(v), enumerable: true, writable: true, configurable: true }
     }
 
     /// Writable and configurable but not enumerable: how built-in methods are installed.
-    pub fn hidden(v: Value) -> Self {
+    pub fn hidden(v: Val) -> Self {
         Self { slot: Slot::Data(v), enumerable: false, writable: true, configurable: true }
     }
 
-    pub fn frozen(v: Value) -> Self {
+    pub fn frozen(v: Val) -> Self {
         Self { slot: Slot::Data(v), enumerable: false, writable: false, configurable: false }
     }
 }
@@ -77,7 +77,7 @@ pub struct PropAttrs {
 }
 
 impl PropAttrs {
-    pub fn from_prop(p: &Property) -> Self {
+    pub(crate) fn from_prop(p: &Property) -> Self {
         Self {
             enumerable: p.enumerable,
             writable: p.writable,
@@ -118,7 +118,7 @@ impl Shape {
 
 /// Dictionary-mode property map (fallback after `delete` or >128 properties).
 #[derive(Clone, Debug, Default)]
-pub struct PropertyMap {
+pub(crate) struct PropertyMap {
     entries: Vec<(Rc<str>, Property)>,
     index: HashMap<Rc<str>, usize>,
 }
@@ -178,25 +178,17 @@ impl PropertyMap {
     pub fn iter(&self) -> impl Iterator<Item = &(Rc<str>, Property)> {
         self.entries.iter()
     }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
 }
 
 /// State of an iterator the engine drives itself (`for-of`, `for-in`, spread, destructuring).
 #[derive(Clone, Debug)]
-pub enum IterState {
+pub(crate) enum IterState {
     Array { target: ObjRef, index: usize },
     TypedArray { target: ObjRef, index: usize },
     String { s: Rc<str>, pos: usize },
     Keys { obj: Option<ObjRef>, keys: Vec<Rc<str>>, index: usize },
     /// A script iterator object with its `next` method.
-    Script { iterator: Value, next: Value },
+    Script { iterator: Val, next: Val },
     /// Sync iterator adapted for `for await (... of ...)`.
     AsyncFromSync(ObjRef),
 }
@@ -209,18 +201,18 @@ pub enum PromiseState {
 }
 
 #[derive(Clone, Debug)]
-pub struct PromiseReaction {
-    pub on_fulfilled: Option<Value>,
-    pub on_rejected: Option<Value>,
+pub(crate) struct PromiseReaction {
+    pub on_fulfilled: Option<Val>,
+    pub on_rejected: Option<Val>,
     pub next: Option<ObjRef>,
     /// Suspended async function generator resumed when this promise settles.
     pub async_resume: Option<ObjRef>,
 }
 
 #[derive(Clone, Debug)]
-pub struct PromiseData {
+pub(crate) struct PromiseData {
     pub state: PromiseState,
-    pub value: Value,
+    pub value: Val,
     pub reactions: Vec<PromiseReaction>,
 }
 
@@ -241,32 +233,34 @@ pub struct SavedHandler {
 }
 
 #[derive(Clone, Debug)]
-pub struct SavedFrame {
+pub(crate) struct SavedFrame {
     pub code: Rc<FunctionCode>,
     pub ip: usize,
-    pub this: Value,
+    pub this: Val,
     pub ctx: Option<CtxRef>,
-    pub args: Vec<Value>,
+    pub args: Vec<Val>,
     pub callee: Option<ObjRef>,
     pub home: Option<ObjRef>,
     pub new_target: Option<ObjRef>,
     pub handlers: Vec<SavedHandler>,
     /// Frame locals + operand stack slice (`stack[base..]`).
-    pub saved_stack: Vec<Value>,
+    pub saved_stack: Vec<Val>,
 }
 
 #[derive(Clone, Debug)]
-pub struct AsyncGenRequest {
+pub(crate) struct AsyncGenRequest {
     /// 0 = Next, 1 = Throw, 2 = Return
     pub kind: u8,
-    pub arg: Value,
+    pub arg: Val,
     pub promise: ObjRef,
 }
 
 #[derive(Clone, Debug)]
-pub struct GeneratorData {
+pub(crate) struct GeneratorData {
     pub state: GenState,
     pub frame: Option<SavedFrame>,
+    /// Reusable stack buffer preserved across suspend/resume to avoid per-yield Vec allocs.
+    pub stack_buf: Vec<Val>,
     /// When set, this generator backs an `async function` and settles this Promise.
     pub async_promise: Option<ObjRef>,
     /// True when this generator backs an `async function*` (AsyncGenerator).
@@ -335,19 +329,19 @@ pub struct ProxyData {
 }
 
 #[derive(Clone, Debug)]
-pub enum ObjectKind {
+pub(crate) enum ObjectKind {
     Ordinary,
-    Array(Vec<Value>),
+    Array(Vec<Val>),
     Closure {
         code: Rc<FunctionCode>,
         ctx: Option<CtxRef>,
-        this: Option<Value>,
+        this: Option<Val>,
         home: Option<ObjRef>,
         field_init: Option<ObjRef>,
     },
     Native { f: NativeFn, ctor: bool },
     HostFn { f: HostClosure, ctor: bool },
-    Bound { target: ObjRef, this: Value, args: Vec<Value> },
+    Bound { target: ObjRef, this: Val, args: Vec<Val> },
     Error,
     BooleanBox(bool),
     NumberBox(f64),
@@ -357,7 +351,7 @@ pub enum ObjectKind {
     RegExp(Rc<crate::regexp::CompiledRegExp>),
     Map(OrderedMap),
     Set(OrderedSet),
-    WeakMap(HashMap<ObjRef, Value>),
+    WeakMap(HashMap<ObjRef, Val>),
     WeakSet(HashSet<ObjRef>),
     Date(f64),
     Iterator(IterState),
@@ -379,10 +373,10 @@ pub enum ObjectKind {
 }
 
 #[derive(Clone, Debug)]
-pub enum PromiseHelperKind {
-    Finally { on_finally: Value, is_reject: bool },
-    ReturnValue(Value),
-    ThrowValue(Value),
+pub(crate) enum PromiseHelperKind {
+    Finally { on_finally: Val, is_reject: bool },
+    ReturnValue(Val),
+    ThrowValue(Val),
     AllElement {
         index: usize,
         results: ObjRef,
@@ -409,7 +403,7 @@ pub enum PromiseHelperKind {
 }
 
 #[derive(Clone, Debug)]
-pub struct Object {
+pub(crate) struct Object {
     pub proto: Option<ObjRef>,
     /// Shared hidden class describing own string-keyed property names/attributes/slot indices.
     pub shape: ShapeId,
@@ -500,30 +494,31 @@ impl Object {
     }
 }
 
-/// The slots of a scope whose variables are captured by inner functions.
+/// The slots of a scope whose variables are captured by inner functions (or `with` object).
 #[derive(Clone, Debug)]
-pub struct Context {
-    pub slots: Vec<Value>,
+pub(crate) struct Context {
+    pub slots: Vec<Val>,
     pub parent: Option<CtxRef>,
+    pub with_obj: Option<ObjRef>,
     pub free: bool,
 }
 
 const INITIAL_GC_THRESHOLD: usize = 16_384;
 
 pub struct Heap {
-    pub objects: Vec<Object>,
-    pub contexts: Vec<Context>,
-    pub free_objects: Vec<u32>,
-    pub free_contexts: Vec<u32>,
+    pub(crate) objects: Vec<Object>,
+    pub(crate) contexts: Vec<Context>,
+    pub(crate) free_objects: Vec<u32>,
+    pub(crate) free_contexts: Vec<u32>,
     pub live_objects: usize,
-    pub allocs_since_gc: usize,
-    pub gc_threshold: usize,
+    pub(crate) allocs_since_gc: usize,
+    pub(crate) gc_threshold: usize,
     pub gc_collections: u64,
     pub gc_freed_objects: u64,
     /// Shared hidden classes: index 0 = DICT_SHAPE, index 1 = ROOT_SHAPE (empty).
-    pub shapes: Vec<Shape>,
+    pub(crate) shapes: Vec<Shape>,
     /// Bumped whenever any prototype object's shape or properties change (invalidates prototype ICs).
-    pub proto_epoch: u32,
+    pub(crate) proto_epoch: u32,
 }
 
 impl Default for Heap {
@@ -557,7 +552,7 @@ impl Heap {
             .is_some_and(|o| !matches!(o.kind, ObjectKind::Free))
     }
 
-    pub fn alloc(&mut self, obj: Object) -> ObjRef {
+    pub(crate) fn alloc(&mut self, obj: Object) -> ObjRef {
         if let Some(p) = obj.proto {
             self.objects[p.0 as usize].is_proto = true;
         }
@@ -572,12 +567,12 @@ impl Heap {
     }
 
     #[inline]
-    pub fn get(&self, r: ObjRef) -> &Object {
+    pub(crate) fn get(&self, r: ObjRef) -> &Object {
         &self.objects[r.0 as usize]
     }
 
     #[inline]
-    pub fn get_mut(&mut self, r: ObjRef) -> &mut Object {
+    pub(crate) fn get_mut(&mut self, r: ObjRef) -> &mut Object {
         &mut self.objects[r.0 as usize]
     }
 
@@ -647,7 +642,7 @@ impl Heap {
 
     /// Fast lookup of an own string-keyed property without allocating a `Property`.
     #[inline]
-    pub fn get_prop_slot(&self, o: ObjRef, key: &str) -> Option<(u32, PropAttrs, &Slot)> {
+    pub(crate) fn get_prop_slot(&self, o: ObjRef, key: &str) -> Option<(u32, PropAttrs, &Slot)> {
         let obj = &self.objects[o.0 as usize];
         if obj.shape == DICT_SHAPE {
             let p = obj.dict.as_ref()?.get(key)?;
@@ -657,7 +652,7 @@ impl Heap {
         Some((idx, attrs, &obj.slots[idx as usize]))
     }
 
-    pub fn get_prop(&self, o: ObjRef, key: &str) -> Option<Property> {
+    pub(crate) fn get_prop(&self, o: ObjRef, key: &str) -> Option<Property> {
         let obj = &self.objects[o.0 as usize];
         if obj.shape == DICT_SHAPE {
             return obj.dict.as_ref()?.get(key).cloned();
@@ -673,7 +668,7 @@ impl Heap {
 
     /// Inserts or updates an own string-keyed property, transitioning the object's Shape
     /// if possible. Returns `Some((new_shape, slot_idx))` when shape-backed.
-    pub fn insert_prop(&mut self, o: ObjRef, key: Rc<str>, prop: Property) -> Option<(ShapeId, u32)> {
+    pub(crate) fn insert_prop(&mut self, o: ObjRef, key: Rc<str>, prop: Property) -> Option<(ShapeId, u32)> {
         let is_proto = self.objects[o.0 as usize].is_proto;
         let cur_shape = self.objects[o.0 as usize].shape;
         let attrs = PropAttrs::from_prop(&prop);
@@ -750,46 +745,7 @@ impl Heap {
         self.shapes[obj.shape.0 as usize].lookup(key).map(|(i, _)| i as usize)
     }
 
-    pub fn prop_at(&self, o: ObjRef, i: usize) -> Option<Property> {
-        let obj = &self.objects[o.0 as usize];
-        if obj.shape == DICT_SHAPE {
-            return obj.dict.as_ref()?.entry_at(i).map(|(_, p)| p.clone());
-        }
-        let (_, attrs) = self.shapes[obj.shape.0 as usize].entries.get(i)?;
-        let slot = obj.slots.get(i)?;
-        Some(Property {
-            slot: slot.clone(),
-            enumerable: attrs.enumerable,
-            writable: attrs.writable,
-            configurable: attrs.configurable,
-        })
-    }
-
-    pub fn set_data_at(&mut self, o: ObjRef, i: usize, val: Value) -> bool {
-        let obj = &mut self.objects[o.0 as usize];
-        if obj.shape == DICT_SHAPE {
-            if let Some((_, p)) = obj.dict.as_mut().and_then(|d| d.entry_at_mut(i))
-                && p.writable
-                && matches!(p.slot, Slot::Data(_))
-            {
-                p.slot = Slot::Data(val);
-                return true;
-            }
-            return false;
-        }
-        let shape_id = obj.shape;
-        if let Some((_, attrs)) = self.shapes[shape_id.0 as usize].entries.get(i)
-            && attrs.writable
-            && !attrs.is_accessor
-            && i < obj.slots.len()
-        {
-            obj.slots[i] = Slot::Data(val);
-            return true;
-        }
-        false
-    }
-
-    pub fn get_data_at_checked(&self, o: ObjRef, i: usize, key: &Rc<str>) -> Option<Value> {
+    pub(crate) fn get_data_at_checked(&self, o: ObjRef, i: usize, key: &Rc<str>) -> Option<Val> {
         let obj = &self.objects[o.0 as usize];
         if obj.shape == DICT_SHAPE {
             let (k, p) = obj.dict.as_ref()?.entry_at(i)?;
@@ -806,7 +762,7 @@ impl Heap {
         None
     }
 
-    pub fn set_data_at_checked(&mut self, o: ObjRef, i: usize, key: &Rc<str>, val: Value) -> bool {
+    pub(crate) fn set_data_at_checked(&mut self, o: ObjRef, i: usize, key: &Rc<str>, val: Val) -> bool {
         let obj = &mut self.objects[o.0 as usize];
         if obj.shape == DICT_SHAPE {
             if let Some((k, p)) = obj.dict.as_mut().and_then(|d| d.entry_at_mut(i))
@@ -889,7 +845,18 @@ impl Heap {
 
     pub fn alloc_context(&mut self, slots: usize, parent: Option<CtxRef>) -> CtxRef {
         self.allocs_since_gc += 1;
-        let ctx = Context { slots: vec![Value::Empty; slots], parent, free: false };
+        let ctx = Context { slots: vec![Val::Empty; slots], parent, with_obj: None, free: false };
+        if let Some(idx) = self.free_contexts.pop() {
+            self.contexts[idx as usize] = ctx;
+            return CtxRef(idx);
+        }
+        self.contexts.push(ctx);
+        CtxRef(self.contexts.len() as u32 - 1)
+    }
+
+    pub fn alloc_with_context(&mut self, obj: ObjRef, parent: Option<CtxRef>) -> CtxRef {
+        self.allocs_since_gc += 1;
+        let ctx = Context { slots: Vec::new(), parent, with_obj: Some(obj), free: false };
         if let Some(idx) = self.free_contexts.pop() {
             self.contexts[idx as usize] = ctx;
             return CtxRef(idx);
@@ -911,12 +878,12 @@ impl Heap {
     }
 
     #[inline]
-    pub fn ctx(&self, r: CtxRef) -> &Context {
+    pub(crate) fn ctx(&self, r: CtxRef) -> &Context {
         &self.contexts[r.0 as usize]
     }
 
     #[inline]
-    pub fn ctx_mut(&mut self, r: CtxRef) -> &mut Context {
+    pub(crate) fn ctx_mut(&mut self, r: CtxRef) -> &mut Context {
         &mut self.contexts[r.0 as usize]
     }
 }
@@ -935,44 +902,47 @@ enum MapKey {
     Str(Rc<str>),
     Sym(u32),
     Obj(u32),
+    SmallBigInt(i64),
     BigInt(Rc<crate::bigint::BigInt>),
 }
 
-fn map_key(v: &Value) -> MapKey {
+fn map_key(v: &Val) -> MapKey {
     match v {
-        Value::Undefined | Value::Empty => MapKey::Undefined,
-        Value::Null => MapKey::Null,
-        Value::Bool(b) => MapKey::Bool(*b),
-        Value::Number(n) if n.is_nan() => MapKey::Num(f64::NAN.to_bits()),
-        Value::Number(n) if *n == 0.0 => MapKey::Num(0),
-        Value::Number(n) => MapKey::Num(n.to_bits()),
-        Value::String(s) => MapKey::Str(s.clone()),
-        Value::Symbol(s) => MapKey::Sym(s.0),
-        Value::Object(o) => MapKey::Obj(o.0),
-        Value::BigInt(b) => MapKey::BigInt(b.clone()),
+        Val::Undefined | Val::Empty => MapKey::Undefined,
+        Val::Null => MapKey::Null,
+        Val::Bool(b) => MapKey::Bool(*b),
+        Val::Number(n) if n.is_nan() => MapKey::Num(f64::NAN.to_bits()),
+        Val::Number(n) if *n == 0.0 => MapKey::Num(0),
+        Val::Number(n) => MapKey::Num(n.to_bits()),
+        Val::String(s) => MapKey::Str(s.clone()),
+        Val::Rope(r) => MapKey::Str(r.flatten()),
+        Val::Symbol(s) => MapKey::Sym(s.0),
+        Val::Object(o) => MapKey::Obj(o.0),
+        Val::SmallBigInt(n) => MapKey::SmallBigInt(*n),
+        Val::BigInt(b) => MapKey::BigInt(b.clone()),
     }
 }
 
 /// Entries in insertion order. Deleted entries leave a tombstone, so positions stay
 /// stable; the table compacts itself when more than half of it is tombstones.
 #[derive(Clone, Debug, Default)]
-pub struct OrderedMap {
-    entries: Vec<Option<(Value, Value)>>,
+pub(crate) struct OrderedMap {
+    entries: Vec<Option<(Val, Val)>>,
     index: HashMap<MapKey, usize>,
     live: usize,
 }
 
 impl OrderedMap {
-    pub fn get(&self, k: &Value) -> Option<&Value> {
+    pub fn get(&self, k: &Val) -> Option<&Val> {
         let i = *self.index.get(&map_key(k))?;
         self.entries[i].as_ref().map(|(_, v)| v)
     }
 
-    pub fn contains(&self, k: &Value) -> bool {
+    pub fn contains(&self, k: &Val) -> bool {
         self.index.contains_key(&map_key(k))
     }
 
-    pub fn insert(&mut self, k: Value, v: Value) {
+    pub fn insert(&mut self, k: Val, v: Val) {
         let key = map_key(&k);
         if let Some(&i) = self.index.get(&key) {
             if let Some((_, slot)) = &mut self.entries[i] {
@@ -985,7 +955,7 @@ impl OrderedMap {
         self.live += 1;
     }
 
-    pub fn remove(&mut self, k: &Value) -> bool {
+    pub fn remove(&mut self, k: &Val) -> bool {
         let Some(i) = self.index.remove(&map_key(k)) else { return false };
         self.entries[i] = None;
         self.live -= 1;
@@ -1015,36 +985,32 @@ impl OrderedMap {
         self.live
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.live == 0
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &(Value, Value)> {
+    pub fn iter(&self) -> impl Iterator<Item = &(Val, Val)> {
         self.entries.iter().flatten()
     }
 
-    pub fn to_vec(&self) -> Vec<(Value, Value)> {
+    pub fn to_vec(&self) -> Vec<(Val, Val)> {
         self.iter().cloned().collect()
     }
 }
 
 /// A `Set`: an [`OrderedMap`] whose values are unused.
 #[derive(Clone, Debug, Default)]
-pub struct OrderedSet(OrderedMap);
+pub(crate) struct OrderedSet(OrderedMap);
 
 impl OrderedSet {
-    pub fn contains(&self, v: &Value) -> bool {
+    pub fn contains(&self, v: &Val) -> bool {
         self.0.contains(v)
     }
 
     /// Adds `v` unless present.
-    pub fn insert(&mut self, v: Value) {
+    pub fn insert(&mut self, v: Val) {
         if !self.0.contains(&v) {
-            self.0.insert(v, Value::Undefined);
+            self.0.insert(v, Val::Undefined);
         }
     }
 
-    pub fn remove(&mut self, v: &Value) -> bool {
+    pub fn remove(&mut self, v: &Val) -> bool {
         self.0.remove(v)
     }
 
@@ -1056,15 +1022,11 @@ impl OrderedSet {
         self.0.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &Value> {
+    pub fn iter(&self) -> impl Iterator<Item = &Val> {
         self.0.iter().map(|(k, _)| k)
     }
 
-    pub fn to_vec(&self) -> Vec<Value> {
+    pub fn to_vec(&self) -> Vec<Val> {
         self.iter().cloned().collect()
     }
 }

@@ -108,9 +108,14 @@ pub fn apply_css_wide_keyword(
             computed.grid_tracks = src.grid_tracks.clone();
             computed.grid_cols = src.grid_cols;
             computed.grid_auto_fit_min = src.grid_auto_fit_min;
+            computed.grid_col_line_names = src.grid_col_line_names.clone();
         }
         "grid-template-rows" => {
             computed.grid_rows = src.grid_rows.clone();
+            computed.grid_row_line_names = src.grid_row_line_names.clone();
+        }
+        "grid-auto-columns" => {
+            computed.grid_auto_columns = src.grid_auto_columns.clone();
         }
         "grid-template-areas" => {
             computed.grid_template_areas = src.grid_template_areas.clone();
@@ -119,11 +124,15 @@ pub fn apply_css_wide_keyword(
             computed.grid_col_start = src.grid_col_start;
             computed.grid_col_end = src.grid_col_end;
             computed.grid_col_span = src.grid_col_span;
+            computed.grid_col_start_name = src.grid_col_start_name.clone();
+            computed.grid_col_end_name = src.grid_col_end_name.clone();
         }
         "grid-row" => {
             computed.grid_row_start = src.grid_row_start;
             computed.grid_row_end = src.grid_row_end;
             computed.grid_row_span = src.grid_row_span;
+            computed.grid_row_start_name = src.grid_row_start_name.clone();
+            computed.grid_row_end_name = src.grid_row_end_name.clone();
         }
         "position" => computed.position = src.position,
         "color" => computed.color = src.color,

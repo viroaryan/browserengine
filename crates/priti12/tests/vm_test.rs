@@ -1168,9 +1168,230 @@ fn function_declarations_can_reassign_their_own_name() {
 fn errors_carry_a_stack_with_function_names_and_lines() {
     let s = val("function foo() {\n  null.x;\n}\nfunction bar() { foo(); }\nvar s; try { bar(); } catch (e) { s = e.stack; } s");
     assert!(s.starts_with("TypeError: "), "{s}");
-    assert!(s.contains("at foo (<anonymous>:2)"), "{s}");
-    assert!(s.contains("at bar (<anonymous>:4)"), "{s}");
+    assert!(s.contains("at foo (<anonymous>:2:3)"), "{s}");
+    assert!(s.contains("at bar (<anonymous>:4:18)"), "{s}");
     assert_eq!(val("typeof new Error('x').stack"), "string");
     assert_eq!(val("Object.keys(new Error('x')).length"), "0");
     assert_eq!(val("var o = {}; Error.captureStackTrace(o); typeof o.stack"), "string");
+}
+
+#[test]
+fn define_property_and_reflect_semantics() {
+    assert_eq!(
+        val(r#"
+            function F() {}
+            Object.defineProperty(F, 'prototype', { value: { tag: 9 } });
+            const inst = new F();
+            const o = {};
+            Object.defineProperty(o, 'x', { value: 42, writable: true, configurable: false });
+            Object.defineProperty(o, 'x', { writable: false });
+            o.x = 99;
+            Object.defineProperty(o, 'n', { value: NaN, writable: false, configurable: false });
+            Object.defineProperty(o, 'n', { value: NaN });
+            Object.defineProperty(o, 'z', { value: -0, writable: false, configurable: false });
+            [
+                inst.tag,
+                o.x,
+                Reflect.defineProperty(o, 'n', { value: NaN }),
+                Reflect.defineProperty(o, 'n', { value: 1 }),
+                Reflect.defineProperty(o, 'z', { value: -0 }),
+                Reflect.defineProperty(o, 'z', { value: +0 })
+            ].join(',')
+        "#),
+        "9,42,true,false,true,false"
+    );
+}
+
+#[test]
+fn intl_constructors_work_without_new() {
+    assert_eq!(
+        val(r#"
+            const nf = Intl.NumberFormat('en-US');
+            const nfNew = new Intl.NumberFormat('en-US');
+            const dtf = Intl.DateTimeFormat('en-US');
+            const col = Intl.Collator('en');
+            [
+                nf.format(1234.5) === nfNew.format(1234.5),
+                nf.format(1234.5),
+                typeof dtf.format(new Date(0)),
+                col.compare('a', 'b') < 0,
+                col.compare('b', 'a') > 0
+            ].join('|')
+        "#),
+        "true|1,234.5|string|true|true"
+    );
+}
+
+#[test]
+fn string_ropes_concat_slice_eq_and_host_boundary() {
+    let mut vm = Vm::new();
+    let g = vm.global;
+    vm.define_host_fn(g, "echoRope", 1, |vm, _this, args, _nt| {
+        let s = vm.to_string(&args[0])?;
+        Ok(Value::String(s))
+    });
+    let res = vm.eval(r#"
+        let s = '';
+        for (let i = 0; i < 200000; i++) {
+            s += (i & 1) ? 'ab' : 'cd';
+        }
+        const expected = 'cdab'.repeat(100000);
+        const a = 'x'.repeat(50);
+        const b = 'y'.repeat(50);
+        const tpl = `${a}-${b}`;
+        let small = '';
+        for (let i = 0; i < 2000; i++) small += 'z';
+        const echoed = echoRope(small);
+        [
+            s.length,
+            s.slice(0, 4),
+            s.slice(399996),
+            s === expected,
+            tpl.length,
+            tpl[50],
+            echoed.length,
+            echoed === 'z'.repeat(2000)
+        ].join(',')
+    "#).expect("rope eval");
+    assert_eq!(vm.display(&res), "400000,cdab,cdab,true,101,-,2000,true");
+}
+
+#[test]
+fn polymorphic_ic_with_statement_and_unscopables() {
+    assert_eq!(
+        val(r#"
+            function readSum(o) { return o.x + (o.y || 0); }
+            const shapes = [
+                { x: 1 },
+                { a: 0, x: 2 },
+                { b: 0, c: 0, x: 3, y: 4 },
+                { d: 0, x: 5 },
+                { e: 0, f: 0, x: 6, y: 1 }
+            ];
+            let sum = 0;
+            for (let i = 0; i < 50; i++) {
+                sum += readSum(shapes[i % shapes.length]);
+            }
+            const protoObj = { inherited: 10 };
+            const childObj = Object.create(protoObj);
+            childObj.own = 20;
+            sum += readSum({ x: childObj.inherited, y: childObj.own });
+
+            let x = 100;
+            const scopeObj = {
+                x: 999,
+                y: 7,
+                a: 1,
+                [Symbol.unscopables]: { x: true }
+            };
+            let withRes = 0;
+            with (scopeObj) {
+                withRes = x + y;
+                a = 8;
+            }
+            `${sum}|${withRes}|${scopeObj.a}`
+        "#),
+        "250|107|8"
+    );
+}
+
+#[test]
+fn regexp_bounded_wildcard_on_large_css_input() {
+    assert_eq!(
+        val(r#"
+            const pad = '.a{color:red;margin:0;padding:0}'.repeat(1600);
+            const css = pad + '#target{display:block;visibility:hidden;opacity:1}';
+            const m = css.match(/.{0,80}visibility.{0,80}/g);
+            [css.length > 50000, m ? m.length : 0, m ? m[0].includes('visibility:hidden') : false].join(',')
+        "#),
+        "true,1,true"
+    );
+}
+
+#[test]
+fn bigint_small_i64_boundaries_and_shifts() {
+    assert_eq!(
+        val(r#"
+            const max64 = 9223372036854775807n;
+            const min64 = -9223372036854775808n;
+            [
+                (max64 + 1n).toString(),
+                (min64 - 1n).toString(),
+                (1n << 62n).toString(),
+                (1n << 63n).toString(),
+                (1n << 64n).toString(),
+                (-min64).toString(),
+                max64 < (max64 + 1n),
+                (max64 + 1n) > max64,
+                0n === -0n,
+                ((max64 + 1n) - 1n) === max64
+            ].join(',')
+        "#),
+        "9223372036854775808,-9223372036854775809,4611686018427387904,9223372036854775808,18446744073709551616,9223372036854775808,true,true,true,true"
+    );
+}
+
+#[test]
+fn reentrant_getter_and_proxy_throw_range_error_instead_of_stack_overflow() {
+    assert_eq!(
+        val(r#"
+            const results = [];
+            const o = {};
+            Object.defineProperty(o, 'x', { get() { return o.x; } });
+            try { o.x; } catch (e) { results.push(e.name); }
+
+            let p;
+            p = new Proxy({}, { get(_t, k) { return Reflect.get(p, k); } });
+            try { p.a; } catch (e) { results.push(e.name); }
+
+            function f() { return f.call(null); }
+            try { f(); } catch (e) { results.push(e.name); }
+            results.join(',')
+        "#),
+        "RangeError,RangeError,RangeError"
+    );
+}
+
+#[test]
+fn huge_sparse_writes_raise_range_error_instead_of_aborting() {
+    // Arrays are stored densely: these used to try to allocate tens of gigabytes.
+    assert_eq!(
+        val(r#"
+            var r = [];
+            try { var a = []; a[2147483648] = 1; r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
+            try { var b = []; b.length = 4294967295; r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
+            try { new Array(4294967295); r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
+            try { Array.prototype.slice.call({ length: 4294967296 }, 0); r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
+            try { Array.prototype.map.call({ length: 1e10 }, function (x) { return x; }); r.push('no'); } catch (e) { r.push(e instanceof RangeError); }
+            var c = []; c[5] = 1;
+            r.push(c.length);
+            r.join(',')
+        "#),
+        "true,true,true,true,true,6"
+    );
+}
+
+#[test]
+fn native_loops_over_huge_array_likes_respect_the_budget() {
+    let mut vm = Vm::new();
+    vm.budget = 2_000_000;
+    let e = vm.eval("Array.prototype.indexOf.call({ length: 2 ** 53 - 1 }, 'x')").unwrap_err();
+    assert!(e.contains("ran too long"), "got: {e}");
+}
+
+#[test]
+fn module_importing_itself_resolves_to_the_cached_module() {
+    // `./a.js` importing `./a.js` used to resolve to `././a.js`, load itself again and
+    // recurse until the Rust stack overflowed.
+    assert_eq!(priti12::vm::resolve_module_specifier(Some("./a.js"), "./a.js").as_ref(), "./a.js");
+    assert_eq!(priti12::vm::resolve_module_specifier(Some("./x/../b/a.js"), "../c.js").as_ref(), "./c.js");
+    assert_eq!(priti12::vm::resolve_module_specifier(Some("https://h.com/p/q/a.js"), "../b.js").as_ref(), "https://h.com/p/b.js");
+}
+
+#[test]
+fn error_stacks_carry_columns() {
+    let mut vm = Vm::new();
+    let v = vm.eval("function f() { return new Error('x').stack; }\nvar s = f(); s").unwrap();
+    let s = vm.display(&v);
+    assert!(s.contains("at f (<anonymous>:1:"), "stack without a column: {s}");
 }

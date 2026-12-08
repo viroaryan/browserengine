@@ -56,6 +56,8 @@ pub struct DomHandle {
     pub scroll_offset: Rc<RefCell<(f32, f32)>>,
     /// Optional live `StyleTree`-backed computed style lookup for `window.getComputedStyle(el)`.
     pub computed_style_lookup: Rc<RefCell<Option<ComputedStyleLookup>>>,
+    /// Backing `DocumentFragment` nodes for `<template>.content`, cloned deeply by `cloneNode(true)`.
+    pub template_contents: Rc<RefCell<HashMap<NodeId, NodeId>>>,
 }
 
 impl DomHandle {
@@ -86,6 +88,7 @@ impl DomHandle {
             layout_rects: Rc::new(RefCell::new(HashMap::new())),
             scroll_offset: Rc::new(RefCell::new((0.0, 0.0))),
             computed_style_lookup: Rc::new(RefCell::new(None)),
+            template_contents: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 }

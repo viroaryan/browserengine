@@ -49,6 +49,6 @@ pub fn layout_document_with_context(
     let prev_vp = CURRENT_VIEWPORT.with(|v| v.replace(viewport));
     root_box.layout(&initial_containing_block, style_tree);
     CURRENT_VIEWPORT.with(|v| v.set(prev_vp));
-    crate::block::apply_root_fixed_header_clearance(&mut root_box, viewport.width);
+    crate::block::apply_root_fixed_header_clearance(&mut root_box, style_tree, viewport.width);
     Some(root_box)
 }

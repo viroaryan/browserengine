@@ -85,10 +85,21 @@ impl RegExpFlags {
 }
 
 #[derive(Clone, Debug)]
+struct LiteralPrefilter {
+    /// Required literal units (pre-folded when `ignore_case` is true).
+    lit: Vec<u32>,
+    /// Minimum offset from match start `pos`.
+    min_prefix: usize,
+    /// Maximum offset from match start `pos` (`None` if unbounded prefix like `.*`).
+    max_prefix: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
 pub struct CompiledRegExp {
     pub source: Rc<str>,
     pub flags: RegExpFlags,
     root: Node,
+    prefilter: Option<LiteralPrefilter>,
     pub group_count: usize,
     pub named_groups: Vec<(Rc<str>, usize)>,
 }
@@ -154,10 +165,16 @@ impl CompiledRegExp {
             resolve_named_refs(&mut root, &p.pending_named_refs, &p.named_map)?;
         }
         let source_str = if pattern.is_empty() { "(?:)".to_string() } else { escape_source(pattern) };
+        let prefilter = if !flags.sticky && !has_nested_quantifier(&root) {
+            extract_prefilter(&root, flags.ignore_case)
+        } else {
+            None
+        };
         Ok(Self {
             source: Rc::from(source_str),
             flags,
             root,
+            prefilter,
             group_count: p.group_count,
             named_groups: p.named_groups,
         })
@@ -204,11 +221,30 @@ impl CompiledRegExp {
         }
 
         let mut m = Matcher { units, flags: self.flags, steps: 0 };
-        for pos in start_idx..=units.len() {
+        let mut pos = start_idx;
+        while pos <= units.len() {
+            if let Some(pf) = &self.prefilter {
+                let search_from = pos + pf.min_prefix;
+                if search_from + pf.lit.len() > units.len() {
+                    break;
+                }
+                let Some(rel_hit) = find_literal(&units[search_from..], &pf.lit, self.flags.ignore_case) else {
+                    break;
+                };
+                let abs_hit = search_from + rel_hit;
+                if let Some(max_p) = pf.max_prefix {
+                    let earliest = abs_hit.saturating_sub(max_p);
+                    if earliest > pos {
+                        pos = earliest;
+                    }
+                }
+            }
             if !m.tick() {
                 break;
             }
-            caps.fill(None);
+            if !caps.is_empty() {
+                caps.fill(None);
+            }
             let r = m.match_node(&self.root, pos, &mut caps, false);
             *steps_out = m.steps;
             if m.steps > MAX_BACKTRACK_STEPS {
@@ -217,6 +253,7 @@ impl CompiledRegExp {
             if let Some(end_idx) = r {
                 return Some(build_result(pos, end_idx, &caps, idx_to_utf16));
             }
+            pos += 1;
         }
         *steps_out = m.steps;
         None
@@ -898,7 +935,11 @@ impl<'a> Matcher<'a> {
                 res
             }
             Node::Repeat { body, min, max, greedy, cap_start, cap_end } => {
-                self.match_repeat(body, *min, *max, *greedy, *cap_start, *cap_end, 0, pos, caps, backward, cont)
+                if *cap_start == *cap_end && is_single_unit(body) {
+                    self.match_repeat_single(body, *min, *max, *greedy, pos, caps, backward, cont)
+                } else {
+                    self.match_repeat(body, *min, *max, *greedy, *cap_start, *cap_end, 0, pos, caps, backward, cont)
+                }
             }
             Node::Backref(idx) => {
                 if *idx >= caps.len() {
@@ -980,6 +1021,73 @@ impl<'a> Matcher<'a> {
         self.match_cont(item, pos, caps, backward, &|m, next_pos, caps| {
             m.match_seq(items, idx + 1, next_pos, caps, backward, cont)
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn match_repeat_single(
+        &mut self,
+        body: &Node,
+        min: usize,
+        max: Option<usize>,
+        greedy: bool,
+        pos: usize,
+        caps: &mut [Option<(usize, usize)>],
+        backward: bool,
+        cont: Cont<'_, 'a>,
+    ) -> Option<usize> {
+        let mut cur = pos;
+        for _ in 0..min {
+            let (next, ch) = self.step_char(cur, backward)?;
+            if !self.matches_single_unit(body, ch) {
+                return None;
+            }
+            cur = next;
+        }
+        let max_extra = max.map_or(usize::MAX, |m| m.saturating_sub(min));
+        let mut extra = 0usize;
+        let mut probe = cur;
+        while extra < max_extra {
+            let Some((next, ch)) = self.step_char(probe, backward) else {
+                break;
+            };
+            if !self.matches_single_unit(body, ch) {
+                break;
+            }
+            probe = next;
+            extra += 1;
+        }
+        if greedy {
+            for k in (0..=extra).rev() {
+                if !self.tick() {
+                    return None;
+                }
+                let next_pos = if backward { cur - k } else { cur + k };
+                if let Some(end) = cont(self, next_pos, caps) {
+                    return Some(end);
+                }
+            }
+        } else {
+            for k in 0..=extra {
+                if !self.tick() {
+                    return None;
+                }
+                let next_pos = if backward { cur - k } else { cur + k };
+                if let Some(end) = cont(self, next_pos, caps) {
+                    return Some(end);
+                }
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn matches_single_unit(&self, node: &Node, ch: u32) -> bool {
+        match node {
+            Node::Char(expected) => self.chars_equal(ch, *expected),
+            Node::Any => self.flags.dot_all || !is_line_terminator(ch),
+            Node::Class { negated, items } => items.iter().any(|it| self.class_atom_matches(it, ch)) != *negated,
+            _ => unreachable!(),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1112,6 +1220,172 @@ impl<'a> Matcher<'a> {
             ClassAtom::UnicodeProp { name, negated } => match_unicode_prop(name, ch) != *negated,
         }
     }
+}
+
+fn find_literal(haystack: &[u32], needle: &[u32], ignore_case: bool) -> Option<usize> {
+    let n = needle.len();
+    if n == 0 {
+        return Some(0);
+    }
+    if haystack.len() < n {
+        return None;
+    }
+    let first = needle[0];
+    if !ignore_case {
+        if n == 1 {
+            return haystack.iter().position(|&c| c == first);
+        }
+        return haystack.windows(n).position(|w| w == needle);
+    }
+    for i in 0..=haystack.len() - n {
+        if fold_case(haystack[i]) != first {
+            continue;
+        }
+        if (1..n).all(|j| fold_case(haystack[i + j]) == needle[j]) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn is_single_unit(node: &Node) -> bool {
+    matches!(node, Node::Char(_) | Node::Any | Node::Class { .. })
+}
+
+fn has_nested_quantifier(node: &Node) -> bool {
+    fn walk(n: &Node, in_quant: bool) -> bool {
+        match n {
+            Node::Repeat { body, max, .. } => {
+                let multi = max.is_none_or(|m| m > 1);
+                if in_quant && multi {
+                    return true;
+                }
+                walk(body, in_quant || multi)
+            }
+            Node::Seq(list) | Node::Alt(list) => list.iter().any(|x| walk(x, in_quant)),
+            Node::Group { body, .. }
+            | Node::NonCap(body)
+            | Node::Lookahead { body, .. }
+            | Node::Lookbehind { body, .. } => walk(body, in_quant),
+            _ => false,
+        }
+    }
+    walk(node, false)
+}
+
+fn node_len_bounds(node: &Node) -> (usize, Option<usize>) {
+    match node {
+        Node::Empty | Node::StartAnchor | Node::EndAnchor | Node::WordBoundary { .. } | Node::Lookahead { .. } | Node::Lookbehind { .. } => {
+            (0, Some(0))
+        }
+        Node::Char(_) | Node::Any | Node::Class { .. } => (1, Some(1)),
+        Node::Group { body, .. } | Node::NonCap(body) => node_len_bounds(body),
+        Node::Seq(items) => {
+            let mut min = 0usize;
+            let mut max = Some(0usize);
+            for it in items {
+                let (im, ix) = node_len_bounds(it);
+                min = min.saturating_add(im);
+                max = max.and_then(|a| ix.and_then(|b| a.checked_add(b)));
+            }
+            (min, max)
+        }
+        Node::Alt(branches) => {
+            let mut min = usize::MAX;
+            let mut max = Some(0usize);
+            for b in branches {
+                let (bm, bx) = node_len_bounds(b);
+                min = min.min(bm);
+                max = max.and_then(|a| bx.map(|b| a.max(b)));
+            }
+            (if min == usize::MAX { 0 } else { min }, max)
+        }
+        Node::Repeat { body, min, max, .. } => {
+            let (bm, bx) = node_len_bounds(body);
+            let r_min = min.saturating_mul(bm);
+            let r_max = max.and_then(|m| bx.and_then(|x| m.checked_mul(x)));
+            (r_min, r_max)
+        }
+        Node::Backref(_) => (0, None),
+    }
+}
+
+fn extract_prefilter(root: &Node, ignore_case: bool) -> Option<LiteralPrefilter> {
+    fn better(cand: &LiteralPrefilter, cur: &Option<LiteralPrefilter>) -> bool {
+        let Some(prev) = cur else { return true };
+        if cand.lit.len() != prev.lit.len() {
+            return cand.lit.len() > prev.lit.len();
+        }
+        match (cand.max_prefix, prev.max_prefix) {
+            (Some(a), Some(b)) => a < b,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => false,
+        }
+    }
+
+    fn scan(
+        node: &Node,
+        cur_min: &mut usize,
+        cur_max: &mut Option<usize>,
+        run: &mut Vec<u32>,
+        run_min: &mut usize,
+        run_max: &mut Option<usize>,
+        best: &mut Option<LiteralPrefilter>,
+        ignore_case: bool,
+    ) {
+        let flush = |run: &mut Vec<u32>, run_min: usize, run_max: Option<usize>, best: &mut Option<LiteralPrefilter>| {
+            if !run.is_empty() {
+                let lit: Vec<u32> = if ignore_case { run.iter().map(|&c| fold_case(c)).collect() } else { run.clone() };
+                let cand = LiteralPrefilter { lit, min_prefix: run_min, max_prefix: run_max };
+                if better(&cand, best) {
+                    *best = Some(cand);
+                }
+                run.clear();
+            }
+        };
+        match node {
+            Node::Char(c) => {
+                if run.is_empty() {
+                    *run_min = *cur_min;
+                    *run_max = *cur_max;
+                }
+                run.push(*c);
+                *cur_min = cur_min.saturating_add(1);
+                *cur_max = cur_max.and_then(|x| x.checked_add(1));
+            }
+            Node::Seq(items) => {
+                for it in items {
+                    scan(it, cur_min, cur_max, run, run_min, run_max, best, ignore_case);
+                }
+            }
+            Node::Group { body, .. } | Node::NonCap(body) => {
+                scan(body, cur_min, cur_max, run, run_min, run_max, best, ignore_case);
+            }
+            other => {
+                flush(run, *run_min, *run_max, best);
+                let (m, x) = node_len_bounds(other);
+                *cur_min = cur_min.saturating_add(m);
+                *cur_max = cur_max.and_then(|a| x.and_then(|b| a.checked_add(b)));
+            }
+        }
+    }
+
+    let mut cur_min = 0usize;
+    let mut cur_max = Some(0usize);
+    let mut run = Vec::new();
+    let mut run_min = 0usize;
+    let mut run_max = Some(0usize);
+    let mut best = None;
+    scan(root, &mut cur_min, &mut cur_max, &mut run, &mut run_min, &mut run_max, &mut best, ignore_case);
+    if !run.is_empty() {
+        let lit: Vec<u32> = if ignore_case { run.iter().map(|&c| fold_case(c)).collect() } else { run };
+        let cand = LiteralPrefilter { lit, min_prefix: run_min, max_prefix: run_max };
+        if better(&cand, &best) {
+            best = Some(cand);
+        }
+    }
+    best
 }
 
 fn fold_case(c: u32) -> u32 {

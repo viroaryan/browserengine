@@ -311,6 +311,8 @@ pub enum GridTrack {
     MaxContent,
     /// `minmax(min_px, max_fr)` where `max_fr` defaults to 1.0 when flexible.
     MinMax(f32, f32),
+    /// `minmax(<length>, <length>)`: both bounds in px.
+    MinMaxPx(f32, f32),
 }
 
 /// Per-item cross-axis alignment override (`align-self`).
@@ -468,6 +470,7 @@ pub struct ComputedValues {
     pub grid_cols: usize,
     pub grid_tracks: Vec<GridTrack>,
     pub grid_rows: Vec<GridTrack>,
+    pub grid_auto_columns: Vec<GridTrack>,
     pub grid_template_areas: Vec<Vec<String>>,
     pub grid_area: Option<String>,
     pub grid_auto_fit_min: f32,
@@ -477,6 +480,16 @@ pub struct ComputedValues {
     pub grid_row_span: usize,
     pub grid_row_start: Option<i16>,
     pub grid_row_end: Option<i16>,
+    /// `[name]` line names of `grid-template-columns`: `(1-based line, name)`.
+    pub grid_col_line_names: Vec<(u16, String)>,
+    /// `[name]` line names of `grid-template-rows`.
+    pub grid_row_line_names: Vec<(u16, String)>,
+    /// Named start/end lines of a grid item (`grid-column: content`, `grid-column-end: x-end`),
+    /// resolved against the container's line names at layout time.
+    pub grid_col_start_name: Option<String>,
+    pub grid_col_end_name: Option<String>,
+    pub grid_row_start_name: Option<String>,
+    pub grid_row_end_name: Option<String>,
     pub overflow_hidden: bool,
     pub overflow_x_scroll: bool,
     pub gap: f32,
@@ -642,6 +655,7 @@ impl Default for ComputedValues {
             grid_cols: 1,
             grid_tracks: Vec::new(),
             grid_rows: Vec::new(),
+            grid_auto_columns: Vec::new(),
             grid_template_areas: Vec::new(),
             grid_area: None,
             grid_auto_fit_min: 0.0,
@@ -651,6 +665,12 @@ impl Default for ComputedValues {
             grid_row_span: 1,
             grid_row_start: None,
             grid_row_end: None,
+            grid_col_line_names: Vec::new(),
+            grid_row_line_names: Vec::new(),
+            grid_col_start_name: None,
+            grid_col_end_name: None,
+            grid_row_start_name: None,
+            grid_row_end_name: None,
             overflow_hidden: false,
             overflow_x_scroll: false,
             gap: 0.0,

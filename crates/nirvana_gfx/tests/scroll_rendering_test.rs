@@ -21,3 +21,27 @@ fn test_render_display_list_with_scroll_offset() {
     // Pixel at y = 80 should be transparent black (0, 0, 0, 0)
     assert_eq!(canvas.pixel_at(50, 80), Rgba::new(0, 0, 0, 0));
 }
+
+#[test]
+fn overflow_x_scroll_clips_horizontal_overflow_children() {
+    let html = r#"<html><body style="margin:0; background:#ffffff;">
+      <div style="width:100px; height:40px; overflow-x:auto; overflow-y:visible;">
+        <div style="width:200px; height:40px; background:#00ff00;"></div>
+      </div>
+    </body></html>"#;
+    let dom = nirvana_html::parse_html(html);
+    let sheet = nirvana_css::parser::parse_css("");
+    let styles = nirvana_style::compute::compute_styles(&dom, &[&sheet]);
+    let root = nirvana_layout::layout::layout_document(
+        &dom,
+        &styles,
+        nirvana_core::geometry::Size::new(300.0, 100.0),
+    )
+    .unwrap();
+    let dl = nirvana_gfx::builder::build_display_list(&root, &styles, &dom);
+    let mut canvas = Canvas::new(300, 100);
+    canvas.render_display_list(&dl);
+
+    assert_eq!(canvas.pixel_at(50, 20), Rgba::new(0, 255, 0, 255));
+    assert_eq!(canvas.pixel_at(150, 20), Rgba::new(255, 255, 255, 255));
+}

@@ -15,7 +15,7 @@ use nirvana_style::compute::StyleTree;
 use nirvana_style::values::{AlignSelf, ComputedValues, GridTrack, Length};
 use taffy::prelude::*;
 
-fn to_taffy_track(t: &GridTrack) -> GridTemplateComponent<String> {
+fn to_taffy_auto_track(t: &GridTrack) -> taffy::TrackSizingFunction {
     match *t {
         GridTrack::Px(px) => length(px.max(0.0)),
         GridTrack::Percent(pct) => percent((pct / 100.0).max(0.0)),
@@ -24,7 +24,12 @@ fn to_taffy_track(t: &GridTrack) -> GridTemplateComponent<String> {
         GridTrack::MinContent => min_content(),
         GridTrack::MaxContent => max_content(),
         GridTrack::MinMax(min_px, max_fr) => minmax(length(min_px.max(0.0)), fr(max_fr.max(0.01))),
+        GridTrack::MinMaxPx(min_px, max_px) => minmax(length(min_px.max(0.0)), length(max_px.max(min_px).max(0.0))),
     }
+}
+
+fn to_taffy_track(t: &GridTrack) -> GridTemplateComponent<String> {
+    taffy::GridTemplateComponent::Single(to_taffy_auto_track(t))
 }
 
 fn to_taffy_dim(len: &Length, basis: f32) -> Dimension {
@@ -88,6 +93,22 @@ fn resolve_named_area(
         (min_c + 1) as i16,
         (max_c + 2) as i16,
     ))
+}
+
+/// Resolves a named grid line against the container's `[name]` lines (CSS Grid §8.3.1):
+/// `content` on a start edge matches a `content-start` line first, then `content`;
+/// on an end edge, `content-end` then `content`. Areas from `grid-template-areas` are
+/// handled separately by `resolve_named_area`.
+fn resolve_named_line(names: &[(u16, String)], name: Option<&str>, suffix: &str) -> Option<i16> {
+    let name = name?;
+    let implicit = format!("{name}{suffix}");
+    let find = |target: &str| {
+        names
+            .iter()
+            .find(|(_, n)| n.eq_ignore_ascii_case(target))
+            .and_then(|(line, _)| i16::try_from(*line).ok())
+    };
+    find(&implicit).or_else(|| find(name))
 }
 
 fn build_grid_line(
@@ -249,9 +270,21 @@ pub(crate) fn layout_grid_taffy(
                 },
             )
         } else {
+            let row_start = cs.grid_row_start.or_else(|| {
+                resolve_named_line(&style.grid_row_line_names, cs.grid_row_start_name.as_deref(), "-start")
+            });
+            let row_end = cs.grid_row_end.or_else(|| {
+                resolve_named_line(&style.grid_row_line_names, cs.grid_row_end_name.as_deref(), "-end")
+            });
+            let col_start = cs.grid_col_start.or_else(|| {
+                resolve_named_line(&style.grid_col_line_names, cs.grid_col_start_name.as_deref(), "-start")
+            });
+            let col_end = cs.grid_col_end.or_else(|| {
+                resolve_named_line(&style.grid_col_line_names, cs.grid_col_end_name.as_deref(), "-end")
+            });
             (
-                build_grid_line(cs.grid_row_start, cs.grid_row_end, cs.grid_row_span),
-                build_grid_line(cs.grid_col_start, cs.grid_col_end, cs.grid_col_span),
+                build_grid_line(row_start, row_end, cs.grid_row_span),
+                build_grid_line(col_start, col_end, cs.grid_col_span),
             )
         };
 
@@ -302,6 +335,7 @@ pub(crate) fn layout_grid_taffy(
         (false, false) => GridAutoFlow::Row,
     };
 
+    let auto_cols = style.grid_auto_columns.iter().map(to_taffy_auto_track).collect();
     let explicit_h = resolve_optional_length(&style.height, container_w);
     let root_style = taffy::Style {
         display: taffy::Display::Grid,
@@ -311,6 +345,7 @@ pub(crate) fn layout_grid_taffy(
         },
         grid_template_columns: col_tracks,
         grid_template_rows: row_tracks,
+        grid_auto_columns: auto_cols,
         grid_auto_flow,
         gap: taffy::Size {
             width: length(col_gap.max(0.0)),

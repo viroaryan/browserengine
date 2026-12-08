@@ -6,26 +6,26 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::heap::*;
-use crate::value::Value;
+use crate::value::Val;
 use crate::vm::Vm;
 
-type R = Result<Value, Value>;
+type R = Result<Val, Val>;
 
-fn arg(args: &[Value], i: usize) -> Value {
-    args.get(i).cloned().unwrap_or(Value::Undefined)
+fn arg(args: &[Val], i: usize) -> Val {
+    args.get(i).cloned().unwrap_or(Val::Undefined)
 }
 
 fn make_native(vm: &mut Vm, name: &str, len: u32, f: NativeFn, ctor: bool) -> ObjRef {
     let o = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), ObjectKind::Native { f, ctor }));
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
-    vm.heap.insert_prop(o, Rc::from("length"), ro(Value::Number(len as f64)));
-    vm.heap.insert_prop(o, Rc::from("name"), ro(Value::str(name)));
+    vm.heap.insert_prop(o, Rc::from("length"), ro(Val::Number(len as f64)));
+    vm.heap.insert_prop(o, Rc::from("name"), ro(Val::str(name)));
     o
 }
 
 fn method(vm: &mut Vm, target: ObjRef, name: &str, len: u32, f: NativeFn) {
     let m = make_native(vm, name, len, f, false);
-    vm.define_hidden(target, name, Value::Object(m));
+    vm.define_hidden_v(target, name, Val::Object(m));
 }
 
 pub fn install(vm: &mut Vm) {
@@ -33,15 +33,15 @@ pub fn install(vm: &mut Vm) {
     let proxy_ctor = make_native(vm, "Proxy", 2, proxy_construct, true);
     method(vm, proxy_ctor, "revocable", 2, proxy_revocable);
     let g = vm.global;
-    vm.define_hidden(g, "Proxy", Value::Object(proxy_ctor));
+    vm.define_hidden_v(g, "Proxy", Val::Object(proxy_ctor));
 
     // Reflect namespace object
     let reflect = vm.heap.alloc(Object::new(Some(vm.realm.object_proto), ObjectKind::Ordinary));
-    vm.define_hidden(g, "Reflect", Value::Object(reflect));
+    vm.define_hidden_v(g, "Reflect", Val::Object(reflect));
     let tag_sym = vm.realm.sym_to_string_tag;
     vm.heap.get_mut(reflect).insert_sym(
         tag_sym,
-        Property { slot: Slot::Data(Value::str("Reflect")), enumerable: false, writable: false, configurable: true },
+        Property { slot: Slot::Data(Val::str("Reflect")), enumerable: false, writable: false, configurable: true },
     );
 
     method(vm, reflect, "apply", 3, reflect_apply);
@@ -59,19 +59,19 @@ pub fn install(vm: &mut Vm) {
     method(vm, reflect, "setPrototypeOf", 2, reflect_set_prototype_of);
 }
 
-fn alloc_proxy(vm: &mut Vm, target_val: Value, handler_val: Value) -> Result<(ObjRef, Rc<Cell<bool>>), Value> {
-    let (Value::Object(target), Value::Object(handler)) = (target_val, handler_val) else {
-        return Err(vm.type_error("Cannot create proxy with a non-object as target or handler"));
+fn alloc_proxy(vm: &mut Vm, target_val: Val, handler_val: Val) -> Result<(ObjRef, Rc<Cell<bool>>), Val> {
+    let (Val::Object(target), Val::Object(handler)) = (target_val, handler_val) else {
+        return Err(vm.type_error_v("Cannot create proxy with a non-object as target or handler"));
     };
     if let ObjectKind::Proxy(pd) = &vm.heap.get(target).kind
         && pd.revoked.get()
     {
-        return Err(vm.type_error("Cannot create proxy with a revoked proxy as target"));
+        return Err(vm.type_error_v("Cannot create proxy with a revoked proxy as target"));
     }
     if let ObjectKind::Proxy(pd) = &vm.heap.get(handler).kind
         && pd.revoked.get()
     {
-        return Err(vm.type_error("Cannot create proxy with a revoked proxy as handler"));
+        return Err(vm.type_error_v("Cannot create proxy with a revoked proxy as handler"));
     }
     let callable = vm.heap.get(target).is_callable();
     let revoked = Rc::new(Cell::new(false));
@@ -85,144 +85,145 @@ fn alloc_proxy(vm: &mut Vm, target_val: Value, handler_val: Value) -> Result<(Ob
     Ok((p, revoked))
 }
 
-fn proxy_construct(vm: &mut Vm, _this: Value, args: &[Value], nt: Option<ObjRef>) -> R {
+fn proxy_construct(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     if nt.is_none() {
-        return Err(vm.type_error("Constructor Proxy requires 'new'"));
+        return Err(vm.type_error_v("Constructor Proxy requires 'new'"));
     }
     let (p, _) = alloc_proxy(vm, arg(args, 0), arg(args, 1))?;
-    Ok(Value::Object(p))
+    Ok(Val::Object(p))
 }
 
-fn proxy_revocable(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn proxy_revocable(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (p, revoked) = alloc_proxy(vm, arg(args, 0), arg(args, 1))?;
     let revoker = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), ObjectKind::ProxyRevoker(revoked)));
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
-    vm.heap.insert_prop(revoker, Rc::from("length"), ro(Value::Number(0.0)));
-    vm.heap.insert_prop(revoker, Rc::from("name"), ro(Value::str("")));
+    vm.heap.insert_prop(revoker, Rc::from("length"), ro(Val::Number(0.0)));
+    vm.heap.insert_prop(revoker, Rc::from("name"), ro(Val::str("")));
     let res = vm.heap.alloc(Object::new(Some(vm.realm.object_proto), ObjectKind::Ordinary));
-    vm.define(res, Rc::from("proxy"), Value::Object(p));
-    vm.define(res, Rc::from("revoke"), Value::Object(revoker));
-    Ok(Value::Object(res))
+    vm.define_v(res, Rc::from("proxy"), Val::Object(p));
+    vm.define_v(res, Rc::from("revoke"), Val::Object(revoker));
+    Ok(Val::Object(res))
 }
 
 // ---------------------------------------------------------------------------
 // Reflect methods
 
-fn require_obj(vm: &mut Vm, v: &Value, fn_name: &str) -> Result<ObjRef, Value> {
+fn require_obj(vm: &mut Vm, v: &Val, fn_name: &str) -> Result<ObjRef, Val> {
     match v {
-        Value::Object(o) => Ok(*o),
-        _ => Err(vm.type_error(&format!("Reflect.{fn_name} called on non-object"))),
+        Val::Object(o) => Ok(*o),
+        _ => Err(vm.type_error_v(&format!("Reflect.{fn_name} called on non-object"))),
     }
 }
 
-fn array_like_args(vm: &mut Vm, v: &Value) -> Result<Vec<Value>, Value> {
-    let Value::Object(o) = v else {
-        return Err(vm.type_error("CreateListFromArrayLike called on non-object"));
+fn array_like_args(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
+    let Val::Object(o) = v else {
+        return Err(vm.type_error_v("CreateListFromArrayLike called on non-object"));
     };
-    let len_v = vm.get(&Value::Object(*o), "length")?;
-    let n = vm.to_number(&len_v)?.max(0.0).trunc() as usize;
-    let mut out = Vec::with_capacity(n);
+    let len_v = vm.get_v(&Val::Object(*o), "length")?;
+    let n = vm.to_number_v(&len_v)?.max(0.0).trunc() as usize;
+    let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
     for i in 0..n {
-        out.push(vm.get(&Value::Object(*o), &i.to_string())?);
+        vm.native_tick()?;
+        out.push(vm.get_v(&Val::Object(*o), &i.to_string())?);
     }
     Ok(out)
 }
 
-fn reflect_apply(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_apply(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = arg(args, 0);
-    if !vm.is_callable(&target) {
-        return Err(vm.type_error("Reflect.apply target is not callable"));
+    if !vm.is_callable_v(&target) {
+        return Err(vm.type_error_v("Reflect.apply target is not callable"));
     }
     let this_arg = arg(args, 1);
     let list = array_like_args(vm, &arg(args, 2))?;
-    vm.call(&target, this_arg, &list)
+    vm.call_v(&target, this_arg, &list)
 }
 
-fn reflect_construct(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_construct(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = arg(args, 0);
     let list = array_like_args(vm, &arg(args, 1))?;
     let nt = if args.len() >= 3 && !args[2].is_undefined() {
-        let Some(o) = args[2].as_object().filter(|_| vm.is_callable(&args[2])) else {
-            return Err(vm.type_error("Reflect.construct newTarget is not a constructor"));
+        let Some(o) = args[2].as_object().filter(|_| vm.is_callable_v(&args[2])) else {
+            return Err(vm.type_error_v("Reflect.construct newTarget is not a constructor"));
         };
         Some(o)
     } else {
         None
     };
-    vm.construct_with_new_target(&target, &list, nt)
+    vm.construct_with_new_target_v(&target, &list, nt)
 }
 
-fn reflect_define_property(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_define_property(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "defineProperty")?;
     let key = arg(args, 1);
     let desc = arg(args, 2);
-    Ok(Value::Bool(vm.define_own_property(target, &key, &desc)?))
+    Ok(Val::Bool(vm.define_own_property_v(target, &key, &desc)?))
 }
 
-fn reflect_delete_property(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_delete_property(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "deleteProperty")?;
     let key = arg(args, 1);
-    Ok(Value::Bool(vm.delete_key(target, &key)?))
+    Ok(Val::Bool(vm.delete_key_v(target, &key)?))
 }
 
-fn reflect_get(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_get(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "get")?;
     let key = arg(args, 1);
-    let receiver = if args.len() >= 3 { args[2].clone() } else { Value::Object(target) };
-    vm.get_key_with_receiver(target, &key, &receiver)
+    let receiver = if args.len() >= 3 { args[2].clone() } else { Val::Object(target) };
+    vm.get_key_with_receiver_v(target, &key, &receiver)
 }
 
-fn reflect_get_own_property_descriptor(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_get_own_property_descriptor(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "getOwnPropertyDescriptor")?;
     let key = arg(args, 1);
-    vm.get_own_property_descriptor_val(target, &key)
+    vm.get_own_property_descriptor_v(target, &key)
 }
 
-fn reflect_get_prototype_of(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_get_prototype_of(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "getPrototypeOf")?;
-    Ok(vm.get_proto_of(target)?.map(Value::Object).unwrap_or(Value::Null))
+    Ok(vm.get_proto_of_v(target)?.map(Val::Object).unwrap_or(Val::Null))
 }
 
-fn reflect_has(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_has(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "has")?;
     let key = arg(args, 1);
-    if let Value::Symbol(sym) = key {
-        return Ok(Value::Bool(vm.has_sym_trapped(target, sym)?));
+    if let Val::Symbol(sym) = key {
+        return Ok(Val::Bool(vm.has_sym_trapped_v(target, sym)?));
     }
-    let k = vm.to_property_key(&key)?;
-    Ok(Value::Bool(vm.has_property(target, &k)?))
+    let k = vm.to_property_key_v(&key)?;
+    Ok(Val::Bool(vm.has_property_v(target, &k)?))
 }
 
-fn reflect_is_extensible(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_is_extensible(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "isExtensible")?;
-    Ok(Value::Bool(vm.is_extensible_obj(target)?))
+    Ok(Val::Bool(vm.is_extensible_obj_v(target)?))
 }
 
-fn reflect_own_keys(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_own_keys(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "ownKeys")?;
-    let keys = vm.own_all_keys(target)?;
-    Ok(vm.new_array(keys))
+    let keys = vm.own_all_keys_v(target)?;
+    Ok(vm.new_array_v(keys))
 }
 
-fn reflect_prevent_extensions(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_prevent_extensions(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "preventExtensions")?;
-    Ok(Value::Bool(vm.prevent_extensions_obj(target)?))
+    Ok(Val::Bool(vm.prevent_extensions_obj_v(target)?))
 }
 
-fn reflect_set(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_set(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "set")?;
     let key = arg(args, 1);
     let val = arg(args, 2);
-    let receiver = if args.len() >= 4 { args[3].clone() } else { Value::Object(target) };
-    Ok(Value::Bool(vm.set_key_with_receiver(target, &key, val, &receiver)?))
+    let receiver = if args.len() >= 4 { args[3].clone() } else { Val::Object(target) };
+    Ok(Val::Bool(vm.set_key_with_receiver_v(target, &key, val, &receiver)?))
 }
 
-fn reflect_set_prototype_of(vm: &mut Vm, _this: Value, args: &[Value], _nt: Option<ObjRef>) -> R {
+fn reflect_set_prototype_of(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = require_obj(vm, &arg(args, 0), "setPrototypeOf")?;
     let proto = match arg(args, 1) {
-        Value::Object(p) => Some(p),
-        Value::Null => None,
-        _ => return Err(vm.type_error("Object prototype may only be an Object or null")),
+        Val::Object(p) => Some(p),
+        Val::Null => None,
+        _ => return Err(vm.type_error_v("Object prototype may only be an Object or null")),
     };
-    Ok(Value::Bool(vm.set_proto_of(target, proto)?))
+    Ok(Val::Bool(vm.set_proto_of_v(target, proto)?))
 }
