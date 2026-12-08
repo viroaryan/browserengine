@@ -381,3 +381,27 @@ fn mask_image_from_custom_property_reaches_pseudo_elements() {
     assert_eq!(st.get_style(b).unwrap().mask_image_url.as_deref(), Some("/icons/a.svg"));
     assert!(st.background_image_urls().iter().any(|u| u == "/icons/a.svg"));
 }
+
+#[test]
+fn mask_shorthand_extracts_repeat_position_and_size() {
+    let dom = nirvana_html::parse_html(r#"<html><body><input id="q"/><span id="s"></span></body></html>"#);
+    let sheet = nirvana_css::parser::parse_css(
+        "#q { mask: url(/search.svg) no-repeat 12px center / 16px 16px; }
+         #s { -webkit-mask-image: url(/i.svg); -webkit-mask-repeat: no-repeat; -webkit-mask-position: center; -webkit-mask-size: contain; }",
+    );
+    let st = nirvana_style::compute::compute_styles(&dom, &[&sheet]);
+    let q = dom.nodes().find(|&id| dom.get_attribute(id, "id") == Some("q")).unwrap();
+    let qs = st.get_style(q).unwrap();
+    assert_eq!(qs.mask_image_url.as_deref(), Some("/search.svg"));
+    assert_eq!(qs.mask_repeat, nirvana_style::values::BackgroundRepeat::NoRepeat);
+    assert_eq!(qs.mask_size, nirvana_style::values::BackgroundSize::Explicit(16.0, 16.0));
+    assert!((qs.mask_position.x.px - 12.0).abs() < 0.01);
+    assert!((qs.mask_position.y.pct - 0.5).abs() < 0.01);
+
+    let s = dom.nodes().find(|&id| dom.get_attribute(id, "id") == Some("s")).unwrap();
+    let ss = st.get_style(s).unwrap();
+    assert_eq!(ss.mask_image_url.as_deref(), Some("/i.svg"));
+    assert_eq!(ss.mask_repeat, nirvana_style::values::BackgroundRepeat::NoRepeat);
+    assert_eq!(ss.mask_size, nirvana_style::values::BackgroundSize::Contain);
+    assert!((ss.mask_position.x.pct - 0.5).abs() < 0.01);
+}

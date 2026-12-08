@@ -658,10 +658,16 @@ pub(crate) fn register_dynamic_face(normalized_key: &str, face: Arc<FontFace>) {
     let reg = registry();
     if let Ok(mut map) = reg.loaded.lock() {
         let entry = map.entry(normalized_key.to_string()).or_default();
-        if !entry
-            .iter()
-            .any(|f| f.weight == face.weight && f.italic == face.italic)
+        if let Some(existing) = entry
+            .iter_mut()
+            .find(|f| f.weight == face.weight && f.italic == face.italic)
         {
+            // If an earlier subset (e.g. Cyrillic) lacked Basic Latin and a Latin subset arrives,
+            // prefer the Latin-capable face as primary.
+            if !existing.font.has_glyph('a') && face.font.has_glyph('a') {
+                *existing = face;
+            }
+        } else {
             entry.push(face);
             entry.sort_by_key(|f| f.weight);
         }

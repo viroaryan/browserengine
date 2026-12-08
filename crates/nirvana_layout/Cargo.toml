@@ -13,7 +13,6 @@ nirvana_core = { path = "../nirvana_core" }
 nirvana_dom = { path = "../nirvana_dom" }
 nirvana_style = { path = "../nirvana_style" }
 nirvana_font = { path = "../nirvana_font" }
-taffy = "0.16.1"
 
 [dev-dependencies]
 nirvana_html = { path = "../nirvana_html" }

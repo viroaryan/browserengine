@@ -188,7 +188,8 @@ pub fn measure_run_directed(
     }
 
     // Fast path for plain ASCII LTR: exact fontdue advance + TrueType kerning in nanoseconds
-    if !base_rtl && is_plain_ascii(text) {
+    // (skipped when a subset/icon webfont lacks glyphs so per-character fallback rescues ASCII).
+    if !base_rtl && is_plain_ascii(text) && resolved.face.font.covers_plain_ascii(text) {
         let inner = resolved.face.font.inner();
         let mut width = 0.0f32;
         let mut prev: Option<char> = None;
@@ -265,12 +266,20 @@ pub fn measure_run_directed(
 
 /// Width of a single spacing unit at the given size.
 pub fn space_width(resolved: &ResolvedFont, font_size: f32) -> f32 {
-    resolved
-        .face
-        .font
-        .inner()
-        .metrics(' ', font_size)
-        .advance_width
+    if resolved.face.font.has_glyph(' ') {
+        resolved
+            .face
+            .font
+            .inner()
+            .metrics(' ', font_size)
+            .advance_width
+    } else {
+        font_for_char(resolved, ' ')
+            .font
+            .inner()
+            .metrics(' ', font_size)
+            .advance_width
+    }
 }
 
 /// Shapes and rasterizes every glyph of a run in visual order (LTR default).
@@ -296,7 +305,7 @@ pub fn rasterize_run_directed(
         return Vec::new();
     }
 
-    if !base_rtl && is_plain_ascii(text) {
+    if !base_rtl && is_plain_ascii(text) && resolved.face.font.covers_plain_ascii(text) {
         let face = &resolved.face;
         let inner = face.font.inner();
         let mut out = Vec::with_capacity(text.len());

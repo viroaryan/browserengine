@@ -119,3 +119,55 @@ fn font_face_at_rule_parses_family_weight_style_and_urls() {
     assert!(ff.italic);
     assert_eq!(ff.src_urls, vec!["/fonts/inter-bold-italic.ttf".to_string()]);
 }
+
+#[test]
+fn mask_size_and_position_do_not_stretch_icon_across_wide_input() {
+    use nirvana_gfx::display_list::DisplayCommand;
+    use nirvana_gfx::image::{DecodedImage, ImageMap};
+    use nirvana_gfx::builder::build_display_list_with_images;
+    use std::sync::Arc;
+
+    let dom = parse_html(r#"<html><body style="margin:0"><div style="width:200px;height:40px;background:rgb(255,0,0);mask:url(/icon.png) no-repeat 10px center / 16px 16px"></div></body></html>"#);
+    let styles = compute_styles(&dom, &[]);
+    let root = layout_document(&dom, &styles, Size::new(200.0, 40.0)).unwrap();
+    let mut images = ImageMap::new();
+    images.insert("/icon.png".to_string(), Arc::new(DecodedImage::new(4, 4, vec![255u8; 4 * 4 * 4])));
+    let list = build_display_list_with_images(&root, &styles, &dom, &images);
+
+    let img_rect = list
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            DisplayCommand::DrawImage { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("masked DrawImage command");
+    assert!((img_rect.x() - 10.0).abs() < 0.5, "{img_rect:?}");
+    assert!((img_rect.y() - 12.0).abs() < 0.5, "{img_rect:?}");
+    assert!((img_rect.width() - 16.0).abs() < 0.5, "{img_rect:?}");
+    assert!((img_rect.height() - 16.0).abs() < 0.5, "{img_rect:?}");
+}
+
+#[test]
+fn inline_svg_rect_percent_dimensions_fill_viewbox() {
+    use nirvana_core::color::Rgba;
+    use nirvana_dom::NodeType;
+
+    let dom = parse_html(
+        r##"<html><body><svg width="24" height="24"><rect width="100%" height="100%" fill="#5e0000"/></svg></body></html>"##,
+    );
+    let svg_id = dom
+        .nodes()
+        .find(|&id| {
+            dom.node_type(id) == Some(NodeType::Element)
+                && dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("svg"))
+        })
+        .expect("svg node");
+    let img = nirvana_gfx::svg::rasterize_svg_dom(&dom, svg_id, 24.0, 24.0, Rgba::new(0, 0, 0, 255))
+        .expect("rasterized svg");
+    let mid = ((img.height / 2) * img.width + (img.width / 2)) as usize * 4;
+    assert_eq!(img.rgba_pixels[mid], 0x5e);
+    assert_eq!(img.rgba_pixels[mid + 1], 0x00);
+    assert_eq!(img.rgba_pixels[mid + 2], 0x00);
+    assert_eq!(img.rgba_pixels[mid + 3], 0xff);
+}

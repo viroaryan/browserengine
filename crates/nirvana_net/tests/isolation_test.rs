@@ -392,3 +392,32 @@ fn httponly_cookies_stay_hidden_from_scripts_inside_a_partition() {
     let network_view = jar.get_cookie_header_value(&url, true).unwrap_or_default();
     assert!(network_view.contains("sid=secret"));
 }
+
+#[test]
+fn csp_strict_dynamic_and_nonced_external_scripts() {
+    let g = gate(
+        "https://old.reddit.com/",
+        Some("script-src 'self' 'strict-dynamic' 'nonce-abc123'"),
+    );
+
+    // Parser-inserted cross-origin script without matching nonce is blocked.
+    assert_eq!(
+        g.check_script(&url("https://www.redditstatic.com/a.js"), None, false),
+        Err(BlockReason::CspViolation)
+    );
+    // Parser-inserted cross-origin script carrying the CSP nonce is allowed.
+    assert_eq!(
+        g.check_script(&url("https://www.redditstatic.com/a.js"), Some("abc123"), false),
+        Ok(())
+    );
+    // Dynamically injected script by an already-trusted script is allowed under `'strict-dynamic'`.
+    assert_eq!(
+        g.check_script(&url("https://www.redditstatic.com/dynamic.js"), None, true),
+        Ok(())
+    );
+    // Mixed content is still blocked even under `'strict-dynamic'`.
+    assert_eq!(
+        g.check_script(&url("http://www.redditstatic.com/dyn.js"), None, true),
+        Err(BlockReason::MixedContent)
+    );
+}

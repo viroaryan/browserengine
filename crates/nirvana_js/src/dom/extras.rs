@@ -2,7 +2,7 @@
 
 use priti12::{ObjRef, Value, Vm};
 
-use crate::dom::element::wrap;
+use crate::dom::element::{wrap, wrap_all};
 use crate::dom::DomHandle;
 use crate::events::EventTargetId;
 use crate::host::{arg, arg_num, arg_str, array, eval_cached_prelude, global_get, global_set, host_fn, js_str, node_id};
@@ -88,6 +88,34 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
         Ok(Value::Undefined)
     });
     global_set(vm, "__nirvanaMarkShadowNode", Value::Object(mark_node));
+
+    // __nirvanaAllChildren(node) -> raw backing children (used internally by ShadowRoot).
+    let h = handle.clone();
+    let all_children = host_fn(vm, "__nirvanaAllChildren", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(array(vm, Vec::new())) };
+        let kids = h.dom.borrow().children(id);
+        wrap_all(vm, &h, kids)
+    });
+    global_set(vm, "__nirvanaAllChildren", Value::Object(all_children));
+
+    // __nirvanaIsShadowNode(node) -> bool: true when node belongs to a host's shadow tree.
+    let h = handle.clone();
+    let is_shadow = host_fn(vm, "__nirvanaIsShadowNode", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Bool(false)) };
+        Ok(Value::Bool(h.dom.borrow().is_shadow_node(id)))
+    });
+    global_set(vm, "__nirvanaIsShadowNode", Value::Object(is_shadow));
+
+    // __nirvanaDeclarativeShadowMode(node) -> "open" | "closed" | null
+    let h = handle.clone();
+    let decl_mode = host_fn(vm, "__nirvanaDeclarativeShadowMode", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Null) };
+        match h.dom.borrow().declarative_shadow_mode(id) {
+            Some(m) => Ok(js_str(m)),
+            None => Ok(Value::Null),
+        }
+    });
+    global_set(vm, "__nirvanaDeclarativeShadowMode", Value::Object(decl_mode));
 
     // __nirvanaTemplateContent(el) -> canonical DocumentFragment for HTMLTemplateElement.content
     let h = handle;

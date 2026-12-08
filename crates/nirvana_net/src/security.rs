@@ -168,6 +168,29 @@ impl CspPolicy {
 
     /// Evaluates whether a resource URL is permitted by the policy for given directive and document origin.
     pub fn is_allowed(&self, directive: CspDirective, url: &Url, doc_origin: &Origin) -> bool {
+        self.is_allowed_with_nonce(directive, url, doc_origin, None, false)
+    }
+
+    /// Evaluates whether a `<script>` request is permitted by CSP Level 3 `script-src`,
+    /// honoring matching `'nonce-<value>'` attributes and `'strict-dynamic'` trust propagation.
+    pub fn allows_script_request(
+        &self,
+        url: &Url,
+        doc_origin: &Origin,
+        nonce: Option<&str>,
+        is_dynamic: bool,
+    ) -> bool {
+        self.is_allowed_with_nonce(CspDirective::ScriptSrc, url, doc_origin, nonce, is_dynamic)
+    }
+
+    fn is_allowed_with_nonce(
+        &self,
+        directive: CspDirective,
+        url: &Url,
+        doc_origin: &Origin,
+        nonce: Option<&str>,
+        is_dynamic: bool,
+    ) -> bool {
         let sources = self
             .directives
             .get(&directive)
@@ -176,6 +199,31 @@ impl CspPolicy {
         let Some(sources) = sources else {
             return true; // No policy restriction for this directive
         };
+
+        // Per CSP Level 3 §4.2 / §6.7.2: `'strict-dynamic'` trusts scripts added
+        // dynamically by an already-trusted script, and any parser-inserted script
+        // carrying a matching nonce is trusted regardless of host allow-lists.
+        if directive == CspDirective::ScriptSrc {
+            let has_strict_dynamic = sources
+                .iter()
+                .any(|s| s.trim().eq_ignore_ascii_case("'strict-dynamic'"));
+            if has_strict_dynamic && is_dynamic {
+                return true;
+            }
+            if let Some(actual) = nonce {
+                let nonce_ok = sources.iter().any(|s| {
+                    s.trim()
+                        .strip_prefix("'nonce-")
+                        .and_then(|rest| rest.strip_suffix('\''))
+                        .is_some_and(|expected| actual == expected)
+                });
+                if nonce_ok {
+                    return true;
+                }
+            }
+            // Note: with `'strict-dynamic'`, host/scheme/'self' expressions are ignored for
+            // non-nonce static external scripts in strict CSP Level 3, unless no strict-dynamic.
+        }
 
         let sub_scheme = url.scheme();
         let sub_host = url.host().unwrap_or("");

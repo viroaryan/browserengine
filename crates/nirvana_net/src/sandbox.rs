@@ -330,6 +330,23 @@ impl SecurityGate {
         }
     }
 
+    /// Evaluates a `<script>` subresource request with optional element `nonce` and
+    /// dynamic-insertion provenance for CSP Level 3 `'strict-dynamic'`.
+    pub fn check_script(
+        &self,
+        url: &Url,
+        nonce: Option<&str>,
+        is_dynamic: bool,
+    ) -> Result<(), BlockReason> {
+        match self.evaluate_script(url, nonce, is_dynamic) {
+            Ok(()) => Ok(()),
+            Err(reason) => {
+                self.counters.record_block(RequestKind::Script, reason);
+                Err(reason)
+            }
+        }
+    }
+
     /// Evaluates a request without touching the counters.
     pub fn evaluate(&self, kind: RequestKind, url: &Url) -> Result<(), BlockReason> {
         if !is_subresource_scheme_allowed(&self.doc_scheme, kind, url.scheme()) {
@@ -345,6 +362,30 @@ impl SecurityGate {
         if let Some(ref csp) = self.csp
             && let Some(directive) = kind.csp_directive()
             && !csp.is_allowed(directive, url, &self.doc_origin)
+        {
+            return Err(BlockReason::CspViolation);
+        }
+        Ok(())
+    }
+
+    fn evaluate_script(
+        &self,
+        url: &Url,
+        nonce: Option<&str>,
+        is_dynamic: bool,
+    ) -> Result<(), BlockReason> {
+        if !is_subresource_scheme_allowed(&self.doc_scheme, RequestKind::Script, url.scheme()) {
+            return Err(if url.scheme().eq_ignore_ascii_case("file") {
+                BlockReason::LocalFileFromRemote
+            } else {
+                BlockReason::BlockedScheme
+            });
+        }
+        if crate::security::is_mixed_content(&self.doc_origin, url) {
+            return Err(BlockReason::MixedContent);
+        }
+        if let Some(ref csp) = self.csp
+            && !csp.allows_script_request(url, &self.doc_origin, nonce, is_dynamic)
         {
             return Err(BlockReason::CspViolation);
         }
@@ -369,6 +410,24 @@ impl SecurityGate {
         if !Origin::from_url(original).is_same_origin(&Origin::from_url(final_url)) {
             // The hop changed origin (either direction): worth surfacing even though it is
             // allowed for subresources.
+            self.counters.add_cross_origin_redirects(1);
+        }
+        Ok(())
+    }
+
+    /// Re-evaluates a `<script>` redirect with `'strict-dynamic'` / `nonce` context.
+    pub fn check_script_redirect(
+        &self,
+        original: &Url,
+        final_url: &Url,
+        nonce: Option<&str>,
+        is_dynamic: bool,
+    ) -> Result<(), BlockReason> {
+        if let Err(reason) = self.evaluate_script(final_url, nonce, is_dynamic) {
+            self.counters.record_block(RequestKind::Script, reason);
+            return Err(reason);
+        }
+        if !Origin::from_url(original).is_same_origin(&Origin::from_url(final_url)) {
             self.counters.add_cross_origin_redirects(1);
         }
         Ok(())

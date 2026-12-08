@@ -125,3 +125,30 @@ fn whitespace_around_blocks_inside_an_inline_makes_no_line_boxes() {
     let after = &wrapper.children[1];
     assert_eq!(after.dimensions.content.y(), partial.dimensions.content.y());
 }
+
+#[test]
+fn table_cell_respects_min_width_alongside_full_width_sibling() {
+    let html = r#"
+    <div style="display:table;width:300px">
+      <div style="display:table-cell;width:100%">Story content that fills the row</div>
+      <a style="display:table-cell;min-width:48px"><span>22</span></a>
+    </div>"#;
+    let dom = parse_html(html);
+    let style_tree = compute_styles(&dom, &[]);
+    let mut layout_root = build_layout_tree(&dom, &style_tree).unwrap();
+    let viewport = Dimensions {
+        content: Rect::new(0.0, 0.0, 300.0, 200.0),
+        ..Default::default()
+    };
+    layout_root.layout(&viewport, &style_tree);
+
+    let body = &layout_root.children[0];
+    let table = &body.children[0];
+    let row = &table.children[0];
+    assert_eq!(row.children.len(), 2);
+    let second_cell_w = row.children[1].dimensions.border_box().width();
+    assert!(
+        second_cell_w >= 47.5,
+        "table-cell min-width:48px was crushed to {second_cell_w}"
+    );
+}

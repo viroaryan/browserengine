@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use nirvana_dom::{NodeId, NodeType};
+use nirvana_dom::{DomTree, NodeId, NodeType};
 use priti12::{ObjRef, Value, Vm};
 
 use crate::dom::helpers::{
@@ -622,15 +622,29 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         let dom = h.dom.borrow();
         dom.parent(id).filter(|&p| dom.node_type(p) == Some(NodeType::Element))
     });
-    tree_getter!("firstChild", |h, id| h.dom.borrow().get_node(id).and_then(|n| n.first_child));
-    tree_getter!("lastChild", |h, id| h.dom.borrow().get_node(id).and_then(|n| n.last_child));
-    tree_getter!("nextSibling", |h, id| h.dom.borrow().get_node(id).and_then(|n| n.next_sibling));
-    tree_getter!("previousSibling", |h, id| h.dom.borrow().get_node(id).and_then(|n| n.prev_sibling));
+    tree_getter!("firstChild", |h, id| {
+        let dom = h.dom.borrow();
+        if dom.is_shadow_host(id) {
+            dom.light_children(id).into_iter().next()
+        } else {
+            dom.get_node(id).and_then(|n| n.first_child)
+        }
+    });
+    tree_getter!("lastChild", |h, id| {
+        let dom = h.dom.borrow();
+        if dom.is_shadow_host(id) {
+            dom.light_children(id).into_iter().next_back()
+        } else {
+            dom.get_node(id).and_then(|n| n.last_child)
+        }
+    });
+    tree_getter!("nextSibling", |h, id| scoped_sibling(&h.dom.borrow(), id, true));
+    tree_getter!("previousSibling", |h, id| scoped_sibling(&h.dom.borrow(), id, false));
     {
         let hh = handle.clone();
         let f = host_fn(vm, "get childNodes", 0, move |vm, this, _args, _| {
             let Some(id) = node_id(vm, &this) else { return Ok(array(vm, Vec::new())) };
-            let kids = hh.dom.borrow().children(id);
+            let kids = hh.dom.borrow().light_children(id);
             wrap_all(vm, &hh, kids)
         });
         a.push(("childNodes", Some(f), None));
@@ -641,7 +655,7 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
             let Some(id) = node_id(vm, &this) else { return Ok(array(vm, Vec::new())) };
             let kids: Vec<NodeId> = {
                 let dom = hh.dom.borrow();
-                dom.children(id).into_iter().filter(|&c| dom.node_type(c) == Some(NodeType::Element)).collect()
+                dom.light_children(id).into_iter().filter(|&c| dom.node_type(c) == Some(NodeType::Element)).collect()
             };
             wrap_all(vm, &hh, kids)
         });
@@ -884,4 +898,23 @@ fn emit_dom_mutation(
     let removed = array(vm, removed.into_iter().collect());
     let attr = attr_name.map(js_str).unwrap_or(Value::Null);
     let _ = call_global(vm, "__nirvanaEmitMutation", &[js_str(kind), target.clone(), attr, added, removed]);
+}
+
+/// Walks siblings within the same light-vs-shadow partition when the parent is a shadow host,
+/// so light child nodes never step onto shadow children (and vice versa).
+fn scoped_sibling(dom: &DomTree, id: NodeId, forward: bool) -> Option<NodeId> {
+    let scoped = dom.parent(id).is_some_and(|p| dom.is_shadow_host(p));
+    let want_shadow = scoped && dom.is_shadow_node(id);
+    let mut cur = dom
+        .get_node(id)
+        .and_then(|n| if forward { n.next_sibling } else { n.prev_sibling });
+    while let Some(sib) = cur {
+        if !scoped || dom.is_shadow_node(sib) == want_shadow {
+            return Some(sib);
+        }
+        cur = dom
+            .get_node(sib)
+            .and_then(|n| if forward { n.next_sibling } else { n.prev_sibling });
+    }
+    None
 }

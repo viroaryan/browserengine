@@ -934,19 +934,25 @@ impl CssParser {
             prop_lower.as_str(),
             "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image"
         ) {
+            let is_shorthand = prop_lower == "mask" || prop_lower == "-webkit-mask";
             if let Some(url) = values.iter().find_map(|v| match v {
                 PropertyValue::ImageUrl(u) => Some(u.clone()),
                 _ => None,
             }) {
                 push("mask-image", PropertyValue::ImageUrl(url), decls);
-            } else if tokens_have_var(clean_tokens) {
+            } else if let Some(var_expr) = extract_var_call(clean_tokens) {
                 // Icon systems keep the URL in a custom property (`mask-image: var(--icon)`);
                 // it is resolved at cascade time.
-                push("mask-image", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+                push("mask-image", PropertyValue::Keyword(var_expr), decls);
             } else if values.iter().any(|v| {
                 matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
             }) {
                 push("mask-image", PropertyValue::Keyword("none".to_string()), decls);
+            } else if is_shorthand {
+                push("mask-image", PropertyValue::Keyword("none".to_string()), decls);
+            }
+            if is_shorthand {
+                emit_image_layer_subprops("mask", clean_tokens, &mut |n, v| push(n, v, decls));
             }
             return;
         }
@@ -985,6 +991,7 @@ impl CssParser {
             }
 
             if prop_lower == "background" {
+                emit_image_layer_subprops("background", clean_tokens, &mut |n, v| push(n, v, decls));
                 if let Some(ld) = values.iter().find_map(|v| match v {
                     PropertyValue::LightDark(l, d) => Some(PropertyValue::LightDark(l.clone(), d.clone())),
                     _ => None,
@@ -1385,11 +1392,22 @@ impl CssParser {
             return;
         }
 
-        // 4.58. background-size, transform, filter, backdrop-filter, and @font-face src
-        if prop_lower == "background-size" {
+        // 4.58. background-size/position, mask-size/position/repeat, transform, filter, and @font-face src
+        if matches!(
+            prop_lower.as_str(),
+            "background-size"
+                | "background-position"
+                | "mask-size"
+                | "-webkit-mask-size"
+                | "mask-position"
+                | "-webkit-mask-position"
+                | "mask-repeat"
+                | "-webkit-mask-repeat"
+        ) {
+            let norm = prop_lower.strip_prefix("-webkit-").unwrap_or(&prop_lower);
             let formatted = format_tokens(clean_tokens);
             if !formatted.trim().is_empty() {
-                push("background-size", PropertyValue::Keyword(formatted.trim().to_string()), decls);
+                push(norm, PropertyValue::Keyword(formatted.trim().to_string()), decls);
             }
             return;
         }
@@ -1856,6 +1874,113 @@ fn tokens_have_var(tokens: &[Token]) -> bool {
     tokens
         .iter()
         .any(|t| matches!(t, Token::Function(f) if f.eq_ignore_ascii_case("var")))
+}
+
+/// Extracts the first top-level `var(...)` call formatted as CSS text.
+fn extract_var_call(tokens: &[Token]) -> Option<String> {
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Token::Function(f) = &tokens[i]
+            && f.eq_ignore_ascii_case("var")
+        {
+            let start = i;
+            let mut depth = 1usize;
+            i += 1;
+            while i < tokens.len() && depth > 0 {
+                match tokens[i] {
+                    Token::Function(_) | Token::OpenParen => depth += 1,
+                    Token::CloseParen => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            return Some(format_tokens(&tokens[start..i]));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extracts `repeat`, `position`, and `size` (after `/`) sub-properties from a
+/// `background` or `mask` shorthand token slice (`prefix` is `"background"` or `"mask"`).
+fn emit_image_layer_subprops(
+    prefix: &str,
+    tokens: &[Token],
+    push: &mut impl FnMut(&str, PropertyValue),
+) {
+    // Only inspect the first comma-separated layer.
+    let mut layer_end = tokens.len();
+    let mut depth = 0usize;
+    for (i, tok) in tokens.iter().enumerate() {
+        match tok {
+            Token::Function(_) | Token::OpenParen => depth += 1,
+            Token::CloseParen => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                layer_end = i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let layer = &tokens[..layer_end];
+    let (before_slash, after_slash) = match find_top_level_slash(layer) {
+        Some(idx) => (&layer[..idx], Some(&layer[idx + 1..])),
+        None => (layer, None),
+    };
+
+    let mut repeat: Option<String> = None;
+    let mut pos_toks: Vec<Token> = Vec::new();
+    let mut i = 0usize;
+    while i < before_slash.len() {
+        match &before_slash[i] {
+            Token::Function(f) => {
+                let is_calc = f.eq_ignore_ascii_case("calc");
+                let start = i;
+                let mut d = 1usize;
+                i += 1;
+                while i < before_slash.len() && d > 0 {
+                    match before_slash[i] {
+                        Token::Function(_) | Token::OpenParen => d += 1,
+                        Token::CloseParen => d -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                if is_calc {
+                    pos_toks.extend_from_slice(&before_slash[start..i]);
+                }
+                continue;
+            }
+            Token::Ident(id) => {
+                let low = id.to_ascii_lowercase();
+                if matches!(low.as_str(), "no-repeat" | "repeat-x" | "repeat-y" | "repeat") {
+                    repeat = Some(low);
+                } else if matches!(low.as_str(), "left" | "center" | "right" | "top" | "bottom") {
+                    pos_toks.push(Token::Ident(low));
+                }
+            }
+            Token::Dimension(_, _) | Token::Number(_) => {
+                pos_toks.push(before_slash[i].clone());
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let rep = repeat.unwrap_or_else(|| "repeat".to_string());
+    push(&format!("{prefix}-repeat"), PropertyValue::Keyword(rep));
+    let pos = if pos_toks.is_empty() {
+        "0% 0%".to_string()
+    } else {
+        format_tokens(&pos_toks)
+    };
+    push(&format!("{prefix}-position"), PropertyValue::Keyword(pos));
+    let size = after_slash
+        .map(format_tokens)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "auto".to_string());
+    push(&format!("{prefix}-size"), PropertyValue::Keyword(size));
 }
 
 fn find_top_level_slash(tokens: &[Token]) -> Option<usize> {

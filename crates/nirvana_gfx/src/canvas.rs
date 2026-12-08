@@ -687,12 +687,25 @@ impl Canvas {
         }
 
         if underline {
-            let thickness = (font_size_px / 14.0).clamp(1.0, 2.5);
-            let y = baseline_y + face.descent(font_size_px).abs().max(font_size_px * 0.14) * 0.55;
-            self.fill_rect(
-                Rect::new(origin_x, y, run_width.max(1.0), thickness),
-                color,
-            );
+            let y = (baseline_y
+                + face.descent(font_size_px).abs().max(font_size_px * 0.14) * 0.72)
+                .round();
+            if font_size_px < 12.0 {
+                // Sub-12px scaled/unviewported text uses a single pixel-snapped hairline with
+                // proportional coverage so 1px floor/ceil rounding never paints a 2px bar.
+                let cov = (font_size_px / 12.0).clamp(0.38, 1.0);
+                let eff_a = ((color.a as f32) * cov).round().clamp(1.0, 255.0) as u8;
+                self.fill_rect(
+                    Rect::new(origin_x, y, run_width.max(1.0), 1.0),
+                    Rgba::new(color.r, color.g, color.b, eff_a),
+                );
+            } else {
+                let thickness = (font_size_px / 15.0).round().clamp(1.0, 2.5);
+                self.fill_rect(
+                    Rect::new(origin_x, y, run_width.max(1.0), thickness),
+                    color,
+                );
+            }
         }
     }
 

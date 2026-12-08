@@ -256,3 +256,29 @@ fn grid_auto_columns_var_and_single_colon_after_pseudo_work() {
     assert!(s1.x() >= 390.0 && (s1.width() - 392.0).abs() < 2.0, "slide 1 x={} w={}", s1.x(), s1.width());
     assert!(more.height() >= 12.0, "single-colon :after must yield non-zero height, got {}", more.height());
 }
+
+#[test]
+fn grid_negative_lines_dense_packing_and_align_self() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <div style="display:grid; grid-template-columns: repeat(3, 100px); grid-auto-flow: dense; width:300px;">
+            <div id="wide" style="grid-column: 1 / -1; height:20px;">Full</div>
+            <div id="skip" style="grid-column: 2 / span 2; height:40px;">Right</div>
+            <div id="fill" style="height:20px; align-self: center;">Backfill</div>
+            <div id="bot" style="height:20px; align-self: end;">Bottom</div>
+          </div>
+        </body></html>"#,
+    );
+    let sheet = parse_css("");
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(300.0, 400.0)).unwrap();
+
+    let wide = find_by_id(&root, &dom, "wide").unwrap().dimensions.border_box();
+    let skip = find_by_id(&root, &dom, "skip").unwrap().dimensions.border_box();
+    let fill = find_by_id(&root, &dom, "fill").unwrap().dimensions.border_box();
+    assert!((wide.width() - 300.0).abs() < 1.5, "1 / -1 spans all 3 cols: {wide:?}");
+    assert!((skip.x() - 100.0).abs() < 1.5 && (skip.y() - 20.0).abs() < 1.5, "skip: {skip:?}");
+    // Dense packing puts `fill` back into empty col 0 of row 1, centered vertically in 40px row -> y = 20 + 10 = 30
+    assert!(fill.x() < 2.0, "dense backfill should move to col 0: {fill:?}");
+    assert!((fill.y() - 30.0).abs() < 1.5, "align-self center inside 40px row: {fill:?}");
+}

@@ -1,6 +1,6 @@
 //! Web Platform Tests (WPT) Style Conformance Suite for Nirvana Browser Engine.
 //!
-//! Validates W3C CSS Cascade L4/L5, CSS Grid L1 (Taffy), Flexbox §9, CSS 2.1 Floats & Clear,
+//! Validates W3C CSS Cascade L4/L5, CSS Grid L1, Flexbox §9, CSS 2.1 Floats & Clear,
 //! CSS Sizing & Inline (`max-height`, `vertical-align`, `text-overflow: ellipsis`, `text-indent`),
 //! OpenType Shaping (`rustybuzz`), Unicode BiDi (UAX #9), UAX #14 Line Breaking, and Visual
 //! Painting (`object-fit`, `text-shadow`, `outline`, `mix-blend-mode`).
@@ -595,6 +595,10 @@ fn wpt_light_dark_with_color_scheme_and_declarative_shadow_dom() {
     assert_eq!(bg, "rgb(27, 27, 27)", "light-dark(var(--...)) must pick dark branch under color-scheme: dark");
     assert_eq!(fg, "rgb(238, 238, 238)", "light-dark color must pick dark branch");
     assert!(sw > 20.0, "Declarative Shadow DOM content must be laid out (width={sw})");
+    let sr_ok = engine
+        .evaluate_js("var w = document.querySelector('my-widget'); [w.shadowRoot !== null, w.children.length, w.shadowRoot.children.length].join(',')")
+        .unwrap();
+    assert_eq!(sr_ok, "true,0,1", "Declarative <template shadowrootmode=open> must hydrate into real shadowRoot");
 }
 
 #[test]

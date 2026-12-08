@@ -4,9 +4,10 @@ use crate::matcher::matches_selector;
 use crate::properties::{apply_css_wide_keyword, inherit_from_parent};
 use crate::user_agent::user_agent_stylesheet;
 use crate::values::{
-    AlignSelf, BackgroundRepeat, CalcLength, CalcOp, BackgroundSize, ClearMode, ComputedValues, ContentKind, Direction,
-    Display, FloatMode, GridTrack, Length, MixBlendMode, ObjectFit, OverflowWrap, Position,
-    TextAlign, TextOverflow, TextTransform, Transform2d, VerticalAlign, WhiteSpace, WordBreak,
+    AlignSelf, BackgroundPosition, BackgroundRepeat, BackgroundSize, CalcLength, CalcOp, ClearMode,
+    ComputedValues, ContentKind, Direction, Display, FloatMode, GridTrack, Length, MixBlendMode,
+    ObjectFit, OverflowWrap, PosCoord, Position, TextAlign, TextOverflow, TextTransform,
+    Transform2d, VerticalAlign, WhiteSpace, WordBreak,
 };
 use nirvana_core::arena::Id;
 use nirvana_core::color::Rgba;
@@ -1538,14 +1539,29 @@ fn apply_declaration(
                 computed.background_size = parse_background_size(&k.to_ascii_lowercase(), elem_fs);
             }
         }
+        "background-position" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.background_position = parse_background_position(&k.to_ascii_lowercase(), elem_fs);
+            }
+        }
         "background-repeat" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.background_repeat = match k.to_ascii_lowercase().trim() {
-                    "no-repeat" => BackgroundRepeat::NoRepeat,
-                    "repeat-x" => BackgroundRepeat::RepeatX,
-                    "repeat-y" => BackgroundRepeat::RepeatY,
-                    _ => BackgroundRepeat::Repeat,
-                };
+                computed.background_repeat = parse_background_repeat(&k.to_ascii_lowercase());
+            }
+        }
+        "mask-size" | "-webkit-mask-size" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.mask_size = parse_background_size(&k.to_ascii_lowercase(), elem_fs);
+            }
+        }
+        "mask-position" | "-webkit-mask-position" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.mask_position = parse_background_position(&k.to_ascii_lowercase(), elem_fs);
+            }
+        }
+        "mask-repeat" | "-webkit-mask-repeat" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.mask_repeat = parse_background_repeat(&k.to_ascii_lowercase());
             }
         }
         "clip" | "clip-path" => {
@@ -2843,6 +2859,91 @@ fn parse_blur_px(low: &str, elem_fs: f32) -> f32 {
     0.0
 }
 
+fn parse_background_repeat(low: &str) -> BackgroundRepeat {
+    match low.trim() {
+        "no-repeat" => BackgroundRepeat::NoRepeat,
+        "repeat-x" => BackgroundRepeat::RepeatX,
+        "repeat-y" => BackgroundRepeat::RepeatY,
+        _ => BackgroundRepeat::Repeat,
+    }
+}
+
+fn parse_pos_token(tok: &str, elem_fs: f32) -> Option<PosCoord> {
+    match tok {
+        "left" | "top" => Some(PosCoord::ZERO),
+        "center" => Some(PosCoord::CENTER),
+        "right" | "bottom" => Some(PosCoord::END),
+        _ => {
+            if let Some(p) = tok.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()) {
+                Some(PosCoord { pct: p / 100.0, px: 0.0 })
+            } else {
+                parse_css_len_str(tok, elem_fs)
+                    .or_else(|| (tok == "0").then_some(0.0))
+                    .map(|px| PosCoord { pct: 0.0, px })
+            }
+        }
+    }
+}
+
+fn parse_background_position(low: &str, elem_fs: f32) -> BackgroundPosition {
+    let tokens: Vec<&str> = low.split_whitespace().collect();
+    if tokens.is_empty() {
+        return BackgroundPosition::default();
+    }
+    if tokens.len() == 1 {
+        let t = tokens[0];
+        if t == "top" || t == "bottom" {
+            return BackgroundPosition {
+                x: PosCoord::CENTER,
+                y: parse_pos_token(t, elem_fs).unwrap_or(PosCoord::ZERO),
+            };
+        }
+        return BackgroundPosition {
+            x: parse_pos_token(t, elem_fs).unwrap_or(PosCoord::CENTER),
+            y: PosCoord::CENTER,
+        };
+    }
+    // Check edge + offset pairs (`right 12px`, `bottom 4px`) when 3 or 4 tokens appear.
+    let mut x = PosCoord::ZERO;
+    let mut y = PosCoord::ZERO;
+    if tokens.len() >= 3 {
+        let mut i = 0;
+        let mut assigned_x = false;
+        while i < tokens.len() {
+            let t = tokens[i];
+            let is_x_edge = matches!(t, "left" | "right");
+            let is_y_edge = matches!(t, "top" | "bottom");
+            let mut coord = parse_pos_token(t, elem_fs).unwrap_or(PosCoord::CENTER);
+            if (is_x_edge || is_y_edge)
+                && i + 1 < tokens.len()
+                && !matches!(tokens[i + 1], "left" | "right" | "top" | "bottom" | "center")
+                && let Some(off) = parse_css_len_str(tokens[i + 1], elem_fs)
+            {
+                coord.px = if t == "right" || t == "bottom" { -off } else { off };
+                i += 1;
+            }
+            if is_y_edge || (!is_x_edge && assigned_x) {
+                y = coord;
+            } else {
+                x = coord;
+                assigned_x = true;
+            }
+            i += 1;
+        }
+        return BackgroundPosition { x, y };
+    }
+    // 2 tokens: handle swapped keywords (`top left` / `center left`).
+    let (a, b) = (tokens[0], tokens[1]);
+    if matches!(a, "top" | "bottom") || matches!(b, "left" | "right") {
+        x = parse_pos_token(b, elem_fs).unwrap_or(PosCoord::ZERO);
+        y = parse_pos_token(a, elem_fs).unwrap_or(PosCoord::ZERO);
+    } else {
+        x = parse_pos_token(a, elem_fs).unwrap_or(PosCoord::ZERO);
+        y = parse_pos_token(b, elem_fs).unwrap_or(PosCoord::ZERO);
+    }
+    BackgroundPosition { x, y }
+}
+
 fn parse_background_size(low: &str, elem_fs: f32) -> BackgroundSize {
     let trimmed = low.trim();
     if trimmed == "cover" {
@@ -2851,17 +2952,43 @@ fn parse_background_size(low: &str, elem_fs: f32) -> BackgroundSize {
     if trimmed == "contain" {
         return BackgroundSize::Contain;
     }
-    if trimmed == "auto" {
+    if trimmed == "auto" || trimmed == "auto auto" {
         return BackgroundSize::Auto;
     }
-    let parts: Vec<f32> = trimmed
-        .split_whitespace()
-        .filter_map(|p| parse_css_len_str(p, elem_fs))
-        .filter(|&v| v > 0.5)
-        .collect();
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let parse_pct = |s: &str| s.strip_suffix('%').and_then(|v| v.parse::<f32>().ok());
+    let parse_px = |s: &str| parse_css_len_str(s, elem_fs).filter(|&v| v > 0.5);
     match parts.as_slice() {
-        [w, h, ..] => BackgroundSize::Explicit(*w, *h),
-        [w] => BackgroundSize::Explicit(*w, *w),
+        [w_str] => {
+            if let Some(p) = parse_pct(w_str) {
+                BackgroundSize::PercentAuto(p.max(0.0))
+            } else if let Some(w) = parse_px(w_str) {
+                BackgroundSize::WidthAuto(w)
+            } else {
+                BackgroundSize::Auto
+            }
+        }
+        [w_str, h_str, ..] => {
+            if *h_str == "auto" {
+                if let Some(p) = parse_pct(w_str) {
+                    BackgroundSize::PercentAuto(p.max(0.0))
+                } else if let Some(w) = parse_px(w_str) {
+                    BackgroundSize::WidthAuto(w)
+                } else {
+                    BackgroundSize::Auto
+                }
+            } else if let (Some(pw), Some(ph)) = (parse_pct(w_str), parse_pct(h_str)) {
+                BackgroundSize::Percent(pw.max(0.0), ph.max(0.0))
+            } else if let (Some(w), Some(h)) = (parse_px(w_str), parse_px(h_str)) {
+                BackgroundSize::Explicit(w, h)
+            } else if let Some(p) = parse_pct(w_str) {
+                BackgroundSize::PercentAuto(p.max(0.0))
+            } else if let Some(w) = parse_px(w_str) {
+                BackgroundSize::WidthAuto(w)
+            } else {
+                BackgroundSize::Auto
+            }
+        }
         _ => BackgroundSize::Auto,
     }
 }

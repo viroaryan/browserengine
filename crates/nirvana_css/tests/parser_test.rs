@@ -274,6 +274,7 @@ fn font_face_unicode_range_is_parsed() {
     let sheet = nirvana_css::parser::parse_css(
         "@font-face{font-family:Inter;src:url(cyr.woff2) format('woff2');unicode-range:U+0460-052F, U+1C80-1C88, U+20B4}\
          @font-face{font-family:Inter;src:url(lat.woff2);unicode-range:U+0000-00FF,U+0131,U+4??}\
+         .unicode-range{color:blue}\
          u+b{color:red}",
     );
     assert_eq!(sheet.font_faces.len(), 2);
@@ -282,6 +283,6 @@ fn font_face_unicode_range_is_parsed() {
     assert!(sheet.font_faces[1].covers('a' as u32));
     assert!(sheet.font_faces[1].covers(0x4AB));
     assert_eq!(sheet.font_faces[1].src_urls, vec!["lat.woff2".to_string()]);
-    // A `u+b` selector outside unicode-range still tokenizes as an adjacent-sibling selector.
-    assert_eq!(sheet.rules.len(), 1);
+    // Neither a `.unicode-range` selector nor a `u+b` selector keeps unicode-range state stuck on.
+    assert_eq!(sheet.rules.len(), 2);
 }

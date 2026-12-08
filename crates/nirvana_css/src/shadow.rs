@@ -159,20 +159,43 @@ fn split_top_level(sel: &str) -> Vec<&str> {
     parts
 }
 
+fn replace_slotted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find("::slotted(") {
+        out.push_str(&rest[..pos]);
+        let inner = &rest[pos + 10..];
+        if let Some(close) = matching_paren(inner) {
+            out.push_str(inner[..close].trim());
+            rest = &inner[close + 1..];
+        } else {
+            out.push_str("::slotted(");
+            rest = inner;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn scope_selector(sel: &str, tag: &str) -> String {
     let s = sel.trim();
     if s.is_empty() {
         return String::new();
     }
     if s.contains(":host") {
-        return replace_host(s, tag);
+        let hosted = replace_host(s, tag);
+        return if hosted.contains("::slotted(") {
+            replace_slotted(&hosted)
+        } else {
+            hosted
+        };
     }
-    if let Some(rest) = s.strip_prefix("::slotted(")
-        && let Some(close) = matching_paren(rest)
-    {
-        return format!("{tag} {}{}", rest[..close].trim(), &rest[close + 1..]);
-    }
-    format!("{tag} {s}")
+    let clean = if s.contains("::slotted(") {
+        replace_slotted(s)
+    } else {
+        s.to_string()
+    };
+    format!("{tag} {clean}")
 }
 
 /// Byte index of the `)` closing a parenthesis opened just before `s`.
@@ -232,10 +255,10 @@ mod tests {
 
     #[test]
     fn scopes_rules_under_the_host() {
-        let css = ":host{display:block} a,b > i{display:grid} :host(.big) p{x:1} ::slotted(span){y:2}";
+        let css = ":host{display:block} a,b > i{display:grid} :host(.big) p{x:1} ::slotted(span){y:2} .wrap > ::slotted(em){y:3}";
         assert_eq!(
             scope_shadow_css(css, "X-CARD"),
-            "x-card{display:block} x-card a, x-card b > i{display:grid} x-card.big p{x:1} x-card span{y:2}"
+            "x-card{display:block} x-card a, x-card b > i{display:grid} x-card.big p{x:1} x-card span{y:2} x-card .wrap > em{y:3}"
         );
     }
 

@@ -250,8 +250,13 @@ fn render_root_with_externals(
     if state.hidden {
         return;
     }
+    let (vp_w, vp_h) = root
+        .attr("viewBox")
+        .and_then(parse_view_box)
+        .map(|(_, _, vw, vh)| (vw.max(1.0), vh.max(1.0)))
+        .unwrap_or((pw as f32, ph as f32));
     for child in &root.children {
-        render_node(child, &state, pixmap, &doc, 1);
+        render_node(child, &state, pixmap, &doc, vp_w, vp_h, 1);
     }
 }
 
@@ -577,7 +582,15 @@ fn is_non_rendering(tag: &str) -> bool {
 
 const MAX_SVG_DEPTH: usize = 64;
 
-fn render_node(node: &XmlNode, parent: &SvgPaintState, pixmap: &mut Pixmap, doc: &SvgDoc, depth: usize) {
+fn render_node(
+    node: &XmlNode,
+    parent: &SvgPaintState,
+    pixmap: &mut Pixmap,
+    doc: &SvgDoc,
+    vp_w: f32,
+    vp_h: f32,
+    depth: usize,
+) {
     let tag = local_name(&node.tag);
     if depth > MAX_SVG_DEPTH || is_non_rendering(&tag) {
         return;
@@ -591,7 +604,7 @@ fn render_node(node: &XmlNode, parent: &SvgPaintState, pixmap: &mut Pixmap, doc:
     if let Some(reference) = node.attr("clip-path")
         && let Some(clip_node) = doc.lookup(reference)
     {
-        match build_clip_mask(clip_node, &state, doc) {
+        match build_clip_mask(clip_node, &state, doc, vp_w, vp_h) {
             Some(mask) => state.clip = Some(Rc::new(mask)),
             None => return,
         }
@@ -600,49 +613,54 @@ fn render_node(node: &XmlNode, parent: &SvgPaintState, pixmap: &mut Pixmap, doc:
     match tag.as_str() {
         "g" | "a" | "switch" => {
             for child in &node.children {
-                render_node(child, &state, pixmap, doc, depth + 1);
+                render_node(child, &state, pixmap, doc, vp_w, vp_h, depth + 1);
             }
         }
         "svg" => {
             // A nested viewport: x/y offset and its own viewBox mapping.
-            let x = node.attr("x").and_then(parse_svg_len).unwrap_or(0.0);
-            let y = node.attr("y").and_then(parse_svg_len).unwrap_or(0.0);
+            let x = node.attr("x").and_then(|s| parse_svg_len_pct(s, vp_w)).unwrap_or(0.0);
+            let y = node.attr("y").and_then(|s| parse_svg_len_pct(s, vp_h)).unwrap_or(0.0);
             state.transform = state.transform.pre_translate(x, y);
-            if let (Some((vx, vy, vw, vh)), Some(w), Some(h)) = (
-                node.attr("viewBox").and_then(parse_view_box),
-                node.attr("width").and_then(parse_svg_len),
-                node.attr("height").and_then(parse_svg_len),
-            ) {
+            let nested_vb = node.attr("viewBox").and_then(parse_view_box);
+            let nw = node.attr("width").and_then(|s| parse_svg_len_pct(s, vp_w));
+            let nh = node.attr("height").and_then(|s| parse_svg_len_pct(s, vp_h));
+            if let (Some((vx, vy, vw, vh)), Some(w), Some(h)) = (nested_vb, nw, nh) {
                 state.transform = state.transform.pre_concat(view_box_transform(vx, vy, vw, vh, w, h));
             }
+            let child_vw = nested_vb.map(|(_, _, vw, _)| vw.max(1.0)).or(nw).unwrap_or(vp_w);
+            let child_vh = nested_vb.map(|(_, _, _, vh)| vh.max(1.0)).or(nh).unwrap_or(vp_h);
             for child in &node.children {
-                render_node(child, &state, pixmap, doc, depth + 1);
+                render_node(child, &state, pixmap, doc, child_vw, child_vh, depth + 1);
             }
         }
         "use" => {
             let href = node.attr("href").or_else(|| node.attr("xlink:href"));
             let Some(target) = href.and_then(|h| doc.lookup(h)) else { return };
-            let x = node.attr("x").and_then(parse_svg_len).unwrap_or(0.0);
-            let y = node.attr("y").and_then(parse_svg_len).unwrap_or(0.0);
+            let x = node.attr("x").and_then(|s| parse_svg_len_pct(s, vp_w)).unwrap_or(0.0);
+            let y = node.attr("y").and_then(|s| parse_svg_len_pct(s, vp_h)).unwrap_or(0.0);
             state.transform = state.transform.pre_translate(x, y);
             if target.tag.eq_ignore_ascii_case("symbol") {
                 // A symbol is an inline viewport sized by the <use>.
                 let mut inner = state.clone();
                 inner.apply_element(target, doc);
+                let mut sym_vw = vp_w;
+                let mut sym_vh = vp_h;
                 if let Some((vx, vy, vw, vh)) = target.attr("viewBox").and_then(parse_view_box) {
-                    let w = node.attr("width").and_then(parse_svg_len).unwrap_or(vw);
-                    let h = node.attr("height").and_then(parse_svg_len).unwrap_or(vh);
+                    let w = node.attr("width").and_then(|s| parse_svg_len_pct(s, vp_w)).unwrap_or(vw);
+                    let h = node.attr("height").and_then(|s| parse_svg_len_pct(s, vp_h)).unwrap_or(vh);
                     inner.transform = inner.transform.pre_concat(view_box_transform(vx, vy, vw, vh, w, h));
+                    sym_vw = vw.max(1.0);
+                    sym_vh = vh.max(1.0);
                 }
                 for child in &target.children {
-                    render_node(child, &inner, pixmap, doc, depth + 1);
+                    render_node(child, &inner, pixmap, doc, sym_vw, sym_vh, depth + 1);
                 }
             } else {
-                render_node(target, &state, pixmap, doc, depth + 1);
+                render_node(target, &state, pixmap, doc, vp_w, vp_h, depth + 1);
             }
         }
         _ => {
-            if let Some(path) = shape_path(node, &tag) {
+            if let Some(path) = shape_path(node, &tag, vp_w, vp_h) {
                 paint_svg_path(&path, &state, pixmap, doc);
             }
         }
@@ -660,18 +678,21 @@ fn view_box_transform(vx: f32, vy: f32, vw: f32, vh: f32, w: f32, h: f32) -> Tra
     Transform::from_translate(tx, ty).pre_scale(s, s).pre_translate(-vx, -vy)
 }
 
-fn shape_path(node: &XmlNode, tag: &str) -> Option<Path> {
-    let len = |name: &str| node.attr(name).and_then(parse_svg_len).unwrap_or(0.0);
+fn shape_path(node: &XmlNode, tag: &str, vp_w: f32, vp_h: f32) -> Option<Path> {
+    let len_x = |name: &str| node.attr(name).and_then(|s| parse_svg_len_pct(s, vp_w)).unwrap_or(0.0);
+    let len_y = |name: &str| node.attr(name).and_then(|s| parse_svg_len_pct(s, vp_h)).unwrap_or(0.0);
+    let diag = ((vp_w * vp_w + vp_h * vp_h) * 0.5).sqrt().max(1.0);
+    let len_r = |name: &str| node.attr(name).and_then(|s| parse_svg_len_pct(s, diag)).unwrap_or(0.0);
     match tag {
         "path" => node.attr("d").and_then(build_svg_path),
         "rect" => {
-            let rx = node.attr("rx").and_then(parse_svg_len);
-            let ry = node.attr("ry").and_then(parse_svg_len);
-            build_rect_path(len("x"), len("y"), len("width"), len("height"), rx.or(ry).unwrap_or(0.0))
+            let rx = node.attr("rx").and_then(|s| parse_svg_len_pct(s, vp_w));
+            let ry = node.attr("ry").and_then(|s| parse_svg_len_pct(s, vp_h));
+            build_rect_path(len_x("x"), len_y("y"), len_x("width"), len_y("height"), rx.or(ry).unwrap_or(0.0))
         }
-        "circle" => build_ellipse_path(len("cx"), len("cy"), len("r"), len("r")),
-        "ellipse" => build_ellipse_path(len("cx"), len("cy"), len("rx"), len("ry")),
-        "line" => build_line_path(len("x1"), len("y1"), len("x2"), len("y2")),
+        "circle" => build_ellipse_path(len_x("cx"), len_y("cy"), len_r("r"), len_r("r")),
+        "ellipse" => build_ellipse_path(len_x("cx"), len_y("cy"), len_x("rx"), len_y("ry")),
+        "line" => build_line_path(len_x("x1"), len_y("y1"), len_x("x2"), len_y("y2")),
         "polygon" => node.attr("points").and_then(|p| build_poly_path(p, true)),
         "polyline" => node.attr("points").and_then(|p| build_poly_path(p, false)),
         _ => None,
@@ -680,7 +701,7 @@ fn shape_path(node: &XmlNode, tag: &str) -> Option<Path> {
 
 /// Rasterizes a `<clipPath>` into a coverage mask in device space, intersected with
 /// any clip already in effect.
-fn build_clip_mask(clip: &XmlNode, state: &SvgPaintState, doc: &SvgDoc) -> Option<Mask> {
+fn build_clip_mask(clip: &XmlNode, state: &SvgPaintState, doc: &SvgDoc, vp_w: f32, vp_h: f32) -> Option<Mask> {
     let mut mask = Mask::new(doc.width, doc.height)?;
     let mut base = state.transform;
     if let Some(t) = clip.attr("transform").and_then(parse_svg_transform) {
@@ -703,7 +724,7 @@ fn build_clip_mask(clip: &XmlNode, state: &SvgPaintState, doc: &SvgDoc) -> Optio
         };
         let Some(target) = target else { continue };
         let ttag = target.tag.to_ascii_lowercase();
-        if let Some(path) = shape_path(target, &ttag) {
+        if let Some(path) = shape_path(target, &ttag, vp_w, vp_h) {
             let rule = match target.attr("clip-rule") {
                 Some(r) if r.trim() == "evenodd" => FillRule::EvenOdd,
                 _ => FillRule::Winding,
@@ -1557,6 +1578,20 @@ fn parse_svg_transform(s: &str) -> Option<Transform> {
         rest = rest[open + close + 1..].trim();
     }
     if matched { Some(tx) } else { None }
+}
+
+/// Resolves an SVG length against `basis` when specified as a percentage (`100%` -> `basis`).
+fn parse_svg_len_pct(s: &str, basis: f32) -> Option<f32> {
+    let t = s.trim();
+    if let Some(pct) = t.strip_suffix('%') {
+        return pct
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|p| (p * 0.01) * basis);
+    }
+    parse_svg_len(t)
 }
 
 /// Parses an SVG length in user units. Absolute units use the CSS 96dpi ratios;

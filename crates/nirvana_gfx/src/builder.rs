@@ -31,6 +31,124 @@ pub fn build_display_list(
     build_display_list_full(layout_root, style_tree, dom, &ImageMap::new(), &FormState::default())
 }
 
+/// Computes target dimensions, positioning, and tiling for CSS `background-image` / `mask-image`
+/// inside `bbox`, emitting clipped `DrawImage` command(s).
+fn paint_css_image(
+    list: &mut DisplayList,
+    bbox: Rect,
+    image: std::sync::Arc<crate::image::DecodedImage>,
+    size: nirvana_style::values::BackgroundSize,
+    pos: nirvana_style::values::BackgroundPosition,
+    repeat: nirvana_style::values::BackgroundRepeat,
+) {
+    use nirvana_style::values::{BackgroundRepeat, BackgroundSize};
+    let bw = bbox.width();
+    let bh = bbox.height();
+    if bw <= 0.5 || bh <= 0.5 {
+        return;
+    }
+    let iw = image.width.max(1) as f32;
+    let ih = image.height.max(1) as f32;
+    let (dw, dh) = match size {
+        BackgroundSize::Contain => {
+            let scale = (bw / iw).min(bh / ih);
+            (iw * scale, ih * scale)
+        }
+        BackgroundSize::Cover => {
+            let scale = (bw / iw).max(bh / ih);
+            (iw * scale, ih * scale)
+        }
+        BackgroundSize::Explicit(w, h) => (w.max(1.0), h.max(1.0)),
+        BackgroundSize::WidthAuto(w) => (w.max(1.0), (w * (ih / iw)).max(1.0)),
+        BackgroundSize::Percent(pw, ph) => ((bw * pw / 100.0).max(1.0), (bh * ph / 100.0).max(1.0)),
+        BackgroundSize::PercentAuto(pw) => {
+            let w = (bw * pw / 100.0).max(1.0);
+            (w, (w * (ih / iw)).max(1.0))
+        }
+        BackgroundSize::Auto => {
+            if repeat == BackgroundRepeat::NoRepeat {
+                if iw <= bw + 0.5 && ih <= bh + 0.5 {
+                    (iw, ih)
+                } else {
+                    let scale = (bw / iw).min(bh / ih);
+                    ((iw * scale).max(1.0), (ih * scale).max(1.0))
+                }
+            } else if iw <= bw + 0.5 && ih <= bh + 0.5 {
+                (iw, ih)
+            } else {
+                (bw, bh)
+            }
+        }
+    };
+
+    let ox = bbox.x() + pos.x.resolve(bw, dw);
+    let oy = bbox.y() + pos.y.resolve(bh, dh);
+    let needs_clip = ox < bbox.x() - 0.5
+        || oy < bbox.y() - 0.5
+        || ox + dw > bbox.right() + 0.5
+        || oy + dh > bbox.bottom() + 0.5
+        || repeat != BackgroundRepeat::NoRepeat;
+
+    if needs_clip {
+        list.push(DisplayCommand::PushClip { rect: bbox });
+    }
+    if repeat == BackgroundRepeat::NoRepeat {
+        list.push(DisplayCommand::DrawImage {
+            rect: Rect::new(ox, oy, dw, dh),
+            image,
+        });
+    } else {
+        let rep_x = matches!(repeat, BackgroundRepeat::Repeat | BackgroundRepeat::RepeatX);
+        let rep_y = matches!(repeat, BackgroundRepeat::Repeat | BackgroundRepeat::RepeatY);
+        let start_x = if rep_x {
+            let k = ((ox - bbox.x()) / dw).ceil();
+            ox - k * dw
+        } else {
+            ox
+        };
+        let start_y = if rep_y {
+            let k = ((oy - bbox.y()) / dh).ceil();
+            oy - k * dh
+        } else {
+            oy
+        };
+        let mut emitted = 0usize;
+        let mut y = start_y;
+        loop {
+            let mut x = start_x;
+            loop {
+                if x + dw > bbox.x() && x < bbox.right() && y + dh > bbox.y() && y < bbox.bottom() {
+                    list.push(DisplayCommand::DrawImage {
+                        rect: Rect::new(x, y, dw, dh),
+                        image: image.clone(),
+                    });
+                    emitted += 1;
+                    if emitted >= 256 {
+                        break;
+                    }
+                }
+                if !rep_x {
+                    break;
+                }
+                x += dw;
+                if x >= bbox.right() {
+                    break;
+                }
+            }
+            if !rep_y || emitted >= 256 {
+                break;
+            }
+            y += dh;
+            if y >= bbox.bottom() {
+                break;
+            }
+        }
+    }
+    if needs_clip {
+        list.push(DisplayCommand::PopClip);
+    }
+}
+
 /// Builds a `DisplayList` including decoded image assets from the provided `ImageMap`.
 pub fn build_display_list_with_images(
     layout_root: &LayoutBox,
@@ -627,10 +745,14 @@ fn paint_box_self(
                         height: mask_img.height,
                         rgba_pixels: tinted,
                     });
-                    list.push(DisplayCommand::DrawImage {
-                        rect: bbox,
-                        image: masked,
-                    });
+                    paint_css_image(
+                        list,
+                        bbox,
+                        masked,
+                        s.mask_size,
+                        s.mask_position,
+                        s.mask_repeat,
+                    );
                 }
                 // Do not paint an unmasked solid background rectangle when `mask-image` is active.
             } else if s.background_color.a > 0 {
@@ -643,7 +765,14 @@ fn paint_box_self(
             }
 
             if let Some(url) = &s.background_image_url && let Some(img) = images.get(url) {
-                list.push(DisplayCommand::DrawImage { rect: bbox, image: with_opacity(img, s.opacity) });
+                paint_css_image(
+                    list,
+                    bbox,
+                    with_opacity(img, s.opacity),
+                    s.background_size,
+                    s.background_position,
+                    s.background_repeat,
+                );
             }
 
             if let Some(gradient) = &s.background_image {

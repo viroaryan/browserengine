@@ -22,6 +22,21 @@ impl<'a> CssTokenizer<'a> {
         &self.input[self.pos..]
     }
 
+    fn next_non_ws_is_colon(&self) -> bool {
+        let mut rem = self.remaining();
+        loop {
+            rem = rem.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            if let Some(after) = rem.strip_prefix("/*") {
+                if let Some(end) = after.find("*/") {
+                    rem = &after[end + 2..];
+                    continue;
+                }
+                return false;
+            }
+            return rem.starts_with(':');
+        }
+    }
+
     fn peek_char(&self) -> Option<char> {
         self.remaining().chars().next()
     }
@@ -86,7 +101,7 @@ impl<'a> CssTokenizer<'a> {
             };
 
             if self.in_unicode_range {
-                if matches!(ch, ';' | '}' | '!') {
+                if matches!(ch, ';' | '}' | '!' | '{') {
                     self.in_unicode_range = false;
                 } else if let Some(range) = self.consume_unicode_range() {
                     return (Token::Ident(range), had_ws);
@@ -263,7 +278,7 @@ impl<'a> CssTokenizer<'a> {
                 }
                 _ if is_ident_start(ch) => {
                     let ident = self.consume_ident_chars();
-                    if ident.eq_ignore_ascii_case("unicode-range") {
+                    if ident.eq_ignore_ascii_case("unicode-range") && self.next_non_ws_is_colon() {
                         self.in_unicode_range = true;
                     }
                     if self.peek_char() == Some('(') {

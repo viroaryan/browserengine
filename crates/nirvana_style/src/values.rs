@@ -280,7 +280,7 @@ impl Transform2d {
     }
 }
 
-/// CSS `background-size` sizing mode.
+/// CSS `background-size` / `mask-size` sizing mode.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum BackgroundSize {
     #[default]
@@ -288,6 +288,37 @@ pub enum BackgroundSize {
     Cover,
     Contain,
     Explicit(f32, f32),
+    /// Single-axis explicit width with `auto` height (preserves image aspect ratio).
+    WidthAuto(f32),
+    /// Percentage width/height relative to the positioning area (`50%`, `100% 50%`).
+    Percent(f32, f32),
+    /// Single-axis percentage width with `auto` height.
+    PercentAuto(f32),
+}
+
+/// One axis of CSS `background-position` / `mask-position`: `pct * (box - img) + px`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PosCoord {
+    pub pct: f32,
+    pub px: f32,
+}
+
+impl PosCoord {
+    pub const ZERO: Self = Self { pct: 0.0, px: 0.0 };
+    pub const CENTER: Self = Self { pct: 0.5, px: 0.0 };
+    pub const END: Self = Self { pct: 1.0, px: 0.0 };
+
+    #[inline]
+    pub fn resolve(self, box_dim: f32, item_dim: f32) -> f32 {
+        (box_dim - item_dim) * self.pct + self.px
+    }
+}
+
+/// 2D CSS `background-position` / `mask-position`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BackgroundPosition {
+    pub x: PosCoord,
+    pub y: PosCoord,
 }
 
 /// CSS `background-repeat` tiling mode.
@@ -440,6 +471,8 @@ pub struct ComputedValues {
     pub backdrop_blur_radius: f32,
     /// `background-size` mode.
     pub background_size: BackgroundSize,
+    /// `background-position` offset/alignment.
+    pub background_position: BackgroundPosition,
     /// `background-repeat` mode.
     pub background_repeat: BackgroundRepeat,
     /// Parsed background gradient, if any.
@@ -448,6 +481,12 @@ pub struct ComputedValues {
     pub background_image_url: Option<String>,
     /// Unresolved CSS `mask-image` / `-webkit-mask-image` URL, if any.
     pub mask_image_url: Option<String>,
+    /// `mask-size` / `-webkit-mask-size` mode.
+    pub mask_size: BackgroundSize,
+    /// `mask-position` / `-webkit-mask-position` alignment.
+    pub mask_position: BackgroundPosition,
+    /// `mask-repeat` / `-webkit-mask-repeat` tiling mode.
+    pub mask_repeat: BackgroundRepeat,
     /// Inherited CSS `color-scheme: dark` flag used to resolve `light-dark(l, d)`.
     pub color_scheme_dark: bool,
     /// `box-shadow`: (x, y, blur, colour).
@@ -635,10 +674,14 @@ impl Default for ComputedValues {
             blur_radius: 0.0,
             backdrop_blur_radius: 0.0,
             background_size: BackgroundSize::Auto,
+            background_position: BackgroundPosition::default(),
             background_repeat: BackgroundRepeat::Repeat,
             background_image: None,
             background_image_url: None,
             mask_image_url: None,
+            mask_size: BackgroundSize::Auto,
+            mask_position: BackgroundPosition::default(),
+            mask_repeat: BackgroundRepeat::Repeat,
             color_scheme_dark: false,
             box_shadow: None,
             content: ContentKind::None,

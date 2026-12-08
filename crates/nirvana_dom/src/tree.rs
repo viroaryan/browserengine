@@ -1,6 +1,6 @@
 //! Arena-backed DOM Tree with cycle prevention and traversal operations.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use nirvana_core::arena::Arena;
 use crate::node::{ElementData, Namespace, Node, NodeData, NodeId, NodeType};
@@ -47,6 +47,9 @@ pub struct DomTree {
     /// Top-level nodes of shadow trees: children of a host inserted through its shadow
     /// root. The engine stores them beside the host's light children.
     shadow_nodes: HashSet<NodeId>,
+    /// Shadow hosts created via declarative `<template shadowrootmode="open|closed">`:
+    /// `true` for `"open"`, `false` for `"closed"`.
+    declarative_shadow_open: HashMap<NodeId, bool>,
 }
 
 impl Default for DomTree {
@@ -66,6 +69,7 @@ impl DomTree {
             defined_custom_elements: HashSet::new(),
             shadow_hosts: HashSet::new(),
             shadow_nodes: HashSet::new(),
+            declarative_shadow_open: HashMap::new(),
         }
     }
 
@@ -120,6 +124,66 @@ impl DomTree {
     #[inline]
     pub fn is_shadow_node(&self, id: NodeId) -> bool {
         !self.shadow_nodes.is_empty() && self.shadow_nodes.contains(&id)
+    }
+
+    /// Returns `"open"` or `"closed"` if `id` hosts a declarative shadow root.
+    pub fn declarative_shadow_mode(&self, id: NodeId) -> Option<&'static str> {
+        self.declarative_shadow_open
+            .get(&id)
+            .map(|&open| if open { "open" } else { "closed" })
+    }
+
+    /// Direct children belonging to a node's light DOM (excluding shadow root children when `id`
+    /// is a shadow host, and excluding light siblings if needed).
+    pub fn light_children(&self, id: NodeId) -> Vec<NodeId> {
+        if self.shadow_nodes.is_empty() || !self.is_shadow_host(id) {
+            return self.children(id);
+        }
+        self.children(id)
+            .into_iter()
+            .filter(|c| !self.shadow_nodes.contains(c))
+            .collect()
+    }
+
+    /// Promotes HTML `<template shadowrootmode="open|closed">` (and legacy `shadowroot="..."`)
+    /// elements into real shadow roots on their parent host element. Moving children out of the
+    /// `<template>` and marking them as shadow nodes hides the `<template>` element while allowing
+    /// Lit/custom elements to hydrate onto `host.shadowRoot` and slots to distribute light DOM.
+    pub fn promote_declarative_shadow_roots(&mut self) {
+        let templates: Vec<(NodeId, bool)> = self
+            .nodes()
+            .filter_map(|id| {
+                if !self.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("template")) {
+                    return None;
+                }
+                let raw = self
+                    .get_attribute(id, "shadowrootmode")
+                    .or_else(|| self.get_attribute(id, "shadowroot"))?
+                    .trim();
+                if raw.eq_ignore_ascii_case("open") {
+                    Some((id, true))
+                } else if raw.eq_ignore_ascii_case("closed") {
+                    Some((id, false))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        for (tpl_id, open) in templates {
+            let Some(host_id) = self.parent(tpl_id) else { continue };
+            if self.node_type(host_id) != Some(NodeType::Element) || self.is_shadow_host(host_id) {
+                continue;
+            }
+            let children = self.children(tpl_id);
+            for child in children {
+                let _ = self.append_child(host_id, child);
+                self.mark_shadow_node(child);
+            }
+            let _ = self.remove_child(host_id, tpl_id);
+            self.mark_shadow_host(host_id);
+            self.declarative_shadow_open.insert(host_id, open);
+        }
     }
 
     /// Children in the flat tree that rendering uses (CSS Scoping §2.2, HTML slots):

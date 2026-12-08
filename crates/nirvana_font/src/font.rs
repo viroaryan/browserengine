@@ -11,12 +11,16 @@ pub static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../assets/default_font.tt
 
 static GLOBAL_DEFAULT_FONT: OnceLock<Font> = OnceLock::new();
 
+const PRINTABLE_ASCII_MASK: u128 = (1u128 << (0x7F - 0x20)) - 1;
+
 /// A parsed TrueType/OpenType vector font with raw sfnt bytes for OpenType shaping
 /// (`rustybuzz`) and internal rasterized glyph caches.
 pub struct Font {
     inner: InnerFont,
     raw_bytes: Arc<Vec<u8>>,
     units_per_em: f32,
+    /// Bit `(b - 0x20)` set iff this face defines a glyph for printable ASCII `b`.
+    ascii_mask: u128,
     /// Platform line metrics in font units: (ascent, descent as a positive distance, line gap).
     vmetrics: Option<(f32, f32, f32)>,
     pub(crate) glyph_cache: Mutex<HashMap<(char, u16), Arc<GlyphBitmap>>>,
@@ -31,11 +35,18 @@ impl Font {
             .map(|f| f.units_per_em() as f32)
             .filter(|&u| u > 0.0)
             .unwrap_or(1000.0);
+        let mut ascii_mask = 0u128;
+        for b in 0x20u8..=0x7E {
+            if inner.lookup_glyph_index(b as char) > 0 {
+                ascii_mask |= 1u128 << (b - 0x20);
+            }
+        }
         let vmetrics = platform_vertical_metrics(data);
         Ok(Self {
             inner,
             raw_bytes: Arc::new(data.to_vec()),
             units_per_em,
+            ascii_mask,
             vmetrics,
             glyph_cache: Mutex::new(HashMap::with_capacity(512)),
             indexed_glyph_cache: Mutex::new(HashMap::with_capacity(512)),
@@ -53,6 +64,16 @@ impl Font {
     /// Checks if a glyph exists in the font for the given character.
     pub fn has_glyph(&self, c: char) -> bool {
         self.inner.lookup_glyph_index(c) > 0
+    }
+
+    /// Returns `true` when every printable ASCII byte in `text` has a non-`.notdef` glyph.
+    #[inline]
+    pub fn covers_plain_ascii(&self, text: &str) -> bool {
+        if self.ascii_mask == PRINTABLE_ASCII_MASK {
+            return true;
+        }
+        text.bytes()
+            .all(|b| b >= 0x20 && b < 0x7F && (self.ascii_mask & (1u128 << (b - 0x20))) != 0)
     }
 
     /// Returns the raw TTF/OTF bytes backing this face (used by `rustybuzz` shaping).

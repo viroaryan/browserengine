@@ -564,3 +564,51 @@ fn shadow_children_and_slots_compose_for_rendering() {
     assert_eq!(composed.len(), 1);
     assert_eq!(tree.get_attribute(composed[0], "id"), Some("in"));
 }
+
+#[test]
+fn shadow_dom_siblings_inner_html_slots_and_declarative_shadow_work() {
+    let dom = Rc::new(RefCell::new(parse_html(
+        "<html><body>\
+         <x-imp id=imp><span id=l1 slot=s>L1</span><b id=l2>L2</b></x-imp>\
+         <x-decl id=dec><template shadowrootmode=\"open\"><div id=ds><slot name=t></slot></div></template><i id=dl slot=t>DL</i></x-decl>\
+         </body></html>",
+    )));
+    dom.borrow_mut().promote_declarative_shadow_roots();
+
+    let mut rt = JsRuntime::new();
+    rt.set_url("https://example.com/");
+    rt.bind_dom(dom.clone()).unwrap();
+    let out = eval(
+        &mut rt,
+        r#"
+        var imp = document.getElementById('imp');
+        var sr = imp.attachShadow({ mode: 'open' });
+        sr.innerHTML = '<div id=sh><slot name=s></slot></div><p id=sh2></p>';
+        var l1 = document.getElementById('l1');
+        var l2 = document.getElementById('l2');
+        var slotEl = sr.querySelector('slot');
+        var slotChanged = 0;
+        slotEl.addEventListener('slotchange', function () { slotChanged++; });
+        var l3 = document.createElement('u');
+        l3.setAttribute('slot', 's');
+        imp.appendChild(l3);
+
+        var dec = document.getElementById('dec');
+        var dsr = dec.shadowRoot;
+        var dl = document.getElementById('dl');
+        // Light siblings & innerHTML must exclude shadow nodes, and declarative shadowRoot must hydrate.
+        [
+          l2.nextSibling === l3,
+          l1.previousSibling === null,
+          imp.innerHTML.indexOf('id="sh"') === -1,
+          slotEl.assignedElements().length,
+          dl.assignedSlot === dsr.querySelector('slot'),
+          dec.children.length,
+          dsr !== null && dsr.firstChild.id === 'ds'
+        ].join(',')
+        "#,
+    );
+    assert_eq!(out, "true,true,true,2,true,1,true");
+    rt.step_timers(10);
+    assert_eq!(eval(&mut rt, "slotChanged"), "1");
+}

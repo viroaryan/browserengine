@@ -50,7 +50,7 @@ pub fn set_text_content(dom: &mut DomTree, node_id: NodeId, text: &str) {
 
 pub fn serialize_inner_html(dom: &DomTree, node_id: NodeId) -> String {
     let mut out = String::new();
-    for child in dom.children(node_id) {
+    for child in dom.light_children(node_id) {
         serialize_node_html(dom, child, &mut out);
     }
     out
@@ -173,7 +173,7 @@ pub(crate) fn set_inner_html_with_templates(
 }
 
 fn set_inner_html_target(dom: &mut DomTree, target_id: NodeId, context_id: NodeId, html: &str) {
-    for child in dom.children(target_id) {
+    for child in dom.light_children(target_id) {
         let _ = dom.detach_node(child);
     }
     // WHATWG fragment parsing in the context of the target element, so `<tr>`/`<td>`

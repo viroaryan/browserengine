@@ -585,13 +585,17 @@
     return anim;
   });
   def(EP, 'getAnimations', function () { return []; });
-  def(EP, 'attachShadow', function (init) {
-    var host = this;
-    if (host.__shadowRootObj) {
-      throw new g.DOMException('Shadow root cannot be created on a host which already hosts a shadow tree.', 'NotSupportedError');
+  function findAccessor(o, key) {
+    while (o) {
+      var d = Object.getOwnPropertyDescriptor(o, key);
+      if (d) return d;
+      o = Object.getPrototypeOf(o);
     }
-    var mode = (init && init.mode === 'closed') ? 'closed' : 'open';
+    return null;
+  }
+  function installShadowRoot(host, mode, init, preExisting) {
     var sr = Object.create(g.ShadowRoot.prototype);
+    sr.__declarative = !!preExisting;
     Object.defineProperty(sr, 'host', { value: host, enumerable: true, configurable: true });
     function srMethod(name, fn) {
       Object.defineProperty(sr, name, { value: fn, writable: true, configurable: true, enumerable: false });
@@ -611,19 +615,6 @@
       },
       configurable: true
     });
-    // The shadow tree's top-level nodes are stored as children of the host, marked so
-    // rendering shows them (with light children distributed into their slots) and the
-    // shadow root's own child lists see only them. Their parentNode is the shadow root,
-    // as in browsers, so libraries that insert next to a marker (`marker.parentNode
-    // .insertBefore(...)`, as Lit does) keep adding to the shadow tree.
-    function findAccessor(o, key) {
-      while (o) {
-        var d = Object.getOwnPropertyDescriptor(o, key);
-        if (d) return d;
-        o = Object.getPrototypeOf(o);
-      }
-      return null;
-    }
     function markShadow(n) {
       if (!n || typeof n !== 'object' || n.__inShadow === sr) return;
       var pd = findAccessor(n, 'parentNode');
@@ -650,13 +641,19 @@
       } catch (e) {}
       if (typeof g.__nirvanaMarkShadowNode === 'function') g.__nirvanaMarkShadowNode(n, false);
     }
-    // The host's own child lists show only its light children, as in browsers; the
-    // native getters (captured before the host overrides below) still see both.
+    // Use the internal raw child getter so native Node.prototype child lists on `host`
+    // can safely hide shadow nodes without blinding ShadowRoot itself.
     var nativeChildNodes = findAccessor(host, 'childNodes');
-    function allKids() { return nativeChildNodes && nativeChildNodes.get ? nativeChildNodes.get.call(host) : []; }
+    function allKids() {
+      if (typeof g.__nirvanaAllChildren === 'function') return g.__nirvanaAllChildren(host);
+      return nativeChildNodes && nativeChildNodes.get ? nativeChildNodes.get.call(host) : [];
+    }
     function lightKids() {
       var all = allKids(), out = [];
-      for (var i = 0; i < all.length; i++) if (!all[i].__inShadow) out.push(all[i]);
+      for (var i = 0; i < all.length; i++) {
+        var c = all[i];
+        if (!c.__inShadow && !(typeof g.__nirvanaIsShadowNode === 'function' && g.__nirvanaIsShadowNode(c))) out.push(c);
+      }
       return out;
     }
     function lightElems() { return lightKids().filter(function (c) { return c.nodeType === 1; }); }
@@ -669,11 +666,50 @@
       lastElementChild: function () { var k = lightElems(); return k[k.length - 1] || null; },
       childElementCount: function () { return lightElems().length; }
     };
-    if (nativeChildNodes && nativeChildNodes.get) {
-      Object.keys(hostGetters).forEach(function (prop) {
-        try { Object.defineProperty(host, prop, { get: hostGetters[prop], configurable: true }); } catch (e) {}
+    Object.keys(hostGetters).forEach(function (prop) {
+      try { Object.defineProperty(host, prop, { get: hostGetters[prop], configurable: true }); } catch (e) {}
+    });
+    var slotChangeQueued = false;
+    function collectSlots(node, out) {
+      if (!node || node.nodeType !== 1) return;
+      if (node.tagName === 'SLOT') out.push(node);
+      var kids = node.__inShadow ? node.childNodes : (node.nodeType === 11 ? shadowKids() : node.childNodes);
+      for (var i = 0; i < kids.length; i++) collectSlots(kids[i], out);
+    }
+    function queueSlotChange() {
+      if (slotChangeQueued) return;
+      slotChangeQueued = true;
+      Promise.resolve().then(function () {
+        slotChangeQueued = false;
+        var slots = [];
+        var top = shadowKids();
+        for (var i = 0; i < top.length; i++) collectSlots(top[i], slots);
+        for (var j = 0; j < slots.length; j++) {
+          try { slots[j].dispatchEvent(new g.Event('slotchange', { bubbles: false })); } catch (e) {}
+        }
       });
     }
+    sr.__queueSlotChange = queueSlotChange;
+    var baseAppend = host.appendChild, baseInsert = host.insertBefore, baseRemove = host.removeChild, baseReplace = host.replaceChild;
+    var ihDesc = findAccessor(host, 'innerHTML');
+    try {
+      ['appendChild', 'insertBefore', 'removeChild', 'replaceChild'].forEach(function (m) {
+        var orig = host[m];
+        if (typeof orig === 'function') {
+          Object.defineProperty(host, m, {
+            value: function () { var r = orig.apply(this, arguments); queueSlotChange(); return r; },
+            writable: true, configurable: true, enumerable: false
+          });
+        }
+      });
+      if (ihDesc && ihDesc.set) {
+        Object.defineProperty(host, 'innerHTML', {
+          get: ihDesc.get,
+          set: function (v) { ihDesc.set.call(this, v); queueSlotChange(); },
+          configurable: true
+        });
+      }
+    } catch (e) {}
     function shadowKids() {
       var all = allKids(), out = [];
       for (var i = 0; i < all.length; i++) if (all[i].__inShadow === sr) out.push(all[i]);
@@ -690,7 +726,7 @@
     }
     // Nodes an insertion adds: a fragment contributes its children.
     function inserted(n) { return n && n.nodeType === 11 ? Array.prototype.slice.call(n.childNodes) : [n]; }
-    function clearShadow() { shadowKids().forEach(function (c) { host.removeChild(c); unmarkShadow(c); }); }
+    function clearShadow() { shadowKids().forEach(function (c) { (baseRemove || host.removeChild).call(host, c); unmarkShadow(c); }); }
     var kidGetters = {
       childNodes: function () { return shadowKids(); },
       children: function () { return shadowElems(); },
@@ -713,7 +749,8 @@
         clearShadow();
         var tmp = doc.createElement('div');
         tmp.innerHTML = v == null ? '' : String(v);
-        while (tmp.firstChild) { var c = tmp.firstChild; host.appendChild(c); markShadow(c); }
+        while (tmp.firstChild) { var c = tmp.firstChild; (baseAppend || host.appendChild).call(host, c); markShadow(c); }
+        queueSlotChange();
       },
       configurable: true
     });
@@ -721,32 +758,37 @@
       get: function () { return shadowKids().map(function (c) { return c.textContent || ''; }).join(''); },
       set: function (v) {
         clearShadow();
-        if (v != null && String(v) !== '') { var t = doc.createTextNode(String(v)); host.appendChild(t); markShadow(t); }
+        if (v != null && String(v) !== '') { var t = doc.createTextNode(String(v)); (baseAppend || host.appendChild).call(host, t); markShadow(t); }
+        queueSlotChange();
       },
       configurable: true
     });
     Object.defineProperty(sr, 'activeElement', { get: function () { return host.activeElement; }, configurable: true });
-    srMethod('appendChild', function (n) { var ns = inserted(n); var r = host.appendChild(n); ns.forEach(markShadow); return r; });
+    srMethod('appendChild', function (n) { var ns = inserted(n); var r = (baseAppend || host.appendChild).call(host, n); ns.forEach(markShadow); queueSlotChange(); return r; });
     srMethod('insertBefore', function (n, ref) {
       var ns = inserted(n);
-      var r = ref ? host.insertBefore(n, ref) : host.appendChild(n);
+      var r = ref ? (baseInsert || host.insertBefore).call(host, n, ref) : (baseAppend || host.appendChild).call(host, n);
       ns.forEach(markShadow);
+      queueSlotChange();
       return r;
     });
-    srMethod('replaceChild', function (n, old) { var ns = inserted(n); var r = host.replaceChild(n, old); unmarkShadow(old); ns.forEach(markShadow); return r; });
-    srMethod('removeChild', function (n) { var r = host.removeChild(n); unmarkShadow(n); return r; });
+    srMethod('replaceChild', function (n, old) { var ns = inserted(n); var r = (baseReplace || host.replaceChild).call(host, n, old); unmarkShadow(old); ns.forEach(markShadow); queueSlotChange(); return r; });
+    srMethod('removeChild', function (n) { var r = (baseRemove || host.removeChild).call(host, n); unmarkShadow(n); queueSlotChange(); return r; });
     srMethod('append', function () {
       var nodes = toNodes(arguments);
-      nodes.forEach(function (n) { var ns = inserted(n); host.appendChild(n); ns.forEach(markShadow); });
+      nodes.forEach(function (n) { var ns = inserted(n); (baseAppend || host.appendChild).call(host, n); ns.forEach(markShadow); });
+      queueSlotChange();
     });
     srMethod('prepend', function () {
       var nodes = toNodes(arguments), first = shadowKids()[0] || null;
-      nodes.forEach(function (n) { var ns = inserted(n); if (first) host.insertBefore(n, first); else host.appendChild(n); ns.forEach(markShadow); });
+      nodes.forEach(function (n) { var ns = inserted(n); if (first) (baseInsert || host.insertBefore).call(host, n, first); else (baseAppend || host.appendChild).call(host, n); ns.forEach(markShadow); });
+      queueSlotChange();
     });
     srMethod('replaceChildren', function () {
       var nodes = toNodes(arguments);
       clearShadow();
-      nodes.forEach(function (n) { var ns = inserted(n); host.appendChild(n); ns.forEach(markShadow); });
+      nodes.forEach(function (n) { var ns = inserted(n); (baseAppend || host.appendChild).call(host, n); ns.forEach(markShadow); });
+      queueSlotChange();
     });
     srMethod('hasChildNodes', function () { return shadowKids().length > 0; });
     ['querySelector', 'querySelectorAll', 'getElementsByTagName', 'getElementsByClassName', 'contains',
@@ -758,13 +800,44 @@
     srMethod('getElementById', function (id) { return host.querySelector('#' + (g.CSS && CSS.escape ? CSS.escape(id) : id)); });
     srMethod('getRootNode', function (opts) { return (opts && opts.composed) ? host.getRootNode(opts) : sr; });
     srMethod('cloneNode', function () { throw new g.DOMException('ShadowRoot nodes are not clonable.', 'NotSupportedError'); });
+    sr.__clearShadow = clearShadow;
     Object.defineProperty(host, '__shadowRootObj', { value: sr, configurable: true });
     Object.defineProperty(host, 'shadowRoot', { value: mode === 'open' ? sr : null, configurable: true });
+    if (preExisting && preExisting.length) {
+      for (var k = 0; k < preExisting.length; k++) markShadow(preExisting[k]);
+    }
     if (typeof g.__nirvanaMarkShadowHost === 'function') g.__nirvanaMarkShadowHost(host);
     return sr;
+  }
+  function ensureDeclarativeShadowRoot(host) {
+    if (!host || host.nodeType !== 1 || host.__shadowRootObj) return;
+    if (typeof g.__nirvanaDeclarativeShadowMode !== 'function') return;
+    var mode = g.__nirvanaDeclarativeShadowMode(host);
+    if (mode !== 'open' && mode !== 'closed') return;
+    var all = typeof g.__nirvanaAllChildren === 'function' ? g.__nirvanaAllChildren(host) : [];
+    var shadow = [];
+    for (var i = 0; i < all.length; i++) {
+      if (typeof g.__nirvanaIsShadowNode === 'function' && g.__nirvanaIsShadowNode(all[i])) shadow.push(all[i]);
+    }
+    installShadowRoot(host, mode, null, shadow);
+  }
+  def(EP, 'attachShadow', function (init) {
+    var host = this;
+    ensureDeclarativeShadowRoot(host);
+    var mode = (init && init.mode === 'closed') ? 'closed' : 'open';
+    if (host.__shadowRootObj) {
+      if (host.__shadowRootObj.__declarative && host.__shadowRootObj.mode === mode) {
+        if (host.__shadowRootObj.__clearShadow) host.__shadowRootObj.__clearShadow();
+        host.__shadowRootObj.__declarative = false;
+        return host.__shadowRootObj;
+      }
+      throw new g.DOMException('Shadow root cannot be created on a host which already hosts a shadow tree.', 'NotSupportedError');
+    }
+    return installShadowRoot(host, mode, init, null);
   });
   def(HP, 'attachInternals', function () {
     var host = this;
+    ensureDeclarativeShadowRoot(host);
     return {
       shadowRoot: host.shadowRoot || null,
       form: host.closest ? host.closest('form') : null,
@@ -778,8 +851,83 @@
       reportValidity: function () { return true; }
     };
   });
-  getter(EP, 'shadowRoot', function () { return null; });
-  getter(EP, 'assignedSlot', function () { return null; });
+  getter(EP, 'shadowRoot', function () {
+    ensureDeclarativeShadowRoot(this);
+    if (this.hasOwnProperty('shadowRoot')) return this.shadowRoot;
+    return null;
+  });
+  function slotOwnerHost(slot) {
+    var p = slot.parentNode;
+    while (p) {
+      if (p.nodeType === 11 && p.host) return p.host;
+      if (p.__shadowRootObj) return p;
+      p = p.parentNode;
+    }
+    return null;
+  }
+  function slotAssignedNodes(slot, flatten) {
+    var host = slotOwnerHost(slot);
+    if (!host) return [];
+    ensureDeclarativeShadowRoot(host);
+    var name = slot.getAttribute('name') || '';
+    var kids = host.childNodes || [];
+    var out = [];
+    for (var i = 0; i < kids.length; i++) {
+      var c = kids[i];
+      var matched = c.nodeType === 1 ? ((c.getAttribute('slot') || '') === name) : (c.nodeType === 3 && name === '');
+      if (matched) {
+        if (flatten && c.tagName === 'SLOT' && typeof c.assignedNodes === 'function') {
+          var sub = c.assignedNodes({ flatten: true });
+          for (var j = 0; j < sub.length; j++) out.push(sub[j]);
+        } else {
+          out.push(c);
+        }
+      }
+    }
+    if (out.length === 0 && flatten) {
+      var fb = slot.childNodes || [];
+      for (var k = 0; k < fb.length; k++) {
+        var f = fb[k];
+        if (f.tagName === 'SLOT' && typeof f.assignedNodes === 'function') {
+          var fsub = f.assignedNodes({ flatten: true });
+          for (var m = 0; m < fsub.length; m++) out.push(fsub[m]);
+        } else {
+          out.push(f);
+        }
+      }
+    }
+    return out;
+  }
+  if (tagProtos.slot) {
+    var SlotP = tagProtos.slot;
+    getter(SlotP, 'name', function () { return this.getAttribute('name') || ''; }, function (v) { this.setAttribute('name', v); });
+    def(SlotP, 'assignedNodes', function (opts) { return slotAssignedNodes(this, !!(opts && opts.flatten)); });
+    def(SlotP, 'assignedElements', function (opts) { return slotAssignedNodes(this, !!(opts && opts.flatten)).filter(function (n) { return n.nodeType === 1; }); });
+  }
+  function findMatchingSlotIn(node, wantName) {
+    if (!node || node.nodeType !== 1) return null;
+    if (node.tagName === 'SLOT' && (node.getAttribute('name') || '') === wantName) return node;
+    var kids = node.childNodes || [];
+    for (var i = 0; i < kids.length; i++) {
+      var hit = findMatchingSlotIn(kids[i], wantName);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  getter(EP, 'assignedSlot', function () {
+    var p = this.parentNode;
+    if (!p || p.nodeType !== 1) return null;
+    ensureDeclarativeShadowRoot(p);
+    var sr = p.__shadowRootObj;
+    if (!sr || sr.mode !== 'open') return null;
+    var want = this.getAttribute('slot') || '';
+    var top = sr.childNodes || [];
+    for (var i = 0; i < top.length; i++) {
+      var hit = findMatchingSlotIn(top[i], want);
+      if (hit) return hit;
+    }
+    return null;
+  });
   getter(EP, 'slot', function () { return this.getAttribute('slot') || ''; }, function (v) { this.setAttribute('slot', v); });
   def(EP, 'webkitMatchesSelector', function (s) { return this.matches(s); });
   def(EP, 'msMatchesSelector', function (s) { return this.matches(s); });
@@ -1057,6 +1205,10 @@
   };
   var SP = g.HTMLScriptElement.prototype;
   getter(SP, 'text', function () { return this.textContent; }, function (v) { this.textContent = v; });
+  g.HTMLScriptElement.supports = function (type) {
+    var t = String(type || '').toLowerCase();
+    return t === 'classic' || t === 'module' || t === 'importmap';
+  };
   getter(g.HTMLStyleElement.prototype, 'sheet', function () {
     var el = this;
     if (!el.__sheet) {
@@ -1778,10 +1930,12 @@
     function scopeOne(s) {
       s = s.trim();
       if (!s) return s;
-      if (s.indexOf(':host') !== -1) return scopeHostCss(s, tag);
-      var m = /^::slotted\(([^)]*)\)(.*)$/.exec(s);
-      if (m) return tag + ' ' + m[1].trim() + m[2];
-      return tag + ' ' + s;
+      if (s.indexOf(':host') !== -1) s = scopeHostCss(s, tag);
+      if (s.indexOf('::slotted(') !== -1) {
+        var replaced = s.replace(/::slotted\(([^)]*)\)/g, function (_m, inner) { return inner.trim(); });
+        return replaced.indexOf(tag) === 0 ? replaced : tag + ' ' + replaced;
+      }
+      return s.indexOf(tag) === 0 ? s : tag + ' ' + s;
     }
     function scopeRange(from, to) {
       var out = '', i = from;

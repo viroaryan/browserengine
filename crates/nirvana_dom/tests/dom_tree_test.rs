@@ -81,3 +81,27 @@ fn test_custom_element_and_shadow_host_tracking() {
     tree.mark_shadow_host(host);
     assert!(tree.is_shadow_host(host));
 }
+
+#[test]
+fn promote_declarative_shadow_roots_wires_slots_and_hides_template() {
+    let mut tree = DomTree::new();
+    let host = tree.create_element("x-card");
+    let tpl = tree.create_element("template");
+    tree.set_attribute(tpl, "shadowrootmode", "open").unwrap();
+    let slot = tree.create_element("slot");
+    let light = tree.create_element("span");
+    tree.append_child(tpl, slot).unwrap();
+    tree.append_child(host, tpl).unwrap();
+    tree.append_child(host, light).unwrap();
+
+    tree.promote_declarative_shadow_roots();
+
+    assert!(tree.is_shadow_host(host));
+    assert_eq!(tree.declarative_shadow_mode(host), Some("open"));
+    assert!(tree.is_shadow_node(slot));
+    assert!(!tree.is_shadow_node(light));
+    // Template was consumed; host's light children show only light DOM, composed shows shadow `<slot>`.
+    assert_eq!(tree.light_children(host), vec![light]);
+    assert_eq!(tree.composed_children(host), vec![slot]);
+    assert_eq!(tree.composed_children(slot), vec![light]);
+}

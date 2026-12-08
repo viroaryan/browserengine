@@ -305,6 +305,26 @@ const WEBAPI_SHIM: &str = r#"
                     for (var j = 0; j < ts.length; j++) notifyIO(o, ts[j]);
                 }
             };
+            g.IntersectionObserverEntry = function IntersectionObserverEntry(init) {
+                init = init || {};
+                this.target = init.target || null;
+                this.isIntersecting = !!init.isIntersecting;
+                this.intersectionRatio = typeof init.intersectionRatio === 'number' ? init.intersectionRatio : 0;
+                this.boundingClientRect = init.boundingClientRect || { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+                this.intersectionRect = init.intersectionRect || { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+                this.rootBounds = init.rootBounds || { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+                this.time = typeof init.time === 'number' ? init.time : 0;
+            };
+            g.IntersectionObserverEntry.prototype = {
+                constructor: g.IntersectionObserverEntry,
+                intersectionRatio: 0,
+                isIntersecting: false,
+                boundingClientRect: null,
+                intersectionRect: null,
+                rootBounds: null,
+                target: null,
+                time: 0
+            };
             g.IntersectionObserver = function IntersectionObserver(cb) {
                 this._cb = typeof cb === 'function' ? cb : null;
                 this._targets = [];

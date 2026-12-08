@@ -142,7 +142,14 @@ pub fn apply_css_wide_keyword(
             computed.background_image_url = src.background_image_url.clone();
         }
         "background-size" => computed.background_size = src.background_size,
+        "background-position" => computed.background_position = src.background_position,
         "background-repeat" => computed.background_repeat = src.background_repeat,
+        "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask" => {
+            computed.mask_image_url = src.mask_image_url.clone();
+        }
+        "mask-size" | "-webkit-mask-size" => computed.mask_size = src.mask_size,
+        "mask-position" | "-webkit-mask-position" => computed.mask_position = src.mask_position,
+        "mask-repeat" | "-webkit-mask-repeat" => computed.mask_repeat = src.mask_repeat,
         "box-sizing" => computed.box_sizing_border_box = src.box_sizing_border_box,
         "box-shadow" => computed.box_shadow = src.box_shadow,
         "text-shadow" => computed.text_shadow = src.text_shadow,

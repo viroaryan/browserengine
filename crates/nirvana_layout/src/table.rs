@@ -209,12 +209,22 @@ fn compute_table_col_widths(
             }
             let intr = measure_cell_intrinsic(cell, table_w, style_tree);
             if span == 1 {
+                let min_w = cell
+                    .node_id()
+                    .and_then(|id| style_tree.get_style(id))
+                    .and_then(|style| resolve_optional_length(&style.min_width, table_w))
+                    .filter(|w| w.is_finite() && *w > 0.0)
+                    .map(|w| w.min(table_w));
+                if let Some(mw) = min_w {
+                    col_min[col_idx] = col_min[col_idx].max(mw);
+                    col_max[col_idx] = col_max[col_idx].max(mw);
+                }
                 if let Some(id) = cell.node_id()
                     && let Some(style) = style_tree.get_style(id)
                     && let Some(w) = resolve_optional_length(&style.width, table_w)
                     && w > 0.0
                 {
-                    let clamped = css_clamp_size(w, 16.0, table_w);
+                    let clamped = css_clamp_size(w, min_w.unwrap_or(16.0), table_w);
                     col_explicit[col_idx] = Some(col_explicit[col_idx].map_or(clamped, |p| p.max(clamped)));
                     col_min[col_idx] = col_min[col_idx].max(intr.min_content.min(clamped));
                     col_max[col_idx] = col_max[col_idx].max(clamped);

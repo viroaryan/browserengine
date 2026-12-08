@@ -894,6 +894,7 @@ impl NirvanaEngine {
             self.budget.record_dom_truncation(pruned);
         }
         nirvana_html::hydrate_lazy_media(&mut dom);
+        dom.promote_declarative_shadow_roots();
         self.record_budget_exhaustion();
         self.last_metrics.parse_time_ms = parse_start.elapsed().as_secs_f32() * 1000.0;
         self.page_title = discover_title(&dom);
@@ -1483,8 +1484,9 @@ impl NirvanaEngine {
     }
 
 
-    /// Downloads and decodes `background-image: url(...)` resources referenced by computed styles
-    /// in parallel under a tight deadline, caching failed URLs so broken icons never stall renders.
+    /// Downloads and decodes `background-image: url(...)` / `mask-image: url(...)` resources
+    /// referenced by computed styles: inline `data:` URLs decode immediately without consuming
+    /// the network budget, and external resources fetch in parallel under a frame budget.
     fn ensure_background_images(&mut self, style_tree: &nirvana_style::compute::StyleTree) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Mutex;
@@ -1499,18 +1501,38 @@ impl NirvanaEngine {
 
         let mut jobs: Vec<(String, Url)> = Vec::new();
         let mut seen = HashSet::new();
-        let max_bg = self.budget.limits().max_images.min(8);
+        let max_bg = self.budget.limits().max_images.min(48);
 
         for raw in style_tree.background_image_urls() {
             if self.images.contains_key(&raw) || self.failed_bg_urls.contains(&raw) || !seen.insert(raw.clone()) {
                 continue;
             }
-            let target = if raw.trim().starts_with("data:") {
-                Url::parse(raw.trim()).ok()
-            } else {
-                base.as_ref().and_then(|b| b.join(&raw).ok())
-            };
-            let Some(u) = target else {
+            let trimmed = raw.trim();
+            if trimmed.starts_with("data:") {
+                if let Ok(u) = Url::parse(trimmed) {
+                    if let Some(ref g) = gate
+                        && g.check(RequestKind::Image, &u).is_err()
+                    {
+                        self.failed_bg_urls.insert(raw);
+                        continue;
+                    }
+                    if let Ok(r) = self.loader.fetch(&u)
+                        && r.status >= 200
+                        && r.status < 300
+                        && r.body.len() <= self.budget.limits().max_image_bytes
+                        && let Ok(dec) = nirvana_gfx::image::decode_image(&r.body)
+                    {
+                        let arc = Arc::new(dec);
+                        let canonical = u.as_str();
+                        self.images.insert(raw, arc.clone());
+                        self.images.insert(canonical, arc);
+                        continue;
+                    }
+                }
+                self.failed_bg_urls.insert(raw);
+                continue;
+            }
+            let Some(u) = base.as_ref().and_then(|b| b.join(&raw).ok()) else {
                 self.failed_bg_urls.insert(raw);
                 continue;
             };
@@ -1520,9 +1542,8 @@ impl NirvanaEngine {
                 self.failed_bg_urls.insert(raw);
                 continue;
             }
-            jobs.push((raw, u));
-            if jobs.len() >= max_bg {
-                break;
+            if jobs.len() < max_bg {
+                jobs.push((raw, u));
             }
         }
         if jobs.is_empty() {
@@ -1538,7 +1559,7 @@ impl NirvanaEngine {
         let failed_out: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let next_idx = AtomicUsize::new(0);
         let budget_start = std::time::Instant::now();
-        let workers = jobs.len().min(6);
+        let workers = jobs.len().min(8);
 
         std::thread::scope(|s| {
             for _ in 0..workers {
@@ -1548,7 +1569,7 @@ impl NirvanaEngine {
                         headers.push(("DNT", "1"));
                     }
                     loop {
-                        if budget_start.elapsed().as_secs_f32() > 0.35 {
+                        if budget_start.elapsed().as_secs_f32() > 0.90 {
                             break;
                         }
                         let i = next_idx.fetch_add(1, Ordering::Relaxed);
@@ -2386,14 +2407,26 @@ impl NirvanaEngine {
     /// Decodes inline `data:` `@font-face` URIs directly from parsed stylesheets so
     /// embedded web fonts register cleanly even in `load_html` / offline documents.
     fn register_inline_data_fonts(&self, gate: Option<&SecurityGate>) {
+        let doc_chars = self
+            .dom
+            .as_ref()
+            .map(collect_doc_non_ascii_chars)
+            .unwrap_or_default();
+        let mut faces: Vec<(u8, &nirvana_css::ast::FontFaceRule)> = self
+            .stylesheets
+            .iter()
+            .flat_map(|s| s.font_faces.iter())
+            .filter_map(|ff| font_face_priority(ff, &doc_chars).map(|rank| (rank, ff)))
+            .collect();
+        faces.sort_by_key(|(rank, _)| *rank);
+
         let mut seen = HashSet::new();
         let mut registered = 0usize;
-        for sheet in &self.stylesheets {
-            for ff in &sheet.font_faces {
-                if registered >= 8 {
-                    return;
-                }
-                for raw_src in &ff.src_urls {
+        for (_, ff) in faces {
+            if registered >= 8 {
+                return;
+            }
+            for raw_src in &ff.src_urls {
                     let trimmed = raw_src.trim();
                     if trimmed.len() < 16 || !trimmed[..5].eq_ignore_ascii_case("data:") {
                         continue;
@@ -2433,7 +2466,6 @@ impl NirvanaEngine {
                     }
                     seen.remove(&(ff.family.to_ascii_lowercase(), ff.weight, ff.italic));
                 }
-            }
         }
     }
 
@@ -2492,7 +2524,9 @@ impl NirvanaEngine {
                 };
                 if let Some(script_url) = script_url_opt {
                     if let Some(ref gate) = gate
-                        && gate.check(RequestKind::Script, &script_url).is_err()
+                        && gate
+                            .check_script(&script_url, s.nonce.as_deref(), false)
+                            .is_err()
                     {
                         continue;
                     }
@@ -2540,7 +2574,9 @@ impl NirvanaEngine {
                 };
                 if let Some(script_url) = script_url_opt {
                     if let Some(ref gate) = gate
-                        && gate.check(RequestKind::Script, &script_url).is_err()
+                        && gate
+                            .check_script(&script_url, s.nonce.as_deref(), false)
+                            .is_err()
                     {
                         continue;
                     }
@@ -2678,7 +2714,20 @@ impl NirvanaEngine {
                     && resp.status < 300
                     && resp.body.len() <= max_css_bytes
                 {
-                    let raw = resp.decoded_text();
+                    let mut seen_imp = HashSet::new();
+                    seen_imp.insert(absolute.clone());
+                    let raw = resolve_css_imports(
+                        &resp.decoded_text(),
+                        &css_url,
+                        &self.loader,
+                        gate.as_ref(),
+                        &self.adblock.borrow(),
+                        self.current_url.as_deref(),
+                        &headers,
+                        max_css_bytes,
+                        &mut seen_imp,
+                        0,
+                    );
                     let mut sheet = parse_css_for_viewport(&raw, vw, vh);
                     rebase_sheet_urls(&mut sheet, &absolute);
                     self.external_stylesheet_urls.push(absolute);
@@ -2715,7 +2764,7 @@ impl NirvanaEngine {
                     if let Some(u) = url_opt {
                         let allowed_gate = gate
                             .as_ref()
-                            .map(|g| g.check(RequestKind::Script, &u).is_ok())
+                            .map(|g| g.check_script(&u, s.nonce.as_deref(), true).is_ok())
                             .unwrap_or(true);
                         let allowed_ab = !self.adblock.borrow().should_block(
                             &u,
@@ -3035,6 +3084,131 @@ fn discover_title(dom: &DomTree) -> Option<String> {
         }
     }
     None
+}
+
+/// Resolves `@import` at-rules recursively up to 4 levels deep, honoring media queries,
+/// CSP, and adblock, rebasing relative URLs inside fetched imports against their source URL.
+#[allow(clippy::too_many_arguments)]
+fn resolve_css_imports(
+    raw_css: &str,
+    base_url: &Url,
+    loader: &ResourceLoader,
+    gate: Option<&SecurityGate>,
+    adblock: &nirvana_adblock::AdBlockEngine,
+    doc_url: Option<&str>,
+    headers: &[(&str, &str)],
+    max_bytes: usize,
+    seen: &mut HashSet<String>,
+    depth: u8,
+) -> String {
+    if depth >= 4 || !raw_css.contains("@import") {
+        return raw_css.to_string();
+    }
+    let mut out = String::with_capacity(raw_css.len());
+    let mut rest = raw_css;
+    while !rest.is_empty() {
+        let trimmed = rest.trim_start();
+        let leading = &rest[..rest.len() - trimmed.len()];
+        out.push_str(leading);
+        if let Some(after_comment) = trimmed.strip_prefix("/*") {
+            if let Some(end) = after_comment.find("*/") {
+                out.push_str(&trimmed[..2 + end + 2]);
+                rest = &after_comment[end + 2..];
+                continue;
+            }
+            out.push_str(trimmed);
+            break;
+        }
+        let lower = trimmed.get(..16).unwrap_or(trimmed).to_ascii_lowercase();
+        if lower.starts_with("@import")
+            && trimmed
+                .as_bytes()
+                .get(7)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'"' || *b == b'\'' || *b == b'u')
+        {
+            let Some(semi) = trimmed.find(';') else {
+                out.push_str(trimmed);
+                break;
+            };
+            let stmt = trimmed[7..semi].trim();
+            rest = &trimmed[semi + 1..];
+            if let Some((imp_target, media)) = parse_css_import_stmt(stmt) {
+                if !media.is_empty() && !stylesheet_media_matches(media) {
+                    continue;
+                }
+                if let Ok(imp_url) = base_url.join(&imp_target) {
+                    let abs = imp_url.as_str();
+                    let allowed_gate = gate
+                        .is_none_or(|g| g.check(RequestKind::Stylesheet, &imp_url).is_ok());
+                    let allowed_ab = !adblock.should_block(
+                        &imp_url,
+                        doc_url,
+                        nirvana_adblock::ContentType(nirvana_adblock::ContentType::STYLESHEET),
+                    );
+                    if allowed_gate
+                        && allowed_ab
+                        && seen.insert(abs.clone())
+                        && let Ok(r) = loader.fetch_fast_with_headers(&imp_url, headers)
+                        && r.status >= 200
+                        && r.status < 300
+                        && r.body.len() <= max_bytes
+                    {
+                        let landed = final_hop(&r).unwrap_or(imp_url);
+                        if gate.is_none_or(|g| {
+                            g.check_redirect(RequestKind::Stylesheet, base_url, &landed)
+                                .is_ok()
+                        }) {
+                            let child = resolve_css_imports(
+                                &r.decoded_text(),
+                                &landed,
+                                loader,
+                                gate,
+                                adblock,
+                                doc_url,
+                                headers,
+                                max_bytes,
+                                seen,
+                                depth + 1,
+                            );
+                            out.push_str(&child);
+                            out.push('\n');
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        // Only leading `@import` / `@charset` / `@layer` statements precede rule blocks.
+        if lower.starts_with("@charset") || (lower.starts_with("@layer") && trimmed.find(';').is_some_and(|s| trimmed.find('{').is_none_or(|b| s < b))) {
+            if let Some(semi) = trimmed.find(';') {
+                out.push_str(&trimmed[..=semi]);
+                rest = &trimmed[semi + 1..];
+                continue;
+            }
+        }
+        out.push_str(trimmed);
+        break;
+    }
+    out
+}
+
+fn parse_css_import_stmt(stmt: &str) -> Option<(String, &str)> {
+    let s = stmt.trim();
+    if let Some(after_url) = s
+        .strip_prefix("url(")
+        .or_else(|| s.strip_prefix("URL("))
+    {
+        let close = after_url.find(')')?;
+        let raw_url = after_url[..close].trim().trim_matches(['"', '\'']).trim();
+        let media = after_url[close + 1..].trim();
+        return (!raw_url.is_empty()).then(|| (raw_url.to_string(), media));
+    }
+    let quote = s.chars().next().filter(|&c| c == '"' || c == '\'')?;
+    let after = &s[1..];
+    let close = after.find(quote)?;
+    let raw_url = after[..close].trim();
+    let media = after[close + 1..].trim();
+    (!raw_url.is_empty()).then(|| (raw_url.to_string(), media))
 }
 
 fn stylesheet_media_matches(media: &str) -> bool {
@@ -3645,6 +3819,7 @@ pub fn fetch_navigation_offline_safe(
     }
     // Swap lazy-load placeholders for the real image addresses before images are fetched.
     nirvana_html::hydrate_lazy_media(&mut dom);
+    dom.promote_declarative_shadow_roots();
     let mut budget_truncations: Vec<&'static str> = if dom_truncated {
         vec!["dom_nodes"]
     } else {
@@ -3748,7 +3923,10 @@ pub fn fetch_navigation_offline_safe(
                 break;
             }
             let Ok(script_url) = url.join(src) else { continue };
-            if gate.check(RequestKind::Script, &script_url).is_err() {
+            if gate
+                .check_script(&script_url, s.nonce.as_deref(), false)
+                .is_err()
+            {
                 continue;
             }
             if local_adblock.should_block(
@@ -3843,7 +4021,20 @@ pub fn fetch_navigation_offline_safe(
                                         && r.status < 300
                                         && r.body.len() <= limits.max_stylesheet_bytes
                                     {
-                                        let raw_css = r.decoded_text();
+                                        let mut seen_imp = HashSet::new();
+                                        seen_imp.insert(landed.as_str().to_string());
+                                        let raw_css = resolve_css_imports(
+                                            &r.decoded_text(),
+                                            &landed,
+                                            loader_ref,
+                                            Some(gate_ref),
+                                            &local_adblock,
+                                            Some(&doc_url_str),
+                                            &headers,
+                                            limits.max_stylesheet_bytes,
+                                            &mut seen_imp,
+                                            0,
+                                        );
                                         let mut sheet = parse_css_for_viewport(
                                             &raw_css,
                                             snap.viewport_w,
@@ -3889,10 +4080,13 @@ pub fn fetch_navigation_offline_safe(
                                 }
                             }
                             SubJob::Script(dom_idx, script_url) => {
+                                let nonce = ordered_scripts
+                                    .get(*dom_idx)
+                                    .and_then(|s| s.nonce.as_deref());
                                 if let Ok(r) = loader_ref.fetch_fast_with_headers(script_url, &headers) {
                                     let landed = final_hop(&r).unwrap_or_else(|| script_url.clone());
                                     if gate_ref
-                                        .check_redirect(RequestKind::Script, script_url, &landed)
+                                        .check_script_redirect(script_url, &landed, nonce, false)
                                         .is_err()
                                     {
                                         continue;
@@ -4063,6 +4257,44 @@ fn rebase_sheet_urls(sheet: &mut StyleSheet, sheet_url: &str) {
     });
 }
 
+/// Collects deduplicated non-ASCII characters present in document text nodes so
+/// `@font-face` subset filtering knows whether non-Latin subsets (e.g. Cyrillic, Devanagari)
+/// are actually needed by the page.
+fn collect_doc_non_ascii_chars(dom: &DomTree) -> Vec<char> {
+    let mut seen: HashSet<char> = HashSet::new();
+    for id in dom.nodes() {
+        if let Some(nirvana_dom::NodeData::Text(text)) = dom.get_node(id).map(|n| &n.data) {
+            for c in text.chars() {
+                if !c.is_ascii() {
+                    seen.insert(c);
+                    if seen.len() >= 512 {
+                        return seen.into_iter().collect();
+                    }
+                }
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
+/// Returns a loading priority rank for `ff` (`0` highest), or `None` if `ff` declares a
+/// `unicode-range` subset that covers neither Basic Latin nor any non-ASCII glyph used on the page.
+fn font_face_priority(ff: &nirvana_css::ast::FontFaceRule, doc_non_ascii: &[char]) -> Option<u8> {
+    if is_icon_font_family(&ff.family) {
+        return Some(0);
+    }
+    if ff.unicode_ranges.is_empty() || ff.covers('a' as u32) {
+        return Some(1);
+    }
+    if ff.covers('A' as u32) || ff.covers('0' as u32) {
+        return Some(2);
+    }
+    if doc_non_ascii.iter().any(|&c| ff.covers(c as u32)) {
+        return Some(3);
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fetch_web_fonts_from_sheets(
     dom: &DomTree,
@@ -4096,14 +4328,17 @@ fn fetch_web_fonts_from_sheets(
         .map(|(_, base, sheet)| (base, *sheet))
         .chain(inline_sheets.iter().map(|sheet| (doc_url, sheet)));
 
-    // Icon fonts first: a missing text font falls back to a similar face, but a missing
-    // icon font draws empty boxes (private-use code points have no fallback glyph).
-    let mut faces: Vec<(&Url, &nirvana_css::ast::FontFaceRule)> = all_sheets
+    // Prioritize icon fonts, then faces covering Basic Latin (`unicode-range`), skipping
+    // unused non-Latin subsets (Cyrillic, Greek, Vietnamese) so Google Fonts `@font-face`
+    // lists do not register a Cyrillic-only subset as the primary face for Latin text.
+    let doc_non_ascii = collect_doc_non_ascii_chars(dom);
+    let mut faces: Vec<(u8, &Url, &nirvana_css::ast::FontFaceRule)> = all_sheets
         .flat_map(|(base, sheet)| sheet.font_faces.iter().map(move |ff| (base, ff)))
+        .filter_map(|(base, ff)| font_face_priority(ff, &doc_non_ascii).map(|rank| (rank, base, ff)))
         .collect();
-    faces.sort_by_key(|(_, ff)| !is_icon_font_family(&ff.family));
+    faces.sort_by_key(|(rank, _, _)| *rank);
 
-    for (base_url, ff) in faces {
+    for (_, base_url, ff) in faces {
         {
             if jobs.len() >= MAX_WEB_FONTS {
                 break;
