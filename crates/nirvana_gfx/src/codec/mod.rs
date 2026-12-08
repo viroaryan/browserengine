@@ -2,7 +2,8 @@
 //! downscaler used to keep decoded images within the memory budget.
 
 pub mod gif;
-pub mod inflate;
+/// DEFLATE / zlib, shared with the network stack's gzip support.
+pub use nirvana_core::inflate;
 pub mod jpeg;
 pub mod png;
 

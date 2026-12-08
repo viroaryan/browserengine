@@ -1,14 +1,19 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod client;
 pub mod cookie;
 pub mod error;
+pub mod h1;
+pub mod h2;
 pub mod handler;
+pub mod hpack;
 pub mod http;
 pub mod loader;
 pub mod response;
 pub mod sandbox;
 pub mod security;
+pub mod tls;
 
 pub use cache::ResourceCache;
 pub use cookie::{parse_set_cookie, Cookie, CookieJar, SameSite};

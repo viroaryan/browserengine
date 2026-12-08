@@ -1,4 +1,5 @@
-//! DEFLATE (RFC 1951) and zlib (RFC 1950) decompression, used by the PNG decoder.
+//! DEFLATE (RFC 1951) and zlib (RFC 1950) decompression, used by the PNG decoder and by
+//! the HTTP client for `gzip` / `deflate` content encodings.
 //!
 //! Huffman codes are decoded through a 10-bit lookup table with a canonical bit-by-bit
 //! fallback for longer codes. Output is capped by the caller so a malicious stream cannot

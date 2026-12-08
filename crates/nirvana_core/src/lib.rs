@@ -4,6 +4,7 @@
 pub mod arena;
 pub mod color;
 pub mod geometry;
+pub mod inflate;
 
 pub use arena::{Arena, Id};
 pub use color::{ColorError, Rgba};

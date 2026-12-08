@@ -134,10 +134,10 @@ External dependencies and the verdict on rewriting each from scratch:
 | Tool | Use | Verdict |
 |---|---|---|
 | `taffy` | CSS Grid | **Replace** (Phase 2.7); our own grid already covers most of it |
-| `image` (png/jpeg/webp/gif/ico) | image decode | **Rewrite is worth it, gradually**: PNG and GIF first (simple), then JPEG baseline/progressive. WebP last. Must be fuzzed |
-| `ureq` (+ native-tls/rustls) | HTTP | Our own HTTP/1.1 + HTTP/2 client is worth it (connection reuse, priorities). **Keep TLS (rustls)**; writing our own crypto is unsafe in practice |
+| `image` (png/jpeg/webp/gif/ico) | image decode | **Done for PNG, GIF, JPEG** (`nirvana_gfx::codec`, Dec 2026): exact vs `image` on 37 fixtures, JPEG within ±3, fuzzed. `image` remains only for WebP and ICO. Next: own WebP (VP8L lossless first, then VP8) |
+| `ureq` (+ native-tls/rustls) | HTTP | **Done** (Dec 2026): own HTTP/1.1 + HTTP/2 client in `nirvana_net` (`client`, `h1`, `h2`, `hpack`), shared pool, gzip via own inflate. TLS kept: rustls on Android, SChannel on Windows. Brotli still uses `brotli-decompressor`. Next: request priorities, HTTP/2 PING keep-alive, connection coalescing |
 | `rustybuzz` | text shaping | Keep (HarfBuzz port; a rewrite would be worse) |
-| `tiny-skia` | rasterisation | Keep for now; possibly our own GPU path later |
+| `tiny-skia` | rasterisation | Keep for now. A GPU renderer needs `wgpu` (external) or Vulkan/GLES bindings that need `unsafe`, which the project forbids: decide which before starting |
 | `fontdue` | glyph rasterising | Keep |
 | `wuff` | WOFF/WOFF2 decode | Could be rewritten (WOFF is small; WOFF2 needs Brotli). Low priority |
 | `unicode-bidi`, `unicode-linebreak` | text algorithms | Keep (data-table heavy, spec-exact) |
