@@ -76,8 +76,8 @@ pub const MAX_DECODED_LONG_SIDE: u32 = 2048;
 /// Maximum uncompressed image buffer size (64 MiB).
 pub const MAX_IMAGE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
-/// Decodes raw image bytes (PNG, GIF, JPEG with the engine's own codecs; WebP, ICO, BMP
-/// through the `image` crate) into an RGBA8 `DecodedImage`.
+/// Decodes raw image bytes (PNG, GIF, JPEG, WebP, BMP, ICO and SVG, all with the
+/// engine's own decoders) into an RGBA8 `DecodedImage`.
 pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
     if bytes.is_empty() {
         return Err(ImageError::EmptyData);
@@ -86,17 +86,10 @@ pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
         return crate::svg::decode_svg(bytes);
     }
 
-    // PNG, GIF and JPEG use the engine's own decoders; other formats (WebP, ICO, BMP) still
-    // go through the `image` crate until their decoders are written.
     let max_pixels = (MAX_IMAGE_BUFFER_BYTES / 4).max(1);
-    let decoded = match crate::codec::decode(bytes, max_pixels) {
-        Some(result) => result.map_err(|e| ImageError::DecodeFailed(e.0))?,
-        None => {
-            let img = image::load_from_memory(bytes).map_err(|e| ImageError::DecodeFailed(e.to_string()))?.to_rgba8();
-            let (width, height) = img.dimensions();
-            crate::codec::Rgba8Image { width, height, pixels: img.into_raw() }
-        }
-    };
+    let decoded = crate::codec::decode(bytes, max_pixels)
+        .ok_or_else(|| ImageError::DecodeFailed("unsupported image format".into()))?
+        .map_err(|e| ImageError::DecodeFailed(e.0))?;
 
     // A phone never shows an image wider than ~2000 device pixels: shrink huge photos while
     // decoding so a page of camera-sized JPEGs stays within memory.

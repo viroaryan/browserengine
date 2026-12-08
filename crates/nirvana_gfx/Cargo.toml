@@ -16,12 +16,10 @@ nirvana_layout = { path = "../nirvana_layout" }
 nirvana_font = { path = "../nirvana_font" }
 nirvana_css = { path = "../nirvana_css" }
 tiny-skia = "0.12.0"
-# Only for formats without an own decoder yet (WebP, ICO); PNG/JPEG/GIF use `codec`.
-image = { version = "0.25", default-features = false, features = ["webp", "ico"] }
 rayon = "1.12.0"
 
 [dev-dependencies]
 # Reference decoders/encoders for the codec comparison tests.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico", "bmp"] }
 nirvana_html = { path = "../nirvana_html" }
 nirvana_css = { path = "../nirvana_css" }
