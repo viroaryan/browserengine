@@ -7,6 +7,7 @@ pub mod rasterizer;
 pub mod registry;
 pub mod run;
 pub mod webfont;
+pub mod woff;
 
 pub use font::{DEFAULT_FONT_BYTES, FaceInfo, Font, read_face_info};
 pub use metrics::TextMetrics;

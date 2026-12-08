@@ -7,7 +7,6 @@ use crate::h2::H2Conn;
 use crate::tls::{self, Stream};
 use nirvana_url::Url;
 use std::collections::HashMap;
-use std::io::Read;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -496,14 +495,15 @@ fn inflate_any(data: &[u8], limit: usize) -> Result<Vec<u8>, ClientError> {
     }
 }
 
+/// RFC 7932, with the engine's own decoder. A stream cut short keeps what decoded.
 fn brotli(data: &[u8], limit: usize) -> Result<Vec<u8>, ClientError> {
+    use nirvana_core::brotli::{decompress_into, LIMIT_EXCEEDED};
     let mut out = Vec::with_capacity((data.len() * 4).min(limit));
-    let mut reader = brotli_decompressor::Decompressor::new(data, 64 * 1024).take(limit as u64 + 1);
-    match reader.read_to_end(&mut out) {
-        Ok(_) if out.len() > limit => Err(ClientError::BodyTooLarge),
-        Ok(_) => Ok(out),
+    match decompress_into(data, &mut out, limit) {
+        Ok(()) => Ok(out),
+        Err(LIMIT_EXCEEDED) => Err(ClientError::BodyTooLarge),
         Err(_) if !out.is_empty() => Ok(out),
-        Err(e) => Err(bad(&e.to_string())),
+        Err(e) => Err(bad(e.0)),
     }
 }
 

@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub mod arena;
+pub mod brotli;
+mod brotli_tables;
 pub mod color;
 pub mod geometry;
 pub mod inflate;

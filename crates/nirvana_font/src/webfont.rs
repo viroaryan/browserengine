@@ -20,7 +20,7 @@ pub fn decode_web_font_bytes(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
         [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"typ1" => Some(Cow::Borrowed(bytes)),
         // WOFF 2.0 (Brotli-compressed SFNT)
         b"wOF2" => {
-            let decoded = wuff::decompress_woff2(bytes).ok()?;
+            let decoded = crate::woff::decode_woff2(bytes, MAX_DECOMPRESSED_FONT_BYTES).ok()?;
             if decoded.len() < 16 || decoded.len() > MAX_DECOMPRESSED_FONT_BYTES {
                 return None;
             }
@@ -28,7 +28,7 @@ pub fn decode_web_font_bytes(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
         }
         // WOFF 1.0 (zlib-compressed SFNT)
         b"wOFF" => {
-            let decoded = wuff::decompress_woff1(bytes).ok()?;
+            let decoded = crate::woff::decode_woff1(bytes, MAX_DECOMPRESSED_FONT_BYTES).ok()?;
             if decoded.len() < 16 || decoded.len() > MAX_DECOMPRESSED_FONT_BYTES {
                 return None;
             }

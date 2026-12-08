@@ -9,3 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+
+[dev-dependencies]
+# Reference decoder for the Brotli comparison tests only.
+brotli-decompressor = "5"

@@ -134,12 +134,12 @@ External dependencies and the verdict on rewriting each from scratch:
 | Tool | Use | Verdict |
 |---|---|---|
 | `taffy` | CSS Grid | **Replace** (Phase 2.7); our own grid already covers most of it |
-| `image` (png/jpeg/webp/gif/ico) | image decode | **Done for PNG, GIF, JPEG** (`nirvana_gfx::codec`, Dec 2026): exact vs `image` on 37 fixtures, JPEG within �3, fuzzed. `image` remains only for WebP and ICO. Next: own WebP (VP8L lossless first, then VP8) |
-| `ureq` (+ native-tls/rustls) | HTTP | **Done** (Dec 2026): own HTTP/1.1 + HTTP/2 client in `nirvana_net` (`client`, `h1`, `h2`, `hpack`), shared pool, gzip via own inflate. TLS kept: rustls on Android, SChannel on Windows. Brotli still uses `brotli-decompressor`. Next: request priorities, HTTP/2 PING keep-alive, connection coalescing |
+| `image` (png/jpeg/webp/gif/ico) | image decode | **Done** (`nirvana_gfx::codec`, Dec 2026): own PNG, GIF, JPEG, WebP (VP8 lossy, VP8L lossless, ALPH, first animation frame), BMP (incl. RLE, bit fields) and ICO/CUR. Exact vs `image` on 58 fixtures (WebP lossy too) and 34 real-world WebP assets; JPEG within ±3; fuzzed. `image` is a dev-dependency only. Next: animated WebP/GIF playback, AVIF |
+| `ureq` (+ native-tls/rustls) | HTTP | **Done** (Dec 2026): own HTTP/1.1 + HTTP/2 client in `nirvana_net` (`client`, `h1`, `h2`, `hpack`), shared pool, gzip via own inflate. TLS kept: rustls on Android, SChannel on Windows. Brotli is our own (`nirvana_core::brotli`, RFC 7932, exact vs `brotli-decompressor` on real pages and CDN scripts). Next: request priorities, HTTP/2 PING keep-alive, connection coalescing |
 | `rustybuzz` | text shaping | Keep (HarfBuzz port; a rewrite would be worse) |
-| `tiny-skia` | rasterisation | Keep for now. A GPU renderer needs `wgpu` (external) or Vulkan/GLES bindings that need `unsafe`, which the project forbids: decide which before starting |
+| `tiny-skia` | rasterisation | Kept as the CPU painter. **GPU painter added** (Dec 2026): own Vulkan bindings (`nirvana_gpu`, the only `unsafe` outside the JNI bridge, limited to FFI) and own GLSL-to-SPIR-V compiler (`nirvana_shader`, no `glslc`). Matches the CPU canvas within ±4 (8-bit) on real pages, ~1 ms GPU time per frame on Iris Xe. Opt-in with `NIRVANA_GPU=1` / `set_gpu_enabled`; falls back to CPU for backdrop blur, software adapters or errors. Next: present to the Android surface instead of reading back, GPU backdrop blur, test on the phone's GPU |
 | `fontdue` | glyph rasterising | Keep |
-| `wuff` | WOFF/WOFF2 decode | Could be rewritten (WOFF is small; WOFF2 needs Brotli). Low priority |
+| `wuff` | WOFF/WOFF2 decode | **Done** (`nirvana_font::woff`, Dec 2026): own WOFF 1.0 and WOFF2 (glyf/loca/hmtx transforms) on own inflate/Brotli; every table and glyph identical to `wuff` on 14 WOFF2 fonts. `wuff` is a dev-dependency only. About 1.5x slower than `wuff` so far |
 | `unicode-bidi`, `unicode-linebreak` | text algorithms | Keep (data-table heavy, spec-exact) |
 | `rayon` | parallelism | Keep |
 | `jni` | Android bridge | Keep |
@@ -157,7 +157,7 @@ LOC goal: about 80k now, target 100k+. Phases 2–4 (own grid, image decoders, H
 
 ## Rules to keep
 - Never suggest V8 or SpiderMonkey as a replacement (benchmarking against them is fine).
-- No `unsafe`.
+- No `unsafe`, except FFI: JNI in `nirvana_android` and Vulkan in `nirvana_gpu`.
 - Use honest wording about scores.
 - Never bypass CAPTCHAs or bot detection (Flipkart's Akamai, YouTube's botguard).
 - The user prefers light colours.

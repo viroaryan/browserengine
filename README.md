@@ -55,17 +55,19 @@ This table is the honest split.
 | Display list + painting order | ✅ | — | CSS 2.1 Appendix E stacking, per-line inline fragments, `opacity` on SVG/images |
 | Rasterizing (anti-aliased fills, gradients) | | [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia) | Pure-Rust port of a Skia subset; also draws `<canvas>` 2D bitmaps |
 | SVG | ✅ | `tiny-skia` for drawing | Own parser and renderer: styles, gradients, clip paths, `<use>`, inline `display: inline` |
-| Fonts | ✅ matching | [`fontdue`](https://github.com/mooman219/fontdue), [`rustybuzz`](https://github.com/RazrFalcon/rustybuzz) | On-demand CJK/Arabic/Hebrew/Indic/Thai fallbacks, RTL BiDi shaping, `unicode-range` subset filtering, icon fonts prioritized |
-| Images (PNG/JPEG/WebP/GIF) | | [`image`](https://github.com/image-rs/image) | Lazy-image hydration, 2048px decode cap |
+| Fonts | ✅ matching, own WOFF/WOFF2 | [`fontdue`](https://github.com/mooman219/fontdue), [`rustybuzz`](https://github.com/RazrFalcon/rustybuzz) | On-demand CJK/Arabic/Hebrew/Indic/Thai fallbacks, RTL BiDi shaping, `unicode-range` subset filtering, icon fonts prioritized |
+| Images (PNG/JPEG/WebP/GIF/BMP/ICO) | ✅ | — | Own decoders in [`codec`](crates/nirvana_gfx/src/codec): PNG (own DEFLATE), GIF, JPEG (progressive, CMYK), WebP lossy + lossless + alpha, BMP, ICO. Lazy-image hydration, 2048px decode cap |
+| GPU painting (opt-in) | ✅ | Vulkan driver | Own Vulkan bindings ([`nirvana_gpu`](crates/nirvana_gpu)) and own GLSL→SPIR-V compiler ([`nirvana_shader`](crates/nirvana_shader)); draws the same display list as the CPU painter, within ±4 per channel. `NIRVANA_GPU=1` |
 | JavaScript engine + DOM bindings | ✅ | — | Own pure-Rust engine [`priti12`](crates/priti12): ES2025 parser, bytecode VM, Shapes + inline caches, mark-sweep GC, RegExp, BigInt, TypedArrays, Resizable `ArrayBuffer`, `Proxy`/Reflect, async generators, direct `eval`, ES modules, `Intl` (en-US), `error.stack`. **2.96× Boa's speed** (geomean, 21 workloads). test262: **91.9%** language, **59.8%** built-ins (**72.5%** excl. `Temporal`), **0 crashes/panics**. Boa is no longer linked into the browser |
-| Networking + TLS | HTTP layer ✅ | [`ureq`](https://github.com/algesten/ureq), `rustls` (Android), OS TLS (Windows) | All HTTP methods (`GET`/`POST`/etc.), same-origin cookies, CSP & ad-block gating |
+| Networking + TLS | HTTP/1.1, HTTP/2, gzip, Brotli ✅ | `rustls` (Android), OS TLS (Windows) | Own client, HPACK, inflate and Brotli; all HTTP methods, same-origin cookies, CSP & ad-block gating |
 | Ad and tracker blocking | ✅ | — | Parses uBlock/AdBlock-style filter lists |
 | Android app (Kotlin) | ✅ | AndroidX | Tabs, reader view, native `<video>` player, loading bar, find-in-page, themes |
 | Test harness (vs Chrome) | ✅ | — | Talks to headless Chrome over the DevTools Protocol with its own WebSocket client |
 
-14 of the 15 crates are compiled with `#![forbid(unsafe_code)]`. The exception is
+15 of the 17 crates are compiled with `#![forbid(unsafe_code)]`. The exceptions are FFI only:
 `nirvana_android`, the JNI bridge to Kotlin, where every exported function is wrapped in
-`catch_unwind` so a Rust panic cannot crash the app.
+`catch_unwind` so a Rust panic cannot crash the app, and `nirvana_gpu`, whose `unsafe` is
+limited to calls into the Vulkan driver.
 
 ## Architecture
 

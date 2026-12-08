@@ -12,7 +12,6 @@ unsafe_code = "forbid"
 nirvana_core = { path = "../nirvana_core" }
 nirvana_url = { path = "../nirvana_url" }
 
-brotli-decompressor = "5"
 
 # TLS stays with proven libraries; HTTP/1.1, HTTP/2, HPACK and gzip are our own.
 [target.'cfg(windows)'.dependencies]
