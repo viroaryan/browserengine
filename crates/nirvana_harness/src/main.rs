@@ -166,6 +166,34 @@ fn gpu_compare(engine: &nirvana_engine::engine::NirvanaEngine, w: u32, h: u32, o
             }
         }
     }
+    // Steady-state wall time per frame, median of 7: GPU (build + draw + readback)
+    // versus painting the same list on the CPU canvas.
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let (scale, bg) = (engine.render_scale(), engine.canvas_background());
+    let gpu_wall = median(
+        (0..7)
+            .map(|_| {
+                let t = Instant::now();
+                let _ = r.render(list, w, h, -sx, -sy, scale, bg, &mut gpu);
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect(),
+    );
+    let mut canvas = nirvana_gfx::Canvas::new(w, h);
+    let cpu_wall = median(
+        (0..7)
+            .map(|_| {
+                let t = Instant::now();
+                canvas.clear_with_color(bg);
+                canvas.render_display_list_with_scale(list, -sx, -sy, scale);
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect(),
+    );
+    eprintln!("GPU frame_ms={gpu_wall:.2} cpu_paint_ms={cpu_wall:.2}");
     let cpu = engine.pixels();
     let (mut max, mut over1, mut over8) = (0u8, 0usize, 0usize);
     for (a, b) in cpu.iter().zip(&gpu) {
