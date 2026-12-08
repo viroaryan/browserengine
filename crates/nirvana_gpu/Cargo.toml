@@ -1,0 +1,26 @@
+[package]
+name = "nirvana_gpu"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Nirvana's own GPU painter: hand-written Vulkan bindings and an instanced SDF renderer"
+
+# The only crate in the workspace that may use `unsafe`: talking to the Vulkan driver is
+# FFI by nature. Every unsafe block carries a SAFETY comment; everything else stays safe.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[dependencies]
+nirvana_core = { path = "../nirvana_core" }
+nirvana_css = { path = "../nirvana_css" }
+nirvana_font = { path = "../nirvana_font" }
+nirvana_gfx = { path = "../nirvana_gfx" }
+nirvana_layout = { path = "../nirvana_layout" }
+nirvana_shader = { path = "../nirvana_shader" }
+
+[dev-dependencies]
+nirvana_dom = { path = "../nirvana_dom" }
+nirvana_html = { path = "../nirvana_html" }
+nirvana_style = { path = "../nirvana_style" }

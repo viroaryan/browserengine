@@ -1,0 +1,185 @@
+#version 450
+// Uber-shader reproducing the CPU painter (nirvana_gfx::Canvas) pixel for pixel:
+// the same coverage formulas, the same 8-bit alpha rounding, straight colours in,
+// premultiplied colour out (blend: ONE, ONE_MINUS_SRC_ALPHA).
+
+layout(location = 0) flat in vec4 v_color;
+layout(location = 1) flat in vec4 v_p0;
+layout(location = 2) flat in vec4 v_p1;
+layout(location = 3) flat in vec4 v_p2;
+layout(location = 4) flat in uvec4 v_info;
+
+layout(set = 0, binding = 0) uniform sampler2D u_glyphs;  // R8 glyph atlas
+layout(set = 0, binding = 1) uniform sampler2D u_ramps;   // 256-wide gradient LUT rows
+layout(std430, set = 0, binding = 2) readonly buffer Clips { vec4 rclips[]; } clips;
+layout(set = 1, binding = 0) uniform sampler2D u_image;   // image / gradient tile
+
+layout(location = 0) out vec4 o_color;
+
+const uint SOLID = 0u;
+const uint ROUNDED_RECT = 1u;
+const uint ROUNDED_BORDER = 2u;
+const uint GLYPH = 3u;
+const uint IMAGE = 4u;
+const uint LINEAR = 5u;
+const uint RADIAL = 6u;
+const uint TILE = 7u;
+
+// Rust's f32::round (half away from zero); GLSL round() leaves .5 to the driver.
+float round_away(float x) {
+    return sign(x) * floor(abs(x) + 0.5);
+}
+
+// effects::RoundedClip::contains_pixel
+bool in_rounded_clip(vec2 p, vec4 r, float radius) {
+    if (p.x < r.x || p.x > r.z || p.y < r.y || p.y > r.w) {
+        return false;
+    }
+    if (radius <= 0.5) {
+        return true;
+    }
+    float il = r.x + radius;
+    float ir = r.z - radius;
+    float it = r.y + radius;
+    float ib = r.w - radius;
+    float dx = 0.0;
+    if (p.x < il) { dx = il - p.x; } else if (p.x > ir) { dx = p.x - ir; } else { return true; }
+    float dy = 0.0;
+    if (p.y < it) { dy = it - p.y; } else if (p.y > ib) { dy = p.y - ib; } else { return true; }
+    return dx * dx + dy * dy <= radius * radius;
+}
+
+uint to8(float v) {
+    return uint(floor(v * 255.0 + 0.5));
+}
+
+void main() {
+    vec2 p = gl_FragCoord.xy;
+    uint kind = v_info.x;
+    for (uint i = 0u; i < v_info.z; i++) {
+        uint k = (v_info.y + i) * 2u;
+        if (!in_rounded_clip(p, clips.rclips[k], clips.rclips[k + 1u].x)) {
+            discard;
+        }
+    }
+    vec3 rgb = v_color.rgb;
+    float a = v_color.a;
+
+    if (kind == ROUNDED_RECT) {
+        // Canvas::fill_rounded_rect. p0 = inner edges (l, t, r, b); p1 = (radius, il_u, ir_u).
+        float dy = 0.0;
+        if (p.y < v_p0.y) { dy = v_p0.y - p.y; } else if (p.y > v_p0.w) { dy = p.y - v_p0.w; }
+        float x = floor(p.x);
+        if (dy > 0.0 && (x < v_p1.y || x >= v_p1.z)) {
+            float dx = 0.0;
+            if (p.x < v_p0.x) { dx = v_p0.x - p.x; } else if (p.x > v_p0.z) { dx = p.x - v_p0.z; }
+            float dist = sqrt(dx * dx + dy * dy);
+            float cov = clamp(v_p1.x + 0.5 - dist, 0.0, 1.0);
+            if (cov <= 0.0) { discard; }
+            a = round_away(a * cov);
+        }
+    } else if (kind == ROUNDED_BORDER) {
+        // Canvas::draw_rounded_borders. p0 = (cx, cy, bx, by); p1 = (radius, stroke); flags = sides.
+        float cx = v_p0.x;
+        float cy = v_p0.y;
+        float bx = v_p0.z;
+        float by = v_p0.w;
+        float r = v_p1.x;
+        float stroke = v_p1.y;
+        float qy = abs(p.y - cy) - by;
+        float qx = abs(p.x - cx) - bx;
+        uint sides = v_info.w;
+        if (sides != 15u) {
+            bool on_top = p.y < cy && qy >= -stroke - 1.0 && abs(p.x - cx) <= bx;
+            bool on_bottom = p.y >= cy && qy >= -stroke - 1.0 && abs(p.x - cx) <= bx;
+            bool on_left = p.x < cx && qx >= -stroke - 1.0 && abs(p.y - cy) <= by;
+            bool on_right = p.x >= cx && qx >= -stroke - 1.0 && abs(p.y - cy) <= by;
+            if ((on_top && (sides & 1u) == 0u) || (on_right && (sides & 2u) == 0u)
+                || (on_bottom && (sides & 4u) == 0u) || (on_left && (sides & 8u) == 0u)) {
+                discard;
+            }
+        }
+        float sdf = 0.0;
+        if (qx > 0.0 && qy > 0.0) {
+            sdf = sqrt(qx * qx + qy * qy) - r;
+        } else {
+            sdf = max(qx, qy) - r;
+        }
+        if (sdf > 0.5 || sdf < -stroke - 0.5) { discard; }
+        float cov = min(clamp(0.5 - sdf, 0.0, 1.0), clamp(sdf + stroke + 0.5, 0.0, 1.0));
+        if (cov <= 0.0) { discard; }
+        a = round_away(a * cov);
+    } else if (kind == GLYPH) {
+        // Canvas::draw_text. p0 = (gx_base, gy_base, w, h); p1 = (atlas x, atlas y, baseline, shear).
+        int x = int(floor(p.x));
+        int y = int(floor(p.y));
+        int shear_dx = 0;
+        if (v_p1.w > 0.0) {
+            shear_dx = int(round_away((v_p1.z - float(y)) * v_p1.w));
+        }
+        int gx = x - int(v_p0.x) - shear_dx;
+        int gy = y - int(v_p0.y);
+        if (gx < 0 || gy < 0 || gx >= int(v_p0.z) || gy >= int(v_p0.w)) { discard; }
+        uint cov = to8(texelFetch(u_glyphs, ivec2(int(v_p1.x) + gx, int(v_p1.y) + gy), 0).r);
+        if (cov == 0u) { discard; }
+        uint ca = uint(a);
+        uint eff = cov;
+        if (ca != 255u) {
+            uint t = ca * cov + 128u;
+            eff = (t + (t >> 8u)) >> 8u;
+        }
+        a = float(eff);
+    } else if (kind == IMAGE) {
+        // Canvas::draw_image fixed-point bilinear. p0 = (x, y, inv_w, inv_h); p1 = (max_sx, max_sy).
+        float fx = clamp((p.x - v_p0.x) * v_p0.z - 0.5, 0.0, v_p1.x);
+        float fy = clamp((p.y - v_p0.y) * v_p0.w - 0.5, 0.0, v_p1.y);
+        int x_lo = int(floor(fx));
+        int y_lo = int(floor(fy));
+        int x_hi = min(x_lo + 1, int(v_p1.x));
+        int y_hi = min(y_lo + 1, int(v_p1.y));
+        uint wx = uint(floor((fx - float(x_lo)) * 256.0 + 0.5));
+        uint wy = uint(floor((fy - float(y_lo)) * 256.0 + 0.5));
+        uint w00 = (256u - wx) * (256u - wy);
+        uint w10 = wx * (256u - wy);
+        uint w01 = (256u - wx) * wy;
+        uint w11 = wx * wy;
+        vec4 t00 = floor(texelFetch(u_image, ivec2(x_lo, y_lo), 0) * 255.0 + 0.5);
+        vec4 t10 = floor(texelFetch(u_image, ivec2(x_hi, y_lo), 0) * 255.0 + 0.5);
+        vec4 t01 = floor(texelFetch(u_image, ivec2(x_lo, y_hi), 0) * 255.0 + 0.5);
+        vec4 t11 = floor(texelFetch(u_image, ivec2(x_hi, y_hi), 0) * 255.0 + 0.5);
+        uvec4 s = uvec4(t00) * w00 + uvec4(t10) * w10 + uvec4(t01) * w01 + uvec4(t11) * w11;
+        uvec4 c = (s + 32768u) >> 16u;
+        rgb = vec3(c.rgb);
+        a = float(c.a);
+    } else if (kind == LINEAR || kind == RADIAL) {
+        // Canvas::fill_gradient. p0 = (cx, cy, dir_x, dir_y); p1 = (extent, 1/(2 extent), 1/max_radius, row).
+        float t = 0.0;
+        if (kind == LINEAR) {
+            t = ((p.x - v_p0.x) * v_p0.z + (p.y - v_p0.y) * v_p0.w + v_p1.x) * v_p1.y;
+        } else {
+            vec2 d = p - v_p0.xy;
+            t = sqrt(d.x * d.x + d.y * d.y) * v_p1.z;
+        }
+        int idx = int(clamp(t, 0.0, 1.0) * 255.0);
+        vec4 c = floor(texelFetch(u_ramps, ivec2(idx, int(v_p1.w)), 0) * 255.0 + 0.5);
+        rgb = c.rgb;
+        a = c.a;
+    } else if (kind == TILE) {
+        // Canvas::fill_tiled_gradient. p0 = (origin x, origin y, tile w, tile h).
+        int tw = int(v_p0.z);
+        int th = int(v_p0.w);
+        int tx = (int(floor(p.x)) - int(v_p0.x)) % tw;
+        int ty = (int(floor(p.y)) - int(v_p0.y)) % th;
+        if (tx < 0) { tx += tw; }
+        if (ty < 0) { ty += th; }
+        vec4 c = floor(texelFetch(u_image, ivec2(tx, ty), 0) * 255.0 + 0.5);
+        rgb = c.rgb;
+        a = c.a;
+    }
+
+    if (a < 0.5) {
+        discard;
+    }
+    float af = a / 255.0;
+    o_color = vec4(rgb * (af / 255.0), af);
+}

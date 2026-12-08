@@ -116,6 +116,11 @@ fn cmd_shot(args: &[String]) -> i32 {
         }
     }
     let (w, h) = engine.dimensions();
+    // NIRVANA_GPU_COMPARE=1: paint the same display list with nirvana_gpu and report
+    // how far it is from the CPU canvas (and save the GPU frame next to the PNG).
+    if std::env::var_os("NIRVANA_GPU_COMPARE").is_some() {
+        gpu_compare(&engine, w, h, &out);
+    }
     let png = png::encode_rgba(w, h, engine.pixels());
     if let Err(e) = fs::write(&out, png) {
         println!("ERROR writing {}: {e}", out.display());
@@ -130,6 +135,58 @@ fn cmd_shot(args: &[String]) -> i32 {
         engine.last_http_status()
     );
     0
+}
+
+fn gpu_compare(engine: &nirvana_engine::engine::NirvanaEngine, w: u32, h: u32, out: &Path) {
+    let Some(list) = engine.display_list() else {
+        eprintln!("GPU no display list");
+        return;
+    };
+    if !nirvana_gpu::Renderer::supports(list) {
+        eprintln!("GPU unsupported display list (backdrop blur): CPU path would be used");
+        return;
+    }
+    let mut r = match nirvana_gpu::Renderer::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("GPU unavailable: {e}");
+            return;
+        }
+    };
+    let mut gpu = vec![0u8; (w * h * 4) as usize];
+    let (sx, sy) = engine.scroll_offset();
+    let mut stats = None;
+    // Second frame shows steady-state cost (atlas and textures already uploaded).
+    for _ in 0..2 {
+        match r.render(list, w, h, -sx, -sy, engine.render_scale(), engine.canvas_background(), &mut gpu) {
+            Ok(s) => stats = Some(s),
+            Err(e) => {
+                eprintln!("GPU render failed: {e}");
+                return;
+            }
+        }
+    }
+    let cpu = engine.pixels();
+    let (mut max, mut over1, mut over8) = (0u8, 0usize, 0usize);
+    for (a, b) in cpu.iter().zip(&gpu) {
+        let d = a.abs_diff(*b);
+        max = max.max(d);
+        over1 += (d > 1) as usize;
+        over8 += (d > 8) as usize;
+    }
+    let s = stats.expect("stats");
+    eprintln!(
+        "GPU {} instances={} draws={} build_ms={:.2} gpu_ms={:.2} readback_ms={:.2} | diff max={max} >1:{over1} >8:{over8} of {} channels",
+        r.adapter_name(),
+        s.instances,
+        s.draw_calls,
+        s.build_ms,
+        s.gpu_ms,
+        s.readback_ms,
+        cpu.len()
+    );
+    let gpu_path = out.with_extension("gpu.png");
+    let _ = fs::write(&gpu_path, png::encode_rgba(w, h, &gpu));
 }
 
 // -------------------------------------------------------------------------------------

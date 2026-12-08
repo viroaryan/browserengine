@@ -1,0 +1,12 @@
+[package]
+name = "nirvana_shader"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Nirvana's own shader compiler: a GLSL 4.50 subset to SPIR-V 1.0 for Vulkan"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]

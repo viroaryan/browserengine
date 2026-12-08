@@ -741,11 +741,7 @@ impl Canvas {
             return;
         }
 
-        let stops = &gradient.stops;
-        let mut lut = [Rgba::TRANSPARENT; 256];
-        for (i, slot) in lut.iter_mut().enumerate() {
-            *slot = sample_stops(stops, i as f32 / 255.0);
-        }
+        let lut = gradient_lut(&gradient.stops);
 
         let cx = rect.x() + rect.width() / 2.0;
         let cy = rect.y() + rect.height() / 2.0;
@@ -1545,6 +1541,19 @@ impl Canvas {
 }
 
 /// Samples a gradient stop list at normalised position `t` with straight-alpha lerp.
+/// The 256-entry colour lookup table the painter samples gradients from (index =
+/// `t * 255` truncated). Shared with the GPU renderer so both paint identical colours.
+pub fn gradient_lut(stops: &[nirvana_css::ast::GradientStop]) -> [Rgba; 256] {
+    let mut lut = [Rgba::TRANSPARENT; 256];
+    if stops.is_empty() {
+        return lut;
+    }
+    for (i, slot) in lut.iter_mut().enumerate() {
+        *slot = sample_stops(stops, i as f32 / 255.0);
+    }
+    lut
+}
+
 fn sample_stops(stops: &[nirvana_css::ast::GradientStop], t: f32) -> Rgba {
     let first = stops[0];
     let last = stops[stops.len() - 1];

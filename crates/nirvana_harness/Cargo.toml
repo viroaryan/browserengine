@@ -16,3 +16,4 @@ path = "src/main.rs"
 [dependencies]
 nirvana_android = { path = "../nirvana_android" }
 nirvana_gfx = { path = "../nirvana_gfx" }
+nirvana_gpu = { path = "../nirvana_gpu" }

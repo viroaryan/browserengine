@@ -90,6 +90,7 @@ pub struct NirvanaEngine {
     scroll_y: f32,
     canvas: Canvas,
     canvas_bg: nirvana_core::color::Rgba,
+    gpu: crate::gpu_paint::GpuPainter,
     loader: ResourceLoader,
     current_url: Option<String>,
     page_title: Option<String>,
@@ -221,6 +222,7 @@ impl NirvanaEngine {
             scroll_y: 0.0,
             canvas: Canvas::new(width, height),
             canvas_bg: nirvana_core::color::Rgba::WHITE,
+            gpu: crate::gpu_paint::GpuPainter::from_env(),
             loader: ResourceLoader::new(),
             current_url: None,
             page_title: None,
@@ -283,7 +285,7 @@ impl NirvanaEngine {
     /// Device pixels per CSS pixel actually used to paint: the display density times the
     /// page zoom chosen by the meta viewport.
     #[inline]
-    fn render_scale(&self) -> f32 {
+    pub fn render_scale(&self) -> f32 {
         (self.scale_factor * self.page_zoom).max(0.05)
     }
 
@@ -373,6 +375,27 @@ impl NirvanaEngine {
     }
 
     /// Toggles JavaScript script execution for newly loaded pages.
+    /// Turns GPU painting (our own Vulkan renderer) on or off. When the GPU is
+    /// unavailable, painting silently stays on the CPU canvas.
+    pub fn set_gpu_enabled(&mut self, enabled: bool) {
+        self.gpu.set_enabled(enabled);
+    }
+
+    /// "off", "on: <adapter>", or why the GPU is unavailable.
+    pub fn gpu_status(&self) -> String {
+        self.gpu.status()
+    }
+
+    /// Frames painted on the GPU and the time the last one took (ms).
+    pub fn gpu_frames(&self) -> (u64, f32) {
+        (self.gpu.frames, self.gpu.last_ms)
+    }
+
+    /// Viewport background colour used under the page.
+    pub fn canvas_background(&self) -> nirvana_core::color::Rgba {
+        self.canvas_bg
+    }
+
     pub fn set_js_enabled(&mut self, enabled: bool) {
         self.js_enabled = enabled;
     }
@@ -1402,7 +1425,6 @@ impl NirvanaEngine {
         if self.canvas.width != self.width || self.canvas.height != self.height {
             self.canvas = Canvas::new(self.width, self.height);
         }
-        self.canvas.clear_with_color(base_color);
         let display_list = if let Some(ref root) = layout_root {
             let list = build_display_list_full(
                 root,
@@ -1419,19 +1441,18 @@ impl NirvanaEngine {
                         | nirvana_gfx::display_list::DisplayCommand::BackdropBlur { .. }
                 )
             });
-            self.canvas.render_display_list_with_scale(
-                &list,
-                -self.scroll_x,
-                -self.scroll_y,
-                self.render_scale(),
-            );
             let s = self.render_scale();
+            if !self.gpu.paint(&mut self.canvas, &list, -self.scroll_x, -self.scroll_y, s, base_color) {
+                self.canvas.clear_with_color(base_color);
+                self.canvas.render_display_list_with_scale(&list, -self.scroll_x, -self.scroll_y, s);
+            }
             self.last_blit_scroll_px = Some((
                 (self.scroll_x * s).round() as i64,
                 (self.scroll_y * s).round() as i64,
             ));
             Some(list)
         } else {
+            self.canvas.clear_with_color(base_color);
             self.display_list_has_overlays = false;
             self.last_blit_scroll_px = None;
             None
@@ -1831,6 +1852,7 @@ impl NirvanaEngine {
             let new_px_y = (self.scroll_y * s).round() as i64;
 
             if !self.display_list_has_overlays
+                && !self.gpu.is_active()
                 && let Some((old_px_x, old_px_y)) = self.last_blit_scroll_px
                 && new_px_x == old_px_x
             {
@@ -1859,13 +1881,10 @@ impl NirvanaEngine {
                 }
             }
 
-            self.canvas.clear_with_color(self.canvas_bg);
-            self.canvas.render_display_list_with_scale(
-                list,
-                -self.scroll_x,
-                -self.scroll_y,
-                s,
-            );
+            if !self.gpu.paint(&mut self.canvas, list, -self.scroll_x, -self.scroll_y, s, self.canvas_bg) {
+                self.canvas.clear_with_color(self.canvas_bg);
+                self.canvas.render_display_list_with_scale(list, -self.scroll_x, -self.scroll_y, s);
+            }
             self.last_blit_scroll_px = Some((new_px_x, new_px_y));
         }
     }

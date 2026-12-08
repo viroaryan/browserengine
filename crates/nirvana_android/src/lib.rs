@@ -8,6 +8,7 @@
 #![deny(unsafe_code)]
 
 pub mod engine;
+mod gpu_paint;
 pub mod hit_test;
 pub mod interaction;
 pub mod jni_api;

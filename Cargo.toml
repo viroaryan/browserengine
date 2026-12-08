@@ -8,6 +8,8 @@ members = [
     "crates/nirvana_style",
     "crates/nirvana_layout",
     "crates/nirvana_gfx",
+    "crates/nirvana_shader",
+    "crates/nirvana_gpu",
     "crates/nirvana_android",
     "crates/nirvana_font",
     "crates/nirvana_net",
