@@ -5,11 +5,12 @@
 <br/>
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024_edition-b7410e?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests](https://img.shields.io/badge/tests-506_passing-2f855a?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-553_passing-2f855a?style=flat-square)](#testing)
 [![html5lib](https://img.shields.io/badge/html5lib-8%2C701%2F8%2C701-2f855a?style=flat-square)](#what-is-actually-ours)
-[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-42.9%2F100-c05621?style=flat-square)](#how-close-is-it-to-chrome)
+[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-44.4%2F100-c05621?style=flat-square)](#how-close-is-it-to-chrome)
 [![Download APK](https://img.shields.io/badge/Android_APK-arm64--v8a-3b5bdb?style=flat-square&logo=android&logoColor=white)](https://github.com/viroaryan/browserengine/releases/latest)
 [![JS engine](https://img.shields.io/badge/JS_engine-priti12_(own)-7c3aed?style=flat-square)](#priti12-the-engines-own-javascript-engine)
+[![test262](https://img.shields.io/badge/test262-language_78.7%25_·_built--ins_55.6%25-7c3aed?style=flat-square)](#testing)
 [![License](https://img.shields.io/badge/license-source--available-6b7280?style=flat-square)](LICENSE)
 [![Instagram](https://img.shields.io/badge/@viro.coder.aryan-E4405F?style=flat-square&logo=instagram&logoColor=white)](https://www.instagram.com/viro.coder.aryan/)
 [![Website](https://img.shields.io/badge/website-web.arivna.com-2f6fd0?style=flat-square)](https://web.arivna.com)
@@ -25,15 +26,14 @@
 Nirvana is a browser engine I am writing from the ground up: it parses HTML, builds a DOM,
 runs the CSS cascade, lays out boxes, paints pixels and runs JavaScript with its own code,
 and it ships inside an Android browser app. It is **not** a wrapper around Android WebView,
-Chromium, WebKit or Gecko, and since this release it does not borrow a JavaScript engine
-either: every page script runs on **[`priti12`](#priti12-the-engines-own-javascript-engine)**,
-the engine's own JavaScript engine, which replaced Boa. It is also **not** ready to replace
-your browser: measured against Chrome on 26 real sites, pages currently match **42.9 out of
-100** on average (up from **27.1** with the old parser). Well-structured and responsive pages
-(example.com `96.5`, The Rust Book `75.0`, Go.dev `72.5`, Kubernetes `62.6`, Python.org
-`58.2`, GitHub `47.7`, MDN `47.3`) look close to Chrome; old-style pages with heavy tables
-(GNU, Wikipedia desktop, Archive) are the weakest. Everything below is measured in this
-repository, and the numbers are what they are.
+Chromium, WebKit or Gecko, and it does not borrow a JavaScript engine either: every page
+script runs on **[`priti12`](#priti12-the-engines-own-javascript-engine)**, the engine's own
+JavaScript engine. It is also **not** ready to replace your browser: measured against Chrome
+on 26 real sites, pages currently match **44.4 out of 100** on average (up from **27.1** with
+the old parser). Well-structured and responsive pages (example.com `96.5`, Go.dev `76.6`,
+The Rust Book `75.0`, YouTube `75.0`, Kubernetes `62.8`, Python.org `58.0`, MDN `57.7`) look
+close to Chrome; old-style pages with heavy tables (GNU, BBC, Archive, old Reddit) are the
+weakest. Everything below is measured in this repository, and the numbers are what they are.
 
 ## What is actually ours
 
@@ -45,16 +45,17 @@ This table is the honest split.
 | :--- | :---: | :--- | :--- |
 | HTML tokenizer + tree builder | ✅ | — | Passes **all 7,028** html5lib tokenizer tests and **all 1,673** tree-construction tests |
 | DOM | ✅ | — | Arena tree with typed `NodeId`s |
-| CSS tokenizer + parser | ✅ | — | Shorthands, `var()`, `@media`, `@layer`, `@supports`, `@container` (viewport-sized), `light-dark()`, `color-mix()`, modern units (`dvh`/`ch`/`turn`), typed `calc()`/`min()`/`max()`/`clamp()` |
-| Style cascade | ✅ | — | Specificity, inheritance, `display: contents`, HTML `dir="rtl"`, spec user-agent stylesheet |
+| CSS tokenizer + parser | ✅ | — | Shorthands, `var()`, `@media`, `@layer`, `@supports`, `@container` (viewport-sized), `light-dark()`, `color-mix()`, modern units (`dvh`/`ch`/`turn`), typed `calc()`/`min()`/`max()`/`clamp()`, spec `url()` tokens, `@font-face` `unicode-range`, `mask-image` (also through `var()`) |
+| Style cascade | ✅ | — | Specificity, inheritance, `display: contents`, HTML `dir="rtl"`, spec user-agent stylesheet, `::before`/`::after` (including empty `content: ""` boxes) |
+| Shadow DOM + Web Components | ✅ | — | `attachShadow`, slots and the composed tree, scoped shadow CSS (`:host`, `::slotted`), custom elements. Lit-based sites (MDN) render |
 | Layout: block, inline, flex, table, positioning | ✅ | — | Margin collapsing per CSS 2.1, anonymous table rows, `line-clamp`, viewport `position: fixed`, meta viewport |
-| Layout: CSS Grid | | [`taffy`](https://github.com/DioxusLabs/taffy) | Full Grid L1 with `calc()` & `MinContent` sizing (to be replaced with our own) |
+| Layout: CSS Grid | | [`taffy`](https://github.com/DioxusLabs/taffy) | Full Grid L1 with `calc()`, `MinContent` sizing, named lines (`[content-start]`) and `minmax(<length>, <length>)` resolved by our code (to be replaced with our own) |
 | Display list + painting order | ✅ | — | CSS 2.1 Appendix E stacking, per-line inline fragments, `opacity` on SVG/images |
 | Rasterizing (anti-aliased fills, gradients) | | [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia) | Pure-Rust port of a Skia subset; also draws `<canvas>` 2D bitmaps |
 | SVG | ✅ | `tiny-skia` for drawing | Own parser and renderer: styles, gradients, clip paths, `<use>`, inline `display: inline` |
 | Fonts | ✅ matching | [`fontdue`](https://github.com/mooman219/fontdue), [`rustybuzz`](https://github.com/RazrFalcon/rustybuzz) | On-demand CJK/Arabic/Hebrew/Indic/Thai fallbacks, RTL BiDi shaping, icon fonts prioritized |
 | Images (PNG/JPEG/WebP/GIF) | | [`image`](https://github.com/image-rs/image) | Lazy-image hydration, 2048px decode cap |
-| JavaScript engine + DOM bindings | ✅ | — | Own pure-Rust engine [`priti12`](crates/priti12): ES2025 parser, bytecode VM, Shapes + inline caches, mark-sweep GC, RegExp, BigInt, TypedArrays, Proxy/Reflect, async generators, ES modules, `Intl` (en-US), `error.stack`. Runs every page script; **2.14× Boa's speed** (geometric mean, 21 workloads). Boa is no longer linked into the browser |
+| JavaScript engine + DOM bindings | ✅ | — | Own pure-Rust engine [`priti12`](crates/priti12): ES2025 parser, bytecode VM, Shapes + inline caches, mark-sweep GC, RegExp, BigInt, TypedArrays, Proxy/Reflect, async generators, ES modules, `Intl` (en-US), `error.stack`. Runs every page script; **2.14× Boa's speed** (geometric mean, 21 workloads). test262: **78.7 %** of language tests, **55.6 %** of built-ins, 0 crashes. Boa is no longer linked into the browser |
 | Networking + TLS | HTTP layer ✅ | [`ureq`](https://github.com/algesten/ureq), `rustls` (Android), OS TLS (Windows) | All HTTP methods (`GET`/`POST`/etc.), same-origin cookies, CSP & ad-block gating |
 | Ad and tracker blocking | ✅ | — | Parses uBlock/AdBlock-style filter lists |
 | Android app (Kotlin) | ✅ | AndroidX | Tabs, reader view, native `<video>` player, loading bar, find-in-page, themes |
@@ -133,7 +134,7 @@ Nirvana and with headless Chrome (same 412×915 mobile viewport, same user agent
 the two images in 8×8-pixel blocks. 100 means the screenshots are identical. Chrome is only the
 yardstick; no Chrome code is used by the engine.
 
-<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart of per-site visual match with Chrome. Highest: example.com 96.5, doc.rust-lang.org 75.0, go.dev 72.5, kubernetes.io 62.6, python.org 58.2, github.com 47.7, MDN 47.3. Overall 42.9." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart of per-site visual match with Chrome. Highest: example.com 96.5, go.dev 76.6, doc.rust-lang.org 75.0, youtube.com 75.0, kubernetes.io 62.8, python.org 58.0, MDN 57.7. Overall 44.4." width="100%"/></p>
 
 How to read this: a score in the 50s to 80s means the page structure, text and colours
 largely line up. Scores under 25 mean a page that looks clearly different: wrong layout,
@@ -141,16 +142,31 @@ missing images, or content in the wrong place. Four sites (The Guardian, Ars Tec
 Amazon India, Stack Overflow) refuse the engine's requests outright with HTTP 403/405/202
 and are not scored. The engine does not disguise itself as Chrome to get past that.
 
-<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart of overall visual match per harness run, rising from 27.1 with the old parser to 42.9 with the engine's own JavaScript engine." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart of overall visual match per harness run, rising from 27.1 with the old parser to 42.9 with the engine's own JavaScript engine and 44.4 with shadow DOM and CSS url() fixes." width="100%"/></p>
 
-Each fix is checked against this score before it lands using the same Chrome references
-(`--reuse-reference`). The latest round swapped the JavaScript engine: with the same
-references, the last Boa build scored **43.1** and the priti12 build **42.9** over the same
-26 sites. The two builds are level on 23 of them. Of the three that differ, Bing serves a
-different tab row on every request, and on rfc-editor.org the Boa build rendered the site's
-own "Error 500: Intl is not defined" page while priti12 renders the real page (it scores a
-little lower only because a 34 px offset at the top shifts the comparison). Flipkart, which
-timed out after 60 s in an early priti12 build, now loads in 8 s.
+Each fix is checked against this score before it lands, using the same Chrome references
+(`--reuse-reference`). The latest round (42.9 → **44.4**) was about modern component sites:
+
+- **MDN 47.3 → 57.7.** MDN is built from Lit web components. Our `TreeWalker` ignored a
+  reassigned `currentNode`, so Lit never processed its templates and raw markers such as
+  `title$lit$` reached the screen. The walker now follows the DOM spec, and shadow roots,
+  slots and scoped shadow CSS render.
+- **CSS `url()`.** An unquoted `url(/static/icon.svg)` used to be cut down to one word, which
+  silently broke background images, `mask-image` icons and web fonts on many sites. URLs
+  inside external stylesheets now resolve against the stylesheet, as the spec says.
+- **GitHub's animated hero now renders.** Its React and GSAP code runs to the end: timers fire
+  in due order, the `MessageChannel` scheduler keeps up, and the Web Animations `animate()`
+  API exists. Its score moves between about 44 and 50 from run to run, depending on timing.
+- **Pseudo-elements and buttons.** Empty `content: ""` boxes (icons, clearfix), block-level
+  `::before`, and styled flex buttons that size to their content.
+
+Honest caveats: GitHub's score depends on how far its hydration gets before the screenshot.
+The current Wikipedia desktop reference shows a random "install the app" banner that pushes
+the article down, so that page scores low even though the article itself matches. Two sites
+went down in the latest round, rfc-editor.org (42.4 → 22.9) and git-scm.com (54.3 → 41.2),
+because web fonts that used to be ignored now load. Their `unicode-range` subsets are parsed,
+but choosing the right subset for the text is not wired in yet. That fix comes first in
+[`docs/NEXT_STEPS.md`](docs/NEXT_STEPS.md).
 
 ## priti12: the engine's own JavaScript engine
 
@@ -202,6 +218,13 @@ What changed while porting the browser onto priti12, found by loading real sites
   / `toSorted` / `toSpliced`, `toPrecision` / `toExponential`, `WeakRef`,
   `Error.captureStackTrace`, and the CSSOM for `<style>` sheets.
 
+Conformance is measured with the official [test262](https://github.com/tc39/test262) suite
+(`cargo run --release -p priti12 --example test262 -- <test262>/test/language --harness <test262>/harness`):
+**18,763 / 23,832 language tests (78.7 %)** and **13,276 / 23,897 built-ins tests (55.6 %)**,
+with **0 crashes** in the built-ins run. The engine also guards its own native stack, so
+deeply recursive scripts get a `RangeError` instead of crashing the browser. Identifiers
+follow Unicode `ID_Start`/`ID_Continue`.
+
 Known weak spots, in order: string building with `+=` copies the whole string each time (no
 ropes yet), generators and `Map`/`Set` are only slightly faster than Boa, BigInt arithmetic is
 simple schoolbook code, and there is no JIT.
@@ -221,9 +244,9 @@ Real screenshots captured by `nirvana-harness` at `412×915` (mobile viewport) o
 
 ## Codebase
 
-<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. priti12 is the largest crate with 24,147 lines. 78,581 lines of source in total (91,659 including tests)." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. priti12 is the largest crate with 26,302 lines. 84,264 lines of source in total (98,406 including tests)." width="100%"/></p>
 
-**78,581 lines of source code** (`68,972` Rust across 15 crates — including `23,528` lines in `priti12` — + `2,762` embedded JavaScript preludes for the DOM, networking, canvas and priti12's standard library + `6,847` Android Kotlin) plus **13,078 lines of automated tests** (**91,659 lines total**, excluding XML layouts and generated files).
+**84,264 lines of source code** (`73,771` Rust across 15 crates, including `25,670` lines in `priti12`; `3,468` lines of embedded JavaScript preludes for the DOM, networking, canvas and priti12's standard library; `7,025` lines of Android Kotlin) plus **14,142 lines of automated tests** (**98,406 lines in total**, excluding examples, XML layouts and generated files).
 
 ```
 crates/
@@ -270,7 +293,9 @@ cargo build --release -p nirvana_harness
 
 | Suite | Result |
 | :--- | :--- |
-| `cargo test --release --workspace` | **506 passed, 0 failed** (125 test suites, 2 ignored live-network tests) |
+| `cargo test --release --workspace` | **553 passed, 0 failed** (126 test suites, 2 ignored live-network tests) |
+| test262 language (priti12) | **18,763 / 23,832 (78.7 %)** |
+| test262 built-ins (priti12) | **13,276 / 23,897 (55.6 %)**, 0 crashes |
 | html5lib tokenizer | **7,028 / 7,028** (4 skipped: tests for invalid lone surrogates, which Rust strings cannot hold) |
 | html5lib tree construction | **1,673 / 1,673** |
 | Android unit tests (`:app:testDebugUnitTest`) | **Passing** (`BrowserModelsTest`, `BrowserThemeTest`, `SearchTextTest`) |
@@ -280,8 +305,8 @@ cargo build --release -p nirvana_harness
 
 ```mermaid
 flowchart LR
-    A["✅ Done<br/>Spec HTML parser, CSS cascade<br/>Own JS engine priti12 runs every page<br/>(Boa removed), DOM/Web APIs on priti12"]
-    B["🔨 Now<br/>Test262 conformance runs<br/>String ropes, faster BigInt<br/>Shadow DOM & real @container"]
+    A["✅ Done<br/>Spec HTML parser, CSS cascade<br/>Own JS engine priti12 runs every page<br/>Shadow DOM, slots, Lit sites render"]
+    B["🔨 Now<br/>unicode-range font subsets<br/>test262 failure groups<br/>String ropes, faster BigInt<br/>declarative shadow DOM"]
     C["⏭️ Next<br/>Own Grid layout<br/>(replace taffy)<br/>own image decoders"]
     D["🔭 Later<br/>Baseline JIT for priti12<br/>Own rasterizer<br/>Own text shaping"]
     A --> B --> C --> D
@@ -292,7 +317,10 @@ flowchart LR
 ```
 
 The long-term goal is to replace each library in the table above with engine code, one at
-a time, keeping the Chrome-match score as the guard against regressions.
+a time, keeping the Chrome-match score as the guard against regressions. A library is only
+replaced when our version is better for the engine. Text shaping (`rustybuzz`), TLS and the
+Unicode data tables stay as they are. The detailed, phase-by-phase plan is in
+[`docs/NEXT_STEPS.md`](docs/NEXT_STEPS.md).
 
 ## Contributing and security
 
