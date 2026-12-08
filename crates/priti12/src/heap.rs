@@ -361,9 +361,9 @@ pub(crate) enum ObjectKind {
     /// Built-in callback used by `Promise.prototype.finally`, `Promise.all`, etc.
     PromiseHelper(PromiseHelperKind),
     Generator(GeneratorData),
-    ArrayBuffer { data: Vec<u8>, detached: bool },
-    DataView { buffer: ObjRef, byte_offset: usize, byte_length: usize },
-    TypedArray { kind: TypedArrayKind, buffer: ObjRef, byte_offset: usize, length: usize },
+    ArrayBuffer { data: Vec<u8>, detached: bool, max_byte_length: Option<usize> },
+    DataView { buffer: ObjRef, byte_offset: usize, byte_length: Option<usize> },
+    TypedArray { kind: TypedArrayKind, buffer: ObjRef, byte_offset: usize, length: Option<usize> },
     Proxy(ProxyData),
     ProxyRevoker(Rc<Cell<bool>>),
     /// Host-owned object carrying an opaque host ID (e.g., Nirvana DOM NodeId).
@@ -398,8 +398,8 @@ pub(crate) enum PromiseHelperKind {
         promise: ObjRef,
         settled: Rc<Cell<bool>>,
     },
-    /// Maps a resolved value `v` to `{ value: v, done: false }`.
-    WrapIterResult,
+    /// Maps a resolved value `v` to `{ value: v, done }`.
+    WrapIterResult(bool),
 }
 
 #[derive(Clone, Debug)]
@@ -432,20 +432,6 @@ impl Object {
             symbols: None,
             kind,
             extensible: true,
-            is_proto: false,
-            private: None,
-        }
-    }
-
-    pub fn free_slot() -> Self {
-        Self {
-            proto: None,
-            shape: DICT_SHAPE,
-            slots: Vec::new(),
-            dict: None,
-            symbols: None,
-            kind: ObjectKind::Free,
-            extensible: false,
             is_proto: false,
             private: None,
         }
@@ -496,10 +482,22 @@ impl Object {
 
 /// The slots of a scope whose variables are captured by inner functions (or `with` object).
 #[derive(Clone, Debug)]
+pub(crate) struct EvalScopeMeta {
+    /// Binding `(name, BindKind tag)` parallel to `Context::slots`.
+    /// Tags: 0=Var, 1=Let, 2=Const, 3=Function, 4=Param, 5=Class, 6=Catch, 7=Callee, 8=Import
+    pub names: Vec<(Rc<str>, u8)>,
+    pub is_var_env: bool,
+    pub is_param_env: bool,
+    pub has_implicit_arguments: bool,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Context {
     pub slots: Vec<Val>,
     pub parent: Option<CtxRef>,
     pub with_obj: Option<ObjRef>,
+    pub dyn_obj: Option<ObjRef>,
+    pub meta: Option<Rc<EvalScopeMeta>>,
     pub free: bool,
 }
 
@@ -552,6 +550,7 @@ impl Heap {
             .is_some_and(|o| !matches!(o.kind, ObjectKind::Free))
     }
 
+    #[inline]
     pub(crate) fn alloc(&mut self, obj: Object) -> ObjRef {
         if let Some(p) = obj.proto {
             self.objects[p.0 as usize].is_proto = true;
@@ -559,7 +558,14 @@ impl Heap {
         self.live_objects += 1;
         self.allocs_since_gc += 1;
         if let Some(idx) = self.free_objects.pop() {
-            self.objects[idx as usize] = obj;
+            let slot = &mut self.objects[idx as usize];
+            if matches!(obj.kind, ObjectKind::Ordinary) && obj.slots.is_empty() && slot.slots.capacity() > 0 {
+                let reused = std::mem::take(&mut slot.slots);
+                *slot = obj;
+                slot.slots = reused;
+            } else {
+                *slot = obj;
+            }
             return ObjRef(idx);
         }
         self.objects.push(obj);
@@ -591,7 +597,7 @@ impl Heap {
         &self.shapes[id.0 as usize]
     }
 
-    fn transition_shape(&mut self, from: ShapeId, key: Rc<str>, attrs: PropAttrs) -> ShapeId {
+    pub(crate) fn transition_shape(&mut self, from: ShapeId, key: Rc<str>, attrs: PropAttrs) -> ShapeId {
         if from == DICT_SHAPE {
             return DICT_SHAPE;
         }
@@ -845,7 +851,14 @@ impl Heap {
 
     pub fn alloc_context(&mut self, slots: usize, parent: Option<CtxRef>) -> CtxRef {
         self.allocs_since_gc += 1;
-        let ctx = Context { slots: vec![Val::Empty; slots], parent, with_obj: None, free: false };
+        let ctx = Context {
+            slots: vec![Val::Empty; slots],
+            parent,
+            with_obj: None,
+            dyn_obj: None,
+            meta: None,
+            free: false,
+        };
         if let Some(idx) = self.free_contexts.pop() {
             self.contexts[idx as usize] = ctx;
             return CtxRef(idx);
@@ -856,7 +869,14 @@ impl Heap {
 
     pub fn alloc_with_context(&mut self, obj: ObjRef, parent: Option<CtxRef>) -> CtxRef {
         self.allocs_since_gc += 1;
-        let ctx = Context { slots: Vec::new(), parent, with_obj: Some(obj), free: false };
+        let ctx = Context {
+            slots: Vec::new(),
+            parent,
+            with_obj: Some(obj),
+            dyn_obj: None,
+            meta: None,
+            free: false,
+        };
         if let Some(idx) = self.free_contexts.pop() {
             self.contexts[idx as usize] = ctx;
             return CtxRef(idx);

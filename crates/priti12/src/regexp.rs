@@ -584,10 +584,11 @@ impl<'a> PatternParser<'a> {
             's' => Ok(ClassAtom::Space(false)),
             'S' => Ok(ClassAtom::Space(true)),
             'b' => Ok(ClassAtom::Single(0x08)),
-            'p' | 'P' => {
+            'p' | 'P' if self.flags.unicode || self.flags.unicode_sets => {
                 let name = self.parse_unicode_prop_name()?;
                 Ok(ClassAtom::UnicodeProp { name, negated: esc == 'P' })
             }
+            'p' | 'P' if self.flags.unicode || self.flags.unicode_sets => unreachable!(),
             _ => Ok(ClassAtom::Single(self.parse_char_escape(esc)?)),
         }
     }
@@ -603,7 +604,7 @@ impl<'a> PatternParser<'a> {
             'W' => Ok(Node::Class { negated: false, items: vec![ClassAtom::Word(true)] }),
             's' => Ok(Node::Class { negated: false, items: vec![ClassAtom::Space(false)] }),
             'S' => Ok(Node::Class { negated: false, items: vec![ClassAtom::Space(true)] }),
-            'p' | 'P' => {
+            'p' | 'P' if self.flags.unicode || self.flags.unicode_sets => {
                 let name = self.parse_unicode_prop_name()?;
                 Ok(Node::Class { negated: false, items: vec![ClassAtom::UnicodeProp { name, negated: esc == 'P' }] })
             }
@@ -642,6 +643,9 @@ impl<'a> PatternParser<'a> {
         let mut name = String::new();
         while let Some(ch) = self.next() {
             if ch == '}' {
+                if !is_valid_unicode_prop(&name, self.flags.unicode_sets) {
+                    return Err(format!("Invalid property name in regular expression: '{name}'"));
+                }
                 return Ok(name);
             }
             name.push(ch);
@@ -1427,20 +1431,137 @@ fn is_space(c: u32) -> bool {
     )
 }
 
+fn is_valid_unicode_prop(name: &str, unicode_sets: bool) -> bool {
+    if name.is_empty() || name.bytes().any(|b| !b.is_ascii_alphanumeric() && b != b'_' && b != b'=') {
+        return false;
+    }
+    if unicode_sets && matches!(
+        name,
+        "Basic_Emoji" | "Emoji_Keycap_Sequence" | "RGI_Emoji_Modifier_Sequence" | "RGI_Emoji_Flag_Sequence" | "RGI_Emoji_Tag_Sequence" | "RGI_Emoji_ZWJ_Sequence" | "RGI_Emoji"
+    ) {
+        return true;
+    }
+    if let Some((prop, val)) = name.split_once('=') {
+        if val.is_empty() || val.contains('=') {
+            return false;
+        }
+        return match prop {
+            "General_Category" | "gc" => matches!(
+                val,
+                "C" | "Other" | "Cc" | "Control" | "Cf" | "Format" | "Cn" | "Unassigned" | "Co" | "Private_Use" | "Cs" | "Surrogate"
+                    | "L" | "Letter" | "LC" | "Cased_Letter" | "Ll" | "Lowercase_Letter" | "Lm" | "Modifier_Letter"
+                    | "Lo" | "Other_Letter" | "Lt" | "Titlecase_Letter" | "Lu" | "Uppercase_Letter"
+                    | "M" | "Mark" | "Mc" | "Spacing_Mark" | "Me" | "Enclosing_Mark" | "Mn" | "Nonspacing_Mark"
+                    | "N" | "Number" | "Nd" | "Decimal_Number" | "Nl" | "Letter_Number" | "No" | "Other_Number"
+                    | "P" | "Punctuation" | "Pc" | "Connector_Punctuation" | "Pd" | "Dash_Punctuation"
+                    | "Pe" | "Close_Punctuation" | "Pf" | "Final_Punctuation" | "Pi" | "Initial_Punctuation"
+                    | "Po" | "Other_Punctuation" | "Ps" | "Open_Punctuation"
+                    | "S" | "Symbol" | "Sc" | "Currency_Symbol" | "Sk" | "Modifier_Symbol" | "Sm" | "Math_Symbol" | "So" | "Other_Symbol"
+                    | "Z" | "Separator" | "Zl" | "Line_Separator" | "Zp" | "Paragraph_Separator" | "Zs" | "Space_Separator"
+            ),
+            "Script" | "sc" | "Script_Extensions" | "scx" => is_valid_unicode_script(val),
+            _ => false,
+        };
+    }
+    matches!(
+        name,
+        "ASCII" | "ASCII_Hex_Digit" | "AHex" | "Alphabetic" | "Alpha" | "Any" | "Assigned"
+            | "Bidi_Control" | "Bidi_C" | "Bidi_Mirrored" | "Bidi_M" | "Case_Ignorable" | "CI"
+            | "Cased" | "Changes_When_Casefolded" | "CWCF" | "Changes_When_Casemapped" | "CWCM"
+            | "Changes_When_Lowercased" | "CWL" | "Changes_When_NFKC_Casefolded" | "CWKCF"
+            | "Changes_When_Titlecased" | "CWT" | "Changes_When_Uppercased" | "CWU"
+            | "Dash" | "Default_Ignorable_Code_Point" | "DI" | "Deprecated" | "Dep"
+            | "Diacritic" | "Dia" | "Emoji" | "Emoji_Component" | "EComp"
+            | "Emoji_Modifier" | "EMod" | "Emoji_Modifier_Base" | "EBase" | "Emoji_Presentation" | "EPres"
+            | "Extended_Pictographic" | "ExtPict" | "Extender" | "Ext"
+            | "Grapheme_Base" | "Gr_Base" | "Grapheme_Extend" | "Gr_Ext"
+            | "Hex_Digit" | "Hex" | "IDS_Binary_Operator" | "IDSB" | "IDS_Trinary_Operator" | "IDST"
+            | "ID_Continue" | "IDC" | "ID_Start" | "IDS" | "Ideographic" | "Ideo"
+            | "Join_Control" | "Join_C" | "Logical_Order_Exception" | "LOE"
+            | "Lowercase" | "Lower" | "Math" | "Noncharacter_Code_Point" | "NChar"
+            | "Pattern_Syntax" | "Pat_Syn" | "Pattern_White_Space" | "Pat_WS"
+            | "Quotation_Mark" | "QMark" | "Radical" | "Regional_Indicator" | "RI"
+            | "Sentence_Terminal" | "STerm" | "Soft_Dotted" | "SD"
+            | "Terminal_Punctuation" | "Term" | "Unified_Ideograph" | "UIdeo"
+            | "Uppercase" | "Upper" | "Variation_Selector" | "VS"
+            | "White_Space" | "space" | "WSpace" | "XID_Continue" | "XIDC" | "XID_Start" | "XIDS"
+            | "C" | "Other" | "Cc" | "Control" | "Cf" | "Format" | "Cn" | "Unassigned" | "Co" | "Private_Use" | "Cs" | "Surrogate"
+            | "L" | "Letter" | "LC" | "Cased_Letter" | "Ll" | "Lowercase_Letter" | "Lm" | "Modifier_Letter"
+            | "Lo" | "Other_Letter" | "Lt" | "Titlecase_Letter" | "Lu" | "Uppercase_Letter"
+            | "M" | "Mark" | "Mc" | "Spacing_Mark" | "Me" | "Enclosing_Mark" | "Mn" | "Nonspacing_Mark"
+            | "N" | "Number" | "Nd" | "Decimal_Number" | "Nl" | "Letter_Number" | "No" | "Other_Number"
+            | "P" | "Punctuation" | "Pc" | "Connector_Punctuation" | "Pd" | "Dash_Punctuation"
+            | "Pe" | "Close_Punctuation" | "Pf" | "Final_Punctuation" | "Pi" | "Initial_Punctuation"
+            | "Po" | "Other_Punctuation" | "Ps" | "Open_Punctuation"
+            | "S" | "Symbol" | "Sc" | "Currency_Symbol" | "Sk" | "Modifier_Symbol" | "Sm" | "Math_Symbol" | "So" | "Other_Symbol"
+            | "Z" | "Separator" | "Zl" | "Line_Separator" | "Zp" | "Paragraph_Separator" | "Zs" | "Space_Separator"
+    )
+}
+
+fn is_valid_unicode_script(s: &str) -> bool {
+    matches!(
+        s,
+        "Adlam" | "Adlm" | "Ahom" | "Anatolian_Hieroglyphs" | "Hluw" | "Arabic" | "Arab" | "Armenian" | "Armn"
+            | "Avestan" | "Avst" | "Balinese" | "Bali" | "Bamum" | "Bamu" | "Bassa_Vah" | "Bass" | "Batak" | "Batk"
+            | "Bengali" | "Beng" | "Bhaiksuki" | "Bhks" | "Bopomofo" | "Bopo" | "Brahmi" | "Brah" | "Braille" | "Brai"
+            | "Buginese" | "Bugi" | "Buhid" | "Buhd" | "Canadian_Aboriginal" | "Cans" | "Carian" | "Cari"
+            | "Caucasian_Albanian" | "Aghb" | "Chakma" | "Cakm" | "Cham" | "Cherokee" | "Cher" | "Chorasmian" | "Chrs"
+            | "Common" | "Zyyy" | "Coptic" | "Copt" | "Qaac" | "Cuneiform" | "Xsux" | "Cypriot" | "Cprt"
+            | "Cypro_Minoan" | "Cpmn" | "Cyrillic" | "Cyrl" | "Deseret" | "Dsrt" | "Devanagari" | "Deva"
+            | "Dives_Akuru" | "Diak" | "Dogra" | "Dogr" | "Duployan" | "Dupl" | "Egyptian_Hieroglyphs" | "Egyp"
+            | "Elbasan" | "Elba" | "Elymaic" | "Elym" | "Ethiopic" | "Ethi" | "Georgian" | "Geor" | "Glagolitic" | "Glag"
+            | "Gothic" | "Goth" | "Grantha" | "Gran" | "Greek" | "Grek" | "Gujarati" | "Gujr" | "Gunjala_Gondi" | "Gong"
+            | "Gurmukhi" | "Guru" | "Han" | "Hani" | "Hangul" | "Hang" | "Hanifi_Rohingya" | "Rohg"
+            | "Hanunoo" | "Hano" | "Hatran" | "Hatr" | "Hebrew" | "Hebr" | "Hiragana" | "Hira"
+            | "Imperial_Aramaic" | "Armi" | "Inherited" | "Zinh" | "Qaai" | "Inscriptional_Pahlavi" | "Phli"
+            | "Inscriptional_Parthian" | "Prti" | "Javanese" | "Java" | "Kaithi" | "Kthi" | "Kannada" | "Knda"
+            | "Katakana" | "Kana" | "Kawi" | "Kayah_Li" | "Kali" | "Kharoshthi" | "Khar" | "Khitan_Small_Script" | "Kits"
+            | "Khmer" | "Khmr" | "Khojki" | "Khoj" | "Khudawadi" | "Sind" | "Lao" | "Laoo" | "Latin" | "Latn"
+            | "Lepcha" | "Lepc" | "Limbu" | "Limb" | "Linear_A" | "Lina" | "Linear_B" | "Linb" | "Lisu"
+            | "Lycian" | "Lyci" | "Lydian" | "Lydi" | "Mahajani" | "Mahj" | "Makasar" | "Maka" | "Malayalam" | "Mlym"
+            | "Mandaic" | "Mand" | "Manichaean" | "Mani" | "Marchen" | "Marc" | "Masaram_Gondi" | "Gonm"
+            | "Medefaidrin" | "Medf" | "Meetei_Mayek" | "Mtei" | "Mende_Kikakui" | "Mend" | "Meroitic_Cursive" | "Merc"
+            | "Meroitic_Hieroglyphs" | "Mero" | "Miao" | "Plrd" | "Modi" | "Mongolian" | "Mong" | "Mro" | "Mroo"
+            | "Multani" | "Mult" | "Myanmar" | "Mymr" | "Nabataean" | "Nbat" | "Nag_Mundari" | "Nagm"
+            | "Nandinagari" | "Nand" | "New_Tai_Lue" | "Talu" | "Newa" | "Nko" | "Nkoo" | "Nushu" | "Nshu"
+            | "Nyiakeng_Puachue_Hmong" | "Hmnp" | "Ogham" | "Ogam" | "Ol_Chiki" | "Olck" | "Old_Hungarian" | "Hung"
+            | "Old_Italic" | "Ital" | "Old_North_Arabian" | "Narb" | "Old_Permic" | "Perm" | "Old_Persian" | "Xpeo"
+            | "Old_Sogdian" | "Sogo" | "Old_South_Arabian" | "Sarb" | "Old_Turkic" | "Orkh" | "Old_Uyghur" | "Ougr"
+            | "Oriya" | "Orya" | "Osage" | "Osge" | "Osmanya" | "Osma" | "Pahawh_Hmong" | "Hmng"
+            | "Palmyrene" | "Palm" | "Pau_Cin_Hau" | "Pauc" | "Phags_Pa" | "Phag" | "Phoenician" | "Phnx"
+            | "Psalter_Pahlavi" | "Phlp" | "Rejang" | "Rjng" | "Runic" | "Runr" | "Samaritan" | "Samr"
+            | "Saurashtra" | "Saur" | "Sharada" | "Shrd" | "Shavian" | "Shaw" | "Siddham" | "Sidd"
+            | "SignWriting" | "Sgnw" | "Sinhala" | "Sinh" | "Sogdian" | "Sogd" | "Sora_Sompeng" | "Sora"
+            | "Soyombo" | "Soyo" | "Sundanese" | "Sund" | "Syloti_Nagri" | "Sylo" | "Syriac" | "Syrc"
+            | "Tagalog" | "Tglg" | "Tagbanwa" | "Tagb" | "Tai_Le" | "Tale" | "Tai_Tham" | "Lana" | "Tai_Viet" | "Tavt"
+            | "Takri" | "Takr" | "Tamil" | "Taml" | "Tangsa" | "Tnsa" | "Tangut" | "Tang" | "Telugu" | "Telu"
+            | "Thaana" | "Thaa" | "Thai" | "Tibetan" | "Tibt" | "Tifinagh" | "Tfng" | "Tirhuta" | "Tirh"
+            | "Toto" | "Ugaritic" | "Ugar" | "Vai" | "Vaii" | "Vithkuqi" | "Vith" | "Wancho" | "Wcho"
+            | "Warang_Citi" | "Wara" | "Yezidi" | "Yezi" | "Yi" | "Yiii" | "Zanabazar_Square" | "Zanb"
+    )
+}
+
 fn match_unicode_prop(name: &str, ch: u32) -> bool {
-    let Some(c) = char::from_u32(ch) else { return false };
+    let Some(c) = char::from_u32(ch) else {
+        return name == "C" || name == "Other" || name == "Cs" || name == "Surrogate" || name == "General_Category=Cs" || name == "gc=Cs" || name == "General_Category=Surrogate";
+    };
     let key = name.split('=').next_back().unwrap_or(name);
     match key {
-        "L" | "Letter" | "Alphabetic" => c.is_alphabetic(),
-        "Lu" | "Uppercase_Letter" | "Uppercase" => c.is_uppercase(),
-        "Ll" | "Lowercase_Letter" | "Lowercase" => c.is_lowercase(),
+        "Any" => true,
+        "Assigned" => c != '\u{FFFE}' && c != '\u{FFFF}',
+        "L" | "Letter" | "Alphabetic" | "Alpha" | "LC" | "Cased_Letter" => c.is_alphabetic(),
+        "Lu" | "Uppercase_Letter" | "Uppercase" | "Upper" => c.is_uppercase(),
+        "Ll" | "Lowercase_Letter" | "Lowercase" | "Lower" => c.is_lowercase(),
+        "Lt" | "Titlecase_Letter" => c.is_uppercase(),
+        "Lm" | "Modifier_Letter" | "Lo" | "Other_Letter" => c.is_alphabetic() && !c.is_uppercase() && !c.is_lowercase(),
         "N" | "Nd" | "Number" | "Decimal_Number" => c.is_numeric(),
-        "White_Space" | "WSpace" => c.is_whitespace(),
+        "White_Space" | "WSpace" | "space" | "Z" | "Separator" => c.is_whitespace() || is_space(ch),
         "ASCII" => c.is_ascii(),
-        "ASCII_Hex_Digit" | "Hex_Digit" => c.is_ascii_hexdigit(),
-        "ID_Start" => c.is_alphabetic() || c == '_' || c == '$',
-        "ID_Continue" => c.is_alphanumeric() || c == '_' || c == '$',
+        "ASCII_Hex_Digit" | "AHex" | "Hex_Digit" | "Hex" => c.is_ascii_hexdigit(),
+        "ID_Start" | "IDS" | "XID_Start" | "XIDS" => c.is_alphabetic(),
+        "ID_Continue" | "IDC" | "XID_Continue" | "XIDC" => c.is_alphanumeric() || c == '_',
         "P" | "Punctuation" => c.is_ascii_punctuation(),
+        "Cc" | "Control" => c.is_control(),
         _ => false,
     }
 }

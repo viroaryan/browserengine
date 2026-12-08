@@ -82,6 +82,11 @@ fn install_symbol(vm: &mut Vm, realm: crate::vm::Realm) {
     vm.heap.insert_prop(c, Rc::from("toStringTag"), frozen(Val::Symbol(realm.sym_to_string_tag)));
     vm.heap.insert_prop(c, Rc::from("species"), frozen(Val::Symbol(realm.sym_species)));
     vm.heap.insert_prop(c, Rc::from("unscopables"), frozen(Val::Symbol(realm.sym_unscopables)));
+    vm.heap.insert_prop(c, Rc::from("match"), frozen(Val::Symbol(realm.sym_match)));
+    vm.heap.insert_prop(c, Rc::from("matchAll"), frozen(Val::Symbol(realm.sym_match_all)));
+    vm.heap.insert_prop(c, Rc::from("replace"), frozen(Val::Symbol(realm.sym_replace)));
+    vm.heap.insert_prop(c, Rc::from("search"), frozen(Val::Symbol(realm.sym_search)));
+    vm.heap.insert_prop(c, Rc::from("split"), frozen(Val::Symbol(realm.sym_split)));
     method(vm, p, "toString", 0, symbol_to_string);
     method(vm, p, "valueOf", 0, symbol_value_of);
     getter(vm, p, "description", symbol_description);

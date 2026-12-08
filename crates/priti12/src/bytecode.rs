@@ -40,6 +40,8 @@ pub enum Op {
     AddLocalConst { slot: u16, k: u16 },
     /// Discarded `local[dst] += local[src]`.
     AddLocalLocal { dst: u16, src: u16 },
+    /// Pops `rhs` and computes `local[slot] += rhs` (discarded).
+    AddToLocalPop(u16),
     /// Push `local[slot].prop(name)`.
     LoadLocalGetProp { slot: u16, name: u32 },
     /// Load, throwing ReferenceError (name = const index) in the temporal dead zone.
@@ -219,10 +221,16 @@ pub enum Op {
     IterNext(u32),
     /// iter -> iter (value | undefined)
     IterStep,
+    /// iter -> iter (value | undefined); stores `true` into `locals[slot]` when exhausted.
+    IterStepTracked(u32),
     /// iter -> iter array-of-the-rest
     IterRest,
+    /// If `!locals[slot]`, calls `iter.return()` on top-of-stack iterator (leaves stack unchanged).
+    IterCloseIfNotDone(u32),
 
     // Generators and async/await
+    /// Suspends a newly entered generator/async-generator frame right after parameter init.
+    GenInit,
     /// Pops value to yield, suspends the current generator frame.
     Yield,
     /// Pops value to await, suspends the current async frame onto its promise.
@@ -231,6 +239,26 @@ pub enum Op {
     GetAsyncIterator,
     /// Pops async iterator -> pushes Promise<{ value, done }>.
     AsyncIterNext,
+
+    // Direct eval support
+    /// Attaches `code.ctx_metas[idx]` onto the active `frame.ctx`.
+    SetCtxMeta(u32),
+    /// Pops `argc` args, `this`, `callee`; performs direct `eval` if `callee === %eval%`.
+    DirectEval(u32),
+    /// Pops spread array, `this`, `callee`; performs direct `eval` if `callee === %eval%`.
+    DirectEvalSpread,
+    /// Declares configurable `var` `consts[n]` on target var context `depth` (`u16::MAX` = global).
+    DeclareEvalVar(u32, u16),
+    /// Loads dynamic binding `consts[n]` walking `with_obj`/`dyn_obj` before global.
+    LoadEvalDyn(u32),
+    /// Stores dynamic binding `consts[n]` walking `with_obj`/`dyn_obj` before global.
+    StoreEvalDyn(u32),
+    /// Computes `typeof` for dynamic binding `consts[n]`.
+    TypeofEvalDyn(u32),
+    /// Deletes dynamic binding `consts[n]`.
+    DeleteEvalDyn(u32),
+    /// Pushes `[fn, this]` for dynamic call identifier `consts[n]`.
+    CalleeEvalDyn(u32),
 
     // ES Modules
     /// Loads and evaluates static module specifier `consts[n]` -> pushes namespace object.
@@ -361,6 +389,8 @@ pub struct FunctionCode {
     /// Source text of each call's callee (`obj.method`), by instruction offset, for
     /// "x is not a function" messages. Sorted by offset.
     pub call_names: Rc<[(u32, Rc<str>)]>,
+    /// Optional eval scope metadata referenced by `Op::SetCtxMeta`. Empty for non-eval functions.
+    pub(crate) ctx_metas: Vec<Rc<crate::heap::EvalScopeMeta>>,
 }
 
 impl FunctionCode {
@@ -388,6 +418,7 @@ impl FunctionCode {
             prop_ic_map: Rc::clone(&self.prop_ic_map),
             prop_ic: vec![PropIc::default(); self.prop_ic.len()],
             call_names: self.call_names.clone(),
+            ctx_metas: self.ctx_metas.clone(),
         })
     }
 

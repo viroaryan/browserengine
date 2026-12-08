@@ -1,5 +1,43 @@
 //! Number <-> string conversions exactly as ECMAScript specifies them.
 
+/// Format an exact safe integer into `out` without allocation.
+#[inline]
+fn write_safe_int(x: f64, out: &mut String) -> bool {
+    if !x.is_finite() || x.fract() != 0.0 || x.abs() > 9_007_199_254_740_991.0 {
+        return false;
+    }
+    if x == 0.0 {
+        out.push('0');
+        return true;
+    }
+    let mut n = x as i64;
+    if n < 0 {
+        out.push('-');
+        n = -n;
+    }
+    let mut v = n as u64;
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    while v > 0 {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    // SAFETY/INVARIANT: `buf[i..]` only contains ASCII digits `b'0'..=b'9'`.
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        out.push_str(s);
+    }
+    true
+}
+
+/// Appends `Number::toString(x)` (radix 10) directly to `out`.
+#[inline]
+pub fn write_number_to_string(x: f64, out: &mut String) {
+    if !write_safe_int(x, out) {
+        out.push_str(&number_to_string(x));
+    }
+}
+
 /// `Number::toString(x)` (radix 10): the shortest digits that round-trip, laid out
 /// with the spec's rules for when to use exponent notation.
 pub fn number_to_string(x: f64) -> String {
@@ -11,6 +49,10 @@ pub fn number_to_string(x: f64) -> String {
     }
     if x.is_infinite() {
         return if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+    }
+    let mut int_out = String::new();
+    if write_safe_int(x, &mut int_out) {
+        return int_out;
     }
     if x < 0.0 {
         return format!("-{}", number_to_string(-x));

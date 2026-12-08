@@ -79,8 +79,9 @@ fn rel_index(idx: f64, len: usize) -> usize {
 // ---------------------------------------------------------------------------
 // Element read / write primitives (used by both TypedArray methods and VM indexing)
 
+#[inline]
 pub(crate) fn read_typed_element(vm: &Vm, kind: TypedArrayKind, buffer: ObjRef, byte_offset: usize, index: usize) -> Val {
-    let ObjectKind::ArrayBuffer { data, detached } = &vm.heap.get(buffer).kind else {
+    let ObjectKind::ArrayBuffer { data, detached, .. } = &vm.heap.get(buffer).kind else {
         return Val::Undefined;
     };
     if *detached {
@@ -133,6 +134,7 @@ fn clamp_u8(n: f64) -> u8 {
     }
 }
 
+#[inline]
 pub(crate) fn write_typed_element(
     vm: &mut Vm,
     kind: TypedArrayKind,
@@ -144,27 +146,36 @@ pub(crate) fn write_typed_element(
     // Coerce BEFORE borrowing buffer mutably (coercion can run JS code / valueOf).
     let mut encoded = [0u8; 8];
     let bpe = kind.bytes_per_element();
-    match kind {
-        TypedArrayKind::BigInt64 => {
+    match (kind, val) {
+        (TypedArrayKind::Int8, Val::Number(n)) => encoded[0] = (to_int32(*n) as i8) as u8,
+        (TypedArrayKind::Uint8, Val::Number(n)) => encoded[0] = to_uint32(*n) as u8,
+        (TypedArrayKind::Uint8Clamped, Val::Number(n)) => encoded[0] = clamp_u8(*n),
+        (TypedArrayKind::Int16, Val::Number(n)) => encoded[..2].copy_from_slice(&(to_int32(*n) as i16).to_ne_bytes()),
+        (TypedArrayKind::Uint16, Val::Number(n)) => encoded[..2].copy_from_slice(&(to_uint32(*n) as u16).to_ne_bytes()),
+        (TypedArrayKind::Int32, Val::Number(n)) => encoded[..4].copy_from_slice(&to_int32(*n).to_ne_bytes()),
+        (TypedArrayKind::Uint32, Val::Number(n)) => encoded[..4].copy_from_slice(&to_uint32(*n).to_ne_bytes()),
+        (TypedArrayKind::Float32, Val::Number(n)) => encoded[..4].copy_from_slice(&(*n as f32).to_ne_bytes()),
+        (TypedArrayKind::Float64, Val::Number(n)) => encoded[..8].copy_from_slice(&n.to_ne_bytes()),
+        (TypedArrayKind::BigInt64, _) => {
             let bi = vm.to_bigint_v(val)?;
             encoded[..8].copy_from_slice(&bi.to_i64_wrapping().to_ne_bytes());
         }
-        TypedArrayKind::BigUint64 => {
+        (TypedArrayKind::BigUint64, _) => {
             let bi = vm.to_bigint_v(val)?;
             encoded[..8].copy_from_slice(&bi.to_u64_wrapping().to_ne_bytes());
         }
-        TypedArrayKind::Int8 => encoded[0] = (to_int32(vm.to_number_v(val)?) as i8) as u8,
-        TypedArrayKind::Uint8 => encoded[0] = to_uint32(vm.to_number_v(val)?) as u8,
-        TypedArrayKind::Uint8Clamped => encoded[0] = clamp_u8(vm.to_number_v(val)?),
-        TypedArrayKind::Int16 => encoded[..2].copy_from_slice(&(to_int32(vm.to_number_v(val)?) as i16).to_ne_bytes()),
-        TypedArrayKind::Uint16 => encoded[..2].copy_from_slice(&(to_uint32(vm.to_number_v(val)?) as u16).to_ne_bytes()),
-        TypedArrayKind::Int32 => encoded[..4].copy_from_slice(&to_int32(vm.to_number_v(val)?).to_ne_bytes()),
-        TypedArrayKind::Uint32 => encoded[..4].copy_from_slice(&to_uint32(vm.to_number_v(val)?).to_ne_bytes()),
-        TypedArrayKind::Float32 => encoded[..4].copy_from_slice(&(vm.to_number_v(val)? as f32).to_ne_bytes()),
-        TypedArrayKind::Float64 => encoded[..8].copy_from_slice(&vm.to_number_v(val)?.to_ne_bytes()),
+        (TypedArrayKind::Int8, _) => encoded[0] = (to_int32(vm.to_number_v(val)?) as i8) as u8,
+        (TypedArrayKind::Uint8, _) => encoded[0] = to_uint32(vm.to_number_v(val)?) as u8,
+        (TypedArrayKind::Uint8Clamped, _) => encoded[0] = clamp_u8(vm.to_number_v(val)?),
+        (TypedArrayKind::Int16, _) => encoded[..2].copy_from_slice(&(to_int32(vm.to_number_v(val)?) as i16).to_ne_bytes()),
+        (TypedArrayKind::Uint16, _) => encoded[..2].copy_from_slice(&(to_uint32(vm.to_number_v(val)?) as u16).to_ne_bytes()),
+        (TypedArrayKind::Int32, _) => encoded[..4].copy_from_slice(&to_int32(vm.to_number_v(val)?).to_ne_bytes()),
+        (TypedArrayKind::Uint32, _) => encoded[..4].copy_from_slice(&to_uint32(vm.to_number_v(val)?).to_ne_bytes()),
+        (TypedArrayKind::Float32, _) => encoded[..4].copy_from_slice(&(vm.to_number_v(val)? as f32).to_ne_bytes()),
+        (TypedArrayKind::Float64, _) => encoded[..8].copy_from_slice(&vm.to_number_v(val)?.to_ne_bytes()),
     }
     let start = byte_offset + index * bpe;
-    if let ObjectKind::ArrayBuffer { data, detached } = &mut vm.heap.get_mut(buffer).kind
+    if let ObjectKind::ArrayBuffer { data, detached, .. } = &mut vm.heap.get_mut(buffer).kind
         && !*detached
         && start + bpe <= data.len()
     {
@@ -193,8 +204,12 @@ fn install_array_buffer(vm: &mut Vm) {
     method(vm, c, "isView", 1, ab_is_view);
     getter(vm, p, "byteLength", ab_byte_length);
     getter(vm, p, "detached", ab_detached);
+    getter(vm, p, "resizable", ab_resizable);
+    getter(vm, p, "maxByteLength", ab_max_byte_length);
+    method(vm, p, "resize", 1, ab_resize);
     method(vm, p, "slice", 2, ab_slice);
     method(vm, p, "transfer", 0, ab_transfer);
+    method(vm, p, "transferToFixedLength", 0, ab_transfer_to_fixed_length);
     let tag_sym = vm.realm.sym_to_string_tag;
     vm.heap.get_mut(p).insert_sym(
         tag_sym,
@@ -207,8 +222,26 @@ fn ab_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
         return Err(vm.type_error_v("Constructor ArrayBuffer requires 'new'"));
     }
     let len = to_index(vm, &arg(args, 0))?;
+    let opts = arg(args, 1);
+    let max_byte_length = if matches!(opts, Val::Object(_)) {
+        let max_v = vm.get_v(&opts, "maxByteLength")?;
+        if !max_v.is_undefined() {
+            let max_len = to_index(vm, &max_v)?;
+            if len > max_len || max_len > MAX_BUFFER_BYTES {
+                return Err(vm.range_error_v("Invalid array buffer maxByteLength"));
+            }
+            Some(max_len)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let proto = proto_from(vm, nt, vm.realm.array_buffer_proto)?;
-    let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::ArrayBuffer { data: vec![0u8; len], detached: false }));
+    let o = vm.heap.alloc(Object::new(
+        Some(proto),
+        ObjectKind::ArrayBuffer { data: vec![0u8; len], detached: false, max_byte_length },
+    ));
     Ok(Val::Object(o))
 }
 
@@ -231,7 +264,7 @@ fn this_ab(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
 
 fn ab_byte_length(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_ab(vm, &this)?;
-    let ObjectKind::ArrayBuffer { data, detached } = &vm.heap.get(o).kind else { unreachable!() };
+    let ObjectKind::ArrayBuffer { data, detached, .. } = &vm.heap.get(o).kind else { unreachable!() };
     Ok(Val::Number(if *detached { 0.0 } else { data.len() as f64 }))
 }
 
@@ -241,10 +274,46 @@ fn ab_detached(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R 
     Ok(Val::Bool(*detached))
 }
 
+fn ab_resizable(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = this_ab(vm, &this)?;
+    let ObjectKind::ArrayBuffer { max_byte_length, .. } = &vm.heap.get(o).kind else { unreachable!() };
+    Ok(Val::Bool(max_byte_length.is_some()))
+}
+
+fn ab_max_byte_length(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = this_ab(vm, &this)?;
+    let ObjectKind::ArrayBuffer { data, detached, max_byte_length } = &vm.heap.get(o).kind else { unreachable!() };
+    if *detached {
+        return Ok(Val::Number(0.0));
+    }
+    Ok(Val::Number(max_byte_length.unwrap_or(data.len()) as f64))
+}
+
+fn ab_resize(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = this_ab(vm, &this)?;
+    let max_len = match &vm.heap.get(o).kind {
+        ObjectKind::ArrayBuffer { max_byte_length: Some(m), .. } => *m,
+        ObjectKind::ArrayBuffer { max_byte_length: None, .. } => {
+            return Err(vm.type_error_v("Method ArrayBuffer.prototype.resize called on incompatible receiver"));
+        }
+        _ => unreachable!(),
+    };
+    let new_len = to_index(vm, &arg(args, 0))?;
+    let ObjectKind::ArrayBuffer { data, detached, .. } = &mut vm.heap.get_mut(o).kind else { unreachable!() };
+    if *detached {
+        return Err(vm.type_error_v("Cannot resize a detached ArrayBuffer"));
+    }
+    if new_len > max_len {
+        return Err(vm.range_error_v("Invalid length parameter for ArrayBuffer.prototype.resize"));
+    }
+    data.resize(new_len, 0);
+    Ok(Val::Undefined)
+}
+
 fn ab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_ab(vm, &this)?;
     let (len, detached) = match &vm.heap.get(o).kind {
-        ObjectKind::ArrayBuffer { data, detached } => (data.len(), *detached),
+        ObjectKind::ArrayBuffer { data, detached, .. } => (data.len(), *detached),
         _ => unreachable!(),
     };
     if detached {
@@ -254,7 +323,7 @@ fn ab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let end = if arg(args, 1).is_undefined() { len } else { rel_index(vm.to_number_v(&arg(args, 1))?, len) };
     let new_slice = if end > start {
         match &vm.heap.get(o).kind {
-            ObjectKind::ArrayBuffer { data, detached } if !*detached => data[start..end].to_vec(),
+            ObjectKind::ArrayBuffer { data, detached, .. } if !*detached => data[start..end.min(data.len())].to_vec(),
             _ => return Err(vm.type_error_v("ArrayBuffer was detached during slice")),
         }
     } else {
@@ -262,24 +331,34 @@ fn ab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     };
     let out = vm.heap.alloc(Object::new(
         Some(vm.realm.array_buffer_proto),
-        ObjectKind::ArrayBuffer { data: new_slice, detached: false },
+        ObjectKind::ArrayBuffer { data: new_slice, detached: false, max_byte_length: None },
     ));
     Ok(Val::Object(out))
 }
 
-fn ab_transfer(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+fn ab_transfer_impl(vm: &mut Vm, this: Val, args: &[Val], to_fixed: bool) -> R {
     let o = this_ab(vm, &this)?;
-    let (cur_len, detached) = match &vm.heap.get(o).kind {
-        ObjectKind::ArrayBuffer { data, detached } => (data.len(), *detached),
+    let (cur_len, detached, cur_max) = match &vm.heap.get(o).kind {
+        ObjectKind::ArrayBuffer { data, detached, max_byte_length } => (data.len(), *detached, *max_byte_length),
         _ => unreachable!(),
     };
-    if detached {
+    let new_len = if arg(args, 0).is_undefined() { cur_len } else { to_index(vm, &arg(args, 0))? };
+    if detached || matches!(vm.heap.get(o).kind, ObjectKind::ArrayBuffer { detached: true, .. }) {
         return Err(vm.type_error_v("Cannot transfer a detached ArrayBuffer"));
     }
-    let new_len = if arg(args, 0).is_undefined() { cur_len } else { to_index(vm, &arg(args, 0))? };
+    let new_max = if to_fixed { None } else { cur_max };
+    if let Some(max_len) = new_max
+        && new_len > max_len
+    {
+        return Err(vm.range_error_v("New length exceeds ArrayBuffer maxByteLength"));
+    }
+    if new_len > MAX_BUFFER_BYTES {
+        return Err(vm.range_error_v("Invalid ArrayBuffer transfer length"));
+    }
     let mut moved = match &mut vm.heap.get_mut(o).kind {
-        ObjectKind::ArrayBuffer { data, detached } => {
+        ObjectKind::ArrayBuffer { data, detached, max_byte_length } => {
             *detached = true;
+            *max_byte_length = None;
             std::mem::take(data)
         }
         _ => unreachable!(),
@@ -287,9 +366,17 @@ fn ab_transfer(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     moved.resize(new_len, 0);
     let out = vm.heap.alloc(Object::new(
         Some(vm.realm.array_buffer_proto),
-        ObjectKind::ArrayBuffer { data: moved, detached: false },
+        ObjectKind::ArrayBuffer { data: moved, detached: false, max_byte_length: new_max },
     ));
     Ok(Val::Object(out))
+}
+
+fn ab_transfer(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    ab_transfer_impl(vm, this, args, false)
+}
+
+fn ab_transfer_to_fixed_length(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    ab_transfer_impl(vm, this, args, true)
 }
 
 // ---------------------------------------------------------------------------
@@ -343,8 +430,8 @@ fn dv_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let Val::Object(buf) = arg(args, 0) else {
         return Err(vm.type_error_v("First argument to DataView constructor must be an ArrayBuffer"));
     };
-    let (buf_len, detached) = match &vm.heap.get(buf).kind {
-        ObjectKind::ArrayBuffer { data, detached } => (data.len(), *detached),
+    let (buf_len, detached, resizable) = match &vm.heap.get(buf).kind {
+        ObjectKind::ArrayBuffer { data, detached, max_byte_length } => (data.len(), *detached, max_byte_length.is_some()),
         _ => return Err(vm.type_error_v("First argument to DataView constructor must be an ArrayBuffer")),
     };
     if detached {
@@ -355,20 +442,20 @@ fn dv_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
         return Err(vm.range_error_v("Start offset is outside the bounds of the buffer"));
     }
     let byte_length = if arg(args, 2).is_undefined() {
-        buf_len - byte_offset
+        if resizable { None } else { Some(buf_len - byte_offset) }
     } else {
         let len = to_index(vm, &arg(args, 2))?;
         if byte_offset.checked_add(len).is_none_or(|end| end > buf_len) {
             return Err(vm.range_error_v("Invalid DataView length"));
         }
-        len
+        Some(len)
     };
     let proto = proto_from(vm, nt, vm.realm.data_view_proto)?;
     let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::DataView { buffer: buf, byte_offset, byte_length }));
     Ok(Val::Object(o))
 }
 
-fn this_dv(vm: &mut Vm, this: &Val) -> Result<(ObjRef, usize, usize), Val> {
+fn this_dv(vm: &mut Vm, this: &Val) -> Result<(ObjRef, usize, Option<usize>), Val> {
     if let Val::Object(o) = this
         && let ObjectKind::DataView { buffer, byte_offset, byte_length } = vm.heap.get(*o).kind
     {
@@ -381,28 +468,27 @@ fn dv_buffer(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(Val::Object(this_dv(vm, &this)?.0))
 }
 fn dv_byte_length(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (buf, _, len) = this_dv(vm, &this)?;
-    if matches!(vm.heap.get(buf).kind, ObjectKind::ArrayBuffer { detached: true, .. }) {
-        return Err(vm.type_error_v("DataView buffer is detached"));
-    }
+    let (buf, off, raw_len) = this_dv(vm, &this)?;
+    let len = vm.data_view_len(buf, off, raw_len).ok_or_else(|| vm.type_error_v("DataView buffer is detached or out of bounds"))?;
     Ok(Val::Number(len as f64))
 }
 fn dv_byte_offset(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (buf, off, _) = this_dv(vm, &this)?;
-    if matches!(vm.heap.get(buf).kind, ObjectKind::ArrayBuffer { detached: true, .. }) {
-        return Err(vm.type_error_v("DataView buffer is detached"));
+    let (buf, off, raw_len) = this_dv(vm, &this)?;
+    if vm.data_view_len(buf, off, raw_len).is_none() {
+        return Err(vm.type_error_v("DataView buffer is detached or out of bounds"));
     }
     Ok(Val::Number(off as f64))
 }
 
 fn dv_read_bytes<const N: usize>(vm: &mut Vm, this: &Val, args: &[Val]) -> Result<([u8; N], bool), Val> {
-    let (buf, base, len) = this_dv(vm, this)?;
+    let (buf, base, raw_len) = this_dv(vm, this)?;
     let offset = to_index(vm, &arg(args, 0))?;
     let le = arg(args, 1).truthy();
+    let len = vm.data_view_len(buf, base, raw_len).ok_or_else(|| vm.type_error_v("DataView buffer is detached or out of bounds"))?;
     if offset.checked_add(N).is_none_or(|end| end > len) {
         return Err(vm.range_error_v("Offset is outside the bounds of the DataView"));
     }
-    let ObjectKind::ArrayBuffer { data, detached } = &vm.heap.get(buf).kind else {
+    let ObjectKind::ArrayBuffer { data, detached, .. } = &vm.heap.get(buf).kind else {
         return Err(vm.type_error_v("Invalid DataView buffer"));
     };
     if *detached || base + offset + N > data.len() {
@@ -414,11 +500,12 @@ fn dv_read_bytes<const N: usize>(vm: &mut Vm, this: &Val, args: &[Val]) -> Resul
 }
 
 fn dv_write_bytes<const N: usize>(vm: &mut Vm, this: &Val, offset: usize, bytes: [u8; N]) -> R {
-    let (buf, base, len) = this_dv(vm, this)?;
+    let (buf, base, raw_len) = this_dv(vm, this)?;
+    let len = vm.data_view_len(buf, base, raw_len).ok_or_else(|| vm.type_error_v("DataView buffer is detached or out of bounds"))?;
     if offset.checked_add(N).is_none_or(|end| end > len) {
         return Err(vm.range_error_v("Offset is outside the bounds of the DataView"));
     }
-    let ObjectKind::ArrayBuffer { data, detached } = &mut vm.heap.get_mut(buf).kind else {
+    let ObjectKind::ArrayBuffer { data, detached, .. } = &mut vm.heap.get_mut(buf).kind else {
         return Err(vm.type_error_v("Invalid DataView buffer"));
     };
     if *detached || base + offset + N > data.len() {
@@ -637,11 +724,11 @@ fn alloc_ta(vm: &mut Vm, kind: TypedArrayKind, length: usize, proto: ObjRef) -> 
     }
     let buf = vm.heap.alloc(Object::new(
         Some(vm.realm.array_buffer_proto),
-        ObjectKind::ArrayBuffer { data: vec![0u8; byte_len], detached: false },
+        ObjectKind::ArrayBuffer { data: vec![0u8; byte_len], detached: false, max_byte_length: None },
     ));
     let o = vm.heap.alloc(Object::new(
         Some(proto),
-        ObjectKind::TypedArray { kind, buffer: buf, byte_offset: 0, length },
+        ObjectKind::TypedArray { kind, buffer: buf, byte_offset: 0, length: Some(length) },
     ));
     Ok((o, buf))
 }
@@ -660,11 +747,12 @@ fn construct_ta(vm: &mut Vm, kind: TypedArrayKind, args: &[Val], nt: Option<ObjR
     }
     let Val::Object(src_obj) = first.clone() else { unreachable!() };
     // 1. Existing ArrayBuffer -> view
-    if let ObjectKind::ArrayBuffer { data, detached } = &vm.heap.get(src_obj).kind {
+    if let ObjectKind::ArrayBuffer { data, detached, max_byte_length } = &vm.heap.get(src_obj).kind {
         if *detached {
             return Err(vm.type_error_v("Cannot construct a TypedArray on a detached ArrayBuffer"));
         }
         let buf_len = data.len();
+        let resizable = max_byte_length.is_some();
         let bpe = kind.bytes_per_element();
         let byte_offset = to_index(vm, &arg(args, 1))?;
         if byte_offset % bpe != 0 {
@@ -674,17 +762,21 @@ fn construct_ta(vm: &mut Vm, kind: TypedArrayKind, args: &[Val], nt: Option<ObjR
             return Err(vm.range_error_v("Start offset is outside the bounds of the buffer"));
         }
         let length = if arg(args, 2).is_undefined() {
-            let rem = buf_len - byte_offset;
-            if rem % bpe != 0 {
-                return Err(vm.range_error_v(&format!("byte length of {} should be a multiple of {bpe}", kind.name())));
+            if resizable {
+                None
+            } else {
+                let rem = buf_len - byte_offset;
+                if rem % bpe != 0 {
+                    return Err(vm.range_error_v(&format!("byte length of {} should be a multiple of {bpe}", kind.name())));
+                }
+                Some(rem / bpe)
             }
-            rem / bpe
         } else {
             let l = to_index(vm, &arg(args, 2))?;
             if byte_offset.checked_add(l * bpe).is_none_or(|end| end > buf_len) {
                 return Err(vm.range_error_v("Invalid typed array length"));
             }
-            l
+            Some(l)
         };
         let o = vm.heap.alloc(Object::new(
             Some(proto),
@@ -693,15 +785,15 @@ fn construct_ta(vm: &mut Vm, kind: TypedArrayKind, args: &[Val], nt: Option<ObjR
         return Ok(Val::Object(o));
     }
     // 2. Another TypedArray -> copy
-    if let ObjectKind::TypedArray { kind: src_kind, buffer: src_buf, byte_offset: src_off, length: src_len } =
+    if let ObjectKind::TypedArray { kind: src_kind, buffer: src_buf, byte_offset: src_off, length: src_raw_len } =
         vm.heap.get(src_obj).kind
     {
         if src_kind.is_bigint() != kind.is_bigint() {
             return Err(vm.type_error_v("Cannot mix BigInt and other TypedArray types"));
         }
-        if matches!(vm.heap.get(src_buf).kind, ObjectKind::ArrayBuffer { detached: true, .. }) {
-            return Err(vm.type_error_v("Cannot copy from a detached ArrayBuffer"));
-        }
+        let src_len = vm
+            .typed_array_len(src_kind, src_buf, src_off, src_raw_len)
+            .ok_or_else(|| vm.type_error_v("Cannot copy from a detached or out-of-bounds TypedArray"))?;
         let (o, dst_buf) = alloc_ta(vm, kind, src_len, proto)?;
         if src_kind == kind {
             let bytes = match &vm.heap.get(src_buf).kind {
@@ -739,13 +831,21 @@ fn construct_ta(vm: &mut Vm, kind: TypedArrayKind, args: &[Val], nt: Option<ObjR
     Ok(Val::Object(o))
 }
 
-fn this_ta(vm: &mut Vm, this: &Val) -> Result<(ObjRef, TypedArrayKind, ObjRef, usize, usize), Val> {
+fn this_ta_raw(vm: &mut Vm, this: &Val) -> Result<(ObjRef, TypedArrayKind, ObjRef, usize, Option<usize>), Val> {
     if let Val::Object(o) = this
         && let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = vm.heap.get(*o).kind
     {
         return Ok((*o, kind, buffer, byte_offset, length));
     }
     Err(vm.type_error_v("Method %TypedArray%.prototype called on incompatible receiver"))
+}
+
+fn this_ta(vm: &mut Vm, this: &Val) -> Result<(ObjRef, TypedArrayKind, ObjRef, usize, usize), Val> {
+    let (o, kind, buffer, byte_offset, raw_len) = this_ta_raw(vm, this)?;
+    let len = vm
+        .typed_array_len(kind, buffer, byte_offset, raw_len)
+        .ok_or_else(|| vm.type_error_v("TypedArray buffer is detached or out of bounds"))?;
+    Ok((o, kind, buffer, byte_offset, len))
 }
 
 fn check_not_detached(vm: &mut Vm, buf: ObjRef) -> Result<(), Val> {
@@ -765,27 +865,23 @@ fn ta_to_string_tag(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) 
 }
 
 fn ta_buffer(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    Ok(Val::Object(this_ta(vm, &this)?.2))
+    Ok(Val::Object(this_ta_raw(vm, &this)?.2))
 }
 fn ta_byte_length(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (_, kind, buf, _, len) = this_ta(vm, &this)?;
-    if matches!(vm.heap.get(buf).kind, ObjectKind::ArrayBuffer { detached: true, .. }) {
-        return Ok(Val::Number(0.0));
-    }
+    let (_, kind, buf, off, raw_len) = this_ta_raw(vm, &this)?;
+    let len = vm.typed_array_len(kind, buf, off, raw_len).unwrap_or(0);
     Ok(Val::Number((len * kind.bytes_per_element()) as f64))
 }
 fn ta_byte_offset(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (_, _, buf, off, _) = this_ta(vm, &this)?;
-    if matches!(vm.heap.get(buf).kind, ObjectKind::ArrayBuffer { detached: true, .. }) {
+    let (_, kind, buf, off, raw_len) = this_ta_raw(vm, &this)?;
+    if vm.typed_array_len(kind, buf, off, raw_len).is_none() {
         return Ok(Val::Number(0.0));
     }
     Ok(Val::Number(off as f64))
 }
 fn ta_length(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (_, _, buf, _, len) = this_ta(vm, &this)?;
-    if matches!(vm.heap.get(buf).kind, ObjectKind::ArrayBuffer { detached: true, .. }) {
-        return Ok(Val::Number(0.0));
-    }
+    let (_, kind, buf, off, raw_len) = this_ta_raw(vm, &this)?;
+    let len = vm.typed_array_len(kind, buf, off, raw_len).unwrap_or(0);
     Ok(Val::Number(len as f64))
 }
 
@@ -836,9 +932,11 @@ fn ta_set(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let source = arg(args, 0);
     let offset = to_index(vm, &arg(args, 1))?;
     if let Val::Object(so) = source.clone()
-        && let ObjectKind::TypedArray { kind: sk, buffer: sb, byte_offset: soff, length: slen } = vm.heap.get(so).kind
+        && let ObjectKind::TypedArray { kind: sk, buffer: sb, byte_offset: soff, length: sraw_len } = vm.heap.get(so).kind
     {
-        check_not_detached(vm, sb)?;
+        let slen = vm
+            .typed_array_len(sk, sb, soff, sraw_len)
+            .ok_or_else(|| vm.type_error_v("Source TypedArray buffer is detached or out of bounds"))?;
         if offset.checked_add(slen).is_none_or(|end| end > len) {
             return Err(vm.range_error_v("offset is out of bounds"));
         }
@@ -866,15 +964,21 @@ fn ta_set(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn ta_subarray(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (_, kind, buf, off, len) = this_ta(vm, &this)?;
+    let (_, kind, buf, off, raw_len) = this_ta_raw(vm, &this)?;
+    let len = vm.typed_array_len(kind, buf, off, raw_len).unwrap_or(0);
+    let end_is_undef = arg(args, 1).is_undefined();
     let start = if arg(args, 0).is_undefined() { 0 } else { rel_index(vm.to_number_v(&arg(args, 0))?, len) };
-    let end = if arg(args, 1).is_undefined() { len } else { rel_index(vm.to_number_v(&arg(args, 1))?, len) };
-    let new_len = end.saturating_sub(start);
+    let new_length = if raw_len.is_none() && end_is_undef {
+        None
+    } else {
+        let end = if end_is_undef { len } else { rel_index(vm.to_number_v(&arg(args, 1))?, len) };
+        Some(end.saturating_sub(start))
+    };
     let new_off = off + start * kind.bytes_per_element();
     let proto = vm.realm.typed_array_protos[kind as usize];
     let o = vm.heap.alloc(Object::new(
         Some(proto),
-        ObjectKind::TypedArray { kind, buffer: buf, byte_offset: new_off, length: new_len },
+        ObjectKind::TypedArray { kind, buffer: buf, byte_offset: new_off, length: new_length },
     ));
     Ok(Val::Object(o))
 }
@@ -915,12 +1019,17 @@ fn ta_copy_within(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
     let count = end.saturating_sub(from).min(len.saturating_sub(to));
     let bpe = kind.bytes_per_element();
     if count > 0
-        && let ObjectKind::ArrayBuffer { data, detached } = &mut vm.heap.get_mut(buf).kind
+        && let ObjectKind::ArrayBuffer { data, detached, .. } = &mut vm.heap.get_mut(buf).kind
         && !*detached
     {
         let src_start = off + from * bpe;
         let dst_start = off + to * bpe;
-        data.copy_within(src_start..src_start + count * bpe, dst_start);
+        let byte_count = count * bpe;
+        if src_start.checked_add(byte_count).is_some_and(|se| se <= data.len())
+            && dst_start.checked_add(byte_count).is_some_and(|de| de <= data.len())
+        {
+            data.copy_within(src_start..src_start + byte_count, dst_start);
+        }
     }
     Ok(Val::Object(o))
 }

@@ -42,6 +42,15 @@ pub fn parse_script(src: &str) -> PResult<Program> {
     Parser::new(src, false)?.parse_program()
 }
 
+/// Parses `eval` code, inheriting strict mode and `new.target` / `super.prop` permissions.
+pub fn parse_eval(src: &str, strict: bool, allow_new_target: bool, allow_super_prop: bool) -> PResult<Program> {
+    let mut p = Parser::new(src, false)?;
+    p.ctx.strict = strict;
+    p.ctx.allow_new_target = allow_new_target;
+    p.ctx.allow_super_prop = allow_super_prop;
+    p.parse_program()
+}
+
 /// Parses module code (always strict; `import`/`export` and top-level `await` allowed).
 pub fn parse_module(src: &str) -> PResult<Program> {
     Parser::new(src, true)?.parse_program()
@@ -324,6 +333,7 @@ impl<'a> Parser<'a> {
         while !matches!(self.tok.kind, TokenKind::Eof) {
             body.push(self.statement_list_item()?);
         }
+        self.check_top_level_decls(&body, &[], start)?;
         Ok(Program {
             body,
             module: self.module,
@@ -571,6 +581,7 @@ impl<'a> Parser<'a> {
             body.push(self.statement_list_item()?);
         }
         self.advance()?;
+        self.check_block_decls(&body)?;
         Ok(body)
     }
 
@@ -683,6 +694,8 @@ impl<'a> Parser<'a> {
             });
         }
         self.labels.switch_depth -= 1;
+        let all_case_stmts: Vec<&Stmt> = cases.iter().flat_map(|c| c.body.iter()).collect();
+        self.check_block_decls_refs(&all_case_stmts)?;
         Ok(Stmt::Switch {
             discriminant: Box::new(discriminant),
             cases,
@@ -1129,6 +1142,11 @@ impl<'a> Parser<'a> {
                 body.push(p.statement_list_item()?);
             }
             p.advance()?;
+            let mut param_names = Vec::new();
+            for prm in &params {
+                collect_pattern_names(&prm.pattern, &mut param_names);
+            }
+            p.check_top_level_decls(&body, &param_names, start)?;
             Ok(Function {
                 name: None,
                 params,
@@ -2670,6 +2688,216 @@ impl<'a> Parser<'a> {
             Expr::Paren(inner, _) => self.check_no_cover_init(inner),
             _ => Ok(()),
         }
+    }
+    fn check_block_decls(&self, body: &[Stmt]) -> PResult<()> {
+        let refs: Vec<&Stmt> = body.iter().collect();
+        self.check_block_decls_refs(&refs)
+    }
+
+    fn check_block_decls_refs(&self, body: &[&Stmt]) -> PResult<()> {
+        use std::collections::HashSet;
+        let mut lex_all = HashSet::new();
+        let mut lex_strict = HashSet::new();
+        let mut lex_tmp = Vec::new();
+        for stmt in body {
+            match stmt {
+                Stmt::Var(vd) if !matches!(vd.kind, VarKind::Var) => {
+                    lex_tmp.clear();
+                    for d in &vd.decls {
+                        collect_pattern_names(&d.target, &mut lex_tmp);
+                    }
+                    for (name, span) in &lex_tmp {
+                        if !lex_all.insert(name.clone()) {
+                            return Err(self.err(*span, format!("Identifier '{name}' has already been declared")));
+                        }
+                        lex_strict.insert(name.clone());
+                    }
+                }
+                Stmt::Class(cls) => {
+                    if let Some(ref name) = cls.name {
+                        if !lex_all.insert(name.clone()) {
+                            return Err(self.err(cls.span, format!("Identifier '{name}' has already been declared")));
+                        }
+                        lex_strict.insert(name.clone());
+                    }
+                }
+                Stmt::Function(f) => {
+                    if let Some(ref name) = f.name {
+                        if !lex_all.insert(name.clone()) {
+                            return Err(self.err(f.span, format!("Identifier '{name}' has already been declared")));
+                        }
+                        lex_strict.insert(name.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut vars = Vec::new();
+        for stmt in body {
+            collect_stmt_var_names(stmt, &mut vars);
+        }
+        for (name, span) in vars {
+            if lex_strict.contains(&name) {
+                return Err(self.err(span, format!("Identifier '{name}' has already been declared")));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_top_level_decls(
+        &self,
+        body: &[Stmt],
+        params: &[(String, Span)],
+        _fallback_span: Span,
+    ) -> PResult<()> {
+        use std::collections::HashSet;
+        let mut top_lex = HashSet::new();
+        let mut lex_tmp = Vec::new();
+        let push_lex = |name: &str, span: Span, set: &mut HashSet<String>| -> PResult<()> {
+            if !set.insert(name.to_string()) {
+                return Err(self.err(span, format!("Identifier '{name}' has already been declared")));
+            }
+            Ok(())
+        };
+        for stmt in body {
+            let inner = match stmt {
+                Stmt::Export(exp) => match &**exp {
+                    ExportDecl::Decl(inner, _) => Some(inner),
+                    ExportDecl::Default(inner, _) => Some(inner),
+                    _ => None,
+                },
+                other => Some(other),
+            };
+            if self.module
+                && let Stmt::Import(imp) = stmt
+            {
+                for spec in &imp.specifiers {
+                    let local = match spec {
+                        ImportSpecifier::Default(n)
+                        | ImportSpecifier::Namespace(n)
+                        | ImportSpecifier::Named { local: n, .. } => n,
+                    };
+                    push_lex(local, imp.span, &mut top_lex)?;
+                }
+            }
+            if let Some(s) = inner {
+                match s {
+                    Stmt::Var(vd) if !matches!(vd.kind, VarKind::Var) => {
+                        lex_tmp.clear();
+                        for d in &vd.decls {
+                            collect_pattern_names(&d.target, &mut lex_tmp);
+                        }
+                        for (name, span) in &lex_tmp {
+                            push_lex(name, *span, &mut top_lex)?;
+                        }
+                    }
+                    Stmt::Class(cls) => {
+                        if let Some(ref name) = cls.name {
+                            push_lex(name, cls.span, &mut top_lex)?;
+                        }
+                    }
+                    Stmt::Function(f) if self.module => {
+                        if let Some(ref name) = f.name {
+                            push_lex(name, f.span, &mut top_lex)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if top_lex.is_empty() {
+            return Ok(());
+        }
+        for (p, span) in params {
+            if top_lex.contains(p) {
+                return Err(self.err(*span, format!("Identifier '{p}' has already been declared")));
+            }
+        }
+        let mut vars = Vec::new();
+        for stmt in body {
+            collect_stmt_var_names(stmt, &mut vars);
+            if !self.module
+                && let Stmt::Function(f) = stmt
+                && let Some(ref name) = f.name
+            {
+                vars.push((name.clone(), f.span));
+            }
+        }
+        for (name, span) in vars {
+            if top_lex.contains(&name) {
+                return Err(self.err(span, format!("Identifier '{name}' has already been declared")));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn collect_stmt_var_names(stmt: &Stmt, out: &mut Vec<(String, Span)>) {
+    match stmt {
+        Stmt::Var(vd) if matches!(vd.kind, VarKind::Var) => {
+            for d in &vd.decls {
+                collect_pattern_names(&d.target, out);
+            }
+        }
+        Stmt::Export(exp) => {
+            if let ExportDecl::Decl(inner, _) = &**exp {
+                collect_stmt_var_names(inner, out);
+            }
+        }
+        Stmt::Block(stmts, _) => {
+            for s in stmts {
+                collect_stmt_var_names(s, out);
+            }
+        }
+        Stmt::If { cons, alt, .. } => {
+            collect_stmt_var_names(cons, out);
+            if let Some(a) = alt {
+                collect_stmt_var_names(a, out);
+            }
+        }
+        Stmt::Labeled { body, .. }
+        | Stmt::With { body, .. }
+        | Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. } => collect_stmt_var_names(body, out),
+        Stmt::Switch { cases, .. } => {
+            for c in cases {
+                for s in &c.body {
+                    collect_stmt_var_names(s, out);
+                }
+            }
+        }
+        Stmt::Try { block, handler, finalizer, .. } => {
+            for s in block {
+                collect_stmt_var_names(s, out);
+            }
+            if let Some(h) = handler {
+                for s in &h.body {
+                    collect_stmt_var_names(s, out);
+                }
+            }
+            if let Some(fin) = finalizer {
+                for s in fin {
+                    collect_stmt_var_names(s, out);
+                }
+            }
+        }
+        Stmt::For { init, body, .. } => {
+            if let Some(ForInit::Var(vd)) = init
+                && matches!(vd.kind, VarKind::Var)
+            {
+                for d in &vd.decls {
+                    collect_pattern_names(&d.target, out);
+                }
+            }
+            collect_stmt_var_names(body, out);
+        }
+        Stmt::ForIn { left, body, .. } | Stmt::ForOf { left, body, .. } => {
+            if let ForHead::Var(VarKind::Var, pat) = left {
+                collect_pattern_names(pat, out);
+            }
+            collect_stmt_var_names(body, out);
+        }
+        _ => {}
     }
 }
 

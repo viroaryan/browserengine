@@ -124,7 +124,7 @@ pub fn utf16_slice(s: &str, start: usize, end: usize) -> String {
 // Internal VM value representation: O(1) lazy String Ropes + inline SmallBigInt
 
 /// Byte length above which string concatenation builds a lazy balanced Rope instead of copying.
-pub(crate) const ROPE_FLAT_THRESHOLD: usize = 32;
+pub(crate) const ROPE_FLAT_THRESHOLD: usize = 64;
 
 /// Maximum ECMAScript string length (2^30 code units, bounded conservatively at 512 MiB).
 pub(crate) const MAX_ROPE_BYTES: usize = 1 << 29;
@@ -132,6 +132,7 @@ pub(crate) const MAX_ROPE_BYTES: usize = 1 << 29;
 #[derive(Clone, Debug)]
 pub(crate) enum RopeChild {
     Flat(Rc<str>),
+    Buf(String),
     Node(Rc<RopeNode>),
 }
 
@@ -139,7 +140,7 @@ impl RopeChild {
     #[inline]
     fn height(&self) -> u16 {
         match self {
-            RopeChild::Flat(_) => 0,
+            RopeChild::Flat(_) | RopeChild::Buf(_) => 0,
             RopeChild::Node(n) => n.height,
         }
     }
@@ -148,6 +149,7 @@ impl RopeChild {
     fn byte_len(&self) -> usize {
         match self {
             RopeChild::Flat(s) => s.len(),
+            RopeChild::Buf(s) => s.len(),
             RopeChild::Node(n) => n.byte_len,
         }
     }
@@ -156,6 +158,7 @@ impl RopeChild {
     fn utf16_len(&self) -> usize {
         match self {
             RopeChild::Flat(s) => utf16_len(s),
+            RopeChild::Buf(s) => utf16_len(s),
             RopeChild::Node(n) => n.utf16_len,
         }
     }
@@ -249,6 +252,7 @@ impl RopeNode {
         while let Some(part) = stack.pop() {
             match part {
                 RopeChild::Flat(s) => out.push_str(s),
+                RopeChild::Buf(s) => out.push_str(s),
                 RopeChild::Node(n) => {
                     if let Some(s) = n.flat.get() {
                         out.push_str(s);
@@ -409,10 +413,26 @@ impl Val {
     }
 }
 
+#[inline]
+fn append_val_into_buf(b: &Val, buf: &mut String) -> usize {
+    match b {
+        Val::String(s) => {
+            buf.push_str(s);
+            utf16_len(s)
+        }
+        Val::Rope(rb) => {
+            let u = rb.utf16_len;
+            buf.push_str(&rb.flatten());
+            u
+        }
+        _ => unreachable!(),
+    }
+}
+
 /// Concatenates two string values (`Val::String` or `Val::Rope`) in O(1) via balanced Rope
 /// when total byte length exceeds [`ROPE_FLAT_THRESHOLD`].
 #[inline]
-pub(crate) fn concat_str_vals(a: Val, b: Val) -> Option<Val> {
+pub(crate) fn concat_str_vals(mut a: Val, b: Val) -> Option<Val> {
     let alen = a.str_byte_len()?;
     let blen = b.str_byte_len()?;
     if alen == 0 {
@@ -433,8 +453,44 @@ pub(crate) fn concat_str_vals(a: Val, b: Val) -> Option<Val> {
         s.push_str(&sb);
         return Some(Val::String(Rc::from(s)));
     }
+    if let Val::Rope(ref mut r) = a
+        && let Some(node) = Rc::get_mut(r)
+        && let RopeChild::Buf(ref mut buf) = node.right
+    {
+        if buf.len() + blen <= 4096 {
+            let b_u16 = append_val_into_buf(&b, buf);
+            node.byte_len += blen;
+            node.utf16_len += b_u16;
+            node.flat.take();
+            return Some(a);
+        }
+        if blen <= 256 {
+            let old_buf = std::mem::take(buf);
+            let old_left = std::mem::replace(&mut node.left, RopeChild::Buf(String::new()));
+            let new_left = RopeNode::concat_balanced(old_left, RopeChild::Flat(Rc::from(old_buf)));
+            let mut new_buf = String::with_capacity(128.max(blen));
+            let b_u16 = append_val_into_buf(&b, &mut new_buf);
+            node.left = new_left;
+            node.height = node.left.height().saturating_add(1);
+            node.right = RopeChild::Buf(new_buf);
+            node.byte_len += blen;
+            node.utf16_len += b_u16;
+            node.flat.take();
+            return Some(a);
+        }
+    }
+    if matches!(a, Val::String(_)) && blen <= 256 {
+        let mut buf = String::with_capacity(128.max(blen));
+        append_val_into_buf(&b, &mut buf);
+        return Some(match RopeNode::concat_balanced(a.into_rope_child(), RopeChild::Buf(buf)) {
+            RopeChild::Flat(s) => Val::String(s),
+            RopeChild::Buf(s) => Val::String(Rc::from(s)),
+            RopeChild::Node(n) => Val::Rope(n),
+        });
+    }
     match RopeNode::concat_balanced(a.into_rope_child(), b.into_rope_child()) {
         RopeChild::Flat(s) => Some(Val::String(s)),
+        RopeChild::Buf(s) => Some(Val::String(Rc::from(s))),
         RopeChild::Node(n) => Some(Val::Rope(n)),
     }
 }

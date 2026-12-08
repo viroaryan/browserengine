@@ -46,6 +46,38 @@ impl BindKind {
     fn lexical(self) -> bool {
         matches!(self, BindKind::Let | BindKind::Const | BindKind::Class)
     }
+
+    fn is_tdz(self) -> bool {
+        self.lexical() || matches!(self, BindKind::Param)
+    }
+
+    fn tag(self) -> u8 {
+        match self {
+            BindKind::Var => 0,
+            BindKind::Let => 1,
+            BindKind::Const => 2,
+            BindKind::Function => 3,
+            BindKind::Param => 4,
+            BindKind::Class => 5,
+            BindKind::Catch => 6,
+            BindKind::Callee => 7,
+            BindKind::Import => 8,
+        }
+    }
+
+    fn from_tag(tag: u8) -> Self {
+        match tag {
+            1 => BindKind::Let,
+            2 => BindKind::Const,
+            3 => BindKind::Function,
+            4 => BindKind::Param,
+            5 => BindKind::Class,
+            6 => BindKind::Catch,
+            7 => BindKind::Callee,
+            8 => BindKind::Import,
+            _ => BindKind::Var,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +103,7 @@ struct Scope {
     bindings: Vec<Binding>,
     has_ctx: bool,
     is_with: bool,
+    is_var_env: bool,
     /// `switch` bodies: a case can be entered past a declaration, so keep every check.
     keep_tdz_checks: bool,
 }
@@ -106,7 +139,7 @@ enum RestKey {
 enum Resolved {
     /// Slot, kind, and whether the binding is known to be initialised here.
     Local(u32, BindKind, bool),
-    Ctx(u16, u32, BindKind),
+    Ctx(u16, u32, BindKind, bool),
     Global(Option<BindKind>),
     Import(String, String),
 }
@@ -124,6 +157,11 @@ struct FnState {
     captured: HashSet<String>,
     strict: bool,
     is_script: bool,
+    is_async: bool,
+    is_generator: bool,
+    has_eval: bool,
+    in_eval: bool,
+    ctx_metas: Vec<Rc<crate::heap::EvalScopeMeta>>,
     controls: Vec<Control>,
     pending_labels: Vec<String>,
     completion: Option<u32>,
@@ -158,6 +196,20 @@ pub fn compile_script(program: &Program) -> CResult<Rc<FunctionCode>> {
 pub fn compile_script_from(program: &Program, url: Option<&str>) -> CResult<Rc<FunctionCode>> {
     let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false };
     c.script(program)
+}
+
+pub(crate) struct EvalScopeDesc {
+    pub meta: Option<Rc<crate::heap::EvalScopeMeta>>,
+}
+
+/// Compiles a direct `eval` script with access to enclosing `Context` chains.
+pub(crate) fn compile_eval(
+    program: &Program,
+    outer: &[EvalScopeDesc],
+    caller_strict: bool,
+) -> CResult<Rc<FunctionCode>> {
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false };
+    c.eval_script(program, outer, caller_strict)
 }
 
 /// Compiles an ES module. The module's namespace object is passed as argument 0.
@@ -266,6 +318,11 @@ impl Compiler {
             captured,
             strict,
             is_script,
+            is_async: false,
+            is_generator: false,
+            has_eval: false,
+            in_eval: false,
+            ctx_metas: Vec::new(),
             controls: Vec::new(),
             pending_labels: Vec::new(),
             completion: None,
@@ -314,6 +371,7 @@ impl Compiler {
             global_ic: (0..nconsts).map(|_| Cell::new(0)).collect(),
             prop_ic_map,
             prop_ic: vec![PropIc::default(); prop_ic_len],
+            ctx_metas: f.ctx_metas,
         })
     }
 
@@ -342,13 +400,28 @@ impl Compiler {
     // Scopes
 
     fn enter_scope(&mut self, decls: &[(String, BindKind)], global: bool) {
-        let mut scope = Scope::default();
+        self.enter_scope_meta(decls, global, false, false, false);
+    }
+
+    fn any_eval_env(&self) -> bool {
+        self.fns.iter().any(|f| f.has_eval || f.in_eval)
+    }
+
+    fn enter_scope_meta(
+        &mut self,
+        decls: &[(String, BindKind)],
+        global: bool,
+        is_var_env: bool,
+        is_param_env: bool,
+        has_implicit_arguments: bool,
+    ) {
+        let mut scope = Scope { is_var_env, ..Scope::default() };
+        let capture_all = !global && self.any_eval_env();
         let mut ctx_slots = 0u32;
+        let mut ctx_meta_names: Vec<(Rc<str>, u8)> = Vec::new();
         let mut seen = HashSet::new();
         for (name, kind) in decls {
             if !seen.insert(name.clone()) {
-                // A later declaration of the same name (e.g. `var x; function x(){}`)
-                // keeps the stronger kind.
                 if let Some(b) = scope.bindings.iter_mut().find(|b| &b.name == name)
                     && (*kind == BindKind::Function || kind.lexical())
                 {
@@ -358,17 +431,31 @@ impl Compiler {
             }
             let loc = if global {
                 Loc::Global
-            } else if self.fr().captured.contains(name) {
+            } else if capture_all || self.fr().captured.contains(name) {
                 ctx_slots += 1;
+                if capture_all {
+                    ctx_meta_names.push((Rc::from(name.as_str()), kind.tag()));
+                }
                 Loc::Ctx(ctx_slots - 1)
             } else {
                 Loc::Local(self.new_local())
             };
             scope.bindings.push(Binding { name: name.clone(), kind: *kind, loc, ready: false });
         }
-        scope.has_ctx = ctx_slots > 0;
+        scope.has_ctx = ctx_slots > 0 || (capture_all && is_var_env);
         if scope.has_ctx {
             self.emit(Op::PushContext(ctx_slots));
+            if capture_all {
+                let meta = Rc::new(crate::heap::EvalScopeMeta {
+                    names: ctx_meta_names,
+                    is_var_env,
+                    is_param_env,
+                    has_implicit_arguments,
+                });
+                let idx = self.fr().ctx_metas.len() as u32;
+                self.f().ctx_metas.push(meta);
+                self.emit(Op::SetCtxMeta(idx));
+            }
         }
         // Lexical locals start uninitialised; var-like context slots start undefined.
         for b in scope.bindings.clone() {
@@ -378,7 +465,7 @@ impl Compiler {
                     self.emit(Op::StoreLocal(i));
                     self.emit(Op::Pop);
                 }
-                (Loc::Ctx(i), false) => {
+                (Loc::Ctx(i), false) if b.kind != BindKind::Param => {
                     self.emit(Op::Undefined);
                     self.emit(Op::StoreCtx(0, i));
                     self.emit(Op::Pop);
@@ -416,7 +503,7 @@ impl Compiler {
                                 line: self.fr().line,
                             });
                         }
-                        Loc::Ctx(i) => Resolved::Ctx(depth, *i, b.kind),
+                        Loc::Ctx(i) => Resolved::Ctx(depth, *i, b.kind, b.ready),
                         Loc::Global => Resolved::Global(Some(b.kind)),
                         Loc::Import { ns_var, prop } => Resolved::Import(ns_var.clone(), prop.clone()),
                     };
@@ -448,8 +535,8 @@ impl Compiler {
             return Ok(None);
         }
         Ok(match res {
-            Resolved::Local(i, BindKind::Var | BindKind::Param | BindKind::Function | BindKind::Catch, _) => Some(i),
-            Resolved::Local(i, BindKind::Let, true) => Some(i),
+            Resolved::Local(i, BindKind::Var | BindKind::Function | BindKind::Catch, _) => Some(i),
+            Resolved::Local(i, BindKind::Let | BindKind::Param, true) => Some(i),
             _ => None,
         })
     }
@@ -461,8 +548,8 @@ impl Compiler {
             return Ok(None);
         }
         Ok(match res {
-            Resolved::Local(i, BindKind::Var | BindKind::Param | BindKind::Function | BindKind::Catch | BindKind::Callee, _) => Some(i),
-            Resolved::Local(i, BindKind::Let | BindKind::Const | BindKind::Class, true) => Some(i),
+            Resolved::Local(i, BindKind::Var | BindKind::Function | BindKind::Catch | BindKind::Callee, _) => Some(i),
+            Resolved::Local(i, BindKind::Let | BindKind::Const | BindKind::Class | BindKind::Param, true) => Some(i),
             _ => None,
         })
     }
@@ -470,21 +557,25 @@ impl Compiler {
     fn emit_load_resolved(&mut self, name: &str, r: &Resolved) -> CResult<()> {
         let n = self.str_const(name);
         match r {
-            Resolved::Local(i, k, false) if k.lexical() => {
+            Resolved::Local(i, k, false) if k.is_tdz() => {
                 self.emit(Op::LoadLocalChecked(*i, n));
             }
             Resolved::Local(i, _, _) => {
                 self.emit(Op::LoadLocal(*i));
             }
-            Resolved::Ctx(d, i, k) if k.lexical() && *i <= u16::MAX as u32 => {
+            Resolved::Ctx(d, i, k, ready)
+                if (k.lexical() || (*k == BindKind::Param && !ready)) && *i <= u16::MAX as u32 =>
+            {
                 self.emit(Op::LoadCtxChecked(*d, *i as u16, n));
             }
-            Resolved::Ctx(d, i, _) => {
+            Resolved::Ctx(d, i, _, _) => {
                 self.emit(Op::LoadCtx(*d, *i));
             }
             Resolved::Global(_) => {
                 if name == "undefined" {
                     self.emit(Op::Undefined);
+                } else if matches!(r, Resolved::Global(None)) && self.any_eval_env() {
+                    self.emit(Op::LoadEvalDyn(n));
                 } else {
                     self.emit(Op::LoadGlobal(n));
                 }
@@ -522,28 +613,33 @@ impl Compiler {
             Resolved::Import(..) => {
                 self.emit(Op::ThrowConstAssign(n));
             }
-            Resolved::Local(_, BindKind::Callee, _) | Resolved::Ctx(_, _, BindKind::Callee) if !init => {
+            Resolved::Local(_, BindKind::Callee, _) | Resolved::Ctx(_, _, BindKind::Callee, _) if !init => {
                 if strict {
                     self.emit(Op::ThrowConstAssign(n));
                 }
             }
-            Resolved::Local(_, BindKind::Const, _) | Resolved::Ctx(_, _, BindKind::Const) if !init => {
+            Resolved::Local(_, BindKind::Const, _) | Resolved::Ctx(_, _, BindKind::Const, _) if !init => {
                 self.emit(Op::ThrowConstAssign(n));
             }
-            Resolved::Local(i, k, false) if k.lexical() && !init => {
+            Resolved::Local(i, k, false) if k.is_tdz() && !init => {
                 self.emit(Op::StoreLocalChecked(*i, n));
             }
             Resolved::Local(i, k, _) => {
                 self.emit(Op::StoreLocal(*i));
-                if init && k.lexical() {
+                if init && k.is_tdz() {
                     self.mark_ready(name);
                 }
             }
-            Resolved::Ctx(d, i, k) if k.lexical() && !init && *i <= u16::MAX as u32 => {
+            Resolved::Ctx(d, i, k, ready)
+                if (k.lexical() || (*k == BindKind::Param && !ready)) && !init && *i <= u16::MAX as u32 =>
+            {
                 self.emit(Op::StoreCtxChecked(*d, *i as u16, n));
             }
-            Resolved::Ctx(d, i, _) => {
+            Resolved::Ctx(d, i, k, _) => {
                 self.emit(Op::StoreCtx(*d, *i));
+                if init && k.is_tdz() {
+                    self.mark_ready(name);
+                }
             }
             Resolved::Global(Some(BindKind::Const)) if !init => {
                 self.emit(Op::ThrowConstAssign(n));
@@ -552,7 +648,11 @@ impl Compiler {
                 self.emit(Op::InitGlobalLex(n));
             }
             Resolved::Global(_) => {
-                self.emit(Op::StoreGlobal(n));
+                if matches!(r, Resolved::Global(None)) && self.any_eval_env() {
+                    self.emit(Op::StoreEvalDyn(n));
+                } else {
+                    self.emit(Op::StoreGlobal(n));
+                }
             }
         }
         Ok(())
@@ -582,11 +682,13 @@ impl Compiler {
     /// function's `var` of the same name when its declaration is reached.
     fn emit_annex_b_copy(&mut self, name: &str) -> CResult<()> {
         let f = self.fr();
-        let Some(func_scope) = f.scopes.first() else { return Ok(()) };
+        let Some((func_idx, func_scope)) = f.scopes.iter().enumerate().rev().find(|(_, s)| s.is_var_env).or_else(|| f.scopes.first().map(|s| (0, s))) else {
+            return Ok(());
+        };
         let Some(b) = func_scope.bindings.iter().find(|b| b.name == name && b.kind == BindKind::Var).cloned() else {
             return Ok(());
         };
-        let depth = f.scopes[1..].iter().filter(|s| s.has_ctx).count() as u16;
+        let depth = f.scopes[func_idx + 1..].iter().filter(|s| s.has_ctx).count() as u16;
         self.emit_load_name(name)?;
         match b.loc {
             Loc::Local(i) => self.emit(Op::StoreLocal(i)),
@@ -611,6 +713,7 @@ impl Compiler {
         let mut refs = Refs::default();
         refs.stmts(&p.body);
         self.new_fn(p.strict, true, refs.nested);
+        self.f().has_eval = refs.has_eval;
 
         let mut vars = Vec::new();
         var_declared_names(&p.body, !p.strict, &mut vars);
@@ -634,6 +737,126 @@ impl Compiler {
             self.emit(Op::DeclareLex(c, *k == BindKind::Const));
         }
         self.enter_scope(&decls, true);
+        let completion = self.new_local();
+        self.f().completion = Some(completion);
+        self.hoist_functions(&funcs)?;
+        for s in &p.body {
+            self.stmt(s)?;
+        }
+        self.emit(Op::LoadLocal(completion));
+        self.emit(Op::Return);
+        Ok(self.finish_fn("", 0, false, false))
+    }
+
+    fn eval_script(
+        &mut self,
+        p: &Program,
+        outer: &[EvalScopeDesc],
+        caller_strict: bool,
+    ) -> CResult<Rc<FunctionCode>> {
+        if p.module {
+            return unsupported("modules in eval", 1);
+        }
+        let strict = caller_strict || p.strict;
+        let mut refs = Refs::default();
+        refs.stmts(&p.body);
+
+        let mut vars = Vec::new();
+        var_declared_names(&p.body, !strict, &mut vars);
+        let funcs = function_decls(&p.body);
+        let lex = lexical_decls(&p.body, false);
+
+        let mut all_var_names = vars.clone();
+        for f in &funcs {
+            if let Some(n) = &f.name
+                && !all_var_names.contains(n)
+            {
+                all_var_names.push(n.clone());
+            }
+        }
+
+        let target_var_idx = if strict {
+            None
+        } else {
+            outer.iter().rposition(|d| d.meta.as_ref().is_some_and(|m| m.is_var_env))
+        };
+
+        if !strict {
+            let boundary = target_var_idx.unwrap_or(0);
+            for (idx, desc) in outer.iter().enumerate().rev() {
+                if idx < boundary && target_var_idx.is_some() {
+                    break;
+                }
+                let Some(meta) = &desc.meta else { continue };
+                for vname in &all_var_names {
+                    let v_str: &str = vname;
+                    if idx > boundary || target_var_idx.is_none() {
+                        if meta.names.iter().any(|(n, tag)| &**n == v_str && matches!(BindKind::from_tag(*tag), BindKind::Let | BindKind::Const | BindKind::Class | BindKind::Function)) {
+                            return Err(CompileError { message: format!("Identifier '{vname}' has already been declared"), line: 1 });
+                        }
+                    } else {
+                        if meta.is_param_env && meta.has_implicit_arguments && v_str == "arguments" {
+                            return Err(CompileError { message: format!("Identifier '{vname}' has already been declared"), line: 1 });
+                        }
+                        for (n, tag) in &meta.names {
+                            if &**n == v_str {
+                                let k = BindKind::from_tag(*tag);
+                                if k.lexical() || (meta.is_param_env && k == BindKind::Param) {
+                                    return Err(CompileError { message: format!("Identifier '{vname}' has already been declared"), line: 1 });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.new_fn(strict, true, refs.nested);
+        self.f().has_eval = refs.has_eval;
+        self.f().in_eval = true;
+
+        for desc in outer {
+            let mut bindings = Vec::new();
+            let is_var_env = desc.meta.as_ref().is_some_and(|m| m.is_var_env);
+            if let Some(meta) = &desc.meta {
+                for (slot, (name, tag)) in meta.names.iter().enumerate() {
+                    bindings.push(Binding {
+                        name: name.to_string(),
+                        kind: BindKind::from_tag(*tag),
+                        loc: Loc::Ctx(slot as u32),
+                        ready: true,
+                    });
+                }
+            }
+            self.f().scopes.push(Scope { bindings, has_ctx: true, is_with: false, is_var_env, keep_tdz_checks: false });
+        }
+
+        if strict {
+            let mut decls: Vec<(String, BindKind)> = vars.iter().map(|n| (n.clone(), BindKind::Var)).collect();
+            decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+            decls.extend(lex.iter().cloned());
+            self.enter_scope_meta(&decls, false, true, false, false);
+        } else {
+            if !all_var_names.is_empty() {
+                let depth_to_target: u16 = match target_var_idx {
+                    Some(tidx) => (outer.len() - 1 - tidx) as u16,
+                    None => u16::MAX,
+                };
+                for vname in &all_var_names {
+                    let exists_in_target = target_var_idx.is_some_and(|tidx| {
+                        outer[tidx].meta.as_ref().is_some_and(|m| m.names.iter().any(|(n, _)| &**n == vname.as_str()))
+                    });
+                    if !exists_in_target {
+                        let c = self.str_const(vname);
+                        self.emit(Op::DeclareEvalVar(c, depth_to_target));
+                    }
+                }
+            }
+            if !lex.is_empty() {
+                self.enter_scope_meta(&lex, false, false, false, false);
+            }
+        }
+
         let completion = self.new_local();
         self.f().completion = Some(completion);
         self.hoist_functions(&funcs)?;
@@ -916,10 +1139,13 @@ impl Compiler {
             FunctionBody::Block(b) => refs.stmts(b),
             FunctionBody::Expr(e) => refs.expr(e),
         }
-        let uses_arguments = !func.is_arrow && refs.all.contains("arguments");
+        let uses_arguments = !func.is_arrow && (refs.all.contains("arguments") || refs.has_eval);
         self.new_fn(func.strict, false, refs.nested);
         self.f().line = line;
         self.f().col = col;
+        self.f().is_async = func.is_async;
+        self.f().is_generator = func.is_generator;
+        self.f().has_eval = refs.has_eval;
 
         let body: &[Stmt] = match &func.body {
             FunctionBody::Block(b) => b,
@@ -934,20 +1160,57 @@ impl Compiler {
         var_declared_names(body, !func.strict, &mut vars);
         let funcs = function_decls(body);
         let lex = lexical_decls(body, false);
-        let declared = |n: &str| param_names.iter().any(|p| p == n) || vars.iter().any(|v| v == n) || funcs.iter().any(|f| f.name.as_deref() == Some(n)) || lex.iter().any(|(l, _)| l == n);
+        let mut body_declared_names: HashSet<&str> = HashSet::new();
+        for v in &vars {
+            body_declared_names.insert(v);
+        }
+        for f in &funcs {
+            if let Some(fnm) = &f.name {
+                body_declared_names.insert(fnm);
+            }
+        }
+        for (l, _) in &lex {
+            body_declared_names.insert(l);
+        }
+        let has_param_expr = func.params.iter().any(|p| p.default.is_some() || !matches!(p.pattern, Pattern::Ident(..)));
+        let split_param_scope = has_param_expr && (refs.has_eval || param_names.iter().any(|p| body_declared_names.contains(p.as_str())));
+        let declared = |n: &str| param_names.iter().any(|p| p == n) || body_declared_names.contains(n);
         let self_name = (!is_decl && !func.is_arrow && func.name.is_some() && !declared(name)).then(|| name.to_string());
         if let Some(n) = &self_name {
             decls.push((n.clone(), BindKind::Callee));
         }
-        let make_arguments = uses_arguments && !declared("arguments");
+        let make_arguments = uses_arguments && !param_names.iter().any(|n| n == "arguments") && (split_param_scope || !body_declared_names.contains("arguments"));
         if make_arguments {
             decls.push(("arguments".into(), BindKind::Var));
         }
         decls.extend(param_names.iter().map(|n| (n.clone(), BindKind::Param)));
-        decls.extend(vars.iter().map(|n| (n.clone(), BindKind::Var)));
-        decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
-        decls.extend(lex.iter().cloned());
-        self.enter_scope(&decls, false);
+        if !split_param_scope {
+            decls.extend(vars.iter().map(|n| (n.clone(), BindKind::Var)));
+            decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+            decls.extend(lex.iter().cloned());
+        }
+        self.enter_scope_meta(&decls, false, true, has_param_expr, !func.is_arrow);
+        if has_param_expr {
+            let param_locals: Vec<u32> = self
+                .fr()
+                .scopes
+                .last()
+                .map(|s| {
+                    s.bindings
+                        .iter()
+                        .filter_map(|b| match (&b.loc, b.kind) {
+                            (Loc::Local(i), BindKind::Param) => Some(*i),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for i in param_locals {
+                self.emit(Op::Empty);
+                self.emit(Op::StoreLocal(i));
+                self.emit(Op::Pop);
+            }
+        }
 
         if let Some(n) = &self_name {
             self.emit(Op::Callee);
@@ -980,6 +1243,30 @@ impl Compiler {
                 self.emit_default(&p.default, &hint)?;
             }
             self.destructure(&p.pattern, true)?;
+        }
+        if func.is_generator {
+            self.emit(Op::GenInit);
+        }
+        if split_param_scope {
+            let mut copy_slots: Vec<(String, u32)> = Vec::new();
+            for v in &vars {
+                if param_names.contains(v) || (make_arguments && v == "arguments") {
+                    self.emit_load_name(v)?;
+                    let tmp = self.new_local();
+                    self.emit(Op::StoreLocal(tmp));
+                    self.emit(Op::Pop);
+                    copy_slots.push((v.clone(), tmp));
+                }
+            }
+            let mut body_decls: Vec<(String, BindKind)> = vars.iter().map(|n| (n.clone(), BindKind::Var)).collect();
+            body_decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
+            body_decls.extend(lex.iter().cloned());
+            self.enter_scope_meta(&body_decls, false, true, false, false);
+            for (v, tmp) in copy_slots {
+                self.emit(Op::LoadLocal(tmp));
+                self.emit_store_name(&v, true)?;
+                self.emit(Op::Pop);
+            }
         }
         self.hoist_functions(&funcs)?;
         match &func.body {
@@ -1036,6 +1323,7 @@ impl Compiler {
             global_ic: (0..code.consts.len()).map(|_| Cell::new(0)).collect(),
             prop_ic_map: Rc::clone(&code.prop_ic_map),
             prop_ic: vec![PropIc::default(); code.prop_ic.len()],
+            ctx_metas: code.ctx_metas.clone(),
         });
         let parent = self.f();
         parent.functions.push(code);
@@ -1138,6 +1426,7 @@ impl Compiler {
                     global_ic: (0..base.consts.len()).map(|_| Cell::new(0)).collect(),
                     prop_ic_map: Rc::clone(&base.prop_ic_map),
                     prop_ic: vec![PropIc::default(); base.prop_ic.len()],
+                    ctx_metas: base.ctx_metas.clone(),
                 })
             }
             None => {
@@ -1528,6 +1817,9 @@ impl Compiler {
                     self.emit_cleanup(None)?;
                     self.emit(Op::LoadLocal(tmp));
                 }
+                if self.fr().is_async && self.fr().is_generator {
+                    self.emit(Op::Await);
+                }
                 self.emit(Op::Return);
             }
             Stmt::If { test, cons, alt, .. } => {
@@ -1592,7 +1884,7 @@ impl Compiler {
             Stmt::With { object, body, .. } => {
                 self.expr(object)?;
                 self.emit(Op::PushWith);
-                self.f().scopes.push(Scope { bindings: Vec::new(), has_ctx: true, is_with: true, keep_tdz_checks: false });
+                self.f().scopes.push(Scope { bindings: Vec::new(), has_ctx: true, is_with: true, is_var_env: false, keep_tdz_checks: false });
                 self.sub_stmt(body)?;
                 self.exit_scope();
             }
@@ -2121,8 +2413,19 @@ impl Compiler {
             }
             Pattern::Array { elems, rest, .. } => {
                 self.emit(Op::GetIterator);
+                let track_done = rest.is_none().then(|| {
+                    let slot = self.new_local();
+                    self.emit(Op::False);
+                    self.emit(Op::StoreLocal(slot));
+                    self.emit(Op::Pop);
+                    slot
+                });
                 for el in elems {
-                    self.emit(Op::IterStep);
+                    if let Some(slot) = track_done {
+                        self.emit(Op::IterStepTracked(slot));
+                    } else {
+                        self.emit(Op::IterStep);
+                    }
                     match el {
                         None => {
                             self.emit(Op::Pop);
@@ -2140,6 +2443,8 @@ impl Compiler {
                 if let Some(r) = rest {
                     self.emit(Op::IterRest);
                     self.destructure(r, init)?;
+                } else if let Some(slot) = track_done {
+                    self.emit(Op::IterCloseIfNotDone(slot));
                 }
                 self.emit(Op::Pop);
             }
@@ -2234,7 +2539,13 @@ impl Compiler {
                                 return Ok(());
                             }
                         }
-                        _ => {}
+                        _ => {
+                            if !expr_mentions_ident(value, n) {
+                                self.expr(value)?;
+                                self.emit(Op::AddToLocalPop(dst as u16));
+                                return Ok(());
+                            }
+                        }
                     }
                 }
             }
@@ -2247,7 +2558,7 @@ impl Compiler {
 
     /// Compiles `e`, naming it `name` if it is an anonymous function.
     fn expr_named(&mut self, e: &Expr, name: &str) -> CResult<()> {
-        match e {
+        match strip_paren(e) {
             Expr::Function(f) if f.name.is_none() => self.emit_closure(f, name),
             Expr::Arrow(f) => self.emit_closure(f, name),
             Expr::Class(c) if c.name.is_none() => self.compile_class(c, name),
@@ -2353,6 +2664,9 @@ impl Compiler {
                     self.emit_load_resolved(n, &res)?;
                     self.emit(Op::Undefined);
                     self.patch_here(done);
+                } else if matches!(res, Resolved::Global(None)) && self.any_eval_env() {
+                    let c = self.str_const(n);
+                    self.emit(Op::CalleeEvalDyn(c));
                 } else {
                     self.emit_load_resolved(n, &res)?;
                     self.emit(Op::Undefined);
@@ -2561,6 +2875,7 @@ impl Compiler {
                     self.emit(Op::BindThis);
                     return Ok(());
                 }
+                let is_direct_eval = !*optional && matches!(strip_paren(callee), Expr::Ident(n, _) if n == "eval");
                 self.callee(callee)?;
                 if *optional {
                     // Stack is [f, this]; test f, which is under `this`.
@@ -2569,8 +2884,20 @@ impl Compiler {
                     self.emit(Op::Swap);
                 }
                 let at = match self.args(args)? {
-                    Some(n) => self.emit(Op::Call(n)),
-                    None => self.emit(Op::CallSpread),
+                    Some(n) => {
+                        if is_direct_eval {
+                            self.emit(Op::DirectEval(n as u32))
+                        } else {
+                            self.emit(Op::Call(n))
+                        }
+                    }
+                    None => {
+                        if is_direct_eval {
+                            self.emit(Op::DirectEvalSpread)
+                        } else {
+                            self.emit(Op::CallSpread)
+                        }
+                    }
                 };
                 if let Some(name) = callee_text(callee, 0) {
                     self.f().call_names.push((at as u32, Rc::from(name)));
@@ -2612,7 +2939,11 @@ impl Compiler {
                             self.emit(Op::Undefined);
                         }
                     }
-                    self.emit(Op::GetIterator);
+                    if self.fr().is_async {
+                        self.emit(Op::GetAsyncIterator);
+                    } else {
+                        self.emit(Op::GetIterator);
+                    }
                     self.emit(Op::StoreLocal(it_slot));
                     self.emit(Op::Pop);
                     self.emit(Op::Undefined);
@@ -2631,11 +2962,17 @@ impl Compiler {
                     self.emit(Op::Swap);
                     self.emit(Op::LoadLocal(sent_slot));
                     self.emit(Op::Call(1));
+                    if self.fr().is_async {
+                        self.emit(Op::Await);
+                    }
                     self.emit(Op::StoreLocal(res_slot));
                     self.emit(Op::GetProp(done_c));
                     let j_done = self.emit(Op::JumpIfTrue(0));
                     self.emit(Op::LoadLocal(res_slot));
                     self.emit(Op::GetProp(val_c));
+                    if self.fr().is_async {
+                        self.emit(Op::Await);
+                    }
                     self.emit(Op::Yield);
                     self.emit(Op::StoreLocal(sent_slot));
                     self.emit(Op::Pop);
@@ -2649,6 +2986,9 @@ impl Compiler {
                         None => {
                             self.emit(Op::Undefined);
                         }
+                    }
+                    if self.fr().is_async {
+                        self.emit(Op::Await);
                     }
                     self.emit(Op::Yield);
                 }
@@ -2739,13 +3079,18 @@ impl Compiler {
                         let done = self.emit(Op::Jump(0));
                         self.patch_here(jf);
                         self.emit(Op::Pop);
-                        if matches!(res, Resolved::Global(_)) {
+                        if matches!(res, Resolved::Global(None)) && self.any_eval_env() {
+                            self.emit(Op::TypeofEvalDyn(c));
+                        } else if matches!(res, Resolved::Global(_)) {
                             self.emit(Op::TypeofGlobal(c));
                         } else {
                             self.emit_load_resolved(n, &res)?;
                             self.emit(Op::TypeOf);
                         }
                         self.patch_here(done);
+                    } else if matches!(res, Resolved::Global(None)) && self.any_eval_env() {
+                        let c = self.str_const(n);
+                        self.emit(Op::TypeofEvalDyn(c));
                     } else if matches!(res, Resolved::Global(_)) {
                         let c = self.str_const(n);
                         self.emit(Op::TypeofGlobal(c));
@@ -2788,12 +3133,17 @@ impl Compiler {
                         let done = self.emit(Op::Jump(0));
                         self.patch_here(jf);
                         self.emit(Op::Pop);
-                        if matches!(res, Resolved::Global(None)) {
+                        if matches!(res, Resolved::Global(None)) && self.any_eval_env() {
+                            self.emit(Op::DeleteEvalDyn(c));
+                        } else if matches!(res, Resolved::Global(None)) {
                             self.emit(Op::DeleteGlobal(c));
                         } else {
                             self.emit(Op::False);
                         }
                         self.patch_here(done);
+                    } else if matches!(res, Resolved::Global(None)) && self.any_eval_env() {
+                        let c = self.str_const(n);
+                        self.emit(Op::DeleteEvalDyn(c));
                     } else if matches!(res, Resolved::Global(None)) {
                         let c = self.str_const(n);
                         self.emit(Op::DeleteGlobal(c));
@@ -3420,6 +3770,7 @@ struct Refs {
     depth: u32,
     nested: HashSet<String>,
     all: HashSet<String>,
+    has_eval: bool,
 }
 
 impl Refs {
@@ -3670,7 +4021,14 @@ impl Refs {
                     self.expr(k);
                 }
             }
-            Expr::Call { callee, args, .. } | Expr::New { callee, args, .. } => {
+            Expr::Call { callee, optional, args, .. } => {
+                if !*optional && matches!(strip_paren(callee), Expr::Ident(n, _) if n == "eval") {
+                    self.has_eval = true;
+                }
+                self.expr(callee);
+                self.elems(args);
+            }
+            Expr::New { callee, args, .. } => {
                 self.expr(callee);
                 self.elems(args);
             }
@@ -3688,6 +4046,34 @@ impl Refs {
             }
             Expr::This(_) | Expr::Super(_) | Expr::Null(_) | Expr::Bool(..) | Expr::Number(..) | Expr::BigInt(..) | Expr::Str(..) | Expr::RegExp { .. } | Expr::NewTarget(_) | Expr::ImportMeta(_) => {}
         }
+    }
+}
+
+/// Returns `true` if `e` references `name` (or contains nested scopes/assignments where evaluation order matters).
+fn expr_mentions_ident(e: &Expr, name: &str) -> bool {
+    let any_elem = |elems: &[ArrayElem]| {
+        elems.iter().any(|el| match el {
+            ArrayElem::Expr(x) | ArrayElem::Spread(x) => expr_mentions_ident(x, name),
+        })
+    };
+    match e {
+        Expr::Ident(n, _) => n == name,
+        Expr::This(_) | Expr::Super(_) | Expr::Null(_) | Expr::Bool(..) | Expr::Number(..) | Expr::BigInt(..) | Expr::Str(..) | Expr::RegExp { .. } | Expr::NewTarget(_) | Expr::ImportMeta(_) => false,
+        Expr::Unary { arg, .. } | Expr::Update { arg, .. } | Expr::Await(arg, _) | Expr::Paren(arg, _) | Expr::OptionalChain(arg, _) => expr_mentions_ident(arg, name),
+        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => expr_mentions_ident(left, name) || expr_mentions_ident(right, name),
+        Expr::PrivateIn { right, .. } => expr_mentions_ident(right, name),
+        Expr::Conditional { test, cons, alt, .. } => expr_mentions_ident(test, name) || expr_mentions_ident(cons, name) || expr_mentions_ident(alt, name),
+        Expr::Member { object, prop, .. } => expr_mentions_ident(object, name) || matches!(prop, MemberProp::Computed(k) if expr_mentions_ident(k, name)),
+        Expr::Call { callee, args, .. } | Expr::New { callee, args, .. } => expr_mentions_ident(callee, name) || any_elem(args),
+        Expr::Template { exprs, .. } => exprs.iter().any(|x| expr_mentions_ident(x, name)),
+        Expr::TaggedTemplate { tag, exprs, .. } => expr_mentions_ident(tag, name) || exprs.iter().any(|x| expr_mentions_ident(x, name)),
+        Expr::Array(elems, _) => elems.iter().flatten().any(|el| match el {
+            ArrayElem::Expr(x) | ArrayElem::Spread(x) => expr_mentions_ident(x, name),
+        }),
+        Expr::Sequence(list, _) => list.iter().any(|x| expr_mentions_ident(x, name)),
+        Expr::Yield { arg, .. } => arg.as_ref().is_some_and(|a| expr_mentions_ident(a, name)),
+        Expr::ImportCall { source, options, .. } => expr_mentions_ident(source, name) || options.as_ref().is_some_and(|o| expr_mentions_ident(o, name)),
+        Expr::Object(_, _) | Expr::Function(_) | Expr::Arrow(_) | Expr::Class(_) | Expr::Assign { .. } => true,
     }
 }
 

@@ -412,9 +412,31 @@ fn run_single_variant(
         src.to_string()
     };
 
+    // Install the Test262 `$262` host helper object (`detachArrayBuffer`, `gc`, `evalScript`, `global`).
+    let host_obj_val = vm.new_object();
+    if let Value::Object(host_obj) = host_obj_val {
+        let g = vm.global;
+        vm.define(host_obj, Rc::from("global"), Value::Object(g));
+        vm.define_host_fn(host_obj, "detachArrayBuffer", 1, |vm, _this, args, _nt| {
+            let buf = args.first().cloned().unwrap_or(Value::Undefined);
+            vm.detach_array_buffer(&buf)?;
+            Ok(Value::Undefined)
+        });
+        vm.define_host_fn(host_obj, "gc", 0, |vm, _this, _args, _nt| {
+            vm.collect_garbage();
+            Ok(Value::Undefined)
+        });
+        vm.define_host_fn(host_obj, "evalScript", 1, |vm, _this, args, _nt| {
+            let src = args.first().cloned().unwrap_or(Value::Undefined);
+            let s = vm.to_string(&src)?;
+            vm.eval_script(&s)
+        });
+        vm.define(g, Rc::from("$262"), host_obj_val);
+    }
+
+    let dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+    vm.module_host = Some(Rc::new(FsModuleHost { root: dir }));
     let outcome = if fm.module {
-        let dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
-        vm.module_host = Some(Rc::new(FsModuleHost { root: dir }));
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("test.js");
         let spec = format!("./{file_name}");
         match parse_module(&code_text) {
