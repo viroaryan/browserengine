@@ -97,10 +97,11 @@ def line_chart(points, title, subtitle, t, note):
     for i, (x, (label, v)) in enumerate(zip(xs, points)):
         out.append(f'<circle cx="{x:.1f}" cy="{y(v):.1f}" r="5" fill="{t["bar"]}" '
                    f'stroke="{t["surface"]}" stroke-width="2"/>')
-        out.append(f'<text x="{x:.1f}" y="{top + plot_h + 22}" font-size="10.5" text-anchor="middle" '
+        ly = top + plot_h + (20 if i % 2 == 0 else 34)
+        out.append(f'<text x="{x:.1f}" y="{ly}" font-size="10" text-anchor="middle" '
                    f'fill="{t["ink2"]}">{escape(label)}</text>')
-        if i in (0, len(points) - 1):
-            out.append(f'<text x="{x:.1f}" y="{y(v) - 14:.1f}" font-size="13" font-weight="600" '
+        if i in (0, len(points) - 1) or label in ("own JS engine", "shadow + url()", "own Grid"):
+            out.append(f'<text x="{x:.1f}" y="{y(v) - 12:.1f}" font-size="12.5" font-weight="600" '
                        f'text-anchor="middle" fill="{t["ink"]}">{v:.1f}</text>')
     out.append(f'<text x="32" y="{height - 18}" font-size="12" fill="{t["ink2"]}">{escape(note)}</text>')
     return width, height, "\n".join(out)
@@ -146,6 +147,10 @@ def main():
         "handoff-batch2": "grid + contents",
         "youtube-clip-fonts": "canvas + modules",
         "priti12-final": "own JS engine",
+        "url-mask-fix": "shadow + url()",
+        "unicode-range": "font subsets",
+        "phase2": "own Grid",
+        "phase3": "Phase 3 JS",
     }
     progress = []
     for r in raw_runs:

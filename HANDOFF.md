@@ -1,112 +1,107 @@
-# Nirvana Browser: handoff report
+# Nirvana Browser Engine — Handoff Report
 
-Status as of 2026-12-07. Everything below is committed and pushed to `main`.
-Start by reading this file, then run the checks in "How to build and verify" before changing anything.
+**Updated:** 2026-12-08T20:20+05:30  
+**Git state:** Working tree has **uncommitted local changes** across Phase 2 and completed Phase 3. Do **not** commit or push unless the user explicitly asks.  
+**Build & verification status:** Phase 2 & Phase 3 complete (`cargo clippy --workspace --all-targets` exit `0`; `cargo test --release --workspace --no-fail-fast` `562 passed; 0 failed; 2 ignored`; `nirvana-harness` `47.2`; `bench_engines` `2.96× Boa` / `0.27× V8-jitless`; `test262` `91.9%` language & `59.8%` built-ins with `0` panics).
 
-## 1. Project in one paragraph
+---
 
-A Rust browser engine (`crates/`) plus an Android app (`android/`, Kotlin views). Crates: `nirvana_html`, `nirvana_dom`, `nirvana_css`, `nirvana_style`, `nirvana_layout`, `nirvana_gfx`, `nirvana_font`, `nirvana_js` (Boa 0.22), `nirvana_net` (ureq), `nirvana_adblock`, `nirvana_android` (JNI library `nirvana_engine`, main file `crates/nirvana_android/src/engine.rs`) and `nirvana_harness` (renders sites and scores them against Chrome).
+## 1. Architecture & Core Rules
 
-## 2. Rules to keep
+- **Workspace (`crates/`):**
+  - `priti12` — Custom pure-Rust JavaScript engine (**`#![forbid(unsafe_code)]`**, bytecode compiler + stack VM + mark-sweep GC + shapes/ICs + RegExp + BigInt + Promises/Generators/AsyncGenerators + TypedArray/ArrayBuffer + Proxy/Reflect + ES Modules + Direct `eval`). **Never replace or recommend V8 / SpiderMonkey / QuickJS / Boa as Nirvana's engine.**
+  - `nirvana_js` — DOM/WebAPI bindings (`dom_prelude.js`, `canvas_prelude.js`, `net_prelude.js`, `webapi/`) atop `priti12` + `bench_engines.rs` benchmark suite.
+  - Browser pipeline: `nirvana_html`, `nirvana_dom`, `nirvana_css`, `nirvana_style`, `nirvana_layout`, `nirvana_gfx`, `nirvana_font`, `nirvana_net`, `nirvana_adblock`, `nirvana_url`, `nirvana_android` (JNI), `nirvana_harness` (Chrome visual parity & scoring).
+- **Hard constraints:**
+  - Zero `unsafe` in workspace crates (except `nirvana_android` JNI boundary).
+  - Never bypass CAPTCHAs / bot gates; never commit/push unasked; preserve existing rules (light color scheme, DuckDuckGo attribution, BRAVE search engine preference on device).
+  - Windows host uses **PowerShell 5.1** (`;` instead of `&&` / `||`).
 
-- Commit or push only when the owner asks.
-- Never try to get past bot detection or CAPTCHAs. Sites that answer 403/405/202 to the engine (guardian, arstechnica, stackoverflow, sometimes amazon.in) stay blocked.
-- Keep wording honest in the UI (for example the results page says "Results from DuckDuckGo").
-- The owner prefers light colours. Pages render in the light scheme.
-- On the phone: the owner's search engine preference is BRAVE. Restore it after any test that changes it. Don't drive the phone while the owner is using it.
+---
 
-## 3. How to build and verify
+## 2. Where We Stopped
 
-```
-cargo test --release --workspace            # 442 tests, all passing at handoff
-cargo build --release -p nirvana_harness
-./target/release/nirvana-harness.exe shot <url|file.html> out.png 412 900
-./target/release/nirvana-harness.exe run --label NAME --timeout 45 [--reuse-reference]
-```
+### Phase 2 (Complete & Verified before Phase 3 started)
+- `cargo test --release --workspace --no-fail-fast` -> `562 passed; 0 failed; 2 ignored`.
+- `cargo clippy --workspace --all-targets` -> exit `0`.
+- `.\target\release\nirvana-harness.exe run --label phase2 --reuse-reference` -> `overall 46.6 | content 46.6% | blocks 72.3% | pixels 90.9%`.
 
-- `run` writes `harness/out/report.html`, `results.json`, `history.csv` and `sites/<site>/{nirvana,reference,diff}.png`.
-- Harness debug switches (environment variables, all for `shot`):
-  - `NIRVANA_JS_LOG=1` prints page script errors.
-  - `NIRVANA_JS_EVAL="<js expression>"` prints the result of an expression after load. Very useful for finding why a page breaks.
-  - `NIRVANA_NO_JS=1` turns scripts off, for A/B comparisons.
-  - `NIRVANA_PROFILE=1` prints timings: navigation fetch, each page script, script waves, slow timer callbacks (with their source), and each harness timer step.
-- **Scoring caveat:** Chrome references change between runs on some sites (Wikipedia app banner, Bing, Flipkart, DuckDuckGo, news sites). Compare only against the same `reference.png`, or use `--reuse-reference`.
-- **Android library:** set
-  `CC_aarch64_linux_android=C:\Users\aryan\.mozbuild\android-ndk-r30\toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android24-clang.cmd` and `AR_aarch64_linux_android=<same dir>\llvm-ar.exe`.
-  Then run `cargo build --release -p nirvana_android --target aarch64-linux-android` and copy the `.so` to `android/app/src/main/jniLibs/arm64-v8a/`.
-- **App:** `cd android; ./gradlew.bat :app:assembleDebug :app:testDebugUnitTest`.
-- **Phone:** adb is at `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe`; the screen is 1080×2400. Prefs are in `shared_prefs/nirvana_prefs.xml` (`search_engine`).
+### Phase 3 (JS Conformance & Performance — Complete & Verified)
 
-**Done:** the Android `.so` (`28.3 MB`) and debug APK (`63.0 MB`) have been rebuilt with all JavaScript, font, inline-fragment, RTL, `position: fixed`, and `display: contents` Grid fixes, installed on the phone (`10BD7A1MFJ0003F`), and published in GitHub Releases (`v0.2.0-alpha`).
+**Test262 corpus location:**  
+`T = C:\Users\aryan\AppData\Local\Temp\claude\s\245588305334\scratchpad\test262`
 
-## 4. Done this round
+#### Test262 Results (Baseline -> Final Phase 3)
+- `test/language`: `19762 / 23832` (**82.9%**) -> **`21898 / 23832` (91.9%)**, `1934` failed, **`0` panicked**, `0` skipped (`--timeout-ms 1500`, `424.76s`).
+- `test/built-ins`: `13276 / 23897` (**55.6%**) -> **`14293 / 23897` (59.8%)** (**72.5%** excluding `4180x Temporal`), `9604` failed, **`0` panicked**, `0` skipped (`--timeout-ms 1000`, `296.86s`).
 
-### Score
+#### Benchmark Results (`bench/RESULTS.md` — `cargo run --release -p nirvana_js --example bench_engines`)
+- **Geometric mean over 21 benchmarks:** **`2.96×` Boa** (up from `2.35×`), **`0.27×` V8 jitless** (up from `0.22×`), **`0.083×` full V8** (up from `0.064×`), **`22/22` V8 result match (`✓`)**.
+- Headline speedups:
+  - `05_string_build`: `270.8 ms` -> **`35.5 ms`** (`32.40×` Boa; faster than V8 jitless `36.9 ms`)
+  - `08_json`: `222.8 ms` -> **`76.6 ms`** (`9.49×` Boa)
+  - `03_object_alloc`: `264.7 ms` -> **`158.2 ms`** (`4.18×` Boa)
+  - `18_generators`: `432.7 ms` -> **`289.4 ms`** (`1.99×` Boa)
+  - `10_sort`: `733.3 ms` -> **`507.9 ms`** (`2.00×` Boa)
+  - `13_typed_array`: `106.2 ms` -> **`86.1 ms`** (`2.48×` Boa)
+  - `16_try_catch`: **`65.9 ms`** (faster than V8 jitless `70.1 ms`; Boa errored)
 
-The harness score went from **36.5 → 38.5 → 40.9 → 41.4** (26 scored sites, `--reuse-reference`). Latest round: Rust Book 75.1, MDN 47.7, GitHub 36.3 (ES modules), Bing no longer times out. Biggest jumps: **BBC News `4.9 → 39.8`**, **The Rust Book `24.3 → 50.1`**, **example.com `21.1 → 74.1`**, **YouTube `77.0 → 80.3`**, **GNU.org `17.5 → 21.0`**, **MDN `27.1 → 30.5`**. **427 Rust tests** passing across 119 suites.
+#### Workspace Tests, Clippy & Visual Parity Harness
+- `cargo clippy --workspace --all-targets`: **exit `0`**, zero warnings in modified `priti12` hot paths.
+- `cargo test --release --workspace --no-fail-fast`: **`562 passed; 0 failed; 2 ignored`** across `126` test runs (`exit 0`).
+- `.\target\release\nirvana-harness.exe run --label phase3 --reuse-reference`: **`overall 47.2 | content 47.2% | blocks 72.2% | pixels 90.6% | 26 sites, 0 failed, 4 not scored`** (up from Phase 2 `46.6`; report: `harness/out/report.html`).
 
-### App (Kotlin)
+#### Landed & Verified in Phase 3
+1. **Block-scope & Declaration Early Errors (`parser.rs`, `compiler.rs`)**
+   - `check_block_decls`, `check_block_decls_refs`, `check_top_level_decls`, `collect_stmt_var_names` in `parser.rs`; `strip_paren(e)` cover naming in `compiler.rs` (`expr_named`).
+2. **Test262 Runner Host Support (`examples/test262.rs`, `vm.rs`)**
+   - `FsModuleHost` on classic scripts + `$262` (`global`, `detachArrayBuffer`, `gc`, `evalScript`) backed by `Vm::detach_array_buffer`.
+3. **Generators, AsyncGenerators & Parameter TDZ (`bytecode.rs`, `heap.rs`, `compiler.rs`, `vm.rs`, `builtins.rs`)**
+   - `Op::GenInit`, `BindKind::Param` TDZ tracking, `%AsyncFunction%`/`%GeneratorFunction%`/`%AsyncGeneratorFunction%` prototypes (`Realm` + GC roots), lazy generator `.prototype`, `Op::Await` before `Op::Yield` & explicit `Op::Return` in `async function*`, `yield*` async delegation, `PromiseHelperKind::WrapIterResult(bool)`, `async_gen_pump` `.return(val)`, plus prebuilt `Realm::iter_result_shape` (`make_iter_result_v` & `iter_next_v` direct slot access).
+4. **Direct `eval` & `EvalDeclarationInstantiation` (`parser.rs`, `heap.rs`, `bytecode.rs`, `compiler.rs`, `vm.rs`)**
+   - `parse_eval`, `EvalScopeMeta` on `Context` (GC-traced `dyn_obj`), `Op::{SetCtxMeta, DirectEval, DirectEvalSpread, DeclareEvalVar, LoadEvalDyn, StoreEvalDyn, TypeofEvalDyn, DeleteEvalDyn, CalleeEvalDyn}`, `compile_eval`, `split_param_scope`, and `EvalDeclarationInstantiation` early checks.
+5. **Resizable `ArrayBuffer`, `DataView`, `TypedArray` & Built-ins (`heap.rs`, `vm.rs`, `typed_array.rs`, `collections.rs`, `builtins.rs`, `regexp.rs`, `proxy.rs`)**
+   - Resizable `ArrayBuffer` (`maxByteLength`, `.resizable`, `.maxByteLength`, `.resize()`, `.transferToFixedLength()`, `.transfer()`), length-tracking + OOB checks (`typed_array_len`, `data_view_len`), `ta_copy_within` shrink/detach bounds guard.
+   - `Symbol.{match, matchAll, replace, search, split}`, `RegExp.prototype[Symbol.*]`, `RegExp[Symbol.species]`, generic `.flags`, `\p`/`\P` `u`/`v` gating & Unicode property validation, `Array`/`TypedArray`/`StringBox` descriptor/property invariants, `Op::{IterStepTracked, IterCloseIfNotDone}`, `Proxy` invariants.
+6. **Pure Safe-Rust Hot-Path Optimizations (`builtins.rs`, `numconv.rs`, `value.rs`, `bytecode.rs`, `compiler.rs`, `heap.rs`, `typed_array.rs`, `vm.rs`)**
+   - `numconv.rs`: `write_number_to_string` allocation-free safe-integer formatter.
+   - `builtins.rs`: streaming `JsonWriter` (zero `Vec<String>`/`own_keys` on shape-backed objects & dense arrays, `toJSON` prototype check skip) + `JsonParser` (`scan_unescaped` slice fast path, `keys` intern map, fast `i64` parse); precomputed-key `Array.prototype.sort` & bottom-up double-buffered merge sort; dense `Array` fast paths in `join`/`slice`.
+   - `value.rs` / `bytecode.rs` / `compiler.rs` / `vm.rs`: `RopeChild::Buf` in-place amortized O(1) append (`ROPE_FLAT_THRESHOLD = 64`) + `Op::AddToLocalPop`; integer fast path in `js_rem`; inline `GetElem`/`SetElem` & `Val::Number` fast path in `typed_array.rs`; GC `slots` buffer pool reuse + `gc_threshold = (live * 3).max(32_768)`; `own_keys` & `copy_data_props` shape fast paths; `IterCloseIfNotDone` `"return"` skip; `IterState::Array` zero-clone step; `ArrayPushSpread` dense copy.
 
-- New loading bar: `ui/chrome/LoadProgressBar.kt`.
-- Native video player: `ui/media/VideoPlayerDialog.kt`. Tapping a `<video>` plays it.
-- Redesigned search results page with site logos, breadcrumbs and correct text decoding, in `data/BrowserModels.kt`. Tests are in `SearchTextTest.kt`.
-- Fixed the blank results page by calling `render()` after `loadHtml`.
+---
 
-### Engine: JavaScript (`crates/nirvana_js`)
+## 3. Suggested Next Milestones (Beyond Phase 3)
 
-- **Real `fetch()` and `XMLHttpRequest`** (`src/net.rs`, `src/net_prelude.js`).
-  - Requests run on worker threads. Responses are delivered by `JsRuntime::pump_network()`, which also runs on every timer step.
-  - Cookies are sent and stored only for same-origin requests.
-  - Limits: 12 requests in flight, 400 per page, 16 MB per body.
-  - The engine routes every request through the ad blocker and the CSP gate (`install_js_request_filter` in engine.rs).
-  - Supporting change: `HttpHandler::request` (any method, any body) was added in `nirvana_net/src/http.rs`.
-- **DOM layer** (`src/dom/dom_prelude.js` and `src/dom/extras.rs`).
-  - Every node wrapper now has a real prototype chain (`HTMLElement`, `Element`, `Node`, `EventTarget`), so `instanceof` and page polyfills work.
-  - New element APIs: insertAdjacentHTML/Element/Text, append, prepend, before, after, replaceWith, replaceChildren, the element-sibling getters, getAttributeNames, toggleAttribute, reflected attributes, a `dispatchEvent` with capture and bubble phases, click(), offset/client sizes, Event subclasses, createTreeWalker, and a detached `createHTMLDocument`/`DOMParser`.
-  - New document properties: `document.currentScript`, visibilityState and fonts.
-  - Plus many window/navigator stubs.
-- Boa's `annex-b` feature is enabled: `String.prototype.substr`, `escape` and the other legacy web methods now exist.
-- Script errors (including timer callbacks) are now logged. Module and JSON scripts are skipped.
-- Tests are in `crates/nirvana_js/tests/dom_prelude_test.rs` (12 tests) and `crates/nirvana_gfx/tests/canvas2d_test.rs`.
+- Complete remaining Test262 gaps if desired: `$262.createRealm` in `test262.rs` (`~201` tests across `Proxy` & `built-ins`), Unicode 16 script names / `Script_Extensions` (`regexp.rs`), `SharedArrayBuffer`/`Atomics`, Stage 3 `import.source`/`import.defer`.
+- Optional Phase 4+ VM speedups: NaN-boxing / compact `Val` representation (`24B -> 8B` within `#![forbid(unsafe_code)]` via enum/tagged `u64` struct), register/superinstruction lowering for loop arithmetic (`02_loop_math`, `20_sieve`), inline closure call frames (`04_array_hof`, `07_closures`).
 
-### Engine: CSS, fonts, layout, paint
+---
 
-- Styles added by scripts during load now apply (stylesheets are rebuilt after load scripts).
-- `<link disabled>` and `rel="alternate stylesheet"` are no longer applied (needed for mdBook theme switching).
-- CSS `light-dark()` uses its light value.
-- The `font:` shorthand now works when the family is `var(...)`. This fixed the italic, wrongly sized URLs on Brave Search.
-- Fonts for Chinese/Japanese/Korean, Arabic, Hebrew, Indic scripts and Thai load on demand when a page uses those characters (`nirvana_font/src/registry.rs`, `ensure_script_fallbacks`).
-- Chinese/Japanese text no longer gets fake spaces between characters (`block_flow_text.rs`).
-- `opacity` now applies to SVG icons, images and background images.
-- Icon fonts (Font Awesome and similar) are fetched before text fonts. Up to 12 web fonts per page within 1.5 s.
-- From earlier in this round:
-  - lazy-image hydration (`nirvana_html/src/lazy_media.rs`);
-  - `line-clamp`;
-  - a flex min-width fix;
-  - `nowrap` atomic inlines;
-  - list markers only for `display: list-item`;
-  - an image downscale to 2048 px;
-  - higher image budgets.
+## 4. Modified Files (`git status --short`)
 
-## 5. Work left, in priority order
+### Phase 3 (`priti12`)
+- `crates/priti12/examples/test262.rs`
+- `crates/priti12/src/builtins.rs`
+- `crates/priti12/src/bytecode.rs`
+- `crates/priti12/src/collections.rs`
+- `crates/priti12/src/compiler.rs`
+- `crates/priti12/src/heap.rs`
+- `crates/priti12/src/numconv.rs`
+- `crates/priti12/src/parser.rs`
+- `crates/priti12/src/proxy.rs`
+- `crates/priti12/src/regexp.rs`
+- `crates/priti12/src/typed_array.rs`
+- `crates/priti12/src/value.rs`
+- `crates/priti12/src/vm.rs`
 
-Done since the last handoff: ES module scripts (with import maps and `modulepreload`), Canvas 2D (`nirvana_js/src/dom/canvas_prelude.js` records commands, `nirvana_gfx/src/canvas2d.rs` rasterises them each frame), `color-mix()` (also with `var()` arguments), `@container` queries (evaluated against the viewport) and `@supports not (...)`.
-
-1. **JavaScript still missing:**
-   - Web Workers (constructor throws `NotSupportedError`);
-   - WebSocket (always fails);
-   - Canvas pixel read-back: `getImageData` returns transparent pixels and `toDataURL` returns `data:,`; WebGL returns `null`;
-   - Players that need JavaScript (YouTube) don't play. Plain `<video>` files do, through the native player.
-2. **CSS still missing:** real container sizes for `@container` (needs layout before style), separate shadow DOM trees (`attachShadow` currently returns the host element itself).
-3. **Remaining lower-scoring sites:** see `harness/out/report.html` after a run; `gnu.org`, `archive.org`, `old.reddit.com`, `en.wikipedia.org` and `info.cern.ch` were the lowest.
-4. **Brave results:** verify snippet line wrapping on live phone results.
-
-## 6. Notes from debugging this round
-
-- **jQuery 3.x wiping the page.** jQuery calls `document.implementation.createHTMLDocument("").body.innerHTML = ...` at startup. If that returns the live document, the page body is wiped. It now returns a detached document. Keep it that way.
-- **Bisecting a page.** To find which script breaks a page:
-  1. Mirror the page and its scripts into a folder.
-  2. Serve it with `python -m http.server 8765 --bind 127.0.0.1`.
-  3. Remove one `<script>` at a time and check with `NIRVANA_JS_EVAL`.
-- **Element-only properties.** Element-specific properties (`options`, `elements`, `submit`, `width`…) are defined only on the matching element prototypes. Don't put them on every `HTMLElement`, because scripts test `if (el.options)`.
-- **Throwing constructors.** Don't define throwing constructors for APIs that pages feature-detect and then construct (AudioContext, PerformanceObserver…). Either implement a harmless no-op or leave it undefined.
+### Phase 2 (previously verified, still uncommitted in workspace)
+- `bench/RESULTS.md`, `bench/results.json`
+- `crates/nirvana_android/src/engine.rs`, `crates/nirvana_android/tests/wpt_conformance_test.rs`
+- `crates/nirvana_css/src/{parser.rs,shadow.rs,tokenizer.rs}`, `crates/nirvana_css/tests/parser_test.rs`
+- `crates/nirvana_dom/src/tree.rs`, `crates/nirvana_dom/tests/dom_tree_test.rs`
+- `crates/nirvana_font/src/{font.rs,registry.rs,run.rs}`, `crates/nirvana_font/tests/m3_webfont_test.rs`
+- `crates/nirvana_gfx/src/{builder.rs,canvas.rs,svg.rs}`, `crates/nirvana_gfx/tests/m3_effects_test.rs`
+- `crates/nirvana_js/src/dom/{dom_prelude.js,element.rs,extras.rs,helpers.rs}`, `crates/nirvana_js/src/webapi/mod.rs`, `crates/nirvana_js/tests/dom_prelude_test.rs`
+- `crates/nirvana_layout/Cargo.toml`, `crates/nirvana_layout/src/{grid.rs,lib.rs,table.rs}` (and deleted `taffy_grid.rs`), `crates/nirvana_layout/tests/{block_layout_test.rs,m2_grid_position_test.rs}`
+- `crates/nirvana_net/src/{sandbox.rs,security.rs}`, `crates/nirvana_net/tests/isolation_test.rs`
+- `crates/nirvana_style/src/{compute.rs,properties.rs,values.rs}`, `crates/nirvana_style/tests/style_tree_test.rs`

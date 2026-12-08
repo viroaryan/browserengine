@@ -67,8 +67,8 @@ def main():
     chart(os.path.join(ROOT, "docs", "assets", "chart-js-engine.svg"),
           "priti12 speed compared with Boa",
           f"Boa time ÷ priti12 time per workload (higher is better). Geometric mean {g:.2f}×.",
-          rows, 8, [0, 2, 4, 6, 8], "×",
-          "Same machine, release builds, best of 3. Orange = slower than Boa. Full V8 is still ~16× faster than priti12.")
+          rows, 10, [0, 2, 4, 6, 8, 10], "×",
+          "Axis capped at 10× (string build reaches 32.40×). Release builds, best of 3. Full V8 is ~12× faster.")
 
     with open(os.path.join(ROOT, "bench", "dom_results.json"), encoding="utf-8") as f:
         dom = json.load(f)

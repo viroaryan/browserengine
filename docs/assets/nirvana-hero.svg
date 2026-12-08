@@ -38,7 +38,7 @@
 
   <text x="72" y="118" font-size="20" font-weight="600" letter-spacing="4" fill="#2370cd">NIRVANA BROWSER ENGINE</text>
   <text x="72" y="182" font-size="50" font-weight="700" fill="url(#ink)">A web engine, written from scratch.</text>
-  <text x="72" y="226" font-size="22" fill="#4b5563">HTML parser, CSS cascade, layout and painting in Rust. No Blink, WebKit or Gecko inside.</text>
+  <text x="72" y="226" font-size="22" fill="#4b5563">HTML parser, CSS cascade, own Grid, painting &amp; priti12 JS in pure Rust. No Blink, WebKit or Gecko.</text>
 
   <g font-size="15" fill="#4b5563">
     <g transform="translate(72 280)">
@@ -48,17 +48,17 @@
     </g>
     <g transform="translate(338 280)">
       <rect width="246" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
-      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">442</text>
+      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">562</text>
       <text x="20" y="68">automated tests passing</text>
     </g>
     <g transform="translate(604 280)">
       <rect width="246" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
-      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">41.4<tspan font-size="18" fill="#6b7280"> / 100</tspan></text>
+      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">47.2<tspan font-size="18" fill="#6b7280"> / 100</tspan></text>
       <text x="20" y="68">visual match vs Chrome</text>
     </g>
     <g transform="translate(870 280)">
       <rect width="258" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
-      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">54.7k</text>
+      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">88.0k</text>
       <text x="20" y="68">lines of own source</text>
     </g>
   </g>

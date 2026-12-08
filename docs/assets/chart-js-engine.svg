@@ -2,81 +2,83 @@
 <title>priti12 speed compared with Boa</title>
 <rect x="0.5" y="0.5" width="879" height="727" rx="14" fill="#f8fbff" stroke="#d6e6fb"/>
 <text x="32" y="40" font-size="20" font-weight="600" fill="#1f2937">priti12 speed compared with Boa</text>
-<text x="32" y="66" font-size="14" fill="#5b6575">Boa time ÷ priti12 time per workload (higher is better). Geometric mean 2.14×.</text>
+<text x="32" y="66" font-size="14" fill="#5b6575">Boa time ÷ priti12 time per workload (higher is better). Geometric mean 2.96×.</text>
 <line x1="250.0" y1="86" x2="250.0" y2="638" stroke="#e3ecf8" stroke-width="1"/>
 <text x="250.0" y="658" font-size="12" text-anchor="middle" fill="#5b6575">0×</text>
-<line x1="390.0" y1="86" x2="390.0" y2="638" stroke="#e3ecf8" stroke-width="1"/>
-<text x="390.0" y="658" font-size="12" text-anchor="middle" fill="#5b6575">2×</text>
-<line x1="530.0" y1="86" x2="530.0" y2="638" stroke="#e3ecf8" stroke-width="1"/>
-<text x="530.0" y="658" font-size="12" text-anchor="middle" fill="#5b6575">4×</text>
-<line x1="670.0" y1="86" x2="670.0" y2="638" stroke="#e3ecf8" stroke-width="1"/>
-<text x="670.0" y="658" font-size="12" text-anchor="middle" fill="#5b6575">6×</text>
+<line x1="362.0" y1="86" x2="362.0" y2="638" stroke="#e3ecf8" stroke-width="1"/>
+<text x="362.0" y="658" font-size="12" text-anchor="middle" fill="#5b6575">2×</text>
+<line x1="474.0" y1="86" x2="474.0" y2="638" stroke="#e3ecf8" stroke-width="1"/>
+<text x="474.0" y="658" font-size="12" text-anchor="middle" fill="#5b6575">4×</text>
+<line x1="586.0" y1="86" x2="586.0" y2="638" stroke="#e3ecf8" stroke-width="1"/>
+<text x="586.0" y="658" font-size="12" text-anchor="middle" fill="#5b6575">6×</text>
+<line x1="698.0" y1="86" x2="698.0" y2="638" stroke="#e3ecf8" stroke-width="1"/>
+<text x="698.0" y="658" font-size="12" text-anchor="middle" fill="#5b6575">8×</text>
 <line x1="810.0" y1="86" x2="810.0" y2="638" stroke="#e3ecf8" stroke-width="1"/>
-<text x="810.0" y="658" font-size="12" text-anchor="middle" fill="#5b6575">8×</text>
-<line x1="320.0" y1="86" x2="320.0" y2="638" stroke="#5b6575" stroke-width="1.5" stroke-dasharray="4 3"/>
-<text x="326.0" y="82" font-size="12" fill="#5b6575">same speed as Boa</text>
-<text x="238" y="106" font-size="13" text-anchor="end" fill="#1f2937">string ops</text>
-<path d="M250.0,93 H787.5 Q791.5,93 791.5,97 V106 Q791.5,110 787.5,110 H250.0 Z" fill="#338ced"/>
-<text x="799.5" y="106" font-size="12" fill="#5b6575">7.74×</text>
-<text x="238" y="132" font-size="13" text-anchor="end" fill="#1f2937">destructuring</text>
-<path d="M250.0,119 H597.9 Q601.9,119 601.9,123 V132 Q601.9,136 597.9,136 H250.0 Z" fill="#338ced"/>
-<text x="609.9" y="132" font-size="12" fill="#5b6575">5.03×</text>
-<text x="238" y="158" font-size="13" text-anchor="end" fill="#1f2937">json</text>
-<path d="M250.0,145 H508.2 Q512.2,145 512.2,149 V158 Q512.2,162 508.2,162 H250.0 Z" fill="#338ced"/>
-<text x="520.2" y="158" font-size="12" fill="#5b6575">3.75×</text>
-<text x="238" y="184" font-size="13" text-anchor="end" fill="#1f2937">sieve</text>
-<path d="M250.0,171 H461.0 Q465.0,171 465.0,175 V184 Q465.0,188 461.0,188 H250.0 Z" fill="#338ced"/>
-<text x="473.0" y="184" font-size="12" fill="#5b6575">3.07×</text>
+<text x="810.0" y="658" font-size="12" text-anchor="middle" fill="#5b6575">10×</text>
+<line x1="306.0" y1="86" x2="306.0" y2="638" stroke="#5b6575" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="312.0" y="82" font-size="12" fill="#5b6575">same speed as Boa</text>
+<text x="238" y="106" font-size="13" text-anchor="end" fill="#1f2937">string build</text>
+<path d="M250.0,93 H806.0 Q810.0,93 810.0,97 V106 Q810.0,110 806.0,110 H250.0 Z" fill="#338ced"/>
+<text x="818.0" y="106" font-size="12" fill="#5b6575">32.40×</text>
+<text x="238" y="132" font-size="13" text-anchor="end" fill="#1f2937">json</text>
+<path d="M250.0,119 H777.5 Q781.5,119 781.5,123 V132 Q781.5,136 777.5,136 H250.0 Z" fill="#338ced"/>
+<text x="789.5" y="132" font-size="12" fill="#5b6575">9.49×</text>
+<text x="238" y="158" font-size="13" text-anchor="end" fill="#1f2937">string ops</text>
+<path d="M250.0,145 H743.5 Q747.5,145 747.5,149 V158 Q747.5,162 743.5,162 H250.0 Z" fill="#338ced"/>
+<text x="755.5" y="158" font-size="12" fill="#5b6575">8.88×</text>
+<text x="238" y="184" font-size="13" text-anchor="end" fill="#1f2937">destructuring</text>
+<path d="M250.0,171 H535.2 Q539.2,171 539.2,175 V184 Q539.2,188 535.2,188 H250.0 Z" fill="#338ced"/>
+<text x="547.2" y="184" font-size="12" fill="#5b6575">5.16×</text>
 <text x="238" y="210" font-size="13" text-anchor="end" fill="#1f2937">object alloc</text>
-<path d="M250.0,197 H460.8 Q464.8,197 464.8,201 V210 Q464.8,214 460.8,214 H250.0 Z" fill="#338ced"/>
-<text x="472.8" y="210" font-size="12" fill="#5b6575">3.07×</text>
-<text x="238" y="236" font-size="13" text-anchor="end" fill="#1f2937">nbody</text>
-<path d="M250.0,223 H451.0 Q455.0,223 455.0,227 V236 Q455.0,240 451.0,240 H250.0 Z" fill="#338ced"/>
-<text x="463.0" y="236" font-size="12" fill="#5b6575">2.93×</text>
-<text x="238" y="262" font-size="13" text-anchor="end" fill="#1f2937">prototype calls</text>
-<path d="M250.0,249 H431.9 Q435.9,249 435.9,253 V262 Q435.9,266 431.9,266 H250.0 Z" fill="#338ced"/>
-<text x="443.9" y="262" font-size="12" fill="#5b6575">2.66×</text>
-<text x="238" y="288" font-size="13" text-anchor="end" fill="#1f2937">typed array</text>
-<path d="M250.0,275 H421.4 Q425.4,275 425.4,279 V288 Q425.4,292 421.4,292 H250.0 Z" fill="#338ced"/>
-<text x="433.4" y="288" font-size="12" fill="#5b6575">2.51×</text>
-<text x="238" y="314" font-size="13" text-anchor="end" fill="#1f2937">closures</text>
-<path d="M250.0,301 H415.9 Q419.9,301 419.9,305 V314 Q419.9,318 415.9,318 H250.0 Z" fill="#338ced"/>
-<text x="427.9" y="314" font-size="12" fill="#5b6575">2.43×</text>
-<text x="238" y="340" font-size="13" text-anchor="end" fill="#1f2937">regex</text>
-<path d="M250.0,327 H415.2 Q419.2,327 419.2,331 V340 Q419.2,344 415.2,344 H250.0 Z" fill="#338ced"/>
-<text x="427.2" y="340" font-size="12" fill="#5b6575">2.42×</text>
-<text x="238" y="366" font-size="13" text-anchor="end" fill="#1f2937">classes</text>
-<path d="M250.0,353 H403.8 Q407.8,353 407.8,357 V366 Q407.8,370 403.8,370 H250.0 Z" fill="#338ced"/>
-<text x="415.8" y="366" font-size="12" fill="#5b6575">2.25×</text>
-<text x="238" y="392" font-size="13" text-anchor="end" fill="#1f2937">matrix</text>
-<path d="M250.0,379 H396.2 Q400.2,379 400.2,383 V392 Q400.2,396 396.2,396 H250.0 Z" fill="#338ced"/>
-<text x="408.2" y="392" font-size="12" fill="#5b6575">2.15×</text>
-<text x="238" y="418" font-size="13" text-anchor="end" fill="#1f2937">array hof</text>
-<path d="M250.0,405 H388.2 Q392.2,405 392.2,409 V418 Q392.2,422 388.2,422 H250.0 Z" fill="#338ced"/>
-<text x="400.2" y="418" font-size="12" fill="#5b6575">2.03×</text>
+<path d="M250.0,197 H480.2 Q484.2,197 484.2,201 V210 Q484.2,214 480.2,214 H250.0 Z" fill="#338ced"/>
+<text x="492.2" y="210" font-size="12" fill="#5b6575">4.18×</text>
+<text x="238" y="236" font-size="13" text-anchor="end" fill="#1f2937">sieve</text>
+<path d="M250.0,223 H471.7 Q475.7,223 475.7,227 V236 Q475.7,240 471.7,240 H250.0 Z" fill="#338ced"/>
+<text x="483.7" y="236" font-size="12" fill="#5b6575">4.03×</text>
+<text x="238" y="262" font-size="13" text-anchor="end" fill="#1f2937">poly props</text>
+<path d="M250.0,249 H415.3 Q419.3,249 419.3,253 V262 Q419.3,266 415.3,266 H250.0 Z" fill="#338ced"/>
+<text x="427.3" y="262" font-size="12" fill="#5b6575">3.02×</text>
+<text x="238" y="288" font-size="13" text-anchor="end" fill="#1f2937">regex</text>
+<path d="M250.0,275 H410.5 Q414.5,275 414.5,279 V288 Q414.5,292 410.5,292 H250.0 Z" fill="#338ced"/>
+<text x="422.5" y="288" font-size="12" fill="#5b6575">2.94×</text>
+<text x="238" y="314" font-size="13" text-anchor="end" fill="#1f2937">prototype calls</text>
+<path d="M250.0,301 H406.4 Q410.4,301 410.4,305 V314 Q410.4,318 406.4,318 H250.0 Z" fill="#338ced"/>
+<text x="418.4" y="314" font-size="12" fill="#5b6575">2.87×</text>
+<text x="238" y="340" font-size="13" text-anchor="end" fill="#1f2937">nbody</text>
+<path d="M250.0,327 H402.9 Q406.9,327 406.9,331 V340 Q406.9,344 402.9,344 H250.0 Z" fill="#338ced"/>
+<text x="414.9" y="340" font-size="12" fill="#5b6575">2.80×</text>
+<text x="238" y="366" font-size="13" text-anchor="end" fill="#1f2937">typed array</text>
+<path d="M250.0,353 H385.0 Q389.0,353 389.0,357 V366 Q389.0,370 385.0,370 H250.0 Z" fill="#338ced"/>
+<text x="397.0" y="366" font-size="12" fill="#5b6575">2.48×</text>
+<text x="238" y="392" font-size="13" text-anchor="end" fill="#1f2937">array hof</text>
+<path d="M250.0,379 H377.7 Q381.7,379 381.7,383 V392 Q381.7,396 377.7,396 H250.0 Z" fill="#338ced"/>
+<text x="389.7" y="392" font-size="12" fill="#5b6575">2.35×</text>
+<text x="238" y="418" font-size="13" text-anchor="end" fill="#1f2937">classes</text>
+<path d="M250.0,405 H375.7 Q379.7,405 379.7,409 V418 Q379.7,422 375.7,422 H250.0 Z" fill="#338ced"/>
+<text x="387.7" y="418" font-size="12" fill="#5b6575">2.32×</text>
 <text x="238" y="444" font-size="13" text-anchor="end" fill="#1f2937">fib</text>
-<path d="M250.0,431 H387.1 Q391.1,431 391.1,435 V444 Q391.1,448 387.1,448 H250.0 Z" fill="#338ced"/>
-<text x="399.1" y="444" font-size="12" fill="#5b6575">2.02×</text>
-<text x="238" y="470" font-size="13" text-anchor="end" fill="#1f2937">poly props</text>
-<path d="M250.0,457 H353.0 Q357.0,457 357.0,461 V470 Q357.0,474 353.0,474 H250.0 Z" fill="#338ced"/>
-<text x="365.0" y="470" font-size="12" fill="#5b6575">1.53×</text>
+<path d="M250.0,431 H364.2 Q368.2,431 368.2,435 V444 Q368.2,448 364.2,448 H250.0 Z" fill="#338ced"/>
+<text x="376.2" y="444" font-size="12" fill="#5b6575">2.11×</text>
+<text x="238" y="470" font-size="13" text-anchor="end" fill="#1f2937">matrix</text>
+<path d="M250.0,457 H362.7 Q366.7,457 366.7,461 V470 Q366.7,474 362.7,474 H250.0 Z" fill="#338ced"/>
+<text x="374.7" y="470" font-size="12" fill="#5b6575">2.08×</text>
 <text x="238" y="496" font-size="13" text-anchor="end" fill="#1f2937">sort</text>
-<path d="M250.0,483 H349.5 Q353.5,483 353.5,487 V496 Q353.5,500 349.5,500 H250.0 Z" fill="#338ced"/>
-<text x="361.5" y="496" font-size="12" fill="#5b6575">1.48×</text>
-<text x="238" y="522" font-size="13" text-anchor="end" fill="#1f2937">loop math</text>
-<path d="M250.0,509 H345.5 Q349.5,509 349.5,513 V522 Q349.5,526 345.5,526 H250.0 Z" fill="#338ced"/>
-<text x="357.5" y="522" font-size="12" fill="#5b6575">1.42×</text>
-<text x="238" y="548" font-size="13" text-anchor="end" fill="#1f2937">generators</text>
-<path d="M250.0,535 H330.8 Q334.8,535 334.8,539 V548 Q334.8,552 330.8,552 H250.0 Z" fill="#338ced"/>
-<text x="342.8" y="548" font-size="12" fill="#5b6575">1.21×</text>
-<text x="238" y="574" font-size="13" text-anchor="end" fill="#1f2937">string build</text>
-<path d="M250.0,561 H330.5 Q334.5,561 334.5,565 V574 Q334.5,578 330.5,578 H250.0 Z" fill="#338ced"/>
-<text x="342.5" y="574" font-size="12" fill="#5b6575">1.21×</text>
-<text x="238" y="600" font-size="13" text-anchor="end" fill="#1f2937">map set</text>
-<path d="M250.0,587 H324.5 Q328.5,587 328.5,591 V600 Q328.5,604 324.5,604 H250.0 Z" fill="#338ced"/>
-<text x="336.5" y="600" font-size="12" fill="#5b6575">1.12×</text>
+<path d="M250.0,483 H357.9 Q361.9,483 361.9,487 V496 Q361.9,500 357.9,500 H250.0 Z" fill="#338ced"/>
+<text x="369.9" y="496" font-size="12" fill="#5b6575">2.00×</text>
+<text x="238" y="522" font-size="13" text-anchor="end" fill="#1f2937">generators</text>
+<path d="M250.0,509 H357.6 Q361.6,509 361.6,513 V522 Q361.6,526 357.6,526 H250.0 Z" fill="#338ced"/>
+<text x="369.6" y="522" font-size="12" fill="#5b6575">1.99×</text>
+<text x="238" y="548" font-size="13" text-anchor="end" fill="#1f2937">closures</text>
+<path d="M250.0,535 H350.6 Q354.6,535 354.6,539 V548 Q354.6,552 350.6,552 H250.0 Z" fill="#338ced"/>
+<text x="362.6" y="548" font-size="12" fill="#5b6575">1.87×</text>
+<text x="238" y="574" font-size="13" text-anchor="end" fill="#1f2937">map set</text>
+<path d="M250.0,561 H326.5 Q330.5,561 330.5,565 V574 Q330.5,578 326.5,578 H250.0 Z" fill="#338ced"/>
+<text x="338.5" y="574" font-size="12" fill="#5b6575">1.44×</text>
+<text x="238" y="600" font-size="13" text-anchor="end" fill="#1f2937">loop math</text>
+<path d="M250.0,587 H322.7 Q326.7,587 326.7,591 V600 Q326.7,604 322.7,604 H250.0 Z" fill="#338ced"/>
+<text x="334.7" y="600" font-size="12" fill="#5b6575">1.37×</text>
 <text x="238" y="626" font-size="13" text-anchor="end" fill="#1f2937">bigint</text>
-<path d="M250.0,613 H284.5 Q288.5,613 288.5,617 V626 Q288.5,630 284.5,630 H250.0 Z" fill="#e0913a"/>
-<text x="330.0" y="626" font-size="12" fill="#5b6575">0.55×</text>
-<text x="32" y="690" font-size="13" fill="#5b6575">Same machine, release builds, best of 3. Orange = slower than Boa. Full V8 is still ~16× faster than priti12.</text>
+<path d="M250.0,613 H275.4 Q279.4,613 279.4,617 V626 Q279.4,630 275.4,630 H250.0 Z" fill="#e0913a"/>
+<text x="316.0" y="626" font-size="12" fill="#5b6575">0.52×</text>
+<text x="32" y="690" font-size="13" fill="#5b6575">Axis capped at 10× (string build reaches 32.40×). Release builds, best of 3. Full V8 is ~12× faster.</text>
 </svg>
