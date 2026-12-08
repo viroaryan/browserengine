@@ -5,12 +5,13 @@
 <br/>
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024_edition-b7410e?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests](https://img.shields.io/badge/tests-562_passing-2f855a?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-621_passing-2f855a?style=flat-square)](#testing)
 [![html5lib](https://img.shields.io/badge/html5lib-8%2C701%2F8%2C701-2f855a?style=flat-square)](#what-is-actually-ours)
-[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-47.2%2F100-c05621?style=flat-square)](#how-close-is-it-to-chrome)
+[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-46.5%2F100_(27_sites)-c05621?style=flat-square)](#how-close-is-it-to-chrome)
 [![Download APK](https://img.shields.io/badge/Android_APK-arm64--v8a-3b5bdb?style=flat-square&logo=android&logoColor=white)](https://github.com/viroaryan/browserengine/releases/latest)
 [![JS engine](https://img.shields.io/badge/JS_engine-priti12_(own)-7c3aed?style=flat-square)](#priti12-the-engines-own-javascript-engine)
 [![test262](https://img.shields.io/badge/test262-language_91.9%25_·_built--ins_59.8%25-7c3aed?style=flat-square)](#testing)
+[![Vulkan GPU](https://img.shields.io/badge/GPU_painter-Vulkan_+_own_GLSL→SPIR--V-0f766e?style=flat-square)](#what-is-actually-ours)
 [![License](https://img.shields.io/badge/license-source--available-6b7280?style=flat-square)](LICENSE)
 [![Instagram](https://img.shields.io/badge/@viro.coder.aryan-E4405F?style=flat-square&logo=instagram&logoColor=white)](https://www.instagram.com/viro.coder.aryan/)
 [![Website](https://img.shields.io/badge/website-web.arivna.com-2f6fd0?style=flat-square)](https://web.arivna.com)
@@ -23,19 +24,20 @@
 
 ## Status in one paragraph
 
-Nirvana is a browser engine I am writing from the ground up: it parses HTML, builds a DOM,
-runs the CSS cascade, lays out boxes, paints pixels and runs JavaScript with its own code,
-and it ships inside an Android browser app. It is **not** a wrapper around Android WebView,
-Chromium, WebKit or Gecko, and it does not borrow a JavaScript engine either: every page
-script runs on **[`priti12`](#priti12-the-engines-own-javascript-engine)**, the engine's own
-JavaScript engine. It is also **not** ready to replace your browser: measured against Chrome
-on 26 real sites, pages currently match **47.2 out of 100** on average (up from **27.1** with
-the old parser). Well-structured and responsive pages (example.com `97.2`, Go.dev `76.6`,
-The Rust Book `75.0`, Bing `69.7`, YouTube `69.4`, Kubernetes `62.8`, Python.org `58.0`,
-Rust `57.9`, MDN `57.7`, info.cern.ch `52.0`, SQLite `51.5`, HN `51.1`, GitHub `50.7`) look
-close to Chrome; old-style pages with heavy tables or slow SPA hydration (Flipkart, GNU,
-BBC, Archive, old Reddit) are the weakest. Everything below is measured in this repository,
-and the numbers are what they are.
+Nirvana is a browser engine written from the ground up in Rust: it fetches pages over its
+own **HTTP/1.1 + HTTP/2 (HPACK) + Brotli** client, parses **HTML5**, builds a **DOM + Shadow DOM**,
+runs the CSS cascade, lays out boxes (including **own CSS Grid**), decodes **PNG / JPEG / WebP / GIF / BMP / ICO**
+images and **WOFF / WOFF2** fonts with its own decoders, paints on CPU or its own **Vulkan GPU + GLSL→SPIR-V**
+renderer, and executes scripts on **[`priti12`](#priti12-the-engines-own-javascript-engine)**, its own
+JavaScript engine — shipped inside an Android browser app. It is **not** a wrapper around Android WebView,
+Chromium, WebKit or Gecko, and it does not link Boa, `ureq`, `taffy`, `brotli`, `wuff` or `image` in release builds.
+It is also **not** ready to replace your browser: measured against Chrome on **27 live sites**, pages
+currently match **46.5 out of 100** on average (up from **27.1** with the old parser; **47.2** on the
+prior 26-site set before HTTP/2 unblocked `theguardian.com`). Well-structured pages
+(example.com `97.2`, YouTube `78.1`, go.dev `76.6`, The Rust Book `75.0`, Kubernetes `62.7`,
+Python.org `58.0`, Rust `57.9`, MDN `57.7`, HN `55.4`, info.cern.ch `52.0`, SQLite `51.5`) look
+close to Chrome; old table-heavy layouts (`gnu.org`, `archive.org`, `bbc.com`) remain the weakest.
+Everything below is measured in this repository, and the numbers are what they are.
 
 ## What is actually ours
 
@@ -73,36 +75,39 @@ limited to calls into the Vulkan driver.
 
 ```mermaid
 flowchart TB
-    subgraph IN[" Input "]
-        NET["nirvana_net<br/>HTTP, cookies, CSP"]
+    subgraph IN[" Input & Transport "]
+        NET["nirvana_net + nirvana_core<br/>HTTP/1.1, HTTP/2 (HPACK), Brotli, TLS"]
         ADB["nirvana_adblock<br/>filter lists"]
     end
     subgraph PARSE[" Parse "]
         HTML["nirvana_html<br/>WHATWG parser"]
-        DOM["nirvana_dom<br/>arena tree"]
-        CSS["nirvana_css<br/>CSS parser"]
+        DOM["nirvana_dom<br/>arena tree & Shadow DOM"]
+        CSS["nirvana_css<br/>CSS parser & url()"]
     end
-    subgraph RUN[" Compute "]
+    subgraph RUN[" Compute & Codecs "]
         STYLE["nirvana_style<br/>cascade"]
         JS["nirvana_js + priti12<br/>DOM/Web APIs & own JS engine"]
-        LAYOUT["nirvana_layout<br/>block, inline, flex, table, grid"]
-        FONT["nirvana_font<br/>matching, shaping"]
+        LAYOUT["nirvana_layout<br/>block, inline, flex, table, own grid"]
+        FONT["nirvana_font<br/>own WOFF/WOFF2, subsets, shaping"]
     end
     subgraph OUT[" Output "]
-        GFX["nirvana_gfx<br/>display list, SVG, images"]
+        GFX["nirvana_gfx<br/>display list, SVG, own PNG/JPEG/WebP"]
+        GPU["nirvana_gpu + nirvana_shader<br/>Vulkan SDF painter, own GLSL→SPIR-V"]
         APP["nirvana_android<br/>JNI + Kotlin app"]
     end
     NET --> HTML --> DOM
     ADB -. blocks .-> NET
     NET --> CSS --> STYLE
     DOM --> STYLE --> LAYOUT --> GFX --> APP
+    GFX --> GPU --> APP
     JS <--> DOM
     FONT --> LAYOUT
     FONT --> GFX
+    FONT --> GPU
     classDef box fill:#eef5ff,stroke:#84b9f3,color:#1f2937
     classDef out fill:#f3f0ff,stroke:#b6a8f2,color:#1f2937
     class NET,ADB,HTML,DOM,CSS,STYLE,JS,LAYOUT,FONT box
-    class GFX,APP out
+    class GFX,GPU,APP out
     style IN fill:#fbfdff,stroke:#d6e6fb
     style PARSE fill:#fbfdff,stroke:#d6e6fb
     style RUN fill:#fbfdff,stroke:#d6e6fb
@@ -119,14 +124,14 @@ sequenceDiagram
     participant BG as Background workers
     participant E as Rust engine
     UI->>BG: open URL (UI is not blocked)
-    BG->>E: fetch HTML, then parse it into a DOM
+    BG->>E: fetch HTML over HTTP/2 + Brotli, parse into DOM
     par in parallel
-        BG->>E: stylesheets
-        BG->>E: images
-        BG->>E: scripts (checked against CSP)
+        BG->>E: stylesheets (CSS)
+        BG->>E: images (own PNG/JPEG/WebP/GIF)
+        BG->>E: fonts (own WOFF/WOFF2) & CSP scripts
     end
     BG->>E: commit the prepared page
-    E->>E: run JS (time-limited), style, layout, paint
+    E->>E: run priti12 JS, style, layout, CPU or Vulkan GPU paint
     E-->>UI: pixels copied into a shared buffer
     UI->>UI: draw to screen
 ```
@@ -138,25 +143,44 @@ Nirvana and with headless Chrome (same 412×915 mobile viewport, same user agent
 the two images in 8×8-pixel blocks. 100 means the screenshots are identical. Chrome is only the
 yardstick; no Chrome code is used by the engine.
 
-<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart of per-site visual match with Chrome. Highest: example.com 97.2, go.dev 76.6, doc.rust-lang.org 75.0, bing.com 69.7, youtube.com 69.4, kubernetes.io 62.8, python.org 58.0, rust-lang.org 57.9, MDN 57.7. Overall 47.2." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart of per-site visual match with Chrome across 27 scored sites. Highest: example.com 97.2, youtube.com 78.1, go.dev 76.6, doc.rust-lang.org 75.0, kubernetes.io 62.7, python.org 58.0, rust-lang.org 57.9, MDN 57.7, HN 55.4. Overall 46.5." width="100%"/></p>
 
 How to read this: a score in the 50s to 80s means the page structure, text and colours
 largely line up. Scores under 25 mean a page that looks clearly different: wrong layout,
-missing images, or content in the wrong place. Four sites (The Guardian, Ars Technica,
-Amazon India, Stack Overflow) refuse the engine's requests outright with HTTP 403/405/202
-and are not scored. The engine does not disguise itself as Chrome to get past that.
+missing images, or content in the wrong place. Three sites (Ars Technica HTTP 405,
+Amazon India HTTP 202, Stack Overflow HTTP 403) block non-browser HTTP requests outright
+and are not scored (the engine does not spoof Chrome). **The Guardian** previously returned
+403, and now loads cleanly (`200 OK`) over our own HTTP/2 client.
 
-<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart of overall visual match per harness run, rising from 27.1 with the old parser to 42.9 with priti12, 46.6 with our own CSS Grid engine, and 47.2 after Phase 3." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart of overall visual match per harness run, rising from 27.1 with the old parser to 47.2 across 26 sites and 46.5 across 27 sites with HTTP/2 unblocking theguardian.com." width="100%"/></p>
 
 Each fix is checked against this score before it lands, using the same Chrome references
-(`--reuse-reference`). The latest rounds (`42.9 → 44.4 → 46.6 → **47.2**`, with `72.2%` block parity and `90.6%` pixel parity across 26 sites) brought own Grid, font subsetting, Shadow DOM, and URL fixes:
+(`--reuse-reference`). Latest measured wins across **27 scored sites** (`71.0%` block parity,
+`90.0%` pixel parity):
 
-- **Own CSS Grid (`taffy` removed).** [`nirvana_layout/src/grid.rs`](crates/nirvana_layout/src/grid.rs) now implements full CSS Grid L1 track sizing, `fr` units, `minmax()`, `auto-fit`/`auto-fill`, `calc()`, named lines, and baseline alignment in engine code — removing `taffy` completely from the dependency tree.
-- **Web font `unicode-range` subset filtering.** Fonts downloaded via `@font-face` now filter glyphs against `unicode-range` subsets before overriding fallback faces (`rfc-editor.org` jumped back from `22.9 → **43.4**`).
-- **MDN 47.3 → 57.7 & modern Web Components.** Our `TreeWalker` now follows the DOM spec so Lit processes templates cleanly, rendering shadow roots, slots and scoped shadow CSS (`:host`, `::slotted`).
-- **CSS `url()`, pseudo-elements, and GitHub hero (`50.7`).** Unquoted/relative `url()` values resolve against their stylesheet, empty `content: ""` pseudo-elements size properly, and React/GSAP bundles execute cleanly through `priti12` (`info.cern.ch 52.0`, `sqlite.org 51.5`, `news.ycombinator.com 51.1`).
+- **Own HTTP/1.1 + HTTP/2 client, Brotli & own codecs.** Replacing `ureq` with our own HTTP/2
+  client (`HPACK` + multiplexed streams) and RFC 7932 Brotli cut page-load wall times 2–4×
+  (`MDN 13.8s → 3.2s`, `example.com 7.9s → 2.3s`, `youtube.com 17.2s → 8.2s`), unblocked
+  `theguardian.com`, and lifted **Flipkart** to **`40.4`** (full hero + product cards via own
+  WebP/JPEG/PNG decoders) and **YouTube** to **`78.1`** (`blocks 97.8`).
+- **Own Vulkan GPU painter + GLSL→SPIR-V compiler (`NIRVANA_GPU=1`).** Measured via
+  `NIRVANA_GPU_COMPARE=1` on `go.dev` (Intel Iris Xe Graphics): **`2.48 ms`** total GPU frame
+  (build `0.27 ms`, GPU `1.28 ms`, readback `0.64 ms`) vs `2.71 ms` CPU canvas, **`758`** SDF
+  instances / **`13`** draws, with max channel difference **`2` out of 255** and **`0` channels**
+  off by `> 8` across `1,507,920` channels.
+- **Own CSS Grid (`taffy` removed) & `unicode-range` font subsets.** [`nirvana_layout/src/grid.rs`](crates/nirvana_layout/src/grid.rs)
+  implements Grid L1 tracks in pure Rust, [`woff.rs`](crates/nirvana_font/src/woff.rs) decodes
+  WOFF 1.0/2.0 directly, and `@font-face` `unicode-range` filtering pushed `rfc-editor.org` back
+  to **`43.4`**.
+- **Shadow DOM, Lit Web Components & `priti12` hardening.** `MDN` stays at **`57.7`**, `HN`
+  at **`55.4`**, `info.cern.ch` at **`52.0`**, `sqlite.org` at **`51.5`**, and `github.com` around
+  **`48.1–50.7`** depending on hydration timing.
 
-Honest caveats: GitHub and Flipkart scores move between runs depending on how far SPA hydration gets before the screenshot. The current Wikipedia desktop reference shows a random "install the app" banner that pushes the article down, so that page scores `23.4` even though the article itself renders cleanly. Old table-heavy layouts (`gnu.org`, `archive.org`, `bbc.com/news`) remain the main targets in [`docs/NEXT_STEPS.md`](docs/NEXT_STEPS.md).
+Honest caveats: adding `theguardian.com` (`21.3`) lowers the 27-site average vs the 26-site
+run (`47.2`). Bing's live results carousel shifts score (`34.1` vs `69.7`) depending on timing,
+the Wikipedia desktop reference has an "install the app" banner pushing layout down (`23.4`),
+and old table-heavy layouts (`gnu.org`, `archive.org`, `bbc.com/news`) remain the top targets
+in [`docs/NEXT_STEPS.md`](docs/NEXT_STEPS.md).
 
 ## priti12: the engine's own JavaScript engine
 
@@ -209,44 +233,54 @@ with **0 panics/crashes** across all **47,729** tests. Identifiers follow Unicod
 
 Known gaps: `$262.createRealm`, `Temporal`, and `SharedArrayBuffer`/`Atomics` in Test262; simple schoolbook BigInt arithmetic; and loop arithmetic / generators / `Map`+`Set` are still 3–5× behind V8 `--jitless` (no JIT yet).
 
-## Visual proofs: Nirvana vs Chrome
+## Visual proofs: Nirvana CPU, Vulkan GPU & Chrome
 
-Real screenshots captured by `nirvana-harness` at `412×915` (mobile viewport) on 2026-12-08:
+Real screenshots captured by `nirvana-harness` at `412×915` (mobile viewport) on 2026-12-08 using our own HTTP/2 + Brotli + WOFF/WOFF2 + PNG/JPEG/WebP stack and `priti12`:
+
+### Own Vulkan GPU (`nirvana_gpu` + `nirvana_shader`) vs CPU vs Chrome (`go.dev` · `76.6`)
+
+| Nirvana CPU (`tiny-skia` · `2.71 ms`) | Nirvana Vulkan GPU (`own GLSL→SPIR-V` · `2.48 ms`, max diff `2/255`) | Headless Chrome (Reference) |
+| :---: | :---: | :---: |
+| <img src="docs/assets/proofs/godev-nirvana.png" width="230" alt="go.dev rendered by Nirvana CPU"/> | <img src="docs/assets/proofs/godev-gpu.png" width="230" alt="go.dev rendered by Nirvana own Vulkan GPU"/> | <img src="docs/assets/proofs/godev-chrome.png" width="230" alt="go.dev rendered by Chrome"/> |
+
+### Site-by-site parity (`nirvana-harness`)
 
 | Site & Score | Nirvana Engine (Pure Rust) | Headless Chrome (Reference) |
 | :--- | :---: | :---: |
-| **example.com**<br/>`97.2` (blocks `99.2`, pixels `97.4`)<br/>Arabic `dir="rtl"` BiDi shaping + CJK & Cyrillic font fallbacks | <img src="docs/assets/proofs/example-nirvana.png" width="240" alt="example.com rendered by Nirvana"/> | <img src="docs/assets/proofs/example-chrome.png" width="240" alt="example.com rendered by Chrome"/> |
-| **go.dev**<br/>`76.6`<br/>Own CSS Grid + Flexbox buttons + inline SVG & company logos | <img src="docs/assets/proofs/godev-nirvana.png" width="240" alt="go.dev rendered by Nirvana"/> | <img src="docs/assets/proofs/godev-chrome.png" width="240" alt="go.dev rendered by Chrome"/> |
-| **The Rust Book**<br/>`75.0`<br/>Per-line inline `<code>`, flex-wrap `flex: 1`, SVG menu icons | <img src="docs/assets/proofs/rustbook-nirvana.png" width="240" alt="Rust Book rendered by Nirvana"/> | <img src="docs/assets/proofs/rustbook-chrome.png" width="240" alt="Rust Book rendered by Chrome"/> |
-| **MDN Web Docs**<br/>`57.7`<br/>Lit Web Components, Shadow DOM `<slot>`s, scoped `:host` / `::slotted` styles | <img src="docs/assets/proofs/mdn-nirvana.png" width="240" alt="MDN rendered by Nirvana with Shadow DOM"/> | <img src="docs/assets/proofs/mdn-chrome.png" width="240" alt="MDN rendered by Chrome"/> |
-| **rfc-editor.org**<br/>`43.4` (`+20.5` after font subset fix)<br/>`unicode-range` web fonts, card badges, SVG icons, `priti12` DOM scripts | <img src="docs/assets/proofs/rfc-nirvana.png" width="240" alt="rfc-editor.org rendered by Nirvana with priti12"/> | <img src="docs/assets/proofs/rfc-chrome.png" width="240" alt="rfc-editor.org rendered by Chrome"/> |
-| **BBC News**<br/>`21.1` (headlines & photography crisp)<br/>`display: contents`, own CSS Grid `calc()`, inline `<svg>` badges | <img src="docs/assets/proofs/bbc-nirvana.png" width="240" alt="BBC News rendered by Nirvana"/> | <img src="docs/assets/proofs/bbc-chrome.png" width="240" alt="BBC News rendered by Chrome"/> |
-| **Flipkart**<br/>`priti12`<br/>No longer hangs on self-scheduling promises; app bundle and CSSOM `sheet` run | <img src="docs/assets/proofs/flipkart-nirvana.png" width="240" alt="Flipkart rendered by Nirvana with priti12"/> | <img src="docs/assets/proofs/flipkart-chrome.png" width="240" alt="Flipkart rendered by Chrome"/> |
+| **example.com**<br/>`97.2` (`blocks 99.2`, `pixels 97.4`)<br/>Arabic `dir="rtl"` BiDi shaping + CJK & Cyrillic font fallbacks | <img src="docs/assets/proofs/example-nirvana.png" width="240" alt="example.com rendered by Nirvana"/> | <img src="docs/assets/proofs/example-chrome.png" width="240" alt="example.com rendered by Chrome"/> |
+| **YouTube**<br/>`78.1` (`blocks 97.8`, loaded in `8.2s` over HTTP/2)<br/>Own WOFF2 font decode + SVG icons + bottom nav | <img src="docs/assets/proofs/youtube-nirvana.png" width="240" alt="YouTube rendered by Nirvana"/> | <img src="docs/assets/proofs/youtube-chrome.png" width="240" alt="YouTube rendered by Chrome"/> |
+| **The Rust Book**<br/>`75.0` (`blocks 89.7`)<br/>Per-line inline `<code>`, flex-wrap `flex: 1`, SVG menu icons | <img src="docs/assets/proofs/rustbook-nirvana.png" width="240" alt="Rust Book rendered by Nirvana"/> | <img src="docs/assets/proofs/rustbook-chrome.png" width="240" alt="Rust Book rendered by Chrome"/> |
+| **MDN Web Docs**<br/>`57.7` (`loaded in 3.2s`)<br/>Lit Web Components, Shadow DOM `<slot>`s, scoped `:host` / `::slotted` styles | <img src="docs/assets/proofs/mdn-nirvana.png" width="240" alt="MDN rendered by Nirvana with Shadow DOM"/> | <img src="docs/assets/proofs/mdn-chrome.png" width="240" alt="MDN rendered by Chrome"/> |
+| **rfc-editor.org**<br/>`43.4`<br/>`unicode-range` web font subsets, own WOFF2, card badges, `priti12` DOM | <img src="docs/assets/proofs/rfc-nirvana.png" width="240" alt="rfc-editor.org rendered by Nirvana with priti12"/> | <img src="docs/assets/proofs/rfc-chrome.png" width="240" alt="rfc-editor.org rendered by Chrome"/> |
+| **Flipkart**<br/>`40.4` (`blocks 59.6`)<br/>HTTP/2 + Brotli + own WebP/JPEG/PNG product cards + `priti12` app bundle | <img src="docs/assets/proofs/flipkart-nirvana.png" width="240" alt="Flipkart rendered by Nirvana"/> | <img src="docs/assets/proofs/flipkart-chrome.png" width="240" alt="Flipkart rendered by Chrome"/> |
+| **BBC News**<br/>`21.7`<br/>`display: contents`, own CSS Grid `calc()`, own JPEG/WebP hero photos | <img src="docs/assets/proofs/bbc-nirvana.png" width="240" alt="BBC News rendered by Nirvana"/> | <img src="docs/assets/proofs/bbc-chrome.png" width="240" alt="BBC News rendered by Chrome"/> |
 | **W3Schools HTML5 Video**<br/>`0 JS errors`<br/>Fixed viewport CB (no header overlap), share icons, syntax highlighting | <img src="docs/assets/proofs/w3schools-nirvana.png" width="240" alt="W3Schools rendered by Nirvana"/> | *(live mobile render)* |
 
 ## Codebase
 
-<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. priti12 is the largest crate with 28,690 lines. 88,045 lines of source in total (102,613 including tests)." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. priti12 is the largest crate with 28,690 lines. 102,457 lines of source in total (118,345 including tests)." width="100%"/></p>
 
-**88,045 lines of source code** (`77,576` Rust across 15 crates, including `28,058` Rust lines + `632` prelude lines in `priti12`; `3,622` lines of embedded JavaScript preludes for the DOM, networking, canvas and `priti12`'s standard library; `6,847` lines of Android Kotlin) plus **14,568 lines of automated tests** (**102,613 lines in total**, excluding examples, XML layouts and generated files).
+**102,457 lines of source code** (`91,773` Rust across **17 crates**, including `28,058` Rust lines in `priti12`, `3,256` in `nirvana_shader`, `2,905` in `nirvana_gpu`, `9,729` in `nirvana_gfx`, `3,998` in `nirvana_net`; `215` lines of GLSL shaders; `3,622` lines of embedded JavaScript preludes; `6,847` lines of Android Kotlin) plus **15,888 lines of automated tests** (**118,345 lines in total**, excluding examples, XML layouts and generated files).
 
 ```
 crates/
   priti12           own pure-Rust JS engine (parser, bytecode VM, Shapes/ICs, GC, ES modules, Intl)
+  nirvana_gfx       display list, CPU painting, SVG, own PNG/JPEG/WebP/GIF/BMP/ICO codecs
+  nirvana_gpu       own Vulkan bindings & instanced SDF GPU painter (NIRVANA_GPU=1)
+  nirvana_shader    own GLSL 4.50 subset -> SPIR-V 1.0 bytecode compiler
+  nirvana_js        DOM, Web APIs and host bindings on priti12
+  nirvana_android   engine API + JNI bridge for the Android app
   nirvana_html      HTML5 tokenizer and tree builder
-  nirvana_dom       DOM tree
+  nirvana_layout    block, inline, flex, table, positioning, own CSS Grid
   nirvana_css       CSS tokenizer, parser, calc()
   nirvana_style     cascade and computed styles
-  nirvana_layout    block, inline, flex, table, grid, positioning
-  nirvana_font      font matching, fallback, text runs
-  nirvana_gfx       display list, painting, SVG, images
-  nirvana_js        DOM, Web APIs and host bindings on priti12
-  nirvana_net       HTTP, cookies, CSP, same-origin checks
+  nirvana_net       own HTTP/1.1 + HTTP/2 (HPACK), cookies, CSP, same-origin checks
+  nirvana_font      own WOFF/WOFF2 decoder, font matching, fallback, text runs
+  nirvana_core      geometry, colour, own RFC 7932 Brotli & DEFLATE inflate decoders
+  nirvana_harness   Chrome CDP visual parity + GPU-vs-CPU comparison harness
   nirvana_adblock   filter-list ad and tracker blocking
+  nirvana_dom       arena DOM tree & Shadow DOM
   nirvana_url       URL parsing
-  nirvana_core      shared geometry and colour types
-  nirvana_android   engine API + JNI bridge for the Android app
-  nirvana_harness   visual comparison against Chrome
 android/            Kotlin browser app
 docs/               design notes: rendering, sandboxing, plans
 harness/            site list for the comparison harness
@@ -268,6 +302,8 @@ cd android && gradle assembleDebug
 # Visual comparison against Chrome (needs Chrome or Edge installed)
 cargo build --release -p nirvana_harness
 ./target/release/nirvana-harness run --label "my-change"
+# Compare own Vulkan GPU vs CPU on a single page:
+NIRVANA_GPU_COMPARE=1 ./target/release/nirvana-harness shot https://go.dev gpu.png 412 915
 # then open harness/out/report.html
 ```
 
@@ -275,11 +311,13 @@ cargo build --release -p nirvana_harness
 
 | Suite | Result |
 | :--- | :--- |
-| `cargo test --release --workspace` | **562 passed, 0 failed** (126 test suites, 2 ignored live-network tests) |
+| `cargo test --release --workspace` | **621 passed, 0 failed** (136 test suites, 2 ignored live-network tests) |
 | test262 language (`priti12`) | **21,898 / 23,832 (91.9%)**, 0 panics |
 | test262 built-ins (`priti12`) | **14,293 / 23,897 (59.8%)** (**72.5%** excl. `Temporal`), 0 panics |
 | html5lib tokenizer | **7,028 / 7,028** (4 skipped: tests for invalid lone surrogates, which Rust strings cannot hold) |
 | html5lib tree construction | **1,673 / 1,673** |
+| Own Vulkan GPU + GLSL→SPIR-V (`nirvana_gpu` / `nirvana_shader`) | **Passing** (`spirv-val` + CPU pixel parity within `±2–4` per channel) |
+| Own codecs (`PNG/JPEG/WebP/GIF/BMP/ICO`, `Brotli`, `WOFF/WOFF2`) | **Bit-exact / byte-exact** vs reference oracle dev-deps across fixtures |
 | Android unit tests (`:app:testDebugUnitTest`) | **Passing** (`BrowserModelsTest`, `BrowserThemeTest`, `SearchTextTest`) |
 | Live 100-site load test (`top_100_sites_test`, ignored by default) | Checks that 100 real sites load and render **without crashing**. It does not measure how correct they look; the Chrome harness above does that. |
 
@@ -287,10 +325,10 @@ cargo build --release -p nirvana_harness
 
 ```mermaid
 flowchart LR
-    A["✅ Done<br/>Spec HTML parser, CSS cascade<br/>Own Grid engine, font subsets<br/>Own JS engine priti12 (91.9% lang, Ropes)<br/>Shadow DOM & Lit sites render"]
-    B["🔨 Now<br/>test262 createRealm & remaining built-ins<br/>Table/float parity (gnu/bbc/archive)<br/>declarative shadow DOM"]
-    C["⏭️ Next<br/>Own image decoders<br/>Faster BigInt & loop superinstructions<br/>WebGPU/offscreen canvas"]
-    D["🔭 Later<br/>Baseline JIT for priti12<br/>Own rasterizer<br/>Multi-process sandbox"]
+    A["✅ Done<br/>Own HTTP/1.1+HTTP/2, Brotli & WOFF/WOFF2<br/>Own PNG/JPEG/WebP/GIF/BMP/ICO codecs<br/>Own Vulkan GPU + GLSL→SPIR-V compiler<br/>Own CSS Grid & priti12 JS (91.9% lang)"]
+    B["🔨 Now<br/>Table/float parity (gnu/bbc/archive)<br/>test262 createRealm & remaining built-ins<br/>Declarative shadow DOM"]
+    C["⏭️ Next<br/>Make Vulkan GPU default on capable devices<br/>Faster BigInt & loop superinstructions<br/>WebGPU/offscreen canvas"]
+    D["🔭 Later<br/>Baseline JIT for priti12<br/>Own rasterizer fallback<br/>Multi-process sandbox"]
     A --> B --> C --> D
     style A fill:#e8f8ef,stroke:#7fd1a0,color:#1f2937
     style B fill:#eef5ff,stroke:#84b9f3,color:#1f2937
@@ -298,11 +336,10 @@ flowchart LR
     style D fill:#fff6ec,stroke:#f3c38f,color:#1f2937
 ```
 
-The long-term goal is to replace each library in the table above with engine code, one at
-a time, keeping the Chrome-match score as the guard against regressions. A library is only
-replaced when our version is better for the engine. Text shaping (`rustybuzz`), TLS and the
-Unicode data tables stay as they are. The detailed, phase-by-phase plan is in
-[`docs/NEXT_STEPS.md`](docs/NEXT_STEPS.md).
+The long-term goal is to keep replacing third-party crates with verified engine code, using
+Chrome-match and bit-exact oracle tests as the regression guard. `tiny-skia` (CPU fallback),
+`fontdue` / `rustybuzz` (glyph raster/shaping), TLS (`rustls` / SChannel), and Unicode tables
+remain. See [`docs/NEXT_STEPS.md`](docs/NEXT_STEPS.md) for the detailed plan.
 
 ## Contributing and security
 

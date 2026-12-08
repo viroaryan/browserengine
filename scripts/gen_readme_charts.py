@@ -111,7 +111,7 @@ def count_lines(path):
     total = 0
     for dirpath, _, files in os.walk(path):
         for f in files:
-            if f.endswith((".rs", ".kt", ".js")):
+            if f.endswith((".rs", ".kt", ".js", ".vert", ".frag")):
                 with open(os.path.join(dirpath, f), encoding="utf-8", errors="ignore") as fh:
                     total += sum(1 for _ in fh)
     return total
@@ -151,6 +151,7 @@ def main():
         "unicode-range": "font subsets",
         "phase2": "own Grid",
         "phase3": "Phase 3 JS",
+        "net-codecs-gpu": "HTTP/2 + codecs",
     }
     progress = []
     for r in raw_runs:
@@ -169,16 +170,16 @@ def main():
     for mode, t in THEMES.items():
         w, h, body = hbar_chart(
             sites, "How close each site looks to Chrome",
-            f"Visual match per site, 0–100 (100 = identical). Overall {overall:.1f}. Higher is better.",
+            f"Visual match per site, 0–100 (100 = identical). Overall {overall:.1f} across {len(sites)} sites. Higher is better.",
             "", t, max_value=100, ticks=[0, 25, 50, 75, 100],
-            note="412×915 mobile viewport. Sites that block the engine (HTTP 403/405) are not scored.")
+            note="412×915 mobile viewport. 3 sites that block HTTP requests outright (403/405/202) are not scored.")
         open(os.path.join(OUT, "chart-fidelity.svg"), "w", encoding="utf-8").write(
             svg_doc(w, h, t, body, "Per-site visual match against Chrome"))
 
         w, h, body = line_chart(
             progress, "Overall match with Chrome, run by run",
             "Average per-site visual match (0–100) across the harness site list.", t,
-            note="Runs 1–2 used a desktop-width Chrome reference; from run 3 on, true mobile emulation.")
+            note="Runs 1–2 used desktop Chrome; final run unblocks theguardian.com via HTTP/2 (27 scored sites).")
         open(os.path.join(OUT, "chart-progress.svg"), "w", encoding="utf-8").write(
             svg_doc(w, h, t, body, "Overall visual match with Chrome per harness run"))
 
