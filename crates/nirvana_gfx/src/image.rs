@@ -76,7 +76,8 @@ pub const MAX_DECODED_LONG_SIDE: u32 = 2048;
 /// Maximum uncompressed image buffer size (64 MiB).
 pub const MAX_IMAGE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
-/// Decodes raw image bytes (PNG, JPEG) into an RGBA8 `DecodedImage`.
+/// Decodes raw image bytes (PNG, GIF, JPEG with the engine's own codecs; WebP, ICO, BMP
+/// through the `image` crate) into an RGBA8 `DecodedImage`.
 pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
     if bytes.is_empty() {
         return Err(ImageError::EmptyData);
@@ -85,34 +86,35 @@ pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
         return crate::svg::decode_svg(bytes);
     }
 
-    let mut dyn_img = image::load_from_memory(bytes)
-        .map_err(|e| ImageError::DecodeFailed(e.to_string()))?;
+    // PNG, GIF and JPEG use the engine's own decoders; other formats (WebP, ICO, BMP) still
+    // go through the `image` crate until their decoders are written.
+    let max_pixels = (MAX_IMAGE_BUFFER_BYTES / 4).max(1);
+    let decoded = match crate::codec::decode(bytes, max_pixels) {
+        Some(result) => result.map_err(|e| ImageError::DecodeFailed(e.0))?,
+        None => {
+            let img = image::load_from_memory(bytes).map_err(|e| ImageError::DecodeFailed(e.to_string()))?.to_rgba8();
+            let (width, height) = img.dimensions();
+            crate::codec::Rgba8Image { width, height, pixels: img.into_raw() }
+        }
+    };
 
     // A phone never shows an image wider than ~2000 device pixels: shrink huge photos while
     // decoding so a page of camera-sized JPEGs stays within memory.
-    let (w0, h0) = (dyn_img.width(), dyn_img.height());
-    let long = w0.max(h0);
-    if long > MAX_DECODED_LONG_SIDE {
+    let long = decoded.width.max(decoded.height);
+    let decoded = if long > MAX_DECODED_LONG_SIDE {
         let scale = MAX_DECODED_LONG_SIDE as f32 / long as f32;
-        let nw = ((w0 as f32 * scale).round() as u32).max(1);
-        let nh = ((h0 as f32 * scale).round() as u32).max(1);
-        dyn_img = dyn_img.resize_exact(nw, nh, image::imageops::FilterType::Triangle);
-    }
+        let nw = ((decoded.width as f32 * scale).round() as u32).max(1);
+        let nh = ((decoded.height as f32 * scale).round() as u32).max(1);
+        crate::codec::downscale(&decoded, nw, nh)
+    } else {
+        decoded
+    };
 
-    let rgba = dyn_img.to_rgba8();
-    let (width, height) = rgba.dimensions();
+    let (width, height) = (decoded.width, decoded.height);
     if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
         return Err(ImageError::InvalidDimensions);
     }
-
-    let required_bytes = (width as usize)
-        .saturating_mul(height as usize)
-        .saturating_mul(4);
-    if required_bytes > MAX_IMAGE_BUFFER_BYTES {
-        return Err(ImageError::InvalidDimensions);
-    }
-
-    Ok(DecodedImage::new(width, height, rgba.into_raw()))
+    Ok(DecodedImage::new(width, height, decoded.pixels))
 }
 
 /// Map associating resolved image URLs to decoded image assets.
