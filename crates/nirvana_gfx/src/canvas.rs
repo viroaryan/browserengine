@@ -882,6 +882,9 @@ impl Canvas {
             sx_samples.push(((x_lo as usize) * 4, (x_hi as usize) * 4, wx));
         }
 
+        // Rounded clips (`overflow: hidden` + `border-radius`, round avatars) apply to
+        // images too, not only to fills.
+        let has_rounded = self.rounded_clip_stack.iter().any(Option::is_some);
         let src = &image.rgba_pixels;
         for cy in y0..y1 {
             let fy_f = (((cy as f32 + 0.5 - rect.y()) * inv_h) - 0.5).clamp(0.0, max_sy as f32);
@@ -894,6 +897,9 @@ impl Canvas {
             let dst_row = (cy as usize) * dst_stride + (x0 as usize) * 4;
 
             for (i, &(x0_off, x1_off, wx)) in sx_samples.iter().enumerate() {
+                if has_rounded && !self.pixel_inside_rounded_clips(x0 + i as u32, cy) {
+                    continue;
+                }
                 let inv_wx = 256 - wx;
                 let w00 = inv_wx * inv_wy;
                 let w10 = wx * inv_wy;

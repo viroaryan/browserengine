@@ -153,6 +153,26 @@ fn gradients_and_images() {
 }
 
 #[test]
+fn image_inside_rounded_clip() {
+    let mut px = Vec::new();
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            px.extend_from_slice(&[(x * 30) as u8, (y * 30) as u8, 200, 255]);
+        }
+    }
+    let img = Arc::new(DecodedImage::new(8, 8, px));
+    let mut l = DisplayList::new();
+    // A round avatar: `img { border-radius: 50% }`.
+    l.push(C::PushRoundedClip { rect: Rect::new(20.0, 20.0, 98.0, 98.0), radius: 49.0 });
+    l.push(C::DrawImage { rect: Rect::new(20.0, 20.0, 98.0, 98.0), image: img.clone() });
+    l.push(C::PopClip);
+    l.push(C::PushRoundedClip { rect: Rect::new(140.0, 20.0, 160.0, 100.0), radius: 16.0 });
+    l.push(C::DrawImage { rect: Rect::new(130.0, 10.0, 180.0, 120.0), image: img });
+    l.push(C::PopClip);
+    compare("image_rounded_clip", &l, 320, 140, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 0);
+}
+
+#[test]
 fn text_runs() {
     let font = nirvana_font::default_resolved();
     let mut bold = font.clone();

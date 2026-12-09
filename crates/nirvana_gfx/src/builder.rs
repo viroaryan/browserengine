@@ -971,6 +971,17 @@ fn paint_box_self(
                 }
             };
 
+            // A replaced element's content is always clipped to its own rounded border
+            // box (`img { border-radius: 50% }` avatars), with or without `overflow`.
+            let bbox = layout_box.dimensions.border_box();
+            let radius = style
+                .map(|s| s.resolved_border_radius(bbox.width(), bbox.height()))
+                .unwrap_or(0.0)
+                .min(bbox.width().min(bbox.height()) * 0.5);
+            let rounded = radius > 0.5;
+            if rounded {
+                list.push(DisplayCommand::PushRoundedClip { rect: bbox, radius });
+            }
             if needs_clip {
                 list.push(DisplayCommand::PushClip { rect: box_rect });
             }
@@ -979,6 +990,9 @@ fn paint_box_self(
                 image: with_opacity(img, style.map(|s| s.opacity).unwrap_or(1.0)),
             });
             if needs_clip {
+                list.push(DisplayCommand::PopClip);
+            }
+            if rounded {
                 list.push(DisplayCommand::PopClip);
             }
         } else if let Some(alt) = dom.get_attribute(id, "alt")
