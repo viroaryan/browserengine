@@ -253,6 +253,30 @@ fn bmp_bitfields_rle_and_top_down() {
 }
 
 #[test]
+fn animated_webp_decodes_all_frames_and_matches_reference() {
+    use image::AnimationDecoder;
+    use nirvana_gfx::image::decode_animated_image;
+
+    let bytes = std::fs::read(format!("{DIR}/anim.webp")).unwrap();
+    let ours = codec::webp::decode_animated(&bytes, MAX_PIXELS).expect("decode_animated");
+    let dec = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes)).expect("ref webp");
+    let ref_frames: Vec<_> = dec.into_frames().collect::<Result<Vec<_>, _>>().expect("ref frames");
+    assert!(ours.frames.len() > 1, "expected multi-frame anim.webp, got {}", ours.frames.len());
+    assert_eq!(ours.frames.len(), ref_frames.len(), "frame count mismatch");
+
+    for (idx, (mine, rf)) in ours.frames.iter().zip(&ref_frames).enumerate() {
+        let rbuf = rf.buffer();
+        assert_eq!((mine.image.width, mine.image.height), rbuf.dimensions(), "frame {idx} size");
+        let (mean, max) = diff_stats(&mine.image.pixels, rbuf.as_raw());
+        eprintln!("anim.webp frame {idx} ({}ms): mean {mean:.4} max {max}", mine.duration_ms);
+        assert!(max <= 1, "frame {idx}: mean {mean:.3} max {max}");
+    }
+
+    let api_anim = decode_animated_image(&bytes).expect("decode_animated_image");
+    assert_eq!(api_anim.frames.len(), ours.frames.len());
+}
+
+#[test]
 fn truncated_webp_fails_cleanly() {
     for (name, bytes) in fixtures("webp") {
         for cut in [bytes.len() / 2, bytes.len() - 1] {

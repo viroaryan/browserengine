@@ -1115,27 +1115,39 @@ fn paint_box_self(
             let is_submit_btn = is_button || (is_input && dom.get_attribute(id, "type").is_some_and(|t| {
                 t.eq_ignore_ascii_case("submit") || t.eq_ignore_ascii_case("button") || t.eq_ignore_ascii_case("reset")
             }));
+            let clip_rect = layout_box.dimensions.padding_box();
+            let text_indent = style
+                .map(|s| match s.text_indent {
+                    nirvana_style::values::Length::Px(p) => p,
+                    nirvana_style::values::Length::Percent(pct) => content_rect.width() * pct / 100.0,
+                    nirvana_style::values::Length::Calc(c) => c.resolve(content_rect.width()),
+                    nirvana_style::values::Length::Auto => 0.0,
+                })
+                .unwrap_or(0.0);
+            list.push(DisplayCommand::PushClip { rect: clip_rect });
             if !display_text.is_empty() {
                 let text_w = nirvana_font::measure_run(&font, &display_text, font_size, letter_spacing);
                 let text_x = if is_submit_btn && content_rect.width() > text_w {
                     content_rect.origin.x + (content_rect.width() - text_w) * 0.5
                 } else {
                     content_rect.origin.x
-                };
-                list.push(DisplayCommand::Text {
-                    text: display_text.clone(),
-                    origin: Point::new(text_x, v_center_y),
-                    color: text_color,
-                    font_size,
-                    font: font.clone(),
-                    letter_spacing,
-                    underline: false,
-                    rtl: false,
-                });
+                } + text_indent;
+                if text_x + text_w > clip_rect.x() && text_x < clip_rect.right() {
+                    list.push(DisplayCommand::Text {
+                        text: display_text.clone(),
+                        origin: Point::new(text_x, v_center_y),
+                        color: text_color,
+                        font_size,
+                        font: font.clone(),
+                        letter_spacing,
+                        underline: false,
+                        rtl: false,
+                    });
+                }
             } else if let Some(placeholder) = dom.get_attribute(id, "placeholder") && !placeholder.is_empty() {
                 list.push(DisplayCommand::Text {
                     text: placeholder.to_string(),
-                    origin: Point::new(content_rect.origin.x, v_center_y),
+                    origin: Point::new(content_rect.origin.x + text_indent, v_center_y),
                     color: Rgba::new(115, 120, 130, 255),
                     font_size,
                     font: font.clone(),
@@ -1144,6 +1156,7 @@ fn paint_box_self(
                     rtl: false,
                 });
             }
+            list.push(DisplayCommand::PopClip);
 
             // Blinking Caret cursor if focused
             if is_focused && !is_button && !is_select {

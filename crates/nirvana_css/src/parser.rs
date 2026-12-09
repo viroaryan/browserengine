@@ -963,27 +963,59 @@ impl CssParser {
         // (this also handles minified resets like `background: 0 0` and icon buttons
         // like `background: url(...) no-repeat`).
         if prop_lower == "background" || prop_lower == "background-image" {
-            let gradient = values.iter().find_map(|v| match v {
-                PropertyValue::Gradient(g) => Some(g.clone()),
-                _ => None,
-            });
-            let img_url = values.iter().find_map(|v| match v {
-                PropertyValue::ImageUrl(u) => Some(u.clone()),
-                _ => None,
-            });
-            let grad_var = values.iter().find_map(|v| match v {
-                PropertyValue::Keyword(k) if k.contains("gradient(") && k.contains("var(") => Some(k.clone()),
-                _ => None,
-            });
+            enum FirstBgImage {
+                Gradient(crate::ast::Gradient),
+                Url(String),
+                GradVar(String),
+            }
+            // In multi-layer `background: layer0, layer1, ...`, CSS paints layer 0 on top.
+            // Prefer the first non-completely-transparent image layer in declaration order so a
+            // trailing fallback gradient (e.g. `url(logo.svg), linear-gradient(transparent, transparent)`)
+            // never overwrites the primary logo/image.
+            let mut first_img: Option<FirstBgImage> = None;
+            let mut transparent_grad: Option<crate::ast::Gradient> = None;
+            for v in &values {
+                match v {
+                    PropertyValue::Gradient(g) => {
+                        let all_transparent =
+                            !g.stops.is_empty() && g.stops.iter().all(|s| s.color.a == 0);
+                        if all_transparent {
+                            if transparent_grad.is_none() {
+                                transparent_grad = Some(g.clone());
+                            }
+                        } else {
+                            first_img = Some(FirstBgImage::Gradient(g.clone()));
+                            break;
+                        }
+                    }
+                    PropertyValue::ImageUrl(u) => {
+                        first_img = Some(FirstBgImage::Url(u.clone()));
+                        break;
+                    }
+                    PropertyValue::Keyword(k) if k.contains("gradient(") && k.contains("var(") => {
+                        first_img = Some(FirstBgImage::GradVar(k.clone()));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
             let is_none_img = values.iter().any(|v| {
                 matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
             });
-            if let Some(gradient) = gradient {
+            if let Some(img) = first_img {
+                match img {
+                    FirstBgImage::Gradient(gradient) => {
+                        push("background-image", PropertyValue::Gradient(gradient), decls);
+                    }
+                    FirstBgImage::Url(url) => {
+                        push("background-image", PropertyValue::ImageUrl(url), decls);
+                    }
+                    FirstBgImage::GradVar(gv) => {
+                        push("background-image", PropertyValue::Keyword(gv), decls);
+                    }
+                }
+            } else if let Some(gradient) = transparent_grad {
                 push("background-image", PropertyValue::Gradient(gradient), decls);
-            } else if let Some(url) = img_url {
-                push("background-image", PropertyValue::ImageUrl(url), decls);
-            } else if let Some(gv) = grad_var {
-                push("background-image", PropertyValue::Keyword(gv), decls);
             } else if prop_lower == "background-image" && tokens_have_var(clean_tokens) {
                 push("background-image", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
             } else if is_none_img || prop_lower == "background" {

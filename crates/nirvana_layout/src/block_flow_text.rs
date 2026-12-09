@@ -102,11 +102,12 @@ pub(crate) fn flow_text_node(
 
     lbox.text_runs.clear();
 
-    // Apply CSS `text-indent` on the first line of the inline flow
+    // Apply CSS `text-indent` on the first line of the inline flow, including negative
+    // indents (e.g. `text-indent: -9999px` image replacement).
     if cursor.cursor_x == cursor.origin_x && cursor.cursor_y == cursor.origin_y {
         let indent = length_to_px_or_pct(&style.text_indent, cursor.max_width);
         if indent.abs() > 0.1 {
-            cursor.cursor_x = (cursor.cursor_x + indent).max(cursor.origin_x);
+            cursor.cursor_x += indent;
         }
     }
 

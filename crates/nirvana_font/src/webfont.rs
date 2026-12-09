@@ -16,8 +16,8 @@ pub fn decode_web_font_bytes(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
         return None;
     }
     match &bytes[..4] {
-        // Raw TrueType / OpenType / Apple TrueType / Type 1 SFNT
-        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"typ1" => Some(Cow::Borrowed(bytes)),
+        // Raw TrueType / OpenType / Apple TrueType / Type 1 SFNT / Font Collection
+        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"typ1" | b"ttcf" => Some(Cow::Borrowed(bytes)),
         // WOFF 2.0 (Brotli-compressed SFNT)
         b"wOF2" => {
             let decoded = crate::woff::decode_woff2(bytes, MAX_DECOMPRESSED_FONT_BYTES).ok()?;

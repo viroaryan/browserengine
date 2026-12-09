@@ -76,21 +76,22 @@ pub const MAX_DECODED_LONG_SIDE: u32 = 2048;
 /// Maximum uncompressed image buffer size (64 MiB).
 pub const MAX_IMAGE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
-/// Decodes raw image bytes (PNG, GIF, JPEG, WebP, BMP, ICO and SVG, all with the
-/// engine's own decoders) into an RGBA8 `DecodedImage`.
-pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
-    if bytes.is_empty() {
-        return Err(ImageError::EmptyData);
-    }
-    if crate::svg::is_svg_bytes(bytes) {
-        return crate::svg::decode_svg(bytes);
-    }
+/// One frame of a multi-frame image animation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnimatedFrame {
+    pub image: DecodedImage,
+    pub duration_ms: u32,
+}
 
-    let max_pixels = (MAX_IMAGE_BUFFER_BYTES / 4).max(1);
-    let decoded = crate::codec::decode(bytes, max_pixels)
-        .ok_or_else(|| ImageError::DecodeFailed("unsupported image format".into()))?
-        .map_err(|e| ImageError::DecodeFailed(e.0))?;
+/// Decoded animation sequence returned by [`decode_animated_image`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnimatedImage {
+    /// Number of loops (`0` = loop indefinitely).
+    pub loop_count: u16,
+    pub frames: Vec<AnimatedFrame>,
+}
 
+fn finish_decoded(decoded: crate::codec::Rgba8Image) -> Result<DecodedImage, ImageError> {
     // A phone never shows an image wider than ~2000 device pixels: shrink huge photos while
     // decoding so a page of camera-sized JPEGs stays within memory.
     let long = decoded.width.max(decoded.height);
@@ -108,6 +109,54 @@ pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
         return Err(ImageError::InvalidDimensions);
     }
     Ok(DecodedImage::new(width, height, decoded.pixels))
+}
+
+/// Decodes raw image bytes (PNG, GIF, JPEG, WebP, BMP, ICO and SVG, all with the
+/// engine's own decoders) into an RGBA8 `DecodedImage`.
+pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
+    if bytes.is_empty() {
+        return Err(ImageError::EmptyData);
+    }
+    if crate::svg::is_svg_bytes(bytes) {
+        return crate::svg::decode_svg(bytes);
+    }
+
+    let max_pixels = (MAX_IMAGE_BUFFER_BYTES / 4).max(1);
+    let decoded = crate::codec::decode(bytes, max_pixels)
+        .ok_or_else(|| ImageError::DecodeFailed("unsupported image format".into()))?
+        .map_err(|e| ImageError::DecodeFailed(e.0))?;
+    finish_decoded(decoded)
+}
+
+/// Decodes all frames of an animated WebP (or falls back to 1 frame for static images).
+pub fn decode_animated_image(bytes: &[u8]) -> Result<AnimatedImage, ImageError> {
+    if bytes.is_empty() {
+        return Err(ImageError::EmptyData);
+    }
+    if crate::codec::webp::is_webp(bytes) {
+        let max_pixels = (MAX_IMAGE_BUFFER_BYTES / 4).max(1);
+        let anim = crate::codec::webp::decode_animated(bytes, max_pixels)
+            .map_err(|e| ImageError::DecodeFailed(e.0))?;
+        let mut frames = Vec::with_capacity(anim.frames.len());
+        for f in anim.frames {
+            frames.push(AnimatedFrame {
+                image: finish_decoded(f.image)?,
+                duration_ms: f.duration_ms,
+            });
+        }
+        return Ok(AnimatedImage {
+            loop_count: anim.loop_count,
+            frames,
+        });
+    }
+    let single = decode_image(bytes)?;
+    Ok(AnimatedImage {
+        loop_count: 0,
+        frames: vec![AnimatedFrame {
+            image: single,
+            duration_ms: 0,
+        }],
+    })
 }
 
 /// Map associating resolved image URLs to decoded image assets.

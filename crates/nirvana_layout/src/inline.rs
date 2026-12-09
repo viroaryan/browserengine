@@ -537,7 +537,7 @@ pub(crate) fn align_inline_children(
     let dxs: Vec<f32> = lines
         .iter()
         .map(|line| {
-            if align == TextAlign::Left {
+            if align == TextAlign::Left || line.max_x <= origin_x {
                 return 0.0;
             }
             let line_w = (line.max_x - line.min_x).max(0.0);

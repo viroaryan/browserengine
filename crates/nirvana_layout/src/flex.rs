@@ -276,6 +276,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 assigned_widths[idx] = natural_widths[idx].max(min_content_floors[idx]).min(container_w);
             }
         } else if total_grow > 0.0
+            && non_grow_sum + row_gaps <= container_w + 1.0
             && (!force_wrap || non_grow_sum + row_gaps + 32.0 <= container_w)
         {
             let grow_free = (container_w - non_grow_sum - row_gaps).max(0.0);

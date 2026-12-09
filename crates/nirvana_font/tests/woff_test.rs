@@ -152,3 +152,127 @@ fn woff2_matches_reference() {
     }
     eprintln!("checked {checked} WOFF2 fonts");
 }
+
+fn brotli_store_single_block(payload: &[u8]) -> Vec<u8> {
+    assert!(!payload.is_empty() && payload.len() <= (1 << 20));
+    // WBITS=16 (0, bit 0), ISLAST=0 (bit 1), MNIBBLES=5 (0b01, bits 2..3),
+    // MLEN-1 (20 bits, bits 4..23), ISUNCOMPRESSED=1 (bit 24), 7 zero pad bits -> 32 bits total.
+    let mut header: u32 = 0;
+    header |= 0b01 << 2; // MNIBBLES = 5 (20 bits)
+    header |= ((payload.len() as u32) - 1) << 4;
+    header |= 1 << 24; // ISUNCOMPRESSED
+    let mut out = Vec::with_capacity(4 + payload.len() + 1);
+    out.extend_from_slice(&header.to_le_bytes());
+    out.extend_from_slice(payload);
+    out.push(0x03); // ISLAST=1, ISLASTEMPTY=1
+    out
+}
+
+fn push_u255(out: &mut Vec<u8>, v: u16) {
+    if v < 253 {
+        out.push(v as u8);
+    } else if v < 253 + 256 {
+        out.push(255);
+        out.push((v - 253) as u8);
+    } else {
+        out.push(254);
+        out.push((v - 506) as u8);
+    }
+}
+
+fn push_base128(out: &mut Vec<u8>, v: u32) {
+    let mut tmp = [0u8; 5];
+    let mut n = 0usize;
+    let mut val = v;
+    loop {
+        tmp[n] = (val & 0x7f) as u8;
+        n += 1;
+        val >>= 7;
+        if val == 0 {
+            break;
+        }
+    }
+    for i in (0..n).rev() {
+        let cont = if i > 0 { 0x80 } else { 0 };
+        out.push(tmp[i] | cont);
+    }
+}
+
+#[test]
+fn ttcf_woff2_collection_decodes_both_faces() {
+    use nirvana_font::font::Font;
+    use nirvana_font::webfont::decode_web_font_bytes;
+
+    let src = tables(DEFAULT_FONT_BYTES);
+    // Build a 2-face WOFF2 `ttcf` collection sharing all tables except a modified `head` for face 1.
+    let mut stream = Vec::new();
+    let mut dir = Vec::new();
+    let mut face0_idx = Vec::with_capacity(src.len());
+    let mut face1_idx = Vec::with_capacity(src.len());
+
+    let mut head_alt = None;
+    for (i, (tag, data)) in src.iter().enumerate() {
+        // WOFF2 version bits: glyf/loca untransformed = version 3, others untransformed = version 0.
+        let version: u8 = if tag == b"glyf" || tag == b"loca" { 3 } else { 0 };
+        let flags = 0x3f | (version << 6);
+        dir.push(flags);
+        dir.extend_from_slice(tag);
+        push_base128(&mut dir, data.len() as u32);
+        // Only transformed tables include the second (transformLength) field.
+        stream.extend_from_slice(data);
+        face0_idx.push(i as u16);
+        if tag == b"head" {
+            let mut h = data.clone();
+            h[45] ^= 0x02; // macStyle bit difference for face 1
+            head_alt = Some(h);
+            face1_idx.push(src.len() as u16);
+        } else {
+            face1_idx.push(i as u16);
+        }
+    }
+    let alt = head_alt.expect("head table present");
+    dir.push(0x3f);
+    dir.extend_from_slice(b"head");
+    push_base128(&mut dir, alt.len() as u32);
+    stream.extend_from_slice(&alt);
+
+    let total_tables = (src.len() + 1) as u16;
+    let compressed = brotli_store_single_block(&stream);
+
+    // CollectionHeader: version = 1.0, numFonts = 2
+    let mut coll = Vec::new();
+    coll.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    push_u255(&mut coll, 2);
+    for idxs in [&face0_idx, &face1_idx] {
+        push_u255(&mut coll, idxs.len() as u16);
+        coll.extend_from_slice(&DEFAULT_FONT_BYTES[..4]);
+        for &idx in idxs {
+            push_u255(&mut coll, idx);
+        }
+    }
+
+    let mut w2 = Vec::with_capacity(48 + dir.len() + coll.len() + compressed.len());
+    w2.extend_from_slice(b"wOF2");
+    w2.extend_from_slice(b"ttcf");
+    w2.extend_from_slice(&0u32.to_be_bytes()); // length patched below
+    w2.extend_from_slice(&total_tables.to_be_bytes());
+    w2.extend_from_slice(&0u16.to_be_bytes()); // reserved
+    w2.extend_from_slice(&(stream.len() as u32).to_be_bytes()); // totalSfntSize
+    w2.extend_from_slice(&(compressed.len() as u32).to_be_bytes()); // totalCompressedSize
+    w2.extend_from_slice(&[0u8; 24]); // major/minor/meta/priv
+    w2.extend_from_slice(&dir);
+    w2.extend_from_slice(&coll);
+    w2.extend_from_slice(&compressed);
+    let total_len = w2.len() as u32;
+    w2[8..12].copy_from_slice(&total_len.to_be_bytes());
+
+    let ttc = decode_woff2(&w2, LIMIT).expect("decode_woff2 should accept ttcf collections");
+    assert_eq!(&ttc[..4], b"ttcf");
+    let f0 = Face::parse(&ttc, 0).expect("face 0");
+    let f1 = Face::parse(&ttc, 1).expect("face 1");
+    assert_eq!(f0.number_of_glyphs(), f1.number_of_glyphs());
+    assert!(Font::from_bytes_index(&ttc, 0).is_ok());
+    assert!(Font::from_bytes_index(&ttc, 1).is_ok());
+    assert!(decode_web_font_bytes(&ttc).is_some());
+    assert!(decode_web_font_bytes(&w2).is_some());
+}

@@ -28,10 +28,19 @@ pub struct Font {
 }
 
 impl Font {
-    /// Parses a font from raw TTF or OTF byte slices.
+    /// Parses a font from raw TTF, OTF, or TTC (`ttcf`) byte slices (face index 0 for collections).
     pub fn from_bytes(data: &[u8]) -> Result<Self, &'static str> {
-        let inner = InnerFont::from_bytes(data, FontSettings::default())?;
-        let units_per_em = rustybuzz::Face::from_slice(data, 0)
+        Self::from_bytes_index(data, 0)
+    }
+
+    /// Parses a font face at `collection_index` from TTF/OTF/TTC bytes.
+    pub fn from_bytes_index(data: &[u8], collection_index: u32) -> Result<Self, &'static str> {
+        let settings = FontSettings {
+            collection_index,
+            ..FontSettings::default()
+        };
+        let inner = InnerFont::from_bytes(data, settings)?;
+        let units_per_em = rustybuzz::Face::from_slice(data, collection_index)
             .map(|f| f.units_per_em() as f32)
             .filter(|&u| u > 0.0)
             .unwrap_or(1000.0);
@@ -125,12 +134,24 @@ fn be_u32(b: &[u8], at: usize) -> Option<u32> {
 }
 
 fn table_offset(b: &[u8], tag: &[u8; 4]) -> Option<usize> {
-    let num_tables = be_u16(b, 4)? as usize;
-    if !matches!(be_u32(b, 0)?, 0x0001_0000 | 0x4F54_544F | 0x7472_7565) {
+    let sfnt_off = match be_u32(b, 0)? {
+        0x7474_6366 => {
+            // TTC ("ttcf"): offset table starts at byte 12 (count at 8).
+            let num_fonts = be_u32(b, 8)?;
+            if num_fonts == 0 {
+                return None;
+            }
+            be_u32(b, 12)? as usize
+        }
+        0x0001_0000 | 0x4F54_544F | 0x7472_7565 => 0,
+        _ => return None,
+    };
+    if !matches!(be_u32(b, sfnt_off)?, 0x0001_0000 | 0x4F54_544F | 0x7472_7565) {
         return None;
     }
+    let num_tables = be_u16(b, sfnt_off + 4)? as usize;
     for i in 0..num_tables.min(64) {
-        let record = 12 + i * 16;
+        let record = sfnt_off + 12 + i * 16;
         if b.get(record..record + 4)? == tag {
             return Some(be_u32(b, record + 8)? as usize);
         }
