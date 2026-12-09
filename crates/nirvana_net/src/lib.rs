@@ -14,6 +14,7 @@ pub mod response;
 pub mod sandbox;
 pub mod security;
 pub mod tls;
+pub mod ws;
 
 pub use cache::ResourceCache;
 pub use cookie::{parse_set_cookie, Cookie, CookieJar, SameSite};
@@ -23,4 +24,5 @@ pub use http::HttpHandler;
 pub use loader::ResourceLoader;
 pub use response::Response;
 pub use sandbox::{BlockReason, RequestKind, SandboxCounters, SecurityGate};
+pub use ws::{Incoming, WsClient, WsError, WsUrl};
 pub use security::{is_mixed_content, CspDirective, CspPolicy, Origin};

@@ -45,6 +45,11 @@ impl Stream {
     pub fn set_write_timeout(&self, d: Duration) -> io::Result<()> {
         self.tcp().set_write_timeout(Some(d.max(Duration::from_millis(1))))
     }
+
+    /// Drops the transport from this side (WebSocket abort paths use it).
+    pub fn shutdown(&self) {
+        let _ = self.tcp().shutdown(std::net::Shutdown::Both);
+    }
 }
 
 impl Read for Stream {

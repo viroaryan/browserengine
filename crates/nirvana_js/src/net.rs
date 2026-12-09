@@ -23,6 +23,7 @@ use nirvana_net::HttpHandler;
 use nirvana_url::Url;
 
 use crate::host::{arg, arg_str, array, eval_cached_prelude, get, global_get, global_set, host_fn, js_str, plain_object, to_str};
+use crate::ws::WsBridge;
 
 pub const MAX_REQUESTS_PER_PAGE: usize = 400;
 pub const MAX_IN_FLIGHT: usize = 12;
@@ -49,6 +50,8 @@ pub struct NetBridge {
     current_url: Rc<RefCell<String>>,
     pub(crate) filter: Rc<RefCell<Option<RequestFilter>>>,
     http: HttpHandler,
+    /// WebSocket sockets share the filter, page URL and pump with HTTP requests.
+    pub(crate) ws: WsBridge,
 }
 
 struct Pending {
@@ -69,15 +72,16 @@ impl NetBridge {
             queued: Rc::new(RefCell::new(Vec::new())),
             done: Arc::new(Mutex::new(Vec::new())),
             cookie_jar: Rc::new(RefCell::new(cookie_jar)),
-            current_url,
+            current_url: current_url.clone(),
             filter: Rc::new(RefCell::new(None)),
             http: HttpHandler::default(),
+            ws: WsBridge::new(Rc::new(RefCell::new(None)), current_url.clone()),
         }
     }
 
     /// Number of requests that have not settled yet.
     pub fn pending(&self) -> usize {
-        self.in_flight.get() + self.queued.borrow().len()
+        self.in_flight.get() + self.queued.borrow().len() + self.ws.pending()
     }
 
     /// Synchronously fetches an ES module script (`import ...`), applying the same CSP/adblock
@@ -155,13 +159,16 @@ impl NetBridge {
 
     /// Settles finished requests in JS. Returns how many were delivered.
     pub fn pump(&self, vm: &mut Vm) -> usize {
+        // WebSocket events ride the same pump: sockets the page opened deliver their
+        // open/message/close/error callbacks here, on the script thread.
+        let ws_count = self.ws.pump(vm);
         let finished: Vec<Finished> = match self.done.lock() {
             Ok(mut q) => std::mem::take(&mut *q),
             Err(_) => return 0,
         };
         if finished.is_empty() {
             self.start_queued();
-            return 0;
+            return ws_count;
         }
         let count = finished.len();
         let done_fn = global_get(vm, "__nirvanaHttpDone");
@@ -182,7 +189,7 @@ impl NetBridge {
             }
         }
         self.start_queued();
-        count
+        count + ws_count
     }
 
     fn store_response_cookies(&self, resp: &nirvana_net::Response) {
@@ -237,6 +244,12 @@ fn response_to_js(vm: &mut Vm, resp: &nirvana_net::Response) -> Value {
 
 /// Installs `__nirvanaHttpStart` and the JS `fetch` / `XMLHttpRequest` built on it.
 pub fn install_net(vm: &mut Vm, bridge: NetBridge) {
+    let filter = bridge.filter.clone();
+    let url = bridge.current_url.clone();
+    let mut ws = bridge.ws.clone();
+    ws.filter = filter;
+    ws.current_url = url;
+    crate::ws::install_ws(vm, ws);
     // __nirvanaHttpStart(method, url, headers[[k,v]], body|null, credentials) -> id
     let start_fn = host_fn(vm, "__nirvanaHttpStart", 5, move |vm, _this, args, _| {
         let method = arg_str(vm, args, 0)?;

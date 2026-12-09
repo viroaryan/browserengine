@@ -76,9 +76,13 @@ possible but is a multi-month project on its own). Highest value per effort:
      YouTube's segment pipelines and XHR-based MSE feeders. Write them in the JS prelude
      (like `Intl`) over a small Rust counter/timer native; the WHATWG spec is implementable
      in JS, and this avoids growing the VM surface.
-   - `WebSocket`: a Rust-side socket pump thread with the `nirvana_net::sandbox` gate,
-     the JS side as a plain EventTarget in the prelude. Frames must flow through the
-     page's event loop (`step_timers`) so JS stays single-threaded.
+   - `WebSocket`: DONE (2026-12). `nirvana_net::ws` is a from-scratch RFC 6455 client
+     (own SHA-1/base64 for the handshake, masked frames, fragmentation, close rules) over
+     the same rustls/TCP transport as HTTP; `nirvana_js::ws` runs one reader thread per
+     socket that pushes events through the pump onto the script thread; the page gets a
+     real `WebSocket` class (send/close/addEventListener, accurate bufferedAmount, async
+     error+close when policy refuses) gated by the same filter as `fetch` with
+     `ws:`/`wss:` presented as `http:`/`https:` so mixed content and CSP apply unchanged.
    - Web Workers + `MessageChannel`: the engine's JS is not thread-shared; workers mean
    one extra `priti12` realm per worker on its own thread with a message queue. The VM
    already forbids data races by construction (no shared heap), so the worker boundary

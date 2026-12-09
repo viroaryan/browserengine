@@ -187,3 +187,17 @@ The sovereign, pure-Rust Nirvana Browser Engine is fully implemented, verified, 
 
 ---
 **Phase 14 Status:** COMPLETE (Rust verified by cargo check/test; Kotlin changes reviewed but need an Android build before sign-off).
+
+# Progress Ledger: Phase 15b - Real WebSocket (RFC 6455)
+
+## Task Status
+- [x] Task 1: `nirvana_net::ws` — a from-scratch RFC 6455 client on our own transport stack: `ws://`/`wss://` URL parsing (IPv6-aware), the HTTP/1.1 upgrade handshake with `Sec-WebSocket-Key`/`Sec-WebSocket-Accept` (own SHA-1 + base64, spec-vector tested), masked client frames (7/16/64-bit lengths), fragmentation reassembly, inline ping/pong/close answering, close-code rules, and a 16 MiB message cap (`ws.rs`)
+- [x] Task 2: Transport reuses `tls.rs`: plain TCP for `ws:`, rustls (HTTP/1.1, no ALPN h2) for `wss:`; DNS with a helper-thread timeout; a `Stream::shutdown` for abort paths
+- [x] Task 3: `nirvana_js::ws` bridge — the reader-thread-per-socket design: the thread owns the transport, flushes a shared outbox each pass, answers keepalive pings after 20 s idle, and pushes `open`/`message`/`close`/`error` events into a queue the pump drains on the script thread (`pump_network`, every script wave and timer step), so JS stays single-threaded
+- [x] Task 4: Policy — a WebSocket URL is gated by the same `RequestFilter` as `fetch`, presented as its `http:`/`https:` equivalent so mixed content (`ws:` from an `https:` page → refused), CSP `connect-src` and the ad blocker all apply unchanged; a filter-less runtime still enforces mixed content inline; 16 sockets per page; the page's `Origin` header is sent on the handshake
+- [x] Task 5: Page surface — a real `WebSocket` class in `ws_prelude.js` (replacing the dead stub via the existing `typeof` guard): SyntaxError on bad schemes, CONNECTING/OPEN/CLOSING/CLOSED states, `send(string | ArrayBuffer | TypedArray | Blob)` (text rides UTF-8, binary rides base64 both ways), `close(code, reason)` with code validation, multi-listener `addEventListener` + `on*` handlers, an accurate `bufferedAmount` getter backed by `__nirvanaWsBuffered`, and async error/close events when policy refuses
+- [x] Task 6: Pump wiring — `NetBridge` owns the `WsBridge` (shared filter/page-URL/pump); `pending()` counts handshaking sockets; binary messages arrive as base64 and materialize as `Blob` or `ArrayBuffer` per `binaryType`
+- [x] Tests: 7 unit tests (URL parsing, RFC accept-key vector, base64 round-trip, frame masks/lengths, decode round-trips, fragmentation+ping, close payload) + loopback integration tests at both layers: full handshake→echo→clean-close, 404 upgrade refusal, JS-level open/message/close against a live server, mixed-content refusal, SyntaxError paths; `cargo check --workspace` clean, nirvana_net + nirvana_js suites green
+
+---
+**Phase 15b Status:** COMPLETE (Rust verified by cargo test; clippy unavailable in this sandbox toolchain — run `cargo clippy -p nirvana_net -p nirvana_js` on a full toolchain).

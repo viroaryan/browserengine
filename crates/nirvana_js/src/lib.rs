@@ -17,6 +17,7 @@ pub mod runtime;
 pub mod storage;
 pub mod timers;
 pub mod webapi;
+pub mod ws;
 
 pub use budget::{BudgetAbort, ScriptBudget};
 pub use console::{LogEntry, LogLevel};
