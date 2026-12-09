@@ -328,6 +328,26 @@ impl JsRuntime {
     fn disarm(&mut self) {
         self.vm.budget = DEFAULT_TICKS;
         self.vm.deadline = None;
+        self.report_unhandled_rejections();
+    }
+
+    /// Logs promise rejections nobody handled, as "Uncaught (in promise) ..." like browsers.
+    fn report_unhandled_rejections(&mut self) {
+        if self.vm.unhandled_rejections.is_empty() {
+            return;
+        }
+        for reason in std::mem::take(&mut self.vm.unhandled_rejections) {
+            let mut text = self.vm.describe_error(&reason);
+            // Where it was thrown, when the reason is an Error with a stack.
+            if let Ok(stack) = self.vm.get(&reason, "stack")
+                && let Ok(stack) = self.vm.to_string(&stack)
+                && let Some(at) = stack.find("
+")
+            {
+                text.push_str(&stack[at..].chars().take(400).collect::<String>());
+            }
+            self.report_error(&format!("Uncaught (in promise) {text}"));
+        }
     }
 
     /// Drains the Promise / `queueMicrotask` job queue.

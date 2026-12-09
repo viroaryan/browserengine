@@ -1395,3 +1395,56 @@ fn error_stacks_carry_columns() {
     let s = vm.display(&v);
     assert!(s.contains("at f (<anonymous>:1:"), "stack without a column: {s}");
 }
+
+/// A setter on the prototype that adds a *different* own property must not be cached as
+/// "assigning `key` adds slot N": the cached path would skip the setter and write the value
+/// into the other property (Lit reactive properties on archive.org did exactly this).
+#[test]
+fn setter_adding_other_property_is_not_cached_as_transition() {
+    let src = r#"
+        var P = {};
+        var k = Symbol();
+        Object.defineProperty(P, 'flag', {
+            get() { return this[k]; },
+            set(v) { this[k] = v; (this.changed ?? (this.changed = new Set)).add('flag'); },
+        });
+        function make() { var o = Object.create(P); o.a = 1; o.flag = false; return o; }
+        var r = [];
+        for (var i = 0; i < 4; i++) { var o = make(); r.push(typeof o.changed + ':' + o.flag); }
+        r.join(' ');
+    "#;
+    assert_eq!(val(src), "object:false object:false object:false object:false");
+}
+
+#[test]
+fn iterator_helpers_live_on_iterator_prototype_only() {
+    let src = r#"
+        var IP = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+        [IP === Iterator.prototype, IP !== Object.prototype, typeof ({}).forEach,
+         [1, 2, 3].values().map(x => x * 2).toArray().join()].join(' ');
+    "#;
+    assert_eq!(val(src), "true true undefined 2,4,6");
+}
+
+#[test]
+fn unhandled_rejection_is_reported_once_queue_drains() {
+    let mut vm = Vm::new();
+    vm.eval("Promise.reject(new TypeError('lost')); Promise.reject(1).catch(() => {});").unwrap();
+    vm.run_jobs().unwrap();
+    let reasons: Vec<String> = vm.unhandled_rejections.clone().iter().map(|v| vm.describe_error(v)).collect();
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(reasons[0].contains("lost"));
+}
+
+/// GetTemplateObject: one frozen strings object per call site, reused on every evaluation.
+#[test]
+fn tagged_template_strings_are_cached_per_site_and_frozen() {
+    let src = r#"
+        function tag(s) { return s; }
+        function f(x) { return tag`a${x}b`; }
+        var a = f(1), b = f(2), g = s => s;
+        [a === b, Object.isFrozen(a), Object.isFrozen(a.raw), Object.keys(a).join(),
+         g`q` !== g`q`, a.raw.join('|')].join(' ');
+    "#;
+    assert_eq!(val(src), "true true true 0,1 true a|b");
+}

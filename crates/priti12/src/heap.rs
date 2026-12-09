@@ -211,6 +211,8 @@ pub(crate) struct PromiseReaction {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PromiseData {
+    /// A reaction was ever attached (HostPromiseRejectionTracker's [[PromiseIsHandled]]).
+    pub handled: bool,
     pub state: PromiseState,
     pub value: Val,
     pub reactions: Vec<PromiseReaction>,

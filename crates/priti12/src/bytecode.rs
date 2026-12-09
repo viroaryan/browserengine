@@ -130,6 +130,10 @@ pub enum Op {
     ArrayPush,
     ArrayPushSpread,
     ArrayPushHole,
+    /// cooked raw -> strings: a tagged template's strings array (with hidden `.raw`) is frozen and
+    /// cached by its call-site id, so every evaluation of that site gets the same object
+    /// (ECMA-262 GetTemplateObject). Lit and other template libraries key on that identity.
+    TemplateObject(u32),
     /// obj val -> obj
     DefineField(u32),
     /// obj key val -> obj

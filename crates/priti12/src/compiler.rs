@@ -2760,8 +2760,9 @@ impl Compiler {
                     self.emit(Op::Const(c));
                     self.emit(Op::ArrayPush);
                 }
-                let raw_c = self.str_const("raw");
-                self.emit(Op::DefineField(raw_c));
+                static NEXT_TEMPLATE_SITE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+                let site = NEXT_TEMPLATE_SITE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.emit(Op::TemplateObject(site));
                 // Evaluate substitution expressions as remaining arguments.
                 for e in exprs {
                     self.expr(e)?;

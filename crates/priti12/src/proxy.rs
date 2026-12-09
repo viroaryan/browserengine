@@ -141,15 +141,18 @@ fn reflect_apply(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
 
 fn reflect_construct(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = arg(args, 0);
-    let list = array_like_args(vm, &arg(args, 1))?;
-    let nt = if args.len() >= 3 && !args[2].is_undefined() {
-        let Some(o) = args[2].as_object().filter(|_| vm.is_callable_v(&args[2])) else {
+    if !vm.is_constructor_v(&target) {
+        return Err(vm.type_error_v("Reflect.construct target is not a constructor"));
+    }
+    let nt = if args.len() >= 3 {
+        let Some(o) = args[2].as_object().filter(|_| vm.is_constructor_v(&args[2])) else {
             return Err(vm.type_error_v("Reflect.construct newTarget is not a constructor"));
         };
         Some(o)
     } else {
         None
     };
+    let list = array_like_args(vm, &arg(args, 1))?;
     vm.construct_with_new_target_v(&target, &list, nt)
 }
 

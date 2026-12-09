@@ -81,7 +81,7 @@ pub fn install(vm: &mut Vm) {
     crate::typed_array::install(vm);
     crate::proxy::install(vm);
 
-    let it = realm.iterator_proto;
+    let it = realm.builtin_iterator_proto;
     method(vm, it, "next", 0, iterator_next);
     let gp = realm.generator_proto;
     method(vm, gp, "next", 1, generator_next);
@@ -708,7 +708,7 @@ fn array_ctor(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_is_array(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    Ok(Val::Bool(matches!(arg(args, 0), Val::Object(o) if matches!(vm.heap.get(o).kind, ObjectKind::Array(_)))))
+    Ok(Val::Bool(vm.is_array_v(&arg(args, 0))?))
 }
 
 fn array_of(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -2083,7 +2083,7 @@ fn regexp_match_all_str(vm: &mut Vm, re: &crate::regexp::CompiledRegExp, s: &Rc<
     }
     let Val::Object(arr) = vm.new_array_v(results) else { unreachable!() };
     let it = vm.heap.alloc(Object::new(
-        Some(vm.realm.iterator_proto),
+        Some(vm.realm.builtin_iterator_proto),
         ObjectKind::Iterator(IterState::Array { target: arr, index: 0 }),
     ));
     Ok(Val::Object(it))
@@ -3373,6 +3373,11 @@ fn install_json(vm: &mut Vm) {
     vm.define_hidden_v(g, "JSON", Val::Object(j));
     method(vm, j, "stringify", 3, json_stringify);
     method(vm, j, "parse", 2, json_parse);
+    let tag_sym = vm.realm.sym_to_string_tag;
+    vm.heap.get_mut(j).insert_sym(
+        tag_sym,
+        Property { slot: Slot::Data(Val::str("JSON")), enumerable: false, writable: false, configurable: true },
+    );
 }
 
 #[inline]
@@ -3432,6 +3437,10 @@ fn has_custom_to_json(vm: &Vm, o: ObjRef) -> bool {
 struct JsonWriter {
     gap: String,
     stack: Vec<ObjRef>,
+    /// ReplacerFunction: called as `replacer.call(holder, key, value)` for every property.
+    replacer: Option<Val>,
+    /// PropertyList from an array replacer: only these keys are serialised, in this order.
+    props: Option<Vec<Rc<str>>>,
 }
 
 impl JsonWriter {
@@ -3464,14 +3473,23 @@ impl JsonWriter {
         }
     }
 
-    fn write(&mut self, vm: &mut Vm, key: &str, mut v: Val, indent: &str, out: &mut String) -> Result<bool, Val> {
-        if let Val::Object(o) = v {
-            if has_custom_to_json(vm, o) {
-                let to_json = vm.get_v(&v, "toJSON")?;
-                if vm.is_callable_v(&to_json) {
-                    v = vm.call_v(&to_json, v, &[Val::str(key)])?;
-                }
+    /// SerializeJSONProperty: `v` is `holder[key]`.
+    fn write(&mut self, vm: &mut Vm, holder: &Val, key: &str, mut v: Val, indent: &str, out: &mut String) -> Result<bool, Val> {
+        let wants_to_json = match v {
+            Val::Object(o) => has_custom_to_json(vm, o),
+            Val::SmallBigInt(_) | Val::BigInt(_) => true,
+            _ => false,
+        };
+        if wants_to_json {
+            let to_json = vm.get_v(&v, "toJSON")?;
+            if vm.is_callable_v(&to_json) {
+                v = vm.call_v(&to_json, v, &[Val::str(key)])?;
             }
+        }
+        if let Some(r) = self.replacer.clone() {
+            v = vm.call_v(&r, holder.clone(), &[Val::str(key), v])?;
+        }
+        {
             if let Val::Object(o2) = v {
                 match vm.heap.get(o2).kind {
                     ObjectKind::NumberBox(_) => v = Val::Number(vm.to_number_v(&v)?),
@@ -3500,7 +3518,8 @@ impl JsonWriter {
             inner_owned = format!("{indent}{}", self.gap);
             &inner_owned
         };
-        let is_array = matches!(vm.heap.get(o).kind, ObjectKind::Array(_));
+        let is_array = vm.is_array_v(&v)?;
+        let plain = self.replacer.is_none() && self.props.is_none();
         out.push(if is_array { '[' } else { '{' });
         let mut wrote_any = false;
         if is_array {
@@ -3517,14 +3536,19 @@ impl JsonWriter {
                     Some(Val::Empty) | None => {
                         let k = i.to_string();
                         let item = vm.get_v(&v, &k)?;
-                        if !self.write(vm, &k, item, inner, out)? {
+                        if !self.write(vm, &v, &k, item, inner, out)? {
                             out.push_str("null");
                         }
                     }
-                    Some(Val::Object(_) | Val::SmallBigInt(_) | Val::BigInt(_)) => {
-                        let item = fast_item.unwrap();
+                    Some(item @ (Val::Object(_) | Val::SmallBigInt(_) | Val::BigInt(_))) => {
                         let k = i.to_string();
-                        if !self.write(vm, &k, item, inner, out)? {
+                        if !self.write(vm, &v, &k, item, inner, out)? {
+                            out.push_str("null");
+                        }
+                    }
+                    Some(item) if !plain => {
+                        let k = i.to_string();
+                        if !self.write(vm, &v, &k, item, inner, out)? {
                             out.push_str("null");
                         }
                     }
@@ -3538,7 +3562,7 @@ impl JsonWriter {
         } else {
             let shape_id = {
                 let obj = vm.heap.get(o);
-                if matches!(obj.kind, ObjectKind::Ordinary) && obj.shape != DICT_SHAPE {
+                if plain && matches!(obj.kind, ObjectKind::Ordinary) && obj.shape != DICT_SHAPE {
                     let s = vm.heap.shape(obj.shape);
                     let fast_shape = !s.entries.iter().any(|(k, a)| {
                         a.is_accessor || k.bytes().next().is_some_and(|b| b.is_ascii_digit())
@@ -3567,7 +3591,7 @@ impl JsonWriter {
                             if !self.gap.is_empty() {
                                 out.push(' ');
                             }
-                            if self.write(vm, &k, item, inner, out)? {
+                            if self.write(vm, &v, &k, item, inner, out)? {
                                 wrote_any = true;
                             } else {
                                 out.truncate(revert);
@@ -3591,7 +3615,7 @@ impl JsonWriter {
                         if !self.gap.is_empty() {
                             out.push(' ');
                         }
-                        if self.write(vm, &k, item, inner, out)? {
+                        if self.write(vm, &v, &k, item, inner, out)? {
                             wrote_any = true;
                         } else {
                             out.truncate(revert);
@@ -3624,7 +3648,7 @@ impl JsonWriter {
                             if !self.gap.is_empty() {
                                 out.push(' ');
                             }
-                            if self.write(vm, &k, item, inner, out)? {
+                            if self.write(vm, &v, &k, item, inner, out)? {
                                 wrote_any = true;
                             } else {
                                 out.truncate(revert);
@@ -3633,7 +3657,11 @@ impl JsonWriter {
                     }
                 }
             } else {
-                for k in vm.own_keys(o, true) {
+                let keys = match &self.props {
+                    Some(p) => p.clone(),
+                    None => vm.own_string_keys_trapped_v(o, true)?,
+                };
+                for k in keys {
                     let item = vm.get_v(&v, &k)?;
                     let revert = out.len();
                     self.write_sep(wrote_any, inner, out);
@@ -3642,7 +3670,7 @@ impl JsonWriter {
                     if !self.gap.is_empty() {
                         out.push(' ');
                     }
-                    if self.write(vm, &k, item, inner, out)? {
+                    if self.write(vm, &v, &k, item, inner, out)? {
                         wrote_any = true;
                     } else {
                         out.truncate(revert);
@@ -3661,19 +3689,98 @@ impl JsonWriter {
 }
 
 fn json_stringify(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let gap = match arg(args, 2) {
-        Val::Number(n) => " ".repeat(n.clamp(0.0, 10.0) as usize),
+    let rep = arg(args, 1);
+    let mut replacer = None;
+    let mut props = None;
+    if vm.is_callable_v(&rep) {
+        replacer = Some(rep);
+    } else if vm.is_array_v(&rep)? {
+        let Val::Object(ro) = rep else { unreachable!() };
+        let len = length_of(vm, ro)?;
+        let mut list: Vec<Rc<str>> = Vec::new();
+        for i in 0..len {
+            let item = vm.get_v(&rep, &i.to_string())?;
+            let key = match &item {
+                Val::String(s) => Some(Rc::clone(s)),
+                Val::Rope(r) => Some(Rc::from(r.flatten())),
+                Val::Number(_) => Some(vm.to_string_v(&item)?),
+                Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::StringBox(_) | ObjectKind::NumberBox(_)) => {
+                    Some(vm.to_string_v(&item)?)
+                }
+                _ => None,
+            };
+            if let Some(k) = key
+                && !list.contains(&k)
+            {
+                list.push(k);
+            }
+        }
+        props = Some(list);
+    }
+    let mut space = arg(args, 2);
+    if let Val::Object(o) = space {
+        match vm.heap.get(o).kind {
+            ObjectKind::NumberBox(_) => space = Val::Number(vm.to_number_v(&space)?),
+            ObjectKind::StringBox(_) => space = Val::String(vm.to_string_v(&space)?),
+            _ => {}
+        }
+    }
+    let gap = match space {
+        Val::Number(n) => {
+            let n = to_integer_or_infinity(n).clamp(0.0, 10.0);
+            " ".repeat(n as usize)
+        }
         Val::String(s) => s.chars().take(10).collect(),
         Val::Rope(r) => r.flatten().chars().take(10).collect(),
         _ => String::new(),
     };
-    let mut w = JsonWriter { gap, stack: Vec::new() };
+    let value = arg(args, 0);
+    let holder = if replacer.is_some() {
+        let w = new_plain(vm);
+        vm.define_v(w, Rc::from(""), value.clone());
+        Val::Object(w)
+    } else {
+        Val::Undefined
+    };
+    let mut w = JsonWriter { gap, stack: Vec::new(), replacer, props };
     let mut out = String::with_capacity(64);
-    if w.write(vm, "", arg(args, 0), "", &mut out)? {
+    if w.write(vm, &holder, "", value, "", &mut out)? {
         Ok(Val::String(Rc::from(out)))
     } else {
         Ok(Val::Undefined)
     }
+}
+
+/// InternalizeJSONProperty(holder, name, reviver).
+fn json_internalize(vm: &mut Vm, holder: &Val, name: Rc<str>, reviver: &Val, depth: usize) -> R {
+    if depth > 10_000 {
+        return Err(vm.range_error_v("Maximum call stack size exceeded"));
+    }
+    let val = vm.get_v(holder, &name)?;
+    if let Val::Object(o) = val {
+        let keys: Vec<Rc<str>> = if vm.is_array_v(&val)? {
+            let len = length_of(vm, o)?;
+            (0..len).map(|i| Rc::from(i.to_string())).collect()
+        } else {
+            vm.own_string_keys_trapped_v(o, true)?
+        };
+        for k in keys {
+            vm.native_tick()?;
+            let new_el = json_internalize(vm, &val, Rc::clone(&k), reviver, depth + 1)?;
+            let key_v = Val::String(Rc::clone(&k));
+            if new_el.is_undefined() {
+                vm.delete_key_v(o, &key_v)?;
+            } else {
+                let desc = new_plain(vm);
+                vm.define_v(desc, Rc::from("value"), new_el);
+                vm.define_v(desc, Rc::from("writable"), Val::Bool(true));
+                vm.define_v(desc, Rc::from("enumerable"), Val::Bool(true));
+                vm.define_v(desc, Rc::from("configurable"), Val::Bool(true));
+                vm.define_own_property_v(o, &key_v, &Val::Object(desc))?;
+            }
+        }
+    }
+    vm.call_v(reviver, holder.clone(), &[Val::String(name), val])
 }
 
 struct JsonParser<'a> {
@@ -3934,7 +4041,13 @@ fn json_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if p.i < p.s.len() {
         return Err(p.fail(vm));
     }
-    Ok(v)
+    let reviver = arg(args, 1);
+    if !vm.is_callable_v(&reviver) {
+        return Ok(v);
+    }
+    let root = new_plain(vm);
+    vm.define_v(root, Rc::from(""), v);
+    json_internalize(vm, &Val::Object(root), Rc::from(""), &reviver, 0)
 }
 
 // ---------------------------------------------------------------------------

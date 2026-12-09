@@ -384,14 +384,28 @@
     for (var i = 0; i < nodes.length; i++) f.appendChild(toNode(nodes[i]));
     return f;
   }
+  // Connected means the *shadow-including* root is the document: a node inside a shadow
+  // root continues through the shadow root's host.
   getter(NP, 'isConnected', function () {
     var n = this;
-    while (n) { if (n === doc || n.nodeType === 9) return true; n = n.parentNode; }
+    while (n) {
+      if (n === doc || n.nodeType === 9) return true;
+      var p = n.parentNode;
+      if (!p && n.nodeType === 11 && n.host) p = n.host;
+      n = p;
+    }
     return false;
   });
   getter(NP, 'baseURI', function () { return String(g.location && g.location.href || ''); });
   def(NP, 'hasChildNodes', function () { return !!this.firstChild; });
-  def(NP, 'getRootNode', function () { var n = this; while (n.parentNode) n = n.parentNode; return n; });
+  def(NP, 'getRootNode', function (opts) {
+    var composed = !!(opts && opts.composed), n = this;
+    for (;;) {
+      while (n.parentNode) n = n.parentNode;
+      if (composed && n.nodeType === 11 && n.host) { n = n.host; continue; }
+      return n;
+    }
+  });
   def(NP, 'isSameNode', function (o) { return this === o; });
   def(NP, 'isEqualNode', function (o) {
     if (!o || o.nodeType !== this.nodeType) return false;

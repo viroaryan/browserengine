@@ -178,6 +178,9 @@ pub struct Realm {
     pub typed_array_proto: ObjRef,
     pub typed_array_protos: [ObjRef; TypedArrayKind::COUNT],
     pub iterator_proto: ObjRef,
+    /// Shared prototype of the built-in iterators (%ArrayIteratorPrototype% and friends):
+    /// holds `next`, inherits from %IteratorPrototype%.
+    pub builtin_iterator_proto: ObjRef,
     pub generator_proto: ObjRef,
     pub async_generator_proto: ObjRef,
     pub async_function_proto: ObjRef,
@@ -239,6 +242,12 @@ pub struct Vm {
     next_brand: u64,
     /// FIFO microtask queue (Promise reactions, `async`/`await` resumptions, `queueMicrotask`).
     pub(crate) jobs: VecDeque<Job>,
+    /// Promises rejected with no handler yet; reported when the job queue drains.
+    pub(crate) pending_rejections: Vec<ObjRef>,
+    /// Tagged-template strings objects by call-site id (see `Op::TemplateObject`).
+    pub(crate) template_cache: HashMap<u32, ObjRef>,
+    /// Reasons of rejections nobody handled, for the embedder's console ("Uncaught (in promise)").
+    pub unhandled_rejections: Vec<Value>,
     /// Symbol descriptions indexed by `SymId`.
     symbols: Vec<Option<Rc<str>>>,
     /// Global symbol registry (`Symbol.for` / `Symbol.keyFor`).
@@ -330,6 +339,7 @@ impl Vm {
         ];
         let async_iterator_proto = sub(object_proto);
         let generator_proto = sub(iterator_proto);
+        let builtin_iterator_proto = sub(iterator_proto);
         let async_generator_proto = sub(async_iterator_proto);
         let async_function_proto = sub(function_proto);
         let generator_function_proto = sub(function_proto);
@@ -387,6 +397,7 @@ impl Vm {
             typed_array_proto,
             typed_array_protos,
             iterator_proto,
+            builtin_iterator_proto,
             generator_proto,
             async_generator_proto,
             async_function_proto,
@@ -429,6 +440,9 @@ impl Vm {
             ticks: 0,
             next_brand: 1,
             jobs: VecDeque::new(),
+            pending_rejections: Vec::new(),
+            template_cache: HashMap::new(),
+            unhandled_rejections: Vec::new(),
             symbols,
             sym_registry: HashMap::new(),
             host_roots: Vec::new(),
@@ -578,7 +592,17 @@ impl Vm {
         let src = match self.module_sources.get(&resolved).cloned() {
             Some(src) => src,
             None => match host {
-                Some(h) => match h.fetch(&resolved) {
+                Some(h) => match {
+                    // Waiting on the network is not script time: move the deadline on by
+                    // however long the fetch took, so a page importing thirty modules
+                    // (archive.org) is not killed by its own download time.
+                    let started = Instant::now();
+                    let r = h.fetch(&resolved);
+                    if let Some(d) = self.deadline.as_mut() {
+                        *d += started.elapsed();
+                    }
+                    r
+                } {
                     Ok(text) => Rc::from(text.as_str()),
                     Err(e) => return Err(self.type_error_v(&format!("Failed to load module '{resolved}': {e}"))),
                 },
@@ -740,6 +764,10 @@ impl Vm {
         let out_of_time = self.deadline.is_some_and(|d| Instant::now() >= d);
         if self.budget == 0 || out_of_time {
             self.terminating = true;
+            if std::env::var_os("NIRVANA_DEBUG_JS").is_some() {
+                eprintln!("priti12: script terminated (budget={}, out_of_time={out_of_time}) at:
+{}", self.budget, self.stack_trace());
+            }
             return Err(self.range_error_v("script terminated: it ran too long"));
         }
         if self.heap.live_objects > self.max_live_objects {
@@ -1105,6 +1133,39 @@ impl Vm {
                 }
             }
             _ => not_ctor(self, &callee),
+        }
+    }
+
+    /// IsConstructor(v): whether `v` has a [[Construct]] internal method.
+    pub(crate) fn is_constructor_v(&self, v: &Val) -> bool {
+        let Val::Object(mut o) = *v else { return false };
+        for _ in 0..10_000 {
+            match &self.heap.get(o).kind {
+                ObjectKind::Closure { code, .. } => return code.is_constructor,
+                ObjectKind::Native { ctor, .. } => return *ctor,
+                ObjectKind::HostFn { ctor, .. } => return *ctor,
+                ObjectKind::Bound { target, .. } => o = *target,
+                ObjectKind::Proxy(pd) => o = pd.target,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// IsArray(v): true for Array exotic objects, looking through (non-revoked) proxies.
+    pub(crate) fn is_array_v(&mut self, v: &Val) -> Result<bool, Val> {
+        let Val::Object(mut o) = *v else { return Ok(false) };
+        loop {
+            match &self.heap.get(o).kind {
+                ObjectKind::Array(_) => return Ok(true),
+                ObjectKind::Proxy(pd) => {
+                    if pd.revoked.get() {
+                        return Err(self.type_error_v("Cannot perform 'IsArray' on a proxy that has been revoked"));
+                    }
+                    o = pd.target;
+                }
+                _ => return Ok(false),
+            }
         }
     }
 
@@ -1526,6 +1587,7 @@ impl Vm {
         self.heap.alloc(Object::new(
             Some(p),
             ObjectKind::Promise(PromiseData {
+                handled: false,
                 state: PromiseState::Pending,
                 value: Val::Undefined,
                 reactions: Vec::new(),
@@ -1601,6 +1663,9 @@ impl Vm {
             ObjectKind::Promise(pd) if pd.state == PromiseState::Pending => {
                 pd.state = PromiseState::Rejected;
                 pd.value = err.clone();
+                if !pd.handled && self.pending_rejections.len() < 256 {
+                    self.pending_rejections.push(promise);
+                }
                 std::mem::take(&mut pd.reactions)
             }
             _ => return,
@@ -1612,7 +1677,7 @@ impl Vm {
 
     pub(crate) fn attach_promise_reaction(&mut self, promise: ObjRef, reaction: PromiseReaction) {
         let settled = match &mut self.heap.get_mut(promise).kind {
-            ObjectKind::Promise(pd) => match pd.state {
+            ObjectKind::Promise(pd) => match { pd.handled = true; pd.state } {
                 PromiseState::Pending => {
                     pd.reactions.push(reaction);
                     return;
@@ -1651,7 +1716,24 @@ impl Vm {
     pub fn run_jobs_toplevel(&mut self) -> Result<(), Value> {
         let r = self.run_jobs_v().map_err(Val::into_value);
         self.terminating = false;
+        if self.jobs.is_empty() {
+            self.flush_unhandled_rejections();
+        }
         r
+    }
+
+    /// Moves rejections that are still unhandled once the microtask queue is empty into
+    /// [`Vm::unhandled_rejections`], as browsers report "Uncaught (in promise)".
+    fn flush_unhandled_rejections(&mut self) {
+        for p in std::mem::take(&mut self.pending_rejections) {
+            if let ObjectKind::Promise(pd) = &self.heap.get(p).kind
+                && !pd.handled
+                && self.unhandled_rejections.len() < 64
+            {
+                let v = pd.value.clone();
+                self.unhandled_rejections.push(v.into_value());
+            }
+        }
     }
 
     pub(crate) fn run_jobs_v(&mut self) -> Result<(), Val> {
@@ -2675,6 +2757,11 @@ impl Vm {
                 }
             } else if new_shape != DICT_SHAPE
                 && new_len == old_len + 1
+                // The added slot must be `key` itself. A setter up the prototype chain
+                // (Lit's reactive properties) can add a different property instead; caching
+                // that as a transition would later skip the setter and write this value
+                // into the other property's slot.
+                && matches!(self.heap.get_prop_slot(r, &key), Some((i, a, Slot::Data(_))) if i as usize == old_len && a.writable)
                 && let Some(ic) = code.prop_ic.get(ic_idx)
             {
                 ic.insert(
@@ -3495,6 +3582,24 @@ impl Vm {
                     let v = peek(&self.stack);
                     let s = self.display_v(&v);
                     return Err(self.type_error_v(&format!("Cannot destructure '{s}' as it is {s}.")));
+                }
+            }
+            Op::TemplateObject(site) => {
+                let raw = pop(&mut self.stack);
+                let cooked = pop(&mut self.stack);
+                if let Some(&cached) = self.template_cache.get(&site) {
+                    self.stack.push(Val::Object(cached));
+                } else {
+                    if let (Val::Object(o), Val::Object(r)) = (&cooked, &raw) {
+                        self.heap.freeze_props(*r);
+                        // `raw` is non-enumerable, non-writable, non-configurable.
+                        self.define_hidden_v(*o, "raw", raw.clone());
+                        self.heap.freeze_props(*o);
+                        if self.template_cache.len() < 1 << 16 {
+                            self.template_cache.insert(site, *o);
+                        }
+                    }
+                    self.stack.push(cooked);
                 }
             }
             Op::ArrayPushHole => {
@@ -6210,7 +6315,7 @@ impl Vm {
     // Iteration
 
     pub(crate) fn new_iterator_v(&mut self, state: IterState) -> Val {
-        Val::Object(self.heap.alloc(Object::new(Some(self.realm.iterator_proto), ObjectKind::Iterator(state))))
+        Val::Object(self.heap.alloc(Object::new(Some(self.realm.builtin_iterator_proto), ObjectKind::Iterator(state))))
     }
 
     pub(crate) fn get_iterator_v(&mut self, v: &Val) -> Result<Val, Val> {
@@ -6589,6 +6694,7 @@ impl Vm {
             r.data_view_proto,
             r.typed_array_proto,
             r.iterator_proto,
+            r.builtin_iterator_proto,
             r.generator_proto,
             r.async_generator_proto,
             r.async_function_proto,
@@ -6609,6 +6715,12 @@ impl Vm {
         }
         for &hr in &self.host_roots {
             mark_obj(hr, &mut obj_marks, &mut obj_work);
+        }
+        for &pr in &self.pending_rejections {
+            mark_obj(pr, &mut obj_marks, &mut obj_work);
+        }
+        for &t in self.template_cache.values() {
+            mark_obj(t, &mut obj_marks, &mut obj_work);
         }
         if let Some(provider) = self.root_provider.clone() {
             let mut extra = Vec::new();
@@ -6986,7 +7098,11 @@ impl Vm {
     }
 
     pub fn run_jobs(&mut self) -> Result<(), Value> {
-        self.run_jobs_v().map_err(Val::into_value)
+        let r = self.run_jobs_v().map_err(Val::into_value);
+        if self.jobs.is_empty() {
+            self.flush_unhandled_rejections();
+        }
+        r
     }
 
     pub fn describe_error(&mut self, e: &Value) -> String {
