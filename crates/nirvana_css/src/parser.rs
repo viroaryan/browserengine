@@ -1819,8 +1819,8 @@ fn font_family_list(tokens: &[Token]) -> Vec<String> {
     out
 }
 
-/// Chooses one image from `image-set()`: skips types the engine cannot decode (AVIF,
-/// JPEG XL, HEIC) and prefers the highest resolution up to 2x.
+/// Chooses one image from `image-set()`: skips types the engine cannot decode (HEIC)
+/// and prefers the highest resolution up to 2x.
 fn pick_image_set(inner: &[Token]) -> Option<String> {
     let mut best: Option<(f32, String)> = None;
     for cand in inner.split(|t| matches!(t, Token::Comma)) {
@@ -1846,7 +1846,7 @@ fn pick_image_set(inner: &[Token]) -> Option<String> {
             }
         }
         let Some(url) = url.filter(|u| !u.is_empty()) else { continue };
-        if ty.contains("avif") || ty.contains("jxl") || ty.contains("heic") {
+        if ty.contains("heic") || ty.contains("heif") {
             continue;
         }
         let better = match &best {

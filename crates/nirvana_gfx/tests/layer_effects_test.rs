@@ -118,9 +118,9 @@ fn mix_blend_multiply_darkens_backdrop() {
 #[test]
 fn image_set_picks_a_decodable_candidate() {
     let sheet = parse_css(
-        r#"div { background-image: image-set(url("a.avif") type("image/avif") 1x, url("b.jpg") 1x, url("c.jpg") 2x); }"#,
+        r#"div { background-image: image-set(url("a.heic") type("image/heic") 1x, url("b.jpg") 1x, url("c.jpg") 2x); }"#,
     );
     let text = format!("{sheet:?}");
     assert!(text.contains("c.jpg"), "{text}");
-    assert!(!text.contains("a.avif"), "{text}");
+    assert!(!text.contains("a.heic"), "{text}");
 }

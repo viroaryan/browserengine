@@ -7,6 +7,7 @@ mod brotli_tables;
 pub mod color;
 pub mod geometry;
 pub mod inflate;
+pub mod media_source;
 
 pub use arena::{Arena, Id};
 pub use color::{ColorError, Rgba};

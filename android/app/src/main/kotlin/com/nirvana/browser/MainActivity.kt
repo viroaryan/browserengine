@@ -655,9 +655,14 @@ class MainActivity : AppCompatActivity() {
                 navigateTo(clean)
             }
         }
-        nirvanaView.onMediaClickListener = { mediaUrl, pageUrl ->
+        nirvanaView.onMediaClickListener = { mediaUrl, pageUrl, info ->
+            val view = nirvanaView
+            val page = object : com.nirvana.browser.ui.media.VideoPlayerDialog.PageBridge {
+                override fun cookieHeader(url: String): String? = view.cookieHeader(url)
+                override fun runScript(script: String) = view.runScript(script)
+            }
             runOnUiThread {
-                com.nirvana.browser.ui.media.VideoPlayerDialog.show(this, mediaUrl, pageUrl)
+                com.nirvana.browser.ui.media.VideoPlayerDialog.show(this, mediaUrl, pageUrl, info, page)
             }
         }
     }

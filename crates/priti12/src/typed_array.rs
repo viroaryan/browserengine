@@ -1417,3 +1417,35 @@ fn ta_entries(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let arr = vm.heap.alloc(Object::new(Some(vm.realm.array_proto), ObjectKind::Array(pairs)));
     Ok(vm.new_iterator_v(IterState::Array { target: arr, index: 0 }))
 }
+
+/// The bytes an `ArrayBuffer`, typed array or `DataView` covers (a copy), for hosts
+/// that take binary data from scripts. `None` for any other value or a detached buffer.
+pub fn bytes_of(vm: &Vm, v: &crate::Value) -> Option<Vec<u8>> {
+    let o = v.as_object()?;
+    let (buffer, offset, len) = match &vm.heap.get(o).kind {
+        ObjectKind::ArrayBuffer { data, detached, .. } => {
+            return (!*detached).then(|| data.clone());
+        }
+        ObjectKind::TypedArray { kind, buffer, byte_offset, length } => {
+            (*buffer, *byte_offset, length.map(|n| n * kind.bytes_per_element()))
+        }
+        ObjectKind::DataView { buffer, byte_offset, byte_length } => (*buffer, *byte_offset, *byte_length),
+        _ => return None,
+    };
+    let ObjectKind::ArrayBuffer { data, detached, .. } = &vm.heap.get(buffer).kind else { return None };
+    if *detached {
+        return None;
+    }
+    let end = len.map_or(data.len(), |l| offset.saturating_add(l)).min(data.len());
+    data.get(offset.min(end)..end).map(<[u8]>::to_vec)
+}
+
+/// A new `ArrayBuffer` that owns `data` (for host APIs that hand bytes to scripts).
+pub fn new_array_buffer(vm: &mut Vm, data: Vec<u8>) -> crate::Value {
+    let proto = vm.realm.array_buffer_proto;
+    let o = vm.heap.alloc(Object::new(
+        Some(proto),
+        ObjectKind::ArrayBuffer { data, detached: false, max_byte_length: None },
+    ));
+    crate::Value::Object(o)
+}

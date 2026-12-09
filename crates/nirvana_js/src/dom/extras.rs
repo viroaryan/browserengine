@@ -9,6 +9,7 @@ use crate::host::{arg, arg_num, arg_str, array, eval_cached_prelude, global_get,
 
 const DOM_PRELUDE: &str = include_str!("dom_prelude.js");
 const CANVAS_PRELUDE: &str = include_str!("canvas_prelude.js");
+const MEDIA_PRELUDE: &str = include_str!("media_prelude.js");
 
 fn event_target_of(vm: &mut Vm, value: &Value) -> Option<EventTargetId> {
     let o = value.as_object()?;
@@ -158,8 +159,13 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     });
     global_set(vm, "__nirvanaMeasureText", Value::Object(measure));
 
+    install_media_natives(vm);
+
     if let Err(e) = eval_cached_prelude!(vm, DOM_PRELUDE, "nirvana:dom_prelude") {
         eprintln!("nirvana_js: DOM prelude failed: {e}");
+    }
+    if let Err(e) = eval_cached_prelude!(vm, MEDIA_PRELUDE, "nirvana:media_prelude") {
+        eprintln!("nirvana_js: media prelude failed: {e}");
     }
     if std::env::var("NIRVANA_NO_CANVAS").is_err()
         && let Err(e) = eval_cached_prelude!(vm, CANVAS_PRELUDE, "nirvana:canvas_prelude")
@@ -179,4 +185,74 @@ pub(crate) fn assign_prototype(vm: &mut Vm, element: ObjRef, node_type: i32, tag
     if let Ok(Value::Object(proto)) = vm.call(&proto_for, Value::Undefined, &[Value::Number(node_type as f64), tag_val]) {
         let _ = vm.set_proto_of(element, Some(proto));
     }
+}
+
+/// Flattens time ranges into `[start0, end0, start1, end1, ...]`.
+fn flat_ranges(vm: &mut Vm, ranges: Vec<(f64, f64)>) -> Value {
+    let items = ranges.into_iter().flat_map(|(a, b)| [Value::Number(a), Value::Number(b)]).collect();
+    array(vm, items)
+}
+
+/// Natives behind `MediaSource` / `SourceBuffer` (media_prelude.js): the bytes go to the
+/// engine's MSE store, which the platform player reads.
+fn install_media_natives(vm: &mut Vm) {
+    use nirvana_core::media_source as mse;
+    let id_of = |vm: &mut Vm, args: &[Value], i: usize| arg_num(vm, args, i, 0.0).max(0.0) as u64;
+
+    let f = host_fn(vm, "__nirvanaMseCreate", 0, |_vm, _this, _args, _| Ok(Value::Number(mse::create() as f64)));
+    global_set(vm, "__nirvanaMseCreate", Value::Object(f));
+
+    let f = host_fn(vm, "__nirvanaMseAddTrack", 2, move |vm, _this, args, _| {
+        let id = id_of(vm, args, 0);
+        let mime = arg_str(vm, args, 1)?;
+        Ok(mse::add_track(id, &mime).map_or(Value::Number(-1.0), |t| Value::Number(t as f64)))
+    });
+    global_set(vm, "__nirvanaMseAddTrack", Value::Object(f));
+
+    let f = host_fn(vm, "__nirvanaMseAppend", 4, move |vm, _this, args, _| {
+        let id = id_of(vm, args, 0);
+        let track = arg_num(vm, args, 1, 0.0).max(0.0) as usize;
+        let bytes = priti12::typed_array::bytes_of(vm, &arg(args, 2)).unwrap_or_default();
+        let offset = arg_num(vm, args, 3, 0.0);
+        let ranges = mse::append(id, track, &bytes, offset);
+        Ok(flat_ranges(vm, ranges))
+    });
+    global_set(vm, "__nirvanaMseAppend", Value::Object(f));
+
+    let f = host_fn(vm, "__nirvanaMseRemove", 4, move |vm, _this, args, _| {
+        let id = id_of(vm, args, 0);
+        let track = arg_num(vm, args, 1, 0.0).max(0.0) as usize;
+        let (a, b) = (arg_num(vm, args, 2, 0.0), arg_num(vm, args, 3, f64::INFINITY));
+        let ranges = mse::remove(id, track, a, b);
+        Ok(flat_ranges(vm, ranges))
+    });
+    global_set(vm, "__nirvanaMseRemove", Value::Object(f));
+
+    let f = host_fn(vm, "__nirvanaMseChangeType", 3, move |vm, _this, args, _| {
+        let id = id_of(vm, args, 0);
+        let track = arg_num(vm, args, 1, 0.0).max(0.0) as usize;
+        let mime = arg_str(vm, args, 2)?;
+        mse::change_type(id, track, &mime);
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaMseChangeType", Value::Object(f));
+
+    let f = host_fn(vm, "__nirvanaMseEnd", 1, move |vm, _this, args, _| {
+        mse::end_of_stream(id_of(vm, args, 0));
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaMseEnd", Value::Object(f));
+
+    let f = host_fn(vm, "__nirvanaMseDuration", 2, move |vm, _this, args, _| {
+        let id = id_of(vm, args, 0);
+        mse::set_duration(id, arg_num(vm, args, 1, f64::NAN));
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaMseDuration", Value::Object(f));
+
+    let f = host_fn(vm, "__nirvanaMseClose", 1, move |vm, _this, args, _| {
+        mse::close(id_of(vm, args, 0));
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaMseClose", Value::Object(f));
 }

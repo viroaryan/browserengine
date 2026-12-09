@@ -130,7 +130,8 @@ fn picture_source(dom: &DomTree, img: NodeId) -> Option<String> {
             return None;
         }
         let ty = attr(dom, sib, "type").unwrap_or_default().to_ascii_lowercase();
-        if ty.contains("avif") || ty.contains("jxl") {
+        // HEIC is the one image format here that only a platform decoder can draw.
+        if ty.contains("heic") || ty.contains("heif") {
             return None;
         }
         attr(dom, sib, "srcset")

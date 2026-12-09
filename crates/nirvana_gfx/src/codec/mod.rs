@@ -1,13 +1,17 @@
 //! The engine's own image codecs: PNG (with its own DEFLATE), GIF, JPEG, WebP (lossy
-//! VP8, lossless VP8L, alpha, first frame of animations), BMP and ICO/CUR, plus the
+//! VP8, lossless VP8L, alpha, first frame of animations), BMP, ICO/CUR, AVIF (AV1 via
+//! rav1d), JPEG XL (jxl-oxide) and TIFF, plus the
 //! downscaler used to keep decoded images within the memory budget.
 
+pub mod avif;
 pub mod bmp;
 pub mod gif;
 /// DEFLATE / zlib, shared with the network stack's gzip support.
 pub use nirvana_core::inflate;
 pub mod jpeg;
+pub mod jxl;
 pub mod png;
+pub mod tiff;
 mod vp8;
 mod vp8_tables;
 mod vp8l;
@@ -46,6 +50,9 @@ pub enum Format {
     WebP,
     Bmp,
     Ico,
+    Avif,
+    Jxl,
+    Tiff,
 }
 
 /// Recognises a format from its leading bytes.
@@ -62,12 +69,18 @@ pub fn sniff(bytes: &[u8]) -> Option<Format> {
         Some(Format::Bmp)
     } else if bmp::is_ico(bytes) {
         Some(Format::Ico)
+    } else if avif::is_avif(bytes) {
+        Some(Format::Avif)
+    } else if jxl::is_jxl(bytes) {
+        Some(Format::Jxl)
+    } else if tiff::is_tiff(bytes) {
+        Some(Format::Tiff)
     } else {
         None
     }
 }
 
-/// Decodes PNG, GIF, JPEG, WebP, BMP or ICO bytes. Returns `None` for other formats.
+/// Decodes PNG, GIF, JPEG, WebP, BMP, ICO, AVIF, JPEG XL or TIFF bytes. Returns `None` for other formats.
 pub fn decode(bytes: &[u8], max_pixels: usize) -> Option<Result<Rgba8Image, CodecError>> {
     Some(match sniff(bytes)? {
         Format::Png => png::decode(bytes, max_pixels),
@@ -76,6 +89,9 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Option<Result<Rgba8Image, Code
         Format::WebP => webp::decode(bytes, max_pixels),
         Format::Bmp => bmp::decode(bytes, max_pixels),
         Format::Ico => bmp::decode_ico(bytes, max_pixels),
+        Format::Avif => avif::decode(bytes, max_pixels),
+        Format::Jxl => jxl::decode(bytes, max_pixels),
+        Format::Tiff => tiff::decode(bytes, max_pixels),
     })
 }
 

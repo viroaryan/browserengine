@@ -307,7 +307,12 @@
       var has = Object.prototype.hasOwnProperty;
       function clear(name) {
         for (var j = 0; j < protos.length; j++) {
-          if (has.call(protos[j], name)) { try { delete protos[j][name]; } catch (e) {} }
+          if (!has.call(protos[j], name)) continue;
+          // A deliberate subclass override (e.g. HTMLMediaElement's `src`, which attaches a
+          // MediaSource) marks its getter and stays.
+          var od = Object.getOwnPropertyDescriptor(protos[j], name);
+          if (od && od.get && od.get.__nirvanaKeep) continue;
+          try { delete protos[j][name]; } catch (e) {}
         }
       }
       for (var k = 0; k < methods.length; k++) {
@@ -1688,16 +1693,39 @@
       return o;
     };
   }
+  // Blob keeps bytes; `_text` decodes them as UTF-8 on demand.
   if (typeof g.Blob === 'undefined') {
+    var blobPart = function (p) {
+      if (p instanceof ArrayBuffer) return new Uint8Array(p);
+      if (ArrayBuffer.isView(p)) return new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
+      if (p && p._u8) return p._u8;
+      return new TextEncoder().encode(String(p));
+    };
     g.Blob = class Blob {
       constructor(parts, opts) {
-        this._text = (parts || []).map(function (p) { return typeof p === 'string' ? p : (p && p._text !== undefined ? p._text : String(p)); }).join('');
-        this.type = (opts && opts.type) || '';
-        this.size = this._text.length;
+        var chunks = (parts || []).map(blobPart), n = 0;
+        chunks.forEach(function (c) { n += c.length; });
+        var u8 = chunks.length === 1 ? chunks[0].slice() : new Uint8Array(n), at = 0;
+        if (chunks.length !== 1) chunks.forEach(function (c) { u8.set(c, at); at += c.length; });
+        Object.defineProperty(this, '_u8', { value: u8, enumerable: false });
+        this.type = String((opts && opts.type) || '').toLowerCase();
+        this.size = u8.length;
       }
+      get _text() { return new TextDecoder().decode(this._u8); }
       text() { return Promise.resolve(this._text); }
-      arrayBuffer() { return Promise.resolve(new TextEncoder().encode(this._text).buffer); }
-      slice(a, b, t) { return new g.Blob([this._text.slice(a, b)], { type: t || this.type }); }
+      arrayBuffer() { return Promise.resolve(this._u8.slice().buffer); }
+      bytes() { return Promise.resolve(this._u8.slice()); }
+      slice(a, b, t) {
+        var n = this.size;
+        a = a === undefined ? 0 : (a < 0 ? Math.max(n + a, 0) : Math.min(a, n));
+        b = b === undefined ? n : (b < 0 ? Math.max(n + b, 0) : Math.min(b, n));
+        return new g.Blob([this._u8.subarray(a, Math.max(a, b))], { type: t || '' });
+      }
+      stream() {
+        var u8 = this._u8;
+        if (typeof g.ReadableStream !== 'function') return null;
+        return new g.ReadableStream({ start: function (c) { c.enqueue(u8.slice()); c.close(); } });
+      }
     };
   }
   if (typeof g.File === 'undefined') {
@@ -1710,8 +1738,17 @@
       constructor() { this.readyState = 0; this.result = null; this.error = null; }
       _done(v) { var s = this; setTimeout(function () { s.readyState = 2; s.result = v; if (s.onload) s.onload({ target: s }); if (s.onloadend) s.onloadend({ target: s }); }, 0); }
       readAsText(b) { this._done(b && b._text !== undefined ? b._text : ''); }
-      readAsDataURL(b) { this._done('data:' + ((b && b.type) || 'application/octet-stream') + ';base64,' + btoa(unescape(encodeURIComponent((b && b._text) || '')))); }
-      readAsArrayBuffer(b) { this._done(new TextEncoder().encode((b && b._text) || '').buffer); }
+      readAsDataURL(b) {
+        var u8 = (b && b._u8) || new Uint8Array(0), s = '';
+        for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+        this._done('data:' + ((b && b.type) || 'application/octet-stream') + ';base64,' + btoa(s));
+      }
+      readAsArrayBuffer(b) { this._done(((b && b._u8) || new Uint8Array(0)).slice().buffer); }
+      readAsBinaryString(b) {
+        var u8 = (b && b._u8) || new Uint8Array(0), s = '';
+        for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+        this._done(s);
+      }
       abort() {}
       addEventListener(t, fn) { this['on' + t] = fn; }
       removeEventListener() {}

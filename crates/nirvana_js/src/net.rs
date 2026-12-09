@@ -211,6 +211,17 @@ fn response_to_js(vm: &mut Vm, resp: &nirvana_net::Response) -> Value {
         headers.push(array(vm, vec![js_str(k), js_str(v)]));
     }
     let headers = array(vm, headers);
+    // Binary bodies (video segments, images, wasm, protobuf) also travel as an ArrayBuffer
+    // so arrayBuffer()/blob()/responseType='arraybuffer' see the exact bytes.
+    let ctype = resp
+        .raw_headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.to_ascii_lowercase())
+        .unwrap_or_default();
+    let texty = ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("javascript") || ctype.contains("xml");
+    let binary = !texty && (std::str::from_utf8(&resp.body).is_err() || !ctype.is_empty());
+    let bin = if binary { priti12::typed_array::new_array_buffer(vm, resp.body.clone()) } else { Value::Null };
     plain_object(
         vm,
         &[
@@ -218,6 +229,7 @@ fn response_to_js(vm: &mut Vm, resp: &nirvana_net::Response) -> Value {
             ("url", js_str(resp.final_url.as_deref().unwrap_or(""))),
             ("headers", headers),
             ("body", js_str(&String::from_utf8_lossy(&resp.body))),
+            ("bin", bin),
         ],
     )
 }

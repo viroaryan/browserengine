@@ -90,7 +90,14 @@ fn cmd_shot(args: &[String]) -> i32 {
     // Let the page's timers run for about a second, as they would on the phone.
     let profile = std::env::var("NIRVANA_PROFILE").is_ok();
     let t0 = std::time::Instant::now();
-    for i in 0..20 {
+    // NIRVANA_STEPS=n: run n timer steps instead (pages that stream media for longer).
+    // Those steps also wait in real time, so fetches started by timers can finish.
+    let custom_steps: Option<u32> = std::env::var("NIRVANA_STEPS").ok().and_then(|v| v.parse().ok());
+    let steps = custom_steps.unwrap_or(20);
+    for i in 0..steps {
+        if custom_steps.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         let t = std::time::Instant::now();
         engine.step_timers(50);
         if profile {

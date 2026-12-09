@@ -165,8 +165,11 @@ class NirvanaView @JvmOverloads constructor(
     private var currentCss: String = ""
 
     var onLinkClickListener: ((String) -> Unit)? = null
-    /** Called with (media address, page address) when the user taps a `<video>`. */
-    var onMediaClickListener: ((String, String?) -> Unit)? = null
+    /**
+     * Called with (media address, page address, media info JSON) when the user taps a
+     * `<video>`. The address is `mse:<id>` for a video fed by Media Source Extensions.
+     */
+    var onMediaClickListener: ((String, String?, String?) -> Unit)? = null
     /** Called on user touch scrolls (`dy > 0` when scrolling down the page). */
     var onScrollDeltaListener: ((dyPx: Float) -> Unit)? = null
     private val networkExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
@@ -176,6 +179,88 @@ class NirvanaView @JvmOverloads constructor(
         Thread(null, r, "NirvanaRender", 8L * 1024L * 1024L).apply { priority = Thread.MAX_PRIORITY - 1 }
     }
     private var activeNavigationFuture: java.util.concurrent.Future<*>? = null
+
+    // ---- Page event loop ---------------------------------------------------------------
+    // After load the page's timers, fetch/XHR callbacks and media events still need to run:
+    // this loop steps them, fast while the page is busy and slower once it's idle.
+    private val loopExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(null, r, "NirvanaLoop", 8L * 1024L * 1024L)
+    }
+    @Volatile
+    private var pageVisible = true
+    private var lastLoopNs = 0L
+    private var idleTicks = 0
+
+    private fun scheduleLoop(delayMs: Long) {
+        try {
+            loopExecutor.schedule({ loopTick() }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
+
+    private fun loopTick() {
+        val now = System.nanoTime()
+        val dt = if (lastLoopNs == 0L) 33L else ((now - lastLoopNs) / 1_000_000L).coerceIn(1L, 1000L)
+        lastLoopNs = now
+        var changed = 0
+        try {
+            if (pageVisible) {
+                synchronized(engineLock) {
+                    val eng = _engine
+                    if (eng != null && surfaceReady) {
+                        changed = eng.stepTimers(dt)
+                        if (changed > 0) drawFrameLocked(eng)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("NirvanaView", "event loop step failed", e)
+        }
+        idleTicks = if (changed > 0) 0 else idleTicks + 1
+        scheduleLoop(
+            when {
+                idleTicks < 30 -> 33L
+                idleTicks < 120 -> 100L
+                else -> 250L
+            }
+        )
+    }
+
+    /** Wakes the event loop to its fast rate (after a tap, scroll or navigation). */
+    private fun nudgeLoop() {
+        idleTicks = 0
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        pageVisible = visibility == android.view.View.VISIBLE
+    }
+
+    /** Runs [script] in the page on the event-loop thread (results are ignored). */
+    fun runScript(script: String) {
+        try {
+            loopExecutor.execute {
+                synchronized(engineLock) {
+                    val eng = _engine ?: return@synchronized
+                    try {
+                        eng.evaluateJs(script)
+                    } catch (_: Exception) {
+                    }
+                }
+                nudgeLoop()
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
+
+    /** The `Cookie` header the page's session sends to [url] (null when none). */
+    fun cookieHeader(url: String): String? = synchronized(engineLock) {
+        try {
+            _engine?.cookieHeader(url)
+        } catch (_: Exception) {
+            null
+        }
+    }
     @Volatile
     private var surfaceReady: Boolean = false
     private val scrollRenderQueued = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -340,11 +425,12 @@ class NirvanaView @JvmOverloads constructor(
                     imm?.hideSoftInputFromWindow(windowToken, 0)
                 }
 
+                nudgeLoop()
                 if (hit != null && hit.tag == "video" && !hit.href.isNullOrEmpty()) {
-                    val media = resolveUrl(baseHref, hit.href)
+                    val media = if (hit.href.startsWith("mse:")) hit.href else resolveUrl(baseHref, hit.href)
                     val handler = onMediaClickListener
                     if (handler != null) {
-                        handler.invoke(media, baseHref)
+                        handler.invoke(media, baseHref, hit.text)
                         return true
                     }
                 }
@@ -363,6 +449,7 @@ class NirvanaView @JvmOverloads constructor(
         }
 
         gestureDetector = GestureDetector(context, gestureListener)
+        scheduleLoop(100L)
     }
 
     private fun resolveUrl(baseUrl: String?, rawHref: String): String {
@@ -582,6 +669,7 @@ class NirvanaView @JvmOverloads constructor(
         activeNavigationFuture?.cancel(true)
         activeNavigationFuture = null
         renderExecutor.shutdownNow()
+        loopExecutor.shutdownNow()
 
         synchronized(engineLock) {
             surfaceReady = false

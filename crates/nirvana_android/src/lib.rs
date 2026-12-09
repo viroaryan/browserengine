@@ -12,6 +12,8 @@ mod gpu_paint;
 pub mod hit_test;
 pub mod interaction;
 pub mod jni_api;
+mod mse_jni;
+mod platform_codec;
 pub mod sandbox;
 pub mod surface;
 pub mod tabs;

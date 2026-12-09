@@ -739,6 +739,25 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeStepT
     result.unwrap_or(0)
 }
 
+/// The `Cookie` header for a request to `url`, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCookieHeader(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    url: JString,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(u) = env.get_string(&url) else { return std::ptr::null_mut() };
+        let u = u.to_string_lossy().into_owned();
+        match with_engine(engine_ptr, |engine| engine.cookie_header(&u)).flatten() {
+            Some(c) => env.new_string(c).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+            None => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
 /// Clears all cookies stored in the engine's sovereign CookieJar.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeClearCookies(

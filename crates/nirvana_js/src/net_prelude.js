@@ -71,7 +71,7 @@
       if (typeof TextDecoder !== 'undefined') return new TextDecoder().decode(bytes);
       return String.fromCharCode.apply(null, bytes);
     }
-    if (typeof Blob !== 'undefined' && body instanceof Blob && typeof body._text === 'string') return body._text;
+    if (typeof Blob !== 'undefined' && body instanceof Blob) return body._text;
     return String(body);
   }
 
@@ -86,31 +86,40 @@
       this.redirected = !!init.redirected;
       this.type = init.type || 'basic';
       this.bodyUsed = false;
-      this._text = body == null ? '' : bodyToString(body, null);
+      this._bin = null;
+      if (init._bin) this._bin = init._bin;
+      else if (body instanceof ArrayBuffer) this._bin = body;
+      else if (body != null && ArrayBuffer.isView(body)) this._bin = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
+      else if (typeof Blob !== 'undefined' && body instanceof Blob && body._u8) this._bin = body._u8.slice().buffer;
+      this._text = body == null ? '' : (this._bin ? null : bodyToString(body, null));
+    }
+    get _textValue() {
+      if (this._text === null) this._text = new TextDecoder().decode(new Uint8Array(this._bin));
+      return this._text;
     }
     _consume() {
       if (this.bodyUsed) return Promise.reject(new TypeError('Body has already been consumed.'));
       this.bodyUsed = true;
-      return Promise.resolve(this._text);
+      return Promise.resolve(this._textValue);
     }
     text() { return this._consume(); }
     json() { return this._consume().then(function (t) { return JSON.parse(t); }); }
-    arrayBuffer() {
-      return this._consume().then(function (t) {
-        var enc = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(t) : new Uint8Array(0);
-        return enc.buffer;
-      });
+    _bytes() {
+      if (this.bodyUsed) return Promise.reject(new TypeError('Body has already been consumed.'));
+      this.bodyUsed = true;
+      if (this._bin) return Promise.resolve(this._bin.slice(0));
+      return Promise.resolve(new TextEncoder().encode(this._text || '').buffer);
     }
+    arrayBuffer() { return this._bytes(); }
+    bytes() { return this._bytes().then(function (b) { return new Uint8Array(b); }); }
     blob() {
       var type = this.headers.get('content-type') || '';
-      return this._consume().then(function (t) {
-        return typeof Blob !== 'undefined' ? new Blob([t], { type: type }) : { size: t.length, type: type, text: function () { return Promise.resolve(t); } };
-      });
+      return this._bytes().then(function (b) { return new Blob([b], { type: type }); });
     }
     formData() { return Promise.reject(new TypeError('formData() is not supported')); }
     clone() {
       if (this.bodyUsed) throw new TypeError('Response body is already used');
-      return new Response(this._text, { status: this.status, statusText: this.statusText, headers: new Headers(this.headers), url: this.url });
+      return new Response(this._bin ? this._bin.slice(0) : this._text, { status: this.status, statusText: this.statusText, headers: new Headers(this.headers), url: this.url });
     }
     get body() { return null; }
     static json(data, init) {
@@ -165,7 +174,7 @@
           if (settled) return;
           settled = true;
           if (err || !resp) { reject(new TypeError('Failed to fetch' + (err ? ': ' + err : ''))); return; }
-          var r = new Response(resp.body, { status: resp.status, headers: resp.headers, url: resp.url || req.url });
+          var r = new Response(resp.bin ? null : resp.body, { status: resp.status, headers: resp.headers, url: resp.url || req.url, _bin: resp.bin || null });
           r.redirected = !!resp.url && resp.url !== req.url;
           resolve(r);
         });
@@ -272,12 +281,14 @@
         } else if (self.responseType === 'document') {
           self.response = null;
         } else if (self.responseType === 'arraybuffer') {
-          self.response = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(self.responseText).buffer : null;
+          self.response = resp.bin ? resp.bin : new TextEncoder().encode(self.responseText).buffer;
+        } else if (self.responseType === 'blob') {
+          self.response = new Blob([resp.bin ? resp.bin : self.responseText], { type: self.getResponseHeader ? (self.getResponseHeader('content-type') || '') : '' });
         } else {
           self.response = self.responseText;
         }
         self.readyState = 4;
-        var size = self.responseText.length;
+        var size = resp.bin ? resp.bin.byteLength : self.responseText.length;
         self._fire('readystatechange');
         self._fire('progress', { lengthComputable: true, loaded: size, total: size });
         self._fire('load', { lengthComputable: true, loaded: size, total: size });

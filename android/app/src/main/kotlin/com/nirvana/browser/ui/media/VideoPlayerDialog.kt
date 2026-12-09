@@ -45,6 +45,25 @@ object VideoPlayerDialog {
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+    /** What the player may ask of the page that owns the video. */
+    interface PageBridge {
+        fun cookieHeader(url: String): String?
+        fun runScript(script: String)
+    }
+
+    /**
+     * Entry point from a tap. `mse:<id>` addresses (Media Source Extensions) are not played
+     * yet: the ExoPlayer side of MSE ([com.nirvana.browser.engine.MseDataSource]) is built
+     * but not wired into this dialog.
+     */
+    fun show(activity: Activity, mediaUrl: String, pageUrl: String?, info: String?, page: PageBridge?) {
+        if (mediaUrl.startsWith("mse:")) {
+            android.widget.Toast.makeText(activity, "This site streams video in a way the player can't play yet", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        show(activity, mediaUrl, pageUrl)
+    }
+
     fun show(activity: Activity, mediaUrl: String, pageUrl: String?) {
         val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val root = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }

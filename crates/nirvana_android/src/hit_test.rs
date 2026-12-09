@@ -41,7 +41,7 @@ pub fn resolve_hit_target(dom: &DomTree, hit_node_id: Id<Node>) -> HitTestResult
                     node_id: curr_id,
                     tag: "video".to_string(),
                     href: Some(src),
-                    text: None,
+                    text: Some(media_info(dom, curr_id)),
                 };
             }
             if dom
@@ -97,7 +97,14 @@ pub fn resolve_hit_target(dom: &DomTree, hit_node_id: Id<Node>) -> HitTestResult
 
 /// The playable address of a `<video>`: its `src`, else the first `<source>` whose type the
 /// player handles (MP4, WebM, MKV, Ogg, TS, HLS, DASH), else the first `<source>` with a `src`.
+///
+/// A video fed by Media Source Extensions (its `src` is a `blob:` URL and the page's
+/// `MediaSource` marked it with `data-nirvana-mse`) is reported as `mse:<id>`: the app
+/// plays the engine's MSE store for that id.
 pub fn video_source(dom: &DomTree, video: Id<Node>) -> Option<String> {
+    if let Some(id) = dom.get_attribute(video, "data-nirvana-mse").and_then(|v| v.trim().parse::<u64>().ok()) {
+        return Some(format!("mse:{id}"));
+    }
     let attr = |id, name| {
         dom.get_attribute(id, name)
             .map(str::trim)
@@ -144,4 +151,69 @@ fn collect_element_text(dom: &DomTree, node_id: Id<Node>) -> String {
         }
     }
     text
+}
+
+fn json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// What the player needs beyond the address, as JSON: the poster, a title, and the
+/// `<track>` text tracks (`{"poster":..,"title":..,"tracks":[{"src","lang","label","kind","default"}]}`).
+pub fn media_info(dom: &DomTree, video: Id<Node>) -> String {
+    let get = |id, name| dom.get_attribute(id, name).map(str::trim).filter(|s| !s.is_empty());
+    let mut out = String::from("{");
+    let mut first = true;
+    let mut field = |out: &mut String, k: &str, v: &str| {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        json_str(out, k);
+        out.push(':');
+        json_str(out, v);
+    };
+    if let Some(p) = get(video, "poster") {
+        field(&mut out, "poster", p);
+    }
+    if let Some(t) = get(video, "title").or_else(|| get(video, "aria-label")) {
+        field(&mut out, "title", t);
+    }
+    let mut tracks = Vec::new();
+    for c in dom.children(video) {
+        if !dom.tag_name(c).is_some_and(|t| t.eq_ignore_ascii_case("track")) {
+            continue;
+        }
+        let kind = get(c, "kind").unwrap_or("subtitles").to_ascii_lowercase();
+        if kind != "subtitles" && kind != "captions" {
+            continue;
+        }
+        let Some(src) = get(c, "src") else { continue };
+        let mut t = String::from("{");
+        t.push_str("\"src\":");
+        json_str(&mut t, src);
+        t.push_str(",\"lang\":");
+        json_str(&mut t, get(c, "srclang").unwrap_or(""));
+        t.push_str(",\"label\":");
+        json_str(&mut t, get(c, "label").unwrap_or(""));
+        t.push_str(",\"kind\":");
+        json_str(&mut t, &kind);
+        t.push_str(if dom.get_attribute(c, "default").is_some() { ",\"default\":true}" } else { ",\"default\":false}" });
+        tracks.push(t);
+    }
+    if !first {
+        out.push(',');
+    }
+    out.push_str("\"tracks\":[");
+    out.push_str(&tracks.join(","));
+    out.push_str("]}");
+    out
 }

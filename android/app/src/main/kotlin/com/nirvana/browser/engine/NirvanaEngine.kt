@@ -341,6 +341,13 @@ class NirvanaEngine internal constructor(
         return nativeEvaluateJs(nativePtr, script)
     }
 
+    /** The `Cookie` header this browser sends to [url], for media the player fetches. */
+    @Synchronized
+    fun cookieHeader(url: String): String? {
+        checkOpen()
+        return nativeCookieHeader(nativePtr, url)
+    }
+
     /**
      * Steps the active JS event loop timers by [deltaMs] milliseconds and fires expired timers.
      * Returns the number of fired timers.
@@ -560,6 +567,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeEvaluateJs(enginePtr: Long, script: String): String?
     private external fun nativeStepTimers(enginePtr: Long, deltaMs: Long): Int
     private external fun nativeClearCookies(enginePtr: Long)
+    private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
     private external fun nativeClearStorage(enginePtr: Long)
     private external fun nativeClearImageCache(enginePtr: Long)
     private external fun nativeGetFrameMetrics(enginePtr: Long): FloatArray?
@@ -593,6 +601,7 @@ class NirvanaEngine internal constructor(
 
         init {
             NativeLibrary.ensure()
+            ImageCodec.install()
         }
     }
 }

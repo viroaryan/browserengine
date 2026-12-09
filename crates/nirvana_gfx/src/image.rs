@@ -111,8 +111,20 @@ fn finish_decoded(decoded: crate::codec::Rgba8Image) -> Result<DecodedImage, Ima
     Ok(DecodedImage::new(width, height, decoded.pixels))
 }
 
-/// Decodes raw image bytes (PNG, GIF, JPEG, WebP, BMP, ICO and SVG, all with the
-/// engine's own decoders) into an RGBA8 `DecodedImage`.
+/// A decoder offered by the host platform for formats the engine has no codec for, such
+/// as HEIC/HEIF on Android: `(bytes, max_pixels) -> RGBA8 image`.
+pub type PlatformDecoder = fn(&[u8], usize) -> Option<crate::codec::Rgba8Image>;
+
+static PLATFORM_DECODER: std::sync::OnceLock<PlatformDecoder> = std::sync::OnceLock::new();
+
+/// Installs the platform decoder used after the engine's own codecs give up.
+pub fn set_platform_decoder(decoder: PlatformDecoder) {
+    let _ = PLATFORM_DECODER.set(decoder);
+}
+
+/// Decodes raw image bytes into an RGBA8 `DecodedImage`: SVG, PNG, GIF, JPEG, WebP, BMP,
+/// ICO, AVIF, JPEG XL and TIFF with the engine's codecs, then the platform's decoder
+/// (if one is installed) for anything else or anything they reject.
 pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
     if bytes.is_empty() {
         return Err(ImageError::EmptyData);
@@ -122,9 +134,19 @@ pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
     }
 
     let max_pixels = (MAX_IMAGE_BUFFER_BYTES / 4).max(1);
-    let decoded = crate::codec::decode(bytes, max_pixels)
-        .ok_or_else(|| ImageError::DecodeFailed("unsupported image format".into()))?
-        .map_err(|e| ImageError::DecodeFailed(e.0))?;
+    let own = crate::codec::decode(bytes, max_pixels);
+    let decoded = match own {
+        Some(Ok(img)) => img,
+        other => match PLATFORM_DECODER.get().and_then(|d| d(bytes, max_pixels)) {
+            Some(img) if img.pixels.len() == img.width as usize * img.height as usize * 4 => img,
+            _ => {
+                return Err(match other {
+                    Some(Err(e)) => ImageError::DecodeFailed(e.0),
+                    _ => ImageError::DecodeFailed("unsupported image format".into()),
+                });
+            }
+        },
+    };
     finish_decoded(decoded)
 }
 

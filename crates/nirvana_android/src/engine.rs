@@ -3067,7 +3067,8 @@ impl NirvanaEngine {
             self.render_guarded();
             self.notify_observers_and_image_loads();
         }
-        executed
+        // At least 1 when the page changed, so the caller knows to present a new frame.
+        executed.max(mutated as usize)
     }
 
     /// Console messages of the current document (`[level] message`), oldest first.
@@ -3106,6 +3107,13 @@ impl NirvanaEngine {
     }
 
     /// Empties all stored cookies.
+    /// The `Cookie` header this browser would send with a request to `url` (for media the
+    /// platform player fetches on the page's behalf).
+    pub fn cookie_header(&self, url: &str) -> Option<String> {
+        let url = Url::parse(url).ok()?;
+        self.cookie_jar.borrow().get_cookie_header_value(&url, true).filter(|c| !c.is_empty())
+    }
+
     pub fn clear_cookies(&mut self) {
         self.cookie_jar.borrow_mut().clear();
     }
