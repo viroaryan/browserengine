@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Pure-Rust typography: font loading, family matching, fallback, metrics, and glyph rasterization.
 
+pub mod color;
 pub mod font;
 pub mod metrics;
 pub mod rasterizer;

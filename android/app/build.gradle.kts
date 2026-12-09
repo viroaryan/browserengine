@@ -61,5 +61,14 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+    // Video player: MP4/WebM/MKV/TS/FLV/Ogg containers, HLS, DASH and SmoothStreaming,
+    // decoded by the phone's hardware codecs (H.264, H.265, VP8, VP9, AV1 where present).
+    val media3 = "1.6.1"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3")
+    implementation("androidx.media3:media3-exoplayer-smoothstreaming:$media3")
+    implementation("androidx.media3:media3-datasource:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
     testImplementation("junit:junit:4.13.2")
 }

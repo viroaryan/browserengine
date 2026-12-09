@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod compute;
+pub mod effects;
 pub mod matcher;
 pub mod properties;
 pub mod user_agent;

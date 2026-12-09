@@ -87,6 +87,8 @@ pub struct FontRegistry {
     /// when chosen, since parsing builds every glyph outline.
     parsed: Mutex<HashMap<PathBuf, Arc<FontFace>>>,
     fallback: Vec<Arc<FontFace>>,
+    /// Named instances of variable fonts made on demand, by (face pointer, weight).
+    instances: Mutex<HashMap<(usize, u16), Arc<FontFace>>>,
     /// Bit per [`SCRIPT_FALLBACKS`] entry whose font has been looked up already.
     scripts_tried: u32,
     default: OnceLock<Arc<FontFace>>,
@@ -134,7 +136,17 @@ fn is_thai(c: char) -> bool {
 
 /// Script-specific fallback fonts, loaded only once a page shows that script: large
 /// faces such as CJK collections cost hundreds of milliseconds and many megabytes to parse.
+fn is_emoji(c: char) -> bool {
+    crate::run::is_emoji_presentation(c) || c == '\u{FE0F}'
+}
+
+fn is_hangul(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7AF | 0xD7B0..=0xD7FF)
+}
+
 const SCRIPT_FALLBACKS: &[(fn(char) -> bool, &[&str])] = &[
+    (is_emoji, &["noto color emoji", "segoe ui emoji", "apple color emoji", "twemoji mozilla", "emojione color"]),
+    (is_hangul, &["noto sans cjk kr", "noto sans kr", "malgun gothic", "apple sd gothic neo", "nanum gothic", "noto sans cjk"]),
     (is_cjk, &["noto sans cjk", "noto sans cjk sc", "noto sans sc", "source han sans", "microsoft yahei", "yu gothic", "malgun gothic", "ms gothic", "simsun", "pingfang sc", "hiragino sans", "droid sans fallback"]),
     (is_arabic, &["noto naskh arabic", "noto sans arabic", "segoe ui", "arial", "tahoma"]),
     (is_hebrew, &["noto sans hebrew", "segoe ui", "arial"]),
@@ -298,6 +310,7 @@ impl FontRegistry {
             meta: Mutex::new(HashMap::new()),
             parsed: Mutex::new(HashMap::new()),
             fallback: Vec::new(),
+            instances: Mutex::new(HashMap::new()),
             scripts_tried: 0,
             default: OnceLock::new(),
         }
@@ -418,17 +431,64 @@ impl FontRegistry {
         if let Some(faces) = self.loaded.lock().ok().and_then(|m| m.get(key).cloned())
             && !faces.is_empty()
         {
-            return Self::pick(&faces, weight, italic);
+            return Self::pick(&faces, weight, italic).map(|r| self.instantiate(r, weight));
         }
         let metas = self.folder_meta(key)?;
         let idx = Self::pick_index(metas.iter().map(|m| (m.weight, m.italic)), weight, italic)?;
         let chosen = &metas[idx];
         let face = self.parse_face(chosen)?;
-        Some(ResolvedFont {
-            synthetic_bold: chosen.weight < 600 && weight >= 600,
-            synthetic_italic: italic && !chosen.italic,
-            face,
-        })
+        Some(self.instantiate(
+            ResolvedFont {
+                synthetic_bold: chosen.weight < 600 && weight >= 600,
+                synthetic_italic: italic && !chosen.italic,
+                face,
+            },
+            weight,
+        ))
+    }
+
+    /// Draws a variable font at the requested weight and the normal width (CSS
+    /// `font-stretch: 100%`) instead of its default instance, the way a browser does.
+    fn instantiate(&self, r: ResolvedFont, weight: u16) -> ResolvedFont {
+        let axes = r.face.font.axes();
+        if axes.is_empty() {
+            return r;
+        }
+        let mut coords: Vec<([u8; 4], f32)> = Vec::new();
+        let mut real_weight = r.face.weight;
+        if let Some(a) = axes.iter().find(|a| &a.tag == b"wght") {
+            let w = (weight as f32).clamp(a.min, a.max);
+            if (w - a.default).abs() > 0.5 {
+                coords.push((*b"wght", w));
+            }
+            real_weight = w.round() as u16;
+        }
+        if let Some(a) = axes.iter().find(|a| &a.tag == b"wdth")
+            && (a.default - 100.0).abs() > 0.5
+            && a.min <= 100.0
+            && a.max >= 100.0
+        {
+            coords.push((*b"wdth", 100.0));
+        }
+        if coords.is_empty() {
+            return ResolvedFont { synthetic_bold: real_weight < 600 && weight >= 600, ..r };
+        }
+        let key = (Arc::as_ptr(&r.face) as usize, weight);
+        if let Some(f) = self.instances.lock().ok().and_then(|m| m.get(&key).cloned()) {
+            return ResolvedFont { face: f, synthetic_bold: real_weight < 600 && weight >= 600, ..r };
+        }
+        let Some(font) = r.face.font.instance(&coords) else { return r };
+        let face = Arc::new(FontFace {
+            family: r.face.family.clone(),
+            weight: real_weight,
+            italic: r.face.italic,
+            font,
+            path: r.face.path.clone(),
+        });
+        if let Ok(mut m) = self.instances.lock() {
+            m.insert(key, face.clone());
+        }
+        ResolvedFont { face, synthetic_bold: real_weight < 600 && weight >= 600, ..r }
     }
 
     /// Index of the best `(weight, italic)` match: same style first, then nearest weight.
@@ -600,14 +660,18 @@ impl FontRegistry {
                     continue;
                 }
                 self.scripts_tried |= bit;
-                // Skip when a face already in the chain draws this character.
-                if self.fallback.iter().any(|f| f.font.has_glyph(c)) {
+                // Skip when a face already in the chain draws this character (for emoji,
+                // only a colour face counts: a monochrome symbol font is not a match).
+                let emoji = i == 0;
+                if self.fallback.iter().any(|f| f.font.has_glyph(c) && (!emoji || f.font.has_color())) {
                     continue;
                 }
+                let c = if c == '\u{FE0F}' { '\u{2764}' } else { c };
                 for family in families.iter() {
                     let key = normalize_family(family);
                     if let Some(resolved) = self.resolve_in_family(&key, 400, false)
                         && resolved.face.font.has_glyph(c)
+                        && (!emoji || resolved.face.font.has_color())
                     {
                         let at = self.fallback.len().saturating_sub(1);
                         self.fallback.insert(at, resolved.face);

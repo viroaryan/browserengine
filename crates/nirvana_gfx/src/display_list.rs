@@ -112,6 +112,26 @@ pub enum DisplayCommand {
     },
     /// Marks the end of a `position: sticky` paint region.
     StickyEnd,
+    /// Starts an offscreen compositing layer: everything up to the matching `PopLayer` is
+    /// painted into it, then filtered, clipped, transformed and blended onto the page.
+    PushLayer(Box<Layer>),
+    /// Ends the innermost compositing layer and composites it.
+    PopLayer,
+}
+
+/// Effects applied when a compositing layer is composited.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layer {
+    /// The element's border box in page CSS px (filters may paint outside it).
+    pub bounds: Rect,
+    /// Group opacity (0..1).
+    pub opacity: f32,
+    pub blend: nirvana_style::values::MixBlendMode,
+    pub filters: Vec<nirvana_style::effects::FilterOp>,
+    /// Clip polygon in page CSS px (`clip-path`).
+    pub clip: Option<Vec<(f32, f32)>>,
+    /// Projective 3x3 transform (row-major) in page CSS px, or `None`.
+    pub matrix: Option<[f32; 9]>,
 }
 
 /// An ordered sequence of drawing commands representing the visual appearance of a page.

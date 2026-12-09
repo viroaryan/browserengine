@@ -1553,7 +1553,18 @@ fn apply_declaration(
                 {
                     computed.offscreen_hidden = true;
                 } else {
-                    computed.transform = parse_transform_2d(&low, elem_fs);
+                    let len = |t: &str| parse_css_len_str(t, elem_fs);
+                    let ops = crate::effects::parse_transform(&low, &len);
+                    if !ops.is_empty() && ops.iter().all(|o| o.is_translate()) && !low.contains('%') {
+                        // Pure px translations keep the cheap translate path.
+                        computed.transform = parse_transform_2d(&low, elem_fs);
+                        computed.transform_ops.clear();
+                    } else if !ops.is_empty() {
+                        computed.transform = Transform2d::default();
+                        computed.transform_ops = ops;
+                    } else {
+                        computed.transform = parse_transform_2d(&low, elem_fs);
+                    }
                 }
             } else if let PropertyValue::Percent(pct) = decl.value
                 && pct <= -95.0
@@ -1565,9 +1576,31 @@ fn apply_declaration(
                 computed.offscreen_hidden = true;
             }
         }
-        "filter" => {
+        "filter" | "-webkit-filter" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.blur_radius = parse_blur_px(&k.to_ascii_lowercase(), elem_fs);
+                let low = k.to_ascii_lowercase();
+                let len = |t: &str| parse_css_len_str(t, elem_fs);
+                let ops = crate::effects::parse_filter(&low, &len, &parse_color_text);
+                computed.blur_radius = 0.0;
+                computed.filters = ops;
+            }
+        }
+        "transform-origin" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let len = |t: &str| parse_css_len_str(t, elem_fs);
+                computed.transform_origin = crate::effects::parse_origin(&k.to_ascii_lowercase(), &len);
+            }
+        }
+        "perspective" => match &decl.value {
+            PropertyValue::Px(p) => computed.perspective = p.max(0.0),
+            PropertyValue::Keyword(k) => {
+                computed.perspective = parse_css_len_str(&k.to_ascii_lowercase(), elem_fs).unwrap_or(0.0).max(0.0)
+            }
+            _ => {}
+        },
+        "backface-visibility" | "-webkit-backface-visibility" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.backface_hidden = k.eq_ignore_ascii_case("hidden");
             }
         }
         "backdrop-filter" | "-webkit-backdrop-filter" => {
@@ -1605,10 +1638,15 @@ fn apply_declaration(
                 computed.mask_repeat = parse_background_repeat(&k.to_ascii_lowercase());
             }
         }
-        "clip" | "clip-path" => {
+        "clip" | "clip-path" | "-webkit-clip-path" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 let low = k.to_ascii_lowercase();
+                if decl.name != "clip" {
+                    let len = |t: &str| parse_css_len_str(t, elem_fs);
+                    computed.clip_path = crate::effects::parse_clip_path(&low, &len);
+                }
                 if low == "auto" || low == "none" {
+                    computed.clip_path = None;
                     computed.offscreen_hidden = false;
                 } else if low.contains("rect(0")
                     || low.contains("rect(1px")
@@ -2043,6 +2081,15 @@ fn apply_declaration(
                     "lighten" => MixBlendMode::Lighten,
                     "difference" => MixBlendMode::Difference,
                     "exclusion" => MixBlendMode::Exclusion,
+                    "color-dodge" => MixBlendMode::ColorDodge,
+                    "color-burn" => MixBlendMode::ColorBurn,
+                    "hard-light" => MixBlendMode::HardLight,
+                    "soft-light" => MixBlendMode::SoftLight,
+                    "hue" => MixBlendMode::Hue,
+                    "saturation" => MixBlendMode::Saturation,
+                    "color" => MixBlendMode::Color,
+                    "luminosity" => MixBlendMode::Luminosity,
+                    "plus-lighter" => MixBlendMode::PlusLighter,
                     _ => MixBlendMode::Normal,
                 };
             }
@@ -3125,4 +3172,13 @@ fn set_align_content(computed: &mut ComputedValues, low: &str) {
     computed.align_content_end = low == "flex-end" || low == "end";
     computed.align_content_space_between = low == "space-between";
     computed.align_content_space_around = low == "space-around" || low == "space-evenly";
+}
+
+/// Parses a CSS colour written as text (used inside `filter: drop-shadow(...)`).
+fn parse_color_text(t: &str) -> Option<nirvana_core::color::Rgba> {
+    let decls = nirvana_css::parser::parse_inline_declarations(&format!("color:{t}"));
+    match decls.first().map(|d| &d.value) {
+        Some(PropertyValue::Color(c)) => Some(*c),
+        _ => None,
+    }
 }

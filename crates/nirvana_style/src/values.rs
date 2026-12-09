@@ -229,6 +229,15 @@ pub enum MixBlendMode {
     Lighten,
     Difference,
     Exclusion,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+    PlusLighter,
 }
 
 /// CSS positioning scheme for layout flow handling.
@@ -467,6 +476,18 @@ pub struct ComputedValues {
     pub transform: Transform2d,
     /// `filter: blur(Npx)` radius in CSS pixels.
     pub blur_radius: f32,
+    /// Full `transform` list when it does more than translate (rotate, scale, skew,
+    /// matrix, 3D); painted through a compositing layer.
+    pub transform_ops: Vec<crate::effects::TransformOp>,
+    pub transform_origin: (Length, Length),
+    /// `perspective` of this element (applies to its children); 0 = none.
+    pub perspective: f32,
+    /// The parent's `perspective` (what this element is seen through); 0 = none.
+    pub parent_perspective: f32,
+    pub backface_hidden: bool,
+    /// `filter` functions other than a lone blur keep their full list here.
+    pub filters: Vec<crate::effects::FilterOp>,
+    pub clip_path: Option<crate::effects::ClipShape>,
     /// `backdrop-filter: blur(Npx)` radius in CSS pixels.
     pub backdrop_blur_radius: f32,
     /// `background-size` mode.
@@ -627,6 +648,9 @@ impl ComputedValues {
             || self.opacity < 0.999
             || !self.transform.is_identity()
             || self.blur_radius > 0.01
+            || !self.transform_ops.is_empty()
+            || !self.filters.is_empty()
+            || self.clip_path.is_some()
             || self.backdrop_blur_radius > 0.01
             || self.isolation_isolate
             || self.mix_blend_mode != MixBlendMode::Normal
@@ -687,6 +711,13 @@ impl Default for ComputedValues {
             opacity: 1.0,
             transform: Transform2d::default(),
             blur_radius: 0.0,
+            transform_ops: Vec::new(),
+            transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),
+            perspective: 0.0,
+            parent_perspective: 0.0,
+            backface_hidden: false,
+            filters: Vec::new(),
+            clip_path: None,
             backdrop_blur_radius: 0.0,
             background_size: BackgroundSize::Auto,
             background_position: BackgroundPosition::default(),

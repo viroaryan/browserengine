@@ -14,11 +14,17 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.MediaController
 import android.widget.ProgressBar
 import android.widget.TextView
-import android.widget.VideoView
 import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 import com.nirvana.browser.R
 import com.nirvana.browser.ui.icons.SiteIcons
 import com.nirvana.browser.ui.kit.Ui
@@ -28,9 +34,11 @@ import com.nirvana.browser.ui.theme.Type
 /**
  * Full-screen player for a page's `<video>`.
  *
- * The engine draws only a video's poster frame, so a tap hands the file to Android's own
- * media player: MP4, WebM and HLS (`.m3u8`) streams play here with the page's address sent
- * as the referrer. Anything the platform player can't open is offered to another app.
+ * The engine draws only a video's poster frame, so a tap hands the address to Media3
+ * ExoPlayer: progressive files (MP4, WebM, MKV, MPEG-TS, FLV, Ogg, MP3, AAC, FLAC) and
+ * adaptive streams (HLS `.m3u8`, DASH `.mpd`, SmoothStreaming) play here with the page's
+ * address sent as the referrer, decoded by the phone's codecs. DRM-protected streams
+ * (Widevine) are not supported. Anything the player can't open is offered to another app.
  */
 object VideoPlayerDialog {
 
@@ -41,9 +49,9 @@ object VideoPlayerDialog {
         val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val root = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }
 
-        val video = VideoView(activity)
+        val video = PlayerView(activity).apply { setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER) }
         root.addView(video, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER
         ))
 
         val spinner = ProgressBar(activity).apply {
@@ -115,34 +123,31 @@ object VideoPlayerDialog {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
         ))
 
-        val controller = MediaController(activity)
-        controller.setAnchorView(video)
-        video.setMediaController(controller)
-
         val headers = buildMap {
-            put("User-Agent", UA)
             if (!pageUrl.isNullOrBlank()) put("Referer", pageUrl)
         }
-        video.setVideoURI(Uri.parse(mediaUrl), headers)
-        video.setOnPreparedListener { mp ->
-            spinner.visibility = View.GONE
-            mp.setOnInfoListener { _, what, _ ->
-                when (what) {
-                    android.media.MediaPlayer.MEDIA_INFO_BUFFERING_START -> spinner.visibility = View.VISIBLE
-                    android.media.MediaPlayer.MEDIA_INFO_BUFFERING_END -> spinner.visibility = View.GONE
-                }
-                false
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(UA)
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(headers)
+        val player = ExoPlayer.Builder(activity)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(activity).setDataSourceFactory(http))
+            .build()
+        video.player = player
+        player.setMediaItem(mediaItem(mediaUrl))
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                spinner.visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
             }
-            video.start()
-            controller.show(2500)
-        }
-        video.setOnErrorListener { _, _, _ ->
-            spinner.visibility = View.GONE
-            video.visibility = View.INVISIBLE
-            error.visibility = View.VISIBLE
-            true
-        }
-        video.setOnCompletionListener { controller.show(0) }
+
+            override fun onPlayerError(e: PlaybackException) {
+                spinner.visibility = View.GONE
+                video.visibility = View.INVISIBLE
+                error.visibility = View.VISIBLE
+            }
+        })
+        player.playWhenReady = true
+        player.prepare()
 
         dialog.setContentView(root)
         dialog.window?.apply {
@@ -150,8 +155,20 @@ object VideoPlayerDialog {
             addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
-        dialog.setOnDismissListener { video.stopPlayback() }
+        dialog.setOnDismissListener { player.release() }
         dialog.show()
+    }
+
+    /** A media item with a MIME hint for adaptive streams whose address has no extension. */
+    private fun mediaItem(url: String): MediaItem {
+        val path = Uri.parse(url).path?.lowercase() ?: ""
+        val mime = when {
+            path.endsWith(".m3u8") || url.contains("m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+            path.endsWith(".mpd") || url.contains("/dash", ignoreCase = true) && url.contains(".mpd") -> MimeTypes.APPLICATION_MPD
+            path.endsWith(".ism") || path.endsWith("/manifest") -> MimeTypes.APPLICATION_SS
+            else -> null
+        }
+        return MediaItem.Builder().setUri(url).apply { if (mime != null) setMimeType(mime) }.build()
     }
 
     private fun openExternally(activity: Activity, mediaUrl: String) {

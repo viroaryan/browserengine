@@ -5,6 +5,16 @@ use nirvana_core::color::Rgba;
 use nirvana_core::geometry::Rect;
 use nirvana_layout::dimensions::EdgeSizes;
 
+/// A compositing layer being painted: the pixels and clips it covers up.
+struct LayerFrame {
+    parent_pixels: Vec<u8>,
+    clips: Vec<(u32, u32, u32, u32)>,
+    rounded: Vec<Option<crate::effects::RoundedClip>>,
+    layer: crate::display_list::Layer,
+    /// Page-to-canvas CSS offset when the layer started.
+    off: (f32, f32),
+}
+
 /// 32-bit RGBA software canvas/framebuffer.
 /// Direct byte buffer layout: [R, G, B, A, R, G, B, A, ...] in row-major order.
 #[derive(Debug, Clone)]
@@ -631,6 +641,25 @@ impl Canvas {
             let gy_start = (cy0 - gy_base).max(0) as usize;
             let gy_end = (cy1 - gy_base).min(glyph.height as i64).max(0) as usize;
 
+            // Colour glyph (emoji): its own pixels, faded by the text colour's alpha.
+            if let Some(rgba) = &glyph.color {
+                for gy in gy_start..gy_end {
+                    let cy = gy_base + gy as i64;
+                    for gx in 0..glyph.width {
+                        let cx = gx_base + gx as i64;
+                        if cx < cx0 || cx >= cx1 {
+                            continue;
+                        }
+                        let i = (gy * glyph.width + gx) * 4;
+                        let a = (rgba[i + 3] as u32 * color_a + 127) / 255;
+                        if a > 0 {
+                            self.put_pixel(cx as u32, cy as u32, Rgba::new(rgba[i], rgba[i + 1], rgba[i + 2], a as u8));
+                        }
+                    }
+                }
+                continue;
+            }
+
             for gy in gy_start..gy_end {
                 let cy = gy_base + gy as i64;
                 let shear_dx = if shear > 0.0 {
@@ -943,195 +972,10 @@ impl Canvas {
         base_x: f32,
         base_y: f32,
     ) {
-        let mut fixed_depth = 0usize;
-        let mut sticky_stack: Vec<(f32, f32, f32)> = Vec::new();
-        let mut tx_stack: Vec<(f32, f32)> = Vec::new();
-        for cmd in &list.commands {
-            let (tx_acc, ty_acc) = tx_stack.iter().fold((0.0f32, 0.0f32), |a, b| (a.0 + b.0, a.1 + b.1));
-            let off_x = (if fixed_depth > 0 { 0.0 } else { base_x }) + tx_acc;
-            let off_y = (if fixed_depth > 0 {
-                0.0
-            } else if let Some(&(natural_y, sticky_top, max_y)) = sticky_stack.last() {
-                let scroll_y = -base_y;
-                let pinned_y = (scroll_y + sticky_top).clamp(natural_y, max_y.max(natural_y));
-                base_y + (pinned_y - natural_y)
-            } else {
-                base_y
-            }) + ty_acc;
-            match cmd {
-                DisplayCommand::FixedBegin => { fixed_depth += 1; continue; }
-                DisplayCommand::FixedEnd => { fixed_depth = fixed_depth.saturating_sub(1); continue; }
-                DisplayCommand::StickyBegin { natural_y, sticky_top, max_y } => {
-                    sticky_stack.push((*natural_y, *sticky_top, *max_y));
-                    continue;
-                }
-                DisplayCommand::StickyEnd => { sticky_stack.pop(); continue; }
-                DisplayCommand::SolidColor { rect, color } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.fill_rect(shifted_rect, *color);
-                }
-                DisplayCommand::Border {
-                    rect,
-                    widths,
-                    color,
-                } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.draw_borders(shifted_rect, *widths, *color);
-                }
-                DisplayCommand::RoundedRect {
-                    rect,
-                    radius,
-                    color,
-                } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.fill_rounded_rect(shifted_rect, *radius, *color);
-                }
-                DisplayCommand::RoundedBorder {
-                    rect,
-                    radius,
-                    widths,
-                    color,
-                } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.draw_rounded_borders(shifted_rect, *radius, *widths, *color);
-                }
-                DisplayCommand::Text {
-                    text,
-                    origin,
-                    color,
-                    font_size,
-                    font,
-                    letter_spacing,
-                    underline,
-                    rtl,
-                } => {
-                    self.draw_text(
-                        font,
-                        text,
-                        origin.x + off_x,
-                        origin.y + off_y,
-                        *font_size,
-                        *color,
-                        *letter_spacing,
-                        *underline,
-                        *rtl,
-                    );
-                }
-                DisplayCommand::Gradient { rect, gradient } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.fill_gradient(shifted_rect, gradient);
-                }
-                DisplayCommand::DrawImage { rect, image } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.draw_image(shifted_rect, image);
-                }
-                DisplayCommand::Caret { rect, color } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.fill_rect(shifted_rect, *color);
-                }
-                DisplayCommand::TextSelection { rect, color } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.fill_rect(shifted_rect, *color);
-                }
-                DisplayCommand::PushClip { rect } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.push_clip(shifted_rect);
-                }
-                DisplayCommand::PushRoundedClip { rect, radius } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.push_rounded_clip(shifted_rect, *radius);
-                }
-                DisplayCommand::PopClip => {
-                    self.pop_clip();
-                }
-                DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    crate::effects::apply_backdrop_blur(
-                        &mut self.pixels,
-                        self.width,
-                        self.height,
-                        shifted_rect,
-                        *radius,
-                        *blur_px,
-                    );
-                }
-                DisplayCommand::TiledGradient { rect, tile_w, tile_h, gradient } => {
-                    let shifted_rect = Rect::new(
-                        rect.x() + off_x,
-                        rect.y() + off_y,
-                        rect.width(),
-                        rect.height(),
-                    );
-                    self.fill_tiled_gradient(shifted_rect, *tile_w, *tile_h, gradient);
-                }
-                DisplayCommand::PushTransform { tx, ty, .. } => {
-                    tx_stack.push((*tx, *ty));
-                }
-                DisplayCommand::PopTransform => {
-                    tx_stack.pop();
-                }
-            }
-        }
-        self.clip_stack.clear();
-        self.rounded_clip_stack.clear();
+        let h = self.height;
+        self.render_display_list_band_with_scale(list, base_x, base_y, 1.0, 0, h);
     }
 
-    /// Executes all commands in the display list onto this canvas.
     pub fn render_display_list(&mut self, list: &DisplayList) {
         self.render_display_list_with_offset(list, 0.0, 0.0);
     }
@@ -1146,10 +990,11 @@ impl Canvas {
         base_y: f32,
         scale: f32,
     ) {
+        // Backdrop blur and compositing layers read or move pixels across tile edges.
         let has_backdrop_blur = list
             .commands
             .iter()
-            .any(|c| matches!(c, DisplayCommand::BackdropBlur { .. }));
+            .any(|c| matches!(c, DisplayCommand::BackdropBlur { .. } | DisplayCommand::PushLayer(_)));
         let tiles = rayon::current_num_threads().clamp(2, 8);
         if !has_backdrop_blur && self.height >= 400 && list.commands.len() >= 80 && tiles >= 2 {
             self.render_display_list_tiled_parallel(list, base_x, base_y, scale, tiles);
@@ -1257,7 +1102,13 @@ impl Canvas {
         let cw = self.width as f32;
         let cy0_f = band_y0 as f32;
         let cy1_f = band_y1 as f32;
-        let rect_visible = |r: &Rect, ox: f32, oy: f32| -> bool {
+        let mut layers: Vec<LayerFrame> = Vec::new();
+        let mut moved_layers = 0usize;
+        let rect_visible = |r: &Rect, ox: f32, oy: f32, moved: bool| -> bool {
+            if moved {
+                // Inside a transformed layer anything may end up on screen.
+                return r.width() > 0.0 && r.height() > 0.0;
+            }
             let x = (r.x() + ox) * s;
             let y = (r.y() + oy) * s;
             let w = r.width() * s;
@@ -1287,7 +1138,7 @@ impl Canvas {
                 }
                 DisplayCommand::StickyEnd => { sticky_stack.pop(); continue; }
                 DisplayCommand::SolidColor { rect, color } => {
-                    if !rect_visible(rect, off_x, off_y) {
+                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1303,7 +1154,7 @@ impl Canvas {
                     widths,
                     color,
                 } => {
-                    if !rect_visible(rect, off_x, off_y) {
+                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1325,7 +1176,7 @@ impl Canvas {
                     radius,
                     color,
                 } => {
-                    if !rect_visible(rect, off_x, off_y) {
+                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1342,7 +1193,7 @@ impl Canvas {
                     widths,
                     color,
                 } => {
-                    if !rect_visible(rect, off_x, off_y) {
+                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1388,7 +1239,7 @@ impl Canvas {
                     );
                 }
                 DisplayCommand::Gradient { rect, gradient } => {
-                    if !rect_visible(rect, off_x, off_y) {
+                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1400,7 +1251,7 @@ impl Canvas {
                     self.fill_gradient(scaled_rect, gradient);
                 }
                 DisplayCommand::DrawImage { rect, image } => {
-                    if !rect_visible(rect, off_x, off_y) {
+                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1412,7 +1263,7 @@ impl Canvas {
                     self.draw_image(scaled_rect, image);
                 }
                 DisplayCommand::Caret { rect, color } => {
-                    if !rect_visible(rect, off_x, off_y) {
+                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1424,7 +1275,7 @@ impl Canvas {
                     self.fill_rect(scaled_rect, *color);
                 }
                 DisplayCommand::TextSelection { rect, color } => {
-                    if !rect_visible(rect, off_x, off_y) {
+                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1457,7 +1308,7 @@ impl Canvas {
                     self.pop_clip();
                 }
                 DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
-                    if !rect_visible(rect, off_x, off_y) {
+                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1476,7 +1327,7 @@ impl Canvas {
                     );
                 }
                 DisplayCommand::TiledGradient { rect, tile_w, tile_h, gradient } => {
-                    if !rect_visible(rect, off_x, off_y) {
+                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1498,10 +1349,65 @@ impl Canvas {
                         ty_acc -= ty;
                     }
                 }
+                DisplayCommand::PushLayer(layer) => {
+                    if layer.matrix.is_some() {
+                        moved_layers += 1;
+                    }
+                    let fresh = vec![0u8; self.pixels.len()];
+                    layers.push(LayerFrame {
+                        parent_pixels: std::mem::replace(&mut self.pixels, fresh),
+                        clips: std::mem::take(&mut self.clip_stack),
+                        rounded: std::mem::take(&mut self.rounded_clip_stack),
+                        layer: (**layer).clone(),
+                        off: (off_x, off_y),
+                    });
+                }
+                DisplayCommand::PopLayer => {
+                    if let Some(frame) = layers.pop() {
+                        if frame.layer.matrix.is_some() {
+                            moved_layers = moved_layers.saturating_sub(1);
+                        }
+                        self.finish_layer(frame, s);
+                    }
+                }
             }
+        }
+        // Unbalanced layers (should not happen): composite what was painted.
+        while let Some(frame) = layers.pop() {
+            self.finish_layer(frame, s);
         }
         self.clip_stack.clear();
         self.rounded_clip_stack.clear();
+    }
+
+    /// Filters, clips and composites a finished layer onto the pixels under it.
+    fn finish_layer(&mut self, frame: LayerFrame, s: f32) {
+        let LayerFrame { parent_pixels, clips, rounded, layer, off } = frame;
+        let mut src = std::mem::replace(&mut self.pixels, parent_pixels);
+        self.clip_stack = clips;
+        self.rounded_clip_stack = rounded;
+        let (w, h) = (self.width, self.height);
+        let to_dev = |x: f32, y: f32| ((x + off.0) * s, (y + off.1) * s);
+        if !layer.filters.is_empty() {
+            crate::layer::apply_filters(&mut src, w, h, &layer.filters, s);
+        }
+        if let Some(poly) = &layer.clip {
+            let dev: Vec<(f32, f32)> = poly.iter().map(|&(x, y)| to_dev(x, y)).collect();
+            crate::layer::apply_clip_polygon(&mut src, w, h, &dev);
+        }
+        // Device matrix D = S·T(off)·M·T(-off)·S⁻¹.
+        let fwd = layer.matrix.map(|m| {
+            let a = [s, 0.0, s * off.0, 0.0, s, s * off.1, 0.0, 0.0, 1.0];
+            let b = [1.0 / s, 0.0, -off.0, 0.0, 1.0 / s, -off.1, 0.0, 0.0, 1.0];
+            crate::layer::mul3(&a, &crate::layer::mul3(&m, &b))
+        });
+        let allowed = match self.clip_stack.last() {
+            Some(&(x0, y0, x1, y1)) => crate::layer::PxRect { x0: x0 as i32, y0: y0 as i32, x1: x1 as i32, y1: y1 as i32 },
+            None => crate::layer::PxRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 },
+        };
+        let rounded = self.rounded_clip_stack.clone();
+        let keep = |x: u32, y: u32| rounded.iter().flatten().all(|rc| rc.contains_pixel(x, y));
+        crate::layer::composite(&mut self.pixels, &src, w, h, fwd.as_ref(), layer.opacity, layer.blend, allowed, &keep);
     }
 
     /// Encodes canvas RGBA pixels into PNG format bytes.

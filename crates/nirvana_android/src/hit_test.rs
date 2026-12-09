@@ -96,7 +96,7 @@ pub fn resolve_hit_target(dom: &DomTree, hit_node_id: Id<Node>) -> HitTestResult
 }
 
 /// The playable address of a `<video>`: its `src`, else the first `<source>` whose type the
-/// platform player handles (MP4, WebM, HLS), else the first `<source>` with a `src`.
+/// player handles (MP4, WebM, MKV, Ogg, TS, HLS, DASH), else the first `<source>` with a `src`.
 pub fn video_source(dom: &DomTree, video: Id<Node>) -> Option<String> {
     let attr = |id, name| {
         dom.get_attribute(id, name)
@@ -114,7 +114,8 @@ pub fn video_source(dom: &DomTree, video: Id<Node>) -> Option<String> {
         .collect();
     let playable = |id| {
         let ty = dom.get_attribute(id, "type").unwrap_or("").to_ascii_lowercase();
-        ty.is_empty() || ty.contains("mp4") || ty.contains("webm") || ty.contains("mpegurl") || ty.contains("3gpp")
+        ty.is_empty()
+            || ["mp4", "webm", "mpegurl", "3gpp", "dash", "matroska", "ogg", "mp2t", "quicktime"].iter().any(|k| ty.contains(k))
     };
     sources
         .iter()

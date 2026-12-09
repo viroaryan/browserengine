@@ -12,6 +12,9 @@ pub struct GlyphBitmap {
     pub ymin: i32,
     pub advance_width: f32,
     pub alpha_mask: Vec<u8>,
+    /// Straight RGBA pixels of a colour glyph (emoji); `None` for ordinary glyphs, which
+    /// take the text colour through `alpha_mask`.
+    pub color: Option<Arc<Vec<u8>>>,
 }
 
 impl Font {
@@ -30,6 +33,10 @@ impl Font {
             return Arc::clone(hit);
         }
         let snapped_px = q_size as f32 * 0.5;
+        if self.is_instance() || self.has_color() {
+            let gid = self.varied_face().and_then(|f| f.glyph_index(c)).map_or(0, |g| g.0);
+            return self.rasterize_glyph_index_cached(gid, font_size_px);
+        }
         let (metrics, alpha_mask) = self.inner().rasterize(c, snapped_px);
         let bmp = Arc::new(GlyphBitmap {
             width: metrics.width,
@@ -38,6 +45,7 @@ impl Font {
             ymin: metrics.ymin,
             advance_width: metrics.advance_width,
             alpha_mask,
+            color: None,
         });
         if let Ok(mut cache) = self.glyph_cache.lock() {
             if cache.len() >= 4096 {
@@ -63,14 +71,27 @@ impl Font {
             return Arc::clone(hit);
         }
         let snapped_px = q_size as f32 * 0.5;
-        let (metrics, alpha_mask) = self.inner().rasterize_indexed(glyph_id, snapped_px);
-        let bmp = Arc::new(GlyphBitmap {
-            width: metrics.width,
-            height: metrics.height,
-            xmin: metrics.xmin,
-            ymin: metrics.ymin,
-            advance_width: metrics.advance_width,
-            alpha_mask,
+        let color = if self.has_color() {
+            self.varied_face()
+                .and_then(|f| crate::color::rasterize_color(&f, ttf_parser::GlyphId(glyph_id), snapped_px, self.units_per_em()))
+        } else {
+            None
+        };
+        let bmp = Arc::new(if let Some(c) = color {
+            c
+        } else if self.is_instance() {
+            self.rasterize_varied(glyph_id, snapped_px)
+        } else {
+            let (metrics, alpha_mask) = self.inner().rasterize_indexed(glyph_id, snapped_px);
+            GlyphBitmap {
+                width: metrics.width,
+                height: metrics.height,
+                xmin: metrics.xmin,
+                ymin: metrics.ymin,
+                advance_width: metrics.advance_width,
+                alpha_mask,
+                color: None,
+            }
         });
         if let Ok(mut cache) = self.indexed_glyph_cache.lock() {
             if cache.len() >= 4096 {
@@ -79,5 +100,72 @@ impl Font {
             cache.insert(key, Arc::clone(&bmp));
         }
         bmp
+    }
+}
+
+/// Collects a glyph outline into a tiny-skia path, scaled to px with y pointing down.
+struct PathSink {
+    pb: tiny_skia::PathBuilder,
+    scale: f32,
+}
+
+impl ttf_parser::OutlineBuilder for PathSink {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.pb.move_to(x * self.scale, -y * self.scale);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.pb.line_to(x * self.scale, -y * self.scale);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.pb.quad_to(x1 * self.scale, -y1 * self.scale, x * self.scale, -y * self.scale);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let s = self.scale;
+        self.pb.cubic_to(x1 * s, -y1 * s, x2 * s, -y2 * s, x * s, -y * s);
+    }
+    fn close(&mut self) {
+        self.pb.close();
+    }
+}
+
+impl Font {
+    /// Outlines `glyph_id` at this instance's variation coordinates and fills it with
+    /// anti-aliasing. Placement follows fontdue's convention (`ymin` = bitmap bottom,
+    /// positive up from the baseline).
+    fn rasterize_varied(&self, glyph_id: u16, px: f32) -> GlyphBitmap {
+        let empty = |adv: f32| GlyphBitmap { width: 0, height: 0, xmin: 0, ymin: 0, advance_width: adv, alpha_mask: Vec::new(), color: None };
+        let Some(face) = self.varied_face() else { return empty(0.0) };
+        let scale = px / self.units_per_em().max(1.0);
+        let gid = ttf_parser::GlyphId(glyph_id);
+        let advance = face.glyph_hor_advance(gid).map_or(0.0, |a| a as f32 * scale);
+        let mut sink = PathSink { pb: tiny_skia::PathBuilder::new(), scale };
+        if face.outline_glyph(gid, &mut sink).is_none() {
+            return empty(advance);
+        }
+        let Some(path) = sink.pb.finish() else { return empty(advance) };
+        let b = path.bounds();
+        let (x0, y0) = (b.left().floor() as i32, b.top().floor() as i32);
+        let (x1, y1) = (b.right().ceil() as i32, b.bottom().ceil() as i32);
+        let (w, h) = ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32);
+        let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { return empty(advance) };
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(0, 0, 0, 255);
+        paint.anti_alias = true;
+        pm.fill_path(
+            &path,
+            &paint,
+            tiny_skia::FillRule::Winding,
+            tiny_skia::Transform::from_translate(-x0 as f32, -y0 as f32),
+            None,
+        );
+        GlyphBitmap {
+            width: w as usize,
+            height: h as usize,
+            xmin: x0,
+            ymin: -y1,
+            advance_width: advance,
+            alpha_mask: pm.data().chunks_exact(4).map(|p| p[3]).collect(),
+            color: None,
+        }
     }
 }

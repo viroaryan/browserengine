@@ -1466,10 +1466,25 @@ impl CssParser {
             }
             return;
         }
-        if matches!(prop_lower.as_str(), "transform" | "filter" | "backdrop-filter" | "-webkit-backdrop-filter") {
+        if matches!(
+            prop_lower.as_str(),
+            "transform"
+                | "-webkit-transform"
+                | "filter"
+                | "-webkit-filter"
+                | "backdrop-filter"
+                | "-webkit-backdrop-filter"
+                | "transform-origin"
+                | "-webkit-transform-origin"
+                | "perspective-origin"
+        ) {
+            let name = match prop_lower.as_str() {
+                "-webkit-transform" | "-webkit-filter" | "-webkit-transform-origin" => &prop_lower[8..],
+                n => n,
+            };
             let formatted = format_tokens(clean_tokens);
             if !formatted.trim().is_empty() {
-                push(&prop_lower, PropertyValue::Keyword(formatted.trim().to_string()), decls);
+                push(name, PropertyValue::Keyword(formatted.trim().to_string()), decls);
             }
             return;
         }
@@ -1733,6 +1748,10 @@ fn parse_value_list(tokens: &[Token]) -> Vec<PropertyValue> {
                     && let Some(gradient) = parse_gradient_function(&fn_lower, &inner)
                 {
                     values.push(PropertyValue::Gradient(gradient));
+                } else if matches!(fn_lower.as_str(), "image-set" | "-webkit-image-set") {
+                    if let Some(url) = pick_image_set(&inner) {
+                        values.push(PropertyValue::ImageUrl(url));
+                    }
                 } else if fn_lower == "url" {
                     let target = inner
                         .iter()
@@ -1798,6 +1817,47 @@ fn font_family_list(tokens: &[Token]) -> Vec<String> {
         out.push(cur.trim().to_string());
     }
     out
+}
+
+/// Chooses one image from `image-set()`: skips types the engine cannot decode (AVIF,
+/// JPEG XL, HEIC) and prefers the highest resolution up to 2x.
+fn pick_image_set(inner: &[Token]) -> Option<String> {
+    let mut best: Option<(f32, String)> = None;
+    for cand in inner.split(|t| matches!(t, Token::Comma)) {
+        let mut url: Option<String> = None;
+        let mut ty = String::new();
+        let mut res = 1.0f32;
+        let mut it = cand.iter().peekable();
+        while let Some(t) = it.next() {
+            match t {
+                Token::String(s) if url.is_none() => url = Some(s.trim().to_string()),
+                Token::Function(f) if f.eq_ignore_ascii_case("url") => {
+                    if let Some(Token::String(s) | Token::Ident(s)) = it.peek() {
+                        url = Some(s.trim().to_string());
+                    }
+                }
+                Token::Function(f) if f.eq_ignore_ascii_case("type") => {
+                    if let Some(Token::String(s)) = it.peek() {
+                        ty = s.to_ascii_lowercase();
+                    }
+                }
+                Token::Number(n) if *n > 0.0 => res = *n,
+                _ => {}
+            }
+        }
+        let Some(url) = url.filter(|u| !u.is_empty()) else { continue };
+        if ty.contains("avif") || ty.contains("jxl") || ty.contains("heic") {
+            continue;
+        }
+        let better = match &best {
+            None => true,
+            Some((r, _)) => (res <= 2.0 && (res > *r || *r > 2.0)) || (*r > 2.0 && res < *r),
+        };
+        if better {
+            best = Some((res, url));
+        }
+    }
+    best.map(|(_, u)| u)
 }
 
 fn format_tokens(tokens: &[Token]) -> String {

@@ -26,6 +26,11 @@ fn pick_face<'a>(
     fallback: &'a [Arc<FontFace>],
     c: char,
 ) -> &'a Arc<FontFace> {
+    if is_emoji_presentation(c) && !primary.font.has_color() {
+        if let Some(face) = fallback.iter().find(|f| f.font.has_color() && f.font.has_glyph(c)) {
+            return face;
+        }
+    }
     if primary.font.has_glyph(c) {
         return primary;
     }
@@ -35,6 +40,16 @@ fn pick_face<'a>(
         }
     }
     primary
+}
+
+/// Characters drawn as colour emoji by default (Emoji_Presentation blocks).
+pub fn is_emoji_presentation(c: char) -> bool {
+    matches!(c as u32, 0x1F000..=0x1FAFF | 0x231A..=0x231B | 0x23E9..=0x23EC | 0x23F0 | 0x23F3 | 0x25FD..=0x25FE | 0x2614..=0x2615 | 0x2648..=0x2653 | 0x267F | 0x2693 | 0x26A1 | 0x26AA..=0x26AB | 0x26BD..=0x26BE | 0x26C4..=0x26C5 | 0x26CE | 0x26D4 | 0x26EA | 0x26F2..=0x26F3 | 0x26F5 | 0x26FA | 0x26FD | 0x2705 | 0x270A..=0x270B | 0x2728 | 0x274C | 0x274E | 0x2753..=0x2755 | 0x2757 | 0x2795..=0x2797 | 0x27B0 | 0x27BF | 0x2B1B..=0x2B1C | 0x2B50 | 0x2B55)
+}
+
+/// Joiners and modifiers that belong to the preceding emoji (VS16, ZWJ, tags, skin tones).
+fn is_emoji_continuation(c: char) -> bool {
+    matches!(c as u32, 0xFE0F | 0x200D | 0x20E3 | 0xE0020..=0xE007F | 0x1F3FB..=0x1F3FF)
 }
 
 /// Characters that occupy no visible advance (zero-width spaces/marks, soft hyphen).
@@ -125,14 +140,28 @@ fn segment_by_face<'a>(
     text: &str,
 ) -> Vec<(Arc<FontFace>, String)> {
     let mut spans: Vec<(Arc<FontFace>, String)> = Vec::new();
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         if is_zero_width(c) {
             continue;
         }
         let ch = if c == '\u{00A0}' { ' ' } else { c };
+        // A text-style symbol followed by VS16 (❤️, ☀️) asks for the emoji font.
+        let emoji_face = if chars.peek() == Some(&'\u{FE0F}') && !primary.font.has_color() {
+            fallback.iter().find(|f| f.font.has_color() && f.font.has_glyph(ch))
+        } else {
+            None
+        };
         // Keep combining marks / ZWJ / ZWNJ / spaces attached to the preceding script face when
         // supported so RTL Arabic/Hebrew runs and Indic clusters stay in one contiguous shaping run.
-        let face = if (is_combining_or_joiner(ch) || ch == ' ')
+        let face = if let Some(f) = emoji_face {
+            f.clone()
+        } else if is_emoji_continuation(ch)
+            && let Some((prev_face, _)) = spans.last()
+            && prev_face.font.has_color()
+        {
+            prev_face.clone()
+        } else if (is_combining_or_joiner(ch) || ch == ' ')
             && let Some((prev_face, _)) = spans.last()
             && (ch == '\u{200C}' || ch == '\u{200D}' || prev_face.font.has_glyph(ch))
         {
@@ -223,7 +252,7 @@ pub fn measure_run_directed(
             segments.reverse();
         }
         for (face, seg) in segments {
-            if !is_rtl && is_plain_ascii(&seg) {
+            if !is_rtl && is_plain_ascii(&seg) && !face.font.is_instance() {
                 let inner = face.font.inner();
                 let mut prev: Option<char> = None;
                 for ch in seg.chars() {
@@ -236,7 +265,16 @@ pub fn measure_run_directed(
                     prev = Some(ch);
                     glyph_count += 1;
                 }
-            } else if let Some(rb_face) = RbFace::from_slice(face.font.raw_bytes(), 0) {
+            } else if let Some(mut rb_face) = RbFace::from_slice(face.font.raw_bytes(), 0) {
+                if face.font.is_instance() {
+                    let vars: Vec<rustybuzz::Variation> = face
+                        .font
+                        .coords()
+                        .iter()
+                        .map(|(t, v)| rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(t), value: *v })
+                        .collect();
+                    rb_face.set_variations(&vars);
+                }
                 let mut buf = UnicodeBuffer::new();
                 buf.push_str(&seg);
                 buf.set_direction(if is_rtl {
@@ -345,7 +383,7 @@ pub fn rasterize_run_directed(
             segments.reverse();
         }
         for (face, seg) in segments {
-            if !is_rtl && is_plain_ascii(&seg) {
+            if !is_rtl && is_plain_ascii(&seg) && !face.font.is_instance() {
                 let inner = face.font.inner();
                 let mut prev: Option<char> = None;
                 for ch in seg.chars() {
@@ -366,7 +404,16 @@ pub fn rasterize_run_directed(
                     cursor += advance + letter_spacing;
                     prev = Some(ch);
                 }
-            } else if let Some(rb_face) = RbFace::from_slice(face.font.raw_bytes(), 0) {
+            } else if let Some(mut rb_face) = RbFace::from_slice(face.font.raw_bytes(), 0) {
+                if face.font.is_instance() {
+                    let vars: Vec<rustybuzz::Variation> = face
+                        .font
+                        .coords()
+                        .iter()
+                        .map(|(t, v)| rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(t), value: *v })
+                        .collect();
+                    rb_face.set_variations(&vars);
+                }
                 let mut buf = UnicodeBuffer::new();
                 buf.push_str(&seg);
                 buf.set_direction(if is_rtl {

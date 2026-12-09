@@ -340,6 +340,25 @@ fn render_stacking_context(
         });
     }
 
+    let layer = style.and_then(|s| compositing_layer(sc_root, s));
+    if layer.as_ref().is_some_and(|l| l.is_none()) {
+        // `backface-visibility: hidden` and turned away from the viewer.
+        if has_transform {
+            list.push(DisplayCommand::PopTransform);
+        }
+        if is_fixed {
+            list.push(DisplayCommand::FixedEnd);
+        } else if sticky_params.is_some() {
+            list.push(DisplayCommand::StickyEnd);
+        }
+        return;
+    }
+    let layer = layer.flatten();
+    let has_layer = layer.is_some();
+    if let Some(l) = layer {
+        list.push(DisplayCommand::PushLayer(Box::new(l)));
+    }
+
     if paint_box_self(sc_root, style_tree, dom, images, form_state, list) {
         paint_list_marker(sc_root, style, dom, list);
 
@@ -453,6 +472,9 @@ fn render_stacking_context(
         }
     }
 
+    if has_layer {
+        list.push(DisplayCommand::PopLayer);
+    }
     if has_transform {
         list.push(DisplayCommand::PopTransform);
     }
@@ -461,6 +483,78 @@ fn render_stacking_context(
     } else if sticky_params.is_some() {
         list.push(DisplayCommand::StickyEnd);
     }
+}
+
+/// The compositing layer an element needs for its visual effects: `None` when it needs
+/// none, `Some(None)` when it is a hidden back face (paint nothing).
+fn compositing_layer(
+    b: &LayoutBox,
+    s: &nirvana_style::values::ComputedValues,
+) -> Option<Option<crate::display_list::Layer>> {
+    use nirvana_style::effects as fx;
+    let needs = !s.transform_ops.is_empty()
+        || !s.filters.is_empty()
+        || s.clip_path.is_some()
+        || s.mix_blend_mode != nirvana_style::values::MixBlendMode::Normal;
+    if !needs {
+        return None;
+    }
+    let bb = b.dimensions.border_box();
+    let (w, h) = (bb.width(), bb.height());
+    let matrix = if s.transform_ops.is_empty() && s.parent_perspective <= 0.0 {
+        None
+    } else {
+        let ox = bb.x() + fx::resolve(&s.transform_origin.0, w);
+        let oy = bb.y() + fx::resolve(&s.transform_origin.1, h);
+        let local = fx::compose(&s.transform_ops, w, h);
+        let mut m = fx::mat_mul(&fx::translate3d(ox, oy, 0.0), &fx::mat_mul(&local, &fx::translate3d(-ox, -oy, 0.0)));
+        if s.parent_perspective > 0.0 && !s.transform_ops.is_empty() {
+            // Seen through the parent's perspective, from the centre of this box.
+            let (cx, cy) = (bb.x() + w * 0.5, bb.y() + h * 0.5);
+            let p = fx::TransformOp::Perspective(s.parent_perspective).matrix(0.0, 0.0);
+            let pm = fx::mat_mul(&fx::translate3d(cx, cy, 0.0), &fx::mat_mul(&p, &fx::translate3d(-cx, -cy, 0.0)));
+            m = fx::mat_mul(&pm, &m);
+        }
+        let f = fx::flatten(&m);
+        if s.backface_hidden {
+            // Facing away when the projected box winds the other way round.
+            let proj = |x: f32, y: f32| {
+                let wq = f[6] * x + f[7] * y + f[8];
+                ((f[0] * x + f[1] * y + f[2]) / wq, (f[3] * x + f[4] * y + f[5]) / wq, wq)
+            };
+            let (a, b2, c) = (proj(bb.x(), bb.y()), proj(bb.x() + w, bb.y()), proj(bb.x(), bb.y() + h));
+            let cross = (b2.0 - a.0) * (c.1 - a.1) - (b2.1 - a.1) * (c.0 - a.0);
+            if cross < 0.0 || a.2 <= 0.0 {
+                return Some(None);
+            }
+        }
+        let identity = (f[0] - 1.0).abs() < 1e-4
+            && f[1].abs() < 1e-4
+            && f[2].abs() < 1e-3
+            && f[3].abs() < 1e-4
+            && (f[4] - 1.0).abs() < 1e-4
+            && f[5].abs() < 1e-3
+            && f[6].abs() < 1e-7
+            && f[7].abs() < 1e-7;
+        (!identity).then_some(f)
+    };
+    let clip = s
+        .clip_path
+        .as_ref()
+        .map(|shape| shape.polygon(w, h).into_iter().map(|(x, y)| (bb.x() + x, bb.y() + y)).collect());
+    let layer = crate::display_list::Layer {
+        bounds: bb,
+        opacity: 1.0,
+        blend: s.mix_blend_mode,
+        filters: s.filters.clone(),
+        clip,
+        matrix,
+    };
+    let trivial = layer.matrix.is_none()
+        && layer.filters.is_empty()
+        && layer.clip.is_none()
+        && layer.blend == nirvana_style::values::MixBlendMode::Normal;
+    if trivial { None } else { Some(Some(layer)) }
 }
 
 #[allow(clippy::too_many_arguments)]

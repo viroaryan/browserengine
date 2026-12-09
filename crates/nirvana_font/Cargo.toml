@@ -12,6 +12,10 @@ workspace = true
 fontdue = "0.9.5"
 nirvana_core = { path = "../nirvana_core" }
 rustybuzz = "0.20.1"
+# Same ttf-parser rustybuzz and fontdue use; `gvar-alloc` lifts the 32-tuple limit on
+# glyph variations (multi-axis variable fonts such as YouTube Marquee need more).
+ttf-parser = { version = "0.25.1", features = ["gvar-alloc"] }
+tiny-skia = "0.12.0"
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"
 

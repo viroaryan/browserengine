@@ -414,6 +414,25 @@ impl NirvanaEngine {
             return false;
         }
         let s = self.render_scale();
+        let layered = self
+            .display_list
+            .as_ref()
+            .is_some_and(|l| l.commands.iter().any(|c| matches!(c, nirvana_gfx::display_list::DisplayCommand::PushLayer(_))));
+        if layered && let Some(list) = self.display_list.clone() {
+            // Compositing layers (filters, clip-path, blending, 3D) are painted by the
+            // CPU renderer; the finished frame goes to the swapchain as one image.
+            self.canvas.clear_with_color(self.canvas_bg);
+            self.canvas.render_display_list_with_scale(&list, -self.scroll_x, -self.scroll_y, s);
+            let img = nirvana_gfx::image::DecodedImage::new(self.canvas.width, self.canvas.height, self.canvas.pixels.clone());
+            let mut frame = DisplayList::new();
+            frame.push(nirvana_gfx::display_list::DisplayCommand::FixedBegin);
+            frame.push(nirvana_gfx::display_list::DisplayCommand::DrawImage {
+                rect: nirvana_core::geometry::Rect::new(0.0, 0.0, self.canvas.width as f32 / s, self.canvas.height as f32 / s),
+                image: std::sync::Arc::new(img),
+            });
+            frame.push(nirvana_gfx::display_list::DisplayCommand::FixedEnd);
+            return self.gpu.present(&frame, self.width, self.height, 0.0, 0.0, s, self.canvas_bg);
+        }
         if let Some(ref list) = self.display_list {
             return self.gpu.present(list, self.width, self.height, -self.scroll_x, -self.scroll_y, s, self.canvas_bg);
         }

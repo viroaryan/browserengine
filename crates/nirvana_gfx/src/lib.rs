@@ -7,6 +7,7 @@ pub mod codec;
 pub mod display_list;
 pub mod effects;
 pub mod image;
+pub mod layer;
 pub mod svg;
 
 pub use builder::{

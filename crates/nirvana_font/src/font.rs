@@ -25,6 +25,14 @@ pub struct Font {
     vmetrics: Option<(f32, f32, f32)>,
     /// Default `wght` of a variable font: the weight its glyphs are actually drawn at.
     variable_default_weight: Option<u16>,
+    /// Variation axes of a variable font (empty for a static font).
+    axes: Vec<Axis>,
+    /// Axis values of a named instance of a variable font; empty = default instance.
+    /// Glyphs of an instance are outlined by ttf-parser and filled by tiny-skia.
+    coords: Vec<([u8; 4], f32)>,
+    collection_index: u32,
+    /// The face has COLR / CBDT / sbix / SVG colour glyphs.
+    has_color: bool,
     pub(crate) glyph_cache: Mutex<HashMap<(char, u16), Arc<GlyphBitmap>>>,
     pub(crate) indexed_glyph_cache: Mutex<HashMap<(u16, u16), Arc<GlyphBitmap>>>,
 }
@@ -41,21 +49,20 @@ impl Font {
             collection_index,
             ..FontSettings::default()
         };
-        // Glyphs are always drawn at the font's default instance (no variation
-        // coordinates are set), which is exactly the plain `glyf` outlines. ttf-parser's
-        // `gvar` path fails on some Google variable fonts (YouTube Marquee, variable
-        // Roboto) and returns empty outlines, so the `gvar` table is hidden.
-        let patched = hide_gvar(data, collection_index);
-        let data: &[u8] = patched.as_deref().unwrap_or(data);
         let inner = InnerFont::from_bytes(data, settings)?;
-        let variable_default_weight = rustybuzz::ttf_parser::Face::parse(data, collection_index)
-            .ok()
-            .and_then(|f| {
+        let axes: Vec<Axis> = ttf_parser::Face::parse(data, collection_index)
+            .map(|f| {
                 f.variation_axes()
                     .into_iter()
-                    .find(|a| a.tag == rustybuzz::ttf_parser::Tag::from_bytes(b"wght"))
-                    .map(|a| a.def_value.round().clamp(1.0, 1000.0) as u16)
-            });
+                    .map(|a| Axis { tag: a.tag.to_bytes(), min: a.min_value, default: a.def_value, max: a.max_value })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has_color = ttf_parser::Face::parse(data, collection_index).is_ok_and(|f| crate::color::has_color_tables(&f));
+        let variable_default_weight = axes
+            .iter()
+            .find(|a| &a.tag == b"wght")
+            .map(|a| a.default.round().clamp(1.0, 1000.0) as u16);
         let units_per_em = rustybuzz::Face::from_slice(data, collection_index)
             .map(|f| f.units_per_em() as f32)
             .filter(|&u| u > 0.0)
@@ -74,6 +81,10 @@ impl Font {
             ascii_mask,
             vmetrics,
             variable_default_weight,
+            axes,
+            coords: Vec::new(),
+            collection_index,
+            has_color,
             glyph_cache: Mutex::new(HashMap::with_capacity(512)),
             indexed_glyph_cache: Mutex::new(HashMap::with_capacity(512)),
         })
@@ -118,6 +129,51 @@ impl Font {
         let (a, d, g) = self.vmetrics?;
         let scale = font_size_px / self.units_per_em;
         Some((a * scale, -d * scale, g * scale))
+    }
+
+    /// Variation axes of a variable font.
+    pub fn axes(&self) -> &[Axis] {
+        &self.axes
+    }
+
+    /// Axis values this face is drawn at (empty for the default instance).
+    pub fn coords(&self) -> &[([u8; 4], f32)] {
+        &self.coords
+    }
+
+    /// True when the face has colour glyph tables (emoji fonts).
+    pub fn has_color(&self) -> bool {
+        self.has_color
+    }
+
+    /// True for a non-default instance of a variable font.
+    pub fn is_instance(&self) -> bool {
+        !self.coords.is_empty()
+    }
+
+    /// A copy of this variable font drawn at `coords` (each clamped to its axis range).
+    pub fn instance(&self, coords: &[([u8; 4], f32)]) -> Option<Font> {
+        let mut f = Font::from_bytes_index(&self.raw_bytes, self.collection_index).ok()?;
+        f.coords = coords
+            .iter()
+            .filter_map(|(tag, v)| {
+                let a = self.axes.iter().find(|a| &a.tag == tag)?;
+                Some((*tag, v.clamp(a.min, a.max)))
+            })
+            .filter(|(tag, v)| self.axes.iter().any(|a| &a.tag == tag && (a.default - v).abs() > 0.01))
+            .collect();
+        // Only the ASCII fast path's fontdue metrics would ignore the coordinates.
+        f.ascii_mask = 0;
+        Some(f)
+    }
+
+    /// A ttf-parser face of these bytes with this instance's coordinates applied.
+    pub fn varied_face(&self) -> Option<ttf_parser::Face<'_>> {
+        let mut face = ttf_parser::Face::parse(&self.raw_bytes, self.collection_index).ok()?;
+        for (tag, v) in &self.coords {
+            face.set_variation(ttf_parser::Tag::from_bytes(tag), *v);
+        }
+        Some(face)
     }
 
     /// For a variable font, the default `wght` axis value (the weight it renders at).
@@ -290,18 +346,11 @@ fn platform_vertical_metrics(b: &[u8]) -> Option<(f32, f32, f32)> {
     }
 }
 
-/// Returns a copy of the sfnt with its `gvar` table record renamed (to `gvas`, which keeps
-/// the table directory sorted), or `None` when the face has no `gvar`.
-fn hide_gvar(data: &[u8], collection_index: u32) -> Option<Vec<u8>> {
-    let be32 = |i: usize| data.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-    let dir = if data.get(0..4) == Some(b"ttcf") {
-        be32(12 + 4 * collection_index as usize)? as usize
-    } else {
-        0
-    };
-    let n = data.get(dir + 4..dir + 6).map(|b| u16::from_be_bytes([b[0], b[1]]))? as usize;
-    let rec = (0..n).map(|i| dir + 12 + i * 16).find(|&e| data.get(e..e + 4) == Some(b"gvar"))?;
-    let mut out = data.to_vec();
-    out[rec + 3] = b's';
-    Some(out)
+/// One variation axis of a variable font (`fvar`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Axis {
+    pub tag: [u8; 4],
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
 }

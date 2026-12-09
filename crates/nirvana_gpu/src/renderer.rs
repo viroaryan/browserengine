@@ -213,6 +213,8 @@ pub struct Renderer {
     ramps: Image,
     dummy: Texture,
     images: HashMap<usize, Texture>,
+    /// Colour glyphs (emoji) as images, keyed by their pixel buffer.
+    color_glyphs: HashMap<usize, (Arc<Vec<u8>>, Arc<DecodedImage>)>,
     temp: Vec<Texture>,
     frame: u64,
     set0_buffer: Handle,
@@ -350,6 +352,7 @@ impl Renderer {
                 ramps,
                 dummy: Texture { image: dummy_image, set: 0, keep: None, last_used: 0, bytes: 4 },
                 images: HashMap::new(),
+                color_glyphs: HashMap::new(),
                 temp: Vec::new(),
                 frame: 0,
                 set0_buffer: 0,
@@ -1917,6 +1920,19 @@ impl Builder<'_> {
             if gy_base >= cy1 as i64 || gy_end <= cy0 as i64 {
                 continue;
             }
+            if let Some(rgba) = &g.color {
+                let key = Arc::as_ptr(rgba) as usize;
+                let img = match self.r.color_glyphs.get(&key) {
+                    Some((_, img)) => img.clone(),
+                    None => {
+                        let img = Arc::new(DecodedImage::new(g.width as u32, g.height as u32, rgba.to_vec()));
+                        self.r.color_glyphs.insert(key, (rgba.clone(), img.clone()));
+                        img
+                    }
+                };
+                self.draw_image(Rect::new(gx_base as f32, gy_base as f32, g.width as f32, g.height as f32), &img)?;
+                continue;
+            }
             let (s_top, s_bot) = (shear_at(gy_base), shear_at(gy_end - 1));
             let (s_min, s_max) = (s_top.min(s_bot), s_top.max(s_bot));
             let (ax, ay) = self.glyph_slot(g)?;
@@ -2035,6 +2051,11 @@ impl Builder<'_> {
                         tx_acc -= tx;
                         ty_acc -= ty;
                     }
+                }
+                // Filters, clip-path, blend modes and 3D transforms are composited by the
+                // CPU renderer; the caller falls back to it for such frames.
+                DisplayCommand::PushLayer(_) | DisplayCommand::PopLayer => {
+                    return Err(BuildError::Gpu("compositing layers are painted on the CPU".into()));
                 }
             }
         }

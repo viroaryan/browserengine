@@ -48,6 +48,7 @@ pub fn is_inherited_property(prop: &str) -> bool {
 
 /// Copies all W3C-inherited properties from `parent` onto a freshly initialized `computed`.
 pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValues) {
+    computed.parent_perspective = parent.perspective;
     computed.color = parent.color;
     computed.color_scheme_dark = parent.color_scheme_dark;
     computed.font_size = parent.font_size;
@@ -240,6 +241,7 @@ pub fn apply_css_wide_keyword(
         }
         "transform" => {
             computed.transform = src.transform;
+            computed.transform_ops = src.transform_ops.clone();
             computed.offscreen_hidden = false;
         }
         "mix-blend-mode" => computed.mix_blend_mode = src.mix_blend_mode,

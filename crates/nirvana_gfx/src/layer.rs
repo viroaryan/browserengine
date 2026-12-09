@@ -1,0 +1,578 @@
+//! Compositing layers (CSS Filter Effects 1, CSS Masking 1, CSS Transforms 2,
+//! Compositing and Blending 1). A layer is painted into its own full-size RGBA buffer;
+//! on pop it is filtered, clipped by `clip-path`, then mapped through its transform and
+//! blended onto the parent. Buffers hold straight (non-premultiplied) RGBA, like the
+//! canvas.
+
+use nirvana_style::effects::FilterOp;
+use nirvana_style::values::MixBlendMode;
+
+/// Pixel rectangle `[x0, x1) x [y0, y1)`.
+#[derive(Debug, Clone, Copy)]
+pub struct PxRect {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
+}
+
+impl PxRect {
+    pub fn is_empty(&self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
+    pub fn intersect(&self, o: &PxRect) -> PxRect {
+        PxRect { x0: self.x0.max(o.x0), y0: self.y0.max(o.y0), x1: self.x1.min(o.x1), y1: self.y1.min(o.y1) }
+    }
+    fn grow(&self, d: i32) -> PxRect {
+        PxRect { x0: self.x0 - d, y0: self.y0 - d, x1: self.x1 + d, y1: self.y1 + d }
+    }
+}
+
+/// Bounding box of the non-transparent pixels, or `None` for an empty layer.
+pub fn content_bounds(px: &[u8], w: u32, h: u32) -> Option<PxRect> {
+    let (w, h) = (w as usize, h as usize);
+    let mut r = PxRect { x0: i32::MAX, y0: i32::MAX, x1: i32::MIN, y1: i32::MIN };
+    for y in 0..h {
+        let row = &px[y * w * 4..(y + 1) * w * 4];
+        let mut first = None;
+        let mut last = 0;
+        for x in 0..w {
+            if row[x * 4 + 3] != 0 {
+                if first.is_none() {
+                    first = Some(x);
+                }
+                last = x;
+            }
+        }
+        if let Some(f) = first {
+            r.x0 = r.x0.min(f as i32);
+            r.x1 = r.x1.max(last as i32 + 1);
+            r.y0 = r.y0.min(y as i32);
+            r.y1 = r.y1.max(y as i32 + 1);
+        }
+    }
+    (!r.is_empty()).then_some(r)
+}
+
+// ------------------------------------------------------------------ filters
+
+/// Applies a `filter` list in order. `scale` converts CSS px to device px.
+pub fn apply_filters(px: &mut [u8], w: u32, h: u32, filters: &[FilterOp], scale: f32) {
+    let full = PxRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 };
+    for f in filters {
+        let Some(bounds) = content_bounds(px, w, h) else { return };
+        match f {
+            FilterOp::Blur(r) => {
+                let sigma = r * scale;
+                if sigma >= 0.5 {
+                    let area = bounds.grow((sigma * 3.0).ceil() as i32).intersect(&full);
+                    gaussian_blur(px, w, area, sigma);
+                }
+            }
+            FilterOp::DropShadow { x, y, blur, color } => {
+                drop_shadow(px, w, h, bounds, (x * scale, y * scale), blur * scale, *color);
+            }
+            FilterOp::Opacity(a) => {
+                for p in px.chunks_exact_mut(4) {
+                    p[3] = (p[3] as f32 * a).round() as u8;
+                }
+            }
+            other => {
+                let m = color_matrix(other);
+                for p in px.chunks_exact_mut(4) {
+                    if p[3] == 0 {
+                        continue;
+                    }
+                    let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
+                    let (c, o) = (&m.0, &m.1);
+                    p[0] = (c[0] * r + c[1] * g + c[2] * b + o[0]).round().clamp(0.0, 255.0) as u8;
+                    p[1] = (c[3] * r + c[4] * g + c[5] * b + o[1]).round().clamp(0.0, 255.0) as u8;
+                    p[2] = (c[6] * r + c[7] * g + c[8] * b + o[2]).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// The 3x3 colour matrix plus offset (in 0..255 units) of a colour filter, as the
+/// Filter Effects spec defines them.
+fn color_matrix(f: &FilterOp) -> ([f32; 9], [f32; 3]) {
+    const ID: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    match *f {
+        FilterOp::Brightness(a) => ([a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a], [0.0; 3]),
+        FilterOp::Contrast(a) => {
+            let o = (0.5 - 0.5 * a) * 255.0;
+            ([a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a], [o; 3])
+        }
+        FilterOp::Invert(a) => {
+            let k = 1.0 - 2.0 * a;
+            ([k, 0.0, 0.0, 0.0, k, 0.0, 0.0, 0.0, k], [a * 255.0; 3])
+        }
+        FilterOp::Grayscale(a) => {
+            let i = 1.0 - a;
+            (
+                [
+                    0.2126 + 0.7874 * i, 0.7152 - 0.7152 * i, 0.0722 - 0.0722 * i,
+                    0.2126 - 0.2126 * i, 0.7152 + 0.2848 * i, 0.0722 - 0.0722 * i,
+                    0.2126 - 0.2126 * i, 0.7152 - 0.7152 * i, 0.0722 + 0.9278 * i,
+                ],
+                [0.0; 3],
+            )
+        }
+        FilterOp::Sepia(a) => {
+            let i = 1.0 - a;
+            (
+                [
+                    0.393 + 0.607 * i, 0.769 - 0.769 * i, 0.189 - 0.189 * i,
+                    0.349 - 0.349 * i, 0.686 + 0.314 * i, 0.168 - 0.168 * i,
+                    0.272 - 0.272 * i, 0.534 - 0.534 * i, 0.131 + 0.869 * i,
+                ],
+                [0.0; 3],
+            )
+        }
+        FilterOp::Saturate(s) => (
+            [
+                0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s,
+                0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s,
+                0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s,
+            ],
+            [0.0; 3],
+        ),
+        FilterOp::HueRotate(a) => {
+            let (s, c) = a.sin_cos();
+            (
+                [
+                    0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928,
+                    0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283,
+                    0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072,
+                ],
+                [0.0; 3],
+            )
+        }
+        _ => (ID, [0.0; 3]),
+    }
+}
+
+/// Box sizes for three box blurs approximating a Gaussian of `sigma` (W3C Filter
+/// Effects: d = floor(sigma * 3 * sqrt(2π) / 4 + 0.5)).
+fn box_radius(sigma: f32) -> usize {
+    let d = (sigma * 3.0 * (2.0 * std::f32::consts::PI).sqrt() / 4.0 + 0.5).floor() as usize;
+    (d / 2).max(1)
+}
+
+/// Gaussian blur of the straight-RGBA region `area`, done in premultiplied space.
+pub fn gaussian_blur(px: &mut [u8], w: u32, area: PxRect, sigma: f32) {
+    if area.is_empty() {
+        return;
+    }
+    let (aw, ah) = ((area.x1 - area.x0) as usize, (area.y1 - area.y0) as usize);
+    let stride = w as usize;
+    let mut buf = vec![0f32; aw * ah * 4];
+    for y in 0..ah {
+        for x in 0..aw {
+            let si = ((area.y0 as usize + y) * stride + area.x0 as usize + x) * 4;
+            let a = px[si + 3] as f32 / 255.0;
+            let di = (y * aw + x) * 4;
+            buf[di] = px[si] as f32 * a;
+            buf[di + 1] = px[si + 1] as f32 * a;
+            buf[di + 2] = px[si + 2] as f32 * a;
+            buf[di + 3] = px[si + 3] as f32;
+        }
+    }
+    let r = box_radius(sigma);
+    let mut tmp = vec![0f32; buf.len()];
+    for _ in 0..3 {
+        box_pass(&buf, &mut tmp, aw, ah, r, true);
+        box_pass(&tmp, &mut buf, aw, ah, r, false);
+    }
+    for y in 0..ah {
+        for x in 0..aw {
+            let di = ((area.y0 as usize + y) * stride + area.x0 as usize + x) * 4;
+            let si = (y * aw + x) * 4;
+            let a = buf[si + 3];
+            px[di + 3] = a.round().clamp(0.0, 255.0) as u8;
+            if a > 0.01 {
+                let k = 255.0 / a;
+                px[di] = (buf[si] * k).round().clamp(0.0, 255.0) as u8;
+                px[di + 1] = (buf[si + 1] * k).round().clamp(0.0, 255.0) as u8;
+                px[di + 2] = (buf[si + 2] * k).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// One running-sum box blur pass (edges count as transparent).
+fn box_pass(src: &[f32], dst: &mut [f32], w: usize, h: usize, r: usize, horizontal: bool) {
+    let (n, lines) = if horizontal { (w, h) } else { (h, w) };
+    let idx = |line: usize, i: usize| if horizontal { (line * w + i) * 4 } else { (i * w + line) * 4 };
+    let norm = 1.0 / (2 * r + 1) as f32;
+    for line in 0..lines {
+        let mut acc = [0f32; 4];
+        for i in 0..=r.min(n - 1) {
+            let s = idx(line, i);
+            for c in 0..4 {
+                acc[c] += src[s + c];
+            }
+        }
+        for i in 0..n {
+            let d = idx(line, i);
+            for c in 0..4 {
+                dst[d + c] = acc[c] * norm;
+            }
+            if i + r + 1 < n {
+                let s = idx(line, i + r + 1);
+                for c in 0..4 {
+                    acc[c] += src[s + c];
+                }
+            }
+            if i >= r {
+                let s = idx(line, i - r);
+                for c in 0..4 {
+                    acc[c] -= src[s + c];
+                }
+            }
+        }
+    }
+}
+
+fn drop_shadow(px: &mut [u8], w: u32, h: u32, bounds: PxRect, off: (f32, f32), blur: f32, color: nirvana_core::color::Rgba) {
+    let full = PxRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 };
+    let (dx, dy) = (off.0.round() as i32, off.1.round() as i32);
+    let mut shadow = vec![0u8; px.len()];
+    let stride = w as usize;
+    let ca = color.a as f32 / 255.0;
+    for y in bounds.y0..bounds.y1 {
+        let ty = y + dy;
+        if ty < 0 || ty >= h as i32 {
+            continue;
+        }
+        for x in bounds.x0..bounds.x1 {
+            let tx = x + dx;
+            if tx < 0 || tx >= w as i32 {
+                continue;
+            }
+            let a = px[(y as usize * stride + x as usize) * 4 + 3];
+            if a == 0 {
+                continue;
+            }
+            let d = (ty as usize * stride + tx as usize) * 4;
+            shadow[d] = color.r;
+            shadow[d + 1] = color.g;
+            shadow[d + 2] = color.b;
+            shadow[d + 3] = (a as f32 * ca).round() as u8;
+        }
+    }
+    let moved = PxRect { x0: bounds.x0 + dx, y0: bounds.y0 + dy, x1: bounds.x1 + dx, y1: bounds.y1 + dy };
+    if blur >= 0.5 {
+        gaussian_blur(&mut shadow, w, moved.grow((blur * 3.0).ceil() as i32).intersect(&full), blur);
+    }
+    // The element is painted over its shadow.
+    for (s, d) in shadow.chunks_exact(4).zip(px.chunks_exact_mut(4)) {
+        if s[3] == 0 {
+            continue;
+        }
+        let top = [d[0], d[1], d[2], d[3]];
+        let out = over([s[0], s[1], s[2], s[3]], top);
+        d.copy_from_slice(&out);
+    }
+}
+
+/// `top` source-over `bottom`, straight alpha.
+fn over(bottom: [u8; 4], top: [u8; 4]) -> [u8; 4] {
+    let ta = top[3] as f32 / 255.0;
+    let ba = bottom[3] as f32 / 255.0;
+    let oa = ta + ba * (1.0 - ta);
+    if oa <= 0.0 {
+        return [0; 4];
+    }
+    let ch = |t: u8, b: u8| ((t as f32 * ta + b as f32 * ba * (1.0 - ta)) / oa).round() as u8;
+    [ch(top[0], bottom[0]), ch(top[1], bottom[1]), ch(top[2], bottom[2]), (oa * 255.0).round() as u8]
+}
+
+// ------------------------------------------------------------------ clip-path
+
+/// Multiplies the layer's alpha by the coverage of `poly` (device px, non-zero rule,
+/// 4x4 supersampled edges).
+pub fn apply_clip_polygon(px: &mut [u8], w: u32, h: u32, poly: &[(f32, f32)]) {
+    if poly.len() < 3 {
+        px.fill(0);
+        return;
+    }
+    let stride = w as usize;
+    let inside = |x: f32, y: f32| -> bool {
+        let mut wn = 0i32;
+        for i in 0..poly.len() {
+            let (x0, y0) = poly[i];
+            let (x1, y1) = poly[(i + 1) % poly.len()];
+            let side = (x1 - x0) * (y - y0) - (x - x0) * (y1 - y0);
+            if y0 <= y {
+                if y1 > y && side > 0.0 {
+                    wn += 1;
+                }
+            } else if y1 <= y && side < 0.0 {
+                wn -= 1;
+            }
+        }
+        wn != 0
+    };
+    let (mut minx, mut miny, mut maxx, mut maxy) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for &(x, y) in poly {
+        minx = minx.min(x);
+        miny = miny.min(y);
+        maxx = maxx.max(x);
+        maxy = maxy.max(y);
+    }
+    for y in 0..h as usize {
+        for x in 0..stride {
+            let i = (y * stride + x) * 4;
+            if px[i + 3] == 0 {
+                continue;
+            }
+            let (fx, fy) = (x as f32, y as f32);
+            if fx + 1.0 < minx || fx > maxx || fy + 1.0 < miny || fy > maxy {
+                px[i + 3] = 0;
+                continue;
+            }
+            let c = |dx: f32, dy: f32| inside(fx + dx, fy + dy);
+            // Fully inside or outside (all four corners agree): no supersampling.
+            let corners = [c(0.0, 0.0), c(1.0, 0.0), c(0.0, 1.0), c(1.0, 1.0)];
+            let cov = if corners.iter().all(|&b| b) {
+                1.0
+            } else if corners.iter().all(|&b| !b) && !c(0.5, 0.5) {
+                0.0
+            } else {
+                let mut n = 0;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        if inside(fx + (sx as f32 + 0.5) / 4.0, fy + (sy as f32 + 0.5) / 4.0) {
+                            n += 1;
+                        }
+                    }
+                }
+                n as f32 / 16.0
+            };
+            px[i + 3] = (px[i + 3] as f32 * cov).round() as u8;
+        }
+    }
+}
+
+// ------------------------------------------------------------------ compositing
+
+/// Inverse of a 3x3 matrix, or `None` when singular.
+pub fn invert3(m: &[f32; 9]) -> Option<[f32; 9]> {
+    let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let d = 1.0 / det;
+    Some([
+        (m[4] * m[8] - m[5] * m[7]) * d,
+        (m[2] * m[7] - m[1] * m[8]) * d,
+        (m[1] * m[5] - m[2] * m[4]) * d,
+        (m[5] * m[6] - m[3] * m[8]) * d,
+        (m[0] * m[8] - m[2] * m[6]) * d,
+        (m[2] * m[3] - m[0] * m[5]) * d,
+        (m[3] * m[7] - m[4] * m[6]) * d,
+        (m[1] * m[6] - m[0] * m[7]) * d,
+        (m[0] * m[4] - m[1] * m[3]) * d,
+    ])
+}
+
+pub fn mul3(a: &[f32; 9], b: &[f32; 9]) -> [f32; 9] {
+    let mut r = [0.0; 9];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i * 3 + j] = (0..3).map(|k| a[i * 3 + k] * b[k * 3 + j]).sum();
+        }
+    }
+    r
+}
+
+fn apply3(m: &[f32; 9], x: f32, y: f32) -> Option<(f32, f32)> {
+    let w = m[6] * x + m[7] * y + m[8];
+    (w > 1e-6).then(|| ((m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w))
+}
+
+/// Bilinear sample of a straight-RGBA buffer, returned premultiplied (0..1).
+fn sample(px: &[u8], w: u32, h: u32, x: f32, y: f32) -> [f32; 4] {
+    let x = x - 0.5;
+    let y = y - 0.5;
+    let x0 = x.floor();
+    let y0 = y.floor();
+    let (fx, fy) = (x - x0, y - y0);
+    let mut acc = [0f32; 4];
+    for (dy, wy) in [(0, 1.0 - fy), (1, fy)] {
+        for (dx, wx) in [(0, 1.0 - fx), (1, fx)] {
+            let (sx, sy) = (x0 as i64 + dx, y0 as i64 + dy);
+            if sx < 0 || sy < 0 || sx >= w as i64 || sy >= h as i64 {
+                continue;
+            }
+            let i = (sy as usize * w as usize + sx as usize) * 4;
+            let a = px[i + 3] as f32 / 255.0;
+            let k = wx * wy;
+            acc[0] += px[i] as f32 / 255.0 * a * k;
+            acc[1] += px[i + 1] as f32 / 255.0 * a * k;
+            acc[2] += px[i + 2] as f32 / 255.0 * a * k;
+            acc[3] += a * k;
+        }
+    }
+    acc
+}
+
+/// Composites `src` onto `dst` (both `w x h` straight RGBA). `inv` maps destination
+/// pixel centres back into `src` (None = identity); `allowed` limits the destination
+/// pixels (clip rect); `keep` rejects pixels outside rounded clips.
+#[allow(clippy::too_many_arguments)]
+pub fn composite(
+    dst: &mut [u8],
+    src: &[u8],
+    w: u32,
+    h: u32,
+    fwd: Option<&[f32; 9]>,
+    opacity: f32,
+    blend: MixBlendMode,
+    allowed: PxRect,
+    keep: &dyn Fn(u32, u32) -> bool,
+) {
+    let Some(src_bounds) = content_bounds(src, w, h) else { return };
+    let inv = fwd.and_then(invert3);
+    if fwd.is_some() && inv.is_none() {
+        return; // degenerate transform: nothing visible
+    }
+    // Destination area: the forward-mapped corners of the source content.
+    let area = match fwd {
+        None => src_bounds,
+        Some(m) => {
+            let corners = [
+                (src_bounds.x0 as f32, src_bounds.y0 as f32),
+                (src_bounds.x1 as f32, src_bounds.y0 as f32),
+                (src_bounds.x0 as f32, src_bounds.y1 as f32),
+                (src_bounds.x1 as f32, src_bounds.y1 as f32),
+            ];
+            let mapped: Vec<(f32, f32)> = corners.iter().filter_map(|&(x, y)| apply3(m, x, y)).collect();
+            if mapped.len() < 4 {
+                PxRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 }
+            } else {
+                PxRect {
+                    x0: mapped.iter().map(|p| p.0).fold(f32::MAX, f32::min).floor() as i32 - 1,
+                    y0: mapped.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32 - 1,
+                    x1: mapped.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as i32 + 1,
+                    y1: mapped.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32 + 1,
+                }
+            }
+        }
+    };
+    let area = area.intersect(&allowed).intersect(&PxRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 });
+    if area.is_empty() {
+        return;
+    }
+    let stride = w as usize;
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            if !keep(x as u32, y as u32) {
+                continue;
+            }
+            let s = match &inv {
+                None => {
+                    let i = (y as usize * stride + x as usize) * 4;
+                    let a = src[i + 3] as f32 / 255.0;
+                    [src[i] as f32 / 255.0 * a, src[i + 1] as f32 / 255.0 * a, src[i + 2] as f32 / 255.0 * a, a]
+                }
+                Some(m) => match apply3(m, x as f32 + 0.5, y as f32 + 0.5) {
+                    Some((sx, sy)) => sample(src, w, h, sx, sy),
+                    None => continue,
+                },
+            };
+            let sa = s[3] * opacity;
+            if sa <= 0.0005 {
+                continue;
+            }
+            let di = (y as usize * stride + x as usize) * 4;
+            let ba = dst[di + 3] as f32 / 255.0;
+            // Unpremultiplied source and backdrop colours.
+            let cs = [s[0] / s[3], s[1] / s[3], s[2] / s[3]];
+            let cb = [dst[di] as f32 / 255.0, dst[di + 1] as f32 / 255.0, dst[di + 2] as f32 / 255.0];
+            let mixed = if blend == MixBlendMode::Normal || ba <= 0.0 { cs } else { blend_colors(blend, cb, cs) };
+            // Compositing and Blending §5.8: Cs' = (1 - ab)·Cs + ab·B(Cb, Cs), then source-over.
+            let oa = sa + ba * (1.0 - sa);
+            for c in 0..3 {
+                let csp = (1.0 - ba) * cs[c] + ba * mixed[c];
+                let v = (csp * sa + cb[c] * ba * (1.0 - sa)) / oa;
+                dst[di + c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+            dst[di + 3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+fn lum(c: [f32; 3]) -> f32 {
+    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
+fn clip_color(c: [f32; 3]) -> [f32; 3] {
+    let l = lum(c);
+    let n = c[0].min(c[1]).min(c[2]);
+    let x = c[0].max(c[1]).max(c[2]);
+    let mut c = c;
+    if n < 0.0 {
+        for v in &mut c {
+            *v = l + (*v - l) * l / (l - n);
+        }
+    }
+    if x > 1.0 {
+        for v in &mut c {
+            *v = l + (*v - l) * (1.0 - l) / (x - l);
+        }
+    }
+    c
+}
+
+fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
+    let d = l - lum(c);
+    clip_color([c[0] + d, c[1] + d, c[2] + d])
+}
+
+fn sat(c: [f32; 3]) -> f32 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+}
+
+fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
+    let mx = c[0].max(c[1]).max(c[2]);
+    let mn = c[0].min(c[1]).min(c[2]);
+    if mx - mn <= 1e-6 {
+        return [0.0; 3];
+    }
+    c.map(|v| (v - mn) * s / (mx - mn))
+}
+
+/// The blend function B(Cb, Cs) of Compositing and Blending Level 1.
+pub fn blend_colors(mode: MixBlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
+    let sep = |f: &dyn Fn(f32, f32) -> f32| [f(cb[0], cs[0]), f(cb[1], cs[1]), f(cb[2], cs[2])];
+    let hard = |b: f32, s: f32| if s <= 0.5 { b * 2.0 * s } else { let s2 = 2.0 * s - 1.0; b + s2 - b * s2 };
+    match mode {
+        MixBlendMode::Normal => cs,
+        MixBlendMode::Multiply => sep(&|b, s| b * s),
+        MixBlendMode::Screen => sep(&|b, s| b + s - b * s),
+        MixBlendMode::Overlay => sep(&|b, s| hard(s, b)),
+        MixBlendMode::Darken => sep(&|b, s| b.min(s)),
+        MixBlendMode::Lighten => sep(&|b, s| b.max(s)),
+        MixBlendMode::ColorDodge => sep(&|b, s| if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { (b / (1.0 - s)).min(1.0) }),
+        MixBlendMode::ColorBurn => sep(&|b, s| if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - ((1.0 - b) / s).min(1.0) }),
+        MixBlendMode::HardLight => sep(&|b, s| hard(b, s)),
+        MixBlendMode::SoftLight => sep(&|b, s| {
+            if s <= 0.5 {
+                b - (1.0 - 2.0 * s) * b * (1.0 - b)
+            } else {
+                let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+                b + (2.0 * s - 1.0) * (d - b)
+            }
+        }),
+        MixBlendMode::Difference => sep(&|b, s| (b - s).abs()),
+        MixBlendMode::Exclusion => sep(&|b, s| b + s - 2.0 * b * s),
+        MixBlendMode::PlusLighter => sep(&|b, s| (b + s).min(1.0)),
+        MixBlendMode::Hue => set_lum(set_sat(cs, sat(cb)), lum(cb)),
+        MixBlendMode::Saturation => set_lum(set_sat(cb, sat(cs)), lum(cb)),
+        MixBlendMode::Color => set_lum(cs, lum(cb)),
+        MixBlendMode::Luminosity => set_lum(cb, lum(cs)),
+    }
+}

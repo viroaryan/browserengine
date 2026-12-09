@@ -38,6 +38,8 @@ impl Font {
             };
 
         let mut total_width: f32 = 0.0;
+        let varied = if self.is_instance() { self.varied_face() } else { None };
+        let vscale = font_size_px / self.units_per_em().max(1.0);
         for c in text.chars() {
             if matches!(
                 c,
@@ -48,6 +50,10 @@ impl Font {
                     | '\u{2318}'
                     | '\u{2325}'
             ) {
+                continue;
+            }
+            if let Some(f) = &varied {
+                total_width += f.glyph_index(c).and_then(|g| f.glyph_hor_advance(g)).unwrap_or(0) as f32 * vscale;
                 continue;
             }
             let metrics = self.inner().metrics(c, font_size_px);
