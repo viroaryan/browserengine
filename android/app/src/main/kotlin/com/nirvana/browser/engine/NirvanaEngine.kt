@@ -358,6 +358,23 @@ class NirvanaEngine internal constructor(
         return nativeStepTimers(nativePtr, deltaMs)
     }
 
+    /** True while the page holds an image animation (GIF/APNG/animated WebP) still playing. */
+    @Synchronized
+    fun hasActiveAnimations(): Boolean {
+        if (closed.get() || nativePtr == 0L) return false
+        return nativeHasActiveAnimations(nativePtr)
+    }
+
+    /**
+     * Walks the page's image animations and swaps any frame that is due.
+     * Returns true when at least one frame changed, so the caller can blit.
+     */
+    @Synchronized
+    fun advanceAnimations(): Boolean {
+        if (closed.get() || nativePtr == 0L) return false
+        return nativeAdvanceAnimations(nativePtr)
+    }
+
     /**
      * Clears all cookies stored in the sovereign CookieJar.
      */
@@ -566,6 +583,8 @@ class NirvanaEngine internal constructor(
     private external fun nativeGetLastError(enginePtr: Long): String?
     private external fun nativeEvaluateJs(enginePtr: Long, script: String): String?
     private external fun nativeStepTimers(enginePtr: Long, deltaMs: Long): Int
+    private external fun nativeHasActiveAnimations(enginePtr: Long): Boolean
+    private external fun nativeAdvanceAnimations(enginePtr: Long): Boolean
     private external fun nativeClearCookies(enginePtr: Long)
     private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
     private external fun nativeClearStorage(enginePtr: Long)

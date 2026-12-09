@@ -1,5 +1,6 @@
 //! PNG decoder (ISO/IEC 15948): every colour type and bit depth, `tRNS` transparency,
-//! Adam7 interlacing and all five scanline filters. Animated PNGs show their default image.
+//! Adam7 interlacing and all five scanline filters, plus animated PNG (APNG:
+//! `acTL`/`fcTL`/`fdAT`) through `decode_animated`.
 
 use super::inflate::zlib_decompress_into;
 use super::{CodecError, Rgba8Image};
@@ -11,6 +12,7 @@ pub fn is_png(bytes: &[u8]) -> bool {
     bytes.starts_with(&SIGNATURE)
 }
 
+#[derive(Clone, Copy)]
 struct Header {
     width: u32,
     height: u32,
@@ -108,12 +110,18 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
             }
         }
     }
+    render_stream(&h, &idat, &palette, trns.as_deref())
+}
 
+/// Decompresses one image stream (a frame's `IDAT`/`fdAT` bytes) and renders it at the
+/// header's size. Both the whole image and an APNG frame's `w`x`h` region go through
+/// here, the header carrying the region's dimensions.
+fn render_stream(h: &Header, stream: &[u8], palette: &[[u8; 4]], trns: Option<&[u8]>) -> Result<Rgba8Image, CodecError> {
     // Raw size: one filter byte per row of every (sub-)image.
-    let passes = adam7_passes(&h);
+    let passes = adam7_passes(h);
     let raw_len: usize = passes.iter().map(|p| if p.w == 0 || p.h == 0 { 0 } else { (h.row_bytes(p.w) + 1) * p.h as usize }).sum();
     let mut raw = Vec::new();
-    if let Err(e) = zlib_decompress_into(&idat, &mut raw, raw_len)
+    if let Err(e) = zlib_decompress_into(stream, &mut raw, raw_len)
         && raw.is_empty()
     {
         return Err(CodecError::new(&e.to_string()));
@@ -137,12 +145,249 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
             let line = &mut raw[off + 1..off + 1 + rb];
             unfilter(filter, line, &prev, bpp)?;
             let y = p.y0 + row * p.dy;
-            write_row(&h, line, &palette, trns.as_deref(), &mut out, w, y, p.x0, p.dx, p.w as usize);
+            write_row(h, line, palette, trns, &mut out, w, y, p.x0, p.dx, p.w as usize);
             prev.copy_from_slice(line);
             off += rb + 1;
         }
     }
     Ok(Rgba8Image { width: h.width, height: h.height, pixels: out })
+}
+
+/// One composited canvas frame from an APNG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PngFrame {
+    pub image: Rgba8Image,
+    pub duration_ms: u32,
+}
+
+/// A fully decoded APNG (one frame when the file is a plain PNG).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnimatedPng {
+    pub width: u32,
+    pub height: u32,
+    /// `num_plays` from `acTL` (`0` = loop indefinitely).
+    pub loop_count: u16,
+    pub frames: Vec<PngFrame>,
+}
+
+/// Cap on the memory the decoded animation may hold (sum of all frames).
+const MAX_ANIMATION_BYTES: usize = 48 << 20;
+
+/// Decodes an animated PNG: the default image (or the first `fcTL`'s region of it) is
+/// the first frame, then every `fcTL` + `fdAT` pair is composited onto the canvas with
+/// its disposal and blend ops. A PNG without `acTL` yields its single image.
+pub fn decode_animated(bytes: &[u8], max_pixels: usize) -> Result<AnimatedPng, CodecError> {
+    if !is_png(bytes) {
+        return Err(CodecError::new("not a PNG"));
+    }
+    // Pass 1: collect chunks.
+    let (mut header, mut palette, mut trns) = (None, Vec::new(), None);
+    // `None` before the first fcTL: the next stream belongs to the default image.
+    #[derive(Clone, Copy)]
+    struct Fctl {
+        seq: u32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        delay_num: u16,
+        delay_den: u16,
+        dispose: u8,
+        blend: u8,
+    }
+    let mut actl_seen = false;
+    let mut num_plays: u16 = 0;
+    // Streams in order: (region-or-full header, compressed bytes, the `fcTL` that
+    // framed it, if any). An `IDAT` that arrives before any `fcTL` is the default
+    // image and carries no `fcTL` of its own.
+    let mut streams: Vec<(Header, Vec<u8>, Option<Fctl>)> = Vec::new();
+    let mut cur: Option<(Header, Vec<u8>, Option<Fctl>)> = None;
+    let mut pos = 8;
+    while pos + 8 <= bytes.len() {
+        let len = be32(&bytes[pos..]) as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let body_start = pos + 8;
+        let Some(body) = bytes.get(body_start..body_start.saturating_add(len)) else { break };
+        match kind {
+            b"IHDR" => {
+                if len < 13 {
+                    return Err(CodecError::new("short IHDR"));
+                }
+                let h = Header { width: be32(body), height: be32(&body[4..]), depth: body[8], color: body[9], interlaced: body[12] == 1 };
+                if h.width == 0 || h.height == 0 || (h.width as usize).saturating_mul(h.height as usize) > max_pixels {
+                    return Err(CodecError::new("PNG dimensions out of range"));
+                }
+                header = Some(h);
+            }
+            b"acTL" => {
+                actl_seen = true;
+                if len >= 8 {
+                    num_plays = (be32(&body[4..]) as u16).min(u16::MAX);
+                }
+            }
+            b"fcTL" => {
+                if len < 26 {
+                    return Err(CodecError::new("short fcTL"));
+                }
+                // Flush the stream that belonged to the previous frame.
+                if let Some(s) = cur.take() {
+                    streams.push(s);
+                }
+                let f = Fctl {
+                    seq: be32(body),
+                    x: be32(&body[4..]),
+                    y: be32(&body[8..]),
+                    w: be32(&body[12..]),
+                    h: be32(&body[16..]),
+                    delay_num: u16::from_be_bytes([body[20], body[21]]),
+                    delay_den: u16::from_be_bytes([body[22], body[23]]),
+                    dispose: body[24].min(2),
+                    blend: body[25].min(1),
+                };
+                let h = header.ok_or_else(|| CodecError::new("missing IHDR"))?;
+                if f.w == 0 || f.h == 0 || (f.w as usize).saturating_mul(f.h as usize) > max_pixels {
+                    return Err(CodecError::new("APNG frame dimensions out of range"));
+                }
+                let _ = f.seq;
+                cur = Some((Header { width: f.w, height: f.h, ..h }, Vec::new(), Some(f)));
+            }
+            b"IDAT" => {
+                // An IDAT before any fcTL renders the full image as the first frame.
+                if cur.is_none() {
+                    let h = header.ok_or_else(|| CodecError::new("missing IHDR"))?;
+                    cur = Some((h, Vec::new(), None));
+                }
+                cur.as_mut().expect("stream open").1.extend_from_slice(body);
+            }
+            b"fdAT" => {
+                if cur.is_none() {
+                    // Malformed fdAT without fcTL: skip.
+                } else if body.len() >= 4 {
+                    cur.as_mut().expect("stream open").1.extend_from_slice(&body[4..]);
+                }
+            }
+            b"PLTE" => palette = body.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2], 255]).collect(),
+            b"tRNS" => trns = Some(body.to_vec()),
+            b"IEND" => break,
+            _ => {}
+        }
+        pos = body_start + len + 4; // skip CRC
+    }
+    if let Some(s) = cur.take() {
+        streams.push(s);
+    }
+    let h = header.ok_or_else(|| CodecError::new("missing IHDR"))?;
+    if h.color == 3 {
+        if palette.is_empty() {
+            return Err(CodecError::new("missing palette"));
+        }
+        if let Some(t) = &trns {
+            for (entry, &a) in palette.iter_mut().zip(t.iter()) {
+                entry[3] = a;
+            }
+        }
+    }
+
+    if !actl_seen || streams.is_empty() {
+        // A plain PNG (or an APNG whose data never arrived): its still image.
+        let still = render_stream(&h, streams.first().map(|(_, s, _)| s.as_slice()).unwrap_or(&[]), &palette, trns.as_deref())?;
+        return Ok(AnimatedPng { width: still.width, height: still.height, loop_count: 0, frames: vec![PngFrame { image: still, duration_ms: 0 }] });
+    }
+
+    // Pass 2: composite each stream onto the canvas with its own fcTL's timing and ops.
+    let (cw, ch) = (h.width as usize, h.height as usize);
+    let mut canvas = vec![0u8; cw * ch * 4];
+    let mut prev_dispose = 0u8;
+    let mut prev_rect = (0u32, 0u32, 0u32, 0u32);
+    let mut canvas_before: Vec<u8> = Vec::new();
+    let mut frames: Vec<PngFrame> = Vec::new();
+    let mut bytes_held = 0usize;
+    for (_idx, (rh, stream, fctl)) in streams.iter().enumerate() {
+        let fctl = *fctl;
+        // Dispose of the previous frame, as its fcTL asked.
+        if !frames.is_empty() {
+            let (x, y, w, hh) = (prev_rect.0 as usize, prev_rect.1 as usize, prev_rect.2 as usize, prev_rect.3 as usize);
+            if prev_dispose == 1 {
+                clear_region(&mut canvas, cw, ch, x, y, w, hh);
+            } else if prev_dispose == 2 && canvas_before.len() == canvas.len() {
+                canvas.copy_from_slice(&canvas_before);
+            }
+        }
+        canvas_before.clear();
+        if let Some(f) = fctl {
+            if f.dispose == 2 {
+                canvas_before.extend_from_slice(&canvas);
+            }
+        }
+        let region = render_stream(rh, stream, &palette, trns.as_deref())?;
+        let (fw, fh) = (region.width as usize, region.height as usize);
+        let (x0, y0) = match fctl {
+            Some(f) => (f.x as usize, f.y as usize),
+            None => (0, 0),
+        };
+        let blend = fctl.map_or(0, |f| f.blend);
+        for y in 0..fh {
+            let dy = y0 + y;
+            if dy >= ch {
+                break;
+            }
+            for x in 0..fw {
+                let dx = x0 + x;
+                if dx >= cw {
+                    break;
+                }
+                let s = (y * fw + x) * 4;
+                let d = (dy * cw + dx) * 4;
+                if blend == 0 {
+                    canvas[d..d + 4].copy_from_slice(&region.pixels[s..s + 4]);
+                } else {
+                    let a = region.pixels[s + 3] as u32;
+                    if a == 255 {
+                        canvas[d..d + 4].copy_from_slice(&region.pixels[s..s + 4]);
+                    } else if a > 0 {
+                        for k in 0..3 {
+                            canvas[d + k] = ((region.pixels[s + k] as u32 * a + canvas[d + k] as u32 * (255 - a)) / 255) as u8;
+                        }
+                        canvas[d + 3] = (a + canvas[d + 3] as u32 * (255 - a) / 255) as u8;
+                    }
+                }
+            }
+        }
+        let delay_ms = match fctl {
+            Some(f) => {
+                let num = u32::from(f.delay_num);
+                let den = if f.delay_den == 0 { 100 } else { u32::from(f.delay_den) };
+                (num * 1000 / den).max(10)
+            }
+            None => 0,
+        };
+        if let Some(f) = fctl {
+            prev_dispose = f.dispose;
+            prev_rect = (f.x, f.y, f.w, f.h);
+        } else {
+            prev_dispose = 0;
+            prev_rect = (0, 0, h.width, h.height);
+        }
+        let pixels = canvas.clone();
+        bytes_held = bytes_held.saturating_add(pixels.len());
+        frames.push(PngFrame { image: Rgba8Image { width: cw as u32, height: ch as u32, pixels }, duration_ms: delay_ms });
+        if bytes_held > MAX_ANIMATION_BYTES {
+            break;
+        }
+    }
+    let first = frames.first().ok_or_else(|| CodecError::new("APNG has no frames"))?;
+    Ok(AnimatedPng { width: first.image.width, height: first.image.height, loop_count: num_plays, frames })
+}
+
+fn clear_region(canvas: &mut [u8], w: usize, h: usize, left: usize, top: usize, fw: usize, fh: usize) {
+    if left >= w || top >= h {
+        return;
+    }
+    let x_end = (left + fw).min(w);
+    for y in top..(top + fh).min(h) {
+        let row = y * w * 4;
+        canvas[row + left * 4..row + x_end * 4].fill(0);
+    }
 }
 
 struct Pass {

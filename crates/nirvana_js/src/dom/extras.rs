@@ -198,8 +198,16 @@ fn flat_ranges(vm: &mut Vm, ranges: Vec<(f64, f64)>) -> Value {
 fn install_media_natives(vm: &mut Vm) {
     use nirvana_core::media_source as mse;
     let id_of = |vm: &mut Vm, args: &[Value], i: usize| arg_num(vm, args, i, 0.0).max(0.0) as u64;
+    // The creating realm owns the sources it makes; when the realm is destroyed the
+    // engine drops them (see `media_source::close_owner`).
+    let owner = match global_get(vm, "__nirvanaRealmId") {
+        Value::Number(n) if n >= 0.0 => n as u64,
+        _ => 0,
+    };
 
-    let f = host_fn(vm, "__nirvanaMseCreate", 0, |_vm, _this, _args, _| Ok(Value::Number(mse::create() as f64)));
+    let f = host_fn(vm, "__nirvanaMseCreate", 0, move |_vm, _this, _args, _| {
+        Ok(Value::Number(mse::create_with_owner(owner) as f64))
+    });
     global_set(vm, "__nirvanaMseCreate", Value::Object(f));
 
     let f = host_fn(vm, "__nirvanaMseAddTrack", 2, move |vm, _this, args, _| {

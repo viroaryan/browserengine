@@ -167,3 +167,23 @@ The sovereign, pure-Rust Nirvana Browser Engine is fully implemented, verified, 
 
 ---
 **Phase 18/19 Status:** COMPLETED. `render_fidelity_test` 13/13, full workspace 288/288, clippy clean, APK builds.
+
+# Progress Ledger: Phase 14 - Real MSE Playback, Media Memory & Animated Images
+
+## Task Status
+- [x] Task 1: MSE video actually plays in the Android player: per-track `MseOrHttpDataSource` routing, `MergingMediaSource` for video+audio, `ClippingMediaSource` bounded to the page's duration, quality-switch rebuild from `Read::Switch`, 250 ms `__nirvanaMediaTick` clock report so the page keeps fetching segments, seek/resume via source rebuilds with an error throttle and video-only fallback (`VideoPlayerDialog.kt`, `MseBridge.kt`)
+- [x] Task 2: Player robustness: cookies + referrer on media requests, connect/read timeouts, decoder fallback (`DefaultRenderersFactory.setEnableDecoderFallback`), audio focus handling, `<track>` WebVTT side-loading, double-tap ±10 s seek, landscape auto-rotate, close→reopen resume (`lastPositions`)
+- [x] Task 3: MSE memory leak fixed: sources are tagged with their creating realm (`__nirvanaRealmId` → `media_source::create_with_owner`), and `close_owner` runs when a navigation destroys the realm and when the engine (tab) drops; `end_of_stream` pins an implicit duration so the store stops holding unbounded `duration: NaN` state (`media_source.rs`, `runtime.rs`, `engine.rs`)
+- [x] Task 4: `<audio controls>` taps play: layout gives the control bar a box, paint draws a pill with a play badge, hit-test reports `audio` media with `media_info` extended with `"tag"` (`tree_builder.rs`, `builder.rs`, `hit_test.rs`)
+- [x] Task 5: `blob:` videos materialize through the page (`__nirvanaBlobFor` → 2 MiB `__nirvanaMseAppend` chunks → `__nirvanaMseEnd`) and play through the MSE path (`VideoPlayerDialog.materializeBlob`)
+- [x] Task 6: Duration no longer NaN until endOfStream: `durationchange` fires as the implicit (buffered-end) duration grows; the store pins duration at EOS; the player clips to it
+- [x] Task 7: GIF animations decode every frame (GCE delays, disposal to background/previous, NETSCAPE/ANIMEXTS loop count, 0/1 cs → 100 ms browser convention) with a 48 MiB frame cap (`gif.rs`)
+- [x] Task 8: APNG support (acTL/fcTL/fdAT, region sub-decode through the refactored `render_stream`, dispose/blend ops, per-frame delays) and `decode_animated_image` covers GIF + APNG alongside animated WebP (`png.rs`, `image.rs`)
+- [x] Task 9: The engine animates them: decode sites keep `AnimatedImage` frames, `advance_animations` swaps due frames into the image map on the render clock, the Android loop keeps its fast tick while animating (`engine.rs`, `NirvanaView.loopTick`, JNI `nativeHasActiveAnimations`/`nativeAdvanceAnimations`)
+- [x] Task 10: HDR AVIF tone-maps to the SDR canvas (nclx primaries/transfer parsed; PQ EOTF + HLG inverse OETF, hue-preserving extended Reinhard on luminance, BT.2020→BT.709, sRGB encode) and large AVIF stills decode across 4 rav1d threads (`avif.rs`)
+- [x] Tests: MSE owner cleanup + EOS duration pinning (`media_source_test.rs`), hand-built GIF/APNG animation fixtures (`animation_test.rs`); all existing gfx/core suites green
+
+**Known gaps (documented in `docs/ROADMAP-2026-12.md`):** DRM/EME (Widevine via MediaDrm + ExoPlayer's DRM session first), JIT, HTTP/3, Service Worker, WebGL, in-page video punch-through, container queries — each sized and sequenced there.
+
+---
+**Phase 14 Status:** COMPLETE (Rust verified by cargo check/test; Kotlin changes reviewed but need an Android build before sign-off).

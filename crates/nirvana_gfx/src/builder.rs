@@ -1183,6 +1183,30 @@ fn paint_box_self(
         }
     }
 
+    // 3c. Paint an `<audio controls>` bar: a dark pill with a play badge. Tapping it
+    // hands the address to the platform player, exactly like `<video>`.
+    if let Some(id) = layout_box.node_id()
+        && dom.node_type(id) == Some(NodeType::Element)
+        && dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("audio"))
+        && dom.get_attribute(id, "controls").is_some()
+    {
+        let rect = layout_box.dimensions.content;
+        if rect.width() > 8.0 && rect.height() > 8.0 {
+            list.push(DisplayCommand::RoundedRect {
+                rect,
+                radius: 12.0,
+                color: Rgba::new(24, 24, 27, 255),
+            });
+            let badge_d = rect.height().min(24.0);
+            let bx = rect.x() + 12.0;
+            let by = rect.y() + (rect.height() - badge_d) * 0.5;
+            list.push(DisplayCommand::DrawImage {
+                rect: Rect::new(bx, by, badge_d, badge_d),
+                image: play_badge_image(),
+            });
+        }
+    }
+
     // 4. Paint Form Controls: <input>, <textarea>, <button>, <select>
     if let Some(id) = layout_box.node_id()
         && dom.node_type(id) == Some(NodeType::Element)

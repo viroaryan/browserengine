@@ -265,6 +265,10 @@ impl JsRuntime {
         let handle = DomHandle::new_with_cookies(dom, self.cookie_jar.clone(), self.current_url.clone());
         *self.roots.dom.borrow_mut() = Some(handle.clone());
         self.vm.budget = DEFAULT_TICKS;
+        // The realm's identity, as seen by host code installed from now on: media sources
+        // created by this realm are tagged with it so `media_source::close_owner` can
+        // reclaim them when the realm (and its page) is gone.
+        crate::host::global_set(&mut self.vm, "__nirvanaRealmId", Value::Number(self.realm_id as f64));
         init_dom(&mut self.vm, handle.clone())?;
         self.dom_handle = Some(handle);
         Ok(())

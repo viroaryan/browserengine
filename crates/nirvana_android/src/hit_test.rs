@@ -35,13 +35,27 @@ pub fn resolve_hit_target(dom: &DomTree, hit_node_id: Id<Node>) -> HitTestResult
             if dom
                 .tag_name(curr_id)
                 .is_some_and(|t| t.eq_ignore_ascii_case("video"))
-                && let Some(src) = video_source(dom, curr_id)
+                && let Some(src) = media_source_of(dom, curr_id)
             {
                 return HitTestResult {
                     node_id: curr_id,
                     tag: "video".to_string(),
                     href: Some(src),
-                    text: Some(media_info(dom, curr_id)),
+                    text: Some(media_info(dom, curr_id, "video")),
+                };
+            }
+            // A tap on an `<audio controls>` bar plays it the same way.
+            if dom
+                .tag_name(curr_id)
+                .is_some_and(|t| t.eq_ignore_ascii_case("audio"))
+                && dom.get_attribute(curr_id, "controls").is_some()
+                && let Some(src) = media_source_of(dom, curr_id)
+            {
+                return HitTestResult {
+                    node_id: curr_id,
+                    tag: "audio".to_string(),
+                    href: Some(src),
+                    text: Some(media_info(dom, curr_id, "audio")),
                 };
             }
             if dom
@@ -95,20 +109,28 @@ pub fn resolve_hit_target(dom: &DomTree, hit_node_id: Id<Node>) -> HitTestResult
     }
 }
 
-/// The playable address of a `<video>`: its `src`, else the first `<source>` whose type the
-/// player handles (MP4, WebM, MKV, Ogg, TS, HLS, DASH), else the first `<source>` with a `src`.
+/// The playable address of a `<video>` (or `<audio>`): its `src`, else the first `<source>`
+/// whose type the player handles (MP4, WebM, MKV, Ogg, TS, HLS, DASH), else the first
+/// `<source>` with a `src`.
 ///
 /// A video fed by Media Source Extensions (its `src` is a `blob:` URL and the page's
 /// `MediaSource` marked it with `data-nirvana-mse`) is reported as `mse:<id>`: the app
 /// plays the engine's MSE store for that id.
 pub fn video_source(dom: &DomTree, video: Id<Node>) -> Option<String> {
+    media_source_of(dom, video)
+}
+
+/// Address of the media behind a `<video>` or `<audio>` element.
+pub fn media_source_of(dom: &DomTree, video: Id<Node>) -> Option<String> {
     if let Some(id) = dom.get_attribute(video, "data-nirvana-mse").and_then(|v| v.trim().parse::<u64>().ok()) {
         return Some(format!("mse:{id}"));
     }
     let attr = |id, name| {
+        // `blob:` addresses stay: the player materializes them through the page's blob
+        // store (`__nirvanaBlobFor`) before playing.
         dom.get_attribute(id, name)
             .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with("blob:"))
+            .filter(|s| !s.is_empty())
             .map(String::from)
     };
     if let Some(src) = attr(video, "src").or_else(|| attr(video, "data-src")) {
@@ -166,9 +188,10 @@ fn json_str(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// What the player needs beyond the address, as JSON: the poster, a title, and the
-/// `<track>` text tracks (`{"poster":..,"title":..,"tracks":[{"src","lang","label","kind","default"}]}`).
-pub fn media_info(dom: &DomTree, video: Id<Node>) -> String {
+/// What the player needs beyond the address, as JSON: the kind of element (video or
+/// audio), the poster, a title, and the `<track>` text tracks
+/// (`{"tag":..,"poster":..,"title":..,"tracks":[{"src","lang","label","kind","default"}]}`).
+pub fn media_info(dom: &DomTree, video: Id<Node>, tag: &str) -> String {
     let get = |id, name| dom.get_attribute(id, name).map(str::trim).filter(|s| !s.is_empty());
     let mut out = String::from("{");
     let mut first = true;
@@ -181,6 +204,7 @@ pub fn media_info(dom: &DomTree, video: Id<Node>) -> String {
         out.push(':');
         json_str(out, v);
     };
+    field(&mut out, "tag", tag);
     if let Some(p) = get(video, "poster") {
         field(&mut out, "poster", p);
     }

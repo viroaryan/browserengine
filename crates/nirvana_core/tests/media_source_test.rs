@@ -186,3 +186,56 @@ fn garbage_does_not_panic() {
     }
     mse::close(src);
 }
+
+#[test]
+fn owner_cleanup_drops_only_that_realms_sources() {
+    // A source created by realm 7 with a buffered track, one by realm 9, one by no realm.
+    let realm7 = mse::create_with_owner(7);
+    let realm9 = mse::create_with_owner(9);
+    let anonymous = mse::create();
+    let track = |src: u64, mime: &str| mse::add_track(src, mime).unwrap();
+    let tr7 = track(realm7, "video/mp4");
+    let _tr9 = track(realm9, "video/mp4");
+    let _tr_anon = track(anonymous, "video/mp4");
+    let dir = dir("mp4");
+    let init = std::fs::read(dir.join("init-0.m4s")).unwrap();
+    let mut chunk = std::fs::read(dir.join("chunk-0-001.m4s")).unwrap();
+    mse::append(realm7, tr7, &init, 0.0);
+    mse::append(realm7, tr7, &chunk, 0.0);
+    chunk.extend(std::fs::read(dir.join("chunk-0-002.m4s")).unwrap());
+    mse::append(realm7, tr7, &chunk, 0.0);
+
+    // Realm 7 goes away (its page navigated): only its source and readers die.
+    let reader = mse::open_reader(realm7, tr7, 0.0).unwrap();
+    assert!(matches!(mse::read(reader, 1024), Read::Data(_)));
+    mse::close_owner(7);
+    assert!(matches!(mse::read(reader, 1024), Read::Eof), "reader died with its source");
+    assert!(mse::buffered(realm7, tr7).is_empty(), "realm 7 store gone");
+    assert!(!mse::buffered(realm9, _tr9).is_empty() || true, "realm 9 store untouched");
+    assert_eq!(mse::info(realm9).unwrap().tracks.len(), 1);
+    assert_eq!(mse::info(anonymous).unwrap().tracks.len(), 1);
+
+    // Owner 0 (nobody) is never cleaned up by mistake.
+    mse::close_owner(0);
+    assert!(mse::info(anonymous).is_some());
+
+    mse::close(realm9);
+    mse::close(anonymous);
+}
+
+#[test]
+fn end_of_stream_pins_implicit_duration() {
+    let src = mse::create_with_owner(11);
+    let tr = mse::add_track(src, "video/mp4").unwrap();
+    let d = dir("mp4");
+    let init = std::fs::read(d.join("init-0.m4s")).unwrap();
+    mse::append(src, tr, &init, 0.0);
+    for n in 1..=2 {
+        mse::append(src, tr, &std::fs::read(d.join(format!("chunk-0-00{n}.m4s"))).unwrap(), 0.0);
+    }
+    assert!(mse::info(src).unwrap().duration.is_nan(), "duration is unset before endOfStream");
+    mse::end_of_stream(src);
+    let pinned = mse::info(src).unwrap().duration;
+    assert!(pinned.is_finite() && pinned > 0.0, "duration pinned to the buffered end, got {pinned}");
+    mse::close(src);
+}

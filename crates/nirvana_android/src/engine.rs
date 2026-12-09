@@ -20,7 +20,7 @@ use nirvana_dom::{DomTree, NodeId, NodeType};
 use nirvana_gfx::builder::{build_display_list_full, FormState, InputBuffer};
 use nirvana_gfx::canvas::Canvas;
 use nirvana_gfx::display_list::DisplayList;
-use nirvana_gfx::image::{decode_image, ImageMap};
+use nirvana_gfx::image::{decode_image_with_animation, AnimatedImage, ImageMap};
 use nirvana_html::{ParseOptions, parse_html_with_options};
 use nirvana_js::budget::ScriptBudget;
 use nirvana_layout::box_type::LayoutBox;
@@ -62,6 +62,47 @@ pub struct FrameMetrics {
     pub total_frame_time_ms: f32,
 }
 
+/// One animated image's playback state. The frames are shared `Arc`s; only the index
+/// and the swap deadline move.
+#[derive(Debug)]
+struct AnimatedState {
+    frames: Vec<std::sync::Arc<nirvana_gfx::image::DecodedImage>>,
+    delays_ms: Vec<u32>,
+    loop_count: u16,
+    idx: usize,
+    next_swap: std::time::Instant,
+    loops_done: u32,
+    /// Set when a finite loop count ran out; the last frame stays on screen.
+    finished: bool,
+}
+
+impl AnimatedState {
+    fn new(anim: AnimatedImage) -> Self {
+        let frames: Vec<std::sync::Arc<nirvana_gfx::image::DecodedImage>> =
+            anim.frames.iter().map(|f| std::sync::Arc::new(f.image.clone())).collect();
+        let delays_ms: Vec<u32> = anim.frames.iter().map(|f| f.duration_ms.max(16)).collect();
+        Self::from_parts(&frames, delays_ms, anim.loop_count)
+    }
+
+    /// Two keys over one animation share the same frame `Arc`s.
+    fn from_parts(
+        frames: &[std::sync::Arc<nirvana_gfx::image::DecodedImage>],
+        delays_ms: Vec<u32>,
+        loop_count: u16,
+    ) -> Self {
+        let first_delay = u64::from(delays_ms[0]);
+        Self {
+            frames: frames.to_vec(),
+            delays_ms,
+            loop_count,
+            idx: 0,
+            next_swap: std::time::Instant::now() + std::time::Duration::from_millis(first_delay),
+            loops_done: 0,
+            finished: false,
+        }
+    }
+}
+
 /// Orchestrates HTML parsing, CSS style computation, layout geometry,
 /// and pixel rasterization into a 32-bit RGBA framebuffer.
 #[derive(Debug)]
@@ -96,6 +137,10 @@ pub struct NirvanaEngine {
     current_url: Option<String>,
     page_title: Option<String>,
     images: ImageMap,
+    /// Multi-frame images (GIF / APNG / animated WebP) on the page, keyed as in `images`.
+    /// `advance_animations` walks each one and swaps the current frame's `Arc` into
+    /// `images`, so painting stays a plain lookup.
+    animated: HashMap<String, AnimatedState>,
     cached_discovered_images: Vec<(NodeId, String)>,
     images_cache_dirty: bool,
     failed_bg_urls: HashSet<String>,
@@ -186,6 +231,8 @@ pub struct PreparedNavigation {
     pub external_stylesheet_sources: Vec<String>,
     pub external_stylesheet_urls: Vec<String>,
     pub decoded_images: Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>)>,
+    /// Animated images among `decoded_images`: (raw key, canonical key, frames).
+    pub animated_images: Vec<(String, String, nirvana_gfx::image::AnimatedImage)>,
     pub ordered_scripts: Vec<DiscoveredScript>,
     pub prefetched_modules: Vec<(String, String)>,
     pub loaded_web_fonts: Vec<(String, u16, bool, Vec<u8>)>,
@@ -229,6 +276,7 @@ impl NirvanaEngine {
             current_url: None,
             page_title: None,
             images: ImageMap::new(),
+            animated: HashMap::new(),
             cached_discovered_images: Vec::new(),
             images_cache_dirty: true,
             failed_bg_urls: HashSet::new(),
@@ -892,6 +940,7 @@ impl NirvanaEngine {
 
     pub fn clear_image_cache(&mut self) {
         self.images.clear();
+        self.animated.clear();
         self.images.shrink_to_fit();
     }
 
@@ -986,6 +1035,7 @@ impl NirvanaEngine {
         self.last_metrics.parse_time_ms = parse_start.elapsed().as_secs_f32() * 1000.0;
         self.page_title = discover_title(&dom);
         self.images.clear();
+        self.animated.clear();
         self.failed_bg_urls.clear();
         self.images_cache_dirty = true;
         self.fetch_and_decode_images(&dom, None);
@@ -1118,6 +1168,9 @@ impl NirvanaEngine {
     /// Commits an off-thread `PreparedNavigation` into engine state and renders the page.
     pub fn apply_prepared_navigation(&mut self, nav: PreparedNavigation) {
         let apply_started = std::time::Instant::now();
+        // The old page is gone for good: its MediaSource stores (up to
+        // `MAX_TRACK_BYTES` per track in the process-wide registry) must not outlive it.
+        self.close_page_media_sources();
         self.last_nav_error = None;
         self.budget = ResourceBudget::new(BudgetLimits::for_profile(self.sandbox_profile));
         self.last_budget_report = None;
@@ -1147,11 +1200,25 @@ impl NirvanaEngine {
         }
 
         self.images.clear();
+        self.animated.clear();
         self.failed_bg_urls.clear();
         self.images_cache_dirty = true;
         for (src, canonical, arc_img) in nav.decoded_images {
             self.images.insert(src, arc_img.clone());
             self.images.insert(canonical, arc_img);
+        }
+        for (src, canonical, anim) in nav.animated_images {
+            if anim.frames.len() > 1 {
+                let frames: Vec<std::sync::Arc<nirvana_gfx::image::DecodedImage>> =
+                    anim.frames.iter().map(|f| std::sync::Arc::new(f.image.clone())).collect();
+                let delays_ms: Vec<u32> = anim.frames.iter().map(|f| f.duration_ms.max(16)).collect();
+                let loop_count = anim.loop_count;
+                let second = (canonical != src).then(|| AnimatedState::from_parts(&frames, delays_ms.clone(), loop_count));
+                self.animated.insert(src, AnimatedState::from_parts(&frames, delays_ms, loop_count));
+                if let Some(second) = second {
+                    self.animated.insert(canonical, second);
+                }
+            }
         }
 
         for (family, weight, italic, bytes) in nav.loaded_web_fonts {
@@ -1611,12 +1678,10 @@ impl NirvanaEngine {
                         && r.status >= 200
                         && r.status < 300
                         && r.body.len() <= self.budget.limits().max_image_bytes
-                        && let Ok(dec) = nirvana_gfx::image::decode_image(&r.body)
+                        && let Ok((dec, anim)) = decode_image_with_animation(&r.body)
                     {
-                        let arc = Arc::new(dec);
-                        let canonical = u.as_str();
-                        self.images.insert(raw, arc.clone());
-                        self.images.insert(canonical, arc);
+                        let canonical = u.as_str().to_string();
+                        self.store_image_arc(&raw, &canonical, std::sync::Arc::new(dec), anim);
                         continue;
                     }
                 }
@@ -1645,7 +1710,7 @@ impl NirvanaEngine {
         let loader = self.loader.clone();
         let ua = if self.desktop_mode { DESKTOP_UA } else { MOBILE_UA };
         let dnt = self.do_not_track;
-        let decoded_out: Mutex<Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>)>> =
+        let decoded_out: Mutex<Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>)>> =
             Mutex::new(Vec::new());
         let failed_out: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let next_idx = AtomicUsize::new(0);
@@ -1671,12 +1736,13 @@ impl NirvanaEngine {
                             .fetch_fast_with_headers(target, &headers)
                             .ok()
                             .filter(|r| r.status >= 200 && r.status < 300 && r.body.len() <= max_bytes)
-                            .and_then(|r| nirvana_gfx::image::decode_image(&r.body).ok());
-                        if let Some(dec) = ok {
+                            .and_then(|r| decode_image_with_animation(&r.body).ok());
+                        if let Some((dec, anim)) = ok {
                             decoded_out.lock().unwrap().push((
                                 raw.clone(),
                                 target.as_str(),
                                 Arc::new(dec),
+                                anim,
                             ));
                         } else {
                             failed_out.lock().unwrap().push(raw.clone());
@@ -1698,9 +1764,8 @@ impl NirvanaEngine {
                 failed.iter().map(|u| u.chars().take(80).collect::<String>()).collect::<Vec<_>>()
             );
         }
-        for (raw, canonical, arc) in decoded {
-            self.images.insert(raw, arc.clone());
-            self.images.insert(canonical, arc);
+        for (raw, canonical, arc, anim) in decoded {
+            self.store_image_arc(&raw, &canonical, arc, anim);
         }
         for raw in failed_out.into_inner().unwrap() {
             self.failed_bg_urls.insert(raw);
@@ -1778,7 +1843,7 @@ impl NirvanaEngine {
         let dnt = self.do_not_track;
         let loader = self.loader.clone();
 
-        let results: Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>)> = if jobs.len() == 1 {
+        let results: Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>)> = if jobs.len() == 1 {
             let (src, img_url, cookie) = &jobs[0];
             let headers = self.build_request_headers(cookie.as_deref());
             match loader.fetch_with_headers(img_url, &headers) {
@@ -1787,8 +1852,8 @@ impl NirvanaEngine {
                         && resp.status < 300
                         && resp.body.len() <= max_image_bytes =>
                 {
-                    match decode_image(&resp.body) {
-                        Ok(dec) => vec![(src.clone(), img_url.as_str(), Arc::new(dec))],
+                    match decode_image_with_animation(&resp.body) {
+                        Ok((dec, anim)) => vec![(src.clone(), img_url.as_str(), Arc::new(dec), anim)],
                         Err(_) => Vec::new(),
                     }
                 }
@@ -1815,9 +1880,9 @@ impl NirvanaEngine {
                                         && resp.status < 300
                                         && resp.body.len() <= max_image_bytes =>
                                 {
-                                    decode_image(&resp.body)
+                                    decode_image_with_animation(&resp.body)
                                         .ok()
-                                        .map(|dec| (src.clone(), img_url.as_str(), Arc::new(dec)))
+                                        .map(|(dec, anim)| (src.clone(), img_url.as_str(), Arc::new(dec), anim))
                                 }
                                 _ => None,
                             }
@@ -1833,10 +1898,9 @@ impl NirvanaEngine {
         };
 
         let mut succeeded_srcs = HashSet::new();
-        for (src, canonical, arc_img) in results {
+        for (src, canonical, arc_img, anim) in results {
             succeeded_srcs.insert(src.clone());
-            self.images.insert(src, arc_img.clone());
-            self.images.insert(canonical, arc_img);
+            self.store_image_arc(&src, &canonical, arc_img, anim);
         }
         for (src, _, _) in &jobs {
             if !succeeded_srcs.contains(src) {
@@ -3089,6 +3153,86 @@ impl NirvanaEngine {
         self.js_runtime.as_ref()
     }
 
+    /// Drops every `MediaSource` the current page's JS realm created. The realm id tags
+    /// the sources in the process-wide store (see `nirvana_core::media_source`), so a
+    /// page that built a `MediaSource` and never closed it releases its bytes when the
+    /// page is navigated away from or the engine (tab) is destroyed.
+    fn close_page_media_sources(&mut self) {
+        if let Some(js) = self.js_runtime.as_ref() {
+            let realm = js.realm_id();
+            if realm != 0 {
+                nirvana_core::media_source::close_owner(realm);
+            }
+        }
+    }
+
+    /// Stores a decoded still under both its keys and, when it is animated, records
+    /// the frame sequence under the raw key so `advance_animations` can walk it.
+    fn store_image_arc(
+        &mut self,
+        raw: &str,
+        canonical: &str,
+        arc: std::sync::Arc<nirvana_gfx::image::DecodedImage>,
+        anim: Option<AnimatedImage>,
+    ) {
+        self.images.insert(raw.to_string(), arc.clone());
+        self.images.insert(canonical.to_string(), arc);
+        if let Some(anim) = anim
+            && anim.frames.len() > 1
+        {
+            let frames: Vec<std::sync::Arc<nirvana_gfx::image::DecodedImage>> =
+                anim.frames.iter().map(|f| std::sync::Arc::new(f.image.clone())).collect();
+            let delays_ms: Vec<u32> = anim.frames.iter().map(|f| f.duration_ms.max(16)).collect();
+            let loop_count = anim.loop_count;
+            self.animated.insert(raw.to_string(), AnimatedState::from_parts(&frames, delays_ms.clone(), loop_count));
+            if canonical != raw {
+                self.animated.insert(canonical.to_string(), AnimatedState::from_parts(&frames, delays_ms, loop_count));
+            }
+        }
+    }
+
+    /// Walks every on-page animation, swapping any frame that is due into `images`.
+    /// Returns `true` when at least one frame changed and the page needs a repaint.
+    pub fn advance_animations(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        let mut swaps: Vec<(String, std::sync::Arc<nirvana_gfx::image::DecodedImage>)> = Vec::new();
+        for (key, st) in self.animated.iter_mut() {
+            if st.finished {
+                continue;
+            }
+            let mut swapped = false;
+            while now >= st.next_swap {
+                let next_idx = st.idx + 1;
+                if next_idx >= st.frames.len() {
+                    if st.loop_count != 0 && st.loops_done + 1 >= u32::from(st.loop_count) {
+                        st.finished = true;
+                        break;
+                    }
+                    st.loops_done += 1;
+                    st.idx = 0;
+                } else {
+                    st.idx = next_idx;
+                }
+                st.next_swap += std::time::Duration::from_millis(u64::from(st.delays_ms[st.idx]));
+                swapped = true;
+            }
+            if swapped {
+                swaps.push((key.clone(), st.frames[st.idx].clone()));
+            }
+        }
+        let changed = !swaps.is_empty();
+        for (key, frame) in swaps {
+            self.images.insert(key, frame);
+        }
+        changed
+    }
+
+    /// Whether the page has an animation with frames left to show, so the caller can
+    /// keep its loop fast.
+    pub fn has_active_animations(&self) -> bool {
+        self.animated.values().any(|st| !st.finished)
+    }
+
     /// Returns a mutable reference to the active JS runtime, if available.
     pub fn js_runtime_mut(&mut self) -> Option<&mut nirvana_js::JsRuntime> {
         self.js_runtime.as_mut()
@@ -3779,6 +3923,7 @@ pub fn fetch_navigation_offline_safe(
             external_stylesheet_sources: Vec::new(),
             external_stylesheet_urls: Vec::new(),
             decoded_images: Vec::new(),
+            animated_images: Vec::new(),
             ordered_scripts: Vec::new(),
             prefetched_modules: Vec::new(),
             loaded_web_fonts: Vec::new(),
@@ -4080,6 +4225,8 @@ pub fn fetch_navigation_offline_safe(
     let css_results: Mutex<Vec<(usize, Url, String, StyleSheet)>> = Mutex::new(Vec::new());
     let img_results: Mutex<Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>)>> =
         Mutex::new(Vec::new());
+    let anim_results: Mutex<Vec<(String, String, nirvana_gfx::image::AnimatedImage)>> =
+        Mutex::new(Vec::new());
     let script_results: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
     let module_preload_results: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
     let worker_truncations: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -4171,13 +4318,16 @@ pub fn fetch_navigation_offline_safe(
                                     if accepted
                                         && r.status >= 200
                                         && r.status < 300
-                                        && let Ok(dec) = decode_image(&r.body)
+                                        && let Ok((dec, anim)) = decode_image_with_animation(&r.body)
                                     {
                                         img_results.lock().unwrap().push((
                                             src.clone(),
                                             canonical.clone(),
                                             Arc::new(dec),
                                         ));
+                                        if let Some(anim) = anim {
+                                            anim_results.lock().unwrap().push((src.clone(), canonical.clone(), anim));
+                                        }
                                     }
                                 }
                             }
@@ -4270,6 +4420,7 @@ pub fn fetch_navigation_offline_safe(
         external_stylesheet_sources,
         external_stylesheet_urls,
         decoded_images: img_results.into_inner().unwrap(),
+        animated_images: anim_results.into_inner().unwrap(),
         ordered_scripts,
         prefetched_modules: module_preload_results.into_inner().unwrap(),
         loaded_web_fonts,
@@ -4754,4 +4905,11 @@ fn lookup_computed_style_prop(
         _ => return None,
     };
     Some(val)
+}
+
+impl Drop for NirvanaEngine {
+    fn drop(&mut self) {
+        // The tab is gone: its page's MediaSource stores go with it.
+        self.close_page_media_sources();
+    }
 }

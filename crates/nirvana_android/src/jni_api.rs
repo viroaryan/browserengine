@@ -1360,3 +1360,25 @@ fn escape_json(s: &str) -> String {
     }
     out
 }
+
+/// Whether the page holds an image animation with frames left to show: the event loop
+/// keeps its fast tick while it does.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeHasActiveAnimations(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jboolean {
+    with_engine(engine_ptr, |engine| engine.has_active_animations()).map_or(0, |v| if v { 1 } else { 0 })
+}
+
+/// Walks the page's image animations, swapping any due frame into the image map.
+/// Returns true when at least one frame changed (the page needs a repaint).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeAdvanceAnimations(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jboolean {
+    with_engine_mut(engine_ptr, |engine| engine.advance_animations()).map_or(0, |v| if v { 1 } else { 0 })
+}

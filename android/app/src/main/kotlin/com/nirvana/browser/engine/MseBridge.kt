@@ -7,6 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -125,5 +126,48 @@ class MseDataSource : BaseDataSource(false) {
 
     class Factory : DataSource.Factory {
         override fun createDataSource(): DataSource = MseDataSource()
+    }
+}
+
+/**
+ * Routes by scheme: `mse://` streams come from the engine's MSE store, everything else
+ * from the network (or the platform's data-scheme reader). This is what the player
+ * hands to `DefaultMediaSourceFactory`, so one media item's tracks can mix both.
+ */
+@OptIn(UnstableApi::class)
+class MseOrHttpDataSource(
+    private val network: DataSource.Factory,
+) : DataSource {
+    private val listeners = ArrayList<TransferListener>()
+    private var delegate: DataSource? = null
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        listeners.add(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        val d = if (dataSpec.uri.scheme.equals("mse", ignoreCase = true)) {
+            MseDataSource()
+        } else {
+            network.createDataSource()
+        }
+        for (l in listeners) d.addTransferListener(l)
+        delegate = d
+        return d.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        delegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+
+    override fun getUri(): Uri? = delegate?.uri
+
+    override fun close() {
+        val d = delegate
+        delegate = null
+        d?.close()
+    }
+
+    class Factory(private val network: DataSource.Factory) : DataSource.Factory {
+        override fun createDataSource(): DataSource = MseOrHttpDataSource(network)
     }
 }

@@ -260,7 +260,7 @@
   // ---- HTMLMediaElement state --------------------------------------------------------
   var byMse = new Map();
   function st(el) {
-    if (!el.__ms_st) def(el, '__ms_st', { paused: true, t: 0, rate: 1, ended: false, ms: null, seeking: false, volume: 1, muted: null, ready: 0, nativeTick: false, lastTick: 0, error: null });
+    if (!el.__ms_st) def(el, '__ms_st', { paused: true, t: 0, rate: 1, ended: false, ms: null, seeking: false, volume: 1, muted: null, ready: 0, nativeTick: false, lastTick: 0, error: null, lastDuration: NaN });
     return el.__ms_st;
   }
   function detach(el) {
@@ -323,7 +323,16 @@
     var s = st(this), r = bufferedOf(this), prev = s.ready;
     var hasMeta = s.ms ? s.ms._gotData : !!this.getAttribute('src');
     s.ready = !hasMeta ? 0 : covers(r, s.t) ? 4 : 1;
-    if (prev < 1 && s.ready >= 1) { fire(this, 'loadedmetadata'); fire(this, 'durationchange'); }
+    if (prev < 1 && s.ready >= 1) { fire(this, 'loadedmetadata'); }
+    // The implicit duration (buffered end, until the page sets one) grows with every
+    // append: a real browser fires durationchange each time it moves.
+    if (hasMeta) {
+      var d = this.duration;
+      if (d !== s.lastDuration) {
+        s.lastDuration = d;
+        if (!isNaN(d)) fire(this, 'durationchange');
+      }
+    }
     if (prev < 2 && s.ready >= 2) { fire(this, 'loadeddata'); fire(this, 'canplay'); fire(this, 'canplaythrough'); }
     if (s.seeking && s.ready >= 2) { s.seeking = false; fire(this, 'seeked'); }
     if (r.length) fire(this, 'progress');

@@ -372,6 +372,16 @@ fn build_box(
                         }
                     });
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(effective_w, effective_h));
+                } else if tag.eq_ignore_ascii_case("audio")
+                    // Chrome shows `<audio controls>` as a compact control bar; an audio
+                    // without `controls` (or explicit CSS size) renders nothing.
+                    && dom.get_attribute(node_id, "controls").is_some()
+                {
+                    let w = dom
+                        .get_attribute(node_id, "width")
+                        .and_then(parse_html_dim)
+                        .unwrap_or(if context.viewport_width > 40.0 { (context.viewport_width - 16.0).min(360.0) } else { 300.0 });
+                    intrinsic_size = Some(nirvana_core::geometry::Size::new(w, dom.get_attribute(node_id, "height").and_then(parse_html_dim).unwrap_or(40.0)));
                 } else if tag.eq_ignore_ascii_case("canvas") {
                     // The bitmap size comes from the width/height attributes (300x150 default).
                     let w = dom.get_attribute(node_id, "width").and_then(parse_html_dim).unwrap_or(300.0);

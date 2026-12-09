@@ -167,7 +167,9 @@ class NirvanaView @JvmOverloads constructor(
     var onLinkClickListener: ((String) -> Unit)? = null
     /**
      * Called with (media address, page address, media info JSON) when the user taps a
-     * `<video>`. The address is `mse:<id>` for a video fed by Media Source Extensions.
+     * `<video>` or an `<audio controls>` bar. The address is `mse:<id>` for media fed
+     * by Media Source Extensions, a `blob:` URL the player materializes through the
+     * page, or the media's own http(s) address.
      */
     var onMediaClickListener: ((String, String?, String?) -> Unit)? = null
     /** Called on user touch scrolls (`dy > 0` when scrolling down the page). */
@@ -203,12 +205,19 @@ class NirvanaView @JvmOverloads constructor(
         val dt = if (lastLoopNs == 0L) 33L else ((now - lastLoopNs) / 1_000_000L).coerceIn(1L, 1000L)
         lastLoopNs = now
         var changed = 0
+        var animating = false
         try {
             if (pageVisible) {
                 synchronized(engineLock) {
                     val eng = _engine
                     if (eng != null && surfaceReady) {
                         changed = eng.stepTimers(dt)
+                        // GIFs / APNGs / animated WebPs on the page advance on their own clock;
+                        // while any is mid-animation the loop keeps its fast tick.
+                        animating = eng.hasActiveAnimations()
+                        if (animating && eng.advanceAnimations()) {
+                            changed += 1
+                        }
                         if (changed > 0) drawFrameLocked(eng)
                     }
                 }
@@ -216,9 +225,10 @@ class NirvanaView @JvmOverloads constructor(
         } catch (e: Exception) {
             android.util.Log.w("NirvanaView", "event loop step failed", e)
         }
-        idleTicks = if (changed > 0) 0 else idleTicks + 1
+        idleTicks = if (changed > 0 || animating) 0 else idleTicks + 1
         scheduleLoop(
             when {
+                animating -> 33L
                 idleTicks < 30 -> 33L
                 idleTicks < 120 -> 100L
                 else -> 250L
@@ -545,6 +555,19 @@ class NirvanaView @JvmOverloads constructor(
                 val eng = _engine ?: return@post
                 drawFrameLocked(eng)
             }
+        }
+    }
+
+    /**
+     * Synchronous script evaluation: runs on the caller's thread and returns the result
+     * as a string (the player uses it to ask the page about blobs and media state).
+     */
+    fun evaluateJs(script: String): String? = synchronized(engineLock) {
+        val eng = _engine ?: return null
+        try {
+            eng.evaluateJs(script)
+        } catch (_: Exception) {
+            null
         }
     }
 

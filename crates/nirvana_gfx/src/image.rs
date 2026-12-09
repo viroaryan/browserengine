@@ -150,36 +150,68 @@ pub fn decode_image(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
     finish_decoded(decoded)
 }
 
-/// Decodes all frames of an animated WebP (or falls back to 1 frame for static images).
+/// Decodes all frames of an animated image — animated WebP, GIF or APNG — or falls back
+/// to 1 frame for static images.
 pub fn decode_animated_image(bytes: &[u8]) -> Result<AnimatedImage, ImageError> {
     if bytes.is_empty() {
         return Err(ImageError::EmptyData);
     }
-    if crate::codec::webp::is_webp(bytes) {
-        let max_pixels = (MAX_IMAGE_BUFFER_BYTES / 4).max(1);
-        let anim = crate::codec::webp::decode_animated(bytes, max_pixels)
+    let max_pixels = (MAX_IMAGE_BUFFER_BYTES / 4).max(1);
+    let anim = if crate::codec::webp::is_webp(bytes) {
+        let a = crate::codec::webp::decode_animated(bytes, max_pixels)
             .map_err(|e| ImageError::DecodeFailed(e.0))?;
-        let mut frames = Vec::with_capacity(anim.frames.len());
-        for f in anim.frames {
-            frames.push(AnimatedFrame {
-                image: finish_decoded(f.image)?,
-                duration_ms: f.duration_ms,
-            });
+        let mut frames = Vec::with_capacity(a.frames.len());
+        for f in a.frames {
+            frames.push(AnimatedFrame { image: finish_decoded(f.image)?, duration_ms: f.duration_ms });
         }
-        return Ok(AnimatedImage {
-            loop_count: anim.loop_count,
-            frames,
-        });
-    }
-    let single = decode_image(bytes)?;
-    Ok(AnimatedImage {
-        loop_count: 0,
-        frames: vec![AnimatedFrame {
-            image: single,
-            duration_ms: 0,
-        }],
-    })
+        (a.loop_count, frames)
+    } else if crate::codec::gif::is_gif(bytes) {
+        let a = crate::codec::gif::decode_animated(bytes, max_pixels)
+            .map_err(|e| ImageError::DecodeFailed(e.0))?;
+        let mut frames = Vec::with_capacity(a.frames.len());
+        for f in a.frames {
+            frames.push(AnimatedFrame { image: finish_decoded(f.image)?, duration_ms: f.duration_ms });
+        }
+        (a.loop_count, frames)
+    } else if crate::codec::png::is_png(bytes) {
+        let a = crate::codec::png::decode_animated(bytes, max_pixels)
+            .map_err(|e| ImageError::DecodeFailed(e.0))?;
+        let mut frames = Vec::with_capacity(a.frames.len());
+        for f in a.frames {
+            frames.push(AnimatedFrame { image: finish_decoded(f.image)?, duration_ms: f.duration_ms });
+        }
+        (a.loop_count, frames)
+    } else {
+        let single = decode_image(bytes)?;
+        (0, vec![AnimatedFrame { image: single, duration_ms: 0 }])
+    };
+    Ok(AnimatedImage { loop_count: anim.0, frames: anim.1 })
 }
 
 /// Map associating resolved image URLs to decoded image assets.
 pub type ImageMap = HashMap<String, Arc<DecodedImage>>;
+
+/// Decodes an image and, when it has multiple frames, its full animation too.
+/// Animated bytes (GIF / APNG / animated WebP) decode once — frame 0 is the still —
+/// so this never costs more than a plain decode; other formats fall through to
+/// [`decode_image`].
+pub fn decode_image_with_animation(
+    bytes: &[u8],
+) -> Result<(DecodedImage, Option<AnimatedImage>), ImageError> {
+    let may_animate =
+        crate::codec::gif::is_gif(bytes) || crate::codec::png::is_png(bytes) || crate::codec::webp::is_webp(bytes);
+    if may_animate
+        && let Ok(anim) = decode_animated_image(bytes)
+    {
+        let mut frames = anim.frames;
+        if frames.len() > 1 {
+            let still = frames[0].image.clone();
+            let loop_count = anim.loop_count;
+            return Ok((still, Some(AnimatedImage { loop_count, frames })));
+        }
+        if let Some(first) = frames.pop() {
+            return Ok((first.image, None));
+        }
+    }
+    decode_image(bytes).map(|img| (img, None))
+}

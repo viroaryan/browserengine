@@ -137,7 +137,7 @@ enum Prop {
     Irot(u8),
     Imir(u8),
     AuxAlpha,
-    Nclx { matrix: u16, full: bool },
+    Nclx { primaries: u16, transfer: u16, matrix: u16, full: bool },
     Other,
 }
 
@@ -273,7 +273,10 @@ fn parse_prop(ty: &[u8; 4], d: &[u8]) -> Prop {
                 _ => Prop::Other,
             }
         }
-        b"colr" if d.len() >= 11 && &d[0..4] == b"nclx" => Prop::Nclx { matrix: be16(d, 8), full: d[10] & 0x80 != 0 },
+        b"colr" if d.len() >= 11 && &d[0..4] == b"nclx" => {
+            // colour_primaries, transfer_characteristics, matrix_coefficients, full_range.
+            Prop::Nclx { primaries: be16(d, 4), transfer: be16(d, 6), matrix: be16(d, 8), full: d[10] & 0x80 != 0 }
+        }
         _ => Prop::Other,
     }
 }
@@ -331,18 +334,28 @@ struct Plane {
 fn decode_av01(h: &Heif, id: u32, alpha: bool, max_pixels: usize) -> Result<Plane, CodecError> {
     let mut data = Vec::new();
     let mut nclx = None;
+    let mut pixels_hint = 0usize;
     for p in h.props(id) {
         match p {
             Prop::Av1c(cfg) => data.extend_from_slice(cfg),
-            Prop::Nclx { matrix, full } => nclx = Some((*matrix, *full)),
-            Prop::Ispe(w, hh) if (*w as usize).saturating_mul(*hh as usize) > max_pixels => {
-                return Err(err("avif: image too large"));
+            Prop::Nclx { primaries, transfer, matrix, full } => {
+                nclx = Some((*primaries, *transfer, *matrix, *full));
+            }
+            Prop::Ispe(w, hh) => {
+                let px = (*w as usize).saturating_mul(*hh as usize);
+                if px > max_pixels {
+                    return Err(err("avif: image too large"));
+                }
+                pixels_hint = px;
             }
             _ => {}
         }
     }
     data.extend_from_slice(&h.data(id)?);
-    let pic = av1_decode(data)?;
+    // Big AV1 stills decode across several cores (tile and row threading inside
+    // rav1d); small ones stay single-threaded so the common case pays no pool cost.
+    let threads = if pixels_hint > 512 * 512 { 4 } else { 1 };
+    let pic = av1_decode(data, threads)?;
     let (w, hh) = (pic.width(), pic.height());
     if w == 0 || hh == 0 || (w as usize).saturating_mul(hh as usize) > max_pixels {
         return Err(err("avif: bad image size"));
@@ -356,7 +369,12 @@ fn decode_av01(h: &Heif, id: u32, alpha: bool, max_pixels: usize) -> Result<Plan
         2 => (1, 0),
         _ => (0, 0),
     };
-    let (matrix, full) = nclx.unwrap_or((pic.matrix_coefficients() as u16, matches!(pic.color_range(), rav1d::pixel::YUVRange::Full)));
+    let (primaries, transfer, matrix, full) = nclx.unwrap_or((
+        1,
+        2,
+        pic.matrix_coefficients() as u16,
+        matches!(pic.color_range(), rav1d::pixel::YUVRange::Full),
+    ));
     let ys = pic.stride(PlanarImageComponent::Y) as usize;
     let cs = pic.stride(PlanarImageComponent::U) as usize;
     let yp = pic.plane(PlanarImageComponent::Y);
@@ -409,6 +427,70 @@ fn decode_av01(h: &Heif, id: u32, alpha: bool, max_pixels: usize) -> Result<Plan
         top * (1.0 - ty) + bot * ty
     };
     let mut px = Vec::with_capacity(w_us * h_us * 3);
+    // HDR stills (PQ / HLG transfer, usually BT.2020 primaries) are tone-mapped to the
+    // SDR canvas the engine paints on: EOTF to linear, a Reinhard curve on relative
+    // luminance (1000-nit reference, hue preserved), BT.2020->BT.709, sRGB encode.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Hdr {
+        None,
+        Pq,
+        Hlg,
+    }
+    let hdr = match transfer {
+        16 => Hdr::Pq,
+        18 => Hdr::Hlg,
+        _ => Hdr::None,
+    };
+    let bt2020 = primaries == 9 || matrix == 9 || matrix == 10;
+    const PQ_M1: f32 = 2610.0 / 16384.0;
+    const PQ_M2: f32 = 2523.0 / 4096.0 * 128.0;
+    const PQ_C1: f32 = 3424.0 / 4096.0;
+    const PQ_C2: f32 = 2413.0 / 4096.0 * 32.0;
+    const PQ_C3: f32 = 2392.0 / 4096.0 * 32.0;
+    // ST 2084 EOTF: signal in [0,1] -> linear in [0,1] at 10,000 nits, then /1000 to the
+    // 1000-nit mastering range the Reinhard knee below expects.
+    let pq_to_linear = |v: f32| -> f32 {
+        let x = v.max(0.0).powf(1.0 / PQ_M2);
+        ((x - PQ_C1).max(0.0) / (PQ_C2 - PQ_C3 * x)).powf(1.0 / PQ_M1) * 10.0
+    };
+    // ARIB STD-B67 inverse OETF, then an OOTF-ish gamma; also ~1000-nit normalised.
+    let hlg_to_linear = |v: f32| -> f32 {
+        let a = 0.17883277;
+        let e = v.max(0.0);
+        let s = if e <= 0.5 { e * e / (3.0 * a) } else { (e.exp() - (1.0 - a / 2.0).ln() * a - 1.0 + a) / a };
+        (s.clamp(0.0, 1.0) * 3.0).powf(1.05)
+    };
+    // Extended Reinhard with the white point at 10 (1000 nits over a 100-nit target).
+    let tone = |l: f32| -> f32 {
+        let l = l.max(0.0);
+        l * (1.0 + l / 100.0) / (1.0 + l)
+    };
+    let srgb_encode = |v: f32| -> f32 {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+    };
+    let finish_rgb = |r: f32, g: f32, b: f32, hdr: Hdr| -> [u8; 3] {
+        if hdr == Hdr::None {
+            return [to8(r), to8(g), to8(b)];
+        }
+        let eotf = if hdr == Hdr::Pq { pq_to_linear } else { hlg_to_linear };
+        let (mut lr, mut lg, mut lb) = (eotf(r), eotf(g), eotf(b));
+        if bt2020 {
+            // BT.2020 linear -> BT.709 linear.
+            let (r2, g2, b2) = (
+                1.6605 * lr - 0.5876 * lg - 0.0728 * lb,
+                -0.1245 * lr + 1.1329 * lg - 0.0083 * lb,
+                -0.0182 * lr - 0.1006 * lg + 1.1187 * lb,
+            );
+            (lr, lg, lb) = (r2.max(0.0), g2.max(0.0), b2.max(0.0));
+        }
+        let luma = 0.2627 * lr + 0.6780 * lg + 0.0593 * lb;
+        if luma > 0.0 {
+            let k = tone(luma) / luma;
+            (lr, lg, lb) = (lr * k, lg * k, lb * k);
+        }
+        [(srgb_encode(lr) * 255.0 + 0.5) as u8, (srgb_encode(lg) * 255.0 + 0.5) as u8, (srgb_encode(lb) * 255.0 + 0.5) as u8]
+    };
     for y in 0..h_us {
         for x in 0..w_us {
             let yy = norm_y(sample(yp, ys, x, y));
@@ -433,15 +515,16 @@ fn decode_av01(h: &Heif, id: u32, alpha: bool, max_pixels: usize) -> Result<Plan
                     (r, (yy - kr * r - kb * b) / kg, b)
                 }
             };
-            px.extend_from_slice(&[to8(r), to8(g), to8(b)]);
+            let rgb = finish_rgb(r, g, b, hdr);
+            px.extend_from_slice(&rgb);
         }
     }
     Ok(Plane { w, h: hh, px })
 }
 
-fn av1_decode(data: Vec<u8>) -> Result<rav1d::Picture, CodecError> {
+fn av1_decode(data: Vec<u8>, threads: u32) -> Result<rav1d::Picture, CodecError> {
     let mut s = Settings::new();
-    s.set_n_threads(1);
+    s.set_n_threads(threads);
     s.set_max_frame_delay(1);
     let mut dec = Decoder::with_settings(&s).map_err(|e| err(&format!("av1: {e}")))?;
     let mut pending = match dec.send_data(data.into_boxed_slice(), None, None, None) {

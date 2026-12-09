@@ -4,10 +4,13 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -17,177 +20,629 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.PlayerView
 import com.nirvana.browser.R
+import com.nirvana.browser.engine.MseBridge
+import com.nirvana.browser.engine.MseOrHttpDataSource
 import com.nirvana.browser.ui.icons.SiteIcons
 import com.nirvana.browser.ui.kit.Ui
 import com.nirvana.browser.ui.theme.TextRole
 import com.nirvana.browser.ui.theme.Type
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Full-screen player for a page's `<video>`.
+ * Full-screen player for a page's `<video>` or `<audio>`.
  *
- * The engine draws only a video's poster frame, so a tap hands the address to Media3
- * ExoPlayer: progressive files (MP4, WebM, MKV, MPEG-TS, FLV, Ogg, MP3, AAC, FLAC) and
- * adaptive streams (HLS `.m3u8`, DASH `.mpd`, SmoothStreaming) play here with the page's
- * address sent as the referrer, decoded by the phone's codecs. DRM-protected streams
- * (Widevine) are not supported. Anything the player can't open is offered to another app.
+ * The engine draws only a video's poster frame, so a tap hands the media to Media3
+ * ExoPlayer, decoded by the phone's codecs:
+ *
+ * * `mse:<id>` — Media Source Extensions. The page's appended segments live in the
+ *   engine's MSE store; every track is streamed through [MseDataSource] and the video
+ *   and audio tracks are merged ([MergingMediaSource]), bounded to the stream's
+ *   duration ([ClippingMediaSource]). While playing, the player's clock is reported
+ *   back to the page every 250 ms (`__nirvanaMediaTick`) so the page's own player keeps
+ *   fetching segments, exactly as in a real browser. An adaptive quality switch (a new
+ *   init segment) ends the current stream and the source is rebuilt from the switch
+ *   time. Reopening the dialog resumes where it was closed.
+ * * `blob:` — the page's blob is copied into a fresh MSE store through
+ *   `__nirvanaBlobFor` / `__nirvanaMse*`, then played like any MSE source.
+ * * http(s) — progressive files (MP4, WebM, MKV, MPEG-TS, FLV, Ogg, MP3, AAC, FLAC)
+ *   and adaptive manifests (HLS `.m3u8`, DASH `.mpd`) play directly, with the page's
+ *   cookies and referrer. `<track>` subtitles from the page are side-loaded.
+ *
+ * DRM-protected streams (Widevine L1/L3) are not supported. Anything the player can't
+ * open is offered to another app.
  */
 object VideoPlayerDialog {
 
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    /** What the player may ask of the page that owns the video. */
+    /** Where a stream last stopped, by address (`mse:<id>` or the URL): close → reopen resumes there. */
+    private val lastPositions = ConcurrentHashMap<String, Double>()
+
+    /** What the player may ask of the page that owns the media. */
     interface PageBridge {
         fun cookieHeader(url: String): String?
         fun runScript(script: String)
+
+        /** Synchronous script evaluation (used for blob: materialization and seek state). */
+        fun evalJs(script: String): String? = null
     }
 
-    /**
-     * Entry point from a tap. `mse:<id>` addresses (Media Source Extensions) are not played
-     * yet: the ExoPlayer side of MSE ([com.nirvana.browser.engine.MseDataSource]) is built
-     * but not wired into this dialog.
-     */
+    /** Entry point from a media tap. */
     fun show(activity: Activity, mediaUrl: String, pageUrl: String?, info: String?, page: PageBridge?) {
-        if (mediaUrl.startsWith("mse:")) {
-            android.widget.Toast.makeText(activity, "This site streams video in a way the player can't play yet", android.widget.Toast.LENGTH_SHORT).show()
-            return
+        when {
+            mediaUrl.startsWith("mse:") -> {
+                val id = mediaUrl.substringAfter("mse:").toLongOrNull()
+                if (id == null || MseBridge.nativeInfo(id) == null) {
+                    toast(activity, "This media is no longer on the page")
+                    return
+                }
+                PlayerSession(activity, pageUrl, info, page).openMse(id)
+            }
+            mediaUrl.startsWith("blob:") -> {
+                val id = page?.let { materializeBlob(it, mediaUrl, info) }
+                if (id == null) {
+                    toast(activity, "This site's media can't be played here yet")
+                    return
+                }
+                PlayerSession(activity, pageUrl, info, page).openMse(id)
+            }
+            else -> PlayerSession(activity, pageUrl, info, page).openProgressive(mediaUrl)
         }
-        show(activity, mediaUrl, pageUrl)
     }
 
     fun show(activity: Activity, mediaUrl: String, pageUrl: String?) {
-        val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        val root = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }
+        show(activity, mediaUrl, pageUrl, null, null)
+    }
 
-        val video = PlayerView(activity).apply { setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER) }
-        root.addView(video, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER
-        ))
+    private fun toast(activity: Activity, text: String) {
+        android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT).show()
+    }
 
-        val spinner = ProgressBar(activity).apply {
+    /**
+     * Copies a page blob (`__nirvanaBlobFor`) into the engine's MSE store in 2 MiB
+     * chunks and returns the new source id, or null when the page has no such blob.
+     */
+    internal fun materializeBlob(page: PageBridge, blobUrl: String, info: String?): Long? {
+        val escaped = JSONObject.quote(blobUrl)
+        val audioHint = info?.let { runCatching { JSONObject(it).optString("tag") }.getOrNull() } == "audio"
+        val fallback = if (audioHint) "audio/mpeg" else "video/mp4"
+        val script = """
+            (function () {
+              var b = __nirvanaBlobFor($escaped);
+              if (!b) return 'no-blob';
+              var u8 = b._u8;
+              if (!u8 || !u8.length) return 'empty';
+              var mime = String(b.type || '').toLowerCase();
+              if (!/^(video|audio)\//.test(mime)) {
+                mime = /\.webm(\?|$)/.test(b.name || '') ? 'video/webm'
+                  : /\.mp3(\?|$)/.test(b.name || '') ? 'audio/mpeg'
+                  : /\.m4a(\?|$)/.test(b.name || '') ? 'audio/mp4'
+                  : '$fallback';
+              }
+              var id = __nirvanaMseCreate();
+              __nirvanaMseAddTrack(id, mime);
+              var CH = 2097152;
+              for (var off = 0; off < u8.length; off += CH) {
+                __nirvanaMseAppend(id, 0, u8.subarray(off, Math.min(off + CH, u8.length)), 0);
+              }
+              __nirvanaMseEnd(id);
+              return String(id);
+            })()
+        """.trimIndent()
+        return page.evalJs(script)?.trim()?.toLongOrNull()
+    }
+
+    /**
+     * One full-screen player. Owns the ExoPlayer, its sources, the page's 250 ms clock
+     * report, the double-tap seek and the landscape auto-rotate.
+     */
+    @OptIn(UnstableApi::class)
+    private class PlayerSession(
+        private val activity: Activity,
+        private val pageUrl: String?,
+        private val info: String?,
+        private val page: PageBridge?,
+    ) {
+        private val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        private val video = PlayerView(activity).apply {
+            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+            useController = true
+        }
+        private val spinner = ProgressBar(activity).apply {
             isIndeterminate = true
             indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
         }
-        root.addView(spinner, FrameLayout.LayoutParams(Ui.dp(activity, 40), Ui.dp(activity, 40), Gravity.CENTER))
+        private var player: ExoPlayer? = null
+        private val handler = android.os.Handler(activity.mainLooper)
 
-        // Error state, shown when the platform player can't open the file.
-        val error = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            visibility = View.GONE
-            setPadding(Ui.dp(activity, 32), 0, Ui.dp(activity, 32), 0)
+        // --- address state
+        private var isMse = false
+        private var mseId = 0L
+        private var mediaUrl = ""
+        private var sourceStartSec = 0.0
+        private var clipDurationSec = 0.0
+        private var storeEnded = false
+        private var rebuilding = false
+        private var consecutiveErrors = 0
+        private var fellBackToVideoOnly = false
+        private var previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        private var rotatedForVideo = false
+
+        /** Audio-only media (`<audio>`): the dialog stays as opened, no auto-rotate. */
+        private var audioOnly = false
+
+        fun openProgressive(url: String) {
+            mediaUrl = url
+            audioOnly = info?.let { runCatching { JSONObject(it).optString("tag") }.getOrNull() } == "audio"
+            buildUi(mediaUrl)
+            start(buildProgressiveSource(url), url)
         }
-        error.addView(TextView(activity).apply {
-            Type.apply(this, TextRole.HEADLINE)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            text = "This video can't be played here"
-        })
-        error.addView(TextView(activity).apply {
-            Type.apply(this, TextRole.SUPPORTING)
-            setTextColor(0xB3FFFFFF.toInt())
-            gravity = Gravity.CENTER
-            text = "The format or the site's protection isn't supported by the built-in player."
-            setPadding(0, Ui.dp(activity, 6), 0, Ui.dp(activity, 18))
-        })
-        error.addView(TextView(activity).apply {
-            Type.apply(this, TextRole.LABEL)
-            setTextColor(Color.BLACK)
-            text = "Open in another app"
-            gravity = Gravity.CENTER
-            setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), Ui.dp(activity, 20), Ui.dp(activity, 12))
-            background = Ui.rounded(Color.WHITE, Ui.dp(activity, 22).toFloat())
-            setOnClickListener {
-                openExternally(activity, mediaUrl)
-                dialog.dismiss()
+
+        fun openMse(id: Long) {
+            isMse = true
+            mseId = id
+            mediaUrl = "mse:$id"
+            audioOnly = info?.let { runCatching { JSONObject(it).optString("tag") }.getOrNull() } == "audio"
+            val data = parseMseInfo(id) ?: run {
+                dismiss()
+                toast(activity, "This media is no longer on the page")
+                return
             }
-        })
-        root.addView(error, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
-        ))
-
-        // Top bar: close and the video's host.
-        val bar = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(activity, 8), Ui.dp(activity, 8), Ui.dp(activity, 16), Ui.dp(activity, 8))
+            if (data.tracks.isEmpty()) {
+                dismiss()
+                toast(activity, "The page hasn't sent any media yet")
+                return
+            }
+            buildUi(mediaUrl)
+            // Start where the page's element is (a site often pre-seeks), else where we
+            // last stopped, else at the beginning.
+            val pageAt = pageElementTime(id)
+            val resumeAt = lastPositions[mediaUrl] ?: 0.0
+            val startAt = when {
+                pageAt > 1.0 -> pageAt
+                resumeAt > 1.0 -> resumeAt
+                else -> 0.0
+            }
+            if (data.duration > 0.0) clipDurationSec = data.duration
+            sourceStartSec = startAt
+            start(buildMseSource(startAt), mediaUrl)
         }
-        bar.addView(ImageView(activity).apply {
-            setImageDrawable(ContextCompat.getDrawable(activity, R.drawable.ic_close))
-            setColorFilter(Color.WHITE)
-            contentDescription = "Close video"
-            val pad = Ui.dp(activity, 10)
-            setPadding(pad, pad, pad, pad)
-            background = Ui.rounded(0x33FFFFFF, Ui.dp(activity, 22).toFloat())
-            layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 44), Ui.dp(activity, 44))
-            setOnClickListener { dialog.dismiss() }
-        })
-        bar.addView(TextView(activity).apply {
-            Type.apply(this, TextRole.LABEL)
-            setTextColor(0xE6FFFFFF.toInt())
-            text = SiteIcons.hostOf(pageUrl ?: mediaUrl) ?: ""
-            maxLines = 1
-            setPadding(Ui.dp(activity, 12), 0, 0, 0)
-        })
-        root.addView(bar, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
-        ))
 
-        val headers = buildMap {
-            if (!pageUrl.isNullOrBlank()) put("Referer", pageUrl)
+        // ------------------------------------------------------------------ sources
+
+        private fun buildProgressiveSource(url: String): MediaSource {
+            val http = httpFactory(url)
+            val factory = DefaultMediaSourceFactory(activity).setDataSourceFactory(MseOrHttpDataSource.Factory(http))
+            return factory.createMediaSource(progressiveItem(url))
         }
-        val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(UA)
-            .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(headers)
-        val player = ExoPlayer.Builder(activity)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(activity).setDataSourceFactory(http))
-            .build()
-        video.player = player
-        player.setMediaItem(mediaItem(mediaUrl))
-        player.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) {
-                spinner.visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+
+        private fun buildMseSource(startSec: Double, videoOnly: Boolean = false): MediaSource {
+            val http = httpFactory(pageUrl ?: mediaUrl)
+            val sourceFactory = DefaultMediaSourceFactory(activity)
+                .setDataSourceFactory(MseOrHttpDataSource.Factory(http))
+            val info = parseMseInfo(mseId)
+            val videoTrack = info?.tracks?.firstOrNull { it.mime.startsWith("video/") }
+            val audioTracks = info?.tracks.orEmpty().filter { it.mime.startsWith("audio/") }
+            // Track merges can be rejected when the video and audio windows differ
+            // (unequal buffered ends); after repeated errors the video track goes alone.
+            val tracks = when {
+                videoOnly && videoTrack != null -> listOf(videoTrack)
+                videoTrack != null -> listOfNotNull(videoTrack) + audioTracks
+                else -> audioTracks
+            }
+            val sources = tracks.map { tr ->
+                val item = MediaItem.Builder()
+                    .setUri(MseBridge.uri(mseId, tr.index, startSec))
+                    .setMimeType(tr.mime.substringBefore(';').trim())
+                    .build()
+                sourceFactory.createMediaSource(item)
+            }
+            if (sources.isEmpty()) {
+                // Nothing playable yet; open() waits for the page to append.
+                val anyTrack = info?.tracks?.firstOrNull()
+                val item = MediaItem.Builder()
+                    .setUri(MseBridge.uri(mseId, anyTrack?.index ?: 0, startSec))
+                    .build()
+                return sourceFactory.createMediaSource(item)
+            }
+            val base: MediaSource = if (sources.size == 1) {
+                sources[0]
+            } else {
+                MergingMediaSource(*sources.toTypedArray())
+            }
+            // Bound the timeline to the stream's duration when the page declared one (or
+            // pinned it at endOfStream): the seekbar and the clock mean real media time.
+            val duration = info?.duration?.takeIf { d -> d > 0.0 } ?: 0.0
+            clipDurationSec = maxOf(clipDurationSec, duration)
+            return if (clipDurationSec > 0.0) {
+                ClippingMediaSource(base, 0L, (clipDurationSec * 1_000_000).toLong())
+            } else {
+                base
+            }
+        }
+
+        /** Rebuilds the MSE stream from [startSec] (a seek, a quality switch, a retry). */
+        private fun rebuildAt(startSec: Double) {
+            if (rebuilding || !isMse) return
+            rebuilding = true
+            try {
+                val p = player ?: return
+                MseBridge.pendingSwitch.remove(mseId)
+                sourceStartSec = startSec
+                lastPositions[mediaUrl] = startSec
+                p.setMediaSource(buildMseSource(startSec, videoOnly = fellBackToVideoOnly))
+                p.prepare()
+                p.play()
+            } catch (e: Exception) {
+                showError()
+            }
+            rebuilding = false
+        }
+
+        private fun httpFactory(url: String): DefaultHttpDataSource.Factory {
+            val headers = buildMap {
+                if (!pageUrl.isNullOrBlank()) put("Referer", pageUrl)
+                page?.cookieHeader(url)?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
+            }
+            return DefaultHttpDataSource.Factory()
+                .setUserAgent(UA)
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(20_000)
+                .setAllowCrossProtocolRedirects(true)
+                .setDefaultRequestProperties(headers)
+        }
+
+        /** A media item with a MIME hint for adaptive streams and the page's `<track>` subtitles. */
+        private fun progressiveItem(url: String): MediaItem {
+            val path = Uri.parse(url).path?.lowercase() ?: ""
+            val mime = when {
+                path.endsWith(".m3u8") || url.contains("m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+                path.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
+                path.endsWith(".ism") || path.endsWith("/manifest") -> MimeTypes.APPLICATION_SS
+                else -> null
+            }
+            return MediaItem.Builder().setUri(url).apply {
+                if (mime != null) setMimeType(mime)
+                for (sub in parseSubtitleConfigs(info)) addSubtitleConfiguration(sub)
+            }.build()
+        }
+
+        /** The page's `<track>` elements as side-loaded WebVTT subtitles (http(s) only). */
+        private fun parseSubtitleConfigs(info: String?): List<MediaItem.SubtitleConfiguration> {
+            if (info.isNullOrBlank()) return emptyList()
+            val obj = runCatching { JSONObject(info) }.getOrNull() ?: return emptyList()
+            val tracks = runCatching { obj.optJSONArray("tracks") }.getOrNull() ?: return emptyList()
+            return buildList {
+                for (i in 0 until tracks.length()) {
+                    val t = runCatching { tracks.optJSONObject(i) }.getOrNull() ?: continue
+                    val src = t.optString("src")
+                    if (src.isBlank() || !src.startsWith("http")) continue
+                    add(MediaItem.SubtitleConfigurationBuilder(Uri.parse(src), MimeTypes.TEXT_VTT)
+                        .setLanguage(t.optString("lang").ifBlank { null })
+                        .setLabel(t.optString("label").ifBlank { null })
+                        .setSelectionFlags(if (t.optBoolean("default")) C.SELECTION_FLAG_DEFAULT else 0)
+                        .build())
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------ MSE store reads
+
+        private data class MseTrack(val index: Int, val mime: String, val ranges: List<Pair<Double, Double>>)
+
+        private data class MseInfo(val tracks: List<MseTrack>, val duration: Double, val ended: Boolean)
+
+        private fun parseMseInfo(id: Long): MseInfo? {
+            val json = MseBridge.nativeInfo(id) ?: return null
+            return runCatching {
+                val obj = JSONObject(json)
+                val arr = obj.optJSONArray("tracks") ?: return@runCatching MseInfo(emptyList(), 0.0, false)
+                val tracks = buildList {
+                    for (i in 0 until arr.length()) {
+                        val t = arr.optJSONObject(i) ?: continue
+                        val rangesArr = t.optJSONArray("ranges") ?: continue
+                        val ranges = buildList {
+                            for (r in 0 until rangesArr.length()) {
+                                val pair = rangesArr.optJSONArray(r) ?: continue
+                                add(pair.optDouble(0) to pair.optDouble(1))
+                            }
+                        }
+                        add(MseTrack(i, t.optString("mime"), ranges))
+                    }
+                }
+                MseInfo(tracks, obj.optDouble("duration", -1.0).takeIf { d -> !d.isNaN() } ?: -1.0, obj.optBoolean("ended"))
+            }.getOrNull()
+        }
+
+        /** The page element's currentTime for a MediaSource id, or 0. */
+        private fun pageElementTime(id: Long): Double {
+            val script = """
+                (function () {
+                  var all = document.querySelectorAll('video,audio');
+                  for (var i = 0; i < all.length; i++) {
+                    if (all[i].getAttribute('data-nirvana-mse') === '$id') return String(all[i].currentTime || 0);
+                  }
+                  return '0';
+                })()
+            """.trimIndent()
+            return page?.evalJs(script)?.trim()?.toDoubleOrNull() ?: 0.0
+        }
+
+        // ------------------------------------------------------------------ player + UI
+
+        private fun start(source: MediaSource, address: String) {
+            val renderers = DefaultRenderersFactory(activity, DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setEnableDecoderFallback(true)
+            val p = ExoPlayer.Builder(activity, renderers).build()
+            player = p
+            p.setAudioAttributes(
+                AudioAttributes.Builder().setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).setUsage(C.USAGE_MEDIA).build(),
+                /* handleAudioFocus = */ true,
+            )
+            video.player = p
+            p.setMediaSource(source)
+            p.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    spinner.visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+                    if (state == Player.STATE_READY) {
+                        consecutiveErrors = 0
+                    }
+                    if (state == Player.STATE_ENDED) {
+                        if (isMse) {
+                            val switch = MseBridge.pendingSwitch.remove(mseId)
+                            if (switch != null && !switch.isNaN()) {
+                                // An adaptive quality change: continue at the new init segment.
+                                rebuildAt(switch)
+                                return
+                            }
+                        }
+                        reportTick(ended = true)
+                        lastPositions.remove(address)
+                    }
+                }
+
+                override fun onPlayerError(e: PlaybackException) {
+                    if (isMse) {
+                        consecutiveErrors += 1
+                        // Repeated failures usually mean the video and audio windows
+                        // don't align for MergingMediaSource: drop to video only.
+                        if (consecutiveErrors == 2 && !fellBackToVideoOnly &&
+                            parseMseInfo(mseId)?.tracks?.any { it.mime.startsWith("video/") } == true) {
+                            fellBackToVideoOnly = true
+                            rebuildAt((p.currentPosition / 1000.0).coerceAtLeast(0.0))
+                            return
+                        }
+                        // The stream ran out behind us (the page evicted it, or a seek
+                        // landed outside what's buffered): reopen from where we are.
+                        val at = (p.currentPosition / 1000.0).coerceAtLeast(0.0)
+                        val data = parseMseInfo(mseId)
+                        val canResume = data != null &&
+                            !data.ended &&
+                            consecutiveErrors <= 3 &&
+                            (clipDurationSec <= 0.0 || at < clipDurationSec - 1.0)
+                        if (canResume) {
+                            rebuildAt(at)
+                            return
+                        }
+                    }
+                    showError()
+                }
+
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                    if (audioOnly || rotatedForVideo) return
+                    if (videoSize.width > 0 && videoSize.height > 0 && videoSize.width > videoSize.height * 1.2f) {
+                        previousOrientation = activity.requestedOrientation
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        rotatedForVideo = true
+                    }
+                }
+            })
+            p.playWhenReady = true
+            p.prepare()
+            startTicker()
+
+            dialog.setContentView(dialogRoot)
+            dialog.window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.BLACK))
+                addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
+            dialog.setOnDismissListener {
+                stopTicker()
+                if (rotatedForVideo) {
+                    activity.requestedOrientation = previousOrientation
+                    rotatedForVideo = false
+                }
+                player?.release()
+                player = null
+            }
+            dialog.show()
+        }
+
+        private lateinit var dialogRoot: FrameLayout
+
+        private fun buildUi(address: String) {
+            val root = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }
+            dialogRoot = root
+            root.addView(video, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER
+            ))
+
+            root.addView(spinner, FrameLayout.LayoutParams(Ui.dp(activity, 40), Ui.dp(activity, 40), Gravity.CENTER))
+
+            // Double-tap anywhere: the left third rewinds 10 s, the right third skips
+            // 10 s; a plain tap still reaches PlayerView's own controls.
+            val taps = GestureDetector(activity, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    seekBy(if (e.x < root.width / 3f) -10_000L else 10_000L)
+                    return true
+                }
+            })
+            video.setOnTouchListener { _, event ->
+                taps.onTouchEvent(event)
+                false
             }
 
-            override fun onPlayerError(e: PlaybackException) {
-                spinner.visibility = View.GONE
-                video.visibility = View.INVISIBLE
-                error.visibility = View.VISIBLE
+            // Error state, shown when the platform player can't open the media.
+            val error = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                visibility = View.GONE
+                setPadding(Ui.dp(activity, 32), 0, Ui.dp(activity, 32), 0)
             }
-        })
-        player.playWhenReady = true
-        player.prepare()
+            error.addView(TextView(activity).apply {
+                Type.apply(this, TextRole.HEADLINE)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                text = "This video can't be played here"
+            })
+            error.addView(TextView(activity).apply {
+                Type.apply(this, TextRole.SUPPORTING)
+                setTextColor(0xB3FFFFFF.toInt())
+                gravity = Gravity.CENTER
+                text = "The format or the site's protection isn't supported by the built-in player."
+                setPadding(0, Ui.dp(activity, 6), 0, Ui.dp(activity, 18))
+            })
+            error.addView(TextView(activity).apply {
+                Type.apply(this, TextRole.LABEL)
+                setTextColor(Color.BLACK)
+                text = "Open in another app"
+                gravity = Gravity.CENTER
+                setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), Ui.dp(activity, 20), Ui.dp(activity, 12))
+                background = Ui.rounded(Color.WHITE, Ui.dp(activity, 22).toFloat())
+                setOnClickListener {
+                    openExternally(activity, address)
+                    dialog.dismiss()
+                }
+            })
+            root.addView(error, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+            ))
 
-        dialog.setContentView(root)
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.BLACK))
-            addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            // Top bar: close and the media's host.
+            val bar = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(Ui.dp(activity, 8), Ui.dp(activity, 8), Ui.dp(activity, 16), Ui.dp(activity, 8))
+            }
+            bar.addView(ImageView(activity).apply {
+                setImageDrawable(ContextCompat.getDrawable(activity, R.drawable.ic_close))
+                setColorFilter(Color.WHITE)
+                contentDescription = "Close player"
+                val pad = Ui.dp(activity, 10)
+                setPadding(pad, pad, pad, pad)
+                background = Ui.rounded(0x33FFFFFF, Ui.dp(activity, 22).toFloat())
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 44), Ui.dp(activity, 44))
+                setOnClickListener { dialog.dismiss() }
+            })
+            bar.addView(TextView(activity).apply {
+                Type.apply(this, TextRole.LABEL)
+                setTextColor(0xE6FFFFFF.toInt())
+                text = SiteIcons.hostOf(pageUrl ?: address) ?: ""
+                maxLines = 1
+                setPadding(Ui.dp(activity, 12), 0, 0, 0)
+            })
+            root.addView(bar, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
+            ))
         }
-        dialog.setOnDismissListener { player.release() }
-        dialog.show()
-    }
 
-    /** A media item with a MIME hint for adaptive streams whose address has no extension. */
-    private fun mediaItem(url: String): MediaItem {
-        val path = Uri.parse(url).path?.lowercase() ?: ""
-        val mime = when {
-            path.endsWith(".m3u8") || url.contains("m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
-            path.endsWith(".mpd") || url.contains("/dash", ignoreCase = true) && url.contains(".mpd") -> MimeTypes.APPLICATION_MPD
-            path.endsWith(".ism") || path.endsWith("/manifest") -> MimeTypes.APPLICATION_SS
-            else -> null
+        private fun showError() {
+            spinner.visibility = View.GONE
+            video.visibility = View.INVISIBLE
+            for (i in 0 until dialogRoot.childCount) {
+                val child = dialogRoot.getChildAt(i)
+                if (child is LinearLayout) {
+                    child.visibility = View.VISIBLE
+                    break
+                }
+            }
         }
-        return MediaItem.Builder().setUri(url).apply { if (mime != null) setMimeType(mime) }.build()
+
+        private fun seekBy(deltaMs: Long) {
+            val p = player ?: return
+            if (isMse) {
+                val target = ((p.currentPosition + deltaMs) / 1000.0).coerceIn(0.0,
+                    if (clipDurationSec > 0.0) clipDurationSec else Double.MAX_VALUE)
+                rebuildAt(target)
+            } else {
+                p.seekTo((p.currentPosition + deltaMs).coerceAtLeast(0))
+            }
+        }
+
+        // ------------------------------------------------------------------ page clock
+
+        /**
+         * Reports the player's clock to the page every 250 ms (`__nirvanaMediaTick`):
+         * the page's own player reads currentTime / timeupdate and keeps fetching
+         * segments as it would inside a real browser.
+         */
+        private val tickRunnable = object : Runnable {
+            override fun run() {
+                val p = player ?: return
+                val posSec = p.currentPosition / 1000.0
+                val playing = p.isPlaying
+                val ended = p.playbackState == Player.STATE_ENDED
+                if (isMse) {
+                    lastPositions[mediaUrl] = posSec
+                    page?.runScript("__nirvanaMediaTick($mseId, $posSec, ${if (playing) 1 else 0}, ${if (ended) 1 else 0})")
+                    // While the stream is live-growing, the store may have pinned a
+                    // duration at endOfStream; report it so the page sees the final time.
+                    if (!storeEnded && ended) {
+                        storeEnded = true
+                        parseMseInfo(mseId)?.duration?.takeIf { it > 0.0 }?.let { d ->
+                            page?.runScript("__nirvanaMediaTick($mseId, ${posSec.coerceAtMost(d)}, 0, 1)")
+                        }
+                    }
+                } else {
+                    val src = JSONObject.quote(mediaUrl)
+                    page?.runScript("__nirvanaMediaTick(-1, $posSec, ${if (playing) 1 else 0}, ${if (ended) 1 else 0}, $src)")
+                }
+                handler.postDelayed(this, 250)
+            }
+        }
+
+        private fun startTicker() {
+            handler.removeCallbacks(tickRunnable)
+            handler.postDelayed(tickRunnable, 250)
+        }
+
+        private fun stopTicker() {
+            handler.removeCallbacks(tickRunnable)
+        }
+
+        private fun reportTick(ended: Boolean) {
+            val p = player ?: return
+            val posSec = p.currentPosition / 1000.0
+            if (isMse) {
+                page?.runScript("__nirvanaMediaTick($mseId, $posSec, 0, ${if (ended) 1 else 0})")
+            } else {
+                val src = JSONObject.quote(mediaUrl)
+                page?.runScript("__nirvanaMediaTick(-1, $posSec, 0, ${if (ended) 1 else 0}, $src)")
+            }
+        }
+
+        fun dismiss() {
+            dialog.dismiss()
+        }
     }
 
     private fun openExternally(activity: Activity, mediaUrl: String) {
@@ -198,7 +653,7 @@ object VideoPlayerDialog {
         try {
             activity.startActivity(intent)
         } catch (_: ActivityNotFoundException) {
-            android.widget.Toast.makeText(activity, "No app on this phone can open this video", android.widget.Toast.LENGTH_SHORT).show()
+            toast(activity, "No app on this phone can open this video")
         }
     }
 }

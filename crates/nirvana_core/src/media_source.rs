@@ -574,6 +574,10 @@ struct Source {
     tracks: Vec<Track>,
     duration: f64,
     ended: bool,
+    /// The JS realm that created this source (`__nirvanaRealmId`); 0 when unknown.
+    /// When that realm is gone (a navigation destroyed it, the tab closed) its sources
+    /// are dropped by [`close_owner`] so a page's media can't stay in memory forever.
+    owner: u64,
 }
 
 #[derive(Debug)]
@@ -598,12 +602,18 @@ fn registry() -> MutexGuard<'static, Registry> {
     REG.get_or_init(|| Mutex::new(Registry { next_id: 1, ..Default::default() })).lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Creates a media source and returns its id.
+/// Creates a media source and returns its id. Owned by realm 0 (nobody cleans it up;
+/// only tests should use this).
 pub fn create() -> u64 {
+    create_with_owner(0)
+}
+
+/// Creates a media source owned by the realm `owner` (the JS realm id).
+pub fn create_with_owner(owner: u64) -> u64 {
     let mut r = registry();
     let id = r.next_id;
     r.next_id += 1;
-    r.sources.insert(id, Source { duration: f64::NAN, ..Default::default() });
+    r.sources.insert(id, Source { duration: f64::NAN, owner, ..Default::default() });
     id
 }
 
@@ -612,6 +622,27 @@ pub fn close(source: u64) {
     let mut r = registry();
     r.sources.remove(&source);
     r.readers.retain(|_, rd| rd.source != source);
+}
+
+/// Drops every media source created by realm `owner`, with its bytes and readers.
+/// Called when that realm is destroyed (a navigation) so a page that built a
+/// `MediaSource` and never closed it can't leave up to `MAX_TRACK_BYTES` per track
+/// alive in the process-wide registry.
+pub fn close_owner(owner: u64) {
+    if owner == 0 {
+        return;
+    }
+    let mut r = registry();
+    let dead: Vec<u64> = r
+        .sources
+        .iter()
+        .filter(|(_, s)| s.owner == owner)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in &dead {
+        r.sources.remove(id);
+    }
+    r.readers.retain(|_, rd| !dead.contains(&rd.source));
 }
 
 /// Adds a `SourceBuffer` of `mime`; returns its index.
@@ -683,6 +714,14 @@ pub fn end_of_stream(source: u64) {
             t.commit_init();
             if let Some(f) = t.frags.back_mut() {
                 f.complete = true;
+            }
+        }
+        // If the page never set a duration, pin it to the buffered end now: like a
+        // real browser, the stream's duration stops growing at endOfStream.
+        if !s.duration.is_finite() {
+            let end = s.tracks.iter().flat_map(|t| t.ranges()).map(|(_, e)| e).fold(f64::NEG_INFINITY, f64::max);
+            if end.is_finite() {
+                s.duration = end;
             }
         }
     }
