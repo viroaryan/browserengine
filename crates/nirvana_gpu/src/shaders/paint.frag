@@ -24,6 +24,8 @@ const uint IMAGE = 4u;
 const uint LINEAR = 5u;
 const uint RADIAL = 6u;
 const uint TILE = 7u;
+const uint BLUR_H = 8u;
+const uint BLUR_V = 9u;
 
 // Rust's f32::round (half away from zero); GLSL round() leaves .5 to the driver.
 float round_away(float x) {
@@ -164,6 +166,40 @@ void main() {
         vec4 c = floor(texelFetch(u_ramps, ivec2(idx, int(v_p1.w)), 0) * 255.0 + 0.5);
         rgb = c.rgb;
         a = c.a;
+    } else if (kind == BLUR_H) {
+        // Horizontal box blur pass over [ix0..ix1] x [iy0..iy1], rad = v_p1.x.
+        int ix0 = int(v_p0.x);
+        int ix1 = int(v_p0.z);
+        int rad = int(v_p1.x);
+        int px = int(floor(p.x));
+        int py = int(floor(p.y));
+        int lo = max(ix0, px - rad);
+        int hi = min(ix1, px + rad);
+        uvec3 sum = uvec3(0u);
+        uint count = 0u;
+        for (int sx = lo; sx <= hi; sx++) {
+            sum += uvec3(floor(texelFetch(u_image, ivec2(sx, py), 0).rgb * 255.0 + 0.5));
+            count++;
+        }
+        rgb = vec3(sum / max(count, 1u));
+        a = 255.0;
+    } else if (kind == BLUR_V) {
+        // Vertical box blur pass over [ix0..ix1] x [iy0..iy1], rad = v_p1.x.
+        int iy0 = int(v_p0.y);
+        int iy1 = int(v_p0.w);
+        int rad = int(v_p1.x);
+        int px = int(floor(p.x));
+        int py = int(floor(p.y));
+        int lo = max(iy0, py - rad);
+        int hi = min(iy1, py + rad);
+        uvec3 sum = uvec3(0u);
+        uint count = 0u;
+        for (int sy = lo; sy <= hi; sy++) {
+            sum += uvec3(floor(texelFetch(u_image, ivec2(px, sy), 0).rgb * 255.0 + 0.5));
+            count++;
+        }
+        rgb = vec3(sum / max(count, 1u));
+        a = 255.0;
     } else if (kind == TILE) {
         // Canvas::fill_tiled_gradient. p0 = (origin x, origin y, tile w, tile h).
         int tw = int(v_p0.z);

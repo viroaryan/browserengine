@@ -15,7 +15,7 @@ use nirvana_gfx::display_list::{DisplayCommand, DisplayList};
 use nirvana_gfx::image::DecodedImage;
 use nirvana_layout::dimensions::EdgeSizes;
 use std::collections::HashMap;
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -30,6 +30,8 @@ const IMAGE: u32 = 4;
 const LINEAR: u32 = 5;
 const RADIAL: u32 = 6;
 const TILE: u32 = 7;
+const BLUR_H: u32 = 8;
+const BLUR_V: u32 = 9;
 
 const INSTANCE_SIZE: usize = 96;
 const RAMP_ROWS: u32 = 256;
@@ -131,17 +133,67 @@ struct Batch {
     set: Option<Handle>,
 }
 
+#[derive(Clone, Copy)]
+struct BlurCmd {
+    x0: i32,
+    y0: i32,
+    rw: u32,
+    rh: u32,
+    inst_h: u32,
+    inst_v_mid: u32,
+    inst_v_final: u32,
+}
+
+#[derive(Clone, Copy)]
+enum FrameStep {
+    Batch(Batch),
+    Blur(BlurCmd),
+}
+
+struct PassSet {
+    clear_pass: Handle,
+    clear_pipeline: Handle,
+    load_pass: Handle,
+    load_pipeline: Handle,
+    load_blur_pipeline: Handle,
+    blur_pass: Handle,
+    blur_pipeline: Handle,
+}
+
+struct BlurScratch {
+    src: Image,
+    src_fb: Handle,
+    src_set: Handle,
+    tmp: Image,
+    tmp_fb: Handle,
+    tmp_set: Handle,
+}
+
 struct Target {
     image: Image,
+    format: u32,
     wide: bool,
     framebuffer: Handle,
     readback: Buffer,
+    blur: Option<BlurScratch>,
 }
 
-/// The GPU painter. Create once; `render` per frame.
+struct SurfaceTarget {
+    surface: Handle,
+    swapchain: Handle,
+    images: Vec<Handle>,
+    width: u32,
+    height: u32,
+    #[allow(dead_code)]
+    format: u32,
+    img_avail: Handle,
+    render_done: Handle,
+}
+
+/// The GPU painter. Create once; `render` or `render_to_surface` per frame.
 pub struct Renderer {
-    /// (render pass, pipeline) for RGBA8 (opaque frames) and RGBA16F (translucent frames).
-    passes: [(Handle, Handle); 2],
+    /// Pass/pipeline sets for RGBA8 (opaque frames) and RGBA16F (translucent frames).
+    passes: [PassSet; 2],
     set_layout0: Handle,
     set_layout1: Handle,
     pipeline_layout: Handle,
@@ -153,6 +205,7 @@ pub struct Renderer {
     cmd: vk::CommandBuffer,
     fence: Handle,
     target: Option<Target>,
+    surface: Option<SurfaceTarget>,
     instances: Buffer,
     clips: Buffer,
     staging: Buffer,
@@ -289,6 +342,7 @@ impl Renderer {
                 cmd,
                 fence,
                 target: None,
+                surface: None,
                 instances: Buffer::default(),
                 clips: Buffer::default(),
                 staging: Buffer::default(),
@@ -318,10 +372,21 @@ impl Renderer {
         self.gpu.device_type == 4
     }
 
-    /// Whether every command of `list` can be drawn on the GPU (backdrop blur still
-    /// needs the CPU painter).
-    pub fn supports(list: &DisplayList) -> bool {
-        !list.commands.iter().any(|c| matches!(c, DisplayCommand::BackdropBlur { .. }))
+    /// Whether direct Vulkan swapchain presentation extensions (`VK_KHR_surface` +
+    /// `VK_KHR_swapchain`) are available on this adapter.
+    pub fn supports_surface(&self) -> bool {
+        self.gpu.wsi.is_some()
+    }
+
+    /// Whether an Android `ANativeWindow` surface can be attached directly for
+    /// zero-readback swapchain presentation.
+    pub fn supports_android_surface(&self) -> bool {
+        self.gpu.wsi.as_ref().is_some_and(|w| w.create_android_surface.is_some())
+    }
+
+    /// Whether every command of `list` can be drawn on the GPU (including backdrop blur).
+    pub fn supports(_list: &DisplayList) -> bool {
+        true
     }
 
     fn image_set(&self, view: Handle) -> Result<Handle, String> {
@@ -393,35 +458,98 @@ impl Renderer {
         }
     }
 
-    fn ensure_target(&mut self, width: u32, height: u32, wide: bool) -> Result<(), String> {
-        if let Some(t) = &self.target
-            && t.image.width == width && t.image.height == height && t.wide == wide {
-                return Ok(());
-            }
+    fn destroy_target(&mut self) {
         if let Some(mut t) = self.target.take() {
+            let d = &self.gpu.d;
+            let dev = self.gpu.device;
+            if let Some(mut b) = t.blur.take() {
+                // SAFETY: previous frames completed (we wait on every submission).
+                unsafe {
+                    (d.free_descriptor_sets)(dev, self.pool1, 1, &b.src_set);
+                    (d.free_descriptor_sets)(dev, self.pool1, 1, &b.tmp_set);
+                    (d.destroy_framebuffer)(dev, b.src_fb, null());
+                    (d.destroy_framebuffer)(dev, b.tmp_fb, null());
+                }
+                self.gpu.destroy_image(&mut b.src);
+                self.gpu.destroy_image(&mut b.tmp);
+            }
             // SAFETY: previous frames completed (we wait on every submission).
-            unsafe { (self.gpu.d.destroy_framebuffer)(self.gpu.device, t.framebuffer, null()) };
+            unsafe { (d.destroy_framebuffer)(dev, t.framebuffer, null()) };
             self.gpu.destroy_image(&mut t.image);
             self.gpu.destroy_buffer(&mut t.readback);
         }
-        let format = if wide { vk::FORMAT_R16G16B16A16_SFLOAT } else { vk::FORMAT_R8G8B8A8_UNORM };
-        let image = self.gpu.image(width, height, format, vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_TRANSFER_SRC)?;
-        let fci = vk::FramebufferCreateInfo {
-            s_type: vk::st::FRAMEBUFFER_CREATE_INFO,
-            render_pass: self.passes[wide as usize].0,
-            attachment_count: 1,
-            p_attachments: &image.view,
-            width,
-            height,
-            layers: 1,
-            ..Default::default()
-        };
-        let mut framebuffer = 0;
-        // SAFETY: view matches the render pass attachment.
-        vk::check(unsafe { (self.gpu.d.create_framebuffer)(self.gpu.device, &fci, null(), &mut framebuffer) }, "vkCreateFramebuffer")?;
-        let bpp = if wide { 8 } else { 4 };
-        let readback = self.gpu.buffer(width as u64 * height as u64 * bpp, vk::BUFFER_USAGE_TRANSFER_DST, true)?;
-        self.target = Some(Target { image, wide, framebuffer, readback });
+    }
+
+    fn ensure_target(&mut self, width: u32, height: u32, wide: bool, need_readback: bool, need_blur: bool) -> Result<(), String> {
+        let same_size = self
+            .target
+            .as_ref()
+            .is_some_and(|t| t.image.width == width && t.image.height == height && t.wide == wide);
+        if !same_size {
+            self.destroy_target();
+            let format = if wide { vk::FORMAT_R16G16B16A16_SFLOAT } else { vk::FORMAT_R8G8B8A8_UNORM };
+            let image = self.gpu.image(width, height, format, vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_TRANSFER_SRC)?;
+            let fci = vk::FramebufferCreateInfo {
+                s_type: vk::st::FRAMEBUFFER_CREATE_INFO,
+                render_pass: self.passes[wide as usize].clear_pass,
+                attachment_count: 1,
+                p_attachments: &image.view,
+                width,
+                height,
+                layers: 1,
+                ..Default::default()
+            };
+            let mut framebuffer = 0;
+            // SAFETY: view matches the render pass attachment.
+            vk::check(unsafe { (self.gpu.d.create_framebuffer)(self.gpu.device, &fci, null(), &mut framebuffer) }, "vkCreateFramebuffer")?;
+            let readback = if need_readback {
+                let bpp = if wide { 8 } else { 4 };
+                self.gpu.buffer(width as u64 * height as u64 * bpp, vk::BUFFER_USAGE_TRANSFER_DST, true)?
+            } else {
+                Buffer::default()
+            };
+            self.target = Some(Target { image, format, wide, framebuffer, readback, blur: None });
+        } else if need_readback && self.target.as_ref().is_some_and(|t| t.readback.handle == 0) {
+            let bpp = if wide { 8 } else { 4 };
+            let rb = self.gpu.buffer(width as u64 * height as u64 * bpp, vk::BUFFER_USAGE_TRANSFER_DST, true)?;
+            if let Some(t) = &mut self.target {
+                t.readback = rb;
+            }
+        }
+        if need_blur && self.target.as_ref().is_some_and(|t| t.blur.is_none()) {
+            let format = self.target.as_ref().expect("target").format;
+            let blur_pass = self.passes[wide as usize].blur_pass;
+            let src = self.gpu.image(width, height, format, vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_TRANSFER_DST | vk::IMAGE_USAGE_SAMPLED)?;
+            let tmp = match self.gpu.image(width, height, format, vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_SAMPLED) {
+                Ok(img) => img,
+                Err(e) => {
+                    let mut s = src;
+                    self.gpu.destroy_image(&mut s);
+                    return Err(e);
+                }
+            };
+            let src_set = self.image_set(src.view)?;
+            let tmp_set = self.image_set(tmp.view)?;
+            let mut src_fb = 0;
+            let mut tmp_fb = 0;
+            let mk_fb = |view: Handle, fb: &mut Handle| -> Result<(), String> {
+                let ci = vk::FramebufferCreateInfo {
+                    s_type: vk::st::FRAMEBUFFER_CREATE_INFO,
+                    render_pass: blur_pass,
+                    attachment_count: 1,
+                    p_attachments: &view,
+                    width,
+                    height,
+                    layers: 1,
+                    ..Default::default()
+                };
+                // SAFETY: view matches blur_pass attachment.
+                vk::check(unsafe { (self.gpu.d.create_framebuffer)(self.gpu.device, &ci, null(), fb) }, "vkCreateFramebuffer")
+            };
+            mk_fb(src.view, &mut src_fb)?;
+            mk_fb(tmp.view, &mut tmp_fb)?;
+            self.target.as_mut().expect("target").blur = Some(BlurScratch { src, src_fb, src_set, tmp, tmp_fb, tmp_set });
+        }
         Ok(())
     }
 
@@ -435,30 +563,240 @@ impl Renderer {
         Ok(())
     }
 
-    /// Paints `list` (scrolled by `base_x/base_y` CSS px, scaled by `scale`) into a
-    /// `width x height` RGBA8 image over `background`, writing straight-alpha pixels to
-    /// `out` exactly like `Canvas::render_display_list_with_scale` after
-    /// `Canvas::clear_with_color(background)`.
+    fn destroy_surface_target(&mut self, destroy_surface: bool) {
+        let Some(mut st) = self.surface.take() else { return };
+        self.gpu.wait_idle();
+        if let Some(wsi) = &self.gpu.wsi {
+            // SAFETY: device is idle; swapchain and semaphores belong to this device.
+            unsafe {
+                if st.swapchain != 0 {
+                    (wsi.dev.destroy_swapchain_khr)(self.gpu.device, st.swapchain, null());
+                    st.swapchain = 0;
+                }
+                if st.img_avail != 0 {
+                    (self.gpu.d.destroy_semaphore)(self.gpu.device, st.img_avail, null());
+                    st.img_avail = 0;
+                }
+                if st.render_done != 0 {
+                    (self.gpu.d.destroy_semaphore)(self.gpu.device, st.render_done, null());
+                    st.render_done = 0;
+                }
+                if destroy_surface && st.surface != 0 {
+                    (wsi.inst.destroy_surface_khr)(self.gpu.instance, st.surface, null());
+                    st.surface = 0;
+                }
+            }
+        }
+        if !destroy_surface && st.surface != 0 {
+            self.surface = Some(st);
+        }
+    }
+
+    /// Detaches any active swapchain and `VkSurfaceKHR` (must be called before the host
+    /// window / Android `ANativeWindow` is destroyed).
+    pub fn clear_surface(&mut self) {
+        self.destroy_surface_target(true);
+    }
+
+    fn build_swapchain_for_surface(&mut self, surface: Handle, width: u32, height: u32, old_swapchain: Handle) -> Result<SurfaceTarget, String> {
+        let wsi = self.gpu.wsi.as_ref().ok_or_else(|| "Vulkan surface extensions not available".to_string())?;
+        let mut supported: vk::Bool32 = 0;
+        // SAFETY: valid physical device, queue family, and surface handle.
+        vk::check(
+            unsafe { (wsi.inst.get_physical_device_surface_support_khr)(self.gpu.physical_device, self.gpu.queue_family, surface, &mut supported) },
+            "vkGetPhysicalDeviceSurfaceSupportKHR",
+        )?;
+        if supported == 0 {
+            return Err("graphics queue does not support surface presentation".into());
+        }
+        let mut caps = vk::SurfaceCapabilitiesKHR::default();
+        // SAFETY: valid physical device and surface.
+        vk::check(
+            unsafe { (wsi.inst.get_physical_device_surface_capabilities_khr)(self.gpu.physical_device, surface, &mut caps) },
+            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+        )?;
+        let mut nfmt = 0u32;
+        // SAFETY: two-call Vulkan surface format query.
+        vk::check(
+            unsafe { (wsi.inst.get_physical_device_surface_formats_khr)(self.gpu.physical_device, surface, &mut nfmt, null_mut()) },
+            "vkGetPhysicalDeviceSurfaceFormatsKHR",
+        )?;
+        let mut fmts = vec![vk::SurfaceFormatKHR::default(); nfmt as usize];
+        if nfmt > 0 {
+            // SAFETY: `fmts` has capacity for `nfmt` entries.
+            vk::check(
+                unsafe { (wsi.inst.get_physical_device_surface_formats_khr)(self.gpu.physical_device, surface, &mut nfmt, fmts.as_mut_ptr()) },
+                "vkGetPhysicalDeviceSurfaceFormatsKHR",
+            )?;
+        }
+        let chosen = fmts
+            .iter()
+            .copied()
+            .find(|f| f.format == vk::FORMAT_R8G8B8A8_UNORM || f.format == vk::FORMAT_B8G8R8A8_UNORM)
+            .or_else(|| fmts.first().copied())
+            .unwrap_or(vk::SurfaceFormatKHR {
+                format: vk::FORMAT_R8G8B8A8_UNORM,
+                color_space: vk::COLOR_SPACE_SRGB_NONLINEAR_KHR,
+            });
+        let extent = if caps.current_extent.width != u32::MAX && caps.current_extent.width > 0 && caps.current_extent.height > 0 {
+            caps.current_extent
+        } else {
+            vk::Extent2D {
+                width: width.clamp(caps.min_image_extent.width.max(1), caps.max_image_extent.width.max(1)),
+                height: height.clamp(caps.min_image_extent.height.max(1), caps.max_image_extent.height.max(1)),
+            }
+        };
+        let mut min_images = caps.min_image_count.max(2);
+        if caps.max_image_count > 0 {
+            min_images = min_images.min(caps.max_image_count);
+        }
+        let alpha = if caps.supported_composite_alpha & vk::COMPOSITE_ALPHA_OPAQUE_BIT_KHR != 0 {
+            vk::COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+        } else if caps.supported_composite_alpha & vk::COMPOSITE_ALPHA_INHERIT_BIT_KHR != 0 {
+            vk::COMPOSITE_ALPHA_INHERIT_BIT_KHR
+        } else {
+            let lsb = caps.supported_composite_alpha.trailing_zeros();
+            if lsb < 32 { 1u32 << lsb } else { vk::COMPOSITE_ALPHA_OPAQUE_BIT_KHR }
+        };
+        if caps.supported_usage_flags & vk::IMAGE_USAGE_TRANSFER_DST == 0 {
+            return Err("swapchain surface does not support TRANSFER_DST".into());
+        }
+        let sci = vk::SwapchainCreateInfoKHR {
+            s_type: vk::st::SWAPCHAIN_CREATE_INFO_KHR,
+            surface,
+            min_image_count: min_images,
+            image_format: chosen.format,
+            image_color_space: chosen.color_space,
+            image_extent: extent,
+            image_array_layers: 1,
+            image_usage: vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_TRANSFER_DST,
+            image_sharing_mode: vk::SHARING_MODE_EXCLUSIVE,
+            pre_transform: if caps.supported_transforms & vk::SURFACE_TRANSFORM_IDENTITY_BIT_KHR != 0 {
+                vk::SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            } else {
+                caps.current_transform
+            },
+            composite_alpha: alpha,
+            present_mode: vk::PRESENT_MODE_FIFO_KHR,
+            clipped: 1,
+            old_swapchain,
+            ..Default::default()
+        };
+        let mut swapchain = 0;
+        // SAFETY: valid swapchain create info; `old_swapchain` may be 0 or previous handle.
+        vk::check(unsafe { (wsi.dev.create_swapchain_khr)(self.gpu.device, &sci, null(), &mut swapchain) }, "vkCreateSwapchainKHR")?;
+        if old_swapchain != 0 {
+            // SAFETY: retired swapchain replaced atomically above.
+            unsafe { (wsi.dev.destroy_swapchain_khr)(self.gpu.device, old_swapchain, null()) };
+        }
+        let mut count = 0u32;
+        // SAFETY: two-call query for swapchain images.
+        vk::check(unsafe { (wsi.dev.get_swapchain_images_khr)(self.gpu.device, swapchain, &mut count, null_mut()) }, "vkGetSwapchainImagesKHR")?;
+        let mut images = vec![0u64; count as usize];
+        if count > 0 {
+            // SAFETY: `images` has capacity for `count` handles.
+            vk::check(unsafe { (wsi.dev.get_swapchain_images_khr)(self.gpu.device, swapchain, &mut count, images.as_mut_ptr()) }, "vkGetSwapchainImagesKHR")?;
+        }
+        let sem_ci = vk::SemaphoreCreateInfo { s_type: vk::st::SEMAPHORE_CREATE_INFO, ..Default::default() };
+        let mut img_avail = 0;
+        let mut render_done = 0;
+        // SAFETY: valid device and create info.
+        unsafe {
+            vk::check((self.gpu.d.create_semaphore)(self.gpu.device, &sem_ci, null(), &mut img_avail), "vkCreateSemaphore")?;
+            vk::check((self.gpu.d.create_semaphore)(self.gpu.device, &sem_ci, null(), &mut render_done), "vkCreateSemaphore")?;
+        }
+        Ok(SurfaceTarget {
+            surface,
+            swapchain,
+            images,
+            width: extent.width,
+            height: extent.height,
+            format: chosen.format,
+            img_avail,
+            render_done,
+        })
+    }
+
+    /// Attaches an Android `ANativeWindow` pointer for direct zero-readback GPU presentation.
+    ///
+    /// # Safety
+    /// `window` must be a valid non-null `ANativeWindow*` that stays alive until
+    /// `clear_surface` or another `set_android_surface` call returns.
+    pub unsafe fn set_android_surface(&mut self, window: *mut std::ffi::c_void, width: u32, height: u32) -> Result<(), String> {
+        if window.is_null() {
+            return Err("null ANativeWindow".into());
+        }
+        let create_fn = self
+            .gpu
+            .wsi
+            .as_ref()
+            .and_then(|w| w.create_android_surface)
+            .ok_or_else(|| "VK_KHR_android_surface not available".to_string())?;
+        self.clear_surface();
+        let ci = vk::AndroidSurfaceCreateInfoKHR {
+            s_type: vk::st::ANDROID_SURFACE_CREATE_INFO_KHR,
+            window,
+            ..Default::default()
+        };
+        let mut surface = 0;
+        // SAFETY: caller guarantees `window` is a valid ANativeWindow*.
+        vk::check(unsafe { create_fn(self.gpu.instance, &ci, null(), &mut surface) }, "vkCreateAndroidSurfaceKHR")?;
+        match self.build_swapchain_for_surface(surface, width.max(1), height.max(1), 0) {
+            Ok(st) => {
+                self.surface = Some(st);
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(wsi) = &self.gpu.wsi {
+                    // SAFETY: surface creation succeeded and no swapchain holds it.
+                    unsafe { (wsi.inst.destroy_surface_khr)(self.gpu.instance, surface, null()) };
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Recreates the swapchain on the attached surface for `(width, height)`.
+    pub fn resize_surface(&mut self, width: u32, height: u32) -> Result<(), String> {
+        let Some(mut old) = self.surface.take() else {
+            return Err("no attached surface".into());
+        };
+        self.gpu.wait_idle();
+        // SAFETY: device idle; semaphores belong to this device.
+        unsafe {
+            if old.img_avail != 0 {
+                (self.gpu.d.destroy_semaphore)(self.gpu.device, old.img_avail, null());
+            }
+            if old.render_done != 0 {
+                (self.gpu.d.destroy_semaphore)(self.gpu.device, old.render_done, null());
+            }
+        }
+        let surface = old.surface;
+        let old_sc = old.swapchain;
+        old.surface = 0;
+        old.swapchain = 0;
+        match self.build_swapchain_for_surface(surface, width.max(1), height.max(1), old_sc) {
+            Ok(st) => {
+                self.surface = Some(st);
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(wsi) = &self.gpu.wsi {
+                    // SAFETY: clean up surface on failure.
+                    unsafe { (wsi.inst.destroy_surface_khr)(self.gpu.instance, surface, null()) };
+                }
+                Err(e)
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub fn render(&mut self, list: &DisplayList, width: u32, height: u32, base_x: f32, base_y: f32, scale: f32, background: Rgba, out: &mut [u8]) -> Result<FrameStats, String> {
-        if width == 0 || height == 0 {
-            return Ok(FrameStats::default());
-        }
-        assert_eq!(out.len(), width as usize * height as usize * 4, "output buffer size");
-        if width > self.gpu.max_image_dimension || height > self.gpu.max_image_dimension {
-            return Err(format!("{width}x{height} exceeds the GPU image limit"));
-        }
-        if !Self::supports(list) {
-            return Err("display list needs backdrop blur".into());
-        }
+    fn prepare_frame(&mut self, list: &DisplayList, width: u32, height: u32, base_x: f32, base_y: f32, scale: f32, wide: bool, need_readback: bool) -> Result<(Frame, f32), String> {
         self.frame += 1;
         for t in std::mem::take(&mut self.temp) {
             self.free_texture(t);
         }
         self.evict_images();
-        // Opaque backgrounds keep every pixel opaque, so 8 bits are exact; translucent
-        // frames use a half-float target so un-premultiplying low alpha stays accurate.
-        self.ensure_target(width, height, background.a != 255)?;
 
         let t0 = Instant::now();
         let mut frame = match self.build(list, width, height, base_x, base_y, scale) {
@@ -469,6 +807,7 @@ impl Renderer {
             r => r.map_err(|e| e.to_string())?,
         };
         let build_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        self.ensure_target(width, height, wide, need_readback, frame.has_blur)?;
 
         let mut bytes = Vec::with_capacity(frame.instances.len() * INSTANCE_SIZE);
         for inst in &frame.instances {
@@ -476,7 +815,9 @@ impl Renderer {
         }
         let gpu = &self.gpu;
         Self::ensure_buffer(gpu, &mut self.instances, bytes.len().max(INSTANCE_SIZE), vk::BUFFER_USAGE_VERTEX_BUFFER)?;
-        self.instances.write(0, &bytes);
+        if !bytes.is_empty() {
+            self.instances.write(0, &bytes);
+        }
         if frame.rclips.is_empty() {
             frame.rclips.push([0.0; 4]);
             frame.rclips.push([0.0; 4]);
@@ -497,6 +838,25 @@ impl Renderer {
             self.write_set0();
             self.set0_buffer = self.clips.handle;
         }
+        Ok((frame, build_ms))
+    }
+
+    /// Paints `list` (scrolled by `base_x/base_y` CSS px, scaled by `scale`) into a
+    /// `width x height` RGBA8 image over `background`, writing straight-alpha pixels to
+    /// `out` exactly like `Canvas::render_display_list_with_scale` after
+    /// `Canvas::clear_with_color(background)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(&mut self, list: &DisplayList, width: u32, height: u32, base_x: f32, base_y: f32, scale: f32, background: Rgba, out: &mut [u8]) -> Result<FrameStats, String> {
+        if width == 0 || height == 0 {
+            return Ok(FrameStats::default());
+        }
+        assert_eq!(out.len(), width as usize * height as usize * 4, "output buffer size");
+        if width > self.gpu.max_image_dimension || height > self.gpu.max_image_dimension {
+            return Err(format!("{width}x{height} exceeds the GPU image limit"));
+        }
+        // Opaque backgrounds keep every pixel opaque, so 8 bits are exact; translucent
+        // frames use a half-float target so un-premultiplying low alpha stays accurate.
+        let (frame, build_ms) = self.prepare_frame(list, width, height, base_x, base_y, scale, background.a != 255, true)?;
 
         let t1 = Instant::now();
         // SAFETY: recording and submitting our own command buffer; all referenced
@@ -516,11 +876,87 @@ impl Renderer {
         }
         Ok(FrameStats {
             instances: frame.instances.len(),
-            draw_calls: frame.batches.len(),
+            draw_calls: frame.draw_calls,
             uploaded_bytes: frame.staging.len(),
             build_ms,
             gpu_ms,
             readback_ms: t2.elapsed().as_secs_f32() * 1000.0,
+        })
+    }
+
+    /// Paints `list` onto the GPU and presents directly to the attached Vulkan swapchain
+    /// without reading pixels back into CPU memory (`readback_ms == 0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to_surface(&mut self, list: &DisplayList, width: u32, height: u32, surface_w: u32, surface_h: u32, base_x: f32, base_y: f32, scale: f32, background: Rgba) -> Result<FrameStats, String> {
+        if width == 0 || height == 0 {
+            return Ok(FrameStats::default());
+        }
+        if width > self.gpu.max_image_dimension || height > self.gpu.max_image_dimension {
+            return Err(format!("{width}x{height} exceeds the GPU image limit"));
+        }
+        if self.surface.is_none() {
+            return Err("no attached Vulkan surface".into());
+        }
+        let (frame, build_ms) = self.prepare_frame(list, width, height, base_x, base_y, scale, false, false)?;
+        let t1 = Instant::now();
+        let mut recreated = false;
+        loop {
+            let (swapchain, sc_w, sc_h, img_avail, render_done, images_len) = {
+                let st = self.surface.as_ref().expect("surface");
+                (st.swapchain, st.width, st.height, st.img_avail, st.render_done, st.images.len())
+            };
+            if !recreated && (sc_w != surface_w.max(1) || sc_h != surface_h.max(1)) {
+                self.resize_surface(surface_w, surface_h)?;
+                recreated = true;
+                continue;
+            }
+            let wsi = self.gpu.wsi.as_ref().ok_or_else(|| "missing WSI".to_string())?;
+            let mut img_idx = 0u32;
+            // SAFETY: valid swapchain and unsignalled `img_avail` semaphore.
+            let ar = unsafe { (wsi.dev.acquire_next_image_khr)(self.gpu.device, swapchain, 5_000_000_000, img_avail, 0, &mut img_idx) };
+            if ar == vk::ERROR_OUT_OF_DATE_KHR && !recreated {
+                self.resize_surface(surface_w, surface_h)?;
+                recreated = true;
+                continue;
+            }
+            if ar != vk::SUCCESS && ar != vk::SUBOPTIMAL_KHR {
+                vk::check(ar, "vkAcquireNextImageKHR")?;
+            }
+            if (img_idx as usize) >= images_len {
+                return Err("swapchain image index out of bounds".into());
+            }
+            let sc_image = self.surface.as_ref().expect("surface").images[img_idx as usize];
+            // SAFETY: command buffer records target passes + blit to `sc_image`, synced via semaphores + fence.
+            unsafe { self.record_render_and_blit(&frame, width, height, sc_w, sc_h, sc_image, background, img_avail, render_done)? };
+            let wsi = self.gpu.wsi.as_ref().expect("wsi");
+            let pi = vk::PresentInfoKHR {
+                s_type: vk::st::PRESENT_INFO_KHR,
+                wait_semaphore_count: 1,
+                p_wait_semaphores: &render_done,
+                swapchain_count: 1,
+                p_swapchains: &swapchain,
+                p_image_indices: &img_idx,
+                ..Default::default()
+            };
+            // SAFETY: `render_done` was signalled by the queue submission above.
+            let pr = unsafe { (wsi.dev.queue_present_khr)(self.gpu.queue, &pi) };
+            if (pr == vk::ERROR_OUT_OF_DATE_KHR || pr == vk::SUBOPTIMAL_KHR) && !recreated {
+                self.resize_surface(surface_w, surface_h)?;
+                recreated = true;
+                continue;
+            }
+            if pr != vk::SUCCESS && pr != vk::SUBOPTIMAL_KHR {
+                vk::check(pr, "vkQueuePresentKHR")?;
+            }
+            break;
+        }
+        Ok(FrameStats {
+            instances: frame.instances.len(),
+            draw_calls: frame.draw_calls,
+            uploaded_bytes: frame.staging.len(),
+            build_ms,
+            gpu_ms: t1.elapsed().as_secs_f32() * 1000.0,
+            readback_ms: 0.0,
         })
     }
 
@@ -537,58 +973,202 @@ impl Renderer {
         unsafe { (self.gpu.d.update_descriptor_sets)(self.gpu.device, writes.len() as u32, writes.as_ptr(), 0, null()) };
     }
 
-    unsafe fn record_and_submit(&self, frame: &Frame, width: u32, height: u32, background: Rgba) -> Result<(), String> {
+    unsafe fn record_frame_steps(&self, frame: &Frame, width: u32, height: u32, background: Rgba) {
         let d = &self.gpu.d;
         let cmd = self.cmd;
         let target = self.target.as_ref().expect("target");
-        let (render_pass, pipeline) = self.passes[target.wide as usize];
-        // SAFETY: see `render`.
+        let ps = &self.passes[target.wide as usize];
+        let push = [2.0f32 / width as f32, 2.0 / height as f32];
+        let full_viewport = vk::Viewport { x: 0.0, y: 0.0, width: width as f32, height: height as f32, min_depth: 0.0, max_depth: 1.0 };
+        let full_scissor = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width, height } };
+        let a = background.a as f32 / 255.0;
+        let clear = vk::ClearValue { color: [background.r as f32 / 255.0 * a, background.g as f32 / 255.0 * a, background.b as f32 / 255.0 * a, a] };
+
+        let bind_common = |pipe: Handle, scissor: vk::Rect2D| {
+            // SAFETY: inside an active render pass in recording state.
+            unsafe {
+                (d.cmd_set_viewport)(cmd, 0, 1, &full_viewport);
+                (d.cmd_set_scissor)(cmd, 0, 1, &scissor);
+                (d.cmd_bind_pipeline)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                let offset = 0u64;
+                (d.cmd_bind_vertex_buffers)(cmd, 0, 1, &self.instances.handle, &offset);
+                (d.cmd_push_constants)(cmd, self.pipeline_layout, vk::SHADER_STAGE_VERTEX, 0, 8, push.as_ptr().cast());
+                (d.cmd_bind_descriptor_sets)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 0, 1, &self.set0, 0, null());
+            }
+        };
+
+        // SAFETY: recording into our primary command buffer in the recording state.
         unsafe {
-            self.begin()?;
             for up in &frame.uploads {
                 barrier(d, cmd, up.image, up.from_layout, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk::ACCESS_SHADER_READ, vk::ACCESS_TRANSFER_WRITE, vk::STAGE_FRAGMENT_SHADER | vk::STAGE_TOP_OF_PIPE, vk::STAGE_TRANSFER);
                 (d.cmd_copy_buffer_to_image)(cmd, self.staging.handle, up.image, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, up.regions.len() as u32, up.regions.as_ptr());
                 barrier(d, cmd, up.image, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vk::ACCESS_TRANSFER_WRITE, vk::ACCESS_SHADER_READ, vk::STAGE_TRANSFER, vk::STAGE_FRAGMENT_SHADER);
             }
-            let a = background.a as f32 / 255.0;
-            let clear = vk::ClearValue { color: [background.r as f32 / 255.0 * a, background.g as f32 / 255.0 * a, background.b as f32 / 255.0 * a, a] };
-            let rpbi = vk::RenderPassBeginInfo {
+
+            let rpbi_clear = vk::RenderPassBeginInfo {
                 s_type: vk::st::RENDER_PASS_BEGIN_INFO,
-                render_pass,
+                render_pass: ps.clear_pass,
                 framebuffer: target.framebuffer,
-                render_area: vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width, height } },
+                render_area: full_scissor,
                 clear_value_count: 1,
                 p_clear_values: &clear,
                 ..Default::default()
             };
-            (d.cmd_begin_render_pass)(cmd, &rpbi, vk::SUBPASS_CONTENTS_INLINE);
-            if !frame.instances.is_empty() {
-                let viewport = vk::Viewport { x: 0.0, y: 0.0, width: width as f32, height: height as f32, min_depth: 0.0, max_depth: 1.0 };
-                let scissor = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width, height } };
-                (d.cmd_set_viewport)(cmd, 0, 1, &viewport);
-                (d.cmd_set_scissor)(cmd, 0, 1, &scissor);
-                (d.cmd_bind_pipeline)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                let offset = 0u64;
-                (d.cmd_bind_vertex_buffers)(cmd, 0, 1, &self.instances.handle, &offset);
-                let push = [2.0f32 / width as f32, 2.0 / height as f32];
-                (d.cmd_push_constants)(cmd, self.pipeline_layout, vk::SHADER_STAGE_VERTEX, 0, 8, push.as_ptr().cast());
-                (d.cmd_bind_descriptor_sets)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 0, 1, &self.set0, 0, null());
-                let mut bound = 0;
-                for b in &frame.batches {
-                    let set = b.set.unwrap_or(self.dummy.set);
-                    if set != bound {
-                        (d.cmd_bind_descriptor_sets)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 1, 1, &set, 0, null());
-                        bound = set;
+            (d.cmd_begin_render_pass)(cmd, &rpbi_clear, vk::SUBPASS_CONTENTS_INLINE);
+            let mut pass_open = true;
+            let mut pipe_bound = false;
+            let mut bound_set1 = 0u64;
+
+            for step in &frame.steps {
+                match *step {
+                    FrameStep::Batch(b) => {
+                        if !pass_open {
+                            let rpbi_load = vk::RenderPassBeginInfo {
+                                s_type: vk::st::RENDER_PASS_BEGIN_INFO,
+                                render_pass: ps.load_pass,
+                                framebuffer: target.framebuffer,
+                                render_area: full_scissor,
+                                ..Default::default()
+                            };
+                            (d.cmd_begin_render_pass)(cmd, &rpbi_load, vk::SUBPASS_CONTENTS_INLINE);
+                            pass_open = true;
+                            pipe_bound = false;
+                            bound_set1 = 0;
+                        }
+                        if !pipe_bound {
+                            bind_common(if frame.has_blur { ps.load_pipeline } else { ps.clear_pipeline }, full_scissor);
+                            pipe_bound = true;
+                        }
+                        let set = b.set.unwrap_or(self.dummy.set);
+                        if set != bound_set1 {
+                            (d.cmd_bind_descriptor_sets)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 1, 1, &set, 0, null());
+                            bound_set1 = set;
+                        }
+                        (d.cmd_draw)(cmd, 4, b.count, 0, b.first);
                     }
-                    (d.cmd_draw)(cmd, 4, b.count, 0, b.first);
+                    FrameStep::Blur(blur) => {
+                        if pass_open {
+                            (d.cmd_end_render_pass)(cmd);
+                            pass_open = false;
+                        }
+                        let bs = target.blur.as_ref().expect("blur scratch");
+                        let region_rect = vk::Rect2D {
+                            offset: vk::Offset2D { x: blur.x0, y: blur.y0 },
+                            extent: vk::Extent2D { width: blur.rw, height: blur.rh },
+                        };
+                        barrier(d, cmd, bs.src.handle, vk::IMAGE_LAYOUT_UNDEFINED, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, vk::ACCESS_TRANSFER_WRITE, vk::STAGE_TOP_OF_PIPE | vk::STAGE_FRAGMENT_SHADER, vk::STAGE_TRANSFER);
+                        let copy_reg = vk::ImageCopy {
+                            src_subresource: vk::ImageSubresourceLayers::color(),
+                            src_offset: vk::Offset3D { x: blur.x0, y: blur.y0, z: 0 },
+                            dst_subresource: vk::ImageSubresourceLayers::color(),
+                            dst_offset: vk::Offset3D { x: blur.x0, y: blur.y0, z: 0 },
+                            extent: vk::Extent3D { width: blur.rw, height: blur.rh, depth: 1 },
+                        };
+                        (d.cmd_copy_image)(cmd, target.image.handle, vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, bs.src.handle, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_reg);
+                        barrier(d, cmd, bs.src.handle, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vk::ACCESS_TRANSFER_WRITE, vk::ACCESS_SHADER_READ, vk::STAGE_TRANSFER, vk::STAGE_FRAGMENT_SHADER);
+
+                        for iter in 0..2 {
+                            let rp_h = vk::RenderPassBeginInfo {
+                                s_type: vk::st::RENDER_PASS_BEGIN_INFO,
+                                render_pass: ps.blur_pass,
+                                framebuffer: bs.tmp_fb,
+                                render_area: region_rect,
+                                ..Default::default()
+                            };
+                            (d.cmd_begin_render_pass)(cmd, &rp_h, vk::SUBPASS_CONTENTS_INLINE);
+                            bind_common(ps.blur_pipeline, region_rect);
+                            (d.cmd_bind_descriptor_sets)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 1, 1, &bs.src_set, 0, null());
+                            (d.cmd_draw)(cmd, 4, 1, 0, blur.inst_h);
+                            (d.cmd_end_render_pass)(cmd);
+
+                            if iter == 0 {
+                                let rp_v = vk::RenderPassBeginInfo {
+                                    s_type: vk::st::RENDER_PASS_BEGIN_INFO,
+                                    render_pass: ps.blur_pass,
+                                    framebuffer: bs.src_fb,
+                                    render_area: region_rect,
+                                    ..Default::default()
+                                };
+                                (d.cmd_begin_render_pass)(cmd, &rp_v, vk::SUBPASS_CONTENTS_INLINE);
+                                bind_common(ps.blur_pipeline, region_rect);
+                                (d.cmd_bind_descriptor_sets)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 1, 1, &bs.tmp_set, 0, null());
+                                (d.cmd_draw)(cmd, 4, 1, 0, blur.inst_v_mid);
+                                (d.cmd_end_render_pass)(cmd);
+                            } else {
+                                let rp_v = vk::RenderPassBeginInfo {
+                                    s_type: vk::st::RENDER_PASS_BEGIN_INFO,
+                                    render_pass: ps.load_pass,
+                                    framebuffer: target.framebuffer,
+                                    render_area: region_rect,
+                                    ..Default::default()
+                                };
+                                (d.cmd_begin_render_pass)(cmd, &rp_v, vk::SUBPASS_CONTENTS_INLINE);
+                                bind_common(ps.load_blur_pipeline, region_rect);
+                                (d.cmd_bind_descriptor_sets)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 1, 1, &bs.tmp_set, 0, null());
+                                (d.cmd_draw)(cmd, 4, 1, 0, blur.inst_v_final);
+                                (d.cmd_end_render_pass)(cmd);
+                            }
+                        }
+                    }
                 }
             }
-            (d.cmd_end_render_pass)(cmd);
+            if pass_open {
+                (d.cmd_end_render_pass)(cmd);
+            }
+        }
+    }
+
+    unsafe fn record_and_submit(&self, frame: &Frame, width: u32, height: u32, background: Rgba) -> Result<(), String> {
+        let d = &self.gpu.d;
+        let cmd = self.cmd;
+        let target = self.target.as_ref().expect("target");
+        // SAFETY: see `render`.
+        unsafe {
+            self.begin()?;
+            self.record_frame_steps(frame, width, height, background);
             let region = vk::BufferImageCopy { image_subresource: vk::ImageSubresourceLayers::color(), image_extent: vk::Extent3D { width, height, depth: 1 }, ..Default::default() };
             (d.cmd_copy_image_to_buffer)(cmd, target.image.handle, vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.readback.handle, 1, &region);
             let mb = vk::MemoryBarrier { s_type: vk::st::MEMORY_BARRIER, src_access_mask: vk::ACCESS_TRANSFER_WRITE, dst_access_mask: vk::ACCESS_HOST_READ, ..Default::default() };
             (d.cmd_pipeline_barrier)(cmd, vk::STAGE_TRANSFER, vk::STAGE_HOST, 0, 1, &mb, 0, null(), 0, null());
             self.submit_and_wait()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn record_render_and_blit(&self, frame: &Frame, width: u32, height: u32, surface_w: u32, surface_h: u32, sc_image: Handle, background: Rgba, wait_sem: Handle, signal_sem: Handle) -> Result<(), String> {
+        let d = &self.gpu.d;
+        let cmd = self.cmd;
+        let target = self.target.as_ref().expect("target");
+        // SAFETY: see `render_to_surface`.
+        unsafe {
+            self.begin()?;
+            self.record_frame_steps(frame, width, height, background);
+            barrier(d, cmd, sc_image, vk::IMAGE_LAYOUT_UNDEFINED, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, vk::ACCESS_TRANSFER_WRITE, vk::STAGE_TOP_OF_PIPE, vk::STAGE_TRANSFER);
+            let blit = vk::ImageBlit {
+                src_subresource: vk::ImageSubresourceLayers::color(),
+                src_offsets: [vk::Offset3D::default(), vk::Offset3D { x: width as i32, y: height as i32, z: 1 }],
+                dst_subresource: vk::ImageSubresourceLayers::color(),
+                dst_offsets: [vk::Offset3D::default(), vk::Offset3D { x: surface_w as i32, y: surface_h as i32, z: 1 }],
+            };
+            (d.cmd_blit_image)(cmd, target.image.handle, vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sc_image, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, vk::FILTER_LINEAR);
+            barrier(d, cmd, sc_image, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk::IMAGE_LAYOUT_PRESENT_SRC_KHR, vk::ACCESS_TRANSFER_WRITE, 0, vk::STAGE_TRANSFER, vk::STAGE_BOTTOM_OF_PIPE);
+            vk::check((d.end_command_buffer)(cmd), "vkEndCommandBuffer")?;
+            let wait_stage = vk::STAGE_TRANSFER;
+            let si = vk::SubmitInfo {
+                s_type: vk::st::SUBMIT_INFO,
+                wait_semaphore_count: 1,
+                p_wait_semaphores: &wait_sem,
+                p_wait_dst_stage_mask: &wait_stage,
+                command_buffer_count: 1,
+                p_command_buffers: &self.cmd,
+                signal_semaphore_count: 1,
+                p_signal_semaphores: &signal_sem,
+                ..Default::default()
+            };
+            vk::check((d.queue_submit)(self.gpu.queue, 1, &si, self.fence), "vkQueueSubmit")?;
+            let r = (d.wait_for_fences)(self.gpu.device, 1, &self.fence, 1, 10_000_000_000);
+            vk::check((d.reset_fences)(self.gpu.device, 1, &self.fence), "vkResetFences")?;
+            vk::check(r, "vkWaitForFences")
         }
     }
 
@@ -638,6 +1218,7 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
+        self.clear_surface();
         self.gpu.wait_idle();
         for t in std::mem::take(&mut self.temp) {
             self.free_texture(t);
@@ -645,13 +1226,8 @@ impl Drop for Renderer {
         for (_, t) in std::mem::take(&mut self.images) {
             self.free_texture(t);
         }
+        self.destroy_target();
         let g = &self.gpu;
-        if let Some(mut t) = self.target.take() {
-            // SAFETY: device idle.
-            unsafe { (g.d.destroy_framebuffer)(g.device, t.framebuffer, null()) };
-            g.destroy_image(&mut t.image);
-            g.destroy_buffer(&mut t.readback);
-        }
         g.destroy_image(&mut self.atlas.image);
         g.destroy_image(&mut self.ramps);
         g.destroy_image(&mut self.dummy.image);
@@ -666,9 +1242,14 @@ impl Drop for Renderer {
             (d.destroy_descriptor_pool)(dev, self.pool0, null());
             (d.destroy_descriptor_pool)(dev, self.pool1, null());
             (d.destroy_sampler)(dev, self.sampler, null());
-            for (render_pass, pipeline) in self.passes {
-                (d.destroy_pipeline)(dev, pipeline, null());
-                (d.destroy_render_pass)(dev, render_pass, null());
+            for ps in &self.passes {
+                (d.destroy_pipeline)(dev, ps.clear_pipeline, null());
+                (d.destroy_pipeline)(dev, ps.load_pipeline, null());
+                (d.destroy_pipeline)(dev, ps.load_blur_pipeline, null());
+                (d.destroy_pipeline)(dev, ps.blur_pipeline, null());
+                (d.destroy_render_pass)(dev, ps.clear_pass, null());
+                (d.destroy_render_pass)(dev, ps.load_pass, null());
+                (d.destroy_render_pass)(dev, ps.blur_pass, null());
             }
             (d.destroy_pipeline_layout)(dev, self.pipeline_layout, null());
             (d.destroy_descriptor_set_layout)(dev, self.set_layout0, null());
@@ -682,22 +1263,22 @@ impl Drop for Renderer {
 ///
 /// # Safety
 /// `layout`, `vs` and `fs` must be live objects of `gpu`'s device.
-unsafe fn create_pass(gpu: &Gpu, format: u32, pipeline_layout: Handle, vs: Handle, fs: Handle) -> Result<(Handle, Handle), String> {
+unsafe fn create_pass(gpu: &Gpu, format: u32, pipeline_layout: Handle, vs: Handle, fs: Handle) -> Result<PassSet, String> {
     let dev = gpu.device;
     let d = &gpu.d;
     let h = |r: vk::VkResult, what: &str, out: Handle| -> Result<Handle, String> { vk::check(r, what).map(|_| out) };
     // SAFETY: create-info structs are fully initialised and outlive each call.
     unsafe {
-            // Render pass: one RGBA8 colour attachment, cleared, then copied out.
+        let mk_rp = |load_op: u32, initial_layout: u32, final_layout: u32, dst_stage: u32, dst_access: u32| -> Result<Handle, String> {
             let attachment = vk::AttachmentDescription {
                 format,
                 samples: vk::SAMPLE_COUNT_1,
-                load_op: vk::ATTACHMENT_LOAD_OP_CLEAR,
+                load_op,
                 store_op: vk::ATTACHMENT_STORE_OP_STORE,
                 stencil_load_op: vk::ATTACHMENT_LOAD_OP_DONT_CARE,
                 stencil_store_op: vk::ATTACHMENT_STORE_OP_DONT_CARE,
-                initial_layout: vk::IMAGE_LAYOUT_UNDEFINED,
-                final_layout: vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                initial_layout,
+                final_layout,
                 ..Default::default()
             };
             let color_ref = vk::AttachmentReference { attachment: 0, layout: vk::IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
@@ -711,9 +1292,9 @@ unsafe fn create_pass(gpu: &Gpu, format: u32, pipeline_layout: Handle, vs: Handl
                 vk::SubpassDependency {
                     src_subpass: vk::SUBPASS_EXTERNAL,
                     dst_subpass: 0,
-                    src_stage_mask: vk::STAGE_TRANSFER | vk::STAGE_COLOR_ATTACHMENT_OUTPUT,
+                    src_stage_mask: vk::STAGE_TRANSFER | vk::STAGE_COLOR_ATTACHMENT_OUTPUT | vk::STAGE_FRAGMENT_SHADER,
                     dst_stage_mask: vk::STAGE_COLOR_ATTACHMENT_OUTPUT,
-                    src_access_mask: vk::ACCESS_TRANSFER_READ,
+                    src_access_mask: vk::ACCESS_TRANSFER_READ | vk::ACCESS_COLOR_ATTACHMENT_WRITE | vk::ACCESS_SHADER_READ,
                     dst_access_mask: vk::ACCESS_COLOR_ATTACHMENT_WRITE | vk::ACCESS_COLOR_ATTACHMENT_READ,
                     dependency_flags: 0,
                 },
@@ -721,9 +1302,9 @@ unsafe fn create_pass(gpu: &Gpu, format: u32, pipeline_layout: Handle, vs: Handl
                     src_subpass: 0,
                     dst_subpass: vk::SUBPASS_EXTERNAL,
                     src_stage_mask: vk::STAGE_COLOR_ATTACHMENT_OUTPUT,
-                    dst_stage_mask: vk::STAGE_TRANSFER,
+                    dst_stage_mask: dst_stage,
                     src_access_mask: vk::ACCESS_COLOR_ATTACHMENT_WRITE,
-                    dst_access_mask: vk::ACCESS_TRANSFER_READ,
+                    dst_access_mask: dst_access,
                     dependency_flags: 0,
                 },
             ];
@@ -737,54 +1318,62 @@ unsafe fn create_pass(gpu: &Gpu, format: u32, pipeline_layout: Handle, vs: Handl
                 p_dependencies: deps.as_ptr(),
                 ..Default::default()
             };
-            let mut render_pass = 0;
-            h((d.create_render_pass)(dev, &rpci, null(), &mut render_pass), "vkCreateRenderPass", 0)?;
+            let mut rp = 0;
+            h((d.create_render_pass)(dev, &rpci, null(), &mut rp), "vkCreateRenderPass", 0)?;
+            Ok(rp)
+        };
 
-            let stages = [
-                vk::PipelineShaderStageCreateInfo { s_type: vk::st::PIPELINE_SHADER_STAGE_CREATE_INFO, stage: vk::SHADER_STAGE_VERTEX, module: vs, p_name: c"main".as_ptr(), ..Default::default() },
-                vk::PipelineShaderStageCreateInfo { s_type: vk::st::PIPELINE_SHADER_STAGE_CREATE_INFO, stage: vk::SHADER_STAGE_FRAGMENT, module: fs, p_name: c"main".as_ptr(), ..Default::default() },
-            ];
-            let binding = vk::VertexInputBindingDescription { binding: 0, stride: INSTANCE_SIZE as u32, input_rate: vk::VERTEX_INPUT_RATE_INSTANCE };
-            let attrs: Vec<vk::VertexInputAttributeDescription> = (0..6)
-                .map(|i| vk::VertexInputAttributeDescription {
-                    location: i,
-                    binding: 0,
-                    format: if i == 5 { vk::FORMAT_R32G32B32A32_UINT } else { vk::FORMAT_R32G32B32A32_SFLOAT },
-                    offset: i * 16,
-                })
-                .collect();
-            let vi = vk::PipelineVertexInputStateCreateInfo {
-                s_type: vk::st::PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-                vertex_binding_description_count: 1,
-                p_vertex_binding_descriptions: &binding,
-                vertex_attribute_description_count: attrs.len() as u32,
-                p_vertex_attribute_descriptions: attrs.as_ptr(),
-                ..Default::default()
-            };
-            let ia = vk::PipelineInputAssemblyStateCreateInfo { s_type: vk::st::PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, topology: vk::PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, ..Default::default() };
-            let vp = vk::PipelineViewportStateCreateInfo { s_type: vk::st::PIPELINE_VIEWPORT_STATE_CREATE_INFO, viewport_count: 1, scissor_count: 1, ..Default::default() };
-            let rs = vk::PipelineRasterizationStateCreateInfo {
-                s_type: vk::st::PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-                polygon_mode: vk::POLYGON_MODE_FILL,
-                cull_mode: vk::CULL_MODE_NONE,
-                front_face: vk::FRONT_FACE_COUNTER_CLOCKWISE,
-                line_width: 1.0,
-                ..Default::default()
-            };
-            let ms = vk::PipelineMultisampleStateCreateInfo { s_type: vk::st::PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, rasterization_samples: vk::SAMPLE_COUNT_1, ..Default::default() };
+        let clear_pass = mk_rp(vk::ATTACHMENT_LOAD_OP_CLEAR, vk::IMAGE_LAYOUT_UNDEFINED, vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk::STAGE_TRANSFER, vk::ACCESS_TRANSFER_READ)?;
+        let load_pass = mk_rp(vk::ATTACHMENT_LOAD_OP_LOAD, vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk::STAGE_TRANSFER | vk::STAGE_COLOR_ATTACHMENT_OUTPUT, vk::ACCESS_TRANSFER_READ | vk::ACCESS_COLOR_ATTACHMENT_READ | vk::ACCESS_COLOR_ATTACHMENT_WRITE)?;
+        let blur_pass = mk_rp(vk::ATTACHMENT_LOAD_OP_DONT_CARE, vk::IMAGE_LAYOUT_UNDEFINED, vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vk::STAGE_FRAGMENT_SHADER, vk::ACCESS_SHADER_READ)?;
+
+        let stages = [
+            vk::PipelineShaderStageCreateInfo { s_type: vk::st::PIPELINE_SHADER_STAGE_CREATE_INFO, stage: vk::SHADER_STAGE_VERTEX, module: vs, p_name: c"main".as_ptr(), ..Default::default() },
+            vk::PipelineShaderStageCreateInfo { s_type: vk::st::PIPELINE_SHADER_STAGE_CREATE_INFO, stage: vk::SHADER_STAGE_FRAGMENT, module: fs, p_name: c"main".as_ptr(), ..Default::default() },
+        ];
+        let binding = vk::VertexInputBindingDescription { binding: 0, stride: INSTANCE_SIZE as u32, input_rate: vk::VERTEX_INPUT_RATE_INSTANCE };
+        let attrs: Vec<vk::VertexInputAttributeDescription> = (0..6)
+            .map(|i| vk::VertexInputAttributeDescription {
+                location: i,
+                binding: 0,
+                format: if i == 5 { vk::FORMAT_R32G32B32A32_UINT } else { vk::FORMAT_R32G32B32A32_SFLOAT },
+                offset: i * 16,
+            })
+            .collect();
+        let vi = vk::PipelineVertexInputStateCreateInfo {
+            s_type: vk::st::PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+            vertex_binding_description_count: 1,
+            p_vertex_binding_descriptions: &binding,
+            vertex_attribute_description_count: attrs.len() as u32,
+            p_vertex_attribute_descriptions: attrs.as_ptr(),
+            ..Default::default()
+        };
+        let ia = vk::PipelineInputAssemblyStateCreateInfo { s_type: vk::st::PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, topology: vk::PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, ..Default::default() };
+        let vp = vk::PipelineViewportStateCreateInfo { s_type: vk::st::PIPELINE_VIEWPORT_STATE_CREATE_INFO, viewport_count: 1, scissor_count: 1, ..Default::default() };
+        let rs = vk::PipelineRasterizationStateCreateInfo {
+            s_type: vk::st::PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+            polygon_mode: vk::POLYGON_MODE_FILL,
+            cull_mode: vk::CULL_MODE_NONE,
+            front_face: vk::FRONT_FACE_COUNTER_CLOCKWISE,
+            line_width: 1.0,
+            ..Default::default()
+        };
+        let ms = vk::PipelineMultisampleStateCreateInfo { s_type: vk::st::PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, rasterization_samples: vk::SAMPLE_COUNT_1, ..Default::default() };
+        let dyn_states = [vk::DYNAMIC_STATE_VIEWPORT, vk::DYNAMIC_STATE_SCISSOR];
+        let ds = vk::PipelineDynamicStateCreateInfo { s_type: vk::st::PIPELINE_DYNAMIC_STATE_CREATE_INFO, dynamic_state_count: 2, p_dynamic_states: dyn_states.as_ptr(), ..Default::default() };
+
+        let mk_pipe = |rp: Handle, blend_enable: u32, write_mask: vk::Flags| -> Result<Handle, String> {
             let blend = vk::PipelineColorBlendAttachmentState {
-                blend_enable: 1,
+                blend_enable,
                 src_color_blend_factor: vk::BLEND_FACTOR_ONE,
                 dst_color_blend_factor: vk::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
                 color_blend_op: vk::BLEND_OP_ADD,
                 src_alpha_blend_factor: vk::BLEND_FACTOR_ONE,
                 dst_alpha_blend_factor: vk::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
                 alpha_blend_op: vk::BLEND_OP_ADD,
-                color_write_mask: vk::COLOR_COMPONENT_RGBA,
+                color_write_mask: write_mask,
             };
             let cb = vk::PipelineColorBlendStateCreateInfo { s_type: vk::st::PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, attachment_count: 1, p_attachments: &blend, ..Default::default() };
-            let dyn_states = [vk::DYNAMIC_STATE_VIEWPORT, vk::DYNAMIC_STATE_SCISSOR];
-            let ds = vk::PipelineDynamicStateCreateInfo { s_type: vk::st::PIPELINE_DYNAMIC_STATE_CREATE_INFO, dynamic_state_count: 2, p_dynamic_states: dyn_states.as_ptr(), ..Default::default() };
             let gpci = vk::GraphicsPipelineCreateInfo {
                 s_type: vk::st::GRAPHICS_PIPELINE_CREATE_INFO,
                 stage_count: 2,
@@ -797,18 +1386,28 @@ unsafe fn create_pass(gpu: &Gpu, format: u32, pipeline_layout: Handle, vs: Handl
                 p_color_blend_state: &cb,
                 p_dynamic_state: &ds,
                 layout: pipeline_layout,
-                render_pass,
+                render_pass: rp,
                 base_pipeline_index: -1,
                 ..Default::default()
             };
             let mut pipeline = 0;
-            let r = (d.create_graphics_pipelines)(dev, 0, 1, &gpci, null(), &mut pipeline);
-            if let Err(e) = vk::check(r, "vkCreateGraphicsPipelines") {
-                (d.destroy_render_pass)(dev, render_pass, null());
-                return Err(e);
-            }
-            Ok((render_pass, pipeline))
+            vk::check((d.create_graphics_pipelines)(dev, 0, 1, &gpci, null(), &mut pipeline), "vkCreateGraphicsPipelines")?;
+            Ok(pipeline)
+        };
 
+        let clear_pipeline = mk_pipe(clear_pass, 1, vk::COLOR_COMPONENT_RGBA)?;
+        let load_pipeline = mk_pipe(load_pass, 1, vk::COLOR_COMPONENT_RGBA)?;
+        let load_blur_pipeline = mk_pipe(load_pass, 0, vk::COLOR_COMPONENT_RGB)?;
+        let blur_pipeline = mk_pipe(blur_pass, 0, vk::COLOR_COMPONENT_RGBA)?;
+        Ok(PassSet {
+            clear_pass,
+            clear_pipeline,
+            load_pass,
+            load_pipeline,
+            load_blur_pipeline,
+            blur_pass,
+            blur_pipeline,
+        })
     }
 }
 
@@ -884,7 +1483,9 @@ fn unpremultiply(px: &mut [u8]) {
 struct Frame {
     instances: Vec<Instance>,
     rclips: Vec<[f32; 4]>,
-    batches: Vec<Batch>,
+    steps: Vec<FrameStep>,
+    draw_calls: usize,
+    has_blur: bool,
     staging: Vec<u8>,
     uploads: Vec<Upload>,
 }
@@ -1018,15 +1619,59 @@ impl Builder<'_> {
         let (start, count) = self.clips.segment(&mut self.f.rclips);
         let index = self.f.instances.len() as u32;
         self.f.instances.push(Instance { quad, color, p0, p1, p2: [0.0; 4], info: [kind, start, count, flags] });
-        match self.f.batches.last_mut() {
-            Some(b) if set.is_none() || b.set.is_none() || b.set == set => {
+        match self.f.steps.last_mut() {
+            Some(FrameStep::Batch(b)) if set.is_none() || b.set.is_none() || b.set == set => {
                 b.count += 1;
                 if set.is_some() {
                     b.set = set;
                 }
             }
-            _ => self.f.batches.push(Batch { first: index, count: 1, set }),
+            _ => {
+                self.f.steps.push(FrameStep::Batch(Batch { first: index, count: 1, set }));
+                self.f.draw_calls += 1;
+            }
         }
+    }
+
+    fn backdrop_blur(&mut self, rect: Rect, radius: f32, blur_px: f32) {
+        let rad = (blur_px.round() as i32).clamp(1, 24);
+        let (w, h) = (self.clips.w as i64, self.clips.h as i64);
+        let x0 = (rect.x().floor() as i64).clamp(0, w) as i32;
+        let y0 = (rect.y().floor() as i64).clamp(0, h) as i32;
+        let x1 = ((rect.x() + rect.width()).ceil() as i64).clamp(0, w) as i32;
+        let y1 = ((rect.y() + rect.height()).ceil() as i64).clamp(0, h) as i32;
+        if x1 <= x0 + 1 || y1 <= y0 + 1 {
+            return;
+        }
+        let quad = [x0 as f32, y0 as f32, x1 as f32, y1 as f32];
+        let p0 = [x0 as f32, y0 as f32, (x1 - 1) as f32, (y1 - 1) as f32];
+        let p1 = [rad as f32, 0.0, 0.0, 0.0];
+        let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
+        let (clip_start, clip_count) = if r > 0.5 {
+            let start = (self.f.rclips.len() / 2) as u32;
+            self.f.rclips.push([rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()]);
+            self.f.rclips.push([r, 0.0, 0.0, 0.0]);
+            (start, 1)
+        } else {
+            (0, 0)
+        };
+        let inst_h = self.f.instances.len() as u32;
+        self.f.instances.push(Instance { quad, color: [0.0; 4], p0, p1, p2: [0.0; 4], info: [BLUR_H, 0, 0, 0] });
+        let inst_v_mid = self.f.instances.len() as u32;
+        self.f.instances.push(Instance { quad, color: [0.0; 4], p0, p1, p2: [0.0; 4], info: [BLUR_V, 0, 0, 0] });
+        let inst_v_final = self.f.instances.len() as u32;
+        self.f.instances.push(Instance { quad, color: [0.0; 4], p0, p1, p2: [0.0; 4], info: [BLUR_V, clip_start, clip_count, 0] });
+        self.f.has_blur = true;
+        self.f.draw_calls += 4;
+        self.f.steps.push(FrameStep::Blur(BlurCmd {
+            x0,
+            y0,
+            rw: (x1 - x0) as u32,
+            rh: (y1 - y0) as u32,
+            inst_h,
+            inst_v_mid,
+            inst_v_final,
+        }));
     }
 
     // ---- primitives (each mirrors the Canvas method of the same name)
@@ -1375,7 +2020,11 @@ impl Builder<'_> {
                 DisplayCommand::PushClip { rect } => self.clips.push(sr(rect, ox, oy)),
                 DisplayCommand::PushRoundedClip { rect, radius } => self.clips.push_rounded(sr(rect, ox, oy), *radius * s),
                 DisplayCommand::PopClip => self.clips.pop(),
-                DisplayCommand::BackdropBlur { .. } => return Err(BuildError::Gpu("backdrop blur is not on the GPU yet".into())),
+                DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
+                    if visible(rect, ox, oy) {
+                        self.backdrop_blur(sr(rect, ox, oy), *radius * s, *blur_px * s);
+                    }
+                }
                 DisplayCommand::PushTransform { tx, ty, .. } => {
                     tx_stack.push((*tx, *ty));
                     tx_acc += *tx;

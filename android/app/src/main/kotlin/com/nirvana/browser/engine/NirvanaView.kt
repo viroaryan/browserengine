@@ -160,6 +160,7 @@ class NirvanaView @JvmOverloads constructor(
     private var pixelBitmap: Bitmap? = null
     private var directPixelBuffer: ByteBuffer? = null
     private val bitmapPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+    private var vulkanSurfaceAttached: Boolean = false
     private var currentHtml: String = "<html><body></body></html>"
     private var currentCss: String = ""
 
@@ -543,7 +544,15 @@ class NirvanaView @JvmOverloads constructor(
             eng.render()
 
             surfaceReady = true
-            allocateBuffers(w, h)
+            vulkanSurfaceAttached = holder.surface.isValid &&
+                eng.attachVulkanSurface(holder.surface, width.coerceAtLeast(1), height.coerceAtLeast(1))
+            if (vulkanSurfaceAttached) {
+                pixelBitmap?.recycle()
+                pixelBitmap = null
+                directPixelBuffer = null
+            } else {
+                allocateBuffers(w, h)
+            }
             drawFrameLocked(eng)
         }
     }
@@ -556,6 +565,8 @@ class NirvanaView @JvmOverloads constructor(
 
         synchronized(engineLock) {
             surfaceReady = false
+            vulkanSurfaceAttached = false
+            _engine?.detachVulkanSurface()
             pixelBitmap?.recycle()
             pixelBitmap = null
             directPixelBuffer = null
@@ -574,6 +585,8 @@ class NirvanaView @JvmOverloads constructor(
 
         synchronized(engineLock) {
             surfaceReady = false
+            vulkanSurfaceAttached = false
+            _engine?.detachVulkanSurface()
             nativeTabCloseAll()
             _engine?.close()
             _engine = null
@@ -600,6 +613,15 @@ class NirvanaView @JvmOverloads constructor(
         cachedScrollX = eng.scrollX
         cachedScrollY = eng.scrollY
         cachedMaxScrollY = eng.maxScrollY
+
+        if (vulkanSurfaceAttached && holder.surface.isValid) {
+            if (eng.presentSurface()) {
+                return
+            }
+            // Fall back cleanly if the swapchain was lost or presentation failed.
+            eng.detachVulkanSurface()
+            vulkanSurfaceAttached = false
+        }
 
         allocateBuffers(w, h)
         val bmp = pixelBitmap ?: return
@@ -636,14 +658,31 @@ class NirvanaView @JvmOverloads constructor(
      * visual tab switcher grid. Returns null if no frame has been painted yet.
      */
     fun captureThumbnail(maxWidth: Int = 360): Bitmap? = synchronized(engineLock) {
-        val bmp = pixelBitmap ?: return null
+        val bmp = pixelBitmap ?: run {
+            val eng = _engine ?: return@synchronized null
+            val w = eng.width
+            val h = eng.height
+            if (w <= 0 || h <= 0) return@synchronized null
+            val tmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val buf = ByteBuffer.allocateDirect(w * h * 4)
+            if (!eng.copyPixelsToBuffer(buf)) {
+                tmp.recycle()
+                return@synchronized null
+            }
+            buf.rewind()
+            tmp.copyPixelsFromBuffer(buf)
+            tmp
+        }
         if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
         val targetW = maxWidth.coerceIn(64, bmp.width)
         val aspect = bmp.height.toFloat() / bmp.width.toFloat()
         val targetH = (targetW * aspect).toInt().coerceIn(64, 520)
         return try {
-            Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+            val scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+            if (bmp !== pixelBitmap) bmp.recycle()
+            scaled
         } catch (_: OutOfMemoryError) {
+            if (bmp !== pixelBitmap) bmp.recycle()
             null
         }
     }

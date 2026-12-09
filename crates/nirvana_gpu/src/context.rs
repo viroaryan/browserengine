@@ -1,18 +1,27 @@
 //! Vulkan instance/device setup and small RAII wrappers for buffers and images.
 
-use crate::vk::{self, DeviceFns, Handle, InstanceFns};
-use std::ffi::c_void;
+use crate::vk::{self, DeviceFns, Handle, InstanceFns, WsiDeviceFns, WsiInstanceFns};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
+
+/// Optional WSI entry points when Vulkan surface/swapchain extensions are present.
+pub(crate) struct Wsi {
+    pub inst: WsiInstanceFns,
+    pub dev: WsiDeviceFns,
+    pub create_android_surface: Option<vk::CreateAndroidSurfaceKhr>,
+}
 
 /// An initialised Vulkan device with one graphics queue.
 pub struct Gpu {
     _lib: vk::Library,
-    instance: vk::Instance,
-    ifn: InstanceFns,
+    pub(crate) instance: vk::Instance,
+    pub(crate) ifn: InstanceFns,
+    pub(crate) physical_device: vk::PhysicalDevice,
     pub(crate) device: vk::Device,
     pub(crate) d: DeviceFns,
     pub(crate) queue: vk::Queue,
     pub(crate) queue_family: u32,
+    pub(crate) wsi: Option<Wsi>,
     mem: vk::PhysicalDeviceMemoryProperties,
     /// Adapter name as reported by the driver.
     pub name: String,
@@ -34,6 +43,16 @@ impl Gpu {
         let gipa = lib.get_instance_proc_addr;
         // SAFETY: global commands are resolved with a null instance, per the spec.
         let entry = unsafe { vk::EntryFns::load(|n| gipa(0, n.as_ptr()))? };
+        let inst_exts = available_instance_exts(&entry);
+        let want_surf = ext_supported(&inst_exts, c"VK_KHR_surface");
+        let want_android_surf = cfg!(target_os = "android") && ext_supported(&inst_exts, c"VK_KHR_android_surface");
+        let mut enabled_inst_exts: Vec<*const c_char> = Vec::new();
+        if want_surf {
+            enabled_inst_exts.push(c"VK_KHR_surface".as_ptr());
+            if want_android_surf {
+                enabled_inst_exts.push(c"VK_KHR_android_surface".as_ptr());
+            }
+        }
         let app = vk::ApplicationInfo {
             s_type: vk::st::APPLICATION_INFO,
             p_application_name: c"Nirvana".as_ptr(),
@@ -41,7 +60,13 @@ impl Gpu {
             api_version: vk::API_VERSION_1_0,
             ..Default::default()
         };
-        let ici = vk::InstanceCreateInfo { s_type: vk::st::INSTANCE_CREATE_INFO, p_application_info: &app, ..Default::default() };
+        let ici = vk::InstanceCreateInfo {
+            s_type: vk::st::INSTANCE_CREATE_INFO,
+            p_application_info: &app,
+            enabled_extension_count: enabled_inst_exts.len() as u32,
+            pp_enabled_extension_names: if enabled_inst_exts.is_empty() { null() } else { enabled_inst_exts.as_ptr() },
+            ..Default::default()
+        };
         let mut instance = 0;
         // SAFETY: valid create info; out pointer is a local.
         vk::check(unsafe { (entry.create_instance)(&ici, null(), &mut instance) }, "vkCreateInstance")?;
@@ -56,6 +81,9 @@ impl Gpu {
             Ok(v) => v,
             Err(e) => return Err(fail(&ifn, e)),
         };
+        let dev_exts = available_device_exts(&ifn, phys);
+        let use_swapchain = want_surf && ext_supported(&dev_exts, c"VK_KHR_swapchain");
+        let swapchain_ext = [c"VK_KHR_swapchain".as_ptr()];
         let priority = 1.0f32;
         let qci = vk::DeviceQueueCreateInfo {
             s_type: vk::st::DEVICE_QUEUE_CREATE_INFO,
@@ -64,7 +92,14 @@ impl Gpu {
             p_queue_priorities: &priority,
             ..Default::default()
         };
-        let dci = vk::DeviceCreateInfo { s_type: vk::st::DEVICE_CREATE_INFO, queue_create_info_count: 1, p_queue_create_infos: &qci, ..Default::default() };
+        let dci = vk::DeviceCreateInfo {
+            s_type: vk::st::DEVICE_CREATE_INFO,
+            queue_create_info_count: 1,
+            p_queue_create_infos: &qci,
+            enabled_extension_count: if use_swapchain { 1 } else { 0 },
+            pp_enabled_extension_names: if use_swapchain { swapchain_ext.as_ptr() } else { null() },
+            ..Default::default()
+        };
         let mut device = 0;
         // SAFETY: valid physical device and create info.
         let r = unsafe { (ifn.create_device)(phys, &dci, null(), &mut device) };
@@ -75,7 +110,34 @@ impl Gpu {
         // SAFETY: device-level commands resolved through vkGetDeviceProcAddr.
         let d = match unsafe { DeviceFns::load(|n| gdpa(device, n.as_ptr())) } {
             Ok(d) => d,
-            Err(e) => return Err(fail(&ifn, e)),
+            Err(e) => {
+                // SAFETY: device created above, no external refs.
+                unsafe { (ifn.destroy_instance)(instance, null()) };
+                return Err(e);
+            }
+        };
+        let wsi = if use_swapchain {
+            // SAFETY: WSI extensions were explicitly enabled on instance and device.
+            unsafe {
+                match (
+                    WsiInstanceFns::load(|n| gipa(instance, n.as_ptr())),
+                    WsiDeviceFns::load(|n| gdpa(device, n.as_ptr())),
+                ) {
+                    (Ok(inst), Ok(dev)) => {
+                        let create_android_surface = if want_android_surf {
+                            gipa(instance, c"vkCreateAndroidSurfaceKHR".as_ptr()).map(|f| {
+                                std::mem::transmute::<vk::VoidFn, vk::CreateAndroidSurfaceKhr>(f)
+                            })
+                        } else {
+                            None
+                        };
+                        Some(Wsi { inst, dev, create_android_surface })
+                    }
+                    _ => None,
+                }
+            }
+        } else {
+            None
         };
         let mut queue = 0;
         let mut mem: vk::PhysicalDeviceMemoryProperties = unsafe { std::mem::zeroed() };
@@ -88,10 +150,12 @@ impl Gpu {
             _lib: lib,
             instance,
             ifn,
+            physical_device: phys,
             device,
             d,
             queue,
             queue_family: family,
+            wsi,
             mem,
             name: props.device_name(),
             device_type: props.device_type(),
@@ -236,6 +300,39 @@ impl Drop for Gpu {
             (self.ifn.destroy_instance)(self.instance, null());
         }
     }
+}
+
+fn available_instance_exts(entry: &vk::EntryFns) -> Vec<vk::ExtensionProperties> {
+    let mut n = 0u32;
+    // SAFETY: two-call Vulkan extension query idiom.
+    if unsafe { (entry.enumerate_instance_extension_properties)(null(), &mut n, null_mut()) } != vk::SUCCESS || n == 0 {
+        return Vec::new();
+    }
+    let mut exts = vec![vk::ExtensionProperties::default(); n as usize];
+    // SAFETY: `exts` has room for `n` items.
+    let _ = unsafe { (entry.enumerate_instance_extension_properties)(null(), &mut n, exts.as_mut_ptr()) };
+    exts.truncate(n as usize);
+    exts
+}
+
+fn available_device_exts(ifn: &InstanceFns, pd: vk::PhysicalDevice) -> Vec<vk::ExtensionProperties> {
+    let mut n = 0u32;
+    // SAFETY: two-call Vulkan extension query idiom.
+    if unsafe { (ifn.enumerate_device_extension_properties)(pd, null(), &mut n, null_mut()) } != vk::SUCCESS || n == 0 {
+        return Vec::new();
+    }
+    let mut exts = vec![vk::ExtensionProperties::default(); n as usize];
+    // SAFETY: `exts` has room for `n` items.
+    let _ = unsafe { (ifn.enumerate_device_extension_properties)(pd, null(), &mut n, exts.as_mut_ptr()) };
+    exts.truncate(n as usize);
+    exts
+}
+
+fn ext_supported(exts: &[vk::ExtensionProperties], want: &CStr) -> bool {
+    exts.iter().any(|e| {
+        // SAFETY: `extension_name` is a NUL-terminated ASCII array filled by the Vulkan loader.
+        unsafe { CStr::from_ptr(e.extension_name.as_ptr()) == want }
+    })
 }
 
 fn pick_adapter(ifn: &InstanceFns, instance: vk::Instance) -> Result<(vk::PhysicalDevice, vk::PhysicalDevicePropertiesRaw, u32), String> {

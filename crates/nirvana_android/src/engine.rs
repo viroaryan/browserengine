@@ -90,6 +90,7 @@ pub struct NirvanaEngine {
     scroll_y: f32,
     canvas: Canvas,
     canvas_bg: nirvana_core::color::Rgba,
+    framebuffer_dirty: bool,
     gpu: crate::gpu_paint::GpuPainter,
     loader: ResourceLoader,
     current_url: Option<String>,
@@ -222,6 +223,7 @@ impl NirvanaEngine {
             scroll_y: 0.0,
             canvas: Canvas::new(width, height),
             canvas_bg: nirvana_core::color::Rgba::WHITE,
+            framebuffer_dirty: false,
             gpu: crate::gpu_paint::GpuPainter::from_env(),
             loader: ResourceLoader::new(),
             current_url: None,
@@ -389,6 +391,34 @@ impl NirvanaEngine {
     /// Frames painted on the GPU and the time the last one took (ms).
     pub fn gpu_frames(&self) -> (u64, f32) {
         (self.gpu.frames, self.gpu.last_ms)
+    }
+
+    /// Attaches an acquired Android `ANativeWindow*` handle (`usize`) for zero-readback Vulkan presentation.
+    pub fn attach_android_surface(&mut self, window: usize, surface_w: u32, surface_h: u32) -> bool {
+        self.gpu.attach_android_window(window, surface_w, surface_h)
+    }
+
+    /// Detaches any active Vulkan swapchain/surface cleanly before window teardown.
+    pub fn detach_surface(&mut self) {
+        self.gpu.detach_surface();
+    }
+
+    /// True when direct zero-readback Vulkan swapchain presentation is active.
+    pub fn has_vulkan_surface(&self) -> bool {
+        self.gpu.has_surface()
+    }
+
+    /// Presents the cached display list directly onto the attached Vulkan swapchain.
+    pub fn present_surface(&mut self) -> bool {
+        if !self.gpu.has_surface() {
+            return false;
+        }
+        let s = self.render_scale();
+        if let Some(ref list) = self.display_list {
+            return self.gpu.present(list, self.width, self.height, -self.scroll_x, -self.scroll_y, s, self.canvas_bg);
+        }
+        let empty = DisplayList::new();
+        self.gpu.present(&empty, self.width, self.height, -self.scroll_x, -self.scroll_y, s, self.canvas_bg)
     }
 
     /// Viewport background colour used under the page.
@@ -772,9 +802,24 @@ impl NirvanaEngine {
 
     /// Allocates the framebuffer again when it was released and re-rasterizes the document.
     pub fn ensure_framebuffer(&mut self) {
-        if self.has_framebuffer() {
+        if self.has_framebuffer() && !self.framebuffer_dirty {
             return;
         }
+        if self.framebuffer_dirty
+            && let Some(ref list) = self.display_list
+        {
+            if self.canvas.width != self.width || self.canvas.height != self.height {
+                self.canvas = Canvas::new(self.width, self.height);
+            }
+            let s = self.render_scale();
+            if !self.gpu.paint(&mut self.canvas, list, -self.scroll_x, -self.scroll_y, s, self.canvas_bg) {
+                self.canvas.clear_with_color(self.canvas_bg);
+                self.canvas.render_display_list_with_scale(list, -self.scroll_x, -self.scroll_y, s);
+            }
+            self.framebuffer_dirty = false;
+            return;
+        }
+        self.framebuffer_dirty = false;
         if self.dom.is_some() {
             self.render_guarded();
         } else {
@@ -1442,9 +1487,15 @@ impl NirvanaEngine {
                 )
             });
             let s = self.render_scale();
-            if !self.gpu.paint(&mut self.canvas, &list, -self.scroll_x, -self.scroll_y, s, base_color) {
+            if self.gpu.has_surface() {
+                // Direct surface presentation happens via `present_surface` without CPU readback.
+                self.framebuffer_dirty = true;
+            } else if !self.gpu.paint(&mut self.canvas, &list, -self.scroll_x, -self.scroll_y, s, base_color) {
                 self.canvas.clear_with_color(base_color);
                 self.canvas.render_display_list_with_scale(&list, -self.scroll_x, -self.scroll_y, s);
+                self.framebuffer_dirty = false;
+            } else {
+                self.framebuffer_dirty = false;
             }
             self.last_blit_scroll_px = Some((
                 (self.scroll_x * s).round() as i64,
@@ -1881,9 +1932,14 @@ impl NirvanaEngine {
                 }
             }
 
-            if !self.gpu.paint(&mut self.canvas, list, -self.scroll_x, -self.scroll_y, s, self.canvas_bg) {
+            if self.gpu.has_surface() {
+                self.framebuffer_dirty = true;
+            } else if !self.gpu.paint(&mut self.canvas, list, -self.scroll_x, -self.scroll_y, s, self.canvas_bg) {
                 self.canvas.clear_with_color(self.canvas_bg);
                 self.canvas.render_display_list_with_scale(list, -self.scroll_x, -self.scroll_y, s);
+                self.framebuffer_dirty = false;
+            } else {
+                self.framebuffer_dirty = false;
             }
             self.last_blit_scroll_px = Some((new_px_x, new_px_y));
         }

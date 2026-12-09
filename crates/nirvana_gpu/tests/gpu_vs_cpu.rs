@@ -201,3 +201,46 @@ fn fixed_sticky_and_transforms() {
     l.push(C::PopTransform);
     compare("fixed_sticky", &l, 400, 300, (0.0, -420.0), 1.0, rgba(255, 255, 255, 255), 0);
 }
+
+#[test]
+fn backdrop_blur_matches_cpu() {
+    let font = nirvana_font::default_resolved();
+    // Exact check over crisp rects + text (isolates blur math cleanly).
+    let mut exact = DisplayList::new();
+    exact.push(C::SolidColor { rect: Rect::new(0.0, 0.0, 320.0, 240.0), color: rgba(30, 80, 140, 255) });
+    exact.push(C::SolidColor { rect: Rect::new(40.0, 30.0, 120.0, 80.0), color: rgba(240, 20, 60, 255) });
+    exact.push(C::SolidColor { rect: Rect::new(150.0, 60.0, 90.0, 70.0), color: rgba(20, 200, 120, 255) });
+    exact.push(C::Text {
+        text: "Frosted Header".into(),
+        origin: Point::new(45.0, 65.0),
+        color: rgba(255, 255, 255, 255),
+        font_size: 26.0,
+        font: font.clone(),
+        letter_spacing: 0.0,
+        underline: false,
+        rtl: false,
+    });
+    assert!(Renderer::supports(&exact));
+    exact.push(C::BackdropBlur { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: 16.0, blur_px: 8.0 });
+    exact.push(C::RoundedRect { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: 16.0, color: rgba(255, 255, 255, 80) });
+    exact.push(C::SolidColor { rect: Rect::new(260.0, 180.0, 40.0, 40.0), color: rgba(10, 20, 30, 255) });
+    compare("backdrop_blur_exact", &exact, 320, 240, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 0);
+
+    // Gradient backdrop + frosted overlay.
+    let mut l = DisplayList::new();
+    l.push(C::Gradient { rect: Rect::new(0.0, 0.0, 320.0, 240.0), gradient: grad(GradientKind::Linear, 45.0) });
+    l.push(C::SolidColor { rect: Rect::new(40.0, 30.0, 120.0, 80.0), color: rgba(240, 20, 60, 255) });
+    l.push(C::Text {
+        text: "Frosted Header".into(),
+        origin: Point::new(45.0, 65.0),
+        color: rgba(255, 255, 255, 255),
+        font_size: 26.0,
+        font,
+        letter_spacing: 0.0,
+        underline: false,
+        rtl: false,
+    });
+    l.push(C::BackdropBlur { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: 16.0, blur_px: 8.0 });
+    l.push(C::RoundedRect { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: 16.0, color: rgba(255, 255, 255, 80) });
+    compare("backdrop_blur_grad", &l, 320, 240, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 250);
+}

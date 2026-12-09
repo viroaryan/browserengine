@@ -267,6 +267,74 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCopyP
     result.unwrap_or(-5)
 }
 
+#[cfg(target_os = "android")]
+#[link(name = "android")]
+unsafe extern "C" {
+    fn ANativeWindow_fromSurface(env: *mut std::ffi::c_void, surface: jni::sys::jobject) -> *mut std::ffi::c_void;
+}
+
+/// Attaches an Android `android.view.Surface` to the engine's Vulkan swapchain for direct
+/// zero-readback GPU presentation. Returns `true` when active, `false` to use CPU/Canvas fallback.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeAttachVulkanSurface(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    surface: jni::objects::JObject,
+    width: jint,
+    height: jint,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if surface.is_null() {
+            return 0;
+        }
+        #[cfg(target_os = "android")]
+        {
+            let win = unsafe { ANativeWindow_fromSurface(env.get_raw().cast(), surface.as_raw()) };
+            if win.is_null() {
+                return 0;
+            }
+            let ok = with_engine_mut(engine_ptr, |engine| {
+                engine.attach_android_surface(win as usize, width.max(1) as u32, height.max(1) as u32)
+            })
+            .unwrap_or(false);
+            jboolean::from(ok)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (env, engine_ptr, surface, width, height);
+            0
+        }
+    }));
+    result.unwrap_or(0)
+}
+
+/// Detaches any active Vulkan swapchain/surface cleanly before `SurfaceHolder.surfaceDestroyed`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDetachVulkanSurface(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) {
+    let _ = catch_unwind(|| {
+        let _ = with_engine_mut(engine_ptr, |engine| engine.detach_surface());
+    });
+}
+
+/// Paints the current display list on GPU and presents straight to the attached Vulkan surface.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativePresentSurface(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jboolean {
+    let result = catch_unwind(|| {
+        let ok = with_engine_mut(engine_ptr, |engine| engine.present_surface()).unwrap_or(false);
+        jboolean::from(ok)
+    });
+    result.unwrap_or(0)
+}
+
 /// Scrolls the engine by the given delta (dx, dy).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeScrollBy(

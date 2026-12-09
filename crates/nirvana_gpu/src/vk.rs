@@ -26,6 +26,7 @@ pub const NULL: Handle = 0;
 pub const SUCCESS: VkResult = 0;
 pub const TIMEOUT: VkResult = 2;
 pub const INCOMPLETE: VkResult = 5;
+pub const SUBOPTIMAL_KHR: VkResult = 1_000_001_003;
 pub const ERROR_OUT_OF_DATE_KHR: VkResult = -1_000_001_004;
 
 pub const fn make_api_version(major: u32, minor: u32, patch: u32) -> u32 {
@@ -47,6 +48,7 @@ pub mod st {
     pub const SUBMIT_INFO: u32 = 4;
     pub const MEMORY_ALLOCATE_INFO: u32 = 5;
     pub const FENCE_CREATE_INFO: u32 = 8;
+    pub const SEMAPHORE_CREATE_INFO: u32 = 9;
     pub const BUFFER_CREATE_INFO: u32 = 12;
     pub const IMAGE_CREATE_INFO: u32 = 14;
     pub const IMAGE_VIEW_CREATE_INFO: u32 = 15;
@@ -75,10 +77,14 @@ pub mod st {
     pub const BUFFER_MEMORY_BARRIER: u32 = 44;
     pub const IMAGE_MEMORY_BARRIER: u32 = 45;
     pub const MEMORY_BARRIER: u32 = 46;
+    pub const SWAPCHAIN_CREATE_INFO_KHR: u32 = 1_000_001_000;
+    pub const PRESENT_INFO_KHR: u32 = 1_000_001_001;
+    pub const ANDROID_SURFACE_CREATE_INFO_KHR: u32 = 1_000_008_000;
 }
 
 pub const FORMAT_R8_UNORM: u32 = 9;
 pub const FORMAT_R8G8B8A8_UNORM: u32 = 37;
+pub const FORMAT_B8G8R8A8_UNORM: u32 = 44;
 pub const FORMAT_R16G16B16A16_SFLOAT: u32 = 97;
 pub const FORMAT_R32G32B32A32_SFLOAT: u32 = 109;
 pub const FORMAT_R32G32B32A32_UINT: u32 = 107;
@@ -88,6 +94,7 @@ pub const IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL: u32 = 2;
 pub const IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: u32 = 5;
 pub const IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: u32 = 6;
 pub const IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: u32 = 7;
+pub const IMAGE_LAYOUT_PRESENT_SRC_KHR: u32 = 1_000_001_002;
 
 pub const BUFFER_USAGE_TRANSFER_SRC: Flags = 0x1;
 pub const BUFFER_USAGE_TRANSFER_DST: Flags = 0x2;
@@ -136,6 +143,13 @@ pub const IMAGE_TILING_OPTIMAL: u32 = 0;
 pub const SAMPLE_COUNT_1: u32 = 1;
 pub const SHARING_MODE_EXCLUSIVE: u32 = 0;
 pub const FILTER_NEAREST: u32 = 0;
+pub const FILTER_LINEAR: u32 = 1;
+pub const COLOR_SPACE_SRGB_NONLINEAR_KHR: u32 = 0;
+pub const PRESENT_MODE_FIFO_KHR: u32 = 2;
+pub const SURFACE_TRANSFORM_IDENTITY_BIT_KHR: Flags = 0x1;
+pub const COMPOSITE_ALPHA_OPAQUE_BIT_KHR: Flags = 0x1;
+pub const COMPOSITE_ALPHA_INHERIT_BIT_KHR: Flags = 0x8;
+pub const COLOR_COMPONENT_RGB: Flags = 0x7;
 pub const SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE: u32 = 2;
 pub const ATTACHMENT_LOAD_OP_LOAD: u32 = 0;
 pub const ATTACHMENT_LOAD_OP_CLEAR: u32 = 1;
@@ -876,6 +890,93 @@ pub struct ImageCopy {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ImageBlit {
+    pub src_subresource: ImageSubresourceLayers,
+    pub src_offsets: [Offset3D; 2],
+    pub dst_subresource: ImageSubresourceLayers,
+    pub dst_offsets: [Offset3D; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ExtensionProperties {
+    pub extension_name: [c_char; 256],
+    pub spec_version: u32,
+}
+
+#[repr(C)]
+pub struct SemaphoreCreateInfo {
+    pub s_type: u32,
+    pub p_next: *const c_void,
+    pub flags: Flags,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SurfaceCapabilitiesKHR {
+    pub min_image_count: u32,
+    pub max_image_count: u32,
+    pub current_extent: Extent2D,
+    pub min_image_extent: Extent2D,
+    pub max_image_extent: Extent2D,
+    pub max_image_array_layers: u32,
+    pub supported_transforms: Flags,
+    pub current_transform: Flags,
+    pub supported_composite_alpha: Flags,
+    pub supported_usage_flags: Flags,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SurfaceFormatKHR {
+    pub format: u32,
+    pub color_space: u32,
+}
+
+#[repr(C)]
+pub struct SwapchainCreateInfoKHR {
+    pub s_type: u32,
+    pub p_next: *const c_void,
+    pub flags: Flags,
+    pub surface: Handle,
+    pub min_image_count: u32,
+    pub image_format: u32,
+    pub image_color_space: u32,
+    pub image_extent: Extent2D,
+    pub image_array_layers: u32,
+    pub image_usage: Flags,
+    pub image_sharing_mode: u32,
+    pub queue_family_index_count: u32,
+    pub p_queue_family_indices: *const u32,
+    pub pre_transform: Flags,
+    pub composite_alpha: Flags,
+    pub present_mode: u32,
+    pub clipped: Bool32,
+    pub old_swapchain: Handle,
+}
+
+#[repr(C)]
+pub struct PresentInfoKHR {
+    pub s_type: u32,
+    pub p_next: *const c_void,
+    pub wait_semaphore_count: u32,
+    pub p_wait_semaphores: *const Handle,
+    pub swapchain_count: u32,
+    pub p_swapchains: *const Handle,
+    pub p_image_indices: *const u32,
+    pub p_results: *mut VkResult,
+}
+
+#[repr(C)]
+pub struct AndroidSurfaceCreateInfoKHR {
+    pub s_type: u32,
+    pub p_next: *const c_void,
+    pub flags: Flags,
+    pub window: *mut c_void,
+}
+
+#[repr(C)]
 pub struct MemoryBarrier {
     pub s_type: u32,
     pub p_next: *const c_void,
@@ -930,6 +1031,11 @@ zeroed_default!(
     CommandBufferBeginInfo,
     RenderPassBeginInfo,
     FenceCreateInfo,
+    SemaphoreCreateInfo,
+    ExtensionProperties,
+    SwapchainCreateInfoKHR,
+    PresentInfoKHR,
+    AndroidSurfaceCreateInfoKHR,
     SubmitInfo,
     MemoryBarrier,
     ImageMemoryBarrier,
@@ -954,6 +1060,12 @@ const _: () = {
     assert!(size_of::<PipelineColorBlendStateCreateInfo>() == 56);
     assert!(size_of::<SubpassDescription>() == 72);
     assert!(size_of::<ImageViewCreateInfo>() == 80);
+    assert!(size_of::<ExtensionProperties>() == 260);
+    assert!(size_of::<SurfaceCapabilitiesKHR>() == 52);
+    assert!(size_of::<SwapchainCreateInfoKHR>() == 104);
+    assert!(size_of::<PresentInfoKHR>() == 64);
+    assert!(size_of::<AndroidSurfaceCreateInfoKHR>() == 32);
+    assert!(size_of::<ImageBlit>() == 80);
 };
 
 // ------------------------------------------------------------------ function tables
@@ -989,17 +1101,29 @@ macro_rules! fn_table {
 
 fn_table!(EntryFns {
     create_instance = "vkCreateInstance": fn(*const InstanceCreateInfo, Alloc, *mut Instance) -> VkResult;
+    enumerate_instance_extension_properties = "vkEnumerateInstanceExtensionProperties": fn(*const c_char, *mut u32, *mut ExtensionProperties) -> VkResult;
 });
 
 fn_table!(InstanceFns {
     destroy_instance = "vkDestroyInstance": fn(Instance, Alloc);
     enumerate_physical_devices = "vkEnumeratePhysicalDevices": fn(Instance, *mut u32, *mut PhysicalDevice) -> VkResult;
+    enumerate_device_extension_properties = "vkEnumerateDeviceExtensionProperties": fn(PhysicalDevice, *const c_char, *mut u32, *mut ExtensionProperties) -> VkResult;
     get_physical_device_properties = "vkGetPhysicalDeviceProperties": fn(PhysicalDevice, *mut PhysicalDevicePropertiesRaw);
     get_physical_device_queue_family_properties = "vkGetPhysicalDeviceQueueFamilyProperties": fn(PhysicalDevice, *mut u32, *mut QueueFamilyProperties);
     get_physical_device_memory_properties = "vkGetPhysicalDeviceMemoryProperties": fn(PhysicalDevice, *mut PhysicalDeviceMemoryProperties);
     create_device = "vkCreateDevice": fn(PhysicalDevice, *const DeviceCreateInfo, Alloc, *mut Device) -> VkResult;
     get_device_proc_addr = "vkGetDeviceProcAddr": fn(Device, *const c_char) -> Option<VoidFn>;
 });
+
+fn_table!(WsiInstanceFns {
+    destroy_surface_khr = "vkDestroySurfaceKHR": fn(Instance, Handle, Alloc);
+    get_physical_device_surface_support_khr = "vkGetPhysicalDeviceSurfaceSupportKHR": fn(PhysicalDevice, u32, Handle, *mut Bool32) -> VkResult;
+    get_physical_device_surface_capabilities_khr = "vkGetPhysicalDeviceSurfaceCapabilitiesKHR": fn(PhysicalDevice, Handle, *mut SurfaceCapabilitiesKHR) -> VkResult;
+    get_physical_device_surface_formats_khr = "vkGetPhysicalDeviceSurfaceFormatsKHR": fn(PhysicalDevice, Handle, *mut u32, *mut SurfaceFormatKHR) -> VkResult;
+});
+
+pub type CreateAndroidSurfaceKhr =
+    unsafe extern "system" fn(Instance, *const AndroidSurfaceCreateInfoKHR, Alloc, *mut Handle) -> VkResult;
 
 fn_table!(DeviceFns {
     destroy_device = "vkDestroyDevice": fn(Device, Alloc);
@@ -1010,6 +1134,8 @@ fn_table!(DeviceFns {
     destroy_fence = "vkDestroyFence": fn(Device, Handle, Alloc);
     wait_for_fences = "vkWaitForFences": fn(Device, u32, *const Handle, Bool32, u64) -> VkResult;
     reset_fences = "vkResetFences": fn(Device, u32, *const Handle) -> VkResult;
+    create_semaphore = "vkCreateSemaphore": fn(Device, *const SemaphoreCreateInfo, Alloc, *mut Handle) -> VkResult;
+    destroy_semaphore = "vkDestroySemaphore": fn(Device, Handle, Alloc);
     allocate_memory = "vkAllocateMemory": fn(Device, *const MemoryAllocateInfo, Alloc, *mut Handle) -> VkResult;
     free_memory = "vkFreeMemory": fn(Device, Handle, Alloc);
     map_memory = "vkMapMemory": fn(Device, Handle, DeviceSize, DeviceSize, Flags, *mut *mut c_void) -> VkResult;
@@ -1063,6 +1189,15 @@ fn_table!(DeviceFns {
     cmd_copy_buffer_to_image = "vkCmdCopyBufferToImage": fn(CommandBuffer, Handle, Handle, u32, u32, *const BufferImageCopy);
     cmd_copy_image_to_buffer = "vkCmdCopyImageToBuffer": fn(CommandBuffer, Handle, u32, Handle, u32, *const BufferImageCopy);
     cmd_copy_image = "vkCmdCopyImage": fn(CommandBuffer, Handle, u32, Handle, u32, u32, *const ImageCopy);
+    cmd_blit_image = "vkCmdBlitImage": fn(CommandBuffer, Handle, u32, Handle, u32, u32, *const ImageBlit, u32);
+});
+
+fn_table!(WsiDeviceFns {
+    create_swapchain_khr = "vkCreateSwapchainKHR": fn(Device, *const SwapchainCreateInfoKHR, Alloc, *mut Handle) -> VkResult;
+    destroy_swapchain_khr = "vkDestroySwapchainKHR": fn(Device, Handle, Alloc);
+    get_swapchain_images_khr = "vkGetSwapchainImagesKHR": fn(Device, Handle, *mut u32, *mut Handle) -> VkResult;
+    acquire_next_image_khr = "vkAcquireNextImageKHR": fn(Device, Handle, u64, Handle, Handle, *mut u32) -> VkResult;
+    queue_present_khr = "vkQueuePresentKHR": fn(Queue, *const PresentInfoKHR) -> VkResult;
 });
 
 // ------------------------------------------------------------------ library loading

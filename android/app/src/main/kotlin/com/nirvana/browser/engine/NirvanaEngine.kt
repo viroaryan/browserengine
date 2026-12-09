@@ -199,6 +199,31 @@ class NirvanaEngine internal constructor(
         return nativeCopyPixelsToBuffer(nativePtr, directBuffer) == 0
     }
 
+    /**
+     * Attaches an Android [android.view.Surface] for zero-readback Vulkan swapchain presentation.
+     * Returns `true` when active, `false` when CPU/Canvas fallback should be used.
+     */
+    @Synchronized
+    fun attachVulkanSurface(surface: android.view.Surface, width: Int, height: Int): Boolean {
+        checkOpen()
+        return nativeAttachVulkanSurface(nativePtr, surface, width.coerceAtLeast(1), height.coerceAtLeast(1))
+    }
+
+    /** Detaches any active Vulkan swapchain/surface before the Android surface is destroyed. */
+    @Synchronized
+    fun detachVulkanSurface() {
+        if (!closed.get() && nativePtr != 0L) {
+            nativeDetachVulkanSurface(nativePtr)
+        }
+    }
+
+    /** Renders and presents directly onto the attached Vulkan swapchain without CPU readback. */
+    @Synchronized
+    fun presentSurface(): Boolean {
+        checkOpen()
+        return nativePresentSurface(nativePtr)
+    }
+
     /** Horizontal scroll offset in pixels. */
     val scrollX: Float
         @Synchronized get() {
@@ -508,6 +533,14 @@ class NirvanaEngine internal constructor(
     private external fun nativeGetHeight(enginePtr: Long): Int
     private external fun nativeGetPixels(enginePtr: Long): ByteArray
     private external fun nativeCopyPixelsToBuffer(enginePtr: Long, buffer: java.nio.ByteBuffer): Int
+    private external fun nativeAttachVulkanSurface(
+        enginePtr: Long,
+        surface: android.view.Surface,
+        width: Int,
+        height: Int
+    ): Boolean
+    private external fun nativeDetachVulkanSurface(enginePtr: Long)
+    private external fun nativePresentSurface(enginePtr: Long): Boolean
     private external fun nativeScrollBy(enginePtr: Long, dx: Float, dy: Float)
     private external fun nativeScrollTo(enginePtr: Long, x: Float, y: Float)
     private external fun nativeGetScrollX(enginePtr: Long): Float
