@@ -498,11 +498,25 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 InlineFlowCursor::new(cursor_x, cursor_y, item_avail_w.max(8.0), style.text_align);
             flow_text_node(&mut lbox.children[idx], text.trim().to_string(), &mut tc, style);
         } else {
+            // A `width: 80%` item has already been sized against the container; laying it
+            // out in a block of its own width would take 80% again (git-scm's hero image
+            // came out at 64%). Give it the block in which its percentage resolves to the
+            // flexed width: the container itself when nothing grew or shrank.
+            let cb_w = match child_style.width {
+                Length::Percent(p) if p > 0.5 => item_avail_w * 100.0 / p,
+                _ => item_avail_w,
+            };
             let item_cb = Dimensions {
-                content: Rect::new(cursor_x, cursor_y, item_avail_w, 0.0),
+                content: Rect::new(cursor_x, cursor_y, cb_w, 0.0),
                 ..Default::default()
             };
             lbox.children[idx].layout_block(&item_cb, style_tree);
+            if cb_w != item_avail_w && !matches!(child_style.margin_right, Length::Auto) {
+                // Block layout widened the right margin to fill that block; a flex item's
+                // margins are what CSS says, leaving the rest as free space to justify.
+                lbox.children[idx].dimensions.margin.right =
+                    resolve_optional_length(&child_style.margin_right, container_w).unwrap_or(0.0);
+            }
         }
 
         let mb = lbox.children[idx].dimensions.margin_box();

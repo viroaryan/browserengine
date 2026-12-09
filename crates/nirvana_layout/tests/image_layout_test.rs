@@ -284,3 +284,29 @@ fn test_image_block_auto_width_centering() {
         body_box.dimensions.content.origin.x + expected
     );
 }
+
+fn find_box(b: &nirvana_layout::box_type::LayoutBox, id: NodeId) -> Option<&nirvana_layout::box_type::LayoutBox> {
+    if b.node_id() == Some(id) {
+        return Some(b);
+    }
+    b.children.iter().find_map(|c| find_box(c, id))
+}
+
+/// git-scm.com's hero: `width: 80%` on an image flex item resolves once against the
+/// container (not again against itself), keeps its aspect ratio, and is centred.
+#[test]
+fn percent_width_image_in_centered_flex_row() {
+    let html = r#"<html><body style="margin:0"><div style="width:400px"><div style="display:flex;justify-content:center"><img src="a.png" style="width:80%;height:100%" width="389" height="251"></div></div></body></html>"#;
+    let dom = parse_html(html);
+    let ua_sheet = nirvana_style::user_agent::user_agent_stylesheet();
+    let style_tree = compute_styles(&dom, &[ua_sheet]);
+    let img_id = find_img_node(&dom);
+    let mut context = LayoutContext::default();
+    context.image_dimensions.insert(img_id, (778.0, 502.0));
+    let root = layout_document_with_context(&dom, &style_tree, Size::new(412.0, 600.0), &context).unwrap();
+    let img = find_box(&root, img_id).expect("img box");
+    let c = img.dimensions.content;
+    assert!((c.size.width - 320.0).abs() < 0.5, "width {}", c.size.width);
+    assert!((c.size.height - 206.5).abs() < 1.0, "height {}", c.size.height);
+    assert!((c.x() - 40.0).abs() < 0.5, "x {}", c.x());
+}

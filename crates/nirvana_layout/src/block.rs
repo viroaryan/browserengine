@@ -677,9 +677,9 @@ impl LayoutBox {
                     } else {
                         None
                     };
-                    let w_used = resolve_optional_length(&style.width, self.dimensions.content.size.width)
-                        .filter(|&w| w > 0.0)
-                        .unwrap_or(self.dimensions.content.size.width);
+                    // The used width is already resolved; re-resolving a percentage against
+                    // it would apply it twice (`width: 80%` gave 64%-tall images).
+                    let w_used = self.dimensions.content.size.width;
                     let h = if let Some(ratio) = eff_ratio && w_used > 0.0 {
                         (w_used / ratio).max(0.0)
                     } else {
