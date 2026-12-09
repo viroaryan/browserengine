@@ -224,7 +224,16 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         v_margins[idx] = (mt, mb);
 
         let est_nat = estimate_flex_item_natural_width(child, style, style_tree, container_w);
-        let explicit_w = resolve_optional_length(&cs.width, container_w);
+        // A percentage width resolves against the grid area, which is what is being sized
+        // here: for track sizing it behaves as `auto` (CSS Grid §6.6 / cyclic percentages).
+        // Treating `width: 100%` as the full container width made an `auto` track as wide
+        // as the container plus the item's margins, so the item overflowed the grid.
+        let pct_dependent = |len: &Length| match len {
+            Length::Percent(_) => true,
+            Length::Calc(c) => (c.resolve(0.0) - c.resolve(container_w)).abs() > 0.01,
+            _ => false,
+        };
+        let explicit_w = if pct_dependent(&cs.width) { None } else { resolve_optional_length(&cs.width, container_w) };
         let max_w = resolve_optional_length(&cs.max_width, container_w);
         let min_w_opt = resolve_optional_length(&cs.min_width, container_w);
 

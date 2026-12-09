@@ -4397,6 +4397,7 @@ fn fetch_web_fonts_from_sheets(
     let mut jobs: Vec<(String, u16, bool, Url)> = Vec::new();
     let mut seen_faces: HashSet<(String, u16, bool)> = HashSet::new();
     let mut seen_urls: HashSet<String> = HashSet::new();
+    let mut aliases: Vec<(usize, String, u16, bool)> = Vec::new();
 
     let all_sheets = ext_css
         .iter()
@@ -4411,7 +4412,16 @@ fn fetch_web_fonts_from_sheets(
         .flat_map(|(base, sheet)| sheet.font_faces.iter().map(move |ff| (base, ff)))
         .filter_map(|(base, ff)| font_face_priority(ff, &doc_non_ascii).map(|rank| (rank, base, ff)))
         .collect();
-    faces.sort_by_key(|(rank, _, _)| *rank);
+    // Within a rank, fetch the faces text is most likely set in first: upright before
+    // italic, and regular/bold before medium/semibold before thin/black. A site that lists
+    // five Sans weights and five italics before its Serif headline faces (BBC) otherwise
+    // spends the whole font budget before reaching the faces its headlines use.
+    let weight_rank = |w: u16| match w {
+        400 | 700 => 0u8,
+        500 | 600 => 1,
+        _ => 2,
+    };
+    faces.sort_by_key(|(rank, _, ff)| (*rank, ff.italic, weight_rank(ff.weight)));
 
     for (_, base_url, ff) in faces {
         {
@@ -4441,6 +4451,14 @@ fn fetch_web_fonts_from_sheets(
                     continue;
                 }
                 if !seen_urls.insert(canonical) {
+                    // Same file already queued under another family name (an external sheet
+                    // says `ReithSerif`, the inline one `BBC Reith Serif`): download it once
+                    // and register it under both names.
+                    if let Some(idx) = jobs.iter().position(|j| j.3 == font_url) {
+                        aliases.push((idx, ff.family.clone(), ff.weight, ff.italic));
+                        seen_faces.insert(face_key);
+                        break;
+                    }
                     continue;
                 }
                 seen_faces.insert(face_key);
@@ -4497,7 +4515,26 @@ fn fetch_web_fonts_from_sheets(
         }
     });
 
-    results.into_inner().unwrap()
+    let mut results = results.into_inner().unwrap();
+    for (idx, fam, w, it) in aliases {
+        let (jf, jw, ji, _) = &jobs[idx];
+        if let Some(bytes) = results.iter().find(|(f, rw, ri, _)| f == jf && rw == jw && ri == ji).map(|r| r.3.clone()) {
+            results.push((fam, w, it, bytes));
+        }
+    }
+    if std::env::var_os("NIRVANA_DEBUG_FONTS").is_some() {
+        eprintln!(
+            "web fonts: {} queued, {} fetched in {:.0} ms",
+            jobs.len(),
+            results.len(),
+            budget_start.elapsed().as_secs_f32() * 1000.0
+        );
+        for (fam, w, it, _) in &jobs {
+            let got = results.iter().any(|(f, rw, ri, _)| f == fam && rw == w && ri == it);
+            eprintln!("  {} {fam} {w}{}", if got { "ok  " } else { "MISS" }, if *it { " italic" } else { "" });
+        }
+    }
+    results
 }
 
 /// Returns the parsed final URL of a response when the transport reports it.

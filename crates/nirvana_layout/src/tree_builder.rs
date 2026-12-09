@@ -264,7 +264,13 @@ fn build_box(
                         (Some(w), Some(h), _) => (w, h),
                         (Some(w), None, Some((vw, vh))) => (w, (w * (vh / vw)).max(1.0)),
                         (None, Some(h), Some((vw, vh))) => ((h * (vw / vh)).max(1.0), h),
-                        (_, _, Some((vw, vh))) => (vw.min(48.0), vh.min(48.0)),
+                        // Keep the viewBox aspect ratio while capping the default icon size, so
+                        // CSS that sets only `height` (or only `width`) derives the other side
+                        // correctly (e.g. a 112×32 logo at `height: 26px` is 91px wide).
+                        (_, _, Some((vw, vh))) => {
+                            let s = (48.0 / vw.max(vh)).min(1.0);
+                            (vw * s, vh * s)
+                        }
                         _ => (20.0, 20.0),
                     };
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(w, h));

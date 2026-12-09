@@ -819,40 +819,63 @@ impl CssParser {
             return;
         }
 
-        // 1.05. Font family list: keep every identifier/string in declaration order.
+        // 1.05. Font family list. Families are comma separated, and an unquoted family name
+        // may be several identifiers (`font-family: BBC Reith Serif, serif` is two families,
+        // not four). In the `font` shorthand the first family starts after the size token.
         if prop_lower == "font-family" || prop_lower == "font" {
-            let families: Vec<String> = clean_tokens
-                .iter()
-                .filter_map(|t| match t {
-                    Token::Ident(s) | Token::String(s) => Some(s.trim().to_string()),
-                    _ => None,
-                })
-                .filter(|s| !s.is_empty() && !s.contains('('))
-                .collect();
-            let families: Vec<String> = if prop_lower == "font" {
-                // Only the trailing family list of the `font` shorthand is contiguous.
-                let mut tail: Vec<String> = families
+            let mut groups: Vec<Vec<&Token>> = vec![Vec::new()];
+            for t in clean_tokens {
+                if matches!(t, Token::Comma) {
+                    groups.push(Vec::new());
+                } else {
+                    groups.last_mut().expect("group").push(t);
+                }
+            }
+            if prop_lower == "font"
+                && let Some(first) = groups.first_mut()
+                && let Some(size_at) = first
                     .iter()
-                    .skip_while(|f| {
-                        matches!(
-                            f.to_ascii_lowercase().as_str(),
-                            "italic" | "oblique" | "normal" | "bold" | "bolder" | "lighter" | "small-caps"
-                        )
-                    })
-                    .filter(|f| {
-                        !f.chars().next().is_some_and(|c| c.is_ascii_digit())
-                            && !matches!(
-                                f.to_ascii_lowercase().as_str(),
-                                "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar"
-                            )
-                    })
-                    .cloned()
-                    .collect();
-                tail.dedup();
-                tail
-            } else {
-                families
-            };
+                    .rposition(|t| matches!(t, Token::Dimension(..) | Token::Number(_)))
+            {
+                first.drain(..=size_at);
+            }
+            let mut families: Vec<String> = Vec::new();
+            for (gi, group) in groups.iter().enumerate() {
+                let mut name = String::new();
+                for t in group {
+                    match t {
+                        Token::Ident(s) | Token::String(s) => {
+                            let s = s.trim();
+                            // Shorthand keywords before the size (no size token found).
+                            if gi == 0
+                                && prop_lower == "font"
+                                && name.is_empty()
+                                && matches!(
+                                    s.to_ascii_lowercase().as_str(),
+                                    "italic" | "oblique" | "normal" | "bold" | "bolder" | "lighter" | "small-caps"
+                                        | "caption" | "icon" | "menu" | "message-box" | "small-caption" | "status-bar"
+                                        | "xx-small" | "x-small" | "small" | "medium" | "large" | "x-large" | "xx-large"
+                                        | "smaller" | "larger"
+                                )
+                            {
+                                continue;
+                            }
+                            if s.is_empty() || s.contains('(') {
+                                continue;
+                            }
+                            if !name.is_empty() {
+                                name.push(' ');
+                            }
+                            name.push_str(s);
+                        }
+                        Token::Slash => name.clear(),
+                        _ => {}
+                    }
+                }
+                if !name.is_empty() && !families.contains(&name) {
+                    families.push(name);
+                }
+            }
             if !families.is_empty() {
                 push("font-family", PropertyValue::FontFamily(families), decls);
             }

@@ -224,6 +224,15 @@ impl LayoutBox {
                 }
             }
         }
+        // CSS 2.1 §17.5: margins do not apply to table cells (e.g. `p { display: table-cell }`
+        // keeps no default 1em paragraph margins).
+        if self.display_mode == Display::TableCell {
+            if resolved_w.is_none() {
+                self.dimensions.content.size.width =
+                    (self.dimensions.content.width() + self.dimensions.margin.left + self.dimensions.margin.right).max(0.0);
+            }
+            self.dimensions.margin = EdgeSizes::default();
+        }
     }
 
     /// Narrows an auto-width block box to its shrink-to-fit width (CSS 2.1 §10.3.5) and
