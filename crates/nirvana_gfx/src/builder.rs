@@ -843,7 +843,13 @@ fn paint_box_self(
     {
         let rect = layout_box.dimensions.content;
         let current_color = style.map(|s| s.color).unwrap_or_else(|| Rgba::new(0, 0, 0, 255));
-        if let Some(img) = crate::svg::rasterize_svg_dom(dom, id, rect.width(), rect.height(), current_color) {
+        let paint = |nid: NodeId| {
+            style_tree
+                .get_style(nid)
+                .map(|s| (s.svg_fill.clone(), s.svg_stroke.clone()))
+                .unwrap_or((None, None))
+        };
+        if let Some(img) = crate::svg::rasterize_svg_dom_styled(dom, id, rect.width(), rect.height(), current_color, &paint) {
             let opacity = style.map(|s| s.opacity).unwrap_or(1.0);
             list.push(DisplayCommand::DrawImage {
                 rect,

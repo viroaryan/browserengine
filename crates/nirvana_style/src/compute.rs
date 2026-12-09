@@ -520,7 +520,8 @@ pub fn compute_styles_with_viewport(
             }
 
             if let Some(tag) = dom.tag_name(node_id)
-                && (matches!(tag, "script" | "style" | "noscript" | "svg")
+                // `<svg>` children are styled (CSS `fill`/`stroke` on paths); layout skips them.
+                && (matches!(tag, "script" | "style" | "noscript")
                     || (tag == "template"
                         && dom.get_attribute(node_id, "shadowrootmode").is_none()
                         && dom.get_attribute(node_id, "shadowroot").is_none()))
@@ -689,7 +690,8 @@ fn style_subtree_local<'a>(
             );
             next_vars = elem_vars;
             if let Some(tag) = dom.tag_name(node_id)
-                && (matches!(tag, "script" | "style" | "noscript" | "svg")
+                // `<svg>` children are styled (CSS `fill`/`stroke` on paths); layout skips them.
+                && (matches!(tag, "script" | "style" | "noscript")
                     || (tag == "template"
                         && dom.get_attribute(node_id, "shadowrootmode").is_none()
                         && dom.get_attribute(node_id, "shadowroot").is_none()))
@@ -922,6 +924,7 @@ fn compute_single_element_style<'a>(
     apply_cascaded(&mut computed, &ordered, parent_font_size, parent_style, &local_vars, root_vars);
 
     apply_html_presentational_attrs(dom, node_id, &mut computed);
+    resolve_svg_paints(dom, node_id, &mut computed, &local_vars, root_vars);
 
     // Hide CSS visually-hidden / .sr-only / 1px skip-link elements cleanly
     if let (Length::Px(w), Length::Px(h)) = (computed.width, computed.height)
@@ -1047,6 +1050,44 @@ fn is_single_var_call(trimmed: &str) -> bool {
         }
     }
     false
+}
+
+/// Finishes SVG `fill` / `stroke`: a presentation attribute written with `var()`
+/// (`<svg fill="var(--masthead-nav-link-text)">`) is resolved like CSS, and
+/// `currentColor` becomes this element's computed `color`.
+fn resolve_svg_paints(
+    dom: &DomTree,
+    node_id: Id<Node>,
+    computed: &mut ComputedValues,
+    local_vars: &HashMap<String, PropertyValue>,
+    root_vars: &VarScope,
+) {
+    for attr in ["fill", "stroke"] {
+        let slot_empty = if attr == "fill" { computed.svg_fill.is_none() } else { computed.svg_stroke.is_none() };
+        if slot_empty
+            && let Some(raw) = dom.get_attribute(node_id, attr)
+            && raw.contains("var(")
+            && let Some(v) = resolve_var_value(attr, &PropertyValue::Keyword(raw.trim().to_string()), local_vars, root_vars)
+        {
+            let paint = match v {
+                PropertyValue::Color(c) => Some(format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a as f32 / 255.0)),
+                PropertyValue::Keyword(k) if !k.contains("var(") => Some(k.trim().to_string()),
+                _ => None,
+            };
+            if attr == "fill" {
+                computed.svg_fill = paint;
+            } else {
+                computed.svg_stroke = paint;
+            }
+        }
+    }
+    let c = computed.color;
+    let current = format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a as f32 / 255.0);
+    for slot in [&mut computed.svg_fill, &mut computed.svg_stroke] {
+        if slot.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("currentcolor")) {
+            *slot = Some(current.clone());
+        }
+    }
 }
 
 fn resolve_var_value(
@@ -1628,6 +1669,27 @@ fn apply_declaration(
         "isolation" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 computed.isolation_isolate = k.eq_ignore_ascii_case("isolate");
+            }
+        }
+        "fill" | "stroke" => {
+            let paint = match &decl.value {
+                PropertyValue::Color(c) => Some(format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a as f32 / 255.0)),
+                PropertyValue::ImageUrl(u) => Some(format!("url({u})")),
+                PropertyValue::Keyword(k) if !k.contains("var(") => {
+                    let low = k.trim().to_ascii_lowercase();
+                    match low.as_str() {
+                        "inherit" | "unset" | "initial" | "revert" | "context-fill" | "context-stroke" => None,
+                        _ => Some(k.trim().to_string()),
+                    }
+                }
+                _ => None,
+            };
+            if let Some(p) = paint {
+                if decl.name == "fill" {
+                    computed.svg_fill = Some(p);
+                } else {
+                    computed.svg_stroke = Some(p);
+                }
             }
         }
         "color" => match &decl.value {

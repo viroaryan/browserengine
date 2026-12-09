@@ -575,6 +575,12 @@ pub struct ComputedValues {
     pub outline_color: Option<Rgba>,
     pub outline_offset: f32,
     pub mix_blend_mode: MixBlendMode,
+    /// SVG `fill` set on this element by CSS (or a `var()` presentation attribute), as an
+    /// SVG paint string with `currentColor` and `var()` already resolved. `None` leaves the
+    /// element's own attribute / SVG inheritance in charge.
+    pub svg_fill: Option<String>,
+    /// SVG `stroke`, same rules as [`Self::svg_fill`].
+    pub svg_stroke: Option<String>,
 }
 
 impl ComputedValues {
@@ -759,6 +765,8 @@ impl Default for ComputedValues {
             outline_color: None,
             outline_offset: 0.0,
             mix_blend_mode: MixBlendMode::Normal,
+            svg_fill: None,
+            svg_stroke: None,
         }
     }
 }

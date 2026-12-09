@@ -89,9 +89,12 @@ impl HttpHandler {
         if !req_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent")) {
             headers.push(("User-Agent".into(), DEFAULT_MOBILE_UA.into()));
         }
+        // Only advertise image formats our own decoders handle (WebP, PNG, JPEG, GIF, SVG,
+        // BMP, ICO). Image CDNs negotiate on this header: claiming `image/avif` made sites
+        // like the Guardian send AVIF, which then failed to decode and left empty boxes.
         headers.push((
             "Accept".into(),
-            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/png,*/*;q=0.8".into(),
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/png,image/svg+xml,*/*;q=0.8".into(),
         ));
         headers.push(("Accept-Language".into(), "en-US,en;q=0.9".into()));
         headers.push(("Upgrade-Insecure-Requests".into(), "1".into()));

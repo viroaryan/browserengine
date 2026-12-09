@@ -106,19 +106,36 @@ pub fn rasterize_svg_dom(
     target_h: f32,
     current_color: Rgba,
 ) -> Option<DecodedImage> {
+    rasterize_svg_dom_styled(dom, svg_id, target_w, target_h, current_color, &|_| (None, None))
+}
+
+/// Per-element SVG paint from the CSS cascade: `(fill, stroke)` as SVG paint strings.
+pub type SvgPaintLookup<'a> = &'a dyn Fn(NodeId) -> (Option<String>, Option<String>);
+
+/// Like [`rasterize_svg_dom`], with `fill` / `stroke` set by CSS rules. CSS beats the
+/// element's own presentation attributes, so `.logo path { fill: #fff }` recolours
+/// a logo drawn with `fill="#000"`.
+pub fn rasterize_svg_dom_styled(
+    dom: &DomTree,
+    svg_id: NodeId,
+    target_w: f32,
+    target_h: f32,
+    current_color: Rgba,
+    paint: SvgPaintLookup<'_>,
+) -> Option<DecodedImage> {
     if target_w <= 0.5 || target_h <= 0.5 {
         return None;
     }
     let scale_factor = 2.0f32;
     let pw = ((target_w * scale_factor).round() as u32).clamp(1, 1024);
     let ph = ((target_h * scale_factor).round() as u32).clamp(1, 1024);
-    let mut root = xml_from_dom(dom, svg_id, 0)?;
+    let mut root = xml_from_dom(dom, svg_id, 0, paint)?;
     if root.attr("viewBox").is_none() {
         // Without a viewBox, user units are CSS pixels of the laid-out box.
         root.attrs.push(("viewBox".to_string(), format!("0 0 {target_w} {target_h}")));
     }
     let mut pixmap = Pixmap::new(pw, ph)?;
-    let externals = collect_external_svg_defs(dom, svg_id, &root);
+    let externals = collect_external_svg_defs(dom, svg_id, &root, paint);
     render_root_with_externals(&root, &externals, pw, ph, current_color, &mut pixmap);
     Some(pixmap_to_decoded_image(&pixmap))
 }
@@ -165,7 +182,7 @@ fn collect_refs_in_xml(node: &XmlNode, defined: &mut HashSet<String>, referenced
 
 /// Resolves document-wide `<symbol>`/`<defs>`/`<g>`/`<linearGradient>` `#id` targets defined
 /// in sibling SVG sprites (e.g. YouTube's icon sprite sheet) when missing inside `svg_id`.
-fn collect_external_svg_defs(dom: &DomTree, svg_id: NodeId, root: &XmlNode) -> Vec<XmlNode> {
+fn collect_external_svg_defs(dom: &DomTree, svg_id: NodeId, root: &XmlNode, paint: SvgPaintLookup<'_>) -> Vec<XmlNode> {
     let mut defined = HashSet::new();
     let mut referenced = Vec::new();
     collect_refs_in_xml(root, &mut defined, &mut referenced);
@@ -197,7 +214,7 @@ fn collect_external_svg_defs(dom: &DomTree, svg_id: NodeId, root: &XmlNode) -> V
             if dom.node_type(nid) == Some(NodeType::Element)
                 && let Some(id_attr) = dom.get_attribute(nid, "id")
                 && missing.contains(id_attr)
-                && let Some(xml) = xml_from_dom(dom, nid, 0)
+                && let Some(xml) = xml_from_dom(dom, nid, 0, paint)
             {
                 collect_refs_in_xml(&xml, &mut defined, &mut referenced);
                 externals.push(xml);
@@ -899,7 +916,7 @@ fn gradient_shader(g: &XmlNode, opacity: f32, path: &Path, doc: &SvgDoc) -> Opti
 
 /// Builds an [`XmlNode`] tree from an inline `<svg>` DOM subtree, so inline and
 /// standalone SVG share one renderer.
-fn xml_from_dom(dom: &DomTree, id: NodeId, depth: usize) -> Option<XmlNode> {
+fn xml_from_dom(dom: &DomTree, id: NodeId, depth: usize, paint: SvgPaintLookup<'_>) -> Option<XmlNode> {
     if depth > MAX_SVG_DEPTH || dom.node_type(id) != Some(NodeType::Element) {
         return None;
     }
@@ -911,11 +928,18 @@ fn xml_from_dom(dom: &DomTree, id: NodeId, depth: usize) -> Option<XmlNode> {
         children: Vec::new(),
         text: String::new(),
     };
+    let (fill, stroke) = paint(id);
+    for (name, v) in [("fill", fill), ("stroke", stroke)] {
+        if let Some(v) = v {
+            out.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+            out.attrs.push((name.to_string(), v));
+        }
+    }
     for child in dom.children(id) {
         match dom.get_node(child).map(|n| &n.data) {
             Some(nirvana_dom::node::NodeData::Text(t)) => out.text.push_str(t),
             _ => {
-                if let Some(c) = xml_from_dom(dom, child, depth + 1) {
+                if let Some(c) = xml_from_dom(dom, child, depth + 1, paint) {
                     out.children.push(c);
                 }
             }

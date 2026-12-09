@@ -29,3 +29,11 @@ fn font_shorthand_family_starts_after_size() {
     assert_eq!(families("p{font:italic bold 15px/1.45 Open Sans, system-ui, sans-serif}"), ["Open Sans", "system-ui", "sans-serif"]);
     assert_eq!(families("p{font:16px Georgia}"), ["Georgia"]);
 }
+
+#[test]
+fn fill_and_stroke_parse_as_paints() {
+    let sheet = parse_css(".a path{fill:#e00;stroke:currentColor}");
+    let d = &sheet.rules[0].declarations;
+    assert!(d.iter().any(|d| d.name == "fill" && matches!(d.value, PropertyValue::Color(c) if c.r == 238 && c.g == 0)));
+    assert!(d.iter().any(|d| d.name == "stroke" && matches!(&d.value, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor"))));
+}
