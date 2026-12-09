@@ -336,6 +336,7 @@ impl Compiler {
         self.finish_fn_flags(name, length, is_arrow, is_constructor, false, false, false, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_fn_flags(
         &mut self,
         name: &str,
@@ -2887,7 +2888,7 @@ impl Compiler {
                 let at = match self.args(args)? {
                     Some(n) => {
                         if is_direct_eval {
-                            self.emit(Op::DirectEval(n as u32))
+                            self.emit(Op::DirectEval(n))
                         } else {
                             self.emit(Op::Call(n))
                         }

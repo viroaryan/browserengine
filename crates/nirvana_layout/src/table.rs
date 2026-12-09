@@ -160,7 +160,6 @@ pub(crate) fn layout_table_row(
                 .unwrap_or(&default_style);
             cell.layout_block_or_inline_children(cstyle, style_tree);
             cell.calculate_block_height(cstyle);
-            cell.layout_absolute_children(style_tree);
         }
         max_row_h = max_row_h.max(cell.dimensions.margin_box().height());
         cell_x += cw;

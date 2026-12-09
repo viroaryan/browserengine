@@ -100,6 +100,8 @@ pub struct CompiledRegExp {
     pub flags: RegExpFlags,
     root: Node,
     prefilter: Option<LiteralPrefilter>,
+    /// Precomputed 128-bit ASCII mask for the mandatory first unit consumed by `root`, if known.
+    first_ascii_mask: Option<u128>,
     pub group_count: usize,
     pub named_groups: Vec<(Rc<str>, usize)>,
 }
@@ -131,7 +133,7 @@ enum Node {
     Alt(Vec<Node>),
     Char(u32),
     Any,
-    Class { negated: bool, items: Vec<ClassAtom> },
+    Class { negated: bool, items: Vec<ClassAtom>, ascii_mask: u128 },
     StartAnchor,
     EndAnchor,
     WordBoundary { negated: bool },
@@ -170,11 +172,13 @@ impl CompiledRegExp {
         } else {
             None
         };
+        let first_ascii_mask = compute_first_ascii_mask(&root, flags.ignore_case);
         Ok(Self {
             source: Rc::from(source_str),
             flags,
             root,
             prefilter,
+            first_ascii_mask,
             group_count: p.group_count,
             named_groups: p.named_groups,
         })
@@ -203,39 +207,70 @@ impl CompiledRegExp {
 
     fn exec_inner(&self, enc: &Encoded, start_utf16: usize, steps_out: &mut usize) -> Option<MatchResult> {
         let (units, idx_to_utf16, utf16_to_idx) = (&enc.units, &enc.idx_to_utf16, &enc.utf16_to_idx);
-        let len_utf16 = *idx_to_utf16.last().unwrap_or(&0);
-        if start_utf16 > len_utf16 {
+        if start_utf16 > enc.len_utf16 {
             return None;
         }
-        let start_idx = utf16_to_idx[start_utf16];
+        let start_idx = if enc.unicode { utf16_to_idx[start_utf16] } else { start_utf16 };
 
-        let mut caps = vec![None; self.group_count];
+        let mut inline_caps = [None; 16];
+        let mut heap_caps = if self.group_count > 16 { vec![None; self.group_count] } else { Vec::new() };
+        let caps: &mut [Option<(usize, usize)>] = if self.group_count <= 16 {
+            &mut inline_caps[..self.group_count]
+        } else {
+            &mut heap_caps
+        };
         if self.flags.sticky {
             let mut m = Matcher { units, flags: self.flags, steps: 0 };
-            let r = m.match_node(&self.root, start_idx, &mut caps, false);
+            let r = m.match_node(&self.root, start_idx, caps, false);
             *steps_out = m.steps;
             if let Some(end_idx) = r {
-                return Some(build_result(start_idx, end_idx, &caps, idx_to_utf16));
+                return Some(build_result(start_idx, end_idx, caps, idx_to_utf16));
             }
             return None;
         }
 
         let mut m = Matcher { units, flags: self.flags, steps: 0 };
         let mut pos = start_idx;
-        while pos <= units.len() {
+        let max_pos = if self.first_ascii_mask.is_some() { units.len().saturating_sub(1) } else { units.len() };
+        let mut cached_lit_hit: Option<usize> = None;
+        if self.first_ascii_mask.is_some() && pos >= units.len() {
+            return None;
+        }
+        while pos <= max_pos {
+            if let Some(mask) = self.first_ascii_mask {
+                while pos < units.len() {
+                    let ch = units[pos];
+                    if ch >= 128 || ((mask >> ch) & 1) != 0 {
+                        break;
+                    }
+                    pos += 1;
+                }
+                if pos >= units.len() {
+                    break;
+                }
+            }
             if let Some(pf) = &self.prefilter {
                 let search_from = pos + pf.min_prefix;
                 if search_from + pf.lit.len() > units.len() {
                     break;
                 }
-                let Some(rel_hit) = find_literal(&units[search_from..], &pf.lit, self.flags.ignore_case) else {
-                    break;
+                let abs_hit = if let Some(h) = cached_lit_hit
+                    && h >= search_from
+                {
+                    h
+                } else {
+                    let Some(rel_hit) = find_literal(&units[search_from..], &pf.lit, self.flags.ignore_case) else {
+                        break;
+                    };
+                    let hit = search_from + rel_hit;
+                    cached_lit_hit = Some(hit);
+                    hit
                 };
-                let abs_hit = search_from + rel_hit;
                 if let Some(max_p) = pf.max_prefix {
                     let earliest = abs_hit.saturating_sub(max_p);
                     if earliest > pos {
                         pos = earliest;
+                        continue;
                     }
                 }
             }
@@ -245,13 +280,13 @@ impl CompiledRegExp {
             if !caps.is_empty() {
                 caps.fill(None);
             }
-            let r = m.match_node(&self.root, pos, &mut caps, false);
+            let r = m.match_node(&self.root, pos, caps, false);
             *steps_out = m.steps;
             if m.steps > MAX_BACKTRACK_STEPS {
                 return None;
             }
             if let Some(end_idx) = r {
-                return Some(build_result(pos, end_idx, &caps, idx_to_utf16));
+                return Some(build_result(pos, end_idx, caps, idx_to_utf16));
             }
             pos += 1;
         }
@@ -316,21 +351,31 @@ pub struct Encoded {
     idx_to_utf16: Vec<usize>,
     utf16_to_idx: Vec<usize>,
     pub unicode: bool,
+    pub ascii: bool,
+    pub len_utf16: usize,
 }
 
 impl Encoded {
     pub fn new(input: &str, unicode: bool) -> Self {
-        let (units, idx_to_utf16, utf16_to_idx) = encode_input(input, unicode);
-        Self { units, idx_to_utf16, utf16_to_idx, unicode }
+        let ascii = input.is_ascii();
+        let (units, idx_to_utf16, utf16_to_idx) = encode_input_known_ascii(input, unicode, ascii);
+        let len_utf16 = if unicode {
+            *idx_to_utf16.last().unwrap_or(&0)
+        } else {
+            units.len()
+        };
+        Self { units, idx_to_utf16, utf16_to_idx, unicode, ascii, len_utf16 }
     }
 }
 
-fn encode_input(input: &str, unicode: bool) -> (Vec<u32>, Vec<usize>, Vec<usize>) {
+fn encode_input_known_ascii(input: &str, unicode: bool, ascii: bool) -> (Vec<u32>, Vec<usize>, Vec<usize>) {
     if !unicode {
-        let units: Vec<u32> = input.encode_utf16().map(u32::from).collect();
-        let n = units.len();
-        let map: Vec<usize> = (0..=n).collect();
-        return (units, map.clone(), map);
+        let units: Vec<u32> = if ascii {
+            input.bytes().map(u32::from).collect()
+        } else {
+            input.encode_utf16().map(u32::from).collect()
+        };
+        return (units, Vec::new(), Vec::new());
     }
     let mut units = Vec::with_capacity(input.len());
     let mut idx_to_utf16 = Vec::with_capacity(input.len() + 1);
@@ -352,10 +397,11 @@ fn encode_input(input: &str, unicode: bool) -> (Vec<u32>, Vec<usize>, Vec<usize>
 }
 
 fn build_result(start: usize, end: usize, caps: &[Option<(usize, usize)>], idx_to_utf16: &[usize]) -> MatchResult {
+    let map = |i: usize| if idx_to_utf16.is_empty() { i } else { idx_to_utf16[i] };
     MatchResult {
-        start: idx_to_utf16[start],
-        end: idx_to_utf16[end],
-        captures: caps.iter().map(|c| c.map(|(a, b)| (idx_to_utf16[a], idx_to_utf16[b]))).collect(),
+        start: map(start),
+        end: map(end),
+        captures: caps.iter().map(|c| c.map(|(a, b)| (map(a), map(b)))).collect(),
     }
 }
 
@@ -541,13 +587,18 @@ impl<'a> PatternParser<'a> {
         }
     }
 
+    fn make_class(&self, negated: bool, items: Vec<ClassAtom>) -> Node {
+        let ascii_mask = compile_class_ascii_mask(&items, self.flags.ignore_case);
+        Node::Class { negated, items, ascii_mask }
+    }
+
     fn parse_class(&mut self) -> Result<Node, String> {
         let negated = self.eat('^');
         let mut items = Vec::new();
         while let Some(c) = self.peek() {
             if c == ']' {
                 self.pos += 1;
-                return Ok(Node::Class { negated, items });
+                return Ok(self.make_class(negated, items));
             }
             let first = self.parse_class_atom()?;
             if self.peek() == Some('-') && self.chars.get(self.pos + 1).is_some_and(|&n| n != ']')
@@ -598,15 +649,15 @@ impl<'a> PatternParser<'a> {
         match esc {
             'b' => Ok(Node::WordBoundary { negated: false }),
             'B' => Ok(Node::WordBoundary { negated: true }),
-            'd' => Ok(Node::Class { negated: false, items: vec![ClassAtom::Digit(false)] }),
-            'D' => Ok(Node::Class { negated: false, items: vec![ClassAtom::Digit(true)] }),
-            'w' => Ok(Node::Class { negated: false, items: vec![ClassAtom::Word(false)] }),
-            'W' => Ok(Node::Class { negated: false, items: vec![ClassAtom::Word(true)] }),
-            's' => Ok(Node::Class { negated: false, items: vec![ClassAtom::Space(false)] }),
-            'S' => Ok(Node::Class { negated: false, items: vec![ClassAtom::Space(true)] }),
+            'd' => Ok(self.make_class(false, vec![ClassAtom::Digit(false)])),
+            'D' => Ok(self.make_class(false, vec![ClassAtom::Digit(true)])),
+            'w' => Ok(self.make_class(false, vec![ClassAtom::Word(false)])),
+            'W' => Ok(self.make_class(false, vec![ClassAtom::Word(true)])),
+            's' => Ok(self.make_class(false, vec![ClassAtom::Space(false)])),
+            'S' => Ok(self.make_class(false, vec![ClassAtom::Space(true)])),
             'p' | 'P' if self.flags.unicode || self.flags.unicode_sets => {
                 let name = self.parse_unicode_prop_name()?;
-                Ok(Node::Class { negated: false, items: vec![ClassAtom::UnicodeProp { name, negated: esc == 'P' }] })
+                Ok(self.make_class(false, vec![ClassAtom::UnicodeProp { name, negated: esc == 'P' }]))
             }
             'k' if self.eat('<') => {
                 let mut name = String::new();
@@ -869,6 +920,14 @@ impl<'a> Matcher<'a> {
             Node::Empty => cont(self, pos, caps),
             Node::Seq(items) => self.match_seq(items, 0, pos, caps, backward, cont),
             Node::Alt(branches) => {
+                if caps.len() <= 1 {
+                    for b in branches {
+                        if let Some(end) = self.match_cont(b, pos, caps, backward, cont) {
+                            return Some(end);
+                        }
+                    }
+                    return None;
+                }
                 let saved = caps.to_vec();
                 for b in branches {
                     caps.copy_from_slice(&saved);
@@ -895,9 +954,13 @@ impl<'a> Matcher<'a> {
                     None
                 }
             }
-            Node::Class { negated, items } => {
+            Node::Class { negated, items, ascii_mask } => {
                 let (next_pos, ch) = self.step_char(pos, backward)?;
-                let hit = items.iter().any(|it| self.class_atom_matches(it, ch));
+                let hit = if ch < 128 {
+                    ((*ascii_mask >> ch) & 1) != 0
+                } else {
+                    items.iter().any(|it| self.class_atom_matches(it, ch))
+                };
                 if hit != *negated {
                     cont(self, next_pos, caps)
                 } else {
@@ -979,31 +1042,39 @@ impl<'a> Matcher<'a> {
                 }
             }
             Node::Lookahead { positive, body } => {
-                let saved = caps.to_vec();
+                let saved = (caps.len() > 1).then(|| caps.to_vec());
                 let matched = self.match_node(body, pos, caps, false).is_some();
                 if matched == *positive {
-                    if !*positive {
-                        caps.copy_from_slice(&saved);
+                    if !*positive
+                        && let Some(ref sv) = saved
+                    {
+                        caps.copy_from_slice(sv);
                     }
                     if let Some(end) = cont(self, pos, caps) {
                         return Some(end);
                     }
                 }
-                caps.copy_from_slice(&saved);
+                if let Some(ref sv) = saved {
+                    caps.copy_from_slice(sv);
+                }
                 None
             }
             Node::Lookbehind { positive, body } => {
-                let saved = caps.to_vec();
+                let saved = (caps.len() > 1).then(|| caps.to_vec());
                 let matched = self.match_node(body, pos, caps, true).is_some();
                 if matched == *positive {
-                    if !*positive {
-                        caps.copy_from_slice(&saved);
+                    if !*positive
+                        && let Some(ref sv) = saved
+                    {
+                        caps.copy_from_slice(sv);
                     }
                     if let Some(end) = cont(self, pos, caps) {
                         return Some(end);
                     }
                 }
-                caps.copy_from_slice(&saved);
+                if let Some(ref sv) = saved {
+                    caps.copy_from_slice(sv);
+                }
                 None
             }
         }
@@ -1089,7 +1160,14 @@ impl<'a> Matcher<'a> {
         match node {
             Node::Char(expected) => self.chars_equal(ch, *expected),
             Node::Any => self.flags.dot_all || !is_line_terminator(ch),
-            Node::Class { negated, items } => items.iter().any(|it| self.class_atom_matches(it, ch)) != *negated,
+            Node::Class { negated, items, ascii_mask } => {
+                let hit = if ch < 128 {
+                    ((*ascii_mask >> ch) & 1) != 0
+                } else {
+                    items.iter().any(|it| self.class_atom_matches(it, ch))
+                };
+                hit != *negated
+            }
             _ => unreachable!(),
         }
     }
@@ -1113,15 +1191,17 @@ impl<'a> Matcher<'a> {
             return None;
         }
         if count < min {
-            let saved = caps[cap_start..cap_end].to_vec();
+            let saved = (cap_start < cap_end).then(|| caps[cap_start..cap_end].to_vec());
             for slot in &mut caps[cap_start..cap_end] {
                 *slot = None;
             }
             let res = self.match_cont(body, pos, caps, backward, &|m, next_pos, caps| {
                 m.match_repeat(body, min, max, greedy, cap_start, cap_end, count + 1, next_pos, caps, backward, cont)
             });
-            if res.is_none() {
-                caps[cap_start..cap_end].copy_from_slice(&saved);
+            if res.is_none()
+                && let Some(ref sv) = saved
+            {
+                caps[cap_start..cap_end].copy_from_slice(sv);
             }
             return res;
         }
@@ -1132,7 +1212,7 @@ impl<'a> Matcher<'a> {
         }
 
         if greedy {
-            let saved = caps[cap_start..cap_end].to_vec();
+            let saved = (cap_start < cap_end).then(|| caps[cap_start..cap_end].to_vec());
             for slot in &mut caps[cap_start..cap_end] {
                 *slot = None;
             }
@@ -1146,14 +1226,18 @@ impl<'a> Matcher<'a> {
             if more.is_some() {
                 return more;
             }
-            caps[cap_start..cap_end].copy_from_slice(&saved);
+            if let Some(ref sv) = saved {
+                caps[cap_start..cap_end].copy_from_slice(sv);
+            }
             cont(self, pos, caps)
         } else {
-            let saved_all = caps.to_vec();
+            let saved_all = (caps.len() > 1).then(|| caps.to_vec());
             if let Some(done) = cont(self, pos, caps) {
                 return Some(done);
             }
-            caps.copy_from_slice(&saved_all);
+            if let Some(ref sv) = saved_all {
+                caps.copy_from_slice(sv);
+            }
             for slot in &mut caps[cap_start..cap_end] {
                 *slot = None;
             }
@@ -1163,8 +1247,10 @@ impl<'a> Matcher<'a> {
                 }
                 m.match_repeat(body, min, max, greedy, cap_start, cap_end, count + 1, next_pos, caps, backward, cont)
             });
-            if res.is_none() {
-                caps.copy_from_slice(&saved_all);
+            if res.is_none()
+                && let Some(ref sv) = saved_all
+            {
+                caps.copy_from_slice(sv);
             }
             res
         }
@@ -1195,34 +1281,138 @@ impl<'a> Matcher<'a> {
     }
 
     fn class_atom_matches(&self, atom: &ClassAtom, ch: u32) -> bool {
-        match atom {
-            ClassAtom::Single(c) => self.chars_equal(ch, *c),
-            ClassAtom::Range(lo, hi) => {
-                if ch >= *lo && ch <= *hi {
+        class_atom_matches_raw(atom, ch, self.flags.ignore_case)
+    }
+}
+
+fn class_atom_matches_raw(atom: &ClassAtom, ch: u32, ignore_case: bool) -> bool {
+    match atom {
+        ClassAtom::Single(c) => {
+            ch == *c || (ignore_case && fold_case(ch) == fold_case(*c))
+        }
+        ClassAtom::Range(lo, hi) => {
+            if ch >= *lo && ch <= *hi {
+                return true;
+            }
+            if ignore_case {
+                let fc = fold_case(ch);
+                if fc >= fold_case(*lo) && fc <= fold_case(*hi) {
                     return true;
                 }
-                if self.flags.ignore_case {
-                    let fc = fold_case(ch);
-                    if fc >= fold_case(*lo) && fc <= fold_case(*hi) {
-                        return true;
-                    }
-                    // Handle ranges crossing ASCII case boundary (e.g. [A-z] or [a-Z]).
-                    if let Some(c) = char::from_u32(ch) {
-                        for alt in c.to_lowercase().chain(c.to_uppercase()) {
-                            let u = alt as u32;
-                            if u >= *lo && u <= *hi {
-                                return true;
-                            }
+                if let Some(c) = char::from_u32(ch) {
+                    for alt in c.to_lowercase().chain(c.to_uppercase()) {
+                        let u = alt as u32;
+                        if u >= *lo && u <= *hi {
+                            return true;
                         }
                     }
                 }
-                false
             }
-            ClassAtom::Digit(neg) => is_digit(ch) != *neg,
-            ClassAtom::Word(neg) => is_word_char(ch) != *neg,
-            ClassAtom::Space(neg) => is_space(ch) != *neg,
-            ClassAtom::UnicodeProp { name, negated } => match_unicode_prop(name, ch) != *negated,
+            false
         }
+        ClassAtom::Digit(neg) => is_digit(ch) != *neg,
+        ClassAtom::Word(neg) => is_word_char(ch) != *neg,
+        ClassAtom::Space(neg) => is_space(ch) != *neg,
+        ClassAtom::UnicodeProp { name, negated } => match_unicode_prop(name, ch) != *negated,
+    }
+}
+
+fn compile_class_ascii_mask(items: &[ClassAtom], ignore_case: bool) -> u128 {
+    let mut mask = 0u128;
+    for ch in 0u32..128 {
+        if items.iter().any(|it| class_atom_matches_raw(it, ch, ignore_case)) {
+            mask |= 1u128 << ch;
+        }
+    }
+    mask
+}
+
+enum FirstAscii {
+    Mask(u128),
+    Empty,
+    Any,
+}
+
+fn compute_first_ascii_mask(root: &Node, ignore_case: bool) -> Option<u128> {
+    fn walk(node: &Node, ignore_case: bool) -> FirstAscii {
+        match node {
+            Node::Char(c) => {
+                if *c >= 128 {
+                    return FirstAscii::Any;
+                }
+                let mut m = 1u128 << *c;
+                if ignore_case {
+                    let b = *c as u8;
+                    if b.is_ascii_alphabetic() {
+                        m |= 1u128 << b.to_ascii_lowercase();
+                        m |= 1u128 << b.to_ascii_uppercase();
+                    }
+                }
+                FirstAscii::Mask(m)
+            }
+            Node::Class { negated, ascii_mask, .. } => {
+                FirstAscii::Mask(if *negated { !*ascii_mask } else { *ascii_mask })
+            }
+            Node::Any | Node::Backref(_) => FirstAscii::Any,
+            Node::Empty | Node::StartAnchor | Node::EndAnchor | Node::WordBoundary { .. } | Node::Lookahead { .. } | Node::Lookbehind { .. } => {
+                FirstAscii::Empty
+            }
+            Node::Group { body, .. } | Node::NonCap(body) => walk(body, ignore_case),
+            Node::Repeat { body, min, max, .. } => {
+                if *max == Some(0) {
+                    return FirstAscii::Empty;
+                }
+                if *min == 0 {
+                    FirstAscii::Empty
+                } else {
+                    walk(body, ignore_case)
+                }
+            }
+            Node::Seq(items) => {
+                let mut acc = 0u128;
+                let mut saw_optional = false;
+                for it in items {
+                    if let Node::Repeat { body, min: 0, max, .. } = it {
+                        if *max == Some(0) {
+                            continue;
+                        }
+                        match walk(body, ignore_case) {
+                            FirstAscii::Mask(m) => {
+                                acc |= m;
+                                saw_optional = true;
+                            }
+                            FirstAscii::Empty => {}
+                            FirstAscii::Any => return FirstAscii::Any,
+                        }
+                        continue;
+                    }
+                    match walk(it, ignore_case) {
+                        FirstAscii::Mask(m) => return FirstAscii::Mask(acc | m),
+                        FirstAscii::Empty => {
+                            if matches!(it, Node::EndAnchor) {
+                                return FirstAscii::Any;
+                            }
+                        }
+                        FirstAscii::Any => return FirstAscii::Any,
+                    }
+                }
+                if saw_optional { FirstAscii::Any } else { FirstAscii::Empty }
+            }
+            Node::Alt(branches) => {
+                let mut acc = 0u128;
+                for b in branches {
+                    match walk(b, ignore_case) {
+                        FirstAscii::Mask(m) => acc |= m,
+                        FirstAscii::Empty | FirstAscii::Any => return FirstAscii::Any,
+                    }
+                }
+                if acc == 0 { FirstAscii::Any } else { FirstAscii::Mask(acc) }
+            }
+        }
+    }
+    match walk(root, ignore_case) {
+        FirstAscii::Mask(m) => Some(m),
+        FirstAscii::Empty | FirstAscii::Any => None,
     }
 }
 
@@ -1328,6 +1518,7 @@ fn extract_prefilter(root: &Node, ignore_case: bool) -> Option<LiteralPrefilter>
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scan(
         node: &Node,
         cur_min: &mut usize,

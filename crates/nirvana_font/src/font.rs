@@ -110,7 +110,7 @@ impl Font {
             return true;
         }
         text.bytes()
-            .all(|b| b >= 0x20 && b < 0x7F && (self.ascii_mask & (1u128 << (b - 0x20))) != 0)
+            .all(|b| (0x20..0x7F).contains(&b) && (self.ascii_mask & (1u128 << (b - 0x20))) != 0)
     }
 
     /// Returns the raw TTF/OTF bytes backing this face (used by `rustybuzz` shaping).

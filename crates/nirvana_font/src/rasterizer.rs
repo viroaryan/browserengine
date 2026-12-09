@@ -164,7 +164,7 @@ impl Font {
             xmin: x0,
             ymin: -y1,
             advance_width: advance,
-            alpha_mask: pm.data().chunks_exact(4).map(|p| p[3]).collect(),
+            alpha_mask: pm.data().as_chunks::<4>().0.iter().map(|p| p[3]).collect(),
             color: None,
         }
     }

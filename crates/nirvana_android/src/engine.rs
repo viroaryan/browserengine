@@ -77,13 +77,6 @@ struct AnimatedState {
 }
 
 impl AnimatedState {
-    fn new(anim: AnimatedImage) -> Self {
-        let frames: Vec<std::sync::Arc<nirvana_gfx::image::DecodedImage>> =
-            anim.frames.iter().map(|f| std::sync::Arc::new(f.image.clone())).collect();
-        let delays_ms: Vec<u32> = anim.frames.iter().map(|f| f.duration_ms.max(16)).collect();
-        Self::from_parts(&frames, delays_ms, anim.loop_count)
-    }
-
     /// Two keys over one animation share the same frame `Arc`s.
     fn from_parts(
         frames: &[std::sync::Arc<nirvana_gfx::image::DecodedImage>],
@@ -2843,6 +2836,22 @@ impl NirvanaEngine {
                 if !self.attempted_stylesheet_urls.insert(absolute.clone()) {
                     continue;
                 }
+                if href.starts_with("blob:") {
+                    if let Some(raw) = js.resolve_blob_text(&href)
+                        && raw.len() <= max_css_bytes
+                    {
+                        let mut sheet = parse_css_for_viewport(&raw, vw, vh);
+                        rebase_sheet_urls(&mut sheet, base_url_str.unwrap_or(&href));
+                        self.external_stylesheet_urls.push(absolute);
+                        self.external_stylesheet_sources.push(raw);
+                        self.external_stylesheets.push(sheet);
+                        loaded_any = true;
+                        dispatch_dom_node_event(js, link_id, "load");
+                    } else {
+                        dispatch_dom_node_event(js, link_id, "error");
+                    }
+                    continue;
+                }
                 let css_url_opt = base_url
                     .as_ref()
                     .and_then(|b| b.join(&href).ok())
@@ -2911,10 +2920,19 @@ impl NirvanaEngine {
                 break;
             }
 
-            // Fetch external dynamic scripts in parallel for speed.
+            // Fetch external dynamic scripts in parallel for speed (resolve `blob:` in-process).
+            let mut fetched_code: HashMap<usize, (String, String)> = HashMap::new();
             let mut ext_jobs: Vec<(usize, Url, Option<String>)> = Vec::new();
             for (i, s) in pending_scripts.iter().enumerate() {
                 if let Some(ref src) = s.src {
+                    if src.starts_with("blob:") {
+                        if let Some(code) = js.resolve_blob_text(src)
+                            && code.len() <= max_script_bytes
+                        {
+                            fetched_code.insert(i, (src.clone(), code));
+                        }
+                        continue;
+                    }
                     let url_opt = base_url
                         .as_ref()
                         .and_then(|b| b.join(src).ok())
@@ -2937,7 +2955,6 @@ impl NirvanaEngine {
                 }
             }
 
-            let mut fetched_code: HashMap<usize, (String, String)> = HashMap::new();
             if !ext_jobs.is_empty() {
                 let ua = if self.desktop_mode { DESKTOP_UA } else { MOBILE_UA };
                 let dnt = self.do_not_track;
@@ -4756,7 +4773,9 @@ fn extract_meta_refresh_url(html: &str) -> Option<String> {
 }
 
 fn collect_js_layout_rects(b: &LayoutBox, out: &mut HashMap<NodeId, [f32; 5]>) {
-    if let Some(id) = b.node_id() {
+    if !matches!(b.box_type, nirvana_layout::box_type::BoxType::PseudoElement { .. })
+        && let Some(id) = b.node_id()
+    {
         let bb = b.dimensions.border_box();
         let is_fixed = if b.position_mode == nirvana_style::values::Position::Fixed {
             1.0

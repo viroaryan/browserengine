@@ -516,7 +516,7 @@
   // resolves `finished`, and keeps the final keyframe only with `fill: forwards|both`,
   // the way browsers do. Libraries such as Framer Motion commit their final styles from
   // the finish callback, which is what makes their opacity:0 -> 1 reveals appear.
-  var ANIM_MAX_MS = 1000;
+  var ANIM_MAX_MS = 200;
   function finalKeyframe(keyframes) {
     var finals = {};
     var skip = { offset: 1, easing: 1, composite: 1 };
@@ -1017,8 +1017,19 @@
       return isNaN(v) ? p[2] : v;
     }, function (v) { this.setAttribute(p[1], String(v)); }); });
   });
-  getter(HP, 'innerText', function () { return this.textContent; }, function (v) { this.textContent = v == null ? '' : String(v); });
-  getter(HP, 'outerText', function () { return this.textContent; });
+  function collectRenderedText(node) {
+    if (!node) return '';
+    if (node.nodeType === 3) return node.data || '';
+    if (node.nodeType !== 1 && node.nodeType !== 11) return '';
+    var tag = node.tagName ? String(node.tagName).toUpperCase() : '';
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return '';
+    var out = '';
+    var kids = node.childNodes || [];
+    for (var i = 0; i < kids.length; i++) out += collectRenderedText(kids[i]);
+    return out;
+  }
+  getter(HP, 'innerText', function () { return collectRenderedText(this); }, function (v) { this.textContent = v == null ? '' : String(v); });
+  getter(HP, 'outerText', function () { return collectRenderedText(this); });
   getter(HP, 'contentEditable', function () { return this.getAttribute('contenteditable') || 'inherit'; }, function (v) { this.setAttribute('contenteditable', v); });
   getter(HP, 'isContentEditable', function () { var v = this.getAttribute('contenteditable'); return v === '' || v === 'true'; });
   getter(HP, 'draggable', function () { return this.getAttribute('draggable') === 'true'; }, function (v) { this.setAttribute('draggable', v ? 'true' : 'false'); });

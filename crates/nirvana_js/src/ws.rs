@@ -160,8 +160,11 @@ impl WsBridge {
         let alive = state.alive;
 
         let spawned = std::thread::Builder::new().name("nirvana-ws".into()).spawn(move || {
-            let _dec = DecrementOnDrop(connecting);
-            match WsClient::connect(&url, &protocols, &extra, Duration::from_secs(10), Duration::from_secs(15)) {
+            let conn_res = {
+                let _dec = DecrementOnDrop(connecting);
+                WsClient::connect(&url, &protocols, &extra, Duration::from_secs(10), Duration::from_secs(15))
+            };
+            match conn_res {
                 Err(e) => {
                     let mut q = lock(&events);
                     q.push(WsEvent::Error { id, message: e });
@@ -170,7 +173,7 @@ impl WsBridge {
                 Ok((mut client, proto)) => {
                     // A close() that arrived during CONNECTING fails the connection.
                     if !alive.load(Ordering::Relaxed) {
-                        let _ = client.shutdown();
+                        client.shutdown();
                         lock(&events).push(WsEvent::Close { id, code: 1006, reason: String::new(), clean: false });
                     } else {
                         lock(&events).push(WsEvent::Open { id, protocol: proto });
@@ -236,10 +239,9 @@ impl WsBridge {
                             let now = Instant::now();
                             if now.duration_since(last_activity) > Duration::from_secs(20)
                                 && now.duration_since(last_ping) > Duration::from_secs(20)
+                                && client.send_ping(b"nirvana").is_ok()
                             {
-                                if client.send_ping(b"nirvana").is_ok() {
-                                    last_ping = now;
-                                }
+                                last_ping = now;
                             }
                             if let Some(t) = closing_since
                                 && t.elapsed() > Duration::from_secs(3)
@@ -442,7 +444,11 @@ pub fn install_ws(vm: &mut Vm, bridge: WsBridge) {
         let id = arg_num(vm, args, 0, 0.0) as u32;
         let code = arg_num(vm, args, 1, 1000.0) as u16;
         let reason = arg_str(vm, args, 2).unwrap_or_default();
-        b.request_close(id, code, &reason[..reason.len().min(123)]);
+        let mut end = reason.len().min(123);
+        while end > 0 && !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        b.request_close(id, code, &reason[..end]);
         Ok(Value::Undefined)
     });
     global_set(vm, "__nirvanaWsClose", Value::Object(close_fn));

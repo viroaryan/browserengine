@@ -116,14 +116,14 @@ fn is_ws(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\u{0C}' | '\r' | ' ')
 }
 
-fn start_named<'a>(t: &'a Token) -> Option<&'a str> {
+fn start_named(t: &Token) -> Option<&str> {
     match t {
         Token::StartTag(tag) => Some(tag.name.as_str()),
         _ => None,
     }
 }
 
-fn end_named<'a>(t: &'a Token) -> Option<&'a str> {
+fn end_named(t: &Token) -> Option<&str> {
     match t {
         Token::EndTag(tag) => Some(tag.name.as_str()),
         _ => None,

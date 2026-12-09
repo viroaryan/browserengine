@@ -98,9 +98,16 @@
       var o = (g.location && g.location.origin && g.location.origin !== 'null') ? g.location.origin : 'null';
       var url = 'blob:' + o + '/' + uuid();
       blobs.set(url, obj);
+      if (obj && obj._u8 && obj._u8.byteLength <= 4 * 1024 * 1024 && typeof g.__nirvanaBlobReg === 'function') {
+        try { g.__nirvanaBlobReg(url, obj._text); } catch (_) {}
+      }
       return url;
     };
-    origURL.revokeObjectURL = function (url) { blobs.delete(String(url)); };
+    origURL.revokeObjectURL = function (url) {
+      var s = String(url);
+      blobs.delete(s);
+      if (typeof g.__nirvanaBlobReg === 'function') g.__nirvanaBlobReg(s, null);
+    };
   }
   def(g, '__nirvanaBlobFor', function (url) { return blobs.get(String(url)); });
 

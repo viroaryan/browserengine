@@ -239,8 +239,7 @@ impl Tokenizer {
     }
 
     fn lookahead_is(&self, s: &str, case_insensitive: bool) -> bool {
-        let mut idx = self.pos;
-        for expected in s.chars() {
+        for (idx, expected) in (self.pos..).zip(s.chars()) {
             match self.input.get(idx) {
                 Some(&c) => {
                     let eq = if case_insensitive {
@@ -254,7 +253,6 @@ impl Tokenizer {
                 }
                 None => return false,
             }
-            idx += 1;
         }
         true
     }

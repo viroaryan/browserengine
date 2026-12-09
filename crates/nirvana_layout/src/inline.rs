@@ -69,6 +69,11 @@ pub(crate) fn flow_inline_box(
         return;
     }
 
+    if lbox.is_out_of_flow() {
+        lbox.dimensions.content.origin = Point::new(cursor.cursor_x, cursor.cursor_y);
+        return;
+    }
+
     if lbox.is_block_level() {
         cursor.finish_line();
         let cb = Dimensions {
@@ -251,7 +256,6 @@ pub(crate) fn flow_inline_box(
             lbox.layout_block_or_inline_children(&style, style_tree);
         }
         lbox.calculate_block_height(&style);
-        lbox.layout_absolute_children(style_tree);
 
         if explicit_w.is_none() {
             let intrinsic_child_w = compute_children_max_right(&lbox.children, 0.0);

@@ -505,8 +505,8 @@ impl BigInt {
     fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
         let mut out = Vec::with_capacity(a.len());
         let mut borrow = 0i64;
-        for i in 0..a.len() {
-            let av = a[i] as i64;
+        for (i, &av_u32) in a.iter().enumerate() {
+            let av = av_u32 as i64;
             let bv = b.get(i).copied().unwrap_or(0) as i64;
             let mut diff = av - bv - borrow;
             if diff < 0 {
@@ -599,7 +599,7 @@ impl BigInt {
         if let BigIntRepr::Small(b) = other.repr
             && b.unsigned_abs() <= u32::MAX as u64
         {
-            let d = b.unsigned_abs() as u64;
+            let d = b.unsigned_abs();
             return Ok(self.with_limbs(|na, da| {
                 let mut rem = 0u64;
                 for &limb in da.iter().rev() {
@@ -798,10 +798,8 @@ impl BigInt {
         let lost_any = self.with_limbs(|_, digits| {
             let word_shift = bits / 32;
             let bit_shift = bits % 32;
-            for i in 0..word_shift.min(digits.len()) {
-                if digits[i] != 0 {
-                    return true;
-                }
+            if digits.iter().take(word_shift.min(digits.len())).any(|&d| d != 0) {
+                return true;
             }
             if bit_shift > 0 && word_shift < digits.len() {
                 let mask = (1u32 << bit_shift) - 1;
@@ -884,9 +882,8 @@ impl BigInt {
     fn to_twos_complement(&self, len: usize) -> Vec<u32> {
         self.with_limbs(|neg, digits| {
             let mut out = vec![0u32; len];
-            for i in 0..len.min(digits.len()) {
-                out[i] = digits[i];
-            }
+            let n = len.min(digits.len());
+            out[..n].copy_from_slice(&digits[..n]);
             if neg {
                 let mut carry = 1u64;
                 for d in &mut out {

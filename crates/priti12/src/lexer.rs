@@ -343,8 +343,7 @@ impl<'a> Lexer<'a> {
         let mut name = String::new();
         let mut escaped = false;
         let mut first = true;
-        loop {
-            let Some(c) = self.peek() else { break };
+        while let Some(c) = self.peek() {
             let ch = if c == '\\' {
                 self.bump();
                 if !self.eat('u') {

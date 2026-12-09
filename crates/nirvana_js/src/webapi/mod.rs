@@ -1,14 +1,39 @@
 //! Modular Web API browser globals installed per document realm.
 
-use priti12::Vm;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+
+use priti12::{Value, Vm};
 
 /// Installs standard Web API constructors, observers, `URL`, `queueMicrotask`,
-/// and `Event`/`MouseEvent`/`KeyboardEvent`.
+/// WHATWG Streams (`ReadableStream`, `WritableStream`, `TransformStream`),
+/// CSPRNG `crypto.getRandomValues`, and `Event`/`MouseEvent`/`KeyboardEvent`.
 pub fn install_web_apis(vm: &mut Vm) {
+    let rand_fn = crate::host::host_fn(vm, "__nirvanaCryptoFill", 1, |vm, _this, args, _| {
+        let len = crate::host::arg_num(vm, args, 0, 0.0);
+        if !len.is_finite() || len < 0.0 || len > 65536.0 {
+            return Err(vm.range_error("QuotaExceededError: crypto.getRandomValues byteLength exceeds 65536"));
+        }
+        let n = len as usize;
+        let mut out = Vec::with_capacity(n);
+        while out.len() < n {
+            // Each RandomState instance pulls fresh 128-bit OS entropy (BCryptGenRandom / getrandom).
+            let word = RandomState::new().build_hasher().finish().to_le_bytes();
+            let take = (n - out.len()).min(8);
+            out.extend_from_slice(&word[..take]);
+        }
+        Ok(priti12::typed_array::new_array_buffer(vm, out))
+    });
+    crate::host::global_set(vm, "__nirvanaCryptoFill", Value::Object(rand_fn));
     if let Err(e) = crate::host::eval_cached_prelude!(vm, WEBAPI_SHIM, "nirvana:webapi") {
         eprintln!("nirvana_js: web API shims failed: {e}");
     }
+    if let Err(e) = crate::host::eval_cached_prelude!(vm, STREAMS_PRELUDE, "nirvana:streams") {
+        eprintln!("nirvana_js: streams prelude failed: {e}");
+    }
 }
+
+const STREAMS_PRELUDE: &str = include_str!("streams_prelude.js");
 
 const WEBAPI_SHIM: &str = r#"
     (function() {
@@ -767,16 +792,34 @@ const WEBAPI_SHIM: &str = r#"
             var subtleNotSupported = function() {
                 return Promise.reject(new Error('NotSupportedError'));
             };
+            var cryptoFill = g.__nirvanaCryptoFill;
             g.crypto = {
                 getRandomValues: function(arr) {
-                    for (var i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+                    if (!arr || !ArrayBuffer.isView(arr) || arr instanceof DataView || arr instanceof Float32Array || arr instanceof Float64Array) {
+                        throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': parameter 1 is not an integer TypedArray.");
+                    }
+                    if (arr.byteLength > 65536) {
+                        throw new DOMException("The ArrayBufferView's byte length (" + arr.byteLength + ") exceeds the number of bytes of entropy available via this API (65536).", 'QuotaExceededError');
+                    }
+                    if (arr.byteLength > 0 && typeof cryptoFill === 'function') {
+                        var randBuf = cryptoFill(arr.byteLength);
+                        var src = new Uint8Array(randBuf);
+                        var dst = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+                        dst.set(src);
+                    }
                     return arr;
                 },
                 randomUUID: function() {
-                    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-                        var r = (Math.random() * 16) | 0;
-                        return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
-                    });
+                    var b = new Uint8Array(16);
+                    g.crypto.getRandomValues(b);
+                    b[6] = (b[6] & 0x0f) | 0x40;
+                    b[8] = (b[8] & 0x3f) | 0x80;
+                    var hex = '';
+                    for (var i = 0; i < 16; i++) {
+                        if (i === 4 || i === 6 || i === 8 || i === 10) hex += '-';
+                        hex += ('0' + b[i].toString(16)).slice(-2);
+                    }
+                    return hex;
                 },
                 subtle: {
                     digest: subtleNotSupported,

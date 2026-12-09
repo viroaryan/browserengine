@@ -321,7 +321,8 @@ object VideoPlayerDialog {
             }
             return MediaItem.Builder().setUri(url).apply {
                 if (mime != null) setMimeType(mime)
-                for (sub in parseSubtitleConfigs(info)) addSubtitleConfiguration(sub)
+                val subs = parseSubtitleConfigs(info)
+                if (subs.isNotEmpty()) setSubtitleConfigurations(subs)
             }.build()
         }
 
@@ -335,7 +336,8 @@ object VideoPlayerDialog {
                     val t = runCatching { tracks.optJSONObject(i) }.getOrNull() ?: continue
                     val src = t.optString("src")
                     if (src.isBlank() || !src.startsWith("http")) continue
-                    add(MediaItem.SubtitleConfigurationBuilder(Uri.parse(src), MimeTypes.TEXT_VTT)
+                    add(MediaItem.SubtitleConfiguration.Builder(Uri.parse(src))
+                        .setMimeType(MimeTypes.TEXT_VTT)
                         .setLanguage(t.optString("lang").ifBlank { null })
                         .setLabel(t.optString("label").ifBlank { null })
                         .setSelectionFlags(if (t.optBoolean("default")) C.SELECTION_FLAG_DEFAULT else 0)
@@ -389,7 +391,8 @@ object VideoPlayerDialog {
         // ------------------------------------------------------------------ player + UI
 
         private fun start(source: MediaSource, address: String) {
-            val renderers = DefaultRenderersFactory(activity, DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            val renderers = DefaultRenderersFactory(activity)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setEnableDecoderFallback(true)
             val p = ExoPlayer.Builder(activity, renderers).build()
             player = p

@@ -76,7 +76,7 @@ impl ResourceCache {
                 return None;
             }
             let _ = (&entry.etag, &entry.last_modified);
-            return Some(entry.response.clone());
+            Some(entry.response.clone())
         }
     }
 
@@ -104,14 +104,14 @@ impl ResourceCache {
         let last_modified = response.headers.get("last-modified").cloned();
 
         if let Ok(mut lock) = self.entries.write() {
-            if lock.len() >= self.max_entries && !lock.contains_key(&url) {
-                if let Some(lru_key) = lock
+            if lock.len() >= self.max_entries
+                && !lock.contains_key(&url)
+                && let Some(lru_key) = lock
                     .iter()
                     .min_by_key(|(_, e)| e.last_used)
                     .map(|(k, _)| k.clone())
-                {
-                    lock.remove(&lru_key);
-                }
+            {
+                lock.remove(&lru_key);
             }
             lock.insert(
                 url,

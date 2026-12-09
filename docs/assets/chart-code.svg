@@ -2,60 +2,60 @@
 <title>Lines of source code per crate</title>
 <rect x="0.5" y="0.5" width="879" height="599" rx="14" fill="#f8fbff" stroke="#d6e6fb"/>
 <text x="32" y="40" font-size="20" font-weight="600" fill="#1f2937">Where the code lives</text>
-<text x="32" y="66" font-size="14" fill="#5b6575">Lines of source per crate (tests excluded). 102,457 lines in total.</text>
+<text x="32" y="66" font-size="14" fill="#5b6575">Lines of source per crate (tests excluded). 114,204 lines in total.</text>
 <text x="238" y="106" font-size="13" text-anchor="end" fill="#1f2937">priti12</text>
 <path d="M250,92 H806.0 Q810.0,92 810.0,96 V106 Q810.0,110 806.0,110 H250 Z" fill="#338ced"/>
-<text x="818.0" y="106" font-size="12" fill="#5b6575">28,690</text>
+<text x="818.0" y="106" font-size="12" fill="#5b6575">29,394</text>
 <text x="238" y="132" font-size="13" text-anchor="end" fill="#1f2937">nirvana_gfx</text>
-<path d="M250,118 H435.9 Q439.9,118 439.9,122 V132 Q439.9,136 435.9,136 H250 Z" fill="#338ced"/>
-<text x="447.9" y="132" font-size="12" fill="#5b6575">9,729</text>
+<path d="M250,118 H474.6 Q478.6,118 478.6,122 V132 Q478.6,136 474.6,136 H250 Z" fill="#338ced"/>
+<text x="486.6" y="132" font-size="12" fill="#5b6575">11,999</text>
 <text x="238" y="158" font-size="13" text-anchor="end" fill="#1f2937">nirvana_js</text>
-<path d="M250,144 H431.2 Q435.2,144 435.2,148 V158 Q435.2,162 431.2,162 H250 Z" fill="#338ced"/>
-<text x="443.2" y="158" font-size="12" fill="#5b6575">9,486</text>
+<path d="M250,144 H468.8 Q472.8,144 472.8,148 V158 Q472.8,162 468.8,162 H250 Z" fill="#338ced"/>
+<text x="480.8" y="158" font-size="12" fill="#5b6575">11,693</text>
 <text x="238" y="184" font-size="13" text-anchor="end" fill="#1f2937">nirvana_android</text>
-<path d="M250,170 H394.9 Q398.9,170 398.9,174 V184 Q398.9,188 394.9,188 H250 Z" fill="#338ced"/>
-<text x="406.9" y="184" font-size="12" fill="#5b6575">7,631</text>
+<path d="M250,170 H406.8 Q410.8,170 410.8,174 V184 Q410.8,188 406.8,188 H250 Z" fill="#338ced"/>
+<text x="418.8" y="184" font-size="12" fill="#5b6575">8,439</text>
 <text x="238" y="210" font-size="13" text-anchor="end" fill="#1f2937">android app (Kotlin)</text>
-<path d="M250,196 H379.6 Q383.6,196 383.6,200 V210 Q383.6,214 379.6,214 H250 Z" fill="#338ced"/>
-<text x="391.6" y="210" font-size="12" fill="#5b6575">6,847</text>
+<path d="M250,196 H394.4 Q398.4,196 398.4,200 V210 Q398.4,214 394.4,214 H250 Z" fill="#338ced"/>
+<text x="406.4" y="210" font-size="12" fill="#5b6575">7,792</text>
 <text x="238" y="236" font-size="13" text-anchor="end" fill="#1f2937">nirvana_html</text>
-<path d="M250,222 H378.2 Q382.2,222 382.2,226 V236 Q382.2,240 378.2,240 H250 Z" fill="#338ced"/>
-<text x="390.2" y="236" font-size="12" fill="#5b6575">6,772</text>
+<path d="M250,222 H375.0 Q379.0,222 379.0,226 V236 Q379.0,240 375.0,240 H250 Z" fill="#338ced"/>
+<text x="387.0" y="236" font-size="12" fill="#5b6575">6,771</text>
 <text x="238" y="262" font-size="13" text-anchor="end" fill="#1f2937">nirvana_layout</text>
-<path d="M250,248 H358.8 Q362.8,248 362.8,252 V262 Q362.8,266 358.8,266 H250 Z" fill="#338ced"/>
-<text x="370.8" y="262" font-size="12" fill="#5b6575">5,777</text>
-<text x="238" y="288" font-size="13" text-anchor="end" fill="#1f2937">nirvana_css</text>
-<path d="M250,274 H350.6 Q354.6,274 354.6,278 V288 Q354.6,292 350.6,292 H250 Z" fill="#338ced"/>
-<text x="362.6" y="288" font-size="12" fill="#5b6575">5,361</text>
-<text x="238" y="314" font-size="13" text-anchor="end" fill="#1f2937">nirvana_style</text>
-<path d="M250,300 H342.4 Q346.4,300 346.4,304 V314 Q346.4,318 342.4,318 H250 Z" fill="#338ced"/>
-<text x="354.4" y="314" font-size="12" fill="#5b6575">4,937</text>
+<path d="M250,248 H364.4 Q368.4,248 368.4,252 V262 Q368.4,266 364.4,266 H250 Z" fill="#338ced"/>
+<text x="376.4" y="262" font-size="12" fill="#5b6575">6,216</text>
+<text x="238" y="288" font-size="13" text-anchor="end" fill="#1f2937">nirvana_style</text>
+<path d="M250,274 H355.0 Q359.0,274 359.0,278 V288 Q359.0,292 355.0,292 H250 Z" fill="#338ced"/>
+<text x="367.0" y="288" font-size="12" fill="#5b6575">5,722</text>
+<text x="238" y="314" font-size="13" text-anchor="end" fill="#1f2937">nirvana_css</text>
+<path d="M250,300 H350.3 Q354.3,300 354.3,304 V314 Q354.3,318 350.3,318 H250 Z" fill="#338ced"/>
+<text x="362.3" y="314" font-size="12" fill="#5b6575">5,476</text>
 <text x="238" y="340" font-size="13" text-anchor="end" fill="#1f2937">nirvana_net</text>
-<path d="M250,326 H324.0 Q328.0,326 328.0,330 V340 Q328.0,344 324.0,344 H250 Z" fill="#338ced"/>
-<text x="336.0" y="340" font-size="12" fill="#5b6575">3,998</text>
-<text x="238" y="366" font-size="13" text-anchor="end" fill="#1f2937">nirvana_shader</text>
-<path d="M250,352 H309.6 Q313.6,352 313.6,356 V366 Q313.6,370 309.6,370 H250 Z" fill="#338ced"/>
-<text x="321.6" y="366" font-size="12" fill="#5b6575">3,256</text>
-<text x="238" y="392" font-size="13" text-anchor="end" fill="#1f2937">nirvana_gpu</text>
-<path d="M250,378 H306.9 Q310.9,378 310.9,382 V392 Q310.9,396 306.9,396 H250 Z" fill="#338ced"/>
-<text x="318.9" y="392" font-size="12" fill="#5b6575">3,120</text>
+<path d="M250,326 H338.2 Q342.2,326 342.2,330 V340 Q342.2,344 338.2,344 H250 Z" fill="#338ced"/>
+<text x="350.2" y="340" font-size="12" fill="#5b6575">4,839</text>
+<text x="238" y="366" font-size="13" text-anchor="end" fill="#1f2937">nirvana_gpu</text>
+<path d="M250,352 H323.3 Q327.3,352 327.3,356 V366 Q327.3,370 323.3,370 H250 Z" fill="#338ced"/>
+<text x="335.3" y="366" font-size="12" fill="#5b6575">4,058</text>
+<text x="238" y="392" font-size="13" text-anchor="end" fill="#1f2937">nirvana_shader</text>
+<path d="M250,378 H308.0 Q312.0,378 312.0,382 V392 Q312.0,396 308.0,396 H250 Z" fill="#338ced"/>
+<text x="320.0" y="392" font-size="12" fill="#5b6575">3,256</text>
 <text x="238" y="418" font-size="13" text-anchor="end" fill="#1f2937">nirvana_font</text>
-<path d="M250,404 H287.8 Q291.8,404 291.8,408 V418 Q291.8,422 287.8,422 H250 Z" fill="#338ced"/>
-<text x="299.8" y="418" font-size="12" fill="#5b6575">2,140</text>
+<path d="M250,404 H302.8 Q306.8,404 306.8,408 V418 Q306.8,422 302.8,422 H250 Z" fill="#338ced"/>
+<text x="314.8" y="418" font-size="12" fill="#5b6575">2,984</text>
 <text x="238" y="444" font-size="13" text-anchor="end" fill="#1f2937">nirvana_core</text>
-<path d="M250,430 H277.6 Q281.6,430 281.6,434 V444 Q281.6,448 277.6,448 H250 Z" fill="#338ced"/>
-<text x="289.6" y="444" font-size="12" fill="#5b6575">1,621</text>
+<path d="M250,430 H293.0 Q297.0,430 297.0,434 V444 Q297.0,448 293.0,448 H250 Z" fill="#338ced"/>
+<text x="305.0" y="444" font-size="12" fill="#5b6575">2,466</text>
 <text x="238" y="470" font-size="13" text-anchor="end" fill="#1f2937">nirvana_harness</text>
-<path d="M250,456 H271.8 Q275.8,456 275.8,460 V470 Q275.8,474 271.8,474 H250 Z" fill="#338ced"/>
-<text x="283.8" y="470" font-size="12" fill="#5b6575">1,320</text>
+<path d="M250,456 H271.3 Q275.3,456 275.3,460 V470 Q275.3,474 271.3,474 H250 Z" fill="#338ced"/>
+<text x="283.3" y="470" font-size="12" fill="#5b6575">1,327</text>
 <text x="238" y="496" font-size="13" text-anchor="end" fill="#1f2937">nirvana_adblock</text>
-<path d="M250,482 H259.9 Q263.9,482 263.9,486 V496 Q263.9,500 259.9,500 H250 Z" fill="#338ced"/>
-<text x="271.9" y="496" font-size="12" fill="#5b6575">713</text>
+<path d="M250,482 H259.6 Q263.6,482 263.6,486 V496 Q263.6,500 259.6,500 H250 Z" fill="#338ced"/>
+<text x="271.6" y="496" font-size="12" fill="#5b6575">713</text>
 <text x="238" y="522" font-size="13" text-anchor="end" fill="#1f2937">nirvana_dom</text>
-<path d="M250,508 H259.0 Q263.0,508 263.0,512 V522 Q263.0,526 259.0,526 H250 Z" fill="#338ced"/>
-<text x="271.0" y="522" font-size="12" fill="#5b6575">664</text>
+<path d="M250,508 H258.7 Q262.7,508 262.7,512 V522 Q262.7,526 258.7,526 H250 Z" fill="#338ced"/>
+<text x="270.7" y="522" font-size="12" fill="#5b6575">664</text>
 <text x="238" y="548" font-size="13" text-anchor="end" fill="#1f2937">nirvana_url</text>
-<path d="M250,534 H253.7 Q257.7,534 257.7,538 V548 Q257.7,552 253.7,552 H250 Z" fill="#338ced"/>
-<text x="265.7" y="548" font-size="12" fill="#5b6575">395</text>
+<path d="M250,534 H253.5 Q257.5,534 257.5,538 V548 Q257.5,552 253.5,552 H250 Z" fill="#338ced"/>
+<text x="265.5" y="548" font-size="12" fill="#5b6575">395</text>
 <line x1="250" y1="86" x2="250" y2="552" stroke="#b9cbe4" stroke-width="1"/>
 </svg>

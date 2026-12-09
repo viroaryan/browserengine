@@ -109,6 +109,8 @@ pub struct NirvanaModuleLoader {
     import_map: RefCell<ImportMap>,
     /// Canonical URL -> already-fetched UTF-8 module source (from `<link rel="modulepreload">`).
     prefetched_sources: RefCell<HashMap<String, String>>,
+    /// Non-consuming store for in-memory `blob:` URLs registered by `URL.createObjectURL(blob)`.
+    blob_sources: RefCell<HashMap<String, String>>,
     /// Counter of network module fetches performed in this realm.
     fetched_count: Cell<usize>,
 }
@@ -120,8 +122,27 @@ impl NirvanaModuleLoader {
             net,
             import_map: RefCell::new(ImportMap::default()),
             prefetched_sources: RefCell::new(HashMap::new()),
+            blob_sources: RefCell::new(HashMap::new()),
             fetched_count: Cell::new(0),
         }
+    }
+
+    pub fn register_blob_source(&self, url: &str, code: Option<String>) {
+        let mut map = self.blob_sources.borrow_mut();
+        match code {
+            Some(c) => {
+                if map.len() < 256 {
+                    map.insert(url.to_string(), c);
+                }
+            }
+            None => {
+                map.remove(url);
+            }
+        }
+    }
+
+    pub fn get_blob_source(&self, url: &str) -> Option<String> {
+        self.blob_sources.borrow().get(url).cloned()
     }
 
     /// Registers a `<script type="importmap">` JSON payload for this document realm.
@@ -150,6 +171,7 @@ impl NirvanaModuleLoader {
         if specifier.starts_with("http://")
             || specifier.starts_with("https://")
             || specifier.starts_with("data:")
+            || specifier.starts_with("blob:")
         {
             return Some(specifier.to_string());
         }
@@ -187,6 +209,12 @@ impl NirvanaModuleLoader {
         let prefetched = self.prefetched_sources.borrow_mut().remove(resolved);
         let code = if let Some(pre) = prefetched {
             pre
+        } else if resolved.starts_with("blob:") {
+            self.blob_sources
+                .borrow()
+                .get(resolved)
+                .cloned()
+                .ok_or_else(|| format!("blob URL not found: {resolved}"))?
         } else if resolved.starts_with("data:") {
             decode_data_url_text(resolved).ok_or("Invalid data: module URL")?
         } else {

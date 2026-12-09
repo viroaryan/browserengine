@@ -75,46 +75,14 @@ impl LayoutBox {
         // 4. Final height resolution (must precede Pass 2 so `padding_box()` has final height!)
         self.calculate_block_height_with_cb(containing_block.content.height(), style);
 
-        // 5. Pass 2: Lay out out-of-flow (`absolute` / `fixed`) children against this box's final padding box
-        self.layout_absolute_children(style_tree);
-
-        // 6. Apply `relative` offsets directly here; `absolute` / `fixed` boxes apply offsets
-        // against their true containing block at the end of `layout_out_of_flow_child`.
+        // 5. Out-of-flow (`absolute` / `fixed`) descendants are laid out in the document-level
+        // CSS 2.1 §10.1 containing-block pass (`position::layout_all_out_of_flow`).
+        // 6. Apply `relative` offsets directly here.
         if !self.is_out_of_flow() {
             crate::position::apply_positioned_offsets(self, containing_block, style);
         }
         if pseudo.is_some() {
             self.pseudo_style = pseudo;
-        }
-    }
-
-    pub(crate) fn layout_absolute_children(&mut self, style_tree: &StyleTree) {
-        if !self.children.iter().any(|c| c.is_out_of_flow()) {
-            return;
-        }
-        let pb = self.dimensions.padding_box();
-        let abs_cb = Dimensions {
-            content: pb,
-            ..Default::default()
-        };
-        let vp = crate::layout::current_viewport();
-        let fixed_cb = if vp.width > 0.0 && vp.height > 0.0 {
-            Dimensions {
-                content: Rect::new(0.0, 0.0, vp.width, vp.height),
-                ..Default::default()
-            }
-        } else {
-            abs_cb.clone()
-        };
-        for child in &mut self.children {
-            if child.is_out_of_flow() {
-                let cb = if child.position_mode == nirvana_style::values::Position::Fixed {
-                    &fixed_cb
-                } else {
-                    &abs_cb
-                };
-                crate::position::layout_out_of_flow_child(child, cb, style_tree);
-            }
         }
     }
 
@@ -186,11 +154,14 @@ impl LayoutBox {
             }
             None => {
                 if let Some(intrinsic) = self.intrinsic_size {
-                    let mut w = if let Some(h) =
-                        resolve_optional_length(&style.height, containing_block.content.height())
-                    {
-                        if intrinsic.height > 0.0 {
-                            h * (intrinsic.width / intrinsic.height)
+                    let h_basis = containing_block.content.height();
+                    let mut w = if !matches!(style.height, Length::Percent(_)) || h_basis > 0.0 {
+                        if let Some(h) = resolve_optional_length(&style.height, h_basis) {
+                            if intrinsic.height > 0.0 {
+                                h * (intrinsic.width / intrinsic.height)
+                            } else {
+                                intrinsic.width
+                            }
                         } else {
                             intrinsic.width
                         }
@@ -353,6 +324,7 @@ impl LayoutBox {
             let mut children = std::mem::take(&mut self.children);
             for child in &mut children {
                 if child.is_out_of_flow() {
+                    child.dimensions.content.origin = Point::new(cursor.cursor_x, cursor.cursor_y);
                     continue;
                 }
                 flow_inline_box(child, &mut cursor, style, style_tree);
@@ -398,6 +370,7 @@ impl LayoutBox {
 
         for child in &mut self.children {
             if child.is_out_of_flow() {
+                child.dimensions.content.origin = Point::new(origin_x, cursor_y);
                 continue;
             }
             let child_style = child

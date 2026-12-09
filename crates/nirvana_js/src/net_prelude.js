@@ -86,6 +86,8 @@
       this.redirected = !!init.redirected;
       this.type = init.type || 'basic';
       this.bodyUsed = false;
+      this._hasBody = body != null || init._bin != null;
+      this._bodyStream = null;
       this._bin = null;
       if (init._bin) this._bin = init._bin;
       else if (body instanceof ArrayBuffer) this._bin = body;
@@ -98,14 +100,14 @@
       return this._text;
     }
     _consume() {
-      if (this.bodyUsed) return Promise.reject(new TypeError('Body has already been consumed.'));
+      if (this.bodyUsed || (this._bodyStream && this._bodyStream.locked)) return Promise.reject(new TypeError('Body has already been consumed.'));
       this.bodyUsed = true;
       return Promise.resolve(this._textValue);
     }
     text() { return this._consume(); }
     json() { return this._consume().then(function (t) { return JSON.parse(t); }); }
     _bytes() {
-      if (this.bodyUsed) return Promise.reject(new TypeError('Body has already been consumed.'));
+      if (this.bodyUsed || (this._bodyStream && this._bodyStream.locked)) return Promise.reject(new TypeError('Body has already been consumed.'));
       this.bodyUsed = true;
       if (this._bin) return Promise.resolve(this._bin.slice(0));
       return Promise.resolve(new TextEncoder().encode(this._text || '').buffer);
@@ -118,10 +120,26 @@
     }
     formData() { return Promise.reject(new TypeError('formData() is not supported')); }
     clone() {
-      if (this.bodyUsed) throw new TypeError('Response body is already used');
-      return new Response(this._bin ? this._bin.slice(0) : this._text, { status: this.status, statusText: this.statusText, headers: new Headers(this.headers), url: this.url });
+      if (this.bodyUsed || (this._bodyStream && this._bodyStream.locked)) throw new TypeError('Response body is already used');
+      return new Response(this._hasBody ? (this._bin ? this._bin.slice(0) : this._text) : null, { status: this.status, statusText: this.statusText, headers: new Headers(this.headers), url: this.url });
     }
-    get body() { return null; }
+    get body() {
+      if (!this._hasBody || typeof g.ReadableStream !== 'function') return null;
+      if (!this._bodyStream) {
+        var self = this;
+        this._bodyStream = new g.ReadableStream({
+          start: function (controller) {
+            self.bodyUsed = true;
+            var chunk = self._bin
+              ? new Uint8Array(self._bin.slice(0))
+              : new TextEncoder().encode(self._text || '');
+            if (chunk.byteLength > 0) controller.enqueue(chunk);
+            controller.close();
+          }
+        });
+      }
+      return this._bodyStream;
+    }
     static json(data, init) {
       var h = new Headers(init && init.headers); h.set('content-type', 'application/json');
       return new Response(JSON.stringify(data), Object.assign({}, init, { headers: h }));
@@ -167,6 +185,15 @@
       try { req = new Request(input, init); } catch (e) { reject(e); return; }
       var signal = req.signal;
       if (signal && signal.aborted) { reject(abortError()); return; }
+      if (req.url && req.url.indexOf('blob:') === 0) {
+        var b = typeof g.__nirvanaBlobFor === 'function' ? g.__nirvanaBlobFor(req.url) : null;
+        if (!b) { reject(new TypeError('Failed to fetch: blob URL not found')); return; }
+        Promise.resolve().then(function () {
+          var ct = b.type || 'application/octet-stream';
+          resolve(new Response(b, { status: 200, headers: { 'content-type': ct }, url: req.url }));
+        });
+        return;
+      }
       var settled = false;
       var id;
       try {

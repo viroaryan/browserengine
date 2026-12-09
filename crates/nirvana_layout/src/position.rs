@@ -4,9 +4,74 @@
 use crate::box_type::LayoutBox;
 use crate::dimensions::Dimensions;
 use crate::length::{resolve_optional_length, translate_layout_box};
-use nirvana_core::geometry::Rect;
+use nirvana_core::geometry::{Point, Rect};
 use nirvana_style::compute::StyleTree;
 use nirvana_style::values::{ComputedValues, Length, Position};
+
+fn establishes_abs_cb(lbox: &LayoutBox, style_tree: &StyleTree) -> bool {
+    if !matches!(lbox.position_mode, Position::Static) {
+        return true;
+    }
+    lbox.effective_style(style_tree)
+        .is_some_and(|s| !s.transform.is_identity() || !s.transform_ops.is_empty())
+}
+
+fn establishes_fixed_cb(lbox: &LayoutBox, style_tree: &StyleTree) -> bool {
+    lbox.effective_style(style_tree)
+        .is_some_and(|s| !s.transform.is_identity() || !s.transform_ops.is_empty())
+}
+
+/// Resolves every out-of-flow (`position: absolute` or `fixed`) box in CSS 2.1 §10.1 order
+/// against its nearest ancestor containing block (`position != static` or `transform != none`
+/// for `absolute`; viewport or `transform != none` for `fixed`).
+pub(crate) fn layout_all_out_of_flow(
+    lbox: &mut LayoutBox,
+    abs_cb: &Dimensions,
+    fixed_cb: &Dimensions,
+    style_tree: &StyleTree,
+) {
+    let next_abs = if establishes_abs_cb(lbox, style_tree) {
+        Dimensions {
+            content: lbox.dimensions.padding_box(),
+            ..Default::default()
+        }
+    } else {
+        abs_cb.clone()
+    };
+    let next_fixed = if establishes_fixed_cb(lbox, style_tree) {
+        Dimensions {
+            content: lbox.dimensions.padding_box(),
+            ..Default::default()
+        }
+    } else {
+        fixed_cb.clone()
+    };
+    let mut children = std::mem::take(&mut lbox.children);
+    for child in &mut children {
+        if child.is_out_of_flow() {
+            let cb = if child.position_mode == Position::Fixed {
+                &next_fixed
+            } else {
+                &next_abs
+            };
+            layout_out_of_flow_child(child, cb, style_tree);
+            // Recurse into the newly laid-out positioned element's own subtree.
+            let child_abs = Dimensions {
+                content: child.dimensions.padding_box(),
+                ..Default::default()
+            };
+            let child_fixed = if establishes_fixed_cb(child, style_tree) {
+                child_abs.clone()
+            } else {
+                next_fixed.clone()
+            };
+            layout_all_out_of_flow(child, &child_abs, &child_fixed, style_tree);
+        } else {
+            layout_all_out_of_flow(child, &next_abs, &next_fixed, style_tree);
+        }
+    }
+    lbox.children = children;
+}
 
 /// Lays out an out-of-flow (`position: absolute` or `fixed`) child against the parent's
 /// final containing block (its resolved `padding_box()`), supporting `inset: 0` / `left+right`
@@ -21,8 +86,8 @@ pub(crate) fn layout_out_of_flow_child(
     let cb_h = cb_rect.height().max(0.0);
 
     let child_style = child
-        .node_id()
-        .and_then(|id| style_tree.get_style(id).cloned())
+        .effective_style(style_tree)
+        .cloned()
         .unwrap_or_default();
 
     // If both `left` and `right` are specified and `width: auto`, compute stretched width per CSS 2.1 §10.3.7
@@ -53,6 +118,7 @@ pub(crate) fn layout_out_of_flow_child(
         cb_w
     };
 
+    let static_origin = child.dimensions.content.origin;
     let child_cb = Dimensions {
         content: Rect::new(cb_rect.x(), cb_rect.y(), avail_w, cb_h),
         ..Default::default()
@@ -91,7 +157,7 @@ pub(crate) fn layout_out_of_flow_child(
 
     // Apply `top`/`right`/`bottom`/`left` against the true containing block using the child's
     // final resolved width and height (after shrink-to-fit / percentage / top+bottom sizing).
-    apply_positioned_offsets(child, containing_block, &child_style);
+    apply_positioned_offsets_inner(child, containing_block, &child_style, Some(static_origin));
 }
 
 /// Applies `top`/`right`/`bottom`/`left` offsets after box geometry is computed.
@@ -99,6 +165,15 @@ pub(crate) fn apply_positioned_offsets(
     lbox: &mut LayoutBox,
     containing_block: &Dimensions,
     style: &ComputedValues,
+) {
+    apply_positioned_offsets_inner(lbox, containing_block, style, None);
+}
+
+fn apply_positioned_offsets_inner(
+    lbox: &mut LayoutBox,
+    containing_block: &Dimensions,
+    style: &ComputedValues,
+    static_origin: Option<Point>,
 ) {
     let cb_w = containing_block.content.width();
     let cb_h = containing_block.content.height();
@@ -132,7 +207,9 @@ pub(crate) fn apply_positioned_offsets(
                 }
                 (Some(l), _) => l,
                 (None, Some(r)) => cb_w - box_w - r,
-                (None, None) => 0.0,
+                (None, None) => static_origin
+                    .map(|p| p.x - containing_block.content.x())
+                    .unwrap_or(0.0),
             };
             let dy = match (top_opt, bottom_opt) {
                 (Some(t), Some(b))
@@ -144,6 +221,9 @@ pub(crate) fn apply_positioned_offsets(
                 }
                 (Some(t), _) => t,
                 (None, Some(b)) if cb_h > 0.0 => cb_h - box_h - b,
+                (None, None) => static_origin
+                    .map(|p| p.y - containing_block.content.y())
+                    .unwrap_or(0.0),
                 _ => 0.0,
             };
             (dx, dy)

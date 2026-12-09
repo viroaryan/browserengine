@@ -145,6 +145,15 @@ impl LayoutBox {
         self.pseudo_style.as_ref()
     }
 
+    /// Returns this box's own pseudo-element style, or looks up its DOM node style.
+    pub fn effective_style<'a>(
+        &'a self,
+        style_tree: &'a nirvana_style::compute::StyleTree,
+    ) -> Option<&'a nirvana_style::values::ComputedValues> {
+        self.pseudo_style()
+            .or_else(|| self.node_id().and_then(|id| style_tree.get_style(id)))
+    }
+
     /// Translates this box, its laid-out text runs, and all descendants by `(dx, dy)`.
     pub fn shift_by(&mut self, dx: f32, dy: f32) {
         if dx == 0.0 && dy == 0.0 {

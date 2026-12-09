@@ -168,8 +168,8 @@ fn budget_aborts_runaway_loop_and_keeps_the_dom() {
     let counters = SandboxCounters::default();
     runtime.set_counters(counters.clone());
 
-    // A cheap script runs and mutates the DOM first.
-    let mut budget = ScriptBudget::new(50, 400_000, 8);
+    // A cheap script runs and mutates the DOM first (generous deadline so parallel CPU load hits Iterations).
+    let mut budget = ScriptBudget::new(5_000, 400_000, 8);
     runtime
         .eval_budgeted("document.getElementById('keep').setAttribute('data-seen', 'yes');", &mut budget)
         .expect("first script");

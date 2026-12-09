@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-const HTTP_TIMEOUT_SECS: u64 = 10;
-const SUBRESOURCE_TIMEOUT_SECS: u64 = 3;
+const HTTP_TIMEOUT_SECS: u64 = 12;
+const SUBRESOURCE_TIMEOUT_SECS: u64 = 8;
 
 const DEFAULT_MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
@@ -30,12 +30,12 @@ pub struct HttpHandler {
 
 impl Default for HttpHandler {
     fn default() -> Self {
-        Self { prefer_any_ip: Arc::new(AtomicBool::new(false)) }
+        Self { prefer_any_ip: Arc::new(AtomicBool::new(true)) }
     }
 }
 
 fn options(family: IpFamily, fast: bool, body_limit: usize) -> Options {
-    let (connect, response, total) = if fast { (2, 3, SUBRESOURCE_TIMEOUT_SECS) } else { (3, 7, HTTP_TIMEOUT_SECS) };
+    let (connect, response, total) = if fast { (3, 6, SUBRESOURCE_TIMEOUT_SECS) } else { (4, 8, HTTP_TIMEOUT_SECS) };
     Options {
         family,
         resolve_timeout: Duration::from_secs(3),
@@ -63,6 +63,7 @@ fn to_response(reply: Reply) -> Response {
 /// the server are only retried when repeating them is harmless.
 fn should_retry_alt_ip(err: &ClientError, method: &str) -> bool {
     err.is_connect_failure()
+        || matches!(err, ClientError::Tls(_))
         || (matches!(err, ClientError::Timeout | ClientError::Io(_)) && matches!(method, "GET" | "HEAD" | "OPTIONS"))
 }
 

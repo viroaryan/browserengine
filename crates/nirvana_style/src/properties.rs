@@ -260,6 +260,11 @@ pub fn apply_css_wide_keyword(
         "row-gap" => computed.row_gap = src.row_gap,
         "column-gap" => computed.column_gap = src.column_gap,
         "align-self" => computed.align_self = src.align_self,
+        "justify-self" => computed.justify_self = src.justify_self,
+        "place-self" => {
+            computed.align_self = src.align_self;
+            computed.justify_self = src.justify_self;
+        }
         "content" => computed.content = src.content.clone(),
         "all" => return None, // Handled in full by `apply_declaration`
         _ => {

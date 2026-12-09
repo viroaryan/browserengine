@@ -1324,16 +1324,25 @@ fn paint_box_self(
                     });
                 }
             } else if let Some(placeholder) = dom.get_attribute(id, "placeholder") && !placeholder.is_empty() {
-                list.push(DisplayCommand::Text {
-                    text: placeholder.to_string(),
-                    origin: Point::new(content_rect.origin.x + text_indent, v_center_y),
-                    color: Rgba::new(115, 120, 130, 255),
-                    font_size,
-                    font: font.clone(),
-                    letter_spacing,
-                    underline: false,
-                    rtl: false,
+                let ph_style = style_tree.pseudo_style(id, nirvana_style::compute::PseudoKind::Placeholder);
+                let visible = ph_style.is_none_or(|ps| {
+                    !ps.visibility_hidden && ps.display != nirvana_style::values::Display::None
                 });
+                let ph_color = ph_style
+                    .map(|ps| ps.painted_color())
+                    .unwrap_or(Rgba::new(115, 120, 130, 255));
+                if visible && ph_color.a > 0 {
+                    list.push(DisplayCommand::Text {
+                        text: placeholder.to_string(),
+                        origin: Point::new(content_rect.origin.x + text_indent, v_center_y),
+                        color: ph_color,
+                        font_size,
+                        font: font.clone(),
+                        letter_spacing,
+                        underline: false,
+                        rtl: false,
+                    });
+                }
             }
             list.push(DisplayCommand::PopClip);
 

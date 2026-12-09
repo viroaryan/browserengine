@@ -71,7 +71,6 @@
     }
     this.url = url;
     this.readyState = 0; // CONNECTING
-    this.bufferedAmount = 0;
     this.binaryType = 'blob';
     this.protocol = '';
     this.extensions = '';

@@ -150,7 +150,7 @@ fn color(c: RgbaColor) -> Color {
     Color::from_rgba8(c.red, c.green, c.blue, c.alpha)
 }
 
-fn stops<'a>(it: impl Iterator<Item = colr::ColorStop>) -> Vec<GradientStop> {
+fn stops(it: impl Iterator<Item = colr::ColorStop>) -> Vec<GradientStop> {
     it.map(|s| GradientStop::new(s.stop_offset, color(s.color))).collect()
 }
 

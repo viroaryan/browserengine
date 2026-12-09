@@ -144,7 +144,9 @@ fn is_hangul(c: char) -> bool {
     matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7AF | 0xD7B0..=0xD7FF)
 }
 
-const SCRIPT_FALLBACKS: &[(fn(char) -> bool, &[&str])] = &[
+type ScriptFallbackEntry = (fn(char) -> bool, &'static [&'static str]);
+
+const SCRIPT_FALLBACKS: &[ScriptFallbackEntry] = &[
     (is_emoji, &["noto color emoji", "segoe ui emoji", "apple color emoji", "twemoji mozilla", "emojione color"]),
     (is_hangul, &["noto sans cjk kr", "noto sans kr", "malgun gothic", "apple sd gothic neo", "nanum gothic", "noto sans cjk"]),
     (is_cjk, &["noto sans cjk", "noto sans cjk sc", "noto sans sc", "source han sans", "microsoft yahei", "yu gothic", "malgun gothic", "ms gothic", "simsun", "pingfang sc", "hiragino sans", "droid sans fallback"]),

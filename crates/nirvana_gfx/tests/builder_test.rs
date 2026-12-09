@@ -86,3 +86,34 @@ fn test_background_covers_border_box() {
         assert_eq!(rect.height(), 130.0);
     }
 }
+
+#[test]
+fn test_placeholder_opacity_zero_hides_placeholder_text() {
+    let html = r#"
+        <input id="hidden_ph" placeholder="hidden@example.com">
+        <input id="colored_ph" placeholder="visible@example.com">
+    "#;
+    let css = r#"
+        #hidden_ph::placeholder { opacity: 0; }
+        #colored_ph::placeholder { color: #123456; }
+    "#;
+    let dom = parse_html(html);
+    let sheet = nirvana_css::parser::parse_css(css);
+    let style_tree = compute_styles(&dom, &[&sheet]);
+    let layout_root = layout_document(&dom, &style_tree, Size::new(800.0, 600.0)).unwrap();
+    let display_list = build_display_list(&layout_root, &style_tree, &dom);
+
+    assert!(
+        !display_list.commands.iter().any(|cmd| {
+            matches!(cmd, DisplayCommand::Text { text, .. } if text == "hidden@example.com")
+        }),
+        "::placeholder with opacity: 0 must not emit placeholder text"
+    );
+    assert!(
+        display_list.commands.iter().any(|cmd| {
+            matches!(cmd, DisplayCommand::Text { text, color, .. }
+                if text == "visible@example.com" && *color == Rgba::new(0x12, 0x34, 0x56, 255))
+        }),
+        "::placeholder color must apply to rendered placeholder text"
+    );
+}

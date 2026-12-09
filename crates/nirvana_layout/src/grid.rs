@@ -14,7 +14,7 @@ use crate::box_type::LayoutBox;
 use crate::dimensions::Dimensions;
 use crate::flex::{estimate_flex_item_natural_width, estimate_min_word_width};
 use crate::length::{length_to_px_or_pct, resolve_optional_length, translate_layout_box};
-use nirvana_core::geometry::Rect;
+use nirvana_core::geometry::{Point, Rect};
 use nirvana_style::compute::StyleTree;
 use nirvana_style::values::{AlignSelf, ComputedValues, GridTrack, Length};
 
@@ -68,6 +68,11 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     let container_w = lbox.dimensions.content.width().max(20.0);
     let origin_x = lbox.dimensions.content.x();
     let origin_y = lbox.dimensions.content.y();
+    for child in &mut lbox.children {
+        if child.is_out_of_flow() {
+            child.dimensions.content.origin = Point::new(origin_x, origin_y);
+        }
+    }
     let col_gap = if style.column_gap > 0.0 { style.column_gap } else { style.gap }.max(0.0);
     let row_gap = if style.row_gap > 0.0 { style.row_gap } else { style.gap }.max(0.0);
 
@@ -86,8 +91,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         })
         .map(|(i, c)| {
             let ord = c
-                .node_id()
-                .and_then(|id| style_tree.get_style(id))
+                .effective_style(style_tree)
                 .map(|s| s.flex_order)
                 .unwrap_or(0);
             (ord, i)
@@ -102,8 +106,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     let auto_fit = style.grid_auto_fit_min > 0.0;
     let all_unit_span = ordered.iter().all(|&idx| {
         lbox.children[idx]
-            .node_id()
-            .and_then(|id| style_tree.get_style(id))
+            .effective_style(style_tree)
             .is_none_or(|cs| {
                 cs.grid_col_span <= 1 && cs.grid_col_start.is_none() && cs.grid_area.is_none()
             })
@@ -127,8 +130,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     let mut specs = Vec::with_capacity(ordered.len());
     for &idx in &ordered {
         let cs = lbox.children[idx]
-            .node_id()
-            .and_then(|id| style_tree.get_style(id))
+            .effective_style(style_tree)
             .cloned()
             .unwrap_or_default();
 
@@ -321,7 +323,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
 
     // Measure / layout each child at its resolved column span width with memoization.
     let mut measure_cache: HashMap<(usize, i32), f32> = HashMap::with_capacity(placed.len() * 2);
-    let mut last_laid_out_w: HashMap<usize, f32> = HashMap::with_capacity(placed.len());
+    let mut last_laid_out_size: HashMap<usize, (f32, f32)> = HashMap::with_capacity(placed.len());
     let mut row_track_items = Vec::with_capacity(placed.len());
 
     for p in &placed {
@@ -329,15 +331,35 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         let area_w = span_extent(&col_offsets, &col_widths, p.col, p.col_span).max(1.0);
         let cb_w = area_w;
         let q_w = cb_w.round() as i32;
+        let item_justify = match p.cs.justify_self {
+            AlignSelf::Auto => {
+                if style.justify_items_center {
+                    AlignSelf::Center
+                } else if style.justify_items_end {
+                    AlignSelf::End
+                } else {
+                    AlignSelf::Stretch
+                }
+            }
+            other => other,
+        };
+        let wants_shrink = !matches!(item_justify, AlignSelf::Stretch)
+            && p.cs.width == Length::Auto
+            && lbox.children[idx].forced_width.is_none();
         let item_h = if let Some(&cached_h) = measure_cache.get(&(idx, q_w)) {
             cached_h
         } else {
+            let prev_stf = lbox.children[idx].shrink_to_fit;
+            if wants_shrink {
+                lbox.children[idx].shrink_to_fit = true;
+            }
             let cb = Dimensions {
                 content: Rect::new(0.0, 0.0, cb_w, 0.0),
                 ..Default::default()
             };
             lbox.children[idx].layout_block(&cb, style_tree);
-            last_laid_out_w.insert(idx, cb_w);
+            lbox.children[idx].shrink_to_fit = prev_stf;
+            last_laid_out_size.insert(idx, (cb_w, 0.0));
             let h = lbox.children[idx].dimensions.border_box().height().max(0.0);
             measure_cache.insert((idx, q_w), h);
             h
@@ -353,6 +375,10 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         });
     }
 
+    let stretch_rows = !(style.align_content_center
+        || style.align_content_end
+        || style.align_content_space_between
+        || style.align_content_space_around);
     let explicit_h = resolve_optional_length(&style.height, container_w);
     let row_heights = solve_tracks(
         &row_defs,
@@ -360,7 +386,7 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         explicit_h,
         explicit_h,
         row_gap,
-        false,
+        stretch_rows && explicit_h.is_some(),
         None,
     );
     let row_offsets = compute_track_offsets(
@@ -369,10 +395,10 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         explicit_h.unwrap_or(0.0),
         row_gap,
         None,
-        false,
-        false,
-        false,
-        false,
+        style.align_content_center,
+        style.align_content_end,
+        style.align_content_space_between,
+        style.align_content_space_around,
         false,
     );
 
@@ -386,27 +412,47 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         let (ml, mr) = h_margins[idx];
         let (mt, mb) = v_margins[idx];
 
-        let already_same_w = last_laid_out_w
+        let item_justify = match p.cs.justify_self {
+            AlignSelf::Auto => {
+                if style.justify_items_center {
+                    AlignSelf::Center
+                } else if style.justify_items_end {
+                    AlignSelf::End
+                } else {
+                    AlignSelf::Stretch
+                }
+            }
+            other => other,
+        };
+        let wants_shrink = !matches!(item_justify, AlignSelf::Stretch)
+            && p.cs.width == Length::Auto
+            && lbox.children[idx].forced_width.is_none();
+        let already_same_size = last_laid_out_size
             .get(&idx)
-            .is_some_and(|&prev_w| (prev_w - area_w).abs() < 0.75);
-        if !already_same_w {
+            .is_some_and(|&(prev_w, prev_h)| {
+                (prev_w - area_w).abs() < 0.75
+                    && ((prev_h - area_h).abs() < 0.75
+                        || !matches!(p.cs.height, Length::Percent(_)))
+            });
+        if !already_same_size {
+            let prev_stf = lbox.children[idx].shrink_to_fit;
+            if wants_shrink {
+                lbox.children[idx].shrink_to_fit = true;
+            }
             let cb = Dimensions {
                 content: Rect::new(area_x, area_y, area_w, area_h),
                 ..Default::default()
             };
             lbox.children[idx].layout_block(&cb, style_tree);
+            lbox.children[idx].shrink_to_fit = prev_stf;
         }
 
         let bb = lbox.children[idx].dimensions.border_box();
         let avail_x = (area_w - ml - mr - bb.width()).max(0.0);
-        // Inside its area an item follows `justify-items`, not `justify-content`
-        // (which only distributes the tracks).
-        let item_justify_dx = if style.justify_items_center {
-            ml + avail_x * 0.5
-        } else if style.justify_items_end {
-            ml + avail_x
-        } else {
-            ml
+        let item_justify_dx = match item_justify {
+            AlignSelf::Center => ml + avail_x * 0.5,
+            AlignSelf::End => ml + avail_x,
+            AlignSelf::Start | AlignSelf::Stretch | AlignSelf::Auto => ml,
         };
         let target_x = area_x + item_justify_dx;
 

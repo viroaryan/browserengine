@@ -41,3 +41,19 @@ fn content_property_parses_strings_and_attrs() {
         PropertyValue::Keyword(ref k) if k == "attr(href)"
     ));
 }
+
+#[test]
+fn placeholder_pseudo_element_resolves_color_and_opacity() {
+    let dom = dom_with(r#"<html><body><input class="email" placeholder="you@domain.com"></body></html>"#);
+    let sheet = parse_css(r#".email::placeholder { color: #00aa55; opacity: 0.5 }"#);
+    let tree = compute_styles(&dom, &[&sheet]);
+    let inp = dom
+        .nodes()
+        .find(|&id| dom.tag_name(id) == Some("input"))
+        .expect("input element");
+    let ph = tree
+        .pseudo_style(inp, PseudoKind::Placeholder)
+        .expect("placeholder pseudo style");
+    assert_eq!(ph.color, nirvana_core::color::Rgba::rgb(0, 170, 85));
+    assert!((ph.opacity - 0.5).abs() < 0.01);
+}

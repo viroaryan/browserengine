@@ -86,6 +86,16 @@ fn format_args(vm: &mut Vm, args: &[Value]) -> String {
 fn display(vm: &mut Vm, v: &Value) -> String {
     match v {
         Value::String(s) => s.to_string(),
+        Value::Object(_) => {
+            let base = vm.display(v);
+            if base.contains("Error")
+                && let Value::String(st) = crate::host::get(vm, v, "stack")
+                && !st.is_empty()
+            {
+                return format!("{base}\n{st}");
+            }
+            base
+        }
         other => vm.display(other),
     }
 }

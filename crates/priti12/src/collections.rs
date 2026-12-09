@@ -194,9 +194,10 @@ fn install_map(vm: &mut Vm, realm: crate::vm::Realm) {
 }
 
 fn normalize_zero(v: Val) -> Val {
-    match v {
-        Val::Number(n) if n == 0.0 => Val::Number(0.0),
-        other => other,
+    if let Val::Number(n) = v && n == 0.0 {
+        Val::Number(0.0)
+    } else {
+        v
     }
 }
 
@@ -704,7 +705,9 @@ fn make_utc_ms(y: f64, m: f64, d: f64, h: f64, min: f64, s: f64, ms: f64) -> f64
     time_clip(day as f64 * MS_PER_DAY + time_ms)
 }
 
-fn decompose_utc(t: f64) -> Option<(i64, u32, u32, u32, u32, u32, u32, u32)> {
+type UtcParts = (i64, u32, u32, u32, u32, u32, u32, u32);
+
+fn decompose_utc(t: f64) -> Option<UtcParts> {
     if !t.is_finite() {
         return None;
     }
@@ -1014,7 +1017,7 @@ fn date_get_tz_offset(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>
     Ok(Val::Number(if t.is_finite() { 0.0 } else { f64::NAN }))
 }
 
-fn date_part(vm: &mut Vm, this: &Val, pick: fn((i64, u32, u32, u32, u32, u32, u32, u32)) -> f64) -> R {
+fn date_part(vm: &mut Vm, this: &Val, pick: fn(UtcParts) -> f64) -> R {
     let (_, t) = this_date(vm, this)?;
     Ok(Val::Number(match decompose_utc(t) {
         Some(parts) => pick(parts),

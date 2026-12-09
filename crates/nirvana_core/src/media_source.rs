@@ -352,8 +352,7 @@ impl Track {
 
     fn parse_webm(&mut self, d: &[u8]) -> usize {
         let mut p = 0usize;
-        loop {
-            let Some((id, id_len)) = ebml_id(&d[p..]) else { break };
+        while let Some((id, id_len)) = ebml_id(&d[p..]) {
             let Some((size, size_len)) = ebml_size(&d[p + id_len..]) else { break };
             let hdr = id_len + size_len;
             match id {

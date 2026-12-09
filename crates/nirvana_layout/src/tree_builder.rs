@@ -699,6 +699,7 @@ fn build_pseudo_box(
     };
     let mut pseudo_box = LayoutBox::new(BoxType::PseudoElement { host, after });
     pseudo_box.display_mode = pseudo_style.display;
+    pseudo_box.position_mode = pseudo_style.position;
     pseudo_box.pseudo_style = Some(pseudo_style.clone());
     if text.is_empty() {
         // An empty generated box has no text run; it is sized from its own style.
@@ -828,7 +829,10 @@ fn is_inline_content_sibling(dom: &DomTree, style_tree: &StyleTree, sib_id: Id<N
             }
             style_tree
                 .get_style(sib_id)
-                .is_some_and(|s| matches!(s.display, Display::Inline | Display::InlineBlock))
+                .is_some_and(|s| matches!(
+                    s.display,
+                    Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
+                ))
         }
         Some(NodeType::Text) => dom.get_node(sib_id).is_some_and(|n| match n.data {
             NodeData::Text(ref t) => !t.trim().is_empty(),
@@ -845,7 +849,7 @@ fn should_keep_single_space(dom: &DomTree, style_tree: &StyleTree, node_id: Id<N
     };
     let parent_inline = style_tree
         .get_style(pid)
-        .is_some_and(|s| matches!(s.display, Display::Inline | Display::InlineBlock));
+        .is_some_and(|s| s.display == Display::Inline);
     if parent_inline {
         return true;
     }
@@ -855,15 +859,21 @@ fn should_keep_single_space(dom: &DomTree, style_tree: &StyleTree, node_id: Id<N
         return false;
     };
 
-    let prev = siblings[..pos]
-        .iter()
-        .rev()
-        .copied()
-        .find(|&id| dom.node_type(id) != Some(NodeType::Comment));
-    let next = siblings[pos + 1..]
-        .iter()
-        .copied()
-        .find(|&id| dom.node_type(id) != Some(NodeType::Comment));
+    let skip = |&id: &Id<Node>| -> bool {
+        match dom.node_type(id) {
+            Some(NodeType::Comment) => true,
+            Some(NodeType::Text) => dom.get_node(id).is_some_and(|n| match n.data {
+                NodeData::Text(ref t) => t.trim().is_empty(),
+                _ => true,
+            }),
+            Some(NodeType::Element) => style_tree
+                .get_style(id)
+                .is_some_and(|s| s.display == Display::None),
+            _ => true,
+        }
+    };
+    let prev = siblings[..pos].iter().rev().copied().find(|id| !skip(id));
+    let next = siblings[pos + 1..].iter().copied().find(|id| !skip(id));
 
     matches!(
         (prev, next),

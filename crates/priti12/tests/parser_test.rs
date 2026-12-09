@@ -238,6 +238,8 @@ fn the_browser_js_preludes_parse() {
     for (name, src) in [
         ("dom_prelude.js", include_str!("../../nirvana_js/src/dom/dom_prelude.js")),
         ("canvas_prelude.js", include_str!("../../nirvana_js/src/dom/canvas_prelude.js")),
+        ("streams_prelude.js", include_str!("../../nirvana_js/src/webapi/streams_prelude.js")),
+        ("net_prelude.js", include_str!("../../nirvana_js/src/net_prelude.js")),
     ] {
         if let Err(e) = parse_script(src) {
             let line = src.lines().nth(e.span.line as usize - 1).unwrap_or("");

@@ -12,8 +12,8 @@ thread_local! {
     static CURRENT_VIEWPORT: Cell<Size> = const { Cell::new(Size { width: 0.0, height: 0.0 }) };
 }
 
-/// Returns the active document viewport size during a `layout_document*` pass,
-/// used as the containing block for `position: fixed` elements (CSS Positioned Layout §3).
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn current_viewport() -> Size {
     CURRENT_VIEWPORT.with(|v| v.get())
 }
@@ -48,6 +48,12 @@ pub fn layout_document_with_context(
 
     let prev_vp = CURRENT_VIEWPORT.with(|v| v.replace(viewport));
     root_box.layout(&initial_containing_block, style_tree);
+    crate::position::layout_all_out_of_flow(
+        &mut root_box,
+        &initial_containing_block,
+        &initial_containing_block,
+        style_tree,
+    );
     CURRENT_VIEWPORT.with(|v| v.set(prev_vp));
     crate::block::apply_root_fixed_header_clearance(&mut root_box, style_tree, viewport.width);
     Some(root_box)

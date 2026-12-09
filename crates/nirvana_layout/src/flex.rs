@@ -10,7 +10,7 @@ use crate::length::{
     length_to_px_or_pct, resolve_optional_length, resolve_px_nonneg,
     translate_layout_box,
 };
-use nirvana_core::geometry::Rect;
+use nirvana_core::geometry::{Point, Rect};
 use nirvana_style::compute::StyleTree;
 use nirvana_style::values::{AlignSelf, ComputedValues, Display, Length};
 
@@ -70,8 +70,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         .collect();
     ordered_indices.sort_by_key(|&i| {
         let ord = lbox.children[i]
-            .node_id()
-            .and_then(|id| style_tree.get_style(id))
+            .effective_style(style_tree)
             .map(|s| s.flex_order)
             .unwrap_or(0);
         (ord, i)
@@ -80,10 +79,13 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         ordered_indices.reverse();
     }
 
-    // Zero out skipped whitespace-only text items
+    // Zero out skipped whitespace-only text items and anchor out-of-flow static origins
+    // to the flex container's content origin (CSS Flexbox §4.1).
     for child in &mut lbox.children {
         if is_ws_only_text(child) {
             child.dimensions.content = Rect::new(origin_x, origin_y, 0.0, 0.0);
+        } else if child.is_out_of_flow() {
+            child.dimensions.content.origin = Point::new(origin_x, origin_y);
         }
     }
 
@@ -95,8 +97,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 cursor_y += row_gap;
             }
             let item_align = lbox.children[idx]
-                .node_id()
-                .and_then(|id| style_tree.get_style(id))
+                .effective_style(style_tree)
                 .map(|s| s.align_self)
                 .unwrap_or(AlignSelf::Auto);
             // CSS Flexbox §9.4: an item that is not stretched (align-self center/end, or
@@ -113,8 +114,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 && lbox.children[idx].text_content.is_none()
                 && !lbox.children[idx].is_replaced()
                 && lbox.children[idx]
-                    .node_id()
-                    .and_then(|id| style_tree.get_style(id))
+                    .effective_style(style_tree)
                     .is_some_and(|s| {
                         s.width == Length::Auto
                             && !matches!(
@@ -153,7 +153,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             let (cw, ml, auto_margins) = {
                 let child = &lbox.children[idx];
                 let d = &child.dimensions;
-                match child.node_id().and_then(|id| style_tree.get_style(id)) {
+                match child.effective_style(style_tree) {
                     Some(cs) => {
                         let auto = cs.margin_left == Length::Auto || cs.margin_right == Length::Auto;
                         let ml = length_to_px_or_pct(&cs.margin_left, container_w).max(0.0);
@@ -199,8 +199,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 .iter()
                 .map(|&i| {
                     lbox.children[i]
-                        .node_id()
-                        .and_then(|id| style_tree.get_style(id))
+                        .effective_style(style_tree)
                         .map(|s| s.flex_grow)
                         .unwrap_or(0.0)
                 })

@@ -101,6 +101,14 @@ The sovereign, pure-Rust Nirvana Browser Engine is fully implemented, verified, 
 
 ---
 
+## Latest Verification Pass (2026-12-09)
+- `cargo test --release --workspace --no-fail-fast`: **697 passed, 0 failed** (118 active suites, 2 ignored live-network tests).
+- `android/gradlew.bat :app:compileDebugKotlin --no-daemon`: **BUILD SUCCESSFUL**.
+- `nirvana-harness run` (412×915 vs fresh Chrome references): **52.35 overall** (`74.0%` blocks, `90.7%` pixels across 27 scored sites, 0 failed loads).
+- Added ES2025 `Promise.try`/`Error.isError`/`RegExp.escape`, Proxy `for..in` trap support, RegExp ASCII-bitmask speedup (`09_regex.js` `41.4 ms`), WHATWG Streams + CSPRNG `crypto` + `blob:` URLs + `window.onload` handler dispatch, RFC 8305 Happy Eyeballs, CSS `::placeholder`, Grid `justify-self`/`place-self`, `position: absolute` pseudo-elements, and Grid percentage-height SVG scaling.
+
+---
+
 # Progress Ledger: Phase 15 - Sovereign uBlock Origin Ad-Block & Content Filter Engine (`nirvana_adblock`)
 
 ## Task Status

@@ -3,7 +3,7 @@
 
 use nirvana_net::ws::{parse_ws_url, Incoming, WsClient, WsError, MAX_WS_MESSAGE};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
 /// A minimal RFC 6455 server: completes the upgrade, echoes one masked client text

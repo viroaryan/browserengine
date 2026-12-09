@@ -158,6 +158,17 @@ impl JsRuntime {
         init_storage(&mut vm, storage_backend.clone(), current_origin.clone());
         crate::webapi::install_web_apis(&mut vm);
         crate::net::install_net(&mut vm, net.clone());
+        {
+            let ml = module_loader.clone();
+            let reg_fn = crate::host::host_fn(&mut vm, "__nirvanaBlobReg", 2, move |vm, _this, args, _| {
+                let url = crate::host::arg_str(vm, args, 0)?;
+                let v = crate::host::arg(args, 1);
+                let code = if v.is_nullish() { None } else { Some(crate::host::to_str(vm, &v)?) };
+                ml.register_blob_source(&url, code);
+                Ok(priti12::Value::Undefined)
+            });
+            crate::host::global_set(&mut vm, "__nirvanaBlobReg", priti12::Value::Object(reg_fn));
+        }
 
         Self {
             vm,
@@ -506,6 +517,7 @@ impl JsRuntime {
         if let Some(ref handle) = self.dom_handle {
             *handle.ready_state.borrow_mut() = "interactive".to_string();
         }
+        self.dispatch_global_event(EventTargetId::Document, "readystatechange");
         self.dispatch_global_event(EventTargetId::Document, "DOMContentLoaded");
         self.dispatch_global_event(EventTargetId::Window, "DOMContentLoaded");
         self.flush_microtasks();
@@ -517,6 +529,7 @@ impl JsRuntime {
         if let Some(ref handle) = self.dom_handle {
             *handle.ready_state.borrow_mut() = "complete".to_string();
         }
+        self.dispatch_global_event(EventTargetId::Document, "readystatechange");
         self.dispatch_global_event(EventTargetId::Window, "load");
         self.flush_microtasks();
     }
@@ -548,10 +561,13 @@ impl JsRuntime {
     fn dispatch_global_event(&mut self, target: EventTargetId, event_type: &str) {
         let Some(handle) = self.dom_handle.clone() else { return };
         let listeners = handle.events.take_phase_listeners(target, event_type, None);
-        if listeners.is_empty() {
+        let Ok(target_val) = self.target_value(&handle, target) else { return };
+        let handler_prop = format!("on{event_type}");
+        let on_handler = get(&mut self.vm, &target_val, &handler_prop);
+        let has_on_handler = self.vm.is_callable(&on_handler);
+        if listeners.is_empty() && !has_on_handler {
             return;
         }
-        let Ok(target_val) = self.target_value(&handle, target) else { return };
         let event = plain_object(
             &mut self.vm,
             &[
@@ -562,12 +578,21 @@ impl JsRuntime {
                 ("defaultPrevented", Value::Bool(false)),
             ],
         );
-        let _pin = self.roots.pin(listeners.iter().copied().chain(event.as_object()));
+        let _pin = self.roots.pin(
+            listeners
+                .iter()
+                .copied()
+                .chain(event.as_object())
+                .chain(on_handler.as_object()),
+        );
         for cb in listeners {
             let cb = Value::Object(cb);
             if self.vm.is_callable(&cb) {
                 let _ = self.call_host(&cb, target_val.clone(), std::slice::from_ref(&event));
             }
+        }
+        if has_on_handler {
+            let _ = self.call_host(&on_handler, target_val.clone(), std::slice::from_ref(&event));
         }
         self.vm.gc_if_needed();
     }
@@ -921,6 +946,24 @@ impl JsRuntime {
     /// The engine behind this realm.
     pub fn vm_mut(&mut self) -> &mut Vm {
         &mut self.vm
+    }
+
+    /// Looks up text content registered for an in-memory `blob:` URL created by `URL.createObjectURL`.
+    pub fn resolve_blob_text(&mut self, url: &str) -> Option<String> {
+        if let Some(s) = self.module_loader.get_blob_source(url) {
+            return Some(s);
+        }
+        let f = global_get(&mut self.vm, "__nirvanaBlobFor");
+        if self.vm.is_callable(&f)
+            && let Ok(b) = self.vm.call(&f, priti12::Value::Undefined, &[js_str(url)])
+            && b.as_object().is_some()
+        {
+            let t = crate::host::get(&mut self.vm, &b, "_text");
+            if !t.is_nullish() {
+                return to_str(&mut self.vm, &t).ok();
+            }
+        }
+        None
     }
 
     /// Reads a global as a string (`None` if it is `undefined`); handy for host probes.

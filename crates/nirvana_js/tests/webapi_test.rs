@@ -39,3 +39,43 @@ fn test_modern_webapis_query_selector_all_classlist_and_shims() {
     assert_eq!(res, "2|true|false|true|rust|function|42");
     assert!(rt.has_mutated());
 }
+
+#[test]
+fn streams_response_body_and_crypto_typed_arrays() {
+    let mut rt = JsRuntime::new();
+    let ok = rt
+        .eval(
+            r#"
+        globalThis.__streamOut = '';
+        (async function () {
+            const resp = new Response('hello streams');
+            const [s1, s2] = resp.body.tee();
+            const r1 = s1.pipeThrough(new TextDecoderStream()).getReader();
+            let text1 = '';
+            while (true) {
+                const { value, done } = await r1.read();
+                if (done) break;
+                text1 += value;
+            }
+            let text2 = '';
+            for await (const chunk of s2.pipeThrough(new TextDecoderStream())) {
+                text2 += chunk;
+            }
+            const u32 = new Uint32Array(4);
+            crypto.getRandomValues(u32);
+            const nonZero = u32.some(v => v !== 0);
+            const uuid = crypto.randomUUID();
+            const nullBody = new Response(null).body;
+            let floatErr = false;
+            try { crypto.getRandomValues(new Float32Array(2)); } catch (e) { floatErr = e instanceof TypeError; }
+            globalThis.__streamOut = [text1, text2, nonZero, uuid.length === 36 && uuid[14] === '4', nullBody === null, floatErr].join('|');
+        })();
+        'scheduled'
+        "#,
+        )
+        .expect("streams script");
+    assert_eq!(ok, "scheduled");
+    rt.flush_microtasks();
+    let out = rt.eval("globalThis.__streamOut").expect("out");
+    assert_eq!(out, "hello streams|hello streams|true|true|true|true");
+}

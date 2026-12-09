@@ -96,9 +96,11 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     msg.extend_from_slice(&ml.to_be_bytes());
 
     let mut w = [0u32; 80];
-    for chunk in msg.chunks_exact(64) {
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+    let (chunks, _) = msg.as_chunks::<64>();
+    for chunk in chunks {
+        let (words, _) = chunk.as_chunks::<4>();
+        for (i, word) in words.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -140,7 +142,8 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 
 pub fn base64_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks_exact(3) {
+    let (chunks, _) = data.as_chunks::<3>();
+    for chunk in chunks {
         let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | chunk[2] as u32;
         out.push(B64[(n >> 18) as usize & 63] as char);
         out.push(B64[(n >> 12) as usize & 63] as char);
@@ -387,10 +390,8 @@ impl WsClient {
             match k.as_str() {
                 "upgrade" => upgrade_ok |= v.eq_ignore_ascii_case("websocket"),
                 "sec-websocket-accept" => accept_ok |= v == accept_key(&key),
-                "sec-websocket-protocol" => {
-                    if protocols.iter().any(|p| p == v) {
-                        chosen_protocol = Some(v.to_string());
-                    }
+                "sec-websocket-protocol" if protocols.iter().any(|p| p == v) => {
+                    chosen_protocol = Some(v.to_string());
                 }
                 _ => {}
             }

@@ -19,9 +19,12 @@ pub struct CtxRef(pub u32);
 /// A native (Rust) function: `(vm, this, args, new_target)`.
 pub(crate) type NativeFn = fn(&mut Vm, Val, &[Val], Option<ObjRef>) -> Result<Val, Val>;
 
+/// Signature of a dynamically registered Rust host callback.
+pub type HostClosureFn = dyn Fn(&mut Vm, Value, &[Value], Option<ObjRef>) -> Result<Value, Value>;
+
 /// A closure-capturing host function (`nirvana_js` DOM, timers, fetch, storage bindings).
 #[derive(Clone)]
-pub struct HostClosure(pub Rc<dyn Fn(&mut Vm, Value, &[Value], Option<ObjRef>) -> Result<Value, Value>>);
+pub struct HostClosure(pub Rc<HostClosureFn>);
 
 impl std::fmt::Debug for HostClosure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

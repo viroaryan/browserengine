@@ -953,11 +953,22 @@ fn proxy_revocable_and_reflect_traps() {
         // Reflect.get with custom receiver
         const obj = { _v: 5, get v() { return this._v * 2; } };
         console.log(Reflect.get(obj, "v", { _v: 21 }));
+        const trapProto = { inherited: 1 };
+        const pForIn = new Proxy({ a: 1, hidden: 2 }, {
+            ownKeys() { return ["a", "hidden"]; },
+            getOwnPropertyDescriptor(t, k) {
+                return k === "a" ? { value: t[k], enumerable: true, configurable: true } : { value: t[k], enumerable: false, configurable: true };
+            },
+            getPrototypeOf() { return trapProto; },
+        });
+        const forInOut = [];
+        for (const k in pForIn) forInOut.push(k);
+        console.log(forInOut.join(","));
         "#,
     );
     assert_eq!(
         res,
-        "true a,c 10\nget:a|set:c=10|has:b|del:b|keys|get:c\n70 true true\n14\n42\nTypeError\n42"
+        "true a,c 10\nget:a|set:c=10|has:b|del:b|keys|get:c\n70 true true\n14\n42\nTypeError\n42\na,inherited"
     );
 }
 
@@ -1447,4 +1458,23 @@ fn tagged_template_strings_are_cached_per_site_and_frozen() {
          g`q` !== g`q`, a.raw.join('|')].join(' ');
     "#;
     assert_eq!(val(src), "true true true 0,1 true a|b");
+}
+
+#[test]
+fn es2025_promise_try_error_is_error_and_regexp_escape() {
+    let mut vm = Vm::new();
+    vm.eval(
+        r#"
+        globalThis.__out = [];
+        __out.push(Error.isError(new Error('x')), Error.isError(new TypeError('y')), Error.isError({}), Error.isError(null));
+        const esc = RegExp.escape('a.b+c(1)?');
+        __out.push(new RegExp('^' + esc + '$').test('a.b+c(1)?'), new RegExp('^' + esc + '$').test('axbxc1'));
+        Promise.try((a, b) => a + b, 20, 22).then(v => __out.push('try:' + v));
+        Promise.try(() => { throw new RangeError('boom'); }).catch(e => __out.push('err:' + Error.isError(e) + ':' + e.message));
+        "#,
+    ).unwrap();
+    vm.run_jobs().unwrap();
+    let out = vm.eval("__out.join(' ')").unwrap();
+    let res = vm.display(&out);
+    assert_eq!(res, "true true false false true false try:42 err:true:boom");
 }

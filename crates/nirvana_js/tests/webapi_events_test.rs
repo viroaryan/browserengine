@@ -148,3 +148,27 @@ fn document_ready_insert_before_url_and_dataset() {
         "/admin"
     );
 }
+
+#[test]
+fn window_onload_and_document_onreadystatechange_property_handlers_fire() {
+    let dom = Rc::new(RefCell::new(parse_html("<html><body>ok</body></html>")));
+    let mut rt = JsRuntime::with_dom(dom);
+    rt.eval(
+        r#"
+        globalThis.readyLog = [];
+        document.onreadystatechange = function() {
+            readyLog.push('rsc:' + document.readyState);
+        };
+        window.onload = function(ev) {
+            readyLog.push('win:' + ev.type + ':' + document.readyState);
+        };
+        "#,
+    )
+    .unwrap();
+
+    rt.dispatch_document_ready(None);
+    assert_eq!(
+        rt.eval("readyLog.join(',')").unwrap(),
+        "rsc:interactive,rsc:complete,win:load:complete"
+    );
+}

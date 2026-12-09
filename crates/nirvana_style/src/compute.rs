@@ -68,13 +68,15 @@ pub struct StyleTree {
     pseudo: HashMap<(Id<Node>, PseudoKind), ComputedValues>,
 }
 
-/// Which generated-content pseudo element a style entry belongs to.
+/// Which pseudo element a style entry belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PseudoKind {
     /// `::before`
     Before,
     /// `::after`
     After,
+    /// `::placeholder`
+    Placeholder,
 }
 
 impl PseudoKind {
@@ -83,6 +85,7 @@ impl PseudoKind {
         match self {
             PseudoKind::Before => ":before",
             PseudoKind::After => ":after",
+            PseudoKind::Placeholder => ":placeholder",
         }
     }
 }
@@ -342,12 +345,13 @@ impl<'a> RuleBucket<'a> {
     }
 }
 
-/// Subject-keyed CSS rule index separated into normal, `::before`, and `::after` buckets
-/// with precomputed specificity and ancestor bloom masks.
+/// Subject-keyed CSS rule index separated into normal, `::before`, `::after`,
+/// and `::placeholder` buckets with precomputed specificity and ancestor bloom masks.
 struct RuleIndex<'a> {
     normal: RuleBucket<'a>,
     before: RuleBucket<'a>,
     after: RuleBucket<'a>,
+    placeholder: RuleBucket<'a>,
 }
 
 impl<'a> RuleIndex<'a> {
@@ -356,6 +360,7 @@ impl<'a> RuleIndex<'a> {
             normal: RuleBucket::default(),
             before: RuleBucket::default(),
             after: RuleBucket::default(),
+            placeholder: RuleBucket::default(),
         };
         let mut order = 0usize;
 
@@ -434,7 +439,10 @@ impl<'a> RuleIndex<'a> {
             None => self.normal.insert(entry),
             Some(":before") => self.before.insert(entry),
             Some(":after") => self.after.insert(entry),
-            // Unsupported pseudo-elements (::placeholder, ::-webkit-scrollbar, ::selection, ...)
+            Some(":placeholder" | ":-webkit-input-placeholder" | ":-moz-placeholder") => {
+                self.placeholder.insert(entry);
+            }
+            // Other unsupported pseudo-elements (::-webkit-scrollbar, ::selection, ...)
             // cannot match elements or generated content; drop them once at index time.
             Some(_) => {}
         }
@@ -629,6 +637,7 @@ fn compute_pseudos_into<'a>(
             matched_buf,
             Some(elem_arc.as_ref()),
             next_vars,
+            None,
         )
         && style.content != ContentKind::None
     {
@@ -644,10 +653,32 @@ fn compute_pseudos_into<'a>(
             matched_buf,
             Some(elem_arc.as_ref()),
             next_vars,
+            None,
         )
         && style.content != ContentKind::None
     {
         pseudos_out.insert((node_id, PseudoKind::After), style);
+    }
+    if index.placeholder.total > 0
+        && dom.tag_name(node_id).is_some_and(|t| {
+            t.eq_ignore_ascii_case("input") || t.eq_ignore_ascii_case("textarea")
+        })
+        && dom
+            .get_attribute(node_id, "placeholder")
+            .is_some_and(|p| !p.is_empty())
+        && let Some(style) = compute_pseudo_style(
+            dom,
+            node_id,
+            ancestor_bloom,
+            &index.placeholder,
+            candidates,
+            matched_buf,
+            Some(elem_arc.as_ref()),
+            next_vars,
+            Some(Rgba::new(115, 120, 130, 255)),
+        )
+    {
+        pseudos_out.insert((node_id, PseudoKind::Placeholder), style);
     }
 }
 
@@ -745,6 +776,7 @@ fn compute_pseudo_style<'a>(
     matched: &mut Vec<MatchedDecl<'a>>,
     parent_style: Option<&ComputedValues>,
     root_vars: &VarScope,
+    seed_color: Option<Rgba>,
 ) -> Option<ComputedValues> {
     bucket.collect_candidates(dom, node_id, candidates);
     if candidates.is_empty() {
@@ -779,6 +811,9 @@ fn compute_pseudo_style<'a>(
     let mut computed = ComputedValues::default();
     if let Some(parent) = parent_style {
         inherit_from_parent(&mut computed, parent);
+    }
+    if let Some(c) = seed_color {
+        computed.color = c;
     }
     computed.display = Display::Inline;
     computed.content = ContentKind::None;
@@ -2572,13 +2607,22 @@ fn apply_declaration(
         }
         "align-self" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.align_self = match k.to_ascii_lowercase().as_str() {
-                    "center" => AlignSelf::Center,
-                    "flex-end" | "end" => AlignSelf::End,
-                    "flex-start" | "start" => AlignSelf::Start,
-                    "stretch" => AlignSelf::Stretch,
-                    _ => AlignSelf::Auto,
-                };
+                computed.align_self = parse_align_self(&k.to_ascii_lowercase());
+            }
+        }
+        "justify-self" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.justify_self = parse_align_self(&k.to_ascii_lowercase());
+            }
+        }
+        "place-self" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let low = k.to_ascii_lowercase();
+                let mut parts = low.split_whitespace();
+                let first = parts.next().unwrap_or("");
+                let second = parts.next().unwrap_or(first);
+                computed.align_self = parse_align_self(first);
+                computed.justify_self = parse_align_self(second);
             }
         }
         "visibility" => {
@@ -3165,6 +3209,16 @@ fn parse_transform_2d(low: &str, elem_fs: f32) -> Transform2d {
         rest = &after[close + 1..];
     }
     t
+}
+
+fn parse_align_self(k: &str) -> AlignSelf {
+    match k {
+        "center" => AlignSelf::Center,
+        "flex-end" | "end" | "right" | "self-end" => AlignSelf::End,
+        "flex-start" | "start" | "left" | "self-start" => AlignSelf::Start,
+        "stretch" => AlignSelf::Stretch,
+        _ => AlignSelf::Auto,
+    }
 }
 
 fn set_align_content(computed: &mut ComputedValues, low: &str) {

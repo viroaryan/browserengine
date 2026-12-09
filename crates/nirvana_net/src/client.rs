@@ -382,32 +382,104 @@ impl Client {
         if candidates.is_empty() {
             return Err(ClientError::Resolve(format!("{}: no usable address", t.host)));
         }
+        let offer_h2 = h2_enabled() && !self.http1_only.lock().unwrap_or_else(|p| p.into_inner()).contains(&t.key);
+
+        // RFC 8305 Happy Eyeballs: when both IPv6 and IPv4 exist under `IpFamily::Any`, race
+        // the top IPv6 address against the top IPv4 address with a 200 ms stagger so whichever
+        // family finishes TCP + TLS first wins without multi-second blackhole or throttle stalls.
+        let v6_first = candidates.iter().find(|a| a.is_ipv6()).copied();
+        let v4_first = candidates.iter().find(|a| a.is_ipv4()).copied();
+        if opts.family == IpFamily::Any
+            && let (Some(a6), Some(a4)) = (v6_first, v4_first)
+        {
+            let (tx, rx) = mpsc::channel::<Result<(Stream, bool), ClientError>>();
+            let spawn_attempt = |addr: SocketAddr, tx: mpsc::Sender<Result<(Stream, bool), ClientError>>| {
+                let host = t.host.clone();
+                let https = t.https;
+                let left = deadline.saturating_duration_since(Instant::now());
+                let cto = opts.connect_timeout.min(left).max(Duration::from_millis(250));
+                let tto = left.max(Duration::from_millis(500));
+                std::thread::spawn(move || {
+                    let _ = tx.send(connect_one(addr, &host, https, offer_h2, cto, tto));
+                });
+            };
+            spawn_attempt(a6, tx.clone());
+            if let Ok(Ok(conn)) = rx.recv_timeout(Duration::from_millis(200)) {
+                return Ok(conn);
+            }
+            spawn_attempt(a4, tx);
+            let mut last_err: Option<ClientError> = None;
+            let mut pending = 2usize;
+            while pending > 0 {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                match rx.recv_timeout(left) {
+                    Ok(Ok(conn)) => return Ok(conn),
+                    Ok(Err(e)) => {
+                        last_err = Some(e);
+                        pending -= 1;
+                    }
+                    Err(_) => break,
+                }
+            }
+            for addr in candidates.iter().filter(|&&a| a != a6 && a != a4).take(2) {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                match connect_one(*addr, &t.host, t.https, offer_h2, opts.connect_timeout.min(left), left.max(Duration::from_millis(500))) {
+                    Ok(conn) => return Ok(conn),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            return Err(last_err.unwrap_or(ClientError::Timeout));
+        }
+
         let mut last = String::from("no address");
-        let mut tcp = None;
+        let mut last_err = None;
         for addr in candidates.iter().take(4) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(ClientError::Timeout);
             }
-            match TcpStream::connect_timeout(addr, opts.connect_timeout.min(left)) {
-                Ok(s) => {
-                    tcp = Some(s);
-                    break;
+            match connect_one(
+                *addr,
+                &t.host,
+                t.https,
+                offer_h2,
+                opts.connect_timeout.min(left),
+                left.max(Duration::from_millis(500)),
+            ) {
+                Ok(res) => return Ok(res),
+                Err(e) => {
+                    last = format!("{addr}: {e}");
+                    last_err = Some(e);
                 }
-                Err(e) => last = format!("{addr}: {e}"),
             }
         }
-        let tcp = tcp.ok_or(ClientError::Connect(last))?;
-        let _ = tcp.set_nodelay(true);
-        if !t.https {
-            return Ok((Stream::Plain(tcp), false));
-        }
-        let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(500));
-        let _ = tcp.set_read_timeout(Some(left));
-        let _ = tcp.set_write_timeout(Some(left));
-        let offer_h2 = h2_enabled() && !self.http1_only.lock().unwrap_or_else(|p| p.into_inner()).contains(&t.key);
-        tls::connect(&t.host, tcp, offer_h2).map_err(ClientError::Tls)
+        Err(last_err.unwrap_or(ClientError::Connect(last)))
     }
+}
+
+fn connect_one(
+    addr: SocketAddr,
+    host: &str,
+    https: bool,
+    offer_h2: bool,
+    connect_timeout: Duration,
+    tls_timeout: Duration,
+) -> Result<(Stream, bool), ClientError> {
+    let tcp = TcpStream::connect_timeout(&addr, connect_timeout)
+        .map_err(|e| ClientError::Connect(format!("{addr}: {e}")))?;
+    let _ = tcp.set_nodelay(true);
+    if !https {
+        return Ok((Stream::Plain(tcp), false));
+    }
+    let _ = tcp.set_read_timeout(Some(tls_timeout));
+    let _ = tcp.set_write_timeout(Some(tls_timeout));
+    tls::connect(host, tcp, offer_h2).map_err(ClientError::Tls)
 }
 
 /// Decodes `Content-Encoding` (possibly a list, applied in order).

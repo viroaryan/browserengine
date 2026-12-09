@@ -282,3 +282,132 @@ fn grid_negative_lines_dense_packing_and_align_self() {
     assert!(fill.x() < 2.0, "dense backfill should move to col 0: {fill:?}");
     assert!((fill.y() - 30.0).abs() < 1.5, "align-self center inside 40px row: {fill:?}");
 }
+
+#[test]
+fn absolute_box_uses_nearest_positioned_ancestor_across_static_wrappers() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <div id="rel" style="position:relative; width:400px; height:120px;">
+            <div style="width:150px; padding:10px;">
+              <span>Hello <button id="abs" style="position:absolute; right:0; top:0; width:40px; height:30px;">X</button></span>
+            </div>
+          </div>
+        </body></html>"#,
+    );
+    let sheet = parse_css("");
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(400.0, 800.0)).unwrap();
+
+    let abs = find_by_id(&root, &dom, "abs").unwrap().dimensions.border_box();
+    // Must anchor right:0 to #rel (right edge = 400), not the 150px static wrapper or inline span.
+    assert!((abs.right() - 400.0).abs() < 1.5, "abs right={} expected 400", abs.right());
+    assert!(abs.y().abs() < 1.5, "abs y={} expected 0", abs.y());
+}
+
+#[test]
+fn grid_justify_self_end_shrinks_and_right_aligns_item() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <div style="display:grid; grid-template-columns: repeat(4, 1fr); width:400px;">
+            <div id="menu" style="grid-column: 1 / -1; justify-self: end; display:flex;">
+              <span style="display:inline-block; width:40px; height:40px;">M</span>
+            </div>
+          </div>
+        </body></html>"#,
+    );
+    let sheet = parse_css("");
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(400.0, 800.0)).unwrap();
+
+    let menu = find_by_id(&root, &dom, "menu").unwrap().dimensions.border_box();
+    assert!((menu.width() - 40.0).abs() < 1.5, "menu width={} expected 40", menu.width());
+    assert!((menu.x() - 360.0).abs() < 1.5, "menu x={} expected 360", menu.x());
+}
+
+#[test]
+fn absolute_auto_insets_keep_flex_and_grid_static_origin() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <div style="height:100px;">Header</div>
+          <div id="row" style="display:flex; position:relative; width:400px;">
+            <div style="width:120px; height:40px;">First</div>
+            <div style="display:flex; flex-direction:column; width:100px; height:40px;">
+              <div id="abs_in_flex_item" style="position:absolute; width:50px; height:20px;">Label</div>
+            </div>
+            <div id="abs_direct_flex" style="position:absolute; width:50px; height:20px;">Direct</div>
+          </div>
+          <div id="grid" style="display:grid; position:relative; width:400px; grid-template-columns: 1fr;">
+            <div id="abs_direct_grid" style="position:absolute; width:50px; height:20px;">GridAbs</div>
+          </div>
+        </body></html>"#,
+    );
+    let sheet = parse_css("");
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(400.0, 800.0)).unwrap();
+
+    let item_abs = find_by_id(&root, &dom, "abs_in_flex_item").unwrap().dimensions.border_box();
+    let direct_flex = find_by_id(&root, &dom, "abs_direct_flex").unwrap().dimensions.border_box();
+    let direct_grid = find_by_id(&root, &dom, "abs_direct_grid").unwrap().dimensions.border_box();
+    assert!((item_abs.x() - 120.0).abs() < 1.5, "item_abs x={} expected 120", item_abs.x());
+    assert!((item_abs.y() - 100.0).abs() < 1.5, "item_abs y={} expected 100", item_abs.y());
+    assert!((direct_flex.y() - 100.0).abs() < 1.5, "direct_flex y={} expected 100", direct_flex.y());
+    assert!((direct_grid.y() - 140.0).abs() < 1.5, "direct_grid y={} expected 140", direct_grid.y());
+}
+
+#[test]
+fn inline_block_whitespace_and_absolute_after_pseudo_work() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <div id="sel_wrap" class="frm__select">
+            <select style="display:block; width:160px; height:38px; margin:0; padding:0; border:0;">
+              <option>All</option>
+            </select>
+          </div>
+        </body></html>"#,
+    );
+    let sheet = parse_css(
+        r#"
+        .frm__select { display: inline-block; position: relative; width: 145px; overflow: hidden; }
+        .frm__select::after { content: "v"; position: absolute; right: 10px; top: 10px; font-size: 12px; }
+        "#,
+    );
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(400.0, 800.0)).unwrap();
+
+    let wrap = find_by_id(&root, &dom, "sel_wrap").unwrap();
+    // Wrapper should not invent leading/trailing line boxes inside inline-block around block child.
+    assert!(
+        (wrap.dimensions.border_box().height() - 38.0).abs() < 2.0,
+        "wrap height={} expected ~38",
+        wrap.dimensions.border_box().height()
+    );
+    let after_box = wrap
+        .children
+        .iter()
+        .find(|c| matches!(c.box_type, nirvana_layout::box_type::BoxType::PseudoElement { after: true, .. }))
+        .expect("after pseudo box");
+    let ab = after_box.dimensions.border_box();
+    assert!((ab.right() - 135.0).abs() < 2.5, "after right={} expected ~135 (right:10px of 145)", ab.right());
+    assert!((ab.y() - 10.0).abs() < 2.5, "after y={} expected ~10", ab.y());
+}
+
+#[test]
+fn grid_svg_percent_height_scales_from_viewbox() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <div style="display:grid; height:18px; width:200px;">
+            <svg id="logo" viewBox="0 0 104 27" style="display:block; height:100%; width:auto; justify-self:center;">
+              <path d="M0 0h104v27H0z"/>
+            </svg>
+          </div>
+        </body></html>"#,
+    );
+    let sheet = parse_css("");
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(400.0, 800.0)).unwrap();
+
+    let svg = find_by_id(&root, &dom, "logo").unwrap().dimensions.border_box();
+    let expected_w = 18.0 * (104.0 / 27.0);
+    assert!((svg.height() - 18.0).abs() < 1.0, "svg height={} expected 18", svg.height());
+    assert!((svg.width() - expected_w).abs() < 1.5, "svg width={} expected {}", svg.width(), expected_w);
+}

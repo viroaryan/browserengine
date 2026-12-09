@@ -288,7 +288,7 @@ impl CssParser {
         &mut self,
         parent_selectors: &[Selector],
         rules: &mut Vec<RuleSet>,
-        font_faces: &mut Vec<FontFaceRule>,
+        _font_faces: &mut Vec<FontFaceRule>,
         depth: usize,
     ) {
         let mut decls = Vec::new();
@@ -345,7 +345,7 @@ impl CssParser {
                         self.parse_style_block(
                             parent_selectors,
                             &mut nested_rules,
-                            font_faces,
+                            _font_faces,
                             depth + 1,
                         );
                         self.layer_stack.pop();
@@ -353,7 +353,7 @@ impl CssParser {
                         self.parse_style_block(
                             parent_selectors,
                             &mut nested_rules,
-                            font_faces,
+                            _font_faces,
                             depth + 1,
                         );
                     }
@@ -374,7 +374,7 @@ impl CssParser {
                             self.parse_style_block(
                                 &combined,
                                 &mut nested_rules,
-                                font_faces,
+                                _font_faces,
                                 depth + 1,
                             );
                         } else {
@@ -967,11 +967,11 @@ impl CssParser {
                 // Icon systems keep the URL in a custom property (`mask-image: var(--icon)`);
                 // it is resolved at cascade time.
                 push("mask-image", PropertyValue::Keyword(var_expr), decls);
-            } else if values.iter().any(|v| {
-                matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
-            }) {
-                push("mask-image", PropertyValue::Keyword("none".to_string()), decls);
-            } else if is_shorthand {
+            } else if is_shorthand
+                || values.iter().any(|v| {
+                    matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
+                })
+            {
                 push("mask-image", PropertyValue::Keyword("none".to_string()), decls);
             }
             if is_shorthand {

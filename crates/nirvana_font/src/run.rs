@@ -26,10 +26,11 @@ fn pick_face<'a>(
     fallback: &'a [Arc<FontFace>],
     c: char,
 ) -> &'a Arc<FontFace> {
-    if is_emoji_presentation(c) && !primary.font.has_color() {
-        if let Some(face) = fallback.iter().find(|f| f.font.has_color() && f.font.has_glyph(c)) {
-            return face;
-        }
+    if is_emoji_presentation(c)
+        && !primary.font.has_color()
+        && let Some(face) = fallback.iter().find(|f| f.font.has_color() && f.font.has_glyph(c))
+    {
+        return face;
     }
     if primary.font.has_glyph(c) {
         return primary;
@@ -200,7 +201,7 @@ pub fn measure_run(
 /// Fast check for plain printable ASCII (no BiDi, no complex Indic/Arabic GSUB shaping).
 #[inline]
 fn is_plain_ascii(text: &str) -> bool {
-    text.bytes().all(|b| b >= 0x20 && b < 0x7F)
+    text.bytes().all(|b| (0x20..0x7F).contains(&b))
 }
 
 /// Measures the shaped advance width of a run in CSS pixels using `fontdue` + kerning for
