@@ -7,7 +7,7 @@ use crate::box_type::LayoutBox;
 use crate::dimensions::Dimensions;
 use crate::inline::InlineFlowCursor;
 use crate::length::{
-    css_clamp_size, length_to_px_or_pct, resolve_optional_length, resolve_px_nonneg,
+    length_to_px_or_pct, resolve_optional_length, resolve_px_nonneg,
     translate_layout_box,
 };
 use nirvana_core::geometry::Rect;
@@ -29,7 +29,14 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     let row_gap = if style.row_gap > 0.0 { style.row_gap } else { style.gap };
     let col_gap = if style.column_gap > 0.0 { style.column_gap } else { style.gap };
 
-    let explicit_container_h = match style.height {
+    let forced_inner_h = lbox.forced_height.map(|bh| {
+        (bh - lbox.dimensions.padding.top
+            - lbox.dimensions.padding.bottom
+            - lbox.dimensions.border.top
+            - lbox.dimensions.border.bottom)
+            .max(0.0)
+    });
+    let explicit_container_h = if let Some(h) = forced_inner_h { h } else { match style.height {
         Length::Px(h) => {
             if style.box_sizing_border_box {
                 let v_chrome = lbox.dimensions.padding.top
@@ -45,7 +52,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             Length::Px(mh) => mh.max(0.0),
             _ => 0.0,
         },
-    };
+    } };
 
     let is_ws_only_text = |c: &LayoutBox| -> bool {
         c.children.is_empty()
@@ -126,6 +133,8 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 content: Rect::new(origin_x, cursor_y, item_w, 0.0),
                 ..Default::default()
             };
+            lbox.children[idx].forced_width = None;
+            lbox.children[idx].forced_height = None;
             if let Some(ref text) = lbox.children[idx].text_content.clone()
                 && lbox.children[idx].children.is_empty()
                 && !lbox.children[idx].is_replaced()
@@ -181,357 +190,536 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             cursor_y += lbox.children[idx].dimensions.margin_box().height();
             in_flow_seen += 1;
         }
-        return;
-    }
-
-    // Row flex layout
-    let in_flow_count = ordered_indices.len().max(1);
-    let is_horizontal_carousel = !style.flex_wrap
-        && in_flow_count >= 2
-        && style.overflow_x_scroll;
-
-    let total_gaps = col_gap * (in_flow_count.saturating_sub(1) as f32);
-    let raw_item_w = (container_w - total_gaps).max(20.0) / in_flow_count as f32;
-    let force_wrap = !is_horizontal_carousel && style.flex_wrap;
-    let default_item_w = if style.flex_wrap && raw_item_w < 120.0 {
-        let cols_per_row = if container_w >= 360.0 { 3.0 } else { 2.0 };
-        let target = (container_w - col_gap * (cols_per_row - 1.0)) / cols_per_row;
-        target.max(84.0).min(container_w.max(20.0))
-    } else {
-        raw_item_w.max(24.0)
-    };
-
-    let use_natural_flex = true;
-    let mut natural_widths = vec![0.0f32; lbox.children.len()];
-    let mut min_content_floors = vec![20.0f32; lbox.children.len()];
-    let mut is_growing = vec![false; lbox.children.len()];
-    let mut is_rigid = vec![false; lbox.children.len()];
-    let mut total_grow = 0.0f32;
-
-    if use_natural_flex {
-        for &idx in &ordered_indices {
-            let child = &lbox.children[idx];
-            let cs = child
-                .node_id()
-                .and_then(|id| style_tree.get_style(id))
-                .cloned()
-                .unwrap_or_default();
-            let has_zero_basis = matches!(cs.flex_basis, Length::Px(v) | Length::Percent(v) if v.abs() <= 0.5);
-            if cs.flex_grow > 0.0
-                && !is_horizontal_carousel
-                && (!force_wrap || has_zero_basis || cs.overflow_hidden)
-            {
-                is_growing[idx] = true;
-                total_grow += cs.flex_grow;
-            }
-            let is_small_explicit_px = matches!(cs.flex_basis, Length::Px(w) if w > 0.5 && w <= 64.0)
-                || (cs.flex_basis == Length::Auto
-                    && matches!(cs.width, Length::Px(w) if w > 0.5 && w <= 64.0));
-            let nat = estimate_flex_item_natural_width(child, style, style_tree, container_w);
-            let is_small_replaced = child.intrinsic_size.is_some() && nat <= 64.0;
-            let nowrap = has_nowrap_subtree(child, style, style_tree, 2);
-            if cs.flex_shrink_zero
-                || cs.flex_shrink <= 0.0
-                || is_small_explicit_px
-                || cs.min_width_fit_content
-                || is_small_replaced
-                || nowrap
-            {
-                is_rigid[idx] = true;
-            }
-            // W3C CSS Flexbox §4.5 automatic minimum size floor prevents text collisions
-            // in flex nav bars (`overflow-x: auto` on an ancestor) when items shrink, while
-            // honoring explicit `min-width` (including `min-width: 0`) and `overflow != visible`.
-            if let Some(explicit_min) = resolve_optional_length(&cs.min_width, container_w) {
-                min_content_floors[idx] = explicit_min.max(0.0).min(container_w);
-            } else if cs.overflow_hidden {
-                min_content_floors[idx] = 0.0;
-            } else {
-                let h_chrome = length_to_px_or_pct(&cs.margin_left, container_w).max(0.0)
-                    + length_to_px_or_pct(&cs.margin_right, container_w).max(0.0)
-                    + resolve_px_nonneg(&cs.padding_left, container_w)
-                    + resolve_px_nonneg(&cs.padding_right, container_w)
-                    + cs.border_left_width.max(0.0)
-                    + cs.border_right_width.max(0.0);
-                let word_min = estimate_min_word_width(child, &cs, style_tree) + h_chrome;
-                min_content_floors[idx] = word_min.max(20.0).min(container_w);
-            }
-            natural_widths[idx] = nat.min(container_w);
-        }
-    }
-
-    let mut assigned_widths = vec![0.0f32; lbox.children.len()];
-    if use_natural_flex {
-        let non_grow_sum: f32 = ordered_indices
-            .iter()
-            .filter(|&&i| !is_growing[i])
-            .map(|&i| natural_widths[i])
-            .sum();
-        let row_gaps = col_gap * (ordered_indices.len().saturating_sub(1) as f32);
-
-        if is_horizontal_carousel {
-            // Horizontal scroll container (`overflow-x: auto|scroll`): items preserve their
-            // natural/explicit widths and scroll horizontally rather than crushing together.
-            for &idx in &ordered_indices {
-                assigned_widths[idx] = natural_widths[idx].max(min_content_floors[idx]).min(container_w);
-            }
-        } else if total_grow > 0.0
-            && non_grow_sum + row_gaps <= container_w + 1.0
-            && (!force_wrap || non_grow_sum + row_gaps + 32.0 <= container_w)
-        {
-            let grow_free = (container_w - non_grow_sum - row_gaps).max(0.0);
-            for &idx in &ordered_indices {
-                if is_growing[idx] {
-                    let g = lbox.children[idx]
+        // Main axis of a column: with a definite (or minimum) height, free space goes to
+        // flex-grow items first, otherwise justify-content places the items.
+        let used = cursor_y - origin_y;
+        let free = explicit_container_h - used;
+        if free > 0.5 && !ordered_indices.is_empty() {
+            let grows: Vec<f32> = ordered_indices
+                .iter()
+                .map(|&i| {
+                    lbox.children[i]
                         .node_id()
                         .and_then(|id| style_tree.get_style(id))
                         .map(|s| s.flex_grow)
-                        .unwrap_or(1.0);
-                    assigned_widths[idx] = (grow_free * (g / total_grow)).max(24.0);
-                } else {
-                    assigned_widths[idx] = natural_widths[idx];
-                }
-            }
-        } else if !force_wrap && non_grow_sum + row_gaps > container_w + 1.0 {
-            // CSS Flexbox §9.7: shrink flexible items proportionally to `flex-shrink * flex_base_size`
-            let rigid_sum: f32 = ordered_indices
-                .iter()
-                .filter(|&&i| is_rigid[i])
-                .map(|&i| natural_widths[i])
-                .sum();
-            let scaled_shrink_sum: f32 = ordered_indices
-                .iter()
-                .filter(|&&i| !is_rigid[i])
-                .map(|&i| {
-                    let shrink = lbox.children[i]
-                        .node_id()
-                        .and_then(|id| style_tree.get_style(id))
-                        .map(|s| s.flex_shrink)
-                        .unwrap_or(1.0);
-                    shrink * natural_widths[i]
+                        .unwrap_or(0.0)
                 })
-                .sum();
-            let flex_sum: f32 = ordered_indices
-                .iter()
-                .filter(|&&i| !is_rigid[i])
-                .map(|&i| natural_widths[i])
-                .sum();
-            let deficit = (rigid_sum + flex_sum + row_gaps - container_w).max(0.0);
-            for &idx in &ordered_indices {
-                if !is_rigid[idx] && scaled_shrink_sum > 0.0 {
-                    let shrink = lbox.children[idx]
-                        .node_id()
-                        .and_then(|id| style_tree.get_style(id))
-                        .map(|s| s.flex_shrink)
-                        .unwrap_or(1.0);
-                    let share = deficit * ((shrink * natural_widths[idx]) / scaled_shrink_sum);
-                    assigned_widths[idx] = (natural_widths[idx] - share)
-                        .max(min_content_floors[idx])
-                        .min(container_w);
-                } else {
-                    assigned_widths[idx] = natural_widths[idx].min(container_w);
+                .collect();
+            let total_grow: f32 = grows.iter().sum();
+            let mut shift = 0.0f32;
+            if total_grow > 0.0 {
+                let share = free * total_grow.min(1.0);
+                for (j, &idx) in ordered_indices.iter().enumerate() {
+                    if shift.abs() > 0.05 {
+                        translate_layout_box(&mut lbox.children[idx], 0.0, shift);
+                    }
+                    if grows[j] > 0.0 && lbox.children[idx].text_content.is_none() {
+                        let extra = share * grows[j] / total_grow;
+                        grow_column_item(&mut lbox.children[idx], extra, container_w, style_tree);
+                        shift += extra;
+                    }
+                }
+            } else {
+                let n = ordered_indices.len();
+                for (j, &idx) in ordered_indices.iter().enumerate() {
+                    let dy = if style.justify_center {
+                        free * 0.5
+                    } else if style.justify_end {
+                        free
+                    } else if style.justify_space_between && n > 1 {
+                        free * j as f32 / (n - 1) as f32
+                    } else if style.justify_space_around {
+                        let slot = free / n as f32;
+                        slot * 0.5 + slot * j as f32
+                    } else if style.justify_space_evenly {
+                        free / (n + 1) as f32 * (j + 1) as f32
+                    } else {
+                        0.0
+                    };
+                    if dy > 0.05 {
+                        translate_layout_box(&mut lbox.children[idx], 0.0, dy);
+                    }
                 }
             }
+        }
+        return;
+    }
+
+    // Row flex layout: CSS Flexbox §9. Each item gets a flex base size and a hypothetical
+    // main size clamped by its min/max; items are collected into lines; free space in each
+    // line is shared out by the freeze loop of §9.7; then main-axis (justify-content, auto
+    // margins) and cross-axis (align-items/self, stretch) alignment place the boxes.
+    let wrap = style.flex_wrap;
+    let mut items: Vec<FlexItem> = Vec::with_capacity(ordered_indices.len());
+    for &idx in &ordered_indices {
+        items.push(flex_item_sizes(&lbox.children[idx], idx, style, style_tree, container_w));
+    }
+
+    // §9.3 collect items into flex lines.
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    {
+        let mut cur: Vec<usize> = Vec::new();
+        let mut cur_w = 0.0f32;
+        for (k, it) in items.iter().enumerate() {
+            let outer = it.hyp + it.ml + it.mr;
+            let add = if cur.is_empty() { outer } else { col_gap + outer };
+            if wrap && !cur.is_empty() && cur_w + add > container_w + 0.5 {
+                lines.push(std::mem::take(&mut cur));
+                cur_w = outer;
+            } else {
+                cur_w += add;
+            }
+            cur.push(k);
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+    }
+
+    // §9.7 resolve the flexible lengths of each line.
+    for line in &lines {
+        resolve_flexible_lengths(&mut items, line, container_w - col_gap * (line.len().saturating_sub(1) as f32));
+    }
+
+    let definite_h = explicit_container_h > 0.0 && !matches!(style.height, Length::Auto)
+        || lbox.forced_height.is_some();
+    let cb_h = if definite_h { explicit_container_h } else { 0.0 };
+
+    // Lay the items out line by line, then align them.
+    let mut line_boxes: Vec<(f32, f32)> = Vec::with_capacity(lines.len()); // (top, cross size)
+    let mut cursor_y = origin_y;
+    for line in &lines {
+        let mut cursor_x = origin_x;
+        let mut line_h = 0.0f32;
+        for (pos, &k) in line.iter().enumerate() {
+            if pos > 0 {
+                cursor_x += col_gap;
+            }
+            let (idx, target, ml, mr, text) = {
+                let it = &items[k];
+                (it.idx, it.target, it.ml, it.mr, it.text)
+            };
+            let child = &mut lbox.children[idx];
+            if text {
+                if let Some(t) = child.text_content.clone() {
+                    let mut tc = InlineFlowCursor::new(cursor_x, cursor_y, target.max(1.0), style.text_align);
+                    flow_text_node(child, t.trim().to_string(), &mut tc, style);
+                }
+            } else {
+                child.forced_width = Some(target);
+                child.forced_height = None;
+                let cb = Dimensions {
+                    content: Rect::new(cursor_x, cursor_y, container_w, cb_h),
+                    ..Default::default()
+                };
+                child.layout_block(&cb, style_tree);
+                // layout_block placed the border box at cursor_x + margin-left already.
+            }
+            let mb = child.dimensions.margin_box();
+            line_h = line_h.max(mb.height());
+            cursor_x += target + ml + mr;
+        }
+        line_boxes.push((cursor_y, line_h));
+        cursor_y += line_h + row_gap;
+    }
+
+    // A single-line container with a definite height gives its line that whole height.
+    // §9.4 step 15: a single-line container with a definite cross size gives its line
+    // exactly that size (taller items overflow); otherwise min-height can still grow it.
+    if lines.len() == 1 {
+        line_boxes[0].1 = if definite_h {
+            explicit_container_h
         } else {
-            for &idx in &ordered_indices {
-                assigned_widths[idx] = natural_widths[idx].min(container_w);
+            line_boxes[0].1.max(explicit_container_h)
+        };
+    }
+    // align-content spreads several lines inside a definite height.
+    if lines.len() > 1 && definite_h {
+        let used: f32 = line_boxes.iter().map(|l| l.1).sum::<f32>() + row_gap * (lines.len() - 1) as f32;
+        let free = explicit_container_h - used;
+        if free > 0.5 {
+            let n = lines.len() as f32;
+            let (start, between) = if style.align_content_center {
+                (free * 0.5, 0.0)
+            } else if style.align_content_end {
+                (free, 0.0)
+            } else if style.align_content_space_between {
+                (0.0, free / (n - 1.0))
+            } else if style.align_content_space_around {
+                (free / n * 0.5, free / n)
+            } else {
+                (0.0, 0.0)
+            };
+            for (li, lb) in line_boxes.iter_mut().enumerate() {
+                let dy = start + between * li as f32;
+                if dy > 0.0 {
+                    for &k in &lines[li] {
+                        translate_layout_box(&mut lbox.children[items[k].idx], 0.0, dy);
+                    }
+                    lb.0 += dy;
+                }
             }
         }
     }
 
-    let finish_flex_row = |children: &mut [LayoutBox],
-                           row_idxs: &[usize],
-                           r_h: f32,
-                           r_used_x: f32,
-                           is_single_row: bool| {
-        if row_idxs.is_empty() {
-            return;
-        }
-        let used_w = (r_used_x - origin_x - col_gap).max(0.0);
-        let free = (container_w - used_w).max(0.0);
-        let align_h = if is_single_row {
-            r_h.max(explicit_container_h)
-        } else {
-            r_h
-        };
-        let n = row_idxs.len();
-        // CSS Flexbox §8.1: count auto horizontal margins on this row first
-        let mut auto_margin_slots = 0usize;
-        for &idx in row_idxs {
-            if let Some(cs) = children[idx].node_id().and_then(|id| style_tree.get_style(id)) {
-                if matches!(cs.margin_left, Length::Auto) {
-                    auto_margin_slots += 1;
+    let (pack_center, pack_end) = {
+        let (c, e) = (style.justify_center, style.justify_end);
+        // row-reverse lays items from the right: flex-start is the right edge.
+        if style.flex_reverse && !c { (false, !e) } else { (c, e) }
+    };
+    for (li, line) in lines.iter().enumerate() {
+        let line_cross = line_boxes[li].1;
+        let used: f32 = line
+            .iter()
+            .map(|&k| items[k].target + items[k].ml + items[k].mr)
+            .sum::<f32>()
+            + col_gap * (line.len().saturating_sub(1) as f32);
+        let free = container_w - used;
+        let n = line.len();
+        let auto_slots: usize = line.iter().map(|&k| items[k].auto_ml as usize + items[k].auto_mr as usize).sum();
+        let mut shift = 0.0f32;
+        for (pos, &k) in line.iter().enumerate() {
+            let it = &items[k];
+            // Main axis (§8.1 auto margins first, then justify-content).
+            let dx = if auto_slots > 0 {
+                let unit = free.max(0.0) / auto_slots as f32;
+                if it.auto_ml {
+                    shift += unit;
                 }
-                if matches!(cs.margin_right, Length::Auto) {
-                    auto_margin_slots += 1;
+                let d = shift;
+                if it.auto_mr {
+                    shift += unit;
                 }
-            }
-        }
-        let auto_unit = if auto_margin_slots > 0 {
-            free / auto_margin_slots as f32
-        } else {
-            0.0
-        };
-        let mut auto_accum_x = 0.0f32;
-
-        for (pos, &idx) in row_idxs.iter().enumerate() {
-            let child_st = children[idx].node_id().and_then(|id| style_tree.get_style(id));
-            let dx = if auto_margin_slots > 0 {
-                let ml_auto = child_st.is_some_and(|s| matches!(s.margin_left, Length::Auto));
-                let mr_auto = child_st.is_some_and(|s| matches!(s.margin_right, Length::Auto));
-                if ml_auto {
-                    auto_accum_x += auto_unit;
-                }
-                let item_dx = auto_accum_x;
-                if mr_auto {
-                    auto_accum_x += auto_unit;
-                }
-                item_dx
-            } else if style.justify_center {
+                d
+            } else if pack_center {
                 free * 0.5
-            } else if style.justify_end {
+            } else if pack_end {
                 free
-            } else if style.justify_space_between && n > 1 {
-                free * (pos as f32 / (n - 1) as f32)
-            } else if style.justify_space_around {
-                let slot = free / (n as f32);
-                slot * 0.5 + slot * (pos as f32)
-            } else if style.justify_space_evenly {
-                let slot = free / ((n + 1) as f32);
-                slot * ((pos + 1) as f32)
+            } else if style.justify_space_between && n > 1 && free > 0.0 {
+                free * pos as f32 / (n - 1) as f32
+            } else if style.justify_space_around && free > 0.0 {
+                let slot = free / n as f32;
+                slot * 0.5 + slot * pos as f32
+            } else if style.justify_space_evenly && free > 0.0 {
+                let slot = free / (n + 1) as f32;
+                slot * (pos + 1) as f32
+            } else if (style.justify_space_between || style.justify_space_around || style.justify_space_evenly) && n == 1 && free > 0.0 && !style.justify_space_between {
+                free * 0.5
             } else {
                 0.0
             };
 
-            let item_align = child_st.map(|s| s.align_self).unwrap_or(AlignSelf::Auto);
-            let ch = children[idx].dimensions.margin_box().height();
-            let mt_auto = child_st.is_some_and(|s| matches!(s.margin_top, Length::Auto));
-            let mb_auto = child_st.is_some_and(|s| matches!(s.margin_bottom, Length::Auto));
-            let dy = if mt_auto && mb_auto {
-                ((align_h - ch) * 0.5).max(0.0)
-            } else if mt_auto {
-                (align_h - ch).max(0.0)
-            } else if mb_auto {
-                0.0
+            // Cross axis.
+            let idx = it.idx;
+            let cs = lbox.children[idx]
+                .pseudo_style()
+                .or_else(|| lbox.children[idx].node_id().and_then(|id| style_tree.get_style(id)))
+                .cloned();
+            let align = match cs.as_ref().map(|s| s.align_self).unwrap_or(AlignSelf::Auto) {
+                AlignSelf::Auto => {
+                    if style.align_center {
+                        AlignSelf::Center
+                    } else if style.align_end {
+                        AlignSelf::End
+                    } else {
+                        AlignSelf::Stretch
+                    }
+                }
+                a => a,
+            };
+            let (mt_auto, mb_auto) = cs
+                .as_ref()
+                .map(|s| (s.margin_top == Length::Auto, s.margin_bottom == Length::Auto))
+                .unwrap_or((false, false));
+            let outer_h = lbox.children[idx].dimensions.margin_box().height();
+            let mut dy = 0.0f32;
+            let room = line_cross - outer_h;
+            if mt_auto || mb_auto {
+                if mt_auto && mb_auto {
+                    dy += (room * 0.5).max(0.0);
+                } else if mt_auto {
+                    dy += room.max(0.0);
+                }
             } else {
-                match item_align {
-                    AlignSelf::Center => ((align_h - ch) * 0.5).max(0.0),
-                    AlignSelf::End => (align_h - ch).max(0.0),
-                    AlignSelf::Start | AlignSelf::Stretch => 0.0,
-                    AlignSelf::Auto => {
-                        if style.align_center {
-                            ((align_h - ch) * 0.5).max(0.0)
-                        } else if style.align_end {
-                            (align_h - ch).max(0.0)
-                        } else {
-                            0.0
+                match align {
+                    AlignSelf::Center => dy += room * 0.5,
+                    AlignSelf::End => dy += room,
+                    AlignSelf::Stretch => {
+                        if room > 0.5 && !it.text
+                            && let Some(cs) = cs.as_ref()
+                            && cs.height == Length::Auto
+                        {
+                            stretch_item(&mut lbox.children[idx], cs, outer_h + room, container_w, cb_h, style_tree);
                         }
                     }
+                    AlignSelf::Start | AlignSelf::Auto => {}
                 }
-            };
-            if dx.abs() > 0.1 || dy.abs() > 0.1 {
-                translate_layout_box(&mut children[idx], dx, dy);
             }
+            if dx.abs() > 0.05 || dy.abs() > 0.05 {
+                translate_layout_box(&mut lbox.children[idx], dx, dy);
+            }
+        }
+    }
+}
+
+/// Sizes of one flex item along the main (horizontal) axis, all as border-box widths.
+struct FlexItem {
+    idx: usize,
+    ml: f32,
+    mr: f32,
+    auto_ml: bool,
+    auto_mr: bool,
+    base: f32,
+    hyp: f32,
+    min: f32,
+    max: f32,
+    grow: f32,
+    shrink: f32,
+    target: f32,
+    frozen: bool,
+    /// An anonymous run of text, flowed instead of laid out as a block.
+    text: bool,
+}
+
+/// §9.2 flex base size and hypothetical main size, plus the §4.5 automatic minimum.
+fn flex_item_sizes(
+    child: &LayoutBox,
+    idx: usize,
+    parent: &ComputedValues,
+    style_tree: &StyleTree,
+    cw: f32,
+) -> FlexItem {
+    let cs = child
+        .pseudo_style()
+        .or_else(|| child.node_id().and_then(|id| style_tree.get_style(id)));
+    let is_text = child.text_content.is_some() && child.children.is_empty() && !child.is_replaced();
+    let Some(cs) = cs.filter(|_| !is_text) else {
+        let nat = estimate_flex_item_natural_width(child, parent, style_tree, cw);
+        let nowrap = parent.white_space == nirvana_style::values::WhiteSpace::Nowrap;
+        let min = if nowrap { nat } else { estimate_min_word_width(child, parent, style_tree).min(nat) };
+        return FlexItem {
+            idx, ml: 0.0, mr: 0.0, auto_ml: false, auto_mr: false,
+            base: nat, hyp: nat.max(min), min, max: f32::INFINITY,
+            grow: 0.0, shrink: 1.0, target: nat, frozen: false, text: true,
+        };
+    };
+    let auto_ml = cs.margin_left == Length::Auto;
+    let auto_mr = cs.margin_right == Length::Auto;
+    let ml = if auto_ml { 0.0 } else { length_to_px_or_pct(&cs.margin_left, cw) };
+    let mr = if auto_mr { 0.0 } else { length_to_px_or_pct(&cs.margin_right, cw) };
+    let chrome = resolve_px_nonneg(&cs.padding_left, cw)
+        + resolve_px_nonneg(&cs.padding_right, cw)
+        + cs.border_left_width.max(0.0)
+        + cs.border_right_width.max(0.0);
+    let to_border = |v: f32| if cs.box_sizing_border_box { v.max(chrome) } else { v.max(0.0) + chrome };
+    let specified_w = resolve_optional_length(&cs.width, cw).map(to_border);
+    let natural = || (estimate_flex_item_natural_width(child, parent, style_tree, cw) - ml - mr).max(chrome);
+
+    let base = match resolve_optional_length(&cs.flex_basis, cw) {
+        Some(b) => to_border(b),
+        None => specified_w.unwrap_or_else(natural),
+    };
+    let max = resolve_optional_length(&cs.max_width, cw).map(to_border).unwrap_or(f32::INFINITY);
+    let min = match resolve_optional_length(&cs.min_width, cw) {
+        Some(m) => to_border(m),
+        None if cs.overflow_hidden || cs.overflow_x_scroll => chrome,
+        None => {
+            // Content-based minimum: the item's min-content width, never more than a
+            // specified width; nowrap content cannot get narrower than its line.
+            let content_min = if cs.min_width_fit_content || has_nowrap_subtree(child, parent, style_tree, 3) {
+                natural()
+            } else {
+                estimate_min_word_width(child, cs, style_tree) + chrome
+            };
+            let m = match specified_w {
+                Some(w) => content_min.min(w),
+                None => content_min,
+            };
+            m.min(max)
         }
     };
+    let hyp = base.min(max).max(min);
+    FlexItem {
+        idx, ml, mr, auto_ml, auto_mr, base, hyp, min, max,
+        grow: cs.flex_grow.max(0.0),
+        shrink: if cs.flex_shrink_zero { 0.0 } else { cs.flex_shrink.max(0.0) },
+        target: hyp,
+        frozen: false,
+        text: false,
+    }
+}
 
-    let mut cursor_x = origin_x;
-    let mut cursor_y = origin_y;
-    let mut row_h: f32 = 0.0;
-    let mut row_items = 0usize;
-    let mut row_count = 0usize;
-    let mut row_indices: Vec<usize> = Vec::new();
-
-    for &idx in &ordered_indices {
-        let child_style = lbox.children[idx]
-            .node_id()
-            .and_then(|id| style_tree.get_style(id).cloned())
-            .unwrap_or_default();
-
-        let item_avail_w = if use_natural_flex {
-            assigned_widths[idx].max(1.0).min(container_w)
-        } else {
-            let min_w_explicit =
-                resolve_optional_length(&child_style.min_width, container_w).filter(|&mw| mw > 0.5);
-            let basis_explicit =
-                resolve_optional_length(&child_style.flex_basis, container_w).filter(|&b| b > 0.5);
-            let base_w = basis_explicit
-                .or_else(|| {
-                    resolve_optional_length(&child_style.width, container_w).filter(|&w| w > 0.5)
-                })
-                .or(min_w_explicit)
-                .unwrap_or_else(|| {
-                    if let Some(intr) = lbox.children[idx].intrinsic_size {
-                        intr.width
-                    } else {
-                        default_item_w
-                    }
-                });
-            let min_w_floor = min_w_explicit.unwrap_or(20.0).max(20.0);
-            css_clamp_size(
-                base_w,
-                min_w_floor.min(container_w.max(20.0)),
-                container_w.max(20.0),
-            )
-        };
-
-        let wraps_here = !is_horizontal_carousel
-            && row_items > 0
-            && cursor_x > origin_x
-            && ((force_wrap && cursor_x + item_avail_w > origin_x + container_w + 1.0)
-                || (!use_natural_flex && item_avail_w >= container_w * 0.6));
-        if wraps_here {
-            finish_flex_row(&mut lbox.children, &row_indices, row_h, cursor_x, false);
-            row_indices.clear();
-            cursor_x = origin_x;
-            cursor_y += row_h + row_gap;
-            row_h = 0.0;
-            row_items = 0;
-            row_count += 1;
+/// §9.7 Resolving Flexible Lengths for one line: grow or shrink unfrozen items, clamp
+/// them to min/max, freeze the violators and repeat until every item is frozen.
+fn resolve_flexible_lengths(items: &mut [FlexItem], line: &[usize], avail: f32) {
+    let sum_hyp: f32 = line.iter().map(|&k| items[k].hyp + items[k].ml + items[k].mr).sum();
+    let growing = sum_hyp < avail;
+    for &k in line {
+        let it = &mut items[k];
+        let factor = if growing { it.grow } else { it.shrink };
+        it.frozen = factor <= 0.0 || (growing && it.base > it.hyp) || (!growing && it.base < it.hyp);
+        it.target = if it.frozen { it.hyp } else { it.base };
+    }
+    let outer = |it: &FlexItem| it.target + it.ml + it.mr;
+    let initial_free = avail - line.iter().map(|&k| outer(&items[k])).sum::<f32>();
+    for _ in 0..line.len() + 1 {
+        if line.iter().all(|&k| items[k].frozen) {
+            break;
         }
-
-        if let Some(ref text) = lbox.children[idx].text_content.clone()
-            && lbox.children[idx].children.is_empty()
-            && !lbox.children[idx].is_replaced()
-        {
-            let mut tc =
-                InlineFlowCursor::new(cursor_x, cursor_y, item_avail_w.max(8.0), style.text_align);
-            flow_text_node(&mut lbox.children[idx], text.trim().to_string(), &mut tc, style);
-        } else {
-            // A `width: 80%` item has already been sized against the container; laying it
-            // out in a block of its own width would take 80% again (git-scm's hero image
-            // came out at 64%). Give it the block in which its percentage resolves to the
-            // flexed width: the container itself when nothing grew or shrank.
-            let cb_w = match child_style.width {
-                Length::Percent(p) if p > 0.5 => item_avail_w * 100.0 / p,
-                _ => item_avail_w,
-            };
-            let item_cb = Dimensions {
-                content: Rect::new(cursor_x, cursor_y, cb_w, 0.0),
-                ..Default::default()
-            };
-            lbox.children[idx].layout_block(&item_cb, style_tree);
-            if cb_w != item_avail_w && !matches!(child_style.margin_right, Length::Auto) {
-                // Block layout widened the right margin to fill that block; a flex item's
-                // margins are what CSS says, leaving the rest as free space to justify.
-                lbox.children[idx].dimensions.margin.right =
-                    resolve_optional_length(&child_style.margin_right, container_w).unwrap_or(0.0);
+        let mut free = avail
+            - line
+                .iter()
+                .map(|&k| {
+                    let it = &items[k];
+                    if it.frozen { outer(it) } else { it.base + it.ml + it.mr }
+                })
+                .sum::<f32>();
+        let sum_factors: f32 = line
+            .iter()
+            .filter(|&&k| !items[k].frozen)
+            .map(|&k| if growing { items[k].grow } else { items[k].shrink })
+            .sum();
+        if sum_factors < 1.0 {
+            let scaled = initial_free * sum_factors;
+            if scaled.abs() < free.abs() {
+                free = scaled;
             }
         }
-
-        let mb = lbox.children[idx].dimensions.margin_box();
-        cursor_x += mb.width() + col_gap;
-        row_h = row_h.max(mb.height());
-        row_items += 1;
-        row_indices.push(idx);
+        if growing && free > 0.0 && sum_factors > 0.0 {
+            for &k in line {
+                let it = &mut items[k];
+                if !it.frozen {
+                    it.target = it.base + free * it.grow / sum_factors;
+                }
+            }
+        } else if !growing && free < 0.0 {
+            let scaled_sum: f32 = line
+                .iter()
+                .filter(|&&k| !items[k].frozen)
+                .map(|&k| items[k].shrink * items[k].base)
+                .sum();
+            for &k in line {
+                let it = &mut items[k];
+                if !it.frozen {
+                    it.target = if scaled_sum > 0.0 {
+                        it.base + free * (it.shrink * it.base) / scaled_sum
+                    } else {
+                        it.base
+                    };
+                }
+            }
+        } else {
+            for &k in line {
+                let it = &mut items[k];
+                if !it.frozen {
+                    it.target = it.base;
+                }
+            }
+        }
+        // Clamp and freeze (§9.7 step 4d/e).
+        let mut total_violation = 0.0f32;
+        let mut viol = vec![0i8; line.len()];
+        for (j, &k) in line.iter().enumerate() {
+            let it = &mut items[k];
+            if it.frozen {
+                continue;
+            }
+            let clamped = it.target.min(it.max).max(it.min).max(0.0);
+            if clamped > it.target {
+                viol[j] = 1;
+            } else if clamped < it.target {
+                viol[j] = -1;
+            }
+            total_violation += clamped - it.target;
+            it.target = clamped;
+        }
+        for (j, &k) in line.iter().enumerate() {
+            let it = &mut items[k];
+            if it.frozen {
+                continue;
+            }
+            if total_violation.abs() < 0.01
+                || (total_violation > 0.0 && viol[j] == 1)
+                || (total_violation < 0.0 && viol[j] == -1)
+            {
+                it.frozen = true;
+            }
+        }
     }
-    finish_flex_row(
-        &mut lbox.children,
-        &row_indices,
-        row_h,
-        cursor_x,
-        row_count == 0,
-    );
+    for &k in line {
+        let it = &mut items[k];
+        it.target = it.target.max(0.0);
+    }
+}
+
+/// Gives a column item `extra` height from the container's free space (flex-grow).
+fn grow_column_item(child: &mut LayoutBox, extra: f32, container_w: f32, style_tree: &StyleTree) {
+    let bb = child.dimensions.border_box();
+    let target = bb.height() + extra;
+    let relayout = matches!(child.display_mode, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
+    let depth = STRETCH_DEPTH.with(|c| c.get());
+    if relayout && depth < 4 {
+        let ml = child.dimensions.margin.left;
+        let mt = child.dimensions.margin.top;
+        child.forced_width = Some(bb.width());
+        child.forced_height = Some(target);
+        let cb = Dimensions {
+            content: Rect::new(bb.x() - ml, bb.y() - mt, container_w, 0.0),
+            ..Default::default()
+        };
+        STRETCH_DEPTH.with(|c| c.set(depth + 1));
+        child.layout_block(&cb, style_tree);
+        STRETCH_DEPTH.with(|c| c.set(depth));
+    } else {
+        child.dimensions.content.size.height += extra;
+    }
+}
+
+thread_local! {
+    static STRETCH_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// `align-self: stretch`: the item's border box fills the line's cross size. Items whose
+/// own content placement depends on their height (a flex or grid container) are laid out
+/// again at the new height; others just grow, which keeps deep trees linear.
+fn stretch_item(
+    child: &mut LayoutBox,
+    cs: &ComputedValues,
+    outer_target: f32,
+    container_w: f32,
+    cb_h: f32,
+    style_tree: &StyleTree,
+) {
+    let d = &child.dimensions;
+    let mut bh = outer_target - d.margin.top - d.margin.bottom;
+    let v_chrome = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+    if let Some(mh) = resolve_optional_length(&cs.max_height, 0.0).filter(|_| matches!(cs.max_height, Length::Px(_))) {
+        let mh_b = if cs.box_sizing_border_box { mh } else { mh + v_chrome };
+        bh = bh.min(mh_b);
+    }
+    let cur = d.border_box().height();
+    if bh <= cur + 0.5 {
+        return;
+    }
+    let depends_on_height = matches!(child.display_mode, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+        && (cs.flex_direction_column || cs.align_center || cs.align_end || cs.is_grid);
+    let depth = STRETCH_DEPTH.with(|c| c.get());
+    if depends_on_height && depth < 4 {
+        let bb = child.dimensions.border_box();
+        let ml = child.dimensions.margin.left;
+        let mt = child.dimensions.margin.top;
+        child.forced_width = Some(bb.width());
+        child.forced_height = Some(bh);
+        let cb = Dimensions {
+            content: Rect::new(bb.x() - ml, bb.y() - mt, container_w, cb_h),
+            ..Default::default()
+        };
+        STRETCH_DEPTH.with(|c| c.set(depth + 1));
+        child.layout_block(&cb, style_tree);
+        STRETCH_DEPTH.with(|c| c.set(depth));
+    } else {
+        child.dimensions.content.size.height = (bh - v_chrome).max(0.0);
+    }
 }
 
 fn has_nowrap_subtree(
@@ -686,11 +874,31 @@ pub(crate) fn estimate_flex_item_natural_width(
         }
         max_line.max(line_sum)
     } else {
-        lbox.children
-            .iter()
-            .filter(|c| !c.is_out_of_flow())
-            .map(|c| estimate_flex_item_natural_width(c, style, style_tree, inner_max))
-            .fold(0.0f32, f32::max)
+        // Max-content of a block container: each block child stands alone, but floats sit
+        // beside the inline content around them, and inline runs split only by a float
+        // (anonymous blocks on either side) are one line.
+        let mut widest_block = 0.0f32;
+        let mut line = 0.0f32;
+        let mut floats = 0.0f32;
+        let mut widest_line = 0.0f32;
+        for c in lbox.children.iter().filter(|c| !c.is_out_of_flow()) {
+            let w = estimate_flex_item_natural_width(c, style, style_tree, inner_max);
+            let floated = c
+                .node_id()
+                .and_then(|id| style_tree.get_style(id))
+                .is_some_and(|cs| cs.float_mode != nirvana_style::values::FloatMode::None);
+            if floated {
+                floats += w;
+            } else if matches!(c.box_type, crate::box_type::BoxType::AnonymousBlock) || c.is_inline_level() {
+                line += w;
+            } else {
+                widest_line = widest_line.max(line);
+                line = 0.0;
+                widest_block = widest_block.max(w);
+            }
+        }
+        widest_line = widest_line.max(line);
+        widest_block.max(widest_line + floats)
     };
 
     (inner_w + h_chrome).min(max_w)

@@ -2481,18 +2481,25 @@ fn apply_declaration(
                 computed.justify_end = low == "flex-end" || low == "end" || low == "right";
             }
         }
-        "align-items" | "align-content" => {
+        // align-items, align-content and justify-items are three different properties:
+        // `align-content: center` on a single-line flex row must not centre its items.
+        "align-items" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 let low = k.to_ascii_lowercase();
                 computed.align_center = low == "center" || low.ends_with(" center");
-                computed.align_end = low == "flex-end" || low == "end";
+                computed.align_end = low == "flex-end" || low == "end" || low.ends_with(" end");
+            }
+        }
+        "align-content" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                set_align_content(computed, &k.to_ascii_lowercase());
             }
         }
         "justify-items" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 let low = k.to_ascii_lowercase();
-                computed.justify_center = low == "center" || low.ends_with(" center");
-                computed.justify_end = low == "end" || low == "flex-end" || low == "right";
+                computed.justify_items_center = low == "center" || low.ends_with(" center");
+                computed.justify_items_end = low == "end" || low == "flex-end" || low == "right";
             }
         }
         "place-items" | "place-content" => {
@@ -2501,13 +2508,19 @@ fn apply_declaration(
                 let mut parts = low.split_whitespace();
                 let first = parts.next().unwrap_or("");
                 let second = parts.next().unwrap_or(first);
-                computed.align_center = first == "center";
-                computed.align_end = first == "end" || first == "flex-end";
-                computed.justify_center = second == "center";
-                computed.justify_end = second == "end" || second == "flex-end";
-                computed.justify_space_between = second == "space-between";
-                computed.justify_space_around = second == "space-around";
-                computed.justify_space_evenly = second == "space-evenly";
+                if decl.name == "place-items" {
+                    computed.align_center = first == "center";
+                    computed.align_end = first == "end" || first == "flex-end";
+                    computed.justify_items_center = second == "center";
+                    computed.justify_items_end = second == "end" || second == "flex-end";
+                } else {
+                    set_align_content(computed, first);
+                    computed.justify_center = second == "center";
+                    computed.justify_end = second == "end" || second == "flex-end";
+                    computed.justify_space_between = second == "space-between";
+                    computed.justify_space_around = second == "space-around";
+                    computed.justify_space_evenly = second == "space-evenly";
+                }
             }
         }
         "align-self" => {
@@ -3105,4 +3118,11 @@ fn parse_transform_2d(low: &str, elem_fs: f32) -> Transform2d {
         rest = &after[close + 1..];
     }
     t
+}
+
+fn set_align_content(computed: &mut ComputedValues, low: &str) {
+    computed.align_content_center = low == "center" || low.ends_with(" center");
+    computed.align_content_end = low == "flex-end" || low == "end";
+    computed.align_content_space_between = low == "space-between";
+    computed.align_content_space_around = low == "space-around" || low == "space-evenly";
 }

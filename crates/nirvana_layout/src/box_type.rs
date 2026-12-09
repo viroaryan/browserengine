@@ -60,6 +60,12 @@ pub struct LayoutBox {
     /// Block-level boxes that still size to their content when `width: auto`
     /// (HTML §15.5.2: a `<button>` laid out as a block or flex container).
     pub shrink_to_fit: bool,
+    /// Border-box width a flex container decided for this item (its used main or cross
+    /// size); block layout takes it instead of resolving `width` again.
+    pub forced_width: Option<f32>,
+    /// Border-box height decided by a flex container (column main size, or a stretched
+    /// row item's cross size).
+    pub forced_height: Option<f32>,
 }
 
 impl LayoutBox {
@@ -82,6 +88,8 @@ impl LayoutBox {
             colspan: 1,
             pseudo_style: None,
             shrink_to_fit: false,
+            forced_width: None,
+            forced_height: None,
         }
     }
 

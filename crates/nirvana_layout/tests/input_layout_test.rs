@@ -120,6 +120,9 @@ fn test_button_intrinsic_size() {
         .find(|c| c.node_id() == Some(btn_id))
         .unwrap();
 
-    assert_eq!(btn_box.dimensions.content.size.width, 80.0);
-    assert_eq!(btn_box.dimensions.content.size.height, 24.0);
+    // Chromium sizes a plain button to its label: no 80px minimum. "Click" at the UA
+    // 13.333px Arial is about 31px wide; the content box is one normal line tall.
+    let w = btn_box.dimensions.content.size.width;
+    assert!((25.0..40.0).contains(&w), "button content width {w}");
+    assert_eq!(btn_box.dimensions.content.size.height, 17.0);
 }

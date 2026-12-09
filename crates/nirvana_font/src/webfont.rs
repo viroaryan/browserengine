@@ -54,6 +54,9 @@ pub fn register_web_font(family: &str, weight: u16, italic: bool, bytes: &[u8]) 
     let Ok(font) = Font::from_bytes(&sfnt) else {
         return false;
     };
+    // A variable font is drawn at its default instance, so it counts as that weight:
+    // a `font-weight: 700` request then gets synthetic bold instead of a light face.
+    let weight = font.variable_default_weight().unwrap_or(weight);
     let face = Arc::new(FontFace {
         family: clean_family.to_string(),
         weight: weight.clamp(100, 900),

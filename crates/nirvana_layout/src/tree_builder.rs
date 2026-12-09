@@ -285,8 +285,9 @@ fn build_box(
                     let (default_w, default_h) = match input_type.as_str() {
                         "submit" | "button" | "reset" => {
                             let label = dom.get_attribute(node_id, "value").unwrap_or("Submit");
-                            let text_w = nirvana_font::measure_run(&style.font, label, 15.0, style.letter_spacing);
-                            ((text_w + 16.0).max(80.0), 26.0)
+                            // Content box only: the UA padding and border are added by layout.
+                            let text_w = nirvana_font::measure_run(&style.font, label, style.font_size, style.letter_spacing);
+                            (text_w.ceil(), (style.font_size * 1.15).ceil() + 1.0)
                         }
                         "checkbox" | "radio" => (16.0, 16.0),
                         _ => {
@@ -339,11 +340,14 @@ fn build_box(
                             style.font_size,
                             style.letter_spacing,
                         );
-                        let default_w = (text_w + 16.0).max(80.0);
+                        // Content box of a shrink-to-fit button: its label (Chromium has no
+                        // minimum width; padding and border come from the UA sheet).
+                        let default_w = text_w.ceil();
+                        let default_h = (style.font_size * 1.15).ceil() + 1.0;
 
                         intrinsic_size = Some(nirvana_core::geometry::Size::new(
                             attr_w.unwrap_or(default_w),
-                            attr_h.unwrap_or(24.0),
+                            attr_h.unwrap_or(default_h),
                         ));
                     }
                 } else if tag.eq_ignore_ascii_case("video") {
@@ -609,9 +613,20 @@ fn build_box(
         // CSS 2.1 §9.4.2 also treats a line as empty when it only holds inlines with no
         // margins, borders or padding (e.g. a custom element whose shadow tree is hidden).
         let only_collapsible_space = |run: &[LayoutBox]| run.iter().all(|c| is_phantom_inline(c, style_tree));
+        let is_float = |c: &LayoutBox| {
+            c.node_id()
+                .and_then(|id| style_tree.get_style(id))
+                .is_some_and(|cs| cs.float_mode != nirvana_style::values::FloatMode::None)
+        };
         for child in raw_children {
             if child.is_inline_level() {
                 inline_run.push(child);
+            } else if is_float(&child) && !inline_run.is_empty() && run_text_len(&inline_run) < 60 {
+                // A float met after a short run of inline content (one line, e.g. an icon
+                // or two) belongs on that same line (CSS 2.1 §9.5.1 rule 6). Placing it
+                // first and keeping the run whole lets the inline content before and after
+                // it share the line beside the float, as in a browser.
+                coalesced.push(child);
             } else {
                 if !inline_run.is_empty() && !only_collapsible_space(&inline_run) {
                     let mut anon = LayoutBox::new(BoxType::AnonymousBlock);
@@ -846,4 +861,12 @@ fn should_keep_single_space(dom: &DomTree, style_tree: &StyleTree, node_id: Id<N
             if is_inline_content_sibling(dom, style_tree, p)
                 && is_inline_content_sibling(dom, style_tree, n)
     )
+}
+
+/// Characters of text inside a run of inline boxes (a cheap "is this one short line" test).
+fn run_text_len(run: &[LayoutBox]) -> usize {
+    fn walk(b: &LayoutBox) -> usize {
+        b.text_content.as_deref().map_or(0, |t| t.trim().len()) + b.children.iter().map(walk).sum::<usize>()
+    }
+    run.iter().map(walk).sum()
 }

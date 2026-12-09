@@ -23,6 +23,8 @@ pub struct Font {
     ascii_mask: u128,
     /// Platform line metrics in font units: (ascent, descent as a positive distance, line gap).
     vmetrics: Option<(f32, f32, f32)>,
+    /// Default `wght` of a variable font: the weight its glyphs are actually drawn at.
+    variable_default_weight: Option<u16>,
     pub(crate) glyph_cache: Mutex<HashMap<(char, u16), Arc<GlyphBitmap>>>,
     pub(crate) indexed_glyph_cache: Mutex<HashMap<(u16, u16), Arc<GlyphBitmap>>>,
 }
@@ -39,7 +41,21 @@ impl Font {
             collection_index,
             ..FontSettings::default()
         };
+        // Glyphs are always drawn at the font's default instance (no variation
+        // coordinates are set), which is exactly the plain `glyf` outlines. ttf-parser's
+        // `gvar` path fails on some Google variable fonts (YouTube Marquee, variable
+        // Roboto) and returns empty outlines, so the `gvar` table is hidden.
+        let patched = hide_gvar(data, collection_index);
+        let data: &[u8] = patched.as_deref().unwrap_or(data);
         let inner = InnerFont::from_bytes(data, settings)?;
+        let variable_default_weight = rustybuzz::ttf_parser::Face::parse(data, collection_index)
+            .ok()
+            .and_then(|f| {
+                f.variation_axes()
+                    .into_iter()
+                    .find(|a| a.tag == rustybuzz::ttf_parser::Tag::from_bytes(b"wght"))
+                    .map(|a| a.def_value.round().clamp(1.0, 1000.0) as u16)
+            });
         let units_per_em = rustybuzz::Face::from_slice(data, collection_index)
             .map(|f| f.units_per_em() as f32)
             .filter(|&u| u > 0.0)
@@ -57,6 +73,7 @@ impl Font {
             units_per_em,
             ascii_mask,
             vmetrics,
+            variable_default_weight,
             glyph_cache: Mutex::new(HashMap::with_capacity(512)),
             indexed_glyph_cache: Mutex::new(HashMap::with_capacity(512)),
         })
@@ -101,6 +118,11 @@ impl Font {
         let (a, d, g) = self.vmetrics?;
         let scale = font_size_px / self.units_per_em;
         Some((a * scale, -d * scale, g * scale))
+    }
+
+    /// For a variable font, the default `wght` axis value (the weight it renders at).
+    pub fn variable_default_weight(&self) -> Option<u16> {
+        self.variable_default_weight
     }
 
     /// Returns a reference to the underlying `fontdue::Font`.
@@ -266,4 +288,20 @@ fn platform_vertical_metrics(b: &[u8]) -> Option<(f32, f32, f32)> {
         Some((a, d, g)) if a + d > 0.0 => Some((a, d, g)),
         _ => os2.map(|(_, ta, td, tg, _, _)| (ta, td, tg)).filter(|m| m.0 + m.1 > 0.0),
     }
+}
+
+/// Returns a copy of the sfnt with its `gvar` table record renamed (to `gvas`, which keeps
+/// the table directory sorted), or `None` when the face has no `gvar`.
+fn hide_gvar(data: &[u8], collection_index: u32) -> Option<Vec<u8>> {
+    let be32 = |i: usize| data.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let dir = if data.get(0..4) == Some(b"ttcf") {
+        be32(12 + 4 * collection_index as usize)? as usize
+    } else {
+        0
+    };
+    let n = data.get(dir + 4..dir + 6).map(|b| u16::from_be_bytes([b[0], b[1]]))? as usize;
+    let rec = (0..n).map(|i| dir + 12 + i * 16).find(|&e| data.get(e..e + 4) == Some(b"gvar"))?;
+    let mut out = data.to_vec();
+    out[rec + 3] = b's';
+    Some(out)
 }

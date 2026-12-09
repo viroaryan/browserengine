@@ -399,9 +399,11 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
 
         let bb = lbox.children[idx].dimensions.border_box();
         let avail_x = (area_w - ml - mr - bb.width()).max(0.0);
-        let item_justify_dx = if style.justify_center {
+        // Inside its area an item follows `justify-items`, not `justify-content`
+        // (which only distributes the tracks).
+        let item_justify_dx = if style.justify_items_center {
             ml + avail_x * 0.5
-        } else if style.justify_end {
+        } else if style.justify_items_end {
             ml + avail_x
         } else {
             ml

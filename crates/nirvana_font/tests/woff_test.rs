@@ -147,6 +147,12 @@ fn woff2_matches_reference() {
             assert_eq!(a.glyph_hor_side_bearing(id), b.glyph_hor_side_bearing(id), "{name}: glyph {g} lsb");
         }
         let _ = ttf_parser::Width::Normal;
+        // The engine's face draws real glyphs (variable fonts at their default instance).
+        let font = nirvana_font::font::Font::from_bytes(&ours).unwrap();
+        if font.has_glyph('H') {
+            let g = font.rasterize_glyph('H', 24.0);
+            assert!(g.alpha_mask.iter().any(|&a| a > 0), "{name}: 'H' rasterizes empty");
+        }
         eprintln!("{name}: {} glyphs, {} -> {} bytes in {ms:.2} ms (reference {ref_ms:.2} ms)", a.number_of_glyphs(), bytes.len(), ours.len());
         checked += 1;
     }

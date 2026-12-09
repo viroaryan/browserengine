@@ -248,7 +248,48 @@ pub fn build_display_list_full(
         root_bottom,
         &mut list,
     );
+    if let Ok(needle) = std::env::var("NIRVANA_DEBUG_TEXT") {
+        debug_dump_text(&list, &needle);
+    }
     list
+}
+
+/// `NIRVANA_DEBUG_TEXT=<substring>`: prints each text command containing the substring,
+/// with the clips and transforms in force when it is drawn.
+fn debug_dump_text(list: &DisplayList, needle: &str) {
+    let mut stack: Vec<String> = Vec::new();
+    let mut hit: Option<(f32, f32)> = None;
+    for cmd in &list.commands {
+        match cmd {
+            DisplayCommand::PushClip { rect } => stack.push(format!("clip{:?}", (rect.x(), rect.y(), rect.width(), rect.height()))),
+            DisplayCommand::PushRoundedClip { rect, radius } => {
+                stack.push(format!("rclip{:?}r{radius}", (rect.x(), rect.y(), rect.width(), rect.height())))
+            }
+            DisplayCommand::PushTransform { tx, ty, scale_x, scale_y, .. } => {
+                stack.push(format!("xf({tx},{ty},{scale_x},{scale_y})"))
+            }
+            DisplayCommand::FixedBegin => stack.push("fixed".into()),
+            DisplayCommand::StickyBegin { .. } => stack.push("sticky".into()),
+            DisplayCommand::PopClip | DisplayCommand::PopTransform | DisplayCommand::FixedEnd | DisplayCommand::StickyEnd => {
+                stack.pop();
+            }
+            DisplayCommand::SolidColor { rect, color } | DisplayCommand::RoundedRect { rect, color, .. }
+                if hit.is_some_and(|(x, y)| rect.x() <= x && x <= rect.x() + rect.width() && rect.y() <= y && y <= rect.y() + rect.height()) =>
+            {
+                eprintln!("  covered by fill {:?} {color:?} under {stack:?}", (rect.x(), rect.y(), rect.width(), rect.height()));
+            }
+            DisplayCommand::DrawImage { rect, .. }
+                if hit.is_some_and(|(x, y)| rect.x() <= x && x <= rect.x() + rect.width() && rect.y() <= y && y <= rect.y() + rect.height()) =>
+            {
+                eprintln!("  covered by image {:?}", (rect.x(), rect.y(), rect.width(), rect.height()));
+            }
+            DisplayCommand::Text { text, origin, color, font_size, font, .. } if text.contains(needle) => {
+                hit = Some((origin.x + 8.0, origin.y + font_size * 0.6));
+                eprintln!("TEXT {text:?} at ({},{}) size {font_size} font {font:?} color {color:?} under {stack:?}", origin.x, origin.y);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn render_stacking_context(

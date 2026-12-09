@@ -46,7 +46,9 @@ impl LayoutBox {
 
         // 1. Resolve width, margins, padding, borders
         self.calculate_block_width(containing_block, style);
-        if self.shrink_to_fit && !self.is_replaced() && resolve_optional_length(&style.width, containing_block.content.width()).is_none() {
+        if let Some(bw) = self.forced_width {
+            self.apply_forced_width(bw, containing_block.content.width(), style);
+        } else if self.shrink_to_fit && !self.is_replaced() && resolve_optional_length(&style.width, containing_block.content.width()).is_none() {
             self.shrink_width_to_content(containing_block, style, style_tree);
         }
 
@@ -233,6 +235,22 @@ impl LayoutBox {
             }
             self.dimensions.margin = EdgeSizes::default();
         }
+    }
+
+    /// Takes the border-box width a flex container chose; margins keep their CSS values
+    /// (`auto` resolves to 0 here: the flex container distributes free space itself).
+    fn apply_forced_width(&mut self, border_w: f32, container_width: f32, style: &ComputedValues) {
+        let d = &mut self.dimensions;
+        d.margin.left = match style.margin_left {
+            Length::Auto => 0.0,
+            ref m => length_to_px_or_pct(m, container_width),
+        };
+        d.margin.right = match style.margin_right {
+            Length::Auto => 0.0,
+            ref m => length_to_px_or_pct(m, container_width),
+        };
+        let chrome = d.padding.left + d.padding.right + d.border.left + d.border.right;
+        d.content.size.width = (border_w - chrome).max(0.0);
     }
 
     /// Narrows an auto-width block box to its shrink-to-fit width (CSS 2.1 §10.3.5) and
@@ -702,6 +720,10 @@ impl LayoutBox {
         };
         if let Some(mh) = max_h {
             final_h = final_h.min(mh).max(min_h);
+        }
+        if let Some(bh) = self.forced_height {
+            // The flex container already applied min/max to this size.
+            final_h = (bh - v_chrome).max(0.0);
         }
         self.dimensions.content.size.height = final_h;
     }
