@@ -71,6 +71,8 @@ limited to calls into the Vulkan driver.
 
 ## Architecture
 
+<p align="center"><img src="docs/assets/nirvana-architecture.svg" alt="Nirvana Browser Engine end-to-end architecture: Network and Security, Parse and DOM, Layout Fonts and priti12 JS, Paint Vulkan GPU and Android Media3." width="100%"/></p>
+
 ```mermaid
 flowchart TB
     subgraph IN[" Input & Transport "]

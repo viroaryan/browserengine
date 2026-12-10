@@ -1,65 +1,187 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-label="Nirvana — a web browser engine written from scratch in Rust" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
-  <title>Nirvana — a web browser engine written from scratch in Rust</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="460" viewBox="0 0 1200 460" role="img" aria-label="Nirvana Browser Engine — a sovereign web engine written from scratch in Rust" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+  <title>Nirvana Browser Engine — a sovereign web engine written from scratch in Rust</title>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f7fbff"/>
-      <stop offset="0.55" stop-color="#eef5ff"/>
-      <stop offset="1" stop-color="#f4f0ff"/>
+      <stop offset="0" stop-color="#f8fbff"/>
+      <stop offset="0.52" stop-color="#f0f6ff"/>
+      <stop offset="1" stop-color="#f5f3ff"/>
     </linearGradient>
-    <radialGradient id="glowA" cx="0.86" cy="0.12" r="0.5">
-      <stop offset="0" stop-color="#9dc8f7" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#9dc8f7" stop-opacity="0"/>
+    <radialGradient id="auroraSky" cx="0.82" cy="0.14" r="0.5">
+      <stop offset="0" stop-color="#93c5fd" stop-opacity="0.45"/>
+      <stop offset="0.6" stop-color="#bae6fd" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#bae6fd" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glowB" cx="0.05" cy="1" r="0.5">
-      <stop offset="0" stop-color="#c9bdf7" stop-opacity="0.45"/>
-      <stop offset="1" stop-color="#c9bdf7" stop-opacity="0"/>
+    <radialGradient id="auroraViolet" cx="0.12" cy="0.95" r="0.52">
+      <stop offset="0" stop-color="#c4b5fd" stop-opacity="0.42"/>
+      <stop offset="0.6" stop-color="#ddd6fe" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#ddd6fe" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#1757ac"/>
-      <stop offset="1" stop-color="#6a4ce2"/>
+    <radialGradient id="auroraMint" cx="0.95" cy="0.92" r="0.38">
+      <stop offset="0" stop-color="#6ee7b7" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#6ee7b7" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="titleGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="0.55" stop-color="#1d4ed8"/>
+      <stop offset="1" stop-color="#6d28d9"/>
     </linearGradient>
-    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1.2" fill="#2370cd" fill-opacity="0.08"/>
+    <linearGradient id="heroStrip" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#eff6ff"/>
+      <stop offset="1" stop-color="#ede9fe"/>
+    </linearGradient>
+    <linearGradient id="accentEmerald" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#059669"/>
+      <stop offset="1" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="accentBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2563eb"/>
+      <stop offset="1" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="accentViolet" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4f46e5"/>
+      <stop offset="1" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <linearGradient id="accentAmber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#d97706"/>
+      <stop offset="1" stop-color="#f59e0b"/>
+    </linearGradient>
+    <pattern id="gridDots" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#2563eb" fill-opacity="0.09"/>
     </pattern>
   </defs>
-  <rect width="1200" height="420" rx="20" fill="url(#bg)"/>
-  <rect width="1200" height="420" rx="20" fill="url(#dots)"/>
-  <rect width="1200" height="420" rx="20" fill="url(#glowA)"/>
-  <rect width="1200" height="420" rx="20" fill="url(#glowB)"/>
-  <rect x="0.5" y="0.5" width="1199" height="419" rx="20" fill="none" stroke="#2370cd" stroke-opacity="0.12"/>
 
-  <!-- emblem: concentric rings -->
-  <g transform="translate(1010 112)" fill="none" stroke="#338ced">
-    <circle r="62" stroke-opacity="0.22" stroke-width="1.5"/>
-    <circle r="44" stroke-opacity="0.4" stroke-width="1.5"/>
-    <circle r="26" stroke="#6a4ce2" stroke-opacity="0.7" stroke-width="2"/>
-    <circle r="7" fill="url(#ink)" stroke="none"/>
+  <!-- Canvas background -->
+  <rect width="1200" height="460" rx="22" fill="url(#bg)"/>
+  <rect width="1200" height="460" rx="22" fill="url(#gridDots)"/>
+  <rect width="1200" height="460" rx="22" fill="url(#auroraSky)"/>
+  <rect width="1200" height="460" rx="22" fill="url(#auroraViolet)"/>
+  <rect width="1200" height="460" rx="22" fill="url(#auroraMint)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="458.5" rx="21.5" fill="none" stroke="#bfdbfe" stroke-width="1.5"/>
+
+  <!-- Top eyebrow pill -->
+  <g transform="translate(64 46)">
+    <rect width="276" height="32" rx="16" fill="#ffffff" fill-opacity="0.92" stroke="#bfdbfe"/>
+    <circle cx="18" cy="16" r="4.5" fill="#10b981"/>
+    <text x="33" y="20.5" font-size="12.5" font-weight="700" letter-spacing="1.6" fill="#1e3a8a">NIRVANA BROWSER ENGINE</text>
   </g>
 
-  <text x="72" y="118" font-size="20" font-weight="600" letter-spacing="4" fill="#2370cd">NIRVANA BROWSER ENGINE</text>
-  <text x="72" y="182" font-size="50" font-weight="700" fill="url(#ink)">A web engine, written from scratch.</text>
-  <text x="72" y="226" font-size="21" fill="#4b5563">HTML, CSS Grid, HTTP/2 + Brotli, image/font codecs, Vulkan GPU &amp; priti12 JS in Rust.</text>
+  <!-- Headline & subtitle -->
+  <text x="64" y="138" font-size="50" font-weight="800" letter-spacing="-0.8" fill="url(#titleGrad)">A web engine, built</text>
+  <text x="64" y="194" font-size="50" font-weight="800" letter-spacing="-0.8" fill="url(#titleGrad)">from scratch in Rust.</text>
+  <text x="64" y="234" font-size="18.5" fill="#334155">Own HTML5, CSS Grid, HTTP/2 + Brotli, image &amp; font codecs, Vulkan GPU,</text>
+  <text x="64" y="260" font-size="18.5" fill="#64748b">priti12 JS engine &amp; Android Media3 player — zero WebView or Chromium.</text>
 
-  <g font-size="15" fill="#4b5563">
-    <g transform="translate(72 280)">
-      <rect width="246" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
-      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">100%</text>
-      <text x="20" y="68">html5lib parser tests</text>
+  <!-- Right-side clean light-mode browser illustration -->
+  <g transform="translate(768 40)">
+    <!-- Soft decorative orbital rings -->
+    <g transform="translate(205 112)" fill="none">
+      <circle r="118" stroke="#60a5fa" stroke-opacity="0.28" stroke-width="1.3" stroke-dasharray="4 6"/>
+      <circle r="92" stroke="#8b5cf6" stroke-opacity="0.25" stroke-width="1.3"/>
+      <circle r="66" stroke="#10b981" stroke-opacity="0.28" stroke-width="1.3" stroke-dasharray="2 5"/>
     </g>
-    <g transform="translate(338 280)">
-      <rect width="246" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
-      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">711</text>
-      <text x="20" y="68">automated tests passing</text>
+
+    <!-- Back layer: Vulkan GPU shader card -->
+    <g transform="translate(36 16)">
+      <rect width="332" height="206" rx="16" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1.2"/>
+      <text x="18" y="26" font-size="11" font-weight="700" fill="#4f46e5" letter-spacing="1">VULKAN GPU · 1.38 MS FRAME</text>
     </g>
-    <g transform="translate(604 280)">
-      <rect width="246" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
-      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">51.4<tspan font-size="18" fill="#6b7280"> / 100</tspan></text>
-      <text x="20" y="68">Chrome match (27 sites)</text>
+
+    <!-- Soft drop shadow under front card -->
+    <rect x="4" y="44" width="340" height="208" rx="16" fill="#1e3a8a" fill-opacity="0.08"/>
+
+    <!-- Front layer: Sovereign Browser Window -->
+    <g transform="translate(0 38)">
+      <rect width="340" height="208" rx="16" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.4"/>
+      <!-- Browser chrome bar -->
+      <path d="M1,16 Q1,1 16,1 H324 Q339,1 339,16 V34 H1 Z" fill="#f1f5f9"/>
+      <line x1="1" y1="34" x2="339" y2="34" stroke="#e2e8f0" stroke-width="1"/>
+      <circle cx="20" cy="18" r="4.5" fill="#fb7185"/>
+      <circle cx="35" cy="18" r="4.5" fill="#fbbf24"/>
+      <circle cx="50" cy="18" r="4.5" fill="#34d399"/>
+      <rect x="72" y="9" width="212" height="18" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
+      <text x="86" y="21.5" font-size="10.5" fill="#475569" font-family="ui-monospace,Consolas,monospace">https://web.arivna.com</text>
+      <circle cx="314" cy="18" r="6.5" fill="#dcfce7" stroke="#10b981" stroke-width="1.2"/>
+      <path d="M311,18 L313.2,20.2 L317.2,15.8" fill="none" stroke="#059669" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <!-- Rendered mini page inside browser illustration -->
+      <rect x="16" y="48" width="186" height="62" rx="10" fill="url(#heroStrip)" stroke="#bfdbfe"/>
+      <rect x="28" y="60" width="96" height="10" rx="5" fill="#1e40af"/>
+      <rect x="28" y="77" width="144" height="6" rx="3" fill="#64748b" fill-opacity="0.55"/>
+      <rect x="28" y="89" width="112" height="6" rx="3" fill="#64748b" fill-opacity="0.35"/>
+
+      <!-- Mini CSS Grid side cards -->
+      <rect x="212" y="48" width="112" height="27" rx="7" fill="#ecfdf5" stroke="#a7f3d0"/>
+      <rect x="222" y="57" width="54" height="7" rx="3.5" fill="#059669"/>
+      <rect x="212" y="83" width="112" height="27" rx="7" fill="#f5f3ff" stroke="#ddd6fe"/>
+      <rect x="222" y="92" width="68" height="7" rx="3.5" fill="#6d28d9"/>
+
+      <!-- Mini video player bar inside browser -->
+      <rect x="16" y="122" width="308" height="70" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+      <circle cx="48" cy="157" r="16" fill="#dbeafe" stroke="#2563eb" stroke-width="1.4"/>
+      <polygon points="44,150 56,157 44,164" fill="#2563eb"/>
+      <text x="76" y="144" font-size="11" font-weight="700" fill="#0f172a">Media3 · HLS / DASH / MSE / AV1</text>
+      <rect x="76" y="155" width="228" height="6" rx="3" fill="#e2e8f0"/>
+      <rect x="76" y="155" width="148" height="6" rx="3" fill="url(#accentBlue)"/>
+      <circle cx="224" cy="158" r="5.5" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+      <text x="76" y="177" font-size="10" fill="#64748b">1080p HD · 1.0x · Subtitles · Direct Surface</text>
     </g>
-    <g transform="translate(870 280)">
-      <rect width="258" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
-      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">117.2k</text>
-      <text x="20" y="68">lines of own source</text>
+
+    <!-- Floating subsystem chips -->
+    <g transform="translate(-26 222)">
+      <rect width="74" height="24" rx="12" fill="#ecfdf5" stroke="#6ee7b7"/>
+      <text x="37" y="15.5" font-size="11" font-weight="700" text-anchor="middle" fill="#047857">HTML5</text>
+    </g>
+    <g transform="translate(58 222)">
+      <rect width="84" height="24" rx="12" fill="#eff6ff" stroke="#93c5fd"/>
+      <text x="42" y="15.5" font-size="11" font-weight="700" text-anchor="middle" fill="#1d4ed8">CSS Grid</text>
+    </g>
+    <g transform="translate(152 222)">
+      <rect width="86" height="24" rx="12" fill="#f5f3ff" stroke="#c4b5fd"/>
+      <text x="43" y="15.5" font-size="11" font-weight="700" text-anchor="middle" fill="#6d28d9">priti12 JS</text>
+    </g>
+    <g transform="translate(248 222)">
+      <rect width="102" height="24" rx="12" fill="#fffbeb" stroke="#fcd34d"/>
+      <text x="51" y="15.5" font-size="11" font-weight="700" text-anchor="middle" fill="#b45309">Vulkan GPU</text>
+    </g>
+  </g>
+
+  <!-- Bottom 4 Crisp White KPI Stat Cards -->
+  <g transform="translate(64 316)">
+    <!-- Card 1 -->
+    <g transform="translate(0 0)">
+      <rect x="0" y="3" width="254" height="104" rx="16" fill="#1e3a8a" fill-opacity="0.05"/>
+      <rect width="254" height="104" rx="16" fill="#ffffff" stroke="#dbeafe"/>
+      <rect x="20" y="0" width="64" height="4" rx="2" fill="url(#accentEmerald)"/>
+      <text x="22" y="45" font-size="32" font-weight="800" fill="#0f172a">100%</text>
+      <text x="22" y="70" font-size="13.5" font-weight="600" fill="#334155">html5lib Conformance</text>
+      <text x="22" y="89" font-size="11.5" fill="#64748b">8,701 / 8,701 tokenizer &amp; tree</text>
+    </g>
+    <!-- Card 2 -->
+    <g transform="translate(272 0)">
+      <rect x="0" y="3" width="254" height="104" rx="16" fill="#1e3a8a" fill-opacity="0.05"/>
+      <rect width="254" height="104" rx="16" fill="#ffffff" stroke="#dbeafe"/>
+      <rect x="20" y="0" width="64" height="4" rx="2" fill="url(#accentBlue)"/>
+      <text x="22" y="45" font-size="32" font-weight="800" fill="#0f172a">711</text>
+      <text x="22" y="70" font-size="13.5" font-weight="600" fill="#334155">Automated Tests Passing</text>
+      <text x="22" y="89" font-size="11.5" fill="#64748b">145 suites · 0 failures · Rust + Kotlin</text>
+    </g>
+    <!-- Card 3 -->
+    <g transform="translate(544 0)">
+      <rect x="0" y="3" width="254" height="104" rx="16" fill="#1e3a8a" fill-opacity="0.05"/>
+      <rect width="254" height="104" rx="16" fill="#ffffff" stroke="#dbeafe"/>
+      <rect x="20" y="0" width="64" height="4" rx="2" fill="url(#accentViolet)"/>
+      <text x="22" y="45" font-size="32" font-weight="800" fill="#0f172a">51.4<tspan font-size="18" font-weight="600" fill="#64748b"> / 100</tspan></text>
+      <text x="22" y="70" font-size="13.5" font-weight="600" fill="#334155">Chrome Visual Match</text>
+      <text x="22" y="89" font-size="11.5" fill="#64748b">72.4% blocks · 89.8% pixels · 27 sites</text>
+    </g>
+    <!-- Card 4 -->
+    <g transform="translate(816 0)">
+      <rect x="0" y="3" width="256" height="104" rx="16" fill="#1e3a8a" fill-opacity="0.05"/>
+      <rect width="256" height="104" rx="16" fill="#ffffff" stroke="#dbeafe"/>
+      <rect x="20" y="0" width="64" height="4" rx="2" fill="url(#accentAmber)"/>
+      <text x="22" y="45" font-size="32" font-weight="800" fill="#0f172a">4.11×<tspan font-size="17" font-weight="700" fill="#d97706"> Boa</tspan></text>
+      <text x="22" y="70" font-size="13.5" font-weight="600" fill="#334155">priti12 Own JS Engine</text>
+      <text x="22" y="89" font-size="11.5" fill="#64748b">117.2k source LOC · 22/22 V8 agree</text>
     </g>
   </g>
 </svg>
