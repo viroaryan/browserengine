@@ -437,3 +437,15 @@ fn center_table_alignment_absolute_blockify_and_background_clip_text() {
     assert!(grad.background_clip_text);
     assert!(grad.painted_color().a > 0);
 }
+
+#[test]
+fn svg_stop_color_resolves_css_var() {
+    let dom = nirvana_html::parse_html(
+        r#"<html><body><svg width="20" height="20"><defs><linearGradient id="g"><stop id="st" offset="0" stop-color="var(--brand-tint)"/></linearGradient></defs><rect width="20" height="20" fill="url(#g)"/></svg></body></html>"#,
+    );
+    let sheet = nirvana_css::parser::parse_css(":root { --brand-tint: #ff3366; }");
+    let st = nirvana_style::compute::compute_styles(&dom, &[&sheet]);
+    let stop_id = dom.nodes().find(|&id| dom.get_attribute(id, "id") == Some("st")).unwrap();
+    let stop_style = st.get_style(stop_id).unwrap();
+    assert_eq!(stop_style.svg_stop_color.as_deref(), Some("rgba(255,51,102,1)"));
+}

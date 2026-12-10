@@ -987,8 +987,8 @@ fn paint_box_self(
         let paint = |nid: NodeId| {
             style_tree
                 .get_style(nid)
-                .map(|s| (s.svg_fill.clone(), s.svg_stroke.clone()))
-                .unwrap_or((None, None))
+                .map(|s| (s.svg_fill.clone(), s.svg_stroke.clone(), s.svg_stop_color.clone()))
+                .unwrap_or((None, None, None))
         };
         if let Some(img) = crate::svg::rasterize_svg_dom_styled(dom, id, rect.width(), rect.height(), current_color, &paint) {
             let opacity = style.map(|s| s.opacity).unwrap_or(1.0);

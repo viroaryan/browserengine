@@ -701,9 +701,69 @@ impl Heap {
         }
     }
 
+    /// Allocates an ordinary object with a known `shape` and slots drained from `stack[base..]`,
+    /// reusing `free_objects` slot storage capacity with zero heap allocation when available.
+    #[inline]
+    pub(crate) fn alloc_object_from_slice_drain(
+        &mut self,
+        proto: Option<ObjRef>,
+        shape: ShapeId,
+        slot_stack: &mut Vec<Slot>,
+        base: usize,
+    ) -> ObjRef {
+        if let Some(p) = proto
+            && !self.objects[p.0 as usize].is_proto
+        {
+            self.objects[p.0 as usize].is_proto = true;
+        }
+        self.live_objects += 1;
+        self.allocs_since_gc += 1;
+        if let Some(idx) = self.free_objects.pop() {
+            let slot = &mut self.objects[idx as usize];
+            slot.proto = proto;
+            slot.shape = shape;
+            slot.slots.clear();
+            slot.slots.extend(slot_stack.drain(base..));
+            slot.dict = None;
+            slot.symbols = None;
+            slot.kind = ObjectKind::Ordinary;
+            slot.extensible = true;
+            slot.is_proto = false;
+            slot.private = None;
+            return ObjRef(idx);
+        }
+        let slots: Vec<Slot> = slot_stack.drain(base..).collect();
+        self.objects.push(Object {
+            proto,
+            shape,
+            slots,
+            dict: None,
+            symbols: None,
+            kind: ObjectKind::Ordinary,
+            extensible: true,
+            is_proto: false,
+            private: None,
+        });
+        ObjRef(self.objects.len() as u32 - 1)
+    }
+
     #[inline]
     pub fn shape(&self, id: ShapeId) -> &Shape {
         &self.shapes[id.0 as usize]
+    }
+
+    #[inline]
+    pub(crate) fn transition_data_shape(&mut self, from: ShapeId, key: &Rc<str>) -> ShapeId {
+        let attrs = PropAttrs::data();
+        if from != DICT_SHAPE {
+            let s = &self.shapes[from.0 as usize];
+            if s.entries.len() < MAX_SHAPE_PROPS
+                && let Some(&next) = s.transitions.get(&(Rc::clone(key), attrs))
+            {
+                return next;
+            }
+        }
+        self.transition_shape(from, Rc::clone(key), attrs)
     }
 
     pub(crate) fn transition_shape(&mut self, from: ShapeId, key: Rc<str>, attrs: PropAttrs) -> ShapeId {

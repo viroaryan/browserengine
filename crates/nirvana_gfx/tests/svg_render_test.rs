@@ -139,3 +139,38 @@ fn rasterize_svg_dom_resolves_external_symbol_sprite() {
     .expect("external symbol SVG should rasterize");
     assert!(near(px(&img, img.width / 2, img.height / 2), [0, 255, 0, 255]));
 }
+
+#[test]
+fn rasterize_svg_dom_styled_applies_resolved_stop_color() {
+    let html = r#"<html><body>
+        <svg id="gsvg" width="20" height="20" viewBox="0 0 20 20">
+            <defs>
+                <linearGradient id="gr" x1="0" y1="0" x2="0" y2="1">
+                    <stop id="s0" offset="0" stop-color="var(--tint)"/>
+                    <stop id="s1" offset="1" stop-color="var(--tint)"/>
+                </linearGradient>
+            </defs>
+            <rect width="20" height="20" fill="url(#gr)"/>
+        </svg>
+    </body></html>"#;
+    let dom = nirvana_html::parse_html(html);
+    let svg_id = dom.nodes().find(|&id| dom.get_attribute(id, "id") == Some("gsvg")).unwrap();
+    let s0_id = dom.nodes().find(|&id| dom.get_attribute(id, "id") == Some("s0")).unwrap();
+    let s1_id = dom.nodes().find(|&id| dom.get_attribute(id, "id") == Some("s1")).unwrap();
+    let img = nirvana_gfx::svg::rasterize_svg_dom_styled(
+        &dom,
+        svg_id,
+        20.0,
+        20.0,
+        nirvana_core::color::Rgba::new(0, 0, 0, 255),
+        &|nid| {
+            if nid == s0_id || nid == s1_id {
+                (None, None, Some("rgba(0,128,255,1)".to_string()))
+            } else {
+                (None, None, None)
+            }
+        },
+    )
+    .expect("styled gradient SVG should rasterize");
+    assert!(near(px(&img, img.width / 2, img.height / 2), [0, 128, 255, 255]));
+}

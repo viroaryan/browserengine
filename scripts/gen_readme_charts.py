@@ -350,6 +350,7 @@ def main():
         "priti12-v4-dom-css-fixes": "priti12 + DOM",
         "v5-gpu-layers-perf-webapi": "GPU layers",
         "v6-video-priti12-fidelity": "Video + priti12",
+        "v7-svg-vars-priti12-hof": "SVG vars + HOF",
     }
     progress = []
     for r in raw_runs:

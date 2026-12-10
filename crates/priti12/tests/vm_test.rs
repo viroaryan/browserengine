@@ -1549,3 +1549,32 @@ fn template_object_literals_and_set_prop_pop_preserve_semantics() {
     ).unwrap();
     assert_eq!(vm.display(&out), "5:99:0:2:7:3:fn|8:99:9:2:7:3:fn");
 }
+
+#[test]
+fn pure_leaf_stateless_and_ascii_json_fast_paths_preserve_edge_cases() {
+    let mut vm = Vm::new();
+    let out = vm.eval(
+        r#"
+        const nums = [1, 2, 3, 4, 5, 6];
+        const s1 = nums.map(x => x * 2).filter(x => x % 3 === 0).reduce((a, b) => a + b, 0);
+        const mixed = [1, NaN, '2', -0, , 3];
+        const s2 = mixed.map(x => x + 1).map(v => Number.isNaN(v) ? 'N' : String(v)).join(',');
+        const str = 'alpha beta gamma alpha';
+        const s3 = [
+            str.indexOf('beta', 2),
+            str.lastIndexOf('alpha'),
+            str.startsWith('alpha'),
+            str.endsWith('alpha'),
+            str.split(' ').join('-').toUpperCase(),
+            str.replaceAll('alpha', 'A')
+        ].join('|');
+        const parsed = JSON.parse('{"a":1,"a":2,"b":"x","c":[true,null]}');
+        const s4 = parsed.a + ':' + parsed.b + ':' + parsed.c.length;
+        s1 + '#' + s2 + '#' + s3 + '#' + s4
+        "#,
+    ).unwrap();
+    assert_eq!(
+        vm.display(&out),
+        "18#2,N,21,1,,4#6|17|true|true|ALPHA-BETA-GAMMA-ALPHA|A beta gamma A#2:x:2"
+    );
+}

@@ -119,7 +119,7 @@ def write_results_md(eng):
         "- `16_try_catch`: Boa failed: RuntimeLimitError: reached the maximum stack size on this execution",
         "- `17_destructuring`: Boa returned 40001800000; V8 and priti12 returned 40001400000",
         "",
-        f"**Geometric mean over 21 benchmarks:** priti12 is **{geomean(boa_ratios):.2f}×** Boa's speed, **{geomean(v8j_ratios):.2f}×** V8-jitless's speed, and **{geomean(v8_ratios):.2f}×** full V8's speed (values above 1 mean priti12 is faster). `priti12` beats full V8 (JIT) on `10_sort` (73.8 ms vs 80.1 ms) and `16_try_catch` (60.5 ms vs 63.3 ms).",
+        f"**Geometric mean over 21 benchmarks:** priti12 is **{geomean(boa_ratios):.2f}×** Boa's speed, **{geomean(v8j_ratios):.2f}×** V8-jitless's speed, and **{geomean(v8_ratios):.2f}×** full V8's speed (values above 1 mean priti12 is faster). `priti12` beats full V8 (JIT) on `10_sort` ({next(r['priti12'] for r in eng if r['name']=='10_sort'):.1f} ms vs {next(r['v8'] for r in eng if r['name']=='10_sort'):.1f} ms) and `16_try_catch` ({next(r['priti12'] for r in eng if r['name']=='16_try_catch'):.1f} ms vs {next(r['v8'] for r in eng if r['name']=='16_try_catch'):.1f} ms).",
         "",
     ])
     with open(os.path.join(ROOT, "bench", "RESULTS.md"), "w", encoding="utf-8") as f:
@@ -142,6 +142,8 @@ def main():
     v8_all = geomean([r["v8"] / r["priti12"] for r in eng if r.get("v8")])
     top_name, top_ratio, _ = rows[0]
 
+    sort_ratio = next((v for n, v, _ in rows if n == "sort"), None)
+    sort_note = f"; sort reaches {sort_ratio:.2f}×" if sort_ratio and sort_ratio > 12 else ""
     chart(
         os.path.join(ROOT, "docs", "assets", "chart-js-engine.svg"),
         "priti12 JS engine speed vs Boa",
@@ -154,7 +156,7 @@ def main():
         12,
         [0, 2, 4, 6, 8, 10, 12],
         "×",
-        f"Axis capped at 12× ({top_name} reaches {top_ratio:.2f}×; sort reaches 14.29×). Release builds, best of 3. 22/22 match V8; full V8 JIT is ~{1.0 / v8_all:.1f}× faster.",
+        f"Axis capped at 12× ({top_name} reaches {top_ratio:.2f}×{sort_note}). Release builds, best of 3. 22/22 match V8; full V8 JIT is ~{1.0 / v8_all:.1f}× faster.",
         "gFast",
     )
 

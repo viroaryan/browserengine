@@ -618,6 +618,8 @@ pub struct ComputedValues {
     pub svg_fill: Option<String>,
     /// SVG `stroke`, same rules as [`Self::svg_fill`].
     pub svg_stroke: Option<String>,
+    /// SVG `stop-color` resolved via CSS / `var()`, `None` leaves the element attribute.
+    pub svg_stop_color: Option<String>,
 }
 
 impl ComputedValues {
@@ -831,6 +833,7 @@ impl Default for ComputedValues {
             mix_blend_mode: MixBlendMode::Normal,
             svg_fill: None,
             svg_stroke: None,
+            svg_stop_color: None,
         }
     }
 }

@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::bytecode::{build_prop_ic_map, compute_pure_leaf, FunctionCode, ObjectTemplate, Op, PropIc};
+use crate::bytecode::{build_prop_ic_map, compute_pure_leaf_meta, FunctionCode, ObjectTemplate, Op, PropIc};
 use crate::numconv::number_to_string;
 use crate::value::Val;
 
@@ -353,7 +353,8 @@ impl Compiler {
         let f = self.fns.pop().expect("function state");
         let nconsts = f.consts.len();
         let (prop_ic_map, prop_ic_len) = build_prop_ic_map(&f.code);
-        let pure_leaf = compute_pure_leaf(&f.code, f.nlocals, is_derived_constructor, is_generator, is_async);
+        let (pure_leaf, leaf_max_arg, leaf_max_stack) =
+            compute_pure_leaf_meta(&f.code, f.nlocals, is_derived_constructor, is_generator, is_async);
         Rc::new(FunctionCode {
             name: Rc::from(name),
             code: f.code,
@@ -370,6 +371,8 @@ impl Compiler {
             is_generator,
             is_async,
             pure_leaf,
+            leaf_max_arg,
+            leaf_max_stack,
             module_url: self.module_url.clone(),
             lines: f.lines,
             cols: f.cols,
@@ -1324,6 +1327,8 @@ impl Compiler {
             is_generator: code.is_generator,
             is_async: code.is_async,
             pure_leaf: code.pure_leaf,
+            leaf_max_arg: code.leaf_max_arg,
+            leaf_max_stack: code.leaf_max_stack,
             module_url: code.module_url.clone(),
             lines: code.lines.clone(),
             cols: code.cols.clone(),
@@ -1413,6 +1418,7 @@ impl Compiler {
                 let mut f_strict = func.clone();
                 f_strict.strict = true;
                 let base = self.function(&f_strict, class_name)?;
+                let (pl, lma, lms) = compute_pure_leaf_meta(&base.code, base.nlocals, has_super, false, false);
                 Rc::new(FunctionCode {
                     name: base.name.clone(),
                     code: base.code.clone(),
@@ -1428,7 +1434,9 @@ impl Compiler {
                     is_derived_constructor: has_super,
                     is_generator: false,
                     is_async: false,
-                    pure_leaf: compute_pure_leaf(&base.code, base.nlocals, has_super, false, false),
+                    pure_leaf: pl,
+                    leaf_max_arg: lma,
+                    leaf_max_stack: lms,
                     module_url: base.module_url.clone(),
                     lines: base.lines.clone(),
                     cols: base.cols.clone(),

@@ -3,7 +3,6 @@
 
 use std::cell::Cell;
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::heap::*;
@@ -922,6 +921,116 @@ fn call_cb(
     }
 }
 
+/// Fast `eval_pure_leaf` call into an `each`-style dense array loop, passing only as many
+/// trailing callback args `(el, i, arr)` as `code.leaf_max_arg` actually reads.
+#[inline]
+fn call_pure_leaf_elem(
+    vm: &mut Vm,
+    code: &crate::bytecode::FunctionCode,
+    v: Val,
+    idx: usize,
+    arr_obj: ObjRef,
+) -> R {
+    match code.leaf_max_arg {
+        0 => vm.eval_pure_leaf(code, &[]),
+        1 => vm.eval_pure_leaf(code, &[v]),
+        2 => vm.eval_pure_leaf(code, &[v, Val::Number(idx as f64)]),
+        _ => vm.eval_pure_leaf(code, &[v, Val::Number(idx as f64), Val::Object(arr_obj)]),
+    }
+}
+
+/// Shared pure-leaf dense array traversal for `map`, `filter`, `some`, `every`, and `forEach`.
+#[inline]
+fn eval_stateless_elem(code: &crate::bytecode::FunctionCode, item: &Val) -> Option<Val> {
+    if let Val::Number(x) = *item
+        && let Some(res) = Vm::eval_pure_leaf_num(code, x, 0.0)
+    {
+        return Some(res);
+    }
+    Vm::eval_pure_leaf_stateless(code, std::slice::from_ref(item))
+}
+
+fn each_pure_dense(
+    vm: &mut Vm,
+    o: ObjRef,
+    n: usize,
+    code: &Rc<crate::bytecode::FunctionCode>,
+    need_elem: bool,
+    mut visit: impl FnMut(&mut Vm, usize, Val, Val) -> Result<bool, Val>,
+) -> Result<(), Val> {
+    if !need_elem && code.leaf_max_arg <= 1 {
+        let mut i = 0usize;
+        let mut local_out: [Option<Val>; 64] = [const { None }; 64];
+        while i < n {
+            vm.native_tick()?;
+            let end = (i + 1024).min(n);
+            while i < end {
+                let chunk_end = (i + 64).min(end);
+                let mut chunk_len = 0usize;
+                let mut stateless_ok = false;
+                if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
+                    let avail_end = chunk_end.min(el.len());
+                    if avail_end == chunk_end {
+                        stateless_ok = true;
+                        chunk_len = avail_end - i;
+                        for (off, item) in el[i..avail_end].iter().enumerate() {
+                            if matches!(item, Val::Empty) {
+                                local_out[off] = None;
+                                continue;
+                            }
+                            if let Some(res) = eval_stateless_elem(code, item) {
+                                local_out[off] = Some(res);
+                            } else {
+                                stateless_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !stateless_ok {
+                    break;
+                }
+                for (off, slot) in local_out[..chunk_len].iter_mut().enumerate() {
+                    if let Some(res) = slot.take()
+                        && !visit(vm, i + off, Val::Undefined, res)?
+                    {
+                        return Ok(());
+                    }
+                }
+                i = chunk_end;
+            }
+            while i < end {
+                let opt_v = match &vm.heap.get(o).kind {
+                    ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
+                    _ => None,
+                };
+                if let Some(v) = opt_v {
+                    let r = call_pure_leaf_elem(vm, code, v, i, o)?;
+                    if !visit(vm, i, Val::Undefined, r)? {
+                        return Ok(());
+                    }
+                }
+                i += 1;
+            }
+        }
+        return Ok(());
+    }
+    for i in 0..n {
+        let opt_v = match &vm.heap.get(o).kind {
+            ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
+            _ => None,
+        };
+        if let Some(v) = opt_v {
+            let kept = if need_elem { v.clone() } else { Val::Undefined };
+            let r = call_pure_leaf_elem(vm, code, v, i, o)?;
+            if !visit(vm, i, kept, r)? {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Runs `f(element, index, array)` over the present elements in order.
 fn each(
     vm: &mut Vm,
@@ -935,6 +1044,12 @@ fn each(
     let this_arg = arg(args, 1);
     let n = length_of(vm, o)?;
     let closure = vm.closure_parts(&f, &this_arg);
+    if let Some((_, ref code, _, _)) = closure
+        && code.pure_leaf
+        && matches!(vm.heap.get(o).kind, ObjectKind::Array(_))
+    {
+        return each_pure_dense(vm, o, n, code, need_elem, visit);
+    }
     for i in 0..n {
         if let Some(v) = elem(vm, o, i)? {
             let kept = if need_elem { v.clone() } else { Val::Undefined };
@@ -965,6 +1080,52 @@ fn array_for_each(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
 }
 
 fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let f = callback(vm, args)?;
+    let this_arg = arg(args, 1);
+    let n = length_of(vm, o)?;
+    let closure = vm.closure_parts(&f, &this_arg);
+    if let Some((_, ref code, _, _)) = closure
+        && code.pure_leaf
+        && code.leaf_max_arg <= 1
+        && matches!(vm.heap.get(o).kind, ObjectKind::Array(_))
+    {
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        while i < n {
+            vm.native_tick()?;
+            if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
+                let limit = n.min(el.len());
+                while i < limit {
+                    let item = &el[i];
+                    if !matches!(item, Val::Empty) {
+                        if let Some(res) = eval_stateless_elem(code, item) {
+                            if res.truthy() {
+                                out.push(item.clone());
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                if i >= n {
+                    break;
+                }
+            }
+            let opt_v = match &vm.heap.get(o).kind {
+                ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
+                _ => None,
+            };
+            if let Some(v) = opt_v
+                && vm.eval_pure_leaf(code, std::slice::from_ref(&v))?.truthy()
+            {
+                out.push(v);
+            }
+            i += 1;
+        }
+        return Ok(vm.new_array_v(out));
+    }
     let mut out = Vec::new();
     each(vm, &this, args, true, |_, _, v, r| {
         if r.truthy() {
@@ -1047,6 +1208,57 @@ fn reduce(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> R {
         }
     };
     let closure = vm.closure_parts(&f, &Val::Undefined);
+    if let Some((_, ref code, _, _)) = closure
+        && code.pure_leaf
+        && matches!(vm.heap.get(o).kind, ObjectKind::Array(_))
+    {
+        if !reverse && code.leaf_max_arg <= 2 {
+            vm.native_tick()?;
+            let mut r = k;
+            if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
+                let limit = n.min(el.len());
+                while r < limit {
+                    let item = &el[r];
+                    if !matches!(item, Val::Empty) {
+                        let fast = match (&acc, item) {
+                            (Val::Number(a), Val::Number(b)) => Vm::eval_pure_leaf_num(code, *a, *b),
+                            _ => None,
+                        };
+                        if let Some(next_acc) = fast.or_else(|| match code.leaf_max_arg {
+                            0 => Vm::eval_pure_leaf_stateless(code, &[]),
+                            1 => Vm::eval_pure_leaf_stateless(code, std::slice::from_ref(&acc)),
+                            _ => Vm::eval_pure_leaf_stateless(code, &[acc.clone(), item.clone()]),
+                        }) {
+                            acc = next_acc;
+                        } else {
+                            break;
+                        }
+                    }
+                    r += 1;
+                }
+            }
+            k = r;
+        }
+        let mut r = k;
+        while r < n {
+            let i = if reverse { n - 1 - r } else { r };
+            r += 1;
+            let opt_v = match &vm.heap.get(o).kind {
+                ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
+                _ => None,
+            };
+            if let Some(v) = opt_v {
+                acc = match code.leaf_max_arg {
+                    0 => vm.eval_pure_leaf(code, &[])?,
+                    1 => vm.eval_pure_leaf(code, &[acc])?,
+                    2 => vm.eval_pure_leaf(code, &[acc, v])?,
+                    3 => vm.eval_pure_leaf(code, &[acc, v, Val::Number(i as f64)])?,
+                    _ => vm.eval_pure_leaf(code, &[acc, v, Val::Number(i as f64), Val::Object(o)])?,
+                };
+            }
+        }
+        return Ok(acc);
+    }
     while k < n {
         let i = if reverse { n - 1 - k } else { k };
         k += 1;
@@ -1660,17 +1872,39 @@ fn string_code_point_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef
 }
 
 fn string_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let s = units(&this_str(vm, &this)?);
-    let needle = units(&vm.to_string_v(&arg(args, 0))?);
+    let raw_s = this_str(vm, &this)?;
+    let raw_needle = vm.to_string_v(&arg(args, 0))?;
+    if raw_s.is_ascii() && raw_needle.is_ascii() {
+        let from = pos_arg(vm, args, 1)?.clamp(0.0, raw_s.len() as f64) as usize;
+        return Ok(Val::Number(
+            raw_s[from..].find(&*raw_needle).map(|i| (from + i) as f64).unwrap_or(-1.0),
+        ));
+    }
+    let s = units(&raw_s);
+    let needle = units(&raw_needle);
     let from = pos_arg(vm, args, 1)?.clamp(0.0, s.len() as f64) as usize;
     Ok(Val::Number(find_units(&s, &needle, from).map(|i| i as f64).unwrap_or(-1.0)))
 }
 
 fn string_last_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let s = units(&this_str(vm, &this)?);
-    let needle = units(&vm.to_string_v(&arg(args, 0))?);
+    let raw_s = this_str(vm, &this)?;
+    let raw_needle = vm.to_string_v(&arg(args, 0))?;
     let n = vm.to_number_v(&arg(args, 1))?;
     let from = if n.is_nan() { f64::INFINITY } else { to_integer_or_infinity(n) };
+    if raw_s.is_ascii() && raw_needle.is_ascii() {
+        if raw_needle.len() > raw_s.len() {
+            return Ok(Val::Number(-1.0));
+        }
+        let max = from.clamp(0.0, (raw_s.len() - raw_needle.len()) as f64) as usize;
+        let found = if raw_needle.is_empty() {
+            Some(max)
+        } else {
+            raw_s[..max + raw_needle.len()].rfind(&*raw_needle)
+        };
+        return Ok(Val::Number(found.map(|i| i as f64).unwrap_or(-1.0)));
+    }
+    let s = units(&raw_s);
+    let needle = units(&raw_needle);
     if needle.len() > s.len() {
         return Ok(Val::Number(-1.0));
     }
@@ -1685,15 +1919,30 @@ fn string_includes(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) ->
 }
 
 fn string_starts_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let s = units(&this_str(vm, &this)?);
-    let needle = units(&vm.to_string_v(&arg(args, 0))?);
+    let raw_s = this_str(vm, &this)?;
+    let raw_needle = vm.to_string_v(&arg(args, 0))?;
+    if raw_s.is_ascii() && raw_needle.is_ascii() {
+        let from = pos_arg(vm, args, 1)?.clamp(0.0, raw_s.len() as f64) as usize;
+        return Ok(Val::Bool(raw_s.as_bytes()[from..].starts_with(raw_needle.as_bytes())));
+    }
+    let s = units(&raw_s);
+    let needle = units(&raw_needle);
     let from = pos_arg(vm, args, 1)?.clamp(0.0, s.len() as f64) as usize;
     Ok(Val::Bool(s[from..].starts_with(&needle)))
 }
 
 fn string_ends_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let s = units(&this_str(vm, &this)?);
-    let needle = units(&vm.to_string_v(&arg(args, 0))?);
+    let raw_s = this_str(vm, &this)?;
+    let raw_needle = vm.to_string_v(&arg(args, 0))?;
+    if raw_s.is_ascii() && raw_needle.is_ascii() {
+        let end = match arg(args, 1) {
+            Val::Undefined => raw_s.len(),
+            v => to_integer_or_infinity(vm.to_number_v(&v)?).clamp(0.0, raw_s.len() as f64) as usize,
+        };
+        return Ok(Val::Bool(raw_s.as_bytes()[..end].ends_with(raw_needle.as_bytes())));
+    }
+    let s = units(&raw_s);
+    let needle = units(&raw_needle);
     let end = match arg(args, 1) {
         Val::Undefined => s.len(),
         v => to_integer_or_infinity(vm.to_number_v(&v)?).clamp(0.0, s.len() as f64) as usize,
@@ -1732,11 +1981,25 @@ fn string_substr(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R
 }
 
 fn string_to_upper(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    Ok(Val::String(Rc::from(this_str(vm, &this)?.to_uppercase())))
+    let s = this_str(vm, &this)?;
+    if s.is_ascii() {
+        let mut bytes = s.as_bytes().to_vec();
+        bytes.make_ascii_uppercase();
+        let out = String::from_utf8(bytes).expect("ascii");
+        return Ok(Val::String(Rc::from(out)));
+    }
+    Ok(Val::String(Rc::from(s.to_uppercase())))
 }
 
 fn string_to_lower(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    Ok(Val::String(Rc::from(this_str(vm, &this)?.to_lowercase())))
+    let s = this_str(vm, &this)?;
+    if s.is_ascii() {
+        let mut bytes = s.as_bytes().to_vec();
+        bytes.make_ascii_lowercase();
+        let out = String::from_utf8(bytes).expect("ascii");
+        return Ok(Val::String(Rc::from(out)));
+    }
+    Ok(Val::String(Rc::from(s.to_lowercase())))
 }
 
 fn string_trim(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -1781,7 +2044,25 @@ fn string_split(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
         let re = Rc::clone(re);
         return string_split_regexp(vm, &s, &re, limit);
     }
-    let sep = units(&vm.to_string_v(&sep)?);
+    let sep_s = vm.to_string_v(&sep)?;
+    if s.is_ascii() && sep_s.is_ascii() {
+        if sep_s.is_empty() {
+            for &b in s.as_bytes().iter().take(limit) {
+                out.push(Val::String(Rc::clone(&vm.ascii_chars[b as usize])));
+            }
+            return Ok(vm.new_array_v(out));
+        }
+        for part in s.split(&*sep_s).take(limit) {
+            let v = if part.len() == 1 {
+                Val::String(Rc::clone(&vm.ascii_chars[part.as_bytes()[0] as usize]))
+            } else {
+                Val::String(Rc::from(part))
+            };
+            out.push(v);
+        }
+        return Ok(vm.new_array_v(out));
+    }
+    let sep = units(&sep_s);
     let u = units(&s);
     if sep.is_empty() {
         out.extend(u.iter().take(limit).map(|c| from_units(&[*c])));
@@ -1917,7 +2198,8 @@ fn replace(vm: &mut Vm, this: Val, args: &[Val], all: bool) -> R {
     let pattern = vm.to_string_v(&search)?;
     let func = vm.is_callable_v(&replacement);
     let template = if func { Rc::from("") } else { vm.to_string_v(&replacement)? };
-    let mut out = String::new();
+    let plain_tpl = !func && !template.contains('$');
+    let mut out = String::with_capacity(s.len());
     let mut start = 0;
     // UTF-16 offset of `counted` bytes, advanced incrementally (not re-measured per match).
     let (mut counted, mut pos16) = (0usize, 0usize);
@@ -1936,6 +2218,8 @@ fn replace(vm: &mut Vm, this: Val, args: &[Val], all: bool) -> R {
             let pos = pos16 as f64;
             let r = vm.call_v(&replacement, Val::Undefined, &[Val::String(pattern.clone()), Val::Number(pos), Val::String(s.clone())])?;
             out.push_str(&vm.to_string_v(&r)?);
+        } else if plain_tpl {
+            out.push_str(&template);
         } else {
             out.push_str(&expand_replacement(&template, &pattern, &s[..i], &s[end..]));
         }
@@ -3721,8 +4005,14 @@ fn install_json(vm: &mut Vm) {
 
 #[inline]
 fn json_quote(s: &str, out: &mut String) {
-    out.push('"');
     let bytes = s.as_bytes();
+    if !bytes.iter().any(|&b| b == b'"' || b == b'\\' || b < 0x20) {
+        out.push('"');
+        out.push_str(s);
+        out.push('"');
+        return;
+    }
+    out.push('"');
     let mut last = 0usize;
     for (idx, &b) in bytes.iter().enumerate() {
         let esc = match b {
@@ -3869,14 +4159,20 @@ impl JsonWriter {
             inner_owned = format!("{indent}{}", self.gap);
             &inner_owned
         };
-        let is_array = vm.is_array_v(&v)?;
+        let is_array = match &vm.heap.get(o).kind {
+            ObjectKind::Array(_) => true,
+            ObjectKind::Proxy(_) => vm.is_array_v(&v)?,
+            _ => false,
+        };
         let plain = self.replacer.is_none() && self.props.is_none();
         out.push(if is_array { '[' } else { '{' });
         let mut wrote_any = false;
         if is_array {
             let n = length_of(vm, o)?;
             for i in 0..n {
-                vm.native_tick()?;
+                if (i & 63) == 0 {
+                    vm.native_tick()?;
+                }
                 self.write_sep(i > 0, inner, out);
                 wrote_any = true;
                 let fast_item = match &vm.heap.get(o).kind {
@@ -4140,7 +4436,9 @@ struct JsonParser<'a> {
     s: &'a [u8],
     src: &'a str,
     i: usize,
-    keys: HashMap<&'a str, Rc<str>>,
+    keys: FxHashMap<&'a str, Rc<str>>,
+    key_stack: Vec<Rc<str>>,
+    slot_stack: Vec<Slot>,
 }
 
 impl<'a> JsonParser<'a> {
@@ -4164,33 +4462,96 @@ impl<'a> JsonParser<'a> {
         match c {
             b'{' => {
                 self.i += 1;
-                let o = new_plain(vm);
                 self.ws();
                 if self.s.get(self.i) == Some(&b'}') {
                     self.i += 1;
-                    return Ok(Val::Object(o));
+                    return Ok(Val::Object(new_plain(vm)));
                 }
+                let key_base = self.key_stack.len();
+                let slot_base = self.slot_stack.len();
+                let mut shape = ROOT_SHAPE;
+                let mut fallback_obj: Option<ObjRef> = None;
                 loop {
                     self.ws();
                     if self.s.get(self.i) != Some(&b'"') {
+                        self.key_stack.truncate(key_base);
+                        self.slot_stack.truncate(slot_base);
                         return Err(self.fail(vm));
                     }
-                    let k = self.string_key(vm)?;
+                    let k = match self.string_key(vm) {
+                        Ok(k) => k,
+                        Err(e) => {
+                            self.key_stack.truncate(key_base);
+                            self.slot_stack.truncate(slot_base);
+                            return Err(e);
+                        }
+                    };
                     self.ws();
                     if self.s.get(self.i) != Some(&b':') {
+                        self.key_stack.truncate(key_base);
+                        self.slot_stack.truncate(slot_base);
                         return Err(self.fail(vm));
                     }
                     self.i += 1;
-                    let v = self.value(vm)?;
-                    vm.heap.insert_prop(o, k, Property::data(v));
+                    let v = match self.value(vm) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.key_stack.truncate(key_base);
+                            self.slot_stack.truncate(slot_base);
+                            return Err(e);
+                        }
+                    };
+                    if let Some(o) = fallback_obj {
+                        vm.heap.insert_prop(o, k, Property::data(v));
+                    } else if &*k == "__proto__" || shape == DICT_SHAPE {
+                        let o = vm.heap.alloc_object_from_slice_drain(
+                            Some(vm.realm.object_proto),
+                            shape,
+                            &mut self.slot_stack,
+                            slot_base,
+                        );
+                        self.key_stack.truncate(key_base);
+                        vm.heap.insert_prop(o, k, Property::data(v));
+                        fallback_obj = Some(o);
+                    } else if let Some(pos) = self.key_stack[key_base..].iter().position(|prev| *prev == k) {
+                        self.slot_stack[slot_base + pos] = Slot::Data(v);
+                    } else {
+                        shape = vm.heap.transition_data_shape(shape, &k);
+                        if shape == DICT_SHAPE {
+                            let o = vm.heap.alloc(Object::new(Some(vm.realm.object_proto), ObjectKind::Ordinary));
+                            for (pk, ps) in self.key_stack.drain(key_base..).zip(self.slot_stack.drain(slot_base..)) {
+                                if let Slot::Data(pv) = ps {
+                                    vm.heap.insert_prop(o, pk, Property::data(pv));
+                                }
+                            }
+                            vm.heap.insert_prop(o, k, Property::data(v));
+                            fallback_obj = Some(o);
+                        } else {
+                            self.key_stack.push(k);
+                            self.slot_stack.push(Slot::Data(v));
+                        }
+                    }
                     self.ws();
                     match self.s.get(self.i) {
                         Some(b',') => self.i += 1,
                         Some(b'}') => {
                             self.i += 1;
-                            return Ok(Val::Object(o));
+                            self.key_stack.truncate(key_base);
+                            return Ok(Val::Object(match fallback_obj {
+                                Some(o) => o,
+                                None => vm.heap.alloc_object_from_slice_drain(
+                                    Some(vm.realm.object_proto),
+                                    shape,
+                                    &mut self.slot_stack,
+                                    slot_base,
+                                ),
+                            }));
                         }
-                        _ => return Err(self.fail(vm)),
+                        _ => {
+                            self.key_stack.truncate(key_base);
+                            self.slot_stack.truncate(slot_base);
+                            return Err(self.fail(vm));
+                        }
                     }
                 }
             }
@@ -4330,7 +4691,13 @@ impl<'a> JsonParser<'a> {
         self.i += 1;
         let start = self.i;
         match self.scan_unescaped() {
-            Ok(slice) => Ok(Rc::from(slice)),
+            Ok(slice) => {
+                if slice.len() == 1 && slice.as_bytes()[0] < 128 {
+                    Ok(Rc::clone(&vm.ascii_chars[slice.as_bytes()[0] as usize]))
+                } else {
+                    Ok(Rc::from(slice))
+                }
+            }
             Err(p) => self.string_slow(vm, start, p),
         }
     }
@@ -4388,7 +4755,14 @@ impl<'a> JsonParser<'a> {
 
 fn json_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let text = vm.to_string_v(&arg(args, 0))?;
-    let mut p = JsonParser { s: text.as_bytes(), src: &text, i: 0, keys: HashMap::new() };
+    let mut p = JsonParser {
+        s: text.as_bytes(),
+        src: &text,
+        i: 0,
+        keys: FxHashMap::default(),
+        key_stack: Vec::with_capacity(16),
+        slot_stack: Vec::with_capacity(16),
+    };
     let v = p.value(vm)?;
     p.ws();
     if p.i < p.s.len() {

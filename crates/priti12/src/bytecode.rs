@@ -422,6 +422,10 @@ pub struct FunctionCode {
     /// True when the function is small, acyclic, side-effect-free (no calls/ctx/props/try), and runs
     /// purely in stack locals (`<= 16` locals, `<= 24` pushes) for zero-frame HOF/comparator dispatch.
     pub pure_leaf: bool,
+    /// Number of arguments read by a `pure_leaf` function (`0..=255`, 1 + highest `LoadArg(i)` index).
+    pub leaf_max_arg: u8,
+    /// Peak operand stack pushes for a `pure_leaf` function.
+    pub leaf_max_stack: u8,
     /// Resolved module URL when compiled inside an ES module (used by `import()`, `import.meta`).
     pub module_url: Option<Rc<str>>,
     /// Source line of each instruction, for error messages.
@@ -461,6 +465,8 @@ impl FunctionCode {
             is_generator: self.is_generator,
             is_async: self.is_async,
             pure_leaf: self.pure_leaf,
+            leaf_max_arg: self.leaf_max_arg,
+            leaf_max_stack: self.leaf_max_stack,
             module_url: self.module_url.clone(),
             lines: self.lines.clone(),
             cols: self.cols.clone(),
@@ -479,24 +485,28 @@ impl FunctionCode {
     }
 }
 
-/// Returns true if `ops` is an acyclic, call-free leaf body that executes safely on fixed
-/// stack arrays (`locals[..16]`, `stack[..32]`) without pushing a VM frame.
-pub fn compute_pure_leaf(
+/// Returns `(pure_leaf, leaf_max_arg, leaf_max_stack)` where `pure_leaf` is true if `ops` is an
+/// acyclic, call-free leaf body running safely on fixed stack arrays without pushing a VM frame.
+pub fn compute_pure_leaf_meta(
     ops: &[Op],
     nlocals: u32,
     is_derived: bool,
     is_gen: bool,
     is_async: bool,
-) -> bool {
+) -> (bool, u8, u8) {
     if is_derived || is_gen || is_async || nlocals > 16 || ops.is_empty() || ops.len() > 64 {
-        return false;
+        return (false, u8::MAX, u8::MAX);
     }
     let mut pushes = 0usize;
+    let mut max_arg = 0u32;
     for (ip, op) in ops.iter().enumerate() {
         let next_ip = ip + 1;
         match *op {
-            Op::Const(_) | Op::Undefined | Op::Null | Op::True | Op::False | Op::Dup
-            | Op::LoadLocal(_) | Op::LoadArg(_) => {
+            Op::LoadArg(i) => {
+                pushes += 1;
+                max_arg = max_arg.max(i + 1);
+            }
+            Op::Const(_) | Op::Undefined | Op::Null | Op::True | Op::False | Op::Dup | Op::LoadLocal(_) => {
                 pushes += 1;
             }
             Op::Pop | Op::Swap | Op::StoreLocal(_) | Op::StorePopLocal(_)
@@ -514,14 +524,24 @@ pub fn compute_pure_leaf(
             | Op::JumpIfLocalNotLtEqConst { target: t, .. }
             | Op::JumpIfLocalNotLtEqLocal { target: t, .. } => {
                 if (t as usize) < next_ip || (t as usize) > ops.len() {
-                    return false;
+                    return (false, u8::MAX, u8::MAX);
                 }
             }
-            _ => return false,
+            _ => return (false, u8::MAX, u8::MAX),
         }
         if pushes > 24 {
-            return false;
+            return (false, u8::MAX, u8::MAX);
         }
     }
-    true
+    (true, max_arg.min(255) as u8, pushes as u8)
+}
+
+pub fn compute_pure_leaf(
+    ops: &[Op],
+    nlocals: u32,
+    is_derived: bool,
+    is_gen: bool,
+    is_async: bool,
+) -> bool {
+    compute_pure_leaf_meta(ops, nlocals, is_derived, is_gen, is_async).0
 }

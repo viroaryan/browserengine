@@ -106,11 +106,11 @@ pub fn rasterize_svg_dom(
     target_h: f32,
     current_color: Rgba,
 ) -> Option<DecodedImage> {
-    rasterize_svg_dom_styled(dom, svg_id, target_w, target_h, current_color, &|_| (None, None))
+    rasterize_svg_dom_styled(dom, svg_id, target_w, target_h, current_color, &|_| (None, None, None))
 }
 
-/// Per-element SVG paint from the CSS cascade: `(fill, stroke)` as SVG paint strings.
-pub type SvgPaintLookup<'a> = &'a dyn Fn(NodeId) -> (Option<String>, Option<String>);
+/// Per-element SVG paint from the CSS cascade: `(fill, stroke, stop-color)` as SVG paint strings.
+pub type SvgPaintLookup<'a> = &'a dyn Fn(NodeId) -> (Option<String>, Option<String>, Option<String>);
 
 /// Like [`rasterize_svg_dom`], with `fill` / `stroke` set by CSS rules. CSS beats the
 /// element's own presentation attributes, so `.logo path { fill: #fff }` recolours
@@ -928,8 +928,8 @@ fn xml_from_dom(dom: &DomTree, id: NodeId, depth: usize, paint: SvgPaintLookup<'
         children: Vec::new(),
         text: String::new(),
     };
-    let (fill, stroke) = paint(id);
-    for (name, v) in [("fill", fill), ("stroke", stroke)] {
+    let (fill, stroke, stop_color) = paint(id);
+    for (name, v) in [("fill", fill), ("stroke", stroke), ("stop-color", stop_color)] {
         if let Some(v) = v {
             out.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
             out.attrs.push((name.to_string(), v));
@@ -1667,6 +1667,13 @@ fn parse_svg_paint(s: &str, current_color: Rgba) -> Option<SvgPaint> {
     }
     if low == "currentcolor" {
         return Some(SvgPaint::Color(current_color));
+    }
+    if low.starts_with("var(") && t.ends_with(')') {
+        let inner = &t[4..t.len() - 1];
+        if let Some((_, fb)) = inner.split_once(',') {
+            return parse_svg_paint(fb, current_color);
+        }
+        return None;
     }
     parse_css_color(t).map(SvgPaint::Color)
 }

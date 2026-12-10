@@ -1124,8 +1124,12 @@ fn resolve_svg_paints(
     local_vars: &HashMap<String, PropertyValue>,
     root_vars: &VarScope,
 ) {
-    for attr in ["fill", "stroke"] {
-        let slot_empty = if attr == "fill" { computed.svg_fill.is_none() } else { computed.svg_stroke.is_none() };
+    for attr in ["fill", "stroke", "stop-color"] {
+        let slot_empty = match attr {
+            "fill" => computed.svg_fill.is_none(),
+            "stroke" => computed.svg_stroke.is_none(),
+            _ => computed.svg_stop_color.is_none(),
+        };
         if slot_empty
             && let Some(raw) = dom.get_attribute(node_id, attr)
             && raw.contains("var(")
@@ -1136,16 +1140,16 @@ fn resolve_svg_paints(
                 PropertyValue::Keyword(k) if !k.contains("var(") => Some(k.trim().to_string()),
                 _ => None,
             };
-            if attr == "fill" {
-                computed.svg_fill = paint;
-            } else {
-                computed.svg_stroke = paint;
+            match attr {
+                "fill" => computed.svg_fill = paint,
+                "stroke" => computed.svg_stroke = paint,
+                _ => computed.svg_stop_color = paint,
             }
         }
     }
     let c = computed.color;
     let current = format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a as f32 / 255.0);
-    for slot in [&mut computed.svg_fill, &mut computed.svg_stroke] {
+    for slot in [&mut computed.svg_fill, &mut computed.svg_stroke, &mut computed.svg_stop_color] {
         if slot.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("currentcolor")) {
             *slot = Some(current.clone());
         }
@@ -1771,7 +1775,7 @@ fn apply_declaration(
                 computed.isolation_isolate = k.eq_ignore_ascii_case("isolate");
             }
         }
-        "fill" | "stroke" => {
+        "fill" | "stroke" | "stop-color" => {
             let paint = match &decl.value {
                 PropertyValue::Color(c) => Some(format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a as f32 / 255.0)),
                 PropertyValue::ImageUrl(u) => Some(format!("url({u})")),
@@ -1785,10 +1789,10 @@ fn apply_declaration(
                 _ => None,
             };
             if let Some(p) = paint {
-                if decl.name == "fill" {
-                    computed.svg_fill = Some(p);
-                } else {
-                    computed.svg_stroke = Some(p);
+                match decl.name.as_str() {
+                    "fill" => computed.svg_fill = Some(p),
+                    "stroke" => computed.svg_stroke = Some(p),
+                    _ => computed.svg_stop_color = Some(p),
                 }
             }
         }
