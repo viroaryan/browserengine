@@ -45,7 +45,7 @@ impl LayoutBox {
             .unwrap_or(&default_style);
 
         // 1. Resolve width, margins, padding, borders
-        self.calculate_block_width(containing_block, style);
+        self.calculate_block_width(containing_block, style, style_tree);
         if let Some(bw) = self.forced_width {
             self.apply_forced_width(bw, containing_block.content.width(), style);
         } else if self.shrink_to_fit && !self.is_replaced() && resolve_optional_length(&style.width, containing_block.content.width()).is_none() {
@@ -107,7 +107,7 @@ impl LayoutBox {
         anon_style.text_indent = parent_style.text_indent;
         anon_style.text_overflow = parent_style.text_overflow;
         anon_style.overflow_hidden = parent_style.overflow_hidden;
-        self.calculate_block_width(containing_block, &anon_style);
+        self.calculate_block_width(containing_block, &anon_style, style_tree);
         self.calculate_block_position(containing_block);
         self.layout_block_or_inline_children(&anon_style, style_tree);
         self.calculate_block_height(&anon_style);
@@ -128,13 +128,32 @@ impl LayoutBox {
         );
     }
 
-    fn calculate_block_width(&mut self, containing_block: &Dimensions, style: &ComputedValues) {
+    fn calculate_block_width(
+        &mut self,
+        containing_block: &Dimensions,
+        style: &ComputedValues,
+        style_tree: &StyleTree,
+    ) {
         let container_width = containing_block.content.width();
         self.apply_box_edges(style, container_width);
 
         let m_top = length_to_px_or_pct(&style.margin_top, container_width);
         let m_bottom = length_to_px_or_pct(&style.margin_bottom, container_width);
-        let min_w = resolve_optional_length(&style.min_width, container_width).unwrap_or(0.0);
+        let mut min_w = resolve_optional_length(&style.min_width, container_width).unwrap_or(0.0);
+        if style.min_width_fit_content {
+            let chrome = self.dimensions.padding.left
+                + self.dimensions.padding.right
+                + self.dimensions.border.left
+                + self.dimensions.border.right;
+            let fit_border = crate::flex::estimate_flex_item_natural_width(
+                self,
+                style,
+                style_tree,
+                container_width,
+            );
+            let fit_content = (fit_border - chrome).max(0.0);
+            min_w = min_w.max(fit_content);
+        }
         let max_w =
             resolve_optional_length(&style.max_width, container_width).unwrap_or(f32::INFINITY);
         let resolved_w = resolve_optional_length(&style.width, container_width);

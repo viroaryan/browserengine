@@ -430,3 +430,33 @@ fn absolute_child_in_centered_flex_column_uses_flex_static_center() {
     assert!((center_x - 60.0).abs() < 2.0, "expected horizontal center ~60, got {center_x} (x={}, w={})", lbl.x(), lbl.width());
     assert!((lbl.bottom() - 68.0).abs() < 2.0, "expected bottom ~68 (60 - (-8)), got {}", lbl.bottom());
 }
+
+#[test]
+fn button_empty_block_before_and_inline_with_absolute_child_layout_correctly() {
+    let dom = parse_html(
+        r##"<html><body style="margin:0; width:400px;">
+            <nav style="display:grid; grid-template-columns:1fr min-content; width:400px;">
+              <div>Logo</div>
+              <button id="menu" style="padding:10px; border:0;"></button>
+            </nav>
+            <h3 style="margin:0; font-size:20px; width:400px;">
+              <a id="lnk" href="#"><span id="s1">RFC 10096:</span><span style="position:absolute; right:10px; width:14px; height:14px;"></span></a>
+              <span id="s2">Hello World</span>
+            </h3>
+        </body></html>"##,
+    );
+    let sheet = parse_css(
+        "#menu::before { content: ''; display: block; width: 24px; height: 24px; }",
+    );
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(400.0, 800.0)).unwrap();
+
+    // Button with empty display:block ::before must include the 24px icon + 20px padding = 44px
+    let menu = find_by_id(&root, &dom, "menu").unwrap().dimensions.border_box();
+    assert!(menu.width() >= 43.0, "expected menu button width >= 44px, got {}", menu.width());
+
+    // Out-of-flow absolute child inside inline <a> must NOT force following <span> onto a new line
+    let s1 = find_by_id(&root, &dom, "s1").unwrap().dimensions.border_box();
+    let s2 = find_by_id(&root, &dom, "s2").unwrap().dimensions.border_box();
+    assert!((s1.y() - s2.y()).abs() < 4.0, "expected s1 and s2 on same line, got y1={} y2={}", s1.y(), s2.y());
+}

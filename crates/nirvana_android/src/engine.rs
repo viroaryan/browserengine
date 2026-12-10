@@ -3443,7 +3443,7 @@ fn resolve_css_imports(
                 .get(7)
                 .is_some_and(|b| b.is_ascii_whitespace() || *b == b'"' || *b == b'\'' || *b == b'u')
         {
-            let Some(semi) = trimmed.find(';') else {
+            let Some(semi) = find_css_statement_semicolon(trimmed) else {
                 out.push_str(trimmed);
                 break;
             };
@@ -3496,8 +3496,8 @@ fn resolve_css_imports(
             continue;
         }
         // Only leading `@import` / `@charset` / `@layer` statements precede rule blocks.
-        if lower.starts_with("@charset") || (lower.starts_with("@layer") && trimmed.find(';').is_some_and(|s| trimmed.find('{').is_none_or(|b| s < b))) {
-            if let Some(semi) = trimmed.find(';') {
+        if lower.starts_with("@charset") || lower.starts_with("@layer") {
+            if let Some(semi) = find_css_statement_semicolon(trimmed) {
                 out.push_str(&trimmed[..=semi]);
                 rest = &trimmed[semi + 1..];
                 continue;
@@ -3507,6 +3507,46 @@ fn resolve_css_imports(
         break;
     }
     out
+}
+
+/// Finds the terminating `;` of a top-level CSS at-statement outside quotes, comments,
+/// and `(...)` (so semicolons inside Google Fonts URLs or `data:` URIs never truncate it).
+fn find_css_statement_semicolon(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    let mut paren_depth = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            if let Some(end) = s[i + 2..].find("*/") {
+                i += 2 + end + 2;
+                continue;
+            }
+            return None;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b';' if paren_depth == 0 => return Some(i),
+            b'{' if paren_depth == 0 => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 fn parse_css_import_stmt(stmt: &str) -> Option<(String, &str)> {
@@ -4328,47 +4368,72 @@ pub fn fetch_navigation_offline_safe(
                         let Some(job) = jobs.get(i) else { break };
                         match job {
                             SubJob::Css(order_idx, css_url) => {
-                                if let Ok(r) = loader_ref.fetch_fast_with_headers(css_url, &headers) {
-                                    let landed = final_hop(&r).unwrap_or_else(|| css_url.clone());
-                                    // Redirect origin/scheme re-check after the fetch.
-                                    if gate_ref
-                                        .check_redirect(RequestKind::Stylesheet, css_url, &landed)
-                                        .is_err()
-                                    {
-                                        continue;
+                                let t_css = std::time::Instant::now();
+                                match loader_ref.fetch_fast_with_headers(css_url, &headers) {
+                                    Ok(r) => {
+                                        let landed = final_hop(&r).unwrap_or_else(|| css_url.clone());
+                                        // Redirect origin/scheme re-check after the fetch.
+                                        if gate_ref
+                                            .check_redirect(RequestKind::Stylesheet, css_url, &landed)
+                                            .is_err()
+                                        {
+                                            if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                                                eprintln!("PROFILE css redirect blocked: {} -> {}", css_url.as_str(), landed.as_str());
+                                            }
+                                            continue;
+                                        }
+                                        if r.status >= 200
+                                            && r.status < 300
+                                            && r.body.len() <= limits.max_stylesheet_bytes
+                                        {
+                                            let mut seen_imp = HashSet::new();
+                                            seen_imp.insert(landed.as_str().to_string());
+                                            let raw_css = resolve_css_imports(
+                                                &r.decoded_text(),
+                                                &landed,
+                                                loader_ref,
+                                                Some(gate_ref),
+                                                &local_adblock,
+                                                Some(&doc_url_str),
+                                                &headers,
+                                                limits.max_stylesheet_bytes,
+                                                &mut seen_imp,
+                                                0,
+                                            );
+                                            let mut sheet = parse_css_for_viewport(
+                                                &raw_css,
+                                                snap.viewport_w,
+                                                snap.viewport_h,
+                                            );
+                                            rebase_sheet_urls(&mut sheet, &landed.as_str());
+                                            if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                                                eprintln!(
+                                                    "PROFILE css ok: {} ({} bytes, {} rules, {} ms)",
+                                                    css_url.as_str(),
+                                                    raw_css.len(),
+                                                    sheet.rules.len(),
+                                                    t_css.elapsed().as_millis()
+                                                );
+                                            }
+                                            css_results
+                                                .lock()
+                                                .unwrap()
+                                                .push((*order_idx, landed, raw_css, sheet));
+                                        } else if r.status >= 200 && r.status < 300 {
+                                            if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                                                eprintln!("PROFILE css too big: {} ({} > {})", css_url.as_str(), r.body.len(), limits.max_stylesheet_bytes);
+                                            }
+                                            let mut t = worker_truncations.lock().unwrap();
+                                            if !t.contains(&"stylesheet_bytes") {
+                                                t.push("stylesheet_bytes");
+                                            }
+                                        } else if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                                            eprintln!("PROFILE css status {}: {} ({} ms)", r.status, css_url.as_str(), t_css.elapsed().as_millis());
+                                        }
                                     }
-                                    if r.status >= 200
-                                        && r.status < 300
-                                        && r.body.len() <= limits.max_stylesheet_bytes
-                                    {
-                                        let mut seen_imp = HashSet::new();
-                                        seen_imp.insert(landed.as_str().to_string());
-                                        let raw_css = resolve_css_imports(
-                                            &r.decoded_text(),
-                                            &landed,
-                                            loader_ref,
-                                            Some(gate_ref),
-                                            &local_adblock,
-                                            Some(&doc_url_str),
-                                            &headers,
-                                            limits.max_stylesheet_bytes,
-                                            &mut seen_imp,
-                                            0,
-                                        );
-                                        let mut sheet = parse_css_for_viewport(
-                                            &raw_css,
-                                            snap.viewport_w,
-                                            snap.viewport_h,
-                                        );
-                                        rebase_sheet_urls(&mut sheet, &landed.as_str());
-                                        css_results
-                                            .lock()
-                                            .unwrap()
-                                            .push((*order_idx, landed, raw_css, sheet));
-                                    } else if r.status >= 200 && r.status < 300 {
-                                        let mut t = worker_truncations.lock().unwrap();
-                                        if !t.contains(&"stylesheet_bytes") {
-                                            t.push("stylesheet_bytes");
+                                    Err(e) => {
+                                        if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                                            eprintln!("PROFILE css fetch err ({}): {} ({} ms)", e, css_url.as_str(), t_css.elapsed().as_millis());
                                         }
                                     }
                                 }

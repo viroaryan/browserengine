@@ -86,6 +86,7 @@
       this.redirected = !!init.redirected;
       this.type = init.type || 'basic';
       this.bodyUsed = false;
+      this._streamDisturbed = false;
       this._hasBody = body != null || init._bin != null;
       this._bodyStream = null;
       this._bin = null;
@@ -100,15 +101,17 @@
       return this._text;
     }
     _consume() {
-      if (this.bodyUsed || (this._bodyStream && this._bodyStream.locked)) return Promise.reject(new TypeError('Body has already been consumed.'));
+      if (this.bodyUsed || this._streamDisturbed || (this._bodyStream && this._bodyStream.locked)) return Promise.reject(new TypeError('Body has already been consumed.'));
       this.bodyUsed = true;
+      this._streamDisturbed = true;
       return Promise.resolve(this._textValue);
     }
     text() { return this._consume(); }
     json() { return this._consume().then(function (t) { return JSON.parse(t); }); }
     _bytes() {
-      if (this.bodyUsed || (this._bodyStream && this._bodyStream.locked)) return Promise.reject(new TypeError('Body has already been consumed.'));
+      if (this.bodyUsed || this._streamDisturbed || (this._bodyStream && this._bodyStream.locked)) return Promise.reject(new TypeError('Body has already been consumed.'));
       this.bodyUsed = true;
+      this._streamDisturbed = true;
       if (this._bin) return Promise.resolve(this._bin.slice(0));
       return Promise.resolve(new TextEncoder().encode(this._text || '').buffer);
     }
@@ -120,7 +123,7 @@
     }
     formData() { return Promise.reject(new TypeError('formData() is not supported')); }
     clone() {
-      if (this.bodyUsed || (this._bodyStream && this._bodyStream.locked)) throw new TypeError('Response body is already used');
+      if (this.bodyUsed || this._streamDisturbed || (this._bodyStream && this._bodyStream.locked)) throw new TypeError('Response body is already used');
       return new Response(this._hasBody ? (this._bin ? this._bin.slice(0) : this._text) : null, { status: this.status, statusText: this.statusText, headers: new Headers(this.headers), url: this.url });
     }
     get body() {
@@ -128,15 +131,24 @@
       if (!this._bodyStream) {
         var self = this;
         this._bodyStream = new g.ReadableStream({
-          start: function (controller) {
+          pull: function (controller) {
+            if (self._streamDisturbed) {
+              try { controller.close(); } catch (_e) {}
+              return;
+            }
+            self._streamDisturbed = true;
             self.bodyUsed = true;
             var chunk = self._bin
               ? new Uint8Array(self._bin.slice(0))
               : new TextEncoder().encode(self._text || '');
             if (chunk.byteLength > 0) controller.enqueue(chunk);
             controller.close();
+          },
+          cancel: function () {
+            self._streamDisturbed = true;
+            self.bodyUsed = true;
           }
-        });
+        }, { highWaterMark: 0 });
       }
       return this._bodyStream;
     }

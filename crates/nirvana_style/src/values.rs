@@ -500,6 +500,10 @@ pub struct ComputedValues {
     pub background_image: Option<Gradient>,
     /// Unresolved background image URL, if any.
     pub background_image_url: Option<String>,
+    /// `-webkit-text-fill-color` override when set (`None` uses `color`).
+    pub text_fill_color: Option<Rgba>,
+    /// `background-clip: text` / `-webkit-background-clip: text`: paints text without a box background fill.
+    pub background_clip_text: bool,
     /// Unresolved CSS `mask-image` / `-webkit-mask-image` URL, if any.
     pub mask_image_url: Option<String>,
     /// `mask-size` / `-webkit-mask-size` mode.
@@ -641,7 +645,14 @@ impl ComputedValues {
 
     /// Text colour with element opacity applied.
     pub fn painted_color(&self) -> Rgba {
-        self.fade(self.color)
+        if self.background_clip_text
+            && (self.text_fill_color.is_some_and(|c| c.a == 0) || self.color.a == 0)
+            && let Some(ref g) = self.background_image
+            && let Some(first) = g.stops.first()
+        {
+            return self.fade(first.color);
+        }
+        self.fade(self.text_fill_color.unwrap_or(self.color))
     }
 
     /// True when this element establishes a CSS Stacking Context (CSS 2.1 Appendix E / Positioned 3).
@@ -727,6 +738,8 @@ impl Default for ComputedValues {
             background_repeat: BackgroundRepeat::Repeat,
             background_image: None,
             background_image_url: None,
+            text_fill_color: None,
+            background_clip_text: false,
             mask_image_url: None,
             mask_size: BackgroundSize::Auto,
             mask_position: BackgroundPosition::default(),

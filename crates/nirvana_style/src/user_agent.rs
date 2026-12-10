@@ -159,6 +159,15 @@ center {
     text-align: center;
 }
 
+center > table {
+    margin-left: auto;
+    margin-right: auto;
+}
+
+center table {
+    text-align: left;
+}
+
 hr {
     height: 0;
     margin-top: 0.5em;

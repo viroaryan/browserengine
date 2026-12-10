@@ -817,7 +817,15 @@ pub(crate) fn estimate_flex_item_natural_width(
             if c.is_out_of_flow() {
                 continue;
             }
-            if c.children.is_empty()
+            let c_has_size = c.pseudo_style().or_else(|| c.node_id().and_then(|id| style_tree.get_style(id))).is_some_and(|cs| {
+                !matches!(cs.width, Length::Auto)
+                    || cs.padding_left != Length::Px(0.0)
+                    || cs.padding_right != Length::Px(0.0)
+                    || cs.border_left_width > 0.0
+                    || cs.border_right_width > 0.0
+            });
+            if !c_has_size
+                && c.children.is_empty()
                 && !c.is_replaced()
                 && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty())
             {
@@ -889,7 +897,15 @@ pub(crate) fn estimate_min_word_width(
     parent_style: &ComputedValues,
     style_tree: &StyleTree,
 ) -> f32 {
-    estimate_min_word_width_inner(lbox, parent_style, style_tree, false)
+    estimate_min_word_width_inner(lbox, parent_style, style_tree, false, false)
+}
+
+pub(crate) fn estimate_grid_min_content_width(
+    lbox: &LayoutBox,
+    parent_style: &ComputedValues,
+    style_tree: &StyleTree,
+) -> f32 {
+    estimate_min_word_width_inner(lbox, parent_style, style_tree, false, true)
 }
 
 fn estimate_min_word_width_inner(
@@ -897,15 +913,28 @@ fn estimate_min_word_width_inner(
     parent_style: &ComputedValues,
     style_tree: &StyleTree,
     in_nowrap: bool,
+    honor_px_width: bool,
 ) -> f32 {
     let style = lbox
         .pseudo_style()
         .or_else(|| lbox.node_id().and_then(|id| style_tree.get_style(id)))
         .unwrap_or(parent_style);
     let nowrap = in_nowrap || style.white_space == nirvana_style::values::WhiteSpace::Nowrap;
+    // CSS Sizing: a definite pixel width on a non-replaced box establishes at least that
+    // intrinsic width unless clipped by `overflow: hidden`.
+    let specified = match style.width {
+        Length::Px(w) if w >= 0.0 => Some(w),
+        _ => None,
+    };
     if let Some(ref txt) = lbox.text_content
         && lbox.children.is_empty()
     {
+        if txt.trim().is_empty() {
+            if honor_px_width || lbox.pseudo_style().is_some() {
+                return specified.unwrap_or(0.0);
+            }
+            return 0.0;
+        }
         if nowrap {
             let norm: String = txt.split_whitespace().collect::<Vec<_>>().join(" ");
             let w = nirvana_font::measure_run(
@@ -930,12 +959,9 @@ fn estimate_min_word_width_inner(
         }
         return widest.min(220.0);
     }
-    // CSS Flexbox §4.5: a definite pixel width caps the content-size suggestion;
-    // percentages do not establish a min-content floor for inner boxes.
-    let specified = match style.width {
-        Length::Px(w) if w >= 0.0 => Some(w),
-        _ => None,
-    };
+    if style.overflow_hidden && let Some(w) = specified {
+        return w;
+    }
     if let Some(intr) = lbox.intrinsic_size {
         // A replaced element's min-content width is its used width, not its natural size:
         // a 256px icon styled `width: 18px` contributes 18px.
@@ -970,14 +996,18 @@ fn estimate_min_word_width_inner(
                 0.0
             }
         } else {
-            let inner = estimate_min_word_width_inner(child, style, style_tree, nowrap);
+            let inner = estimate_min_word_width_inner(child, style, style_tree, nowrap, honor_px_width);
             let box_w = if let Length::Px(w) = cstyle.width {
                 let border_w = if cstyle.box_sizing_border_box {
                     w.max(c_chrome)
                 } else {
                     w.max(0.0) + c_chrome
                 };
-                (inner + c_chrome).min(border_w)
+                if honor_px_width || child.pseudo_style().is_some() {
+                    if cstyle.overflow_hidden { border_w } else { (inner + c_chrome).max(border_w) }
+                } else {
+                    (inner + c_chrome).min(border_w)
+                }
             } else {
                 inner + c_chrome
             };
@@ -1001,7 +1031,13 @@ fn estimate_min_word_width_inner(
         }
     }
     match specified {
-        Some(w) => best.min(w),
+        Some(w) => {
+            if honor_px_width || lbox.pseudo_style().is_some() {
+                if style.overflow_hidden { w } else { best.max(w) }
+            } else {
+                best.min(w)
+            }
+        }
         None => best,
     }
 }

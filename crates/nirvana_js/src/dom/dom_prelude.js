@@ -980,12 +980,14 @@
     var p = slot.parentNode;
     while (p) {
       if (p.nodeType === 11 && p.host) return p.host;
-      if (p.__shadowRootObj) return p;
       p = p.parentNode;
     }
     return null;
   }
-  function slotAssignedNodes(slot, flatten) {
+  function slotAssignedNodes(slot, flatten, seen) {
+    seen = seen || [];
+    if (seen.indexOf(slot) >= 0) return [];
+    seen.push(slot);
     var host = slotOwnerHost(slot);
     if (!host) return [];
     ensureDeclarativeShadowRoot(host);
@@ -994,10 +996,11 @@
     var out = [];
     for (var i = 0; i < kids.length; i++) {
       var c = kids[i];
+      if (c === slot) continue;
       var matched = c.nodeType === 1 ? ((c.getAttribute('slot') || '') === name) : (c.nodeType === 3 && name === '');
       if (matched) {
         if (flatten && c.tagName === 'SLOT' && typeof c.assignedNodes === 'function') {
-          var sub = c.assignedNodes({ flatten: true });
+          var sub = slotAssignedNodes(c, true, seen);
           for (var j = 0; j < sub.length; j++) out.push(sub[j]);
         } else {
           out.push(c);
@@ -1008,8 +1011,9 @@
       var fb = slot.childNodes || [];
       for (var k = 0; k < fb.length; k++) {
         var f = fb[k];
+        if (f === slot) continue;
         if (f.tagName === 'SLOT' && typeof f.assignedNodes === 'function') {
-          var fsub = f.assignedNodes({ flatten: true });
+          var fsub = slotAssignedNodes(f, true, seen);
           for (var m = 0; m < fsub.length; m++) out.push(fsub[m]);
         } else {
           out.push(f);

@@ -5,9 +5,9 @@
 <br/>
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024_edition-b7410e?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
-[![Tests](https://img.shields.io/badge/tests-708_passing-2f855a?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-711_passing-2f855a?style=flat-square)](#testing)
 [![html5lib](https://img.shields.io/badge/html5lib-8%2C701%2F8%2C701-2f855a?style=flat-square)](#what-is-actually-ours)
-[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-50.0%2F100_(28_sites)-2f855a?style=flat-square)](#how-close-is-it-to-chrome)
+[![Chrome match](https://img.shields.io/badge/visual_match_vs_Chrome-51.4%2F100_(27_sites)-2f855a?style=flat-square)](#how-close-is-it-to-chrome)
 [![Download APK](https://img.shields.io/badge/Android_APK-arm64--v8a-3b5bdb?style=flat-square&logo=android&logoColor=white)](https://github.com/viroaryan/browserengine/releases/latest)
 [![JS engine](https://img.shields.io/badge/JS_engine-priti12_(own)-7c3aed?style=flat-square)](#priti12-the-engines-own-javascript-engine)
 [![test262](https://img.shields.io/badge/test262-language_91.9%25_·_built--ins_59.8%25-7c3aed?style=flat-square)](#testing)
@@ -31,10 +31,10 @@ images and **WOFF / WOFF2** fonts with its own decoders, paints on CPU or its ow
 renderer, supports **Media Source Extensions (`MediaSource`/`SourceBuffer`)**, and executes scripts on **[`priti12`](#priti12-the-engines-own-javascript-engine)**, its own
 JavaScript engine — shipped inside an Android browser app. It is **not** a wrapper around Android WebView,
 Chromium, WebKit or Gecko, and it does not link Boa, `ureq`, `taffy`, `brotli`, `wuff` or `image` in release builds.
-It is also **not** ready to replace your browser: measured against fresh Chrome references on **28 scored live sites**, pages
-currently match **50.0 out of 100** overall (**`71.1%` blocks**, **`88.9%` pixels**, **0 failures**; up from **27.1** with the old parser and **46.5** earlier; note `amazon.in` returned HTTP 200 at `4.9` today instead of WAF-blocking, adding a 28th scored site relative to the earlier 27-site `52.1` average). Well-structured pages
-(example.com `99.6`, lite.cnn.com `84.0`, YouTube `82.7`, go.dev `76.6`, The Rust Book `74.9`, Python.org `68.1`, Kubernetes `60.6`, GNU `60.0`, Archive.org `57.7`, Rust `56.2`, SQLite `54.6`, Hindi Wikipedia `54.6`, HN `53.5`, info.cern.ch `52.0`, Wikipedia `50.2`) look
-close to Chrome; dynamic client-hydrated SPAs and third-party consent overlays (`github.com` `19.4` after completing React+GSAP hero reveal, `old.reddit.com` `22.2` Lit loader, `theguardian.com` `9.2` cookie CMP, `amazon.in` `4.9`) remain the main fidelity gaps.
+It is also **not** ready to replace your browser: measured against fresh Chrome references on **27 scored live sites**, pages
+currently match **51.4 out of 100** overall (**`72.4%` blocks**, **`89.8%` pixels**, **0 failures**, **3 WAF-blocked**; up from **27.1** with the old parser and **46.5** earlier). Well-structured pages
+(example.com `99.6`, YouTube `82.7`, lite.cnn.com `81.7`, The Rust Book `74.9`, go.dev `70.5`, SQLite `66.6`, Kubernetes `60.6`, GNU `60.0`, HN `58.2`, Archive.org `57.7`, Rust `56.2`, Hindi Wikipedia `54.8`, info.cern.ch `52.0`, Flipkart `51.7`, Wikipedia `50.4`) look
+close to Chrome; dynamic client-hydrated SPAs and third-party consent overlays (`github.com` `16.2`, `bbc.com/news` `18.8`, `old.reddit.com` `22.2` Lit loader, `theguardian.com` `9.0` cookie CMP) remain the main fidelity gaps.
 Everything below is measured in this repository, and the numbers are what they are.
 
 ## What is actually ours
@@ -56,7 +56,7 @@ This table is the honest split.
 | Rasterizing (anti-aliased fills, gradients) | | [`tiny-skia`](https://github.com/RazrFalcon/tiny-skia) | Pure-Rust port of a Skia subset; also draws `<canvas>` 2D bitmaps |
 | SVG | ✅ | `tiny-skia` for drawing | Own parser and renderer: styles, gradients, clip paths, `<use>`, inline `display: inline`, percentage height `viewBox` scaling |
 | Fonts | ✅ matching, own WOFF/WOFF2 | [`fontdue`](https://github.com/mooman219/fontdue), [`rustybuzz`](https://github.com/RazrFalcon/rustybuzz) | On-demand CJK/Arabic/Hebrew/Indic/Thai fallbacks, RTL BiDi shaping, `unicode-range` subset filtering, icon fonts prioritized |
-| Images & Media | ✅ | — | Own decoders in [`codec`](crates/nirvana_gfx/src/codec): PNG (own DEFLATE), animated GIF/APNG/WebP, HDR AVIF, JPEG (progressive, CMYK), BMP, ICO + Media Source Extensions (`MediaSource`/`SourceBuffer`) wired to Android Media3. Lazy-image hydration, 2048px decode cap |
+| Images & Media | ✅ | — | Own decoders in [`codec`](crates/nirvana_gfx/src/codec): PNG (own DEFLATE), animated GIF/APNG/WebP, HDR AVIF, JPEG (progressive, CMYK), BMP, ICO + full Android Media3 player (`MP4`/`WebM`/`MKV`/`HLS`/`.m3u8`/`DASH`/`.mpd`/SmoothStreaming/`MSE`/`blob:`/`<audio>`, multi-`<source>` fallback, `Origin`/`Referer` retry, subtitles, speed/aspect/HD track picker) + `navigator.mediaCapabilities`. Lazy-image hydration, 2048px decode cap |
 | GPU painting (opt-in) | ✅ | Vulkan driver | Own Vulkan bindings ([`nirvana_gpu`](crates/nirvana_gpu)) and own GLSL→SPIR-V compiler ([`nirvana_shader`](crates/nirvana_shader)); draws flat SDF display lists, backdrop blur, and offscreen compositing layers (nested group `opacity`, color-matrix filters, 3×3 transforms) within ±1–4 per channel (blur/drop-shadow filter, `clip-path`, and non-normal blend fallback to CPU). `NIRVANA_GPU=1` |
 | JavaScript engine + DOM bindings | ✅ | — | Own pure-Rust engine [`priti12`](crates/priti12): ES2025 parser (incl. `Promise.try`, `Error.isError`, `RegExp.escape`), bytecode VM, Shapes + inline caches, mark-sweep GC, ASCII-bitmask RegExp (4.4× speedup on `09_regex`), WHATWG Streams (`ReadableStream`/`WritableStream`/`TransformStream` + `Response.body`), OS CSPRNG `crypto.getRandomValues` + `randomUUID()`, `blob:` URL resolution, `BigInt`, `TypedArray`, `Proxy`/Reflect (incl. `for..in` traps), ES modules, `Intl`, `error.stack`. Boa is no longer linked into the browser |
 | Networking + TLS | HTTP/1.1, HTTP/2, WebSocket, Brotli ✅ | `rustls` (Android), OS TLS (Windows) | Own client, RFC 8305 Happy Eyeballs (IPv6/IPv4 race), RFC 6455 WebSocket, HPACK, inflate & Brotli; all HTTP methods, same-origin cookies, CSP & ad-block gating |
@@ -141,17 +141,17 @@ Nirvana and with headless Chrome (same 412×915 mobile viewport, same user agent
 the two images in 8×8-pixel blocks. 100 means the screenshots are identical. Chrome is only the
 yardstick; no Chrome code is used by the engine.
 
-<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart of per-site visual match with Chrome across 28 scored sites. Overall 50.0 (blocks 71.1%, pixels 88.9%)." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart of per-site visual match with Chrome across 27 scored sites. Overall 51.4 (blocks 72.4%, pixels 89.8%)." width="100%"/></p>
 
 How to read this: a score in the 50s to 80s means the page structure, text and colours
 largely line up. Scores under 25 mean a page that looks clearly different: wrong layout,
-missing images, or content in the wrong place. Two sites (Ars Technica HTTP 405 and
+missing images, or content in the wrong place. Three sites (Ars Technica HTTP 405, Amazon.in HTTP 202, and
 Stack Overflow HTTP 403) block non-browser HTTP requests outright and are not scored (the engine does not bypass WAFs or spoof Chrome).
 
-<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart of overall visual match per harness run, rising from 27.1 with the old parser across 21 milestones to 50.0 across 28 scored sites." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart of overall visual match per harness run, rising from 27.1 with the old parser across 22 milestones to 51.4 across 27 scored sites." width="100%"/></p>
 
-Each fix is checked against fresh headless Chrome renders across **28 scored sites**
-(overall **`50.0`**, **`71.1%` block parity**, **`88.9%` pixel parity**, **0 failed sites**):
+Each fix is checked against fresh headless Chrome renders across **27 scored sites**
+(overall **`51.4`**, **`72.4%` block parity**, **`89.8%` pixel parity**, **0 failed sites**, **3 WAF-blocked**):
 
 - **RFC 8305 Happy Eyeballs & RFC 6455 WebSocket.** Concurrent IPv6/IPv4 racing in
   [`client.rs`](crates/nirvana_net/src/client.rs) (200 ms stagger) + TLS retry eliminated IPv4 CDN
@@ -175,8 +175,8 @@ Each fix is checked against fresh headless Chrome renders across **28 scored sit
   shared public `ResourceCache` on same-origin `fetch`/XHR GETs, `appearance: none` `<select>` UA arrow
   omission (`duckduckgo.com` `32.9 → 51.6`), flex-column `position: absolute` static center (`flipkart.com`),
   and CSS Flexbox §4.5 intrinsic `min-width: auto` calculation (`en.m.wikipedia.org` search + user icons).
-- **Vulkan GPU Offscreen Compositing Layers, Template Shapes & Virtual `rAF`/Perf Clock.** Implemented Vulkan offscreen `LayerTarget` passes (`PushLayer`/`PopLayer`) in [`nirvana_gpu`](crates/nirvana_gpu) and `paint.frag` for nested group `opacity`, CSS color-matrix filters (`brightness`/`contrast`/`invert`/`grayscale`/`sepia`/`saturate`/`hue-rotate`), and 3×3 projective `layer.matrix` transforms (`8/8` `gpu_vs_cpu` parity tests, max diff `1–2`), enabling `https://go.dev` (`76.6`) to render directly on Vulkan GPU (`1.77 ms` frame vs `3.19 ms` CPU, `724` instances, `16` draws, max diff `2/255`). Added `priti12` `Op::NewObjectShape` template object literals + `Op::SetPropPop` + `Realm::closure_shape` (`03_object_alloc` `160.6 → 132.7 ms`, `07_closures` `196.5 → 164.0 ms`), same-origin `iframe.contentDocument`/`srcdoc` + `PerformanceMark`/`PerformanceMeasure`, and a virtual `performance.now()`/`rAF` clock (`github.com` GSAP hero `h1 .word` reveal completes to `opacity: 1`, `old.reddit.com` `0 JS errors`).
-- **Honest caveats:** `theguardian.com` (`9.2`) and `amazon.in` (`4.9`) returned HTTP 200 today with partial hydration/bot-shield shells (`amazon.in` shifted into the 28-site denominator vs yesterday's 27 sites); `github.com` (`19.4`) completes its GSAP hero reveal with zero JS errors (`blocks 66.1%`) but still trails full React island styling; and `old.reddit.com` (`22.2`, `blocks 83.4%`) now throws zero JS errors while awaiting Reddit's async Lit custom-element hydration.
+- **Vulkan GPU Offscreen Compositing Layers, Video/Media Upgrade & CSS/Layout Parity.** Implemented Vulkan offscreen `LayerTarget` passes (`PushLayer`/`PopLayer`) in [`nirvana_gpu`](crates/nirvana_gpu) and `paint.frag` (`8/8` `gpu_vs_cpu` parity tests, `https://go.dev` renders on Intel Iris Xe Vulkan GPU in **`1.38 ms`** vs `3.37 ms` CPU, `716` instances, `16` draws, `diff max=2, >8:0`). Upgraded the Android Media3 player & `media_prelude.js` for universal video playback (H.264/HEVC/VP9/AV1/Opus/HLS/DASH/SmoothStreaming/MKV/MSE/`blob:`/`<audio>`, custom overlay tap detection, multi-`<source>` & no-referer 403 fallback, MSE seek sync, speed/aspect/HD track picker, immersive fullscreen, `navigator.mediaCapabilities`). Fixed CSS `@import` semicolons inside quoted URLs (`vuejs.org`), `background-clip: text` + `-webkit-text-fill-color`, CSS 2.1 §9.7 `position: absolute`/`float` blockification (`git-scm.com`), `<button>` empty block `::before` sizing (MDN `≡`), out-of-flow inline children (`rfc-editor.org` `46.1`, `blocks 70.2%`), `min-width: fit-content`, `<center> table` alignment (`news.ycombinator.com` `58.2`), and `Response.body` lazy `pull()`.
+- **Honest caveats:** `theguardian.com` (`9.0`) serves a third-party cookie CMP overlay; `github.com` (`16.2`, `blocks 56.0%`) completes its GSAP hero reveal with zero JS errors but still trails full React island styling; `old.reddit.com` (`22.2`, `blocks 83.4%`) awaits Reddit's async Lit custom-element hydration; and `bbc.com/news` (`18.8`, `blocks 54.7%`) renders the hero and cards cleanly while differing on dynamic live headlines.
 
 ## priti12: the engine's own JavaScript engine
 
@@ -188,28 +188,30 @@ runs on it; [Boa](https://github.com/boa-dev/boa), which the engine started on, 
 linked into the browser (`cargo tree -e normal` has no `boa_*` crate). Boa stays only as a
 dev-dependency so the benchmarks below can keep measuring against it.
 
-<p align="center"><img src="docs/assets/chart-js-engine.svg" alt="Bar chart: priti12 speed compared with Boa on 21 workloads, geometric mean 3.36x. Fastest: string build 34.61x, regex 10.08x, JSON 8.96x, string ops 8.31x, destructuring 5.49x, typed array 5.11x, object alloc 4.50x. Slower than Boa only on bigint (0.26x, a 3.6 ms workload)." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-js-engine.svg" alt="Bar chart: priti12 speed compared with Boa on 21 workloads, geometric mean 4.11x. Fastest: string build 42.56x, sort 14.29x, JSON 10.52x, string ops 10.33x, regex 10.24x, sieve 6.06x, typed array 5.97x." width="100%"/></p>
 
 The same 22 workloads also run on V8 (Node 26), with and without its JIT. This is the
-honest picture: `priti12` is **3.36× faster than Boa** (geometric mean over 21 workloads),
-while V8's interpreter alone (`--jitless`) is **3.4× faster** (`0.29×` V8 jitless, up from `0.10×`),
-and full V8 with its JIT is **10.5× faster** (`0.095×` full V8 on 21 workloads; `9.5×` across all 22). `priti12`
-matches or beats V8 `--jitless` on exception handling (`71.5 ms` vs `68.9 ms`) and approaches
-it on `05_string_build` (`32.8 ms` vs `29.8 ms`) and `13_typed_array` (`46.6 ms` vs `35.7 ms`).
+honest picture: `priti12` is **4.11× faster than Boa** (geometric mean over 21 workloads),
+while V8's interpreter alone (`--jitless`) is **2.84× faster** (`0.35×` V8 jitless, up from `0.10×`),
+and full V8 with its JIT is **8.58× faster** (`0.12×` full V8 on 21 workloads; `7.76×` across all 22). `priti12`
+**beats full V8 (with JIT)** on `10_sort` (`73.8 ms` vs `80.1 ms` V8 JIT / `122.2 ms` V8 `--jitless` / `1,054.6 ms` Boa)
+and `16_try_catch` (`60.5 ms` vs `63.3 ms` V8 JIT / `68.9 ms` V8 `--jitless`), and **beats V8 `--jitless`** on
+`05_string_build` (`26.7 ms` vs `29.8 ms`) while approaching it on `13_typed_array` (`39.9 ms` vs `35.7 ms`).
 Every workload returns the exact same answer (`22/22`) on `priti12` and V8; Boa fails `16_try_catch`
 (stack limit) and gets `17_destructuring` wrong. Full table:
 [`bench/RESULTS.md`](bench/RESULTS.md) (`cargo run --release -p nirvana_js --example bench_engines`).
 
 | | Boa | **priti12** | V8 `--jitless` | V8 (JIT) |
 | :--- | ---: | ---: | ---: | ---: |
-| Speed vs priti12 (geometric mean, 21 workloads) | 0.30× | **1×** (`3.36×` Boa) | 3.4× | 10.5× |
-| `05_string_build` (200k `s +=`) | 1,136.4 ms | **32.8 ms** | 29.8 ms | 22.7 ms |
-| `08_json` (`JSON.parse` / `stringify`) | 707.9 ms | **79.0 ms** | 13.8 ms | 12.6 ms |
-| `15_string_ops` | 542.4 ms | **65.2 ms** | 11.7 ms | 12.1 ms |
-| `16_try_catch` (200k try/finally, 20k throws) | fails | **71.5 ms** | 68.9 ms | 63.3 ms |
-| `03_object_alloc` (500k nested objects) | 596.6 ms | **132.7 ms** | 33.2 ms | 3.5 ms |
-| `07_closures` | 400.9 ms | **164.0 ms** | 31.4 ms | 4.2 ms |
-| `09_regex` | 395.2 ms | **39.2 ms** | 8.6 ms | 3.5 ms |
+| Speed vs priti12 (geometric mean, 21 workloads) | 0.24× | **1×** (`4.11×` Boa) | 2.84× | 8.58× |
+| `05_string_build` (200k `s +=`) | 1,136.4 ms | **26.7 ms** | 29.8 ms | 22.7 ms |
+| `10_sort` (numeric comparator) | 1,054.6 ms | **73.8 ms** | 122.2 ms | 80.1 ms |
+| `08_json` (`JSON.parse` / `stringify`) | 707.9 ms | **67.3 ms** | 13.8 ms | 12.6 ms |
+| `15_string_ops` | 542.4 ms | **52.5 ms** | 11.7 ms | 12.1 ms |
+| `16_try_catch` (200k try/finally, 20k throws) | fails | **60.5 ms** | 68.9 ms | 63.3 ms |
+| `09_regex` | 395.2 ms | **38.6 ms** | 8.6 ms | 3.5 ms |
+| `20_sieve` (prime sieve) | 1,045.7 ms | **172.5 ms** | 115.5 ms | 11.1 ms |
+| `22_bigint` | 0.9 ms | **1.1 ms** | 0.3 ms | 0.4 ms |
 
 <p align="center"><img src="docs/assets/chart-js-dom.svg" alt="Bar chart: DOM scripts through the same nirvana_js bindings, priti12 build versus Boa build. priti12 is faster on all 7: realm startup 2.0x, create/append 2.9x, querySelectorAll 3.4x, events 2.7x." width="100%"/></p>
 
@@ -221,7 +223,7 @@ the whole DOM API starts in 23 ms instead of 46 ms.
 
 What was recently upgraded in `priti12` and `nirvana_js`:
 
-- **Bottom-Tested Loop Inversion, Shape Template Literals, Pure-Leaf Eval & Open-Addressed Maps.** Inverted `for`/`while` loops with fused `StorePopLocal`/`AddConst`/`AddLocal`/`GetElemLocal`/`SetElemPop`/`JumpIfLocalLt*` superinstructions, `Op::NewObjectShape` template object literals + `Op::SetPropPop` + `Realm::closure_shape` (`03_object_alloc` `132.7 ms` / `4.50×` Boa, `07_closures` `164.0 ms` / `2.44×` Boa, `17_destructuring` `365.7 ms` / `5.49×` Boa), zero-frame `eval_pure_leaf` callback evaluator in array HOFs & merge sort (`RUN=16`), dependency-free `FxHashMap` + SplitMix64 inline open-addressed `OrderedMap`/`OrderedSet`, ES2023 `Array.prototype.{toReversed,toSorted,toSpliced,with}`, plus ES2025 `Promise.try`/`Error.isError`/`RegExp.escape`, reaching **`3.36×` Boa** (**`0.29×` V8 `--jitless`**, `22/22` V8 agree).
+- **Bottom-Tested Loop Inversion, Superinstructions, Shape Templates & Numeric Sort Fast-Path.** Inverted `for`/`while` loops with fused `StorePopLocal`/`AddConst`/`AddLocal`/`GetElemLocal`/`SetElemLocalConst`/`SetElemLocalLocal`/`BitAndConst`/`JumpIfLocalLt*` superinstructions (`20_sieve` `237.9 → 172.5 ms`), dense numeric comparator fast-path in `Array.prototype.sort` (`10_sort` `542.4 → 73.8 ms`, **7.35× faster**, beating V8 JIT `80.1 ms`), `Op::NewObjectShape` template object literals + `Op::SetPropPop` + `Realm::closure_shape`, zero-frame `eval_pure_leaf` callback evaluator, dependency-free `FxHashMap` + SplitMix64 inline open-addressed `OrderedMap`/`OrderedSet`, ES2023 `Array.prototype.{toReversed,toSorted,toSpliced,with}`, plus ES2025 `Promise.try`/`Error.isError`/`RegExp.escape`, reaching **`4.11×` Boa** (**`0.35×` V8 `--jitless`**, `22/22` V8 agree).
 - **Browser Web APIs (`nirvana_js` + `nirvana_net`).** WHATWG Streams (`ReadableStream`, `WritableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream`, `ReadableStream.from`, `Response.body`), same-origin `iframe.contentDocument`/`contentWindow`/`srcdoc`, `PerformanceEntry`/`PerformanceMark`/`PerformanceMeasure` + virtual `performance.now()`/`rAF` monotonic clock, OS-seeded CSPRNG `crypto.getRandomValues` + RFC 4122 `randomUUID()`, in-memory `blob:` URL resolution (`fetch`, ES `import()`, `<script>`, `<link>`), RFC 6455 WebSocket, `MediaSource`/`SourceBuffer` MSE playback, and `window.onload`/`document.onreadystatechange` property dispatch.
 - **ECMAScript semantics & baseline harness.** Block-scope & top-level declaration early errors (`block-scope` 100%), direct `eval` & `EvalDeclarationInstantiation`, `async function*` & `yield*` delegation, Resizable `ArrayBuffer`, `Intl` (en-US), `Object.groupBy`, `Set` & iterator helpers, `WeakRef`, and CSSOM `<style>` support.
 
@@ -233,9 +235,9 @@ with **0 panics/crashes** across **47,729** tests. Known gaps: `$262.createRealm
 
 Real screenshots captured by `nirvana-harness` at `412×915` (mobile viewport) on 2026-12-10 using our own HTTP/2 + Happy Eyeballs + Brotli + WOFF/WOFF2 + PNG/JPEG/WebP stack and `priti12`:
 
-### Own Vulkan GPU (`nirvana_gpu` + `nirvana_shader`) vs CPU vs Chrome (`go.dev` · `76.6`)
+### Own Vulkan GPU (`nirvana_gpu` + `nirvana_shader`) vs CPU vs Chrome (`go.dev` · `70.5`)
 
-| Nirvana CPU (`tiny-skia`) | Nirvana Vulkan GPU (`own GLSL→SPIR-V`, offscreen layers enabled) | Headless Chrome (Reference) |
+| Nirvana CPU (`tiny-skia`, `3.37 ms`) | Nirvana Vulkan GPU (`own GLSL→SPIR-V`, `1.38 ms`) | Headless Chrome (Reference) |
 | :---: | :---: | :---: |
 | <img src="docs/assets/proofs/godev-nirvana.png" width="230" alt="go.dev rendered by Nirvana CPU"/> | <img src="docs/assets/proofs/godev-gpu.png" width="230" alt="go.dev rendered by Nirvana own Vulkan GPU"/> | <img src="docs/assets/proofs/godev-chrome.png" width="230" alt="go.dev rendered by Chrome"/> |
 
@@ -246,20 +248,20 @@ Real screenshots captured by `nirvana-harness` at `412×915` (mobile viewport) o
 | **example.com**<br/>`99.6` (`blocks 99.9`, `pixels 97.4`)<br/>Exact typographic & card alignment | <img src="docs/assets/proofs/example-nirvana.png" width="240" alt="example.com rendered by Nirvana"/> | <img src="docs/assets/proofs/example-chrome.png" width="240" alt="example.com rendered by Chrome"/> |
 | **YouTube**<br/>`82.7` (`blocks 98.3`, `pixels 98.6`)<br/>Own WOFF2 font decode + SVG icons + bottom nav | <img src="docs/assets/proofs/youtube-nirvana.png" width="240" alt="YouTube rendered by Nirvana"/> | <img src="docs/assets/proofs/youtube-chrome.png" width="240" alt="YouTube rendered by Chrome"/> |
 | **The Rust Book**<br/>`74.9` (`blocks 89.6`, `pixels 93.8`)<br/>Per-line inline `<code>`, flex-wrap `flex: 1`, SVG menu icons | <img src="docs/assets/proofs/rustbook-nirvana.png" width="240" alt="Rust Book rendered by Nirvana"/> | <img src="docs/assets/proofs/rustbook-chrome.png" width="240" alt="Rust Book rendered by Chrome"/> |
-| **DuckDuckGo HTML**<br/>`39.4` (`blocks 64.1`, `pixels 90.4`)<br/>`appearance: none` `<select>` parity + clean result layout | <img src="docs/assets/proofs/ddg-nirvana.png" width="240" alt="DuckDuckGo rendered by Nirvana"/> | <img src="docs/assets/proofs/ddg-chrome.png" width="240" alt="DuckDuckGo rendered by Chrome"/> |
-| **MDN Web Docs**<br/>`47.5` (`blocks 65.3`, `pixels 82.8`)<br/>Lit Web Components, Shadow DOM `<slot>`s, scoped `:host` / `::slotted` styles | <img src="docs/assets/proofs/mdn-nirvana.png" width="240" alt="MDN rendered by Nirvana with Shadow DOM"/> | <img src="docs/assets/proofs/mdn-chrome.png" width="240" alt="MDN rendered by Chrome"/> |
-| **rfc-editor.org**<br/>`43.9` (`blocks 65.4`, `pixels 87.5`)<br/>`unicode-range` web font subsets, own WOFF2, Proxy `for..in` Nuxt hydration | <img src="docs/assets/proofs/rfc-nirvana.png" width="240" alt="rfc-editor.org rendered by Nirvana with priti12"/> | <img src="docs/assets/proofs/rfc-chrome.png" width="240" alt="rfc-editor.org rendered by Chrome"/> |
-| **Wikipedia (Mobile)**<br/>`43.2` (`blocks 63.9`, `pixels 90.5`)<br/>CSS Flexbox §4.5 `min-width: auto` search & user menu header | <img src="docs/assets/proofs/wikipedia-nirvana.png" width="240" alt="Wikipedia Mobile rendered by Nirvana"/> | <img src="docs/assets/proofs/wikipedia-chrome.png" width="240" alt="Wikipedia Mobile rendered by Chrome"/> |
-| **BBC News**<br/>`31.6` (`blocks 59.0`, `pixels 84.5`)<br/>Grid percentage row SVG wordmark (`NEWS`), own CSS Grid `calc()`, own JPEG/WebP photos | <img src="docs/assets/proofs/bbc-nirvana.png" width="240" alt="BBC News rendered by Nirvana"/> | <img src="docs/assets/proofs/bbc-chrome.png" width="240" alt="BBC News rendered by Chrome"/> |
-| **Flipkart**<br/>`29.4` (`blocks 51.0`, `pixels 82.0`)<br/>HTTP/2 + Brotli + flex-column `static_origin` + own WebP/JPEG/PNG product cards | <img src="docs/assets/proofs/flipkart-nirvana.png" width="240" alt="Flipkart rendered by Nirvana"/> | <img src="docs/assets/proofs/flipkart-chrome.png" width="240" alt="Flipkart rendered by Chrome"/> |
-| **GitHub**<br/>`19.4` (`blocks 66.1`, `pixels 79.2`, `0 JS errors`)<br/>React + GSAP `<react-app>` hero hydration & Mona SVG on `priti12` | <img src="docs/assets/proofs/github-nirvana.png" width="240" alt="GitHub rendered by Nirvana with React and GSAP"/> | <img src="docs/assets/proofs/github-chrome.png" width="240" alt="GitHub rendered by Chrome"/> |
+| **Flipkart**<br/>`51.7` (`blocks 65.8`, `pixels 86.1`)<br/>HTTP/2 + Brotli + flex-column `static_origin` + own WebP/JPEG/PNG product cards | <img src="docs/assets/proofs/flipkart-nirvana.png" width="240" alt="Flipkart rendered by Nirvana"/> | <img src="docs/assets/proofs/flipkart-chrome.png" width="240" alt="Flipkart rendered by Chrome"/> |
+| **DuckDuckGo HTML**<br/>`48.5` (`blocks 71.7`, `pixels 91.0`)<br/>`appearance: none` `<select>` parity + clean result layout | <img src="docs/assets/proofs/ddg-nirvana.png" width="240" alt="DuckDuckGo rendered by Nirvana"/> | <img src="docs/assets/proofs/ddg-chrome.png" width="240" alt="DuckDuckGo rendered by Chrome"/> |
+| **MDN Web Docs**<br/>`48.0` (`blocks 65.6`, `pixels 82.9`)<br/>Lit Web Components, Shadow DOM `<slot>`s, scoped `:host` / `::slotted`, empty `::before` `≡` menu | <img src="docs/assets/proofs/mdn-nirvana.png" width="240" alt="MDN rendered by Nirvana with Shadow DOM"/> | <img src="docs/assets/proofs/mdn-chrome.png" width="240" alt="MDN rendered by Chrome"/> |
+| **rfc-editor.org**<br/>`46.1` (`blocks 70.2`, `pixels 88.8`)<br/>`Response.body` lazy stream, `unicode-range` subsets, single-line RFC headings | <img src="docs/assets/proofs/rfc-nirvana.png" width="240" alt="rfc-editor.org rendered by Nirvana with priti12"/> | <img src="docs/assets/proofs/rfc-chrome.png" width="240" alt="rfc-editor.org rendered by Chrome"/> |
+| **Wikipedia (Mobile)**<br/>`43.4` (`blocks 64.0`, `pixels 90.5`)<br/>CSS Flexbox §4.5 `min-width: auto` search & user menu header | <img src="docs/assets/proofs/wikipedia-nirvana.png" width="240" alt="Wikipedia Mobile rendered by Nirvana"/> | <img src="docs/assets/proofs/wikipedia-chrome.png" width="240" alt="Wikipedia Mobile rendered by Chrome"/> |
+| **BBC News**<br/>`18.8` (`blocks 54.7`, `pixels 85.9`)<br/>Grid percentage row SVG wordmark (`NEWS`), `min-width: fit-content`, own JPEG/WebP photos | <img src="docs/assets/proofs/bbc-nirvana.png" width="240" alt="BBC News rendered by Nirvana"/> | <img src="docs/assets/proofs/bbc-chrome.png" width="240" alt="BBC News rendered by Chrome"/> |
+| **GitHub**<br/>`16.2` (`blocks 56.0`, `pixels 74.5`, `0 JS errors`)<br/>React + GSAP `<react-app>` hero hydration & Mona SVG on `priti12` | <img src="docs/assets/proofs/github-nirvana.png" width="240" alt="GitHub rendered by Nirvana with React and GSAP"/> | <img src="docs/assets/proofs/github-chrome.png" width="240" alt="GitHub rendered by Chrome"/> |
 | **W3Schools HTML5 Video**<br/>`0 JS errors`<br/>Fixed viewport CB (no header overlap), share icons, syntax highlighting | <img src="docs/assets/proofs/w3schools-nirvana.png" width="240" alt="W3Schools rendered by Nirvana"/> | *(live mobile render)* |
 
 ## Codebase
 
-<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. 116,343 lines of source in total (tests excluded)." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-code.svg" alt="Bar chart of lines of source per crate. 117,185 lines of source in total (tests excluded)." width="100%"/></p>
 
-**116,343 lines of source code** (`108,551` lines across **17 Rust crates** — including Rust, GLSL shaders, and embedded JavaScript preludes — plus `7,792` lines of Android Kotlin in `android/app/src/main`), excluding unit/integration test files, XML layouts, and generated artifacts.
+**117,185 lines of source code** (`109,137` lines across **17 Rust crates** — including Rust, GLSL shaders, and embedded JavaScript preludes — plus `8,048` lines of Android Kotlin in `android/app/src/main`), excluding unit/integration test files, XML layouts, and generated artifacts.
 
 ```
 crates/
@@ -310,8 +312,8 @@ NIRVANA_GPU_COMPARE=1 ./target/release/nirvana-harness shot https://go.dev gpu.p
 
 | Suite | Result |
 | :--- | :--- |
-| `cargo test --release --workspace --no-fail-fast` | **708 passed, 0 failed** (145 test suites, 2 ignored live-network tests) |
-| `./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon` | **BUILD SUCCESSFUL** |
+| `cargo test --release --workspace --no-fail-fast` | **711 passed, 0 failed** (145 test suites, 2 ignored live-network tests) |
+| `./gradlew :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug --no-daemon` | **BUILD SUCCESSFUL** (`arm64-v8a` `libnirvana_engine.so` + `app-debug.apk`) |
 | test262 language (`priti12`) | **21,898 / 23,832 (91.9%)**, 0 panics |
 | test262 built-ins (`priti12`) | **14,293 / 23,897 (59.8%)** (**72.5%** excl. `Temporal`), 0 panics |
 | html5lib tokenizer | **7,028 / 7,028** (4 skipped: tests for invalid lone surrogates, which Rust strings cannot hold) |

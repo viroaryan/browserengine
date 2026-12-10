@@ -12,8 +12,8 @@ use std::collections::HashMap;
 
 use crate::box_type::LayoutBox;
 use crate::dimensions::Dimensions;
-use crate::flex::{estimate_flex_item_natural_width, estimate_min_word_width};
-use crate::length::{length_to_px_or_pct, resolve_optional_length, translate_layout_box};
+use crate::flex::{estimate_flex_item_natural_width, estimate_grid_min_content_width};
+use crate::length::{length_to_px_or_pct, resolve_optional_length, resolve_px_nonneg, translate_layout_box};
 use nirvana_core::geometry::{Point, Rect};
 use nirvana_style::compute::StyleTree;
 use nirvana_style::values::{AlignSelf, ComputedValues, GridTrack, Length};
@@ -236,28 +236,45 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             _ => false,
         };
         let explicit_w = if pct_dependent(&cs.width) { None } else { resolve_optional_length(&cs.width, container_w) };
+        let chrome = resolve_px_nonneg(&cs.padding_left, container_w)
+            + resolve_px_nonneg(&cs.padding_right, container_w)
+            + cs.border_left_width.max(0.0)
+            + cs.border_right_width.max(0.0);
+        let explicit_border_w = explicit_w.map(|w| {
+            if cs.box_sizing_border_box {
+                w.max(chrome)
+            } else {
+                w.max(0.0) + chrome
+            }
+        });
+        let est_nat_border = (est_nat - ml - mr).max(0.0);
         let max_w = resolve_optional_length(&cs.max_width, container_w);
         let min_w_opt = resolve_optional_length(&cs.min_width, container_w);
 
-        let mut nat = explicit_w.unwrap_or(est_nat);
+        let mut nat = explicit_border_w.unwrap_or(est_nat_border);
         if let Some(mw) = max_w {
-            nat = nat.min(mw);
+            let mw_b = if cs.box_sizing_border_box { mw.max(0.0) } else { mw.max(0.0) + chrome };
+            nat = nat.min(mw_b);
         }
         if let Some(mn) = min_w_opt {
-            nat = nat.max(mn);
+            let mn_b = if cs.box_sizing_border_box { mn.max(chrome) } else { mn.max(0.0) + chrome };
+            nat = nat.max(mn_b);
         }
         nat_widths[idx] = nat.max(0.0);
 
-        let min_content = if cs.overflow_hidden || min_w_opt.is_some_and(|m| m <= 0.0) {
+        let min_content = if min_w_opt.is_some_and(|m| m <= 0.0) {
             0.0
-        } else if let Some(ew) = explicit_w {
+        } else if cs.overflow_hidden {
+            chrome.min(container_w)
+        } else if let Some(ew) = explicit_border_w {
             ew.min(container_w).max(0.0)
         } else if let Some(mn) = min_w_opt {
-            mn.min(container_w).max(0.0)
+            let mn_b = if cs.box_sizing_border_box { mn.max(chrome) } else { mn.max(0.0) + chrome };
+            mn_b.min(container_w).max(0.0)
         } else if let Some(intr) = child.intrinsic_size {
-            intr.width.min(container_w).max(0.0)
+            (intr.width + chrome).min(container_w).max(0.0)
         } else {
-            estimate_min_word_width(child, cs, style_tree)
+            (estimate_grid_min_content_width(child, cs, style_tree) + chrome)
                 .min(nat_widths[idx])
                 .min(container_w)
         };

@@ -51,8 +51,8 @@
   function covers(r, t) { for (var i = 0; i < r.length; i++) if (r[i][0] <= t + 0.05 && t < r[i][1]) return true; return false; }
 
   // ---- codec support -----------------------------------------------------------------
-  // What phones decode in hardware: H.264, VP8/VP9, AAC, Opus, Vorbis, FLAC, MP3. HEVC and
-  // AV1 are left out so adaptive players pick a stream every device can play.
+  // Modern Android hardware/software decoders via Media3 ExoPlayer: H.264, HEVC/H.265,
+  // VP8/VP9, AV1, AAC, Opus, Vorbis, FLAC, MP3, AC-3/E-AC-3, MPEG-TS, HLS, DASH.
   function parseType(type) {
     var s = String(type || '').trim(), semi = s.indexOf(';');
     var mime = (semi < 0 ? s : s.slice(0, semi)).trim().toLowerCase();
@@ -60,7 +60,7 @@
     rest.replace(/([a-zA-Z-]+)\s*=\s*("([^"]*)"|[^;]*)/g, function (_, k, v, q) { params[k.toLowerCase()] = (q !== undefined ? q : v).trim(); return ''; });
     return { mime: mime, params: params, codecs: params.codecs ? params.codecs.split(',').map(function (c) { return c.trim().toLowerCase(); }).filter(Boolean) : [] };
   }
-  var CODEC_OK = /^(avc1|avc3|mp4a|vp8|vp9|vp09|opus|vorbis|flac|mp3|mp4a\.40|mp4a\.69|mp4a\.6b)(\.|$)/;
+  var CODEC_OK = /^(avc1|avc3|hvc1|hev1|vp8|vp9|vp09|av01|theora|mp4v|mp4a|opus|vorbis|flac|mp3|ac-3|ec-3|alac|pcm)(\.|$)/;
   function codecsOk(t) {
     for (var i = 0; i < t.codecs.length; i++) if (!CODEC_OK.test(t.codecs[i])) return false;
     return true;
@@ -69,21 +69,35 @@
     if (p.width && +p.width > 3840) return false;
     if (p.height && +p.height > 2160) return false;
     if (p.framerate && +p.framerate > 120) return false;
-    if (p.bitrate && +p.bitrate > 100000000) return false;
+    if (p.bitrate && +p.bitrate > 120000000) return false;
     return true;
   }
   function mseType(type) {
     var t = parseType(type);
-    if (!/^(video|audio)\/(mp4|webm)$/.test(t.mime) && t.mime !== 'audio/mpeg' && t.mime !== 'audio/aac') return false;
+    if (!/^(video|audio)\/(mp4|webm|mp2t)$/.test(t.mime) && t.mime !== 'audio/mpeg' && t.mime !== 'audio/aac') return false;
     return codecsOk(t) && boundsOk(t.params);
   }
   def(MP, 'canPlayType', function (type) {
     var t = parseType(type);
-    if (/mpegurl|vnd\.apple/.test(t.mime) || t.mime === 'application/dash+xml') return 'maybe';
-    if (!/^(video|audio)\/(mp4|webm|ogg|mpeg|aac|x-m4a|wav|flac|3gpp|quicktime|x-matroska)$/.test(t.mime)) return '';
+    if (/mpegurl|vnd\.apple|ms-sstr/.test(t.mime) || t.mime === 'application/dash+xml') return 'maybe';
+    if (!/^(video|audio)\/(mp4|webm|ogg|mpeg|aac|x-m4a|wav|flac|3gpp|quicktime|x-matroska|mp2t|x-flv)$/.test(t.mime)) return '';
     if (!t.codecs.length) return 'maybe';
     return codecsOk(t) ? 'probably' : '';
   });
+  if (g.navigator && !g.navigator.mediaCapabilities) {
+    g.navigator.mediaCapabilities = {
+      decodingInfo: function (cfg) {
+        cfg = cfg || {};
+        var vOk = !cfg.video || (mseType(cfg.video.contentType || 'video/mp4') || MP.canPlayType.call({}, cfg.video.contentType || '') !== '');
+        var aOk = !cfg.audio || (mseType(cfg.audio.contentType || 'audio/mp4') || MP.canPlayType.call({}, cfg.audio.contentType || '') !== '');
+        var ok = !!(vOk && aOk);
+        return Promise.resolve({ supported: ok, smooth: ok, powerEfficient: ok, configuration: cfg });
+      },
+      encodingInfo: function (cfg) {
+        return Promise.resolve({ supported: false, smooth: false, powerEfficient: false, configuration: cfg || {} });
+      }
+    };
+  }
 
   // ---- blob: URLs -------------------------------------------------------------------
   var blobs = new Map();
@@ -263,6 +277,7 @@
   MediaSource.canConstructInDedicatedWorker = false;
   g.MediaSource = MediaSource;
   if (!g.WebKitMediaSource) g.WebKitMediaSource = MediaSource;
+  if (!g.ManagedMediaSource) g.ManagedMediaSource = MediaSource;
 
   // ---- HTMLMediaElement state --------------------------------------------------------
   var byMse = new Map();
@@ -392,9 +407,61 @@
   });
   acc(MP, 'muted', function () { var m = st(this).muted; return m === null ? this.hasAttribute('muted') : m; }, function (v) { st(this).muted = !!v; fire(this, 'volumechange'); });
   acc(MP, 'preservesPitch', function () { return true; }, function () {});
+  var pendingPlayedMedia = null;
+  function describeMediaElement(el) {
+    if (!el) return null;
+    var mseAttr = el.getAttribute && el.getAttribute('data-nirvana-mse');
+    var url = mseAttr ? ('mse:' + mseAttr) : ((el.getAttribute && (el.getAttribute('src') || el.getAttribute('data-src'))) || '');
+    var sources = [];
+    if (url && !mseAttr) sources.push({ src: url, type: '' });
+    if (el.querySelectorAll) {
+      var srcs = el.querySelectorAll('source');
+      for (var i = 0; i < srcs.length; i++) {
+        var s = srcs[i].getAttribute('src') || srcs[i].getAttribute('data-src') || '';
+        if (s) {
+          sources.push({ src: s, type: srcs[i].getAttribute('type') || '' });
+          if (!url) url = s;
+        }
+      }
+    }
+    if (!url) return null;
+    var tracks = [];
+    if (el.querySelectorAll) {
+      var trs = el.querySelectorAll('track');
+      for (var j = 0; j < trs.length; j++) {
+        var ts = trs[j].getAttribute('src') || '';
+        if (ts) tracks.push({
+          src: ts,
+          lang: trs[j].getAttribute('srclang') || '',
+          label: trs[j].getAttribute('label') || '',
+          kind: (trs[j].getAttribute('kind') || 'subtitles').toLowerCase(),
+          default: trs[j].hasAttribute('default')
+        });
+      }
+    }
+    var tag = String(el.tagName || 'video').toLowerCase();
+    return {
+      url: url,
+      tag: tag,
+      info: JSON.stringify({
+        tag: tag,
+        poster: (el.getAttribute && el.getAttribute('poster')) || '',
+        title: (el.getAttribute && (el.getAttribute('title') || el.getAttribute('aria-label'))) || '',
+        sources: sources,
+        tracks: tracks
+      })
+    };
+  }
+  def(g, '__nirvanaTakePlayedMedia', function () {
+    var m = pendingPlayedMedia;
+    pendingPlayedMedia = null;
+    return m ? JSON.stringify(m) : '';
+  });
   def(MP, 'play', function () {
     var s = st(this), el = this;
     if (s.ended) { s.t = 0; s.ended = false; }
+    var desc = describeMediaElement(el);
+    if (desc) pendingPlayedMedia = desc;
     if (s.paused) {
       s.paused = false;
       later(function () {

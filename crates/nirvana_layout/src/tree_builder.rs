@@ -325,9 +325,12 @@ fn build_box(
                         || [nirvana_style::compute::PseudoKind::Before, nirvana_style::compute::PseudoKind::After]
                             .into_iter()
                             .any(|k| {
-                                style_tree
-                                    .pseudo_style(node_id, k)
-                                    .is_some_and(|p| p.content.resolve(dom, node_id).is_some())
+                                style_tree.pseudo_style(node_id, k).is_some_and(|p| {
+                                    p.display != Display::None
+                                        && (p.content.resolve(dom, node_id).is_some()
+                                            || (matches!(&p.content, nirvana_style::values::ContentKind::Text(t) if t.is_empty())
+                                                && p.display != Display::Inline))
+                                })
                             });
                     shrink_button = true;
                     if !has_element_child && !styled_layout {
@@ -553,8 +556,12 @@ fn build_box(
         }
     }
 
-    let has_block_child = raw_children.iter().any(|c| c.is_block_level());
-    let has_inline_child = raw_children.iter().any(|c| c.is_inline_level());
+    let has_block_child = raw_children
+        .iter()
+        .any(|c| c.is_block_level() && !c.is_out_of_flow());
+    let has_inline_child = raw_children
+        .iter()
+        .any(|c| c.is_inline_level() && !c.is_out_of_flow());
 
     // CSS 2.1 §9.2.1.1: Non-replaced inline wrappers (e.g. custom <react-partial>, <a><div>)
     // containing block-level children must lay out as block containers so block flow is preserved.
@@ -631,7 +638,9 @@ fn build_box(
                 .is_some_and(|cs| cs.float_mode != nirvana_style::values::FloatMode::None)
         };
         for child in raw_children {
-            if child.is_inline_level() {
+            if child.is_out_of_flow() {
+                coalesced.push(child);
+            } else if child.is_inline_level() {
                 inline_run.push(child);
             } else if is_float(&child) && !inline_run.is_empty() && run_text_len(&inline_run) < 60 {
                 // A float met after a short run of inline content (one line, e.g. an icon

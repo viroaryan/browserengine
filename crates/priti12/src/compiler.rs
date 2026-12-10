@@ -2573,6 +2573,40 @@ impl Compiler {
                         {
                             match prop {
                                 MemberProp::Computed(key) => {
+                                    if let (Expr::Ident(arr_name, _), Expr::Ident(idx_name, _)) =
+                                        (strip_paren(object), strip_paren(key))
+                                        && let Some(arr) = self.plain_read_local(arr_name)?
+                                        && let Some(idx) = self.plain_read_local(idx_name)?
+                                        && arr <= u16::MAX as u32
+                                        && idx <= u16::MAX as u32
+                                    {
+                                        match strip_paren(value) {
+                                            Expr::Number(n, _) => {
+                                                let k = self.num_const(*n);
+                                                if k <= u16::MAX as u32 {
+                                                    self.emit(Op::SetElemLocalConst {
+                                                        arr: arr as u16,
+                                                        idx: idx as u16,
+                                                        k: k as u16,
+                                                    });
+                                                    return Ok(());
+                                                }
+                                            }
+                                            Expr::Ident(val_name, _) => {
+                                                if let Some(val) = self.plain_read_local(val_name)?
+                                                    && val <= u16::MAX as u32
+                                                {
+                                                    self.emit(Op::SetElemLocalLocal {
+                                                        arr: arr as u16,
+                                                        idx: idx as u16,
+                                                        val: val as u16,
+                                                    });
+                                                    return Ok(());
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
                                     self.expr(object)?;
                                     self.expr(key)?;
                                     self.expr(value)?;
@@ -2919,7 +2953,10 @@ impl Compiler {
             Expr::Update { op, prefix, arg, .. } => self.update(*op, *prefix, arg)?,
             Expr::Binary { op, left, right, .. } => {
                 self.expr(left)?;
-                if matches!(*op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Mod) {
+                if matches!(
+                    *op,
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Mod | BinaryOp::BitAnd
+                ) {
                     match strip_paren(right) {
                         Expr::Number(n, _) => {
                             let k = self.num_const(*n);
@@ -2929,6 +2966,7 @@ impl Compiler {
                                     BinaryOp::Sub => Op::SubConst(k as u16),
                                     BinaryOp::Mul => Op::MulConst(k as u16),
                                     BinaryOp::Mod => Op::ModConst(k as u16),
+                                    BinaryOp::BitAnd => Op::BitAndConst(k as u16),
                                     _ => unreachable!(),
                                 });
                                 return Ok(());

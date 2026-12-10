@@ -861,6 +861,33 @@ fn apply_cascaded(
     if font_dirty {
         computed.refresh_font();
     }
+    // CSS 2.1 §9.7: absolute/fixed positioning blockifies display (unless display: none/contents).
+    if matches!(computed.position, Position::Absolute | Position::Fixed) {
+        computed.display = match computed.display {
+            Display::Inline | Display::InlineBlock | Display::TableRow | Display::TableCell => {
+                Display::Block
+            }
+            Display::InlineFlex => Display::Flex,
+            Display::InlineGrid => Display::Grid,
+            other => other,
+        };
+    } else if computed.float_mode != FloatMode::None {
+        computed.display = match computed.display {
+            Display::Inline => Display::Block,
+            Display::InlineFlex => Display::Flex,
+            Display::InlineGrid => Display::Grid,
+            other => other,
+        };
+    }
+    // `background-clip: text` + transparent fill + gradient: resolve a crisp gradient stop fill so
+    // gradient-clipped text (including nested spans via inherited `text_fill_color`) never disappears.
+    if computed.background_clip_text
+        && (computed.text_fill_color.is_some_and(|c| c.a == 0) || computed.color.a == 0)
+        && let Some(ref g) = computed.background_image
+        && let Some(first) = g.stops.first()
+    {
+        computed.text_fill_color = Some(first.color);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1855,6 +1882,19 @@ fn apply_declaration(
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
                 computed.background_image = None;
                 computed.background_image_url = None;
+            }
+            _ => {}
+        },
+        "background-clip" | "-webkit-background-clip" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.background_clip_text = k.split(',')
+                    .any(|part| part.trim().eq_ignore_ascii_case("text"));
+            }
+        }
+        "-webkit-text-fill-color" => match &decl.value {
+            PropertyValue::Color(c) => computed.text_fill_color = Some(*c),
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") => {
+                computed.text_fill_color = None;
             }
             _ => {}
         },

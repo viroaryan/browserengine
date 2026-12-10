@@ -815,9 +815,10 @@ fn paint_box_self(
         }
 
         if let Some(fragments) = inline_line_fragments(layout_box, s) {
-            let bg = (s.background_color.a > 0).then(|| s.fade(s.background_color));
+            let paint_bg = !s.background_clip_text;
+            let bg = (paint_bg && s.background_color.a > 0).then(|| s.fade(s.background_color));
             let b_color = s.fade(s.border_color.unwrap_or(s.color));
-            let gradient_opt = s.background_image.as_ref().map(|gradient| {
+            let gradient_opt = paint_bg.then(|| s.background_image.as_ref()).flatten().map(|gradient| {
                 let mut painted = gradient.clone();
                 if s.opacity < 1.0 {
                     for stop in &mut painted.stops {
@@ -890,7 +891,7 @@ fn paint_box_self(
                     );
                 }
                 // Do not paint an unmasked solid background rectangle when `mask-image` is active.
-            } else if s.background_color.a > 0 {
+            } else if !s.background_clip_text && s.background_color.a > 0 {
                 let bg = s.fade(s.background_color);
                 if eff_radius > 0.5 {
                     list.push(DisplayCommand::RoundedRect { rect: bbox, radius: eff_radius, color: bg });
@@ -899,7 +900,10 @@ fn paint_box_self(
                 }
             }
 
-            if let Some(url) = &s.background_image_url && let Some(img) = images.get(url) {
+            if !s.background_clip_text
+                && let Some(url) = &s.background_image_url
+                && let Some(img) = images.get(url)
+            {
                 paint_css_image(
                     list,
                     bbox,
@@ -910,7 +914,9 @@ fn paint_box_self(
                 );
             }
 
-            if let Some(gradient) = &s.background_image {
+            if !s.background_clip_text
+                && let Some(gradient) = &s.background_image
+            {
                 let mut painted = gradient.clone();
                 if s.opacity < 1.0 {
                     for stop in &mut painted.stops { stop.color = s.fade(stop.color); }

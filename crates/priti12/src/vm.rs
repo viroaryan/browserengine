@@ -1255,11 +1255,12 @@ impl Vm {
                         }
                     }
                 }
-                Op::SubConst(k) | Op::MulConst(k) | Op::ModConst(k) => {
+                Op::SubConst(k) | Op::MulConst(k) | Op::ModConst(k) | Op::BitAndConst(k) => {
                     let kind = match op {
                         Op::SubConst(_) => NumBinOp::Sub,
                         Op::MulConst(_) => NumBinOp::Mul,
-                        _ => NumBinOp::Mod,
+                        Op::ModConst(_) => NumBinOp::Mod,
+                        _ => NumBinOp::BitAnd,
                     };
                     if sp > 0 {
                         let top = &mut st[sp - 1];
@@ -2756,6 +2757,119 @@ impl Vm {
                     let v = tri!(self.get_elem_v(&o, &k));
                     self.stack.push(v);
                 }
+                Op::SetElemLocalConst { arr, idx, k } => {
+                    if let (Val::Object(obj), Val::Number(n)) =
+                        (&self.stack[base + arr as usize], &self.stack[base + idx as usize])
+                        && *n >= 0.0
+                        && n.fract() == 0.0
+                    {
+                        let i = *n as usize;
+                        let obj = *obj;
+                        let v_ref = &consts[k as usize];
+                        match self.heap.get(obj).kind {
+                            ObjectKind::TypedArray {
+                                kind: kind @ (TypedArrayKind::Uint8 | TypedArrayKind::Int32 | TypedArrayKind::Float64 | TypedArrayKind::Float32 | TypedArrayKind::Uint32),
+                                buffer,
+                                byte_offset,
+                                length: Some(len),
+                            } if i < len => {
+                                if let Val::Number(num) = *v_ref
+                                    && let ObjectKind::ArrayBuffer { data, detached: false, .. } =
+                                        &mut self.heap.get_mut(buffer).kind
+                                {
+                                    let bpe = kind.bytes_per_element();
+                                    let start = byte_offset + i * bpe;
+                                    if start + bpe <= data.len() {
+                                        match kind {
+                                            TypedArrayKind::Uint8 => data[start] = to_uint32(num) as u8,
+                                            TypedArrayKind::Int32 => data[start..start + 4]
+                                                .copy_from_slice(&to_int32(num).to_ne_bytes()),
+                                            TypedArrayKind::Uint32 => data[start..start + 4]
+                                                .copy_from_slice(&to_uint32(num).to_ne_bytes()),
+                                            TypedArrayKind::Float32 => data[start..start + 4]
+                                                .copy_from_slice(&(num as f32).to_ne_bytes()),
+                                            TypedArrayKind::Float64 => data[start..start + 8]
+                                                .copy_from_slice(&num.to_ne_bytes()),
+                                            _ => unreachable!(),
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                            ObjectKind::Array(_) => {
+                                if let ObjectKind::Array(el) = &mut self.heap.get_mut(obj).kind
+                                    && i < el.len()
+                                    && !matches!(el[i], Val::Empty)
+                                {
+                                    el[i] = v_ref.clone();
+                                    continue;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let o = self.stack[base + arr as usize].clone();
+                    let kv = self.stack[base + idx as usize].clone();
+                    let vv = consts[k as usize].clone();
+                    tri!(self.set_elem_v(&o, &kv, vv, code.strict));
+                }
+                Op::SetElemLocalLocal { arr, idx, val } => {
+                    if let (Val::Object(obj), Val::Number(n)) =
+                        (&self.stack[base + arr as usize], &self.stack[base + idx as usize])
+                        && *n >= 0.0
+                        && n.fract() == 0.0
+                    {
+                        let i = *n as usize;
+                        let obj = *obj;
+                        let val_slot = base + val as usize;
+                        match self.heap.get(obj).kind {
+                            ObjectKind::TypedArray {
+                                kind: kind @ (TypedArrayKind::Uint8 | TypedArrayKind::Int32 | TypedArrayKind::Float64 | TypedArrayKind::Float32 | TypedArrayKind::Uint32),
+                                buffer,
+                                byte_offset,
+                                length: Some(len),
+                            } if i < len => {
+                                if let Val::Number(num) = self.stack[val_slot]
+                                    && let ObjectKind::ArrayBuffer { data, detached: false, .. } =
+                                        &mut self.heap.get_mut(buffer).kind
+                                {
+                                    let bpe = kind.bytes_per_element();
+                                    let start = byte_offset + i * bpe;
+                                    if start + bpe <= data.len() {
+                                        match kind {
+                                            TypedArrayKind::Uint8 => data[start] = to_uint32(num) as u8,
+                                            TypedArrayKind::Int32 => data[start..start + 4]
+                                                .copy_from_slice(&to_int32(num).to_ne_bytes()),
+                                            TypedArrayKind::Uint32 => data[start..start + 4]
+                                                .copy_from_slice(&to_uint32(num).to_ne_bytes()),
+                                            TypedArrayKind::Float32 => data[start..start + 4]
+                                                .copy_from_slice(&(num as f32).to_ne_bytes()),
+                                            TypedArrayKind::Float64 => data[start..start + 8]
+                                                .copy_from_slice(&num.to_ne_bytes()),
+                                            _ => unreachable!(),
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                            ObjectKind::Array(_) => {
+                                let vv = self.stack[val_slot].clone();
+                                if let ObjectKind::Array(el) = &mut self.heap.get_mut(obj).kind
+                                    && i < el.len()
+                                    && !matches!(el[i], Val::Empty)
+                                {
+                                    el[i] = vv;
+                                    continue;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let o = self.stack[base + arr as usize].clone();
+                    let kv = self.stack[base + idx as usize].clone();
+                    let vv = self.stack[base + val as usize].clone();
+                    tri!(self.set_elem_v(&o, &kv, vv, code.strict));
+                }
                 Op::SetElem | Op::SetElemPop => {
                     let keep = matches!(op, Op::SetElem);
                     let v = pop!();
@@ -2943,6 +3057,7 @@ impl Vm {
                 Op::SubConst(k) => const_num_op!(k, |x: f64, y: f64| x - y, NumBinOp::Sub),
                 Op::MulConst(k) => const_num_op!(k, |x: f64, y: f64| x * y, NumBinOp::Mul),
                 Op::ModConst(k) => const_num_op!(k, js_rem, NumBinOp::Mod),
+                Op::BitAndConst(k) => const_num_op!(k, |x: f64, y: f64| (to_int32(x) & to_int32(y)) as f64, NumBinOp::BitAnd),
                 Op::AddLocal(slot) => {
                     let rhs_i = base + slot as usize;
                     let y_opt = match self.stack[rhs_i] {

@@ -405,3 +405,35 @@ fn mask_shorthand_extracts_repeat_position_and_size() {
     assert_eq!(ss.mask_size, nirvana_style::values::BackgroundSize::Contain);
     assert!((ss.mask_position.x.pct - 0.5).abs() < 0.01);
 }
+
+#[test]
+fn center_table_alignment_absolute_blockify_and_background_clip_text() {
+    let dom = nirvana_html::parse_html(
+        r#"<html><body>
+            <center><p id="cp">hi</p><table><tr><td id="ctd">cell</td></tr></table></center>
+            <div id="box"><span id="abs">x</span></div>
+            <span id="grad">Progressive</span>
+        </body></html>"#,
+    );
+    let sheet = nirvana_css::parser::parse_css(
+        "#abs { position: absolute; }
+         #box::before { content: ''; position: absolute; width: 40px; height: 40px; }
+         #grad { background: linear-gradient(315deg, #42d392 25%, #647eff); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }",
+    );
+    let st = nirvana_style::compute::compute_styles(&dom, &[&sheet]);
+    let by_id = |name: &str| dom.nodes().find(|&id| dom.get_attribute(id, "id") == Some(name)).unwrap();
+
+    // <center> centers paragraphs but resets text-align inside nested <table>
+    assert_eq!(st.get_style(by_id("cp")).unwrap().text_align, nirvana_style::values::TextAlign::Center);
+    assert_eq!(st.get_style(by_id("ctd")).unwrap().text_align, nirvana_style::values::TextAlign::Left);
+
+    // CSS 2.1 §9.7: position: absolute blockifies display: inline on both elements and ::before
+    assert_eq!(st.get_style(by_id("abs")).unwrap().display, nirvana_style::values::Display::Block);
+    let before = st.pseudo_style(by_id("box"), nirvana_style::compute::PseudoKind::Before).unwrap();
+    assert_eq!(before.display, nirvana_style::values::Display::Block);
+
+    // background-clip: text + transparent fill resolves to a visible gradient stop color
+    let grad = st.get_style(by_id("grad")).unwrap();
+    assert!(grad.background_clip_text);
+    assert!(grad.painted_color().a > 0);
+}

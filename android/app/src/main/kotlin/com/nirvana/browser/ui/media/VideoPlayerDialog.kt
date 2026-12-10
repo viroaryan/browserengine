@@ -19,14 +19,21 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -34,6 +41,7 @@ import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.nirvana.browser.R
 import com.nirvana.browser.engine.MseBridge
@@ -164,19 +172,28 @@ object VideoPlayerDialog {
         private val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         private val video = PlayerView(activity).apply {
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+            setKeepContentOnPlayerReset(true)
+            setShowSubtitleButton(true)
+            setShowFastForwardButton(true)
+            setShowRewindButton(true)
             useController = true
         }
         private val spinner = ProgressBar(activity).apply {
             isIndeterminate = true
             indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
         }
+        private var errorPanel: LinearLayout? = null
+        private var errorDetailView: TextView? = null
         private var player: ExoPlayer? = null
         private val handler = android.os.Handler(activity.mainLooper)
 
-        // --- address state
+        // --- address & playback state
         private var isMse = false
         private var mseId = 0L
         private var mediaUrl = ""
+        private var fallbackSources: List<Pair<String, String>> = emptyList()
+        private var fallbackIndex = 0
+        private var retriedWithoutReferer = false
         private var sourceStartSec = 0.0
         private var clipDurationSec = 0.0
         private var storeEnded = false
@@ -185,6 +202,14 @@ object VideoPlayerDialog {
         private var fellBackToVideoOnly = false
         private var previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         private var rotatedForVideo = false
+        private var speedIndex = 2 // 1.0x
+        private val speeds = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        private var resizeModeIndex = 0
+        private val resizeModes = intArrayOf(
+            AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+            AspectRatioFrameLayout.RESIZE_MODE_FILL,
+        )
 
         /** Audio-only media (`<audio>`): the dialog stays as opened, no auto-rotate. */
         private var audioOnly = false
@@ -192,8 +217,12 @@ object VideoPlayerDialog {
         fun openProgressive(url: String) {
             mediaUrl = url
             audioOnly = info?.let { runCatching { JSONObject(it).optString("tag") }.getOrNull() } == "audio"
+            fallbackSources = parseFallbackSources(info, url)
+            fallbackIndex = 0
+            retriedWithoutReferer = false
             buildUi(mediaUrl)
-            start(buildProgressiveSource(url), url)
+            val firstMime = fallbackSources.firstOrNull()?.second
+            start(buildProgressiveSource(url, firstMime, sendReferer = true), url)
         }
 
         fun openMse(id: Long) {
@@ -228,10 +257,11 @@ object VideoPlayerDialog {
 
         // ------------------------------------------------------------------ sources
 
-        private fun buildProgressiveSource(url: String): MediaSource {
-            val http = httpFactory(url)
-            val factory = DefaultMediaSourceFactory(activity).setDataSourceFactory(MseOrHttpDataSource.Factory(http))
-            return factory.createMediaSource(progressiveItem(url))
+        private fun buildProgressiveSource(url: String, mimeHint: String? = null, sendReferer: Boolean = true): MediaSource {
+            val http = httpFactory(url, sendReferer)
+            val data = DefaultDataSource.Factory(activity, http)
+            val factory = DefaultMediaSourceFactory(activity).setDataSourceFactory(MseOrHttpDataSource.Factory(data))
+            return factory.createMediaSource(progressiveItem(url, mimeHint))
         }
 
         private fun buildMseSource(startSec: Double, videoOnly: Boolean = false): MediaSource {
@@ -280,43 +310,92 @@ object VideoPlayerDialog {
         }
 
         /** Rebuilds the MSE stream from [startSec] (a seek, a quality switch, a retry). */
-        private fun rebuildAt(startSec: Double) {
+        private fun rebuildAt(startSec: Double, notifyPageSeek: Boolean = false) {
             if (rebuilding || !isMse) return
             rebuilding = true
             try {
                 val p = player ?: return
                 MseBridge.pendingSwitch.remove(mseId)
+                if (notifyPageSeek) {
+                    page?.runScript("typeof __nirvanaMediaSeek==='function'&&__nirvanaMediaSeek($mseId,$startSec)")
+                }
                 sourceStartSec = startSec
                 lastPositions[mediaUrl] = startSec
                 p.setMediaSource(buildMseSource(startSec, videoOnly = fellBackToVideoOnly))
                 p.prepare()
                 p.play()
             } catch (e: Exception) {
-                showError()
+                showError(e.message)
             }
             rebuilding = false
         }
 
-        private fun httpFactory(url: String): DefaultHttpDataSource.Factory {
+        private fun httpFactory(url: String, sendReferer: Boolean = true): DefaultHttpDataSource.Factory {
             val headers = buildMap {
-                if (!pageUrl.isNullOrBlank()) put("Referer", pageUrl)
+                if (sendReferer && !pageUrl.isNullOrBlank()) {
+                    put("Referer", pageUrl)
+                    runCatching {
+                        val u = java.net.URI(pageUrl)
+                        if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) {
+                            val port = if (u.port > 0) ":${u.port}" else ""
+                            put("Origin", "${u.scheme}://${u.host}$port")
+                        }
+                    }
+                }
                 page?.cookieHeader(url)?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
             }
             return DefaultHttpDataSource.Factory()
                 .setUserAgent(UA)
-                .setConnectTimeoutMs(10_000)
-                .setReadTimeoutMs(20_000)
+                .setConnectTimeoutMs(12_000)
+                .setReadTimeoutMs(25_000)
                 .setAllowCrossProtocolRedirects(true)
                 .setDefaultRequestProperties(headers)
         }
 
+        private fun resolveRelativeUrl(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
+                trimmed.startsWith("data:") || trimmed.startsWith("content:") || trimmed.startsWith("file:")) {
+                return trimmed
+            }
+            if (trimmed.startsWith("//")) return "https:$trimmed"
+            val base = pageUrl?.takeIf { it.isNotBlank() } ?: return trimmed
+            return runCatching { java.net.URI(base).resolve(trimmed).toString() }.getOrDefault(trimmed)
+        }
+
+        private fun parseFallbackSources(info: String?, primaryUrl: String): List<Pair<String, String>> {
+            val out = ArrayList<Pair<String, String>>()
+            val seen = HashSet<String>()
+            if (!info.isNullOrBlank()) {
+                val obj = runCatching { JSONObject(info) }.getOrNull()
+                val arr = obj?.optJSONArray("sources")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optJSONObject(i) ?: continue
+                        val raw = s.optString("src").trim()
+                        if (raw.isBlank() || raw.startsWith("blob:") || raw.startsWith("mse:")) continue
+                        val resolved = resolveRelativeUrl(raw)
+                        if (seen.add(resolved)) {
+                            out.add(resolved to s.optString("type").trim())
+                        }
+                    }
+                }
+            }
+            if (seen.add(primaryUrl)) {
+                out.add(0, primaryUrl to "")
+            }
+            return out
+        }
+
         /** A media item with a MIME hint for adaptive streams and the page's `<track>` subtitles. */
-        private fun progressiveItem(url: String): MediaItem {
+        private fun progressiveItem(url: String, mimeHint: String? = null): MediaItem {
             val path = Uri.parse(url).path?.lowercase() ?: ""
+            val hint = mimeHint?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             val mime = when {
-                path.endsWith(".m3u8") || url.contains("m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
-                path.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
-                path.endsWith(".ism") || path.endsWith("/manifest") -> MimeTypes.APPLICATION_SS
+                hint.contains("mpegurl") || path.endsWith(".m3u8") || url.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+                hint == "application/dash+xml" || path.endsWith(".mpd") || url.contains(".mpd", ignoreCase = true) -> MimeTypes.APPLICATION_MPD
+                hint.contains("ms-sstr") || path.endsWith(".ism") || path.endsWith("/manifest") -> MimeTypes.APPLICATION_SS
+                hint.isNotEmpty() -> hint
                 else -> null
             }
             return MediaItem.Builder().setUri(url).apply {
@@ -326,7 +405,7 @@ object VideoPlayerDialog {
             }.build()
         }
 
-        /** The page's `<track>` elements as side-loaded WebVTT subtitles (http(s) only). */
+        /** The page's `<track>` elements as side-loaded WebVTT/SRT/TTML subtitles. */
         private fun parseSubtitleConfigs(info: String?): List<MediaItem.SubtitleConfiguration> {
             if (info.isNullOrBlank()) return emptyList()
             val obj = runCatching { JSONObject(info) }.getOrNull() ?: return emptyList()
@@ -334,10 +413,18 @@ object VideoPlayerDialog {
             return buildList {
                 for (i in 0 until tracks.length()) {
                     val t = runCatching { tracks.optJSONObject(i) }.getOrNull() ?: continue
-                    val src = t.optString("src")
-                    if (src.isBlank() || !src.startsWith("http")) continue
+                    val raw = t.optString("src").trim()
+                    if (raw.isBlank()) continue
+                    val src = resolveRelativeUrl(raw)
+                    if (!src.startsWith("http") && !src.startsWith("data:")) continue
+                    val low = src.lowercase()
+                    val subMime = when {
+                        low.contains(".srt") -> MimeTypes.APPLICATION_SUBRIP
+                        low.contains(".ttml") || low.contains(".xml") -> MimeTypes.APPLICATION_TTML
+                        else -> MimeTypes.TEXT_VTT
+                    }
                     add(MediaItem.SubtitleConfiguration.Builder(Uri.parse(src))
-                        .setMimeType(MimeTypes.TEXT_VTT)
+                        .setMimeType(subMime)
                         .setLanguage(t.optString("lang").ifBlank { null })
                         .setLabel(t.optString("label").ifBlank { null })
                         .setSelectionFlags(if (t.optBoolean("default")) C.SELECTION_FLAG_DEFAULT else 0)
@@ -430,7 +517,7 @@ object VideoPlayerDialog {
                         if (consecutiveErrors == 2 && !fellBackToVideoOnly &&
                             parseMseInfo(mseId)?.tracks?.any { it.mime.startsWith("video/") } == true) {
                             fellBackToVideoOnly = true
-                            rebuildAt((p.currentPosition / 1000.0).coerceAtLeast(0.0))
+                            rebuildAt((p.currentPosition / 1000.0).coerceAtLeast(0.0), notifyPageSeek = true)
                             return
                         }
                         // The stream ran out behind us (the page evicted it, or a seek
@@ -442,11 +529,32 @@ object VideoPlayerDialog {
                             consecutiveErrors <= 3 &&
                             (clipDurationSec <= 0.0 || at < clipDurationSec - 1.0)
                         if (canResume) {
-                            rebuildAt(at)
+                            rebuildAt(at, notifyPageSeek = true)
+                            return
+                        }
+                    } else {
+                        // Some CDNs reject cross-origin Referer/Origin headers with 403.
+                        if (!retriedWithoutReferer) {
+                            retriedWithoutReferer = true
+                            val cur = fallbackSources.getOrNull(fallbackIndex)
+                            p.setMediaSource(buildProgressiveSource(cur?.first ?: mediaUrl, cur?.second, sendReferer = false))
+                            p.prepare()
+                            p.play()
+                            return
+                        }
+                        // Try alternate <source> URLs declared on the <video> element.
+                        if (fallbackIndex + 1 < fallbackSources.size) {
+                            fallbackIndex += 1
+                            retriedWithoutReferer = false
+                            val next = fallbackSources[fallbackIndex]
+                            mediaUrl = next.first
+                            p.setMediaSource(buildProgressiveSource(next.first, next.second, sendReferer = true))
+                            p.prepare()
+                            p.play()
                             return
                         }
                     }
-                    showError()
+                    showError(e.errorCodeName)
                 }
 
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
@@ -467,6 +575,11 @@ object VideoPlayerDialog {
                 setBackgroundDrawable(ColorDrawable(Color.BLACK))
                 addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                WindowCompat.setDecorFitsSystemWindows(this, false)
+                WindowInsetsControllerCompat(this, decorView).apply {
+                    hide(WindowInsetsCompat.Type.systemBars())
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
             }
             dialog.setOnDismissListener {
                 stopTicker()
@@ -511,20 +624,55 @@ object VideoPlayerDialog {
                 visibility = View.GONE
                 setPadding(Ui.dp(activity, 32), 0, Ui.dp(activity, 32), 0)
             }
+            errorPanel = error
             error.addView(TextView(activity).apply {
                 Type.apply(this, TextRole.HEADLINE)
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
                 text = "This video can't be played here"
             })
-            error.addView(TextView(activity).apply {
+            val detail = TextView(activity).apply {
                 Type.apply(this, TextRole.SUPPORTING)
                 setTextColor(0xB3FFFFFF.toInt())
                 gravity = Gravity.CENTER
                 text = "The format or the site's protection isn't supported by the built-in player."
                 setPadding(0, Ui.dp(activity, 6), 0, Ui.dp(activity, 18))
+            }
+            errorDetailView = detail
+            error.addView(detail)
+            val actions = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            actions.addView(TextView(activity).apply {
+                Type.apply(this, TextRole.LABEL)
+                setTextColor(Color.WHITE)
+                text = "Retry"
+                gravity = Gravity.CENTER
+                setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), Ui.dp(activity, 20), Ui.dp(activity, 12))
+                background = Ui.rounded(0x33FFFFFF, Ui.dp(activity, 22).toFloat())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = Ui.dp(activity, 10) }
+                setOnClickListener {
+                    error.visibility = View.GONE
+                    video.visibility = View.VISIBLE
+                    spinner.visibility = View.VISIBLE
+                    consecutiveErrors = 0
+                    retriedWithoutReferer = false
+                    fallbackIndex = 0
+                    if (isMse) {
+                        rebuildAt(sourceStartSec, notifyPageSeek = true)
+                    } else {
+                        player?.apply {
+                            setMediaSource(buildProgressiveSource(mediaUrl, sendReferer = true))
+                            prepare()
+                            play()
+                        }
+                    }
+                }
             })
-            error.addView(TextView(activity).apply {
+            actions.addView(TextView(activity).apply {
                 Type.apply(this, TextRole.LABEL)
                 setTextColor(Color.BLACK)
                 text = "Open in another app"
@@ -536,15 +684,16 @@ object VideoPlayerDialog {
                     dialog.dismiss()
                 }
             })
+            error.addView(actions)
             root.addView(error, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
             ))
 
-            // Top bar: close and the media's host.
+            // Top bar: close, title/host, speed, resize mode, and quality/tracks picker.
             val bar = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(Ui.dp(activity, 8), Ui.dp(activity, 8), Ui.dp(activity, 16), Ui.dp(activity, 8))
+                setPadding(Ui.dp(activity, 8), Ui.dp(activity, 12), Ui.dp(activity, 12), Ui.dp(activity, 8))
             }
             bar.addView(ImageView(activity).apply {
                 setImageDrawable(ContextCompat.getDrawable(activity, R.drawable.ic_close))
@@ -556,28 +705,101 @@ object VideoPlayerDialog {
                 layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 44), Ui.dp(activity, 44))
                 setOnClickListener { dialog.dismiss() }
             })
+            val titleText = info?.let { runCatching { JSONObject(it).optString("title") }.getOrNull() }
+                ?.takeIf { it.isNotBlank() }
+                ?: SiteIcons.hostOf(pageUrl ?: address)
+                ?: ""
             bar.addView(TextView(activity).apply {
                 Type.apply(this, TextRole.LABEL)
                 setTextColor(0xE6FFFFFF.toInt())
-                text = SiteIcons.hostOf(pageUrl ?: address) ?: ""
+                text = titleText
                 maxLines = 1
-                setPadding(Ui.dp(activity, 12), 0, 0, 0)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setPadding(Ui.dp(activity, 12), 0, Ui.dp(activity, 8), 0)
             })
+            fun pillButton(label: String, onClick: (TextView) -> Unit): TextView = TextView(activity).apply {
+                Type.apply(this, TextRole.LABEL)
+                setTextColor(Color.WHITE)
+                text = label
+                gravity = Gravity.CENTER
+                setPadding(Ui.dp(activity, 12), Ui.dp(activity, 7), Ui.dp(activity, 12), Ui.dp(activity, 7))
+                background = Ui.rounded(0x33FFFFFF, Ui.dp(activity, 16).toFloat())
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { leftMargin = Ui.dp(activity, 6) }
+                setOnClickListener { onClick(this) }
+            }
+            bar.addView(pillButton("1x") { btn ->
+                speedIndex = (speedIndex + 1) % speeds.size
+                val sp = speeds[speedIndex]
+                player?.playbackParameters = PlaybackParameters(sp)
+                btn.text = if (sp == sp.toInt().toFloat()) "${sp.toInt()}x" else "${sp}x"
+            })
+            if (!audioOnly) {
+                bar.addView(pillButton("Fit") { btn ->
+                    resizeModeIndex = (resizeModeIndex + 1) % resizeModes.size
+                    video.resizeMode = resizeModes[resizeModeIndex]
+                    btn.text = when (resizeModeIndex) {
+                        1 -> "Zoom"
+                        2 -> "Fill"
+                        else -> "Fit"
+                    }
+                })
+            }
+            bar.addView(pillButton("HD") { showTrackPicker() })
             root.addView(bar, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
             ))
         }
 
-        private fun showError() {
-            spinner.visibility = View.GONE
-            video.visibility = View.INVISIBLE
-            for (i in 0 until dialogRoot.childCount) {
-                val child = dialogRoot.getChildAt(i)
-                if (child is LinearLayout) {
-                    child.visibility = View.VISIBLE
-                    break
+        private fun showTrackPicker() {
+            val p = player ?: return
+            val groups = p.currentTracks.groups
+            val items = ArrayList<String>()
+            val actions = ArrayList<() -> Unit>()
+            items.add("Auto quality")
+            actions.add {
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .build()
+            }
+            for (g in groups) {
+                if (g.type == C.TRACK_TYPE_VIDEO) {
+                    for (i in 0 until g.length) {
+                        if (!g.isTrackSupported(i)) continue
+                        val fmt = g.getTrackFormat(i)
+                        val label = buildString {
+                            if (fmt.height > 0) append("${fmt.height}p") else append("Video ${i + 1}")
+                            if (fmt.bitrate > 0) append(" (${fmt.bitrate / 1000} kbps)")
+                            if (g.isTrackSelected(i)) append(" ✓")
+                        }
+                        items.add(label)
+                        actions.add {
+                            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                                .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+                                .build()
+                        }
+                    }
                 }
             }
+            if (items.size <= 1) {
+                toast(activity, "Single quality stream")
+                return
+            }
+            AlertDialog.Builder(activity)
+                .setTitle("Video Quality")
+                .setItems(items.toTypedArray()) { _, which -> actions.getOrNull(which)?.invoke() }
+                .show()
+        }
+
+        private fun showError(detail: String? = null) {
+            spinner.visibility = View.GONE
+            video.visibility = View.INVISIBLE
+            if (!detail.isNullOrBlank()) {
+                errorDetailView?.text = "Playback failed ($detail). You can retry or open externally."
+            }
+            errorPanel?.visibility = View.VISIBLE
         }
 
         private fun seekBy(deltaMs: Long) {
@@ -585,7 +807,7 @@ object VideoPlayerDialog {
             if (isMse) {
                 val target = ((p.currentPosition + deltaMs) / 1000.0).coerceIn(0.0,
                     if (clipDurationSec > 0.0) clipDurationSec else Double.MAX_VALUE)
-                rebuildAt(target)
+                rebuildAt(target, notifyPageSeek = true)
             } else {
                 p.seekTo((p.currentPosition + deltaMs).coerceAtLeast(0))
             }

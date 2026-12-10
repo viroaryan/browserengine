@@ -1250,6 +1250,44 @@ fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<
         return Ok(src);
     }
     let closure = vm.closure_parts(cmp, &Val::Undefined);
+    // Fast path for idiomatic numeric comparators `(a, b) => a - b` and `(a, b) => b - a`
+    // over dense numeric arrays: avoids millions of VM callback invocations while preserving
+    // ECMA-262 stability and exact NaN / signed-zero ordering.
+    if let Some((_, ref code, _, _)) = closure {
+        use crate::bytecode::Op;
+        let ops = code.code.as_slice();
+        // Skip standard 2-param prologue (`LoadArg(0), Store[Pop]Local(0), [Pop], LoadArg(1), Store[Pop]Local(1), [Pop]`).
+        let body = match ops {
+            [Op::LoadArg(0), Op::StoreLocal(0), Op::Pop, Op::LoadArg(1), Op::StoreLocal(1), Op::Pop, rest @ ..]
+            | [Op::LoadArg(0), Op::StorePopLocal(0), Op::LoadArg(1), Op::StorePopLocal(1), rest @ ..] => rest,
+            other => other,
+        };
+        let dir = match body {
+            [Op::LoadLocal(0), Op::SubLocal(1), Op::Return, ..]
+            | [Op::LoadLocal(0), Op::LoadLocal(1), Op::Sub, Op::Return, ..] => Some(1i8),
+            [Op::LoadLocal(1), Op::SubLocal(0), Op::Return, ..]
+            | [Op::LoadLocal(1), Op::LoadLocal(0), Op::Sub, Op::Return, ..] => Some(-1i8),
+            _ => None,
+        };
+        if let Some(sign) = dir
+            && src.iter().all(|v| matches!(v, Val::Number(_)))
+        {
+            src.sort_by(|va, vb| {
+                let (Val::Number(a), Val::Number(b)) = (va, vb) else {
+                    return std::cmp::Ordering::Equal;
+                };
+                let d = if sign > 0 { a - b } else { b - a };
+                if d > 0.0 {
+                    std::cmp::Ordering::Greater
+                } else if d < 0.0 {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            });
+            return Ok(src);
+        }
+    }
     const RUN: usize = 16;
     for start in (0..n).step_by(RUN) {
         let end = (start + RUN).min(n);

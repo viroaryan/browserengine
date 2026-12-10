@@ -156,6 +156,7 @@ def main():
         "scale-up": "Streams + HE + layout",
         "priti12-v4-dom-css-fixes": "priti12 3.4x + DOM/CSS",
         "v5-gpu-layers-perf-webapi": "GPU layers + perf/DOM",
+        "v6-video-priti12-fidelity": "Video + priti12 + CSS",
     }
     progress = []
     for r in raw_runs:
@@ -175,11 +176,12 @@ def main():
     total_loc = sum(v for _, v in crates)
 
     for mode, t in THEMES.items():
+        blocked_cnt = sum(1 for s in results["sites"] if s["status"] != "ok")
         w, h, body = hbar_chart(
             sites, "How close each site looks to Chrome",
             f"Visual match per site, 0–100 (100 = identical). Overall {overall:.1f} across {len(sites)} sites. Higher is better.",
             "", t, max_value=100, ticks=[0, 25, 50, 75, 100],
-            note="412×915 mobile viewport. 2 sites that block HTTP requests outright (405/403) are not scored.")
+            note=f"412×915 mobile viewport. {blocked_cnt} sites that block HTTP requests outright (WAF/bot-check) are not scored.")
         open(os.path.join(OUT, "chart-fidelity.svg"), "w", encoding="utf-8").write(
             svg_doc(w, h, t, body, "Per-site visual match against Chrome"))
 

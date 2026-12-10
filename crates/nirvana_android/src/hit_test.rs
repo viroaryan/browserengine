@@ -85,6 +85,17 @@ pub fn resolve_hit_target(dom: &DomTree, hit_node_id: Id<Node>) -> HitTestResult
             text,
         }
     } else if let Some(elem_id) = primary_element_id {
+        // Custom HTML5 players (YouTube, Vimeo, Video.js, JWPlayer, Plyr) place play-button
+        // or controls overlays as siblings of `<video>` inside a wrapper container. If the user
+        // tapped a non-link overlay inside a player container, resolve the sibling `<video>`.
+        if let Some((video_id, src)) = find_nearby_video(dom, elem_id) {
+            return HitTestResult {
+                node_id: video_id,
+                tag: "video".to_string(),
+                href: Some(src),
+                text: Some(media_info(dom, video_id, "video")),
+            };
+        }
         let tag = dom.tag_name(elem_id).unwrap_or("div").to_string();
         let href = dom.get_attribute(elem_id, "href").map(String::from);
         let text_content = collect_element_text(dom, elem_id);
@@ -133,7 +144,12 @@ pub fn media_source_of(dom: &DomTree, video: Id<Node>) -> Option<String> {
             .filter(|s| !s.is_empty())
             .map(String::from)
     };
-    if let Some(src) = attr(video, "src").or_else(|| attr(video, "data-src")) {
+    if let Some(src) = attr(video, "src")
+        .or_else(|| attr(video, "data-src"))
+        .or_else(|| attr(video, "data-hls"))
+        .or_else(|| attr(video, "data-mp4"))
+        .or_else(|| attr(video, "data-video-url"))
+    {
         return Some(src);
     }
     let sources: Vec<_> = dom
@@ -144,13 +160,59 @@ pub fn media_source_of(dom: &DomTree, video: Id<Node>) -> Option<String> {
     let playable = |id| {
         let ty = dom.get_attribute(id, "type").unwrap_or("").to_ascii_lowercase();
         ty.is_empty()
-            || ["mp4", "webm", "mpegurl", "3gpp", "dash", "matroska", "ogg", "mp2t", "quicktime"].iter().any(|k| ty.contains(k))
+            || [
+                "mp4", "webm", "mpegurl", "m3u8", "3gpp", "dash", "mpd", "matroska", "ogg",
+                "mp2t", "quicktime", "flv", "mpeg", "aac", "flac", "wav", "ms-sstr",
+            ]
+            .iter()
+            .any(|k| ty.contains(k))
     };
     sources
         .iter()
         .find(|&&s| playable(s))
         .or(sources.first())
         .and_then(|&s| attr(s, "src").or_else(|| attr(s, "data-src")))
+}
+
+/// Finds a playable `<video>` element sharing an immediate player wrapper (up to 2 ancestor
+/// levels) with a tapped overlay element (e.g., custom play button or poster cover).
+fn find_nearby_video(dom: &DomTree, start: Id<Node>) -> Option<(Id<Node>, String)> {
+    // Skip interactive form controls so tapping an input/select never steals focus for a video.
+    if let Some(tag) = dom.tag_name(start)
+        && matches!(
+            tag.to_ascii_lowercase().as_str(),
+            "input" | "textarea" | "select" | "option" | "a" | "body" | "html"
+        )
+    {
+        return None;
+    }
+    let mut container = dom.parent(start);
+    for _ in 0..2 {
+        let Some(cid) = container else { break };
+        if dom
+            .tag_name(cid)
+            .is_some_and(|t| t.eq_ignore_ascii_case("body") || t.eq_ignore_ascii_case("html") || t.eq_ignore_ascii_case("main"))
+        {
+            break;
+        }
+        // Check direct children and grandchildren of `cid` for a `<video>` with a playable source.
+        for child in dom.children(cid) {
+            if dom.tag_name(child).is_some_and(|t| t.eq_ignore_ascii_case("video"))
+                && let Some(src) = media_source_of(dom, child)
+            {
+                return Some((child, src));
+            }
+            for grand in dom.children(child) {
+                if dom.tag_name(grand).is_some_and(|t| t.eq_ignore_ascii_case("video"))
+                    && let Some(src) = media_source_of(dom, grand)
+                {
+                    return Some((grand, src));
+                }
+            }
+        }
+        container = dom.parent(cid);
+    }
+    None
 }
 
 fn collect_element_text(dom: &DomTree, node_id: Id<Node>) -> String {
@@ -211,6 +273,29 @@ pub fn media_info(dom: &DomTree, video: Id<Node>, tag: &str) -> String {
     if let Some(t) = get(video, "title").or_else(|| get(video, "aria-label")) {
         field(&mut out, "title", t);
     }
+    let mut sources = Vec::new();
+    if let Some(src) = get(video, "src")
+        .or_else(|| get(video, "data-src"))
+        .or_else(|| get(video, "data-hls"))
+        .or_else(|| get(video, "data-mp4"))
+    {
+        let mut s = String::from("{\"src\":");
+        json_str(&mut s, src);
+        s.push_str(",\"type\":\"\"}");
+        sources.push(s);
+    }
+    for c in dom.children(video) {
+        if !dom.tag_name(c).is_some_and(|t| t.eq_ignore_ascii_case("source")) {
+            continue;
+        }
+        let Some(src) = get(c, "src").or_else(|| get(c, "data-src")) else { continue };
+        let mut s = String::from("{\"src\":");
+        json_str(&mut s, src);
+        s.push_str(",\"type\":");
+        json_str(&mut s, get(c, "type").unwrap_or(""));
+        s.push('}');
+        sources.push(s);
+    }
     let mut tracks = Vec::new();
     for c in dom.children(video) {
         if !dom.tag_name(c).is_some_and(|t| t.eq_ignore_ascii_case("track")) {
@@ -236,7 +321,9 @@ pub fn media_info(dom: &DomTree, video: Id<Node>, tag: &str) -> String {
     if !first {
         out.push(',');
     }
-    out.push_str("\"tracks\":[");
+    out.push_str("\"sources\":[");
+    out.push_str(&sources.join(","));
+    out.push_str("],\"tracks\":[");
     out.push_str(&tracks.join(","));
     out.push_str("]}");
     out

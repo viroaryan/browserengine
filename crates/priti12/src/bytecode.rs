@@ -47,10 +47,13 @@ pub enum Op {
     SubConst(u16),
     MulConst(u16),
     ModConst(u16),
+    BitAndConst(u16),
     AddLocal(u16),
     SubLocal(u16),
     MulLocal(u16),
     GetElemLocal { arr: u16, idx: u16 },
+    SetElemLocalConst { arr: u16, idx: u16, k: u16 },
+    SetElemLocalLocal { arr: u16, idx: u16, val: u16 },
     SetElemPop,
     /// Push `local[slot].prop(name)`.
     LoadLocalGetProp { slot: u16, name: u32 },
@@ -500,7 +503,7 @@ pub fn compute_pure_leaf(
             | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Exp
             | Op::Shl | Op::Shr | Op::UShr | Op::BitAnd | Op::BitOr | Op::BitXor
             | Op::Neg | Op::Plus | Op::ToNumeric | Op::Not | Op::BitNot | Op::Inc | Op::Dec
-            | Op::AddConst(_) | Op::SubConst(_) | Op::MulConst(_) | Op::ModConst(_)
+            | Op::AddConst(_) | Op::SubConst(_) | Op::MulConst(_) | Op::ModConst(_) | Op::BitAndConst(_)
             | Op::AddLocal(_) | Op::SubLocal(_) | Op::MulLocal(_) | Op::StrictEq
             | Op::StrictNotEq | Op::Eq | Op::NotEq | Op::Lt | Op::LtEq | Op::Gt | Op::GtEq
             | Op::Return => {}

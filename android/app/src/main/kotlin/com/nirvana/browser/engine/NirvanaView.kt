@@ -80,12 +80,19 @@ class NirvanaView @JvmOverloads constructor(
     }
 
     private fun attachTabLocked(tabId: Long) {
+        if (vulkanSurfaceAttached) {
+            _engine?.detachVulkanSurface()
+            vulkanSurfaceAttached = false
+        }
         _engine?.close()
         _engine = null
         activeTabId = tabId
         if (tabId != 0L) {
             val fresh = NirvanaEngine.attachToTab(tabId)
             fresh.setScale(currentScale())
+            if (surfaceReady && holder.surface.isValid && width > 0 && height > 0) {
+                vulkanSurfaceAttached = fresh.attachVulkanSurface(holder.surface, width, height)
+            }
             _engine = fresh
         }
     }
@@ -436,8 +443,12 @@ class NirvanaView @JvmOverloads constructor(
                 }
 
                 nudgeLoop()
-                if (hit != null && hit.tag == "video" && !hit.href.isNullOrEmpty()) {
-                    val media = if (hit.href.startsWith("mse:")) hit.href else resolveUrl(baseHref, hit.href)
+                if (hit != null && (hit.tag == "video" || hit.tag == "audio") && !hit.href.isNullOrEmpty()) {
+                    val media = if (hit.href.startsWith("mse:") || hit.href.startsWith("blob:")) {
+                        hit.href
+                    } else {
+                        resolveUrl(baseHref, hit.href)
+                    }
                     val handler = onMediaClickListener
                     if (handler != null) {
                         handler.invoke(media, baseHref, hit.text)
@@ -453,6 +464,28 @@ class NirvanaView @JvmOverloads constructor(
                         loadUrl(resolved)
                     }
                     return true
+                }
+                // Custom video players (YouTube/Vimeo/HLS.js/Video.js) call video.play() inside
+                // a click listener on an overlay button; launch the native player when that fires.
+                val jsMedia = evaluateJs("typeof __nirvanaTakePlayedMedia==='function'?__nirvanaTakePlayedMedia():''")
+                if (!jsMedia.isNullOrBlank()) {
+                    val handler = onMediaClickListener
+                    if (handler != null) {
+                        try {
+                            val obj = org.json.JSONObject(jsMedia)
+                            val rawUrl = obj.optString("url")
+                            if (rawUrl.isNotBlank()) {
+                                val media = if (rawUrl.startsWith("mse:") || rawUrl.startsWith("blob:")) {
+                                    rawUrl
+                                } else {
+                                    resolveUrl(baseHref, rawUrl)
+                                }
+                                handler.invoke(media, baseHref, obj.optString("info").ifBlank { null })
+                                return true
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
                 return super.onSingleTapUp(e)
             }
@@ -691,6 +724,7 @@ class NirvanaView @JvmOverloads constructor(
         scroller.abortAnimation()
         activeNavigationFuture?.cancel(true)
         activeNavigationFuture = null
+        networkExecutor.shutdownNow()
         renderExecutor.shutdownNow()
         loopExecutor.shutdownNow()
 

@@ -685,3 +685,44 @@ fn iframe_content_document_performance_mark_and_virtual_perf_clock() {
     let ts_ok = eval(&mut rt, "__rafTs.length === 1 && __rafTs[0] >= 16");
     assert_eq!(ts_ok, "true");
 }
+
+#[test]
+fn response_body_lazy_stream_slot_cycle_guard_and_media_capabilities() {
+    let mut rt = runtime_with(
+        r#"<html><body><div id="host"><slot id="s1"></slot></div><video id="v" src="https://cdn.example/v.mp4"></video></body></html>"#,
+        "https://example.com/",
+    );
+    let out = eval(
+        &mut rt,
+        r#"
+        // 1. Reading Response.body must not eagerly mark bodyUsed=true before consumption
+        var r = new Response('{"ok":42}', { status: 200, headers: { 'content-type': 'application/json' } });
+        var hasBody = !!r.body;
+        var usedBefore = r.bodyUsed;
+        var cloned = r.clone();
+        var clonedUsed = cloned.bodyUsed;
+
+        // 2. Light-DOM <slot> inside an element with __shadowRootObj must not recurse infinitely
+        var host = document.getElementById('host');
+        host.__shadowRootObj = { nodeType: 11, host: host };
+        var s1 = document.getElementById('s1');
+        var assignedLen = s1.assignedNodes().length;
+
+        // 3. Expanded video codec / HLS / DASH / ManagedMediaSource / mediaCapabilities / play() hook
+        var v = document.getElementById('v');
+        var canHevc = v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
+        var canAv1 = v.canPlayType('video/mp4; codecs="av01.0.04M.08"');
+        var canHls = v.canPlayType('application/vnd.apple.mpegurl');
+        var canDash = v.canPlayType('application/dash+xml');
+        var hasManagedMs = typeof ManagedMediaSource === 'function';
+        var hasMc = !!(navigator.mediaCapabilities && typeof navigator.mediaCapabilities.decodingInfo === 'function');
+        v.play();
+        var played = JSON.parse(__nirvanaTakePlayedMedia() || '{}');
+        [hasBody, usedBefore, clonedUsed, assignedLen, canHevc, canAv1, canHls, canDash, hasManagedMs, hasMc, played.url, played.tag].join(',')
+        "#,
+    );
+    assert_eq!(
+        out,
+        "true,false,false,0,probably,probably,maybe,maybe,true,true,https://cdn.example/v.mp4,video"
+    );
+}

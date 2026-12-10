@@ -48,17 +48,17 @@
     </g>
     <g transform="translate(338 280)">
       <rect width="246" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
-      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">621</text>
+      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">711</text>
       <text x="20" y="68">automated tests passing</text>
     </g>
     <g transform="translate(604 280)">
       <rect width="246" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
-      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">46.5<tspan font-size="18" fill="#6b7280"> / 100</tspan></text>
+      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">51.4<tspan font-size="18" fill="#6b7280"> / 100</tspan></text>
       <text x="20" y="68">Chrome match (27 sites)</text>
     </g>
     <g transform="translate(870 280)">
       <rect width="258" height="88" rx="14" fill="#ffffff" fill-opacity="0.85" stroke="#2370cd" stroke-opacity="0.14"/>
-      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">102.5k</text>
+      <text x="20" y="42" font-size="30" font-weight="700" fill="#1757ac">117.2k</text>
       <text x="20" y="68">lines of own source</text>
     </g>
   </g>

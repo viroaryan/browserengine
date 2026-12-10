@@ -16,6 +16,7 @@ pub fn is_inherited_property(prop: &str) -> bool {
     matches!(
         prop,
         "color"
+            | "-webkit-text-fill-color"
             | "font"
             | "font-family"
             | "font-size"
@@ -50,6 +51,7 @@ pub fn is_inherited_property(prop: &str) -> bool {
 pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValues) {
     computed.parent_perspective = parent.perspective;
     computed.color = parent.color;
+    computed.text_fill_color = parent.text_fill_color;
     computed.color_scheme_dark = parent.color_scheme_dark;
     computed.font_size = parent.font_size;
     computed.keyword_font_size = parent.keyword_font_size;
@@ -137,7 +139,11 @@ pub fn apply_css_wide_keyword(
         }
         "position" => computed.position = src.position,
         "color" => computed.color = src.color,
+        "-webkit-text-fill-color" => computed.text_fill_color = src.text_fill_color,
         "background-color" => computed.background_color = src.background_color,
+        "background-clip" | "-webkit-background-clip" => {
+            computed.background_clip_text = src.background_clip_text;
+        }
         "background-image" => {
             computed.background_image = src.background_image.clone();
             computed.background_image_url = src.background_image_url.clone();

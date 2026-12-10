@@ -1447,11 +1447,13 @@ impl CssParser {
             return;
         }
 
-        // 4.58. background-size/position, mask-size/position/repeat, transform, filter, and @font-face src
+        // 4.58. background-size/position/clip, mask-size/position/repeat, transform, filter, and @font-face src
         if matches!(
             prop_lower.as_str(),
             "background-size"
                 | "background-position"
+                | "background-clip"
+                | "-webkit-background-clip"
                 | "mask-size"
                 | "-webkit-mask-size"
                 | "mask-position"
