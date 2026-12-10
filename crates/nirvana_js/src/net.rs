@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use priti12::{Value, Vm};
+use nirvana_net::cache::{ResourceCache, is_public_cacheable};
 use nirvana_net::cookie::CookieJar;
 use nirvana_net::security::Origin;
 use nirvana_net::HttpHandler;
@@ -50,6 +51,7 @@ pub struct NetBridge {
     current_url: Rc<RefCell<String>>,
     pub(crate) filter: Rc<RefCell<Option<RequestFilter>>>,
     http: HttpHandler,
+    pub(crate) cache: Rc<RefCell<Option<Arc<ResourceCache>>>>,
     /// WebSocket sockets share the filter, page URL and pump with HTTP requests.
     pub(crate) ws: WsBridge,
 }
@@ -75,6 +77,7 @@ impl NetBridge {
             current_url: current_url.clone(),
             filter: Rc::new(RefCell::new(None)),
             http: HttpHandler::default(),
+            cache: Rc::new(RefCell::new(None)),
             ws: WsBridge::new(Rc::new(RefCell::new(None)), current_url.clone()),
         }
     }
@@ -124,6 +127,26 @@ impl NetBridge {
 
     fn spawn(&self, p: Pending) {
         self.in_flight.set(self.in_flight.get() + 1);
+        let cache = self.cache.borrow().clone();
+        let has_auth = p
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+        let has_cookie = p.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie"));
+        let cache_get = p.method == "GET" && !has_auth;
+        if cache_get && let Some(ref c) = cache {
+            let hit = if has_cookie {
+                c.get_public(&p.url.as_str())
+            } else {
+                c.get(&p.url.as_str())
+            };
+            if let Some(resp) = hit {
+                if let Ok(mut q) = self.done.lock() {
+                    q.push(Finished { id: p.id, store_cookies: false, result: Ok(resp) });
+                }
+                return;
+            }
+        }
         let done = self.done.clone();
         let http = self.http.clone();
         let spawned = std::thread::Builder::new()
@@ -132,6 +155,15 @@ impl NetBridge {
                 let result = http
                     .request(&p.method, &p.url, &p.headers, p.body, MAX_BODY_BYTES)
                     .map_err(|e| e.to_string());
+                if cache_get
+                    && let Ok(ref resp) = result
+                    && let Some(ref c) = cache
+                    && resp.status >= 200
+                    && resp.status < 300
+                    && (!has_cookie || is_public_cacheable(resp))
+                {
+                    c.insert(p.url.as_str(), resp.clone());
+                }
                 if let Ok(mut q) = done.lock() {
                     q.push(Finished { id: p.id, store_cookies: p.store_cookies, result });
                 }

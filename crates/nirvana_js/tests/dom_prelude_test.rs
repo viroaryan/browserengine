@@ -612,3 +612,43 @@ fn shadow_dom_siblings_inner_html_slots_and_declarative_shadow_work() {
     rt.step_timers(10);
     assert_eq!(eval(&mut rt, "slotChanged"), "1");
 }
+
+#[test]
+fn live_nodelist_and_html_collection_reflect_mutations() {
+    let mut rt = runtime_with("<html><body><div id='src'></div></body></html>", "https://example.com/");
+    let out = eval(
+        &mut rt,
+        r#"
+        var src = document.getElementById('src');
+        src.innerHTML = '<br><span>A</span><p class="hi">B</p>';
+        var kids = src.childNodes;
+        var elems = src.children;
+        var byTag = document.getElementsByTagName('p');
+        var byCls = document.getElementsByClassName('hi');
+        src.removeChild(kids[0]);
+        var frag = document.createDocumentFragment();
+        var moved = 0;
+        while (kids.length) {
+            frag.appendChild(kids[0]);
+            moved++;
+        }
+        var afterDrain = kids.length;
+        var afterDrainElems = elems.length;
+        document.body.appendChild(frag);
+        [
+            src.childNodes === kids,
+            src.children === elems,
+            kids instanceof NodeList,
+            elems instanceof HTMLCollection,
+            !Array.isArray(kids),
+            moved,
+            afterDrain,
+            afterDrainElems,
+            byTag.length,
+            byCls.length,
+            Array.prototype.slice.call(document.body.children).length
+        ].join(',')
+        "#,
+    );
+    assert_eq!(out, "true,true,true,true,true,2,0,0,1,1,3");
+}

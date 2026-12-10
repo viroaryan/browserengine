@@ -411,3 +411,22 @@ fn grid_svg_percent_height_scales_from_viewbox() {
     assert!((svg.height() - 18.0).abs() < 1.0, "svg height={} expected 18", svg.height());
     assert!((svg.width() - expected_w).abs() < 1.5, "svg width={} expected {}", svg.width(), expected_w);
 }
+
+#[test]
+fn absolute_child_in_centered_flex_column_uses_flex_static_center() {
+    let dom = parse_html(
+        r#"<html><body style="margin:0">
+          <div id="col" style="display:flex; flex-direction:column; align-items:center; width:120px; height:60px; position:relative;">
+            <span id="lbl" style="position:absolute; bottom:-8px;">For You</span>
+          </div>
+        </body></html>"#,
+    );
+    let sheet = parse_css("");
+    let styles = compute_styles(&dom, &[&sheet]);
+    let root = layout_document(&dom, &styles, Size::new(400.0, 800.0)).unwrap();
+
+    let lbl = find_by_id(&root, &dom, "lbl").unwrap().dimensions.border_box();
+    let center_x = lbl.x() + lbl.width() * 0.5;
+    assert!((center_x - 60.0).abs() < 2.0, "expected horizontal center ~60, got {center_x} (x={}, w={})", lbl.x(), lbl.width());
+    assert!((lbl.bottom() - 68.0).abs() < 2.0, "expected bottom ~68 (60 - (-8)), got {}", lbl.bottom());
+}

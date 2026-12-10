@@ -1478,3 +1478,53 @@ fn es2025_promise_try_error_is_error_and_regexp_escape() {
     let res = vm.display(&out);
     assert_eq!(res, "true true false false true false try:42 err:true:boom");
 }
+
+#[test]
+fn es2023_change_array_by_copy_and_bottom_loop_ops() {
+    let mut vm = Vm::new();
+    let out = vm.eval(
+        r#"
+        const orig = [3, 1, , 2];
+        const rev = orig.toReversed();
+        const sorted = orig.toSorted((a, b) => (a ?? 99) - (b ?? 99));
+        const spliced = orig.toSpliced(1, 2, 8, 9);
+        const swapped = orig.with(-1, 42);
+        let errName = '';
+        try { orig.with(10, 0); } catch (e) { errName = e.name; }
+        let sum = 0, j = 1;
+        while (j <= 5) { sum += j; j++; }
+        [
+            orig.join('|'),
+            rev.map(x => String(x)).join(','),
+            sorted.map(x => String(x)).join(','),
+            spliced.join(','),
+            swapped.map(x => String(x)).join(','),
+            errName,
+            sum
+        ].join(';')
+        "#,
+    ).unwrap();
+    assert_eq!(
+        vm.display(&out),
+        "3|1||2;2,undefined,1,3;1,2,3,undefined;3,8,9,2;3,1,undefined,42;RangeError;15"
+    );
+}
+
+#[test]
+fn computed_member_call_preserves_this_and_callee_order() {
+    let mut vm = Vm::new();
+    let out = vm.eval(
+        r#"
+        const fns = [
+            function(x) { return this.length + ':' + x; },
+            function(x) { return (this[0] ? 'fn0' : 'no') + ':' + x * 2; },
+        ];
+        let acc = [];
+        for (let i = 0; i < fns.length; i++) {
+            acc.push(fns[i](10 + i));
+        }
+        acc.join('|')
+        "#,
+    ).unwrap();
+    assert_eq!(vm.display(&out), "2:10|fn0:22");
+}

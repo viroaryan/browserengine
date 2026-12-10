@@ -209,3 +209,13 @@ The sovereign, pure-Rust Nirvana Browser Engine is fully implemented, verified, 
 
 ---
 **Phase 15b Status:** COMPLETE (Rust verified by cargo test; clippy unavailable in this sandbox toolchain — run `cargo clippy -p nirvana_net -p nirvana_js` on a full toolchain).
+
+# Progress Ledger: Phase 20 - priti12 Optimization, Live DOM Collections & Visual Fidelity
+
+## Task Status
+- [x] `priti12` VM & collections overhaul: dependency-free `FxHashMap`, open-addressed SplitMix64 `OrderedMap`/`OrderedSet`, bottom-tested `for`/`while` loops, fused superinstructions (`StorePopLocal`, `AddConst`/`SubConst`/`MulConst`/`ModConst`, `AddLocal`/`SubLocal`/`MulLocal`, `GetElemLocal`, `SetElemPop`, `JumpIfLocalLt*`), zero-frame `eval_pure_leaf` for callbacks/sort, ES2023 `Array.prototype.{toReversed,toSorted,toSpliced,with}`. (`bench_engines`: **3.37× Boa**, **0.29× V8 `--jitless`**, **22/22** agree with V8)
+- [x] Fixed `fn callee` `MemberProp::Computed` stack order + added `computed_member_call_preserves_this_and_callee_order` test, resolving GitHub (`<react-app>` + GSAP) hydration errors (`0 JS errors`)
+- [x] Live version-cached `Proxy`-backed `NodeList`/`HTMLCollection`, `Proxy instanceof` (`get_proto_of_v` walk), and re-entrant `terminating` budget propagation; shared public `ResourceCache` on `fetch`/XHR GETs (un-hung `bing.com` -> 574 nodes)
+- [x] CSS & layout parity: `appearance: none` `<select>` UA arrow omission (`duckduckgo.com` `32.9 → 51.6`), flex-column `position: absolute` static center (`flipkart.com`), Flexbox §4.5 intrinsic `min-width: auto` with `nowrap` descendants (`en.m.wikipedia.org` top-right search & user menu icons), and inline CSS parse cache in `engine.rs`
+- [x] Verified: `cargo clippy --workspace --all-targets` (`0` errors), `cargo test --release --workspace --no-fail-fast` (**705 passed, 0 failed, 2 ignored**), `.\android\gradlew.bat :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon` (`BUILD SUCCESSFUL`), `nirvana-harness run` (`52.1` overall across 27 scored sites, `0` failed, `3` WAF-blocked).
+

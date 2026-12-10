@@ -17,50 +17,52 @@
 <text x="40" y="125.7" font-size="12" text-anchor="end" fill="#5b6575">50</text>
 <line x1="80" y1="92.0" x2="810" y2="92.0" stroke="#e3ecf8" stroke-width="1"/>
 <text x="40" y="96.0" font-size="12" text-anchor="end" fill="#5b6575">60</text>
-<path d="M80.0,189.7 L120.6,182.0 L161.1,173.1 L201.7,164.5 L242.2,161.6 L282.8,162.3 L323.3,161.6 L363.9,155.9 L404.4,152.1 L445.0,148.7 L485.6,147.2 L526.1,142.8 L566.7,138.4 L607.2,137.2 L647.8,131.9 L688.3,130.0 L728.9,132.1 L769.4,124.7 L810.0,114.7" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round"/>
+<path d="M80.0,189.7 L118.4,182.0 L156.8,173.1 L195.3,164.5 L233.7,161.6 L272.1,162.3 L310.5,161.6 L348.9,155.9 L387.4,152.1 L425.8,148.7 L464.2,147.2 L502.6,142.8 L541.1,138.4 L579.5,137.2 L617.9,131.9 L656.3,130.0 L694.7,132.1 L733.2,124.7 L771.6,114.7 L810.0,115.4" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round"/>
 <circle cx="80.0" cy="189.7" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
 <text x="80.0" y="290" font-size="10" text-anchor="middle" fill="#5b6575">old parser</text>
 <text x="80.0" y="177.7" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">27.1</text>
-<circle cx="120.6" cy="182.0" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="120.6" y="304" font-size="10" text-anchor="middle" fill="#5b6575">WHATWG parser</text>
-<circle cx="161.1" cy="173.1" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="161.1" y="290" font-size="10" text-anchor="middle" fill="#5b6575">CSS fixes</text>
-<circle cx="201.7" cy="164.5" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="201.7" y="304" font-size="10" text-anchor="middle" fill="#5b6575">UA + viewport</text>
-<circle cx="242.2" cy="161.6" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="242.2" y="290" font-size="10" text-anchor="middle" fill="#5b6575">margin collapse</text>
-<circle cx="282.8" cy="162.3" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="282.8" y="304" font-size="10" text-anchor="middle" fill="#5b6575">SVG + fonts</text>
-<circle cx="323.3" cy="161.6" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="323.3" y="290" font-size="10" text-anchor="middle" fill="#5b6575">lazy img</text>
-<circle cx="363.9" cy="155.9" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="363.9" y="304" font-size="10" text-anchor="middle" fill="#5b6575">JS fetch + DOM</text>
-<circle cx="404.4" cy="152.1" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="404.4" y="290" font-size="10" text-anchor="middle" fill="#5b6575">inline + RTL</text>
-<circle cx="445.0" cy="148.7" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="445.0" y="304" font-size="10" text-anchor="middle" fill="#5b6575">grid + contents</text>
-<circle cx="485.6" cy="147.2" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="485.6" y="290" font-size="10" text-anchor="middle" fill="#5b6575">canvas + modules</text>
-<circle cx="526.1" cy="142.8" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="526.1" y="304" font-size="10" text-anchor="middle" fill="#5b6575">own JS engine</text>
-<text x="526.1" y="130.8" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">42.9</text>
-<circle cx="566.7" cy="138.4" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="566.7" y="290" font-size="10" text-anchor="middle" fill="#5b6575">shadow + url()</text>
-<text x="566.7" y="126.4" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">44.4</text>
-<circle cx="607.2" cy="137.2" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="607.2" y="304" font-size="10" text-anchor="middle" fill="#5b6575">font subsets</text>
-<circle cx="647.8" cy="131.9" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="647.8" y="290" font-size="10" text-anchor="middle" fill="#5b6575">own Grid</text>
-<text x="647.8" y="119.9" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">46.6</text>
-<circle cx="688.3" cy="130.0" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="688.3" y="304" font-size="10" text-anchor="middle" fill="#5b6575">Phase 3 JS</text>
-<circle cx="728.9" cy="132.1" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="728.9" y="290" font-size="10" text-anchor="middle" fill="#5b6575">HTTP/2 + codecs</text>
-<text x="728.9" y="120.1" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">46.5</text>
-<circle cx="769.4" cy="124.7" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="769.4" y="304" font-size="10" text-anchor="middle" fill="#5b6575">Fonts + floats</text>
-<circle cx="810.0" cy="114.7" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
-<text x="810.0" y="290" font-size="10" text-anchor="middle" fill="#5b6575">Streams + HE + layout</text>
-<text x="810.0" y="102.7" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">52.4</text>
+<circle cx="118.4" cy="182.0" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="118.4" y="304" font-size="10" text-anchor="middle" fill="#5b6575">WHATWG parser</text>
+<circle cx="156.8" cy="173.1" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="156.8" y="290" font-size="10" text-anchor="middle" fill="#5b6575">CSS fixes</text>
+<circle cx="195.3" cy="164.5" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="195.3" y="304" font-size="10" text-anchor="middle" fill="#5b6575">UA + viewport</text>
+<circle cx="233.7" cy="161.6" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="233.7" y="290" font-size="10" text-anchor="middle" fill="#5b6575">margin collapse</text>
+<circle cx="272.1" cy="162.3" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="272.1" y="304" font-size="10" text-anchor="middle" fill="#5b6575">SVG + fonts</text>
+<circle cx="310.5" cy="161.6" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="310.5" y="290" font-size="10" text-anchor="middle" fill="#5b6575">lazy img</text>
+<circle cx="348.9" cy="155.9" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="348.9" y="304" font-size="10" text-anchor="middle" fill="#5b6575">JS fetch + DOM</text>
+<circle cx="387.4" cy="152.1" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="387.4" y="290" font-size="10" text-anchor="middle" fill="#5b6575">inline + RTL</text>
+<circle cx="425.8" cy="148.7" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="425.8" y="304" font-size="10" text-anchor="middle" fill="#5b6575">grid + contents</text>
+<circle cx="464.2" cy="147.2" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="464.2" y="290" font-size="10" text-anchor="middle" fill="#5b6575">canvas + modules</text>
+<circle cx="502.6" cy="142.8" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="502.6" y="304" font-size="10" text-anchor="middle" fill="#5b6575">own JS engine</text>
+<text x="502.6" y="130.8" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">42.9</text>
+<circle cx="541.1" cy="138.4" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="541.1" y="290" font-size="10" text-anchor="middle" fill="#5b6575">shadow + url()</text>
+<text x="541.1" y="126.4" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">44.4</text>
+<circle cx="579.5" cy="137.2" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="579.5" y="304" font-size="10" text-anchor="middle" fill="#5b6575">font subsets</text>
+<circle cx="617.9" cy="131.9" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="617.9" y="290" font-size="10" text-anchor="middle" fill="#5b6575">own Grid</text>
+<text x="617.9" y="119.9" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">46.6</text>
+<circle cx="656.3" cy="130.0" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="656.3" y="304" font-size="10" text-anchor="middle" fill="#5b6575">Phase 3 JS</text>
+<circle cx="694.7" cy="132.1" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="694.7" y="290" font-size="10" text-anchor="middle" fill="#5b6575">HTTP/2 + codecs</text>
+<text x="694.7" y="120.1" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">46.5</text>
+<circle cx="733.2" cy="124.7" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="733.2" y="304" font-size="10" text-anchor="middle" fill="#5b6575">Fonts + floats</text>
+<circle cx="771.6" cy="114.7" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="771.6" y="290" font-size="10" text-anchor="middle" fill="#5b6575">Streams + HE + layout</text>
+<circle cx="810.0" cy="115.4" r="5" fill="#338ced" stroke="#f8fbff" stroke-width="2"/>
+<text x="810.0" y="304" font-size="10" text-anchor="middle" fill="#5b6575">priti12 3.4x + DOM/CSS</text>
+<text x="810.0" y="103.4" font-size="12.5" font-weight="600" text-anchor="middle" fill="#1f2937">52.1</text>
 <text x="32" y="322" font-size="12" fill="#5b6575">Runs 1–2 used desktop Chrome; final run unblocks theguardian.com via HTTP/2 (27 scored sites).</text>
 </svg>

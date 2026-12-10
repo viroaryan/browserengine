@@ -30,6 +30,7 @@ pub enum Op {
     // Variables
     LoadLocal(u32),
     StoreLocal(u32),
+    StorePopLocal(u16),
     /// `x++`, `--x` on an unchecked local: pushes the old (postfix) or new value.
     UpdateLocal { slot: u32, inc: bool, prefix: bool },
     /// Discarded `x++` / `++x` on an unchecked local (no stack push/pop).
@@ -42,6 +43,15 @@ pub enum Op {
     AddLocalLocal { dst: u16, src: u16 },
     /// Pops `rhs` and computes `local[slot] += rhs` (discarded).
     AddToLocalPop(u16),
+    AddConst(u16),
+    SubConst(u16),
+    MulConst(u16),
+    ModConst(u16),
+    AddLocal(u16),
+    SubLocal(u16),
+    MulLocal(u16),
+    GetElemLocal { arr: u16, idx: u16 },
+    SetElemPop,
     /// Push `local[slot].prop(name)`.
     LoadLocalGetProp { slot: u16, name: u32 },
     /// Load, throwing ReferenceError (name = const index) in the temporal dead zone.
@@ -203,6 +213,11 @@ pub enum Op {
     JumpIfLocalNotLtLocal { a: u16, b: u16, target: u32 },
     JumpIfLocalNotLtEqConst { slot: u16, k: u16, target: u32 },
     JumpIfLocalNotLtEqLocal { a: u16, b: u16, target: u32 },
+    /// Inverse superinstructions for bottom-tested loop back-edges: jump when `lhs < rhs` or `lhs <= rhs`.
+    JumpIfLocalLtConst { slot: u16, k: u16, target: u32 },
+    JumpIfLocalLtLocal { a: u16, b: u16, target: u32 },
+    JumpIfLocalLtEqConst { slot: u16, k: u16, target: u32 },
+    JumpIfLocalLtEqLocal { a: u16, b: u16, target: u32 },
     /// Jump keeping the value if falsy, otherwise pop it.
     JumpIfFalseKeep(u32),
     JumpIfTrueKeep(u32),
@@ -378,6 +393,9 @@ pub struct FunctionCode {
     pub is_derived_constructor: bool,
     pub is_generator: bool,
     pub is_async: bool,
+    /// True when the function is small, acyclic, side-effect-free (no calls/ctx/props/try), and runs
+    /// purely in stack locals (`<= 16` locals, `<= 24` pushes) for zero-frame HOF/comparator dispatch.
+    pub pure_leaf: bool,
     /// Resolved module URL when compiled inside an ES module (used by `import()`, `import.meta`).
     pub module_url: Option<Rc<str>>,
     /// Source line of each instruction, for error messages.
@@ -415,6 +433,7 @@ impl FunctionCode {
             is_derived_constructor: self.is_derived_constructor,
             is_generator: self.is_generator,
             is_async: self.is_async,
+            pure_leaf: self.pure_leaf,
             module_url: self.module_url.clone(),
             lines: self.lines.clone(),
             cols: self.cols.clone(),
@@ -431,4 +450,51 @@ impl FunctionCode {
         let i = self.call_names.binary_search_by_key(&(ip as u32), |e| e.0).ok()?;
         Some(&self.call_names[i].1)
     }
+}
+
+/// Returns true if `ops` is an acyclic, call-free leaf body that executes safely on fixed
+/// stack arrays (`locals[..16]`, `stack[..32]`) without pushing a VM frame.
+pub fn compute_pure_leaf(
+    ops: &[Op],
+    nlocals: u32,
+    is_derived: bool,
+    is_gen: bool,
+    is_async: bool,
+) -> bool {
+    if is_derived || is_gen || is_async || nlocals > 16 || ops.is_empty() || ops.len() > 64 {
+        return false;
+    }
+    let mut pushes = 0usize;
+    for (ip, op) in ops.iter().enumerate() {
+        let next_ip = ip + 1;
+        match *op {
+            Op::Const(_) | Op::Undefined | Op::Null | Op::True | Op::False | Op::Dup
+            | Op::LoadLocal(_) | Op::LoadArg(_) => {
+                pushes += 1;
+            }
+            Op::Pop | Op::Swap | Op::StoreLocal(_) | Op::StorePopLocal(_)
+            | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Exp
+            | Op::Shl | Op::Shr | Op::UShr | Op::BitAnd | Op::BitOr | Op::BitXor
+            | Op::Neg | Op::Plus | Op::ToNumeric | Op::Not | Op::BitNot | Op::Inc | Op::Dec
+            | Op::AddConst(_) | Op::SubConst(_) | Op::MulConst(_) | Op::ModConst(_)
+            | Op::AddLocal(_) | Op::SubLocal(_) | Op::MulLocal(_) | Op::StrictEq
+            | Op::StrictNotEq | Op::Eq | Op::NotEq | Op::Lt | Op::LtEq | Op::Gt | Op::GtEq
+            | Op::Return => {}
+            Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::JumpIfFalseKeep(t)
+            | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotNullish(t)
+            | Op::JumpIfNotUndefinedKeep(t) | Op::JumpIfLocalNotLtConst { target: t, .. }
+            | Op::JumpIfLocalNotLtLocal { target: t, .. }
+            | Op::JumpIfLocalNotLtEqConst { target: t, .. }
+            | Op::JumpIfLocalNotLtEqLocal { target: t, .. } => {
+                if (t as usize) < next_ip || (t as usize) > ops.len() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        if pushes > 24 {
+            return false;
+        }
+    }
+    true
 }

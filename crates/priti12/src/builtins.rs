@@ -560,6 +560,10 @@ fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
         ("flat", 0, array_flat),
         ("flatMap", 1, array_flat_map),
         ("at", 1, array_at),
+        ("toReversed", 0, array_to_reversed),
+        ("toSorted", 1, array_to_sorted),
+        ("toSpliced", 2, array_to_spliced),
+        ("with", 2, array_with),
         ("keys", 0, array_keys),
         ("values", 0, array_values_iter),
         ("entries", 0, array_entries),
@@ -895,6 +899,29 @@ fn array_includes(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
     Ok(Val::Bool(false))
 }
 
+#[inline]
+#[allow(clippy::type_complexity)]
+fn call_cb(
+    vm: &mut Vm,
+    f: &Val,
+    this_arg: &Val,
+    closure: &Option<(ObjRef, Rc<crate::bytecode::FunctionCode>, Option<crate::heap::CtxRef>, Val)>,
+    args: &[Val],
+) -> R {
+    if let Some((f_obj, code, ctx, eff_this)) = closure {
+        if code.pure_leaf {
+            return vm.eval_pure_leaf(code, args);
+        }
+        let mut buf = vm.take_args_buf(args.len());
+        buf.extend_from_slice(args);
+        vm.call_closure_fast(*f_obj, Rc::clone(code), *ctx, eff_this.clone(), buf)
+    } else {
+        let mut buf = vm.take_args_buf(args.len());
+        buf.extend_from_slice(args);
+        vm.call_with_buf_v(f, this_arg.clone(), buf)
+    }
+}
+
 /// Runs `f(element, index, array)` over the present elements in order.
 fn each(
     vm: &mut Vm,
@@ -911,15 +938,7 @@ fn each(
     for i in 0..n {
         if let Some(v) = elem(vm, o, i)? {
             let kept = if need_elem { v.clone() } else { Val::Undefined };
-            let mut buf = vm.take_args_buf(3);
-            buf.push(v);
-            buf.push(Val::Number(i as f64));
-            buf.push(Val::Object(o));
-            let r = if let Some((f_obj, ref code, ctx, ref eff_this)) = closure {
-                vm.call_closure_fast(f_obj, Rc::clone(code), ctx, eff_this.clone(), buf)?
-            } else {
-                vm.call_with_buf_v(&f, this_arg.clone(), buf)?
-            };
+            let r = call_cb(vm, &f, &this_arg, &closure, &[v, Val::Number(i as f64), Val::Object(o)])?;
             if !visit(vm, i, kept, r)? {
                 break;
             }
@@ -984,15 +1003,7 @@ fn find(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> Result<Option<(
     for k in 0..n {
         let i = if reverse { n - 1 - k } else { k };
         let v = elem(vm, o, i)?.unwrap_or(Val::Undefined);
-        let mut buf = vm.take_args_buf(3);
-        buf.push(v.clone());
-        buf.push(Val::Number(i as f64));
-        buf.push(Val::Object(o));
-        let r = if let Some((f_obj, ref code, ctx, ref eff_this)) = closure {
-            vm.call_closure_fast(f_obj, Rc::clone(code), ctx, eff_this.clone(), buf)?
-        } else {
-            vm.call_with_buf_v(&f, this_arg.clone(), buf)?
-        };
+        let r = call_cb(vm, &f, &this_arg, &closure, &[v.clone(), Val::Number(i as f64), Val::Object(o)])?;
         if r.truthy() {
             return Ok(Some((i, v)));
         }
@@ -1040,16 +1051,7 @@ fn reduce(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> R {
         let i = if reverse { n - 1 - k } else { k };
         k += 1;
         if let Some(v) = elem(vm, o, i)? {
-            let mut buf = vm.take_args_buf(4);
-            buf.push(acc);
-            buf.push(v);
-            buf.push(Val::Number(i as f64));
-            buf.push(Val::Object(o));
-            acc = if let Some((f_obj, ref code, ctx, ref eff_this)) = closure {
-                vm.call_closure_fast(f_obj, Rc::clone(code), ctx, eff_this.clone(), buf)?
-            } else {
-                vm.call_with_buf_v(&f, Val::Undefined, buf)?
-            };
+            acc = call_cb(vm, &f, &Val::Undefined, &closure, &[acc, v, Val::Number(i as f64), Val::Object(o)])?;
         }
     }
     Ok(acc)
@@ -1137,6 +1139,101 @@ fn array_reverse(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> 
     Ok(this)
 }
 
+fn read_dense_elements(vm: &mut Vm, o: ObjRef, n: usize) -> Result<Vec<Val>, Val> {
+    vm.check_dense_len(n)?;
+    if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
+        let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
+        for i in 0..n {
+            out.push(el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned().unwrap_or(Val::Undefined));
+        }
+        return Ok(out);
+    }
+    let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
+    for i in 0..n {
+        out.push(elem(vm, o, i)?.unwrap_or(Val::Undefined));
+    }
+    Ok(out)
+}
+
+fn array_to_reversed(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let n = length_of(vm, o)?;
+    let mut out = read_dense_elements(vm, o, n)?;
+    out.reverse();
+    Ok(vm.new_array_v(out))
+}
+
+fn array_to_sorted(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let cmp = arg(args, 0);
+    if !cmp.is_undefined() && !vm.is_callable_v(&cmp) {
+        return Err(vm.type_error_v("Array.prototype.toSorted: comparator must be undefined or a function"));
+    }
+    let o = vm.to_object_v(&this)?;
+    let n = length_of(vm, o)?;
+    let items = read_dense_elements(vm, o, n)?;
+    if !cmp.is_undefined() {
+        let sorted = merge_sort_with_cmp(vm, items, &cmp)?;
+        return Ok(vm.new_array_v(sorted));
+    }
+    let mut undefs = 0usize;
+    let mut keyed: Vec<(Rc<str>, Val)> = Vec::new();
+    for v in items {
+        if v.is_undefined() {
+            undefs += 1;
+        } else {
+            let s = vm.to_string_v(&v)?;
+            keyed.push((s, v));
+        }
+    }
+    keyed.sort_by(|(a, _), (b, _)| compare_utf16(a, b));
+    let mut out: Vec<Val> = keyed.into_iter().map(|(_, v)| v).collect();
+    out.resize(out.len() + undefs, Val::Undefined);
+    Ok(vm.new_array_v(out))
+}
+
+fn array_to_spliced(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let n = length_of(vm, o)?;
+    let start = rel_index(vm, &arg(args, 0), n, 0)?;
+    let skip = match args.len() {
+        0 => 0,
+        1 => n - start,
+        _ => {
+            let c = to_integer_or_infinity(vm.to_number_v(&args[1])?);
+            c.clamp(0.0, (n - start) as f64) as usize
+        }
+    };
+    let insert_len = args.len().saturating_sub(2);
+    let new_len = n - skip + insert_len;
+    vm.check_dense_len(new_len)?;
+    let mut out = Vec::with_capacity(new_len.min(crate::vm::CAPACITY_HINT_MAX));
+    for i in 0..start {
+        out.push(elem(vm, o, i)?.unwrap_or(Val::Undefined));
+    }
+    for v in args.iter().skip(2) {
+        out.push(v.clone());
+    }
+    for i in (start + skip)..n {
+        out.push(elem(vm, o, i)?.unwrap_or(Val::Undefined));
+    }
+    Ok(vm.new_array_v(out))
+}
+
+fn array_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let n = length_of(vm, o)?;
+    let rel = to_integer_or_infinity(vm.to_number_v(&arg(args, 0))?);
+    let actual = if rel < 0.0 { n as f64 + rel } else { rel };
+    if !actual.is_finite() || actual < 0.0 || actual >= n as f64 {
+        return Err(vm.range_error_v("Array.prototype.with: index out of range"));
+    }
+    let idx = actual as usize;
+    let val = arg(args, 1);
+    let mut out = read_dense_elements(vm, o, n)?;
+    out[idx] = val;
+    Ok(vm.new_array_v(out))
+}
+
 #[inline]
 fn compare_utf16(a: &str, b: &str) -> Ordering {
     if a.is_ascii() && b.is_ascii() {
@@ -1152,9 +1249,29 @@ fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<
     if n <= 1 {
         return Ok(src);
     }
-    let mut dst = Vec::with_capacity(n);
     let closure = vm.closure_parts(cmp, &Val::Undefined);
-    let mut width = 1usize;
+    const RUN: usize = 16;
+    for start in (0..n).step_by(RUN) {
+        let end = (start + RUN).min(n);
+        for pos in (start + 1)..end {
+            let mut cur = pos;
+            while cur > start {
+                let r = call_cb(vm, cmp, &Val::Undefined, &closure, &[src[cur - 1].clone(), src[cur].clone()])?;
+                let num = match r {
+                    Val::Number(num) => num,
+                    _ => vm.to_number_v(&r)?,
+                };
+                if num > 0.0 {
+                    src.swap(cur - 1, cur);
+                    cur -= 1;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    let mut dst = Vec::with_capacity(n);
+    let mut width = RUN;
     while width < n {
         dst.clear();
         let mut start = 0;
@@ -1166,15 +1283,11 @@ fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<
             } else {
                 let (mut i, mut j) = (start, mid);
                 while i < mid && j < end {
-                    let mut buf = vm.take_args_buf(2);
-                    buf.push(src[i].clone());
-                    buf.push(src[j].clone());
-                    let r = if let Some((f_obj, ref code, ctx, ref eff_this)) = closure {
-                        vm.call_closure_fast(f_obj, Rc::clone(code), ctx, eff_this.clone(), buf)?
-                    } else {
-                        vm.call_with_buf_v(cmp, Val::Undefined, buf)?
+                    let r = call_cb(vm, cmp, &Val::Undefined, &closure, &[src[i].clone(), src[j].clone()])?;
+                    let num = match r {
+                        Val::Number(num) => num,
+                        _ => vm.to_number_v(&r)?,
                     };
-                    let num = vm.to_number_v(&r)?;
                     if num > 0.0 {
                         dst.push(src[j].clone());
                         j += 1;

@@ -67,17 +67,21 @@ impl ResourceLoader {
 
     fn fetch_internal(&self, url: &Url, headers: &[(&str, &str)], fast: bool) -> Result<Response, NetError> {
         let url_str = url.as_str();
-        // Allow RFC 9111 caching for unauthenticated subresources (User-Agent / DNT headers
-        // are cache-safe; only Cookie / Authorization bypass the shared cache).
-        let cacheable_req = !headers.iter().any(|(k, _)| {
-            k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("authorization")
-        });
+        let has_auth = headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+        let has_cookie = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie"));
 
         // 1. Check cache
-        if cacheable_req
-            && let Some(cached) = self.cache.get(&url_str)
-        {
-            return Ok(cached);
+        if !has_auth {
+            let cached = if has_cookie {
+                self.cache.get_public(&url_str)
+            } else {
+                self.cache.get(&url_str)
+            };
+            if let Some(cached) = cached {
+                return Ok(cached);
+            }
         }
 
         // 2. Find matching handler
@@ -95,7 +99,11 @@ impl ResourceLoader {
         };
 
         // 4. Store in cache on success (2xx HTTP / OK status) when request is cacheable
-        if response.status >= 200 && response.status < 300 && cacheable_req {
+        if response.status >= 200
+            && response.status < 300
+            && !has_auth
+            && (!has_cookie || crate::cache::is_public_cacheable(&response))
+        {
             self.cache.insert(url_str, response.clone());
         }
 

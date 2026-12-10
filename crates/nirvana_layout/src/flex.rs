@@ -523,9 +523,9 @@ fn flex_item_sizes(
         Some(m) => to_border(m),
         None if cs.overflow_hidden || cs.overflow_x_scroll => chrome,
         None => {
-            // Content-based minimum: the item's min-content width, never more than a
-            // specified width; nowrap content cannot get narrower than its line.
-            let content_min = if cs.min_width_fit_content || has_nowrap_subtree(child, parent, style_tree, 3) {
+            // Content-based minimum (CSS Flexbox §4.5): the item's intrinsic min-content
+            // width, capped by any definite specified main size.
+            let content_min = if cs.min_width_fit_content {
                 natural()
             } else {
                 estimate_min_word_width(child, cs, style_tree) + chrome
@@ -721,27 +721,6 @@ fn stretch_item(
     }
 }
 
-fn has_nowrap_subtree(
-    lbox: &LayoutBox,
-    parent_style: &ComputedValues,
-    style_tree: &StyleTree,
-    depth: usize,
-) -> bool {
-    let style = lbox
-        .pseudo_style()
-        .or_else(|| lbox.node_id().and_then(|id| style_tree.get_style(id)))
-        .unwrap_or(parent_style);
-    if style.white_space == nirvana_style::values::WhiteSpace::Nowrap {
-        return true;
-    }
-    if depth == 0 {
-        return false;
-    }
-    lbox.children
-        .iter()
-        .any(|c| has_nowrap_subtree(c, style, style_tree, depth - 1))
-}
-
 pub(crate) fn estimate_flex_item_natural_width(
     lbox: &LayoutBox,
     parent_style: &ComputedValues,
@@ -903,20 +882,40 @@ pub(crate) fn estimate_flex_item_natural_width(
     (inner_w + h_chrome).min(max_w)
 }
 
-/// Estimates the widest unbreakable word or replaced child width inside a flex item
-/// (W3C CSS Flexbox §4.5 automatic `min-width: auto` floor).
+/// Estimates the widest unbreakable word, `nowrap` run, or replaced child width inside a
+/// flex item (W3C CSS Flexbox §4.5 automatic `min-width: auto` floor).
 pub(crate) fn estimate_min_word_width(
     lbox: &LayoutBox,
     parent_style: &ComputedValues,
     style_tree: &StyleTree,
 ) -> f32 {
+    estimate_min_word_width_inner(lbox, parent_style, style_tree, false)
+}
+
+fn estimate_min_word_width_inner(
+    lbox: &LayoutBox,
+    parent_style: &ComputedValues,
+    style_tree: &StyleTree,
+    in_nowrap: bool,
+) -> f32 {
     let style = lbox
         .pseudo_style()
         .or_else(|| lbox.node_id().and_then(|id| style_tree.get_style(id)))
         .unwrap_or(parent_style);
+    let nowrap = in_nowrap || style.white_space == nirvana_style::values::WhiteSpace::Nowrap;
     if let Some(ref txt) = lbox.text_content
         && lbox.children.is_empty()
     {
+        if nowrap {
+            let norm: String = txt.split_whitespace().collect::<Vec<_>>().join(" ");
+            let w = nirvana_font::measure_run(
+                &style.font,
+                &norm,
+                style.font_size,
+                style.letter_spacing,
+            );
+            return w.min(260.0);
+        }
         let mut widest = 0.0f32;
         for word in txt.split_whitespace() {
             let w = nirvana_font::measure_run(
@@ -931,9 +930,10 @@ pub(crate) fn estimate_min_word_width(
         }
         return widest.min(220.0);
     }
-    // CSS Flexbox §4.5: a definite specified width caps the content-size suggestion.
+    // CSS Flexbox §4.5: a definite pixel width caps the content-size suggestion;
+    // percentages do not establish a min-content floor for inner boxes.
     let specified = match style.width {
-        Length::Px(w) if w > 0.5 => Some(w),
+        Length::Px(w) if w >= 0.0 => Some(w),
         _ => None,
     };
     if let Some(intr) = lbox.intrinsic_size {
@@ -946,13 +946,58 @@ pub(crate) fn estimate_min_word_width(
         return used.min(220.0);
     }
     let mut best = 0.0f32;
+    let mut nowrap_line = 0.0f32;
     for child in &lbox.children {
         if child.is_out_of_flow() {
             continue;
         }
-        let cw = estimate_min_word_width(child, style, style_tree);
-        if cw > best {
-            best = cw;
+        let cstyle = child
+            .pseudo_style()
+            .or_else(|| child.node_id().and_then(|id| style_tree.get_style(id)))
+            .unwrap_or(style);
+        let c_chrome = if child.text_content.is_some() && child.children.is_empty() {
+            0.0
+        } else {
+            resolve_px_nonneg(&cstyle.padding_left, 0.0)
+                + resolve_px_nonneg(&cstyle.padding_right, 0.0)
+                + cstyle.border_left_width.max(0.0)
+                + cstyle.border_right_width.max(0.0)
+        };
+        let mut cw = if cstyle.overflow_hidden && matches!(cstyle.width, Length::Px(_)) {
+            if let Length::Px(w) = cstyle.width {
+                if cstyle.box_sizing_border_box { w.max(c_chrome) } else { w.max(0.0) + c_chrome }
+            } else {
+                0.0
+            }
+        } else {
+            let inner = estimate_min_word_width_inner(child, style, style_tree, nowrap);
+            let box_w = if let Length::Px(w) = cstyle.width {
+                let border_w = if cstyle.box_sizing_border_box {
+                    w.max(c_chrome)
+                } else {
+                    w.max(0.0) + c_chrome
+                };
+                (inner + c_chrome).min(border_w)
+            } else {
+                inner + c_chrome
+            };
+            if let Length::Px(mw) = cstyle.min_width {
+                box_w.max(if cstyle.box_sizing_border_box { mw.max(c_chrome) } else { mw.max(0.0) + c_chrome })
+            } else {
+                box_w
+            }
+        };
+        if let Length::Px(mxw) = cstyle.max_width {
+            cw = cw.min(mxw.max(0.0));
+        }
+        if nowrap && child.is_inline_level() {
+            nowrap_line += cw;
+            best = best.max(nowrap_line);
+        } else {
+            nowrap_line = 0.0;
+            if cw > best {
+                best = cw;
+            }
         }
     }
     match specified {

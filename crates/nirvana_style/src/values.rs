@@ -552,6 +552,8 @@ pub struct ComputedValues {
     pub grid_row_end_name: Option<String>,
     pub overflow_hidden: bool,
     pub overflow_x_scroll: bool,
+    /// `appearance: none` / `-webkit-appearance: none` suppresses UA widget decorations.
+    pub appearance_none: bool,
     pub gap: f32,
     pub row_gap: f32,
     pub column_gap: f32,
@@ -763,6 +765,7 @@ impl Default for ComputedValues {
             grid_row_end_name: None,
             overflow_hidden: false,
             overflow_x_scroll: false,
+            appearance_none: false,
             gap: 0.0,
             row_gap: 0.0,
             column_gap: 0.0,

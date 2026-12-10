@@ -154,6 +154,7 @@ def main():
         "net-codecs-gpu": "HTTP/2 + codecs",
         "fx-fonts": "Fonts + floats",
         "scale-up": "Streams + HE + layout",
+        "priti12-v4-dom-css-fixes": "priti12 3.4x + DOM/CSS",
     }
     progress = []
     for r in raw_runs:

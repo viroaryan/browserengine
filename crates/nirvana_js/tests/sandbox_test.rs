@@ -256,3 +256,26 @@ fn plain_eval_still_has_the_hard_loop_guard() {
         "text"
     );
 }
+
+#[test]
+fn mutation_observer_callback_cannot_swallow_budget_termination() {
+    let dom = shared_dom("<html><body><div id='box'></div></body></html>");
+    let mut runtime = JsRuntime::with_dom(dom);
+    let mut budget = ScriptBudget::new(25, 40_000, 4);
+    let err = runtime
+        .eval_budgeted(
+            r#"
+            var box = document.getElementById('box');
+            var calls = 0;
+            new MutationObserver(function () {}).observe(box, { childList: true });
+            while (true) {
+                var span = document.createElement('span');
+                box.appendChild(span);
+                calls++;
+            }
+            "#,
+            &mut budget,
+        )
+        .expect_err("loop invoking host DOM appendChild must terminate");
+    assert!(err.contains("script terminated") || err.contains("budget"), "unexpected error: {err}");
+}

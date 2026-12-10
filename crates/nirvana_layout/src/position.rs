@@ -6,7 +6,7 @@ use crate::dimensions::Dimensions;
 use crate::length::{resolve_optional_length, translate_layout_box};
 use nirvana_core::geometry::{Point, Rect};
 use nirvana_style::compute::StyleTree;
-use nirvana_style::values::{ComputedValues, Length, Position};
+use nirvana_style::values::{AlignSelf, ComputedValues, Display, Length, Position};
 
 fn establishes_abs_cb(lbox: &LayoutBox, style_tree: &StyleTree) -> bool {
     if !matches!(lbox.position_mode, Position::Static) {
@@ -46,6 +46,10 @@ pub(crate) fn layout_all_out_of_flow(
     } else {
         fixed_cb.clone()
     };
+    let parent_flex: Option<(Rect, ComputedValues)> = lbox
+        .effective_style(style_tree)
+        .filter(|s| matches!(s.display, Display::Flex | Display::InlineFlex))
+        .map(|s| (lbox.dimensions.content, s.clone()));
     let mut children = std::mem::take(&mut lbox.children);
     for child in &mut children {
         if child.is_out_of_flow() {
@@ -54,7 +58,8 @@ pub(crate) fn layout_all_out_of_flow(
             } else {
                 &next_abs
             };
-            layout_out_of_flow_child(child, cb, style_tree);
+            let pf = parent_flex.as_ref().map(|(r, s)| (*r, s));
+            layout_out_of_flow_child(child, cb, pf, style_tree);
             // Recurse into the newly laid-out positioned element's own subtree.
             let child_abs = Dimensions {
                 content: child.dimensions.padding_box(),
@@ -79,6 +84,7 @@ pub(crate) fn layout_all_out_of_flow(
 pub(crate) fn layout_out_of_flow_child(
     child: &mut LayoutBox,
     containing_block: &Dimensions,
+    parent_flex: Option<(Rect, &ComputedValues)>,
     style_tree: &StyleTree,
 ) {
     let cb_rect = containing_block.content;
@@ -157,7 +163,56 @@ pub(crate) fn layout_out_of_flow_child(
 
     // Apply `top`/`right`/`bottom`/`left` against the true containing block using the child's
     // final resolved width and height (after shrink-to-fit / percentage / top+bottom sizing).
-    apply_positioned_offsets_inner(child, containing_block, &child_style, Some(static_origin));
+    // CSS Flexbox §4.1: an absolutely-positioned flex child's static position is aligned as
+    // if it were the sole item in its flex parent container.
+    let mut effective_static = static_origin;
+    if let Some((parent_rect, p_style)) = parent_flex {
+        let pw = parent_rect.width().max(0.0);
+        let ph = parent_rect.height().max(0.0);
+        let box_w = child.dimensions.margin_box().width();
+        let box_h = child.dimensions.margin_box().height();
+        let align_c = match child_style.align_self {
+            AlignSelf::Center => (true, false),
+            AlignSelf::End => (false, true),
+            AlignSelf::Start | AlignSelf::Stretch => (false, false),
+            AlignSelf::Auto => (p_style.align_center, p_style.align_end),
+        };
+        let (sx, sy) = if p_style.flex_direction_column {
+            let x = if align_c.0 {
+                parent_rect.x() + (pw - box_w) * 0.5
+            } else if align_c.1 {
+                parent_rect.x() + (pw - box_w)
+            } else {
+                parent_rect.x()
+            };
+            let y = if p_style.justify_center {
+                parent_rect.y() + (ph - box_h) * 0.5
+            } else if p_style.justify_end {
+                parent_rect.y() + (ph - box_h)
+            } else {
+                parent_rect.y()
+            };
+            (x, y)
+        } else {
+            let x = if p_style.justify_center {
+                parent_rect.x() + (pw - box_w) * 0.5
+            } else if p_style.justify_end {
+                parent_rect.x() + (pw - box_w)
+            } else {
+                parent_rect.x()
+            };
+            let y = if align_c.0 {
+                parent_rect.y() + (ph - box_h) * 0.5
+            } else if align_c.1 {
+                parent_rect.y() + (ph - box_h)
+            } else {
+                parent_rect.y()
+            };
+            (x, y)
+        };
+        effective_static = Point::new(sx, sy);
+    }
+    apply_positioned_offsets_inner(child, containing_block, &child_style, Some(effective_static));
 }
 
 /// Applies `top`/`right`/`bottom`/`left` offsets after box geometry is computed.

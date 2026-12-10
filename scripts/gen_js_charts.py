@@ -64,11 +64,13 @@ def main():
     rows = [(r["name"].split("_", 1)[1].replace("_", " "), r["boa"] / r["priti12"]) for r in eng if r["boa"]]
     rows.sort(key=lambda r: -r[1])
     g = geomean([v for _, v in rows])
+    top_name, top_ratio = rows[0]
+    v8_slowdown = geomean([r["v8"] / r["priti12"] for r in eng if r.get("v8")])
     chart(os.path.join(ROOT, "docs", "assets", "chart-js-engine.svg"),
           "priti12 speed compared with Boa",
           f"Boa time ÷ priti12 time per workload (higher is better). Geometric mean {g:.2f}×.",
           rows, 10, [0, 2, 4, 6, 8, 10], "×",
-          "Axis capped at 10× (string build reaches 32.40×). Release builds, best of 3. Full V8 is ~12× faster.")
+          f"Axis capped at 10× ({top_name} reaches {top_ratio:.2f}×). Release builds, best of 3. Full V8 is ~{1.0 / v8_slowdown:.1f}× faster.")
 
     with open(os.path.join(ROOT, "bench", "dom_results.json"), encoding="utf-8") as f:
         dom = json.load(f)

@@ -113,6 +113,7 @@ pub struct NirvanaEngine {
     attempted_stylesheet_urls: std::collections::HashSet<String>,
     author_css: Option<StyleSheet>,
     author_css_source: Option<String>,
+    inline_css_cache: HashMap<(u32, u32, String), StyleSheet>,
     last_media_viewport: (f32, f32),
     style_tree: Option<std::sync::Arc<StyleTree>>,
     layout_root: Option<LayoutBox>,
@@ -252,6 +253,7 @@ impl NirvanaEngine {
             attempted_stylesheet_urls: std::collections::HashSet::new(),
             author_css: None,
             author_css_source: None,
+            inline_css_cache: HashMap::new(),
             last_media_viewport: (width as f32, height as f32),
             style_tree: None,
             layout_root: None,
@@ -1049,6 +1051,7 @@ impl NirvanaEngine {
         self.external_stylesheet_sources.clear();
         self.external_stylesheet_urls.clear();
         self.attempted_stylesheet_urls.clear();
+        self.inline_css_cache.clear();
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
         self.executed_scripts.clear();
@@ -1249,6 +1252,7 @@ impl NirvanaEngine {
                 .collect();
         }
         self.last_media_viewport = (vw, vh);
+        self.inline_css_cache.clear();
         self.rebuild_stylesheets(&nav.dom);
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
@@ -2520,7 +2524,17 @@ impl NirvanaEngine {
                 continue;
             }
             let (vw, vh) = self.css_viewport();
-            sheets.push(parse_css_for_viewport(&css_text, vw, vh));
+            let key = (vw.to_bits(), vh.to_bits(), css_text);
+            let sheet = if let Some(cached) = self.inline_css_cache.get(&key) {
+                cached.clone()
+            } else {
+                let parsed = parse_css_for_viewport(&key.2, vw, vh);
+                if self.inline_css_cache.len() < 128 {
+                    self.inline_css_cache.insert(key, parsed.clone());
+                }
+                parsed
+            };
+            sheets.push(sheet);
         }
         if refused_budget > 0 {
             self.counters.add_budget_truncations(1);
@@ -2793,7 +2807,8 @@ impl NirvanaEngine {
         let max_script_bytes = MAX_SCRIPT_BYTES;
         let max_css_bytes = self.budget.limits().max_stylesheet_bytes;
 
-        for _wave in 0..6 {
+        let net_wait_deadline = std::time::Instant::now() + std::time::Duration::from_millis(3000);
+        for _wave in 0..80 {
             if script_budget.is_exhausted() {
                 break;
             }
@@ -2907,8 +2922,7 @@ impl NirvanaEngine {
                 }
             }
 
-            // 2. Discover any new dynamically-appended `<script>` elements.
-            let pending_scripts: Vec<DiscoveredScript> = {
+            let mut pending_scripts: Vec<DiscoveredScript> = {
                 let dom = shared_dom.borrow();
                 discover_scripts(&dom)
                     .into_iter()
@@ -2917,7 +2931,32 @@ impl NirvanaEngine {
             };
 
             if pending_scripts.is_empty() && !loaded_any {
-                break;
+                // Flush short-delay post-load timers (e.g. `setTimeout(..., 1)` in `onload`) and
+                // drain any in-flight `fetch`/`XMLHttpRequest` calls that may insert dynamic scripts.
+                let mut wave_budget = ScriptBudget::new(
+                    script_budget.remaining_ms().min(500),
+                    50_000,
+                    64,
+                );
+                let _ = js.step_timers_with_budget(16, &mut wave_budget);
+                while js.pending_network() > 0 && std::time::Instant::now() < net_wait_deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(12));
+                    let settled = js.pump_network();
+                    if settled > 0 {
+                        js.flush_microtasks();
+                        let _ = js.step_timers_with_budget(16, &mut wave_budget);
+                    }
+                }
+                pending_scripts = {
+                    let dom = shared_dom.borrow();
+                    discover_scripts(&dom)
+                        .into_iter()
+                        .filter(|s| !self.executed_scripts.contains(&s.node_id))
+                        .collect()
+                };
+                if pending_scripts.is_empty() {
+                    break;
+                }
             }
 
             // Fetch external dynamic scripts in parallel for speed (resolve `blob:` in-process).
@@ -3084,6 +3123,7 @@ impl NirvanaEngine {
         let adblock = self.adblock.clone();
         let csp = self.csp_policy.clone();
         let counters = self.counters.clone();
+        js.set_resource_cache(self.loader.cache().clone());
         js.set_request_filter(std::rc::Rc::new(move |url: &Url, page_url: &str| {
             if let Ok(page) = Url::parse(page_url)
                 && SecurityGate::new(&page, csp.clone(), counters.clone())
@@ -3150,6 +3190,20 @@ impl NirvanaEngine {
         }
         // At least 1 when the page changed, so the caller knows to present a new frame.
         executed.max(mutated as usize)
+    }
+
+    /// True when page scripts have in-flight `fetch()` or `XMLHttpRequest` requests.
+    pub fn has_pending_network(&self) -> bool {
+        self.js_runtime
+            .as_ref()
+            .is_some_and(|js| js.pending_network() > 0)
+    }
+
+    /// Consumes a pending script-initiated navigation (`location.href = ...`), if any.
+    pub fn take_js_navigation(&mut self) -> Option<String> {
+        self.js_runtime
+            .as_mut()
+            .and_then(|js| js.take_pending_navigation())
     }
 
     /// Console messages of the current document (`[level] message`), oldest first.

@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::bytecode::{build_prop_ic_map, FunctionCode, Op, PropIc};
+use crate::bytecode::{build_prop_ic_map, compute_pure_leaf, FunctionCode, Op, PropIc};
 use crate::numconv::number_to_string;
 use crate::value::Val;
 
@@ -351,6 +351,7 @@ impl Compiler {
         let f = self.fns.pop().expect("function state");
         let nconsts = f.consts.len();
         let (prop_ic_map, prop_ic_len) = build_prop_ic_map(&f.code);
+        let pure_leaf = compute_pure_leaf(&f.code, f.nlocals, is_derived_constructor, is_generator, is_async);
         Rc::new(FunctionCode {
             name: Rc::from(name),
             code: f.code,
@@ -365,6 +366,7 @@ impl Compiler {
             is_derived_constructor,
             is_generator,
             is_async,
+            pure_leaf,
             module_url: self.module_url.clone(),
             lines: f.lines,
             cols: f.cols,
@@ -1317,6 +1319,7 @@ impl Compiler {
             is_derived_constructor: false,
             is_generator: code.is_generator,
             is_async: code.is_async,
+            pure_leaf: code.pure_leaf,
             module_url: code.module_url.clone(),
             lines: code.lines.clone(),
             cols: code.cols.clone(),
@@ -1420,6 +1423,7 @@ impl Compiler {
                     is_derived_constructor: has_super,
                     is_generator: false,
                     is_async: false,
+                    pure_leaf: compute_pure_leaf(&base.code, base.nlocals, has_super, false, false),
                     module_url: base.module_url.clone(),
                     lines: base.lines.clone(),
                     cols: base.cols.clone(),
@@ -1855,13 +1859,14 @@ impl Compiler {
             }
             Stmt::Try { block, handler, finalizer, .. } => self.try_stmt(block, handler.as_ref(), finalizer.as_deref())?,
             Stmt::While { test, body, .. } => {
-                let top = self.here();
-                let jf = self.emit_jump_if_false(test)?;
+                let j_test = self.emit(Op::Jump(0));
+                let body_start = self.here();
                 self.loop_control(0);
                 self.sub_stmt(body)?;
-                self.emit(Op::Jump(top as u32));
-                self.patch_here(jf);
-                self.pop_control(Some(top));
+                let cont = self.here();
+                self.patch_here(j_test);
+                self.emit_jump_if_true_to(test, body_start as u32)?;
+                self.pop_control(Some(cont));
             }
             Stmt::DoWhile { body, test, .. } => {
                 let top = self.here();
@@ -2071,11 +2076,8 @@ impl Compiler {
             None => {}
         }
         let per_iteration = lexical && self.fr().scopes.last().is_some_and(|s| s.has_ctx);
-        let top = self.here();
-        let jf = match test {
-            Some(t) => Some(self.emit_jump_if_false(t)?),
-            None => None,
-        };
+        let j_test = if test.is_some() { Some(self.emit(Op::Jump(0))) } else { None };
+        let body_start = self.here();
         self.loop_control(0);
         self.sub_stmt(body)?;
         let cont = self.here();
@@ -2085,9 +2087,14 @@ impl Compiler {
         if let Some(u) = update {
             self.emit_expr_discard(u)?;
         }
-        self.emit(Op::Jump(top as u32));
-        if let Some(jf) = jf {
-            self.patch_here(jf);
+        if let Some(j_test) = j_test {
+            self.patch_here(j_test);
+        }
+        match test {
+            Some(t) => self.emit_jump_if_true_to(t, body_start as u32)?,
+            None => {
+                self.emit(Op::Jump(body_start as u32));
+            }
         }
         self.pop_control(Some(cont));
         if lexical {
@@ -2494,6 +2501,47 @@ impl Compiler {
         Ok(self.emit(Op::JumpIfFalse(0)))
     }
 
+    /// Emits a loop back-edge taken when `cond` is truthy, fusing `local < const/local`
+    /// and `local <= const/local` into a single bottom-tested jump.
+    fn emit_jump_if_true_to(&mut self, cond: &Expr, target: u32) -> CResult<()> {
+        if let Expr::Binary { op: op @ (BinaryOp::Lt | BinaryOp::LtEq), left, right, .. } = strip_paren(cond)
+            && let Expr::Ident(lhs_name, _) = strip_paren(left)
+            && let Some(lhs_slot) = self.plain_read_local(lhs_name)?
+            && lhs_slot <= u16::MAX as u32
+        {
+            let is_lte = *op == BinaryOp::LtEq;
+            match strip_paren(right) {
+                Expr::Number(n, _) => {
+                    let k = self.num_const(*n);
+                    if k <= u16::MAX as u32 {
+                        self.emit(if is_lte {
+                            Op::JumpIfLocalLtEqConst { slot: lhs_slot as u16, k: k as u16, target }
+                        } else {
+                            Op::JumpIfLocalLtConst { slot: lhs_slot as u16, k: k as u16, target }
+                        });
+                        return Ok(());
+                    }
+                }
+                Expr::Ident(rhs_name, _) => {
+                    if let Some(rhs_slot) = self.plain_read_local(rhs_name)?
+                        && rhs_slot <= u16::MAX as u32
+                    {
+                        self.emit(if is_lte {
+                            Op::JumpIfLocalLtEqLocal { a: lhs_slot as u16, b: rhs_slot as u16, target }
+                        } else {
+                            Op::JumpIfLocalLtLocal { a: lhs_slot as u16, b: rhs_slot as u16, target }
+                        });
+                        return Ok(());
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.expr(cond)?;
+        self.emit(Op::JumpIfTrue(target));
+        Ok(())
+    }
+
     /// Evaluates `e` for side effects and discards its value, fusing common local updates.
     fn emit_expr_discard(&mut self, e: &Expr) -> CResult<()> {
         let sp = e.span();
@@ -2503,6 +2551,34 @@ impl Compiler {
             self.f().col = sp.col;
         }
         match strip_paren(e) {
+            Expr::Assign { op: AssignOp::Assign, target, value, .. } => {
+                match &**target {
+                    Pattern::Ident(n, _) => {
+                        if let Some(slot) = self.plain_local(n)?
+                            && slot <= u16::MAX as u32
+                        {
+                            self.expr_named(value, n)?;
+                            self.emit(Op::StorePopLocal(slot as u16));
+                            return Ok(());
+                        }
+                    }
+                    Pattern::Expr(lhs) => {
+                        if let Expr::Member { object, prop: MemberProp::Computed(key), optional: false, .. } = strip_paren(lhs.as_ref())
+                            && !matches!(strip_paren(object), Expr::Super(_))
+                        {
+                            self.expr(object)?;
+                            self.expr(key)?;
+                            self.expr(value)?;
+                            self.emit(Op::SetElemPop);
+                            return Ok(());
+                        }
+                    }
+                    _ => {}
+                }
+                self.expr(e)?;
+                self.emit(Op::Pop);
+                return Ok(());
+            }
             Expr::Update { op, arg, .. } => {
                 if let Expr::Ident(n, _) = strip_paren(arg)
                     && let Some(slot) = self.plain_local(n)?
@@ -2799,6 +2875,37 @@ impl Compiler {
             Expr::Update { op, prefix, arg, .. } => self.update(*op, *prefix, arg)?,
             Expr::Binary { op, left, right, .. } => {
                 self.expr(left)?;
+                if matches!(*op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Mod) {
+                    match strip_paren(right) {
+                        Expr::Number(n, _) => {
+                            let k = self.num_const(*n);
+                            if k <= u16::MAX as u32 {
+                                self.emit(match *op {
+                                    BinaryOp::Add => Op::AddConst(k as u16),
+                                    BinaryOp::Sub => Op::SubConst(k as u16),
+                                    BinaryOp::Mul => Op::MulConst(k as u16),
+                                    BinaryOp::Mod => Op::ModConst(k as u16),
+                                    _ => unreachable!(),
+                                });
+                                return Ok(());
+                            }
+                        }
+                        Expr::Ident(rname, _) if matches!(*op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul) => {
+                            if let Some(rslot) = self.plain_read_local(rname)?
+                                && rslot <= u16::MAX as u32
+                            {
+                                self.emit(match *op {
+                                    BinaryOp::Add => Op::AddLocal(rslot as u16),
+                                    BinaryOp::Sub => Op::SubLocal(rslot as u16),
+                                    BinaryOp::Mul => Op::MulLocal(rslot as u16),
+                                    _ => unreachable!(),
+                                });
+                                return Ok(());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 self.expr(right)?;
                 self.emit(binary_op(*op));
             }
@@ -2846,6 +2953,18 @@ impl Compiler {
                 {
                     let c = self.str_const(n);
                     self.emit(Op::LoadLocalGetProp { slot: slot as u16, name: c });
+                    return Ok(());
+                }
+                if !*optional
+                    && let MemberProp::Computed(k) = prop
+                    && let Expr::Ident(arr_name, _) = strip_paren(object)
+                    && let Expr::Ident(idx_name, _) = strip_paren(k)
+                    && let Some(arr) = self.plain_read_local(arr_name)?
+                    && let Some(idx) = self.plain_read_local(idx_name)?
+                    && arr <= u16::MAX as u32
+                    && idx <= u16::MAX as u32
+                {
+                    self.emit(Op::GetElemLocal { arr: arr as u16, idx: idx as u16 });
                     return Ok(());
                 }
                 self.expr(object)?;

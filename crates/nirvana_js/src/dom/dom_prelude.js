@@ -283,6 +283,65 @@
   // browsers they go on Node.prototype (and CharacterData.prototype for `data`), not on
   // every wrapper, so pages can patch or polyfill `Element.prototype.closest` and friends.
   // A same-named JS fallback lower in the chain is removed so the native one still wins.
+  function liveList(compute, proto) {
+    var target = Object.create(proto || (g.NodeList && g.NodeList.prototype) || Object.prototype);
+    var isHC = proto && g.HTMLCollection && proto === g.HTMLCollection.prototype;
+    var cachedVer = -1, cached = [];
+    function snap() {
+      var v = typeof g.__nirvanaDomVer === 'function' ? g.__nirvanaDomVer() : -2;
+      if (v !== cachedVer || v < 0) {
+        cachedVer = v;
+        cached = compute() || [];
+      }
+      return cached;
+    }
+    function asIdx(p) {
+      if (typeof p !== 'string' || p === '') return -1;
+      var n = Number(p);
+      return (n >= 0 && n < 4294967295 && (n >>> 0) === n && String(n) === p) ? n : -1;
+    }
+    return new Proxy(target, {
+      get: function (t, p, r) {
+        if (p === 'length') return snap().length;
+        var i = asIdx(p);
+        if (i >= 0) { var s = snap(); return i < s.length ? s[i] : undefined; }
+        if (typeof Symbol !== 'undefined' && p === Symbol.iterator) {
+          return function () {
+            var s = snap(), k = 0;
+            return { next: function () { return k < s.length ? { value: s[k++], done: false } : { done: true }; } };
+          };
+        }
+        var v = Reflect.get(t, p, r);
+        if (v !== undefined || typeof p !== 'string' || !isHC || (p in t)) return v;
+        return t.namedItem.call(r, p) || undefined;
+      },
+      has: function (t, p) {
+        if (p === 'length') return true;
+        var i = asIdx(p);
+        if (i >= 0) return i < snap().length;
+        return Reflect.has(t, p);
+      },
+      ownKeys: function () {
+        var s = snap(), out = [];
+        for (var i = 0; i < s.length; i++) out.push(String(i));
+        out.push('length');
+        return out;
+      },
+      getOwnPropertyDescriptor: function (t, p) {
+        if (p === 'length') return { value: snap().length, writable: false, enumerable: false, configurable: true };
+        var i = asIdx(p);
+        if (i >= 0) {
+          var s = snap();
+          if (i < s.length) return { value: s[i], writable: false, enumerable: true, configurable: true };
+          return undefined;
+        }
+        return Reflect.getOwnPropertyDescriptor(t, p);
+      }
+    });
+  }
+  var __nlCache = new WeakMap();
+  var __hcCache = new WeakMap();
+
   Object.defineProperty(g, '__nirvanaAdoptNatives', {
     value: function (methods, accessors, charData, nullValue) {
       var NP0 = Node.prototype;
@@ -320,8 +379,28 @@
         Object.defineProperty(NP0, methods[k][0], { value: methods[k][1], writable: true, configurable: true, enumerable: false });
       }
       for (var a = 0; a < accessors.length; a++) {
-        clear(accessors[a][0]);
-        Object.defineProperty(NP0, accessors[a][0], { get: accessors[a][1] || undefined, set: accessors[a][2] || undefined, configurable: true, enumerable: true });
+        var accName = accessors[a][0];
+        clear(accName);
+        if (accName === 'childNodes' || accName === 'children') {
+          (function (prop, rawGet) {
+            var cache = prop === 'childNodes' ? __nlCache : __hcCache;
+            var proto = prop === 'childNodes' ? g.NodeList.prototype : g.HTMLCollection.prototype;
+            Object.defineProperty(NP0, prop, {
+              get: function () {
+                var self = this;
+                var cached = cache.get(self);
+                if (!cached) {
+                  cached = liveList(function () { return rawGet.call(self); }, proto);
+                  cache.set(self, cached);
+                }
+                return cached;
+              },
+              configurable: true, enumerable: true
+            });
+          })(accName, accessors[a][1]);
+        } else {
+          Object.defineProperty(NP0, accName, { get: accessors[a][1] || undefined, set: accessors[a][2] || undefined, configurable: true, enumerable: true });
+        }
       }
       clear('nodeValue');
       // `data` only on CharacterData: elements such as <object> keep their own `data`.
@@ -446,11 +525,29 @@
     if (next) p.insertBefore(f, next); else p.appendChild(f);
   });
   def(NP, 'replaceWith', function () { var p = this.parentNode; if (!p) return; p.insertBefore(fragmentOf(arguments), this); p.removeChild(this); });
-  def(NP, 'getElementsByTagName', function (t) { return this.querySelectorAll(t === '*' ? '*' : String(t)); });
-  def(NP, 'getElementsByClassName', function (c) {
-    var sel = String(c).trim().split(/\s+/).filter(Boolean).map(function (x) { return '.' + (g.CSS && CSS.escape ? CSS.escape(x) : x); }).join('');
-    return sel ? this.querySelectorAll(sel) : [];
+  def(NP, 'getElementsByTagName', function (t) {
+    var self = this, sel = t === '*' ? '*' : String(t);
+    return liveList(function () { return self.querySelectorAll(sel); }, g.HTMLCollection && g.HTMLCollection.prototype);
   });
+  def(NP, 'getElementsByClassName', function (c) {
+    var self = this;
+    var sel = String(c).trim().split(/\s+/).filter(Boolean).map(function (x) { return '.' + (g.CSS && CSS.escape ? CSS.escape(x) : x); }).join('');
+    return liveList(function () { return sel ? self.querySelectorAll(sel) : []; }, g.HTMLCollection && g.HTMLCollection.prototype);
+  });
+  if (doc && typeof doc.getElementsByTagName === 'function') {
+    var _rawDocByTag = doc.getElementsByTagName;
+    doc.getElementsByTagName = function (t) {
+      var self = this, arg = t;
+      return liveList(function () { return _rawDocByTag.call(self, arg); }, g.HTMLCollection && g.HTMLCollection.prototype);
+    };
+  }
+  if (doc && typeof doc.getElementsByClassName === 'function') {
+    var _rawDocByCls = doc.getElementsByClassName;
+    doc.getElementsByClassName = function (c) {
+      var self = this, arg = c;
+      return liveList(function () { return _rawDocByCls.call(self, arg); }, g.HTMLCollection && g.HTMLCollection.prototype);
+    };
+  }
 
   // ---- Element --------------------------------------------------------------------------
   getter(EP, 'localName', function () { return String(this.tagName || '').toLowerCase(); });
@@ -676,9 +773,11 @@
       return out;
     }
     function lightElems() { return lightKids().filter(function (c) { return c.nodeType === 1; }); }
+    var liveHostCN = liveList(lightKids, g.NodeList && g.NodeList.prototype);
+    var liveHostCh = liveList(lightElems, g.HTMLCollection && g.HTMLCollection.prototype);
     var hostGetters = {
-      childNodes: lightKids,
-      children: lightElems,
+      childNodes: function () { return liveHostCN; },
+      children: function () { return liveHostCh; },
       firstChild: function () { return lightKids()[0] || null; },
       lastChild: function () { var k = lightKids(); return k[k.length - 1] || null; },
       firstElementChild: function () { return lightElems()[0] || null; },
@@ -746,9 +845,11 @@
     // Nodes an insertion adds: a fragment contributes its children.
     function inserted(n) { return n && n.nodeType === 11 ? Array.prototype.slice.call(n.childNodes) : [n]; }
     function clearShadow() { shadowKids().forEach(function (c) { (baseRemove || host.removeChild).call(host, c); unmarkShadow(c); }); }
+    var liveShadowCN = liveList(shadowKids, g.NodeList && g.NodeList.prototype);
+    var liveShadowCh = liveList(shadowElems, g.HTMLCollection && g.HTMLCollection.prototype);
     var kidGetters = {
-      childNodes: function () { return shadowKids(); },
-      children: function () { return shadowElems(); },
+      childNodes: function () { return liveShadowCN; },
+      children: function () { return liveShadowCh; },
       firstChild: function () { return shadowKids()[0] || null; },
       lastChild: function () { var k = shadowKids(); return k[k.length - 1] || null; },
       firstElementChild: function () { return shadowElems()[0] || null; },

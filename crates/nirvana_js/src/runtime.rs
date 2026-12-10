@@ -602,6 +602,11 @@ impl JsRuntime {
         *self.net.filter.borrow_mut() = Some(filter);
     }
 
+    /// Shares the engine's RFC 9111 `ResourceCache` with `fetch()` / `XMLHttpRequest`.
+    pub fn set_resource_cache(&mut self, cache: Arc<nirvana_net::cache::ResourceCache>) {
+        *self.net.cache.borrow_mut() = Some(cache);
+    }
+
     /// Settles `fetch` / XHR requests whose responses have arrived. Returns how many settled.
     pub fn pump_network(&mut self) -> usize {
         let net = self.net.clone();

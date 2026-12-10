@@ -391,13 +391,15 @@ fn build_box(
                     let selected_label = find_selected_option_text(dom, node_id);
                     let label = if selected_label.is_empty() {
                         "Select...".to_string()
+                    } else if style.appearance_none {
+                        selected_label
                     } else {
                         format!("{selected_label} v")
                     };
                     let text_w = nirvana_font::measure_run(&style.font, &label, style.font_size, style.letter_spacing);
                     text_content = Some(label);
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(
-                        (text_w + 16.0).clamp(90.0, 220.0),
+                        (text_w + 16.0).clamp(if style.appearance_none { 24.0 } else { 90.0 }, 220.0),
                         26.0,
                     ));
                 }

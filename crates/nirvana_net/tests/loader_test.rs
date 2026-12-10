@@ -56,3 +56,38 @@ fn test_resource_loader_does_not_cache_error_responses() {
     // Cache should not contain this 404 URL
     assert!(loader.cache().get("mock://example.com/missing").is_none());
 }
+
+#[test]
+fn test_public_cacheable_respects_cache_control() {
+    use nirvana_net::cache::{is_public_cacheable, ResourceCache};
+    let cache = ResourceCache::new(16);
+
+    let mut pub_headers = std::collections::HashMap::new();
+    pub_headers.insert("cache-control".to_string(), "public, max-age=3600".to_string());
+    let pub_resp = Response {
+        status: 200,
+        headers: pub_headers,
+        raw_headers: Vec::new(),
+        body: b"console.log(1);".to_vec(),
+        mime_type: Some("application/javascript".to_string()),
+        final_url: None,
+    };
+    assert!(is_public_cacheable(&pub_resp));
+    cache.insert("https://example.com/pub.js".to_string(), pub_resp);
+    assert!(cache.get_public("https://example.com/pub.js").is_some());
+
+    let mut priv_headers = std::collections::HashMap::new();
+    priv_headers.insert("cache-control".to_string(), "private, max-age=3600".to_string());
+    let priv_resp = Response {
+        status: 200,
+        headers: priv_headers,
+        raw_headers: Vec::new(),
+        body: b"secret".to_vec(),
+        mime_type: Some("text/plain".to_string()),
+        final_url: None,
+    };
+    assert!(!is_public_cacheable(&priv_resp));
+    cache.insert("https://example.com/priv.js".to_string(), priv_resp);
+    assert!(cache.get("https://example.com/priv.js").is_some());
+    assert!(cache.get_public("https://example.com/priv.js").is_none());
+}

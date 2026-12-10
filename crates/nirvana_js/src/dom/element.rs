@@ -195,6 +195,7 @@ fn adopt_on_prototypes(vm: &mut Vm, n: &NodeNatives) {
 
 fn mark(handle: &DomHandle) {
     *handle.mutated.borrow_mut() = true;
+    handle.dom_version.set(handle.dom_version.get().wrapping_add(1));
 }
 
 /// Defines a native method that needs the node behind `this`; it returns `$none` when

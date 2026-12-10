@@ -239,6 +239,9 @@ pub fn apply_css_wide_keyword(
             computed.overflow_hidden = src.overflow_hidden;
             computed.overflow_x_scroll = src.overflow_x_scroll;
         }
+        "appearance" | "-webkit-appearance" | "-moz-appearance" => {
+            computed.appearance_none = src.appearance_none;
+        }
         "transform" => {
             computed.transform = src.transform;
             computed.transform_ops = src.transform_ops.clone();

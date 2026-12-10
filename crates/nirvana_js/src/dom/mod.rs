@@ -6,7 +6,7 @@ pub mod extras;
 pub mod helpers;
 pub mod selector;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -36,6 +36,8 @@ pub type ComputedStyleLookup = Rc<dyn Fn(NodeId, &str) -> Option<String>>;
 pub struct DomHandle {
     pub dom: SharedDom,
     pub mutated: Rc<RefCell<bool>>,
+    /// Monotonic DOM-mutation generation, used by live NodeList/HTMLCollection proxies to cache.
+    pub dom_version: Rc<Cell<u64>>,
     pub events: crate::events::EventRegistry,
     pub cookie_jar: Rc<RefCell<nirvana_net::cookie::CookieJar>>,
     pub current_url: Rc<RefCell<String>>,
@@ -77,6 +79,7 @@ impl DomHandle {
         Self {
             dom,
             mutated: Rc::new(RefCell::new(false)),
+            dom_version: Rc::new(Cell::new(1)),
             events: crate::events::EventRegistry::new(),
             cookie_jar,
             current_url,

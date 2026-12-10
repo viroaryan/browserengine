@@ -4,7 +4,59 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::rc::Rc;
+
+const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FxBuildHasher;
+
+pub struct FxHasher(u64);
+
+impl BuildHasher for FxBuildHasher {
+    type Hasher = FxHasher;
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        FxHasher(0)
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        let mut h = self.0;
+        while bytes.len() >= 8 {
+            let w = u64::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            h = (h.rotate_left(5) ^ w).wrapping_mul(FX_SEED);
+            bytes = &bytes[8..];
+        }
+        for &b in bytes {
+            h = (h.rotate_left(5) ^ (b as u64)).wrapping_mul(FX_SEED);
+        }
+        self.0 = h;
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(FX_SEED);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(FX_SEED);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u64)).wrapping_mul(FX_SEED);
+    }
+}
+
+pub type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
 
 use crate::bytecode::FunctionCode;
 use crate::value::{SymId, Val, Value};
@@ -99,8 +151,8 @@ impl PropAttrs {
 #[derive(Clone, Debug, Default)]
 pub struct Shape {
     pub entries: Vec<(Rc<str>, PropAttrs)>,
-    pub index: HashMap<Rc<str>, u32>,
-    pub transitions: HashMap<(Rc<str>, PropAttrs), ShapeId>,
+    pub index: FxHashMap<Rc<str>, u32>,
+    pub transitions: FxHashMap<(Rc<str>, PropAttrs), ShapeId>,
 }
 
 impl Shape {
@@ -123,7 +175,7 @@ impl Shape {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PropertyMap {
     entries: Vec<(Rc<str>, Property)>,
-    index: HashMap<Rc<str>, usize>,
+    index: FxHashMap<Rc<str>, usize>,
 }
 
 impl PropertyMap {
@@ -619,7 +671,7 @@ impl Heap {
         index.insert(key.clone(), slot);
         entries.push((key.clone(), attrs));
         let next = ShapeId(self.shapes.len() as u32);
-        self.shapes.push(Shape { entries, index, transitions: HashMap::new() });
+        self.shapes.push(Shape { entries, index, transitions: FxHashMap::default() });
         self.shapes[from.0 as usize].transitions.insert((key, attrs), next);
         next
     }
@@ -917,71 +969,182 @@ impl Heap {
 // ---------------------------------------------------------------------------
 // Map and Set storage: insertion-ordered with a hash index (O(1) get/set/delete).
 
-/// A `SameValueZero` hash key: -0 and +0 are one key, every NaN is one key.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum MapKey {
-    Undefined,
-    Null,
-    Bool(bool),
-    Num(u64),
-    Str(Rc<str>),
-    Sym(u32),
-    Obj(u32),
-    SmallBigInt(i64),
-    BigInt(Rc<crate::bigint::BigInt>),
+const EMPTY_BUCKET: u32 = u32::MAX;
+const TOMB_BUCKET: u32 = u32::MAX - 1;
+
+#[inline]
+fn fx_mix64(mut h: u64) -> u64 {
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
 }
 
-fn map_key(v: &Val) -> MapKey {
+#[inline]
+fn fx_hash_u64(v: u64) -> u64 {
+    fx_mix64(v)
+}
+
+#[inline]
+fn fx_hash_bytes(bytes: &[u8]) -> u64 {
+    let mut h = FxHasher(0);
+    h.write(bytes);
+    fx_mix64(h.finish())
+}
+
+#[inline]
+fn fx_val_hash(v: &Val) -> u64 {
     match v {
-        Val::Undefined | Val::Empty => MapKey::Undefined,
-        Val::Null => MapKey::Null,
-        Val::Bool(b) => MapKey::Bool(*b),
-        Val::Number(n) if n.is_nan() => MapKey::Num(f64::NAN.to_bits()),
-        Val::Number(n) if *n == 0.0 => MapKey::Num(0),
-        Val::Number(n) => MapKey::Num(n.to_bits()),
-        Val::String(s) => MapKey::Str(s.clone()),
-        Val::Rope(r) => MapKey::Str(r.flatten()),
-        Val::Symbol(s) => MapKey::Sym(s.0),
-        Val::Object(o) => MapKey::Obj(o.0),
-        Val::SmallBigInt(n) => MapKey::SmallBigInt(*n),
-        Val::BigInt(b) => MapKey::BigInt(b.clone()),
+        Val::Undefined | Val::Empty => 0x1001_u64.wrapping_mul(FX_SEED),
+        Val::Null => 0x2002_u64.wrapping_mul(FX_SEED),
+        Val::Bool(b) => (0x3000_u64 | (*b as u64)).wrapping_mul(FX_SEED),
+        Val::Number(n) if n.is_nan() => fx_hash_u64(f64::NAN.to_bits()),
+        Val::Number(n) if *n == 0.0 => fx_hash_u64(0),
+        Val::Number(n) => fx_hash_u64(n.to_bits()),
+        Val::String(s) => fx_hash_bytes(s.as_bytes()),
+        Val::Rope(r) => fx_hash_bytes(r.flatten().as_bytes()),
+        Val::Symbol(s) => fx_hash_u64((s.0 as u64) ^ 0x5555_0000_0000_0000),
+        Val::Object(o) => fx_hash_u64((o.0 as u64) ^ 0x6666_0000_0000_0000),
+        Val::SmallBigInt(n) => fx_hash_u64((*n as u64) ^ 0x7777_0000_0000_0000),
+        Val::BigInt(b) => {
+            let mut h = FxHasher(0x8888);
+            b.hash(&mut h);
+            h.finish()
+        }
     }
 }
 
-/// Entries in insertion order. Deleted entries leave a tombstone, so positions stay
-/// stable; the table compacts itself when more than half of it is tombstones.
+/// Entries in insertion order with an open-addressing hash index (zero `Rc` cloning on lookup).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OrderedMap {
     entries: Vec<Option<(Val, Val)>>,
-    index: HashMap<MapKey, usize>,
+    hashes: Vec<u64>,
+    buckets: Vec<u32>,
     live: usize,
+    occupied: usize,
 }
 
 impl OrderedMap {
-    pub fn get(&self, k: &Val) -> Option<&Val> {
-        let i = *self.index.get(&map_key(k))?;
-        self.entries[i].as_ref().map(|(_, v)| v)
+    #[inline]
+    fn find_bucket(&self, hash: u64, k: &Val) -> Option<usize> {
+        let len = self.buckets.len();
+        if len == 0 {
+            return None;
+        }
+        let mask = len - 1;
+        let mut b = (hash as usize) & mask;
+        for _ in 0..len {
+            let slot = self.buckets[b];
+            if slot == EMPTY_BUCKET {
+                return None;
+            }
+            if slot != TOMB_BUCKET
+                && self.hashes[slot as usize] == hash
+                && let Some((ek, _)) = &self.entries[slot as usize]
+                && crate::value::val_same_value_zero(ek, k)
+            {
+                return Some(b);
+            }
+            b = (b + 1) & mask;
+        }
+        None
     }
 
+    fn rehash_buckets(&mut self, new_cap: usize) {
+        let cap = new_cap.next_power_of_two().max(16);
+        self.buckets.clear();
+        self.buckets.resize(cap, EMPTY_BUCKET);
+        let mask = cap - 1;
+        let mut occ = 0usize;
+        for (idx, (entry, &h)) in self.entries.iter().zip(self.hashes.iter()).enumerate() {
+            if entry.is_some() {
+                let mut b = (h as usize) & mask;
+                while self.buckets[b] != EMPTY_BUCKET {
+                    b = (b + 1) & mask;
+                }
+                self.buckets[b] = idx as u32;
+                occ += 1;
+            }
+        }
+        self.occupied = occ;
+    }
+
+    #[inline]
+    pub fn get(&self, k: &Val) -> Option<&Val> {
+        let hash = fx_val_hash(k);
+        let b = self.find_bucket(hash, k)?;
+        let idx = self.buckets[b] as usize;
+        self.entries[idx].as_ref().map(|(_, v)| v)
+    }
+
+    #[inline]
     pub fn contains(&self, k: &Val) -> bool {
-        self.index.contains_key(&map_key(k))
+        let hash = fx_val_hash(k);
+        self.find_bucket(hash, k).is_some()
     }
 
     pub fn insert(&mut self, k: Val, v: Val) {
-        let key = map_key(&k);
-        if let Some(&i) = self.index.get(&key) {
-            if let Some((_, slot)) = &mut self.entries[i] {
-                *slot = v;
+        let k = if matches!(k, Val::Empty) { Val::Undefined } else { k };
+        let hash = fx_val_hash(&k);
+        let len = self.buckets.len();
+        let mut first_tomb: Option<usize> = None;
+        if len > 0 {
+            let mask = len - 1;
+            let mut b = (hash as usize) & mask;
+            for _ in 0..len {
+                let slot = self.buckets[b];
+                if slot == EMPTY_BUCKET {
+                    if (self.occupied + 1) * 4 < len * 3 || first_tomb.is_some() {
+                        let target_b = first_tomb.unwrap_or(b);
+                        if first_tomb.is_none() {
+                            self.occupied += 1;
+                        }
+                        let entry_idx = self.entries.len() as u32;
+                        self.buckets[target_b] = entry_idx;
+                        self.entries.push(Some((k, v)));
+                        self.hashes.push(hash);
+                        self.live += 1;
+                        return;
+                    }
+                    break;
+                }
+                if slot == TOMB_BUCKET {
+                    if first_tomb.is_none() {
+                        first_tomb = Some(b);
+                    }
+                } else if self.hashes[slot as usize] == hash
+                    && let Some((ek, ev)) = &mut self.entries[slot as usize]
+                    && crate::value::val_same_value_zero(ek, &k)
+                {
+                    *ev = v;
+                    return;
+                }
+                b = (b + 1) & mask;
             }
-            return;
         }
-        self.index.insert(key, self.entries.len());
+        let next_cap = (len * 2).max(16);
+        self.rehash_buckets(next_cap);
+        let mask = self.buckets.len() - 1;
+        let mut b = (hash as usize) & mask;
+        while self.buckets[b] != EMPTY_BUCKET {
+            b = (b + 1) & mask;
+        }
+        let entry_idx = self.entries.len() as u32;
+        self.buckets[b] = entry_idx;
+        self.occupied += 1;
         self.entries.push(Some((k, v)));
+        self.hashes.push(hash);
         self.live += 1;
     }
 
     pub fn remove(&mut self, k: &Val) -> bool {
-        let Some(i) = self.index.remove(&map_key(k)) else { return false };
+        let hash = fx_val_hash(k);
+        let Some(b) = self.find_bucket(hash, k) else {
+            return false;
+        };
+        let i = self.buckets[b] as usize;
+        self.buckets[b] = TOMB_BUCKET;
         self.entries[i] = None;
         self.live -= 1;
         if self.entries.len() > 16 && self.live * 2 < self.entries.len() {
@@ -991,19 +1154,27 @@ impl OrderedMap {
     }
 
     fn compact(&mut self) {
-        self.entries.retain(Option::is_some);
-        self.index.clear();
-        for (i, e) in self.entries.iter().enumerate() {
-            if let Some((k, _)) = e {
-                self.index.insert(map_key(k), i);
+        let mut w = 0usize;
+        for r in 0..self.entries.len() {
+            if self.entries[r].is_some() {
+                if w != r {
+                    self.entries[w] = self.entries[r].take();
+                    self.hashes[w] = self.hashes[r];
+                }
+                w += 1;
             }
         }
+        self.entries.truncate(w);
+        self.hashes.truncate(w);
+        self.rehash_buckets((self.live * 2).max(16));
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.index.clear();
+        self.hashes.clear();
+        self.buckets.clear();
         self.live = 0;
+        self.occupied = 0;
     }
 
     pub fn len(&self) -> usize {
@@ -1030,9 +1201,7 @@ impl OrderedSet {
 
     /// Adds `v` unless present.
     pub fn insert(&mut self, v: Val) {
-        if !self.0.contains(&v) {
-            self.0.insert(v, Val::Undefined);
-        }
+        self.0.insert(v, Val::Undefined);
     }
 
     pub fn remove(&mut self, v: &Val) -> bool {

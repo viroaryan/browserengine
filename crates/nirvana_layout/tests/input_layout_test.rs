@@ -126,3 +126,27 @@ fn test_button_intrinsic_size() {
     assert!((25.0..40.0).contains(&w), "button content width {w}");
     assert_eq!(btn_box.dimensions.content.size.height, 17.0);
 }
+
+#[test]
+fn test_select_appearance_none_omits_ua_arrow() {
+    let html = r#"<html><body>
+        <select id="native"><option selected>All Regions</option></select>
+        <select id="unstyled" style="-webkit-appearance: none; appearance: none;"><option selected>All Regions</option></select>
+    </body></html>"#;
+    let dom = parse_html(html);
+    let ua_sheet = nirvana_style::user_agent::user_agent_stylesheet();
+    let style_tree = compute_styles(&dom, &[ua_sheet]);
+    let root = layout_document(&dom, &style_tree, Size::new(800.0, 600.0)).unwrap();
+
+    fn find_by_id<'a>(b: &'a nirvana_layout::box_type::LayoutBox, dom: &nirvana_dom::DomTree, id: &str) -> Option<&'a nirvana_layout::box_type::LayoutBox> {
+        if b.node_id().is_some_and(|n| dom.get_attribute(n, "id") == Some(id)) {
+            return Some(b);
+        }
+        b.children.iter().find_map(|c| find_by_id(c, dom, id))
+    }
+
+    let native_sel = find_by_id(&root, &dom, "native").unwrap();
+    let unstyled_sel = find_by_id(&root, &dom, "unstyled").unwrap();
+    assert_eq!(native_sel.text_content.as_deref(), Some("All Regions v"));
+    assert_eq!(unstyled_sel.text_content.as_deref(), Some("All Regions"));
+}

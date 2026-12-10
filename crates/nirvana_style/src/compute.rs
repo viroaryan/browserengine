@@ -2715,6 +2715,11 @@ fn apply_declaration(
                 };
             }
         }
+        "appearance" | "-webkit-appearance" | "-moz-appearance" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.appearance_none = k.eq_ignore_ascii_case("none");
+            }
+        }
         "opacity" => {
             let alpha = match &decl.value {
                 PropertyValue::Percent(pct) if pct.is_finite() => Some((*pct / 100.0).clamp(0.0, 1.0)),

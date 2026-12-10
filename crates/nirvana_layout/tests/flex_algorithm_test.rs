@@ -148,3 +148,19 @@ fn align_content_does_not_align_single_line_items() {
     near(b[0].1, 0.0, "item y");
     near(b[0].3, 50.0, "item stretched");
 }
+
+#[test]
+fn flex_percent_width_wrapper_with_nowrap_child_shrinks_below_full_width() {
+    let b = boxes(
+        r#"<div id="c" style="display:flex;width:368px;align-items:center">
+             <div id="brand" style="width:150px;flex-shrink:0">Wiki</div>
+             <form id="sf" style="display:flex;width:100%;flex:1">
+               <button id="btn" style="white-space:nowrap;min-width:44px">Go</button>
+             </form>
+             <div id="user" style="width:60px;flex-shrink:0">U</div>
+           </div>"#,
+        &["brand", "sf", "user"],
+    );
+    near(b[1].2, 158.0, "100%-width form shrinks to remaining 368 - 150 - 60 px");
+    near(b[2].0, 308.0, "user icon stays inside 368px header");
+}

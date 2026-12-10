@@ -85,10 +85,18 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
                 h.dom.borrow_mut().mark_shadow_node(id);
             }
             *h.mutated.borrow_mut() = true;
+            h.dom_version.set(h.dom_version.get().wrapping_add(1));
         }
         Ok(Value::Undefined)
     });
     global_set(vm, "__nirvanaMarkShadowNode", Value::Object(mark_node));
+
+    // __nirvanaDomVer() -> monotonic DOM tree mutation counter for live NodeList caching.
+    let h = handle.clone();
+    let dom_ver = host_fn(vm, "__nirvanaDomVer", 0, move |_vm, _this, _args, _| {
+        Ok(Value::Number(h.dom_version.get() as f64))
+    });
+    global_set(vm, "__nirvanaDomVer", Value::Object(dom_ver));
 
     // __nirvanaAllChildren(node) -> raw backing children (used internally by ShadowRoot).
     let h = handle.clone();

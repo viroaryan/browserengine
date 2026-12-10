@@ -864,6 +864,7 @@ impl Vm {
             host_fn(self, ext_this, &ext_args, new_target)
         };
         match res {
+            Ok(_) if self.terminating => Err(self.range_error_v("script terminated: it ran too long")),
             Ok(v) => Ok(Val::from_value(v)),
             Err(e) => Err(Val::from_value(e)),
         }
@@ -914,6 +915,9 @@ impl Vm {
                 let native = *native;
                 let res = native(self, this, &args, None);
                 self.recycle_args(args);
+                if self.terminating {
+                    return Err(self.range_error_v("script terminated: it ran too long"));
+                }
                 Ok(Some(res?))
             }
             ObjectKind::HostFn { f: host_fn, .. } => {
@@ -1074,6 +1078,387 @@ impl Vm {
             vm.push_frame(code, ctx, eff_this, args, Some(f_obj), None, None, None, None, true)
                 .map(|()| None)
         })
+    }
+
+    /// Executes an acyclic `pure_leaf` function body directly on fixed stack arrays without
+    /// pushing a VM frame or allocating an argument `Vec`.
+    pub(crate) fn eval_pure_leaf(&mut self, code: &FunctionCode, args: &[Val]) -> Result<Val, Val> {
+        self.ticks += 1;
+        if self.ticks & 255 == 0 {
+            self.check_budget_v()?;
+        }
+        let ops = &code.code;
+        let consts = &code.consts;
+        let mut locals = [const { Val::Undefined }; 16];
+        let mut st = [const { Val::Undefined }; 32];
+        let mut sp: usize = 0;
+        let mut ip: usize = 0;
+
+        macro_rules! leaf_pop {
+            () => {{
+                if sp > 0 {
+                    sp -= 1;
+                    std::mem::replace(&mut st[sp], Val::Undefined)
+                } else {
+                    Val::Undefined
+                }
+            }};
+        }
+        macro_rules! leaf_binop {
+            ($f:expr, $kind:expr) => {{
+                let b = leaf_pop!();
+                if sp > 0 {
+                    let top = &mut st[sp - 1];
+                    if let (Val::Number(x), Val::Number(y)) = (&mut *top, &b) {
+                        *x = $f(*x, *y);
+                    } else {
+                        let a = std::mem::replace(top, Val::Undefined);
+                        let na = self.to_numeric_v(&a)?;
+                        let nb = self.to_numeric_v(&b)?;
+                        *top = match (&na, &nb) {
+                            (Val::Number(x), Val::Number(y)) => Val::Number($kind.apply(*x, *y)),
+                            (Val::SmallBigInt(_) | Val::BigInt(_), Val::SmallBigInt(_) | Val::BigInt(_)) => {
+                                self.bigint_binop(&na, &nb, $kind)?
+                            }
+                            _ => return Err(self.type_error_v("Cannot mix BigInt and other types, use explicit conversions")),
+                        };
+                    }
+                }
+            }};
+        }
+        macro_rules! leaf_cmp {
+            ($op:tt, $cmp_kind:expr) => {{
+                let b = leaf_pop!();
+                if sp > 0 {
+                    let top = &mut st[sp - 1];
+                    if let (Val::Number(x), Val::Number(y)) = (&*top, &b) {
+                        *top = Val::Bool(*x $op *y);
+                    } else {
+                        let a = std::mem::replace(top, Val::Undefined);
+                        let res = match $cmp_kind {
+                            CmpOp::Lt => self.compare(&a, &b, true)? == Some(true),
+                            CmpOp::Gt => self.compare(&b, &a, false)? == Some(true),
+                            CmpOp::LtEq => self.compare(&b, &a, false)? == Some(false),
+                            CmpOp::GtEq => self.compare(&a, &b, true)? == Some(false),
+                        };
+                        *top = Val::Bool(res);
+                    }
+                }
+            }};
+        }
+
+        while ip < ops.len() {
+            let op = ops[ip];
+            ip += 1;
+            match op {
+                Op::Const(i) => {
+                    st[sp] = consts[i as usize].clone();
+                    sp += 1;
+                }
+                Op::Undefined => {
+                    st[sp] = Val::Undefined;
+                    sp += 1;
+                }
+                Op::Null => {
+                    st[sp] = Val::Null;
+                    sp += 1;
+                }
+                Op::True => {
+                    st[sp] = Val::Bool(true);
+                    sp += 1;
+                }
+                Op::False => {
+                    st[sp] = Val::Bool(false);
+                    sp += 1;
+                }
+                Op::Pop => {
+                    if sp > 0 {
+                        sp -= 1;
+                        st[sp] = Val::Undefined;
+                    }
+                }
+                Op::Dup => {
+                    let v = if sp > 0 { st[sp - 1].clone() } else { Val::Undefined };
+                    st[sp] = v;
+                    sp += 1;
+                }
+                Op::Swap => {
+                    if sp >= 2 {
+                        st.swap(sp - 1, sp - 2);
+                    }
+                }
+                Op::LoadArg(i) => {
+                    st[sp] = args.get(i as usize).cloned().unwrap_or(Val::Undefined);
+                    sp += 1;
+                }
+                Op::LoadLocal(i) => {
+                    st[sp] = locals[i as usize].clone();
+                    sp += 1;
+                }
+                Op::StoreLocal(i) => {
+                    let v = if sp > 0 { st[sp - 1].clone() } else { Val::Undefined };
+                    locals[i as usize] = v;
+                }
+                Op::StorePopLocal(i) => {
+                    locals[i as usize] = leaf_pop!();
+                }
+                Op::Return => {
+                    return Ok(if sp > 0 {
+                        std::mem::replace(&mut st[sp - 1], Val::Undefined)
+                    } else {
+                        Val::Undefined
+                    });
+                }
+                Op::Add => {
+                    let b = leaf_pop!();
+                    if sp > 0 {
+                        let top = &mut st[sp - 1];
+                        if let (Val::Number(x), Val::Number(y)) = (&mut *top, &b) {
+                            *x += *y;
+                        } else {
+                            let a = std::mem::replace(top, Val::Undefined);
+                            *top = self.add(&a, &b)?;
+                        }
+                    }
+                }
+                Op::Sub => leaf_binop!(|x: f64, y: f64| x - y, NumBinOp::Sub),
+                Op::Mul => leaf_binop!(|x: f64, y: f64| x * y, NumBinOp::Mul),
+                Op::Div => leaf_binop!(|x: f64, y: f64| x / y, NumBinOp::Div),
+                Op::Mod => leaf_binop!(js_rem, NumBinOp::Mod),
+                Op::Exp => leaf_binop!(js_pow, NumBinOp::Exp),
+                Op::Shl => leaf_binop!(|x: f64, y: f64| to_int32(x).wrapping_shl(to_uint32(y) & 31) as f64, NumBinOp::Shl),
+                Op::Shr => leaf_binop!(|x: f64, y: f64| (to_int32(x) >> (to_uint32(y) & 31)) as f64, NumBinOp::Shr),
+                Op::UShr => leaf_binop!(|x: f64, y: f64| (to_uint32(x) >> (to_uint32(y) & 31)) as f64, NumBinOp::UShr),
+                Op::BitAnd => leaf_binop!(|x: f64, y: f64| (to_int32(x) & to_int32(y)) as f64, NumBinOp::BitAnd),
+                Op::BitOr => leaf_binop!(|x: f64, y: f64| (to_int32(x) | to_int32(y)) as f64, NumBinOp::BitOr),
+                Op::BitXor => leaf_binop!(|x: f64, y: f64| (to_int32(x) ^ to_int32(y)) as f64, NumBinOp::BitXor),
+                Op::AddConst(k) => {
+                    if sp > 0 {
+                        let top = &mut st[sp - 1];
+                        if let (Val::Number(x), Val::Number(y)) = (&mut *top, &consts[k as usize]) {
+                            *x += *y;
+                        } else {
+                            let a = std::mem::replace(top, Val::Undefined);
+                            *top = self.add(&a, &consts[k as usize])?;
+                        }
+                    }
+                }
+                Op::SubConst(k) | Op::MulConst(k) | Op::ModConst(k) => {
+                    let kind = match op {
+                        Op::SubConst(_) => NumBinOp::Sub,
+                        Op::MulConst(_) => NumBinOp::Mul,
+                        _ => NumBinOp::Mod,
+                    };
+                    if sp > 0 {
+                        let top = &mut st[sp - 1];
+                        if let (Val::Number(x), Val::Number(y)) = (&mut *top, &consts[k as usize]) {
+                            *x = kind.apply(*x, *y);
+                        } else {
+                            let a = std::mem::replace(top, Val::Undefined);
+                            let na = self.to_numeric_v(&a)?;
+                            let nb = self.to_numeric_v(&consts[k as usize])?;
+                            *top = match (&na, &nb) {
+                                (Val::Number(x), Val::Number(y)) => Val::Number(kind.apply(*x, *y)),
+                                (Val::SmallBigInt(_) | Val::BigInt(_), Val::SmallBigInt(_) | Val::BigInt(_)) => {
+                                    self.bigint_binop(&na, &nb, kind)?
+                                }
+                                _ => return Err(self.type_error_v("Cannot mix BigInt and other types, use explicit conversions")),
+                            };
+                        }
+                    }
+                }
+                Op::AddLocal(slot) => {
+                    if sp > 0 {
+                        let top = &mut st[sp - 1];
+                        if let (Val::Number(x), Val::Number(y)) = (&mut *top, &locals[slot as usize]) {
+                            *x += *y;
+                        } else {
+                            let a = std::mem::replace(top, Val::Undefined);
+                            *top = self.add(&a, &locals[slot as usize])?;
+                        }
+                    }
+                }
+                Op::SubLocal(slot) | Op::MulLocal(slot) => {
+                    let kind = if matches!(op, Op::SubLocal(_)) { NumBinOp::Sub } else { NumBinOp::Mul };
+                    if sp > 0 {
+                        let top = &mut st[sp - 1];
+                        if let (Val::Number(x), Val::Number(y)) = (&mut *top, &locals[slot as usize]) {
+                            *x = kind.apply(*x, *y);
+                        } else {
+                            let a = std::mem::replace(top, Val::Undefined);
+                            let na = self.to_numeric_v(&a)?;
+                            let nb = self.to_numeric_v(&locals[slot as usize])?;
+                            *top = match (&na, &nb) {
+                                (Val::Number(x), Val::Number(y)) => Val::Number(kind.apply(*x, *y)),
+                                (Val::SmallBigInt(_) | Val::BigInt(_), Val::SmallBigInt(_) | Val::BigInt(_)) => {
+                                    self.bigint_binop(&na, &nb, kind)?
+                                }
+                                _ => return Err(self.type_error_v("Cannot mix BigInt and other types, use explicit conversions")),
+                            };
+                        }
+                    }
+                }
+                Op::Neg | Op::Plus | Op::ToNumeric | Op::BitNot | Op::Inc | Op::Dec => {
+                    if sp > 0 {
+                        let top = &mut st[sp - 1];
+                        if let Val::Number(n) = top {
+                            match op {
+                                Op::Neg => *n = -*n,
+                                Op::Plus | Op::ToNumeric => {}
+                                Op::BitNot => *n = !to_int32(*n) as f64,
+                                Op::Inc => *n += 1.0,
+                                Op::Dec => *n -= 1.0,
+                                _ => unreachable!(),
+                            }
+                        } else {
+                            let v = std::mem::replace(top, Val::Undefined);
+                            *top = if matches!(op, Op::Plus) {
+                                Val::Number(self.to_number_v(&v)?)
+                            } else {
+                                let nv = self.to_numeric_v(&v)?;
+                                match nv {
+                                    Val::Number(n) => Val::Number(match op {
+                                        Op::Neg => -n,
+                                        Op::ToNumeric => n,
+                                        Op::BitNot => !to_int32(n) as f64,
+                                        Op::Inc => n + 1.0,
+                                        Op::Dec => n - 1.0,
+                                        _ => unreachable!(),
+                                    }),
+                                    _ => {
+                                        let kind = match op {
+                                            Op::Neg => UnaryNumOp::Neg,
+                                            Op::ToNumeric => UnaryNumOp::ToNumeric,
+                                            Op::BitNot => UnaryNumOp::BitNot,
+                                            Op::Inc => UnaryNumOp::Inc,
+                                            Op::Dec => UnaryNumOp::Dec,
+                                            _ => unreachable!(),
+                                        };
+                                        self.stack.push(nv);
+                                        self.op_unary_num_slow(kind)?;
+                                        self.stack.pop().unwrap_or(Val::Undefined)
+                                    }
+                                }
+                            };
+                        }
+                    }
+                }
+                Op::Not => {
+                    if sp > 0 {
+                        st[sp - 1] = Val::Bool(!st[sp - 1].truthy());
+                    }
+                }
+                Op::StrictEq | Op::StrictNotEq => {
+                    let b = leaf_pop!();
+                    if sp > 0 {
+                        let eq = val_strict_equals(&st[sp - 1], &b);
+                        st[sp - 1] = Val::Bool(if matches!(op, Op::StrictEq) { eq } else { !eq });
+                    }
+                }
+                Op::Eq | Op::NotEq => {
+                    let b = leaf_pop!();
+                    if sp > 0 {
+                        let a = std::mem::replace(&mut st[sp - 1], Val::Undefined);
+                        let eq = self.loose_equals_v(&a, &b)?;
+                        st[sp - 1] = Val::Bool(if matches!(op, Op::Eq) { eq } else { !eq });
+                    }
+                }
+                Op::Lt => leaf_cmp!(<, CmpOp::Lt),
+                Op::Gt => leaf_cmp!(>, CmpOp::Gt),
+                Op::LtEq => leaf_cmp!(<=, CmpOp::LtEq),
+                Op::GtEq => leaf_cmp!(>=, CmpOp::GtEq),
+                Op::Jump(t) => ip = t as usize,
+                Op::JumpIfFalse(t) => {
+                    if !leaf_pop!().truthy() {
+                        ip = t as usize;
+                    }
+                }
+                Op::JumpIfTrue(t) => {
+                    if leaf_pop!().truthy() {
+                        ip = t as usize;
+                    }
+                }
+                Op::JumpIfFalseKeep(t) => {
+                    if sp == 0 || !st[sp - 1].truthy() {
+                        ip = t as usize;
+                    } else {
+                        sp -= 1;
+                        st[sp] = Val::Undefined;
+                    }
+                }
+                Op::JumpIfTrueKeep(t) => {
+                    if sp > 0 && st[sp - 1].truthy() {
+                        ip = t as usize;
+                    } else if sp > 0 {
+                        sp -= 1;
+                        st[sp] = Val::Undefined;
+                    }
+                }
+                Op::JumpIfNotNullishKeep(t) => {
+                    if sp > 0 && !st[sp - 1].is_nullish() {
+                        ip = t as usize;
+                    } else if sp > 0 {
+                        sp -= 1;
+                        st[sp] = Val::Undefined;
+                    }
+                }
+                Op::JumpIfNotNullish(t) => {
+                    if sp > 0 && !st[sp - 1].is_nullish() {
+                        ip = t as usize;
+                    }
+                }
+                Op::JumpIfNotUndefinedKeep(t) => {
+                    if sp > 0 && !st[sp - 1].is_undefined() {
+                        ip = t as usize;
+                    } else if sp > 0 {
+                        sp -= 1;
+                        st[sp] = Val::Undefined;
+                    }
+                }
+                Op::JumpIfLocalNotLtConst { slot, k, target } => {
+                    let jump = if let (Val::Number(x), Val::Number(y)) = (&locals[slot as usize], &consts[k as usize]) {
+                        *x >= *y || x.is_nan() || y.is_nan()
+                    } else {
+                        self.compare(&locals[slot as usize].clone(), &consts[k as usize].clone(), true)? != Some(true)
+                    };
+                    if jump {
+                        ip = target as usize;
+                    }
+                }
+                Op::JumpIfLocalNotLtLocal { a, b, target } => {
+                    let jump = if let (Val::Number(x), Val::Number(y)) = (&locals[a as usize], &locals[b as usize]) {
+                        *x >= *y || x.is_nan() || y.is_nan()
+                    } else {
+                        self.compare(&locals[a as usize].clone(), &locals[b as usize].clone(), true)? != Some(true)
+                    };
+                    if jump {
+                        ip = target as usize;
+                    }
+                }
+                Op::JumpIfLocalNotLtEqConst { slot, k, target } => {
+                    let jump = if let (Val::Number(x), Val::Number(y)) = (&locals[slot as usize], &consts[k as usize]) {
+                        *x > *y || x.is_nan() || y.is_nan()
+                    } else {
+                        self.compare(&consts[k as usize].clone(), &locals[slot as usize].clone(), false)? != Some(false)
+                    };
+                    if jump {
+                        ip = target as usize;
+                    }
+                }
+                Op::JumpIfLocalNotLtEqLocal { a, b, target } => {
+                    let jump = if let (Val::Number(x), Val::Number(y)) = (&locals[a as usize], &locals[b as usize]) {
+                        *x > *y || x.is_nan() || y.is_nan()
+                    } else {
+                        self.compare(&locals[b as usize].clone(), &locals[a as usize].clone(), false)? != Some(false)
+                    };
+                    if jump {
+                        ip = target as usize;
+                    }
+                }
+                _ => unreachable!("non-pure op in pure_leaf"),
+            }
+        }
+        Ok(Val::Undefined)
     }
 
     pub(crate) fn call_with_buf_v(&mut self, callee: &Val, this: Val, args: Vec<Val>) -> Result<Val, Val> {
@@ -1943,6 +2328,33 @@ impl Vm {
                 }
             }};
         }
+        macro_rules! const_num_op {
+            ($k:expr, $f:expr, $kind:expr) => {{
+                if let (Some(Val::Number(x)), Val::Number(y)) = (self.stack.last_mut(), &consts[$k as usize]) {
+                    *x = $f(*x, *y);
+                } else {
+                    let b = consts[$k as usize].clone();
+                    tri!(self.op_binop_slow(b, $kind));
+                }
+            }};
+        }
+        macro_rules! local_num_op {
+            ($slot:expr, $f:expr, $kind:expr) => {{
+                let rhs_i = base + $slot as usize;
+                let y_opt = match self.stack[rhs_i] {
+                    Val::Number(y) => Some(y),
+                    _ => None,
+                };
+                if let Some(y) = y_opt
+                    && let Some(Val::Number(x)) = self.stack.last_mut()
+                {
+                    *x = $f(*x, y);
+                } else {
+                    let b = self.stack[rhs_i].clone();
+                    tri!(self.op_binop_slow(b, $kind));
+                }
+            }};
+        }
 
         loop {
             let op = ops[ip];
@@ -1982,6 +2394,11 @@ impl Vm {
                         let v = self.stack.last().cloned().unwrap_or(Val::Undefined);
                         self.stack[at] = v;
                     }
+                }
+                Op::StorePopLocal(i) => {
+                    let at = base + i as usize;
+                    let v = pop!();
+                    self.stack[at] = v;
                 }
                 Op::IncLocal(slot) => {
                     let at = base + slot as usize;
@@ -2222,10 +2639,17 @@ impl Vm {
                         tri!(self.op_define_field_ic(r, code, ic_idx, n, v));
                     }
                 }
-                Op::GetElem => {
-                    let k = pop!();
-                    let o = pop!();
-                    if let (Val::Object(obj), Val::Number(n)) = (&o, &k)
+                Op::GetElem | Op::GetElemLocal { .. } => {
+                    let mut fast_done = false;
+                    let (mut o, mut k) = (Val::Undefined, Val::Undefined);
+                    let (o_ref, k_ref): (&Val, &Val) = if let Op::GetElemLocal { arr, idx } = op {
+                        (&self.stack[base + arr as usize], &self.stack[base + idx as usize])
+                    } else {
+                        k = pop!();
+                        o = pop!();
+                        (&o, &k)
+                    };
+                    if let (Val::Object(obj), Val::Number(n)) = (o_ref, k_ref)
                         && *n >= 0.0
                         && n.fract() == 0.0
                     {
@@ -2235,8 +2659,9 @@ impl Vm {
                                 if let Some(v) = el.get(idx)
                                     && !matches!(v, Val::Empty)
                                 {
-                                    self.stack.push(v.clone());
-                                    continue;
+                                    let val = v.clone();
+                                    self.stack.push(val);
+                                    fast_done = true;
                                 }
                             }
                             ObjectKind::TypedArray {
@@ -2263,17 +2688,25 @@ impl Vm {
                                             _ => unreachable!(),
                                         };
                                         self.stack.push(Val::Number(num));
-                                        continue;
+                                        fast_done = true;
                                     }
                                 }
                             }
                             _ => {}
                         }
                     }
+                    if fast_done {
+                        continue;
+                    }
+                    if let Op::GetElemLocal { arr, idx } = op {
+                        o = self.stack[base + arr as usize].clone();
+                        k = self.stack[base + idx as usize].clone();
+                    }
                     let v = tri!(self.get_elem_v(&o, &k));
                     self.stack.push(v);
                 }
-                Op::SetElem => {
+                Op::SetElem | Op::SetElemPop => {
+                    let keep = matches!(op, Op::SetElem);
                     let v = pop!();
                     let k = pop!();
                     let o = pop!();
@@ -2304,7 +2737,9 @@ impl Vm {
                                                 .copy_from_slice(&num.to_ne_bytes()),
                                             _ => unreachable!(),
                                         }
-                                        self.stack.push(Val::Number(num));
+                                        if keep {
+                                            self.stack.push(Val::Number(num));
+                                        }
                                         continue;
                                     }
                                 }
@@ -2314,16 +2749,24 @@ impl Vm {
                                     && idx < el.len()
                                     && !matches!(el[idx], Val::Empty)
                                 {
-                                    el[idx] = v.clone();
-                                    self.stack.push(v);
+                                    if keep {
+                                        el[idx] = v.clone();
+                                        self.stack.push(v);
+                                    } else {
+                                        el[idx] = v;
+                                    }
                                     continue;
                                 }
                             }
                             _ => {}
                         }
                     }
-                    tri!(self.set_elem_v(&o, &k, v.clone(), code.strict));
-                    self.stack.push(v);
+                    if keep {
+                        tri!(self.set_elem_v(&o, &k, v.clone(), code.strict));
+                        self.stack.push(v);
+                    } else {
+                        tri!(self.set_elem_v(&o, &k, v, code.strict));
+                    }
                 }
                 Op::NewObject => {
                     let o = self.new_object_v();
@@ -2416,6 +2859,34 @@ impl Vm {
                 Op::Mul => num_binop!(|x: f64, y: f64| x * y, NumBinOp::Mul),
                 Op::Div => num_binop!(|x: f64, y: f64| x / y, NumBinOp::Div),
                 Op::Mod => num_binop!(js_rem, NumBinOp::Mod),
+                Op::AddConst(k) => {
+                    if let (Some(Val::Number(x)), Val::Number(y)) = (self.stack.last_mut(), &consts[k as usize]) {
+                        *x += *y;
+                    } else {
+                        let b = consts[k as usize].clone();
+                        tri!(self.op_add_slow(b));
+                    }
+                }
+                Op::SubConst(k) => const_num_op!(k, |x: f64, y: f64| x - y, NumBinOp::Sub),
+                Op::MulConst(k) => const_num_op!(k, |x: f64, y: f64| x * y, NumBinOp::Mul),
+                Op::ModConst(k) => const_num_op!(k, js_rem, NumBinOp::Mod),
+                Op::AddLocal(slot) => {
+                    let rhs_i = base + slot as usize;
+                    let y_opt = match self.stack[rhs_i] {
+                        Val::Number(y) => Some(y),
+                        _ => None,
+                    };
+                    if let Some(y) = y_opt
+                        && let Some(Val::Number(x)) = self.stack.last_mut()
+                    {
+                        *x += y;
+                    } else {
+                        let b = self.stack[rhs_i].clone();
+                        tri!(self.op_add_slow(b));
+                    }
+                }
+                Op::SubLocal(slot) => local_num_op!(slot, |x: f64, y: f64| x - y, NumBinOp::Sub),
+                Op::MulLocal(slot) => local_num_op!(slot, |x: f64, y: f64| x * y, NumBinOp::Mul),
                 Op::Exp => num_binop!(js_pow, NumBinOp::Exp),
                 Op::Shl => num_binop!(|x: f64, y: f64| to_int32(x).wrapping_shl(to_uint32(y) & 31) as f64, NumBinOp::Shl),
                 Op::Shr => num_binop!(|x: f64, y: f64| (to_int32(x) >> (to_uint32(y) & 31)) as f64, NumBinOp::Shr),
@@ -2609,6 +3080,62 @@ impl Vm {
                     } else {
                         let rhs = self.stack[bi].clone();
                         if tri!(self.op_not_lt_slow(ai, &rhs, true)) {
+                            backedge!(target);
+                            ip = target as usize;
+                        }
+                    }
+                }
+                Op::JumpIfLocalLtConst { slot, k, target } => {
+                    let at = base + slot as usize;
+                    if let (Val::Number(x), Val::Number(y)) = (&self.stack[at], &consts[k as usize]) {
+                        if *x < *y {
+                            backedge!(target);
+                            ip = target as usize;
+                        }
+                    } else if !tri!(self.op_not_lt_slow(at, &consts[k as usize], false)) {
+                        backedge!(target);
+                        ip = target as usize;
+                    }
+                }
+                Op::JumpIfLocalLtLocal { a, b, target } => {
+                    let ai = base + a as usize;
+                    let bi = base + b as usize;
+                    if let (Val::Number(x), Val::Number(y)) = (&self.stack[ai], &self.stack[bi]) {
+                        if *x < *y {
+                            backedge!(target);
+                            ip = target as usize;
+                        }
+                    } else {
+                        let rhs = self.stack[bi].clone();
+                        if !tri!(self.op_not_lt_slow(ai, &rhs, false)) {
+                            backedge!(target);
+                            ip = target as usize;
+                        }
+                    }
+                }
+                Op::JumpIfLocalLtEqConst { slot, k, target } => {
+                    let at = base + slot as usize;
+                    if let (Val::Number(x), Val::Number(y)) = (&self.stack[at], &consts[k as usize]) {
+                        if *x <= *y {
+                            backedge!(target);
+                            ip = target as usize;
+                        }
+                    } else if !tri!(self.op_not_lt_slow(at, &consts[k as usize], true)) {
+                        backedge!(target);
+                        ip = target as usize;
+                    }
+                }
+                Op::JumpIfLocalLtEqLocal { a, b, target } => {
+                    let ai = base + a as usize;
+                    let bi = base + b as usize;
+                    if let (Val::Number(x), Val::Number(y)) = (&self.stack[ai], &self.stack[bi]) {
+                        if *x <= *y {
+                            backedge!(target);
+                            ip = target as usize;
+                        }
+                    } else {
+                        let rhs = self.stack[bi].clone();
+                        if !tri!(self.op_not_lt_slow(ai, &rhs, true)) {
                             backedge!(target);
                             ip = target as usize;
                         }
@@ -3072,6 +3599,12 @@ impl Vm {
         };
         self.stack.push(r);
         Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn op_binop_slow(&mut self, b: Val, kind: NumBinOp) -> Result<(), Val> {
+        self.op_num_binop_slow(b, kind)
     }
 
     #[cold]
@@ -6324,9 +6857,14 @@ impl Vm {
         let Val::Object(proto) = self.get_v(&Val::Object(target), "prototype")? else {
             return Err(self.type_error_v("Function has non-object prototype in instanceof check"));
         };
-        while let Some(p) = self.heap.get(o).proto {
+        let mut depth = 0usize;
+        while let Some(p) = self.get_proto_of_v(o)? {
             if p == proto {
                 return Ok(Val::Bool(true));
+            }
+            depth += 1;
+            if depth > 10_000 {
+                break;
             }
             o = p;
         }

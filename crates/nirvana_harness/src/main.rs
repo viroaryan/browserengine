@@ -71,38 +71,62 @@ fn cmd_shot(args: &[String]) -> i32 {
     if std::env::var_os("NIRVANA_NO_JS").is_some() {
         engine.set_js_enabled(false);
     }
-    let local = Path::new(target);
-    let result = if local.is_file() {
-        match fs::read_to_string(local) {
-            Ok(html) => {
-                engine.load_html(&html, None);
-                Ok(())
-            }
-            Err(e) => Err(e.to_string()),
-        }
-    } else {
-        engine.navigate(target)
-    };
-    if let Err(e) = result {
-        println!("ERROR {}", e.replace('\n', " "));
-        return 1;
-    }
-    // Let the page's timers run for about a second, as they would on the phone.
     let profile = std::env::var("NIRVANA_PROFILE").is_ok();
     let t0 = std::time::Instant::now();
     // NIRVANA_STEPS=n: run n timer steps instead (pages that stream media for longer).
     // Those steps also wait in real time, so fetches started by timers can finish.
     let custom_steps: Option<u32> = std::env::var("NIRVANA_STEPS").ok().and_then(|v| v.parse().ok());
     let steps = custom_steps.unwrap_or(20);
-    for i in 0..steps {
-        if custom_steps.is_some() {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut nav_target = target.to_string();
+    for hop in 0..3 {
+        let local = Path::new(&nav_target);
+        let result = if hop == 0 && local.is_file() {
+            match fs::read_to_string(local) {
+                Ok(html) => {
+                    engine.load_html(&html, None);
+                    Ok(())
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        } else {
+            engine.navigate(&nav_target)
+        };
+        if let Err(e) = result {
+            println!("ERROR {}", e.replace('\n', " "));
+            return 1;
         }
-        let t = std::time::Instant::now();
-        engine.step_timers(50);
-        if profile {
-            eprintln!("PROFILE timer step {i}: {} ms", t.elapsed().as_millis());
+        let mut redirected = false;
+        for i in 0..steps {
+            if custom_steps.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            } else if engine.has_pending_network() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let t = std::time::Instant::now();
+            engine.step_timers(50);
+            if profile {
+                eprintln!("PROFILE timer step {i}: {} ms", t.elapsed().as_millis());
+            }
+            if hop < 2
+                && let Some(next_url) = engine.take_js_navigation()
+                && next_url != nav_target
+            {
+                nav_target = next_url;
+                redirected = true;
+                break;
+            }
         }
+        if redirected {
+            continue;
+        }
+        if let Some(next_url) = engine.take_js_navigation()
+            && hop < 2
+            && next_url != nav_target
+        {
+            nav_target = next_url;
+            continue;
+        }
+        break;
     }
     let t = std::time::Instant::now();
     engine.render();
