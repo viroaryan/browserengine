@@ -234,9 +234,15 @@ Conformance (previously measured on full [test262](https://github.com/tc39/test2
 **21,898 / 23,832 language tests (91.9%)** and **14,293 / 23,897 built-ins tests (59.8%, or 72.5% excluding `Temporal`)**,
 with **0 panics/crashes** across **47,729** tests. Known gaps: `$262.createRealm`, `Temporal`, `SharedArrayBuffer`/`Atomics`, and no JIT yet.
 
-## Visual proofs: Nirvana CPU, Vulkan GPU & Chrome
+## Visual proofs: Android device, Nirvana CPU, Vulkan GPU & Chrome
 
-Real screenshots captured by `nirvana-harness` at `412×915` (mobile viewport) on 2026-12-10 using our own HTTP/2 + Happy Eyeballs + Brotli + WOFF/WOFF2 + PNG/JPEG/WebP stack and `priti12`:
+Real screenshots captured both on physical ARM64 Android hardware (`I2217`, installed `app-debug.apk`) and via `nirvana-harness` at `412×915` (mobile viewport) on 2026-12-10 using our own HTTP/2 + Happy Eyeballs + Brotli + WOFF/WOFF2 + PNG/JPEG/WebP stack and `priti12`:
+
+### Real Android device (`app-debug.apk`, ARM64 `I2217`)
+
+| Nirvana Browser Home | `m.youtube.com` on Phone | `kubernetes.io` on Phone |
+| :---: | :---: | :---: |
+| <img src="docs/assets/proofs/android-home.png" width="230" alt="Nirvana Browser Android app home screen on phone"/> | <img src="docs/assets/proofs/android-youtube.png" width="230" alt="YouTube mobile loaded in Nirvana Browser Android app"/> | <img src="docs/assets/proofs/android-k8s.png" width="230" alt="kubernetes.io rendered dark theme in Nirvana Browser Android app"/> |
 
 ### Own Vulkan GPU (`nirvana_gpu` + `nirvana_shader`) vs CPU vs Chrome (`go.dev` · `70.5`)
 
@@ -249,10 +255,17 @@ Real screenshots captured by `nirvana-harness` at `412×915` (mobile viewport) o
 | Site & Score | Nirvana Engine (Pure Rust) | Headless Chrome (Reference) |
 | :--- | :---: | :---: |
 | **example.com**<br/>`99.6` (`blocks 99.9`, `pixels 97.4`)<br/>Exact typographic & card alignment | <img src="docs/assets/proofs/example-nirvana.png" width="240" alt="example.com rendered by Nirvana"/> | <img src="docs/assets/proofs/example-chrome.png" width="240" alt="example.com rendered by Chrome"/> |
+| **lite.cnn.com**<br/>`84.6` (`blocks 92.3`, `pixels 90.8`)<br/>Clean live news typography & list parity | <img src="docs/assets/proofs/litecnn-nirvana.png" width="240" alt="lite.cnn.com rendered by Nirvana"/> | <img src="docs/assets/proofs/litecnn-chrome.png" width="240" alt="lite.cnn.com rendered by Chrome"/> |
 | **YouTube**<br/>`82.0` (`blocks 98.2`, `pixels 98.8`)<br/>Own WOFF2 font decode + SVG icons + bottom nav | <img src="docs/assets/proofs/youtube-nirvana.png" width="240" alt="YouTube rendered by Nirvana"/> | <img src="docs/assets/proofs/youtube-chrome.png" width="240" alt="YouTube rendered by Chrome"/> |
 | **The Rust Book**<br/>`74.9` (`blocks 89.6`, `pixels 93.8`)<br/>Per-line inline `<code>`, flex-wrap `flex: 1`, SVG menu icons | <img src="docs/assets/proofs/rustbook-nirvana.png" width="240" alt="Rust Book rendered by Nirvana"/> | <img src="docs/assets/proofs/rustbook-chrome.png" width="240" alt="Rust Book rendered by Chrome"/> |
+| **SQLite**<br/>`66.6` (`blocks 85.0`, `pixels 93.1`)<br/>SVG feather logo, nav bar & link tree | <img src="docs/assets/proofs/sqlite-nirvana.png" width="240" alt="sqlite.org rendered by Nirvana"/> | <img src="docs/assets/proofs/sqlite-chrome.png" width="240" alt="sqlite.org rendered by Chrome"/> |
+| **Kubernetes**<br/>`60.6` (`blocks 77.0`, `pixels 92.4`)<br/>Hero backdrop, SVG cluster diagram & CTA layout | <img src="docs/assets/proofs/kubernetes-nirvana.png" width="240" alt="kubernetes.io rendered by Nirvana"/> | <img src="docs/assets/proofs/kubernetes-chrome.png" width="240" alt="kubernetes.io rendered by Chrome"/> |
+| **GNU**<br/>`60.0` (`blocks 74.4`, `pixels 91.0`)<br/>Multi-column floats, tables & classic web layout | <img src="docs/assets/proofs/gnu-nirvana.png" width="240" alt="gnu.org rendered by Nirvana"/> | <img src="docs/assets/proofs/gnu-chrome.png" width="240" alt="gnu.org rendered by Chrome"/> |
 | **GitHub**<br/>`59.0` (`blocks 84.7`, `pixels 90.8`, `0 JS errors`)<br/>React + GSAP `<react-app>`, resolved SVG `stop-color` `var()`, Mona art | <img src="docs/assets/proofs/github-nirvana.png" width="240" alt="GitHub rendered by Nirvana with React and GSAP"/> | <img src="docs/assets/proofs/github-chrome.png" width="240" alt="GitHub rendered by Chrome"/> |
+| **Hacker News**<br/>`57.2` (`blocks 67.9`, `pixels 88.6`)<br/>`<center> table` vote triangles, header bar & threads | <img src="docs/assets/proofs/hn-nirvana.png" width="240" alt="news.ycombinator.com rendered by Nirvana"/> | <img src="docs/assets/proofs/hn-chrome.png" width="240" alt="news.ycombinator.com rendered by Chrome"/> |
 | **BBC News**<br/>`57.1` (`blocks 74.2`, `pixels 91.4`)<br/>Grid percentage row SVG wordmark (`NEWS`), `min-width: fit-content`, own JPEG/WebP photos | <img src="docs/assets/proofs/bbc-nirvana.png" width="240" alt="BBC News rendered by Nirvana"/> | <img src="docs/assets/proofs/bbc-chrome.png" width="240" alt="BBC News rendered by Chrome"/> |
+| **Hindi Wikipedia**<br/>`54.8` (`blocks 68.6`, `pixels 91.3`)<br/>`rustybuzz` Devanagari conjunct shaping + wrapped hero card | <img src="docs/assets/proofs/hiwiki-nirvana.png" width="240" alt="hi.wikipedia.org rendered by Nirvana"/> | <img src="docs/assets/proofs/hiwiki-chrome.png" width="240" alt="hi.wikipedia.org rendered by Chrome"/> |
+| **Git SCM**<br/>`48.1` (`blocks 79.3`, `pixels 93.7`)<br/>CSS 2.1 §9.7 absolute/float blockification & hero card | <img src="docs/assets/proofs/gitscm-nirvana.png" width="240" alt="git-scm.com rendered by Nirvana"/> | <img src="docs/assets/proofs/gitscm-chrome.png" width="240" alt="git-scm.com rendered by Chrome"/> |
 | **MDN Web Docs**<br/>`48.0` (`blocks 65.6`, `pixels 82.9`)<br/>Lit Web Components, Shadow DOM `<slot>`s, scoped `:host` / `::slotted`, empty `::before` `≡` menu | <img src="docs/assets/proofs/mdn-nirvana.png" width="240" alt="MDN rendered by Nirvana with Shadow DOM"/> | <img src="docs/assets/proofs/mdn-chrome.png" width="240" alt="MDN rendered by Chrome"/> |
 | **rfc-editor.org**<br/>`46.1` (`blocks 70.2`, `pixels 88.8`)<br/>`Response.body` lazy stream, `unicode-range` subsets, single-line RFC headings | <img src="docs/assets/proofs/rfc-nirvana.png" width="240" alt="rfc-editor.org rendered by Nirvana with priti12"/> | <img src="docs/assets/proofs/rfc-chrome.png" width="240" alt="rfc-editor.org rendered by Chrome"/> |
 | **DuckDuckGo HTML**<br/>`45.6` (`blocks 69.7`, `pixels 90.8`)<br/>`appearance: none` `<select>` parity + clean result layout | <img src="docs/assets/proofs/ddg-nirvana.png" width="240" alt="DuckDuckGo rendered by Nirvana"/> | <img src="docs/assets/proofs/ddg-chrome.png" width="240" alt="DuckDuckGo rendered by Chrome"/> |
