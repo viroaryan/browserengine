@@ -4,10 +4,12 @@
 use nirvana_core::color::Rgba;
 use nirvana_core::geometry::{Point, Rect};
 use nirvana_css::ast::{Gradient, GradientKind, GradientStop};
-use nirvana_gfx::display_list::{DisplayCommand as C, DisplayList};
+use nirvana_gfx::display_list::{DisplayCommand as C, DisplayList, Layer};
 use nirvana_gfx::{Canvas, DecodedImage};
 use nirvana_gpu::Renderer;
 use nirvana_layout::dimensions::EdgeSizes;
+use nirvana_style::effects::FilterOp;
+use nirvana_style::values::MixBlendMode;
 use std::sync::{Arc, Mutex, OnceLock};
 
 fn renderer() -> Option<std::sync::MutexGuard<'static, Renderer>> {
@@ -263,4 +265,81 @@ fn backdrop_blur_matches_cpu() {
     l.push(C::BackdropBlur { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: 16.0, blur_px: 8.0 });
     l.push(C::RoundedRect { rect: Rect::new(30.0, 40.0, 220.0, 110.0), radius: 16.0, color: rgba(255, 255, 255, 80) });
     compare("backdrop_blur_grad", &l, 320, 240, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 250);
+}
+
+#[test]
+fn compositing_layers_match_cpu() {
+    let layer = |opacity: f32, filters: Vec<FilterOp>, matrix: Option<[f32; 9]>| {
+        Box::new(Layer {
+            bounds: Rect::new(0.0, 0.0, 320.0, 240.0),
+            opacity,
+            blend: MixBlendMode::Normal,
+            filters,
+            clip: None,
+            matrix,
+        })
+    };
+
+    // 1. Nested group opacity + zero-opacity layer recovery + rounded clip.
+    let mut nested = DisplayList::new();
+    nested.push(C::SolidColor { rect: Rect::new(0.0, 0.0, 320.0, 240.0), color: rgba(240, 240, 245, 255) });
+    nested.push(C::PushRoundedClip { rect: Rect::new(10.0, 10.0, 300.0, 220.0), radius: 20.0 });
+    nested.push(C::PushLayer(layer(0.5, vec![], None)));
+    nested.push(C::SolidColor { rect: Rect::new(20.0, 20.0, 120.0, 100.0), color: rgba(220, 40, 40, 255) });
+    nested.push(C::PushLayer(layer(0.6, vec![], None)));
+    nested.push(C::SolidColor { rect: Rect::new(60.0, 50.0, 120.0, 100.0), color: rgba(30, 100, 230, 255) });
+    nested.push(C::RoundedRect { rect: Rect::new(90.0, 70.0, 70.0, 60.0), radius: 12.0, color: rgba(20, 200, 90, 255) });
+    nested.push(C::PopLayer);
+    nested.push(C::PopLayer);
+    nested.push(C::PopClip);
+    // Invisible layer must cleanly restore rendering to the main framebuffer.
+    nested.push(C::PushLayer(layer(0.0, vec![], None)));
+    nested.push(C::SolidColor { rect: Rect::new(0.0, 0.0, 320.0, 240.0), color: rgba(255, 0, 255, 255) });
+    nested.push(C::PopLayer);
+    nested.push(C::SolidColor { rect: Rect::new(220.0, 150.0, 80.0, 60.0), color: rgba(30, 140, 70, 255) });
+    compare("layers_nested_opacity", &nested, 320, 240, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 0);
+
+    // 2. CSS color filters (brightness, grayscale, contrast, sepia, invert, saturate, hue-rotate).
+    let mut filtered = DisplayList::new();
+    filtered.push(C::SolidColor { rect: Rect::new(0.0, 0.0, 360.0, 120.0), color: rgba(250, 250, 250, 255) });
+    let cases = [
+        vec![FilterOp::Brightness(1.3)],
+        vec![FilterOp::Grayscale(1.0)],
+        vec![FilterOp::Contrast(1.5)],
+        vec![FilterOp::Sepia(0.85)],
+        vec![FilterOp::Invert(1.0)],
+        vec![FilterOp::HueRotate(std::f32::consts::FRAC_PI_2)],
+    ];
+    for (i, flt) in cases.into_iter().enumerate() {
+        let x = 10.0 + i as f32 * 56.0;
+        filtered.push(C::PushLayer(layer(0.9, flt, None)));
+        filtered.push(C::SolidColor { rect: Rect::new(x, 20.0, 44.0, 70.0), color: rgba(200, 80, 40, 255) });
+        filtered.push(C::SolidColor { rect: Rect::new(x + 8.0, 35.0, 28.0, 40.0), color: rgba(40, 140, 210, 255) });
+        filtered.push(C::PopLayer);
+    }
+    compare("layers_color_filters", &filtered, 360, 120, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 50);
+
+    // 3. Transform matrix (rotation + translation from offscreen + combined matrix & color filter).
+    let theta = 25.0f32.to_radians();
+    let (s, c) = theta.sin_cos();
+    let (cx, cy) = (110.0f32, 95.0f32);
+    let rot_matrix = [
+        c, -s, cx - c * cx + s * cy,
+        s, c, cy - s * cx - c * cy,
+        0.0, 0.0, 1.0,
+    ];
+    let translate_onscreen = [
+        1.0, 0.0, 420.0,
+        0.0, 1.0, 40.0,
+        0.0, 0.0, 1.0,
+    ];
+    let mut transformed = DisplayList::new();
+    transformed.push(C::SolidColor { rect: Rect::new(0.0, 0.0, 320.0, 200.0), color: rgba(245, 245, 245, 255) });
+    transformed.push(C::PushLayer(layer(0.85, vec![FilterOp::Saturate(0.4)], Some(rot_matrix))));
+    transformed.push(C::RoundedRect { rect: Rect::new(60.0, 55.0, 100.0, 80.0), radius: 14.0, color: rgba(220, 60, 50, 255) });
+    transformed.push(C::PopLayer);
+    transformed.push(C::PushLayer(layer(1.0, vec![], Some(translate_onscreen))));
+    transformed.push(C::SolidColor { rect: Rect::new(-210.0, 20.0, 60.0, 60.0), color: rgba(20, 130, 220, 255) });
+    transformed.push(C::PopLayer);
+    compare("layers_matrix_and_filter", &transformed, 320, 200, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 350);
 }

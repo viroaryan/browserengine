@@ -1,7 +1,7 @@
 //! `setTimeout` / `setInterval` queue for one realm. The host advances it with
 //! [`crate::JsRuntime::step_timers`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use priti12::{ObjRef, Value, Vm};
@@ -23,6 +23,7 @@ pub struct Timer {
 pub struct TimerQueue {
     pub next_id: Rc<RefCell<u32>>,
     pub timers: Rc<RefCell<Vec<Timer>>>,
+    pub virtual_ms: Rc<Cell<u64>>,
 }
 
 impl TimerQueue {
@@ -30,7 +31,16 @@ impl TimerQueue {
         Self {
             next_id: Rc::new(RefCell::new(1)),
             timers: Rc::new(RefCell::new(Vec::new())),
+            virtual_ms: Rc::new(Cell::new(0)),
         }
+    }
+
+    pub fn advance_virtual(&self, delta_ms: u64) {
+        self.virtual_ms.set(self.virtual_ms.get().saturating_add(delta_ms));
+    }
+
+    pub fn virtual_ms(&self) -> u64 {
+        self.virtual_ms.get()
     }
 
     pub fn add_timer(&self, callback: ObjRef, args: Vec<Value>, delay_ms: u64, is_interval: bool) -> u32 {
@@ -91,4 +101,9 @@ pub fn init_timers(vm: &mut Vm, queue: TimerQueue) {
         });
         global_set(vm, name, Value::Object(f));
     }
+    let q_virt = queue;
+    let virt_fn = host_fn(vm, "__nirvanaVirtualMs", 0, move |_vm, _this, _args, _| {
+        Ok(Value::Number(q_virt.virtual_ms() as f64))
+    });
+    global_set(vm, "__nirvanaVirtualMs", Value::Object(virt_fn));
 }

@@ -672,6 +672,7 @@ impl JsRuntime {
                     t.remaining_ms = t.remaining_ms.saturating_sub(due);
                 }
                 elapsed += due;
+                self.timer_queue.advance_virtual(due);
                 let t = &mut timers[idx];
                 let fired = (t.id, t.callback, t.args.clone());
                 if t.is_interval {
@@ -740,6 +741,7 @@ impl JsRuntime {
             self.vm.gc_if_needed();
         }
         let rest = delta_ms.saturating_sub(elapsed);
+        self.timer_queue.advance_virtual(rest);
         for t in self.timer_queue.timers.borrow_mut().iter_mut() {
             t.remaining_ms = t.remaining_ms.saturating_sub(rest);
         }

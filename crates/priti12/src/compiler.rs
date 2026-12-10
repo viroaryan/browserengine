@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::bytecode::{build_prop_ic_map, compute_pure_leaf, FunctionCode, Op, PropIc};
+use crate::bytecode::{build_prop_ic_map, compute_pure_leaf, FunctionCode, ObjectTemplate, Op, PropIc};
 use crate::numconv::number_to_string;
 use crate::value::Val;
 
@@ -152,6 +152,7 @@ struct FnState {
     consts: Vec<Val>,
     str_consts: HashMap<String, u32>,
     functions: Vec<Rc<FunctionCode>>,
+    obj_templates: Vec<ObjectTemplate>,
     scopes: Vec<Scope>,
     nlocals: u32,
     captured: HashSet<String>,
@@ -313,6 +314,7 @@ impl Compiler {
             consts: Vec::new(),
             str_consts: HashMap::new(),
             functions: Vec::new(),
+            obj_templates: Vec::new(),
             scopes: Vec::new(),
             nlocals: 0,
             captured,
@@ -357,6 +359,7 @@ impl Compiler {
             code: f.code,
             consts: f.consts,
             functions: f.functions,
+            obj_templates: f.obj_templates,
             length,
             nlocals: f.nlocals,
             strict: f.strict,
@@ -1310,6 +1313,7 @@ impl Compiler {
             code: code.code.clone(),
             consts: code.consts.clone(),
             functions: code.functions.clone(),
+            obj_templates: code.obj_templates.iter().map(ObjectTemplate::fresh).collect(),
             length: code.length,
             nlocals: code.nlocals,
             strict: code.strict,
@@ -1414,6 +1418,7 @@ impl Compiler {
                     code: base.code.clone(),
                     consts: base.consts.clone(),
                     functions: base.functions.clone(),
+                    obj_templates: base.obj_templates.iter().map(ObjectTemplate::fresh).collect(),
                     length: base.length,
                     nlocals: base.nlocals,
                     strict: true,
@@ -2563,14 +2568,26 @@ impl Compiler {
                         }
                     }
                     Pattern::Expr(lhs) => {
-                        if let Expr::Member { object, prop: MemberProp::Computed(key), optional: false, .. } = strip_paren(lhs.as_ref())
+                        if let Expr::Member { object, prop, optional: false, .. } = strip_paren(lhs.as_ref())
                             && !matches!(strip_paren(object), Expr::Super(_))
                         {
-                            self.expr(object)?;
-                            self.expr(key)?;
-                            self.expr(value)?;
-                            self.emit(Op::SetElemPop);
-                            return Ok(());
+                            match prop {
+                                MemberProp::Computed(key) => {
+                                    self.expr(object)?;
+                                    self.expr(key)?;
+                                    self.expr(value)?;
+                                    self.emit(Op::SetElemPop);
+                                    return Ok(());
+                                }
+                                MemberProp::Ident(prop_name) => {
+                                    self.expr(object)?;
+                                    self.expr_named(value, prop_name)?;
+                                    let c = self.str_const(prop_name);
+                                    self.emit(Op::SetPropPop(c));
+                                    return Ok(());
+                                }
+                                MemberProp::Private(_) => {}
+                            }
                         }
                     }
                     _ => {}
@@ -2578,6 +2595,33 @@ impl Compiler {
                 self.expr(e)?;
                 self.emit(Op::Pop);
                 return Ok(());
+            }
+            Expr::Assign {
+                op: AssignOp::Binary(b),
+                target,
+                value,
+                ..
+            } if matches!(
+                &**target,
+                Pattern::Expr(lhs)
+                    if matches!(
+                        strip_paren(lhs.as_ref()),
+                        Expr::Member { object, prop: MemberProp::Ident(_), optional: false, .. }
+                            if !matches!(strip_paren(object), Expr::Super(_))
+                    )
+            ) => {
+                if let Pattern::Expr(lhs) = &**target
+                    && let Expr::Member { object, prop: MemberProp::Ident(prop_name), .. } = strip_paren(lhs.as_ref())
+                {
+                    let c = self.str_const(prop_name);
+                    self.expr(object)?;
+                    self.emit(Op::Dup);
+                    self.emit(Op::GetProp(c));
+                    self.expr(value)?;
+                    self.emit(binary_op(*b));
+                    self.emit(Op::SetPropPop(c));
+                    return Ok(());
+                }
             }
             Expr::Update { op, arg, .. } => {
                 if let Expr::Ident(n, _) = strip_paren(arg)
@@ -3136,6 +3180,52 @@ impl Compiler {
 
     fn object_literal(&mut self, props: &[ObjectProp]) -> CResult<()> {
         let line = self.line();
+        if !props.is_empty() && props.len() <= crate::heap::MAX_SHAPE_PROPS {
+            let mut template_keys: Vec<Rc<str>> = Vec::with_capacity(props.len());
+            let mut seen: HashSet<String> = HashSet::with_capacity(props.len());
+            let mut can_template = true;
+            for p in props {
+                match p {
+                    ObjectProp::KeyValue(key, _) if !matches!(key, PropKey::Computed(_)) => {
+                        if let Some(name) = static_key(key)
+                            && name != "__proto__"
+                            && seen.insert(name.clone())
+                        {
+                            template_keys.push(Rc::from(name));
+                        } else {
+                            can_template = false;
+                            break;
+                        }
+                    }
+                    ObjectProp::Shorthand(name, None, _) => {
+                        if name != "__proto__" && seen.insert(name.clone()) {
+                            template_keys.push(Rc::from(name.as_str()));
+                        } else {
+                            can_template = false;
+                            break;
+                        }
+                    }
+                    _ => {
+                        can_template = false;
+                        break;
+                    }
+                }
+            }
+            if can_template {
+                for (i, p) in props.iter().enumerate() {
+                    match p {
+                        ObjectProp::KeyValue(_, v) => self.expr_named(v, &template_keys[i])?,
+                        ObjectProp::Shorthand(name, None, _) => self.emit_load_name(name)?,
+                        _ => unreachable!(),
+                    }
+                }
+                let f = self.f();
+                let tpl_idx = f.obj_templates.len() as u32;
+                f.obj_templates.push(ObjectTemplate::new(template_keys));
+                self.emit(Op::NewObjectShape(tpl_idx));
+                return Ok(());
+            }
+        }
         self.emit(Op::NewObject);
         for p in props {
             match p {

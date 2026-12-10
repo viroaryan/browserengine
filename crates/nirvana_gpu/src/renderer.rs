@@ -11,9 +11,12 @@ use crate::vk::{self, Handle};
 use nirvana_core::color::Rgba;
 use nirvana_core::geometry::Rect;
 use nirvana_font::rasterizer::GlyphBitmap;
-use nirvana_gfx::display_list::{DisplayCommand, DisplayList};
+use nirvana_gfx::display_list::{DisplayCommand, DisplayList, Layer};
 use nirvana_gfx::image::DecodedImage;
+use nirvana_gfx::layer::{color_matrix, invert3, mul3};
 use nirvana_layout::dimensions::EdgeSizes;
+use nirvana_style::effects::FilterOp;
+use nirvana_style::values::MixBlendMode;
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
@@ -32,6 +35,7 @@ const RADIAL: u32 = 6;
 const TILE: u32 = 7;
 const BLUR_H: u32 = 8;
 const BLUR_V: u32 = 9;
+const LAYER: u32 = 10;
 
 const INSTANCE_SIZE: usize = 96;
 const RAMP_ROWS: u32 = 256;
@@ -148,6 +152,15 @@ struct BlurCmd {
 enum FrameStep {
     Batch(Batch),
     Blur(BlurCmd),
+    BeginLayer(u32),
+    CompositeLayer { src_id: u32, dst_id: Option<u32>, inst: u32 },
+    EndLayer(Option<u32>),
+}
+
+struct LayerTarget {
+    image: Image,
+    framebuffer: Handle,
+    set: Handle,
 }
 
 struct PassSet {
@@ -176,6 +189,7 @@ struct Target {
     framebuffer: Handle,
     readback: Buffer,
     blur: Option<BlurScratch>,
+    layers: Vec<LayerTarget>,
 }
 
 struct SurfaceTarget {
@@ -476,6 +490,14 @@ impl Renderer {
                 self.gpu.destroy_image(&mut b.src);
                 self.gpu.destroy_image(&mut b.tmp);
             }
+            for mut l in t.layers.drain(..) {
+                // SAFETY: previous frames completed (we wait on every submission).
+                unsafe {
+                    (d.free_descriptor_sets)(dev, self.pool1, 1, &l.set);
+                    (d.destroy_framebuffer)(dev, l.framebuffer, null());
+                }
+                self.gpu.destroy_image(&mut l.image);
+            }
             // SAFETY: previous frames completed (we wait on every submission).
             unsafe { (d.destroy_framebuffer)(dev, t.framebuffer, null()) };
             self.gpu.destroy_image(&mut t.image);
@@ -483,7 +505,7 @@ impl Renderer {
         }
     }
 
-    fn ensure_target(&mut self, width: u32, height: u32, wide: bool, need_readback: bool, need_blur: bool) -> Result<(), String> {
+    fn ensure_target(&mut self, width: u32, height: u32, wide: bool, need_readback: bool, need_blur: bool, need_layers: usize) -> Result<(), String> {
         let same_size = self
             .target
             .as_ref()
@@ -511,7 +533,7 @@ impl Renderer {
             } else {
                 Buffer::default()
             };
-            self.target = Some(Target { image, format, wide, framebuffer, readback, blur: None });
+            self.target = Some(Target { image, format, wide, framebuffer, readback, blur: None, layers: Vec::new() });
         } else if need_readback && self.target.as_ref().is_some_and(|t| t.readback.handle == 0) {
             let bpp = if wide { 8 } else { 4 };
             let rb = self.gpu.buffer(width as u64 * height as u64 * bpp, vk::BUFFER_USAGE_TRANSFER_DST, true)?;
@@ -552,6 +574,39 @@ impl Renderer {
             mk_fb(src.view, &mut src_fb)?;
             mk_fb(tmp.view, &mut tmp_fb)?;
             self.target.as_mut().expect("target").blur = Some(BlurScratch { src, src_fb, src_set, tmp, tmp_fb, tmp_set });
+        }
+        let format = self.target.as_ref().expect("target").format;
+        let clear_pass = self.passes[wide as usize].clear_pass;
+        while self.target.as_ref().expect("target").layers.len() < need_layers {
+            let img = self.gpu.image(width, height, format, vk::IMAGE_USAGE_COLOR_ATTACHMENT | vk::IMAGE_USAGE_TRANSFER_SRC | vk::IMAGE_USAGE_SAMPLED)?;
+            let set = match self.image_set(img.view) {
+                Ok(s) => s,
+                Err(e) => {
+                    let mut img = img;
+                    self.gpu.destroy_image(&mut img);
+                    return Err(e);
+                }
+            };
+            let ci = vk::FramebufferCreateInfo {
+                s_type: vk::st::FRAMEBUFFER_CREATE_INFO,
+                render_pass: clear_pass,
+                attachment_count: 1,
+                p_attachments: &img.view,
+                width,
+                height,
+                layers: 1,
+                ..Default::default()
+            };
+            let mut fb = 0;
+            // SAFETY: `img.view` matches `clear_pass` attachment format and size.
+            if let Err(e) = vk::check(unsafe { (self.gpu.d.create_framebuffer)(self.gpu.device, &ci, null(), &mut fb) }, "vkCreateFramebuffer") {
+                // SAFETY: `set` was allocated in this frame setup and is idle.
+                unsafe { (self.gpu.d.free_descriptor_sets)(self.gpu.device, self.pool1, 1, &set) };
+                let mut img = img;
+                self.gpu.destroy_image(&mut img);
+                return Err(e);
+            }
+            self.target.as_mut().expect("target").layers.push(LayerTarget { image: img, framebuffer: fb, set });
         }
         Ok(())
     }
@@ -810,7 +865,7 @@ impl Renderer {
             r => r.map_err(|e| e.to_string())?,
         };
         let build_ms = t0.elapsed().as_secs_f32() * 1000.0;
-        self.ensure_target(width, height, wide, need_readback, frame.has_blur)?;
+        self.ensure_target(width, height, wide, need_readback, frame.has_blur, frame.max_layers)?;
 
         let mut bytes = Vec::with_capacity(frame.instances.len() * INSTANCE_SIZE);
         for inst in &frame.instances {
@@ -1019,27 +1074,32 @@ impl Renderer {
             };
             (d.cmd_begin_render_pass)(cmd, &rpbi_clear, vk::SUBPASS_CONTENTS_INLINE);
             let mut pass_open = true;
+            let mut pass_is_clear = true;
             let mut pipe_bound = false;
             let mut bound_set1 = 0u64;
+            let mut cur_layer: Option<u32> = None;
+            let layer_clear = vk::ClearValue { color: [0.0; 4] };
 
             for step in &frame.steps {
                 match *step {
                     FrameStep::Batch(b) => {
                         if !pass_open {
+                            let fb = cur_layer.map(|i| target.layers[i as usize].framebuffer).unwrap_or(target.framebuffer);
                             let rpbi_load = vk::RenderPassBeginInfo {
                                 s_type: vk::st::RENDER_PASS_BEGIN_INFO,
                                 render_pass: ps.load_pass,
-                                framebuffer: target.framebuffer,
+                                framebuffer: fb,
                                 render_area: full_scissor,
                                 ..Default::default()
                             };
                             (d.cmd_begin_render_pass)(cmd, &rpbi_load, vk::SUBPASS_CONTENTS_INLINE);
                             pass_open = true;
+                            pass_is_clear = false;
                             pipe_bound = false;
                             bound_set1 = 0;
                         }
                         if !pipe_bound {
-                            bind_common(if frame.has_blur { ps.load_pipeline } else { ps.clear_pipeline }, full_scissor);
+                            bind_common(if pass_is_clear { ps.clear_pipeline } else { ps.load_pipeline }, full_scissor);
                             pipe_bound = true;
                         }
                         let set = b.set.unwrap_or(self.dummy.set);
@@ -1049,12 +1109,68 @@ impl Renderer {
                         }
                         (d.cmd_draw)(cmd, 4, b.count, 0, b.first);
                     }
+                    FrameStep::BeginLayer(id) => {
+                        if pass_open {
+                            (d.cmd_end_render_pass)(cmd);
+                        }
+                        let rpbi_layer = vk::RenderPassBeginInfo {
+                            s_type: vk::st::RENDER_PASS_BEGIN_INFO,
+                            render_pass: ps.clear_pass,
+                            framebuffer: target.layers[id as usize].framebuffer,
+                            render_area: full_scissor,
+                            clear_value_count: 1,
+                            p_clear_values: &layer_clear,
+                            ..Default::default()
+                        };
+                        (d.cmd_begin_render_pass)(cmd, &rpbi_layer, vk::SUBPASS_CONTENTS_INLINE);
+                        cur_layer = Some(id);
+                        pass_open = true;
+                        pass_is_clear = true;
+                        pipe_bound = false;
+                        bound_set1 = 0;
+                    }
+                    FrameStep::CompositeLayer { src_id, dst_id, inst } => {
+                        if pass_open {
+                            (d.cmd_end_render_pass)(cmd);
+                        }
+                        let src = &target.layers[src_id as usize];
+                        barrier(d, cmd, src.image.handle, vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vk::ACCESS_COLOR_ATTACHMENT_WRITE, vk::ACCESS_SHADER_READ, vk::STAGE_COLOR_ATTACHMENT_OUTPUT, vk::STAGE_FRAGMENT_SHADER);
+                        cur_layer = dst_id;
+                        let dst_fb = dst_id.map(|i| target.layers[i as usize].framebuffer).unwrap_or(target.framebuffer);
+                        let rpbi_load = vk::RenderPassBeginInfo {
+                            s_type: vk::st::RENDER_PASS_BEGIN_INFO,
+                            render_pass: ps.load_pass,
+                            framebuffer: dst_fb,
+                            render_area: full_scissor,
+                            ..Default::default()
+                        };
+                        (d.cmd_begin_render_pass)(cmd, &rpbi_load, vk::SUBPASS_CONTENTS_INLINE);
+                        bind_common(ps.load_pipeline, full_scissor);
+                        (d.cmd_bind_descriptor_sets)(cmd, vk::PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 1, 1, &src.set, 0, null());
+                        (d.cmd_draw)(cmd, 4, 1, 0, inst);
+                        pass_open = true;
+                        pass_is_clear = false;
+                        pipe_bound = true;
+                        bound_set1 = src.set;
+                    }
+                    FrameStep::EndLayer(dst_id) => {
+                        if pass_open {
+                            (d.cmd_end_render_pass)(cmd);
+                            pass_open = false;
+                        }
+                        cur_layer = dst_id;
+                        pass_is_clear = false;
+                        pipe_bound = false;
+                        bound_set1 = 0;
+                    }
                     FrameStep::Blur(blur) => {
                         if pass_open {
                             (d.cmd_end_render_pass)(cmd);
                             pass_open = false;
                         }
                         let bs = target.blur.as_ref().expect("blur scratch");
+                        let active_img = cur_layer.map(|i| target.layers[i as usize].image.handle).unwrap_or(target.image.handle);
+                        let active_fb = cur_layer.map(|i| target.layers[i as usize].framebuffer).unwrap_or(target.framebuffer);
                         let region_rect = vk::Rect2D {
                             offset: vk::Offset2D { x: blur.x0, y: blur.y0 },
                             extent: vk::Extent2D { width: blur.rw, height: blur.rh },
@@ -1067,7 +1183,7 @@ impl Renderer {
                             dst_offset: vk::Offset3D { x: blur.x0, y: blur.y0, z: 0 },
                             extent: vk::Extent3D { width: blur.rw, height: blur.rh, depth: 1 },
                         };
-                        (d.cmd_copy_image)(cmd, target.image.handle, vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, bs.src.handle, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_reg);
+                        (d.cmd_copy_image)(cmd, active_img, vk::IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, bs.src.handle, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_reg);
                         barrier(d, cmd, bs.src.handle, vk::IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk::IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, vk::ACCESS_TRANSFER_WRITE, vk::ACCESS_SHADER_READ, vk::STAGE_TRANSFER, vk::STAGE_FRAGMENT_SHADER);
 
                         for iter in 0..2 {
@@ -1101,7 +1217,7 @@ impl Renderer {
                                 let rp_v = vk::RenderPassBeginInfo {
                                     s_type: vk::st::RENDER_PASS_BEGIN_INFO,
                                     render_pass: ps.load_pass,
-                                    framebuffer: target.framebuffer,
+                                    framebuffer: active_fb,
                                     render_area: region_rect,
                                     ..Default::default()
                                 };
@@ -1489,8 +1605,16 @@ struct Frame {
     steps: Vec<FrameStep>,
     draw_calls: usize,
     has_blur: bool,
+    max_layers: usize,
     staging: Vec<u8>,
     uploads: Vec<Upload>,
+}
+
+struct ActiveLayer {
+    id: u32,
+    layer: Layer,
+    saved_clips: ClipState,
+    off: (f32, f32),
 }
 
 #[derive(Debug)]
@@ -1959,12 +2083,168 @@ impl Builder<'_> {
         Ok(())
     }
 
+    fn finish_layer(&mut self, active: ActiveLayer, dst_id: Option<u32>, s: f32) -> Result<(), BuildError> {
+        let ActiveLayer { id, layer, saved_clips, off } = active;
+        self.clips = saved_clips;
+
+        let mut opacity = layer.opacity.clamp(0.0, 1.0);
+        let mut cm = [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let mut co = [0.0f32; 3];
+        let mut has_color = false;
+        for f in &layer.filters {
+            match *f {
+                FilterOp::Opacity(a) => opacity *= a.clamp(0.0, 1.0),
+                FilterOp::Blur(_) | FilterOp::DropShadow { .. } => {
+                    return Err(BuildError::Gpu("blur/drop-shadow layer filters are painted on the CPU".into()));
+                }
+                ref other => {
+                    let (m2, o2) = color_matrix(other);
+                    let o2n = [o2[0] / 255.0, o2[1] / 255.0, o2[2] / 255.0];
+                    co = [
+                        m2[0] * co[0] + m2[1] * co[1] + m2[2] * co[2] + o2n[0],
+                        m2[3] * co[0] + m2[4] * co[1] + m2[5] * co[2] + o2n[1],
+                        m2[6] * co[0] + m2[7] * co[1] + m2[8] * co[2] + o2n[2],
+                    ];
+                    cm = mul3(&m2, &cm);
+                    has_color = true;
+                }
+            }
+        }
+
+        if opacity <= 0.0005 {
+            self.f.steps.push(FrameStep::EndLayer(dst_id));
+            return Ok(());
+        }
+
+        let inv_matrix = if let Some(m) = layer.matrix {
+            let a = [s, 0.0, s * off.0, 0.0, s, s * off.1, 0.0, 0.0, 1.0];
+            let b = [1.0 / s, 0.0, -off.0, 0.0, 1.0 / s, -off.1, 0.0, 0.0, 1.0];
+            let fwd = mul3(&a, &mul3(&m, &b));
+            match invert3(&fwd) {
+                Some(inv) => Some(inv),
+                None => {
+                    self.f.steps.push(FrameStep::EndLayer(dst_id));
+                    return Ok(());
+                }
+            }
+        } else {
+            None
+        };
+
+        let (cw, ch) = (self.width as f32, self.clips.h as f32);
+        let Some(dst_quad) = self.snap(0.0, 0.0, cw, ch) else {
+            self.f.steps.push(FrameStep::EndLayer(dst_id));
+            return Ok(());
+        };
+        let (clip_start, clip_count) = self.clips.segment(&mut self.f.rclips);
+
+        #[allow(clippy::too_many_arguments)]
+        fn push_comp(f: &mut Frame, quad: [f32; 4], opacity_val: f32, p0: [f32; 4], p1: [f32; 4], p2: [f32; 4], cs: u32, cc: u32, flags: u32, src_id: u32, target_dst: Option<u32>) {
+            let inst = f.instances.len() as u32;
+            f.instances.push(Instance {
+                quad,
+                color: [0.0, 0.0, 0.0, opacity_val],
+                p0,
+                p1,
+                p2,
+                info: [LAYER, cs, cc, flags],
+            });
+            f.steps.push(FrameStep::CompositeLayer { src_id, dst_id: target_dst, inst });
+            f.draw_calls += 1;
+        }
+
+        match (has_color, inv_matrix) {
+            (true, Some(inv)) => {
+                // Apply color filter to an unused sibling scratch layer, then sample it
+                // projectively into `dst_id` under the parent's clip.
+                let tmp_id = id + 1;
+                self.f.max_layers = self.f.max_layers.max(tmp_id as usize + 1);
+                self.f.steps.push(FrameStep::BeginLayer(tmp_id));
+                push_comp(
+                    &mut self.f,
+                    [0.0, 0.0, cw, ch],
+                    1.0,
+                    [cm[0], cm[1], cm[2], co[0]],
+                    [cm[3], cm[4], cm[5], co[1]],
+                    [cm[6], cm[7], cm[8], co[2]],
+                    0,
+                    0,
+                    1,
+                    id,
+                    Some(tmp_id),
+                );
+                push_comp(
+                    &mut self.f,
+                    dst_quad,
+                    opacity,
+                    [inv[0], inv[1], inv[2], cw],
+                    [inv[3], inv[4], inv[5], ch],
+                    [inv[6], inv[7], inv[8], 0.0],
+                    clip_start,
+                    clip_count,
+                    2,
+                    tmp_id,
+                    dst_id,
+                );
+            }
+            (true, None) => {
+                push_comp(
+                    &mut self.f,
+                    dst_quad,
+                    opacity,
+                    [cm[0], cm[1], cm[2], co[0]],
+                    [cm[3], cm[4], cm[5], co[1]],
+                    [cm[6], cm[7], cm[8], co[2]],
+                    clip_start,
+                    clip_count,
+                    1,
+                    id,
+                    dst_id,
+                );
+            }
+            (false, Some(inv)) => {
+                push_comp(
+                    &mut self.f,
+                    dst_quad,
+                    opacity,
+                    [inv[0], inv[1], inv[2], cw],
+                    [inv[3], inv[4], inv[5], ch],
+                    [inv[6], inv[7], inv[8], 0.0],
+                    clip_start,
+                    clip_count,
+                    2,
+                    id,
+                    dst_id,
+                );
+            }
+            (false, None) => {
+                push_comp(
+                    &mut self.f,
+                    dst_quad,
+                    opacity,
+                    [0.0; 4],
+                    [0.0; 4],
+                    [0.0; 4],
+                    clip_start,
+                    clip_count,
+                    0,
+                    id,
+                    dst_id,
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// `Canvas::render_display_list_band_with_scale_origin` over the whole canvas.
     fn walk(&mut self, list: &DisplayList, base_x: f32, base_y: f32, scale: f32) -> Result<(), BuildError> {
         let s = scale.max(0.1);
         let cw = self.width as f32;
         let cy1_f = self.clips.h as f32;
-        let visible = |r: &Rect, ox: f32, oy: f32| -> bool {
+        let visible = |r: &Rect, ox: f32, oy: f32, moved: bool| -> bool {
+            if moved {
+                return true;
+            }
             let (x, y, w, h) = ((r.x() + ox) * s, (r.y() + oy) * s, r.width() * s, r.height() * s);
             w > 0.0 && h > 0.0 && x + w >= 0.0 && y + h >= 0.0 && x < cw && y < cy1_f
         };
@@ -1974,6 +2254,8 @@ impl Builder<'_> {
         let mut sticky: Vec<(f32, f32, f32)> = Vec::new();
         let mut tx_stack: Vec<(f32, f32)> = Vec::new();
         let (mut tx_acc, mut ty_acc) = (0.0f32, 0.0f32);
+        let mut active_layers: Vec<ActiveLayer> = Vec::new();
+        let mut moved_layers = 0usize;
         for cmd in &list.commands {
             let (raw_ox, raw_oy) = if fixed_depth > 0 {
                 (0.0, 0.0)
@@ -1992,44 +2274,44 @@ impl Builder<'_> {
                     sticky.pop();
                 }
                 DisplayCommand::SolidColor { rect, color } | DisplayCommand::Caret { rect, color } | DisplayCommand::TextSelection { rect, color } => {
-                    if visible(rect, ox, oy) {
+                    if visible(rect, ox, oy, moved_layers > 0) {
                         self.fill_rect(sr(rect, ox, oy), *color);
                     }
                 }
                 DisplayCommand::Border { rect, widths, color } => {
-                    if visible(rect, ox, oy) {
+                    if visible(rect, ox, oy, moved_layers > 0) {
                         self.draw_borders(sr(rect, ox, oy), sw(widths), *color);
                     }
                 }
                 DisplayCommand::RoundedRect { rect, radius, color } => {
-                    if visible(rect, ox, oy) {
+                    if visible(rect, ox, oy, moved_layers > 0) {
                         self.fill_rounded_rect(sr(rect, ox, oy), *radius * s, *color);
                     }
                 }
                 DisplayCommand::RoundedBorder { rect, radius, widths, color } => {
-                    if visible(rect, ox, oy) {
+                    if visible(rect, ox, oy, moved_layers > 0) {
                         self.draw_rounded_borders(sr(rect, ox, oy), *radius * s, sw(widths), *color);
                     }
                 }
                 DisplayCommand::Text { text, origin, color, font_size, font, letter_spacing, underline, rtl } => {
                     let (tx, ty, fs) = ((origin.x + ox) * s, (origin.y + oy) * s, *font_size * s);
-                    if ty + fs * 1.6 < 0.0 || ty - fs * 0.4 >= cy1_f || tx >= cw {
+                    if moved_layers == 0 && (ty + fs * 1.6 < 0.0 || ty - fs * 0.4 >= cy1_f || tx >= cw) {
                         continue;
                     }
                     self.draw_text(font, text, tx, ty, fs, *color, *letter_spacing * s, *underline, *rtl)?;
                 }
                 DisplayCommand::Gradient { rect, gradient } => {
-                    if visible(rect, ox, oy) {
+                    if visible(rect, ox, oy, moved_layers > 0) {
                         self.fill_gradient(sr(rect, ox, oy), gradient)?;
                     }
                 }
                 DisplayCommand::TiledGradient { rect, tile_w, tile_h, gradient } => {
-                    if visible(rect, ox, oy) {
+                    if visible(rect, ox, oy, moved_layers > 0) {
                         self.fill_tiled_gradient(sr(rect, ox, oy), *tile_w * s, *tile_h * s, gradient)?;
                     }
                 }
                 DisplayCommand::DrawImage { rect, image } => {
-                    if visible(rect, ox, oy) {
+                    if visible(rect, ox, oy, moved_layers > 0) {
                         self.draw_image(sr(rect, ox, oy), image)?;
                     }
                 }
@@ -2037,7 +2319,7 @@ impl Builder<'_> {
                 DisplayCommand::PushRoundedClip { rect, radius } => self.clips.push_rounded(sr(rect, ox, oy), *radius * s),
                 DisplayCommand::PopClip => self.clips.pop(),
                 DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
-                    if visible(rect, ox, oy) {
+                    if visible(rect, ox, oy, moved_layers > 0) {
                         self.backdrop_blur(sr(rect, ox, oy), *radius * s, *blur_px * s);
                     }
                 }
@@ -2052,12 +2334,43 @@ impl Builder<'_> {
                         ty_acc -= ty;
                     }
                 }
-                // Filters, clip-path, blend modes and 3D transforms are composited by the
-                // CPU renderer; the caller falls back to it for such frames.
-                DisplayCommand::PushLayer(_) | DisplayCommand::PopLayer => {
-                    return Err(BuildError::Gpu("compositing layers are painted on the CPU".into()));
+                DisplayCommand::PushLayer(layer) => {
+                    if layer.blend != MixBlendMode::Normal {
+                        return Err(BuildError::Gpu("compositing blend modes are painted on the CPU".into()));
+                    }
+                    if layer.clip.is_some() {
+                        return Err(BuildError::Gpu("clip-path layers are painted on the CPU".into()));
+                    }
+                    if layer.filters.iter().any(|f| matches!(f, FilterOp::Blur(_) | FilterOp::DropShadow { .. })) {
+                        return Err(BuildError::Gpu("blur/drop-shadow layer filters are painted on the CPU".into()));
+                    }
+                    if layer.matrix.is_some() {
+                        moved_layers += 1;
+                    }
+                    let id = active_layers.len() as u32;
+                    self.f.max_layers = self.f.max_layers.max(id as usize + 1);
+                    let clips_h = self.clips.h;
+                    let saved_clips = std::mem::replace(&mut self.clips, ClipState::new(self.width, clips_h));
+                    active_layers.push(ActiveLayer { id, layer: (**layer).clone(), saved_clips, off: (ox, oy) });
+                    self.f.steps.push(FrameStep::BeginLayer(id));
+                }
+                DisplayCommand::PopLayer => {
+                    if let Some(active) = active_layers.pop() {
+                        if active.layer.matrix.is_some() {
+                            moved_layers = moved_layers.saturating_sub(1);
+                        }
+                        let dst_id = active_layers.last().map(|l| l.id);
+                        self.finish_layer(active, dst_id, s)?;
+                    }
                 }
             }
+        }
+        while let Some(active) = active_layers.pop() {
+            if active.layer.matrix.is_some() {
+                moved_layers = moved_layers.saturating_sub(1);
+            }
+            let dst_id = active_layers.last().map(|l| l.id);
+            self.finish_layer(active, dst_id, s)?;
         }
         Ok(())
     }

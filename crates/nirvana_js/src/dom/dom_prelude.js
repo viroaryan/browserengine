@@ -1272,10 +1272,55 @@
     }
     return this.__tplContent;
   });
-  // iframes: content stays empty in this engine.
+  // Same-origin about:blank / srcdoc iframes expose a detached document for
+  // feature-detection and polyfills (e.g. es-module-shims writing importMapTest).
   var FP = g.HTMLIFrameElement.prototype;
-  getter(FP, 'contentWindow', function () { return null; });
-  getter(FP, 'contentDocument', function () { return null; });
+  function ensureIframeDoc(frame) {
+    if (!frame.__iframeDoc) {
+      var markup = frame.getAttribute ? (frame.getAttribute('srcdoc') || '') : '';
+      var d = detachedDocument(markup);
+      var buf = '';
+      d.open = function () { buf = ''; return d; };
+      d.write = function () { for (var i = 0; i < arguments.length; i++) buf += String(arguments[i]); };
+      d.writeln = function () { for (var i = 0; i < arguments.length; i++) buf += String(arguments[i]); buf += '\n'; };
+      d.close = function () {
+        if (buf) {
+          var next = detachedDocument(buf);
+          if (d.head && next.head) d.head.innerHTML = next.head.innerHTML;
+          if (d.body && next.body) d.body.innerHTML = next.body.innerHTML;
+          buf = '';
+        }
+      };
+      var w = {
+        document: d, top: g.top || g, parent: g,
+        location: { href: 'about:blank', origin: 'null', protocol: 'about:', pathname: 'blank', search: '', hash: '' },
+        navigator: g.navigator,
+        addEventListener: function () {}, removeEventListener: function () {},
+        postMessage: function () {},
+        getComputedStyle: g.getComputedStyle
+      };
+      w.window = w; w.self = w;
+      d.defaultView = w;
+      Object.defineProperty(frame, '__iframeDoc', { value: d, writable: true, configurable: true, enumerable: false });
+      Object.defineProperty(frame, '__iframeWin', { value: w, writable: true, configurable: true, enumerable: false });
+    }
+    return frame.__iframeDoc;
+  }
+  getter(FP, 'srcdoc', function () { return this.getAttribute ? (this.getAttribute('srcdoc') || '') : ''; }, function (v) {
+    var html = String(v);
+    if (this.setAttribute) this.setAttribute('srcdoc', html);
+    this.__iframeDoc = null;
+    ensureIframeDoc(this);
+    var self = this;
+    if (typeof g.setTimeout === 'function') {
+      g.setTimeout(function () {
+        if (typeof self.onload === 'function') self.onload({ type: 'load', target: self });
+        else if (typeof self.dispatchEvent === 'function') self.dispatchEvent(new g.Event('load'));
+      }, 0);
+    }
+  });
+  getter(FP, 'contentDocument', function () { return ensureIframeDoc(this); });
+  getter(FP, 'contentWindow', function () { ensureIframeDoc(this); return this.__iframeWin; });
   // Links and anchors expose URL parts.
   ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'].forEach(function (part) {
     getter(g.HTMLAnchorElement.prototype, part, function () {
@@ -1946,7 +1991,7 @@
    'DOMStringMap', 'DOMImplementation', 'ElementInternals', 'DOMPoint', 'DOMPointReadOnly', 'DOMQuad',
    'Window', 'XPathResult', 'HTMLAllCollection', 'HTMLFormControlsCollection',
    'HTMLOptionsCollection', 'RadioNodeList', 'ValidityState', 'TextMetrics', 'TimeRanges',
-   'MediaError', 'TextTrack', 'PerformanceEntry', 'Crypto', 'SubtleCrypto', 'CryptoKey',
+   'MediaError', 'TextTrack', 'Crypto', 'SubtleCrypto', 'CryptoKey',
    'FontFaceSet', 'DocumentTimeline', 'TouchList', 'CustomElementRegistry', 'Plugin',
    'PluginArray', 'MimeType', 'MimeTypeArray', 'BarProp', 'VisualViewport', 'Geolocation',
    'Permissions', 'PermissionStatus', 'NetworkInformation', 'MediaDevices', 'HTMLFrameSetElement',
@@ -1972,6 +2017,42 @@
   }
   ['toggle', 'contains', 'add', 'remove', 'replace', 'supports', 'item', 'forEach', 'entries', 'keys', 'values'].forEach(function (m) {
     def(g.DOMTokenList.prototype, m, function () {});
+  });
+  if (typeof g.PerformanceEntry !== 'function') {
+    g.PerformanceEntry = class PerformanceEntry {
+      constructor(name, entryType, startTime, duration) {
+        this.name = String(name || '');
+        this.entryType = String(entryType || '');
+        this.startTime = Number(startTime) || 0;
+        this.duration = Number(duration) || 0;
+      }
+      toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration }; }
+    };
+  }
+  if (typeof g.PerformanceMark !== 'function') {
+    g.PerformanceMark = class PerformanceMark extends g.PerformanceEntry {
+      constructor(name, options) {
+        var o = options || {};
+        var st = o.startTime !== undefined ? Number(o.startTime) : ((g.performance && g.performance.now) ? g.performance.now() : 0);
+        super(name, 'mark', st, 0);
+        this.detail = o.detail !== undefined ? o.detail : null;
+      }
+    };
+  }
+  if (typeof g.PerformanceMeasure !== 'function') {
+    g.PerformanceMeasure = class PerformanceMeasure extends g.PerformanceEntry {
+      constructor(name, options) {
+        var o = options || {};
+        super(name, 'measure', o.startTime || 0, o.duration || 0);
+        this.detail = o.detail !== undefined ? o.detail : null;
+      }
+    };
+  }
+  ['PerformanceNavigationTiming', 'PerformanceResourceTiming', 'PerformancePaintTiming'].forEach(function (name) {
+    if (typeof g[name] === 'undefined') {
+      g[name] = class extends g.PerformanceEntry {};
+      try { Object.defineProperty(g[name], 'name', { value: name }); } catch (_) {}
+    }
   });
   if (typeof g.PerformanceObserver === 'undefined') {
     g.PerformanceObserver = class PerformanceObserver {

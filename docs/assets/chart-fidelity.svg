@@ -1,27 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="858" viewBox="0 0 880 858" role="img" aria-label="Per-site visual match against Chrome" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="884" viewBox="0 0 880 884" role="img" aria-label="Per-site visual match against Chrome" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
 <title>Per-site visual match against Chrome</title>
-<rect x="0.5" y="0.5" width="879" height="857" rx="14" fill="#f8fbff" stroke="#d6e6fb"/>
+<rect x="0.5" y="0.5" width="879" height="883" rx="14" fill="#f8fbff" stroke="#d6e6fb"/>
 <text x="32" y="40" font-size="20" font-weight="600" fill="#1f2937">How close each site looks to Chrome</text>
-<text x="32" y="66" font-size="14" fill="#5b6575">Visual match per site, 0–100 (100 = identical). Overall 52.1 across 27 sites. Higher is better.</text>
-<line x1="250.0" y1="86" x2="250.0" y2="786" stroke="#e3ecf8" stroke-width="1"/>
-<text x="250.0" y="806" font-size="12" text-anchor="middle" fill="#5b6575">0</text>
-<line x1="390.0" y1="86" x2="390.0" y2="786" stroke="#e3ecf8" stroke-width="1"/>
-<text x="390.0" y="806" font-size="12" text-anchor="middle" fill="#5b6575">25</text>
-<line x1="530.0" y1="86" x2="530.0" y2="786" stroke="#e3ecf8" stroke-width="1"/>
-<text x="530.0" y="806" font-size="12" text-anchor="middle" fill="#5b6575">50</text>
-<line x1="670.0" y1="86" x2="670.0" y2="786" stroke="#e3ecf8" stroke-width="1"/>
-<text x="670.0" y="806" font-size="12" text-anchor="middle" fill="#5b6575">75</text>
-<line x1="810.0" y1="86" x2="810.0" y2="786" stroke="#e3ecf8" stroke-width="1"/>
-<text x="810.0" y="806" font-size="12" text-anchor="middle" fill="#5b6575">100</text>
+<text x="32" y="66" font-size="14" fill="#5b6575">Visual match per site, 0–100 (100 = identical). Overall 50.0 across 28 sites. Higher is better.</text>
+<line x1="250.0" y1="86" x2="250.0" y2="812" stroke="#e3ecf8" stroke-width="1"/>
+<text x="250.0" y="832" font-size="12" text-anchor="middle" fill="#5b6575">0</text>
+<line x1="390.0" y1="86" x2="390.0" y2="812" stroke="#e3ecf8" stroke-width="1"/>
+<text x="390.0" y="832" font-size="12" text-anchor="middle" fill="#5b6575">25</text>
+<line x1="530.0" y1="86" x2="530.0" y2="812" stroke="#e3ecf8" stroke-width="1"/>
+<text x="530.0" y="832" font-size="12" text-anchor="middle" fill="#5b6575">50</text>
+<line x1="670.0" y1="86" x2="670.0" y2="812" stroke="#e3ecf8" stroke-width="1"/>
+<text x="670.0" y="832" font-size="12" text-anchor="middle" fill="#5b6575">75</text>
+<line x1="810.0" y1="86" x2="810.0" y2="812" stroke="#e3ecf8" stroke-width="1"/>
+<text x="810.0" y="832" font-size="12" text-anchor="middle" fill="#5b6575">100</text>
 <text x="238" y="106" font-size="13" text-anchor="end" fill="#1f2937">example.com</text>
 <path d="M250,92 H803.9 Q807.9,92 807.9,96 V106 Q807.9,110 803.9,110 H250 Z" fill="#338ced"/>
 <text x="815.9" y="106" font-size="12" fill="#5b6575">99.6</text>
 <text x="238" y="132" font-size="13" text-anchor="end" fill="#1f2937">lite.cnn.com</text>
-<path d="M250,118 H712.7 Q716.7,118 716.7,122 V132 Q716.7,136 712.7,136 H250 Z" fill="#338ced"/>
-<text x="724.7" y="132" font-size="12" fill="#5b6575">83.3</text>
+<path d="M250,118 H716.6 Q720.6,118 720.6,122 V132 Q720.6,136 716.6,136 H250 Z" fill="#338ced"/>
+<text x="728.6" y="132" font-size="12" fill="#5b6575">84.0</text>
 <text x="238" y="158" font-size="13" text-anchor="end" fill="#1f2937">youtube.com</text>
-<path d="M250,144 H705.1 Q709.1,144 709.1,148 V158 Q709.1,162 705.1,162 H250 Z" fill="#338ced"/>
-<text x="717.1" y="158" font-size="12" fill="#5b6575">82.0</text>
+<path d="M250,144 H708.8 Q712.8,144 712.8,148 V158 Q712.8,162 708.8,162 H250 Z" fill="#338ced"/>
+<text x="720.8" y="158" font-size="12" fill="#5b6575">82.7</text>
 <text x="238" y="184" font-size="13" text-anchor="end" fill="#1f2937">go.dev</text>
 <path d="M250,170 H675.0 Q679.0,170 679.0,174 V184 Q679.0,188 675.0,188 H250 Z" fill="#338ced"/>
 <text x="687.0" y="184" font-size="12" fill="#5b6575">76.6</text>
@@ -49,51 +49,54 @@
 <text x="238" y="392" font-size="13" text-anchor="end" fill="#1f2937">sqlite.org</text>
 <path d="M250,378 H551.9 Q555.9,378 555.9,382 V392 Q555.9,396 551.9,396 H250 Z" fill="#338ced"/>
 <text x="563.9" y="392" font-size="12" fill="#5b6575">54.6</text>
-<text x="238" y="418" font-size="13" text-anchor="end" fill="#1f2937">info.cern.ch</text>
-<path d="M250,404 H537.3 Q541.3,404 541.3,408 V418 Q541.3,422 537.3,422 H250 Z" fill="#338ced"/>
-<text x="549.3" y="418" font-size="12" fill="#5b6575">52.0</text>
-<text x="238" y="444" font-size="13" text-anchor="end" fill="#1f2937">html.duckduckgo.com</text>
-<path d="M250,430 H534.8 Q538.8,430 538.8,434 V444 Q538.8,448 534.8,448 H250 Z" fill="#338ced"/>
-<text x="546.8" y="444" font-size="12" fill="#5b6575">51.6</text>
-<text x="238" y="470" font-size="13" text-anchor="end" fill="#1f2937">news.ycombinator.com</text>
-<path d="M250,456 H529.1 Q533.1,456 533.1,460 V470 Q533.1,474 529.1,474 H250 Z" fill="#338ced"/>
-<text x="541.1" y="470" font-size="12" fill="#5b6575">50.6</text>
-<text x="238" y="496" font-size="13" text-anchor="end" fill="#1f2937">en.wikipedia.org (desktop)</text>
-<path d="M250,482 H527.1 Q531.1,482 531.1,486 V496 Q531.1,500 527.1,500 H250 Z" fill="#338ced"/>
-<text x="539.1" y="496" font-size="12" fill="#5b6575">50.2</text>
+<text x="238" y="418" font-size="13" text-anchor="end" fill="#1f2937">news.ycombinator.com</text>
+<path d="M250,404 H545.9 Q549.9,404 549.9,408 V418 Q549.9,422 545.9,422 H250 Z" fill="#338ced"/>
+<text x="557.9" y="418" font-size="12" fill="#5b6575">53.5</text>
+<text x="238" y="444" font-size="13" text-anchor="end" fill="#1f2937">info.cern.ch</text>
+<path d="M250,430 H537.3 Q541.3,430 541.3,434 V444 Q541.3,448 537.3,448 H250 Z" fill="#338ced"/>
+<text x="549.3" y="444" font-size="12" fill="#5b6575">52.0</text>
+<text x="238" y="470" font-size="13" text-anchor="end" fill="#1f2937">en.wikipedia.org (desktop)</text>
+<path d="M250,456 H527.1 Q531.1,456 531.1,460 V470 Q531.1,474 527.1,474 H250 Z" fill="#338ced"/>
+<text x="539.1" y="470" font-size="12" fill="#5b6575">50.2</text>
+<text x="238" y="496" font-size="13" text-anchor="end" fill="#1f2937">developer.mozilla.org</text>
+<path d="M250,482 H512.1 Q516.1,482 516.1,486 V496 Q516.1,500 512.1,500 H250 Z" fill="#338ced"/>
+<text x="524.1" y="496" font-size="12" fill="#5b6575">47.5</text>
 <text x="238" y="522" font-size="13" text-anchor="end" fill="#1f2937">git-scm.com</text>
-<path d="M250,508 H515.6 Q519.6,508 519.6,512 V522 Q519.6,526 515.6,526 H250 Z" fill="#338ced"/>
-<text x="527.6" y="522" font-size="12" fill="#5b6575">48.1</text>
-<text x="238" y="548" font-size="13" text-anchor="end" fill="#1f2937">developer.mozilla.org</text>
-<path d="M250,534 H512.1 Q516.1,534 516.1,538 V548 Q516.1,552 512.1,552 H250 Z" fill="#338ced"/>
-<text x="524.1" y="548" font-size="12" fill="#5b6575">47.5</text>
+<path d="M250,508 H510.5 Q514.5,508 514.5,512 V522 Q514.5,526 510.5,526 H250 Z" fill="#338ced"/>
+<text x="522.5" y="522" font-size="12" fill="#5b6575">47.2</text>
+<text x="238" y="548" font-size="13" text-anchor="end" fill="#1f2937">lobste.rs</text>
+<path d="M250,534 H493.2 Q497.2,534 497.2,538 V548 Q497.2,552 493.2,552 H250 Z" fill="#338ced"/>
+<text x="505.2" y="548" font-size="12" fill="#5b6575">44.1</text>
 <text x="238" y="574" font-size="13" text-anchor="end" fill="#1f2937">rfc-editor.org</text>
-<path d="M250,560 H495.9 Q499.9,560 499.9,564 V574 Q499.9,578 495.9,578 H250 Z" fill="#338ced"/>
-<text x="507.9" y="574" font-size="12" fill="#5b6575">44.6</text>
-<text x="238" y="600" font-size="13" text-anchor="end" fill="#1f2937">lobste.rs</text>
-<path d="M250,586 H491.4 Q495.4,586 495.4,590 V600 Q495.4,604 491.4,604 H250 Z" fill="#338ced"/>
-<text x="503.4" y="600" font-size="12" fill="#5b6575">43.8</text>
-<text x="238" y="626" font-size="13" text-anchor="end" fill="#1f2937">en.m.wikipedia.org (mobile)</text>
-<path d="M250,612 H488.0 Q492.0,612 492.0,616 V626 Q492.0,630 488.0,630 H250 Z" fill="#338ced"/>
-<text x="500.0" y="626" font-size="12" fill="#5b6575">43.2</text>
-<text x="238" y="652" font-size="13" text-anchor="end" fill="#1f2937">bbc.com</text>
-<path d="M250,638 H438.2 Q442.2,638 442.2,642 V652 Q442.2,656 438.2,656 H250 Z" fill="#338ced"/>
-<text x="450.2" y="652" font-size="12" fill="#5b6575">34.3</text>
-<text x="238" y="678" font-size="13" text-anchor="end" fill="#1f2937">bing.com</text>
-<path d="M250,664 H435.3 Q439.3,664 439.3,668 V678 Q439.3,682 435.3,682 H250 Z" fill="#338ced"/>
-<text x="447.3" y="678" font-size="12" fill="#5b6575">33.8</text>
+<path d="M250,560 H491.7 Q495.7,560 495.7,564 V574 Q495.7,578 491.7,578 H250 Z" fill="#338ced"/>
+<text x="503.7" y="574" font-size="12" fill="#5b6575">43.9</text>
+<text x="238" y="600" font-size="13" text-anchor="end" fill="#1f2937">en.m.wikipedia.org (mobile)</text>
+<path d="M250,586 H488.0 Q492.0,586 492.0,590 V600 Q492.0,604 488.0,604 H250 Z" fill="#338ced"/>
+<text x="500.0" y="600" font-size="12" fill="#5b6575">43.2</text>
+<text x="238" y="626" font-size="13" text-anchor="end" fill="#1f2937">html.duckduckgo.com</text>
+<path d="M250,612 H466.9 Q470.9,612 470.9,616 V626 Q470.9,630 466.9,630 H250 Z" fill="#338ced"/>
+<text x="478.9" y="626" font-size="12" fill="#5b6575">39.4</text>
+<text x="238" y="652" font-size="13" text-anchor="end" fill="#1f2937">bing.com</text>
+<path d="M250,638 H424.7 Q428.7,638 428.7,642 V652 Q428.7,656 424.7,656 H250 Z" fill="#338ced"/>
+<text x="436.7" y="652" font-size="12" fill="#5b6575">31.9</text>
+<text x="238" y="678" font-size="13" text-anchor="end" fill="#1f2937">bbc.com</text>
+<path d="M250,664 H423.1 Q427.1,664 427.1,668 V678 Q427.1,682 423.1,682 H250 Z" fill="#338ced"/>
+<text x="435.1" y="678" font-size="12" fill="#5b6575">31.6</text>
 <text x="238" y="704" font-size="13" text-anchor="end" fill="#1f2937">flipkart.com</text>
-<path d="M250,690 H413.7 Q417.7,690 417.7,694 V704 Q417.7,708 413.7,708 H250 Z" fill="#338ced"/>
-<text x="425.7" y="704" font-size="12" fill="#5b6575">29.9</text>
+<path d="M250,690 H410.5 Q414.5,690 414.5,694 V704 Q414.5,708 410.5,708 H250 Z" fill="#338ced"/>
+<text x="422.5" y="704" font-size="12" fill="#5b6575">29.4</text>
 <text x="238" y="730" font-size="13" text-anchor="end" fill="#1f2937">old.reddit.com</text>
 <path d="M250,716 H370.2 Q374.2,716 374.2,720 V730 Q374.2,734 370.2,734 H250 Z" fill="#338ced"/>
 <text x="382.2" y="730" font-size="12" fill="#5b6575">22.2</text>
 <text x="238" y="756" font-size="13" text-anchor="end" fill="#1f2937">github.com</text>
-<path d="M250,742 H340.3 Q344.3,742 344.3,746 V756 Q344.3,760 340.3,760 H250 Z" fill="#338ced"/>
-<text x="352.3" y="756" font-size="12" fill="#5b6575">16.8</text>
+<path d="M250,742 H354.9 Q358.9,742 358.9,746 V756 Q358.9,760 354.9,760 H250 Z" fill="#338ced"/>
+<text x="366.9" y="756" font-size="12" fill="#5b6575">19.4</text>
 <text x="238" y="782" font-size="13" text-anchor="end" fill="#1f2937">theguardian.com</text>
-<path d="M250,768 H299.8 Q303.8,768 303.8,772 V782 Q303.8,786 299.8,786 H250 Z" fill="#338ced"/>
-<text x="311.8" y="782" font-size="12" fill="#5b6575">9.6</text>
-<line x1="250" y1="86" x2="250" y2="786" stroke="#b9cbe4" stroke-width="1"/>
-<text x="32" y="838" font-size="12" fill="#5b6575">412×915 mobile viewport. 3 sites that block HTTP requests outright (403/405/202) are not scored.</text>
+<path d="M250,768 H297.5 Q301.5,768 301.5,772 V782 Q301.5,786 297.5,786 H250 Z" fill="#338ced"/>
+<text x="309.5" y="782" font-size="12" fill="#5b6575">9.2</text>
+<text x="238" y="808" font-size="13" text-anchor="end" fill="#1f2937">amazon.in</text>
+<path d="M250,794 H273.6 Q277.6,794 277.6,798 V808 Q277.6,812 273.6,812 H250 Z" fill="#338ced"/>
+<text x="285.6" y="808" font-size="12" fill="#5b6575">4.9</text>
+<line x1="250" y1="86" x2="250" y2="812" stroke="#b9cbe4" stroke-width="1"/>
+<text x="32" y="864" font-size="12" fill="#5b6575">412×915 mobile viewport. 2 sites that block HTTP requests outright (405/403) are not scored.</text>
 </svg>

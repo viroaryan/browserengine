@@ -190,6 +190,7 @@ pub struct Realm {
     pub iter_result_shape: ShapeId,
     pub match_array_shape: ShapeId,
     pub regexp_shape: ShapeId,
+    pub closure_shape: ShapeId,
     pub sym_iterator: SymId,
     pub sym_async_iterator: SymId,
     pub sym_to_primitive: SymId,
@@ -382,6 +383,16 @@ impl Vm {
             Rc::from("lastIndex"),
             PropAttrs { enumerable: false, writable: true, configurable: false, is_accessor: false },
         );
+        let closure_len_shape = heap.transition_shape(
+            ROOT_SHAPE,
+            Rc::from("length"),
+            PropAttrs { enumerable: false, writable: false, configurable: true, is_accessor: false },
+        );
+        let closure_shape = heap.transition_shape(
+            closure_len_shape,
+            Rc::from("name"),
+            PropAttrs { enumerable: false, writable: false, configurable: true, is_accessor: false },
+        );
         let realm = Realm {
             object_proto,
             function_proto,
@@ -419,6 +430,7 @@ impl Vm {
             iter_result_shape,
             match_array_shape,
             regexp_shape,
+            closure_shape,
             sym_iterator,
             sym_async_iterator,
             sym_to_primitive,
@@ -2610,6 +2622,45 @@ impl Vm {
                     tri!(self.set_const_prop_ic(&o, code, ic_idx, n, v.clone(), code.strict));
                     self.stack.push(v);
                 }
+                Op::SetPropPop(n) => {
+                    let mut v = Some(pop!());
+                    let o = pop!();
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    if let Val::Object(r) = o
+                        && let Some(ic) = code.prop_ic.get(ic_idx)
+                    {
+                        let epoch = self.heap.proto_epoch;
+                        let obj = self.heap.get_mut(r);
+                        let shape = obj.shape.0;
+                        if shape != 0 {
+                            let mut handled = false;
+                            for k in 0..PROP_IC_CAP {
+                                if ic.shapes[k].get() == shape {
+                                    let e = ic.entries[k].get();
+                                    if e.kind == PROP_IC_OWN_WRITABLE {
+                                        obj.slots[e.slot as usize] = Slot::Data(v.take().unwrap());
+                                        handled = true;
+                                        break;
+                                    } else if e.kind == PROP_IC_TRANSITION
+                                        && e.epoch == epoch
+                                        && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
+                                        && obj.extensible
+                                        && !obj.is_proto
+                                    {
+                                        obj.shape = ShapeId(e.aux);
+                                        obj.slots.push(Slot::Data(v.take().unwrap()));
+                                        handled = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if handled {
+                                continue;
+                            }
+                        }
+                    }
+                    tri!(self.set_const_prop_ic(&o, code, ic_idx, n, v.take().unwrap(), code.strict));
+                }
                 Op::DefineField(n) => {
                     let v = pop!();
                     let ic_idx = code.prop_ic_map[ip - 1] as usize;
@@ -2771,6 +2822,28 @@ impl Vm {
                 Op::NewObject => {
                     let o = self.new_object_v();
                     self.stack.push(o);
+                }
+                Op::NewObjectShape(tpl_idx) => {
+                    let tpl = &code.obj_templates[tpl_idx as usize];
+                    let shape_id = if tpl.cached_heap_id.get() == self.heap.id && tpl.cached_shape.get() != 0 {
+                        ShapeId(tpl.cached_shape.get())
+                    } else {
+                        let mut s = ROOT_SHAPE;
+                        for k in &tpl.keys {
+                            s = self.heap.transition_shape(s, Rc::clone(k), PropAttrs::data());
+                        }
+                        tpl.cached_heap_id.set(self.heap.id);
+                        tpl.cached_shape.set(s.0);
+                        s
+                    };
+                    let n = tpl.keys.len();
+                    let r = self.heap.alloc_template_object(
+                        Some(self.realm.object_proto),
+                        shape_id,
+                        &mut self.stack,
+                        n,
+                    );
+                    self.stack.push(Val::Object(r));
                 }
                 Op::NewArray => {
                     let a = self.new_array_v(Vec::new());
@@ -4165,15 +4238,33 @@ impl Vm {
                     && dst != *so
                     && matches!(self.heap.get(*so).kind, ObjectKind::Array(_))
                 {
-                    let cloned = match &self.heap.get(*so).kind {
-                        ObjectKind::Array(el) => el
-                            .iter()
-                            .map(|x| if matches!(x, Val::Empty) { Val::Undefined } else { x.clone() })
-                            .collect::<Vec<_>>(),
+                    let len = match &self.heap.get(*so).kind {
+                        ObjectKind::Array(el) => el.len(),
                         _ => unreachable!(),
                     };
-                    if let ObjectKind::Array(dst_el) = &mut self.heap.get_mut(dst).kind {
-                        dst_el.extend(cloned);
+                    if len <= 16 {
+                        let mut buf: [Option<Val>; 16] = [const { None }; 16];
+                        if let ObjectKind::Array(el) = &self.heap.get(*so).kind {
+                            for (slot, x) in buf[..len].iter_mut().zip(el.iter()) {
+                                *slot = Some(if matches!(x, Val::Empty) { Val::Undefined } else { x.clone() });
+                            }
+                        }
+                        if let ObjectKind::Array(dst_el) = &mut self.heap.get_mut(dst).kind {
+                            for item in &mut buf[..len] {
+                                dst_el.push(item.take().unwrap());
+                            }
+                        }
+                    } else {
+                        let cloned = match &self.heap.get(*so).kind {
+                            ObjectKind::Array(el) => el
+                                .iter()
+                                .map(|x| if matches!(x, Val::Empty) { Val::Undefined } else { x.clone() })
+                                .collect::<Vec<_>>(),
+                            _ => unreachable!(),
+                        };
+                        if let ObjectKind::Array(dst_el) = &mut self.heap.get_mut(dst).kind {
+                            dst_el.extend(cloned);
+                        }
                     }
                 } else {
                     let items = self.iterate_to_vec_v(&src)?;
@@ -4880,13 +4971,13 @@ impl Vm {
             (false, true) => self.realm.async_function_proto,
             (false, false) => self.realm.function_proto,
         };
-        let f = self.heap.alloc(Object::new(
+        let mut obj = Object::new(
             Some(fn_proto),
             ObjectKind::Closure { code, ctx, this, home, field_init: None },
-        ));
-        self.heap.insert_prop(f, Rc::from("length"), Property { slot: Slot::Data(Val::Number(len)), enumerable: false, writable: false, configurable: true });
-        self.heap.insert_prop(f, Rc::from("name"), Property { slot: Slot::Data(Val::String(name)), enumerable: false, writable: false, configurable: true });
-        f
+        );
+        obj.shape = self.realm.closure_shape;
+        obj.slots = vec![Slot::Data(Val::Number(len)), Slot::Data(Val::String(name))];
+        self.heap.alloc(obj)
     }
 
     /// Creates a constructor's `prototype` object the first time it is needed.
@@ -5021,11 +5112,12 @@ impl Vm {
             for idx in 0..len {
                 let (k, attrs) = {
                     let e = &self.heap.shape(saved_shape).entries[idx];
+                    if !e.1.enumerable || exclude.iter().any(|ex| &**ex == &*e.0) {
+                        continue;
+                    }
                     (Rc::clone(&e.0), e.1)
                 };
-                if !attrs.enumerable || exclude.contains(&k) {
-                    continue;
-                }
+                let _ = attrs;
                 if self.heap.get(*s).shape != saved_shape {
                     let v = self.get_v(src, &k)?;
                     self.heap.insert_prop(target, k, Property::data(v));

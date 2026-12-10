@@ -155,6 +155,7 @@ def main():
         "fx-fonts": "Fonts + floats",
         "scale-up": "Streams + HE + layout",
         "priti12-v4-dom-css-fixes": "priti12 3.4x + DOM/CSS",
+        "v5-gpu-layers-perf-webapi": "GPU layers + perf/DOM",
     }
     progress = []
     for r in raw_runs:
@@ -178,14 +179,14 @@ def main():
             sites, "How close each site looks to Chrome",
             f"Visual match per site, 0–100 (100 = identical). Overall {overall:.1f} across {len(sites)} sites. Higher is better.",
             "", t, max_value=100, ticks=[0, 25, 50, 75, 100],
-            note="412×915 mobile viewport. 3 sites that block HTTP requests outright (403/405/202) are not scored.")
+            note="412×915 mobile viewport. 2 sites that block HTTP requests outright (405/403) are not scored.")
         open(os.path.join(OUT, "chart-fidelity.svg"), "w", encoding="utf-8").write(
             svg_doc(w, h, t, body, "Per-site visual match against Chrome"))
 
         w, h, body = line_chart(
             progress, "Overall match with Chrome, run by run",
             "Average per-site visual match (0–100) across the harness site list.", t,
-            note="Runs 1–2 used desktop Chrome; final run unblocks theguardian.com via HTTP/2 (27 scored sites).")
+            note="Runs 1–2 used desktop Chrome; later runs use mobile 412×915 Chrome (26–28 scored sites depending on WAF responses).")
         open(os.path.join(OUT, "chart-progress.svg"), "w", encoding="utf-8").write(
             svg_doc(w, h, t, body, "Overall visual match with Chrome per harness run"))
 

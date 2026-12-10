@@ -96,7 +96,7 @@ pub fn apply_filters(px: &mut [u8], w: u32, h: u32, filters: &[FilterOp], scale:
 
 /// The 3x3 colour matrix plus offset (in 0..255 units) of a colour filter, as the
 /// Filter Effects spec defines them.
-fn color_matrix(f: &FilterOp) -> ([f32; 9], [f32; 3]) {
+pub fn color_matrix(f: &FilterOp) -> ([f32; 9], [f32; 3]) {
     const ID: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     match *f {
         FilterOp::Brightness(a) => ([a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, a], [0.0; 3]),
@@ -388,7 +388,7 @@ pub fn mul3(a: &[f32; 9], b: &[f32; 9]) -> [f32; 9] {
     r
 }
 
-fn apply3(m: &[f32; 9], x: f32, y: f32) -> Option<(f32, f32)> {
+pub fn apply3(m: &[f32; 9], x: f32, y: f32) -> Option<(f32, f32)> {
     let w = m[6] * x + m[7] * y + m[8];
     (w > 1e-6).then(|| ((m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w))
 }

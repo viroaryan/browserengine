@@ -200,16 +200,46 @@ const WEBAPI_SHIM: &str = r#"
         if (typeof g.performance === 'undefined') {
             var startMs = Date.now();
             var perfEntries = [];
+            var lastWallMs = startMs;
+            var lastVirtualMs = -1;
+            var clockMs = 0;
+            function perfNow() {
+                var wallNow = Date.now();
+                var vms = typeof g.__nirvanaVirtualMs === 'function' ? g.__nirvanaVirtualMs() : 0;
+                if (lastVirtualMs < 0) {
+                    lastVirtualMs = vms;
+                    lastWallMs = wallNow;
+                    return 0;
+                }
+                if (vms > lastVirtualMs) {
+                    clockMs += (vms - lastVirtualMs);
+                    lastVirtualMs = vms;
+                    lastWallMs = wallNow;
+                } else {
+                    var dw = wallNow - lastWallMs;
+                    if (dw > 0) {
+                        clockMs += dw;
+                        lastWallMs = wallNow;
+                    }
+                }
+                return clockMs;
+            }
             g.performance = {
                 timeOrigin: startMs,
-                now: function() { return Date.now() - startMs; },
+                now: perfNow,
                 mark: function(name) {
-                    var e = { name: String(name || ''), entryType: 'mark', startTime: Date.now() - startMs, duration: 0 };
+                    var t = perfNow();
+                    var e = typeof g.PerformanceMark === 'function'
+                        ? new g.PerformanceMark(String(name || ''), { startTime: t })
+                        : { name: String(name || ''), entryType: 'mark', startTime: t, duration: 0 };
                     perfEntries.push(e);
                     return e;
                 },
                 measure: function(name) {
-                    var e = { name: String(name || ''), entryType: 'measure', startTime: Date.now() - startMs, duration: 0 };
+                    var t = perfNow();
+                    var e = typeof g.PerformanceMeasure === 'function'
+                        ? new g.PerformanceMeasure(String(name || ''), { startTime: t, duration: 0 })
+                        : { name: String(name || ''), entryType: 'measure', startTime: t, duration: 0 };
                     perfEntries.push(e);
                     return e;
                 },

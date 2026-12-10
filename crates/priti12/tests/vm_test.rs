@@ -1528,3 +1528,24 @@ fn computed_member_call_preserves_this_and_callee_order() {
     ).unwrap();
     assert_eq!(vm.display(&out), "2:10|fn0:22");
 }
+
+#[test]
+fn template_object_literals_and_set_prop_pop_preserve_semantics() {
+    let mut vm = Vm::new();
+    let out = vm.eval(
+        r#"
+        const objs = [];
+        for (let i = 0; i < 4; i++) {
+            const o = { a: i, b: i * 2, fn() {}, sh: i + 10 };
+            const t = { a: i, b: i + 1, c: { d: i * 3 } };
+            t.a += 5;
+            t.b = 99;
+            const dup = { x: 1, x: 2 };
+            const protoObj = { __proto__: { inherited: 7 }, own: 3 };
+            objs.push(t.a + ':' + t.b + ':' + t.c.d + ':' + dup.x + ':' + protoObj.inherited + ':' + protoObj.own + ':' + o.fn.name);
+        }
+        objs[0] + '|' + objs[3]
+        "#,
+    ).unwrap();
+    assert_eq!(vm.display(&out), "5:99:0:2:7:3:fn|8:99:9:2:7:3:fn");
+}

@@ -652,3 +652,36 @@ fn live_nodelist_and_html_collection_reflect_mutations() {
     );
     assert_eq!(out, "true,true,true,true,true,2,0,0,1,1,3");
 }
+
+#[test]
+fn iframe_content_document_performance_mark_and_virtual_perf_clock() {
+    let mut rt = runtime_with("<html><body></body></html>", "https://example.com/");
+    let out = eval(
+        &mut rt,
+        r#"
+        var f = document.createElement('iframe');
+        document.body.appendChild(f);
+        f.contentDocument.open();
+        f.contentDocument.write('<p id="x">ok</p>');
+        f.contentDocument.close();
+        var pm = new PerformanceMark('m1', { detail: { a: 1 } });
+        var mk = performance.mark('m2');
+        var t0 = performance.now();
+        globalThis.__rafTs = [];
+        requestAnimationFrame(function (ts) { __rafTs.push(ts); });
+        [
+            'srcdoc' in f,
+            f.contentDocument.getElementById('x').textContent,
+            f.contentWindow.document === f.contentDocument,
+            pm instanceof PerformanceEntry,
+            pm.entryType,
+            mk instanceof PerformanceMark,
+            typeof t0
+        ].join(',')
+        "#,
+    );
+    assert_eq!(out, "true,ok,true,true,mark,true,number");
+    rt.step_timers(25);
+    let ts_ok = eval(&mut rt, "__rafTs.length === 1 && __rafTs[0] >= 16");
+    assert_eq!(ts_ok, "true");
+}

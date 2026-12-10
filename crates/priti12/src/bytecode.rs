@@ -90,6 +90,7 @@ pub enum Op {
     // Properties
     GetProp(u32),
     SetProp(u32),
+    SetPropPop(u32),
     GetElem,
     SetElem,
     DeleteProp(u32),
@@ -136,6 +137,9 @@ pub enum Op {
 
     // Literals
     NewObject,
+    /// Pops `n` stack values (for template `obj_templates[idx]`) and builds an Ordinary
+    /// object in a single step using its cached final `ShapeId`.
+    NewObjectShape(u32),
     NewArray,
     ArrayPush,
     ArrayPushSpread,
@@ -358,7 +362,7 @@ pub fn build_prop_ic_map(code: &[Op]) -> (Rc<[u32]>, usize) {
     for op in code {
         if matches!(
             op,
-            Op::LoadLocalGetProp { .. } | Op::GetProp(_) | Op::SetProp(_) | Op::DefineField(_)
+            Op::LoadLocalGetProp { .. } | Op::GetProp(_) | Op::SetProp(_) | Op::SetPropPop(_) | Op::DefineField(_)
         ) {
             if let Ok(slot) = u32::try_from(count) {
                 map.push(slot);
@@ -373,6 +377,24 @@ pub fn build_prop_ic_map(code: &[Op]) -> (Rc<[u32]>, usize) {
     (Rc::from(map), count)
 }
 
+/// Compiled static-key object literal layout: caches the terminal `ShapeId` per heap.
+#[derive(Clone, Debug)]
+pub struct ObjectTemplate {
+    pub keys: Vec<Rc<str>>,
+    pub cached_heap_id: Cell<u64>,
+    pub cached_shape: Cell<u32>,
+}
+
+impl ObjectTemplate {
+    pub fn new(keys: Vec<Rc<str>>) -> Self {
+        Self { keys, cached_heap_id: Cell::new(0), cached_shape: Cell::new(0) }
+    }
+
+    pub fn fresh(&self) -> Self {
+        Self { keys: self.keys.clone(), cached_heap_id: Cell::new(0), cached_shape: Cell::new(0) }
+    }
+}
+
 /// A compiled function (or script).
 #[derive(Debug)]
 pub struct FunctionCode {
@@ -380,6 +402,7 @@ pub struct FunctionCode {
     pub code: Vec<Op>,
     pub(crate) consts: Vec<Val>,
     pub functions: Vec<Rc<FunctionCode>>,
+    pub obj_templates: Vec<ObjectTemplate>,
     /// Declared parameter count before the first default or rest (the `length` property).
     pub length: u32,
     pub nlocals: u32,
@@ -424,6 +447,7 @@ impl FunctionCode {
             code: self.code.clone(),
             consts: self.consts.clone(),
             functions: self.functions.iter().map(|f| f.fresh_copy()).collect(),
+            obj_templates: self.obj_templates.iter().map(ObjectTemplate::fresh).collect(),
             length: self.length,
             nlocals: self.nlocals,
             strict: self.strict,

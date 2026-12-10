@@ -19,8 +19,8 @@ nirvana_font = { path = "../nirvana_font" }
 nirvana_gfx = { path = "../nirvana_gfx" }
 nirvana_layout = { path = "../nirvana_layout" }
 nirvana_shader = { path = "../nirvana_shader" }
+nirvana_style = { path = "../nirvana_style" }
 
 [dev-dependencies]
 nirvana_dom = { path = "../nirvana_dom" }
 nirvana_html = { path = "../nirvana_html" }
-nirvana_style = { path = "../nirvana_style" }

@@ -6,6 +6,9 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_HEAP_ID: AtomicU64 = AtomicU64::new(1);
 
 const FX_SEED: u64 = 0x517c_c1b7_2722_0a95;
 
@@ -121,7 +124,7 @@ pub const DICT_SHAPE: ShapeId = ShapeId(0);
 /// Empty root shape (0 own properties).
 pub const ROOT_SHAPE: ShapeId = ShapeId(1);
 /// Max properties before an object switches to dictionary mode (prevents shape explosion).
-const MAX_SHAPE_PROPS: usize = 128;
+pub(crate) const MAX_SHAPE_PROPS: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PropAttrs {
@@ -561,6 +564,7 @@ pub(crate) struct Context {
 const INITIAL_GC_THRESHOLD: usize = 16_384;
 
 pub struct Heap {
+    pub(crate) id: u64,
     pub(crate) objects: Vec<Object>,
     pub(crate) contexts: Vec<Context>,
     pub(crate) free_objects: Vec<u32>,
@@ -579,6 +583,7 @@ pub struct Heap {
 impl Default for Heap {
     fn default() -> Self {
         Self {
+            id: NEXT_HEAP_ID.fetch_add(1, Ordering::Relaxed),
             objects: Vec::with_capacity(256),
             contexts: Vec::with_capacity(64),
             free_objects: Vec::new(),
@@ -626,6 +631,53 @@ impl Heap {
             return ObjRef(idx);
         }
         self.objects.push(obj);
+        ObjRef(self.objects.len() as u32 - 1)
+    }
+
+    /// Allocates an ordinary object with a fixed `shape` and initial slots drained directly from `vals`.
+    #[inline]
+    pub(crate) fn alloc_template_object(
+        &mut self,
+        proto: Option<ObjRef>,
+        shape: ShapeId,
+        stack: &mut Vec<Val>,
+        count: usize,
+    ) -> ObjRef {
+        if let Some(p) = proto
+            && !self.objects[p.0 as usize].is_proto
+        {
+            self.objects[p.0 as usize].is_proto = true;
+        }
+        self.live_objects += 1;
+        self.allocs_since_gc += 1;
+        let start = stack.len() - count;
+        if let Some(idx) = self.free_objects.pop() {
+            let slot = &mut self.objects[idx as usize];
+            slot.proto = proto;
+            slot.shape = shape;
+            slot.dict = None;
+            slot.symbols = None;
+            slot.kind = ObjectKind::Ordinary;
+            slot.extensible = true;
+            slot.is_proto = false;
+            slot.private = None;
+            slot.slots.clear();
+            slot.slots.extend(stack.drain(start..).map(Slot::Data));
+            return ObjRef(idx);
+        }
+        let mut slots = Vec::with_capacity(count);
+        slots.extend(stack.drain(start..).map(Slot::Data));
+        self.objects.push(Object {
+            proto,
+            shape,
+            slots,
+            dict: None,
+            symbols: None,
+            kind: ObjectKind::Ordinary,
+            extensible: true,
+            is_proto: false,
+            private: None,
+        });
         ObjRef(self.objects.len() as u32 - 1)
     }
 

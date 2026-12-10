@@ -26,6 +26,7 @@ const uint RADIAL = 6u;
 const uint TILE = 7u;
 const uint BLUR_H = 8u;
 const uint BLUR_V = 9u;
+const uint LAYER = 10u;
 
 // Rust's f32::round (half away from zero); GLSL round() leaves .5 to the driver.
 float round_away(float x) {
@@ -67,7 +68,59 @@ void main() {
     vec3 rgb = v_color.rgb;
     float a = v_color.a;
 
-    if (kind == ROUNDED_RECT) {
+    if (kind == LAYER) {
+        // Offscreen PushLayer/PopLayer composite (u_image holds premultiplied RGBA in 0..1).
+        uint lflags = v_info.w;
+        vec4 s = vec4(0.0);
+        if (lflags == 2u) {
+            float nw = v_p2.x * p.x + v_p2.y * p.y + v_p2.z;
+            if (nw <= 1e-6) {
+                discard;
+            }
+            float sx = (v_p0.x * p.x + v_p0.y * p.y + v_p0.z) / nw - 0.5;
+            float sy = (v_p1.x * p.x + v_p1.y * p.y + v_p1.z) / nw - 0.5;
+            float fx0 = floor(sx);
+            float fy0 = floor(sy);
+            float fx = sx - fx0;
+            float fy = sy - fy0;
+            int ix0 = int(fx0);
+            int iy0 = int(fy0);
+            int lw = int(v_p0.w);
+            int lh = int(v_p1.w);
+            for (int dy = 0; dy <= 1; dy++) {
+                float wy = (dy == 0) ? (1.0 - fy) : fy;
+                int syi = iy0 + dy;
+                if (syi >= 0 && syi < lh) {
+                    for (int dx = 0; dx <= 1; dx++) {
+                        int sxi = ix0 + dx;
+                        if (sxi >= 0 && sxi < lw) {
+                            float wx = (dx == 0) ? (1.0 - fx) : fx;
+                            s += texelFetch(u_image, ivec2(sxi, syi), 0) * (wx * wy);
+                        }
+                    }
+                }
+            }
+        } else {
+            s = texelFetch(u_image, ivec2(int(floor(p.x)), int(floor(p.y))), 0);
+            if (lflags == 1u) {
+                if (s.a > 0.0001) {
+                    vec3 straight = clamp(s.rgb / s.a, 0.0, 1.0);
+                    vec3 mapped = vec3(
+                        clamp(dot(v_p0.xyz, straight) + v_p0.w, 0.0, 1.0),
+                        clamp(dot(v_p1.xyz, straight) + v_p1.w, 0.0, 1.0),
+                        clamp(dot(v_p2.xyz, straight) + v_p2.w, 0.0, 1.0)
+                    );
+                    s = vec4(mapped * s.a, s.a);
+                }
+            }
+        }
+        float sa = s.a * v_color.a;
+        if (sa <= 0.0005) {
+            discard;
+        }
+        o_color = vec4(s.rgb * v_color.a, sa);
+    } else {
+        if (kind == ROUNDED_RECT) {
         // Canvas::fill_rounded_rect. p0 = inner edges (l, t, r, b); p1 = (radius, il_u, ir_u).
         float dy = 0.0;
         if (p.y < v_p0.y) { dy = v_p0.y - p.y; } else if (p.y > v_p0.w) { dy = p.y - v_p0.w; }
@@ -211,11 +264,12 @@ void main() {
         vec4 c = floor(texelFetch(u_image, ivec2(tx, ty), 0) * 255.0 + 0.5);
         rgb = c.rgb;
         a = c.a;
-    }
+        }
 
-    if (a < 0.5) {
-        discard;
+        if (a < 0.5) {
+            discard;
+        }
+        float af = a / 255.0;
+        o_color = vec4(rgb * (af / 255.0), af);
     }
-    float af = a / 255.0;
-    o_color = vec4(rgb * (af / 255.0), af);
 }
