@@ -6,7 +6,13 @@ authors.workspace = true
 license.workspace = true
 description = "priti12: Nirvana's own JavaScript engine (lexer, parser, bytecode compiler and VM)."
 
-[lints]
-workspace = true
+# Same as the workspace's lints, except that `unsafe` is denied rather than forbidden so
+# that the JIT's executable-memory module (src/jit/exec_mem.rs) alone can allow it.
+[lints.rust]
+unsafe_code = "deny"
 
 [dependencies]
+
+[features]
+# Counts every interpreted op by kind and prints the table at exit (profiling only).
+op-stats = []
