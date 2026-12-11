@@ -63,16 +63,6 @@ fn alloc_proxy(vm: &mut Vm, target_val: Val, handler_val: Val) -> Result<(ObjRef
     let (Val::Object(target), Val::Object(handler)) = (target_val, handler_val) else {
         return Err(vm.type_error_v("Cannot create proxy with a non-object as target or handler"));
     };
-    if let ObjectKind::Proxy(pd) = &vm.heap.get(target).kind
-        && pd.revoked.get()
-    {
-        return Err(vm.type_error_v("Cannot create proxy with a revoked proxy as target"));
-    }
-    if let ObjectKind::Proxy(pd) = &vm.heap.get(handler).kind
-        && pd.revoked.get()
-    {
-        return Err(vm.type_error_v("Cannot create proxy with a revoked proxy as handler"));
-    }
     let callable = vm.heap.get(target).is_callable();
     let revoked = Rc::new(Cell::new(false));
     let mut obj = Object::new(

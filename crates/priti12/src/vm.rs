@@ -178,6 +178,8 @@ pub struct Realm {
     pub set_proto: ObjRef,
     pub weak_map_proto: ObjRef,
     pub weak_set_proto: ObjRef,
+    pub weak_ref_proto: ObjRef,
+    pub finalization_registry_proto: ObjRef,
     pub date_proto: ObjRef,
     pub array_buffer_proto: ObjRef,
     pub data_view_proto: ObjRef,
@@ -197,6 +199,9 @@ pub struct Realm {
     pub async_disposable_stack_proto: ObjRef,
     pub shared_array_buffer_proto: ObjRef,
     pub array_iterator_proto: ObjRef,
+    /// %MapIteratorPrototype% and %SetIteratorPrototype%.
+    pub map_iterator_proto: ObjRef,
+    pub set_iterator_proto: ObjRef,
     /// The original `%ArrayIteratorPrototype%.next` and `%TypedArray%.prototype.values`,
     /// for the fast iteration paths' "not modified by script" checks.
     pub array_iterator_next: ObjRef,
@@ -292,6 +297,9 @@ pub struct Vm {
     next_brand: u64,
     /// FIFO microtask queue (Promise reactions, `async`/`await` resumptions, `queueMicrotask`).
     pub(crate) jobs: VecDeque<Job>,
+    /// [[KeptAlive]] (§9.10): WeakRef targets read during the current job, held strongly
+    /// until the job queue drains (ClearKeptObjects).
+    pub(crate) kept_objects: Vec<ObjRef>,
     /// Promises rejected with no handler yet; reported when the job queue drains.
     pub(crate) pending_rejections: Vec<ObjRef>,
     /// Whether `Atomics.wait` may block this agent (false on a browser main thread).
@@ -375,6 +383,8 @@ impl Vm {
         let set_proto = proto(ObjectKind::Ordinary);
         let weak_map_proto = proto(ObjectKind::Ordinary);
         let weak_set_proto = proto(ObjectKind::Ordinary);
+        let weak_ref_proto = proto(ObjectKind::Ordinary);
+        let finalization_registry_proto = proto(ObjectKind::Ordinary);
         let date_proto = proto(ObjectKind::Ordinary);
         let array_buffer_proto = proto(ObjectKind::Ordinary);
         let data_view_proto = proto(ObjectKind::Ordinary);
@@ -383,6 +393,7 @@ impl Vm {
         let global = proto(ObjectKind::Ordinary);
         let mut sub = |p| heap.alloc(Object::new(Some(p), ObjectKind::Ordinary));
         let typed_array_protos = [
+            sub(typed_array_proto),
             sub(typed_array_proto),
             sub(typed_array_proto),
             sub(typed_array_proto),
@@ -405,6 +416,8 @@ impl Vm {
         let async_disposable_stack_proto = sub(object_proto);
         let shared_array_buffer_proto = sub(object_proto);
         let array_iterator_proto = sub(iterator_proto);
+        let map_iterator_proto = sub(iterator_proto);
+        let set_iterator_proto = sub(iterator_proto);
         let async_generator_proto = sub(async_iterator_proto);
         let async_function_proto = sub(function_proto);
         let generator_function_proto = sub(function_proto);
@@ -483,6 +496,8 @@ impl Vm {
             set_proto,
             weak_map_proto,
             weak_set_proto,
+            weak_ref_proto,
+            finalization_registry_proto,
             date_proto,
             array_buffer_proto,
             data_view_proto,
@@ -497,6 +512,8 @@ impl Vm {
             async_disposable_stack_proto,
             shared_array_buffer_proto,
             array_iterator_proto,
+            map_iterator_proto,
+            set_iterator_proto,
             array_iterator_next: function_proto,
             typed_array_values: function_proto,
             typed_array_ctors: [function_proto; TypedArrayKind::COUNT],
@@ -559,6 +576,7 @@ impl Vm {
             ticks: 0,
             next_brand: 1,
             jobs: VecDeque::new(),
+            kept_objects: Vec::new(),
             pending_rejections: Vec::new(),
             can_block: false,
             async_waiters: Vec::new(),
@@ -2910,6 +2928,15 @@ impl Vm {
     }
 
     pub(crate) fn run_jobs_v(&mut self) -> Result<(), Val> {
+        let r = self.drain_jobs_v();
+        if self.jobs.is_empty() {
+            // ClearKeptObjects (§9.11): the synchronous run and its jobs are over.
+            self.kept_objects.clear();
+        }
+        r
+    }
+
+    fn drain_jobs_v(&mut self) -> Result<(), Val> {
         while let Some(job) = self.jobs.pop_front() {
             self.ticks += 1;
             if self.ticks & 255 == 0 {
@@ -5128,19 +5155,13 @@ impl Vm {
             Op::DeleteProp(n) => {
                 let o = pop(&mut self.stack);
                 let key = Val::String(const_name(n));
-                let r = match o {
-                    Val::Object(r) => self.delete_key_v(r, &key)?,
-                    _ => true,
-                };
+                let r = self.delete_op(o, &key, code.strict)?;
                 self.stack.push(Val::Bool(r));
             }
             Op::DeleteElem => {
                 let k = pop(&mut self.stack);
                 let o = pop(&mut self.stack);
-                let r = match o {
-                    Val::Object(r) => self.delete_key_v(r, &k)?,
-                    _ => true,
-                };
+                let r = self.delete_op(o, &k, code.strict)?;
                 self.stack.push(Val::Bool(r));
             }
             Op::RequireObjectCoercible => {
@@ -6201,8 +6222,12 @@ impl Vm {
             if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
                 let (target, handler, trap) = self.proxy_trap_v(o, "has")?;
                 if let Some(trap_fn) = trap {
-                    let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), Val::str(key)])?;
-                    return Ok(res.truthy());
+                    let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), Val::str(key)])?.truthy();
+                    if !res {
+                        let td = crate::proxy_invariants::target_own_str(self, target, key)?;
+                        crate::proxy_invariants::check_has_false(self, target, td)?;
+                    }
+                    return Ok(res);
                 }
                 return self.has_property_v(target, key);
             }
@@ -6227,8 +6252,12 @@ impl Vm {
             if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
                 let (target, handler, trap) = self.proxy_trap_v(o, "has")?;
                 if let Some(trap_fn) = trap {
-                    let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), Val::Symbol(sym)])?;
-                    return Ok(res.truthy());
+                    let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), Val::Symbol(sym)])?.truthy();
+                    if !res {
+                        let td = crate::proxy_invariants::target_own(self, target, &Val::Symbol(sym))?;
+                        crate::proxy_invariants::check_has_false(self, target, td)?;
+                    }
+                    return Ok(res);
                 }
                 return self.has_sym_trapped_v(target, sym);
             }
@@ -6323,11 +6352,14 @@ impl Vm {
             if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
                 let (target, handler, trap) = self.proxy_trap_v(o, "get")?;
                 if let Some(trap_fn) = trap {
-                    return self.call_v(
+                    let r = self.call_v(
                         &trap_fn,
                         Val::Object(handler),
                         &[Val::Object(target), Val::Symbol(sym), base.clone()],
-                    );
+                    )?;
+                    let td = crate::proxy_invariants::target_own(self, target, &Val::Symbol(sym))?;
+                    crate::proxy_invariants::check_get(self, td, &r)?;
+                    return Ok(r);
                 }
                 o = target;
                 continue;
@@ -6365,9 +6397,13 @@ impl Vm {
                     .call_v(
                         &trap_fn,
                         Val::Object(handler),
-                        &[Val::Object(target), Val::Symbol(sym), v, base.clone()],
+                        &[Val::Object(target), Val::Symbol(sym), v.clone(), base.clone()],
                     )?
                     .truthy();
+                if ok {
+                    let td = crate::proxy_invariants::target_own(self, target, &Val::Symbol(sym))?;
+                    crate::proxy_invariants::check_set(self, td, &v)?;
+                }
                 if !ok && strict {
                     return Err(self.type_error_v("'set' on proxy: trap returned falsish"));
                 }
@@ -6518,11 +6554,14 @@ impl Vm {
             if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
                 let (target, handler, trap) = self.proxy_trap_v(o, "get")?;
                 if let Some(trap_fn) = trap {
-                    return self.call_v(
+                    let r = self.call_v(
                         &trap_fn,
                         Val::Object(handler),
                         &[Val::Object(target), Val::str(key), receiver.clone()],
-                    );
+                    )?;
+                    let td = crate::proxy_invariants::target_own_str(self, target, key)?;
+                    crate::proxy_invariants::check_get(self, td, &r)?;
+                    return Ok(r);
                 }
                 o = target;
                 continue;
@@ -6645,9 +6684,13 @@ impl Vm {
                     .call_v(
                         &trap_fn,
                         Val::Object(handler),
-                        &[Val::Object(target), Val::String(key.clone()), v, base.clone()],
+                        &[Val::Object(target), Val::String(key.clone()), v.clone(), base.clone()],
                     )?
                     .truthy();
+                if ok {
+                    let td = crate::proxy_invariants::target_own_str(self, target, &key)?;
+                    crate::proxy_invariants::check_set(self, td, &v)?;
+                }
                 if !ok && strict {
                     return Err(self.type_error_v(&format!("'set' on proxy: trap returned falsish for property '{key}'")));
                 }
@@ -6693,6 +6736,9 @@ impl Vm {
                 // Hole or append: check inherited setters / read-only properties before storing dense element.
                 let mut p = self.heap.get(o).proto;
                 while let Some(pr) = p {
+                    if matches!(self.heap.get(pr).kind, ObjectKind::Proxy(_)) {
+                        return self.set_via_proxy_parent(pr, key, v, base, strict);
+                    }
                     if let Some((_, attrs, slot)) = self.heap.get_prop_slot(pr, &key).map(|(si, a, s)| (si, a, s.clone())) {
                         match slot {
                             Slot::Accessor { set, .. } => return self.call_setter(set, base, v, strict, &key),
@@ -6785,6 +6831,11 @@ impl Vm {
         // Inherited setters and read-only properties.
         let mut p = self.heap.get(o).proto;
         while let Some(pr) = p {
+            // OrdinarySetWithOwnDescriptor step 2.b: a proxy on the chain gets the rest of
+            // the assignment through its [[Set]], with the original receiver.
+            if matches!(self.heap.get(pr).kind, ObjectKind::Proxy(_)) {
+                return self.set_via_proxy_parent(pr, key, v, base, strict);
+            }
             // A typed array on the chain owns every numeric key: an invalid index ignores
             // the write, a valid one is a writable data property (so the receiver gets it).
             if let Some(valid) = self.ta_numeric_key(pr, &key) {
@@ -6808,6 +6859,14 @@ impl Vm {
             return if strict { Err(self.type_error_v(&format!("Cannot add property {key}, object is not extensible"))) } else { Ok(()) };
         }
         self.heap.insert_prop(o, key, Property::data(v));
+        Ok(())
+    }
+
+    fn set_via_proxy_parent(&mut self, proxy: ObjRef, key: Rc<str>, v: Val, receiver: &Val, strict: bool) -> Result<(), Val> {
+        let ok = self.set_key_with_receiver_v(proxy, &Val::String(Rc::clone(&key)), v, receiver)?;
+        if !ok && strict {
+            return Err(self.type_error_v(&format!("Cannot assign to property '{key}' of object")));
+        }
         Ok(())
     }
 
@@ -6845,6 +6904,11 @@ impl Vm {
     }
 
     pub fn delete_property(&mut self, o: ObjRef, key: &str) -> bool {
+        if key == "prototype" {
+            // A function's `prototype` is created lazily; it must exist to be seen as
+            // non-configurable.
+            self.ensure_prototype(o);
+        }
         match &self.heap.get(o).kind {
             // String exotic objects: `length` and the index properties are non-configurable.
             ObjectKind::StringBox(s) if key == "length" || array_index(key).is_some_and(|i| i < utf16_len(s)) => return false,
@@ -6898,7 +6962,10 @@ impl Vm {
             if matches!(self.heap.get(target).kind, ObjectKind::Proxy(_)) {
                 let (t, handler, trap) = self.proxy_trap_v(target, "get")?;
                 if let Some(trap_fn) = trap {
-                    return self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(t), Val::Symbol(*sym), receiver.clone()]);
+                    let r = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(t), Val::Symbol(*sym), receiver.clone()])?;
+                    let td = crate::proxy_invariants::target_own(self, t, key)?;
+                    crate::proxy_invariants::check_get(self, td, &r)?;
+                    return Ok(r);
                 }
                 return self.get_key_with_receiver_v(t, key, receiver);
             }
@@ -6933,9 +7000,14 @@ impl Vm {
                 } else {
                     Val::String(self.to_property_key_v(key)?)
                 };
-                return Ok(self
-                    .call_v(&trap_fn, Val::Object(handler), &[Val::Object(t), key_v, val, receiver.clone()])?
-                    .truthy());
+                let ok = self
+                    .call_v(&trap_fn, Val::Object(handler), &[Val::Object(t), key_v.clone(), val.clone(), receiver.clone()])?
+                    .truthy();
+                if ok {
+                    let td = crate::proxy_invariants::target_own(self, t, &key_v)?;
+                    crate::proxy_invariants::check_set(self, td, &val)?;
+                }
+                return Ok(ok);
             }
             return self.set_key_with_receiver_v(t, key, val, receiver);
         }
@@ -7030,6 +7102,26 @@ impl Vm {
         self.set_v(&Val::Object(recv), k, val, true).map(|_| true).or(Ok(false))
     }
 
+    /// The `delete` operator on a property reference (§13.5.1.2): ToObject on the base,
+    /// ToPropertyKey on the key, [[Delete]], and a TypeError in strict code when the
+    /// property could not be deleted.
+    fn delete_op(&mut self, base: Val, key: &Val, strict: bool) -> Result<bool, Val> {
+        let o = match base {
+            Val::Object(o) => o,
+            Val::Undefined | Val::Null => {
+                let s = self.display_v(&base);
+                return Err(self.type_error_v(&format!("Cannot convert {s} to object")));
+            }
+            _ => self.to_object_v(&base)?,
+        };
+        let ok = self.delete_key_v(o, key)?;
+        if !ok && strict {
+            let k = if let Val::Symbol(_) = key { self.display_v(key) } else { self.to_property_key_v(key)?.to_string() };
+            return Err(self.type_error_v(&format!("Cannot delete property '{k}' of object")));
+        }
+        Ok(ok)
+    }
+
     pub(crate) fn delete_key_v(&mut self, o: ObjRef, key: &Val) -> Result<bool, Val> {
         if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
             let (target, handler, trap) = self.proxy_trap_v(o, "deleteProperty")?;
@@ -7039,7 +7131,12 @@ impl Vm {
                 } else {
                     Val::String(self.to_property_key_v(key)?)
                 };
-                return Ok(self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v])?.truthy());
+                let ok = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v.clone()])?.truthy();
+                if ok {
+                    let td = crate::proxy_invariants::target_own(self, target, &key_v)?;
+                    crate::proxy_invariants::check_delete_true(self, target, td)?;
+                }
+                return Ok(ok);
             }
             return self.delete_key_v(target, key);
         }
@@ -7146,11 +7243,8 @@ impl Vm {
                 } else {
                     Val::String(self.to_property_key_v(key)?)
                 };
-                let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v])?;
-                if !res.is_undefined() && !matches!(res, Val::Object(_)) {
-                    return Err(self.type_error_v("'getOwnPropertyDescriptor' on proxy: trap returned neither object nor undefined"));
-                }
-                return Ok(res);
+                let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v.clone()])?;
+                return crate::proxy_invariants::get_own_property_result(self, target, &key_v, res);
             }
             return self.get_own_property_descriptor_v(target, key);
         }
@@ -7179,6 +7273,7 @@ impl Vm {
 
     pub(crate) fn define_own_property_v(&mut self, o: ObjRef, key: &Val, desc: &Val) -> Result<bool, Val> {
         if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
+            let pd = crate::proxy_invariants::to_prop_desc(self, desc)?;
             let (target, handler, trap) = self.proxy_trap_v(o, "defineProperty")?;
             if let Some(trap_fn) = trap {
                 let key_v = if matches!(key, Val::Symbol(_)) {
@@ -7186,9 +7281,14 @@ impl Vm {
                 } else {
                     Val::String(self.to_property_key_v(key)?)
                 };
-                return Ok(self
-                    .call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v, desc.clone()])?
-                    .truthy());
+                let desc_obj = crate::proxy_invariants::from_prop_desc(self, &pd);
+                let ok = self
+                    .call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v.clone(), desc_obj])?
+                    .truthy();
+                if ok {
+                    crate::proxy_invariants::check_define_true(self, target, &key_v, &pd)?;
+                }
+                return Ok(ok);
             }
             return self.define_own_property_v(target, key, desc);
         }
@@ -7479,12 +7579,14 @@ impl Vm {
                 let mut out = Vec::with_capacity(n.min(CAPACITY_HINT_MAX));
                 for i in 0..n {
                     self.native_tick()?;
-                    let elem = self.get_v(&Val::Object(lo), &i.to_string())?;
-                    if !matches!(elem, Val::String(_) | Val::Symbol(_)) {
-                        return Err(self.type_error_v("'ownKeys' on proxy: trap result element is neither string nor symbol"));
-                    }
+                    let elem = match self.get_v(&Val::Object(lo), &i.to_string())? {
+                        e @ (Val::String(_) | Val::Symbol(_)) => e,
+                        e @ Val::Rope(_) => Val::String(self.to_property_key_v(&e)?),
+                        _ => return Err(self.type_error_v("'ownKeys' on proxy: trap result element is neither string nor symbol")),
+                    };
                     out.push(elem);
                 }
+                crate::proxy_invariants::check_own_keys(self, target, &out)?;
                 return Ok(out);
             }
             return self.own_all_keys_v(target);
@@ -8083,6 +8185,13 @@ impl Vm {
     pub(crate) fn new_iterator_v(&mut self, state: IterState) -> Val {
         let proto = match state {
             IterState::Array { .. } | IterState::Indexed { .. } => self.realm.array_iterator_proto,
+            IterState::Collection { target, .. } => {
+                if matches!(self.heap.get(target).kind, ObjectKind::Map(_)) {
+                    self.realm.map_iterator_proto
+                } else {
+                    self.realm.set_iterator_proto
+                }
+            }
             _ => self.realm.builtin_iterator_proto,
         };
         Val::Object(self.heap.alloc(Object::new(Some(proto), ObjectKind::Iterator(state))))
@@ -8469,6 +8578,9 @@ impl Vm {
             }
             IterState::AsyncFromSync(sync_o) => self.iter_next_v(&Val::Object(sync_o)),
             IterState::RegExpString { .. } => crate::builtins::regexp_string_iter_step(self, &Val::Object(io)),
+            IterState::Collection { target, seq, hint, mode } => {
+                Ok(crate::collections::collection_iter_step(self, io, target, seq, hint, mode))
+            }
         }
     }
 
@@ -8608,6 +8720,8 @@ impl Vm {
         let mut ctx_work: Vec<CtxRef> = Vec::with_capacity(64);
         let mut weak_maps: Vec<ObjRef> = Vec::new();
         let mut weak_sets: Vec<ObjRef> = Vec::new();
+        let mut weak_refs: Vec<ObjRef> = Vec::new();
+        let mut fin_regs: Vec<ObjRef> = Vec::new();
 
         let mark_obj = |o: ObjRef, marks: &mut [bool], work: &mut Vec<ObjRef>| {
             let idx = o.0 as usize;
@@ -8669,6 +8783,8 @@ impl Vm {
             r.set_proto,
             r.weak_map_proto,
             r.weak_set_proto,
+            r.weak_ref_proto,
+            r.finalization_registry_proto,
             r.date_proto,
             r.array_buffer_proto,
             r.data_view_proto,
@@ -8682,6 +8798,8 @@ impl Vm {
             r.async_disposable_stack_proto,
             r.shared_array_buffer_proto,
             r.array_iterator_proto,
+            r.map_iterator_proto,
+            r.set_iterator_proto,
             r.array_iterator_next,
             r.typed_array_values,
             r.iterator_ctor,
@@ -8712,7 +8830,7 @@ impl Vm {
         for &meta in self.module_meta_cache.values() {
             mark_obj(meta, &mut obj_marks, &mut obj_work);
         }
-        for &hr in &self.host_roots {
+        for &hr in self.host_roots.iter().chain(&self.kept_objects) {
             mark_obj(hr, &mut obj_marks, &mut obj_work);
         }
         for &pr in &self.pending_rejections {
@@ -8880,9 +8998,18 @@ impl Vm {
                         }
                         ObjectKind::WeakMap(_) => weak_maps.push(o),
                         ObjectKind::WeakSet(_) => weak_sets.push(o),
+                        ObjectKind::WeakRef(_) => weak_refs.push(o),
+                        ObjectKind::FinalizationRegistry(reg) => {
+                            mark_val(&reg.cleanup, &mut obj_marks, &mut obj_work);
+                            for cell in &reg.cells {
+                                mark_val(&cell.held, &mut obj_marks, &mut obj_work);
+                            }
+                            fin_regs.push(o);
+                        }
                         ObjectKind::Iterator(st) => match st {
                             IterState::Array { target, .. }
                             | IterState::Indexed { target, .. }
+                            | IterState::Collection { target, .. }
                             | IterState::AsyncFromSync(target) => {
                                 mark_obj(*target, &mut obj_marks, &mut obj_work)
                             }
@@ -9030,7 +9157,11 @@ impl Vm {
             for &wm in &weak_maps {
                 if let ObjectKind::WeakMap(map) = &self.heap.objects[wm.0 as usize].kind {
                     for (&k, v) in map {
-                        if obj_marks.get(k.0 as usize).copied().unwrap_or(false)
+                        let key_live = match k {
+                            WeakKey::Obj(k) => obj_marks.get(k.0 as usize).copied().unwrap_or(false),
+                            WeakKey::Sym(_) => true,
+                        };
+                        if key_live
                             && let Val::Object(vo) = v
                             && !obj_marks.get(vo.0 as usize).copied().unwrap_or(true)
                         {
@@ -9049,12 +9180,52 @@ impl Vm {
         self.error_traces.retain(|k, _| obj_marks.get(k.0 as usize).copied().unwrap_or(false));
         for wm in weak_maps {
             if let ObjectKind::WeakMap(map) = &mut self.heap.objects[wm.0 as usize].kind {
-                map.retain(|k, _| obj_marks.get(k.0 as usize).copied().unwrap_or(false));
+                map.retain(|k, _| match k {
+                    WeakKey::Obj(k) => obj_marks.get(k.0 as usize).copied().unwrap_or(false),
+                    WeakKey::Sym(_) => true,
+                });
+            }
+        }
+        let alive = |k: &WeakKey| match k {
+            WeakKey::Obj(k) => obj_marks.get(k.0 as usize).copied().unwrap_or(false),
+            WeakKey::Sym(_) => true,
+        };
+        for wr in weak_refs {
+            if let ObjectKind::WeakRef(target) = &mut self.heap.objects[wr.0 as usize].kind
+                && target.is_some_and(|t| !alive(&t))
+            {
+                *target = None;
+            }
+        }
+        // FinalizationRegistry: cells whose target died are removed and their cleanup
+        // callback is queued as a job (HostEnqueueFinalizationRegistryCleanupJob). The
+        // held values and callbacks are already marked, so they survive this sweep.
+        for fr in fin_regs {
+            if let ObjectKind::FinalizationRegistry(reg) = &mut self.heap.objects[fr.0 as usize].kind {
+                let cleanup = reg.cleanup.clone();
+                let mut dead = Vec::new();
+                reg.cells.retain_mut(|cell| {
+                    if cell.token.is_some_and(|t| !alive(&t)) {
+                        cell.token = None;
+                    }
+                    if alive(&cell.target) {
+                        true
+                    } else {
+                        dead.push(std::mem::replace(&mut cell.held, Val::Undefined));
+                        false
+                    }
+                });
+                for held in dead {
+                    self.jobs.push_back(Job::Callback { func: cleanup.clone(), this: Val::Undefined, args: vec![held] });
+                }
             }
         }
         for ws in weak_sets {
             if let ObjectKind::WeakSet(set) = &mut self.heap.objects[ws.0 as usize].kind {
-                set.retain(|k| obj_marks.get(k.0 as usize).copied().unwrap_or(false));
+                set.retain(|k| match k {
+                    WeakKey::Obj(k) => obj_marks.get(k.0 as usize).copied().unwrap_or(false),
+                    WeakKey::Sym(_) => true,
+                });
             }
         }
 

@@ -120,6 +120,7 @@ pub(crate) fn read_typed_element(vm: &Vm, kind: TypedArrayKind, buffer: ObjRef, 
         TypedArrayKind::Uint16 => Val::Number(u16::from_ne_bytes([bytes[0], bytes[1]]) as f64),
         TypedArrayKind::Int32 => Val::Number(i32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64),
         TypedArrayKind::Uint32 => Val::Number(u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64),
+        TypedArrayKind::Float16 => Val::Number(crate::numconv::f16_bits_to_f64(u16::from_ne_bytes([bytes[0], bytes[1]]))),
         TypedArrayKind::Float32 => Val::Number(f32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64),
         TypedArrayKind::Float64 => {
             let arr: [u8; 8] = bytes.try_into().expect("8 bytes");
@@ -167,6 +168,9 @@ pub(crate) fn encode_typed_value(vm: &mut Vm, kind: TypedArrayKind, val: &Val) -
         (TypedArrayKind::Uint16, Val::Number(n)) => encoded[..2].copy_from_slice(&(to_uint32(*n) as u16).to_ne_bytes()),
         (TypedArrayKind::Int32, Val::Number(n)) => encoded[..4].copy_from_slice(&to_int32(*n).to_ne_bytes()),
         (TypedArrayKind::Uint32, Val::Number(n)) => encoded[..4].copy_from_slice(&to_uint32(*n).to_ne_bytes()),
+        (TypedArrayKind::Float16, Val::Number(n)) => {
+            encoded[..2].copy_from_slice(&crate::numconv::f64_to_f16_bits(*n).to_ne_bytes())
+        }
         (TypedArrayKind::Float32, Val::Number(n)) => encoded[..4].copy_from_slice(&(*n as f32).to_ne_bytes()),
         (TypedArrayKind::Float64, Val::Number(n)) => encoded[..8].copy_from_slice(&n.to_ne_bytes()),
         (TypedArrayKind::BigInt64, _) => {
@@ -466,6 +470,7 @@ fn install_data_view(vm: &mut Vm) {
     method(vm, p, "getUint16", 1, dv_get_u16);
     method(vm, p, "getInt32", 1, dv_get_i32);
     method(vm, p, "getUint32", 1, dv_get_u32);
+    method(vm, p, "getFloat16", 1, dv_get_f16);
     method(vm, p, "getFloat32", 1, dv_get_f32);
     method(vm, p, "getFloat64", 1, dv_get_f64);
     method(vm, p, "getBigInt64", 1, dv_get_bi64);
@@ -477,6 +482,7 @@ fn install_data_view(vm: &mut Vm) {
     method(vm, p, "setUint16", 2, dv_set_u16);
     method(vm, p, "setInt32", 2, dv_set_i32);
     method(vm, p, "setUint32", 2, dv_set_u32);
+    method(vm, p, "setFloat16", 2, dv_set_f16);
     method(vm, p, "setFloat32", 2, dv_set_f32);
     method(vm, p, "setFloat64", 2, dv_set_f64);
     method(vm, p, "setBigInt64", 2, dv_set_bi64);
@@ -489,6 +495,8 @@ fn install_data_view(vm: &mut Vm) {
     );
 }
 
+/// The DataView constructor (§25.3.2.1). The buffer is checked again after the
+/// prototype is read, because a `prototype` getter can detach or resize it.
 fn dv_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     if nt.is_none() {
         return Err(vm.type_error_v("Constructor DataView requires 'new'"));
@@ -496,18 +504,23 @@ fn dv_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let Val::Object(buf) = arg(args, 0) else {
         return Err(vm.type_error_v("First argument to DataView constructor must be an ArrayBuffer"));
     };
-    let (buf_len, detached, resizable) = match &vm.heap.get(buf).kind {
+    if !matches!(vm.heap.get(buf).kind, ObjectKind::ArrayBuffer { .. }) {
+        return Err(vm.type_error_v("First argument to DataView constructor must be an ArrayBuffer"));
+    }
+    let byte_offset = to_index(vm, &arg(args, 1))?;
+    let buffer_state = |vm: &Vm| match &vm.heap.get(buf).kind {
         ObjectKind::ArrayBuffer { data, detached, max_byte_length, .. } => (data.len(), *detached, max_byte_length.is_some()),
-        _ => return Err(vm.type_error_v("First argument to DataView constructor must be an ArrayBuffer")),
+        _ => (0, true, false),
     };
+    let (buf_len, detached, resizable) = buffer_state(vm);
     if detached {
         return Err(vm.type_error_v("Cannot construct a DataView on a detached ArrayBuffer"));
     }
-    let byte_offset = to_index(vm, &arg(args, 1))?;
     if byte_offset > buf_len {
         return Err(vm.range_error_v("Start offset is outside the bounds of the buffer"));
     }
-    let byte_length = if arg(args, 2).is_undefined() {
+    let length_given = !arg(args, 2).is_undefined();
+    let byte_length = if !length_given {
         if resizable { None } else { Some(buf_len - byte_offset) }
     } else {
         let len = to_index(vm, &arg(args, 2))?;
@@ -517,6 +530,16 @@ fn dv_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
         Some(len)
     };
     let proto = proto_from(vm, nt, vm.realm.data_view_proto)?;
+    let (buf_len, detached, _) = buffer_state(vm);
+    if detached {
+        return Err(vm.type_error_v("Cannot construct a DataView on a detached ArrayBuffer"));
+    }
+    if byte_offset > buf_len {
+        return Err(vm.range_error_v("Start offset is outside the bounds of the buffer"));
+    }
+    if length_given && let Some(len) = byte_length && byte_offset + len > buf_len {
+        return Err(vm.range_error_v("Invalid DataView length"));
+    }
     let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::DataView { buffer: buf, byte_offset, byte_length }));
     Ok(Val::Object(o))
 }
@@ -535,13 +558,13 @@ fn dv_buffer(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 fn dv_byte_length(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let (buf, off, raw_len) = this_dv(vm, &this)?;
-    let len = vm.data_view_len(buf, off, raw_len).ok_or_else(|| vm.type_error_v("DataView buffer is detached or out of bounds"))?;
-    Ok(Val::Number(len as f64))
+    // A detached or out-of-bounds view reports 0.
+    Ok(Val::Number(vm.data_view_len(buf, off, raw_len).unwrap_or(0) as f64))
 }
 fn dv_byte_offset(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let (buf, off, raw_len) = this_dv(vm, &this)?;
     if vm.data_view_len(buf, off, raw_len).is_none() {
-        return Err(vm.type_error_v("DataView buffer is detached or out of bounds"));
+        return Ok(Val::Number(0.0));
     }
     Ok(Val::Number(off as f64))
 }
@@ -605,6 +628,11 @@ fn dv_get_u32(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (b, le) = dv_read_bytes::<4>(vm, &this, args)?;
     Ok(Val::Number(if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) } as f64))
 }
+fn dv_get_f16(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let (b, le) = dv_read_bytes::<2>(vm, &this, args)?;
+    let bits = if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) };
+    Ok(Val::Number(crate::numconv::f16_bits_to_f64(bits)))
+}
 fn dv_get_f32(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let (b, le) = dv_read_bytes::<4>(vm, &this, args)?;
     Ok(Val::Number(if le { f32::from_le_bytes(b) } else { f32::from_be_bytes(b) } as f64))
@@ -658,6 +686,12 @@ fn dv_set_u32(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let le = arg(args, 2).truthy();
     dv_write_bytes(vm, &this, off, if le { v.to_le_bytes() } else { v.to_be_bytes() })
 }
+fn dv_set_f16(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let off = to_index(vm, &arg(args, 0))?;
+    let v = crate::numconv::f64_to_f16_bits(vm.to_number_v(&arg(args, 1))?);
+    let le = arg(args, 2).truthy();
+    dv_write_bytes(vm, &this, off, if le { v.to_le_bytes() } else { v.to_be_bytes() })
+}
 fn dv_set_f32(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let off = to_index(vm, &arg(args, 0))?;
     let v = vm.to_number_v(&arg(args, 1))? as f32;
@@ -693,7 +727,7 @@ fn install_typed_arrays(vm: &mut Vm) {
     vm.define_hidden_v(base_proto, "constructor", Val::Object(base_ctor));
     crate::typed_array_proto::install(vm, base_ctor, base_proto);
 
-    let ctors: [(TypedArrayKind, NativeFn); 11] = [
+    let ctors: [(TypedArrayKind, NativeFn); 12] = [
         (TypedArrayKind::Int8, ctor_i8),
         (TypedArrayKind::Uint8, ctor_u8),
         (TypedArrayKind::Uint8Clamped, ctor_u8c),
@@ -705,6 +739,7 @@ fn install_typed_arrays(vm: &mut Vm) {
         (TypedArrayKind::Float64, ctor_f64),
         (TypedArrayKind::BigInt64, ctor_bi64),
         (TypedArrayKind::BigUint64, ctor_bu64),
+        (TypedArrayKind::Float16, ctor_f16),
     ];
     let g = vm.global;
     for (kind, f) in ctors {
@@ -734,6 +769,7 @@ fn ctor_u32(vm: &mut Vm, _: Val, a: &[Val], nt: Option<ObjRef>) -> R { construct
 fn ctor_f32(vm: &mut Vm, _: Val, a: &[Val], nt: Option<ObjRef>) -> R { construct_ta(vm, TypedArrayKind::Float32, a, nt) }
 fn ctor_f64(vm: &mut Vm, _: Val, a: &[Val], nt: Option<ObjRef>) -> R { construct_ta(vm, TypedArrayKind::Float64, a, nt) }
 fn ctor_bi64(vm: &mut Vm, _: Val, a: &[Val], nt: Option<ObjRef>) -> R { construct_ta(vm, TypedArrayKind::BigInt64, a, nt) }
+fn ctor_f16(vm: &mut Vm, _: Val, a: &[Val], nt: Option<ObjRef>) -> R { construct_ta(vm, TypedArrayKind::Float16, a, nt) }
 fn ctor_bu64(vm: &mut Vm, _: Val, a: &[Val], nt: Option<ObjRef>) -> R { construct_ta(vm, TypedArrayKind::BigUint64, a, nt) }
 
 pub(crate) fn alloc_ta(vm: &mut Vm, kind: TypedArrayKind, length: usize, proto: ObjRef) -> Result<(ObjRef, ObjRef), Val> {

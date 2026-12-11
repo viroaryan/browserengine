@@ -29,6 +29,9 @@ pub mod stack;
 pub mod token;
 pub mod typed_array;
 pub mod typed_array_proto;
+pub mod set_methods;
+pub mod weak_refs;
+pub mod proxy_invariants;
 pub mod value;
 pub mod vm;
 

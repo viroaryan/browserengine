@@ -258,27 +258,6 @@
 
   // ---- RegExp -------------------------------------------------------------------------
 
-  // ---- Set methods (ES2025) -----------------------------------------------------------
-  function setLike(o) {
-    if (o == null || typeof o.has !== 'function' || typeof o.keys !== 'function') throw new TypeError('The argument must be set-like');
-    return o;
-  }
-  function keysOf(o) { var out = []; var it = o.keys(); for (var r = it.next(); !r.done; r = it.next()) out.push(r.value); return out; }
-  var SetP = Set.prototype;
-  defAll(SetP, {
-    union: function union(other) { var s = new Set(this); keysOf(setLike(other)).forEach(function (v) { s.add(v); }); return s; },
-    intersection: function intersection(other) { setLike(other); var s = new Set(); this.forEach(function (v) { if (other.has(v)) s.add(v); }); return s; },
-    difference: function difference(other) { setLike(other); var s = new Set(); this.forEach(function (v) { if (!other.has(v)) s.add(v); }); return s; },
-    symmetricDifference: function symmetricDifference(other) {
-      var self = this, s = new Set(this);
-      keysOf(setLike(other)).forEach(function (v) { if (self.has(v)) s.delete(v); else s.add(v); });
-      return s;
-    },
-    isSubsetOf: function isSubsetOf(other) { setLike(other); var ok = true; this.forEach(function (v) { if (!other.has(v)) ok = false; }); return ok; },
-    isSupersetOf: function isSupersetOf(other) { var self = this; return keysOf(setLike(other)).every(function (v) { return self.has(v); }); },
-    isDisjointFrom: function isDisjointFrom(other) { setLike(other); var ok = true; this.forEach(function (v) { if (other.has(v)) ok = false; }); return ok; }
-  });
-
   // ---- Errors ---------------------------------------------------------------------------
   def(Error, 'captureStackTrace', function captureStackTrace(target) {
     if (target !== null && typeof target === 'object') {
@@ -307,31 +286,6 @@
       return String.fromCharCode(parseInt(u || b, 16));
     });
   });
-
-  // ---- WeakRef / FinalizationRegistry ---------------------------------------------------
-  // A WeakRef here holds its target strongly and cleanup callbacks never run; the spec
-  // allows both (collection is never guaranteed to be observable).
-  if (typeof g.WeakRef !== 'function') {
-    class WeakRef {
-      #target;
-      constructor(target) {
-        if (target === null || (typeof target !== 'object' && typeof target !== 'function' && typeof target !== 'symbol')) throw new TypeError('WeakRef: target must be an object');
-        this.#target = target;
-      }
-      deref() { return this.#target; }
-      get [Symbol.toStringTag]() { return 'WeakRef'; }
-    }
-    def(g, 'WeakRef', WeakRef);
-  }
-  if (typeof g.FinalizationRegistry !== 'function') {
-    class FinalizationRegistry {
-      constructor(cb) { if (typeof cb !== 'function') throw new TypeError('FinalizationRegistry: cleanup must be callable'); }
-      register() {}
-      unregister() { return false; }
-      get [Symbol.toStringTag]() { return 'FinalizationRegistry'; }
-    }
-    def(g, 'FinalizationRegistry', FinalizationRegistry);
-  }
 
   // ---- Intl (en-US only) -----------------------------------------------------------------
   // A small, English-only Intl so pages that format numbers and dates keep working.

@@ -253,6 +253,9 @@ pub(crate) enum IterState {
     AsyncFromSync(ObjRef),
     /// %RegExpStringIterator% from `matchAll`.
     RegExpString { matcher: Val, s: Rc<str>, global: bool, unicode: bool, done: bool },
+    /// %MapIteratorPrototype% / %SetIteratorPrototype% (§24.1.5, §24.2.6): a live cursor
+    /// into the collection by sequence number (see [`OrderedMap::cursor`]).
+    Collection { target: ObjRef, seq: u64, hint: usize, mode: IndexedMode },
 }
 
 /// What an [`IterState::Indexed`] iterator yields; `Done` once it has finished.
@@ -476,15 +479,16 @@ pub enum TypedArrayKind {
     Float64 = 8,
     BigInt64 = 9,
     BigUint64 = 10,
+    Float16 = 11,
 }
 
 impl TypedArrayKind {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
 
     pub const fn bytes_per_element(self) -> usize {
         match self {
             Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 1,
-            Self::Int16 | Self::Uint16 => 2,
+            Self::Int16 | Self::Uint16 | Self::Float16 => 2,
             Self::Int32 | Self::Uint32 | Self::Float32 => 4,
             Self::Float64 | Self::BigInt64 | Self::BigUint64 => 8,
         }
@@ -503,6 +507,7 @@ impl TypedArrayKind {
             Self::Float64 => "Float64Array",
             Self::BigInt64 => "BigInt64Array",
             Self::BigUint64 => "BigUint64Array",
+            Self::Float16 => "Float16Array",
         }
     }
 
@@ -542,8 +547,11 @@ pub(crate) enum ObjectKind {
     RegExp(Rc<crate::regexp::CompiledRegExp>),
     Map(OrderedMap),
     Set(OrderedSet),
-    WeakMap(HashMap<ObjRef, Val>),
-    WeakSet(HashSet<ObjRef>),
+    WeakMap(HashMap<WeakKey, Val>),
+    WeakSet(HashSet<WeakKey>),
+    /// A `WeakRef`: its target, or `None` once the target has been collected.
+    WeakRef(Option<WeakKey>),
+    FinalizationRegistry(Box<FinRegistry>),
     Date(f64),
     Iterator(IterState),
     Promise(PromiseData),
@@ -1346,10 +1354,18 @@ fn fx_val_hash(v: &Val) -> u64 {
 }
 
 /// Entries in insertion order with an open-addressing hash index (zero `Rc` cloning on lookup).
+///
+/// Every entry carries a sequence number, increasing in insertion order and never reused
+/// (not even after `clear`). Compaction moves entries but keeps their order, so a live
+/// iterator holds the sequence number of the next entry it wants, not a position: it
+/// sees entries added later, skips ones deleted, and survives compaction and `clear`
+/// exactly as the spec's index into [[MapData]] does.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OrderedMap {
     entries: Vec<Option<(Val, Val)>>,
     hashes: Vec<u64>,
+    seqs: Vec<u64>,
+    next_seq: u64,
     buckets: Vec<u32>,
     live: usize,
     occupied: usize,
@@ -1434,6 +1450,8 @@ impl OrderedMap {
                         self.buckets[target_b] = entry_idx;
                         self.entries.push(Some((k, v)));
                         self.hashes.push(hash);
+                        self.seqs.push(self.next_seq);
+                        self.next_seq += 1;
                         self.live += 1;
                         return;
                     }
@@ -1465,6 +1483,8 @@ impl OrderedMap {
         self.occupied += 1;
         self.entries.push(Some((k, v)));
         self.hashes.push(hash);
+        self.seqs.push(self.next_seq);
+        self.next_seq += 1;
         self.live += 1;
     }
 
@@ -1490,18 +1510,21 @@ impl OrderedMap {
                 if w != r {
                     self.entries[w] = self.entries[r].take();
                     self.hashes[w] = self.hashes[r];
+                    self.seqs[w] = self.seqs[r];
                 }
                 w += 1;
             }
         }
         self.entries.truncate(w);
         self.hashes.truncate(w);
+        self.seqs.truncate(w);
         self.rehash_buckets((self.live * 2).max(16));
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
         self.hashes.clear();
+        self.seqs.clear();
         self.buckets.clear();
         self.live = 0;
         self.occupied = 0;
@@ -1515,9 +1538,58 @@ impl OrderedMap {
         self.entries.iter().flatten()
     }
 
-    pub fn to_vec(&self) -> Vec<(Val, Val)> {
-        self.iter().cloned().collect()
+    /// The first live entry whose sequence number is at least `seq`: its position and
+    /// sequence number. `hint` is where the caller last saw that entry (checked, then
+    /// ignored if stale).
+    pub fn cursor(&self, seq: u64, hint: usize) -> Option<(usize, u64)> {
+        let mut i = if self.seqs.get(hint) == Some(&seq) { hint } else { self.seqs.partition_point(|s| *s < seq) };
+        while i < self.entries.len() {
+            if self.entries[i].is_some() {
+                return Some((i, self.seqs[i]));
+            }
+            i += 1;
+        }
+        None
     }
+
+    /// The live entry at position `i`.
+    pub fn entry_at(&self, i: usize) -> Option<&(Val, Val)> {
+        self.entries.get(i).and_then(Option::as_ref)
+    }
+}
+
+/// A key of a `WeakMap` / member of a `WeakSet`: anything for which CanBeHeldWeakly is true
+/// (an object, or a symbol that is not in the global registry). Symbols are never
+/// collected, so a symbol key keeps its entry alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum WeakKey {
+    Obj(ObjRef),
+    Sym(SymId),
+}
+
+impl WeakKey {
+    pub(crate) fn to_val(self) -> Val {
+        match self {
+            WeakKey::Obj(o) => Val::Object(o),
+            WeakKey::Sym(s) => Val::Symbol(s),
+        }
+    }
+}
+
+/// The state of a `FinalizationRegistry`: its cleanup callback and [[Cells]].
+#[derive(Clone, Debug)]
+pub(crate) struct FinRegistry {
+    pub cleanup: Val,
+    pub cells: Vec<FinCell>,
+}
+
+/// One registration: the target and unregister token are held weakly, the held value
+/// strongly.
+#[derive(Clone, Debug)]
+pub(crate) struct FinCell {
+    pub target: WeakKey,
+    pub held: Val,
+    pub token: Option<WeakKey>,
 }
 
 /// A `Set`: an [`OrderedMap`] whose values are unused.
@@ -1552,5 +1624,15 @@ impl OrderedSet {
 
     pub fn to_vec(&self) -> Vec<Val> {
         self.iter().cloned().collect()
+    }
+
+    /// See [`OrderedMap::cursor`].
+    pub fn cursor(&self, seq: u64, hint: usize) -> Option<(usize, u64)> {
+        self.0.cursor(seq, hint)
+    }
+
+    /// The live element at position `i`.
+    pub fn value_at(&self, i: usize) -> Option<&Val> {
+        self.0.entry_at(i).map(|(k, _)| k)
     }
 }

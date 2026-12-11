@@ -311,7 +311,10 @@ fn validate_integer_ta(vm: &mut Vm, v: &Val, waitable: bool) -> Result<IntTa, Va
     let ok = if waitable {
         matches!(kind, TypedArrayKind::Int32 | TypedArrayKind::BigInt64)
     } else {
-        !matches!(kind, TypedArrayKind::Float32 | TypedArrayKind::Float64 | TypedArrayKind::Uint8Clamped)
+        !matches!(
+            kind,
+            TypedArrayKind::Float16 | TypedArrayKind::Float32 | TypedArrayKind::Float64 | TypedArrayKind::Uint8Clamped
+        )
     };
     if !ok {
         let msg = if waitable {

@@ -169,7 +169,24 @@ fn install_object(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "valueOf", 0, object_value_of);
 }
 
-fn object_ctor(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+/// GetPrototypeFromConstructor (§10.1.14): `newTarget.prototype` if it is an object,
+/// else the intrinsic default.
+fn proto_from_new_target(vm: &mut Vm, nt: ObjRef, default: ObjRef) -> Result<ObjRef, Val> {
+    match vm.get_v(&Val::Object(nt), "prototype")? {
+        Val::Object(p) => Ok(p),
+        _ => Ok(default),
+    }
+}
+
+fn object_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    // §20.1.1.1 step 1: a subclass (or Reflect.construct with another newTarget) gets an
+    // ordinary object whose prototype comes from newTarget.
+    if let Some(n) = nt
+        && !matches!(vm.heap.get(n).kind, ObjectKind::Native { f, .. } if std::ptr::fn_addr_eq(f, object_ctor as NativeFn))
+    {
+        let proto = proto_from_new_target(vm, n, vm.realm.object_proto)?;
+        return Ok(Val::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary))));
+    }
     let v = arg(args, 0);
     if v.is_nullish() {
         return Ok(Val::Object(new_plain(vm)));
@@ -480,6 +497,10 @@ fn object_from_entries(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef
 }
 
 fn has_own(vm: &mut Vm, o: ObjRef, key: &Val) -> Result<bool, Val> {
+    if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) {
+        // HasOwnProperty goes through [[GetOwnProperty]], i.e. the proxy's trap.
+        return Ok(!vm.get_own_property_descriptor_v(o, key)?.is_undefined());
+    }
     if let Val::Symbol(sym) = key {
         return Ok(vm.heap.get(o).get_sym(*sym).is_some());
     }
@@ -487,20 +508,32 @@ fn has_own(vm: &mut Vm, o: ObjRef, key: &Val) -> Result<bool, Val> {
     Ok(vm.get_own_property(o, &key).is_some())
 }
 
+/// ToPropertyKey as a value: a symbol stays a symbol, anything else becomes a string.
+fn property_key_val(vm: &mut Vm, k: &Val) -> Result<Val, Val> {
+    let k = vm.to_primitive_v(k, crate::vm::Hint::String)?;
+    if matches!(k, Val::Symbol(_)) {
+        return Ok(k);
+    }
+    Ok(Val::String(vm.to_property_key_v(&k)?))
+}
+
 fn object_has_own(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    // §20.1.3.2: ToPropertyKey(V) comes before ToObject(this value).
+    let key = property_key_val(vm, &arg(args, 0))?;
     let o = vm.to_object_v(&this)?;
-    Ok(Val::Bool(has_own(vm, o, &arg(args, 0))?))
+    Ok(Val::Bool(has_own(vm, o, &key)?))
 }
 
 fn object_has_own_static(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&arg(args, 0))?;
-    Ok(Val::Bool(has_own(vm, o, &arg(args, 1))?))
+    let key = property_key_val(vm, &arg(args, 1))?;
+    Ok(Val::Bool(has_own(vm, o, &key)?))
 }
 
 fn object_is_prototype_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Val::Object(mut v) = arg(args, 0) else { return Ok(Val::Bool(false)) };
     let o = vm.to_object_v(&this)?;
-    while let Some(p) = vm.heap.get(v).proto {
+    while let Some(p) = vm.get_proto_of_v(v)? {
         if p == o {
             return Ok(Val::Bool(true));
         }
@@ -510,17 +543,27 @@ fn object_is_prototype_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjR
 }
 
 fn object_prop_is_enumerable(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    // §20.1.3.4: ToPropertyKey(V), ToObject(this), then [[GetOwnProperty]].
+    let key = property_key_val(vm, &arg(args, 0))?;
     let o = vm.to_object_v(&this)?;
-    if let Val::Symbol(sym) = arg(args, 0) {
+    if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) {
+        let d = vm.get_own_property_descriptor_v(o, &key)?;
+        if d.is_undefined() {
+            return Ok(Val::Bool(false));
+        }
+        return Ok(Val::Bool(vm.get_v(&d, "enumerable")?.truthy()));
+    }
+    if let Val::Symbol(sym) = key {
         return Ok(Val::Bool(vm.heap.get(o).get_sym(sym).is_some_and(|p| p.enumerable)));
     }
-    let key = vm.to_property_key_v(&arg(args, 0))?;
+    let key = vm.to_property_key_v(&key)?;
     Ok(Val::Bool(vm.get_own_property(o, &key).is_some_and(|p| p.enumerable)))
 }
 
 fn object_own_symbols(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&arg(args, 0))?;
-    let syms = vm.heap.get(o).sym_keys().into_iter().map(Val::Symbol).collect();
+    // GetOwnPropertyKeys(O, symbol): [[OwnPropertyKeys]] (a proxy's ownKeys trap) filtered.
+    let syms = vm.own_all_keys_v(o)?.into_iter().filter(|k| matches!(k, Val::Symbol(_))).collect();
     Ok(vm.new_array_v(syms))
 }
 
@@ -958,15 +1001,27 @@ fn set_length(vm: &mut Vm, o: ObjRef, n: f64) -> Result<(), Val> {
     vm.set_v(&Val::Object(o), Rc::from("length"), Val::Number(n), true)
 }
 
-fn array_ctor(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if let [Val::Number(n)] = args {
+fn array_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    // §23.1.1.1 step 2: the prototype comes from newTarget (subclasses, Reflect.construct).
+    let proto = match nt {
+        Some(n) if n != vm.realm.array_ctor => Some(proto_from_new_target(vm, n, vm.realm.array_proto)?),
+        _ => None,
+    };
+    let a = if let [Val::Number(n)] = args {
         if *n < 0.0 || n.fract() != 0.0 || *n > 4294967295.0 {
             return Err(vm.range_error_v("Invalid array length"));
         }
         vm.check_dense_len(*n as usize)?;
-        return Ok(vm.new_array_v(vec![Val::Empty; *n as usize]));
+        vm.new_array_v(vec![Val::Empty; *n as usize])
+    } else {
+        vm.new_array_v(args.to_vec())
+    };
+    if let (Some(p), Val::Object(o)) = (proto, &a)
+        && p != vm.realm.array_proto
+    {
+        vm.heap.set_proto(*o, Some(p));
     }
-    Ok(vm.new_array_v(args.to_vec()))
+    Ok(a)
 }
 
 fn array_is_array(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -3612,6 +3667,7 @@ fn install_math(vm: &mut Vm) {
         ("acosh", 1, |vm, _, a, _| unary(vm, a, f64::acosh)),
         ("atanh", 1, |vm, _, a, _| unary(vm, a, f64::atanh)),
         ("fround", 1, |vm, _, a, _| unary(vm, a, |x| x as f32 as f64)),
+        ("f16round", 1, |vm, _, a, _| unary(vm, a, crate::numconv::f16_round)),
         ("clz32", 1, |vm, _, a, _| unary(vm, a, |x| to_uint32(x).leading_zeros() as f64)),
         ("atan2", 2, |vm, _, a, _| binary(vm, a, f64::atan2)),
         ("pow", 2, |vm, _, a, _| binary(vm, a, js_pow)),

@@ -336,3 +336,87 @@ mod tests {
         assert_eq!(array_index("01"), None);
     }
 }
+
+/// Rounds `v` to an integer, ties to even.
+fn round_half_even(v: f64) -> f64 {
+    let f = v.floor();
+    let d = v - f;
+    if d > 0.5 || (d == 0.5 && f % 2.0 != 0.0) { f + 1.0 } else { f }
+}
+
+/// IEEE 754 binary16 bits for `x`, rounded to nearest with ties to even, straight from
+/// the double (going through f32 first would round twice).
+pub fn f64_to_f16_bits(x: f64) -> u16 {
+    let sign: u16 = if x.is_sign_negative() { 0x8000 } else { 0 };
+    if x.is_nan() {
+        return 0x7e00;
+    }
+    let a = x.abs();
+    // 65520 is halfway between the largest finite half (65504) and 2^16; ties go to the
+    // even neighbour, which is infinity.
+    if a >= 65520.0 {
+        return sign | 0x7c00;
+    }
+    if a < 6.103515625e-5 {
+        // Subnormal (or zero): a multiple of 2^-24. 1024 rounds up to the smallest normal,
+        // whose bits are exactly 0x0400.
+        let r = round_half_even(a * 16_777_216.0) as u16;
+        return sign | r;
+    }
+    let mut e = ((a.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+    let mut r = round_half_even(a / 2f64.powi(e) * 1024.0);
+    if r >= 2048.0 {
+        r = 1024.0;
+        e += 1;
+    }
+    if e > 15 {
+        return sign | 0x7c00;
+    }
+    sign | (((e + 15) as u16) << 10) | (r as u16 - 1024)
+}
+
+/// The double that binary16 bits `h` stand for.
+pub fn f16_bits_to_f64(h: u16) -> f64 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = ((h >> 10) & 0x1f) as i32;
+    let frac = (h & 0x3ff) as f64;
+    match exp {
+        0 => sign * frac * 2f64.powi(-24),
+        31 if frac == 0.0 => sign * f64::INFINITY,
+        31 => f64::NAN,
+        _ => sign * (1024.0 + frac) * 2f64.powi(exp - 25),
+    }
+}
+
+/// `Math.f16round`.
+pub fn f16_round(x: f64) -> f64 {
+    f16_bits_to_f64(f64_to_f16_bits(x))
+}
+
+#[cfg(test)]
+mod f16_tests {
+    use super::*;
+
+    #[test]
+    fn f16_round_trip_and_rounding() {
+        assert_eq!(f64_to_f16_bits(1.0), 0x3c00);
+        assert_eq!(f64_to_f16_bits(-2.0), 0xc000);
+        assert_eq!(f64_to_f16_bits(65504.0), 0x7bff);
+        assert_eq!(f64_to_f16_bits(65519.99), 0x7bff);
+        assert_eq!(f64_to_f16_bits(65520.0), 0x7c00);
+        assert_eq!(f64_to_f16_bits(5.960464477539063e-8), 0x0001);
+        assert_eq!(f64_to_f16_bits(2.9802322387695312e-8), 0x0000); // tie, rounds to even 0
+        assert_eq!(f64_to_f16_bits(-0.0), 0x8000);
+        assert_eq!(f16_round(1.337), 1.3369140625);
+        // 1 + 2^-11 is a tie between 1 and 1 + 2^-10: even is 1. A hair above must go up,
+        // which a trip through f32 would get wrong for 1 + 2^-11 + 2^-40.
+        assert_eq!(f16_round(1.0 + 2f64.powi(-11)), 1.0);
+        assert_eq!(f16_round(1.0 + 2f64.powi(-11) + 2f64.powi(-40)), 1.0 + 2f64.powi(-10));
+        for h in 0..=0xffffu16 {
+            let v = f16_bits_to_f64(h);
+            if !v.is_nan() {
+                assert_eq!(f64_to_f16_bits(v), h, "bits {h:#06x}");
+            }
+        }
+    }
+}
