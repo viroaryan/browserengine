@@ -100,6 +100,7 @@ class MainActivity : AppCompatActivity() {
     // Viewports & Overlays
     private lateinit var nirvanaView: NirvanaView
     private lateinit var siteRequests: SiteRequestPresenter
+    private lateinit var inlineVideos: com.nirvana.browser.ui.media.InlineVideoLayer
     private lateinit var homeContainer: FrameLayout
     private lateinit var homeLayout: ScrollView
     private lateinit var btnHomePrivateToggle: LinearLayout
@@ -312,6 +313,21 @@ class MainActivity : AppCompatActivity() {
         nirvanaView.onScrollDeltaListener = { dy -> toolbarScrollBehavior.onScrollDelta(dy) }
         siteRequests = SiteRequestPresenter(this) { block -> nirvanaView.runOnEngine(block) }
         nirvanaView.onSiteRequestsListener = { tabId, json -> siteRequests.handle(tabId, json) }
+        // Muted autoplay videos play in place, on a layer just above the page.
+        inlineVideos = com.nirvana.browser.ui.media.InlineVideoLayer(
+            this,
+            surfaceToView = { nirvanaView.surfaceToViewScale },
+            runScript = { script -> nirvanaView.runScript(script) },
+            pageUrl = { nirvanaView.videoLayersPageUrl },
+            cookieHeader = { url -> nirvanaView.cookieHeader(url) },
+        )
+        (nirvanaView.parent as? android.view.ViewGroup)?.let { parent ->
+            parent.addView(inlineVideos, parent.indexOfChild(nirvanaView) + 1, nirvanaView.layoutParams)
+        }
+        nirvanaView.onVideoLayersListener = { json ->
+            inlineVideos.visibility = nirvanaView.visibility
+            inlineVideos.update(json)
+        }
     }
 
     private fun initFirstTab() {
@@ -660,6 +676,9 @@ class MainActivity : AppCompatActivity() {
                 navigateTo(clean)
             }
         }
+        nirvanaView.onEmbedClickListener = { watchUrl, _ ->
+            runOnUiThread { openEmbed(watchUrl) }
+        }
         nirvanaView.onMediaClickListener = { mediaUrl, pageUrl, info ->
             val view = nirvanaView
             val page = object : com.nirvana.browser.ui.media.VideoPlayerDialog.PageBridge {
@@ -671,6 +690,25 @@ class MainActivity : AppCompatActivity() {
                 com.nirvana.browser.ui.media.VideoPlayerDialog.show(this, mediaUrl, pageUrl, info, page)
             }
         }
+    }
+
+    /**
+     * Opens a tapped video embed: in the site's own app when one is installed (YouTube,
+     * Spotify ...), otherwise as a page in this tab. Never hands it to another browser.
+     */
+    private fun openEmbed(watchUrl: String) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
+            }
+            try {
+                startActivity(intent)
+                return
+            } catch (_: android.content.ActivityNotFoundException) {
+            }
+        }
+        navigateTo(watchUrl)
     }
 
     private fun formatOmniboxDisplay(rawUrl: String): String {

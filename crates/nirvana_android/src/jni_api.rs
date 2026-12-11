@@ -1559,3 +1559,18 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeAdvan
 ) -> jboolean {
     with_engine_mut(engine_ptr, |engine| engine.advance_animations()).map_or(0, |v| if v { 1 } else { 0 })
 }
+
+/// The page's on-screen `<video>` elements for inline playback; see
+/// `NirvanaEngine::video_layers_json`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeVideoLayers(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let json = catch_unwind(|| with_engine_mut(engine_ptr, NirvanaEngine::video_layers_json)).ok().flatten();
+    match json {
+        Some(json) => env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}

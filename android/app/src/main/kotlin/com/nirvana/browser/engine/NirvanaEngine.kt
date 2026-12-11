@@ -341,6 +341,17 @@ class NirvanaEngine internal constructor(
         return nativeEvaluateJs(nativePtr, script)
     }
 
+    /**
+     * The page's `<video>` elements on screen, for inline playback:
+     * `{"layers":[{"node","x","y","w","h","src","poster","autoplay","muted","loop",
+     * "controls","want","t","vis"}]}`, boxes in surface pixels.
+     */
+    @Synchronized
+    fun videoLayers(): String? {
+        checkOpen()
+        return nativeVideoLayers(nativePtr)
+    }
+
     /** The `Cookie` header this browser sends to [url], for media the player fetches. */
     @Synchronized
     fun cookieHeader(url: String): String? {
@@ -581,6 +592,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeNavigate(enginePtr: Long, url: String): Boolean
     private external fun nativeGetCurrentUrl(enginePtr: Long): String?
     private external fun nativeGetLastError(enginePtr: Long): String?
+    private external fun nativeVideoLayers(enginePtr: Long): String?
     private external fun nativeEvaluateJs(enginePtr: Long, script: String): String?
     private external fun nativeStepTimers(enginePtr: Long, deltaMs: Long): Int
     private external fun nativeHasActiveAnimations(enginePtr: Long): Boolean

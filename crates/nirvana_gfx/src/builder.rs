@@ -1189,6 +1189,77 @@ fn paint_box_self(
         }
     }
 
+    // 3b'. Paint a video embed (`<iframe>` of YouTube, Vimeo, Spotify ...) as a player card:
+    // the frame's own page doesn't run here, so without this the embed was an empty hole.
+    // A tap opens the video (see the Android hit test).
+    if let Some(id) = layout_box.node_id()
+        && dom.node_type(id) == Some(NodeType::Element)
+        && dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("iframe"))
+        && let Some(embed) = ["src", "data-src", "data-lazy-src"]
+            .iter()
+            .filter_map(|a| dom.get_attribute(id, a))
+            .find_map(nirvana_core::media_embed::media_embed)
+    {
+        let rect = layout_box.dimensions.content;
+        if rect.width() > 8.0 && rect.height() > 8.0 {
+            let surface = if embed.audio { Rgba::new(24, 24, 27, 255) } else { Rgba::new(15, 15, 15, 255) };
+            list.push(DisplayCommand::SolidColor { rect, color: surface });
+            if let Some(img) = embed.thumbnail_url.as_deref().and_then(|u| images.get(u)) {
+                // object-fit: cover, which also crops the letterbox bars of 4:3 thumbnails.
+                let (iw, ih) = (img.width as f32, img.height as f32);
+                if iw > 0.0 && ih > 0.0 {
+                    let scale = (rect.width() / iw).max(rect.height() / ih);
+                    let (w, h) = (iw * scale, ih * scale);
+                    list.push(DisplayCommand::PushClip { rect });
+                    list.push(DisplayCommand::DrawImage {
+                        rect: Rect::new(rect.x() + (rect.width() - w) * 0.5, rect.y() + (rect.height() - h) * 0.5, w, h),
+                        image: img.clone(),
+                    });
+                    list.push(DisplayCommand::PopClip);
+                }
+            }
+            let badge_d = rect.width().min(rect.height()).clamp(28.0, 64.0);
+            list.push(DisplayCommand::DrawImage {
+                rect: Rect::new(
+                    rect.x() + (rect.width() - badge_d) * 0.5,
+                    rect.y() + (rect.height() - badge_d) * 0.5,
+                    badge_d,
+                    badge_d,
+                ),
+                image: play_badge_image(),
+            });
+            // The site's name in the corner, on a dark pill so it reads over any thumbnail.
+            let label = dom
+                .get_attribute(id, "title")
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && t.chars().count() <= 80)
+                .map(|t| format!("{} · {t}", embed.provider))
+                .unwrap_or_else(|| embed.provider.to_string());
+            let font = nirvana_font::default_resolved();
+            let font_size = 13.0;
+            let max_w = (rect.width() - 24.0).max(0.0);
+            let mut text = label;
+            while !text.is_empty() && nirvana_font::measure_run(&font, &text, font_size, 0.0) > max_w {
+                text.pop();
+            }
+            if max_w > 30.0 && rect.height() > 60.0 && !text.is_empty() {
+                let tw = nirvana_font::measure_run(&font, &text, font_size, 0.0);
+                let pill = Rect::new(rect.x() + 8.0, rect.y() + rect.height() - 30.0, tw + 16.0, 22.0);
+                list.push(DisplayCommand::RoundedRect { rect: pill, radius: 11.0, color: Rgba::new(0, 0, 0, 170) });
+                list.push(DisplayCommand::Text {
+                    text,
+                    origin: nirvana_core::geometry::Point::new(pill.x() + 8.0, pill.y() + 3.0),
+                    color: Rgba::new(255, 255, 255, 255),
+                    font_size,
+                    font,
+                    letter_spacing: 0.0,
+                    underline: false,
+                    rtl: false,
+                });
+            }
+        }
+    }
+
     // 3c. Paint an `<audio controls>` bar: a dark pill with a play badge. Tapping it
     // hands the address to the platform player, exactly like `<video>`.
     if let Some(id) = layout_box.node_id()

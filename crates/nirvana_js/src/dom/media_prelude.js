@@ -502,12 +502,20 @@
   def(g, '__nirvanaMediaTick', function (id, time, playing, ended, src) {
     var el = id >= 0 ? byMse.get(id) : null;
     if (!el && src) {
+      // The app names the absolute address; the page may have written a relative one.
+      var abs = function (u) {
+        if (!u) return '';
+        try { return new g.URL(String(u), (g.document && g.document.baseURI) || (g.location && g.location.href)).href; } catch (e) { return String(u); }
+      };
+      var want = abs(src);
       var all = g.document ? g.document.querySelectorAll('video,audio') : [];
-      for (var i = 0; i < all.length; i++) {
-        var a = all[i], srcs = [a.getAttribute('src'), a.src];
+      for (var i = 0; i < all.length && !el; i++) {
+        var a = all[i], srcs = [a.getAttribute('src'), a.getAttribute('data-src')];
         var kids = a.querySelectorAll ? a.querySelectorAll('source') : [];
-        for (var k = 0; k < kids.length; k++) srcs.push(kids[k].getAttribute('src'), kids[k].src);
-        if (srcs.indexOf(src) >= 0) { el = a; break; }
+        for (var k = 0; k < kids.length; k++) srcs.push(kids[k].getAttribute('src'), kids[k].getAttribute('data-src'));
+        for (var j = 0; j < srcs.length; j++) {
+          if (srcs[j] && (srcs[j] === src || abs(srcs[j]) === want)) { el = a; break; }
+        }
       }
     }
     if (!el) return false;
@@ -527,6 +535,21 @@
     if (!el) return false;
     el.currentTime = time;
     return true;
+  });
+  // What the page wants from each <video>, for the app's inline players:
+  // "nodeId,want,muted,time,loop;..." where want is 1 when it should be playing.
+  // An untouched `autoplay muted` video wants to play, as in a real browser.
+  def(g, '__nirvanaVideoStates', function () {
+    var all = g.document ? g.document.querySelectorAll('video') : [], out = [];
+    for (var i = 0; i < all.length && out.length < 64; i++) {
+      var el = all[i];
+      if (el.__nodeId === undefined) continue;
+      var s = el.__ms_st, muted = !!el.muted;
+      var want = s ? !s.paused && !s.ended : (el.hasAttribute('autoplay') && muted);
+      var t = s && isFinite(s.t) ? s.t : 0;
+      out.push(el.__nodeId + ',' + (want ? 1 : 0) + ',' + (muted ? 1 : 0) + ',' + t.toFixed(3) + ',' + (el.hasAttribute('loop') ? 1 : 0));
+    }
+    return out.join(';');
   });
   def(g, '__nirvanaMediaPlay', function (id) {
     var el = byMse.get(id);

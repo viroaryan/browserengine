@@ -155,6 +155,9 @@ pub struct NirvanaEngine {
     last_media_viewport: (f32, f32),
     style_tree: Option<std::sync::Arc<StyleTree>>,
     layout_root: Option<LayoutBox>,
+    /// `<video>` boxes of the current layout (node, content rect in document px), built on
+    /// first use after each layout.
+    video_boxes: Option<Vec<(NodeId, Rect)>>,
     /// Inputs the current `style_tree` was computed from; a render whose inputs match
     /// reuses the tree instead of restyling every element.
     style_key: Option<StyleKey>,
@@ -312,6 +315,7 @@ impl NirvanaEngine {
             layout_root: None,
             style_key: None,
             layout_key: None,
+            video_boxes: None,
             sheets_gen: 0,
             render_count: 0,
             hovered_element: None,
@@ -1849,6 +1853,7 @@ impl NirvanaEngine {
         }
 
         if !layout_reused {
+            self.video_boxes = None;
             self.cached_doc_extent = layout_root
                 .as_ref()
                 .map_or((self.width as f32, self.height as f32), calculate_content_extent);
@@ -2304,6 +2309,96 @@ impl NirvanaEngine {
     }
 
     /// Performs hit-testing at physical screen coordinates `(screen_x, screen_y)`.
+    /// The page's `<video>` elements that are on screen, for the app to play inline:
+    /// `{"layers":[{"node","x","y","w","h","src","poster","autoplay","muted","loop",
+    /// "controls","want","t","vis"}]}` with the box in surface pixels. `want` is whether the
+    /// page wants it playing (an untouched `autoplay muted` video does); `vis` is the share of
+    /// the box on screen. `src` is absolute, or `mse:<id>` / `blob:` for script-fed media.
+    pub fn video_layers_json(&mut self) -> String {
+        let Some(dom) = self.dom.as_ref() else { return r#"{"layers":[]}"#.to_string() };
+        if self.video_boxes.is_none() {
+            let mut boxes = Vec::new();
+            if let Some(root) = self.layout_root.as_ref() {
+                let mut stack = vec![root];
+                while let Some(b) = stack.pop() {
+                    if let Some(id) = b.node_id()
+                        && dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("video"))
+                    {
+                        let c = b.dimensions.content;
+                        if c.width() >= 2.0 && c.height() >= 2.0 {
+                            boxes.push((id, c));
+                        }
+                    }
+                    stack.extend(b.children.iter());
+                }
+            }
+            self.video_boxes = Some(boxes);
+        }
+        let scale = self.render_scale();
+        let (vw, vh) = (self.width as f32, self.height as f32);
+        let mut on_screen = Vec::new();
+        for &(id, r) in self.video_boxes.as_deref().unwrap_or(&[]) {
+            let (x, y) = ((r.x() - self.scroll_x) * scale, (r.y() - self.scroll_y) * scale);
+            let (w, h) = (r.width() * scale, r.height() * scale);
+            let ix = (x + w).min(vw) - x.max(0.0);
+            let iy = (y + h).min(vh) - y.max(0.0);
+            if ix > 0.0 && iy > 0.0 {
+                on_screen.push((id, x, y, w, h, (ix * iy) / (w * h)));
+            }
+        }
+        if on_screen.is_empty() {
+            return r#"{"layers":[]}"#.to_string();
+        }
+        // The page's own view of each element: playing or not, muted, its clock.
+        let states = self
+            .evaluate_js("typeof __nirvanaVideoStates==='function'?__nirvanaVideoStates():''")
+            .unwrap_or_default();
+        let mut by_node: HashMap<usize, (bool, bool, f64, bool)> = HashMap::new();
+        for rec in states.split(';') {
+            let f: Vec<&str> = rec.split(',').collect();
+            if f.len() == 5
+                && let Ok(n) = f[0].parse::<usize>()
+            {
+                by_node.insert(n, (f[1] == "1", f[2] == "1", f[3].parse().unwrap_or(0.0), f[4] == "1"));
+            }
+        }
+        let Some(dom) = self.dom.as_ref() else { return r#"{"layers":[]}"#.to_string() };
+        let base = self.current_url.as_deref().and_then(|u| Url::parse(u).ok());
+        let resolve = |raw: &str| -> Option<String> {
+            if raw.starts_with("mse:") || raw.starts_with("blob:") {
+                return Some(raw.to_string());
+            }
+            let u = match &base {
+                Some(b) => b.join(raw).ok()?,
+                None => Url::parse(raw).ok()?,
+            };
+            matches!(u.scheme(), "http" | "https").then(|| u.to_string())
+        };
+        let mut out = String::from(r#"{"layers":["#);
+        for (i, (id, x, y, w, h, vis)) in on_screen.into_iter().enumerate() {
+            let attr = |n: &str| dom.get_attribute(id, n).is_some();
+            let src = crate::hit_test::media_source_of(dom, id).and_then(|s| resolve(&s));
+            let poster = dom.get_attribute(id, "poster").map(str::trim).filter(|p| !p.is_empty()).and_then(resolve);
+            let (want, muted, t, looped) = by_node
+                .get(&(id.raw() as usize))
+                .copied()
+                .unwrap_or((attr("autoplay") && attr("muted"), attr("muted"), 0.0, attr("loop")));
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                r#"{{"node":{},"x":{x:.1},"y":{y:.1},"w":{w:.1},"h":{h:.1},"src":{},"poster":{},"autoplay":{},"muted":{muted},"loop":{looped},"controls":{},"want":{want},"t":{t:.3},"vis":{vis:.3}}}"#,
+                id.raw(),
+                src.map_or("null".to_string(), |s| format!("\"{}\"", crate::sandbox::json_escape(&s))),
+                poster.map_or("null".to_string(), |s| format!("\"{}\"", crate::sandbox::json_escape(&s))),
+                attr("autoplay"),
+                attr("controls"),
+            ));
+        }
+        out.push_str("]}");
+        out
+    }
+
     pub fn hit_test(&self, screen_x: f32, screen_y: f32) -> Option<HitTestResult> {
         let (root, dom) = (self.layout_root.as_ref()?, self.dom.as_ref()?);
         let doc_x = (screen_x / self.render_scale()) + self.scroll_x;
@@ -3985,6 +4080,15 @@ fn find_first_tag(dom: &DomTree, tag: &str) -> Option<nirvana_dom::NodeId> {
     None
 }
 
+/// The video player embedded by an `<iframe>`, from its `src` (or the `data-src` lazy
+/// loaders use).
+pub fn iframe_embed(dom: &DomTree, node_id: NodeId) -> Option<nirvana_core::media_embed::MediaEmbed> {
+    ["src", "data-src", "data-lazy-src"]
+        .iter()
+        .filter_map(|a| dom.get_attribute(node_id, a))
+        .find_map(nirvana_core::media_embed::media_embed)
+}
+
 fn discover_images(dom: &DomTree) -> Vec<(NodeId, String)> {
     let mut images = Vec::new();
     let mut stack = vec![dom.root_id()];
@@ -3998,6 +4102,15 @@ fn discover_images(dom: &DomTree) -> Vec<(NodeId, String)> {
             && let Some(poster) = dom.get_attribute(node_id, "poster").map(|s| s.trim()).filter(|s| !s.is_empty())
         {
             images.push((node_id, poster.to_string()));
+        }
+        // A video embed (YouTube, Dailymotion) is painted as a card with the video's
+        // thumbnail, which the site serves at a fixed address.
+        if dom.node_type(node_id) == Some(NodeType::Element)
+            && let Some(tag) = dom.tag_name(node_id)
+            && tag.eq_ignore_ascii_case("iframe")
+            && let Some(thumb) = iframe_embed(dom, node_id).and_then(|e| e.thumbnail_url)
+        {
+            images.push((node_id, thumb));
         }
         if dom.node_type(node_id) == Some(NodeType::Element)
             && let Some(tag) = dom.tag_name(node_id)

@@ -385,6 +385,16 @@ fn build_box(
                         .and_then(parse_html_dim)
                         .unwrap_or(if context.viewport_width > 40.0 { (context.viewport_width - 16.0).min(360.0) } else { 300.0 });
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(w, dom.get_attribute(node_id, "height").and_then(parse_html_dim).unwrap_or(40.0)));
+                } else if tag.eq_ignore_ascii_case("iframe")
+                    || tag.eq_ignore_ascii_case("embed")
+                    || tag.eq_ignore_ascii_case("object")
+                {
+                    // HTML §15.4.3: an iframe (and embed/object) is a replaced box sized by its
+                    // width/height attributes, 300x150 when they're missing. Without this a
+                    // video embed with no attributes collapsed to nothing.
+                    let w = dom.get_attribute(node_id, "width").and_then(parse_html_dim).unwrap_or(300.0);
+                    let h = dom.get_attribute(node_id, "height").and_then(parse_html_dim).unwrap_or(150.0);
+                    intrinsic_size = Some(nirvana_core::geometry::Size::new(w.max(0.0), h.max(0.0)));
                 } else if tag.eq_ignore_ascii_case("canvas") {
                     // The bitmap size comes from the width/height attributes (300x150 default).
                     let w = dom.get_attribute(node_id, "width").and_then(parse_html_dim).unwrap_or(300.0);

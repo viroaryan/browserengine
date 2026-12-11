@@ -29,6 +29,7 @@ class NirvanaView @JvmOverloads constructor(
 
     companion object {
         private const val RENDER_SCALE = 0.75f
+        private const val EMPTY_LAYERS = "{\"layers\":[]}"
     }
 
     private val engineLock = Any()
@@ -187,6 +188,24 @@ class NirvanaView @JvmOverloads constructor(
      * [SitePermissionsBridge.takeSiteRequests] for the JSON.
      */
     var onSiteRequestsListener: ((tabId: Long, json: String) -> Unit)? = null
+    /**
+     * Called with (watch page address, info JSON) when the user taps a video embed
+     * (a YouTube, Vimeo, Spotify ... iframe). Without a listener the tab opens the page.
+     */
+    var onEmbedClickListener: ((String, String?) -> Unit)? = null
+    /**
+     * Called on the main thread with the page's on-screen `<video>` elements
+     * ([NirvanaEngine.videoLayers] JSON) whenever they may have moved or changed, so the app
+     * can play them inline. Called with `{"layers":[]}` once when none are left.
+     */
+    var onVideoLayersListener: ((json: String) -> Unit)? = null
+    /** Surface pixels (the engine's coordinates) to view pixels. */
+    val surfaceToViewScale: Float get() = 1f / RENDER_SCALE
+    private var lastVideoLayers = ""
+    /** Address of the page the last video layers came from. */
+    @Volatile
+    var videoLayersPageUrl: String? = null
+        private set
     private val networkExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(null, r, "NirvanaNet", 4L * 1024L * 1024L)
     }
@@ -233,6 +252,14 @@ class NirvanaView @JvmOverloads constructor(
                         }
                         if (changed > 0) drawFrameLocked(eng)
                     }
+                    if (eng != null && surfaceReady && onVideoLayersListener != null) {
+                        val layers = eng.videoLayers() ?: EMPTY_LAYERS
+                        if (layers != lastVideoLayers) {
+                            lastVideoLayers = layers
+                            videoLayersPageUrl = eng.currentUrl
+                            post { onVideoLayersListener?.invoke(layers) }
+                        }
+                    }
                     if (eng != null && activeTabId != 0L && onSiteRequestsListener != null) {
                         val tabId = activeTabId
                         SitePermissionsBridge.takeSiteRequests(tabId)?.let { json ->
@@ -240,6 +267,10 @@ class NirvanaView @JvmOverloads constructor(
                         }
                     }
                 }
+            } else if (lastVideoLayers != EMPTY_LAYERS && onVideoLayersListener != null) {
+                // Hidden (another screen, the app in the background): stop inline videos.
+                lastVideoLayers = EMPTY_LAYERS
+                post { onVideoLayersListener?.invoke(EMPTY_LAYERS) }
             }
         } catch (e: Exception) {
             android.util.Log.w("NirvanaView", "event loop step failed", e)
@@ -263,6 +294,14 @@ class NirvanaView @JvmOverloads constructor(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         pageVisible = visibility == android.view.View.VISIBLE
+    }
+
+    override fun onVisibilityChanged(changedView: android.view.View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        // The page hidden behind the start page or another screen: pause its loop, which
+        // also stops its inline videos.
+        pageVisible = isShown
+        if (pageVisible) nudgeLoop()
     }
 
     /** Runs [block] on the event-loop thread, holding the engine lock. */
@@ -483,6 +522,15 @@ class NirvanaView @JvmOverloads constructor(
                         handler.invoke(media, baseHref, hit.text)
                         return true
                     }
+                }
+                if (hit != null && hit.tag == "embed" && !hit.href.isNullOrEmpty()) {
+                    val handler = onEmbedClickListener
+                    if (handler != null) {
+                        handler.invoke(hit.href, hit.text)
+                    } else {
+                        loadUrl(hit.href)
+                    }
+                    return true
                 }
                 if (hit != null && !hit.href.isNullOrEmpty()) {
                     val resolved = resolveUrl(baseHref, hit.href)
