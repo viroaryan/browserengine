@@ -34,6 +34,8 @@ pub struct NodeNatives {
     style: Vec<(&'static str, ObjRef)>,
     class_list: Vec<(&'static str, ObjRef)>,
     class_list_len: ObjRef,
+    /// `classList.value` getter and setter (the raw `class` attribute).
+    class_list_value: (ObjRef, ObjRef),
     /// Whether the methods and accessors were installed on `Node.prototype` (the normal
     /// case). If the DOM prelude is missing they are copied onto every wrapper instead.
     adopted: std::cell::Cell<bool>,
@@ -52,6 +54,8 @@ impl NodeNatives {
             self.null_value.0,
             self.null_value.1,
             self.class_list_len,
+            self.class_list_value.0,
+            self.class_list_value.1,
         ]);
         out.extend(self.style.iter().map(|m| m.1));
         out.extend(self.class_list.iter().map(|m| m.1));
@@ -127,6 +131,15 @@ pub fn create_element_object(vm: &mut Vm, handle: DomHandle, node_id: NodeId) ->
             vm.define_hidden(cl, name, Value::Object(*f));
         }
         vm.define_host_accessor(cl, "length", Some(natives.class_list_len), None);
+        vm.define_host_accessor(cl, "value", Some(natives.class_list_value.0), Some(natives.class_list_value.1));
+        // Inherit `values` / `entries` / `@@iterator` from `DOMTokenList.prototype`, so
+        // `for (c of el.classList)`, spread and `Array.from` work.
+        let ctor = crate::host::global_get(vm, "DOMTokenList");
+        if matches!(ctor, Value::Object(_)) {
+            if let Ok(Value::Object(proto)) = vm.get(&ctor, "prototype") {
+                let _ = vm.set_proto_of(cl, Some(proto));
+            }
+        }
     }
     vm.define_hidden(element, "classList", class_list);
 
@@ -733,6 +746,22 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         })
     };
 
+    let class_list_value = {
+        let (h, h2) = (handle.clone(), handle.clone());
+        let get = host_fn(vm, "get value", 0, move |vm, this, _args, _| {
+            let Some(id) = node_id(vm, &this) else { return Ok(js_str("")) };
+            Ok(js_str(h.dom.borrow().get_attribute(id, "class").unwrap_or("")))
+        });
+        let set = host_fn(vm, "set value", 1, move |vm, this, args, _| {
+            let Some(id) = node_id(vm, &this) else { return Ok(Value::Undefined) };
+            let v = arg_str(vm, args, 0)?;
+            let _ = h2.dom.borrow_mut().set_attribute(id, "class", &v);
+            mark(&h2);
+            Ok(Value::Undefined)
+        });
+        (get, set)
+    };
+
     NodeNatives {
         methods: m,
         accessors: a,
@@ -741,6 +770,7 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         style,
         class_list: build_class_list(vm, handle),
         class_list_len,
+        class_list_value,
         adopted: std::cell::Cell::new(false),
     }
 }
@@ -799,16 +829,25 @@ fn build_class_list(vm: &mut Vm, handle: &DomHandle) -> Vec<(&'static str, ObjRe
     });
     node_method!(vm, out, handle, "toggle", 1, Value::Bool(false), |vm, _this, args, h, id| {
         let cls = arg_str(vm, args, 0)?;
-        let mut classes = classes_of(h, id);
-        let present = if classes.iter().any(|c| c == &cls) {
-            classes.retain(|c| c != &cls);
-            false
-        } else {
-            classes.push(cls);
-            true
+        if cls.is_empty() || cls.chars().any(char::is_whitespace) {
+            return Ok(Value::Bool(false));
+        }
+        // `toggle(token, force)`: force true only adds, force false only removes.
+        let force = match args.get(1) {
+            None | Some(Value::Undefined) => None,
+            Some(v) => Some(v.truthy()),
         };
-        store_classes(h, id, &classes);
-        Ok(Value::Bool(present))
+        let mut classes = classes_of(h, id);
+        let had = classes.iter().any(|c| c == &cls);
+        let want = force.unwrap_or(!had);
+        if want && !had {
+            classes.push(cls);
+            store_classes(h, id, &classes);
+        } else if !want && had {
+            classes.retain(|c| c != &cls);
+            store_classes(h, id, &classes);
+        }
+        Ok(Value::Bool(want))
     });
     node_method!(vm, out, handle, "contains", 1, Value::Bool(false), |vm, _this, args, h, id| {
         let cls = arg_str(vm, args, 0)?;
@@ -837,6 +876,9 @@ fn build_class_list(vm: &mut Vm, handle: &DomHandle) -> Vec<(&'static str, ObjRe
         }
         let classes = classes_of(h, id);
         Ok(classes.get(idx as usize).map(|s| js_str(s)).unwrap_or(Value::Null))
+    });
+    node_method!(vm, out, handle, "toString", 0, js_str(""), |_vm, _this, _args, h, id| {
+        Ok(js_str(h.dom.borrow().get_attribute(id, "class").unwrap_or("")))
     });
     node_method!(vm, out, handle, "forEach", 1, Value::Undefined, |vm, this, args, h, id| {
         let cb = arg(args, 0);

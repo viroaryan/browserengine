@@ -2066,9 +2066,17 @@
     });
     try { Object.setPrototypeOf(doc.implementation, g.DOMImplementation.prototype); } catch (_) {}
   }
-  ['toggle', 'contains', 'add', 'remove', 'replace', 'supports', 'item', 'forEach', 'entries', 'keys', 'values'].forEach(function (m) {
-    def(g.DOMTokenList.prototype, m, function () {});
-  });
+  (function (TP) {
+    function tokens(list) { var a = []; for (var i = 0; i < list.length; i++) a.push(list.item(i)); return a; }
+    def(TP, 'values', function () { return tokens(this)[Symbol.iterator](); });
+    def(TP, 'keys', function () { return tokens(this).map(function (_, i) { return i; })[Symbol.iterator](); });
+    def(TP, 'entries', function () { return tokens(this).map(function (t, i) { return [i, t]; })[Symbol.iterator](); });
+    def(TP, Symbol.iterator, TP.values);
+    def(TP, 'supports', function () { throw new TypeError('DOMTokenList has no supported tokens'); });
+    ['toggle', 'contains', 'add', 'remove', 'replace', 'item', 'forEach'].forEach(function (m) {
+      def(TP, m, function () {});
+    });
+  })(g.DOMTokenList.prototype);
   if (typeof g.PerformanceEntry !== 'function') {
     g.PerformanceEntry = class PerformanceEntry {
       constructor(name, entryType, startTime, duration) {

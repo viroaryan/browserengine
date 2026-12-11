@@ -271,3 +271,16 @@ fn wrap_reverse_stacks_lines_from_the_bottom_without_reversing_the_row() {
     assert_eq!(num(&mut e, "document.getElementById('b').getBoundingClientRect().left"), 50.0);
     assert_eq!(num(&mut e, "document.getElementById('c').getBoundingClientRect().top"), 0.0);
 }
+
+#[test]
+fn class_list_iterates_and_toggle_takes_force() {
+    let mut e = render(r#"<div id="d" class="a b c"></div>"#);
+    let out = e.evaluate_js(
+        "var cl = document.getElementById('d').classList;
+         var seen = []; for (var c of cl) seen.push(c);
+         cl.toggle('a', true); cl.toggle('z', false); cl.toggle('b', false);
+         [seen.join(''), [...cl].join(''), Array.from(cl.entries()).length, cl.value, String(cl),
+          cl instanceof DOMTokenList].join('|')",
+    ).unwrap();
+    assert!(out.contains("abc|ac|2|a c|a c|true"), "classList: {out}");
+}
