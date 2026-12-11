@@ -13,7 +13,7 @@ use crate::values::{
 use nirvana_core::arena::Id;
 use nirvana_core::color::Rgba;
 use nirvana_css::ast::{
-    Combinator, Declaration, GridTrackDef, PropertyValue, Selector, SimpleSelector, Specificity,
+    AttrOp, Combinator, Declaration, GridTrackDef, PropertyValue, Selector, SimpleSelector, Specificity,
     StyleSheet,
 };
 use nirvana_dom::node::{Node, NodeData};
@@ -181,49 +181,125 @@ struct IndexedSelector<'a> {
     layer_rank: u32,
     source_order: usize,
     specificity: Specificity,
-    ancestor_bloom: u64,
+    ancestor_bloom: Bloom,
     selector: &'a Selector,
     declarations: &'a [Declaration],
 }
 
+/// Ancestor bloom filter: 256 bits, two bits per item.
+///
+/// It records the tag, id, classes, attribute names and short `name=value` pairs of every
+/// ancestor of an element. A rule whose descendant/child compounds need bits that are not
+/// set cannot match, so it is skipped before any real selector matching. 256 bits keep the
+/// filter useful on deep real-world pages, where a 64-bit filter fills up and passes all.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Bloom([u64; 4]);
+
+impl Bloom {
+    pub(crate) const EMPTY: Bloom = Bloom([0; 4]);
+
+    #[inline]
+    fn from_hash(h: u64) -> Bloom {
+        let mut b = Bloom::EMPTY;
+        let b1 = (h & 255) as usize;
+        let b2 = ((h >> 17) & 255) as usize;
+        b.0[b1 >> 6] |= 1u64 << (b1 & 63);
+        b.0[b2 >> 6] |= 1u64 << (b2 & 63);
+        b
+    }
+
+    /// True when every bit of `need` is also set here.
+    #[inline]
+    pub(crate) fn contains(&self, need: &Bloom) -> bool {
+        (self.0[0] & need.0[0]) == need.0[0]
+            && (self.0[1] & need.0[1]) == need.0[1]
+            && (self.0[2] & need.0[2]) == need.0[2]
+            && (self.0[3] & need.0[3]) == need.0[3]
+    }
+}
+
+impl std::ops::BitOrAssign for Bloom {
+    #[inline]
+    fn bitor_assign(&mut self, o: Bloom) {
+        self.0[0] |= o.0[0];
+        self.0[1] |= o.0[1];
+        self.0[2] |= o.0[2];
+        self.0[3] |= o.0[3];
+    }
+}
+
+/// Attribute values longer than this are not put in the filter (only the name is), so huge
+/// `style`/`href`/`data-*` values cost nothing to hash. The selector side uses the same cap.
+const BLOOM_ATTR_VALUE_MAX: usize = 64;
+
 #[inline]
-fn bloom_hash_bytes(salt: u64, bytes: impl Iterator<Item = u8>) -> u64 {
+fn bloom_hash_bytes(salt: u64, bytes: impl Iterator<Item = u8>) -> Bloom {
     let mut h = 0xcbf29ce484222325u64 ^ salt;
     for b in bytes {
         h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
-    let b1 = (h & 63) as u32;
-    let b2 = ((h >> 17) & 63) as u32;
-    (1u64 << b1) | (1u64 << b2)
+    // Final mix so the two bit positions are well spread over 256 bits.
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+    h ^= h >> 32;
+    Bloom::from_hash(h)
 }
 
 #[inline]
-fn bloom_tag(tag: &str) -> u64 {
+fn bloom_tag(tag: &str) -> Bloom {
     bloom_hash_bytes(1, tag.bytes().map(|b| b.to_ascii_lowercase()))
 }
 
 #[inline]
-fn bloom_id(id: &str) -> u64 {
+fn bloom_id(id: &str) -> Bloom {
     bloom_hash_bytes(2, id.bytes())
 }
 
 #[inline]
-fn bloom_class(cls: &str) -> u64 {
+fn bloom_class(cls: &str) -> Bloom {
     bloom_hash_bytes(3, cls.bytes())
 }
 
-fn selector_ancestor_bloom(selector: &Selector) -> u64 {
-    let mut mask = 0u64;
+/// Attribute names match case-insensitively, so the name is lowercased.
+#[inline]
+fn bloom_attr_name(name: &str) -> Bloom {
+    bloom_hash_bytes(4, name.bytes().map(|b| b.to_ascii_lowercase()))
+}
+
+/// `[name="value"]` matches the value exactly, so only the name is lowercased.
+#[inline]
+fn bloom_attr_value(name: &str, value: &str) -> Bloom {
+    bloom_hash_bytes(
+        5,
+        name.bytes()
+            .map(|b| b.to_ascii_lowercase())
+            .chain(std::iter::once(b'='))
+            .chain(value.bytes()),
+    )
+}
+
+pub(crate) fn selector_ancestor_bloom(selector: &Selector) -> Bloom {
+    let mut mask = Bloom::EMPTY;
     for seg in &selector.ancestors {
         if !matches!(seg.combinator, Combinator::Descendant | Combinator::Child) {
             continue;
         }
         for s in &seg.simple_selectors {
             match s {
-                SimpleSelector::Tag(t) => mask |= bloom_tag(t),
+                SimpleSelector::Tag(t) if t != "*" => mask |= bloom_tag(t),
                 SimpleSelector::Id(id) => mask |= bloom_id(id),
                 SimpleSelector::Class(c) => mask |= bloom_class(c),
+                SimpleSelector::Attribute { name, op, value } => {
+                    // Every attribute selector needs the attribute to exist.
+                    mask |= bloom_attr_name(name);
+                    if *op == AttrOp::Exact
+                        && let Some(v) = value
+                        && v.len() <= BLOOM_ATTR_VALUE_MAX
+                    {
+                        mask |= bloom_attr_value(name, v);
+                    }
+                }
                 _ => {}
             }
         }
@@ -231,15 +307,19 @@ fn selector_ancestor_bloom(selector: &Selector) -> u64 {
     mask
 }
 
-fn element_bloom_bits(dom: &DomTree, node_id: Id<Node>) -> u64 {
+pub(crate) fn element_bloom_bits(dom: &DomTree, node_id: Id<Node>) -> Bloom {
     let Some(node) = dom.get_node(node_id) else {
-        return 0;
+        return Bloom::EMPTY;
     };
     let NodeData::Element(ref elem) = node.data else {
-        return 0;
+        return Bloom::EMPTY;
     };
     let mut mask = bloom_tag(&elem.tag_name);
     for (k, v) in &elem.attributes {
+        mask |= bloom_attr_name(k);
+        if v.len() <= BLOOM_ATTR_VALUE_MAX {
+            mask |= bloom_attr_value(k, v);
+        }
         if k.eq_ignore_ascii_case("id") {
             if !v.is_empty() {
                 mask |= bloom_id(v);
@@ -306,14 +386,14 @@ impl<'a> RuleBucket<'a> {
         &'r self,
         dom: &DomTree,
         node_id: Id<Node>,
-        ancestor_bloom: u64,
+        ancestor_bloom: Bloom,
         out: &mut Vec<&'r IndexedSelector<'a>>,
     ) {
         out.clear();
         if self.total == 0 {
             return;
         }
-        let passes = |e: &&IndexedSelector<'a>| (ancestor_bloom & e.ancestor_bloom) == e.ancestor_bloom;
+        let passes = |e: &&IndexedSelector<'a>| ancestor_bloom.contains(&e.ancestor_bloom);
         out.extend(self.universal.iter().filter(passes));
 
         let Some(node) = dom.get_node(node_id) else {
@@ -499,14 +579,14 @@ pub fn compute_styles_with_viewport(
 
     let root = dom.root_id();
     let empty_vars: Arc<VarScope> = Arc::new(VarScope::default());
-    let mut parallel_tasks: Vec<(Id<Node>, Option<Arc<ComputedValues>>, u64, Arc<VarScope>)> =
+    let mut parallel_tasks: Vec<(Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>)> =
         Vec::new();
     let use_parallel = dom.node_count() >= 256;
 
     // Walk shallow top levels (Document -> html -> body -> top-level blocks) sequentially,
     // then fan out independent top-level subtrees across CPU cores via `rayon`.
-    let mut stack: Vec<(Id<Node>, Option<Arc<ComputedValues>>, u64, Arc<VarScope>, usize)> =
-        vec![(root, None, 0u64, empty_vars, 0usize)];
+    let mut stack: Vec<(Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>, usize)> =
+        vec![(root, None, Bloom::EMPTY, empty_vars, 0usize)];
     let mut candidates = Vec::with_capacity(64);
     let mut matched_buf: Vec<MatchedDecl> = Vec::with_capacity(64);
 
@@ -626,7 +706,7 @@ pub fn compute_styles_with_viewport(
 fn compute_pseudos_into<'r, 'a>(
     dom: &DomTree,
     node_id: Id<Node>,
-    ancestor_bloom: u64,
+    ancestor_bloom: Bloom,
     index: &'r RuleIndex<'a>,
     candidates: &mut Vec<&'r IndexedSelector<'a>>,
     matched_buf: &mut Vec<MatchedDecl<'a>>,
@@ -694,7 +774,7 @@ fn style_subtree_local<'a>(
     dom: &DomTree,
     start_node: Id<Node>,
     start_parent: Option<Arc<ComputedValues>>,
-    start_bloom: u64,
+    start_bloom: Bloom,
     start_vars: Arc<VarScope>,
     index: &RuleIndex<'a>,
 ) -> (
@@ -705,7 +785,7 @@ fn style_subtree_local<'a>(
     let mut local_pseudos: HashMap<(Id<Node>, PseudoKind), ComputedValues> = HashMap::new();
     let mut candidates = Vec::with_capacity(64);
     let mut matched_buf: Vec<MatchedDecl> = Vec::with_capacity(64);
-    let mut stack: Vec<(Id<Node>, Option<Arc<ComputedValues>>, u64, Arc<VarScope>)> =
+    let mut stack: Vec<(Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>)> =
         vec![(start_node, start_parent, start_bloom, start_vars)];
 
     while let Some((node_id, parent_arc, ancestor_bloom, inherited_vars)) = stack.pop() {
@@ -777,7 +857,7 @@ fn style_subtree_local<'a>(
 fn compute_pseudo_style<'r, 'a>(
     dom: &DomTree,
     node_id: Id<Node>,
-    ancestor_bloom: u64,
+    ancestor_bloom: Bloom,
     bucket: &'r RuleBucket<'a>,
     candidates: &mut Vec<&'r IndexedSelector<'a>>,
     matched: &mut Vec<MatchedDecl<'a>>,
@@ -791,7 +871,7 @@ fn compute_pseudo_style<'r, 'a>(
     }
     matched.clear();
     for entry in candidates.iter() {
-        if (ancestor_bloom & entry.ancestor_bloom) != entry.ancestor_bloom {
+        if !ancestor_bloom.contains(&entry.ancestor_bloom) {
             continue;
         }
         if !crate::matcher::matches_selector_ignoring_pseudo_elements(node_id, entry.selector, dom) {
@@ -902,7 +982,7 @@ fn compute_single_element_style<'r, 'a>(
     dom: &DomTree,
     node_id: Id<Node>,
     parent_style: Option<&ComputedValues>,
-    ancestor_bloom: u64,
+    ancestor_bloom: Bloom,
     bucket: &'r RuleBucket<'a>,
     candidates: &mut Vec<&'r IndexedSelector<'a>>,
     matched: &mut Vec<MatchedDecl<'a>>,
@@ -921,7 +1001,7 @@ fn compute_single_element_style<'r, 'a>(
     matched.clear();
 
     for entry in candidates.iter() {
-        if (ancestor_bloom & entry.ancestor_bloom) != entry.ancestor_bloom {
+        if !ancestor_bloom.contains(&entry.ancestor_bloom) {
             continue;
         }
         if matches_selector(node_id, entry.selector, dom) {
