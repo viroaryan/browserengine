@@ -248,7 +248,10 @@ fn iterator_ctor(vm: &mut Vm, _this: Val, _args: &[Val], nt: Option<ObjRef>) -> 
     };
     let proto = match vm.get_v(&Val::Object(nt), "prototype")? {
         Val::Object(p) => p,
-        _ => vm.realm.iterator_proto,
+        _ => {
+            let d = vm.realm.iterator_proto;
+            vm.intrinsic_in_realm_of(nt, d)?
+        }
     };
     Ok(Val::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary))))
 }

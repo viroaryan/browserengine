@@ -562,7 +562,8 @@ pub(crate) enum ObjectKind {
     /// Built-in callback used by `Promise.prototype.finally`, `Promise.all`, etc.
     PromiseHelper(PromiseHelperKind),
     Generator(GeneratorData),
-    ArrayBuffer { data: Vec<u8>, detached: bool, max_byte_length: Option<usize>, shared: bool },
+    /// `immutable`: created by transferToImmutable or sliceToImmutable; its bytes never change.
+    ArrayBuffer { data: Vec<u8>, detached: bool, max_byte_length: Option<usize>, shared: bool, immutable: bool },
     DataView { buffer: ObjRef, byte_offset: usize, byte_length: Option<usize> },
     TypedArray { kind: TypedArrayKind, buffer: ObjRef, byte_offset: usize, length: Option<usize> },
     Proxy(ProxyData),
@@ -577,6 +578,11 @@ pub(crate) enum ObjectKind {
     /// A `DisposableStack` or `AsyncDisposableStack`.
     DisposableStack { disposed: bool, is_async: bool, resources: Vec<DisposableResource> },
     ProxyRevoker(Rc<Cell<bool>>),
+    /// A `ShadowRealm` instance: the id of its realm.
+    ShadowRealm(u16),
+    /// A wrapped function exotic object (ShadowRealm boundary): calls `target` in its
+    /// realm, wrapping arguments in and the result out.
+    WrappedFunction(ObjRef),
     /// Host-owned object carrying an opaque host ID (e.g., Nirvana DOM NodeId).
     Host(u32),
     /// Swept free-list tombstone slot (never reachable from JS).
@@ -691,6 +697,9 @@ pub(crate) struct Object {
     /// Class private fields / methods / accessors keyed by `(class_brand_id, "#name")`.
     /// Stays `None` on all objects that never receive private elements (zero overhead).
     pub private: Option<HashMap<(u64, Rc<str>), Slot>>,
+    /// The realm that was current when the object was allocated. For a function this is
+    /// its [[Realm]]: calling it runs in that realm.
+    pub realm: u16,
 }
 
 impl Object {
@@ -706,6 +715,7 @@ impl Object {
             is_proto: false,
             is_arguments: false,
             private: None,
+            realm: 0,
         }
     }
 
@@ -717,7 +727,8 @@ impl Object {
             | ObjectKind::Bound { .. }
             | ObjectKind::PromiseResolver { .. }
             | ObjectKind::PromiseHelper(_)
-            | ObjectKind::ProxyRevoker(_) => true,
+            | ObjectKind::ProxyRevoker(_)
+            | ObjectKind::WrappedFunction(_) => true,
             ObjectKind::Proxy(pd) => pd.callable,
             _ => false,
         }
@@ -790,6 +801,8 @@ pub struct Heap {
     pub(crate) shapes: Vec<Shape>,
     /// Bumped whenever any prototype object's shape or properties change (invalidates prototype ICs).
     pub(crate) proto_epoch: u32,
+    /// The id of the realm whose code is running; stamped on every new object.
+    pub(crate) cur_realm: u16,
 }
 
 impl Default for Heap {
@@ -807,6 +820,7 @@ impl Default for Heap {
             gc_freed_objects: 0,
             shapes: vec![Shape::default(), Shape::default()],
             proto_epoch: 1,
+            cur_realm: 0,
         }
     }
 }
@@ -825,7 +839,8 @@ impl Heap {
     }
 
     #[inline]
-    pub(crate) fn alloc(&mut self, obj: Object) -> ObjRef {
+    pub(crate) fn alloc(&mut self, mut obj: Object) -> ObjRef {
+        obj.realm = self.cur_realm;
         if let Some(p) = obj.proto {
             self.objects[p.0 as usize].is_proto = true;
         }
@@ -891,8 +906,23 @@ impl Heap {
             is_proto: false,
             is_arguments: false,
             private: None,
+            realm: self.cur_realm,
         });
         ObjRef(self.objects.len() as u32 - 1)
+    }
+
+    /// GetFunctionRealm (§7.3.24): the realm of a function, looking through bound
+    /// functions and proxies to their targets.
+    pub(crate) fn function_realm(&self, f: ObjRef) -> u16 {
+        let mut cur = f;
+        for _ in 0..100_000 {
+            match &self.get(cur).kind {
+                ObjectKind::Bound { target, .. } => cur = *target,
+                ObjectKind::Proxy(pd) if !pd.revoked.get() => cur = pd.target,
+                _ => return self.get(cur).realm,
+            }
+        }
+        self.get(cur).realm
     }
 
     #[inline]
@@ -959,6 +989,7 @@ impl Heap {
             is_proto: false,
             is_arguments: false,
             private: None,
+            realm: self.cur_realm,
         });
         ObjRef(self.objects.len() as u32 - 1)
     }

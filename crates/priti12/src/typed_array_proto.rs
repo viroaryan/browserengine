@@ -51,6 +51,15 @@ pub(crate) fn validate(vm: &mut Vm, v: &Val) -> Result<Ta, Val> {
     Ok(Ta { o, kind, buf, off, len })
 }
 
+/// ValidateTypedArray with write access: also rejects a view of an immutable buffer.
+pub(crate) fn validate_writable(vm: &mut Vm, v: &Val) -> Result<Ta, Val> {
+    let t = validate(vm, v)?;
+    if vm.buffer_is_immutable(t.buf) {
+        return Err(vm.type_error_v("Cannot modify a typed array backed by an immutable ArrayBuffer"));
+    }
+    Ok(t)
+}
+
 /// TypedArrayGetElement: element `i` of `o`, or `undefined` if `i` is no longer valid.
 pub(crate) fn ta_get(vm: &Vm, o: ObjRef, i: usize) -> Val {
     let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = vm.heap.get(o).kind else {
@@ -106,9 +115,15 @@ fn rel_arg(vm: &mut Vm, v: &Val, len: usize, default: usize) -> Result<usize, Va
 // Creating typed arrays (§23.2.4)
 
 /// TypedArrayCreateFromConstructor(constructor, argumentList).
+/// Every caller writes into the result, so a result over an immutable buffer is refused,
+/// except for `subarray`, which only makes a view (`write` false).
 fn create_from_ctor(vm: &mut Vm, ctor: &Val, args: &[Val]) -> Result<Ta, Val> {
+    create_from_ctor_mode(vm, ctor, args, true)
+}
+
+fn create_from_ctor_mode(vm: &mut Vm, ctor: &Val, args: &[Val], write: bool) -> Result<Ta, Val> {
     let made = vm.construct_v(ctor, args)?;
-    let t = validate(vm, &made)?;
+    let t = if write { validate_writable(vm, &made)? } else { validate(vm, &made)? };
     if let [Val::Number(n)] = args
         && (t.len as f64) < *n
     {
@@ -119,9 +134,13 @@ fn create_from_ctor(vm: &mut Vm, ctor: &Val, args: &[Val]) -> Result<Ta, Val> {
 
 /// TypedArraySpeciesCreate(exemplar, argumentList).
 fn species_create(vm: &mut Vm, exemplar: &Ta, args: &[Val]) -> Result<Ta, Val> {
+    species_create_mode(vm, exemplar, args, true)
+}
+
+fn species_create_mode(vm: &mut Vm, exemplar: &Ta, args: &[Val], write: bool) -> Result<Ta, Val> {
     let default = Val::Object(vm.realm.typed_array_ctors[exemplar.kind as usize]);
     let ctor = vm.species_constructor_v(&Val::Object(exemplar.o), default)?;
-    let result = create_from_ctor(vm, &ctor, args)?;
+    let result = create_from_ctor_mode(vm, &ctor, args, write)?;
     if result.kind.is_bigint() != exemplar.kind.is_bigint() {
         return Err(vm.type_error_v("TypedArray species constructor returned an array with a different content type"));
     }
@@ -597,7 +616,7 @@ fn ta_entries(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
 // In-place changes
 
 fn ta_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let t = validate(vm, &this)?;
+    let t = validate_writable(vm, &this)?;
     // The value is converted once, before the start and end arguments.
     let bytes = encode_typed_value(vm, t.kind, &arg(args, 0))?;
     let start = rel_arg(vm, &arg(args, 1), t.len, 0)?;
@@ -619,7 +638,7 @@ fn ta_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn ta_copy_within(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let t = validate(vm, &this)?;
+    let t = validate_writable(vm, &this)?;
     let to = rel_index(vm.to_number_v(&arg(args, 0))?, t.len);
     let from = rel_index(vm.to_number_v(&arg(args, 1))?, t.len);
     let fin = rel_arg(vm, &arg(args, 2), t.len, t.len)?;
@@ -647,7 +666,7 @@ fn ta_copy_within(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
 }
 
 fn ta_reverse(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let t = validate(vm, &this)?;
+    let t = validate_writable(vm, &this)?;
     let bpe = t.kind.bytes_per_element();
     if let ObjectKind::ArrayBuffer { data, .. } = &mut vm.heap.get_mut(t.buf).kind
         && let Some(view) = data.get_mut(t.off..t.off + t.len * bpe)
@@ -663,7 +682,10 @@ fn ta_reverse(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn ta_set_method(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (target, ..) = this_ta_raw(vm, &this)?;
+    let (target, _, target_buf, ..) = this_ta_raw(vm, &this)?;
+    if vm.buffer_is_immutable(target_buf) {
+        return Err(vm.type_error_v("Cannot modify a typed array backed by an immutable ArrayBuffer"));
+    }
     let off = to_int(vm, &arg(args, 1))?;
     if off < 0.0 {
         return Err(vm.range_error_v("offset is out of bounds"));
@@ -703,7 +725,7 @@ fn set_from_typed_array(vm: &mut Vm, target: ObjRef, off: f64, source: ObjRef) -
     }
     let tmp = vm.heap.alloc(Object::new(
         None,
-        ObjectKind::ArrayBuffer { data: src, detached: false, max_byte_length: None, shared: false },
+        ObjectKind::ArrayBuffer { data: src, detached: false, max_byte_length: None, shared: false, immutable: false },
     ));
     for i in 0..s.len {
         let v = read_typed_element(vm, s.kind, tmp, 0, i);
@@ -789,7 +811,7 @@ fn check_comparator(vm: &mut Vm, cmp: &Val) -> Result<(), Val> {
 fn ta_sort(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let cmp = arg(args, 0);
     check_comparator(vm, &cmp)?;
-    let t = validate(vm, &this)?;
+    let t = validate_writable(vm, &this)?;
     let vals = sorted_values(vm, &t, &cmp)?;
     for (k, v) in vals.iter().enumerate() {
         ta_set(vm, t.o, k as f64, v)?;
@@ -874,7 +896,7 @@ fn ta_subarray(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         let new_len = end.saturating_sub(start);
         vec![Val::Object(buf), Val::Number(begin as f64), Val::Number(new_len as f64)]
     };
-    let a = species_create(vm, &t, &args_list)?;
+    let a = species_create_mode(vm, &t, &args_list, false)?;
     Ok(Val::Object(a.o))
 }
 

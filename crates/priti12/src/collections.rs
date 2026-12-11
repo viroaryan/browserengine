@@ -47,12 +47,11 @@ pub(crate) fn ctor(vm: &mut Vm, name: &str, len: u32, f: NativeFn, proto: ObjRef
 }
 
 pub(crate) fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Val> {
-    if let Some(n) = nt
-        && let Val::Object(p) = vm.get_v(&Val::Object(n), "prototype")?
-    {
-        return Ok(p);
+    let Some(n) = nt else { return Ok(default) };
+    match vm.get_v(&Val::Object(n), "prototype")? {
+        Val::Object(p) => Ok(p),
+        _ => vm.intrinsic_in_realm_of(n, default),
     }
-    Ok(default)
 }
 
 pub fn install(vm: &mut Vm) {

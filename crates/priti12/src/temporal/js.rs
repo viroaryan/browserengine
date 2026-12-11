@@ -92,7 +92,7 @@ pub(crate) fn create(vm: &mut Vm, slot: Slot, nt: Option<ObjRef>) -> R {
     let proto = match nt {
         Some(n) => match vm.get_v(&Val::Object(n), "prototype")? {
             Val::Object(p) => p,
-            _ => default,
+            _ => vm.intrinsic_in_realm_of(n, default)?,
         },
         None => default,
     };

@@ -41,6 +41,18 @@ struct GlobalLex {
     is_const: bool,
 }
 
+/// The state of a realm that is not the current one. The current realm's state lives
+/// in the `Vm` fields themselves; switching realms swaps the two.
+struct RealmStash {
+    realm: Realm,
+    global: ObjRef,
+    global_lex: Vec<GlobalLex>,
+    global_lex_index: HashMap<Rc<str>, u32>,
+    template_cache: HashMap<u32, ObjRef>,
+    module_cache: HashMap<Rc<str>, ObjRef>,
+    module_meta_cache: HashMap<Rc<str>, ObjRef>,
+}
+
 enum StepOutcome {
     SwitchFrame,
     Return(Val),
@@ -150,6 +162,8 @@ struct Frame {
     generator: Option<ObjRef>,
     /// Returning from this frame ends the current `run` (a call from Rust).
     stop: bool,
+    /// The realm that was current before this frame was pushed; restored when it pops.
+    saved_realm: u16,
 }
 
 /// Prototypes and constructors every realm needs.
@@ -200,6 +214,8 @@ pub struct Realm {
     pub disposable_stack_proto: ObjRef,
     pub async_disposable_stack_proto: ObjRef,
     pub shared_array_buffer_proto: ObjRef,
+    /// %ShadowRealm.prototype%.
+    pub shadow_realm_proto: ObjRef,
     pub array_iterator_proto: ObjRef,
     /// %MapIteratorPrototype% and %SetIteratorPrototype%.
     pub map_iterator_proto: ObjRef,
@@ -274,6 +290,8 @@ pub struct Vm {
     /// Bumped whenever a global lexical is declared: it may shadow a cached global property.
     lex_epoch: u64,
     pub realm: Realm,
+    /// Every realm but the current one, by id (the current realm's entry is `None`).
+    realms: Vec<Option<RealmStash>>,
     /// Lines written with `console.log` and friends.
     pub console: Vec<String>,
     /// Loop iterations plus calls left before the script is terminated (`u64::MAX`: unlimited).
@@ -360,15 +378,127 @@ pub trait ModuleHost {
     fn fetch(&self, url: &str) -> Result<String, String>;
 }
 
-impl Default for Vm {
-    fn default() -> Self {
-        Self::new()
+/// The parts of a realm that every realm shares: well-known symbols and hidden classes.
+#[derive(Clone, Copy)]
+struct RealmShared {
+    iter_result_shape: ShapeId,
+    match_array_shape: ShapeId,
+    regexp_shape: ShapeId,
+    closure_shape: ShapeId,
+    sym_iterator: SymId,
+    sym_async_iterator: SymId,
+    sym_to_primitive: SymId,
+    sym_has_instance: SymId,
+    sym_to_string_tag: SymId,
+    sym_species: SymId,
+    sym_unscopables: SymId,
+    sym_match: SymId,
+    sym_match_all: SymId,
+    sym_replace: SymId,
+    sym_search: SymId,
+    sym_split: SymId,
+    sym_is_concat_spreadable: SymId,
+    sym_dispose: SymId,
+    sym_async_dispose: SymId,
+}
+
+impl Realm {
+    /// Every intrinsic object of the realm, in a fixed order: the GC marks them, and
+    /// the same index names the same intrinsic in every realm.
+    pub(crate) fn objects(&self) -> Vec<ObjRef> {
+        let mut v = vec![
+            self.object_proto,
+            self.function_proto,
+            self.array_proto,
+            self.string_proto,
+            self.number_proto,
+            self.bigint_proto,
+            self.boolean_proto,
+            self.symbol_proto,
+            self.error_proto,
+            self.type_error_proto,
+            self.range_error_proto,
+            self.reference_error_proto,
+            self.syntax_error_proto,
+            self.uri_error_proto,
+            self.eval_error_proto,
+            self.aggregate_error_proto,
+            self.suppressed_error_proto,
+            self.regexp_proto,
+            self.promise_proto,
+            self.map_proto,
+            self.set_proto,
+            self.weak_map_proto,
+            self.weak_set_proto,
+            self.weak_ref_proto,
+            self.finalization_registry_proto,
+            self.date_proto,
+            self.array_buffer_proto,
+            self.data_view_proto,
+            self.typed_array_proto,
+            self.iterator_proto,
+            self.builtin_iterator_proto,
+            self.regexp_string_iterator_proto,
+            self.iterator_helper_proto,
+            self.wrap_for_valid_iter_proto,
+            self.disposable_stack_proto,
+            self.async_disposable_stack_proto,
+            self.shared_array_buffer_proto,
+            self.array_iterator_proto,
+            self.map_iterator_proto,
+            self.set_iterator_proto,
+            self.array_iterator_next,
+            self.typed_array_values,
+            self.iterator_ctor,
+            self.array_buffer_ctor,
+            self.shared_array_buffer_ctor,
+            self.regexp_ctor,
+            self.array_ctor,
+            self.promise_ctor,
+            self.aggregate_error_ctor,
+            self.array_values,
+            self.throw_type_error,
+            self.generator_proto,
+            self.async_generator_proto,
+            self.async_function_proto,
+            self.generator_function_proto,
+            self.async_generator_function_proto,
+            self.eval_fn,
+        ];
+        v.extend(self.typed_array_protos);
+        v.extend(self.temporal_protos);
+        v.extend(self.typed_array_ctors);
+        v
+    }
+
+    fn shared(&self) -> RealmShared {
+        RealmShared {
+            iter_result_shape: self.iter_result_shape,
+            match_array_shape: self.match_array_shape,
+            regexp_shape: self.regexp_shape,
+            closure_shape: self.closure_shape,
+            sym_iterator: self.sym_iterator,
+            sym_async_iterator: self.sym_async_iterator,
+            sym_to_primitive: self.sym_to_primitive,
+            sym_has_instance: self.sym_has_instance,
+            sym_to_string_tag: self.sym_to_string_tag,
+            sym_species: self.sym_species,
+            sym_unscopables: self.sym_unscopables,
+            sym_match: self.sym_match,
+            sym_match_all: self.sym_match_all,
+            sym_replace: self.sym_replace,
+            sym_search: self.sym_search,
+            sym_split: self.sym_split,
+            sym_is_concat_spreadable: self.sym_is_concat_spreadable,
+            sym_dispose: self.sym_dispose,
+            sym_async_dispose: self.sym_async_dispose,
+        }
     }
 }
 
-impl Vm {
-    pub fn new() -> Self {
-        let mut heap = Heap::default();
+/// Allocates the intrinsic objects of a new realm (unpopulated: `builtins::install` fills
+/// them in) and its global object.
+fn alloc_realm(heap: &mut Heap, sh: RealmShared) -> (Realm, ObjRef) {
         let object_proto = heap.alloc(Object::new(None, ObjectKind::Ordinary));
         let mut proto = |kind| heap.alloc(Object::new(Some(object_proto), kind));
         let function_proto = proto(ObjectKind::Native { f: |_, _, _, _| Ok(Val::Undefined), ctor: false });
@@ -418,6 +548,7 @@ impl Vm {
         let disposable_stack_proto = sub(object_proto);
         let async_disposable_stack_proto = sub(object_proto);
         let shared_array_buffer_proto = sub(object_proto);
+        let shadow_realm_proto = sub(object_proto);
         let array_iterator_proto = sub(iterator_proto);
         let map_iterator_proto = sub(iterator_proto);
         let set_iterator_proto = sub(iterator_proto);
@@ -434,6 +565,100 @@ impl Vm {
         let eval_error_proto = sub(error_proto);
         let aggregate_error_proto = sub(error_proto);
         let suppressed_error_proto = sub(error_proto);
+        let realm = Realm {
+            object_proto,
+            function_proto,
+            array_proto,
+            string_proto,
+            number_proto,
+            bigint_proto,
+            boolean_proto,
+            symbol_proto,
+            error_proto,
+            type_error_proto,
+            range_error_proto,
+            reference_error_proto,
+            syntax_error_proto,
+            uri_error_proto,
+            eval_error_proto,
+            aggregate_error_proto,
+            suppressed_error_proto,
+            regexp_proto,
+            promise_proto,
+            map_proto,
+            set_proto,
+            weak_map_proto,
+            weak_set_proto,
+            weak_ref_proto,
+            finalization_registry_proto,
+            date_proto,
+            array_buffer_proto,
+            data_view_proto,
+            typed_array_proto,
+            typed_array_protos,
+            temporal_protos,
+            iterator_proto,
+            builtin_iterator_proto,
+            regexp_string_iterator_proto,
+            iterator_helper_proto,
+            wrap_for_valid_iter_proto,
+            disposable_stack_proto,
+            async_disposable_stack_proto,
+            shared_array_buffer_proto,
+            shadow_realm_proto,
+            array_iterator_proto,
+            map_iterator_proto,
+            set_iterator_proto,
+            array_iterator_next: function_proto,
+            typed_array_values: function_proto,
+            typed_array_ctors: [function_proto; TypedArrayKind::COUNT],
+            iterator_ctor: function_proto,
+            array_buffer_ctor: function_proto,
+            shared_array_buffer_ctor: function_proto,
+            regexp_ctor: regexp_proto,
+            array_values: array_proto,
+            array_ctor: array_proto,
+            promise_ctor: function_proto,
+            aggregate_error_ctor: function_proto,
+            throw_type_error: function_proto,
+            generator_proto,
+            async_generator_proto,
+            async_function_proto,
+            generator_function_proto,
+            async_generator_function_proto,
+            eval_fn,
+            iter_result_shape: sh.iter_result_shape,
+            match_array_shape: sh.match_array_shape,
+            regexp_shape: sh.regexp_shape,
+            closure_shape: sh.closure_shape,
+            sym_iterator: sh.sym_iterator,
+            sym_async_iterator: sh.sym_async_iterator,
+            sym_to_primitive: sh.sym_to_primitive,
+            sym_has_instance: sh.sym_has_instance,
+            sym_to_string_tag: sh.sym_to_string_tag,
+            sym_species: sh.sym_species,
+            sym_unscopables: sh.sym_unscopables,
+            sym_match: sh.sym_match,
+            sym_match_all: sh.sym_match_all,
+            sym_replace: sh.sym_replace,
+            sym_search: sh.sym_search,
+            sym_split: sh.sym_split,
+            sym_is_concat_spreadable: sh.sym_is_concat_spreadable,
+            sym_dispose: sh.sym_dispose,
+            sym_async_dispose: sh.sym_async_dispose,
+        };
+        (realm, global)
+}
+
+impl Default for Vm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Vm {
+    pub fn new() -> Self {
+        let mut heap = Heap::default();
         let mut symbols: Vec<Option<Rc<str>>> = Vec::new();
         let mut wk = |desc: &str| {
             let id = SymId(symbols.len() as u32);
@@ -475,67 +700,7 @@ impl Vm {
             Rc::from("name"),
             PropAttrs { enumerable: false, writable: false, configurable: true, is_accessor: false },
         );
-        let realm = Realm {
-            object_proto,
-            function_proto,
-            array_proto,
-            string_proto,
-            number_proto,
-            bigint_proto,
-            boolean_proto,
-            symbol_proto,
-            error_proto,
-            type_error_proto,
-            range_error_proto,
-            reference_error_proto,
-            syntax_error_proto,
-            uri_error_proto,
-            eval_error_proto,
-            aggregate_error_proto,
-            suppressed_error_proto,
-            regexp_proto,
-            promise_proto,
-            map_proto,
-            set_proto,
-            weak_map_proto,
-            weak_set_proto,
-            weak_ref_proto,
-            finalization_registry_proto,
-            date_proto,
-            array_buffer_proto,
-            data_view_proto,
-            typed_array_proto,
-            typed_array_protos,
-            temporal_protos,
-            iterator_proto,
-            builtin_iterator_proto,
-            regexp_string_iterator_proto,
-            iterator_helper_proto,
-            wrap_for_valid_iter_proto,
-            disposable_stack_proto,
-            async_disposable_stack_proto,
-            shared_array_buffer_proto,
-            array_iterator_proto,
-            map_iterator_proto,
-            set_iterator_proto,
-            array_iterator_next: function_proto,
-            typed_array_values: function_proto,
-            typed_array_ctors: [function_proto; TypedArrayKind::COUNT],
-            iterator_ctor: function_proto,
-            array_buffer_ctor: function_proto,
-            shared_array_buffer_ctor: function_proto,
-            regexp_ctor: regexp_proto,
-            array_values: array_proto,
-            array_ctor: array_proto,
-            promise_ctor: function_proto,
-            aggregate_error_ctor: function_proto,
-            throw_type_error: function_proto,
-            generator_proto,
-            async_generator_proto,
-            async_function_proto,
-            generator_function_proto,
-            async_generator_function_proto,
-            eval_fn,
+        let sh = RealmShared {
             iter_result_shape,
             match_array_shape,
             regexp_shape,
@@ -556,6 +721,7 @@ impl Vm {
             sym_dispose,
             sym_async_dispose,
         };
+        let (realm, global) = alloc_realm(&mut heap, sh);
         let mut vm = Vm {
             heap,
             stack: Vec::with_capacity(1024),
@@ -567,6 +733,7 @@ impl Vm {
             global_lex_index: HashMap::new(),
             lex_epoch: 0,
             realm,
+            realms: vec![None],
             console: Vec::new(),
             budget: u64::MAX,
             native_ticks: 0,
@@ -690,6 +857,24 @@ impl Vm {
         let global = Val::Object(self.global);
         self.push_frame(code, None, global, Vec::new(), None, None, None, None, None, true)?;
         self.run()
+    }
+
+    /// Runs compiled script code as global code of the current realm.
+    pub(crate) fn run_global_code_v(&mut self, code: Rc<FunctionCode>) -> Result<Val, Val> {
+        let global = Val::Object(self.global);
+        self.push_frame(code, None, global, Vec::new(), None, None, None, None, None, true)?;
+        self.run()
+    }
+
+    /// Keeps `o` alive across a GC until [`Vm::host_roots_pop`].
+    pub(crate) fn host_roots_push(&mut self, o: ObjRef) {
+        self.host_roots.push(o);
+    }
+
+    pub(crate) fn host_roots_pop(&mut self, o: ObjRef) {
+        if let Some(i) = self.host_roots.iter().rposition(|&r| r == o) {
+            self.host_roots.remove(i);
+        }
     }
 
     /// Registers an ES module's source code under `specifier` (e.g. `"./math.js"` or `"https://..."`).
@@ -968,6 +1153,13 @@ impl Vm {
         }
         let base = self.stack.len();
         self.stack.resize(base + code.nlocals as usize, Val::Undefined);
+        let saved_realm = self.heap.cur_realm;
+        if let Some(f) = callee {
+            let r = self.heap.get(f).realm;
+            if r != saved_realm {
+                self.enter_realm(r);
+            }
+        }
         self.frames.push(Frame {
             code,
             ip: 0,
@@ -982,8 +1174,122 @@ impl Vm {
             construct,
             generator,
             stop,
+            saved_realm,
         });
         Ok(())
+    }
+
+    /// Makes realm `id` the current realm: its intrinsics, global object and global
+    /// lexical bindings become the ones `self` uses.
+    pub(crate) fn enter_realm(&mut self, id: u16) {
+        let cur = self.heap.cur_realm;
+        if id == cur {
+            return;
+        }
+        let Some(mut st) = self.realms.get_mut(id as usize).and_then(Option::take) else {
+            debug_assert!(false, "enter_realm: unknown realm {id}");
+            return;
+        };
+        std::mem::swap(&mut self.realm, &mut st.realm);
+        std::mem::swap(&mut self.global, &mut st.global);
+        std::mem::swap(&mut self.global_lex, &mut st.global_lex);
+        std::mem::swap(&mut self.global_lex_index, &mut st.global_lex_index);
+        std::mem::swap(&mut self.template_cache, &mut st.template_cache);
+        std::mem::swap(&mut self.module_cache, &mut st.module_cache);
+        std::mem::swap(&mut self.module_meta_cache, &mut st.module_meta_cache);
+        self.realms[cur as usize] = Some(st);
+        self.heap.cur_realm = id;
+        // Cached global property positions belong to the other realm's global object.
+        self.lex_epoch += 1;
+    }
+
+    #[inline]
+    fn restore_realm(&mut self, id: u16) {
+        if id != self.heap.cur_realm {
+            self.enter_realm(id);
+        }
+    }
+
+    /// The id of the current realm.
+    pub fn current_realm(&self) -> u16 {
+        self.heap.cur_realm
+    }
+
+    /// The number of realms created so far (realm ids are `0..realm_count()`).
+    pub fn realm_count(&self) -> usize {
+        self.realms.len()
+    }
+
+    /// CreateRealm + SetDefaultGlobalBindings (§9.3): a new realm with its own intrinsics
+    /// and global object, fully populated. The current realm stays current.
+    pub fn create_realm(&mut self) -> Result<u16, String> {
+        if self.realms.len() >= u16::MAX as usize {
+            return Err("RangeError: too many realms".into());
+        }
+        let id = self.realms.len() as u16;
+        let sh = self.realm.shared();
+        let (realm, global) = alloc_realm(&mut self.heap, sh);
+        // Fix the new objects' realm stamps: `alloc_realm` ran in the current realm.
+        for o in realm.objects().into_iter().chain([global]) {
+            self.heap.get_mut(o).realm = id;
+        }
+        self.realms.push(Some(RealmStash {
+            realm,
+            global,
+            global_lex: Vec::new(),
+            global_lex_index: HashMap::new(),
+            template_cache: HashMap::new(),
+            module_cache: HashMap::new(),
+            module_meta_cache: HashMap::new(),
+        }));
+        let prev = self.heap.cur_realm;
+        self.enter_realm(id);
+        crate::builtins::install(self);
+        let r = self.run_prelude();
+        self.enter_realm(prev);
+        r.map(|_| id)
+    }
+
+    /// Runs `f` with realm `id` current, then switches back.
+    pub fn with_realm<T>(&mut self, id: u16, f: impl FnOnce(&mut Self) -> T) -> T {
+        let prev = self.heap.cur_realm;
+        self.enter_realm(id);
+        let r = f(self);
+        self.enter_realm(prev);
+        r
+    }
+
+    /// The global object of realm `id`.
+    pub fn realm_global(&self, id: u16) -> Option<ObjRef> {
+        if id == self.heap.cur_realm {
+            return Some(self.global);
+        }
+        self.realms.get(id as usize)?.as_ref().map(|st| st.global)
+    }
+
+    /// The intrinsics of realm `id`.
+    pub(crate) fn realm_record(&self, id: u16) -> Option<&Realm> {
+        if id == self.heap.cur_realm {
+            return Some(&self.realm);
+        }
+        self.realms.get(id as usize)?.as_ref().map(|st| &st.realm)
+    }
+
+    /// The intrinsic in the realm of `f` that corresponds to `intrinsic` of the current
+    /// realm (GetPrototypeFromConstructor's fallback, §10.1.14 step 4).
+    pub(crate) fn intrinsic_in_realm_of(&mut self, f: ObjRef, intrinsic: ObjRef) -> Result<ObjRef, Val> {
+        if let ObjectKind::Proxy(pd) = &self.heap.get(f).kind
+            && pd.revoked.get()
+        {
+            return Err(self.type_error_v("Cannot perform operation on a revoked proxy"));
+        }
+        let r = self.heap.function_realm(f);
+        if r == self.heap.cur_realm {
+            return Ok(intrinsic);
+        }
+        let Some(other) = self.realm_record(r) else { return Ok(intrinsic) };
+        let Some(i) = self.realm.objects().iter().position(|&o| o == intrinsic) else { return Ok(intrinsic) };
+        Ok(other.objects()[i])
     }
 
     /// Calls a host embedder closure using a fixed stack buffer for up to 8 arguments.
@@ -1061,14 +1367,16 @@ impl Vm {
             ObjectKind::Closure { code, ctx, this: lexical_this, home, .. } => {
                 if code.is_class_constructor {
                     let name = code.name.clone();
-                    return Err(self.type_error_v(&format!("Class constructor {name} cannot be invoked without 'new'")));
+                    let msg = format!("Class constructor {name} cannot be invoked without 'new'");
+                    let realm = self.heap.get(f).realm;
+                    return Err(self.with_realm(realm, |vm| vm.type_error_v(&msg)));
                 }
                 let code = code.clone();
                 let ctx = *ctx;
                 let home = *home;
                 let this = match lexical_this {
                     Some(t) => t.clone(),
-                    None if !code.strict && this.is_nullish() => Val::Object(self.global),
+                    None if !code.strict && !matches!(this, Val::Object(_)) => self.sloppy_this(f, this)?,
                     None => this,
                 };
                 if code.is_async && !code.is_generator {
@@ -1102,9 +1410,17 @@ impl Vm {
                     || addr == crate::builtins::function_apply as NativeFn as usize
                     || addr == crate::proxy::reflect_apply as NativeFn as usize
                 {
-                    return self.redirect_call(addr, this, args, stop);
+                    return self.redirect_call(f, addr, this, args, stop);
+                }
+                let realm = self.heap.get(f).realm;
+                let prev = self.heap.cur_realm;
+                if realm != prev {
+                    self.enter_realm(realm);
                 }
                 let res = native(self, this, &args, None);
+                if realm != prev {
+                    self.enter_realm(prev);
+                }
                 self.recycle_args(args);
                 if self.terminating {
                     return Err(self.range_error_v("script terminated: it ran too long"));
@@ -1113,7 +1429,17 @@ impl Vm {
             }
             ObjectKind::HostFn { f: host_fn, .. } => {
                 let host_fn = host_fn.0.clone();
-                Ok(Some(self.invoke_host_fn(host_fn, this, args, None)?))
+                let realm = self.heap.get(f).realm;
+                let prev = self.heap.cur_realm;
+                self.restore_realm(realm);
+                let res = self.invoke_host_fn(host_fn, this, args, None);
+                self.restore_realm(prev);
+                Ok(Some(res?))
+            }
+            ObjectKind::WrappedFunction(_) => {
+                let r = crate::shadow_realm::call_wrapped(self, f, this, &args);
+                self.recycle_args(args);
+                Ok(Some(r?))
             }
             ObjectKind::Bound { .. } => {
                 // Unwrap the whole bound chain in a loop: `f.bind().bind()...` nested
@@ -1164,7 +1490,19 @@ impl Vm {
     /// The calling half of `Function.prototype.call` / `apply` and `Reflect.apply`, run by
     /// `prepare_call` so that the target gets a frame in the caller's interpreter loop.
     #[inline(never)]
-    fn redirect_call(&mut self, which: usize, this: Val, mut args: Vec<Val>, stop: bool) -> Result<Option<Val>, Val> {
+    fn redirect_call(&mut self, native: ObjRef, which: usize, this: Val, args: Vec<Val>, stop: bool) -> Result<Option<Val>, Val> {
+        // The argument checks run in the realm of `call` / `apply` itself, so their
+        // errors come from that realm.
+        let realm = self.heap.get(native).realm;
+        let prev = self.heap.cur_realm;
+        self.restore_realm(realm);
+        let r = self.redirect_args(which, this, args);
+        self.restore_realm(prev);
+        let (func, this_arg, list) = r?;
+        self.prepare_call(func, this_arg, list, stop)
+    }
+
+    fn redirect_args(&mut self, which: usize, this: Val, mut args: Vec<Val>) -> Result<(Val, Val, Vec<Val>), Val> {
         let arg = |args: &[Val], i: usize| args.get(i).cloned().unwrap_or(Val::Undefined);
         let (func, this_arg, list) = if which == crate::builtins::function_call as NativeFn as usize {
             if !self.is_callable_v(&this) {
@@ -1188,7 +1526,7 @@ impl Vm {
             let list = crate::proxy::array_like_args(self, &arg(&args, 2))?;
             (target, arg(&args, 1), list)
         };
-        self.prepare_call(func, this_arg, list, stop)
+        Ok((func, this_arg, list))
     }
 
     #[cold]
@@ -1290,6 +1628,19 @@ impl Vm {
         }
     }
 
+    /// OrdinaryCallBindThis for a non-strict function (§10.2.1.2): `undefined` and `null`
+    /// become the function's global object, other primitives are boxed in its realm.
+    fn sloppy_this(&mut self, f: ObjRef, this: Val) -> Result<Val, Val> {
+        let realm = self.heap.get(f).realm;
+        if this.is_nullish() {
+            return Ok(Val::Object(self.realm_global(realm).unwrap_or(self.global)));
+        }
+        if realm == self.heap.cur_realm {
+            return self.to_object_v(&this).map(Val::Object);
+        }
+        self.with_realm(realm, |vm| vm.to_object_v(&this).map(Val::Object))
+    }
+
     pub(crate) fn closure_parts(
         &self,
         f: &Val,
@@ -1304,7 +1655,13 @@ impl Vm {
         }
         let eff_this = match lexical_this {
             Some(t) => t.clone(),
-            None if !code.strict && this_arg.is_nullish() => Val::Object(self.global),
+            None if !code.strict && !matches!(this_arg, Val::Object(_)) => {
+                // Primitives need boxing and other realms their own global: slow path.
+                if !this_arg.is_nullish() || self.heap.get(f_obj).realm != self.heap.cur_realm {
+                    return None;
+                }
+                Val::Object(self.global)
+            }
             None => this_arg.clone(),
         };
         Some((f_obj, Rc::clone(code), *ctx, eff_this))
@@ -2155,10 +2512,16 @@ impl Vm {
                 } else {
                     let proto = match self.heap.get_prop_slot(new_target, "prototype") {
                         Some((_, a, Slot::Data(Val::Object(p)))) if !a.is_accessor => *p,
-                        Some((_, a, Slot::Data(_))) if !a.is_accessor => self.realm.object_proto,
+                        Some((_, a, Slot::Data(_))) if !a.is_accessor => {
+                            let op = self.realm.object_proto;
+                            self.intrinsic_in_realm_of(new_target, op)?
+                        }
                         _ => match self.get_v(&Val::Object(new_target), "prototype")? {
                             Val::Object(p) => p,
-                            _ => self.realm.object_proto,
+                            _ => {
+                                let op = self.realm.object_proto;
+                                self.intrinsic_in_realm_of(new_target, op)?
+                            }
                         },
                     };
                     let this = self.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary));
@@ -2171,13 +2534,26 @@ impl Vm {
             }
             ObjectKind::Native { f: native, ctor: true } => {
                 let native = *native;
+                let realm = self.heap.get(f).realm;
+                let prev = self.heap.cur_realm;
+                if realm != prev {
+                    self.enter_realm(realm);
+                }
                 let res = native(self, Val::Undefined, &args, Some(new_target));
+                if realm != prev {
+                    self.enter_realm(prev);
+                }
                 self.recycle_args(args);
                 Ok(Some(res?))
             }
             ObjectKind::HostFn { f: host_fn, ctor: true } => {
                 let host_fn = host_fn.0.clone();
-                Ok(Some(self.invoke_host_fn(host_fn, Val::Undefined, args, Some(new_target))?))
+                let realm = self.heap.get(f).realm;
+                let prev = self.heap.cur_realm;
+                self.restore_realm(realm);
+                let res = self.invoke_host_fn(host_fn, Val::Undefined, args, Some(new_target));
+                self.restore_realm(prev);
+                Ok(Some(res?))
             }
             ObjectKind::Bound { .. } => {
                 let (target, _, all) = self.unwrap_bound_chain(f, args);
@@ -2298,6 +2674,7 @@ impl Vm {
                     break;
                 }
                 let mut f = self.frames.pop().expect("frame");
+                self.restore_realm(f.saved_realm);
                 self.stack.truncate(f.base);
                 if f.args.capacity() > 0 && self.args_pool.len() < 64 {
                     f.args.clear();
@@ -2393,6 +2770,7 @@ impl Vm {
 
     fn suspend_current_frame(&mut self) -> (Option<ObjRef>, Option<ObjRef>, Option<ObjRef>, bool) {
         let frame = self.frames.pop().expect("frame");
+        self.restore_realm(frame.saved_realm);
         let handlers = frame
             .handlers
             .into_iter()
@@ -2641,6 +3019,11 @@ impl Vm {
             .into_iter()
             .map(|h| Handler { target: h.target, stack_len: base + h.stack_offset, ctx: h.ctx })
             .collect();
+        let saved_realm = self.heap.cur_realm;
+        let own_realm = self.heap.get(sf.callee.unwrap_or(gen_obj)).realm;
+        if own_realm != saved_realm {
+            self.enter_realm(own_realm);
+        }
         self.frames.push(Frame {
             code: sf.code,
             ip: sf.ip,
@@ -2655,6 +3038,7 @@ impl Vm {
             construct: None,
             generator: Some(gen_obj),
             stop: true,
+            saved_realm,
         });
         match kind {
             GenResume::Next => {
@@ -3627,7 +4011,7 @@ impl Vm {
                                 length: Some(len),
                             } if i < len => {
                                 if let Val::Number(num) = *v_ref
-                                    && let ObjectKind::ArrayBuffer { data, detached: false, .. } =
+                                    && let ObjectKind::ArrayBuffer { data, detached: false, immutable: false, .. } =
                                         &mut self.heap.get_mut(buffer).kind
                                 {
                                     let bpe = kind.bytes_per_element();
@@ -3683,7 +4067,7 @@ impl Vm {
                                 length: Some(len),
                             } if i < len => {
                                 if let Val::Number(num) = self.stack[val_slot]
-                                    && let ObjectKind::ArrayBuffer { data, detached: false, .. } =
+                                    && let ObjectKind::ArrayBuffer { data, detached: false, immutable: false, .. } =
                                         &mut self.heap.get_mut(buffer).kind
                                 {
                                     let bpe = kind.bytes_per_element();
@@ -3741,7 +4125,7 @@ impl Vm {
                                 length: Some(len),
                             } if idx < len => {
                                 if let Val::Number(num) = v
-                                    && let ObjectKind::ArrayBuffer { data, detached: false, .. } =
+                                    && let ObjectKind::ArrayBuffer { data, detached: false, immutable: false, .. } =
                                         &mut self.heap.get_mut(buffer).kind
                                 {
                                     let bpe = kind.bytes_per_element();
@@ -3841,6 +4225,7 @@ impl Vm {
                 Op::Return => {
                     let result = pop!();
                     let frame = self.frames.pop().expect("frame");
+                    self.restore_realm(frame.saved_realm);
                     self.stack.truncate(frame.base);
                     let stop = frame.stop;
                     let construct = frame.construct;
@@ -5814,6 +6199,7 @@ impl Vm {
                     None => default_proto,
                 };
                 let frame = self.frames.pop().expect("frame");
+                self.restore_realm(frame.saved_realm);
                 let stop = frame.stop;
                 let saved_stack: Vec<Val> = self.stack.drain(frame.base..).collect();
                 let handlers = frame
@@ -6011,10 +6397,14 @@ impl Vm {
             _ => None,
         };
         if let Some((is_gen, is_async)) = info {
+            // The prototype object belongs to the function's realm, whichever realm
+            // happens to touch it first.
+            let fr = self.heap.get(f).realm;
+            let realm = self.realm_record(fr).copied().unwrap_or(self.realm);
             let proto = if is_gen {
-                if is_async { self.realm.async_generator_proto } else { self.realm.generator_proto }
+                if is_async { realm.async_generator_proto } else { realm.generator_proto }
             } else {
-                self.realm.object_proto
+                realm.object_proto
             };
             let p = self.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary));
             if !is_gen {
@@ -6215,7 +6605,8 @@ impl Vm {
             return Some(Property { slot, enumerable: !is_len, writable: false, configurable: false });
         }
         if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. }) && canonical_numeric_index(key).is_some() {
-            return Some(Property { slot, enumerable: true, writable: true, configurable: true });
+            let mutable = !self.ta_is_immutable(o);
+            return Some(Property { slot, enumerable: true, writable: mutable, configurable: mutable });
         }
         let length_like = key == "length";
         Some(Property { slot, enumerable: !length_like, writable: true, configurable: !length_like })
@@ -6639,6 +7030,12 @@ impl Vm {
         }
         if let (Val::Object(o), Val::Number(n)) = (base, key) {
             if let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(*o).kind {
+                if self.buffer_is_immutable(buffer) {
+                    // Every number is a canonical numeric key; an immutable buffer refuses
+                    // the write before the value is converted.
+                    let k = crate::numconv::number_to_string(*n);
+                    return self.readonly(strict, &k);
+                }
                 if let Some(len) = self.typed_array_len(kind, buffer, byte_offset, length)
                     && *n >= 0.0
                     && n.fract() == 0.0
@@ -6679,7 +7076,7 @@ impl Vm {
                 let s = self.display_v(base);
                 return Err(self.type_error_v(&format!("Cannot set properties of {s} (setting '{key}')")));
             }
-            _ => return Ok(()),
+            _ => return self.set_on_primitive(base, key, v, strict),
         };
         if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
             let (target, handler, trap) = self.proxy_trap_v(o, "set")?;
@@ -6700,12 +7097,21 @@ impl Vm {
                 }
                 return Ok(());
             }
-            return self.set_v(&Val::Object(target), key, v, strict);
+            // No trap: target.[[Set]](key, v, receiver = the proxy), so defining the
+            // property on the receiver goes through the proxy's own traps.
+            let ok = self.set_key_with_receiver_v(target, &Val::String(Rc::clone(&key)), v, base)?;
+            if !ok && strict {
+                return Err(self.type_error_v(&format!("Cannot assign to property '{key}' of object")));
+            }
+            return Ok(());
         }
         // TypedArrays: canonical numeric indices write into backing ArrayBuffer.
         if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. })
             && let Some(n) = canonical_numeric_index(&key)
         {
+            if self.ta_is_immutable(o) {
+                return self.readonly(strict, &key);
+            }
             return crate::typed_array_proto::ta_set(self, o, n, &v);
         }
         // String exotic objects: `length` and the in-range indices are read-only.
@@ -6742,6 +7148,16 @@ impl Vm {
                 while let Some(pr) = p {
                     if matches!(self.heap.get(pr).kind, ObjectKind::Proxy(_)) {
                         return self.set_via_proxy_parent(pr, key, v, base, strict);
+                    }
+                    // A typed array on the chain owns every numeric key (§10.4.5.5).
+                    if let Some(valid) = self.ta_numeric_key(pr, &key) {
+                        if self.ta_is_immutable(pr) {
+                            return self.readonly(strict, &key);
+                        }
+                        if valid.is_none() {
+                            return Ok(());
+                        }
+                        break;
                     }
                     if let Some((_, attrs, slot)) = self.heap.get_prop_slot(pr, &key).map(|(si, a, s)| (si, a, s.clone())) {
                         match slot {
@@ -6843,6 +7259,9 @@ impl Vm {
             // A typed array on the chain owns every numeric key: an invalid index ignores
             // the write, a valid one is a writable data property (so the receiver gets it).
             if let Some(valid) = self.ta_numeric_key(pr, &key) {
+                if self.ta_is_immutable(pr) {
+                    return self.readonly(strict, &key);
+                }
                 if valid.is_none() {
                     return Ok(());
                 }
@@ -6870,6 +7289,45 @@ impl Vm {
         let ok = self.set_key_with_receiver_v(proxy, &Val::String(Rc::clone(&key)), v, receiver)?;
         if !ok && strict {
             return Err(self.type_error_v(&format!("Cannot assign to property '{key}' of object")));
+        }
+        Ok(())
+    }
+
+    /// PutValue with a primitive base (§6.2.5.6 step 3.e): OrdinarySet on the wrapper's
+    /// prototype chain with the primitive itself as the receiver. A setter or a proxy
+    /// `set` trap runs; anything that would create or change a data property fails,
+    /// which throws in strict code.
+    fn set_on_primitive(&mut self, base: &Val, key: Rc<str>, v: Val, strict: bool) -> Result<(), Val> {
+        let s = match base {
+            Val::String(s) => Some(Rc::clone(s)),
+            Val::Rope(r) => Some(r.flatten()),
+            _ => None,
+        };
+        if let Some(s) = s
+            && (&*key == "length" || array_index(&key).is_some_and(|i| i < utf16_len(&s)))
+        {
+            return self.readonly(strict, &key);
+        }
+        let mut p = Some(self.proto_for_primitive(base, &key)?);
+        while let Some(pr) = p {
+            if matches!(self.heap.get(pr).kind, ObjectKind::Proxy(_)) {
+                return self.set_via_proxy_parent(pr, key, v, base, strict);
+            }
+            if let Some((_, attrs, slot)) = self.heap.get_prop_slot(pr, &key).map(|(si, a, s)| (si, a, s.clone())) {
+                return match slot {
+                    Slot::Accessor { set, .. } => self.call_setter(set, base, v, strict, &key),
+                    Slot::Data(_) if !attrs.writable => self.readonly(strict, &key),
+                    Slot::Data(_) => self.primitive_receiver(strict, &key),
+                };
+            }
+            p = self.heap.get(pr).proto;
+        }
+        self.primitive_receiver(strict, &key)
+    }
+
+    fn primitive_receiver(&mut self, strict: bool, key: &str) -> Result<(), Val> {
+        if strict {
+            return Err(self.type_error_v(&format!("Cannot create property '{key}' on a primitive value")));
         }
         Ok(())
     }
@@ -7057,6 +7515,9 @@ impl Vm {
                 && matches!(self.heap.get(c).kind, ObjectKind::TypedArray { .. })
             {
                 // TypedArray [[Set]] (§10.4.5.5).
+                if self.ta_is_immutable(c) {
+                    return Ok(false);
+                }
                 if receiver.as_object() == Some(c) {
                     crate::typed_array_proto::ta_set(self, c, n, &val)?;
                     return Ok(true);
@@ -7099,6 +7560,16 @@ impl Vm {
                 self.define_v(desc, Rc::from("configurable"), Val::Bool(true));
             }
             return self.define_own_property_v(recv, &key_v, &Val::Object(desc));
+        }
+        // A typed-array receiver: OrdinarySet ends in its [[DefineOwnProperty]], which
+        // refuses a numeric key that names no element or an element of an immutable buffer.
+        if let Some(valid) = self.ta_numeric_key(recv, &k) {
+            let Some(i) = valid else { return Ok(false) };
+            if self.ta_is_immutable(recv) {
+                return Ok(false);
+            }
+            crate::typed_array_proto::ta_set(self, recv, i as f64, &val)?;
+            return Ok(true);
         }
         if !self.heap.get(recv).extensible && self.heap.get_prop_slot(recv, &k).is_none() {
             return Ok(false);
@@ -7447,6 +7918,20 @@ impl Vm {
                 _ => unreachable!(),
             };
             let Some(i) = valid else { return Ok(false) };
+            if self.buffer_is_immutable(buffer) {
+                // Elements of an immutable buffer are frozen data properties: a define
+                // succeeds only when it changes nothing.
+                if is_acc_desc || configurable == Some(true) || enumerable == Some(false) || writable == Some(true) {
+                    return Ok(false);
+                }
+                if let Slot::Data(v) = &prop.slot
+                    && has_value
+                {
+                    let cur = crate::typed_array::read_typed_element(self, kind, buffer, byte_offset, i);
+                    return Ok(crate::value::val_same_value(&cur, v));
+                }
+                return Ok(true);
+            }
             if is_acc_desc || configurable == Some(false) || enumerable == Some(false) || writable == Some(false) {
                 return Ok(false);
             }
@@ -8228,12 +8713,19 @@ impl Vm {
                     }
                     let iter = self.call_v(&iter_fn, v.clone(), &[])?;
                     if let Val::Object(io) = iter {
-                        if matches!(self.heap.get(io).kind, ObjectKind::Iterator(_) | ObjectKind::Generator(_)) {
-                            return Ok(iter);
-                        }
                         // GetIteratorFromMethod reads `next` once and does not check it;
                         // calling a non-callable one fails at the first step.
                         let next = self.get_v(&iter, "next")?;
+                        // A built-in iterator is stepped internally only while its `next`
+                        // is still the engine's own (a script may have replaced it).
+                        let internal = match self.heap.get(io).kind {
+                            ObjectKind::Iterator(_) => crate::builtins::is_builtin_next(self, &next, false),
+                            ObjectKind::Generator(_) => crate::builtins::is_builtin_next(self, &next, true),
+                            _ => false,
+                        };
+                        if internal {
+                            return Ok(iter);
+                        }
                         return Ok(self.new_iterator_v(IterState::Script { iterator: iter, next }));
                     }
                     return Err(self.type_error_v("Result of the Symbol.iterator method is not an object"));
@@ -8760,73 +9252,20 @@ impl Vm {
 
         // 1. Mark all roots.
         mark_obj(self.global, &mut obj_marks, &mut obj_work);
-        let r = self.realm;
-        for root in [
-            r.object_proto,
-            r.function_proto,
-            r.array_proto,
-            r.string_proto,
-            r.number_proto,
-            r.bigint_proto,
-            r.boolean_proto,
-            r.symbol_proto,
-            r.error_proto,
-            r.type_error_proto,
-            r.range_error_proto,
-            r.reference_error_proto,
-            r.syntax_error_proto,
-            r.uri_error_proto,
-            r.eval_error_proto,
-            r.aggregate_error_proto,
-            r.suppressed_error_proto,
-            r.promise_ctor,
-            r.aggregate_error_ctor,
-            r.regexp_proto,
-            r.promise_proto,
-            r.map_proto,
-            r.set_proto,
-            r.weak_map_proto,
-            r.weak_set_proto,
-            r.weak_ref_proto,
-            r.finalization_registry_proto,
-            r.date_proto,
-            r.array_buffer_proto,
-            r.data_view_proto,
-            r.typed_array_proto,
-            r.iterator_proto,
-            r.builtin_iterator_proto,
-            r.regexp_string_iterator_proto,
-            r.iterator_helper_proto,
-            r.wrap_for_valid_iter_proto,
-            r.disposable_stack_proto,
-            r.async_disposable_stack_proto,
-            r.shared_array_buffer_proto,
-            r.array_iterator_proto,
-            r.map_iterator_proto,
-            r.set_iterator_proto,
-            r.array_iterator_next,
-            r.typed_array_values,
-            r.iterator_ctor,
-            r.array_buffer_ctor,
-            r.shared_array_buffer_ctor,
-            r.regexp_ctor,
-            r.array_values,
-            r.array_ctor,
-            r.throw_type_error,
-            r.generator_proto,
-            r.async_generator_proto,
-            r.async_function_proto,
-            r.generator_function_proto,
-            r.async_generator_function_proto,
-            r.eval_fn,
-        ] {
+        for root in self.realm.objects() {
             mark_obj(root, &mut obj_marks, &mut obj_work);
         }
-        for root in r.typed_array_ctors {
-            mark_obj(root, &mut obj_marks, &mut obj_work);
-        }
-        for root in r.typed_array_protos.into_iter().chain(r.temporal_protos) {
-            mark_obj(root, &mut obj_marks, &mut obj_work);
+        for st in self.realms.iter().flatten() {
+            mark_obj(st.global, &mut obj_marks, &mut obj_work);
+            for root in st.realm.objects() {
+                mark_obj(root, &mut obj_marks, &mut obj_work);
+            }
+            for gl in &st.global_lex {
+                mark_val(&gl.value, &mut obj_marks, &mut obj_work);
+            }
+            for &t in st.template_cache.values().chain(st.module_cache.values()).chain(st.module_meta_cache.values()) {
+                mark_obj(t, &mut obj_marks, &mut obj_work);
+            }
         }
         for &ns in self.module_cache.values() {
             mark_obj(ns, &mut obj_marks, &mut obj_work);
@@ -8982,6 +9421,8 @@ impl Vm {
                                 mark_obj(*fi, &mut obj_marks, &mut obj_work);
                             }
                         }
+                        ObjectKind::WrappedFunction(target) => mark_obj(*target, &mut obj_marks, &mut obj_work),
+                        ObjectKind::ShadowRealm(_) => {}
                         ObjectKind::Bound { target, this, args } => {
                             mark_obj(*target, &mut obj_marks, &mut obj_work);
                             mark_val(this, &mut obj_marks, &mut obj_work);
@@ -9458,6 +9899,21 @@ impl Vm {
         (n < len as f64).then_some(n as usize)
     }
 
+    /// True for an ArrayBuffer made by transferToImmutable or sliceToImmutable.
+    #[inline]
+    pub(crate) fn buffer_is_immutable(&self, buffer: ObjRef) -> bool {
+        matches!(self.heap.get(buffer).kind, ObjectKind::ArrayBuffer { immutable: true, .. })
+    }
+
+    /// True for a typed array or DataView whose buffer is immutable.
+    #[inline]
+    pub(crate) fn ta_is_immutable(&self, o: ObjRef) -> bool {
+        match self.heap.get(o).kind {
+            ObjectKind::TypedArray { buffer, .. } | ObjectKind::DataView { buffer, .. } => self.buffer_is_immutable(buffer),
+            _ => false,
+        }
+    }
+
     /// For a typed array `o` and a canonical numeric key: `Some(Some(i))` for a valid
     /// index, `Some(None)` for a numeric key that names no element. None when `o` is not a
     /// typed array or `key` is not numeric (an ordinary property lookup applies).
@@ -9495,6 +9951,9 @@ impl Vm {
         };
         if matches!(self.heap.get(*o).kind, ObjectKind::ArrayBuffer { shared: true, .. }) {
             return Err(self.type_error("Cannot detach a SharedArrayBuffer"));
+        }
+        if matches!(self.heap.get(*o).kind, ObjectKind::ArrayBuffer { immutable: true, .. }) {
+            return Err(self.type_error("Cannot detach an immutable ArrayBuffer"));
         }
         // A detached resizable buffer stays resizable: it keeps [[ArrayBufferMaxByteLength]].
         if let ObjectKind::ArrayBuffer { data, detached, .. } = &mut self.heap.get_mut(*o).kind {

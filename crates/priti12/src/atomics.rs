@@ -190,7 +190,7 @@ fn sab_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     };
     let o = vm.heap.alloc(Object::new(
         Some(proto),
-        ObjectKind::ArrayBuffer { data: vec![0u8; len], detached: false, max_byte_length, shared: true },
+        ObjectKind::ArrayBuffer { data: vec![0u8; len], detached: false, max_byte_length, shared: true, immutable: false },
     ));
     Ok(Val::Object(o))
 }
@@ -258,7 +258,7 @@ fn sab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         let proto = vm.realm.shared_array_buffer_proto;
         vm.heap.alloc(Object::new(
             Some(proto),
-            ObjectKind::ArrayBuffer { data: vec![0u8; new_len], detached: false, max_byte_length: None, shared: true },
+            ObjectKind::ArrayBuffer { data: vec![0u8; new_len], detached: false, max_byte_length: None, shared: true, immutable: false },
         ))
     } else {
         let made = vm.construct_v(&ctor, &[Val::Number(new_len as f64)])?;
@@ -325,6 +325,16 @@ fn validate_integer_ta(vm: &mut Vm, v: &Val, waitable: bool) -> Result<IntTa, Va
         return Err(vm.type_error_v(msg));
     }
     Ok(IntTa { ta: *o, kind, buffer, byte_offset, len })
+}
+
+/// ValidateIntegerTypedArray with write access: refuses a view of an immutable buffer
+/// before the index or value is read.
+fn validate_integer_ta_writable(vm: &mut Vm, v: &Val) -> Result<IntTa, Val> {
+    let t = validate_integer_ta(vm, v, false)?;
+    if vm.buffer_is_immutable(t.buffer) {
+        return Err(vm.type_error_v("Atomics cannot modify a typed array backed by an immutable ArrayBuffer"));
+    }
+    Ok(t)
 }
 
 /// ValidateAtomicAccess: the byte index in the buffer of element `index`.
@@ -421,7 +431,7 @@ enum Rmw {
 }
 
 fn atomic_rmw(vm: &mut Vm, args: &[Val], op: Rmw) -> R {
-    let t = validate_integer_ta(vm, &arg(args, 0), false)?;
+    let t = validate_integer_ta_writable(vm, &arg(args, 0))?;
     let byte_index = validate_atomic_access(vm, &t, &arg(args, 1))?;
     let (v, _) = to_raw(vm, t.kind, &arg(args, 2))?;
     revalidate(vm, &t, byte_index)?;
@@ -465,7 +475,7 @@ fn atomics_exchange(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) 
 }
 
 fn atomics_compare_exchange(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let t = validate_integer_ta(vm, &arg(args, 0), false)?;
+    let t = validate_integer_ta_writable(vm, &arg(args, 0))?;
     let byte_index = validate_atomic_access(vm, &t, &arg(args, 1))?;
     let (expected, _) = to_raw(vm, t.kind, &arg(args, 2))?;
     let (replacement, _) = to_raw(vm, t.kind, &arg(args, 3))?;
@@ -486,7 +496,7 @@ fn atomics_load(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R
 }
 
 fn atomics_store(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let t = validate_integer_ta(vm, &arg(args, 0), false)?;
+    let t = validate_integer_ta_writable(vm, &arg(args, 0))?;
     let byte_index = validate_atomic_access(vm, &t, &arg(args, 1))?;
     let (bits, ret) = to_raw(vm, t.kind, &arg(args, 2))?;
     revalidate(vm, &t, byte_index)?;

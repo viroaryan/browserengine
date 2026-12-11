@@ -46,12 +46,11 @@ fn new_plain(vm: &mut Vm) -> ObjRef {
 
 /// The prototype for `new X()`: `newTarget.prototype`, or the built-in default.
 pub(crate) fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Val> {
-    if let Some(n) = nt
-        && let Val::Object(p) = vm.get_v(&Val::Object(n), "prototype")?
-    {
-        return Ok(p);
+    let Some(n) = nt else { return Ok(default) };
+    match vm.get_v(&Val::Object(n), "prototype")? {
+        Val::Object(p) => Ok(p),
+        _ => vm.intrinsic_in_realm_of(n, default),
     }
-    Ok(default)
 }
 
 pub fn install(vm: &mut Vm) {
@@ -79,6 +78,7 @@ pub fn install(vm: &mut Vm) {
     crate::collections::install(vm);
     crate::typed_array::install(vm);
     crate::temporal::install(vm);
+    crate::shadow_realm::install(vm);
     crate::proxy::install(vm);
     crate::iterator_helpers::install(vm);
     crate::disposal::install(vm);
@@ -175,7 +175,7 @@ fn install_object(vm: &mut Vm, realm: crate::vm::Realm) {
 fn proto_from_new_target(vm: &mut Vm, nt: ObjRef, default: ObjRef) -> Result<ObjRef, Val> {
     match vm.get_v(&Val::Object(nt), "prototype")? {
         Val::Object(p) => Ok(p),
-        _ => Ok(default),
+        _ => vm.intrinsic_in_realm_of(nt, default),
     }
 }
 
@@ -963,6 +963,16 @@ fn array_species_create(vm: &mut Vm, o: ObjRef, len: f64) -> Result<Option<ObjRe
         return Ok(None);
     }
     let mut c = vm.get_v(&Val::Object(o), "constructor")?;
+    // Step 4: an %Array% from another realm counts as undefined, so the result is an
+    // array of the current realm.
+    if let Val::Object(co) = c
+        && vm.is_constructor_v(&c)
+    {
+        let r = vm.heap.function_realm(co);
+        if r != vm.current_realm() && vm.realm_record(r).is_some_and(|other| other.array_ctor == co) {
+            c = Val::Undefined;
+        }
+    }
     if let Val::Object(co) = c {
         let sym = vm.realm.sym_species;
         // The intrinsic %Array% whose @@species is still the original native getter: the
@@ -2394,6 +2404,18 @@ fn array_entries(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> 
 }
 
 /// `%ArrayIteratorPrototype%.next` (§23.1.5.2.1): only for array iterators.
+/// True when `next` is one of the engine's own `next` methods for an iterator of this
+/// kind (generator or built-in iterator), so the iterator can be stepped internally.
+pub(crate) fn is_builtin_next(vm: &Vm, next: &Val, generator: bool) -> bool {
+    let Val::Object(f) = next else { return false };
+    let ObjectKind::Native { f, .. } = vm.heap.get(*f).kind else { return false };
+    if generator {
+        std::ptr::fn_addr_eq(f, generator_next as NativeFn)
+    } else {
+        std::ptr::fn_addr_eq(f, iterator_next as NativeFn) || std::ptr::fn_addr_eq(f, array_iterator_next as NativeFn)
+    }
+}
+
 fn array_iterator_next(vm: &mut Vm, this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let ok = matches!(
         &this,

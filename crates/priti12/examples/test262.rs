@@ -417,27 +417,11 @@ fn run_single_variant(
         src.to_string()
     };
 
-    // Install the Test262 `$262` host helper object (`detachArrayBuffer`, `gc`, `evalScript`, `global`).
-    let host_obj_val = vm.new_object();
-    if let Value::Object(host_obj) = host_obj_val {
-        let g = vm.global;
-        vm.define(host_obj, Rc::from("global"), Value::Object(g));
-        vm.define_host_fn(host_obj, "detachArrayBuffer", 1, |vm, _this, args, _nt| {
-            let buf = args.first().cloned().unwrap_or(Value::Undefined);
-            vm.detach_array_buffer(&buf)?;
-            Ok(Value::Undefined)
-        });
-        vm.define_host_fn(host_obj, "gc", 0, |vm, _this, _args, _nt| {
-            vm.collect_garbage();
-            Ok(Value::Undefined)
-        });
-        vm.define_host_fn(host_obj, "evalScript", 1, |vm, _this, args, _nt| {
-            let src = args.first().cloned().unwrap_or(Value::Undefined);
-            let s = vm.to_string(&src)?;
-            vm.eval_script(&s)
-        });
-        vm.define(g, Rc::from("$262"), host_obj_val);
-    }
+    // Install the Test262 `$262` host helper object (`detachArrayBuffer`, `gc`, `evalScript`,
+    // `global`, `createRealm`).
+    let host_obj_val = install_262(&mut vm);
+    let g = vm.global;
+    vm.define(g, Rc::from("$262"), host_obj_val);
 
     let dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
     vm.module_host = Some(Rc::new(FsModuleHost { root: dir }));
@@ -613,4 +597,40 @@ fn main() {
     if failed > 0 || panicked > 0 {
         std::process::exit(1);
     }
+}
+
+/// Builds a `$262` object for the current realm.
+fn install_262(vm: &mut Vm) -> Value {
+    let host_obj_val = vm.new_object();
+    let Value::Object(host_obj) = host_obj_val else { return host_obj_val };
+    let g = vm.global;
+    vm.define(host_obj, Rc::from("global"), Value::Object(g));
+    vm.define_host_fn(host_obj, "detachArrayBuffer", 1, |vm, _this, args, _nt| {
+        let buf = args.first().cloned().unwrap_or(Value::Undefined);
+        vm.detach_array_buffer(&buf)?;
+        Ok(Value::Undefined)
+    });
+    vm.define_host_fn(host_obj, "gc", 0, |vm, _this, _args, _nt| {
+        vm.collect_garbage();
+        Ok(Value::Undefined)
+    });
+    vm.define_host_fn(host_obj, "evalScript", 1, |vm, _this, args, _nt| {
+        let src = args.first().cloned().unwrap_or(Value::Undefined);
+        let s = vm.to_string(&src)?;
+        vm.eval_script(&s)
+    });
+    vm.define_host_fn(host_obj, "createRealm", 0, |vm, _this, _args, _nt| {
+        let id = match vm.create_realm() {
+            Ok(id) => id,
+            Err(e) => return Err(vm.range_error(&e)),
+        };
+        let v = vm.with_realm(id, |vm| {
+            let v = install_262(vm);
+            let g = vm.global;
+            vm.define(g, Rc::from("$262"), v.clone());
+            v
+        });
+        Ok(v)
+    });
+    host_obj_val
 }

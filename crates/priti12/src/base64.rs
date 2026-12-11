@@ -416,6 +416,9 @@ fn u8_to_hex(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
 
 fn u8_set_from_base64(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = validate_u8(vm, &this)?;
+    if vm.ta_is_immutable(o) {
+        return Err(vm.type_error_v("Cannot write into a Uint8Array backed by an immutable ArrayBuffer"));
+    }
     let s = string_units(vm, &arg(args, 0))?;
     let opts = options_object(vm, &arg(args, 1))?;
     let alphabet = get_alphabet(vm, opts)?;
@@ -431,6 +434,9 @@ fn u8_set_from_base64(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>)
 
 fn u8_set_from_hex(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = validate_u8(vm, &this)?;
+    if vm.ta_is_immutable(o) {
+        return Err(vm.type_error_v("Cannot write into a Uint8Array backed by an immutable ArrayBuffer"));
+    }
     let s = string_units(vm, &arg(args, 0))?;
     let (buf, off, len) = u8_record(vm, o)?;
     let d = from_hex(&s, len);

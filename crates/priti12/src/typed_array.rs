@@ -42,12 +42,11 @@ pub(crate) fn getter(vm: &mut Vm, target: ObjRef, name: &str, f: NativeFn) {
 }
 
 pub(crate) fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Val> {
-    if let Some(n) = nt
-        && let Val::Object(p) = vm.get_v(&Val::Object(n), "prototype")?
-    {
-        return Ok(p);
+    let Some(n) = nt else { return Ok(default) };
+    match vm.get_v(&Val::Object(n), "prototype")? {
+        Val::Object(p) => Ok(p),
+        _ => vm.intrinsic_in_realm_of(n, default),
     }
-    Ok(default)
 }
 
 pub(crate) fn to_index(vm: &mut Vm, v: &Val) -> Result<usize, Val> {
@@ -249,6 +248,9 @@ fn install_array_buffer(vm: &mut Vm) {
     method(vm, p, "slice", 2, ab_slice);
     method(vm, p, "transfer", 0, ab_transfer);
     method(vm, p, "transferToFixedLength", 0, ab_transfer_to_fixed_length);
+    getter(vm, p, "immutable", ab_immutable);
+    method(vm, p, "transferToImmutable", 0, ab_transfer_to_immutable);
+    method(vm, p, "sliceToImmutable", 2, ab_slice_to_immutable);
     let tag_sym = vm.realm.sym_to_string_tag;
     vm.heap.get_mut(p).insert_sym(
         tag_sym,
@@ -281,7 +283,7 @@ fn ab_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     };
     let o = vm.heap.alloc(Object::new(
         Some(proto),
-        ObjectKind::ArrayBuffer { data: vec![0u8; len], detached: false, max_byte_length, shared: false },
+        ObjectKind::ArrayBuffer { data: vec![0u8; len], detached: false, max_byte_length, shared: false, immutable: false },
     ));
     Ok(Val::Object(o))
 }
@@ -333,8 +335,8 @@ fn ab_max_byte_length(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>
 fn ab_resize(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = this_ab(vm, &this)?;
     let max_len = match &vm.heap.get(o).kind {
-        ObjectKind::ArrayBuffer { max_byte_length: Some(m), .. } => *m,
-        ObjectKind::ArrayBuffer { max_byte_length: None, .. } => {
+        ObjectKind::ArrayBuffer { max_byte_length: Some(m), immutable: false, .. } => *m,
+        ObjectKind::ArrayBuffer { .. } => {
             return Err(vm.type_error_v("Method ArrayBuffer.prototype.resize called on incompatible receiver"));
         }
         _ => unreachable!(),
@@ -369,7 +371,7 @@ fn ab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         let proto = vm.realm.array_buffer_proto;
         vm.heap.alloc(Object::new(
             Some(proto),
-            ObjectKind::ArrayBuffer { data: vec![0u8; new_len], detached: false, max_byte_length: None, shared: false },
+            ObjectKind::ArrayBuffer { data: vec![0u8; new_len], detached: false, max_byte_length: None, shared: false, immutable: false },
         ))
     } else {
         let made = vm.construct_v(&ctor, &[Val::Number(new_len as f64)])?;
@@ -383,6 +385,9 @@ fn ab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         };
         if n_detached {
             return Err(vm.type_error_v("ArrayBuffer species constructor returned a detached buffer"));
+        }
+        if matches!(vm.heap.get(new_obj).kind, ObjectKind::ArrayBuffer { immutable: true, .. }) {
+            return Err(vm.type_error_v("ArrayBuffer species constructor returned an immutable buffer"));
         }
         if new_obj == o {
             return Err(vm.type_error_v("ArrayBuffer species constructor returned the same buffer"));
@@ -408,17 +413,37 @@ fn ab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(Val::Object(out))
 }
 
-fn ab_transfer_impl(vm: &mut Vm, this: Val, args: &[Val], to_fixed: bool) -> R {
+/// The three flavours of ArrayBufferCopyAndDetach.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransferMode {
+    /// `transfer`: keeps a resizable buffer resizable.
+    PreserveResizability,
+    /// `transferToFixedLength`.
+    FixedLength,
+    /// `transferToImmutable`.
+    Immutable,
+}
+
+/// ArrayBufferCopyAndDetach(O, newLength, preserveResizability).
+fn ab_transfer_impl(vm: &mut Vm, this: Val, args: &[Val], mode: TransferMode) -> R {
     let o = this_ab(vm, &this)?;
-    let (cur_len, detached, cur_max) = match &vm.heap.get(o).kind {
-        ObjectKind::ArrayBuffer { data, detached, max_byte_length, .. } => (data.len(), *detached, *max_byte_length),
+    let (cur_len, cur_max) = match &vm.heap.get(o).kind {
+        ObjectKind::ArrayBuffer { data, max_byte_length, .. } => (data.len(), *max_byte_length),
         _ => unreachable!(),
     };
+    // The length is read first: the checks below see any detach its valueOf did.
     let new_len = if arg(args, 0).is_undefined() { cur_len } else { to_index(vm, &arg(args, 0))? };
-    if detached || matches!(vm.heap.get(o).kind, ObjectKind::ArrayBuffer { detached: true, .. }) {
+    let (detached, immutable) = match &vm.heap.get(o).kind {
+        ObjectKind::ArrayBuffer { detached, immutable, .. } => (*detached, *immutable),
+        _ => unreachable!(),
+    };
+    if detached {
         return Err(vm.type_error_v("Cannot transfer a detached ArrayBuffer"));
     }
-    let new_max = if to_fixed { None } else { cur_max };
+    if immutable {
+        return Err(vm.type_error_v("Cannot transfer an immutable ArrayBuffer"));
+    }
+    let new_max = if mode == TransferMode::PreserveResizability { cur_max } else { None };
     if let Some(max_len) = new_max
         && new_len > max_len
     {
@@ -435,19 +460,76 @@ fn ab_transfer_impl(vm: &mut Vm, this: Val, args: &[Val], to_fixed: bool) -> R {
         _ => unreachable!(),
     };
     moved.resize(new_len, 0);
+    if mode == TransferMode::Immutable {
+        moved.shrink_to_fit();
+    }
     let out = vm.heap.alloc(Object::new(
         Some(vm.realm.array_buffer_proto),
-        ObjectKind::ArrayBuffer { data: moved, detached: false, max_byte_length: new_max, shared: false },
+        ObjectKind::ArrayBuffer {
+            data: moved,
+            detached: false,
+            max_byte_length: new_max,
+            shared: false,
+            immutable: mode == TransferMode::Immutable,
+        },
     ));
     Ok(Val::Object(out))
 }
 
 fn ab_transfer(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    ab_transfer_impl(vm, this, args, false)
+    ab_transfer_impl(vm, this, args, TransferMode::PreserveResizability)
 }
 
 fn ab_transfer_to_fixed_length(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    ab_transfer_impl(vm, this, args, true)
+    ab_transfer_impl(vm, this, args, TransferMode::FixedLength)
+}
+
+fn ab_transfer_to_immutable(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    ab_transfer_impl(vm, this, args, TransferMode::Immutable)
+}
+
+/// get ArrayBuffer.prototype.immutable
+fn ab_immutable(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = this_ab(vm, &this)?;
+    Ok(Val::Bool(matches!(vm.heap.get(o).kind, ObjectKind::ArrayBuffer { immutable: true, .. })))
+}
+
+/// ArrayBuffer.prototype.sliceToImmutable(start, end): an immutable copy of a range.
+/// Unlike `slice` it uses no species constructor, and it tolerates the source being
+/// resized by the argument conversions as long as the resolved range is still inside it.
+fn ab_slice_to_immutable(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = this_ab(vm, &this)?;
+    let (len, detached) = match &vm.heap.get(o).kind {
+        ObjectKind::ArrayBuffer { data, detached, .. } => (data.len(), *detached),
+        _ => unreachable!(),
+    };
+    if detached {
+        return Err(vm.type_error_v("Cannot slice a detached ArrayBuffer"));
+    }
+    let start = if arg(args, 0).is_undefined() { 0 } else { rel_index(vm.to_number_v(&arg(args, 0))?, len) };
+    let end = if arg(args, 1).is_undefined() { len } else { rel_index(vm.to_number_v(&arg(args, 1))?, len) };
+    let new_len = end.saturating_sub(start);
+    let copy = match &vm.heap.get(o).kind {
+        ObjectKind::ArrayBuffer { detached: true, .. } => {
+            return Err(vm.type_error_v("ArrayBuffer was detached during sliceToImmutable"));
+        }
+        ObjectKind::ArrayBuffer { data, .. } => {
+            if start + new_len > data.len() {
+                None
+            } else {
+                Some(data[start..start + new_len].to_vec())
+            }
+        }
+        _ => unreachable!(),
+    };
+    let Some(copy) = copy else {
+        return Err(vm.range_error_v("ArrayBuffer shrank below the requested sliceToImmutable range"));
+    };
+    let out = vm.heap.alloc(Object::new(
+        Some(vm.realm.array_buffer_proto),
+        ObjectKind::ArrayBuffer { data: copy, detached: false, max_byte_length: None, shared: false, immutable: true },
+    ));
+    Ok(Val::Object(out))
 }
 
 // ---------------------------------------------------------------------------
@@ -653,65 +735,87 @@ fn dv_get_bu64(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(Val::from_bigint(BigInt::from_u64(v)))
 }
 
+/// SetViewValue on a view of an immutable buffer throws before any argument is read.
+fn dv_check_writable(vm: &mut Vm, this: &Val) -> Result<(), Val> {
+    if let Val::Object(o) = this
+        && matches!(vm.heap.get(*o).kind, ObjectKind::DataView { .. })
+        && vm.ta_is_immutable(*o)
+    {
+        return Err(vm.type_error_v("Cannot write to a DataView backed by an immutable ArrayBuffer"));
+    }
+    Ok(())
+}
+
 fn dv_set_i8(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = (to_int32(vm.to_number_v(&arg(args, 1))?) as i8) as u8;
     dv_write_bytes(vm, &this, off, [v])
 }
 fn dv_set_u8(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = to_uint32(vm.to_number_v(&arg(args, 1))?) as u8;
     dv_write_bytes(vm, &this, off, [v])
 }
 fn dv_set_i16(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = to_int32(vm.to_number_v(&arg(args, 1))?) as i16;
     let le = arg(args, 2).truthy();
     dv_write_bytes(vm, &this, off, if le { v.to_le_bytes() } else { v.to_be_bytes() })
 }
 fn dv_set_u16(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = to_uint32(vm.to_number_v(&arg(args, 1))?) as u16;
     let le = arg(args, 2).truthy();
     dv_write_bytes(vm, &this, off, if le { v.to_le_bytes() } else { v.to_be_bytes() })
 }
 fn dv_set_i32(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = to_int32(vm.to_number_v(&arg(args, 1))?);
     let le = arg(args, 2).truthy();
     dv_write_bytes(vm, &this, off, if le { v.to_le_bytes() } else { v.to_be_bytes() })
 }
 fn dv_set_u32(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = to_uint32(vm.to_number_v(&arg(args, 1))?);
     let le = arg(args, 2).truthy();
     dv_write_bytes(vm, &this, off, if le { v.to_le_bytes() } else { v.to_be_bytes() })
 }
 fn dv_set_f16(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = crate::numconv::f64_to_f16_bits(vm.to_number_v(&arg(args, 1))?);
     let le = arg(args, 2).truthy();
     dv_write_bytes(vm, &this, off, if le { v.to_le_bytes() } else { v.to_be_bytes() })
 }
 fn dv_set_f32(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = vm.to_number_v(&arg(args, 1))? as f32;
     let le = arg(args, 2).truthy();
     dv_write_bytes(vm, &this, off, if le { v.to_le_bytes() } else { v.to_be_bytes() })
 }
 fn dv_set_f64(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = vm.to_number_v(&arg(args, 1))?;
     let le = arg(args, 2).truthy();
     dv_write_bytes(vm, &this, off, if le { v.to_le_bytes() } else { v.to_be_bytes() })
 }
 fn dv_set_bi64(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = vm.to_bigint_v(&arg(args, 1))?.to_i64_wrapping();
     let le = arg(args, 2).truthy();
     dv_write_bytes(vm, &this, off, if le { v.to_le_bytes() } else { v.to_be_bytes() })
 }
 fn dv_set_bu64(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    dv_check_writable(vm, &this)?;
     let off = to_index(vm, &arg(args, 0))?;
     let v = vm.to_bigint_v(&arg(args, 1))?.to_u64_wrapping();
     let le = arg(args, 2).truthy();
@@ -781,7 +885,7 @@ pub(crate) fn alloc_ta(vm: &mut Vm, kind: TypedArrayKind, length: usize, proto: 
     }
     let buf = vm.heap.alloc(Object::new(
         Some(vm.realm.array_buffer_proto),
-        ObjectKind::ArrayBuffer { data: vec![0u8; byte_len], detached: false, max_byte_length: None, shared: false },
+        ObjectKind::ArrayBuffer { data: vec![0u8; byte_len], detached: false, max_byte_length: None, shared: false, immutable: false },
     ));
     let o = vm.heap.alloc(Object::new(
         Some(proto),
@@ -795,30 +899,43 @@ fn construct_ta(vm: &mut Vm, kind: TypedArrayKind, args: &[Val], nt: Option<ObjR
         return Err(vm.type_error_v(&format!("Constructor {} requires 'new'", kind.name())));
     }
     let default_proto = vm.realm.typed_array_protos[kind as usize];
-    let proto = proto_from(vm, nt, default_proto)?;
     let first = arg(args, 0);
     if !matches!(first, Val::Object(_)) {
+        // The length is converted before the prototype is read from newTarget.
         let len = to_index(vm, &first)?;
+        let proto = proto_from(vm, nt, default_proto)?;
         let (o, _) = alloc_ta(vm, kind, len, proto)?;
         return Ok(Val::Object(o));
     }
+    let proto = proto_from(vm, nt, default_proto)?;
     let Val::Object(src_obj) = first.clone() else { unreachable!() };
     // 1. Existing ArrayBuffer -> view
-    if let ObjectKind::ArrayBuffer { data, detached, max_byte_length, .. } = &vm.heap.get(src_obj).kind {
-        if *detached {
-            return Err(vm.type_error_v("Cannot construct a TypedArray on a detached ArrayBuffer"));
-        }
-        let buf_len = data.len();
-        let resizable = max_byte_length.is_some();
+    if matches!(vm.heap.get(src_obj).kind, ObjectKind::ArrayBuffer { .. }) {
+        // InitializeTypedArrayFromArrayBuffer: both arguments are converted first, and
+        // the buffer's state is read only after that (their valueOf may detach it).
         let bpe = kind.bytes_per_element();
         let byte_offset = to_index(vm, &arg(args, 1))?;
         if byte_offset % bpe != 0 {
             return Err(vm.range_error_v(&format!("start offset of {} should be a multiple of {bpe}", kind.name())));
         }
+        let explicit_len = if arg(args, 2).is_undefined() { None } else { Some(to_index(vm, &arg(args, 2))?) };
+        let ObjectKind::ArrayBuffer { data, detached, max_byte_length, .. } = &vm.heap.get(src_obj).kind else {
+            unreachable!()
+        };
+        if *detached {
+            return Err(vm.type_error_v("Cannot construct a TypedArray on a detached ArrayBuffer"));
+        }
+        let buf_len = data.len();
+        let resizable = max_byte_length.is_some();
         if byte_offset > buf_len {
             return Err(vm.range_error_v("Start offset is outside the bounds of the buffer"));
         }
-        let length = if arg(args, 2).is_undefined() {
+        let length = if let Some(l) = explicit_len {
+            if byte_offset.checked_add(l * bpe).is_none_or(|end| end > buf_len) {
+                return Err(vm.range_error_v("Invalid typed array length"));
+            }
+            Some(l)
+        } else {
             if resizable {
                 None
             } else {
@@ -828,12 +945,6 @@ fn construct_ta(vm: &mut Vm, kind: TypedArrayKind, args: &[Val], nt: Option<ObjR
                 }
                 Some(rem / bpe)
             }
-        } else {
-            let l = to_index(vm, &arg(args, 2))?;
-            if byte_offset.checked_add(l * bpe).is_none_or(|end| end > buf_len) {
-                return Err(vm.range_error_v("Invalid typed array length"));
-            }
-            Some(l)
         };
         let o = vm.heap.alloc(Object::new(
             Some(proto),
@@ -924,7 +1035,7 @@ pub fn new_array_buffer(vm: &mut Vm, data: Vec<u8>) -> crate::Value {
     let proto = vm.realm.array_buffer_proto;
     let o = vm.heap.alloc(Object::new(
         Some(proto),
-        ObjectKind::ArrayBuffer { data, detached: false, max_byte_length: None, shared: false },
+        ObjectKind::ArrayBuffer { data, detached: false, max_byte_length: None, shared: false, immutable: false },
     ));
     crate::Value::Object(o)
 }

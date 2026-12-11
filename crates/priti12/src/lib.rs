@@ -33,6 +33,7 @@ pub mod set_methods;
 pub mod weak_refs;
 pub mod proxy_invariants;
 pub mod base64;
+pub mod shadow_realm;
 pub mod temporal;
 pub mod value;
 pub mod vm;
