@@ -34,6 +34,7 @@ pub fn is_inherited_property(prop: &str) -> bool {
             | "text-shadow"
             | "direction"
             | "writing-mode"
+            | "accent-color"
             | "overflow-wrap"
             | "word-wrap"
             | "word-break"
@@ -72,6 +73,7 @@ pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValue
     computed.text_shadow = parent.text_shadow;
     computed.direction = parent.direction;
     computed.vertical_writing_mode = parent.vertical_writing_mode;
+    computed.accent_color = parent.accent_color;
     computed.overflow_wrap = parent.overflow_wrap;
     computed.word_break = parent.word_break;
     computed.visibility_hidden = parent.visibility_hidden;
@@ -224,8 +226,19 @@ pub fn apply_css_wide_keyword(
             computed.border_radius_pct = src.border_radius_pct;
         }
         "outline-width" => computed.outline_width = src.outline_width,
-        "outline-color" => computed.outline_color = src.outline_color,
-        "outline-offset" => computed.outline_offset = src.outline_offset,
+        "outline-style" => {
+            computed.outline_style = src.outline_style;
+            computed.outline_auto = src.outline_auto;
+        }
+        "accent-color" => computed.accent_color = src.accent_color,
+        "outline-color" => {
+            computed.outline_color = src.outline_color;
+            computed.outline_color_auto = src.outline_color_auto;
+        }
+        "outline-offset" => {
+            computed.outline_offset = src.outline_offset;
+            computed.outline_offset_inset = src.outline_offset_inset;
+        }
         "font-size" => {
             computed.font_size = src.font_size;
             computed.keyword_font_size = src.keyword_font_size;

@@ -324,3 +324,32 @@ fn inner_width_and_height_follow_the_real_viewport_and_resize_fires() {
     assert_eq!(js(&mut engine, "screen.orientation.type"), "portrait-primary");
     assert_eq!(js(&mut engine, "String(matchMedia('(orientation: portrait)').matches)"), "true");
 }
+
+#[test]
+fn scroll_top_set_while_parsing_lands_after_the_first_layout() {
+    let mut items = String::new();
+    for i in 0..10 {
+        items.push_str(&format!(r#"<div class="item">item {i}</div>"#));
+    }
+    let html = format!(
+        r#"<html><body><div id="box" style="height: 100px; overflow-y: auto">{items}</div>
+        <script>document.getElementById('box').scrollTop = 9999;</script></body></html>"#
+    );
+    let mut engine = NirvanaEngine::new(400, 300);
+    engine.load_html(&html, Some(CSS));
+    engine.render();
+    let box_id = node(&engine, "box").expect("box");
+    assert_eq!(engine.element_scroll_offset(box_id), (0.0, 400.0), "clamped to the end");
+    assert_eq!(js(&mut engine, "document.getElementById('box').scrollTop"), "400");
+}
+
+#[test]
+fn scroll_top_set_just_before_a_frame_is_not_lost() {
+    let mut engine = page_with_scroll_box();
+    let box_id = node(&engine, "box").expect("box");
+    js(&mut engine, "document.getElementById('box').scrollTop = 150;");
+    engine.render();
+    engine.step_timers(16);
+    assert_eq!(engine.element_scroll_offset(box_id), (0.0, 150.0));
+    assert_eq!(js(&mut engine, "window.__boxScrolls"), "1", "the box still gets its scroll event");
+}

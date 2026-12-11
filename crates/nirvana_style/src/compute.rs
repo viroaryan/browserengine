@@ -2357,22 +2357,56 @@ fn apply_declaration(
             }
         }
         "outline-offset" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
+            if let PropertyValue::Keyword(k) = &decl.value
+                && k.eq_ignore_ascii_case("inset")
+            {
+                computed.outline_offset_inset = true;
+                computed.outline_offset = 0.0;
+            } else if let Some(p) = resolve_px(&decl.value, elem_fs) {
                 computed.outline_offset = p;
+                computed.outline_offset_inset = false;
             }
         }
-        "outline-color" => match &decl.value {
-            PropertyValue::Color(c) => computed.outline_color = Some(*c),
+        "accent-color" => match &decl.value {
+            PropertyValue::Color(c) => computed.accent_color = Some(*c),
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("auto") => computed.accent_color = None,
+            PropertyValue::Auto => computed.accent_color = None,
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") => {
-                computed.outline_color = Some(computed.color);
+                computed.accent_color = Some(computed.color);
+            }
+            _ => {}
+        },
+        "outline-color" => match &decl.value {
+            PropertyValue::Color(c) => {
+                computed.outline_color = Some(*c);
+                computed.outline_color_auto = false;
+            }
+            PropertyValue::Auto => {
+                computed.outline_color = None;
+                computed.outline_color_auto = true;
+            }
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("auto") => {
+                computed.outline_color = None;
+                computed.outline_color_auto = true;
+            }
+            // `None` paints in the element's own (used) `color`.
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") || k.eq_ignore_ascii_case("invert") => {
+                computed.outline_color = None;
+                computed.outline_color_auto = false;
             }
             _ => {}
         },
         "outline-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
+            let auto = matches!(&decl.value, PropertyValue::Auto)
+                || matches!(&decl.value, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("auto"));
+            if auto {
+                computed.outline_style = BorderStyle::Solid;
+                computed.outline_auto = true;
+            } else if let PropertyValue::Keyword(k) = &decl.value
+                && let Some(st) = BorderStyle::parse(k)
             {
-                computed.outline_width = 0.0;
+                computed.outline_style = st;
+                computed.outline_auto = false;
             }
         }
         "text-shadow" => match &decl.value {

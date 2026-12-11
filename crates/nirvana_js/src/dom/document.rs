@@ -265,7 +265,9 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
     let set_el_scroll = host_fn(vm, "__nirvanaSetElScroll", 3, move |vm, _this, args, _| {
         let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Bool(false)) };
         let cur = h.element_scroll.borrow().get(&id).copied().unwrap_or((0.0, 0.0));
-        let [cw, ch, sw, sh, _] = h.scroll_metrics.borrow().get(&id).copied().unwrap_or([0.0; 5]);
+        // Before the element has a box, keep the offset as asked: the engine clamps it
+        // against the first layout, as a browser's forced layout would.
+        let [cw, ch, sw, sh, _] = h.scroll_metrics.borrow().get(&id).copied().unwrap_or([0.0, 0.0, f32::INFINITY, f32::INFINITY, 0.0]);
         let (ax, ay) = (arg_num(vm, args, 1, f64::NAN), arg_num(vm, args, 2, f64::NAN));
         let pick = |v: f64, keep: f32, max: f32| {
             let v = if v.is_finite() { v as f32 } else { keep };

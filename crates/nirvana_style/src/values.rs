@@ -727,6 +727,17 @@ pub struct ComputedValues {
     pub text_indent: Length,
     pub text_shadow: Option<(f32, f32, f32, Rgba)>,
     pub outline_width: f32,
+    /// `outline-style` (`auto` paints as `solid`); `none` and `hidden` paint nothing.
+    pub outline_style: BorderStyle,
+    /// `outline-style: auto` (painted as a solid focus-ring style outline).
+    pub outline_auto: bool,
+    /// `outline-color: auto` (the initial value): with an `auto` style the outline takes
+    /// `accent-color`, otherwise `currentcolor`.
+    pub outline_color_auto: bool,
+    /// `outline-offset: inset`: the outline is drawn inside the border box.
+    pub outline_offset_inset: bool,
+    /// `accent-color` (inherited); `None` is `auto`.
+    pub accent_color: Option<Rgba>,
     pub outline_color: Option<Rgba>,
     pub outline_offset: f32,
     pub mix_blend_mode: MixBlendMode,
@@ -1028,7 +1039,12 @@ impl Default for ComputedValues {
             direction: Direction::Ltr,
             text_indent: Length::Px(0.0),
             text_shadow: None,
-            outline_width: 0.0,
+            outline_width: 3.0,
+            outline_style: BorderStyle::None,
+            outline_auto: false,
+            outline_color_auto: true,
+            outline_offset_inset: false,
+            accent_color: None,
             outline_color: None,
             outline_offset: 0.0,
             mix_blend_mode: MixBlendMode::Normal,

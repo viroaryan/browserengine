@@ -43,32 +43,44 @@ impl ScrollGeometry {
 /// count only up to its border box. `position: fixed` descendants never count, since
 /// their containing block is the viewport.
 pub fn scroll_geometry(b: &LayoutBox, clips: &dyn Fn(NodeId) -> bool) -> ScrollGeometry {
+    scroll_geometry_with(b, clips, &|_| (0.0, 0.0))
+}
+
+/// [`scroll_geometry`], with `translate(node)` giving a descendant's transform offset: a
+/// transformed box counts where it is painted (CSS Overflow 3 §2.2), along with its subtree.
+pub fn scroll_geometry_with(
+    b: &LayoutBox,
+    clips: &dyn Fn(NodeId) -> bool,
+    translate: &dyn Fn(NodeId) -> (f32, f32),
+) -> ScrollGeometry {
     let client = b.dimensions.padding_box();
     let pad = b.dimensions.padding;
     let (mut right, mut bottom) = (client.x(), client.y());
-    let mut stack: Vec<&LayoutBox> = b.children.iter().collect();
+    let mut stack: Vec<(&LayoutBox, f32, f32)> = b.children.iter().map(|c| (c, 0.0, 0.0)).collect();
     // Text directly in the box (anonymous inline content).
     for r in &b.text_runs {
         right = right.max(r.rect.right());
         bottom = bottom.max(r.rect.bottom());
     }
-    while let Some(c) = stack.pop() {
+    while let Some((c, px, py)) = stack.pop() {
         if c.position_mode == Position::Fixed {
             continue;
         }
+        let (tx, ty) = c.node_id().map_or((0.0, 0.0), translate);
+        let (dx, dy) = (px + tx, py + ty);
         let bb = c.dimensions.border_box();
         if bb.width() > 0.0 || bb.height() > 0.0 {
-            right = right.max(bb.right());
-            bottom = bottom.max(bb.bottom());
+            right = right.max(bb.right() + dx);
+            bottom = bottom.max(bb.bottom() + dy);
         }
         for r in &c.text_runs {
-            right = right.max(r.rect.right());
-            bottom = bottom.max(r.rect.bottom());
+            right = right.max(r.rect.right() + dx);
+            bottom = bottom.max(r.rect.bottom() + dy);
         }
         if c.node_id().is_some_and(clips) {
             continue;
         }
-        stack.extend(c.children.iter());
+        stack.extend(c.children.iter().map(|k| (k, dx, dy)));
     }
     let scroll_width = if right > client.right() - pad.right {
         (right + pad.right - client.x()).max(client.width())

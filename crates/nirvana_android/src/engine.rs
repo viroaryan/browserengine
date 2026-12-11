@@ -1709,6 +1709,9 @@ impl NirvanaEngine {
     }
 
     pub fn render(&mut self) {
+        // Offsets a script set since the last frame go into this layout; publishing the
+        // engine's own map below would otherwise overwrite them.
+        self.absorb_js_element_scroll();
         self.render_frame();
         // A scroll that script asked for before this layout existed (an inline
         // `scrollTo` during parsing) lands now, against the real page size, as in browsers.
@@ -3809,6 +3812,21 @@ impl NirvanaEngine {
     /// as the user scrolls. Returns whether the frame changed.
     /// Applies a page scroll that script asked for (`scrollTo`, `scrollBy`, `scrollIntoView`)
     /// against the current layout. Returns whether the page moved.
+    /// Takes element scroll offsets a script set (`el.scrollTop = ...`) into the engine's
+    /// map, queueing a `scroll` event for each element that moved. Returns whether any did.
+    fn absorb_js_element_scroll(&mut self) -> bool {
+        let Some(map) = self.js_runtime.as_ref().and_then(|js| js.take_element_scroll_changes()) else {
+            return false;
+        };
+        for (id, off) in &map {
+            if self.element_scroll.get(id) != Some(off) && !self.scrolled_elements.contains(id) {
+                self.scrolled_elements.push(*id);
+            }
+        }
+        self.element_scroll = map;
+        true
+    }
+
     fn apply_js_scroll_intent(&mut self) -> bool {
         let Some(intent) = self.js_runtime.as_ref().and_then(|js| js.take_pending_scroll()) else {
             return false;
@@ -3834,14 +3852,7 @@ impl NirvanaEngine {
 
     fn flush_scroll_work(&mut self) -> bool {
         let mut changed = false;
-        let el_changes = self.js_runtime.as_ref().and_then(|js| js.take_element_scroll_changes());
-        if let Some(map) = el_changes {
-            for (id, off) in &map {
-                if self.element_scroll.get(id) != Some(off) && !self.scrolled_elements.contains(id) {
-                    self.scrolled_elements.push(*id);
-                }
-            }
-            self.element_scroll = map;
+        if self.absorb_js_element_scroll() {
             self.render_guarded();
             changed = true;
         }
@@ -4053,12 +4064,16 @@ fn find_box_for_node(layout_box: &LayoutBox, target_id: NodeId) -> Option<&Layou
 /// Scroll geometry of box `b`, counting nested boxes that clip their own overflow only up
 /// to their border box.
 fn scroll_geometry_for(b: &LayoutBox, st: &StyleTree) -> nirvana_layout::scroll::ScrollGeometry {
-    nirvana_layout::scroll::scroll_geometry(b, &|n| {
-        st.get_style(n).is_some_and(|s| {
-            s.overflow_x != nirvana_style::values::Overflow::Visible
-                || s.overflow_y != nirvana_style::values::Overflow::Visible
-        })
-    })
+    nirvana_layout::scroll::scroll_geometry_with(
+        b,
+        &|n| {
+            st.get_style(n).is_some_and(|s| {
+                s.overflow_x != nirvana_style::values::Overflow::Visible
+                    || s.overflow_y != nirvana_style::values::Overflow::Visible
+            })
+        },
+        &|n| st.get_style(n).map_or((0.0, 0.0), |s| (s.transform.tx, s.transform.ty)),
+    )
 }
 
 /// The `<html>` element.

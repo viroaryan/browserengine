@@ -1092,15 +1092,38 @@ pub(crate) fn estimate_flex_item_natural_width(
 
     let all_inline = lbox.children.iter().all(|c| c.is_inline_level());
     let inner_w = if all_inline {
+        // Collapsible spaces at the start and end of a line, and runs of them, take no
+        // room (CSS Text §4.1.2), so `<span> <b>x</b> </span>` is only as wide as `x`.
+        let is_space = |c: &LayoutBox| {
+            c.children.is_empty() && !c.is_replaced() && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty())
+        };
         let mut line_sum = 0.0f32;
         let mut max_line = 0.0f32;
+        let mut pending_space = 0.0f32;
+        let mut line_started = false;
         for c in &lbox.children {
             if c.is_line_break {
                 max_line = max_line.max(line_sum);
                 line_sum = 0.0;
+                pending_space = 0.0;
+                line_started = false;
                 continue;
             }
-            line_sum += estimate_flex_item_natural_width(c, style, style_tree, inner_max);
+            if is_space(c) {
+                let preserved = matches!(
+                    style.white_space,
+                    nirvana_style::values::WhiteSpace::Pre | nirvana_style::values::WhiteSpace::PreWrap
+                );
+                if preserved {
+                    line_sum += estimate_flex_item_natural_width(c, style, style_tree, inner_max);
+                } else if line_started {
+                    pending_space = estimate_flex_item_natural_width(c, style, style_tree, inner_max);
+                }
+                continue;
+            }
+            line_sum += pending_space + estimate_flex_item_natural_width(c, style, style_tree, inner_max);
+            pending_space = 0.0;
+            line_started = true;
         }
         max_line.max(line_sum)
     } else {

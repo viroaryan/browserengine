@@ -933,20 +933,31 @@ impl CssParser {
                 push("outline", values[0].clone(), decls);
                 return;
             }
-            let is_none = values.iter().any(|v| {
-                matches!(
-                    v,
-                    PropertyValue::Keyword(k)
-                        if k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden")
-                )
-            });
-            if is_none {
-                push("outline-width", PropertyValue::Px(0.0), decls);
+            if let [PropertyValue::Keyword(k)] = values.as_slice()
+                && matches!(k.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer")
+            {
+                for long in ["outline-style", "outline-width", "outline-color"] {
+                    push(long, PropertyValue::Keyword(k.clone()), decls);
+                }
                 return;
             }
-            if let Some(w) = values.iter().find_map(border_width_value) {
-                push("outline-width", w, decls);
-            }
+            // Every longhand is set: one that is left out goes back to its initial value
+            // (`medium none currentcolor`), as for any shorthand.
+            const STYLES: [&str; 11] =
+                ["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset", "auto"];
+            let style = values.iter().find_map(|v| match v {
+                PropertyValue::Auto => Some("auto".to_string()),
+                PropertyValue::Keyword(k) if STYLES.iter().any(|s| k.eq_ignore_ascii_case(s)) => {
+                    Some(k.to_ascii_lowercase())
+                }
+                _ => None,
+            });
+            push("outline-style", PropertyValue::Keyword(style.unwrap_or_else(|| "none".into())), decls);
+            push(
+                "outline-width",
+                values.iter().find_map(border_width_value).unwrap_or(PropertyValue::Px(3.0)),
+                decls,
+            );
             if let Some(PropertyValue::Color(c)) = values
                 .iter()
                 .find(|v| matches!(v, PropertyValue::Color(_)))
@@ -958,6 +969,8 @@ impl CssParser {
                 .find(|v| matches!(v, PropertyValue::Keyword(s) if s.contains("var(") || s.eq_ignore_ascii_case("currentcolor")))
             {
                 push("outline-color", PropertyValue::Keyword(k.clone()), decls);
+            } else {
+                push("outline-color", PropertyValue::Keyword("auto".into()), decls);
             }
             return;
         }
@@ -1572,6 +1585,15 @@ impl CssParser {
             if let Some(v) = values.into_iter().find_map(|v| border_width_value(&v)) {
                 push(&prop_lower, v, decls);
             }
+            return;
+        }
+
+        // `outline-offset: inset` (CSS UI 4): the one keyword the length filter would drop.
+        if prop_lower == "outline-offset"
+            && let [PropertyValue::Keyword(k)] = values.as_slice()
+            && k.eq_ignore_ascii_case("inset")
+        {
+            push(&prop_lower, PropertyValue::Keyword("inset".into()), decls);
             return;
         }
 

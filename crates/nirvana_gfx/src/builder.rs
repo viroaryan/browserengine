@@ -183,6 +183,9 @@ struct PendingContext<'a> {
     z_index: i32,
     tree_order: usize,
     clips: Vec<ClipSpec>,
+    /// A positioned box with `z-index: auto`, already painted (with its clips) into this
+    /// list; its descendant stacking contexts were collected into the parent's lists.
+    prepainted: Option<DisplayList>,
 }
 
 #[derive(Default)]
@@ -209,6 +212,7 @@ impl<'a> StackingCollector<'a> {
             z_index,
             tree_order,
             clips,
+            prepainted: None,
         };
         if z_index < 0 {
             self.neg.push(item);
@@ -218,6 +222,19 @@ impl<'a> StackingCollector<'a> {
             self.zero.push(item);
         }
     }
+
+    /// Takes the next tree-order slot for a box whose entry is pushed later.
+    fn reserve(&mut self) -> usize {
+        let order = self.next_order;
+        self.next_order += 1;
+        order
+    }
+}
+
+thread_local! {
+    /// How many of the active clips belong to boxes at or above the nearest positioned
+    /// ancestor: only those clip (and scroll) an absolutely positioned descendant.
+    static ABS_CLIP_MARK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// `true` when `overflow: hidden` leaves the box no area to show its children in.
@@ -573,6 +590,7 @@ fn render_stacking_context(
         // (collapsed accordions, hidden video players).
         let fully_clipped = clips_to_nothing(sc_root, style);
 
+        let saved_mark = ABS_CLIP_MARK.with(|m| m.replace(0));
         for child in sc_root.children.iter().filter(|_| !fully_clipped) {
             walk_in_stacking_context(
                 child,
@@ -586,6 +604,7 @@ fn render_stacking_context(
                 &mut normal_list,
             );
         }
+        ABS_CLIP_MARK.with(|m| m.set(saved_mark));
 
         // CSS 2.1 Appendix E painting order inside this stacking context:
         // 1. Negative z-index descendant stacking contexts (ascending z, then tree order)
@@ -616,7 +635,12 @@ fn render_stacking_context(
         list.commands.extend(normal_list.commands);
 
         // 3. z-index: 0 / auto-positioned stacking contexts (opacity, transform, sticky, fixed, z:0) in tree order
+        collector.zero.sort_by_key(|item| item.tree_order);
         for item in collector.zero {
+            if let Some(pre) = item.prepainted {
+                list.commands.extend(pre.commands);
+                continue;
+            }
             for &clip in &item.clips {
                 push_clip_spec(list, clip);
             }
@@ -760,19 +784,76 @@ fn walk_in_stacking_context<'a>(
     collector: &mut StackingCollector<'a>,
     normal_list: &mut DisplayList,
 ) {
+    use nirvana_style::values::Position;
     let style = layout_box.node_id().and_then(|id| style_tree.get_style(id));
+    // Stacking contexts, and positioned boxes with `z-index: auto` too: CSS 2.1 Appendix E
+    // step 8 paints those after the in-flow content of the stacking context, in tree
+    // order, as if they were stacking contexts (so a dropdown sits above later content).
+    // Only the clips of boxes at or above an absolutely positioned box's containing block
+    // (its nearest positioned ancestor) clip and scroll it (CSS Overflow 3 §3).
+    let clips_for = |pos: Position, active: &[ClipSpec]| -> Vec<ClipSpec> {
+        match pos {
+            Position::Fixed => Vec::new(),
+            Position::Absolute => active[..ABS_CLIP_MARK.with(|m| m.get()).min(active.len())].to_vec(),
+            _ => active.to_vec(),
+        }
+    };
     if let Some(s) = style
         && s.creates_stacking_context()
     {
-        let clips = if s.position == nirvana_style::values::Position::Fixed {
-            Vec::new()
-        } else {
-            active_clips.clone()
-        };
+        let clips = clips_for(s.position, active_clips);
         collector.push(layout_box, parent_bottom, s.z_index.unwrap_or(0), clips);
         return;
     }
+    // A positioned box with `z-index: auto` paints after the in-flow content of its
+    // stacking context, in tree order with the z-index 0 layers, as if it were one (CSS 2.1
+    // Appendix E step 8), but stacking contexts inside it still belong to the parent's.
+    if let Some(s) = style
+        && matches!(s.position, Position::Relative | Position::Absolute)
+    {
+        let order = collector.reserve();
+        let clips = clips_for(s.position, active_clips);
+        let mut pre = DisplayList::new();
+        for &clip in &clips {
+            push_clip_spec(&mut pre, clip);
+        }
+        let mut my_clips = clips.clone();
+        walk_box_contents(
+            layout_box, style, true, style_tree, dom, images, form_state, &mut my_clips, collector, &mut pre,
+        );
+        for &clip in clips.iter().rev() {
+            pop_clip_spec(&mut pre, clip);
+        }
+        collector.zero.push(PendingContext {
+            layout_box,
+            parent_bottom,
+            z_index: 0,
+            tree_order: order,
+            clips: Vec::new(),
+            prepainted: Some(pre),
+        });
+        return;
+    }
+    walk_box_contents(
+        layout_box, style, false, style_tree, dom, images, form_state, active_clips, collector, normal_list,
+    );
+}
 
+/// Paints a box that is not a stacking context and walks its children. A positioned box
+/// moves the absolute-positioning clip mark to below its own clip.
+#[allow(clippy::too_many_arguments)]
+fn walk_box_contents<'a>(
+    layout_box: &'a LayoutBox,
+    style: Option<&nirvana_style::values::ComputedValues>,
+    positioned: bool,
+    style_tree: &StyleTree,
+    dom: &DomTree,
+    images: &ImageMap,
+    form_state: &FormState,
+    active_clips: &mut Vec<ClipSpec>,
+    collector: &mut StackingCollector<'a>,
+    normal_list: &mut DisplayList,
+) {
     if !paint_box_self(layout_box, style_tree, dom, images, form_state, normal_list) {
         return;
     }
@@ -784,6 +865,7 @@ fn walk_in_stacking_context<'a>(
         push_clip_spec(normal_list, clip);
         active_clips.push(clip);
     }
+    let saved_mark = positioned.then(|| ABS_CLIP_MARK.with(|m| m.replace(active_clips.len())));
 
     let my_bottom = layout_box.dimensions.border_box().bottom();
     let fully_clipped = clips_to_nothing(layout_box, style);
@@ -801,6 +883,9 @@ fn walk_in_stacking_context<'a>(
         );
     }
 
+    if let Some(mark) = saved_mark {
+        ABS_CLIP_MARK.with(|m| m.set(mark));
+    }
     if let Some(clip) = own_clip {
         active_clips.pop();
         pop_clip_spec(normal_list, clip);
@@ -937,6 +1022,34 @@ fn border_command(
     radius: f32,
     widths: EdgeSizes,
 ) -> Option<DisplayCommand> {
+    let colors: [Rgba; 4] = std::array::from_fn(|i| s.fade(s.border_side_color(i)));
+    styled_edges_command(rect, radius, widths, s.border_styles, colors)
+}
+
+/// `rect` grown to cover the border boxes of `layout_box`'s descendants, `depth` levels
+/// down (boxes with no area are skipped).
+fn descendant_bounds(layout_box: &LayoutBox, rect: Rect, depth: u32) -> Rect {
+    if depth == 0 {
+        return rect;
+    }
+    layout_box.children.iter().fold(rect, |acc, c| {
+        if c.is_out_of_flow() || c.text_content.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return acc;
+        }
+        let b = c.dimensions.border_box();
+        let acc = if b.width() > 0.0 && b.height() > 0.0 { acc.union(&b) } else { acc };
+        descendant_bounds(c, acc, depth - 1)
+    })
+}
+
+/// A border-like ring (a border or an outline) with a style and colour per side.
+fn styled_edges_command(
+    rect: Rect,
+    radius: f32,
+    widths: EdgeSizes,
+    styles: [nirvana_style::values::BorderStyle; 4],
+    colors: [Rgba; 4],
+) -> Option<DisplayCommand> {
     use crate::border::{inset_color, BorderLine, BorderSide};
     use nirvana_style::values::BorderStyle;
     let w = [widths.top, widths.right, widths.bottom, widths.left];
@@ -944,8 +1057,8 @@ fn border_command(
         return None;
     }
     let sides: [BorderSide; 4] = std::array::from_fn(|i| {
-        let c = s.fade(s.border_side_color(i));
-        let (color, line) = match s.border_styles[i] {
+        let c = colors[i];
+        let (color, line) = match styles[i] {
             BorderStyle::Dashed => (c, BorderLine::Dashed),
             BorderStyle::Dotted => (c, BorderLine::Dotted),
             BorderStyle::Double => (c, BorderLine::Double),
@@ -1168,30 +1281,39 @@ fn paint_box_self(
         }
 
         // CSS UI `outline` painted outside the border box without affecting layout geometry
-        if s.outline_width > 0.05 {
+        if s.outline_width > 0.05
+            && !matches!(
+                s.outline_style,
+                nirvana_style::values::BorderStyle::None | nirvana_style::values::BorderStyle::Hidden
+            )
+        {
             let ow = s.outline_width;
-            let expand = ow + s.outline_offset;
+            // `outline-offset: inset` draws the outline just inside the border box.
+            let expand = if s.outline_offset_inset { 0.0 } else { ow + s.outline_offset };
+            // An `auto` (focus-ring) outline goes round the content that overflows the
+            // box too, as browsers draw it.
+            let bbox = if s.outline_auto && !s.is_scroll_container() && !s.outline_offset_inset {
+                descendant_bounds(layout_box, bbox, 3)
+            } else {
+                bbox
+            };
             let orect = Rect::new(
                 bbox.x() - expand,
                 bbox.y() - expand,
                 (bbox.width() + expand * 2.0).max(0.0),
                 (bbox.height() + expand * 2.0).max(0.0),
             );
-            let o_color = s.fade(s.outline_color.unwrap_or(s.color));
+            let o_color = s.fade(match s.outline_color {
+                Some(c) => c,
+                None if s.outline_auto && s.outline_color_auto => s.accent_color.unwrap_or(s.color),
+                None => s.color,
+            });
             let ow_edges = EdgeSizes::new(ow, ow, ow, ow);
-            if eff_radius > 0.5 {
-                list.push(DisplayCommand::RoundedBorder {
-                    rect: orect,
-                    radius: eff_radius + expand.max(0.0),
-                    widths: ow_edges,
-                    color: o_color,
-                });
-            } else {
-                list.push(DisplayCommand::Border {
-                    rect: orect,
-                    widths: ow_edges,
-                    color: o_color,
-                });
+            let radius = if eff_radius > 0.5 { eff_radius + expand.max(0.0) } else { 0.0 };
+            if let Some(cmd) =
+                styled_edges_command(orect, radius, ow_edges, [s.outline_style; 4], [o_color; 4])
+            {
+                list.push(cmd);
             }
         }
     }
