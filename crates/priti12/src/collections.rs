@@ -87,6 +87,9 @@ fn install_symbol(vm: &mut Vm, realm: crate::vm::Realm) {
     vm.heap.insert_prop(c, Rc::from("replace"), frozen(Val::Symbol(realm.sym_replace)));
     vm.heap.insert_prop(c, Rc::from("search"), frozen(Val::Symbol(realm.sym_search)));
     vm.heap.insert_prop(c, Rc::from("split"), frozen(Val::Symbol(realm.sym_split)));
+    vm.heap.insert_prop(c, Rc::from("isConcatSpreadable"), frozen(Val::Symbol(realm.sym_is_concat_spreadable)));
+    vm.heap.insert_prop(c, Rc::from("dispose"), frozen(Val::Symbol(realm.sym_dispose)));
+    vm.heap.insert_prop(c, Rc::from("asyncDispose"), frozen(Val::Symbol(realm.sym_async_dispose)));
     method(vm, p, "toString", 0, symbol_to_string);
     method(vm, p, "valueOf", 0, symbol_value_of);
     getter(vm, p, "description", symbol_description);

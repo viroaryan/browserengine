@@ -996,6 +996,18 @@ impl Heap {
         false
     }
 
+    /// Whether `o` has an own string-keyed property that is an array index. Arrays keep
+    /// accessor and non-default elements in their property map, so a dense-element fast
+    /// path is only safe when this is false.
+    pub fn has_index_props(&self, o: ObjRef) -> bool {
+        let is_idx = |k: &str| k.as_bytes().first().is_some_and(|b| b.is_ascii_digit());
+        let obj = &self.objects[o.0 as usize];
+        if obj.shape == DICT_SHAPE {
+            return obj.dict.as_ref().is_some_and(|d| d.iter().any(|(k, _)| is_idx(k)));
+        }
+        self.shapes[obj.shape.0 as usize].entries.iter().any(|(k, _)| is_idx(k))
+    }
+
     pub fn own_prop_keys(&self, o: ObjRef, enum_only: bool) -> Vec<Rc<str>> {
         let obj = &self.objects[o.0 as usize];
         if obj.shape == DICT_SHAPE {

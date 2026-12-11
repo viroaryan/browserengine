@@ -224,6 +224,9 @@ pub struct Realm {
     pub sym_replace: SymId,
     pub sym_search: SymId,
     pub sym_split: SymId,
+    pub sym_is_concat_spreadable: SymId,
+    pub sym_dispose: SymId,
+    pub sym_async_dispose: SymId,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -404,6 +407,9 @@ impl Vm {
         let sym_replace = wk("Symbol.replace");
         let sym_search = wk("Symbol.search");
         let sym_split = wk("Symbol.split");
+        let sym_is_concat_spreadable = wk("Symbol.isConcatSpreadable");
+        let sym_dispose = wk("Symbol.dispose");
+        let sym_async_dispose = wk("Symbol.asyncDispose");
         let iter_val_shape = heap.transition_shape(ROOT_SHAPE, Rc::from("value"), PropAttrs::data());
         let iter_result_shape = heap.transition_shape(iter_val_shape, Rc::from("done"), PropAttrs::data());
         let m_idx_shape = heap.transition_shape(ROOT_SHAPE, Rc::from("index"), PropAttrs::data());
@@ -484,6 +490,9 @@ impl Vm {
             sym_replace,
             sym_search,
             sym_split,
+            sym_is_concat_spreadable,
+            sym_dispose,
+            sym_async_dispose,
         };
         let mut vm = Vm {
             heap,
@@ -833,6 +842,15 @@ impl Vm {
     }
 
     fn check_budget_v(&mut self) -> Result<(), Val> {
+        self.check_budget_at(false)
+    }
+
+    /// Budget/deadline/memory check. Only an interpreter safe point (`gc_safe`, a loop
+    /// backedge with the frame's ip saved) may run the emergency collection: elsewhere —
+    /// a native loop, or `push_frame` before the new frame exists — live values sit in
+    /// Rust locals the collector cannot see, so the check only fails once the heap is far
+    /// past the limit and leaves the collection to the next safe point.
+    fn check_budget_at(&mut self, gc_safe: bool) -> Result<(), Val> {
         self.budget = self.budget.saturating_sub(256);
         let out_of_time = self.deadline.is_some_and(|d| Instant::now() >= d);
         if self.budget == 0 || out_of_time {
@@ -844,10 +862,11 @@ impl Vm {
             return Err(self.range_error_v("script terminated: it ran too long"));
         }
         if self.heap.live_objects > self.max_live_objects {
-            if self.native_depth == 0 {
+            if gc_safe && self.native_depth == 0 {
                 self.collect_garbage();
             }
-            if self.heap.live_objects > self.max_live_objects {
+            let hard_cap = if gc_safe && self.native_depth == 0 { self.max_live_objects } else { self.max_live_objects.saturating_mul(2) };
+            if self.heap.live_objects > hard_cap {
                 self.terminating = true;
                 return Err(self.range_error_v("Memory limit exceeded"));
             }
@@ -2983,9 +3002,9 @@ impl Vm {
                 if ($t as usize) < ip {
                     self.ticks += 1;
                     if self.ticks & 255 == 0 {
-                        tri!(self.check_budget_v());
+                        self.frames[fi].ip = ip;
+                        tri!(self.check_budget_at(true));
                         if self.native_depth == 0 && self.heap.should_gc() {
-                            self.frames[fi].ip = ip;
                             self.collect_garbage();
                         }
                     }
@@ -5022,9 +5041,11 @@ impl Vm {
                     self.stack.push(Val::Object(cached));
                 } else {
                     if let (Val::Object(o), Val::Object(r)) = (&cooked, &raw) {
+                        self.freeze_array_elements(*r);
                         self.heap.freeze_props(*r);
                         // `raw` is non-enumerable, non-writable, non-configurable.
                         self.define_hidden_v(*o, "raw", raw.clone());
+                        self.freeze_array_elements(*o);
                         self.heap.freeze_props(*o);
                         if self.template_cache.len() < 1 << 16 {
                             self.template_cache.insert(site, *o);
@@ -6647,6 +6668,24 @@ impl Vm {
         }
     }
 
+    /// Object.freeze on an Array: present elements live in `el` as plain writable data, so
+    /// move each one into the property map as a frozen data property (leaving a hole), and
+    /// make `length` non-writable. Reads of a hole already fall back to the property map.
+    pub(crate) fn freeze_array_elements(&mut self, o: ObjRef) {
+        let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind else { return };
+        let len = el.len();
+        let moved: Vec<(usize, Val)> =
+            el.iter_mut().enumerate().filter(|(_, v)| !matches!(v, Val::Empty)).map(|(i, v)| (i, std::mem::replace(v, Val::Empty))).collect();
+        for (i, v) in moved {
+            self.heap.insert_prop(o, Rc::from(i.to_string()), Property { slot: Slot::Data(v), enumerable: true, writable: false, configurable: false });
+        }
+        self.heap.insert_prop(
+            o,
+            Rc::from("length"),
+            Property { slot: Slot::Data(Val::Number(len as f64)), enumerable: false, writable: false, configurable: false },
+        );
+    }
+
     pub fn delete_property(&mut self, o: ObjRef, key: &str) -> bool {
         match &self.heap.get(o).kind {
             // String exotic objects: `length` and the index properties are non-configurable.
@@ -6663,10 +6702,13 @@ impl Vm {
         if let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind
             && let Some(i) = array_index(key)
         {
-            if i < el.len() {
+            // A present element is always a plain writable/enumerable/configurable data
+            // property. Accessor or non-default elements live in the property map with a
+            // hole in `el`, so those go through the ordinary path below.
+            if i < el.len() && !matches!(el[i], Val::Empty) {
                 el[i] = Val::Empty;
+                return true;
             }
-            return true;
         }
         match self.heap.get_prop_slot(o, key) {
             Some((_, attrs, _)) if !attrs.configurable => false,

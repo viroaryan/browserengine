@@ -207,6 +207,34 @@ fn object_assign(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
 fn object_freeze(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let v = arg(args, 0);
     if let Val::Object(o) = v {
+        if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) {
+            // SetIntegrityLevel(O, frozen) through the proxy's traps (§7.3.15).
+            if !vm.prevent_extensions_obj_v(o)? {
+                return Err(vm.type_error_v("Cannot freeze object"));
+            }
+            let keys = vm.own_all_keys_v(o)?;
+            for k in keys {
+                let cur = vm.get_own_property_descriptor_v(o, &k)?;
+                let Val::Object(cd) = cur else { continue };
+                let is_accessor = vm.get_own_property(cd, "get").is_some() || vm.get_own_property(cd, "set").is_some();
+                let d = vm.new_object_v();
+                let Val::Object(dobj) = d else { unreachable!() };
+                vm.define_v(dobj, Rc::from("configurable"), Val::Bool(false));
+                if !is_accessor {
+                    vm.define_v(dobj, Rc::from("writable"), Val::Bool(false));
+                }
+                if !vm.define_own_property_v(o, &k, &d)? {
+                    return Err(vm.type_error_v("Cannot freeze object"));
+                }
+            }
+            return Ok(v);
+        }
+        if let ObjectKind::TypedArray { .. } = vm.heap.get(o).kind
+            && vm.get_own_property(o, "0").is_some()
+        {
+            return Err(vm.type_error_v("Cannot freeze array buffer views with elements"));
+        }
+        vm.freeze_array_elements(o);
         vm.heap.freeze_props(o);
     }
     Ok(v)
@@ -214,6 +242,14 @@ fn object_freeze(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
 
 fn object_is_frozen(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Val::Object(o) = arg(args, 0) else { return Ok(Val::Bool(true)) };
+    if let ObjectKind::Array(el) = &vm.heap.get(o).kind
+        && el.iter().any(|x| !matches!(x, Val::Empty))
+    {
+        return Ok(Val::Bool(false));
+    }
+    if matches!(vm.heap.get(o).kind, ObjectKind::Array(_)) && vm.heap.get_prop(o, "length").is_none_or(|p| p.writable) {
+        return Ok(Val::Bool(false));
+    }
     Ok(Val::Bool(vm.heap.all_props_frozen(o)))
 }
 
@@ -635,6 +671,8 @@ fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, c, "isArray", 1, array_is_array);
     method(vm, c, "of", 0, array_of);
     method(vm, c, "from", 1, array_from);
+    let sp = make_native(vm, "get [Symbol.species]", 0, species_identity, false);
+    vm.define_sym_accessor(c, realm.sym_species, Some(sp), None, false);
     let methods: &[(&str, u32, NativeFn)] = &[
         ("push", 1, array_push),
         ("pop", 0, array_pop),
@@ -692,11 +730,33 @@ fn length_of(vm: &mut Vm, o: ObjRef) -> Result<usize, Val> {
 #[inline]
 fn elem(vm: &mut Vm, o: ObjRef, i: usize) -> Result<Option<Val>, Val> {
     if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
-        return Ok(el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned());
+        // Present data element: the fast path. A hole (or an index past the current end,
+        // after a callback shrank the array) falls through to [[HasProperty]]/[[Get]], which
+        // sees accessor elements and indexed properties inherited from the prototype chain.
+        if let Some(v) = el.get(i).filter(|v| !matches!(v, Val::Empty)) {
+            return Ok(Some(v.clone()));
+        }
     }
     vm.native_tick()?;
     let k = i.to_string();
     if vm.has_property_v(o, &k)? { Ok(Some(vm.get_v(&Val::Object(o), &k)?)) } else { Ok(None) }
+}
+
+/// A plain array the in-place fast paths may mutate directly: `length` writable, and
+/// (when `grows`) extensible, and (when `no_holes`) no holes, since a hole may stand for
+/// an accessor, a non-writable element or an inherited index that the spec's
+/// Get/Set/DeletePropertyOrThrow steps must see.
+fn simple_array(vm: &Vm, this: &Val, grows: bool, no_holes: bool) -> bool {
+    let Val::Object(o) = this else { return false };
+    let obj = vm.heap.get(*o);
+    let ObjectKind::Array(el) = &obj.kind else { return false };
+    if grows && !obj.extensible {
+        return false;
+    }
+    if vm.heap.get_prop(*o, "length").is_some_and(|p| !p.writable) {
+        return false;
+    }
+    !no_holes || !el.iter().any(|v| matches!(v, Val::Empty))
 }
 
 fn is_real_array(vm: &Vm, this: &Val) -> bool {
@@ -812,6 +872,62 @@ fn callback(vm: &mut Vm, args: &[Val]) -> Result<Val, Val> {
     Ok(f)
 }
 
+/// The `get [Symbol.species]` accessor shared by the built-in constructors: returns `this`.
+pub(crate) fn species_identity(_vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(this)
+}
+
+fn is_species_identity(vm: &Vm, f: ObjRef) -> bool {
+    matches!(vm.heap.get(f).kind, ObjectKind::Native { f, .. } if f as usize == species_identity as NativeFn as usize)
+}
+
+/// ArraySpeciesCreate(o, len) (§10.4.2.3). `None` means the result is a plain %Array%,
+/// which the caller builds directly (the common case, and what the spec does too when
+/// `o` is not an array or its constructor is the intrinsic %Array%).
+fn array_species_create(vm: &mut Vm, o: ObjRef, len: f64) -> Result<Option<ObjRef>, Val> {
+    if !vm.is_array_v(&Val::Object(o))? {
+        return Ok(None);
+    }
+    let mut c = vm.get_v(&Val::Object(o), "constructor")?;
+    if let Val::Object(co) = c {
+        let sym = vm.realm.sym_species;
+        // The intrinsic %Array% whose @@species is still the original native getter: the
+        // getter would return %Array% itself, so this is exactly ArrayCreate(len).
+        if co == vm.realm.array_ctor
+            && let Some(Property { slot: Slot::Accessor { get: Some(g), .. }, .. }) = vm.heap.get(co).get_sym(sym)
+            && is_species_identity(vm, *g)
+        {
+            return Ok(None);
+        }
+        c = vm.get_sym_v(&c, sym)?;
+        if matches!(c, Val::Null) {
+            c = Val::Undefined;
+        }
+    }
+    match c {
+        Val::Undefined => Ok(None),
+        Val::Object(co) if co == vm.realm.array_ctor => Ok(None),
+        _ if vm.is_constructor_v(&c) => match vm.construct_v(&c, &[Val::Number(len)])? {
+            Val::Object(a) => Ok(Some(a)),
+            _ => Err(vm.type_error_v("Array species constructor did not return an object")),
+        },
+        _ => Err(vm.type_error_v("object.constructor[Symbol.species] is not a constructor")),
+    }
+}
+
+/// ArrayCreate(len) for the plain case, with the spec's RangeError above 2^32 - 1.
+fn array_create_len(vm: &mut Vm, len: f64) -> Result<(), Val> {
+    if len > 4294967295.0 {
+        return Err(vm.range_error_v("Invalid array length"));
+    }
+    Ok(())
+}
+
+/// Set(o, "length", n, true).
+fn set_length(vm: &mut Vm, o: ObjRef, n: f64) -> Result<(), Val> {
+    vm.set_v(&Val::Object(o), Rc::from("length"), Val::Number(n), true)
+}
+
 fn array_ctor(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if let [Val::Number(n)] = args {
         if *n < 0.0 || n.fract() != 0.0 || *n > 4294967295.0 {
@@ -829,11 +945,17 @@ fn array_is_array(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) ->
 
 /// CreateDataPropertyOrThrow(o, key, v) (§7.3.7).
 fn create_data_property_or_throw(vm: &mut Vm, o: ObjRef, key: &str, v: Val) -> Result<(), Val> {
-    if let ObjectKind::Array(el) = &mut vm.heap.get_mut(o).kind
-        && let Some(i) = crate::numconv::array_index(key)
-        && i <= el.len()
-        && vm.heap.get(o).extensible
-    {
+    // Fast path: overwrite a present plain element, or append at the end of an extensible
+    // array whose length is writable. Holes may hide an accessor or a non-writable element
+    // in the property map, so they take [[DefineOwnProperty]].
+    let fast = match (&vm.heap.get(o).kind, crate::numconv::array_index(key)) {
+        (ObjectKind::Array(el), Some(i)) => {
+            (i < el.len() && !matches!(el[i], Val::Empty))
+                || (i == el.len() && vm.heap.get(o).extensible && vm.heap.get_prop(o, "length").is_none_or(|p| p.writable))
+        }
+        _ => false,
+    };
+    if fast && let Some(i) = crate::numconv::array_index(key) {
         if let ObjectKind::Array(el) = &mut vm.heap.get_mut(o).kind {
             if i == el.len() {
                 el.push(v);
@@ -974,7 +1096,7 @@ fn array_from(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_push(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
+    if !simple_array(vm, &this, true, false) {
         return generic_push(vm, &this, args);
     }
     let o = array_mut(vm, &this)?;
@@ -984,7 +1106,8 @@ fn array_push(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_pop(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
+    let last_is_hole = matches!(&this, Val::Object(o) if matches!(&vm.heap.get(*o).kind, ObjectKind::Array(el) if matches!(el.last(), Some(Val::Empty))));
+    if last_is_hole || !simple_array(vm, &this, false, false) {
         return generic_pop(vm, &this);
     }
     let o = array_mut(vm, &this)?;
@@ -993,9 +1116,14 @@ fn array_pop(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_shift(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, _args, array_shift);
+    if !simple_array(vm, &this, false, true) {
+        return generic_mutator(vm, &this, _args, array_shift_fast);
     }
+    array_shift_fast(vm, this, _args, None)
+}
+
+/// The in-place body, for a plain array (or `generic_mutator`'s private copy).
+fn array_shift_fast(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
     if el.is_empty() {
@@ -1006,9 +1134,14 @@ fn array_shift(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R 
 }
 
 fn array_unshift(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, args, array_unshift);
+    if !simple_array(vm, &this, true, true) {
+        return generic_mutator(vm, &this, args, array_unshift_fast);
     }
+    array_unshift_fast(vm, this, args, None)
+}
+
+/// The in-place body, for a plain array (or `generic_mutator`'s private copy).
+fn array_unshift_fast(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
     el.splice(0..0, args.iter().cloned());
@@ -1028,7 +1161,10 @@ fn join(vm: &mut Vm, this: &Val, sep: &str) -> Result<String, Val> {
                 return Err(vm.range_error_v("Invalid string length"));
             }
         }
-        if is_arr && let ObjectKind::Array(el) = &vm.heap.get(o).kind {
+        if is_arr
+            && let ObjectKind::Array(el) = &vm.heap.get(o).kind
+            && el.get(i).is_some_and(|v| !matches!(v, Val::Empty))
+        {
             if let Some(v) = el.get(i) {
                 match v {
                     Val::Empty | Val::Undefined | Val::Null => {}
@@ -1204,8 +1340,10 @@ fn each_pure_dense(
                         chunk_len = avail_end - i;
                         for (off, item) in el[i..avail_end].iter().enumerate() {
                             if matches!(item, Val::Empty) {
-                                local_out[off] = None;
-                                continue;
+                                // A hole may be filled by an accessor or the prototype
+                                // chain: the per-element loop below does the full lookup.
+                                stateless_ok = false;
+                                break;
                             }
                             if let Some(res) = eval_stateless_elem(code, item) {
                                 local_out[off] = Some(res);
@@ -1229,11 +1367,7 @@ fn each_pure_dense(
                 i = chunk_end;
             }
             while i < end {
-                let opt_v = match &vm.heap.get(o).kind {
-                    ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
-                    _ => None,
-                };
-                if let Some(v) = opt_v {
+                if let Some(v) = elem(vm, o, i)? {
                     let r = call_pure_leaf_elem(vm, code, v, i, o)?;
                     if !visit(vm, i, Val::Undefined, r)? {
                         return Ok(());
@@ -1245,11 +1379,7 @@ fn each_pure_dense(
         return Ok(());
     }
     for i in 0..n {
-        let opt_v = match &vm.heap.get(o).kind {
-            ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
-            _ => None,
-        };
-        if let Some(v) = opt_v {
+        if let Some(v) = elem(vm, o, i)? {
             let kept = if need_elem { v.clone() } else { Val::Undefined };
             let r = call_pure_leaf_elem(vm, code, v, i, o)?;
             if !visit(vm, i, kept, r)? {
@@ -1263,15 +1393,13 @@ fn each_pure_dense(
 /// Runs `f(element, index, array)` over the present elements in order.
 fn each(
     vm: &mut Vm,
-    this: &Val,
-    args: &[Val],
+    o: ObjRef,
+    n: usize,
+    f: Val,
+    this_arg: Val,
     need_elem: bool,
     mut visit: impl FnMut(&mut Vm, usize, Val, Val) -> Result<bool, Val>,
 ) -> Result<(), Val> {
-    let o = vm.to_object_v(this)?;
-    let f = callback(vm, args)?;
-    let this_arg = arg(args, 1);
-    let n = length_of(vm, o)?;
     let closure = vm.closure_parts(&f, &this_arg);
     if let Some((_, ref code, _, _)) = closure
         && code.pure_leaf
@@ -1291,12 +1419,28 @@ fn each(
     Ok(())
 }
 
-fn array_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object_v(&this)?;
+/// ToObject(this), LengthOfArrayLike, then the IsCallable check: the order every
+/// callback-taking Array method observes (§23.1.3).
+fn obj_len_cb(vm: &mut Vm, this: &Val, args: &[Val]) -> Result<(ObjRef, usize, Val), Val> {
+    let o = vm.to_object_v(this)?;
     let n = length_of(vm, o)?;
+    let f = callback(vm, args)?;
+    Ok((o, n, f))
+}
+
+fn array_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
+    if let Some(a) = array_species_create(vm, o, n as f64)? {
+        each(vm, o, n, f, arg(args, 1), false, |vm, i, _, r| {
+            create_data_property_or_throw(vm, a, &i.to_string(), r)?;
+            Ok(true)
+        })?;
+        return Ok(Val::Object(a));
+    }
+    array_create_len(vm, n as f64)?;
     vm.check_dense_len(n)?;
     let mut out = vec![Val::Empty; n];
-    each(vm, &this, args, false, |_, i, _, r| {
+    each(vm, o, n, f, arg(args, 1), false, |_, i, _, r| {
         out[i] = r;
         Ok(true)
     })?;
@@ -1304,15 +1448,25 @@ fn array_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_for_each(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    each(vm, &this, args, false, |_, _, _, _| Ok(true))?;
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
+    each(vm, o, n, f, arg(args, 1), false, |_, _, _, _| Ok(true))?;
     Ok(Val::Undefined)
 }
 
 fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object_v(&this)?;
-    let f = callback(vm, args)?;
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
     let this_arg = arg(args, 1);
-    let n = length_of(vm, o)?;
+    if let Some(a) = array_species_create(vm, o, 0.0)? {
+        let mut to = 0usize;
+        each(vm, o, n, f, this_arg, true, |vm, _, v, r| {
+            if r.truthy() {
+                create_data_property_or_throw(vm, a, &to.to_string(), v)?;
+                to += 1;
+            }
+            Ok(true)
+        })?;
+        return Ok(Val::Object(a));
+    }
     let closure = vm.closure_parts(&f, &this_arg);
     if let Some((_, ref code, _, _)) = closure
         && code.pure_leaf
@@ -1327,7 +1481,11 @@ fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
                 let limit = n.min(el.len());
                 while i < limit {
                     let item = &el[i];
-                    if !matches!(item, Val::Empty) {
+                    // Holes go to the full lookup below (accessors, inherited indices).
+                    if matches!(item, Val::Empty) {
+                        break;
+                    }
+                    {
                         if let Some(res) = eval_stateless_elem(code, item) {
                             if res.truthy() {
                                 out.push(item.clone());
@@ -1342,10 +1500,7 @@ fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
                     break;
                 }
             }
-            let opt_v = match &vm.heap.get(o).kind {
-                ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
-                _ => None,
-            };
+            let opt_v = elem(vm, o, i)?;
             if let Some(v) = opt_v
                 && vm.eval_pure_leaf(code, std::slice::from_ref(&v))?.truthy()
             {
@@ -1356,7 +1511,7 @@ fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
         return Ok(vm.new_array_v(out));
     }
     let mut out = Vec::new();
-    each(vm, &this, args, true, |_, _, v, r| {
+    each(vm, o, n, f, this_arg, true, |_, _, v, r| {
         if r.truthy() {
             out.push(v);
         }
@@ -1367,7 +1522,8 @@ fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
 
 fn array_some(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut found = false;
-    each(vm, &this, args, false, |_, _, _, r| {
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
+    each(vm, o, n, f, arg(args, 1), false, |_, _, _, r| {
         found = r.truthy();
         Ok(!found)
     })?;
@@ -1376,7 +1532,8 @@ fn array_some(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 
 fn array_every(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut all = true;
-    each(vm, &this, args, false, |_, _, _, r| {
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
+    each(vm, o, n, f, arg(args, 1), false, |_, _, _, r| {
         all = r.truthy();
         Ok(all)
     })?;
@@ -1385,10 +1542,8 @@ fn array_every(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 
 /// `find` family: visits holes too, front to back or back to front.
 fn find(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> Result<Option<(usize, Val)>, Val> {
-    let o = vm.to_object_v(this)?;
-    let f = callback(vm, args)?;
+    let (o, n, f) = obj_len_cb(vm, this, args)?;
     let this_arg = arg(args, 1);
-    let n = length_of(vm, o)?;
     let closure = vm.closure_parts(&f, &this_arg);
     for k in 0..n {
         let i = if reverse { n - 1 - k } else { k };
@@ -1418,9 +1573,7 @@ fn array_find_last_index(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRe
 }
 
 fn reduce(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> R {
-    let o = vm.to_object_v(this)?;
-    let f = callback(vm, args)?;
-    let n = length_of(vm, o)?;
+    let (o, n, f) = obj_len_cb(vm, this, args)?;
     let mut k = 0usize;
     let mut acc = if args.len() >= 2 {
         args[1].clone()
@@ -1448,7 +1601,10 @@ fn reduce(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> R {
                 let limit = n.min(el.len());
                 while r < limit {
                     let item = &el[r];
-                    if !matches!(item, Val::Empty) {
+                    if matches!(item, Val::Empty) {
+                        break;
+                    }
+                    {
                         let fast = match (&acc, item) {
                             (Val::Number(a), Val::Number(b)) => Vm::eval_pure_leaf_num(code, *a, *b),
                             _ => None,
@@ -1472,10 +1628,7 @@ fn reduce(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> R {
         while r < n {
             let i = if reverse { n - 1 - r } else { r };
             r += 1;
-            let opt_v = match &vm.heap.get(o).kind {
-                ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
-                _ => None,
-            };
+            let opt_v = elem(vm, o, i)?;
             if let Some(v) = opt_v {
                 acc = match code.leaf_max_arg {
                     0 => vm.eval_pure_leaf(code, &[])?,
@@ -1512,21 +1665,34 @@ fn array_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
     let end = rel_index(vm, &arg(args, 1), n, n)?;
     let count = end.saturating_sub(start);
-    if count > 4294967295 {
-        return Err(vm.range_error_v("Invalid array length"));
+    if let Some(a) = array_species_create(vm, o, count as f64)? {
+        let mut sink = Sink::Obj(a);
+        let mut k = 0usize;
+        for i in start..end.max(start) {
+            if let Some(v) = elem(vm, o, i)? {
+                sink.put(vm, k, v)?;
+            }
+            k += 1;
+        }
+        return sink.finish(vm, k);
     }
+    array_create_len(vm, count as f64)?;
     vm.check_dense_len(count)?;
     if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
         let end_clamped = end.max(start);
         let avail_end = end_clamped.min(el.len());
-        let mut out = Vec::with_capacity(count.min(crate::vm::CAPACITY_HINT_MAX));
-        if start < avail_end {
-            out.extend_from_slice(&el[start..avail_end]);
+        if start >= avail_end || !el[start..avail_end].iter().any(|x| matches!(x, Val::Empty)) {
+            let mut out = Vec::with_capacity(count.min(crate::vm::CAPACITY_HINT_MAX));
+            if start < avail_end {
+                out.extend_from_slice(&el[start..avail_end]);
+            }
+            if out.len() < count {
+                out.resize(count, Val::Empty);
+            }
+            if avail_end == end_clamped {
+                return Ok(vm.new_array_v(out));
+            }
         }
-        if out.len() < count {
-            out.resize(count, Val::Empty);
-        }
-        return Ok(vm.new_array_v(out));
     }
     let mut out = Vec::with_capacity(count.min(crate::vm::CAPACITY_HINT_MAX));
     for i in start..end.max(start) {
@@ -1536,9 +1702,14 @@ fn array_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_splice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, args, array_splice);
+    if !simple_array(vm, &this, true, true) {
+        return generic_mutator(vm, &this, args, array_splice_fast);
     }
+    array_splice_fast(vm, this, args, None)
+}
+
+/// The in-place body, for a plain array (or `generic_mutator`'s private copy).
+fn array_splice_fast(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = array_mut(vm, &this)?;
     let n = elements(vm, o).len();
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
@@ -1551,30 +1722,182 @@ fn array_splice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
         }
     };
     let items: Vec<Val> = args.iter().skip(2).cloned().collect();
+    let species = array_species_create(vm, o, count as f64)?;
+    // The species constructor ran user code: re-clamp against the current elements.
+    let cur = elements(vm, o).len();
+    let (start, count) = (start.min(cur), count.min(cur.saturating_sub(start.min(cur))));
     let removed: Vec<Val> = elements(vm, o).splice(start..start + count, items).collect();
+    if let Some(a) = species {
+        let mut sink = Sink::Obj(a);
+        for (k, v) in removed.into_iter().enumerate() {
+            if !matches!(v, Val::Empty) {
+                sink.put(vm, k, v)?;
+            }
+        }
+        return sink.finish(vm, count);
+    }
     Ok(vm.new_array_v(removed))
 }
 
-fn array_concat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let mut out = Vec::new();
-    let first = Val::Object(vm.to_object_v(&this)?);
-    for v in std::iter::once(&first).chain(args.iter()) {
-        match v {
-            Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)) => {
-                if let ObjectKind::Array(el) = &vm.heap.get(*o).kind {
-                    out.extend(el.iter().cloned());
-                }
+/// Where an Array method writes its result: a fresh plain array (built as a vector), or
+/// the object a species constructor returned (written with CreateDataPropertyOrThrow).
+enum Sink {
+    Vec(Vec<Val>),
+    Obj(ObjRef),
+}
+
+impl Sink {
+    fn new(vm: &mut Vm, o: ObjRef, len: f64) -> Result<Sink, Val> {
+        Ok(match array_species_create(vm, o, len)? {
+            Some(a) => Sink::Obj(a),
+            None => {
+                array_create_len(vm, len)?;
+                Sink::Vec(Vec::new())
             }
-            other => out.push(other.clone()),
+        })
+    }
+
+    /// Writes `v` at index `i` (always `>=` every index written before).
+    fn put(&mut self, vm: &mut Vm, i: usize, v: Val) -> Result<(), Val> {
+        match self {
+            Sink::Vec(out) => {
+                if i >= MAX_DENSE {
+                    return Err(vm.range_error_v("Invalid array length: too large for this engine"));
+                }
+                if out.len() < i {
+                    out.resize(i, Val::Empty);
+                }
+                out.push(v);
+                Ok(())
+            }
+            Sink::Obj(a) => create_data_property_or_throw(vm, *a, &i.to_string(), v),
         }
     }
-    Ok(vm.new_array_v(out))
+
+    /// Finishes with Set(A, "length", n, true).
+    fn finish(self, vm: &mut Vm, n: usize) -> R {
+        match self {
+            Sink::Vec(mut out) => {
+                vm.check_dense_len(n)?;
+                out.resize(n, Val::Empty);
+                Ok(vm.new_array_v(out))
+            }
+            Sink::Obj(a) => {
+                set_length(vm, a, n as f64)?;
+                Ok(Val::Object(a))
+            }
+        }
+    }
+}
+
+const MAX_DENSE: usize = crate::vm::MAX_DENSE_ELEMENTS;
+const MAX_SAFE_LEN: usize = 9007199254740991;
+
+/// IsConcatSpreadable(o) (§23.1.3.2.1).
+fn is_concat_spreadable(vm: &mut Vm, v: &Val) -> Result<bool, Val> {
+    if !matches!(v, Val::Object(_)) {
+        return Ok(false);
+    }
+    let sym = vm.realm.sym_is_concat_spreadable;
+    let s = vm.get_sym_v(v, sym)?;
+    if !s.is_undefined() {
+        return Ok(s.truthy());
+    }
+    vm.is_array_v(v)
+}
+
+/// `Array.prototype.concat` (§23.1.3.2).
+fn array_concat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let mut sink = Sink::new(vm, o, 0.0)?;
+    let mut n = 0usize;
+    let first = Val::Object(o);
+    for e in std::iter::once(&first).chain(args.iter()) {
+        if is_concat_spreadable(vm, e)? {
+            let Val::Object(eo) = *e else { unreachable!() };
+            let len = length_of(vm, eo)?;
+            if n + len > MAX_SAFE_LEN {
+                return Err(vm.type_error_v("Array.prototype.concat: result length exceeds 2^53 - 1"));
+            }
+            // Dense fast path: a plain array copied straight into a plain result.
+            if let (Sink::Vec(out), ObjectKind::Array(el)) = (&mut sink, &vm.heap.get(eo).kind)
+                && el.len() == len
+                && !el.iter().any(|x| matches!(x, Val::Empty))
+            {
+                if out.len() < n {
+                    out.resize(n, Val::Empty);
+                }
+                out.extend(el.iter().cloned());
+                n += len;
+                continue;
+            }
+            for k in 0..len {
+                if let Some(v) = elem(vm, eo, k)? {
+                    sink.put(vm, n, v)?;
+                }
+                n += 1;
+            }
+        } else {
+            if n >= MAX_SAFE_LEN {
+                return Err(vm.type_error_v("Array.prototype.concat: result length exceeds 2^53 - 1"));
+            }
+            sink.put(vm, n, e.clone())?;
+            n += 1;
+        }
+    }
+    sink.finish(vm, n)
+}
+
+/// DeletePropertyOrThrow(o, k) (§7.3.10).
+fn delete_or_throw(vm: &mut Vm, o: ObjRef, k: usize) -> Result<(), Val> {
+    if !vm.delete_key_v(o, &Val::String(Rc::from(k.to_string())))? {
+        return Err(vm.type_error_v(&format!("Cannot delete property '{k}'")));
+    }
+    Ok(())
+}
+
+/// `Array.prototype.reverse` on anything but a plain array (§23.1.3.26).
+fn generic_reverse(vm: &mut Vm, this: &Val) -> R {
+    let o = vm.to_object_v(this)?;
+    let len = length_of(vm, o)?;
+    let middle = len / 2;
+    let target = Val::Object(o);
+    for lower in 0..middle {
+        vm.native_tick()?;
+        let upper = len - lower - 1;
+        let (lk, uk) = (lower.to_string(), upper.to_string());
+        let lower_exists = vm.has_property_v(o, &lk)?;
+        let lower_val = if lower_exists { Some(vm.get_v(&target, &lk)?) } else { None };
+        let upper_exists = vm.has_property_v(o, &uk)?;
+        let upper_val = if upper_exists { Some(vm.get_v(&target, &uk)?) } else { None };
+        match (lower_val, upper_val) {
+            (Some(lv), Some(uv)) => {
+                vm.set_v(&target, Rc::from(lk), uv, true)?;
+                vm.set_v(&target, Rc::from(uk), lv, true)?;
+            }
+            (None, Some(uv)) => {
+                vm.set_v(&target, Rc::from(lk), uv, true)?;
+                delete_or_throw(vm, o, upper)?;
+            }
+            (Some(lv), None) => {
+                delete_or_throw(vm, o, lower)?;
+                vm.set_v(&target, Rc::from(uk), lv, true)?;
+            }
+            (None, None) => {}
+        }
+    }
+    Ok(target)
 }
 
 fn array_reverse(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, _args, array_reverse);
+    if !simple_array(vm, &this, false, true) {
+        return generic_reverse(vm, &this);
     }
+    array_reverse_fast(vm, this, _args, None)
+}
+
+/// The in-place body, for a plain array (or `generic_mutator`'s private copy).
+fn array_reverse_fast(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = array_mut(vm, &this)?;
     elements(vm, o).reverse();
     Ok(this)
@@ -1582,12 +1905,11 @@ fn array_reverse(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> 
 
 fn read_dense_elements(vm: &mut Vm, o: ObjRef, n: usize) -> Result<Vec<Val>, Val> {
     vm.check_dense_len(n)?;
-    if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
-        let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
-        for i in 0..n {
-            out.push(el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned().unwrap_or(Val::Undefined));
-        }
-        return Ok(out);
+    if let ObjectKind::Array(el) = &vm.heap.get(o).kind
+        && el.len() >= n
+        && !el[..n].iter().any(|v| matches!(v, Val::Empty))
+    {
+        return Ok(el[..n].to_vec());
     }
     let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
     for i in 0..n {
@@ -1670,8 +1992,12 @@ fn array_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     }
     let idx = actual as usize;
     let val = arg(args, 1);
-    let mut out = read_dense_elements(vm, o, n)?;
-    out[idx] = val;
+    vm.check_dense_len(n)?;
+    // Every index but the replaced one is read with [[Get]] (§23.1.3.39).
+    let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
+    for i in 0..n {
+        out.push(if i == idx { val.clone() } else { elem(vm, o, i)?.unwrap_or(Val::Undefined) });
+    }
     Ok(vm.new_array_v(out))
 }
 
@@ -1791,7 +2117,7 @@ fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<
 }
 
 fn array_sort(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
+    if !is_real_array(vm, &this) || matches!(&this, Val::Object(o) if vm.heap.has_index_props(*o)) {
         return generic_mutator_ex(vm, &this, args, array_sort, false);
     }
     let cmp = arg(args, 0);
@@ -1828,7 +2154,7 @@ fn array_sort(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
+    if !is_real_array(vm, &this) || matches!(&this, Val::Object(o) if vm.heap.has_index_props(*o)) {
         return generic_mutator_ex(vm, &this, args, array_fill, false);
     }
     let o = array_mut(vm, &this)?;
@@ -1844,55 +2170,78 @@ fn array_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 
 /// FlattenIntoArray without native recursion: `flat(Infinity)` on a 10^5-deep (or
 /// self-referential) array must throw a RangeError, never overflow the stack.
-fn flatten_into(vm: &mut Vm, out: &mut Vec<Val>, items: Vec<Val>, depth: f64) -> Result<(), Val> {
+/// FlattenIntoArray (§23.1.3.13.1), with the recursion turned into an explicit stack so
+/// deeply nested input cannot overflow the native stack.
+fn flatten_into_array(
+    vm: &mut Vm,
+    sink: &mut Sink,
+    source: ObjRef,
+    source_len: usize,
+    depth: f64,
+    mapper: Option<(&Val, &Val)>,
+) -> Result<usize, Val> {
     const MAX_FLAT_NESTING: usize = 100_000;
-    let mut work: Vec<(std::vec::IntoIter<Val>, f64)> = vec![(items.into_iter(), depth)];
-    loop {
-        let next = match work.last_mut() {
-            None => return Ok(()),
-            Some((it, d)) => it.next().map(|v| (v, *d)),
-        };
-        let Some((v, d)) = next else {
+    let mut target = 0usize;
+    // (source, its length, next index, depth for its elements, apply mapper)
+    let mut work: Vec<(ObjRef, usize, usize, f64, bool)> = vec![(source, source_len, 0, depth, mapper.is_some())];
+    while let Some(top) = work.last_mut() {
+        let (src, len, idx, d, map) = *top;
+        if idx >= len {
             work.pop();
             continue;
-        };
-        if d >= 1.0
-            && let Val::Object(o) = &v
-            && let ObjectKind::Array(el) = &vm.heap.get(*o).kind
-        {
-            let inner: Vec<Val> = el.iter().filter(|x| !matches!(x, Val::Empty)).cloned().collect();
+        }
+        top.2 += 1;
+        vm.native_tick()?;
+        let Some(mut element) = elem(vm, src, idx)? else { continue };
+        if map && let Some((f, this_arg)) = mapper {
+            element = vm.call_v(f, this_arg.clone(), &[element, Val::Number(idx as f64), Val::Object(src)])?;
+        }
+        if d > 0.0 && vm.is_array_v(&element)? {
+            let Val::Object(eo) = element else { unreachable!() };
+            let elen = length_of(vm, eo)?;
             if work.len() >= MAX_FLAT_NESTING {
                 return Err(vm.range_error_v(crate::stack::STACK_EXCEEDED));
             }
-            work.push((inner.into_iter(), d - 1.0));
-        } else if !matches!(v, Val::Empty) {
-            out.push(v);
+            let nd = if d == f64::INFINITY { d } else { d - 1.0 };
+            work.push((eo, elen, 0, nd, false));
+        } else {
+            if target >= MAX_SAFE_LEN {
+                return Err(vm.type_error_v("Array.prototype.flat: result length exceeds 2^53 - 1"));
+            }
+            sink.put(vm, target, element)?;
+            target += 1;
+        }
+    }
+    Ok(target)
+}
+
+fn array_flat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let n = length_of(vm, o)?;
+    let depth = match arg(args, 0) {
+        Val::Undefined => 1.0,
+        v => to_integer_or_infinity(vm.to_number_v(&v)?).max(0.0),
+    };
+    let mut sink = Sink::new(vm, o, 0.0)?;
+    let k = flatten_into_array(vm, &mut sink, o, n, depth, None)?;
+    match sink {
+        Sink::Vec(out) => Ok(vm.new_array_v(out)),
+        Sink::Obj(a) => {
+            let _ = k;
+            Ok(Val::Object(a))
         }
     }
 }
 
-fn array_flat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let depth = match arg(args, 0) {
-        Val::Undefined => 1.0,
-        v => to_integer_or_infinity(vm.to_number_v(&v)?),
-    };
-    let o = vm.to_object_v(&this)?;
-    // Dense arrays keep their holes (`Val::Empty`) so FlattenIntoArray skips them.
-    let items = match &vm.heap.get(o).kind {
-        ObjectKind::Array(el) => el.clone(),
-        _ => list_from_array_like(vm, &Val::Object(o))?,
-    };
-    let mut out = Vec::new();
-    flatten_into(vm, &mut out, items, depth)?;
-    Ok(vm.new_array_v(out))
-}
-
 fn array_flat_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let mapped = array_map(vm, this, args, None)?;
-    let items = vm.array_values_v(&mapped);
-    let mut out = Vec::new();
-    flatten_into(vm, &mut out, items, 1.0)?;
-    Ok(vm.new_array_v(out))
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
+    let this_arg = arg(args, 1);
+    let mut sink = Sink::new(vm, o, 0.0)?;
+    flatten_into_array(vm, &mut sink, o, n, 1.0, Some((&f, &this_arg)))?;
+    match sink {
+        Sink::Vec(out) => Ok(vm.new_array_v(out)),
+        Sink::Obj(a) => Ok(Val::Object(a)),
+    }
 }
 
 fn array_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
