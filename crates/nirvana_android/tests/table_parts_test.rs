@@ -188,3 +188,20 @@ fn the_table_border_attribute_draws_borders() {
     assert!((t - 48.0).abs() < 1.5, "the table adds a 3px border on each side, got {t}");
     assert!((u_cell - 1.0).abs() < 0.1, "cells still get the attribute border, got {u_cell}");
 }
+
+#[test]
+fn a_text_cell_fits_its_line_exactly() {
+    let mut e = render(
+        r#"<div id="d" style="position:absolute"><table id="t" style="border-spacing:0"><tr>
+             <td id="c" style="padding:0">Test passes if there is <strong>no red</strong>.</td>
+           </tr></table></div>
+           <span id="x">Test passes if there is <strong>no red</strong>.</span>"#,
+    );
+    let line = rect(&mut e, "x", "width");
+    let cell = rect(&mut e, "c", "width");
+    let h = rect(&mut e, "c", "height");
+    let d = rect(&mut e, "d", "width");
+    assert!((cell - line).abs() < 0.5, "cell should be the line's width {line}, got {cell}");
+    assert!((d - cell).abs() < 0.5, "the absolute box should wrap the table exactly, got {d} vs {cell}");
+    assert!(h < 25.0, "the text should stay on one line, got height {h}");
+}

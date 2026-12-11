@@ -499,9 +499,23 @@ fn measure_cell_intrinsic(cell: &LayoutBox, table_w: f32, style_tree: &StyleTree
     if !cell.children.is_empty() && cell.children.iter().all(|c| c.is_inline_level() || c.is_out_of_flow()) {
         static DEFAULT_STYLE: std::sync::LazyLock<nirvana_style::values::ComputedValues> =
             std::sync::LazyLock::new(nirvana_style::values::ComputedValues::default);
+        // A column wants the exact line, without the estimate's safety pad on each text run.
+        let outer = crate::flex::EXACT_TEXT_ESTIMATE.with(|c| c.replace(true));
         let est = crate::flex::estimate_flex_item_natural_width(cell, &DEFAULT_STYLE, style_tree, table_w);
-        // The estimate pads text by 2px for safety; a column wants the exact line.
-        raw.max_content = raw.max_content.max(est - 2.0);
+        crate::flex::EXACT_TEXT_ESTIMATE.with(|c| c.set(outer));
+        // White space at the start and end of the cell's line is not drawn.
+        let edge_space = |text: Option<(&str, &LayoutBox)>, at_start: bool| -> f32 {
+            let Some((t, b)) = text else { return 0.0 };
+            let has = if at_start { t.starts_with(char::is_whitespace) } else { t.ends_with(char::is_whitespace) };
+            if !has {
+                return 0.0;
+            }
+            b.node_id().and_then(|id| style_tree.get_style(id)).map_or(0.0, |st| {
+                nirvana_font::measure_run(&st.font, " ", st.font_size, st.letter_spacing)
+            })
+        };
+        let est = est - edge_space(edge_text(cell, true), true) - edge_space(edge_text(cell, false), false);
+        raw.max_content = raw.max_content.max(est);
     }
     IntrinsicWidth {
         min_content: css_clamp_size(raw.min_content, 0.0, table_w),
@@ -684,4 +698,24 @@ pub(crate) fn measure_subtree_intrinsic(
             max_content: max_w + h_chrome,
         }
     }
+}
+
+/// The first (or last) text run in a box's in-flow inline content, with its box.
+fn edge_text(b: &LayoutBox, first: bool) -> Option<(&str, &LayoutBox)> {
+    if b.children.is_empty() {
+        return b.text_content.as_deref().map(|t| (t, b));
+    }
+    let mut kids: Vec<&LayoutBox> = b.children.iter().filter(|c| !c.is_out_of_flow()).collect();
+    if !first {
+        kids.reverse();
+    }
+    for k in kids {
+        if k.intrinsic_size.is_some() {
+            return None;
+        }
+        if let Some(found) = edge_text(k, first) {
+            return Some(found);
+        }
+    }
+    None
 }

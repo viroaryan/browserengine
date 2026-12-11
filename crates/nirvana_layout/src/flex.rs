@@ -1001,6 +1001,12 @@ fn has_percent_height_child(b: &LayoutBox, style_tree: &StyleTree) -> bool {
     })
 }
 
+thread_local! {
+    /// When set, text runs are measured without the 2px safety pad, for callers (table
+    /// columns) that need a line's exact width.
+    pub(crate) static EXACT_TEXT_ESTIMATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn estimate_flex_item_natural_width(
     lbox: &LayoutBox,
     parent_style: &ComputedValues,
@@ -1080,6 +1086,13 @@ pub(crate) fn estimate_flex_item_natural_width(
             style.font_size,
             style.letter_spacing,
         );
+        if EXACT_TEXT_ESTIMATE.with(|c| c.get()) {
+            // Exact: the spaces around the run are part of the line; the caller drops the
+            // ones at the very start and end of the line.
+            let sp = nirvana_font::measure_run(&style.font, " ", style.font_size, style.letter_spacing);
+            let edges = u8::from(text.starts_with(char::is_whitespace)) + u8::from(text.ends_with(char::is_whitespace));
+            return (tw + sp * f32::from(edges) + h_chrome).min(max_w);
+        }
         return (tw + 2.0 + h_chrome).min(max_w);
     }
 
