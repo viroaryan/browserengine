@@ -13,6 +13,7 @@ pub mod collections;
 pub mod compiler;
 pub mod heap;
 pub mod iterator_helpers;
+pub mod atomics;
 pub mod disposal;
 pub mod lexer;
 pub mod numconv;
@@ -27,6 +28,7 @@ pub mod span;
 pub mod stack;
 pub mod token;
 pub mod typed_array;
+pub mod typed_array_proto;
 pub mod value;
 pub mod vm;
 

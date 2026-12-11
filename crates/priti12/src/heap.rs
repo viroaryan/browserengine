@@ -242,7 +242,9 @@ impl PropertyMap {
 #[derive(Clone, Debug)]
 pub(crate) enum IterState {
     Array { target: ObjRef, index: usize },
-    TypedArray { target: ObjRef, index: usize },
+    /// %ArrayIteratorPrototype% over a typed array or a generic array-like (§23.1.5.1):
+    /// re-reads the length on every step, as the spec does.
+    Indexed { target: ObjRef, index: usize, mode: IndexedMode },
     String { s: Rc<str>, pos: usize },
     Keys { obj: Option<ObjRef>, keys: Vec<Rc<str>>, index: usize },
     /// A script iterator object with its `next` method.
@@ -251,6 +253,15 @@ pub(crate) enum IterState {
     AsyncFromSync(ObjRef),
     /// %RegExpStringIterator% from `matchAll`.
     RegExpString { matcher: Val, s: Rc<str>, global: bool, unicode: bool, done: bool },
+}
+
+/// What an [`IterState::Indexed`] iterator yields; `Done` once it has finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IndexedMode {
+    Keys,
+    Values,
+    Entries,
+    Done,
 }
 
 /// An Iterator Record (§7.4.1): the iterator and the `next` method read from it once.
@@ -541,7 +552,7 @@ pub(crate) enum ObjectKind {
     /// Built-in callback used by `Promise.prototype.finally`, `Promise.all`, etc.
     PromiseHelper(PromiseHelperKind),
     Generator(GeneratorData),
-    ArrayBuffer { data: Vec<u8>, detached: bool, max_byte_length: Option<usize> },
+    ArrayBuffer { data: Vec<u8>, detached: bool, max_byte_length: Option<usize>, shared: bool },
     DataView { buffer: ObjRef, byte_offset: usize, byte_length: Option<usize> },
     TypedArray { kind: TypedArrayKind, buffer: ObjRef, byte_offset: usize, length: Option<usize> },
     Proxy(ProxyData),

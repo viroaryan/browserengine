@@ -81,9 +81,20 @@ pub fn install(vm: &mut Vm) {
     crate::proxy::install(vm);
     crate::iterator_helpers::install(vm);
     crate::disposal::install(vm);
+    crate::atomics::install(vm);
 
     let it = realm.builtin_iterator_proto;
     method(vm, it, "next", 0, iterator_next);
+    let ait = realm.array_iterator_proto;
+    method(vm, ait, "next", 0, array_iterator_next);
+    if let Some(Property { slot: Slot::Data(Val::Object(f)), .. }) = vm.heap.get_prop(ait, "next") {
+        vm.realm.array_iterator_next = f;
+    }
+    let tag = realm.sym_to_string_tag;
+    vm.heap.get_mut(ait).insert_sym(
+        tag,
+        Property { slot: Slot::Data(Val::str("Array Iterator")), enumerable: false, writable: false, configurable: true },
+    );
     let gp = realm.generator_proto;
     method(vm, gp, "next", 1, generator_next);
     method(vm, gp, "return", 1, generator_return);
@@ -154,7 +165,7 @@ fn install_object(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "isPrototypeOf", 1, object_is_prototype_of);
     method(vm, p, "propertyIsEnumerable", 1, object_prop_is_enumerable);
     method(vm, p, "toString", 0, object_to_string);
-    method(vm, p, "toLocaleString", 0, object_to_string);
+    method(vm, p, "toLocaleString", 0, object_to_locale_string);
     method(vm, p, "valueOf", 0, object_value_of);
 }
 
@@ -514,6 +525,19 @@ fn object_own_symbols(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>
 }
 
 /// `Object.prototype.toString` (§20.1.3.6).
+/// Object.prototype.toLocaleString (§20.1.3.5): `Invoke(this, "toString")`. The receiver
+/// stays as given (a primitive is not boxed), so `"x".toLocaleString()` gives "x".
+fn object_to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    if this.is_nullish() {
+        return Err(vm.type_error_v("Object.prototype.toLocaleString called on null or undefined"));
+    }
+    let f = vm.get_v(&this, "toString")?;
+    if !vm.is_callable_v(&f) {
+        return Err(vm.type_error_v("toString is not a function"));
+    }
+    vm.call_v(&f, this, &[])
+}
+
 fn object_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let builtin = match &this {
         Val::Undefined | Val::Empty => return Ok(Val::str("[object Undefined]")),
@@ -685,6 +709,7 @@ fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
         ("unshift", 1, array_unshift),
         ("join", 1, array_join),
         ("toString", 0, array_to_string),
+        ("toLocaleString", 0, array_to_locale_string),
         ("indexOf", 1, array_index_of),
         ("lastIndexOf", 1, array_last_index_of),
         ("includes", 1, array_includes),
@@ -1210,8 +1235,41 @@ fn array_join(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(Val::String(Rc::from(join(vm, &this, &sep)?)))
 }
 
+/// Array.prototype.toString (§23.1.3.36): calls the object's own `join` when it is
+/// callable, and falls back to Object.prototype.toString otherwise.
 fn array_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    Ok(Val::String(Rc::from(join(vm, &this, ",")?)))
+    let o = vm.to_object_v(&this)?;
+    let join_fn = vm.get_v(&Val::Object(o), "join")?;
+    if vm.is_callable_v(&join_fn) {
+        return vm.call_v(&join_fn, Val::Object(o), &[]);
+    }
+    object_to_string(vm, Val::Object(o), &[], None)
+}
+
+/// Array.prototype.toLocaleString (§23.1.3.32, with ECMA-402's locales and options
+/// passed on): each element that is not null or undefined has its own
+/// `toLocaleString` invoked; the results are joined with ",".
+fn array_to_locale_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let len = length_of(vm, o)?;
+    let pass = &args[..args.len().min(2)];
+    let mut out = String::new();
+    for k in 0..len {
+        if k > 0 {
+            out.push(',');
+        }
+        let v = vm.get_v(&Val::Object(o), &k.to_string())?;
+        if v.is_nullish() {
+            continue;
+        }
+        let f = vm.get_v(&v, "toLocaleString")?;
+        if !vm.is_callable_v(&f) {
+            return Err(vm.type_error_v("toLocaleString is not a function"));
+        }
+        let r = vm.call_v(&f, v, pass)?;
+        out.push_str(&vm.to_string_v(&r)?);
+    }
+    Ok(Val::String(Rc::from(out)))
 }
 
 fn array_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -2017,7 +2075,7 @@ fn compare_utf16(a: &str, b: &str) -> Ordering {
 }
 
 /// Iterative bottom-up stable merge sort reusing two backing buffers.
-fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<Val>, Val> {
+pub(crate) fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<Val>, Val> {
     let n = src.len();
     if n <= 1 {
         return Ok(src);
@@ -2262,36 +2320,33 @@ fn array_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_keys(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object_v(&this)?;
-    let n = length_of(vm, o)?;
-    vm.check_dense_len(n)?;
-    let keys = (0..n).map(|i| Val::Number(i as f64)).collect();
-    let a = vm.new_array_v(keys);
-    let target = a.as_object().expect("array");
-    Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }))
+    let target = vm.to_object_v(&this)?;
+    Ok(vm.new_iterator_v(IterState::Indexed { target, index: 0, mode: IndexedMode::Keys }))
 }
 
 fn array_values_iter(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = vm.to_object_v(&this)?;
     if !matches!(vm.heap.get(target).kind, ObjectKind::Array(_)) {
-        let items = list_from_array_like(vm, &this)?;
-        let a = vm.new_array_v(items);
-        let target = a.as_object().expect("array");
-        return Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }));
+        return Ok(vm.new_iterator_v(IterState::Indexed { target, index: 0, mode: IndexedMode::Values }));
     }
     Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }))
 }
 
 fn array_entries(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object_v(&this)?;
-    let items = list_from_array_like(vm, &Val::Object(o))?;
-    let mut pairs = Vec::with_capacity(items.len());
-    for (i, v) in items.into_iter().enumerate() {
-        pairs.push(vm.new_array_v(vec![Val::Number(i as f64), v]));
+    let target = vm.to_object_v(&this)?;
+    Ok(vm.new_iterator_v(IterState::Indexed { target, index: 0, mode: IndexedMode::Entries }))
+}
+
+/// `%ArrayIteratorPrototype%.next` (§23.1.5.2.1): only for array iterators.
+fn array_iterator_next(vm: &mut Vm, this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    let ok = matches!(
+        &this,
+        Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Iterator(IterState::Array { .. } | IterState::Indexed { .. }))
+    );
+    if !ok {
+        return Err(vm.type_error_v("%ArrayIteratorPrototype%.next called on an object that is not an Array Iterator"));
     }
-    let a = vm.new_array_v(pairs);
-    let target = a.as_object().expect("array");
-    Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }))
+    iterator_next(vm, this, args, nt)
 }
 
 pub(crate) fn iterator_next(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {

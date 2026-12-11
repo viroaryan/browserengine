@@ -279,21 +279,6 @@
     isDisjointFrom: function isDisjointFrom(other) { setLike(other); var ok = true; this.forEach(function (v) { if (other.has(v)) ok = false; }); return ok; }
   });
 
-  // ---- Typed arrays --------------------------------------------------------------------
-  var TAP = O.getPrototypeOf(Uint8Array.prototype);
-  defAll(TAP, {
-    with: function (index, value) {
-      var len = this.length, i = Math.trunc(Number(index)) || 0;
-      if (i < 0) i += len;
-      if (i < 0 || i >= len) throw new RangeError('Invalid typed array index');
-      var out = this.slice();
-      out[i] = value;
-      return out;
-    },
-    toReversed: function toReversed() { return this.slice().reverse(); },
-    toSorted: function toSorted(cmp) { return this.slice().sort(cmp); }
-  });
-
   // ---- Errors ---------------------------------------------------------------------------
   def(Error, 'captureStackTrace', function captureStackTrace(target) {
     if (target !== null && typeof target === 'object') {

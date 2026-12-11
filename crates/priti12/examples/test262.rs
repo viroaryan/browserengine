@@ -92,6 +92,7 @@ struct Frontmatter {
     module: bool,
     raw: bool,
     is_async: bool,
+    can_block: Option<bool>,
     negative_phase: Option<String>,
     negative_type: Option<String>,
     includes: Vec<String>,
@@ -290,6 +291,8 @@ fn apply_flags(fm: &mut Frontmatter, items: &[String]) {
             "module" => fm.module = true,
             "raw" => fm.raw = true,
             "async" => fm.is_async = true,
+            "CanBlockIsTrue" => fm.can_block = Some(true),
+            "CanBlockIsFalse" => fm.can_block = Some(false),
             _ => {}
         }
     }
@@ -370,6 +373,8 @@ fn run_single_variant(
     let mut vm = Vm::new();
     vm.budget = 2_000_000;
     vm.deadline = Some(Instant::now() + Duration::from_millis(timeout_ms));
+    // A shell's main agent may block; CanBlockIsFalse tests model a browser main thread.
+    vm.set_can_block(fm.can_block.unwrap_or(true));
 
     if !fm.raw {
         for base in ["sta.js", "assert.js"] {
@@ -456,7 +461,7 @@ fn run_single_variant(
                 Err(e) => PhaseOutcome::EarlyError(format!("SyntaxError: {}", e.message)),
                 Ok(code) => match vm.eval_code(code) {
                     Ok(_) => {
-                        if let Err(e) = vm.run_jobs() {
+                        if let Err(e) = vm.run_jobs_and_waiters(Duration::from_millis(timeout_ms)) {
                             let msg = vm.describe_error(&e);
                             PhaseOutcome::RuntimeError(msg)
                         } else {

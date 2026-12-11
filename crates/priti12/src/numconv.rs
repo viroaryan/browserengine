@@ -194,6 +194,24 @@ pub fn array_index(key: &str) -> Option<usize> {
     (v < 4294967295).then_some(v as usize)
 }
 
+/// `CanonicalNumericIndexString` (§7.1.21): the number a property key names when the key
+/// is exactly how that number prints ("-0" counts too). "1.5", "-1", "NaN" and
+/// "Infinity" are canonical; "01", "1e3" and "+1" are not.
+pub fn canonical_numeric_index(key: &str) -> Option<f64> {
+    let first = *key.as_bytes().first()?;
+    if !(first.is_ascii_digit() || first == b'-' || first == b'I' || first == b'N') {
+        return None;
+    }
+    if let Some(i) = array_index(key) {
+        return Some(i as f64);
+    }
+    if key == "-0" {
+        return Some(-0.0);
+    }
+    let n = string_to_number(key);
+    (number_to_string(n) == key).then_some(n)
+}
+
 /// `parseFloat`: the longest prefix that is a decimal literal.
 pub fn parse_float(s: &str) -> f64 {
     let t = s.trim_start_matches(is_js_whitespace);

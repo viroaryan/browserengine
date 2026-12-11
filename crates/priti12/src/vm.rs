@@ -195,8 +195,17 @@ pub struct Realm {
     /// %DisposableStack.prototype% and %AsyncDisposableStack.prototype%.
     pub disposable_stack_proto: ObjRef,
     pub async_disposable_stack_proto: ObjRef,
+    pub shared_array_buffer_proto: ObjRef,
+    pub array_iterator_proto: ObjRef,
+    /// The original `%ArrayIteratorPrototype%.next` and `%TypedArray%.prototype.values`,
+    /// for the fast iteration paths' "not modified by script" checks.
+    pub array_iterator_next: ObjRef,
+    pub typed_array_values: ObjRef,
+    pub typed_array_ctors: [ObjRef; TypedArrayKind::COUNT],
     /// The intrinsic %Iterator% constructor.
     pub iterator_ctor: ObjRef,
+    pub array_buffer_ctor: ObjRef,
+    pub shared_array_buffer_ctor: ObjRef,
     /// The intrinsic %RegExp% constructor (set when the built-ins are installed).
     pub regexp_ctor: ObjRef,
     /// The intrinsic %Array% constructor.
@@ -285,6 +294,10 @@ pub struct Vm {
     pub(crate) jobs: VecDeque<Job>,
     /// Promises rejected with no handler yet; reported when the job queue drains.
     pub(crate) pending_rejections: Vec<ObjRef>,
+    /// Whether `Atomics.wait` may block this agent (false on a browser main thread).
+    pub(crate) can_block: bool,
+    /// `Atomics.waitAsync` waiters that no `Atomics.notify` has woken yet.
+    pub(crate) async_waiters: Vec<crate::atomics::AsyncWaiter>,
     /// Tagged-template strings objects by call-site id (see `Op::TemplateObject`).
     pub(crate) template_cache: HashMap<u32, ObjRef>,
     /// Reasons of rejections nobody handled, for the embedder's console ("Uncaught (in promise)").
@@ -390,6 +403,8 @@ impl Vm {
         let wrap_for_valid_iter_proto = sub(iterator_proto);
         let disposable_stack_proto = sub(object_proto);
         let async_disposable_stack_proto = sub(object_proto);
+        let shared_array_buffer_proto = sub(object_proto);
+        let array_iterator_proto = sub(iterator_proto);
         let async_generator_proto = sub(async_iterator_proto);
         let async_function_proto = sub(function_proto);
         let generator_function_proto = sub(function_proto);
@@ -480,7 +495,14 @@ impl Vm {
             wrap_for_valid_iter_proto,
             disposable_stack_proto,
             async_disposable_stack_proto,
+            shared_array_buffer_proto,
+            array_iterator_proto,
+            array_iterator_next: function_proto,
+            typed_array_values: function_proto,
+            typed_array_ctors: [function_proto; TypedArrayKind::COUNT],
             iterator_ctor: function_proto,
+            array_buffer_ctor: function_proto,
+            shared_array_buffer_ctor: function_proto,
             regexp_ctor: regexp_proto,
             array_values: array_proto,
             array_ctor: array_proto,
@@ -538,6 +560,8 @@ impl Vm {
             next_brand: 1,
             jobs: VecDeque::new(),
             pending_rejections: Vec::new(),
+            can_block: false,
+            async_waiters: Vec::new(),
             template_cache: HashMap::new(),
             unhandled_rejections: Vec::new(),
             symbols,
@@ -6136,14 +6160,9 @@ impl Vm {
                 }
             }
             ObjectKind::TypedArray { kind, buffer, byte_offset, length } => {
-                if let Some(i) = array_index(key) {
-                    if let Some(len) = self.typed_array_len(*kind, *buffer, *byte_offset, *length)
-                        && i < len
-                    {
-                        let v = crate::typed_array::read_typed_element(self, *kind, *buffer, *byte_offset, i);
-                        return Some(Slot::Data(v));
-                    }
-                    return None;
+                if let Some(n) = canonical_numeric_index(key) {
+                    let i = self.ta_valid_index(*kind, *buffer, *byte_offset, *length, n)?;
+                    return Some(Slot::Data(crate::typed_array::read_typed_element(self, *kind, *buffer, *byte_offset, i)));
                 }
             }
             _ => {}
@@ -6170,8 +6189,8 @@ impl Vm {
             let is_len = key == "length";
             return Some(Property { slot, enumerable: !is_len, writable: false, configurable: false });
         }
-        if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. }) && array_index(key).is_some() {
-            return Some(Property { slot, enumerable: true, writable: true, configurable: false });
+        if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. }) && canonical_numeric_index(key).is_some() {
+            return Some(Property { slot, enumerable: true, writable: true, configurable: true });
         }
         let length_like = key == "length";
         Some(Property { slot, enumerable: !length_like, writable: true, configurable: !length_like })
@@ -6189,6 +6208,9 @@ impl Vm {
             }
             if key == "prototype" {
                 self.ensure_prototype(o);
+            }
+            if let Some(valid) = self.ta_numeric_key(o, key) {
+                return Ok(valid.is_some());
             }
             if self.own_slot(o, key).is_some() {
                 return Ok(true);
@@ -6516,6 +6538,8 @@ impl Vm {
                         None => Ok(Val::Undefined),
                     };
                 }
+                // A typed array answers every numeric key itself: no prototype lookup.
+                None if self.ta_numeric_key(o, key).is_some() => return Ok(Val::Undefined),
                 None => {}
             }
             match self.heap.get(o).proto {
@@ -6578,8 +6602,12 @@ impl Vm {
                     && (*n as usize) < len
                 {
                     crate::typed_array::write_typed_element(self, kind, buffer, byte_offset, *n as usize, &v)?;
+                    return Ok(());
                 }
-                return Ok(());
+                // Every number is a canonical numeric key ("-0" becomes "0"): convert the
+                // value, store it only if the index is valid.
+                let idx = if *n == 0.0 { 0.0 } else { *n };
+                return crate::typed_array_proto::ta_set(self, *o, idx, &v);
             }
             if *n >= 0.0
                 && n.fract() == 0.0
@@ -6628,15 +6656,10 @@ impl Vm {
             return self.set_v(&Val::Object(target), key, v, strict);
         }
         // TypedArrays: canonical numeric indices write into backing ArrayBuffer.
-        if let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(o).kind
-            && let Some(i) = array_index(&key)
+        if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. })
+            && let Some(n) = canonical_numeric_index(&key)
         {
-            if let Some(len) = self.typed_array_len(kind, buffer, byte_offset, length)
-                && i < len
-            {
-                crate::typed_array::write_typed_element(self, kind, buffer, byte_offset, i, &v)?;
-            }
-            return Ok(());
+            return crate::typed_array_proto::ta_set(self, o, n, &v);
         }
         // String exotic objects: `length` and the in-range indices are read-only.
         if let ObjectKind::StringBox(s) = &self.heap.get(o).kind
@@ -6762,6 +6785,14 @@ impl Vm {
         // Inherited setters and read-only properties.
         let mut p = self.heap.get(o).proto;
         while let Some(pr) = p {
+            // A typed array on the chain owns every numeric key: an invalid index ignores
+            // the write, a valid one is a writable data property (so the receiver gets it).
+            if let Some(valid) = self.ta_numeric_key(pr, &key) {
+                if valid.is_none() {
+                    return Ok(());
+                }
+                break;
+            }
             if let Some((_, attrs, slot)) = self.heap.get_prop_slot(pr, &key).map(|(i, a, s)| (i, a, s.clone())) {
                 match slot {
                     Slot::Accessor { set, .. } => {
@@ -6820,11 +6851,8 @@ impl Vm {
             ObjectKind::Array(_) if key == "length" => return false,
             _ => {}
         }
-        if let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(o).kind
-            && let Some(i) = array_index(key)
-        {
-            let len = self.typed_array_len(kind, buffer, byte_offset, length).unwrap_or(0);
-            return i >= len;
+        if let Some(valid) = self.ta_numeric_key(o, key) {
+            return valid.is_none();
         }
         if let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind
             && let Some(i) = array_index(key)
@@ -6949,6 +6977,19 @@ impl Vm {
         // Check setter / writable along target prototype chain, then write to receiver.
         let mut cur = Some(target);
         while let Some(c) = cur {
+            if let Some(n) = canonical_numeric_index(&k)
+                && matches!(self.heap.get(c).kind, ObjectKind::TypedArray { .. })
+            {
+                // TypedArray [[Set]] (§10.4.5.5).
+                if receiver.as_object() == Some(c) {
+                    crate::typed_array_proto::ta_set(self, c, n, &val)?;
+                    return Ok(true);
+                }
+                if self.ta_numeric_key(c, &k).flatten().is_none() {
+                    return Ok(true);
+                }
+                break;
+            }
             if let Some((_, attrs, slot)) = self.heap.get_prop_slot(c, &k).map(|(i, a, s)| (i, a, s.clone())) {
                 match slot {
                     Slot::Accessor { set: Some(s), .. } => {
@@ -7295,16 +7336,14 @@ impl Vm {
         }
         let k = str_key.expect("string key");
         if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. })
-            && let Some(i) = array_index(&k)
+            && let Some(valid) = self.ta_numeric_key(o, &k)
         {
-            let (kind, buffer, byte_offset, raw_len) = match self.heap.get(o).kind {
-                ObjectKind::TypedArray { kind, buffer, byte_offset, length } => (kind, buffer, byte_offset, length),
+            let (kind, buffer, byte_offset) = match self.heap.get(o).kind {
+                ObjectKind::TypedArray { kind, buffer, byte_offset, .. } => (kind, buffer, byte_offset),
                 _ => unreachable!(),
             };
-            let Some(len) = self.typed_array_len(kind, buffer, byte_offset, raw_len) else {
-                return Ok(false);
-            };
-            if i >= len || is_acc_desc || configurable == Some(true) || enumerable == Some(false) || writable == Some(false) {
+            let Some(i) = valid else { return Ok(false) };
+            if is_acc_desc || configurable == Some(false) || enumerable == Some(false) || writable == Some(false) {
                 return Ok(false);
             }
             if let Slot::Data(v) = &prop.slot
@@ -8042,7 +8081,11 @@ impl Vm {
     // Iteration
 
     pub(crate) fn new_iterator_v(&mut self, state: IterState) -> Val {
-        Val::Object(self.heap.alloc(Object::new(Some(self.realm.builtin_iterator_proto), ObjectKind::Iterator(state))))
+        let proto = match state {
+            IterState::Array { .. } | IterState::Indexed { .. } => self.realm.array_iterator_proto,
+            _ => self.realm.builtin_iterator_proto,
+        };
+        Val::Object(self.heap.alloc(Object::new(Some(proto), ObjectKind::Iterator(state))))
     }
 
     pub(crate) fn get_iterator_v(&mut self, v: &Val) -> Result<Val, Val> {
@@ -8056,10 +8099,8 @@ impl Vm {
                 if self.array_iteration_intact(o) {
                     return Ok(self.new_iterator_v(IterState::Array { target: o, index: 0 }));
                 }
-                if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. })
-                    && self.heap.get(o).get_sym(sym_it).is_none()
-                {
-                    return Ok(self.new_iterator_v(IterState::TypedArray { target: o, index: 0 }));
+                if self.typed_array_iteration_intact(o) {
+                    return Ok(self.new_iterator_v(IterState::Indexed { target: o, index: 0, mode: IndexedMode::Values }));
                 }
                 if matches!(self.heap.get(o).kind, ObjectKind::Iterator(_) | ObjectKind::Generator(_))
                     && self.heap.get(o).get_sym(sym_it).is_none()
@@ -8376,36 +8417,16 @@ impl Vm {
                 ObjectKind::Array(el) => el.get(idx).map(|v| if matches!(v, Val::Empty) { Val::Undefined } else { v.clone() }),
                 _ => None,
             };
-            if item.is_some()
-                && let ObjectKind::Iterator(IterState::Array { index, .. }) = &mut self.heap.get_mut(io).kind
-            {
-                *index += 1;
+            if let ObjectKind::Iterator(IterState::Array { index, .. }) = &mut self.heap.get_mut(io).kind {
+                // An exhausted array iterator stays exhausted even if the array grows.
+                *index = if item.is_some() { *index + 1 } else { usize::MAX };
             }
             return Ok(item);
         }
         let ObjectKind::Iterator(state) = &self.heap.get(io).kind else { return Ok(None) };
         match state.clone() {
             IterState::Array { .. } => unreachable!(),
-            IterState::TypedArray { target, index } => {
-                let item = match self.heap.get(target).kind {
-                    ObjectKind::TypedArray { kind, buffer, byte_offset, length } => {
-                        if let Some(len) = self.typed_array_len(kind, buffer, byte_offset, length)
-                            && index < len
-                        {
-                            Some(crate::typed_array::read_typed_element(self, kind, buffer, byte_offset, index))
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-                if item.is_some()
-                    && let ObjectKind::Iterator(IterState::TypedArray { index, .. }) = &mut self.heap.get_mut(io).kind
-                {
-                    *index += 1;
-                }
-                Ok(item)
-            }
+            IterState::Indexed { target, index, mode } => self.indexed_iter_next(io, target, index, mode),
             IterState::String { s, pos } => {
                 let Some(c) = s[pos..].chars().next() else { return Ok(None) };
                 if let ObjectKind::Iterator(IterState::String { pos, .. }) = &mut self.heap.get_mut(io).kind {
@@ -8454,6 +8475,48 @@ impl Vm {
     /// Whether iterating the array `o` is unobservable, so its elements can be read
     /// directly: it is an Array whose `[Symbol.iterator]` is still the original
     /// `Array.prototype.values`, found on `Array.prototype` itself.
+    /// %ArrayIteratorPrototype%.next for an [`IterState::Indexed`] iterator (§23.1.5.1).
+    fn indexed_iter_next(&mut self, io: ObjRef, target: ObjRef, index: usize, mode: IndexedMode) -> Result<Option<Val>, Val> {
+        if mode == IndexedMode::Done {
+            return Ok(None);
+        }
+        let len = if let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(target).kind {
+            match self.typed_array_len(kind, buffer, byte_offset, length) {
+                Some(l) => l,
+                None => return Err(self.type_error_v("Cannot iterate a detached or out-of-bounds TypedArray")),
+            }
+        } else {
+            let l = self.get_v(&Val::Object(target), "length")?;
+            let n = crate::numconv::to_integer_or_infinity(self.to_number_v(&l)?);
+            n.clamp(0.0, 9_007_199_254_740_991.0) as usize
+        };
+        if index >= len {
+            if let ObjectKind::Iterator(IterState::Indexed { mode, .. }) = &mut self.heap.get_mut(io).kind {
+                *mode = IndexedMode::Done;
+            }
+            return Ok(None);
+        }
+        if let ObjectKind::Iterator(IterState::Indexed { index: i, .. }) = &mut self.heap.get_mut(io).kind {
+            *i = index + 1;
+        }
+        let value = |vm: &mut Vm| -> Result<Val, Val> {
+            if let ObjectKind::TypedArray { kind, buffer, byte_offset, .. } = vm.heap.get(target).kind {
+                Ok(crate::typed_array::read_typed_element(vm, kind, buffer, byte_offset, index))
+            } else {
+                vm.get_v(&Val::Object(target), &index.to_string())
+            }
+        };
+        Ok(Some(match mode {
+            IndexedMode::Keys => Val::Number(index as f64),
+            IndexedMode::Values => value(self)?,
+            IndexedMode::Entries => {
+                let v = value(self)?;
+                self.new_array_v(vec![Val::Number(index as f64), v])
+            }
+            IndexedMode::Done => unreachable!(),
+        }))
+    }
+
     pub(crate) fn array_iteration_intact(&self, o: ObjRef) -> bool {
         let ob = self.heap.get(o);
         if !matches!(ob.kind, ObjectKind::Array(_)) {
@@ -8466,7 +8529,32 @@ impl Vm {
         matches!(
             self.heap.get(self.realm.array_proto).get_sym(sym_it),
             Some(Property { slot: Slot::Data(Val::Object(f)), .. }) if *f == self.realm.array_values
+        ) && self.array_iterator_next_intact()
+    }
+
+    /// `%ArrayIteratorPrototype%.next` is still the built-in one.
+    fn array_iterator_next_intact(&self) -> bool {
+        matches!(
+            self.heap.get_prop(self.realm.array_iterator_proto, "next"),
+            Some(Property { slot: Slot::Data(Val::Object(f)), .. }) if f == self.realm.array_iterator_next
         )
+    }
+
+    /// A typed array whose iteration script has not changed: its prototype is the
+    /// intrinsic one, neither defines its own `@@iterator`, `%TypedArray%.prototype`'s is
+    /// the built-in `values`, and `%ArrayIteratorPrototype%.next` is the built-in one.
+    pub(crate) fn typed_array_iteration_intact(&self, o: ObjRef) -> bool {
+        let ob = self.heap.get(o);
+        let ObjectKind::TypedArray { kind, .. } = ob.kind else { return false };
+        let sym_it = self.realm.sym_iterator;
+        let proto = self.realm.typed_array_protos[kind as usize];
+        if ob.get_sym(sym_it).is_some() || ob.proto != Some(proto) || self.heap.get(proto).get_sym(sym_it).is_some() {
+            return false;
+        }
+        matches!(
+            self.heap.get(self.realm.typed_array_proto).get_sym(sym_it),
+            Some(Property { slot: Slot::Data(Val::Object(f)), .. }) if *f == self.realm.typed_array_values
+        ) && self.array_iterator_next_intact()
     }
 
     pub(crate) fn iterate_to_vec_v(&mut self, v: &Val) -> Result<Vec<Val>, Val> {
@@ -8592,7 +8680,13 @@ impl Vm {
             r.wrap_for_valid_iter_proto,
             r.disposable_stack_proto,
             r.async_disposable_stack_proto,
+            r.shared_array_buffer_proto,
+            r.array_iterator_proto,
+            r.array_iterator_next,
+            r.typed_array_values,
             r.iterator_ctor,
+            r.array_buffer_ctor,
+            r.shared_array_buffer_ctor,
             r.regexp_ctor,
             r.array_values,
             r.array_ctor,
@@ -8604,6 +8698,9 @@ impl Vm {
             r.async_generator_function_proto,
             r.eval_fn,
         ] {
+            mark_obj(root, &mut obj_marks, &mut obj_work);
+        }
+        for root in r.typed_array_ctors {
             mark_obj(root, &mut obj_marks, &mut obj_work);
         }
         for root in r.typed_array_protos {
@@ -8620,6 +8717,10 @@ impl Vm {
         }
         for &pr in &self.pending_rejections {
             mark_obj(pr, &mut obj_marks, &mut obj_work);
+        }
+        for w in &self.async_waiters {
+            mark_obj(w.buffer, &mut obj_marks, &mut obj_work);
+            mark_obj(w.promise, &mut obj_marks, &mut obj_work);
         }
         for &t in self.template_cache.values() {
             mark_obj(t, &mut obj_marks, &mut obj_work);
@@ -8781,7 +8882,7 @@ impl Vm {
                         ObjectKind::WeakSet(_) => weak_sets.push(o),
                         ObjectKind::Iterator(st) => match st {
                             IterState::Array { target, .. }
-                            | IterState::TypedArray { target, .. }
+                            | IterState::Indexed { target, .. }
                             | IterState::AsyncFromSync(target) => {
                                 mark_obj(*target, &mut obj_marks, &mut obj_work)
                             }
@@ -9162,6 +9263,35 @@ impl Vm {
         }
     }
 
+    /// IsValidIntegerIndex (§10.4.5.14): `n` as an index of the typed array's elements
+    /// right now, or None when it is not an integer, is -0, or is out of range (or the
+    /// buffer is detached or the view out of bounds).
+    #[inline]
+    pub(crate) fn ta_valid_index(
+        &self,
+        kind: TypedArrayKind,
+        buffer: ObjRef,
+        byte_offset: usize,
+        length: Option<usize>,
+        n: f64,
+    ) -> Option<usize> {
+        if !(n >= 0.0) || n.fract() != 0.0 || (n == 0.0 && n.is_sign_negative()) {
+            return None;
+        }
+        let len = self.typed_array_len(kind, buffer, byte_offset, length)?;
+        (n < len as f64).then_some(n as usize)
+    }
+
+    /// For a typed array `o` and a canonical numeric key: `Some(Some(i))` for a valid
+    /// index, `Some(None)` for a numeric key that names no element. None when `o` is not a
+    /// typed array or `key` is not numeric (an ordinary property lookup applies).
+    #[inline]
+    pub(crate) fn ta_numeric_key(&self, o: ObjRef, key: &str) -> Option<Option<usize>> {
+        let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(o).kind else { return None };
+        let n = canonical_numeric_index(key)?;
+        Some(self.ta_valid_index(kind, buffer, byte_offset, length, n))
+    }
+
     pub(crate) fn data_view_len(
         &self,
         buffer: ObjRef,
@@ -9187,11 +9317,14 @@ impl Vm {
         let Value::Object(o) = v else {
             return Err(self.type_error("Argument is not an ArrayBuffer"));
         };
-        if let ObjectKind::ArrayBuffer { data, detached, max_byte_length } = &mut self.heap.get_mut(*o).kind {
+        if matches!(self.heap.get(*o).kind, ObjectKind::ArrayBuffer { shared: true, .. }) {
+            return Err(self.type_error("Cannot detach a SharedArrayBuffer"));
+        }
+        // A detached resizable buffer stays resizable: it keeps [[ArrayBufferMaxByteLength]].
+        if let ObjectKind::ArrayBuffer { data, detached, .. } = &mut self.heap.get_mut(*o).kind {
             if !*detached {
                 data.clear();
                 *detached = true;
-                *max_byte_length = None;
             }
             Ok(())
         } else {
