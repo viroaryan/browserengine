@@ -58,6 +58,15 @@ pub(crate) fn table_spacing(table: &LayoutBox, style_tree: &StyleTree) -> (f32, 
         .map_or((0.0, 0.0), |s| (s.border_spacing_h.max(0.0), s.border_spacing_v.max(0.0)))
 }
 
+/// Columns a fixed-width `<col>` creates still take space when no row reaches them
+/// (CSS Tables 3 "missing cells fixup"); percentage columns do not.
+fn defined_columns(col_defs: &[Length]) -> usize {
+    col_defs
+        .iter()
+        .rposition(|d| matches!(d, Length::Px(w) if *w > 0.0))
+        .map_or(0, |i| i + 1)
+}
+
 fn has_table_rows(children: &[LayoutBox]) -> bool {
     children.iter().any(|c| match c.display_mode {
         Display::TableRow => true,
@@ -88,12 +97,12 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
             _ => {}
         }
     }
-    let cols = max_cols.max(1);
+    let cols = max_cols.max(defined_columns(&lbox.column_widths)).max(1);
     // CSS 2.1 §17.6.1: `border-spacing` separates the cells from each other and from
     // the table's edges.
     let (hs, vs) = if has_table_rows(&lbox.children) { table_spacing(lbox, style_tree) } else { (0.0, 0.0) };
     let grid_w = (table_w - hs * (cols as f32 + 1.0)).max(0.0);
-    let col_widths = compute_table_col_widths(&lbox.children, cols, grid_w, style_tree);
+    let col_widths = compute_table_col_widths(&lbox.children, &lbox.column_widths, cols, grid_w, style_tree);
     let mut first_row = true;
     let mut row_gap = |cursor_y: &mut f32| {
         if first_row {
@@ -241,12 +250,13 @@ pub(crate) fn layout_table_row(
 /// 3. Allocate available `table_w` between `min_content` and `max_content`.
 fn compute_table_col_widths(
     table_children: &[LayoutBox],
+    col_defs: &[Length],
     cols: usize,
     table_w: f32,
     style_tree: &StyleTree,
 ) -> Vec<f32> {
     let (col_min, col_max, col_explicit) =
-        table_column_extents(table_children, cols, table_w, style_tree);
+        table_column_extents(table_children, col_defs, cols, table_w, style_tree);
     distribute_table_columns(col_min, col_max, col_explicit, cols, table_w)
 }
 
@@ -278,11 +288,11 @@ pub(crate) fn table_intrinsic_width(
     style_tree: &StyleTree,
 ) -> IntrinsicWidth {
     let table_children = &table.children;
-    let cols = table_column_count(table_children);
+    let cols = table_column_count(table_children).max(defined_columns(&table.column_widths));
     let (hs, _) = table_spacing(table, style_tree);
     let spacing = if has_table_rows(table_children) { hs * (cols as f32 + 1.0) } else { 0.0 };
     let (col_min, col_max, _) =
-        table_column_extents(table_children, cols, (avail - spacing).max(0.0), style_tree);
+        table_column_extents(table_children, &table.column_widths, cols, (avail - spacing).max(0.0), style_tree);
     let mut out = IntrinsicWidth {
         min_content: col_min.iter().sum::<f32>() + spacing,
         max_content: col_max.iter().sum::<f32>() + spacing,
@@ -312,6 +322,7 @@ pub(crate) fn table_intrinsic_width(
 
 fn table_column_extents(
     table_children: &[LayoutBox],
+    col_defs: &[Length],
     cols: usize,
     table_w: f32,
     style_tree: &StyleTree,
@@ -320,6 +331,14 @@ fn table_column_extents(
     let mut col_max = vec![0.0f32; cols];
     let mut col_explicit: Vec<Option<f32>> = vec![None; cols];
     let mut spanned_cells: Vec<(usize, usize, IntrinsicWidth)> = Vec::new();
+    // A `<col>` width works like a cell width in that column.
+    for (i, def) in col_defs.iter().take(cols).enumerate() {
+        if let Some(w) = resolve_optional_length(def, table_w).filter(|w| w.is_finite() && *w > 0.0) {
+            let w = w.min(table_w.max(0.0));
+            col_explicit[i] = Some(w);
+            col_max[i] = col_max[i].max(w);
+        }
+    }
 
     let mut inspect_row = |row: &LayoutBox| {
         let mut col_idx = 0usize;

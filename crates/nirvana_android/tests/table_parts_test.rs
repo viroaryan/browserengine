@@ -153,3 +153,22 @@ fn cellspacing_and_border_spacing_set_the_gaps() {
     assert!((u - 48.0).abs() < 1.5 && (uh - 22.0).abs() < 1.5, "4px 6px spacing gives 48x22, got {u}x{uh}");
     assert!((v - 40.0).abs() < 1.5, "collapsed borders have no spacing, got {v}");
 }
+
+#[test]
+fn col_elements_set_column_widths() {
+    let mut e = render(
+        r#"<table style="border-spacing:0">
+             <colgroup><col style="width:120px"><col width="60"></colgroup>
+             <tr><td id="a" style="padding:0">x</td><td id="b" style="padding:0">y</td></tr>
+           </table>
+           <table style="border-spacing:0"><colgroup span="2" style="width:50px"></colgroup>
+             <tr><td id="c" style="padding:0">x</td><td id="d" style="padding:0">y</td></tr>
+           </table>"#,
+    );
+    let a = rect(&mut e, "a", "width");
+    let b = rect(&mut e, "b", "width");
+    let c = rect(&mut e, "c", "width");
+    let d = rect(&mut e, "d", "width");
+    assert!((a - 120.0).abs() < 1.5 && (b - 60.0).abs() < 1.5, "cols should give 120 and 60, got {a} and {b}");
+    assert!((c - 50.0).abs() < 1.5 && (d - 50.0).abs() < 1.5, "colgroup span=2 should give 50 each, got {c} and {d}");
+}

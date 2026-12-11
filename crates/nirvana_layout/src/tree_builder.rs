@@ -725,6 +725,9 @@ fn build_box(
             .get_style(node_id)
             .is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None);
     layout_box.colspan = cell_colspan;
+    if display_mode == Display::Table {
+        layout_box.column_widths = collect_column_widths(dom, style_tree, node_id);
+    }
     if let Some(size) = initial_size {
         layout_box.dimensions.content.size = size;
     }
@@ -1061,6 +1064,69 @@ fn wrap_orphan_table_parts(children: Vec<LayoutBox>) -> Vec<LayoutBox> {
     if !run.is_empty() {
         out.push(make_table(run));
         out.append(&mut held_space);
+    }
+    out
+}
+
+/// Column widths a table's `<col>` and `<colgroup>` elements give, in column order
+/// (CSS 2.1 §17.3; HTML `span` repeats an element over several columns).
+fn collect_column_widths(dom: &DomTree, style_tree: &StyleTree, table: Id<Node>) -> Vec<nirvana_style::values::Length> {
+    use nirvana_style::values::Length;
+    const MAX_COLUMNS: usize = 1000;
+    let span_of = |id: Id<Node>| {
+        dom.get_attribute(id, "span")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .map_or(1, |n| n.clamp(1, MAX_COLUMNS))
+    };
+    // In an auto-width table a percentage column has nothing definite to resolve against
+    // (the table's width comes from its columns), so it sizes like an auto column.
+    let auto_table = style_tree.get_style(table).is_none_or(|s| matches!(s.width, Length::Auto));
+    let width_of = |id: Id<Node>| {
+        let Some(st) = style_tree.get_style(id) else {
+            return Length::Auto;
+        };
+        let px = |l: &Length| match l {
+            Length::Px(v) => Some(*v),
+            _ => None,
+        };
+        // `width`, limited by `max-width` and then raised to `min-width`, as for any box.
+        let mut w = px(&st.width);
+        if let (Some(v), Some(m)) = (w, px(&st.max_width)) {
+            w = Some(v.min(m));
+        }
+        if let Some(m) = px(&st.min_width).filter(|m| *m > 0.0) {
+            w = Some(w.map_or(m, |v| v.max(m)));
+        }
+        match (w, &st.width) {
+            (Some(v), _) => Length::Px(v),
+            (None, _) if auto_table => Length::Auto,
+            (None, other) => other.clone(),
+        }
+    };
+    let is_tag = |id: Id<Node>, t: &str| dom.tag_name(id).is_some_and(|n| n.eq_ignore_ascii_case(t));
+    let mut out = Vec::new();
+    for child in dom.children(table) {
+        if is_tag(child, "colgroup") {
+            let group_w = width_of(child);
+            let cols: Vec<_> = dom.children(child).into_iter().filter(|c| is_tag(*c, "col")).collect();
+            if cols.is_empty() {
+                out.extend(std::iter::repeat_n(group_w, span_of(child)));
+            } else {
+                for col in cols {
+                    let w = match width_of(col) {
+                        Length::Auto => group_w.clone(),
+                        w => w,
+                    };
+                    out.extend(std::iter::repeat_n(w, span_of(col)));
+                }
+            }
+        } else if is_tag(child, "col") {
+            out.extend(std::iter::repeat_n(width_of(child), span_of(child)));
+        }
+        if out.len() >= MAX_COLUMNS {
+            out.truncate(MAX_COLUMNS);
+            break;
+        }
     }
     out
 }

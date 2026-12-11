@@ -59,6 +59,8 @@ pub struct LayoutBox {
     pub float_bottom: Option<f32>,
     /// A table's content bottom including the `border-spacing` below its last row.
     pub table_bottom: Option<f32>,
+    /// Widths from a table's `<col>` / `<colgroup>` elements, one per column.
+    pub column_widths: Vec<nirvana_style::values::Length>,
     /// Table cell `colspan` (defaults to 1).
     pub colspan: usize,
     /// Computed style for generated `::before` / `::after` boxes. Boxed: the style is
@@ -103,6 +105,7 @@ impl LayoutBox {
             is_float: false,
             float_bottom: None,
             table_bottom: None,
+            column_widths: Vec::new(),
             colspan: 1,
             pseudo_style: None,
             shrink_to_fit: false,
