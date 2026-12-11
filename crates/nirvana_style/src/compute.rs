@@ -1272,6 +1272,49 @@ fn apply_html_presentational_attrs(
                 _ => {}
             }
         }
+        // HTML §15.3.8: `<table border=N>` draws an N px grey outset border, and each cell of
+        // such a table a 1px grey inset one, unless author rules styled those borders.
+        let border_attr = |table: Id<Node>| -> Option<f32> {
+            let v = dom.get_attribute(table, "border")?;
+            let v = v.trim();
+            if v.is_empty() {
+                return Some(1.0);
+            }
+            let digits: String = v.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<f32>().ok().filter(|n| n.is_finite())
+        };
+        let no_author_border = computed.border_styles.iter().all(|s| *s == BorderStyle::None);
+        let grey = Some(Rgba::new(128, 128, 128, 255));
+        if tag == "table"
+            && no_author_border
+            && let Some(n) = border_attr(node_id).filter(|n| *n > 0.0)
+        {
+            computed.border_styles = [BorderStyle::Outset; 4];
+            computed.border_spec_widths = [n.min(1000.0); 4];
+            computed.border_colors = [grey; 4];
+            computed.finalize_borders();
+        }
+        if matches!(tag, "td" | "th")
+            && no_author_border
+            && let Some(table) = {
+                let mut cur = dom.parent(node_id);
+                let mut found = None;
+                while let Some(id) = cur {
+                    if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("table")) {
+                        found = Some(id);
+                        break;
+                    }
+                    cur = dom.parent(id);
+                }
+                found
+            }
+            && border_attr(table).is_some_and(|n| n > 0.0)
+        {
+            computed.border_styles = [BorderStyle::Inset; 4];
+            computed.border_spec_widths = [1.0; 4];
+            computed.border_colors = [grey; 4];
+            computed.finalize_borders();
+        }
         // `cellspacing` maps to `border-spacing` unless an author rule changed the 2px default.
         if tag == "table"
             && computed.border_spacing_h == 2.0

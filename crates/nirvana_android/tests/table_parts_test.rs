@@ -172,3 +172,19 @@ fn col_elements_set_column_widths() {
     assert!((a - 120.0).abs() < 1.5 && (b - 60.0).abs() < 1.5, "cols should give 120 and 60, got {a} and {b}");
     assert!((c - 50.0).abs() < 1.5 && (d - 50.0).abs() < 1.5, "colgroup span=2 should give 50 each, got {c} and {d}");
 }
+
+#[test]
+fn the_table_border_attribute_draws_borders() {
+    let mut e = render(
+        r#"<table id="t" border="3" cellspacing="0" style="border-spacing:0">
+             <tr><td id="c" style="padding:0"><div style="width:40px;height:10px"></div></td></tr>
+           </table>
+           <table id="u" border="2" style="border:none"><tr><td id="d">x</td></tr></table>"#,
+    );
+    let t = rect(&mut e, "t", "width");
+    let c = rect(&mut e, "c", "width");
+    let u_cell = num(&mut e, "parseFloat(getComputedStyle(document.getElementById('d')).borderTopWidth)");
+    assert!((c - 42.0).abs() < 1.5, "the cell gets a 1px border on each side, got {c}");
+    assert!((t - 48.0).abs() < 1.5, "the table adds a 3px border on each side, got {t}");
+    assert!((u_cell - 1.0).abs() < 0.1, "cells still get the attribute border, got {u_cell}");
+}
