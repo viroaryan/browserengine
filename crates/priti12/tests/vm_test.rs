@@ -1911,3 +1911,62 @@ fn frameless_element_reader_falls_back_correctly() {
     "#;
     assert_eq!(val(src), "1,proto,,3,a,9,7,,4,4000,TypeError");
 }
+
+
+#[test]
+fn absent_property_cache_invalidates() {
+    // Reads of a missing property are cached per site; adding the key anywhere on the chain,
+    // swapping a prototype, or reading through a proxy must all be seen.
+    let src = r#"
+class A { constructor() { this.x = 1; } }
+class B extends A {}
+const read = (o) => o.isThing;
+const out = [];
+const b = new B(); const c = new B();
+for (let i = 0; i < 3; i++) out.push(read(b));
+A.prototype.isThing = "onA";            // proto gains it
+out.push(read(c));
+delete A.prototype.isThing;
+out.push(read(c));
+Object.prototype.isThing = "onObj";     // top of chain gains it
+out.push(read(b));
+delete Object.prototype.isThing;
+out.push(read(b));
+Object.defineProperty(B.prototype, "isThing", { get() { return "getter"; }, configurable: true });
+out.push(read(b));
+delete B.prototype.isThing;
+out.push(read(b));
+Object.setPrototypeOf(B.prototype, { isThing: "newproto" });
+out.push(read(b));
+const n1 = Object.create(null), n2 = Object.create(null);
+for (let i = 0; i < 3; i++) out.push(read(n1));
+out.push(read(new Proxy(n2, { get: () => "trap" })));
+const plain = {}; for (let i = 0; i < 3; i++) out.push(read(plain));
+out.push(read(new Proxy({}, { get: () => "trap2" })));
+const arr = []; for (let i = 0; i < 3; i++) out.push(read(arr));
+Array.prototype.isThing = "arr"; out.push(read(arr)); delete Array.prototype.isThing;
+function f() {} for (let i = 0; i < 3; i++) out.push(read(f));
+Function.prototype.isThing = "fn"; out.push(read(f)); delete Function.prototype.isThing;
+const d = { y: 1 }; for (let i = 0; i < 3; i++) out.push(read(d)); d.isThing = "own"; out.push(read(d));
+out.join(",")
+    "#;
+    assert_eq!(val(src), ",,,onA,,onObj,,getter,,newproto,,,,trap,,,,trap2,,,,arr,,,,fn,,,,own");
+}
+
+#[test]
+fn for_in_own_and_inherited_keys() {
+    let src = r#"
+        function P() { this.a = 1; }
+        P.prototype.inh = 2;
+        const o = new P(); o.b = 3; o[1] = 4; o[0] = 5;
+        const r = []; for (const k in o) r.push(k);
+        const q = { x: 1, y: 2 }; Object.defineProperty(q, "h", { value: 1, enumerable: false });
+        const r2 = []; for (const k in q) r2.push(k);
+        const s = Object.create({ shadow: 1, z: 2 }); Object.defineProperty(s, "shadow", { value: 0, enumerable: false });
+        const r3 = []; for (const k in s) r3.push(k);
+        const r4 = []; for (const k in [7, , 9]) r4.push(k);
+        const r5 = []; for (const k in "ab") r5.push(k);
+        [r, r2, r3, r4, r5].map(a => a.join("")).join("|")
+    "#;
+    assert_eq!(val(src), "01abinh|xy|z|02|01");
+}

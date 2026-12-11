@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::bigint::BigInt;
 use crate::bytecode::{
-    FunctionCode, Op, PROP_IC_CAP, PROP_IC_OWN_READONLY, PROP_IC_OWN_WRITABLE, PROP_IC_PROTO, PROP_IC_TRANSITION,
+    FunctionCode, Op, PROP_IC_ABSENT, PROP_IC_CAP, PROP_IC_OWN_READONLY, PROP_IC_OWN_WRITABLE, PROP_IC_PROTO, PROP_IC_TRANSITION,
     PropIcEntry,
 };
 use crate::heap::*;
@@ -5125,6 +5125,13 @@ impl Vm {
                     && let Slot::Data(ref v) = self.heap.get(ObjRef(e.aux)).slots[e.slot as usize]
                 {
                     return Some(v.clone());
+                } else if e.kind == PROP_IC_ABSENT
+                    && e.epoch == self.heap.proto_epoch
+                    && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
+                    // Shapes alone do not tell a proxy or other exotic object from a plain one.
+                    && matches!(obj.kind, ObjectKind::Ordinary | ObjectKind::Array(_) | ObjectKind::Closure { .. })
+                {
+                    return Some(Val::Undefined);
                 }
             }
         }
@@ -5188,10 +5195,51 @@ impl Vm {
                         }
                         cur = self.heap.get(h).proto;
                     }
+                    if matches!(val, Val::Undefined) && self.absent_on_chain(r, key) {
+                        if let Some(ic) = code.prop_ic.get(ic_idx) {
+                            ic.insert(
+                                recv_shape.0,
+                                PropIcEntry {
+                                    proto: recv_proto,
+                                    aux: 0,
+                                    epoch: self.heap.proto_epoch,
+                                    slot: 0,
+                                    kind: PROP_IC_ABSENT,
+                                },
+                            );
+                        }
+                    }
                 }
             }
         }
         Ok(val)
+    }
+
+    /// Whether `key` (not `length`, `prototype` or an index) is missing from `r` and its whole
+    /// prototype chain, with every object on it a plain object, array or function, so that
+    /// the answer stays true while `r`'s shape and prototype and `heap.proto_epoch` hold.
+    fn absent_on_chain(&mut self, r: ObjRef, key: &str) -> bool {
+        let mut cur = Some(r);
+        let mut depth = 0;
+        while let Some(o) = cur {
+            depth += 1;
+            if depth > 32 {
+                return false;
+            }
+            let obj = self.heap.get(o);
+            if !matches!(obj.kind, ObjectKind::Ordinary | ObjectKind::Array(_) | ObjectKind::Closure { .. }) {
+                return false;
+            }
+            // Every object after the receiver must be a prototype, so changes to it move the epoch.
+            if o != r && !obj.is_proto {
+                return false;
+            }
+            if self.own_slot(o, key).is_some() {
+                return false;
+            }
+            cur = self.heap.get(o).proto;
+        }
+        true
     }
 
     #[inline(never)]
@@ -7589,6 +7637,14 @@ impl Vm {
         self.str_info_of(s).len16
     }
 
+    /// Whether `s` is all ASCII, using the per-string cache for long strings.
+    pub(crate) fn str_is_ascii(&mut self, s: &Rc<str>) -> bool {
+        if s.len() < STR_INFO_MIN_LEN {
+            return s.is_ascii();
+        }
+        self.str_info_of(s).units.is_none()
+    }
+
     /// The UTF-16 code unit of `s` at `i`, with cached indexing for long strings.
     pub(crate) fn str_unit_at(&mut self, s: &Rc<str>, i: usize) -> Option<u16> {
         if s.len() < STR_INFO_MIN_LEN {
@@ -9703,14 +9759,55 @@ impl Vm {
         self.call_v(&next_fn, it.clone(), &[])
     }
 
+    /// The `for-in` keys of `o` when nothing on its prototype chain can add one: no proxy
+    /// anywhere and no enumerable string key on any prototype. Then the keys are just the
+    /// enumerable own keys of `o`, which are already unique, so no set of seen keys is built.
+    /// `None` sends the caller to the general walk.
+    fn for_in_own_only_keys(&mut self, o: ObjRef) -> Option<Vec<Rc<str>>> {
+        if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
+            return None;
+        }
+        let mut cur = self.heap.get(o).proto;
+        let mut depth = 0;
+        while let Some(p) = cur {
+            depth += 1;
+            if depth > 64 || matches!(self.heap.get(p).kind, ObjectKind::Proxy(_)) || !self.own_keys(p, true).is_empty() {
+                return None;
+            }
+            cur = self.heap.get(p).proto;
+        }
+        if matches!(self.heap.get(o).kind, ObjectKind::Ordinary) {
+            // The shape (or dictionary) already knows which own keys are enumerable.
+            return Some(self.own_keys(o, true));
+        }
+        let mut keys = Vec::new();
+        for k in self.own_keys(o, false) {
+            let enumerable = match &self.heap.get(o).kind {
+                ObjectKind::Array(_) | ObjectKind::StringBox(_) | ObjectKind::TypedArray { .. }
+                    if &*k != "length" && array_index(&k).is_some() =>
+                {
+                    true
+                }
+                _ => self.heap.get_prop_slot(o, &k).is_some_and(|(_, a, _)| a.enumerable),
+            };
+            if enumerable {
+                keys.push(k);
+            }
+        }
+        Some(keys)
+    }
+
     fn for_in_iterator(&mut self, v: &Val) -> Result<Val, Val> {
         if v.is_nullish() {
             return Ok(self.new_iterator_v(IterState::Keys { obj: None, keys: Vec::new(), index: 0 }));
         }
         let o = self.to_object_v(v)?;
+        if let Some(keys) = self.for_in_own_only_keys(o) {
+            return Ok(self.new_iterator_v(IterState::Keys { obj: Some(o), keys, index: 0 }));
+        }
         let mut keys: Vec<Rc<str>> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut seen_protos = std::collections::HashSet::new();
+        let mut seen: std::collections::HashSet<Rc<str>, FxBuildHasher> = std::collections::HashSet::default();
+        let mut seen_protos: std::collections::HashSet<ObjRef, FxBuildHasher> = std::collections::HashSet::default();
         let mut saw_proxy = false;
         let mut cur = Some(o);
         while let Some(c) = cur {
@@ -10747,7 +10844,7 @@ pub(crate) const CAPACITY_HINT_MAX: usize = 1 << 16;
 
 const STR_INFO_SLOTS: usize = 16;
 /// Strings shorter than this are cheap to scan, so they bypass the cache.
-const STR_INFO_MIN_LEN: usize = 48;
+pub(crate) const STR_INFO_MIN_LEN: usize = 48;
 
 #[derive(Clone, Debug)]
 pub(crate) struct StrInfo {

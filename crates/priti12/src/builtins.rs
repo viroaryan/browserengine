@@ -5079,7 +5079,15 @@ fn rx_encoded(vm: &mut Vm, s: &Rc<str>, unicode: bool) -> Rc<crate::regexp::Enco
     match &vm.regex_input {
         Some((k, e)) if Rc::ptr_eq(k, s) && e.unicode == unicode => e.clone(),
         _ => {
-            let e = Rc::new(crate::regexp::Encoded::from_rc(s, unicode));
+            // A long input's ASCII verdict is kept in the engine's per-string cache, which holds
+            // many strings at once, so a tokenizer that alternates between a big source and
+            // small token strings does not rescan the source on every `exec`.
+            let known_ascii = s.len() >= crate::vm::STR_INFO_MIN_LEN && vm.str_is_ascii(s);
+            let e = Rc::new(if known_ascii {
+                crate::regexp::Encoded::from_ascii_rc(s, unicode)
+            } else {
+                crate::regexp::Encoded::from_rc(s, unicode)
+            });
             vm.regex_input = Some((s.clone(), e.clone()));
             e
         }

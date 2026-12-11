@@ -71,18 +71,42 @@ fn is_word(c: u32, extended: bool) -> bool {
     matches!(c, 0x30..=0x39 | 0x41..=0x5A | 0x5F | 0x61..=0x7A) || (extended && (c == 0x17F || c == 0x212A))
 }
 
+/// Buffers one search needs, kept between searches of the same regex so a tokenizer
+/// loop does not allocate four vectors per `exec`.
+#[derive(Default, Debug)]
+pub struct Scratch {
+    caps: Vec<usize>,
+    counts: Vec<u64>,
+    loop_pos: Vec<usize>,
+    stack: Vec<Bt>,
+}
+
+/// Backtrack entries a kept `Scratch` may hold on to; a search that needed more gives the
+/// memory back instead of pinning it to the regex.
+const KEEP_STACK: usize = 1 << 14;
+
 impl<'a, U: Unit> Exec<'a, U> {
-    pub fn new(prog: &'a Program, units: &'a [U], group_count: usize) -> Self {
-        Self {
-            prog,
-            units,
-            caps: vec![NONE; 2 * group_count + 2],
-            counts: vec![0; prog.loops],
-            loop_pos: vec![0; prog.loops],
-            stack: Vec::new(),
-            steps: 0,
-            guard: crate::stack::StackGuard::new(),
+    /// A matcher over `units`, reusing the buffers of an earlier search (or fresh ones
+    /// from `Scratch::default()`).
+    pub fn with_scratch(prog: &'a Program, units: &'a [U], group_count: usize, sc: Scratch) -> Self {
+        let Scratch { mut caps, mut counts, mut loop_pos, mut stack } = sc;
+        caps.clear();
+        caps.resize(2 * group_count + 2, NONE);
+        counts.clear();
+        counts.resize(prog.loops, 0);
+        loop_pos.clear();
+        loop_pos.resize(prog.loops, 0);
+        stack.clear();
+        Self { prog, units, caps, counts, loop_pos, stack, steps: 0, guard: crate::stack::StackGuard::new() }
+    }
+
+    /// The buffers of this search, for the next one.
+    pub fn into_scratch(self) -> Scratch {
+        let mut stack = self.stack;
+        if stack.capacity() > KEEP_STACK {
+            stack = Vec::new();
         }
+        Scratch { caps: self.caps, counts: self.counts, loop_pos: self.loop_pos, stack }
     }
 
     /// Tries to match at exactly `start`. Returns the end position.
