@@ -328,6 +328,8 @@ class MainActivity : AppCompatActivity() {
             inlineVideos.visibility = nirvanaView.visibility
             inlineVideos.update(json)
         }
+        // Players move with the page on every scrolled frame, not only on the next list.
+        nirvanaView.onPageScrolledListener = { sx, sy -> inlineVideos.onPageScrolled(sx, sy) }
     }
 
     private fun initFirstTab() {

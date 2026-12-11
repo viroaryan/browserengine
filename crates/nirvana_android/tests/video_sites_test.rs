@@ -162,3 +162,70 @@ fn the_player_clock_reaches_the_page() {
     assert_eq!(e.evaluate_js("document.getElementById('hero').paused").unwrap(), "false");
     assert!(e.evaluate_js("ev.join()").unwrap().contains("playing"));
 }
+
+#[test]
+fn layers_carry_page_positions_so_players_follow_a_scroll() {
+    let mut e = page("https://site.example/home", VIDEOS);
+    e.scroll_to(0.0, 100.0);
+    let json = e.video_layers_json();
+    assert!(json.starts_with(r#"{"scale":1.0000,"sx":0.00,"sy":100.00,"layers":["#), "{json}");
+    let hero = layer(&json, "https://site.example/media/hero.mp4").expect("hero still partly on screen");
+    // Screen position is the page position less the scroll; the page position stays put.
+    assert!(hero.contains(r#""y":-100.0"#) && hero.contains(r#""dx":0.00,"dy":0.00"#), "{hero}");
+    assert!(hero.contains(r#""ready":true"#), "a plain file is always ready: {hero}");
+}
+
+fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut b = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+    b.extend_from_slice(kind);
+    b.extend_from_slice(body);
+    b
+}
+
+/// A fragmented MP4 video: an init segment (track 1, 1000 ticks a second) and one
+/// two-second fragment.
+fn fmp4() -> Vec<u8> {
+    let tkhd = [&[0u8; 4][..], &[0u8; 8], &1u32.to_be_bytes(), &[0u8; 64]].concat();
+    let mdhd = [&[0u8; 4][..], &[0u8; 8], &1000u32.to_be_bytes(), &0u32.to_be_bytes(), &[0u8; 4]].concat();
+    let trak = mp4_box(b"trak", &[mp4_box(b"tkhd", &tkhd), mp4_box(b"mdia", &mp4_box(b"mdhd", &mdhd))].concat());
+    let init = [mp4_box(b"ftyp", b"isom\0\0\0\0isomiso6"), mp4_box(b"moov", &trak)].concat();
+    let tfhd = [&0x08u32.to_be_bytes()[..], &1u32.to_be_bytes(), &1000u32.to_be_bytes()].concat();
+    let tfdt = [&[0u8; 4][..], &0u32.to_be_bytes()].concat();
+    let trun = [&0u32.to_be_bytes()[..], &2u32.to_be_bytes()].concat();
+    let traf = mp4_box(b"traf", &[mp4_box(b"tfhd", &tfhd), mp4_box(b"tfdt", &tfdt), mp4_box(b"trun", &trun)].concat());
+    let frag = [mp4_box(b"moof", &traf), mp4_box(b"mdat", &[0u8; 32])].concat();
+    [init, frag].concat()
+}
+
+#[test]
+fn a_streaming_player_is_reported_once_it_has_video() {
+    let mut e = page(
+        "https://site.example/feed",
+        r#"<html><head><meta name="viewport" content="width=device-width"></head><body style="margin:0">
+<video id="feed" autoplay muted playsinline style="display:block;width:400px;height:225px"></video></body></html>"#,
+    );
+    e.evaluate_js(
+        "window.ms = new MediaSource(); const v = document.getElementById('feed'); v.src = URL.createObjectURL(ms);\
+         ms.addEventListener('sourceopen', () => { window.sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"'); });",
+    )
+    .unwrap();
+    for _ in 0..5 {
+        e.step_timers(16);
+    }
+    let json = e.video_layers_json();
+    let at = json.find(r#""src":"mse:"#).unwrap_or_else(|| panic!("streaming video listed: {json}"));
+    let feed = &json[json[..at].rfind('{').unwrap()..];
+    assert!(feed.contains(r#""ready":false"#), "nothing appended yet: {feed}");
+
+    let bytes = fmp4().iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+    e.evaluate_js(&format!("sb.appendBuffer(new Uint8Array([{bytes}]))")).unwrap();
+    for _ in 0..5 {
+        e.step_timers(16);
+    }
+    assert_eq!(e.evaluate_js("sb.buffered.length ? sb.buffered.end(0) : -1").unwrap(), "2");
+    let json = e.video_layers_json();
+    let at = json.find(r#""src":"mse:"#).expect("still listed");
+    let feed = &json[json[..at].rfind('{').unwrap()..];
+    assert!(feed.contains(r#""ready":true,"vtrack":0,"vmime":"video/mp4; codecs=\"avc1.42E01E\"""#), "{feed}");
+    assert!(feed.contains(r#""want":true"#) && feed.contains(r#""muted":true"#), "{feed}");
+}

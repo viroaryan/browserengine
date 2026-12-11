@@ -460,6 +460,7 @@
   def(MP, 'play', function () {
     var s = st(this), el = this;
     if (s.ended) { s.t = 0; s.ended = false; }
+    s.userPaused = false;
     var desc = describeMediaElement(el);
     if (desc) pendingPlayedMedia = desc;
     if (s.paused) {
@@ -475,6 +476,7 @@
   });
   def(MP, 'pause', function () {
     var s = st(this), el = this;
+    s.userPaused = true;
     if (!s.paused) { s.paused = true; later(function () { fire(el, 'timeupdate'); fire(el, 'pause'); }); }
   });
   def(MP, 'load', function () {
@@ -545,7 +547,10 @@
       var el = all[i];
       if (el.__nodeId === undefined) continue;
       var s = el.__ms_st, muted = !!el.muted;
-      var want = s ? !s.paused && !s.ended : (el.hasAttribute('autoplay') && muted);
+      // `autoplay muted` still wants to play once the page has given it a source (a
+      // MediaSource included), until the page pauses it.
+      var auto = el.hasAttribute('autoplay') && muted;
+      var want = s ? !s.ended && (!s.paused || (auto && !s.userPaused)) : auto;
       var t = s && isFinite(s.t) ? s.t : 0;
       out.push(el.__nodeId + ',' + (want ? 1 : 0) + ',' + (muted ? 1 : 0) + ',' + t.toFixed(3) + ',' + (el.hasAttribute('loop') ? 1 : 0));
     }

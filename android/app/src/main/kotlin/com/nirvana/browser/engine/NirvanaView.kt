@@ -202,6 +202,13 @@ class NirvanaView @JvmOverloads constructor(
     /** Surface pixels (the engine's coordinates) to view pixels. */
     val surfaceToViewScale: Float get() = 1f / RENDER_SCALE
     private var lastVideoLayers = ""
+    /**
+     * Called on the main thread with the page's scroll (CSS pixels) each time a frame is drawn
+     * at a new scroll, so views laid over the page (inline videos) move with it frame by frame.
+     */
+    var onPageScrolledListener: ((scrollX: Float, scrollY: Float) -> Unit)? = null
+    private var lastPostedScrollX = Float.NaN
+    private var lastPostedScrollY = Float.NaN
     /** Address of the page the last video layers came from. */
     @Volatile
     var videoLayersPageUrl: String? = null
@@ -835,6 +842,13 @@ class NirvanaView @JvmOverloads constructor(
         cachedScrollX = eng.scrollX
         cachedScrollY = eng.scrollY
         cachedMaxScrollY = eng.maxScrollY
+        val sx = cachedScrollX
+        val sy = cachedScrollY
+        if ((sx != lastPostedScrollX || sy != lastPostedScrollY) && onPageScrolledListener != null) {
+            lastPostedScrollX = sx
+            lastPostedScrollY = sy
+            post { onPageScrolledListener?.invoke(sx, sy) }
+        }
 
         if (vulkanSurfaceAttached && holder.surface.isValid) {
             if (eng.presentSurface()) {

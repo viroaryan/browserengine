@@ -2343,7 +2343,7 @@ impl NirvanaEngine {
             let ix = (x + w).min(vw) - x.max(0.0);
             let iy = (y + h).min(vh) - y.max(0.0);
             if ix > 0.0 && iy > 0.0 {
-                on_screen.push((id, x, y, w, h, (ix * iy) / (w * h)));
+                on_screen.push((id, r, x, y, w, h, (ix * iy) / (w * h)));
             }
         }
         if on_screen.is_empty() {
@@ -2374,8 +2374,13 @@ impl NirvanaEngine {
             };
             matches!(u.scheme(), "http" | "https").then(|| u.to_string())
         };
-        let mut out = String::from(r#"{"layers":["#);
-        for (i, (id, x, y, w, h, vis)) in on_screen.into_iter().enumerate() {
+        // Positions also go out in document pixels with the scroll they were taken at, so the
+        // app can keep its players on the page while it scrolls between two of these lists.
+        let mut out = format!(
+            r#"{{"scale":{scale:.4},"sx":{:.2},"sy":{:.2},"layers":["#,
+            self.scroll_x, self.scroll_y
+        );
+        for (i, (id, doc, x, y, w, h, vis)) in on_screen.into_iter().enumerate() {
             let attr = |n: &str| dom.get_attribute(id, n).is_some();
             let src = crate::hit_test::media_source_of(dom, id).and_then(|s| resolve(&s));
             let poster = dom.get_attribute(id, "poster").map(str::trim).filter(|p| !p.is_empty()).and_then(resolve);
@@ -2383,12 +2388,30 @@ impl NirvanaEngine {
                 .get(&(id.raw() as usize))
                 .copied()
                 .unwrap_or((attr("autoplay") && attr("muted"), attr("muted"), 0.0, attr("loop")));
+            // Script-fed media: playable once the page has appended video for it.
+            let mut ready = true;
+            let mut vtrack = String::new();
+            if let Some(mse_id) = src.as_deref().and_then(|s| s.strip_prefix("mse:")).and_then(|n| n.parse::<u64>().ok()) {
+                let video = nirvana_core::media_source::info(mse_id).and_then(|info| {
+                    info.tracks
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (mime, ranges))| mime.starts_with("video/") && !ranges.is_empty())
+                        .map(|(i, (mime, _))| (i, mime.clone()))
+                });
+                ready = video.is_some();
+                if let Some((i, mime)) = video {
+                    vtrack = format!(r#","vtrack":{i},"vmime":"{}""#, crate::sandbox::json_escape(&mime));
+                }
+            }
             if i > 0 {
                 out.push(',');
             }
             out.push_str(&format!(
-                r#"{{"node":{},"x":{x:.1},"y":{y:.1},"w":{w:.1},"h":{h:.1},"src":{},"poster":{},"autoplay":{},"muted":{muted},"loop":{looped},"controls":{},"want":{want},"t":{t:.3},"vis":{vis:.3}}}"#,
+                r#"{{"node":{},"x":{x:.1},"y":{y:.1},"w":{w:.1},"h":{h:.1},"dx":{:.2},"dy":{:.2},"src":{},"poster":{},"autoplay":{},"muted":{muted},"loop":{looped},"controls":{},"want":{want},"t":{t:.3},"vis":{vis:.3},"ready":{ready}{vtrack}}}"#,
                 id.raw(),
+                doc.x(),
+                doc.y(),
                 src.map_or("null".to_string(), |s| format!("\"{}\"", crate::sandbox::json_escape(&s))),
                 poster.map_or("null".to_string(), |s| format!("\"{}\"", crate::sandbox::json_escape(&s))),
                 attr("autoplay"),
