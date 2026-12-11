@@ -62,6 +62,42 @@ pub struct FrameMetrics {
     pub layout_time_ms: f32,
     pub raster_time_ms: f32,
     pub total_frame_time_ms: f32,
+    /// The last render reused the previous style tree because nothing it depends on changed.
+    pub style_reused: bool,
+    /// The last render reused the previous layout tree as well.
+    pub layout_reused: bool,
+}
+
+/// Everything computed styles depend on. Two renders with equal keys produce equal style trees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StyleKey {
+    dom_version: u64,
+    sheets_gen: u64,
+    font_gen: u64,
+    viewport_bits: (u32, u32),
+    focused: Option<NodeId>,
+}
+
+/// Everything layout depends on beyond the style tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutKey {
+    style: StyleKey,
+    image_dims: u64,
+    max_boxes: usize,
+}
+
+/// Order-independent fingerprint of the intrinsic image sizes handed to layout.
+fn image_dims_fingerprint(dims: &HashMap<NodeId, (f32, f32)>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut acc = dims.len() as u64;
+    for (id, (w, h)) in dims {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut hasher);
+        w.to_bits().hash(&mut hasher);
+        h.to_bits().hash(&mut hasher);
+        acc = acc.wrapping_add(hasher.finish());
+    }
+    acc
 }
 
 /// One animated image's playback state. The frames are shared `Arc`s; only the index
@@ -119,6 +155,19 @@ pub struct NirvanaEngine {
     last_media_viewport: (f32, f32),
     style_tree: Option<std::sync::Arc<StyleTree>>,
     layout_root: Option<LayoutBox>,
+    /// Inputs the current `style_tree` was computed from; a render whose inputs match
+    /// reuses the tree instead of restyling every element.
+    style_key: Option<StyleKey>,
+    /// Inputs the current `layout_root` was computed from.
+    layout_key: Option<LayoutKey>,
+    /// Bumped whenever `stylesheets` is replaced or cleared.
+    sheets_gen: u64,
+    /// Number of times `render` has run; lets callers tell whether a frame was painted.
+    render_count: u64,
+    /// Element under the pointer, or the one tapped last (`:hover`).
+    hovered_element: Option<NodeId>,
+    /// Element named by the URL fragment (`:target`).
+    target_element: Option<NodeId>,
     display_list: Option<DisplayList>,
     cached_doc_extent: (f32, f32),
     display_list_has_overlays: bool,
@@ -259,6 +308,12 @@ impl NirvanaEngine {
             last_media_viewport: (width as f32, height as f32),
             style_tree: None,
             layout_root: None,
+            style_key: None,
+            layout_key: None,
+            sheets_gen: 0,
+            render_count: 0,
+            hovered_element: None,
+            target_element: None,
             display_list: None,
             cached_doc_extent: (width as f32, height as f32),
             display_list_has_overlays: false,
@@ -1037,12 +1092,15 @@ impl NirvanaEngine {
         self.images_cache_dirty = true;
         self.fetch_and_decode_images(&dom, None);
         self.stylesheets.clear();
+        self.sheets_gen += 1;
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
         self.display_list = None;
         self.last_blit_scroll_px = None;
         self.csp_policy = None;
         self.focused_element = None;
+        self.hovered_element = None;
+        self.target_element = None;
         self.input_buffers.clear();
 
         self.content_is_app_html = true;
@@ -1266,6 +1324,8 @@ impl NirvanaEngine {
         let origin_str = doc_origin.storage_key();
         self.current_url = Some(final_url_str.clone());
         self.focused_element = None;
+        self.hovered_element = None;
+        self.target_element = None;
         self.input_buffers.clear();
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
@@ -1496,17 +1556,43 @@ impl NirvanaEngine {
 
         // Zero-clone DOM access during render: temporarily take ownership of the DomTree
         // instead of deep-cloning thousands of nodes on every frame.
-        let Some(dom) = self.dom.take() else {
+        let Some(mut dom) = self.dom.take() else {
             return;
         };
+        self.render_count += 1;
+        dom.set_element_state(nirvana_dom::ElementState {
+            focused: self.focused_element,
+            hovered: self.hovered_element,
+            active: None,
+            target: self.target_element,
+        });
 
         let style_start = std::time::Instant::now();
         let (logical_w, logical_h) = self.css_viewport();
-        let sheets: Vec<&StyleSheet> = self.stylesheets.iter().collect();
-        let style_tree = compute_styles_with_viewport(&dom, &sheets, logical_w, logical_h);
+        let style_key = StyleKey {
+            dom_version: dom.version(),
+            sheets_gen: self.sheets_gen,
+            font_gen: nirvana_font::font_generation(),
+            viewport_bits: (logical_w.to_bits(), logical_h.to_bits()),
+            focused: self.focused_element,
+        };
+        let style_reused = self.style_key == Some(style_key) && self.style_tree.is_some();
+        let style_tree_arc = match self.style_tree.take() {
+            Some(tree) if style_reused => tree,
+            _ => {
+                let sheets: Vec<&StyleSheet> = self.stylesheets.iter().collect();
+                std::sync::Arc::new(compute_styles_with_viewport(
+                    &dom, &sheets, logical_w, logical_h,
+                ))
+            }
+        };
+        self.style_key = Some(style_key);
+        let style_tree: &StyleTree = &style_tree_arc;
         let style_time_ms = style_start.elapsed().as_secs_f32() * 1000.0;
 
-        self.ensure_background_images(&style_tree);
+        // Runs on reused styles too: it fetches at most a batch per call, so later renders
+        // pick up the rest.
+        self.ensure_background_images(style_tree);
 
         let layout_start = std::time::Instant::now();
         let mut layout_ctx = LayoutContext::default();
@@ -1529,19 +1615,33 @@ impl NirvanaEngine {
         }
 
         let viewport = Size::new(logical_w, logical_h);
-        let mut layout_root = layout_document_with_context(&dom, &style_tree, viewport, &layout_ctx);
-        let layout_time_ms = layout_start.elapsed().as_secs_f32() * 1000.0;
-
-        // Layout box cap: cut the surplus boxes away and keep painting the rest.
         let max_boxes = self.budget.limits().max_layout_boxes;
-        if let Some(ref mut root) = layout_root
-            && count_layout_boxes(root) > max_boxes
-        {
-            let dropped = prune_layout_tree(root, max_boxes);
-            self.budget.record_layout_truncation(dropped);
-            self.counters.add_budget_truncations(1);
-            self.last_budget_report = Some("layout_boxes".to_string());
-        }
+        let layout_key = LayoutKey {
+            style: style_key,
+            image_dims: image_dims_fingerprint(&layout_ctx.image_dimensions),
+            max_boxes,
+        };
+        let layout_reused =
+            style_reused && self.layout_key == Some(layout_key) && self.layout_root.is_some();
+        let layout_root = if layout_reused {
+            self.layout_root.take()
+        } else {
+            let mut fresh = layout_document_with_context(&dom, style_tree, viewport, &layout_ctx);
+            // Layout box cap: cut the surplus boxes away and keep painting the rest.
+            if let Some(ref mut root) = fresh
+                && count_layout_boxes(root) > max_boxes
+            {
+                let dropped = prune_layout_tree(root, max_boxes);
+                self.budget.record_layout_truncation(dropped);
+                self.counters.add_budget_truncations(1);
+                self.last_budget_report = Some("layout_boxes".to_string());
+            }
+            fresh
+        };
+        self.layout_key = Some(layout_key);
+        let layout_time_ms = layout_start.elapsed().as_secs_f32() * 1000.0;
+        self.last_metrics.style_reused = style_reused;
+        self.last_metrics.layout_reused = layout_reused;
 
         let raster_start = std::time::Instant::now();
         let form_state = FormState {
@@ -1550,7 +1650,7 @@ impl NirvanaEngine {
         };
 
         // Reuse existing framebuffer when dimensions match to avoid multi-MB allocations per render
-        let base_color = Self::canvas_base_color(&dom, &style_tree);
+        let base_color = Self::canvas_base_color(&dom, style_tree);
         self.canvas_bg = base_color;
         if self.canvas.width != self.width || self.canvas.height != self.height {
             self.canvas = Canvas::new(self.width, self.height);
@@ -1558,7 +1658,7 @@ impl NirvanaEngine {
         let display_list = if let Some(ref root) = layout_root {
             let list = build_display_list_full(
                 root,
-                &style_tree,
+                style_tree,
                 &dom,
                 &self.images,
                 &form_state,
@@ -1601,23 +1701,28 @@ impl NirvanaEngine {
         self.last_metrics.raster_time_ms = raster_time_ms;
         self.last_metrics.total_frame_time_ms = total_frame_time_ms;
 
-        let style_tree_arc = std::sync::Arc::new(style_tree);
         if let Some(ref js) = self.js_runtime {
-            let mut rects: HashMap<NodeId, [f32; 5]> = HashMap::new();
-            if let Some(ref root) = layout_root {
-                collect_js_layout_rects(root, &mut rects);
+            if !layout_reused {
+                let mut rects: HashMap<NodeId, [f32; 5]> = HashMap::new();
+                if let Some(ref root) = layout_root {
+                    collect_js_layout_rects(root, &mut rects);
+                }
+                js.set_layout_rects(rects);
             }
-            js.set_layout_rects(rects);
             js.set_scroll_offset(self.scroll_x, self.scroll_y);
-            let st_for_js = style_tree_arc.clone();
-            js.set_computed_style_lookup(std::rc::Rc::new(move |nid, prop| {
-                lookup_computed_style_prop(&st_for_js, nid, prop)
-            }));
+            if !style_reused {
+                let st_for_js = style_tree_arc.clone();
+                js.set_computed_style_lookup(std::rc::Rc::new(move |nid, prop| {
+                    lookup_computed_style_prop(&st_for_js, nid, prop)
+                }));
+            }
         }
 
-        self.cached_doc_extent = layout_root
-            .as_ref()
-            .map_or((self.width as f32, self.height as f32), calculate_content_extent);
+        if !layout_reused {
+            self.cached_doc_extent = layout_root
+                .as_ref()
+                .map_or((self.width as f32, self.height as f32), calculate_content_extent);
+        }
         self.style_tree = Some(style_tree_arc);
         self.layout_root = layout_root;
         self.display_list = display_list;
@@ -2083,12 +2188,40 @@ impl NirvanaEngine {
         let mut default_prevented = false;
         let mut js_nav_url: Option<String> = None;
         let mut js_scroll: Option<nirvana_js::ScrollIntent> = None;
+        let renders_before = self.render_count;
+        // A tap leaves the tapped element hovered, as touch browsers do, so `:hover`
+        // menus open on tap and close when something else is tapped.
+        let new_hover = hit.as_ref().map(|h| h.node_id);
+        let hover_changed = self.hovered_element != new_hover;
+        let target_before = self.target_element;
+        self.hovered_element = new_hover;
 
         if let Some(ref result) = hit {
             let mut dom_mutated = false;
+            let scale = self.render_scale();
+            let client = (screen_x / scale, screen_y / scale);
+            let page = (client.0 + self.scroll_x, client.1 + self.scroll_y);
             if let Some(ref mut js) = self.js_runtime {
-                if let Ok(allowed) = js.dispatch_event(result.node_id, "click") {
-                    default_prevented = !allowed;
+                let target = result.node_id;
+                // The event sequence a touch screen tap produces. Cancelling `touchstart`
+                // or `touchend` suppresses the compatibility mouse events and the click.
+                let mut touch_cancelled = false;
+                for ev in ["pointerover", "pointerdown", "touchstart", "pointerup", "pointerout", "touchend"] {
+                    if let Ok(false) = js.dispatch_pointer_event(target, ev, client, page)
+                        && ev.starts_with("touch")
+                    {
+                        touch_cancelled = true;
+                    }
+                }
+                if touch_cancelled {
+                    default_prevented = true;
+                } else {
+                    for ev in ["mouseover", "mousemove", "mousedown", "mouseup"] {
+                        let _ = js.dispatch_pointer_event(target, ev, client, page);
+                    }
+                    if let Ok(allowed) = js.dispatch_pointer_event(target, "click", client, page) {
+                        default_prevented = !allowed;
+                    }
                 }
                 js_nav_url = js.take_pending_navigation();
                 js_scroll = js.take_pending_scroll();
@@ -2142,8 +2275,14 @@ impl NirvanaEngine {
                         trimmed,
                         self.current_url.as_deref(),
                     ) {
-                        let target_y_opt = self.dom.as_ref().and_then(|dom| {
-                            let target_nid = crate::interaction::find_fragment_target(dom, &fragment)?;
+                        let frag_target = self
+                            .dom
+                            .as_ref()
+                            .and_then(|dom| crate::interaction::find_fragment_target(dom, &fragment));
+                        if frag_target.is_some() {
+                            self.target_element = frag_target;
+                        }
+                        let target_y_opt = frag_target.and_then(|target_nid| {
                             let root = self.layout_root.as_ref()?;
                             let clearance = crate::interaction::estimate_top_header_clearance(root);
                             crate::interaction::compute_scroll_y_for_node(root, target_nid, clearance)
@@ -2297,8 +2436,14 @@ impl NirvanaEngine {
                         &nav_raw,
                         self.current_url.as_deref(),
                     ) {
-                        let target_y_opt = self.dom.as_ref().and_then(|dom| {
-                            let target_nid = crate::interaction::find_fragment_target(dom, &frag)?;
+                        let frag_target = self
+                            .dom
+                            .as_ref()
+                            .and_then(|dom| crate::interaction::find_fragment_target(dom, &frag));
+                        if frag_target.is_some() {
+                            self.target_element = frag_target;
+                        }
+                        let target_y_opt = frag_target.and_then(|target_nid| {
                             let root = self.layout_root.as_ref()?;
                             let clearance = crate::interaction::estimate_top_header_clearance(root);
                             crate::interaction::compute_scroll_y_for_node(root, target_nid, clearance)
@@ -2321,6 +2466,12 @@ impl NirvanaEngine {
             }
         } else {
             self.blur();
+        }
+
+        // Nothing above repainted, but `:hover` or `:target` styles may differ now.
+        let state_changed = hover_changed || self.target_element != target_before;
+        if state_changed && self.render_count == renders_before && self.dom.is_some() {
+            self.render_guarded();
         }
 
         hit
@@ -2578,6 +2729,7 @@ impl NirvanaEngine {
             sheets.push(parse_css(DARK_MODE_CSS));
         }
         self.stylesheets = sheets;
+        self.sheets_gen += 1;
         self.register_inline_data_fonts(gate.as_ref());
     }
 

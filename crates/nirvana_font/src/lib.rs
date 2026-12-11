@@ -10,12 +10,12 @@ pub mod run;
 pub mod webfont;
 pub mod woff;
 
-pub use font::{DEFAULT_FONT_BYTES, FaceInfo, Font, read_face_info};
+pub use font::{DEFAULT_FONT_BYTES, FaceInfo, Font, ShapedGlyph, read_face_info};
 pub use metrics::TextMetrics;
 pub use rasterizer::GlyphBitmap;
 pub use registry::{
-    FontFace, FontRegistry, ResolvedFont, default_resolved, normalize_family, registry,
-    resolve_font,
+    FontFace, FontRegistry, ResolvedFont, default_resolved, font_generation, normalize_family,
+    registry, resolve_font,
 };
 pub use run::{
     PlacedGlyph, font_for_char, line_break_opportunities, measure_run, measure_run_directed,

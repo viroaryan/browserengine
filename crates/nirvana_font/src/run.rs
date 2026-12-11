@@ -2,7 +2,7 @@
 //! UAX #14 line breaking, and per-script font fallback run segmentation.
 
 use crate::registry::{FontFace, ResolvedFont, registry};
-use rustybuzz::{Direction as RbDirection, Face as RbFace, UnicodeBuffer};
+
 use std::sync::Arc;
 use unicode_bidi::{BidiInfo, Level};
 
@@ -220,20 +220,8 @@ pub fn measure_run_directed(
     // Fast path for plain ASCII LTR: exact fontdue advance + TrueType kerning in nanoseconds
     // (skipped when a subset/icon webfont lacks glyphs so per-character fallback rescues ASCII).
     if !base_rtl && is_plain_ascii(text) && resolved.face.font.covers_plain_ascii(text) {
-        let inner = resolved.face.font.inner();
-        let mut width = 0.0f32;
-        let mut prev: Option<char> = None;
-        let mut count = 0usize;
-        for ch in text.chars() {
-            if let Some(p) = prev
-                && let Some(kern) = inner.horizontal_kern(p, ch, font_size)
-            {
-                width += kern;
-            }
-            width += inner.metrics(ch, font_size).advance_width;
-            prev = Some(ch);
-            count += 1;
-        }
+        let mut width = resolved.face.font.ascii_run_width(text, font_size);
+        let count = text.len();
         if count > 1 && letter_spacing.abs() > 0.0001 {
             width += letter_spacing * (count - 1) as f32;
         }
@@ -254,39 +242,12 @@ pub fn measure_run_directed(
         }
         for (face, seg) in segments {
             if !is_rtl && is_plain_ascii(&seg) && !face.font.is_instance() {
-                let inner = face.font.inner();
-                let mut prev: Option<char> = None;
-                for ch in seg.chars() {
-                    if let Some(p) = prev
-                        && let Some(kern) = inner.horizontal_kern(p, ch, font_size)
-                    {
-                        total_width += kern;
-                    }
-                    total_width += inner.metrics(ch, font_size).advance_width;
-                    prev = Some(ch);
-                    glyph_count += 1;
-                }
-            } else if let Some(mut rb_face) = RbFace::from_slice(face.font.raw_bytes(), 0) {
-                if face.font.is_instance() {
-                    let vars: Vec<rustybuzz::Variation> = face
-                        .font
-                        .coords()
-                        .iter()
-                        .map(|(t, v)| rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(t), value: *v })
-                        .collect();
-                    rb_face.set_variations(&vars);
-                }
-                let mut buf = UnicodeBuffer::new();
-                buf.push_str(&seg);
-                buf.set_direction(if is_rtl {
-                    RbDirection::RightToLeft
-                } else {
-                    RbDirection::LeftToRight
-                });
-                let output = rustybuzz::shape(&rb_face, &[], buf);
+                total_width += face.font.ascii_run_width(&seg, font_size);
+                glyph_count += seg.len();
+            } else if let Some(glyphs) = face.font.shaped_glyphs(&seg, is_rtl) {
                 let scale = font_size / face.font.units_per_em().max(1.0);
-                for pos in output.glyph_positions() {
-                    total_width += pos.x_advance as f32 * scale;
+                for g in glyphs.iter() {
+                    total_width += g.x_advance as f32 * scale;
                     glyph_count += 1;
                 }
             } else {
@@ -405,32 +366,13 @@ pub fn rasterize_run_directed(
                     cursor += advance + letter_spacing;
                     prev = Some(ch);
                 }
-            } else if let Some(mut rb_face) = RbFace::from_slice(face.font.raw_bytes(), 0) {
-                if face.font.is_instance() {
-                    let vars: Vec<rustybuzz::Variation> = face
-                        .font
-                        .coords()
-                        .iter()
-                        .map(|(t, v)| rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(t), value: *v })
-                        .collect();
-                    rb_face.set_variations(&vars);
-                }
-                let mut buf = UnicodeBuffer::new();
-                buf.push_str(&seg);
-                buf.set_direction(if is_rtl {
-                    RbDirection::RightToLeft
-                } else {
-                    RbDirection::LeftToRight
-                });
-                let output = rustybuzz::shape(&rb_face, &[], buf);
+            } else if let Some(glyphs) = face.font.shaped_glyphs(&seg, is_rtl) {
                 let scale = font_size / face.font.units_per_em().max(1.0);
-                let infos = output.glyph_infos();
-                let positions = output.glyph_positions();
-                for (info, pos) in infos.iter().zip(positions.iter()) {
-                    let glyph_id = info.glyph_id as u16;
-                    let advance = pos.x_advance as f32 * scale;
-                    let x_off = pos.x_offset as f32 * scale;
-                    let y_off = pos.y_offset as f32 * scale;
+                for g in glyphs.iter() {
+                    let glyph_id = g.glyph_id;
+                    let advance = g.x_advance as f32 * scale;
+                    let x_off = g.x_offset as f32 * scale;
+                    let y_off = g.y_offset as f32 * scale;
                     let bitmap = face.font.rasterize_glyph_index_cached(glyph_id, font_size);
                     out.push(PlacedGlyph {
                         face: face.clone(),

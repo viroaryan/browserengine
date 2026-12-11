@@ -194,9 +194,56 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
                     || dom.is_custom_element_defined(tag)
             }),
             "host" => is_shadow_host_node(dom, node_id),
-            "link" => {
-                dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("a"))
-                    && dom.get_attribute(node_id, "href").is_some()
+            "link" | "any-link" => is_hyperlink(dom, node_id),
+            // Visited history is never exposed to style, so `:visited` never matches.
+            "visited" => false,
+            "focus" => dom.element_state().focused == Some(node_id),
+            "focus-visible" => {
+                dom.element_state().focused == Some(node_id) && shows_focus_ring(dom, node_id)
+            }
+            "focus-within" => dom
+                .element_state()
+                .focused
+                .is_some_and(|f| dom.is_inclusive_ancestor(node_id, f)),
+            "hover" => dom
+                .element_state()
+                .hovered
+                .is_some_and(|h| dom.is_inclusive_ancestor(node_id, h)),
+            "active" => dom
+                .element_state()
+                .active
+                .is_some_and(|a| dom.is_inclusive_ancestor(node_id, a)),
+            "target" => dom.element_state().target == Some(node_id),
+            "scope" => dom
+                .tag_name(node_id)
+                .is_some_and(|t| t.eq_ignore_ascii_case("html")),
+            "open" => {
+                dom.get_attribute(node_id, "open").is_some()
+                    && dom.tag_name(node_id).is_some_and(|t| {
+                        t.eq_ignore_ascii_case("details") || t.eq_ignore_ascii_case("dialog")
+                    })
+            }
+            "required" => is_required_capable(dom, node_id) && dom.get_attribute(node_id, "required").is_some(),
+            "optional" => is_required_capable(dom, node_id) && dom.get_attribute(node_id, "required").is_none(),
+            "read-write" => is_read_write(dom, node_id),
+            "read-only" => !is_read_write(dom, node_id),
+            "placeholder-shown" => {
+                is_text_entry(dom, node_id)
+                    && dom.get_attribute(node_id, "placeholder").is_some_and(|p| !p.is_empty())
+                    && current_value_is_empty(dom, node_id)
+            }
+            "default" => {
+                (is_checkable(dom, node_id) && dom.get_attribute(node_id, "checked").is_some())
+                    || (dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("option"))
+                        && dom.get_attribute(node_id, "selected").is_some())
+            }
+            "indeterminate" => {
+                dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("progress"))
+                    && dom.get_attribute(node_id, "value").is_none()
+            }
+            "only-of-type" => {
+                same_type_sibling(dom, node_id, false).is_none()
+                    && same_type_sibling(dom, node_id, true).is_none()
             }
             "first-child" => prev_element_sibling(dom, node_id).is_none(),
             "last-child" => next_element_sibling(dom, node_id).is_none(),
@@ -208,9 +255,17 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
                 .tag_name(node_id)
                 .is_some_and(|t| t.eq_ignore_ascii_case("html")),
             "empty" => dom.get_node(node_id).is_none_or(|n| n.first_child.is_none()),
-            "disabled" => dom.get_attribute(node_id, "disabled").is_some(),
-            "enabled" => dom.get_attribute(node_id, "disabled").is_none(),
-            "checked" => dom.get_attribute(node_id, "checked").is_some(),
+            "disabled" => is_disabled(dom, node_id),
+            "enabled" => is_form_control(dom, node_id) && !is_disabled(dom, node_id),
+            "checked" => {
+                if is_checkable(dom, node_id) {
+                    dom.get_attribute(node_id, "checked").is_some()
+                } else if dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("option")) {
+                    dom.get_attribute(node_id, "selected").is_some()
+                } else {
+                    false
+                }
+            }
             "first-of-type" => {
                 let Some(my_tag) = dom.tag_name(node_id) else {
                     return false;
@@ -242,14 +297,36 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
                     .strip_prefix("nth-child(")
                     .and_then(|s| s.strip_suffix(')'))
                 {
-                    let pos = element_index_from_start(dom, node_id);
-                    matches_an_plus_b(arg, pos)
+                    match_nth(dom, node_id, arg, false)
                 } else if let Some(arg) = pseudo
                     .strip_prefix("nth-last-child(")
                     .and_then(|s| s.strip_suffix(')'))
                 {
-                    let pos = element_index_from_end(dom, node_id);
-                    matches_an_plus_b(arg, pos)
+                    match_nth(dom, node_id, arg, true)
+                } else if let Some(arg) = pseudo
+                    .strip_prefix("nth-of-type(")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    let pos = type_index(dom, node_id, false);
+                    pos > 0 && matches_an_plus_b(arg, pos)
+                } else if let Some(arg) = pseudo
+                    .strip_prefix("nth-last-of-type(")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    let pos = type_index(dom, node_id, true);
+                    pos > 0 && matches_an_plus_b(arg, pos)
+                } else if let Some(arg) = pseudo
+                    .strip_prefix("lang(")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    matches_lang(dom, node_id, arg)
+                } else if let Some(arg) = pseudo
+                    .strip_prefix("dir(")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    let want_rtl = arg.trim().eq_ignore_ascii_case("rtl");
+                    let want_ltr = arg.trim().eq_ignore_ascii_case("ltr");
+                    (want_rtl || want_ltr) && element_is_rtl(dom, node_id) == want_rtl
                 } else if let Some(arg) = pseudo
                     .strip_prefix("host(")
                     .and_then(|s| s.strip_suffix(')'))
@@ -292,49 +369,303 @@ fn element_index_from_end(dom: &DomTree, node_id: Id<Node>) -> i32 {
     idx
 }
 
-fn matches_an_plus_b(expr: &str, index_1based: i32) -> bool {
-    let clean: String = expr
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    // Ignore optional `of <selector>` clause for now by slicing before "of"
-    let s = clean.as_str();
-    if s == "odd" {
-        return index_1based % 2 == 1;
+/// Parses `An+B` (also `odd`, `even`, plain integers) without allocating.
+fn parse_an_plus_b(expr: &str) -> Option<(i32, i32)> {
+    let mut buf = [0u8; 32];
+    let mut len = 0usize;
+    for b in expr.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if len == buf.len() {
+            return None;
+        }
+        buf[len] = b.to_ascii_lowercase();
+        len += 1;
     }
-    if s == "even" {
-        return index_1based % 2 == 0;
+    let s = std::str::from_utf8(&buf[..len]).ok()?;
+    match s {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
     }
     if let Ok(b) = s.parse::<i32>() {
-        return index_1based == b;
+        return Some((0, b));
     }
-    let Some(n_pos) = s.find('n') else {
-        return false;
-    };
-    let a_str = &s[..n_pos];
-    let b_str = &s[n_pos + 1..];
-    let a: i32 = match a_str {
+    let n_pos = s.find('n')?;
+    let a = match &s[..n_pos] {
         "" | "+" => 1,
         "-" => -1,
-        other => match other.parse::<i32>() {
-            Ok(v) => v,
-            Err(_) => return false,
-        },
+        other => other.parse::<i32>().ok()?,
     };
-    let b: i32 = if b_str.is_empty() {
+    let b_str = &s[n_pos + 1..];
+    let b = if b_str.is_empty() {
         0
     } else {
-        match b_str.parse::<i32>() {
-            Ok(v) => v,
-            Err(_) => return false,
-        }
+        b_str.strip_prefix('+').unwrap_or(b_str).parse::<i32>().ok()?
+    };
+    Some((a, b))
+}
+
+fn matches_an_plus_b(expr: &str, index_1based: i32) -> bool {
+    let Some((a, b)) = parse_an_plus_b(expr) else {
+        return false;
     };
     if a == 0 {
         return index_1based == b;
     }
     let diff = index_1based - b;
     (diff % a == 0) && (diff / a >= 0)
+}
+
+/// `:nth-child(An+B [of S])` and `:nth-last-child(...)`.
+fn match_nth(dom: &DomTree, node_id: Id<Node>, arg: &str, from_end: bool) -> bool {
+    let (expr, filter) = split_of_clause(arg);
+    let Some(filter) = filter else {
+        let pos = if from_end {
+            element_index_from_end(dom, node_id)
+        } else {
+            element_index_from_start(dom, node_id)
+        };
+        return matches_an_plus_b(expr, pos);
+    };
+    let selectors = nirvana_css::parser::parse_selector_list(filter);
+    if selectors.is_empty() || !selectors.iter().any(|sel| matches_selector(node_id, sel, dom)) {
+        return false;
+    }
+    let mut pos = 1i32;
+    let mut cur = if from_end {
+        next_element_sibling(dom, node_id)
+    } else {
+        prev_element_sibling(dom, node_id)
+    };
+    while let Some(id) = cur {
+        if selectors.iter().any(|sel| matches_selector(id, sel, dom)) {
+            pos += 1;
+        }
+        cur = if from_end {
+            next_element_sibling(dom, id)
+        } else {
+            prev_element_sibling(dom, id)
+        };
+    }
+    matches_an_plus_b(expr, pos)
+}
+
+/// Splits `2n+1 of .item` into the formula and the selector after the `of` keyword.
+fn split_of_clause(arg: &str) -> (&str, Option<&str>) {
+    let bytes = arg.as_bytes();
+    let mut i = 0;
+    while i + 2 <= bytes.len() {
+        if bytes[i..i + 2].eq_ignore_ascii_case(b"of")
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+            && bytes.get(i + 2).is_some_and(|c| c.is_ascii_whitespace())
+        {
+            let rest = arg[i + 2..].trim();
+            return (arg[..i].trim(), (!rest.is_empty()).then_some(rest));
+        }
+        i += 1;
+    }
+    (arg, None)
+}
+
+/// 1-based position among siblings with the same tag, or 0 when the node has no tag.
+fn type_index(dom: &DomTree, node_id: Id<Node>, from_end: bool) -> i32 {
+    let Some(tag) = dom.tag_name(node_id) else {
+        return 0;
+    };
+    let mut pos = 1i32;
+    let mut cur = node_id;
+    while let Some(sib) = if from_end {
+        next_element_sibling(dom, cur)
+    } else {
+        prev_element_sibling(dom, cur)
+    } {
+        if dom.tag_name(sib).is_some_and(|t| t.eq_ignore_ascii_case(tag)) {
+            pos += 1;
+        }
+        cur = sib;
+    }
+    pos
+}
+
+fn same_type_sibling(dom: &DomTree, node_id: Id<Node>, forward: bool) -> Option<Id<Node>> {
+    let tag = dom.tag_name(node_id)?;
+    let mut cur = node_id;
+    loop {
+        let sib = if forward {
+            next_element_sibling(dom, cur)
+        } else {
+            prev_element_sibling(dom, cur)
+        }?;
+        if dom.tag_name(sib).is_some_and(|t| t.eq_ignore_ascii_case(tag)) {
+            return Some(sib);
+        }
+        cur = sib;
+    }
+}
+
+fn tag_is(dom: &DomTree, node_id: Id<Node>, names: &[&str]) -> bool {
+    dom.tag_name(node_id)
+        .is_some_and(|t| names.iter().any(|n| t.eq_ignore_ascii_case(n)))
+}
+
+fn input_type(dom: &DomTree, node_id: Id<Node>) -> Option<String> {
+    if !tag_is(dom, node_id, &["input"]) {
+        return None;
+    }
+    Some(
+        dom.get_attribute(node_id, "type")
+            .unwrap_or("text")
+            .trim()
+            .to_ascii_lowercase(),
+    )
+}
+
+fn is_hyperlink(dom: &DomTree, node_id: Id<Node>) -> bool {
+    tag_is(dom, node_id, &["a", "area"]) && dom.get_attribute(node_id, "href").is_some()
+}
+
+fn is_form_control(dom: &DomTree, node_id: Id<Node>) -> bool {
+    tag_is(
+        dom,
+        node_id,
+        &["button", "input", "select", "textarea", "optgroup", "option", "fieldset"],
+    )
+}
+
+fn is_checkable(dom: &DomTree, node_id: Id<Node>) -> bool {
+    input_type(dom, node_id).is_some_and(|t| t == "checkbox" || t == "radio")
+}
+
+/// Text-entry controls: textareas and inputs that take typed text.
+fn is_text_entry(dom: &DomTree, node_id: Id<Node>) -> bool {
+    if tag_is(dom, node_id, &["textarea"]) {
+        return true;
+    }
+    input_type(dom, node_id).is_some_and(|t| {
+        matches!(
+            t.as_str(),
+            "text" | "search" | "url" | "tel" | "email" | "password" | "number" | "date"
+                | "datetime-local" | "month" | "week" | "time"
+        ) || t.is_empty()
+    })
+}
+
+fn is_required_capable(dom: &DomTree, node_id: Id<Node>) -> bool {
+    tag_is(dom, node_id, &["select", "textarea"])
+        || input_type(dom, node_id).is_some_and(|t| {
+            !matches!(
+                t.as_str(),
+                "hidden" | "range" | "color" | "submit" | "reset" | "button" | "image"
+            )
+        })
+}
+
+/// `disabled` on the element itself, or inside a disabled `<fieldset>` (but not in its legend).
+fn is_disabled(dom: &DomTree, node_id: Id<Node>) -> bool {
+    if !is_form_control(dom, node_id) {
+        return false;
+    }
+    if dom.get_attribute(node_id, "disabled").is_some() {
+        return true;
+    }
+    let mut child = node_id;
+    let mut cur = dom.parent(node_id);
+    while let Some(anc) = cur {
+        if tag_is(dom, anc, &["fieldset"]) && dom.get_attribute(anc, "disabled").is_some() {
+            let in_first_legend = tag_is(dom, child, &["legend"])
+                && same_type_sibling(dom, child, false).is_none();
+            if !in_first_legend {
+                return true;
+            }
+        }
+        child = anc;
+        cur = dom.parent(anc);
+    }
+    false
+}
+
+fn is_read_write(dom: &DomTree, node_id: Id<Node>) -> bool {
+    if is_text_entry(dom, node_id) {
+        return dom.get_attribute(node_id, "readonly").is_none() && !is_disabled(dom, node_id);
+    }
+    let mut cur = Some(node_id);
+    while let Some(id) = cur {
+        if let Some(v) = dom.get_attribute(id, "contenteditable") {
+            let v = v.trim();
+            return v.is_empty()
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("plaintext-only");
+        }
+        cur = dom.parent(id);
+    }
+    false
+}
+
+fn current_value_is_empty(dom: &DomTree, node_id: Id<Node>) -> bool {
+    if tag_is(dom, node_id, &["textarea"]) {
+        let mut child = dom.get_node(node_id).and_then(|n| n.first_child);
+        while let Some(c) = child {
+            if dom
+                .get_node(c)
+                .is_some_and(|n| matches!(&n.data, nirvana_dom::NodeData::Text(t) if !t.is_empty()))
+            {
+                return false;
+            }
+            child = dom.get_node(c).and_then(|n| n.next_sibling);
+        }
+        return true;
+    }
+    dom.get_attribute(node_id, "value").is_none_or(str::is_empty)
+}
+
+/// Only text-entry controls (and editable regions) show a focus ring after a tap or click.
+fn shows_focus_ring(dom: &DomTree, node_id: Id<Node>) -> bool {
+    is_text_entry(dom, node_id) || tag_is(dom, node_id, &["select"]) || is_read_write(dom, node_id)
+}
+
+fn matches_lang(dom: &DomTree, node_id: Id<Node>, arg: &str) -> bool {
+    let mut cur = Some(node_id);
+    let mut lang: Option<&str> = None;
+    while let Some(id) = cur {
+        if let Some(l) = dom.get_attribute(id, "lang").or_else(|| dom.get_attribute(id, "xml:lang")) {
+            lang = Some(l);
+            break;
+        }
+        cur = dom.parent(id);
+    }
+    let Some(lang) = lang.map(str::trim) else {
+        return false;
+    };
+    arg.split(',').any(|want| {
+        let want = want.trim().trim_matches(['"', '\'']);
+        if want == "*" {
+            return !lang.is_empty();
+        }
+        !want.is_empty()
+            && (lang.eq_ignore_ascii_case(want)
+                || (lang.len() > want.len()
+                    && lang.as_bytes()[want.len()] == b'-'
+                    && lang[..want.len()].eq_ignore_ascii_case(want)))
+    })
+}
+
+fn element_is_rtl(dom: &DomTree, node_id: Id<Node>) -> bool {
+    let mut cur = Some(node_id);
+    while let Some(id) = cur {
+        if let Some(d) = dom.get_attribute(id, "dir") {
+            let d = d.trim();
+            if d.eq_ignore_ascii_case("rtl") {
+                return true;
+            }
+            if d.eq_ignore_ascii_case("ltr") {
+                return false;
+            }
+        }
+        cur = dom.parent(id);
+    }
+    false
 }
 
 fn matches_relative_selector(

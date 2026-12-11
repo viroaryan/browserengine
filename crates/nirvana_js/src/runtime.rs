@@ -93,6 +93,19 @@ impl Drop for TempRoots {
     }
 }
 
+/// Where a pointer, mouse or touch event happened.
+#[derive(Debug, Clone, Copy)]
+struct PointerInfo {
+    client: (f32, f32),
+    page: (f32, f32),
+}
+
+/// Origin for `Event.timeStamp`.
+fn event_epoch() -> Instant {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
 pub struct JsRuntime {
     vm: Vm,
     log_store: LogStore,
@@ -761,15 +774,36 @@ impl JsRuntime {
     ///
     /// Returns `Ok(true)` if the default action is allowed, `Ok(false)` if `preventDefault()` was called.
     pub fn dispatch_event(&mut self, target_node: NodeId, event_type: &str) -> Result<bool, String> {
-        self.dispatch_event_impl(target_node, event_type, true)
+        self.dispatch_event_impl(target_node, event_type, true, None)
+    }
+
+    /// Dispatches a bubbling pointer, mouse or touch event carrying the tap position.
+    /// `client` is the position in the viewport and `page` in the document, both in CSS px.
+    /// Touch events (`touchstart`, `touchend`, ...) also get `touches`, `targetTouches` and
+    /// `changedTouches` lists holding one touch point. Returns `false` when a listener called
+    /// `preventDefault()`.
+    pub fn dispatch_pointer_event(
+        &mut self,
+        target_node: NodeId,
+        event_type: &str,
+        client: (f32, f32),
+        page: (f32, f32),
+    ) -> Result<bool, String> {
+        self.dispatch_event_impl(target_node, event_type, true, Some(PointerInfo { client, page }))
     }
 
     /// Dispatches a non-bubbling DOM event (e.g. `<script>` / `<link>` `load` or `error`) directly on `target_node`.
     pub fn dispatch_event_non_bubbling(&mut self, target_node: NodeId, event_type: &str) -> Result<bool, String> {
-        self.dispatch_event_impl(target_node, event_type, false)
+        self.dispatch_event_impl(target_node, event_type, false, None)
     }
 
-    fn dispatch_event_impl(&mut self, target_node: NodeId, event_type: &str, bubbles: bool) -> Result<bool, String> {
+    fn dispatch_event_impl(
+        &mut self,
+        target_node: NodeId,
+        event_type: &str,
+        bubbles: bool,
+        pointer: Option<PointerInfo>,
+    ) -> Result<bool, String> {
         let Some(handle) = self.dom_handle.clone() else {
             return Ok(true);
         };
@@ -792,18 +826,90 @@ impl JsRuntime {
         let stopped_now = Rc::new(Cell::new(false));
         let prevented = Rc::new(Cell::new(false));
 
-        let event = plain_object(
-            &mut self.vm,
-            &[
-                ("type", js_str(event_type)),
-                ("target", target_val.clone()),
-                ("currentTarget", target_val.clone()),
-                ("bubbles", Value::Bool(bubbles)),
-                ("cancelable", Value::Bool(true)),
-                ("defaultPrevented", Value::Bool(false)),
-                ("eventPhase", Value::Number(0.0)),
-            ],
-        );
+        let mut props: Vec<(&str, Value)> = vec![
+            ("type", js_str(event_type)),
+            ("target", target_val.clone()),
+            ("currentTarget", target_val.clone()),
+            ("bubbles", Value::Bool(bubbles)),
+            ("cancelable", Value::Bool(true)),
+            ("defaultPrevented", Value::Bool(false)),
+            ("eventPhase", Value::Number(0.0)),
+            ("isTrusted", Value::Bool(true)),
+            ("timeStamp", Value::Number(event_epoch().elapsed().as_secs_f64() * 1000.0)),
+        ];
+        if let Some(p) = pointer {
+            let (cx, cy) = (f64::from(p.client.0), f64::from(p.client.1));
+            let (px, py) = (f64::from(p.page.0), f64::from(p.page.1));
+            let pressed = matches!(
+                event_type,
+                "pointerdown" | "mousedown" | "touchstart" | "pointermove" | "touchmove"
+            );
+            props.extend([
+                ("clientX", Value::Number(cx)),
+                ("clientY", Value::Number(cy)),
+                ("x", Value::Number(cx)),
+                ("y", Value::Number(cy)),
+                ("pageX", Value::Number(px)),
+                ("pageY", Value::Number(py)),
+                ("screenX", Value::Number(cx)),
+                ("screenY", Value::Number(cy)),
+                ("offsetX", Value::Number(0.0)),
+                ("offsetY", Value::Number(0.0)),
+                ("button", Value::Number(0.0)),
+                ("buttons", Value::Number(if pressed { 1.0 } else { 0.0 })),
+                ("detail", Value::Number(1.0)),
+                ("altKey", Value::Bool(false)),
+                ("ctrlKey", Value::Bool(false)),
+                ("metaKey", Value::Bool(false)),
+                ("shiftKey", Value::Bool(false)),
+                ("relatedTarget", Value::Null),
+            ]);
+            if event_type.starts_with("pointer") {
+                props.extend([
+                    ("pointerId", Value::Number(1.0)),
+                    ("pointerType", js_str("touch")),
+                    ("isPrimary", Value::Bool(true)),
+                    ("width", Value::Number(1.0)),
+                    ("height", Value::Number(1.0)),
+                    ("pressure", Value::Number(if pressed { 0.5 } else { 0.0 })),
+                ]);
+            }
+            if event_type.starts_with("touch") {
+                let touch = plain_object(
+                    &mut self.vm,
+                    &[
+                        ("identifier", Value::Number(0.0)),
+                        ("target", target_val.clone()),
+                        ("clientX", Value::Number(cx)),
+                        ("clientY", Value::Number(cy)),
+                        ("pageX", Value::Number(px)),
+                        ("pageY", Value::Number(py)),
+                        ("screenX", Value::Number(cx)),
+                        ("screenY", Value::Number(cy)),
+                        ("radiusX", Value::Number(1.0)),
+                        ("radiusY", Value::Number(1.0)),
+                        ("force", Value::Number(1.0)),
+                    ],
+                );
+                let _pin_touch = self.roots.pin(touch.as_object());
+                // A lifted finger is no longer in `touches`.
+                let lifted = matches!(event_type, "touchend" | "touchcancel");
+                let active = if lifted { Vec::new() } else { vec![touch.clone()] };
+                let touches = self.vm.new_array(active.clone());
+                let _pin_a = self.roots.pin(touches.as_object());
+                let target_touches = self.vm.new_array(active);
+                let _pin_b = self.roots.pin(target_touches.as_object());
+                let changed = self.vm.new_array(vec![touch]);
+                let _pin_c = self.roots.pin(changed.as_object());
+                props.extend([
+                    ("touches", touches),
+                    ("targetTouches", target_touches),
+                    ("changedTouches", changed),
+                ]);
+            }
+        }
+        let _pin_props = self.roots.pin(props.iter().filter_map(|(_, v)| v.as_object()));
+        let event = plain_object(&mut self.vm, &props);
         let Value::Object(ev) = event else { return Ok(true) };
         {
             let s = stopped.clone();

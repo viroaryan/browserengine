@@ -720,6 +720,14 @@ pub fn resolve_font(families: &[String], weight: u16, italic: bool) -> ResolvedF
 }
 
 /// Registers a dynamically decoded web font face (`@font-face`) under a normalized family key.
+static FONT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Changes whenever a face is added to the registry, so callers that cache text measurement
+/// results (styles, layout) can tell that a web font has arrived since.
+pub fn font_generation() -> u64 {
+    FONT_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub(crate) fn register_dynamic_face(normalized_key: &str, face: Arc<FontFace>) {
     let reg = registry();
     if let Ok(mut map) = reg.loaded.lock() {
@@ -738,4 +746,6 @@ pub(crate) fn register_dynamic_face(normalized_key: &str, face: Arc<FontFace>) {
             entry.sort_by_key(|f| f.weight);
         }
     }
+    // Bumped after the face is in, so a reader that sees the new value also sees the face.
+    FONT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }

@@ -297,17 +297,23 @@ impl<'a> RuleBucket<'a> {
         self.universal.push(entry);
     }
 
-    fn collect_candidates(
-        &self,
+    /// Rules whose subject could match `node_id`, by reference (a candidate list can run
+    /// to thousands of rules on big design-system sheets; copying each rule per element
+    /// was the single biggest cost of styling). Rules whose ancestor bloom mask cannot be
+    /// satisfied by `ancestor_bloom` are skipped here already.
+    fn collect_candidates<'r>(
+        &'r self,
         dom: &DomTree,
         node_id: Id<Node>,
-        out: &mut Vec<IndexedSelector<'a>>,
+        ancestor_bloom: u64,
+        out: &mut Vec<&'r IndexedSelector<'a>>,
     ) {
         out.clear();
         if self.total == 0 {
             return;
         }
-        out.extend_from_slice(&self.universal);
+        let passes = |e: &&IndexedSelector<'a>| (ancestor_bloom & e.ancestor_bloom) == e.ancestor_bloom;
+        out.extend(self.universal.iter().filter(passes));
 
         let Some(node) = dom.get_node(node_id) else {
             return;
@@ -316,19 +322,19 @@ impl<'a> RuleBucket<'a> {
             return;
         };
         if let Some(entries) = self.by_tag.get(elem.tag_name.as_str()) {
-            out.extend_from_slice(entries);
+            out.extend(entries.iter().filter(passes));
         }
         let check_attrs = !self.by_attr.is_empty();
         for (k, v) in &elem.attributes {
             if check_attrs {
                 let kl = k.to_ascii_lowercase();
                 if let Some(entries) = self.by_attr.get(kl.as_str()) {
-                    out.extend_from_slice(entries);
+                    out.extend(entries.iter().filter(passes));
                 }
             }
             if k.eq_ignore_ascii_case("id") {
                 if let Some(entries) = self.by_id.get(v.as_str()) {
-                    out.extend_from_slice(entries);
+                    out.extend(entries.iter().filter(passes));
                 }
             } else if k.eq_ignore_ascii_case("class") {
                 let mut seen_cls: Vec<&str> = Vec::new();
@@ -336,7 +342,7 @@ impl<'a> RuleBucket<'a> {
                     if !seen_cls.contains(&cls) {
                         seen_cls.push(cls);
                         if let Some(entries) = self.by_class.get(cls) {
-                            out.extend_from_slice(entries);
+                            out.extend(entries.iter().filter(passes));
                         }
                     }
                 }
@@ -616,12 +622,12 @@ pub fn compute_styles_with_viewport(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compute_pseudos_into<'a>(
+fn compute_pseudos_into<'r, 'a>(
     dom: &DomTree,
     node_id: Id<Node>,
     ancestor_bloom: u64,
-    index: &RuleIndex<'a>,
-    candidates: &mut Vec<IndexedSelector<'a>>,
+    index: &'r RuleIndex<'a>,
+    candidates: &mut Vec<&'r IndexedSelector<'a>>,
     matched_buf: &mut Vec<MatchedDecl<'a>>,
     elem_arc: &Arc<ComputedValues>,
     next_vars: &VarScope,
@@ -767,18 +773,18 @@ fn style_subtree_local<'a>(
 
 /// Computes the generated-content style of `::before` / `::after` for one element.
 #[allow(clippy::too_many_arguments)]
-fn compute_pseudo_style<'a>(
+fn compute_pseudo_style<'r, 'a>(
     dom: &DomTree,
     node_id: Id<Node>,
     ancestor_bloom: u64,
-    bucket: &RuleBucket<'a>,
-    candidates: &mut Vec<IndexedSelector<'a>>,
+    bucket: &'r RuleBucket<'a>,
+    candidates: &mut Vec<&'r IndexedSelector<'a>>,
     matched: &mut Vec<MatchedDecl<'a>>,
     parent_style: Option<&ComputedValues>,
     root_vars: &VarScope,
     seed_color: Option<Rgba>,
 ) -> Option<ComputedValues> {
-    bucket.collect_candidates(dom, node_id, candidates);
+    bucket.collect_candidates(dom, node_id, ancestor_bloom, candidates);
     if candidates.is_empty() {
         return None;
     }
@@ -891,13 +897,13 @@ fn apply_cascaded(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compute_single_element_style<'a>(
+fn compute_single_element_style<'r, 'a>(
     dom: &DomTree,
     node_id: Id<Node>,
     parent_style: Option<&ComputedValues>,
     ancestor_bloom: u64,
-    bucket: &RuleBucket<'a>,
-    candidates: &mut Vec<IndexedSelector<'a>>,
+    bucket: &'r RuleBucket<'a>,
+    candidates: &mut Vec<&'r IndexedSelector<'a>>,
     matched: &mut Vec<MatchedDecl<'a>>,
     inherited_vars: &Arc<VarScope>,
 ) -> (ComputedValues, Arc<VarScope>) {
@@ -910,7 +916,7 @@ fn compute_single_element_style<'a>(
         ROOT_FONT_SIZE_PX
     };
 
-    bucket.collect_candidates(dom, node_id, candidates);
+    bucket.collect_candidates(dom, node_id, ancestor_bloom, candidates);
     matched.clear();
 
     for entry in candidates.iter() {

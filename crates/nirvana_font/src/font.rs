@@ -35,7 +35,32 @@ pub struct Font {
     has_color: bool,
     pub(crate) glyph_cache: Mutex<HashMap<(char, u16), Arc<GlyphBitmap>>>,
     pub(crate) indexed_glyph_cache: Mutex<HashMap<(u16, u16), Arc<GlyphBitmap>>>,
+    /// Printable-ASCII advances and kerning in font units, built on first use.
+    ascii_metrics: OnceLock<AsciiMetrics>,
+    /// Shaped glyph advances (font units) of text segments already shaped by `rustybuzz`,
+    /// keyed by (text, right-to-left). Advances do not depend on the font size, so one
+    /// entry serves every size, and re-layout of the same page shapes nothing again.
+    shape_cache: Mutex<HashMap<(Box<str>, bool), Arc<[ShapedGlyph]>>>,
 }
+
+/// One glyph out of `rustybuzz`, in font units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShapedGlyph {
+    pub glyph_id: u16,
+    pub x_advance: i32,
+    pub x_offset: i32,
+    pub y_offset: i32,
+}
+
+/// Printable-ASCII advance widths and pair kerning of one face, in font units.
+struct AsciiMetrics {
+    advance: [f32; 95],
+    /// `kern[(left - 0x20) * 95 + (right - 0x20)]`; `None` when the face has no ASCII kerning.
+    kern: Option<Box<[f32]>>,
+}
+
+/// Entries kept per face before the shaping cache starts over (bounded memory).
+const SHAPE_CACHE_LIMIT: usize = 16_384;
 
 impl Font {
     /// Parses a font from raw TTF, OTF, or TTC (`ttcf`) byte slices (face index 0 for collections).
@@ -87,6 +112,8 @@ impl Font {
             has_color,
             glyph_cache: Mutex::new(HashMap::with_capacity(512)),
             indexed_glyph_cache: Mutex::new(HashMap::with_capacity(512)),
+            ascii_metrics: OnceLock::new(),
+            shape_cache: Mutex::new(HashMap::new()),
         })
     }
 
@@ -184,6 +211,104 @@ impl Font {
     /// Returns a reference to the underlying `fontdue::Font`.
     pub fn inner(&self) -> &InnerFont {
         &self.inner
+    }
+
+    /// Index of this face inside its font collection (0 for a plain TTF/OTF).
+    pub fn collection_index(&self) -> u32 {
+        self.collection_index
+    }
+
+    fn ascii_metrics(&self) -> &AsciiMetrics {
+        self.ascii_metrics.get_or_init(|| {
+            let upem = self.inner.units_per_em();
+            let mut advance = [0f32; 95];
+            for (i, a) in advance.iter_mut().enumerate() {
+                *a = self.inner.metrics((0x20 + i as u8) as char, upem).advance_width;
+            }
+            let mut kern = vec![0f32; 95 * 95];
+            let mut any = false;
+            for l in 0..95u8 {
+                for r in 0..95u8 {
+                    if let Some(k) = self.inner.horizontal_kern((0x20 + l) as char, (0x20 + r) as char, upem) {
+                        kern[l as usize * 95 + r as usize] = k;
+                        any = any || k != 0.0;
+                    }
+                }
+            }
+            AsciiMetrics { advance, kern: any.then(|| kern.into_boxed_slice()) }
+        })
+    }
+
+    /// Width in px of printable-ASCII `text` as fontdue measures it (advance plus pair
+    /// kerning), from tables built once per face instead of per character. Bytes outside
+    /// printable ASCII fall back to fontdue. Same arithmetic as fontdue: `units * (px / upem)`.
+    pub fn ascii_run_width(&self, text: &str, px: f32) -> f32 {
+        let scale = self.inner.scale_factor(px);
+        let m = self.ascii_metrics();
+        let mut width = 0.0f32;
+        let mut prev: Option<u8> = None;
+        for ch in text.chars() {
+            let b = if (' '..='~').contains(&ch) { Some(ch as u8 - 0x20) } else { None };
+            match (prev, b) {
+                (Some(p), Some(c)) => {
+                    if let Some(k) = &m.kern {
+                        let kv = k[p as usize * 95 + c as usize];
+                        if kv != 0.0 {
+                            width += kv * scale;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            match b {
+                Some(c) => width += m.advance[c as usize] * scale,
+                None => width += self.inner.metrics(ch, px).advance_width,
+            }
+            prev = b;
+        }
+        width
+    }
+
+    /// Glyphs (font units) of `text` shaped by `rustybuzz` with this face's collection
+    /// index and variation coordinates; cached per (text, direction).
+    pub fn shaped_glyphs(&self, text: &str, rtl: bool) -> Option<Arc<[ShapedGlyph]>> {
+        let key = (Box::<str>::from(text), rtl);
+        if let Ok(cache) = self.shape_cache.lock()
+            && let Some(hit) = cache.get(&key)
+        {
+            return Some(hit.clone());
+        }
+        let mut face = rustybuzz::Face::from_slice(&self.raw_bytes, self.collection_index)?;
+        if self.is_instance() {
+            let vars: Vec<rustybuzz::Variation> = self
+                .coords
+                .iter()
+                .map(|(t, v)| rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(t), value: *v })
+                .collect();
+            face.set_variations(&vars);
+        }
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(text);
+        buf.set_direction(if rtl { rustybuzz::Direction::RightToLeft } else { rustybuzz::Direction::LeftToRight });
+        let out = rustybuzz::shape(&face, &[], buf);
+        let advances: Arc<[ShapedGlyph]> = out
+            .glyph_infos()
+            .iter()
+            .zip(out.glyph_positions())
+            .map(|(i, p)| ShapedGlyph {
+                glyph_id: i.glyph_id as u16,
+                x_advance: p.x_advance,
+                x_offset: p.x_offset,
+                y_offset: p.y_offset,
+            })
+            .collect();
+        if let Ok(mut cache) = self.shape_cache.lock() {
+            if cache.len() >= SHAPE_CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(key, advances.clone());
+        }
+        Some(advances)
     }
 }
 
