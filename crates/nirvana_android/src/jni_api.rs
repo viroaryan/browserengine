@@ -1142,6 +1142,131 @@ pub extern "system" fn Java_com_nirvana_browser_engine_ProfileStore_nativeFlushP
     .unwrap_or(0)
 }
 
+// --- Site permissions and web notifications (see `SitePermissionsBridge.kt`) ---
+
+/// Takes what a tab's page is waiting on the app for (permission prompts, notifications to
+/// show, notifications it closed) as JSON, or null when nothing is waiting.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SitePermissionsBridge_nativeTakeSiteRequests(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let json = catch_unwind(|| with_engine_mut(engine_ptr, NirvanaEngine::take_site_requests_json).flatten())
+        .ok()
+        .flatten();
+    match json {
+        Some(json) => env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Records the user's answer to a permission prompt: `1` allow, `0` block, anything else
+/// dismissed. Saves the decision to the profile.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SitePermissionsBridge_nativeAnswerPermission(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    origin: JString,
+    kind: JString,
+    answer: jint,
+) -> jboolean {
+    let (Ok(origin), Ok(kind)) = (
+        env.get_string(&origin).map(String::from),
+        env.get_string(&kind).map(String::from),
+    ) else {
+        return 0;
+    };
+    let granted = match answer {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    };
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let told = with_engine_mut(engine_ptr, |engine| engine.answer_permission(&origin, &kind, granted))
+            .unwrap_or(false);
+        let _ = manager().flush_profile();
+        told as jboolean
+    }))
+    .unwrap_or(0)
+}
+
+/// Reports a click (`"click"`) or dismissal (`"close"`) of a page's notification.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SitePermissionsBridge_nativeNotificationEvent(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    id: jlong,
+    event: JString,
+) -> jboolean {
+    let Ok(event) = env.get_string(&event).map(String::from) else {
+        return 0;
+    };
+    if id <= 0 {
+        return 0;
+    }
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.notification_event(id as u64, &event)).unwrap_or(false)
+            as jboolean
+    }))
+    .unwrap_or(0)
+}
+
+/// Lists saved site permissions as JSON `[{"origin","kind","allowed"}]` for settings.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SitePermissionsBridge_nativeListSitePermissions(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let json = catch_unwind(|| {
+        let list = manager().shared_permissions().borrow().list();
+        let items: Vec<String> = list
+            .iter()
+            .map(|(origin, kind, allowed)| {
+                format!(
+                    "{{\"origin\":\"{}\",\"kind\":\"{}\",\"allowed\":{}}}",
+                    crate::sandbox::json_escape(origin),
+                    crate::sandbox::json_escape(kind),
+                    allowed
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
+    })
+    .unwrap_or_else(|_| "[]".to_string());
+    env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Forgets a saved site permission so the site may ask again (`allowed`: -1), or sets it
+/// (`1` allow, `0` block), from the settings screen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SitePermissionsBridge_nativeSetSitePermission(
+    mut env: JNIEnv,
+    _class: JClass,
+    origin: JString,
+    kind: JString,
+    allowed: jint,
+) {
+    let (Ok(origin), Ok(kind)) = (
+        env.get_string(&origin).map(String::from),
+        env.get_string(&kind).map(String::from),
+    ) else {
+        return;
+    };
+    let granted = match allowed {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    };
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = manager();
+        guard.shared_permissions().borrow_mut().set(&origin, &kind, granted);
+        let _ = guard.flush_profile();
+    }));
+}
+
 // --- Sandbox profile, crash surface, and read-only telemetry (see `SandboxBridge.kt`) ---
 
 /// Sets the sandbox profile of a tab (`0` = standard, `1` = strict).

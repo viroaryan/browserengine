@@ -198,6 +198,8 @@ pub struct NirvanaEngine {
     js_runtime: Option<nirvana_js::JsRuntime>,
     cookie_jar: std::rc::Rc<std::cell::RefCell<nirvana_net::cookie::CookieJar>>,
     storage_backend: std::rc::Rc<std::cell::RefCell<nirvana_js::storage::StorageBackend>>,
+    site_permissions: std::rc::Rc<std::cell::RefCell<nirvana_js::SitePermissions>>,
+    page_requests: std::rc::Rc<std::cell::RefCell<nirvana_js::PageRequests>>,
     csp_policy: Option<nirvana_net::security::CspPolicy>,
     last_metrics: FrameMetrics,
     last_http_status: u16,
@@ -341,6 +343,8 @@ impl NirvanaEngine {
             js_runtime: None,
             cookie_jar: std::rc::Rc::new(std::cell::RefCell::new(nirvana_net::cookie::CookieJar::new())),
             storage_backend: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::storage::StorageBackend::new())),
+            site_permissions: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::SitePermissions::new())),
+            page_requests: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::PageRequests::new())),
             csp_policy: None,
             last_metrics: FrameMetrics::default(),
             last_http_status: 0,
@@ -955,6 +959,104 @@ impl NirvanaEngine {
         self.cookie_jar = jar;
     }
 
+    /// Uses the profile's shared site-permission decisions (private tabs keep a store that
+    /// blocks everything).
+    pub fn set_site_permissions(
+        &mut self,
+        store: std::rc::Rc<std::cell::RefCell<nirvana_js::SitePermissions>>,
+    ) {
+        self.site_permissions = store.clone();
+        if let Some(js) = self.js_runtime.as_mut() {
+            js.set_permission_stores(store, self.page_requests.clone());
+        }
+    }
+
+    /// The site-permission decisions this tab uses.
+    pub fn site_permissions(&self) -> std::rc::Rc<std::cell::RefCell<nirvana_js::SitePermissions>> {
+        self.site_permissions.clone()
+    }
+
+    /// Takes what the page is waiting on the app for, as JSON, or `None` when nothing is
+    /// waiting:
+    /// `{"prompts":[{"origin","kind"}],"notifications":[{"id","origin","title","body","icon","tag","silent"}],"closed":[id]}`.
+    ///
+    /// Show each prompt and report the answer with [`NirvanaEngine::answer_permission`];
+    /// show each notification and report clicks with [`NirvanaEngine::notification_event`].
+    pub fn take_site_requests_json(&mut self) -> Option<String> {
+        let mut out = self.page_requests.borrow_mut();
+        if out.is_empty() {
+            return None;
+        }
+        let prompts = out.take_prompts();
+        let notes = out.take_notifications();
+        let closed = out.take_closed();
+        drop(out);
+        let mut json = String::from("{\"prompts\":[");
+        for (i, (origin, kind)) in prompts.iter().enumerate() {
+            if i > 0 {
+                json.push(',');
+            }
+            json.push_str(&format!(
+                "{{\"origin\":\"{}\",\"kind\":\"{}\"}}",
+                crate::sandbox::json_escape(origin),
+                crate::sandbox::json_escape(kind)
+            ));
+        }
+        json.push_str("],\"notifications\":[");
+        for (i, n) in notes.iter().enumerate() {
+            if i > 0 {
+                json.push(',');
+            }
+            json.push_str(&format!(
+                "{{\"id\":{},\"origin\":\"{}\",\"title\":\"{}\",\"body\":\"{}\",\"icon\":\"{}\",\"tag\":\"{}\",\"silent\":{}}}",
+                n.id,
+                crate::sandbox::json_escape(&n.origin),
+                crate::sandbox::json_escape(&n.title),
+                crate::sandbox::json_escape(&n.body),
+                crate::sandbox::json_escape(&n.icon),
+                crate::sandbox::json_escape(&n.tag),
+                n.silent
+            ));
+        }
+        json.push_str("],\"closed\":[");
+        json.push_str(&closed.iter().map(u64::to_string).collect::<Vec<_>>().join(","));
+        json.push_str("]}");
+        Some(json)
+    }
+
+    /// Records the user's answer to a permission prompt (`None` = dismissed without
+    /// choosing, so the site may ask again on a later visit) and resolves the page's
+    /// pending `requestPermission()` promises. Returns true when the page is still on that
+    /// origin and was told.
+    pub fn answer_permission(&mut self, origin: &str, kind: &str, granted: Option<bool>) -> bool {
+        if !nirvana_js::permissions::KNOWN_PERMISSIONS.contains(&kind) {
+            return false;
+        }
+        self.site_permissions.borrow_mut().set(origin, kind, granted);
+        let page_origin = self
+            .current_url
+            .as_deref()
+            .and_then(|u| Url::parse(u).ok())
+            .map(|u| nirvana_net::security::Origin::from_url(&u).storage_key());
+        if page_origin.as_deref() != Some(origin) {
+            return false;
+        }
+        let script = format!(
+            "typeof __nirvanaPermissionAnswered === 'function' && __nirvanaPermissionAnswered('{kind}')"
+        );
+        self.evaluate_js(&script).is_ok()
+    }
+
+    /// Tells the page that the user clicked (`"click"`) or dismissed (`"close"`) one of its
+    /// notifications. Returns true when the page still knew the notification.
+    pub fn notification_event(&mut self, id: u64, event: &str) -> bool {
+        let event = if event == "click" { "click" } else { "close" };
+        let script = format!(
+            "typeof __nirvanaNotificationEvent === 'function' && __nirvanaNotificationEvent({id}, '{event}')"
+        );
+        self.evaluate_js(&script).as_deref() == Ok("true")
+    }
+
     /// Replaces the whole Web Storage backend, e.g. to give a rebuilt tab back the
     /// `sessionStorage` it had before it was frozen.
     pub fn set_storage_backend(
@@ -1161,6 +1263,8 @@ impl NirvanaEngine {
         );
         js.set_counters(self.counters.clone());
         self.install_js_request_filter(&mut js);
+        self.page_requests.borrow_mut().new_page();
+        js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
 
         let base_url = self.current_url.clone();
         if self.js_enabled {
@@ -1371,6 +1475,8 @@ impl NirvanaEngine {
         if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE js setup at {} ms", apply_started.elapsed().as_millis()); }
         js.set_counters(self.counters.clone());
         self.install_js_request_filter(&mut js);
+        self.page_requests.borrow_mut().new_page();
+        js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
 
         if self.js_enabled {
             let limits = *self.budget.limits();

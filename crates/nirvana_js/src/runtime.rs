@@ -123,6 +123,7 @@ pub struct JsRuntime {
     net: crate::net::NetBridge,
     module_loader: Rc<crate::module_loader::NirvanaModuleLoader>,
     inline_modules: Cell<u32>,
+    permission_host: Rc<RefCell<crate::permissions::PermissionHost>>,
 }
 
 impl Default for JsRuntime {
@@ -175,6 +176,8 @@ impl JsRuntime {
         init_console(&mut vm, log_store.clone());
         init_timers(&mut vm, timer_queue.clone());
         init_storage(&mut vm, storage_backend.clone(), current_origin.clone());
+        let permission_host = Rc::new(RefCell::new(crate::permissions::PermissionHost::default()));
+        crate::permissions::install(&mut vm, permission_host.clone(), current_origin.clone(), current_url.clone());
         crate::webapi::install_web_apis(&mut vm);
         crate::net::install_net(&mut vm, net.clone());
         {
@@ -205,7 +208,20 @@ impl JsRuntime {
             net,
             module_loader,
             inline_modules: Cell::new(0),
+            permission_host,
         }
+    }
+
+    /// Connects this realm to a profile's permission decisions and a tab's outbox of
+    /// prompts and notifications. Call before the page's scripts run.
+    pub fn set_permission_stores(
+        &mut self,
+        store: Rc<RefCell<crate::permissions::SitePermissions>>,
+        outbox: Rc<RefCell<crate::permissions::PageRequests>>,
+    ) {
+        let mut host = self.permission_host.borrow_mut();
+        host.store = store;
+        host.outbox = outbox;
     }
 
     pub fn realm_id(&self) -> u64 {

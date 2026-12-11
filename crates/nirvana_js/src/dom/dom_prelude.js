@@ -2342,7 +2342,152 @@
   if (typeof g.speechSynthesis === 'undefined') {
     g.speechSynthesis = { speak: function () {}, cancel: function () {}, getVoices: function () { return []; }, addEventListener: function () {} };
   }
-  if (typeof g.Notification === 'undefined') {
+  if (typeof g.__nirvanaPermState === 'function') {
+    // Web notifications and site permissions, backed by the browser's per-site decisions.
+    var _permPending = {};
+    var _permStatuses = {};
+    var _liveNotes = {};
+    var _permState = function (kind) { try { return g.__nirvanaPermState(kind); } catch (e) { return 'denied'; } };
+    var _apiState = function (s) { return s === 'default' ? 'prompt' : s; };
+    var _fire = function (target, type, ev) {
+      ev = ev || { type: type, target: target, currentTarget: target, defaultPrevented: false, preventDefault: function () { ev.defaultPrevented = true; } };
+      var handler = target['on' + type];
+      try { if (typeof handler === 'function') handler.call(target, ev); } catch (err) { if (g.console) g.console.error(err); }
+      var list = (target.__listeners && target.__listeners[type]) ? target.__listeners[type].slice() : [];
+      for (var i = 0; i < list.length; i++) {
+        try { if (typeof list[i] === 'function') list[i].call(target, ev); else if (list[i] && typeof list[i].handleEvent === 'function') list[i].handleEvent(ev); } catch (err2) { if (g.console) g.console.error(err2); }
+      }
+      return ev;
+    };
+    var _listen = function (proto) {
+      proto.addEventListener = function (type, fn) {
+        if (!fn) return;
+        if (!this.__listeners) Object.defineProperty(this, '__listeners', { value: {}, enumerable: false });
+        var l = this.__listeners[type] || (this.__listeners[type] = []);
+        if (l.indexOf(fn) < 0) l.push(fn);
+      };
+      proto.removeEventListener = function (type, fn) {
+        var l = this.__listeners && this.__listeners[type];
+        if (!l) return;
+        var i = l.indexOf(fn);
+        if (i >= 0) l.splice(i, 1);
+      };
+      proto.dispatchEvent = function (ev) { _fire(this, ev.type, ev); return !ev.defaultPrevented; };
+    };
+    var Notification = function Notification(title, options) {
+      if (!(this instanceof Notification)) throw new TypeError("Failed to construct 'Notification': Please use the 'new' operator.");
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'Notification': 1 argument required, but only 0 present.");
+      options = options || {};
+      this.title = String(title);
+      this.body = options.body == null ? '' : String(options.body);
+      this.icon = options.icon == null ? '' : String(options.icon);
+      this.badge = options.badge == null ? '' : String(options.badge);
+      this.image = options.image == null ? '' : String(options.image);
+      this.tag = options.tag == null ? '' : String(options.tag);
+      this.lang = options.lang == null ? '' : String(options.lang);
+      this.dir = options.dir || 'auto';
+      this.data = options.data === undefined ? null : options.data;
+      this.silent = options.silent === true ? true : (options.silent === false ? false : null);
+      this.renotify = !!options.renotify;
+      this.requireInteraction = !!options.requireInteraction;
+      this.timestamp = typeof options.timestamp === 'number' ? options.timestamp : Date.now();
+      this.vibrate = Array.isArray(options.vibrate) ? options.vibrate.slice() : [];
+      this.actions = [];
+      this.onclick = null; this.onshow = null; this.onclose = null; this.onerror = null;
+      var id = 0;
+      try { id = g.__nirvanaNotify(this.title, this.body, this.icon, this.tag, this.silent === true); } catch (e) { id = 0; }
+      Object.defineProperty(this, '__id', { value: id, enumerable: false });
+      var self = this;
+      if (id) {
+        if (this.tag) {
+          for (var k in _liveNotes) {
+            if (_liveNotes[k] !== self && _liveNotes[k].tag === this.tag) { var old = _liveNotes[k]; delete _liveNotes[k]; setTimeout(function () { _fire(old, 'close'); }, 0); }
+          }
+        }
+        _liveNotes[id] = this;
+        setTimeout(function () { _fire(self, 'show'); }, 0);
+      } else {
+        setTimeout(function () { _fire(self, 'error'); }, 0);
+      }
+    };
+    _listen(Notification.prototype);
+    Notification.prototype.close = function () {
+      var id = this.__id;
+      if (!id || !_liveNotes[id]) return;
+      delete _liveNotes[id];
+      try { g.__nirvanaNotifyClose(id); } catch (e) {}
+      var self = this;
+      setTimeout(function () { _fire(self, 'close'); }, 0);
+    };
+    Object.defineProperty(Notification, 'permission', { get: function () { return _permState('notifications'); }, enumerable: true, configurable: true });
+    Notification.maxActions = 2;
+    Notification.requestPermission = function (callback) {
+      var state = 'denied';
+      try { state = g.__nirvanaPermRequest('notifications'); } catch (e) {}
+      var p = state !== 'default'
+        ? Promise.resolve(state)
+        : new Promise(function (resolve) { (_permPending.notifications || (_permPending.notifications = [])).push(resolve); });
+      if (typeof callback === 'function') p.then(function (s) { callback(s); });
+      return p;
+    };
+    g.Notification = Notification;
+
+    var PermissionStatus = function PermissionStatus(name) {
+      this.name = name;
+      this.onchange = null;
+      Object.defineProperty(this, '__last', { value: { s: null }, enumerable: false });
+    };
+    _listen(PermissionStatus.prototype);
+    Object.defineProperty(PermissionStatus.prototype, 'state', {
+      get: function () {
+        if (this.name === 'notifications' || this.name === 'push') return _apiState(_permState('notifications'));
+        return 'denied';
+      },
+      enumerable: true, configurable: true
+    });
+    g.PermissionStatus = PermissionStatus;
+    var _permissions = {
+      query: function (desc) {
+        if (!desc || typeof desc.name !== 'string') return Promise.reject(new TypeError("Failed to execute 'query' on 'Permissions': required member name is undefined."));
+        var known = ['notifications', 'push', 'geolocation', 'camera', 'microphone', 'clipboard-read', 'clipboard-write', 'persistent-storage', 'midi', 'background-sync', 'accelerometer', 'gyroscope', 'magnetometer', 'screen-wake-lock', 'storage-access', 'local-fonts', 'window-management'];
+        if (known.indexOf(desc.name) < 0) return Promise.reject(new TypeError("Failed to execute 'query' on 'Permissions': The provided value '" + desc.name + "' is not a valid enum value of type PermissionName."));
+        var st = new PermissionStatus(desc.name);
+        if (desc.name === 'clipboard-write' || desc.name === 'background-sync') {
+          Object.defineProperty(st, 'state', { value: 'granted', enumerable: true });
+        }
+        (_permStatuses[desc.name] || (_permStatuses[desc.name] = [])).push(st);
+        st.__last.s = st.state;
+        return Promise.resolve(st);
+      }
+    };
+    g.__nirvanaPermissionsApi = _permissions;
+    g.__nirvanaPermissionAnswered = function (kind) {
+      var state = _permState(kind);
+      var pending = _permPending[kind] || [];
+      _permPending[kind] = [];
+      for (var i = 0; i < pending.length; i++) { try { pending[i](state); } catch (e) {} }
+      var names = kind === 'notifications' ? ['notifications', 'push'] : [kind];
+      for (var n = 0; n < names.length; n++) {
+        var list = _permStatuses[names[n]] || [];
+        for (var j = 0; j < list.length; j++) {
+          var s = list[j].state;
+          if (s !== list[j].__last.s) { list[j].__last.s = s; _fire(list[j], 'change'); }
+        }
+      }
+      return pending.length;
+    };
+    g.__nirvanaNotificationEvent = function (id, type) {
+      var note = _liveNotes[id];
+      if (!note) return false;
+      if (type === 'click') {
+        _fire(note, 'click');
+      } else if (type === 'close') {
+        delete _liveNotes[id];
+        _fire(note, 'close');
+      }
+      return true;
+    };
+  } else if (typeof g.Notification === 'undefined') {
     g.Notification = function Notification() {};
     g.Notification.permission = 'denied';
     g.Notification.requestPermission = function () { return Promise.resolve('denied'); };
@@ -2367,7 +2512,7 @@
     nval('share', function () { return Promise.reject(new g.DOMException('Share is not available', 'NotAllowedError')); });
     nval('canShare', function () { return false; });
     nval('clipboard', { writeText: function () { return Promise.resolve(); }, readText: function () { return Promise.resolve(''); } });
-    nval('permissions', { query: function () { return Promise.resolve({ state: 'prompt', onchange: null, addEventListener: function () {} }); } });
+    nval('permissions', g.__nirvanaPermissionsApi || { query: function () { return Promise.resolve({ state: 'prompt', onchange: null, addEventListener: function () {} }); } });
     nval('serviceWorker', { register: function () { return Promise.reject(new Error('Service workers are not supported')); }, getRegistrations: function () { return Promise.resolve([]); }, getRegistration: function () { return Promise.resolve(undefined); }, ready: new Promise(function () {}), controller: null, addEventListener: function () {} });
     nval('storage', { estimate: function () { return Promise.resolve({ quota: 0, usage: 0 }); }, persist: function () { return Promise.resolve(false); }, persisted: function () { return Promise.resolve(false); } });
     nval('connection', { effectiveType: '4g', downlink: 10, rtt: 50, saveData: false, addEventListener: function () {} });

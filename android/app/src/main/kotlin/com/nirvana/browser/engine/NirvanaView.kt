@@ -181,6 +181,12 @@ class NirvanaView @JvmOverloads constructor(
     var onMediaClickListener: ((String, String?, String?) -> Unit)? = null
     /** Called on user touch scrolls (`dy > 0` when scrolling down the page). */
     var onScrollDeltaListener: ((dyPx: Float) -> Unit)? = null
+    /**
+     * Called on the main thread with (tab id, requests JSON) when the page asks for a
+     * permission or shows, replaces or closes a notification. See
+     * [SitePermissionsBridge.takeSiteRequests] for the JSON.
+     */
+    var onSiteRequestsListener: ((tabId: Long, json: String) -> Unit)? = null
     private val networkExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(null, r, "NirvanaNet", 4L * 1024L * 1024L)
     }
@@ -227,6 +233,12 @@ class NirvanaView @JvmOverloads constructor(
                         }
                         if (changed > 0) drawFrameLocked(eng)
                     }
+                    if (eng != null && activeTabId != 0L && onSiteRequestsListener != null) {
+                        val tabId = activeTabId
+                        SitePermissionsBridge.takeSiteRequests(tabId)?.let { json ->
+                            post { onSiteRequestsListener?.invoke(tabId, json) }
+                        }
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -251,6 +263,23 @@ class NirvanaView @JvmOverloads constructor(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         pageVisible = visibility == android.view.View.VISIBLE
+    }
+
+    /** Runs [block] on the event-loop thread, holding the engine lock. */
+    fun runOnEngine(block: () -> Unit) {
+        try {
+            loopExecutor.execute {
+                synchronized(engineLock) {
+                    try {
+                        block()
+                    } catch (e: Exception) {
+                        android.util.Log.w("NirvanaView", "engine task failed", e)
+                    }
+                }
+                nudgeLoop()
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
     }
 
     /** Runs [script] in the page on the event-loop thread (results are ignored). */

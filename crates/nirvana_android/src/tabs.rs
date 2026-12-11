@@ -19,7 +19,7 @@
 #![forbid(unsafe_code)]
 
 use crate::engine::NirvanaEngine;
-use nirvana_js::LocalStore;
+use nirvana_js::{LocalStore, SitePermissions};
 use nirvana_net::cookie::{unix_now, CookieJar};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,9 @@ pub const COOKIES_FILE: &str = "cookies.txt";
 
 /// File inside the profile directory that holds `localStorage`.
 pub const LOCAL_STORAGE_FILE: &str = "local_storage.txt";
+
+/// File inside the profile directory that holds per-site permission decisions.
+pub const PERMISSIONS_FILE: &str = "permissions.txt";
 
 /// Maximum number of tabs whose engine (DOM + JavaScript realm) stays alive.
 pub const MAX_LIVE_ENGINES: usize = 3;
@@ -153,8 +156,9 @@ pub struct TabManager {
     scale: f32,
     shared_cookies: Rc<RefCell<CookieJar>>,
     shared_local: Rc<RefCell<LocalStore>>,
+    shared_permissions: Rc<RefCell<SitePermissions>>,
     profile_dir: Option<PathBuf>,
-    saved_versions: (u64, u64),
+    saved_versions: (u64, u64, u64),
 }
 
 /// What [`TabManager::set_profile_dir`] loaded from disk.
@@ -164,6 +168,8 @@ pub struct ProfileLoad {
     pub cookies: usize,
     /// `localStorage` entries restored into the shared store.
     pub storage_entries: usize,
+    /// Site-permission decisions restored.
+    pub permissions: usize,
 }
 
 impl Default for TabManager {
@@ -184,14 +190,20 @@ impl TabManager {
             scale: 1.0,
             shared_cookies: Rc::new(RefCell::new(CookieJar::new())),
             shared_local: Rc::new(RefCell::new(LocalStore::new())),
+            shared_permissions: Rc::new(RefCell::new(SitePermissions::new())),
             profile_dir: None,
-            saved_versions: (0, 0),
+            saved_versions: (0, 0, 0),
         }
     }
 
     /// The cookie jar shared by every non-private tab.
     pub fn shared_cookies(&self) -> Rc<RefCell<CookieJar>> {
         self.shared_cookies.clone()
+    }
+
+    /// The site-permission decisions shared by every non-private tab.
+    pub fn shared_permissions(&self) -> Rc<RefCell<SitePermissions>> {
+        self.shared_permissions.clone()
     }
 
     /// The `localStorage` store shared by every non-private tab.
@@ -214,6 +226,9 @@ impl TabManager {
         if let Ok(data) = std::fs::read_to_string(dir.join(LOCAL_STORAGE_FILE)) {
             load.storage_entries = self.shared_local.borrow_mut().load_persistent_str(&data);
         }
+        if let Ok(data) = std::fs::read_to_string(dir.join(PERMISSIONS_FILE)) {
+            load.permissions = self.shared_permissions.borrow_mut().load_persistent_str(&data);
+        }
         self.profile_dir = Some(dir.to_path_buf());
         self.saved_versions = self.profile_versions();
         Ok(load)
@@ -224,8 +239,12 @@ impl TabManager {
         self.profile_dir.as_deref()
     }
 
-    fn profile_versions(&self) -> (u64, u64) {
-        (self.shared_cookies.borrow().version(), self.shared_local.borrow().version())
+    fn profile_versions(&self) -> (u64, u64, u64) {
+        (
+            self.shared_cookies.borrow().version(),
+            self.shared_local.borrow().version(),
+            self.shared_permissions.borrow().version(),
+        )
     }
 
     /// Writes changed cookies and `localStorage` to the profile directory.
@@ -249,6 +268,10 @@ impl TabManager {
             let data = self.shared_local.borrow().to_persistent_string();
             write_atomic(&dir.join(LOCAL_STORAGE_FILE), &data)?;
         }
+        if versions.2 != self.saved_versions.2 {
+            let data = self.shared_permissions.borrow().to_persistent_string();
+            write_atomic(&dir.join(PERMISSIONS_FILE), &data)?;
+        }
         self.saved_versions = versions;
         Ok(true)
     }
@@ -256,9 +279,12 @@ impl TabManager {
     /// Gives a new or rebuilt engine the profile's shared cookie jar and `localStorage`,
     /// or nothing for a private tab, which keeps its own throwaway jar and storage.
     fn attach_profile(&self, engine: &mut NirvanaEngine, is_private: bool) {
-        if !is_private {
+        if is_private {
+            engine.set_site_permissions(Rc::new(RefCell::new(SitePermissions::deny_all())));
+        } else {
             engine.set_cookie_jar(self.shared_cookies.clone());
             engine.set_local_store(self.shared_local.clone());
+            engine.set_site_permissions(self.shared_permissions.clone());
         }
     }
 
@@ -587,6 +613,7 @@ impl TabManager {
     pub fn set_private(&mut self, id: TabId, is_private: bool) -> bool {
         let shared = self.shared_cookies.clone();
         let shared_local = self.shared_local.clone();
+        let shared_permissions = self.shared_permissions.clone();
         let Some(tab) = self.tab_mut(id) else {
             return false;
         };
@@ -603,8 +630,10 @@ impl TabManager {
             engine.set_cookie_jar(new_jar);
             if is_private {
                 engine.set_storage_backend(Rc::new(RefCell::new(nirvana_js::StorageBackend::new())));
+                engine.set_site_permissions(Rc::new(RefCell::new(SitePermissions::deny_all())));
             } else {
                 engine.set_local_store(shared_local);
+                engine.set_site_permissions(shared_permissions);
             }
         }
         if tab.url.is_empty() {

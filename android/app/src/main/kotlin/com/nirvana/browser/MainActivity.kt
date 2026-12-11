@@ -42,6 +42,7 @@ import com.nirvana.browser.data.ShortcutItem
 import com.nirvana.browser.data.SmartSearchService
 import com.nirvana.browser.engine.NirvanaEngine
 import com.nirvana.browser.engine.NirvanaView
+import com.nirvana.browser.notify.SiteRequestPresenter
 import com.nirvana.browser.ui.chrome.DrawableFactory
 import com.nirvana.browser.ui.chrome.ToolbarScrollBehavior
 import com.nirvana.browser.ui.home.HomeController
@@ -98,6 +99,7 @@ class MainActivity : AppCompatActivity() {
 
     // Viewports & Overlays
     private lateinit var nirvanaView: NirvanaView
+    private lateinit var siteRequests: SiteRequestPresenter
     private lateinit var homeContainer: FrameLayout
     private lateinit var homeLayout: ScrollView
     private lateinit var btnHomePrivateToggle: LinearLayout
@@ -191,12 +193,13 @@ class MainActivity : AppCompatActivity() {
         setupBackDispatcher()
         initFirstTab()
         applyPrefsToUiAndEngine()
-        handleIncomingIntent(intent)
+        if (!siteRequests.onNotificationIntent(intent)) handleIncomingIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (::siteRequests.isInitialized && siteRequests.onNotificationIntent(intent)) return
         intent?.let { handleIncomingIntent(it) }
     }
 
@@ -307,6 +310,8 @@ class MainActivity : AppCompatActivity() {
         toolbarScrollBehavior = ToolbarScrollBehavior(this, bottomNavBar)
         toolbarScrollBehavior.allowBottomBar = prefs.showBottomBar
         nirvanaView.onScrollDeltaListener = { dy -> toolbarScrollBehavior.onScrollDelta(dy) }
+        siteRequests = SiteRequestPresenter(this) { block -> nirvanaView.runOnEngine(block) }
+        nirvanaView.onSiteRequestsListener = { tabId, json -> siteRequests.handle(tabId, json) }
     }
 
     private fun initFirstTab() {
