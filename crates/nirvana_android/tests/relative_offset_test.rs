@@ -107,3 +107,17 @@ fn percent_heights_and_insets_resolve_against_a_definite_parent_height() {
     // Against an indefinite height a percentage inset is `auto`.
     assert_eq!(top_of(&mut e, "i"), 200.0);
 }
+
+#[test]
+fn a_stretched_flex_item_is_a_definite_height_for_its_children() {
+    let html = r#"<html><body style="margin:0">
+        <div style="display:flex; flex-wrap:wrap">
+          <div><div id="c" style="height:100%; width:100px"></div></div>
+          <div style="height:100px"></div>
+        </div>
+        </body></html>"#;
+    let mut e = NirvanaEngine::new(800, 600);
+    e.load_html(html, None);
+    e.render();
+    assert_eq!(height_of(&mut e, "c"), 100.0);
+}

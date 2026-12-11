@@ -2338,7 +2338,17 @@ fn apply_declaration(
             apply_length(&mut computed.min_width, &decl.value, elem_fs);
         }
         "max-width" => apply_length(&mut computed.max_width, &decl.value, elem_fs),
-        "min-height" => apply_length(&mut computed.min_height, &decl.value, elem_fs),
+        "min-height" => {
+            computed.min_height_content = matches!(&decl.value, PropertyValue::Keyword(k)
+                if matches!(k.to_ascii_lowercase().as_str(), "min-content" | "max-content" | "fit-content"));
+            apply_length(&mut computed.min_height, &decl.value, elem_fs);
+        }
+        "writing-mode" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let k = k.to_ascii_lowercase();
+                computed.vertical_writing_mode = k.starts_with("vertical") || k.starts_with("sideways") || k == "tb" || k.starts_with("tb-");
+            }
+        }
         "max-height" => apply_length(&mut computed.max_height, &decl.value, elem_fs),
         "text-indent" => apply_length(&mut computed.text_indent, &decl.value, elem_fs),
         "outline-width" => {
@@ -2620,6 +2630,7 @@ fn apply_declaration(
         "flex-wrap" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 computed.flex_wrap = !k.eq_ignore_ascii_case("nowrap");
+                computed.flex_wrap_balance = k.eq_ignore_ascii_case("balance");
             }
         }
         "flex-flow" => {

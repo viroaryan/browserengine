@@ -36,7 +36,9 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             - lbox.dimensions.border.bottom)
             .max(0.0)
     });
-    let explicit_container_h = if let Some(h) = forced_inner_h { h } else { match style.height {
+    // A definite height in percent of a definite containing block (CSS Flexbox §9.8 /
+    // CSS Sizing §5.1), already resolved by block layout, counts as explicit too.
+    let explicit_container_h = if let Some(h) = forced_inner_h.or(lbox.percent_base_height) { h } else { match style.height {
         Length::Px(h) => {
             if style.box_sizing_border_box {
                 let v_chrome = lbox.dimensions.padding.top
@@ -129,8 +131,10 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                     item_w = (natural.ceil() + 1.0).min(container_w);
                 }
             }
+            // Percentage heights of column items resolve against the container's
+            // definite height, if it has one.
             let child_cb = Dimensions {
-                content: Rect::new(origin_x, cursor_y, item_w, 0.0),
+                content: Rect::new(origin_x, cursor_y, item_w, lbox.percent_base_height.unwrap_or(0.0)),
                 ..Default::default()
             };
             lbox.children[idx].forced_width = None;
@@ -190,9 +194,23 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             cursor_y += lbox.children[idx].dimensions.margin_box().height();
             in_flow_seen += 1;
         }
-        // Main axis of a column: with a definite (or minimum) height, free space goes to
-        // flex-grow items first, otherwise justify-content places the items.
+        // Main axis of a column: when the items overflow a definite height (or a
+        // `max-height`), resolve flexible lengths properly so items shrink (or flex-basis 0
+        // items share the space) instead of pushing later items off the end.
         let used = cursor_y - origin_y;
+        if let Some(avail) = column_main_limit(lbox, style)
+            && used > avail + 0.5
+        {
+            if style.flex_wrap {
+                wrap_column_lines(lbox, &ordered_indices, avail, row_gap, col_gap, style.flex_wrap_balance, style_tree);
+                return;
+            }
+            if resolve_column_flex(lbox, &ordered_indices, avail, row_gap, container_w, style_tree) {
+                return;
+            }
+        }
+        // Otherwise, with a definite (or minimum) height, free space goes to flex-grow
+        // items first, then justify-content places the items.
         let free = explicit_container_h - used;
         if free > 0.5 && !ordered_indices.is_empty() {
             let grows: Vec<f32> = ordered_indices
@@ -652,6 +670,212 @@ fn resolve_flexible_lengths(items: &mut [FlexItem], line: &[usize], avail: f32) 
 }
 
 /// Gives a column item `extra` height from the container's free space (flex-grow).
+/// The inner height a column flex container's items must fit into: its definite height,
+/// or for an `auto` height its definite `max-height`.
+fn column_main_limit(lbox: &LayoutBox, style: &ComputedValues) -> Option<f32> {
+    if style.vertical_writing_mode {
+        return None;
+    }
+    if let Some(h) = lbox.percent_base_height {
+        return Some(h);
+    }
+    if style.height != Length::Auto {
+        return None;
+    }
+    let Length::Px(mh) = style.max_height else { return None };
+    let d = &lbox.dimensions;
+    let v_chrome = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+    Some(if style.box_sizing_border_box { (mh - v_chrome).max(0.0) } else { mh.max(0.0) })
+}
+
+/// CSS Flexbox §9.3 for a wrapping column: break the stacked items into lines that fit
+/// `avail`, then set the lines side by side, each as wide as its widest item.
+fn wrap_column_lines(
+    lbox: &mut LayoutBox,
+    ordered: &[usize],
+    avail: f32,
+    row_gap: f32,
+    col_gap: f32,
+    balance: bool,
+    style_tree: &StyleTree,
+) {
+    let container_w = lbox.dimensions.content.width();
+    let heights: Vec<f32> = ordered.iter().map(|&i| lbox.children[i].dimensions.margin_box().height()).collect();
+    let greedy = |limit: f32| -> Vec<std::ops::Range<usize>> {
+        let mut lines = Vec::new();
+        let (mut start, mut acc) = (0usize, 0.0f32);
+        for (k, &h) in heights.iter().enumerate() {
+            let need = if k == start { h } else { acc + row_gap + h };
+            if k > start && need > limit + 0.5 {
+                lines.push(start..k);
+                start = k;
+                acc = h;
+            } else {
+                acc = need;
+            }
+        }
+        if start < heights.len() {
+            lines.push(start..heights.len());
+        }
+        lines
+    };
+    let mut lines = greedy(avail);
+    if balance && lines.len() > 1 {
+        // The shortest limit that still needs no more lines (CSS Flexbox 2 `balance`).
+        let target = lines.len();
+        let (mut lo, mut hi) = (heights.iter().cloned().fold(0.0f32, f32::max), avail);
+        for _ in 0..24 {
+            let mid = (lo + hi) * 0.5;
+            if greedy(mid).len() <= target { hi = mid } else { lo = mid }
+        }
+        lines = greedy(hi);
+    }
+    let origin_x = lbox.dimensions.content.x();
+    let origin_y = lbox.dimensions.content.y();
+    let mut x = origin_x;
+    for line in lines {
+        let mut y = origin_y;
+        let mut line_w = 0.0f32;
+        for k in line {
+            let child = &mut lbox.children[ordered[k]];
+            let mb = child.dimensions.margin_box();
+            // Its outer width by its own margins: block layout widens an over-constrained
+            // box's right margin to fill the container.
+            let mr = child
+                .effective_style(style_tree)
+                .map(|cs| length_to_px_or_pct(&cs.margin_right, container_w).max(0.0))
+                .unwrap_or(child.dimensions.margin.right);
+            line_w = line_w.max(child.dimensions.border_box().right() + mr - mb.x());
+            let (dx, dy) = (x - origin_x, y - mb.y());
+            if dx.abs() > 0.05 || dy.abs() > 0.05 {
+                translate_layout_box(child, dx, dy);
+            }
+            y += mb.height() + row_gap;
+        }
+        x += line_w + col_gap;
+    }
+}
+
+/// CSS Flexbox §9.7 on a single-line column whose items overflow `avail`: build each item's
+/// flex base size and §4.5 automatic minimum from its laid-out box, resolve the lengths,
+/// lay the changed items out again at their new heights and restack the column. Returns
+/// false when nothing could change (every item is inflexible), so the caller goes on.
+fn resolve_column_flex(
+    lbox: &mut LayoutBox,
+    ordered: &[usize],
+    avail: f32,
+    gap: f32,
+    container_w: f32,
+    style_tree: &StyleTree,
+) -> bool {
+    let mut items: Vec<FlexItem> = Vec::with_capacity(ordered.len());
+    for &idx in ordered {
+        let child = &lbox.children[idx];
+        let d = &child.dimensions;
+        let bb_h = d.border_box().height();
+        let (mt, mb) = (d.margin.top, d.margin.bottom);
+        let frozen_item = |h: f32| FlexItem {
+            idx, ml: mt, mr: mb, auto_ml: false, auto_mr: false,
+            base: h, hyp: h, min: h, max: h, grow: 0.0, shrink: 0.0,
+            target: h, frozen: true, text: true,
+        };
+        let is_text = child.text_content.is_some() && child.children.is_empty() && !child.is_replaced();
+        let Some(cs) = child.effective_style(style_tree).filter(|_| !is_text) else {
+            items.push(frozen_item(bb_h));
+            continue;
+        };
+        let chrome = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+        let to_border = |v: f32| if cs.box_sizing_border_box { v.max(chrome) } else { v.max(0.0) + chrome };
+        let specified = resolve_optional_length(&cs.height, avail).map(to_border);
+        let base = resolve_optional_length(&cs.flex_basis, avail).map(to_border).unwrap_or(bb_h);
+        let max = resolve_optional_length(&cs.max_height, avail).map(to_border).unwrap_or(f32::INFINITY);
+        // The item's content height: its laid-out height when that was auto, otherwise
+        // what its children take up (stacked, for a column flex container whose
+        // justify-content may have moved them).
+        let content_h = || -> f32 {
+            if specified.is_none() || child.is_replaced() {
+                return bb_h;
+            }
+            let kids = child.children.iter().filter(|c| !c.is_out_of_flow());
+            let column = cs.flex_direction_column
+                && matches!(child.display_mode, Display::Flex | Display::InlineFlex)
+                && !cs.is_grid;
+            let extent = if column {
+                kids.map(|c| c.dimensions.margin_box().height()).sum::<f32>()
+            } else {
+                let top = d.content.y();
+                kids.map(|c| c.dimensions.margin_box().bottom() - top).fold(0.0f32, f32::max)
+            };
+            extent + chrome
+        };
+        let min = if cs.min_height_content {
+            content_h()
+        } else {
+            match resolve_optional_length(&cs.min_height, avail) {
+                Some(m) => to_border(m),
+                None if cs.is_scroll_container() => chrome,
+                // Content-based minimum (§4.5): the content height, capped by a
+                // specified height.
+                None => content_h().min(specified.unwrap_or(f32::INFINITY)).min(max),
+            }
+        };
+        let hyp = base.min(max).max(min);
+        items.push(FlexItem {
+            idx, ml: mt, mr: mb, auto_ml: false, auto_mr: false, base, hyp, min, max,
+            grow: cs.flex_grow.max(0.0),
+            shrink: if cs.flex_shrink_zero { 0.0 } else { cs.flex_shrink.max(0.0) },
+            target: hyp, frozen: false, text: false,
+        });
+    }
+    let gaps = gap * ordered.len().saturating_sub(1) as f32;
+    let line: Vec<usize> = (0..items.len()).collect();
+    resolve_flexible_lengths(&mut items, &line, (avail - gaps).max(0.0));
+    let changed = items.iter().any(|it| {
+        (it.target - lbox.children[it.idx].dimensions.border_box().height()).abs() > 0.5
+    });
+    if !changed {
+        return false;
+    }
+    let mut shift = 0.0f32;
+    for it in &items {
+        let child = &mut lbox.children[it.idx];
+        if shift.abs() > 0.05 {
+            translate_layout_box(child, 0.0, shift);
+        }
+        let old_h = child.dimensions.border_box().height();
+        let target = it.target.max(0.0);
+        if (target - old_h).abs() > 0.5 {
+            set_column_item_height(child, target, container_w, style_tree);
+            shift += child.dimensions.border_box().height() - old_h;
+        }
+    }
+    true
+}
+
+/// Lays a column item out again with a forced border-box height (or, past the depth
+/// guard, just resizes its content box).
+fn set_column_item_height(child: &mut LayoutBox, target: f32, container_w: f32, style_tree: &StyleTree) {
+    let bb = child.dimensions.border_box();
+    let depth = STRETCH_DEPTH.with(|c| c.get());
+    if depth < 4 && !child.is_replaced() {
+        let ml = child.dimensions.margin.left;
+        let mt = child.dimensions.margin.top;
+        child.forced_width = Some(bb.width());
+        child.forced_height = Some(target);
+        let cb = Dimensions {
+            content: Rect::new(bb.x() - ml, bb.y() - mt, container_w, 0.0),
+            ..Default::default()
+        };
+        STRETCH_DEPTH.with(|c| c.set(depth + 1));
+        child.layout_block(&cb, style_tree);
+        STRETCH_DEPTH.with(|c| c.set(depth));
+    } else {
+        let d = &mut child.dimensions;
+        let chrome = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+        d.content.size.height = (target - chrome).max(0.0);
+    }
+}
+
 fn grow_column_item(child: &mut LayoutBox, extra: f32, container_w: f32, style_tree: &StyleTree) {
     let bb = child.dimensions.border_box();
     let target = bb.height() + extra;
@@ -700,8 +924,11 @@ fn stretch_item(
     if bh <= cur + 0.5 {
         return;
     }
-    let depends_on_height = matches!(child.display_mode, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
-        && (cs.flex_direction_column || cs.align_center || cs.align_end || cs.is_grid);
+    let depends_on_height = (matches!(child.display_mode, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+        && (cs.flex_direction_column || cs.align_center || cs.align_end || cs.is_grid))
+        // A stretched item's height is definite (CSS Flexbox §9.8), so children sized in
+        // percentages of it must be laid out again against it.
+        || has_percent_height_child(child, style_tree);
     let depth = STRETCH_DEPTH.with(|c| c.get());
     if depends_on_height && depth < 4 {
         let bb = child.dimensions.border_box();
@@ -719,6 +946,23 @@ fn stretch_item(
     } else {
         child.dimensions.content.size.height = (bh - v_chrome).max(0.0);
     }
+}
+
+/// Whether an in-flow child of `b` sizes or offsets itself by a percentage of `b`'s height.
+fn has_percent_height_child(b: &LayoutBox, style_tree: &StyleTree) -> bool {
+    let pct = |l: &Length| match l {
+        Length::Percent(_) => true,
+        Length::Calc(c) => c.args.iter().any(|&(_, p)| p != 0.0),
+        _ => false,
+    };
+    b.children.iter().filter(|c| !c.is_out_of_flow()).any(|c| {
+        c.node_id().and_then(|id| style_tree.get_style(id)).is_some_and(|s| {
+            pct(&s.height)
+                || pct(&s.min_height)
+                || pct(&s.max_height)
+                || (s.position == nirvana_style::values::Position::Relative && (pct(&s.top) || pct(&s.bottom)))
+        })
+    })
 }
 
 pub(crate) fn estimate_flex_item_natural_width(

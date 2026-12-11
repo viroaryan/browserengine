@@ -71,6 +71,7 @@ pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValue
     computed.text_indent = parent.text_indent;
     computed.text_shadow = parent.text_shadow;
     computed.direction = parent.direction;
+    computed.vertical_writing_mode = parent.vertical_writing_mode;
     computed.overflow_wrap = parent.overflow_wrap;
     computed.word_break = parent.word_break;
     computed.visibility_hidden = parent.visibility_hidden;

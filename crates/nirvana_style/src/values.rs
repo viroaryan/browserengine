@@ -634,6 +634,8 @@ pub struct ComputedValues {
     pub flex_direction_column: bool,
     pub flex_reverse: bool,
     pub flex_wrap: bool,
+    /// `flex-wrap: balance`: as many lines as `wrap`, with the items spread evenly.
+    pub flex_wrap_balance: bool,
     pub is_grid: bool,
     pub grid_auto_flow_column: bool,
     pub grid_auto_flow_dense: bool,
@@ -677,6 +679,11 @@ pub struct ComputedValues {
     pub flex_shrink: f32,
     pub flex_shrink_zero: bool,
     pub min_width_fit_content: bool,
+    /// `min-height: min-content | max-content | fit-content`: the box's content height.
+    pub min_height_content: bool,
+    /// `writing-mode: vertical-*` / `sideways-*` (inherited). Layout is horizontal-only, so
+    /// main-axis flexing of a column is skipped in vertical text.
+    pub vertical_writing_mode: bool,
     pub flex_basis: Length,
     pub flex_order: i32,
     pub justify_center: bool,
@@ -980,6 +987,9 @@ impl Default for ComputedValues {
             flex_shrink: 1.0,
             flex_shrink_zero: false,
             min_width_fit_content: false,
+            min_height_content: false,
+            flex_wrap_balance: false,
+            vertical_writing_mode: false,
             flex_basis: Length::Auto,
             flex_order: 0,
             justify_center: false,
