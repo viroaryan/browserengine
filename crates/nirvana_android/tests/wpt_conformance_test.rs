@@ -276,6 +276,9 @@ fn wpt_platform_web_apis_observers_custom_elements_and_match_media() {
     let mut engine = NirvanaEngine::new(392, 844);
     engine.load_html(html, None);
     engine.render();
+    // IntersectionObserver delivers its first entries on the frame after layout, as in
+    // browsers (before layout nothing is known to be visible).
+    engine.step_timers(0);
 
     let dom = engine.dom().unwrap();
     let out_id = find_by_id(dom, "out");

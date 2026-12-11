@@ -215,6 +215,36 @@ pub enum VerticalAlign {
     Px(f32),
 }
 
+/// One axis of CSS `overflow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overflow {
+    #[default]
+    Visible,
+    Hidden,
+    Clip,
+    Scroll,
+    Auto,
+}
+
+impl Overflow {
+    pub fn parse(k: &str) -> Option<Self> {
+        Some(match k.trim().to_ascii_lowercase().as_str() {
+            "visible" => Overflow::Visible,
+            "hidden" => Overflow::Hidden,
+            "clip" => Overflow::Clip,
+            "scroll" => Overflow::Scroll,
+            // `overlay` is a legacy alias of `auto`.
+            "auto" | "overlay" => Overflow::Auto,
+            _ => return None,
+        })
+    }
+
+    /// The user can scroll this axis (scrollbars, touch, wheel).
+    pub fn user_scrollable(self) -> bool {
+        matches!(self, Overflow::Scroll | Overflow::Auto)
+    }
+}
+
 /// CSS `text-overflow` handling mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextOverflow {
@@ -632,6 +662,11 @@ pub struct ComputedValues {
     pub grid_row_end_name: Option<String>,
     pub overflow_hidden: bool,
     pub overflow_x_scroll: bool,
+    /// `overflow-x` / `overflow-y` as specified (CSS Overflow 3).
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
+    /// `pointer-events: none`: the box is never the target of a tap or click.
+    pub pointer_events_none: bool,
     /// `appearance: none` / `-webkit-appearance: none` suppresses UA widget decorations.
     pub appearance_none: bool,
     pub gap: f32,
@@ -783,6 +818,30 @@ impl ComputedValues {
     }
 
     /// True when this element establishes a CSS Stacking Context (CSS 2.1 Appendix E / Positioned 3).
+    /// A scroll container: `overflow` other than `visible` / `clip` on either axis.
+    /// It clips its contents to the padding box and can be scrolled by script; it can be
+    /// scrolled by the user only along an axis that is `auto` or `scroll`.
+    pub fn is_scroll_container(&self) -> bool {
+        let sc = |o: Overflow| matches!(o, Overflow::Hidden | Overflow::Scroll | Overflow::Auto);
+        sc(self.overflow_x) || sc(self.overflow_y)
+    }
+
+    /// `overflow-x` / `overflow-y` as used: next to a scrolling axis, `visible` becomes
+    /// `auto` and `clip` becomes `hidden` (CSS Overflow 3 §3.1).
+    pub fn used_overflow(&self) -> (Overflow, Overflow) {
+        let (x, y) = (self.overflow_x, self.overflow_y);
+        let plain = |o: Overflow| matches!(o, Overflow::Visible | Overflow::Clip);
+        if plain(x) == plain(y) {
+            return (x, y);
+        }
+        let fix = |o: Overflow| match o {
+            Overflow::Visible => Overflow::Auto,
+            Overflow::Clip => Overflow::Hidden,
+            o => o,
+        };
+        (fix(x), fix(y))
+    }
+
     pub fn creates_stacking_context(&self) -> bool {
         (self.position != Position::Static && self.z_index.is_some())
             || matches!(self.position, Position::Fixed | Position::Sticky)
@@ -909,6 +968,9 @@ impl Default for ComputedValues {
             grid_row_end_name: None,
             overflow_hidden: false,
             overflow_x_scroll: false,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
+            pointer_events_none: false,
             appearance_none: false,
             gap: 0.0,
             row_gap: 0.0,

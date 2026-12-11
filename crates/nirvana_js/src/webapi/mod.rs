@@ -321,53 +321,146 @@ const WEBAPI_SHIM: &str = r#"
                 });
             };
         }
+        // The layout box of an element: [scrollLeft, scrollTop, clientWidth, clientHeight,
+        // scrollWidth, scrollHeight, clips], or null when it has none.
+        var boxInfo = function(el) {
+            try { return typeof g.__nirvanaElScroll === 'function' ? g.__nirvanaElScroll(el) : null; } catch (e) { return null; }
+        };
+        // Whether the page has been laid out, so element geometry is real.
+        var laidOut = function() {
+            var d = g.document && g.document.documentElement;
+            var m = d ? boxInfo(d) : null;
+            return !!(m && (m[2] > 0 || m[3] > 0));
+        };
         if (typeof g.IntersectionObserver === 'undefined') {
+            // IntersectionObserver (W3C Intersection Observer). Targets are measured after
+            // layout, clipped by scrolled ancestor boxes and by the root (the viewport grown
+            // by rootMargin, or a root element), and an entry is queued only when a target's
+            // intersecting state or threshold band changes, plus once when it is first seen.
             var ioAll = [];
-            function effectiveRect(el) {
-                var vw = g.innerWidth || 392;
-                var cur = el;
-                for (var step = 0; step < 6 && cur; step++) {
-                    if (typeof cur.getBoundingClientRect === 'function') {
-                        var r = cur.getBoundingClientRect();
-                        if (r && (r.width > 0 || r.height > 0)) return r;
-                    }
-                    cur = cur.parentNode;
-                }
-                return { x: 0, y: 0, top: 0, left: 0, right: vw, bottom: 232, width: vw, height: 232 };
+            var ZERO = { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+            function mkRect(l, t, r, b) {
+                return { x: l, y: t, left: l, top: t, right: r, bottom: b, width: Math.max(0, r - l), height: Math.max(0, b - t) };
             }
-            function notifyIO(obs, el) {
-                if (!obs._cb || !el) return;
-                var vw = g.innerWidth || 392;
-                var vh = g.innerHeight || 844;
-                var rect = effectiveRect(el);
-                var inView = rect.bottom > -200 && rect.top < vh + 400 && rect.right > 0 && rect.left < vw;
-                try {
-                    obs._cb([{
-                        target: el,
-                        isIntersecting: inView,
-                        intersectionRatio: inView ? 1.0 : 0.0,
-                        boundingClientRect: rect,
-                        intersectionRect: inView ? rect : { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 },
-                        rootBounds: { x: 0, y: 0, top: 0, left: 0, right: vw, bottom: vh, width: vw, height: vh },
-                        time: g.performance.now()
-                    }], obs);
-                } catch (_) {}
+            function parseMargin(str) {
+                var parts = String(str || '0px').trim().split(/\s+/);
+                var vals = [];
+                for (var i = 0; i < parts.length && i < 4; i++) {
+                    var m = /^(-?[\d.]+)(px|%)?$/.exec(parts[i]);
+                    if (!m) throw new (g.SyntaxError || Error)("Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.");
+                    vals.push({ v: parseFloat(m[1]), pct: m[2] === '%' });
+                }
+                if (vals.length === 0) vals.push({ v: 0, pct: false });
+                if (vals.length === 1) vals.push(vals[0]);
+                if (vals.length === 2) vals.push(vals[0]);
+                if (vals.length === 3) vals.push(vals[1]);
+                return vals; // top, right, bottom, left
+            }
+            function marginText(m) {
+                return m.map(function (x) { return x.v + (x.pct ? '%' : 'px'); }).join(' ');
+            }
+            function parseThresholds(t) {
+                var list = Array.isArray(t) ? t.slice() : [t === undefined ? 0 : t];
+                for (var i = 0; i < list.length; i++) {
+                    var n = Number(list[i]);
+                    if (!(n >= 0 && n <= 1)) throw new RangeError("Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1");
+                    list[i] = n;
+                }
+                list.sort(function (a, b) { return a - b; });
+                return list.length ? list : [0];
+            }
+            function rootRect(obs) {
+                var vw = g.innerWidth || 392, vh = g.innerHeight || 844;
+                var r;
+                if (obs.root && obs.root.nodeType === 1 && obs.root !== g.document.documentElement) {
+                    var b = obs.root.getBoundingClientRect();
+                    var info = boxInfo(obs.root);
+                    var w = info ? info[2] : b.width, h = info ? info[3] : b.height;
+                    r = mkRect(b.left, b.top, b.left + w, b.top + h);
+                } else {
+                    r = mkRect(0, 0, vw, vh);
+                }
+                var m = obs._margin;
+                var px = function (x, base) { return x.pct ? x.v * base / 100 : x.v; };
+                return mkRect(r.left - px(m[3], r.width), r.top - px(m[0], r.height), r.right + px(m[1], r.width), r.bottom + px(m[2], r.height));
+            }
+            function intersect(a, b) {
+                return { l: Math.max(a.left, b.left), t: Math.max(a.top, b.top), r: Math.min(a.right, b.right), b: Math.min(a.bottom, b.bottom) };
+            }
+            function measure(obs, el) {
+                var root = rootRect(obs);
+                if (!el.isConnected || !boxInfo(el)) {
+                    return { isIntersecting: false, ratio: 0, rect: ZERO, inter: ZERO, root: root };
+                }
+                var tr = el.getBoundingClientRect();
+                var cur = { left: tr.left, top: tr.top, right: tr.right, bottom: tr.bottom };
+                // Ancestor boxes that clip their overflow, up to the root.
+                var doc = g.document;
+                for (var p = el.parentNode; p && p.nodeType === 1 && p !== obs.root; p = p.parentNode) {
+                    if (p === doc.body || p === doc.documentElement) break;
+                    var info = boxInfo(p);
+                    if (info && info[6]) {
+                        var pb = p.getBoundingClientRect();
+                        var c = intersect(cur, mkRect(pb.left, pb.top, pb.left + info[2], pb.top + info[3]));
+                        cur = { left: c.l, top: c.t, right: c.r, bottom: c.b };
+                        if (c.r < c.l || c.b < c.t) break;
+                    }
+                }
+                var i = intersect(cur, root);
+                var hit = i.r >= i.l && i.b >= i.t;
+                var area = tr.width * tr.height;
+                var ratio = !hit ? 0 : area > 0 ? Math.min(1, ((i.r - i.l) * (i.b - i.t)) / area) : 1;
+                return {
+                    isIntersecting: hit,
+                    ratio: ratio,
+                    rect: tr,
+                    inter: hit ? mkRect(i.l, i.t, i.r, i.b) : ZERO,
+                    root: root
+                };
+            }
+            function band(obs, m) {
+                if (!m.isIntersecting) return -1;
+                var n = 0;
+                for (var i = 0; i < obs.thresholds.length; i++) if (m.ratio >= obs.thresholds[i]) n = i + 1;
+                return n;
+            }
+            function check(obs, force) {
+                if (!obs._cb || !laidOut()) return;
+                var entries = [];
+                for (var i = 0; i < obs._targets.length; i++) {
+                    var el = obs._targets[i];
+                    var m = measure(obs, el);
+                    var b = band(obs, m);
+                    var prev = obs._state.get(el);
+                    if (prev === undefined || prev !== b || force === el) {
+                        obs._state.set(el, b);
+                        entries.push(new g.IntersectionObserverEntry({
+                            target: el,
+                            isIntersecting: m.isIntersecting,
+                            intersectionRatio: m.ratio,
+                            boundingClientRect: m.rect,
+                            intersectionRect: m.inter,
+                            rootBounds: obs.root ? null : m.root,
+                            time: g.performance.now()
+                        }));
+                    }
+                }
+                if (entries.length) {
+                    try { obs._cb.call(obs, entries, obs); } catch (e) { if (typeof g.reportError === 'function') g.reportError(e); }
+                }
             }
             g.__nirvanaNotifyObservers = function() {
-                for (var i = 0; i < ioAll.length; i++) {
-                    var o = ioAll[i];
-                    var ts = o._targets.slice();
-                    for (var j = 0; j < ts.length; j++) notifyIO(o, ts[j]);
-                }
+                var list = ioAll.slice();
+                for (var i = 0; i < list.length; i++) check(list[i]);
             };
             g.IntersectionObserverEntry = function IntersectionObserverEntry(init) {
                 init = init || {};
                 this.target = init.target || null;
                 this.isIntersecting = !!init.isIntersecting;
                 this.intersectionRatio = typeof init.intersectionRatio === 'number' ? init.intersectionRatio : 0;
-                this.boundingClientRect = init.boundingClientRect || { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
-                this.intersectionRect = init.intersectionRect || { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
-                this.rootBounds = init.rootBounds || { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+                this.boundingClientRect = init.boundingClientRect || ZERO;
+                this.intersectionRect = init.intersectionRect || ZERO;
+                this.rootBounds = init.rootBounds === undefined ? null : init.rootBounds;
                 this.time = typeof init.time === 'number' ? init.time : 0;
             };
             g.IntersectionObserverEntry.prototype = {
@@ -380,81 +473,109 @@ const WEBAPI_SHIM: &str = r#"
                 target: null,
                 time: 0
             };
-            g.IntersectionObserver = function IntersectionObserver(cb) {
-                this._cb = typeof cb === 'function' ? cb : null;
+            g.IntersectionObserver = function IntersectionObserver(cb, opts) {
+                if (typeof cb !== 'function') throw new TypeError("Failed to construct 'IntersectionObserver': The callback provided as parameter 1 is not a function.");
+                opts = opts || {};
+                this._cb = cb;
                 this._targets = [];
-                ioAll.push(this);
-                this.observe = function(el) {
-                    if (!el) return;
-                    if (this._targets.indexOf(el) === -1) this._targets.push(el);
-                    var self = this;
-                    if (self._cb) {
-                        g.queueMicrotask(function() { notifyIO(self, el); });
-                    }
-                };
-                this.unobserve = function(el) {
-                    this._targets = this._targets.filter(function(t) { return t !== el; });
-                };
-                this.disconnect = function() { this._targets = []; };
-                this.takeRecords = function() { return []; };
+                this._state = new Map();
+                this._margin = parseMargin(opts.rootMargin);
+                this.root = opts.root || null;
+                this.rootMargin = marginText(this._margin);
+                this.thresholds = Object.freeze ? Object.freeze(parseThresholds(opts.threshold)) : parseThresholds(opts.threshold);
+                this.scrollMargin = '0px 0px 0px 0px';
+                this.delay = 0;
+                this.trackVisibility = false;
             };
+            g.IntersectionObserver.prototype.observe = function(el) {
+                if (!el || el.nodeType !== 1) throw new TypeError("Failed to execute 'observe' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
+                if (this._targets.indexOf(el) !== -1) return;
+                this._targets.push(el);
+                if (ioAll.indexOf(this) === -1) ioAll.push(this);
+                // The first entry for a target always comes, at the next update after layout.
+                var self = this;
+                g.queueMicrotask(function() { check(self); });
+            };
+            g.IntersectionObserver.prototype.unobserve = function(el) {
+                this._targets = this._targets.filter(function(t) { return t !== el; });
+                this._state.delete(el);
+                if (!this._targets.length) ioAll = ioAll.filter(function (o) { return o !== this; }, this);
+            };
+            g.IntersectionObserver.prototype.disconnect = function() {
+                this._targets = [];
+                this._state = new Map();
+                var self = this;
+                ioAll = ioAll.filter(function (o) { return o !== self; });
+            };
+            g.IntersectionObserver.prototype.takeRecords = function() { return []; };
         }
         if (typeof g.ResizeObserver === 'undefined') {
+            // ResizeObserver: an entry when a target's content box size differs from the last
+            // one reported (and once when first observed, after layout).
             var roAll = [];
-            function notifyRO(obs, el) {
-                if (!obs._cb || !el) return;
-                var vw = g.innerWidth || 392;
-                var rect = (typeof el.getBoundingClientRect === 'function')
-                    ? el.getBoundingClientRect()
-                    : { x: 0, y: 0, top: 0, left: 0, width: vw, height: 232 };
-                if (!rect || (rect.width <= 0 && rect.height <= 0)) {
-                    var p = el.parentNode;
-                    for (var s = 0; s < 5 && p; s++) {
-                        if (typeof p.getBoundingClientRect === 'function') {
-                            var pr = p.getBoundingClientRect();
-                            if (pr && (pr.width > 0 || pr.height > 0)) { rect = pr; break; }
-                        }
-                        p = p.parentNode;
-                    }
-                }
-                var w = (rect && rect.width > 0) ? rect.width : vw;
-                var h = (rect && rect.height > 0) ? rect.height : 232;
-                var box = [{ inlineSize: w, blockSize: h }];
-                try {
-                    obs._cb([{
+            function roMeasure(el) {
+                var info = boxInfo(el);
+                if (!info) return null;
+                var cs = null;
+                try { cs = g.getComputedStyle ? g.getComputedStyle(el) : null; } catch (e) {}
+                var pad = function (k) { return cs ? parseFloat(cs.getPropertyValue(k)) || 0 : 0; };
+                var w = Math.max(0, info[2] - pad('padding-left') - pad('padding-right'));
+                var h = Math.max(0, info[3] - pad('padding-top') - pad('padding-bottom'));
+                var r = el.getBoundingClientRect();
+                return { w: w, h: h, bw: r.width, bh: r.height, pl: pad('padding-left'), pt: pad('padding-top') };
+            }
+            function roCheck(obs) {
+                if (!obs._cb || !laidOut()) return;
+                var entries = [];
+                for (var i = 0; i < obs._targets.length; i++) {
+                    var el = obs._targets[i];
+                    var m = roMeasure(el) || { w: 0, h: 0, bw: 0, bh: 0, pl: 0, pt: 0 };
+                    var prev = obs._sizes.get(el);
+                    if (prev && prev.w === m.w && prev.h === m.h) continue;
+                    obs._sizes.set(el, m);
+                    var content = [{ inlineSize: m.w, blockSize: m.h }];
+                    var border = [{ inlineSize: m.bw, blockSize: m.bh }];
+                    entries.push({
                         target: el,
-                        contentRect: { x: 0, y: 0, top: 0, left: 0, right: w, bottom: h, width: w, height: h },
-                        contentBoxSize: box,
-                        borderBoxSize: box,
-                        devicePixelContentBoxSize: box
-                    }], obs);
-                } catch (_) {}
+                        contentRect: { x: m.pl, y: m.pt, top: m.pt, left: m.pl, right: m.pl + m.w, bottom: m.pt + m.h, width: m.w, height: m.h },
+                        contentBoxSize: content,
+                        borderBoxSize: border,
+                        devicePixelContentBoxSize: content
+                    });
+                }
+                if (entries.length) {
+                    try { obs._cb.call(obs, entries, obs); } catch (e) { if (typeof g.reportError === 'function') g.reportError(e); }
+                }
             }
             var origNotify = g.__nirvanaNotifyObservers;
             g.__nirvanaNotifyObservers = function() {
                 if (typeof origNotify === 'function') origNotify();
-                for (var i = 0; i < roAll.length; i++) {
-                    var o = roAll[i];
-                    var ts = o._targets.slice();
-                    for (var j = 0; j < ts.length; j++) notifyRO(o, ts[j]);
-                }
+                var list = roAll.slice();
+                for (var i = 0; i < list.length; i++) roCheck(list[i]);
             };
             g.ResizeObserver = function ResizeObserver(cb) {
-                this._cb = typeof cb === 'function' ? cb : null;
+                if (typeof cb !== 'function') throw new TypeError("Failed to construct 'ResizeObserver': The callback provided as parameter 1 is not a function.");
+                this._cb = cb;
                 this._targets = [];
-                roAll.push(this);
-                this.observe = function(el) {
-                    if (!el) return;
-                    if (this._targets.indexOf(el) === -1) this._targets.push(el);
-                    var self = this;
-                    if (self._cb) {
-                        g.queueMicrotask(function() { notifyRO(self, el); });
-                    }
-                };
-                this.unobserve = function(el) {
-                    this._targets = this._targets.filter(function(t) { return t !== el; });
-                };
-                this.disconnect = function() { this._targets = []; };
+                this._sizes = new Map();
+            };
+            g.ResizeObserver.prototype.observe = function(el) {
+                if (!el || el.nodeType !== 1) throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+                if (this._targets.indexOf(el) !== -1) return;
+                this._targets.push(el);
+                if (roAll.indexOf(this) === -1) roAll.push(this);
+                var self = this;
+                g.queueMicrotask(function() { roCheck(self); });
+            };
+            g.ResizeObserver.prototype.unobserve = function(el) {
+                this._targets = this._targets.filter(function(t) { return t !== el; });
+                this._sizes.delete(el);
+            };
+            g.ResizeObserver.prototype.disconnect = function() {
+                this._targets = [];
+                this._sizes = new Map();
+                var self = this;
+                roAll = roAll.filter(function (o) { return o !== self; });
             };
         }
         if (typeof g.MutationObserver === 'undefined') {
@@ -865,15 +986,29 @@ const WEBAPI_SHIM: &str = r#"
                 }
             };
         }
-        if (typeof g.innerWidth === 'undefined') g.innerWidth = 392;
-        if (typeof g.innerHeight === 'undefined') g.innerHeight = 844;
+        // The layout viewport, live from the engine (it changes on rotation and resize).
+        var viewportSize = function(i) {
+            try { if (typeof g.__nirvanaViewport === 'function') return Math.round(g.__nirvanaViewport()[i]); } catch (e) {}
+            return i ? 844 : 392;
+        };
+        [['innerWidth', 0], ['innerHeight', 1], ['outerWidth', 0], ['outerHeight', 1]].forEach(function(p) {
+            try {
+                Object.defineProperty(g, p[0], { get: function() { return viewportSize(p[1]); }, set: function() {}, configurable: true, enumerable: true });
+            } catch (e) { if (typeof g[p[0]] === 'undefined') g[p[0]] = p[1] ? 844 : 392; }
+        });
         if (typeof g.devicePixelRatio === 'undefined') g.devicePixelRatio = 2.75;
         if (typeof g.screen === 'undefined') {
             g.screen = {
-                width: 392, height: 844, availWidth: 392, availHeight: 844,
                 availLeft: 0, availTop: 0, colorDepth: 24, pixelDepth: 24,
-                orientation: { type: 'portrait-primary', angle: 0, addEventListener: function() {}, removeEventListener: function() {} }
+                orientation: { angle: 0, addEventListener: function() {}, removeEventListener: function() {} }
             };
+            ['width', 'availWidth', 'height', 'availHeight'].forEach(function(k, i) {
+                Object.defineProperty(g.screen, k, { get: function() { return viewportSize(i < 2 ? 0 : 1); }, enumerable: true, configurable: true });
+            });
+            Object.defineProperty(g.screen.orientation, 'type', {
+                get: function() { return viewportSize(0) > viewportSize(1) ? 'landscape-primary' : 'portrait-primary'; },
+                enumerable: true, configurable: true
+            });
         }
         if (typeof g.history === 'undefined') {
             g.history = {

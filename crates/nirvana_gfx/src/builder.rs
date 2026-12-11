@@ -20,6 +20,9 @@ pub struct FormState {
     pub focused_node: Option<NodeId>,
     /// NodeId -> (current_text, caret_char_index, Option<selection_range>)
     pub inputs: HashMap<NodeId, InputBuffer>,
+    /// Scroll offset `(x, y)` of each scrolled scroll container (`overflow: auto`,
+    /// `scroll` or `hidden`), in CSS px. Containers not listed are at `(0, 0)`.
+    pub scroll_offsets: HashMap<NodeId, (f32, f32)>,
 }
 
 /// Builds a `DisplayList` by traversing the layout tree in CSS 2.1 Appendix E painting order.
@@ -163,6 +166,15 @@ pub fn build_display_list_with_images(
 struct ClipSpec {
     rect: Rect,
     radius: f32,
+    /// Scroll offset of the scroll container that set this clip: its contents move by
+    /// `-scroll` inside the clip.
+    scroll: (f32, f32),
+}
+
+impl ClipSpec {
+    fn scrolled(&self) -> bool {
+        self.scroll.0 != 0.0 || self.scroll.1 != 0.0
+    }
 }
 
 struct PendingContext<'a> {
@@ -226,6 +238,55 @@ fn push_clip_spec(list: &mut DisplayList, clip: ClipSpec) {
     } else {
         list.push(DisplayCommand::PushClip { rect: clip.rect });
     }
+    if clip.scrolled() {
+        list.push(DisplayCommand::PushTransform {
+            tx: -clip.scroll.0,
+            ty: -clip.scroll.1,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            origin: Point::new(0.0, 0.0),
+        });
+    }
+}
+
+fn pop_clip_spec(list: &mut DisplayList, clip: ClipSpec) {
+    if clip.scrolled() {
+        list.push(DisplayCommand::PopTransform);
+    }
+    list.push(DisplayCommand::PopClip);
+}
+
+/// The clip an element sets on its contents: `overflow` other than `visible` clips to
+/// the padding box (CSS Overflow 3 §3), and a scroll container also shifts its contents
+/// by its scroll offset.
+fn overflow_clip(
+    layout_box: &LayoutBox,
+    style: Option<&nirvana_style::values::ComputedValues>,
+    form_state: &FormState,
+) -> Option<ClipSpec> {
+    let s = style?;
+    let bbox = layout_box.dimensions.border_box();
+    if !(s.overflow_hidden || s.overflow_x_scroll)
+        || layout_box.children.is_empty()
+        || bbox.width() <= 0.0
+        || bbox.height() <= 0.0
+    {
+        return None;
+    }
+    let rect = layout_box.dimensions.padding_box();
+    let b = layout_box.dimensions.border;
+    let outer = s.resolved_border_radius(bbox.width(), bbox.height());
+    let radius = (outer - b.top.max(b.right).max(b.bottom).max(b.left)).max(0.0);
+    let scroll = if s.is_scroll_container() {
+        layout_box
+            .node_id()
+            .and_then(|id| form_state.scroll_offsets.get(&id).copied())
+            .filter(|(x, y)| x.is_finite() && y.is_finite())
+            .unwrap_or((0.0, 0.0))
+    } else {
+        (0.0, 0.0)
+    };
+    Some(ClipSpec { rect, radius, scroll })
 }
 
 /// Builds a `DisplayList` including decoded images and interactive form control state,
@@ -499,16 +560,9 @@ fn render_stacking_context(
     if paint_box_self(sc_root, style_tree, dom, images, form_state, list) {
         paint_list_marker(sc_root, style, dom, list);
 
-        let clip_overflow = style.is_some_and(|s| s.overflow_hidden || s.overflow_x_scroll)
-            && !sc_root.children.is_empty()
-            && sc_root.dimensions.border_box().width() > 0.0
-            && sc_root.dimensions.border_box().height() > 0.0;
-        if clip_overflow {
-            let bbox = sc_root.dimensions.border_box();
-            let rad = style
-                .map(|s| s.resolved_border_radius(bbox.width(), bbox.height()))
-                .unwrap_or(0.0);
-            push_clip_spec(list, ClipSpec { rect: bbox, radius: rad });
+        let own_clip = overflow_clip(sc_root, style, form_state);
+        if let Some(clip) = own_clip {
+            push_clip_spec(list, clip);
         }
 
         let mut collector = StackingCollector::default();
@@ -552,8 +606,8 @@ fn render_stacking_context(
                     item.parent_bottom,
                     list,
                 );
-                for _ in 0..item.clips.len() {
-                    list.push(DisplayCommand::PopClip);
+                for &clip in item.clips.iter().rev() {
+                    pop_clip_spec(list, clip);
                 }
             }
         }
@@ -575,8 +629,8 @@ fn render_stacking_context(
                 item.parent_bottom,
                 list,
             );
-            for _ in 0..item.clips.len() {
-                list.push(DisplayCommand::PopClip);
+            for &clip in item.clips.iter().rev() {
+                pop_clip_spec(list, clip);
             }
         }
 
@@ -598,14 +652,14 @@ fn render_stacking_context(
                     item.parent_bottom,
                     list,
                 );
-                for _ in 0..item.clips.len() {
-                    list.push(DisplayCommand::PopClip);
+                for &clip in item.clips.iter().rev() {
+                    pop_clip_spec(list, clip);
                 }
             }
         }
 
-        if clip_overflow {
-            list.push(DisplayCommand::PopClip);
+        if let Some(clip) = own_clip {
+            pop_clip_spec(list, clip);
         }
     }
 
@@ -725,16 +779,8 @@ fn walk_in_stacking_context<'a>(
 
     paint_list_marker(layout_box, style, dom, normal_list);
 
-    let clip_overflow = style.is_some_and(|s| s.overflow_hidden || s.overflow_x_scroll)
-        && !layout_box.children.is_empty()
-        && layout_box.dimensions.border_box().width() > 0.0
-        && layout_box.dimensions.border_box().height() > 0.0;
-    if clip_overflow {
-        let bbox = layout_box.dimensions.border_box();
-        let rad = style
-            .map(|s| s.resolved_border_radius(bbox.width(), bbox.height()))
-            .unwrap_or(0.0);
-        let clip = ClipSpec { rect: bbox, radius: rad };
+    let own_clip = overflow_clip(layout_box, style, form_state);
+    if let Some(clip) = own_clip {
         push_clip_spec(normal_list, clip);
         active_clips.push(clip);
     }
@@ -755,9 +801,9 @@ fn walk_in_stacking_context<'a>(
         );
     }
 
-    if clip_overflow {
+    if let Some(clip) = own_clip {
         active_clips.pop();
-        normal_list.push(DisplayCommand::PopClip);
+        pop_clip_spec(normal_list, clip);
     }
 }
 
@@ -932,6 +978,34 @@ fn border_command(
     Some(DisplayCommand::StyledBorder { rect, radius, widths, sides })
 }
 
+/// Records where `layout_box` takes taps: its text runs for a box of text, otherwise its
+/// border box. Nothing for `pointer-events: none` (a text box follows its element).
+fn push_hit_boxes(
+    layout_box: &LayoutBox,
+    style: Option<&nirvana_style::values::ComputedValues>,
+    style_tree: &StyleTree,
+    dom: &DomTree,
+    list: &mut DisplayList,
+) {
+    let Some(node) = layout_box.node_id() else { return };
+    let style = style.or_else(|| dom.parent(node).and_then(|p| style_tree.get_style(p)));
+    if style.is_some_and(|s| s.pointer_events_none || s.visibility_hidden) {
+        return;
+    }
+    if !layout_box.text_runs.is_empty() {
+        for run in &layout_box.text_runs {
+            if run.rect.width() > 0.0 && run.rect.height() > 0.0 {
+                list.push(DisplayCommand::HitBox { rect: run.rect, node });
+            }
+        }
+        return;
+    }
+    let rect = layout_box.dimensions.border_box();
+    if rect.width() > 0.0 && rect.height() > 0.0 {
+        list.push(DisplayCommand::HitBox { rect, node });
+    }
+}
+
 fn paint_box_self(
     layout_box: &LayoutBox,
     style_tree: &StyleTree,
@@ -944,9 +1018,15 @@ fn paint_box_self(
         .pseudo_style()
         .or_else(|| layout_box.node_id().and_then(|id| style_tree.get_style(id)));
 
-    if style.is_some_and(|s| s.visibility_hidden || s.opacity <= 0.001) {
+    if style.is_some_and(|s| s.opacity <= 0.001) {
         return false;
     }
+    // `visibility: hidden` hides this box only: a descendant that sets
+    // `visibility: visible` still paints and takes taps (CSS 2 §11.2).
+    if style.is_some_and(|s| s.visibility_hidden) {
+        return true;
+    }
+    push_hit_boxes(layout_box, style, style_tree, dom, list);
 
     // 1. Paint box-shadow BEHIND background, then background, gradient, and borders (CSS Backgrounds 3)
     if let Some(s) = style {
@@ -1736,6 +1816,9 @@ fn paint_list_marker(
         return;
     }
     let Some(style) = style else { return };
+    if style.visibility_hidden {
+        return;
+    }
     // Only `display: list-item` boxes get a marker (CSS Lists §3); an `<li>` restyled as
     // `inline-block`, `flex` or `block` has none.
     if style.display != nirvana_style::values::Display::ListItem || style.list_style_none {

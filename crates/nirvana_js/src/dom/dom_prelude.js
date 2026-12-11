@@ -599,9 +599,38 @@
   def(EP, 'insertAdjacentElement', function (pos, el) { return insertAdjacent(this, pos, el); });
   def(EP, 'insertAdjacentText', function (pos, text) { insertAdjacent(this, pos, doc.createTextNode(String(text))); });
   def(EP, 'getClientRects', function () { var r = this.getBoundingClientRect(); return r && (r.width || r.height) ? [r] : []; });
-  def(EP, 'scroll', function () {});
-  def(EP, 'scrollTo', function () {});
-  def(EP, 'scrollBy', function () {});
+  // Element scrolling. `<html>` scrolls the page; other elements scroll when they are
+  // scroll containers (`overflow: auto | scroll | hidden`) with overflowing content.
+  function scrollArgs(a, b, base) {
+    var x = NaN, y = NaN;
+    if (a !== null && typeof a === 'object') {
+      if (a.left !== undefined) x = +a.left;
+      if (a.top !== undefined) y = +a.top;
+    } else {
+      if (a !== undefined) x = +a;
+      if (b !== undefined) y = +b;
+    }
+    if (base) { x = isNaN(x) ? NaN : base[0] + x; y = isNaN(y) ? NaN : base[1] + y; }
+    return [x, y];
+  }
+  function elScrollInfo(el) {
+    try { return typeof __nirvanaElScroll === 'function' ? __nirvanaElScroll(el) : null; } catch (e) { return null; }
+  }
+  function isPageScroller(el) { return el === doc.documentElement || el === doc.scrollingElement; }
+  function scrollElementTo(el, x, y) {
+    if (isPageScroller(el)) {
+      g.scrollTo(isNaN(x) ? g.scrollX : x, isNaN(y) ? g.scrollY : y);
+      return;
+    }
+    try { if (typeof __nirvanaSetElScroll === 'function') __nirvanaSetElScroll(el, x, y); } catch (e) {}
+  }
+  def(EP, 'scrollTo', function (a, b) { var p = scrollArgs(a, b); scrollElementTo(this, p[0], p[1]); });
+  def(EP, 'scroll', function (a, b) { var p = scrollArgs(a, b); scrollElementTo(this, p[0], p[1]); });
+  def(EP, 'scrollBy', function (a, b) {
+    var i = isPageScroller(this) ? [g.scrollX, g.scrollY] : (elScrollInfo(this) || [0, 0]);
+    var p = scrollArgs(a, b, [i[0], i[1]]);
+    scrollElementTo(this, p[0], p[1]);
+  });
   def(EP, 'setPointerCapture', function () {});
   def(EP, 'releasePointerCapture', function () {});
   def(EP, 'hasPointerCapture', function () { return false; });
@@ -1058,14 +1087,24 @@
 
   function num(v, d) { var n = parseFloat(v); return isNaN(n) ? d : n; }
   function rect(el) { try { return el.getBoundingClientRect() || {}; } catch (e) { return {}; } }
-  getter(EP, 'clientWidth', function () { return Math.round(num(rect(this).width, 0)); });
-  getter(EP, 'clientHeight', function () { return Math.round(num(rect(this).height, 0)); });
+  // [scrollLeft, scrollTop, clientWidth, clientHeight, scrollWidth, scrollHeight] from
+  // layout; the border box when the element has no box metrics yet.
+  function metric(el, i) {
+    var m = elScrollInfo(el);
+    if (m && (m[2] || m[3] || m[4] || m[5])) return m[i];
+    var r = rect(el);
+    return i === 2 || i === 4 ? num(r.width, 0) : i === 3 || i === 5 ? num(r.height, 0) : 0;
+  }
+  getter(EP, 'clientWidth', function () { return Math.round(metric(this, 2)); });
+  getter(EP, 'clientHeight', function () { return Math.round(metric(this, 3)); });
   getter(EP, 'clientTop', function () { return 0; });
   getter(EP, 'clientLeft', function () { return 0; });
-  getter(EP, 'scrollWidth', function () { return Math.round(num(rect(this).width, 0)); });
-  getter(EP, 'scrollHeight', function () { return Math.round(num(rect(this).height, 0)); });
-  getter(EP, 'scrollTop', function () { return this.__scrollTop || 0; }, function (v) { this.__scrollTop = +v || 0; });
-  getter(EP, 'scrollLeft', function () { return this.__scrollLeft || 0; }, function (v) { this.__scrollLeft = +v || 0; });
+  getter(EP, 'scrollWidth', function () { return Math.round(metric(this, 4)); });
+  getter(EP, 'scrollHeight', function () { return Math.round(metric(this, 5)); });
+  getter(EP, 'scrollTop', function () { return isPageScroller(this) ? g.scrollY : metric(this, 1); },
+    function (v) { scrollElementTo(this, NaN, +v || 0); });
+  getter(EP, 'scrollLeft', function () { return isPageScroller(this) ? g.scrollX : metric(this, 0); },
+    function (v) { scrollElementTo(this, +v || 0, NaN); });
   getter(HP, 'offsetWidth', function () { return Math.round(num(rect(this).width, 0)); });
   getter(HP, 'offsetHeight', function () { return Math.round(num(rect(this).height, 0)); });
   getter(HP, 'offsetTop', function () { return Math.round(num(rect(this).top, 0) + (g.scrollY || 0)); });
@@ -1781,7 +1820,15 @@
   // ---- Window extras --------------------------------------------------------------------
   if (typeof g.dispatchEvent !== 'function') g.dispatchEvent = function (e) { return dispatch(g, e); };
   function wval(name, v) { if (typeof g[name] === 'undefined') g[name] = v; }
-  wval('scrollX', 0); wval('scrollY', 0); wval('pageXOffset', 0); wval('pageYOffset', 0);
+  // The page scroll offset, live from the engine.
+  function pageScroll(i) {
+    try { return typeof __nirvanaPageScroll === 'function' ? __nirvanaPageScroll()[i] : 0; } catch (e) { return 0; }
+  }
+  [['scrollX', 0], ['pageXOffset', 0], ['scrollY', 1], ['pageYOffset', 1]].forEach(function (p) {
+    try {
+      Object.defineProperty(g, p[0], { get: function () { return pageScroll(p[1]); }, set: function () {}, configurable: true, enumerable: true });
+    } catch (e) { wval(p[0], 0); }
+  });
   wval('outerWidth', g.innerWidth || 392); wval('outerHeight', g.innerHeight || 844);
   wval('screenX', 0); wval('screenY', 0); wval('screenLeft', 0); wval('screenTop', 0);
   wval('opener', null); wval('frameElement', null); wval('name', '');
@@ -2337,7 +2384,13 @@
     } catch (_) {}
   }
   if (typeof g.visualViewport === 'undefined') {
-    g.visualViewport = { width: g.innerWidth, height: g.innerHeight, scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, addEventListener: function () {}, removeEventListener: function () {} };
+    g.visualViewport = { scale: 1, offsetLeft: 0, offsetTop: 0, addEventListener: function () {}, removeEventListener: function () {} };
+    try {
+      Object.defineProperty(g.visualViewport, 'width', { get: function () { return g.innerWidth; }, enumerable: true });
+      Object.defineProperty(g.visualViewport, 'height', { get: function () { return g.innerHeight; }, enumerable: true });
+      Object.defineProperty(g.visualViewport, 'pageLeft', { get: function () { return g.scrollX || 0; }, enumerable: true });
+      Object.defineProperty(g.visualViewport, 'pageTop', { get: function () { return g.scrollY || 0; }, enumerable: true });
+    } catch (_) {}
   }
   if (typeof g.speechSynthesis === 'undefined') {
     g.speechSynthesis = { speak: function () {}, cancel: function () {}, getVoices: function () { return []; }, addEventListener: function () {} };

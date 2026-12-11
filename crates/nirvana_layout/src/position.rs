@@ -224,6 +224,36 @@ pub(crate) fn apply_positioned_offsets(
     apply_positioned_offsets_inner(lbox, containing_block, style, None);
 }
 
+/// How far `position: relative` moves a box from its place in the flow (CSS 2.1 §9.4.3):
+/// `left` wins over `right`, `top` over `bottom`. `(0, 0)` for any other position. The flow
+/// itself is laid out as if the box had not moved, so siblings must not see this offset.
+pub(crate) fn relative_offset(style: &ComputedValues, containing_block: &Dimensions) -> (f32, f32) {
+    if style.position != Position::Relative {
+        return (0.0, 0.0);
+    }
+    let cb_w = containing_block.content.width();
+    let cb_h = containing_block.content.height();
+    let dx = resolve_optional_length(&style.left, cb_w)
+        .or_else(|| resolve_optional_length(&style.right, cb_w).map(|r| -r))
+        .unwrap_or(0.0);
+    // Against an indefinite height (`cb_h` 0) a percentage inset is `auto` (CSS Position 3).
+    let vertical = |len: &Length| -> Option<f32> {
+        let has_pct = match len {
+            Length::Percent(_) => true,
+            Length::Calc(c) => c.args.iter().any(|&(_, pct)| pct != 0.0),
+            _ => false,
+        };
+        if has_pct && cb_h <= 0.0 {
+            return None;
+        }
+        resolve_optional_length(len, cb_h)
+    };
+    let dy = vertical(&style.top)
+        .or_else(|| vertical(&style.bottom).map(|b| -b))
+        .unwrap_or(0.0);
+    (dx, dy)
+}
+
 fn apply_positioned_offsets_inner(
     lbox: &mut LayoutBox,
     containing_block: &Dimensions,
@@ -233,15 +263,7 @@ fn apply_positioned_offsets_inner(
     let cb_w = containing_block.content.width();
     let cb_h = containing_block.content.height();
     let (dx, dy) = match style.position {
-        Position::Relative => {
-            let dx = resolve_optional_length(&style.left, cb_w)
-                .or_else(|| resolve_optional_length(&style.right, cb_w).map(|r| -r))
-                .unwrap_or(0.0);
-            let dy = resolve_optional_length(&style.top, cb_h)
-                .or_else(|| resolve_optional_length(&style.bottom, cb_h).map(|b| -b))
-                .unwrap_or(0.0);
-            (dx, dy)
-        }
+        Position::Relative => relative_offset(style, containing_block),
         Position::Absolute | Position::Fixed => {
             let box_w = lbox.dimensions.margin_box().width();
             let box_h = lbox.dimensions.margin_box().height();

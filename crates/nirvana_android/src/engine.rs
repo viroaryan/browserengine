@@ -136,6 +136,15 @@ impl AnimatedState {
 
 /// Orchestrates HTML parsing, CSS style computation, layout geometry,
 /// and pixel rasterization into a 32-bit RGBA framebuffer.
+/// Which box a touch scroll gesture moves. It is decided by the gesture's first movement
+/// and kept until the next gesture starts, as touch browsers do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GestureTarget {
+    Undecided,
+    Page,
+    Element(NodeId),
+}
+
 #[derive(Debug)]
 pub struct NirvanaEngine {
     width: u32,
@@ -177,6 +186,19 @@ pub struct NirvanaEngine {
     last_blit_scroll_px: Option<(i64, i64)>,
     scroll_x: f32,
     scroll_y: f32,
+    /// Scroll offsets of element scroll containers (`overflow: auto | scroll | hidden`).
+    element_scroll: HashMap<NodeId, (f32, f32)>,
+    /// Where the current touch gesture started (screen px), and what it scrolls.
+    gesture_anchor: Option<(f32, f32)>,
+    gesture_target: GestureTarget,
+    /// Scroll events owed to the page: the viewport, and element scroll containers.
+    page_scrolled: bool,
+    scrolled_elements: Vec<NodeId>,
+    /// Layout changed since observers last looked: `IntersectionObserver` and
+    /// `ResizeObserver` targets may have moved or resized.
+    observers_due: bool,
+    /// The CSS viewport changed size since scripts last heard: fire `resize`.
+    resize_due: bool,
     canvas: Canvas,
     canvas_bg: nirvana_core::color::Rgba,
     framebuffer_dirty: bool,
@@ -328,6 +350,13 @@ impl NirvanaEngine {
             last_blit_scroll_px: None,
             scroll_x: 0.0,
             scroll_y: 0.0,
+            element_scroll: HashMap::new(),
+            gesture_anchor: None,
+            gesture_target: GestureTarget::Undecided,
+            page_scrolled: false,
+            scrolled_elements: Vec::new(),
+            observers_due: false,
+            resize_due: false,
             canvas: Canvas::new(width, height),
             canvas_bg: nirvana_core::color::Rgba::WHITE,
             framebuffer_dirty: false,
@@ -1276,6 +1305,8 @@ impl NirvanaEngine {
             &url_str,
         );
         js.set_counters(self.counters.clone());
+        let (vw, vh) = self.css_viewport();
+        js.set_viewport(vw, vh);
         self.install_js_request_filter(&mut js);
         self.page_requests.borrow_mut().new_page();
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
@@ -1488,6 +1519,8 @@ impl NirvanaEngine {
         );
         if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE js setup at {} ms", apply_started.elapsed().as_millis()); }
         js.set_counters(self.counters.clone());
+        let (vw, vh) = self.css_viewport();
+        js.set_viewport(vw, vh);
         self.install_js_request_filter(&mut js);
         self.page_requests.borrow_mut().new_page();
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
@@ -1676,6 +1709,15 @@ impl NirvanaEngine {
     }
 
     pub fn render(&mut self) {
+        self.render_frame();
+        // A scroll that script asked for before this layout existed (an inline
+        // `scrollTo` during parsing) lands now, against the real page size, as in browsers.
+        if self.layout_root.is_some() {
+            self.apply_js_scroll_intent();
+        }
+    }
+
+    fn render_frame(&mut self) {
         let total_start = std::time::Instant::now();
 
         self.rasterize_canvases();
@@ -1791,6 +1833,7 @@ impl NirvanaEngine {
         let form_state = FormState {
             focused_node: self.focused_element,
             inputs: self.input_buffers.clone(),
+            scroll_offsets: self.element_scroll.clone(),
         };
 
         // Reuse existing framebuffer when dimensions match to avoid multi-MB allocations per render
@@ -1847,13 +1890,43 @@ impl NirvanaEngine {
         self.last_metrics.raster_time_ms = raster_time_ms;
         self.last_metrics.total_frame_time_ms = total_frame_time_ms;
 
+        if !layout_reused && let Some(ref root) = layout_root {
+            // Content may have shrunk: keep element scroll offsets in range.
+            let st = style_tree;
+            let mut gone = Vec::new();
+            for (&id, off) in self.element_scroll.iter_mut() {
+                let clamped = nirvana_layout::scroll::find_box(root, id)
+                    .filter(|_| st.get_style(id).is_some_and(|s| s.is_scroll_container()))
+                    .map(|b| scroll_geometry_for(b, st).clamp(*off));
+                match clamped {
+                    Some(c) => *off = c,
+                    None => gone.push(id),
+                }
+            }
+            for id in gone {
+                self.element_scroll.remove(&id);
+            }
+        }
         if let Some(ref js) = self.js_runtime {
             if !layout_reused {
                 let mut rects: HashMap<NodeId, [f32; 5]> = HashMap::new();
+                let mut metrics: HashMap<NodeId, [f32; 5]> = HashMap::new();
                 if let Some(ref root) = layout_root {
                     collect_js_layout_rects(root, &mut rects);
+                    collect_js_scroll_metrics(root, style_tree, &mut metrics);
+                    // `<html>` reports the viewport and the whole page.
+                    if let Some(html) = document_element_of(&dom) {
+                        let (dw, dh) = calculate_content_extent(root);
+                        metrics.insert(html, [logical_w, logical_h, dw.max(logical_w), dh.max(logical_h), 0.0]);
+                    }
                 }
                 js.set_layout_rects(rects);
+                js.set_scroll_metrics(metrics);
+                if js.set_viewport(logical_w, logical_h) {
+                    self.resize_due = true;
+                }
+                self.observers_due = true;
+                js.set_element_scroll(self.element_scroll.clone());
             }
             js.set_scroll_offset(self.scroll_x, self.scroll_y);
             if !style_reused {
@@ -2239,6 +2312,7 @@ impl NirvanaEngine {
 
         self.scroll_x = target_x;
         self.scroll_y = target_y;
+        self.page_scrolled = true;
         if let Some(ref js) = self.js_runtime {
             js.set_scroll_offset(self.scroll_x, self.scroll_y);
         }
@@ -2293,6 +2367,20 @@ impl NirvanaEngine {
 
     /// Scrolls the viewport by the given logical delta `(dx, dy)`, clamped to document bounds.
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return;
+        }
+        if self.gesture_target == GestureTarget::Undecided && (dx.abs() > 0.01 || dy.abs() > 0.01) {
+            self.gesture_target = match self.gesture_anchor {
+                Some(a) => self.pick_scroll_target(a, dx, dy),
+                None => GestureTarget::Page,
+            };
+        }
+        if let GestureTarget::Element(id) = self.gesture_target {
+            let (x, y) = self.element_scroll_offset(id);
+            self.scroll_element_to(id, x + dx, y + dy);
+            return;
+        }
         self.scroll_to(self.scroll_x + dx, self.scroll_y + dy);
     }
 
@@ -2437,11 +2525,108 @@ impl NirvanaEngine {
     }
 
     pub fn hit_test(&self, screen_x: f32, screen_y: f32) -> Option<HitTestResult> {
-        let (root, dom) = (self.layout_root.as_ref()?, self.dom.as_ref()?);
-        let doc_x = (screen_x / self.render_scale()) + self.scroll_x;
-        let doc_y = (screen_y / self.render_scale()) + self.scroll_y;
-        let hit_node_id = root.hit_test(Point::new(doc_x, doc_y))?;
+        let dom = self.dom.as_ref()?;
+        let hit_node_id = self.hit_node(screen_x, screen_y)?;
         Some(resolve_hit_target(dom, hit_node_id))
+    }
+
+    /// The node painted on top at physical screen point `(screen_x, screen_y)`. It is read
+    /// from the display list, so z-order, `overflow` clips, scrolled boxes, fixed and
+    /// sticky boxes, transforms and `pointer-events: none` all count. A point that no box
+    /// covers lands on the root element, as in browsers.
+    fn hit_node(&self, screen_x: f32, screen_y: f32) -> Option<NodeId> {
+        let s = self.render_scale();
+        let (vx, vy) = (screen_x / s, screen_y / s);
+        if !(vx.is_finite() && vy.is_finite()) {
+            return None;
+        }
+        match self.display_list {
+            Some(ref list) => nirvana_gfx::hit::hit_test(list, vx, vy, self.scroll_x, self.scroll_y)
+                .or_else(|| self.dom.as_ref().and_then(document_element_of)),
+            None => self
+                .layout_root
+                .as_ref()?
+                .hit_test(Point::new(vx + self.scroll_x, vy + self.scroll_y)),
+        }
+    }
+
+    /// Scroll geometry of `id`'s box, when it has one.
+    fn element_scroll_geometry(&self, id: NodeId) -> Option<nirvana_layout::scroll::ScrollGeometry> {
+        let root = self.layout_root.as_ref()?;
+        let st = self.style_tree.as_ref()?;
+        let b = nirvana_layout::scroll::find_box(root, id)?;
+        Some(scroll_geometry_for(b, st))
+    }
+
+    /// Scroll offset `(left, top)` of element `id` (0, 0 when it is not scrolled).
+    pub fn element_scroll_offset(&self, id: NodeId) -> (f32, f32) {
+        self.element_scroll.get(&id).copied().unwrap_or((0.0, 0.0))
+    }
+
+    /// Scrolls element scroll container `id` to `(x, y)`, clamped to its content. Returns
+    /// whether it moved. The page sees a `scroll` event on the element at the next tick.
+    pub fn scroll_element_to(&mut self, id: NodeId, x: f32, y: f32) -> bool {
+        let Some(geo) = self.element_scroll_geometry(id) else { return false };
+        let cur = self.element_scroll_offset(id);
+        let next = geo.clamp((x, y));
+        if (next.0 - cur.0).abs() < 0.01 && (next.1 - cur.1).abs() < 0.01 {
+            return false;
+        }
+        self.element_scroll.insert(id, next);
+        if !self.scrolled_elements.contains(&id) {
+            self.scrolled_elements.push(id);
+        }
+        if let Some(ref js) = self.js_runtime {
+            js.set_element_scroll(self.element_scroll.clone());
+        }
+        self.render_guarded();
+        true
+    }
+
+    /// Starts a touch gesture at physical screen point `(screen_x, screen_y)`: the scrolls
+    /// that follow move the scroll container under that point, or the page.
+    pub fn begin_scroll_gesture(&mut self, screen_x: f32, screen_y: f32) {
+        self.gesture_anchor = Some((screen_x, screen_y));
+        self.gesture_target = GestureTarget::Undecided;
+    }
+
+    /// The innermost scroll container under the gesture's start point that can move in the
+    /// direction of `(dx, dy)`, or the page.
+    fn pick_scroll_target(&self, (sx, sy): (f32, f32), dx: f32, dy: f32) -> GestureTarget {
+        let (Some(dom), Some(st)) = (self.dom.as_ref(), self.style_tree.as_ref()) else {
+            return GestureTarget::Page;
+        };
+        let html = document_element_of(dom);
+        let vertical = dy.abs() >= dx.abs();
+        let mut cur = self.hit_node(sx, sy);
+        while let Some(id) = cur {
+            cur = dom.parent(id);
+            if dom.node_type(id) != Some(NodeType::Element)
+                || Some(id) == html
+                || dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("body"))
+            {
+                continue;
+            }
+            let Some(s) = st.get_style(id) else { continue };
+            if s.is_scroll_container() {
+                let (ox, oy) = s.used_overflow();
+                if let Some(geo) = self.element_scroll_geometry(id) {
+                    let (mx, my) = geo.max_scroll();
+                    let (cx, cy) = self.element_scroll_offset(id);
+                    let can = |o: nirvana_style::values::Overflow, d: f32, c: f32, m: f32| {
+                        o.user_scrollable() && m > 0.5 && ((d > 0.0 && c < m - 0.5) || (d < 0.0 && c > 0.5))
+                    };
+                    let moves = if vertical { can(oy, dy, cy, my) } else { can(ox, dx, cx, mx) };
+                    if moves {
+                        return GestureTarget::Element(id);
+                    }
+                }
+            }
+            if s.position == nirvana_style::values::Position::Fixed {
+                break;
+            }
+        }
+        GestureTarget::Page
     }
 
     /// Handles a click/touch tap at physical screen coordinates `(screen_x, screen_y)`.
@@ -3584,7 +3769,7 @@ impl NirvanaEngine {
     /// loops forever still yields control back to the UI.
     pub fn step_timers(&mut self, delta_ms: u64) -> usize {
         let mut executed = 0;
-        let mut mutated = false;
+        let mut mutated = self.flush_scroll_work();
         let limits = *self.budget.limits();
         if let Some(mut js) = self.js_runtime.take() {
             let mut timer_budget = ScriptBudget::new(
@@ -3616,6 +3801,93 @@ impl NirvanaEngine {
         }
         // At least 1 when the page changed, so the caller knows to present a new frame.
         executed.max(mutated as usize)
+    }
+
+    /// Once per frame: applies scrolls that scripts asked for (`window.scrollTo`,
+    /// `el.scrollTop = ...`), then delivers the `scroll` events owed since the last frame
+    /// and updates `IntersectionObserver`s, so lazy-loaded images and infinite lists load
+    /// as the user scrolls. Returns whether the frame changed.
+    /// Applies a page scroll that script asked for (`scrollTo`, `scrollBy`, `scrollIntoView`)
+    /// against the current layout. Returns whether the page moved.
+    fn apply_js_scroll_intent(&mut self) -> bool {
+        let Some(intent) = self.js_runtime.as_ref().and_then(|js| js.take_pending_scroll()) else {
+            return false;
+        };
+        let before = (self.scroll_x, self.scroll_y);
+        match intent {
+            nirvana_js::ScrollIntent::Coords(x, y) => self.scroll_to(x, y),
+            nirvana_js::ScrollIntent::Element(nid) => {
+                if let Some(ref root) = self.layout_root {
+                    let clearance = crate::interaction::estimate_top_header_clearance(root);
+                    if let Some(ty) = crate::interaction::compute_scroll_y_for_node(root, nid, clearance) {
+                        self.scroll_to(self.scroll_x, ty);
+                    }
+                }
+            }
+        }
+        // The page may have read an unclamped value: tell it where it really is.
+        if let Some(ref js) = self.js_runtime {
+            js.set_scroll_offset(self.scroll_x, self.scroll_y);
+        }
+        before != (self.scroll_x, self.scroll_y)
+    }
+
+    fn flush_scroll_work(&mut self) -> bool {
+        let mut changed = false;
+        let el_changes = self.js_runtime.as_ref().and_then(|js| js.take_element_scroll_changes());
+        if let Some(map) = el_changes {
+            for (id, off) in &map {
+                if self.element_scroll.get(id) != Some(off) && !self.scrolled_elements.contains(id) {
+                    self.scrolled_elements.push(*id);
+                }
+            }
+            self.element_scroll = map;
+            self.render_guarded();
+            changed = true;
+        }
+        changed |= self.apply_js_scroll_intent();
+        let page = std::mem::take(&mut self.page_scrolled);
+        let elements = std::mem::take(&mut self.scrolled_elements);
+        let observers = std::mem::take(&mut self.observers_due);
+        let resized = std::mem::take(&mut self.resize_due);
+        if !self.js_enabled || (!page && elements.is_empty() && !observers && !resized) {
+            return changed;
+        }
+        let mut mutated = false;
+        if let Some(ref mut js) = self.js_runtime {
+            if resized {
+                let _ = js.eval("(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();");
+            }
+            for id in elements {
+                let _ = js.dispatch_event_non_bubbling(id, "scroll");
+            }
+            if page {
+                let _ = js.eval(
+                    "(function(){try{document.dispatchEvent(new Event('scroll',{bubbles:true}));}catch(e){}})();",
+                );
+            }
+            let _ = js.eval("typeof __nirvanaNotifyObservers === 'function' && __nirvanaNotifyObservers();");
+            js.flush_microtasks();
+            mutated = js.has_mutated();
+        }
+        if mutated {
+            if let Some(s_dom) = self.shared_dom.clone()
+                && let Some(mut js) = self.js_runtime.take()
+            {
+                let limits = *self.budget.limits();
+                let mut budget = ScriptBudget::new(
+                    limits.frame_script_deadline_ms,
+                    limits.frame_script_iterations,
+                    limits.frame_scripts,
+                );
+                let cur_url = self.current_url.clone();
+                self.drain_dynamic_scripts_and_styles(&s_dom, cur_url.as_deref(), &mut js, &mut budget);
+                self.js_runtime = Some(js);
+            }
+            self.render_guarded();
+            changed = true;
+        }
+        changed
     }
 
     /// True when page scripts have in-flight `fetch()` or `XMLHttpRequest` requests.
@@ -3776,6 +4048,49 @@ fn find_box_for_node(layout_box: &LayoutBox, target_id: NodeId) -> Option<&Layou
         }
     }
     None
+}
+
+/// Scroll geometry of box `b`, counting nested boxes that clip their own overflow only up
+/// to their border box.
+fn scroll_geometry_for(b: &LayoutBox, st: &StyleTree) -> nirvana_layout::scroll::ScrollGeometry {
+    nirvana_layout::scroll::scroll_geometry(b, &|n| {
+        st.get_style(n).is_some_and(|s| {
+            s.overflow_x != nirvana_style::values::Overflow::Visible
+                || s.overflow_y != nirvana_style::values::Overflow::Visible
+        })
+    })
+}
+
+/// The `<html>` element.
+fn document_element_of(dom: &DomTree) -> Option<NodeId> {
+    dom.children(dom.root_id())
+        .into_iter()
+        .find(|&c| dom.node_type(c) == Some(NodeType::Element))
+}
+
+/// `[client_width, client_height, scroll_width, scroll_height, clips]` for every element
+/// box. Only scroll containers measure their content; other boxes report their padding
+/// box. `clips` is 1 for a box that clips its overflow.
+fn collect_js_scroll_metrics(b: &LayoutBox, st: &StyleTree, out: &mut HashMap<NodeId, [f32; 5]>) {
+    let mut stack = vec![b];
+    while let Some(b) = stack.pop() {
+        if !matches!(b.box_type, nirvana_layout::box_type::BoxType::PseudoElement { .. })
+            && let Some(id) = b.node_id()
+            && let Some(s) = st.get_style(id)
+        {
+            let pb = b.dimensions.padding_box();
+            let clips = s.overflow_x != nirvana_style::values::Overflow::Visible
+                || s.overflow_y != nirvana_style::values::Overflow::Visible;
+            let m = if s.is_scroll_container() {
+                let g = scroll_geometry_for(b, st);
+                [g.client.width(), g.client.height(), g.scroll_width, g.scroll_height, 1.0]
+            } else {
+                [pb.width(), pb.height(), pb.width(), pb.height(), if clips { 1.0 } else { 0.0 }]
+            };
+            out.entry(id).or_insert(m);
+        }
+        stack.extend(b.children.iter());
+    }
 }
 
 fn calculate_content_extent(layout_box: &LayoutBox) -> (f32, f32) {
@@ -4620,6 +4935,9 @@ pub fn fetch_navigation_offline_safe(
     );
     if dom_truncated {
         let _ = prune_dom_tree(&mut dom, snap.limits.max_dom_nodes);
+    }
+    if nirvana_html::is_xhtml(resp.headers.get("content-type").map(String::as_str), hop_url.path()) {
+        nirvana_html::unwrap_cdata_sections(&mut dom);
     }
     // Swap lazy-load placeholders for the real image addresses before images are fetched.
     nirvana_html::hydrate_lazy_media(&mut dom);

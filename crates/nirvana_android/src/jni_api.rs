@@ -349,6 +349,21 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeScrol
     });
 }
 
+/// Starts a touch gesture at screen point (x, y): the scrolls that follow move the scroll
+/// container under that point (a carousel, a chat pane, a list in a popup) or the page.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeBeginScrollGesture(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+) {
+    let _ = catch_unwind(|| {
+        let _ = with_engine_mut(engine_ptr, |engine| engine.begin_scroll_gesture(x, y));
+    });
+}
+
 /// Sets the absolute scroll offset of the engine to (x, y).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeScrollTo(

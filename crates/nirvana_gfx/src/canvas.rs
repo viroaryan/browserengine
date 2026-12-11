@@ -1244,6 +1244,7 @@ impl Canvas {
                 }
             }
             match cmd {
+                DisplayCommand::HitBox { .. } => continue,
                 DisplayCommand::FixedBegin => { fixed_depth += 1; continue; }
                 DisplayCommand::FixedEnd => { fixed_depth = fixed_depth.saturating_sub(1); continue; }
                 DisplayCommand::StickyBegin { natural_y, sticky_top, max_y } => {

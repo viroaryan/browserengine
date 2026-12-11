@@ -269,6 +269,41 @@ impl JsRuntime {
         }
     }
 
+    /// Publishes `[client_width, client_height, scroll_width, scroll_height, clips]` per element,
+    /// for `clientWidth`, `scrollHeight` and clamping `scrollTop`.
+    pub fn set_scroll_metrics(&self, metrics: std::collections::HashMap<NodeId, [f32; 5]>) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.scroll_metrics.borrow_mut() = metrics;
+        }
+    }
+
+    /// Sets the layout viewport size scripts see as `innerWidth` / `innerHeight`. Returns
+    /// whether it changed (the page then gets a `resize` event from the engine).
+    pub fn set_viewport(&self, width: f32, height: f32) -> bool {
+        let Some(ref handle) = self.dom_handle else { return false };
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return false;
+        }
+        handle.viewport.replace((width, height)) != (width, height)
+    }
+
+    /// Sets the element scroll offsets scripts see (after the user scrolled a box).
+    pub fn set_element_scroll(&self, offsets: std::collections::HashMap<NodeId, (f32, f32)>) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.element_scroll.borrow_mut() = offsets;
+        }
+    }
+
+    /// The element scroll offsets, if a script changed one (`el.scrollTop = ...`,
+    /// `el.scrollTo(...)`) since the last call.
+    pub fn take_element_scroll_changes(&self) -> Option<std::collections::HashMap<NodeId, (f32, f32)>> {
+        let handle = self.dom_handle.as_ref()?;
+        if !handle.element_scroll_dirty.replace(false) {
+            return None;
+        }
+        Some(handle.element_scroll.borrow().clone())
+    }
+
     /// Installs a live `StyleTree`-backed computed property lookup for `window.getComputedStyle(el)`.
     pub fn set_computed_style_lookup(&self, lookup: crate::dom::ComputedStyleLookup) {
         if let Some(ref handle) = self.dom_handle {

@@ -57,6 +57,15 @@ pub struct DomHandle {
     pub layout_rects: Rc<RefCell<HashMap<NodeId, [f32; 5]>>>,
     /// Current viewport scroll offset `(scroll_x, scroll_y)` in CSS px.
     pub scroll_offset: Rc<RefCell<(f32, f32)>>,
+    /// The layout viewport `(width, height)` in CSS px: `innerWidth` / `innerHeight`.
+    pub viewport: Rc<Cell<(f32, f32)>>,
+    /// Scroll offsets `(left, top)` of element scroll containers, in CSS px.
+    pub element_scroll: Rc<RefCell<HashMap<NodeId, (f32, f32)>>>,
+    /// `[client_width, client_height, scroll_width, scroll_height, clips]` per laid-out
+    /// element; `clips` is 1 when the element clips its overflow (a scroll container).
+    pub scroll_metrics: Rc<RefCell<HashMap<NodeId, [f32; 5]>>>,
+    /// Set when a script changed an element's scroll offset since the engine last looked.
+    pub element_scroll_dirty: Rc<Cell<bool>>,
     /// Optional live `StyleTree`-backed computed style lookup for `window.getComputedStyle(el)`.
     pub computed_style_lookup: Rc<RefCell<Option<ComputedStyleLookup>>>,
     /// Backing `DocumentFragment` nodes for `<template>.content`, cloned deeply by `cloneNode(true)`.
@@ -93,6 +102,10 @@ impl DomHandle {
             ready_state: Rc::new(RefCell::new("loading".to_string())),
             layout_rects: Rc::new(RefCell::new(HashMap::new())),
             scroll_offset: Rc::new(RefCell::new((0.0, 0.0))),
+            viewport: Rc::new(Cell::new((392.0, 844.0))),
+            element_scroll: Rc::new(RefCell::new(HashMap::new())),
+            scroll_metrics: Rc::new(RefCell::new(HashMap::new())),
+            element_scroll_dirty: Rc::new(Cell::new(false)),
             computed_style_lookup: Rc::new(RefCell::new(None)),
             template_contents: Rc::new(RefCell::new(HashMap::new())),
             named: Rc::new(named::NamedProps::default()),

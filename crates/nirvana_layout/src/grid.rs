@@ -493,8 +493,15 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         };
         let target_y = area_y + item_align_dy;
 
-        let dx = target_x - bb.x();
-        let dy = target_y - bb.y();
+        // The item's own layout already applied its relative offset; place the box it
+        // would be without one, so the offset survives.
+        let area = Dimensions {
+            content: Rect::new(area_x, area_y, area_w, area_h),
+            ..Default::default()
+        };
+        let (rel_dx, rel_dy) = crate::position::relative_offset(&p.cs, &area);
+        let dx = target_x - (bb.x() - rel_dx);
+        let dy = target_y - (bb.y() - rel_dy);
         if dx.abs() > 0.1 || dy.abs() > 0.1 {
             translate_layout_box(&mut lbox.children[idx], dx, dy);
         }

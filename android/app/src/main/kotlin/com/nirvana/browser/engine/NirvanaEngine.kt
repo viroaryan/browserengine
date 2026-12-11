@@ -246,6 +246,17 @@ class NirvanaEngine internal constructor(
         }
 
     /**
+     * Starts a touch gesture at screen point (x, y), in the same pixels as [handleClick].
+     * The [scrollBy] calls that follow move the scroll box under that point (a carousel,
+     * a chat pane, a list inside a popup) when it can scroll that way, else the page.
+     */
+    @Synchronized
+    fun beginScrollGesture(screenX: Float, screenY: Float) {
+        checkOpen()
+        nativeBeginScrollGesture(nativePtr, screenX, screenY)
+    }
+
+    /**
      * Scrolls the viewport by the given delta (dx, dy).
      */
     @Synchronized
@@ -577,6 +588,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeDetachVulkanSurface(enginePtr: Long)
     private external fun nativePresentSurface(enginePtr: Long): Boolean
     private external fun nativeScrollBy(enginePtr: Long, dx: Float, dy: Float)
+    private external fun nativeBeginScrollGesture(enginePtr: Long, x: Float, y: Float)
     private external fun nativeScrollTo(enginePtr: Long, x: Float, y: Float)
     private external fun nativeGetScrollX(enginePtr: Long): Float
     private external fun nativeGetScrollY(enginePtr: Long): Float

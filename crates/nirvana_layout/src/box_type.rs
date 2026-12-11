@@ -68,6 +68,10 @@ pub struct LayoutBox {
     /// Border-box height decided by a flex container (column main size, or a stretched
     /// row item's cross size).
     pub forced_height: Option<f32>,
+    /// This box's content height when it is definite (a fixed or resolvable `height`, or a
+    /// size a flex container decided): what its children's percentage heights and
+    /// relative insets resolve against. `None` when it depends on the content.
+    pub percent_base_height: Option<f32>,
 }
 
 impl LayoutBox {
@@ -92,6 +96,7 @@ impl LayoutBox {
             shrink_to_fit: false,
             forced_width: None,
             forced_height: None,
+            percent_base_height: None,
         }
     }
 

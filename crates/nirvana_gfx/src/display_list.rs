@@ -137,6 +137,13 @@ pub enum DisplayCommand {
     /// Starts an offscreen compositing layer: everything up to the matching `PopLayer` is
     /// painted into it, then filtered, clipped, transformed and blended onto the page.
     PushLayer(Box<Layer>),
+    /// Paints nothing: the area of `node` that takes taps and clicks, in paint order, so
+    /// hit testing sees exactly what is painted on top (z-order, clips, scrolling,
+    /// fixed and sticky boxes). See [`crate::hit::hit_test`].
+    HitBox {
+        rect: Rect,
+        node: nirvana_dom::NodeId,
+    },
     /// Ends the innermost compositing layer and composites it.
     PopLayer,
 }

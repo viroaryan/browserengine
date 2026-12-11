@@ -29,6 +29,8 @@ class NirvanaView @JvmOverloads constructor(
 
     companion object {
         private const val RENDER_SCALE = 0.75f
+        /** Room for a fling in each direction, in view px; the engine stops at the ends. */
+        private const val FLING_RANGE = 1_000_000
         private const val EMPTY_LAYERS = "{\"layers\":[]}"
     }
 
@@ -357,6 +359,9 @@ class NirvanaView @JvmOverloads constructor(
     private var surfaceReady: Boolean = false
     private val scrollRenderQueued = java.util.concurrent.atomic.AtomicBoolean(false)
     private val scrollTargetLock = Any()
+    /** The fling's position at its last frame, to turn it into deltas. */
+    private var flingLastX: Int = 0
+    private var flingLastY: Int = 0
     private var pendingScrollDeltaX: Float = 0f
     private var pendingScrollDeltaY: Float = 0f
     private var hasPendingAbsScroll: Boolean = false
@@ -429,10 +434,14 @@ class NirvanaView @JvmOverloads constructor(
         override fun run() {
             if (scroller.computeScrollOffset()) {
                 val s = viewToLogicalScale()
+                val dxPx = scroller.currX - flingLastX
+                val dyPx = scroller.currY - flingLastY
+                flingLastX = scroller.currX
+                flingLastY = scroller.currY
                 synchronized(scrollTargetLock) {
-                    hasPendingAbsScroll = true
-                    pendingAbsScrollX = scroller.currX / s
-                    pendingAbsScrollY = scroller.currY / s
+                    hasPendingAbsScroll = false
+                    pendingScrollDeltaX += dxPx / s
+                    pendingScrollDeltaY += dyPx / s
                 }
                 scheduleScrollRender()
                 postOnAnimation(this)
@@ -450,6 +459,11 @@ class NirvanaView @JvmOverloads constructor(
                 if (!scroller.isFinished) {
                     scroller.abortAnimation()
                     removeCallbacks(flingRunnable)
+                }
+                // The engine picks what this gesture scrolls (a scroll box under the
+                // finger, or the page) from where it starts.
+                synchronized(engineLock) {
+                    _engine?.beginScrollGesture(e.x * RENDER_SCALE, e.y * RENDER_SCALE)
                 }
                 return true
             }
@@ -470,6 +484,8 @@ class NirvanaView @JvmOverloads constructor(
                     pendingScrollDeltaY += dy
                 }
                 onScrollDeltaListener?.invoke(distanceY)
+                // Scroll events and lazy loading run on the event loop: keep it at full rate.
+                nudgeLoop()
                 scheduleScrollRender()
                 return true
             }
@@ -480,17 +496,16 @@ class NirvanaView @JvmOverloads constructor(
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
-                val s = viewToLogicalScale()
-                val startX = (cachedScrollX * s).toInt()
-                val startY = (cachedScrollY * s).toInt()
-                val maxY = (cachedMaxScrollY * s).toInt()
-
+                // The fling goes out as deltas, so it keeps moving whatever the gesture
+                // scrolls (a scroll box or the page); the engine clamps at the ends.
                 scroller.abortAnimation()
+                flingLastX = 0
+                flingLastY = 0
                 scroller.fling(
-                    startX, startY,
-                    (-velocityX).toInt(), (-velocityY).toInt(),
                     0, 0,
-                    0, maxY.coerceAtLeast(0)
+                    (-velocityX).toInt(), (-velocityY).toInt(),
+                    -FLING_RANGE, FLING_RANGE,
+                    -FLING_RANGE, FLING_RANGE
                 )
                 postOnAnimation(flingRunnable)
                 return true

@@ -943,7 +943,8 @@ fn apply_cascaded(
 ) {
     let mut font_dirty = false;
     let first_pass = |name: &str| {
-        name == "font-size" || name == "font-family" || name == "color-scheme"
+        // `color` goes first too: `currentColor` in any other property means its value.
+        name == "font-size" || name == "font-family" || name == "color-scheme" || name == "color"
     };
     for decl in ordered.iter().filter(|d| first_pass(&d.name)) {
         font_dirty |= apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
@@ -1346,6 +1347,31 @@ fn resolve_var_value(
     Some(cur)
 }
 
+/// `color-mix()` text with each `currentColor` replaced by `current`, or `None` when the text
+/// is not a mix that names `currentColor`.
+fn substitute_current_color_in_mix(text: &str, current: Rgba) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("color-mix(") || !lower.contains("currentcolor") {
+        return None;
+    }
+    let rgba = format!(
+        "rgba({}, {}, {}, {})",
+        current.r,
+        current.g,
+        current.b,
+        f32::from(current.a) / 255.0
+    );
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut i = 0;
+    while let Some(pos) = lower[i..].find("currentcolor") {
+        out.push_str(&text[i..i + pos]);
+        out.push_str(&rgba);
+        i += pos + "currentcolor".len();
+    }
+    out.push_str(&text[i..]);
+    Some(out)
+}
+
 /// Replaces every `var(--x[, fallback])` in `expr` with the variable's value as CSS text.
 fn expand_vars_to_css(
     prop_name: &str,
@@ -1487,6 +1513,34 @@ fn apply_decl_with_vars_inner(
             allow_var_bg,
             depth + 1,
         );
+    }
+    if let PropertyValue::Keyword(ref k) = decl.value
+        && !k.contains("var(")
+        && let Some(text) = substitute_current_color_in_mix(
+            k,
+            if decl.name == "color" {
+                parent_style.map(|p| p.color).unwrap_or(Rgba::new(0, 0, 0, 255))
+            } else {
+                computed.color
+            },
+        )
+    {
+        let css = format!("{}: {}", decl.name, text);
+        let mut any = false;
+        for d in nirvana_css::parse_inline_declarations(&css) {
+            let d = Declaration { important: decl.important, ..d };
+            any |= apply_decl_with_vars_inner(
+                computed,
+                &d,
+                parent_font_size,
+                parent_style,
+                local_vars,
+                root_vars,
+                allow_var_bg,
+                depth + 1,
+            );
+        }
+        return any;
     }
     if let PropertyValue::Keyword(ref k) = decl.value
         && k.contains("var(")
@@ -1920,6 +1974,26 @@ fn apply_declaration(
             };
             if let Some(k) = kw {
                 let low = k.to_ascii_lowercase();
+                // `overflow: <x> <y>`; one value sets both. A visible axis next to a
+                // scrolling one computes to auto (CSS Overflow 3 §3.1).
+                let parts: Vec<Option<crate::values::Overflow>> =
+                    low.split_whitespace().map(crate::values::Overflow::parse).collect();
+                let axes = match (decl.name.as_str(), parts.as_slice()) {
+                    ("overflow", [Some(a)]) => Some((Some(*a), Some(*a))),
+                    ("overflow", [Some(a), Some(b)]) => Some((Some(*a), Some(*b))),
+                    ("overflow-x", [Some(a)]) => Some((Some(*a), None)),
+                    ("overflow-y", [Some(a)]) => Some((None, Some(*a))),
+                    _ => None,
+                };
+                if let Some((x, y)) = axes {
+                    if let Some(x) = x {
+                        computed.overflow_x = x;
+                    }
+                    if let Some(y) = y {
+                        computed.overflow_y = y;
+                    }
+                }
+                let low = low.split_whitespace().next().unwrap_or("").to_string();
                 let is_clip = matches!(low.as_str(), "hidden" | "clip" | "auto" | "scroll" | "overlay");
                 if decl.name == "overflow" {
                     computed.overflow_hidden = is_clip;
@@ -2904,6 +2978,11 @@ fn apply_declaration(
                 let second = parts.next().unwrap_or(first);
                 computed.align_self = parse_align_self(first);
                 computed.justify_self = parse_align_self(second);
+            }
+        }
+        "pointer-events" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.pointer_events_none = k.trim().eq_ignore_ascii_case("none");
             }
         }
         "visibility" => {

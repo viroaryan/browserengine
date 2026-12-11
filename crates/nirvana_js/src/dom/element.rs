@@ -448,6 +448,27 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         let f = host_fn(vm, "getBoundingClientRect", 0, move |vm, this, _args, _| {
             let id = node_id(vm, &this);
             let rect = id.and_then(|id| h.layout_rects.borrow().get(&id).copied());
+            // Scrolled ancestor boxes move their content up and left.
+            let (ex, ey) = match id {
+                Some(id) if rect.is_some() => {
+                    let scrolls = h.element_scroll.borrow();
+                    let mut acc = (0.0f32, 0.0f32);
+                    if !scrolls.is_empty() {
+                        let dom = h.dom.borrow();
+                        let mut cur = dom.parent(id);
+                        while let Some(p) = cur {
+                            if let Some(&(sx, sy)) = scrolls.get(&p) {
+                                acc.0 += sx;
+                                acc.1 += sy;
+                            }
+                            cur = dom.parent(p);
+                        }
+                    }
+                    acc
+                }
+                _ => (0.0, 0.0),
+            };
+            let rect = rect.map(|[rx, ry, rw, rh, f]| [rx - ex, ry - ey, rw, rh, f]);
             let (x, y, w, hgt) = match rect {
                 Some([rx, ry, rw, rh, fixed]) => {
                     let (sx, sy) = *h.scroll_offset.borrow();

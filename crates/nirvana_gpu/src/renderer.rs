@@ -2311,6 +2311,7 @@ impl Builder<'_> {
             };
             let (ox, oy) = (raw_ox + tx_acc, raw_oy + ty_acc);
             match cmd {
+                DisplayCommand::HitBox { .. } => {}
                 DisplayCommand::FixedBegin => fixed_depth += 1,
                 DisplayCommand::FixedEnd => fixed_depth = fixed_depth.saturating_sub(1),
                 DisplayCommand::StickyBegin { natural_y, sticky_top, max_y } => sticky.push((*natural_y, *sticky_top, *max_y)),

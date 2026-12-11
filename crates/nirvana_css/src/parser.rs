@@ -1085,6 +1085,18 @@ impl CssParser {
                     _ => None,
                 }) {
                     push("background-color", PropertyValue::Color(color), decls);
+                } else if let Some(current) = values.iter().find_map(|v| match v {
+                    // `currentColor`, or a `color-mix()` that names it: resolved per element.
+                    PropertyValue::Keyword(k)
+                        if (k.eq_ignore_ascii_case("currentcolor")
+                            || k.to_ascii_lowercase().starts_with("color-mix("))
+                            && !k.contains("var(") =>
+                    {
+                        Some(k.clone())
+                    }
+                    _ => None,
+                }) {
+                    push("background-color", PropertyValue::Keyword(current), decls);
                 } else if let Some(var_kw) = values.iter().find_map(|v| match v {
                     PropertyValue::Keyword(k) if k.contains("var(") && !k.contains("gradient(") => Some(k.clone()),
                     _ => None,
@@ -1730,6 +1742,12 @@ fn parse_value_list(tokens: &[Token]) -> Vec<PropertyValue> {
                     && let Some(c) = parse_color_mix(&inner)
                 {
                     values.push(PropertyValue::Color(c));
+                } else if fn_lower == "color-mix"
+                    && inner.iter().any(|t| matches!(t, Token::Ident(i) if i.eq_ignore_ascii_case("currentcolor")))
+                {
+                    // `currentColor` is only known per element: style resolution substitutes the
+                    // element's colour and parses the mix again.
+                    values.push(PropertyValue::Keyword(format!("color-mix({})", format_tokens(&inner))));
                 } else if fn_lower.contains("gradient")
                     && let Some(gradient) = parse_gradient_function(&fn_lower, &inner)
                 {

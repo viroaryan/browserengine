@@ -39,6 +39,7 @@ pub fn is_inherited_property(prop: &str) -> bool {
             | "word-break"
             | "hyphens"
             | "visibility"
+            | "pointer-events"
             | "list-style"
             | "list-style-type"
             | "cursor"
@@ -73,6 +74,7 @@ pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValue
     computed.overflow_wrap = parent.overflow_wrap;
     computed.word_break = parent.word_break;
     computed.visibility_hidden = parent.visibility_hidden;
+    computed.pointer_events_none = parent.pointer_events_none;
     computed.list_style_none = parent.list_style_none;
 }
 
@@ -267,6 +269,7 @@ pub fn apply_css_wide_keyword(
         "opacity" => computed.opacity = src.opacity,
         "z-index" => computed.z_index = src.z_index,
         "visibility" => computed.visibility_hidden = src.visibility_hidden,
+        "pointer-events" => computed.pointer_events_none = src.pointer_events_none,
         "overflow" | "overflow-x" | "overflow-y" => {
             computed.overflow_hidden = src.overflow_hidden;
             computed.overflow_x_scroll = src.overflow_x_scroll;

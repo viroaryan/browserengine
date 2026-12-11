@@ -12,6 +12,7 @@ pub mod preload;
 pub mod token;
 pub mod tokenizer;
 pub mod tree_builder;
+pub mod xhtml;
 
 pub use lazy_media::{best_srcset_candidate, hydrate_lazy_media};
 pub use preload::{PreloadHints, scan_preload_hints};
@@ -19,6 +20,7 @@ pub use preload::{PreloadHints, scan_preload_hints};
 pub use token::{DoctypeData, TagData, Token};
 pub use tokenizer::Tokenizer;
 pub use tree_builder::{ParseOptions, TreeBuilder};
+pub use xhtml::{is_xhtml, unwrap_cdata_sections};
 
 use nirvana_dom::{DomTree, Namespace, NodeId};
 

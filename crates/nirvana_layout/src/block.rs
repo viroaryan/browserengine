@@ -56,6 +56,7 @@ impl LayoutBox {
 
         // 2. Resolve top-left content origin
         self.calculate_block_position(containing_block);
+        self.percent_base_height = self.definite_content_height(containing_block.content.height(), style);
 
         // 3. Pass 1: Lay out all in-flow descendants via the appropriate formatting context
         match self.display_mode {
@@ -111,6 +112,9 @@ impl LayoutBox {
         anon_style.overflow_hidden = parent_style.overflow_hidden;
         self.calculate_block_width(containing_block, &anon_style, style_tree);
         self.calculate_block_position(containing_block);
+        // Percentages inside an anonymous block resolve against the real parent's height.
+        let base = containing_block.content.height();
+        self.percent_base_height = (base > 0.0).then_some(base);
         self.layout_block_or_inline_children(&anon_style, style_tree);
         self.calculate_block_height(&anon_style);
     }
@@ -464,7 +468,11 @@ impl LayoutBox {
                     ..Default::default()
                 };
                 child.layout_block(&float_cb, style_tree);
-                let mb = child.dimensions.margin_box();
+                // A relative offset moves the float's painting, not its place among floats.
+                let (rel_dx, rel_dy) = crate::position::relative_offset(&child_style, &float_cb);
+                let mut mb = child.dimensions.margin_box();
+                mb.origin.x -= rel_dx;
+                mb.origin.y -= rel_dy;
                 let target_x = match child_style.float_mode {
                     nirvana_style::values::FloatMode::Left => band_l,
                     nirvana_style::values::FloatMode::Right => {
@@ -476,7 +484,9 @@ impl LayoutBox {
                 if dx.abs() > 0.25 {
                     crate::length::translate_layout_box(child, dx, 0.0);
                 }
-                let final_mb = child.dimensions.margin_box();
+                let mut final_mb = child.dimensions.margin_box();
+                final_mb.origin.x -= rel_dx;
+                final_mb.origin.y -= rel_dy;
                 match child_style.float_mode {
                     nirvana_style::values::FloatMode::Left => {
                         left_floats.push((final_mb.right(), final_mb.bottom()));
@@ -501,8 +511,9 @@ impl LayoutBox {
                 (origin_x, parent_w)
             };
 
+            // Height 0 stands for "indefinite": percentages then behave as `auto`.
             let child_cb = Dimensions {
-                content: Rect::new(child_x, cursor_y, child_w, 0.0),
+                content: Rect::new(child_x, cursor_y, child_w, self.percent_base_height.unwrap_or(0.0)),
                 ..Default::default()
             };
             if child.box_type == BoxType::AnonymousBlock {
@@ -522,7 +533,14 @@ impl LayoutBox {
                 Some(prev) => collapse_margins(prev, mt),
                 None => mt,
             };
-            let border_top = child.dimensions.border_box().y();
+            // The flow places the box where it would be without its relative offset, keeps
+            // that offset on top, and continues below the unmoved box.
+            let rel_dy = if child.box_type == BoxType::AnonymousBlock {
+                0.0
+            } else {
+                crate::position::relative_offset(&child_style, &child_cb).1
+            };
+            let border_top = child.dimensions.border_box().y() - rel_dy;
             let dy = cursor_y + gap - border_top;
             if dy.abs() > 0.01 {
                 crate::length::translate_layout_box(child, 0.0, dy);
@@ -531,7 +549,7 @@ impl LayoutBox {
                 // An empty block lets the margins above and below it meet.
                 pending = Some(collapse_margins(gap, mb));
             } else {
-                cursor_y = child.dimensions.border_box().bottom();
+                cursor_y = child.dimensions.border_box().bottom() - rel_dy;
                 pending = Some(mb);
             }
         }
@@ -565,7 +583,12 @@ impl LayoutBox {
             let content_top = self.dimensions.content.y();
             if let Some(first) = self.children.iter_mut().find(|c| in_flow(c)) {
                 let m = first.dimensions.margin.top;
-                let sits_at_top = (first.dimensions.border_box().y() - (content_top + m)).abs() < 0.5;
+                let rel_dy = first
+                    .node_id()
+                    .and_then(|id| style_tree.get_style(id))
+                    .map_or(0.0, |s| crate::position::relative_offset(s, &self.dimensions).1);
+                let sits_at_top =
+                    (first.dimensions.border_box().y() - rel_dy - (content_top + m)).abs() < 0.5;
                 if m != 0.0 && sits_at_top {
                     let old = self.dimensions.margin.top;
                     let merged = collapse_margins(old, m);
@@ -622,6 +645,35 @@ impl LayoutBox {
 
     pub(crate) fn calculate_block_height(&mut self, style: &ComputedValues) {
         self.calculate_block_height_with_cb(0.0, style);
+    }
+
+    /// The content height this box will have regardless of its content, when its
+    /// `height` is definite: fixed, a percentage of a definite `cb_h`, or decided by a
+    /// flex container. Clamped by `min-height` / `max-height` like the final height.
+    pub(crate) fn definite_content_height(&self, cb_h: f32, style: &ComputedValues) -> Option<f32> {
+        if self.display_mode == Display::TableCell {
+            return None;
+        }
+        let v_chrome = self.dimensions.padding.top
+            + self.dimensions.padding.bottom
+            + self.dimensions.border.top
+            + self.dimensions.border.bottom;
+        if let Some(bh) = self.forced_height {
+            return Some((bh - v_chrome).max(0.0));
+        }
+        let resolve = |len: &Length| -> Option<f32> {
+            match len {
+                Length::Px(h) => Some(*h),
+                Length::Percent(_) | Length::Calc(_) if cb_h > 0.0 => resolve_optional_length(len, cb_h),
+                _ => None,
+            }
+        };
+        let to_content = |h: f32| if style.box_sizing_border_box { (h - v_chrome).max(0.0) } else { h.max(0.0) };
+        let h = to_content(resolve(&style.height)?);
+        let min_h = resolve(&style.min_height).map_or(0.0, to_content);
+        let max_h = resolve(&style.max_height).map_or(f32::INFINITY, to_content);
+        let h = h.min(max_h).max(min_h);
+        h.is_finite().then_some(h)
     }
 
     pub(crate) fn calculate_block_height_with_cb(&mut self, cb_h: f32, style: &ComputedValues) {
