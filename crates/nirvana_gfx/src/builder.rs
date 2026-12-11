@@ -237,7 +237,139 @@ pub fn build_display_list_full(
     images: &ImageMap,
     form_state: &FormState,
 ) -> DisplayList {
+    let vp = nirvana_layout::layout::last_layout_viewport();
+    build_display_list_full_with_viewport(layout_root, style_tree, dom, images, form_state, vp)
+}
+
+thread_local! {
+    /// The viewport for the display list being built (for `background-attachment: fixed`).
+    static PAINT_VIEWPORT: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`build_display_list_full`] with the viewport size given by the caller.
+pub fn build_display_list_full_with_viewport(
+    layout_root: &LayoutBox,
+    style_tree: &StyleTree,
+    dom: &DomTree,
+    images: &ImageMap,
+    form_state: &FormState,
+    viewport: nirvana_core::geometry::Size,
+) -> DisplayList {
+    let vp = (viewport.width > 0.0 && viewport.height > 0.0)
+        .then(|| Rect::new(0.0, 0.0, viewport.width, viewport.height));
+    let prev = PAINT_VIEWPORT.with(|c| c.replace(vp));
+    let list = build_display_list_inner(layout_root, style_tree, dom, images, form_state);
+    PAINT_VIEWPORT.with(|c| c.set(prev));
+    list
+}
+
+thread_local! {
+    /// How many transformed stacking contexts enclose the box being painted.
+    static TRANSFORM_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The element whose background is painted on the canvas instead of its own box.
+    static CANVAS_BG_NODE: std::cell::Cell<Option<nirvana_dom::NodeId>> = const { std::cell::Cell::new(None) };
+}
+
+struct TransformScope;
+
+impl TransformScope {
+    fn enter() -> Self {
+        TRANSFORM_DEPTH.with(|d| d.set(d.get() + 1));
+        TransformScope
+    }
+}
+
+impl Drop for TransformScope {
+    fn drop(&mut self) {
+        TRANSFORM_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+fn has_background(s: &nirvana_style::values::ComputedValues) -> bool {
+    s.background_color.a > 0
+        || s.background_image.is_some()
+        || s.background_image_url.is_some()
+        || s.bg.as_ref().is_some_and(|b| b.images.iter().any(|i| !matches!(i, nirvana_style::background::BgImage::None)))
+}
+
+fn find_layout_box(b: &LayoutBox, id: nirvana_dom::NodeId, depth: usize) -> Option<&LayoutBox> {
+    if b.node_id() == Some(id) {
+        return Some(b);
+    }
+    if depth == 0 {
+        return None;
+    }
+    b.children.iter().find_map(|c| find_layout_box(c, id, depth - 1))
+}
+
+/// Right and bottom edge of everything laid out (the scrollable canvas).
+fn content_extent(b: &LayoutBox, ext: &mut (f32, f32)) {
+    let m = b.dimensions.margin_box();
+    if m.width() > 0.0 || m.height() > 0.0 {
+        ext.0 = ext.0.max(m.right());
+        ext.1 = ext.1.max(m.bottom());
+    }
+    for c in &b.children {
+        content_extent(c, ext);
+    }
+}
+
+/// CSS Backgrounds 3 §2.11.2: the root element's background (or the body's, when the
+/// root has none) covers the whole canvas, positioned against the root element's box.
+/// Paints it and returns the element whose own box must then skip its background.
+fn paint_canvas_background(
+    layout_root: &LayoutBox,
+    style_tree: &StyleTree,
+    dom: &DomTree,
+    images: &ImageMap,
+    list: &mut DisplayList,
+) -> Option<nirvana_dom::NodeId> {
+    let is_tag = |id: nirvana_dom::NodeId, t: &str| dom.tag_name(id).is_some_and(|n| n.eq_ignore_ascii_case(t));
+    let html = dom.children(dom.root_id()).into_iter().find(|&c| is_tag(c, "html"))?;
+    let html_style = style_tree.get_style(html)?;
+    if html_style.display == nirvana_style::values::Display::None {
+        return None;
+    }
+    let source = if has_background(html_style) {
+        html
+    } else {
+        let body = dom.children(html).into_iter().find(|&c| is_tag(c, "body"))?;
+        let st = style_tree.get_style(body)?;
+        if !has_background(st) {
+            return None;
+        }
+        body
+    };
+    let s = style_tree.get_style(source)?;
+    if s.visibility_hidden || s.background_clip_text {
+        return None;
+    }
+    let root_box = find_layout_box(layout_root, html, 3)?;
+    let mut ext = (0.0f32, 0.0f32);
+    content_extent(layout_root, &mut ext);
+    let vp = PAINT_VIEWPORT.with(|c| c.get());
+    let (vw, vh) = vp.map(|r| (r.width(), r.height())).unwrap_or((0.0, 0.0));
+    let canvas = Rect::new(0.0, 0.0, ext.0.max(vw).max(1.0), ext.1.max(vh).max(1.0));
+    // Positioned against the root element's own boxes, painted over the whole canvas.
+    let d = &root_box.dimensions;
+    let mut geo = box_geometry_from_border(d.border_box(), 0.0, d.border, d.padding);
+    geo.canvas = Some(canvas);
+    let (layers, _) = s.background_layers();
+    let color = (s.background_color.a > 0).then(|| s.fade(s.background_color));
+    paint_background(list, s, &geo, &layers, nirvana_style::background::BoxArea::BorderBox, color, images);
+    Some(source)
+}
+
+fn build_display_list_inner(
+    layout_root: &LayoutBox,
+    style_tree: &StyleTree,
+    dom: &DomTree,
+    images: &ImageMap,
+    form_state: &FormState,
+) -> DisplayList {
     let mut list = DisplayList::new();
+    let canvas_node = paint_canvas_background(layout_root, style_tree, dom, images, &mut list);
+    let prev_canvas = CANVAS_BG_NODE.with(|c| c.replace(canvas_node));
     let root_bottom = layout_root.dimensions.border_box().bottom();
     render_stacking_context(
         layout_root,
@@ -248,6 +380,7 @@ pub fn build_display_list_full(
         root_bottom,
         &mut list,
     );
+    CANVAS_BG_NODE.with(|c| c.set(prev_canvas));
     if let Ok(needle) = std::env::var("NIRVANA_DEBUG_TEXT") {
         debug_dump_text(&list, &needle);
     }
@@ -318,6 +451,10 @@ fn render_stacking_context(
     });
 
     let has_transform = style.is_some_and(|s| !s.transform.is_identity());
+    // CSS Transforms 1 §6: under a transform, `background-attachment: fixed` acts as
+    // `scroll`.
+    let transformed = has_transform || style.is_some_and(|s| !s.transform_ops.is_empty());
+    let _transform_scope = transformed.then(TransformScope::enter);
     if is_fixed {
         list.push(DisplayCommand::FixedBegin);
     } else if let Some((natural_y, sticky_top, max_y)) = sticky_params {
@@ -810,12 +947,6 @@ fn paint_box_self(
     if style.is_some_and(|s| s.visibility_hidden || s.opacity <= 0.001) {
         return false;
     }
-    if style.is_some_and(|s| s.position == nirvana_style::values::Position::Fixed)
-        && layout_box.dimensions.border_box().width() > 220.0
-        && layout_box.dimensions.border_box().height() > 280.0
-    {
-        return false;
-    }
 
     // 1. Paint box-shadow BEHIND background, then background, gradient, and borders (CSS Backgrounds 3)
     if let Some(s) = style {
@@ -854,17 +985,17 @@ fn paint_box_self(
         // Only a box that paints a background or a border needs its line fragments, which
         // walk its whole subtree: skipping the rest keeps deep inline nesting linear.
         let brd = layout_box.dimensions.border;
-        let paints_box = s.background_color.a > 0
-            || s.background_image.is_some()
-            || s.background_image_url.is_some()
-            || s.bg.as_ref().is_some_and(|b| !b.images.is_empty())
+        let on_canvas = layout_box.pseudo_style().is_none()
+            && layout_box.node_id().is_some()
+            && CANVAS_BG_NODE.with(|c| c.get()) == layout_box.node_id();
+        let paints_box = (!on_canvas && has_background(s))
             || brd.top > 0.0
             || brd.right > 0.0
             || brd.bottom > 0.0
             || brd.left > 0.0;
         if !paints_box {
         } else if let Some(fragments) = inline_line_fragments(layout_box, s) {
-            let paint_bg = !s.background_clip_text;
+            let paint_bg = !s.background_clip_text && !on_canvas;
             let (layers, color_clip) = s.background_layers();
             let bg = (paint_bg && s.background_color.a > 0).then(|| s.fade(s.background_color));
             let pad = layout_box.dimensions.padding;
@@ -902,7 +1033,7 @@ fn paint_box_self(
                     );
                 }
                 // Do not paint an unmasked solid background rectangle when `mask-image` is active.
-            } else if !s.background_clip_text {
+            } else if !s.background_clip_text && !on_canvas {
                 let (layers, color_clip) = s.background_layers();
                 let bg = (s.background_color.a > 0).then(|| s.fade(s.background_color));
                 let geo = box_geometry_from_border(
@@ -1738,7 +1869,7 @@ fn box_geometry_from_border(
     let paddings = [p.top, p.right, p.bottom, p.left];
     let padding = shrink(border_box, borders);
     let content = shrink(padding, paddings);
-    crate::background::BoxGeometry { border: border_box, padding, content, radius, borders, paddings }
+    crate::background::BoxGeometry { border: border_box, padding, content, radius, borders, paddings, canvas: None }
 }
 
 /// Paints `background-color` in the bottom layer's clip box, then every image layer.
@@ -1752,8 +1883,8 @@ fn paint_background(
     images: &ImageMap,
 ) {
     if let Some(color) = color {
-        let rect = geo.rect(color_clip);
-        let radius = geo.radius(color_clip);
+        let rect = geo.clip_rect(color_clip);
+        let radius = geo.clip_radius(color_clip);
         if rect.width() > 0.0 && rect.height() > 0.0 {
             if radius > 0.5 {
                 list.push(DisplayCommand::RoundedRect { rect, radius, color });
@@ -1779,5 +1910,6 @@ fn paint_background(
         painted
     };
     let image_for = |u: &str| images.get(u).map(|img| with_opacity(img, s.opacity));
-    crate::background::paint_layers(list, layers, geo, &gradient_for, &image_for);
+    let viewport = PAINT_VIEWPORT.with(|c| c.get()).filter(|_| TRANSFORM_DEPTH.with(|d| d.get()) == 0);
+    crate::background::paint_layers(list, layers, geo, viewport, &gradient_for, &image_for);
 }

@@ -48,6 +48,18 @@ pub enum BoxArea {
     ContentBox,
 }
 
+/// `background-attachment`: what the layer's positioning area scrolls with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Attachment {
+    /// Fixed to the element (scrolls with the page, not with the element's contents).
+    #[default]
+    Scroll,
+    /// Fixed to the viewport.
+    Fixed,
+    /// Scrolls with the element's contents.
+    Local,
+}
+
 /// One `background-image` entry.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BgImage {
@@ -66,6 +78,7 @@ pub struct BgLists {
     pub repeats: Vec<(RepeatAxis, RepeatAxis)>,
     pub origins: Vec<BoxArea>,
     pub clips: Vec<BoxArea>,
+    pub attachments: Vec<Attachment>,
 }
 
 impl Default for BgLists {
@@ -77,6 +90,7 @@ impl Default for BgLists {
             repeats: vec![(RepeatAxis::Repeat, RepeatAxis::Repeat)],
             origins: vec![BoxArea::PaddingBox],
             clips: vec![BoxArea::BorderBox],
+            attachments: vec![Attachment::Scroll],
         }
     }
 }
@@ -90,6 +104,7 @@ pub struct BgLayer {
     pub repeat: (RepeatAxis, RepeatAxis),
     pub origin: BoxArea,
     pub clip: BoxArea,
+    pub attachment: Attachment,
 }
 
 fn pick<T: Copy>(list: &[T], i: usize, fallback: T) -> T {
@@ -109,6 +124,7 @@ impl BgLists {
                 repeat: pick(&self.repeats, i, (RepeatAxis::Repeat, RepeatAxis::Repeat)),
                 origin: pick(&self.origins, i, BoxArea::PaddingBox),
                 clip: pick(&self.clips, i, BoxArea::BorderBox),
+                attachment: pick(&self.attachments, i, Attachment::Scroll),
             })
             .collect()
     }
@@ -191,6 +207,16 @@ pub fn parse_box(entry: &str) -> Option<BoxArea> {
         "border-box" | "border" => Some(BoxArea::BorderBox),
         "padding-box" | "padding" => Some(BoxArea::PaddingBox),
         "content-box" | "content" => Some(BoxArea::ContentBox),
+        _ => None,
+    }
+}
+
+/// Parses one `background-attachment` entry.
+pub fn parse_attachment(entry: &str) -> Option<Attachment> {
+    match entry.trim().to_ascii_lowercase().as_str() {
+        "scroll" => Some(Attachment::Scroll),
+        "fixed" => Some(Attachment::Fixed),
+        "local" => Some(Attachment::Local),
         _ => None,
     }
 }

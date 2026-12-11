@@ -3,6 +3,7 @@
 
 use nirvana_font::resolve_font;
 
+#[cfg(target_os = "windows")]
 fn family(css: &str, weight: u16, italic: bool) -> (String, u16, bool) {
     let r = resolve_font(&[css.to_string()], weight, italic);
     (r.face.family.clone(), r.face.weight, r.face.italic)

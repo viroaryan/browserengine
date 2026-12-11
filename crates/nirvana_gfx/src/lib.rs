@@ -15,7 +15,8 @@ pub mod shadow;
 pub mod svg;
 
 pub use builder::{
-    build_display_list, build_display_list_full, build_display_list_with_images, FormState,
+    build_display_list, build_display_list_full, build_display_list_full_with_viewport, build_display_list_with_images,
+    FormState,
     InputBuffer,
 };
 pub use canvas::Canvas;

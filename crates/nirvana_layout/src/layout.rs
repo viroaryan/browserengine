@@ -10,6 +10,14 @@ use std::cell::Cell;
 
 thread_local! {
     static CURRENT_VIEWPORT: Cell<Size> = const { Cell::new(Size { width: 0.0, height: 0.0 }) };
+    static LAST_VIEWPORT: Cell<Size> = const { Cell::new(Size { width: 0.0, height: 0.0 }) };
+}
+
+/// The viewport of the most recent layout on this thread (zero before any). Painting
+/// uses it for viewport-relative things such as `background-attachment: fixed` when the
+/// caller does not pass a viewport itself.
+pub fn last_layout_viewport() -> Size {
+    LAST_VIEWPORT.with(|v| v.get())
 }
 
 #[cfg(test)]
@@ -47,6 +55,7 @@ pub fn layout_document_with_context(
     };
 
     let prev_vp = CURRENT_VIEWPORT.with(|v| v.replace(viewport));
+    LAST_VIEWPORT.with(|v| v.set(viewport));
     root_box.layout(&initial_containing_block, style_tree);
     crate::position::layout_all_out_of_flow(
         &mut root_box,

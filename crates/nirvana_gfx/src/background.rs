@@ -1,10 +1,10 @@
 //! Background painting per CSS Backgrounds 3: every layer of `background-image` with its
 //! own `background-size`, `-position`, `-repeat` (`repeat`, `space`, `round`,
-//! `no-repeat` per axis), `-origin` and `-clip`, bottom layer first.
+//! `no-repeat` per axis), `-origin`, `-clip` and `-attachment`, bottom layer first.
 
 use crate::display_list::{DisplayCommand, DisplayList};
 use nirvana_core::geometry::Rect;
-use nirvana_style::background::{BgImage, BgLayer, BgSize, BoxArea, RepeatAxis, SizeAxis};
+use nirvana_style::background::{Attachment, BgImage, BgLayer, BgSize, BoxArea, RepeatAxis, SizeAxis};
 
 /// Most tiles a single layer may emit as separate commands. Small tiles beyond this
 /// are painted by one tiled command instead.
@@ -22,9 +22,22 @@ pub struct BoxGeometry {
     pub radius: f32,
     pub borders: [f32; 4],
     pub paddings: [f32; 4],
+    /// The root element's background is painted over this whole canvas, whatever its
+    /// `background-clip` (CSS Backgrounds 3 §2.11.2).
+    pub canvas: Option<Rect>,
 }
 
 impl BoxGeometry {
+    /// The area a layer with `background-clip: area` paints in.
+    pub fn clip_rect(&self, area: BoxArea) -> Rect {
+        self.canvas.unwrap_or_else(|| self.rect(area))
+    }
+
+    /// Corner radius of [`Self::clip_rect`].
+    pub fn clip_radius(&self, area: BoxArea) -> f32 {
+        if self.canvas.is_some() { 0.0 } else { self.radius(area) }
+    }
+
     pub fn rect(&self, area: BoxArea) -> Rect {
         match area {
             BoxArea::BorderBox => self.border,
@@ -142,7 +155,7 @@ fn plan_axis(repeat: RepeatAxis, o0: f32, len: f32, c0: f32, c1: f32, tile: f32,
 /// Plans one layer, or None when it paints nothing.
 pub fn plan_layer(layer: &BgLayer, geo: &BoxGeometry, intrinsic: Option<(f32, f32)>) -> Option<TilePlan> {
     let area = geo.rect(layer.origin);
-    let clip = geo.rect(layer.clip);
+    let clip = geo.clip_rect(layer.clip);
     if clip.width() <= 0.0 || clip.height() <= 0.0 {
         return None;
     }
@@ -183,8 +196,8 @@ pub fn plan_layer(layer: &BgLayer, geo: &BoxGeometry, intrinsic: Option<(f32, f3
 }
 
 fn push_clip(list: &mut DisplayList, geo: &BoxGeometry, area: BoxArea) {
-    let rect = geo.rect(area);
-    let radius = geo.radius(area);
+    let rect = geo.clip_rect(area);
+    let radius = geo.clip_radius(area);
     if radius > 0.5 {
         list.push(DisplayCommand::PushRoundedClip { rect, radius });
     } else {
@@ -204,7 +217,7 @@ pub fn paint_gradient_layer(
     let gapless = (plan.x.count == 1 || (plan.x.step - plan.tile_w).abs() < 0.01)
         && (plan.y.count == 1 || (plan.y.step - plan.tile_h).abs() < 0.01);
     if plan.tiles() > MAX_TILE_COMMANDS && gapless {
-        let clip = geo.rect(layer.clip);
+        let clip = geo.clip_rect(layer.clip);
         let x0 = plan.x.start;
         let y0 = plan.y.start;
         let x1 = if plan.x.count == 1 { x0 + plan.tile_w } else { clip.right() };
@@ -372,17 +385,58 @@ pub fn paint_layers(
     list: &mut DisplayList,
     layers: &[BgLayer],
     geo: &BoxGeometry,
+    viewport: Option<Rect>,
     gradient_for: &dyn Fn(&nirvana_css::ast::Gradient) -> nirvana_css::ast::Gradient,
     image_for: &dyn Fn(&str) -> Option<std::sync::Arc<crate::image::DecodedImage>>,
 ) {
     for layer in layers.iter().rev() {
-        match &layer.image {
-            BgImage::None => {}
-            BgImage::Gradient(g) => paint_gradient_layer(list, layer, &gradient_for(g), geo),
-            BgImage::Url(u) => {
-                if let Some(img) = image_for(u) {
-                    paint_image_layer(list, layer, img, geo);
-                }
+        if matches!(layer.image, BgImage::None) {
+            continue;
+        }
+        if layer.attachment == Attachment::Fixed
+            && let Some(vp) = viewport.filter(|v| v.width() > 0.0 && v.height() > 0.0)
+        {
+            // CSS Backgrounds 3 §3.3: the positioning area is the viewport, and the
+            // image stays put while the page scrolls; it still shows only inside the
+            // element's clip box.
+            let clip = geo.clip_rect(layer.clip);
+            if clip.width() <= 0.0 || clip.height() <= 0.0 {
+                continue;
+            }
+            push_clip(list, geo, layer.clip);
+            list.push(DisplayCommand::FixedBegin);
+            let vgeo = BoxGeometry {
+                border: vp,
+                padding: vp,
+                content: vp,
+                radius: 0.0,
+                borders: [0.0; 4],
+                paddings: [0.0; 4],
+                canvas: None,
+            };
+            let fixed = BgLayer { origin: BoxArea::BorderBox, clip: BoxArea::BorderBox, ..layer.clone() };
+            paint_one(list, &fixed, &vgeo, gradient_for, image_for);
+            list.push(DisplayCommand::FixedEnd);
+            list.push(DisplayCommand::PopClip);
+        } else {
+            paint_one(list, layer, geo, gradient_for, image_for);
+        }
+    }
+}
+
+fn paint_one(
+    list: &mut DisplayList,
+    layer: &BgLayer,
+    geo: &BoxGeometry,
+    gradient_for: &dyn Fn(&nirvana_css::ast::Gradient) -> nirvana_css::ast::Gradient,
+    image_for: &dyn Fn(&str) -> Option<std::sync::Arc<crate::image::DecodedImage>>,
+) {
+    match &layer.image {
+        BgImage::None => {}
+        BgImage::Gradient(g) => paint_gradient_layer(list, layer, &gradient_for(g), geo),
+        BgImage::Url(u) => {
+            if let Some(img) = image_for(u) {
+                paint_image_layer(list, layer, img, geo);
             }
         }
     }
@@ -397,7 +451,7 @@ mod tests {
         let b = Rect::new(0.0, 0.0, w, h);
         let p = Rect::new(border, border, w - 2.0 * border, h - 2.0 * border);
         let c = Rect::new(border + pad, border + pad, w - 2.0 * (border + pad), h - 2.0 * (border + pad));
-        BoxGeometry { border: b, padding: p, content: c, radius: 0.0, borders: [border; 4], paddings: [pad; 4] }
+        BoxGeometry { border: b, padding: p, content: c, radius: 0.0, borders: [border; 4], paddings: [pad; 4], canvas: None }
     }
 
     fn layer(size: BgSize, repeat: RepeatAxis) -> BgLayer {
@@ -408,6 +462,7 @@ mod tests {
             repeat: (repeat, repeat),
             origin: BoxArea::PaddingBox,
             clip: BoxArea::BorderBox,
+            attachment: nirvana_style::background::Attachment::Scroll,
         }
     }
 

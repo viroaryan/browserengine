@@ -1861,6 +1861,13 @@ fn apply_declaration(
                 computed.background_repeat = parse_background_repeat(&low);
             }
         }
+        "background-attachment" => {
+            if let PropertyValue::Keyword(k) = &decl.value
+                && let Some(list) = crate::background::parse_list(k, crate::background::parse_attachment)
+            {
+                computed.bg_mut().attachments = list;
+            }
+        }
         "background-origin" => {
             if let PropertyValue::Keyword(k) = &decl.value
                 && let Some(list) = crate::background::parse_list(k, crate::background::parse_box)

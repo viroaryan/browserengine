@@ -17,7 +17,7 @@ use nirvana_css::ast::StyleSheet;
 use nirvana_css::parser::{parse_css, parse_css_for_viewport};
 use nirvana_dom::node::NodeData;
 use nirvana_dom::{DomTree, NodeId, NodeType};
-use nirvana_gfx::builder::{build_display_list_full, FormState, InputBuffer};
+use nirvana_gfx::builder::{build_display_list_full_with_viewport, FormState, InputBuffer};
 use nirvana_gfx::canvas::Canvas;
 use nirvana_gfx::display_list::DisplayList;
 use nirvana_gfx::image::{decode_image_with_animation, AnimatedImage, ImageMap};
@@ -1800,12 +1800,14 @@ impl NirvanaEngine {
             self.canvas = Canvas::new(self.width, self.height);
         }
         let display_list = if let Some(ref root) = layout_root {
-            let list = build_display_list_full(
+            let (vw, vh) = self.css_viewport();
+            let list = build_display_list_full_with_viewport(
                 root,
                 style_tree,
                 &dom,
                 &self.images,
                 &form_state,
+                nirvana_core::geometry::Size::new(vw, vh),
             );
             self.display_list_has_overlays = list.commands.iter().any(|c| {
                 matches!(

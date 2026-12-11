@@ -1442,6 +1442,7 @@ impl CssParser {
             "background-size"
                 | "background-position"
                 | "background-repeat"
+                | "background-attachment"
                 | "background-origin"
                 | "background-clip"
                 | "-webkit-background-clip"
@@ -2071,6 +2072,7 @@ fn emit_image_layer_subprops(
     let mut sizes: Vec<String> = Vec::new();
     let mut origins: Vec<String> = Vec::new();
     let mut clips: Vec<String> = Vec::new();
+    let mut attachments: Vec<String> = Vec::new();
     for layer in split_top_level_commas(tokens) {
         let (before_slash, after_slash) = match find_top_level_slash(layer) {
             Some(idx) => (&layer[..idx], Some(&layer[idx + 1..])),
@@ -2079,12 +2081,14 @@ fn emit_image_layer_subprops(
 
         let mut repeat: Vec<String> = Vec::new();
         let mut boxes: Vec<String> = Vec::new();
+        let mut attachment = "scroll";
         let mut pos_toks: Vec<Token> = Vec::new();
         let mut i = 0usize;
         while i < before_slash.len() {
             match &before_slash[i] {
                 Token::Function(f) => {
-                    let is_calc = f.eq_ignore_ascii_case("calc");
+                    let low = f.to_ascii_lowercase();
+                    let is_calc = matches!(low.as_str(), "calc" | "-webkit-calc" | "min" | "max" | "clamp");
                     let start = i;
                     let mut d = 1usize;
                     i += 1;
@@ -2109,6 +2113,10 @@ fn emit_image_layer_subprops(
                         pos_toks.push(Token::Ident(low));
                     } else if matches!(low.as_str(), "border-box" | "padding-box" | "content-box" | "text") {
                         boxes.push(low);
+                    } else if low == "fixed" {
+                        attachment = "fixed";
+                    } else if low == "local" {
+                        attachment = "local";
                     }
                 }
                 Token::Dimension(_, _) | Token::Number(_) => {
@@ -2137,6 +2145,7 @@ fn emit_image_layer_subprops(
         };
         origins.push(origin);
         clips.push(clip);
+        attachments.push(attachment.to_string());
     }
 
     push(&format!("{prefix}-repeat"), PropertyValue::Keyword(repeats.join(", ")));
@@ -2145,6 +2154,7 @@ fn emit_image_layer_subprops(
     if prefix == "background" {
         push("background-origin", PropertyValue::Keyword(origins.join(", ")));
         push("background-clip", PropertyValue::Keyword(clips.join(", ")));
+        push("background-attachment", PropertyValue::Keyword(attachments.join(", ")));
     }
 }
 
