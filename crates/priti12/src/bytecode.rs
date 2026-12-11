@@ -57,11 +57,39 @@ pub enum Op {
     SetElemPop,
     /// Push `local[slot].prop(name)`.
     LoadLocalGetProp { slot: u16, name: u32 },
+    /// Push `this.prop(name)` (`This` + `GetProp`).
+    ThisGetProp(u32),
+    /// `obj -> obj.prop(name) obj`: a method call's callee and receiver (`Dup` + `GetProp` + `Swap`).
+    GetMethod(u32),
+    /// `-> this.prop(name) this` (`This` + `GetMethod`).
+    ThisGetMethod(u32),
+    /// `local[slot] = arguments[arg]` (or `undefined`): a plain parameter's prologue copy.
+    ArgToLocal { arg: u16, slot: u16 },
+    /// Pops `x`; jumps when `x` is not `null` or `undefined` (`if (x == null)`'s false branch).
+    JumpIfNotNullishPop(u32),
+    /// Pops `x`; jumps when `x` is `null` or `undefined` (`if (x != null)`'s false branch).
+    JumpIfNullishPop(u32),
+    /// `x -> (x === null)`.
+    StrictEqNull,
+    /// `x -> (x !== null)`.
+    StrictNotEqNull,
+    /// `x -> (x == null)`.
+    EqNull,
+    /// `x -> (x != null)`.
+    NotEqNull,
     /// Load, throwing ReferenceError (name = const index) in the temporal dead zone.
     LoadLocalChecked(u32, u32),
     StoreLocalChecked(u32, u32),
     LoadCtx(u16, u32),
     StoreCtx(u16, u32),
+    /// `StoreCtx` then `Pop`.
+    StorePopCtx(u16, u32),
+    /// `context(0).slots[i] = undefined` (a `var` binding that lives in a fresh context).
+    InitCtxUndefined(u32),
+    /// `context(0).slots[slot] = arguments[arg]` (or `undefined`): a captured parameter.
+    ArgToCtx { arg: u16, slot: u16 },
+    /// Push `context(depth).slots[slot].prop(name)`.
+    LoadCtxGetProp { depth: u16, slot: u16, name: u32 },
     LoadCtxChecked(u16, u16, u32),
     StoreCtxChecked(u16, u16, u32),
     PushContext(u32),
@@ -419,7 +447,15 @@ pub fn build_prop_ic_map(code: &[Op]) -> (Rc<[u32]>, usize) {
     for op in code {
         if matches!(
             op,
-            Op::LoadLocalGetProp { .. } | Op::GetProp(_) | Op::SetProp(_) | Op::SetPropPop(_) | Op::DefineField(_)
+            Op::LoadLocalGetProp { .. }
+                | Op::GetProp(_)
+                | Op::SetProp(_)
+                | Op::SetPropPop(_)
+                | Op::DefineField(_)
+                | Op::ThisGetProp(_)
+                | Op::GetMethod(_)
+                | Op::ThisGetMethod(_)
+                | Op::LoadCtxGetProp { .. }
         ) {
             if let Ok(slot) = u32::try_from(count) {
                 map.push(slot);
@@ -506,6 +542,24 @@ pub struct FunctionCode {
 }
 
 impl FunctionCode {
+    /// Recognises the idiomatic numeric comparators `(a, b) => a - b` (returns `Some(1)`) and
+    /// `(a, b) => b - a` (returns `Some(-1)`), whatever parameter prologue the compiler emitted,
+    /// so `Array.prototype.sort` can order plain numbers without calling back into the VM.
+    pub fn numeric_comparator_sign(&self) -> Option<i8> {
+        let ops = self.code.as_slice();
+        let body = match ops {
+            [Op::LoadArg(0), Op::StoreLocal(0), Op::Pop, Op::LoadArg(1), Op::StoreLocal(1), Op::Pop, rest @ ..]
+            | [Op::LoadArg(0), Op::StorePopLocal(0), Op::LoadArg(1), Op::StorePopLocal(1), rest @ ..]
+            | [Op::ArgToLocal { arg: 0, slot: 0 }, Op::ArgToLocal { arg: 1, slot: 1 }, rest @ ..] => rest,
+            other => other,
+        };
+        match body {
+            [Op::LoadLocal(0), Op::SubLocal(1), Op::Return, ..] | [Op::LoadLocal(0), Op::LoadLocal(1), Op::Sub, Op::Return, ..] => Some(1),
+            [Op::LoadLocal(1), Op::SubLocal(0), Op::Return, ..] | [Op::LoadLocal(1), Op::LoadLocal(0), Op::Sub, Op::Return, ..] => Some(-1),
+            _ => None,
+        }
+    }
+
     /// A copy of this code and every nested function with empty inline caches, so one
     /// compilation can be run in another realm (caches hold heap-specific shape ids).
     pub fn fresh_copy(&self) -> Rc<FunctionCode> {
@@ -574,6 +628,13 @@ pub fn compute_pure_leaf_meta(
                 pushes += 1;
                 max_arg = max_arg.max(i + 1);
             }
+            Op::ArgToLocal { arg, slot } => {
+                if u32::from(slot) >= nlocals {
+                    return (false, u8::MAX, u8::MAX);
+                }
+                max_arg = max_arg.max(u32::from(arg) + 1);
+            }
+            Op::EqNull | Op::NotEqNull | Op::StrictEqNull | Op::StrictNotEqNull => {}
             Op::Const(_) | Op::Undefined | Op::Null | Op::True | Op::False | Op::Dup | Op::LoadLocal(_) => {
                 pushes += 1;
             }
@@ -587,6 +648,7 @@ pub fn compute_pure_leaf_meta(
             | Op::Return => {}
             Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::JumpIfFalseKeep(t)
             | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotNullish(t)
+            | Op::JumpIfNotNullishPop(t) | Op::JumpIfNullishPop(t)
             | Op::JumpIfNotUndefinedKeep(t) | Op::JumpIfLocalNotLtConst { target: t, .. }
             | Op::JumpIfLocalNotLtLocal { target: t, .. }
             | Op::JumpIfLocalNotLtEqConst { target: t, .. }
@@ -612,4 +674,15 @@ pub fn compute_pure_leaf(
     is_async: bool,
 ) -> bool {
     compute_pure_leaf_meta(ops, nlocals, is_derived, is_gen, is_async).0
+}
+
+#[cfg(test)]
+mod size_tests {
+    /// The interpreter copies an `Op` per instruction and moves `Val`s on every stack
+    /// operation; growing either slows every script down.
+    #[test]
+    fn hot_types_stay_small() {
+        assert!(std::mem::size_of::<super::Op>() <= 12);
+        assert!(std::mem::size_of::<crate::value::Val>() <= 24);
+    }
 }

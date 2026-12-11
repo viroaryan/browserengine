@@ -706,6 +706,9 @@ pub(crate) fn list_from_array_like(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val
             if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)) {
                 return Ok(vm.array_values_v(v));
             }
+            if let Some(list) = vm.arguments_fast_list(*o) {
+                return Ok(list);
+            }
             let n = length_of(vm, *o)?;
             let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
             for i in 0..n {
@@ -2178,21 +2181,7 @@ pub(crate) fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> 
     // over dense numeric arrays: avoids millions of VM callback invocations while preserving
     // ECMA-262 stability and exact NaN / signed-zero ordering.
     if let Some((_, ref code, _, _)) = closure {
-        use crate::bytecode::Op;
-        let ops = code.code.as_slice();
-        // Skip standard 2-param prologue (`LoadArg(0), Store[Pop]Local(0), [Pop], LoadArg(1), Store[Pop]Local(1), [Pop]`).
-        let body = match ops {
-            [Op::LoadArg(0), Op::StoreLocal(0), Op::Pop, Op::LoadArg(1), Op::StoreLocal(1), Op::Pop, rest @ ..]
-            | [Op::LoadArg(0), Op::StorePopLocal(0), Op::LoadArg(1), Op::StorePopLocal(1), rest @ ..] => rest,
-            other => other,
-        };
-        let dir = match body {
-            [Op::LoadLocal(0), Op::SubLocal(1), Op::Return, ..]
-            | [Op::LoadLocal(0), Op::LoadLocal(1), Op::Sub, Op::Return, ..] => Some(1i8),
-            [Op::LoadLocal(1), Op::SubLocal(0), Op::Return, ..]
-            | [Op::LoadLocal(1), Op::LoadLocal(0), Op::Sub, Op::Return, ..] => Some(-1i8),
-            _ => None,
-        };
+        let dir = code.numeric_comparator_sign();
         if let Some(sign) = dir
             && src.iter().all(|v| matches!(v, Val::Number(_)))
         {

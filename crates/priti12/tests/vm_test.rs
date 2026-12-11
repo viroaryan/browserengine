@@ -1578,3 +1578,21 @@ fn pure_leaf_stateless_and_ascii_json_fast_paths_preserve_edge_cases() {
         "18#2,N,21,1,,4#6|17|true|true|ALPHA-BETA-GAMMA-ALPHA|A beta gamma A#2:x:2"
     );
 }
+
+/// The `sort` fast path for `(a, b) => a - b` must keep recognising the comparator whatever
+/// parameter prologue the compiler emits; a missed match silently makes numeric sorts ~3x slower.
+#[test]
+fn numeric_comparators_are_recognised_for_the_sort_fast_path() {
+    fn sign_of(src: &str) -> Option<i8> {
+        let program = priti12::parse_script(src).expect("parse");
+        let code = priti12::compiler::compile_script(&program).expect("compile");
+        code.functions[0].numeric_comparator_sign()
+    }
+    assert_eq!(sign_of("(x, y) => x - y"), Some(1));
+    assert_eq!(sign_of("(x, y) => y - x"), Some(-1));
+    assert_eq!(sign_of("function c(a, b) { return a - b; }"), Some(1));
+    assert_eq!(sign_of("function c(a, b) { return b - a; }"), Some(-1));
+    assert_eq!(sign_of("(x, y) => x + y"), None);
+    assert_eq!(sign_of("(x, y) => x.v - y.v"), None);
+    assert_eq!(sign_of("(y, x) => x - y"), Some(-1));
+}

@@ -65,6 +65,13 @@ impl JitSlot {
     pub fn is_compiled(&self) -> bool {
         matches!(self.compiled.get(), Some(Some(_)))
     }
+
+    /// Whether tier 1 already looked at the function and turned it down: the interpreter's
+    /// call path checks this first so rejected functions pay one load per call.
+    #[inline(always)]
+    pub fn rejected(&self) -> bool {
+        matches!(self.compiled.get(), Some(None))
+    }
 }
 
 thread_local! {
