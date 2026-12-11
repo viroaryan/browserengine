@@ -115,7 +115,7 @@ fn require_obj(vm: &mut Vm, v: &Val, fn_name: &str) -> Result<ObjRef, Val> {
     }
 }
 
-fn array_like_args(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
+pub(crate) fn array_like_args(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
     let Val::Object(o) = v else {
         return Err(vm.type_error_v("CreateListFromArrayLike called on non-object"));
     };
@@ -129,7 +129,7 @@ fn array_like_args(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
     Ok(out)
 }
 
-fn reflect_apply(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+pub(crate) fn reflect_apply(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = arg(args, 0);
     if !vm.is_callable_v(&target) {
         return Err(vm.type_error_v("Reflect.apply target is not callable"));

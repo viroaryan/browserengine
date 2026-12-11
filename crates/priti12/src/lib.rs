@@ -12,6 +12,7 @@ pub mod bytecode;
 pub mod collections;
 pub mod compiler;
 pub mod heap;
+pub mod iterator_helpers;
 pub mod lexer;
 pub mod numconv;
 pub mod parser;

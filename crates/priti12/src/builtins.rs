@@ -79,6 +79,7 @@ pub fn install(vm: &mut Vm) {
     crate::collections::install(vm);
     crate::typed_array::install(vm);
     crate::proxy::install(vm);
+    crate::iterator_helpers::install(vm);
 
     let it = realm.builtin_iterator_proto;
     method(vm, it, "next", 0, iterator_next);
@@ -601,13 +602,13 @@ fn function_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R
     Ok(val)
 }
 
-fn function_call(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+pub(crate) fn function_call(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
     vm.call_v(&this, arg(args, 0), rest)
 }
 
 /// The elements of an array or array-like (`apply`, `Array.from`).
-fn list_from_array_like(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
+pub(crate) fn list_from_array_like(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
     match v {
         Val::Undefined | Val::Null => Ok(Vec::new()),
         Val::Object(o) => {
@@ -626,7 +627,10 @@ fn list_from_array_like(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
     }
 }
 
-fn function_apply(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+pub(crate) fn function_apply(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if !vm.is_callable_v(&this) {
+        return Err(vm.type_error_v("Function.prototype.apply was called on a non-function"));
+    }
     let list = list_from_array_like(vm, &arg(args, 1))?;
     vm.call_v(&this, arg(args, 0), &list)
 }
@@ -1429,6 +1433,7 @@ fn obj_len_cb(vm: &mut Vm, this: &Val, args: &[Val]) -> Result<(ObjRef, usize, V
 }
 
 fn array_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+
     let (o, n, f) = obj_len_cb(vm, &this, args)?;
     if let Some(a) = array_species_create(vm, o, n as f64)? {
         each(vm, o, n, f, arg(args, 1), false, |vm, i, _, r| {
@@ -2288,7 +2293,7 @@ fn array_entries(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> 
     Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }))
 }
 
-fn iterator_next(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+pub(crate) fn iterator_next(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let next = vm.iter_next_v(&this)?;
     let r = new_plain(vm);
     let done = next.is_none();

@@ -253,6 +253,95 @@ pub(crate) enum IterState {
     RegExpString { matcher: Val, s: Rc<str>, global: bool, unicode: bool, done: bool },
 }
 
+/// An Iterator Record (§7.4.1): the iterator and the `next` method read from it once.
+#[derive(Clone, Debug)]
+pub(crate) struct IterRec {
+    pub iter: Val,
+    pub next: Val,
+}
+
+/// [[GeneratorState]] of an iterator helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HelperState {
+    SuspendedStart,
+    SuspendedYield,
+    Executing,
+    Completed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZipMode {
+    Shortest,
+    Longest,
+    Strict,
+}
+
+/// The closure state of one iterator helper (see `iterator_helpers.rs`).
+#[derive(Clone, Debug)]
+pub(crate) enum HelperKind {
+    Map { f: Val },
+    Filter { f: Val },
+    Take { remaining: f64 },
+    Drop { remaining: f64 },
+    FlatMap { f: Val, inner: Option<IterRec> },
+    Chunks { size: usize, buf: Vec<Val> },
+    Windows { size: usize, partial: bool, buf: std::collections::VecDeque<Val> },
+    Concat { items: Vec<(Val, Val)>, idx: usize, inner: Option<IterRec> },
+    Zip { iters: Vec<Option<IterRec>>, open: Vec<usize>, mode: ZipMode, padding: Vec<Val>, keys: Option<Vec<Val>> },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct HelperData {
+    pub underlying: Option<IterRec>,
+    pub counter: f64,
+    /// Set once the underlying iterator is exhausted and a last partial chunk or window
+    /// has been yielded: the next resumption completes without closing anything.
+    pub finishing: bool,
+    pub kind: HelperKind,
+}
+
+impl HelperData {
+    pub fn for_each_val(&self, mut f: impl FnMut(&Val)) {
+        let rec = |r: &IterRec, f: &mut dyn FnMut(&Val)| {
+            f(&r.iter);
+            f(&r.next);
+        };
+        if let Some(u) = &self.underlying {
+            rec(u, &mut f);
+        }
+        match &self.kind {
+            HelperKind::Map { f: g } | HelperKind::Filter { f: g } => f(g),
+            HelperKind::Take { .. } | HelperKind::Drop { .. } => {}
+            HelperKind::FlatMap { f: g, inner } => {
+                f(g);
+                if let Some(i) = inner {
+                    rec(i, &mut f);
+                }
+            }
+            HelperKind::Chunks { buf, .. } => buf.iter().for_each(&mut f),
+            HelperKind::Windows { buf, .. } => buf.iter().for_each(&mut f),
+            HelperKind::Concat { items, inner, .. } => {
+                for (m, it) in items {
+                    f(m);
+                    f(it);
+                }
+                if let Some(i) = inner {
+                    rec(i, &mut f);
+                }
+            }
+            HelperKind::Zip { iters, padding, keys, .. } => {
+                for r in iters.iter().flatten() {
+                    rec(r, &mut f);
+                }
+                padding.iter().for_each(&mut f);
+                if let Some(k) = keys {
+                    k.iter().for_each(&mut f);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromiseState {
     Pending,
@@ -456,6 +545,11 @@ pub(crate) enum ObjectKind {
     DataView { buffer: ObjRef, byte_offset: usize, byte_length: Option<usize> },
     TypedArray { kind: TypedArrayKind, buffer: ObjRef, byte_offset: usize, length: Option<usize> },
     Proxy(ProxyData),
+    /// An object of %IteratorHelperPrototype%. `data` is `None` while a step runs and
+    /// once the helper has completed.
+    IterHelper { state: HelperState, data: Option<Box<HelperData>> },
+    /// An object of %WrapForValidIteratorPrototype% (from `Iterator.from`).
+    WrapForValidIter(IterRec),
     ProxyRevoker(Rc<Cell<bool>>),
     /// Host-owned object carrying an opaque host ID (e.g., Nirvana DOM NodeId).
     Host(u32),

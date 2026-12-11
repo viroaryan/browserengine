@@ -189,6 +189,11 @@ pub struct Realm {
     pub builtin_iterator_proto: ObjRef,
     /// %RegExpStringIteratorPrototype% (results of `RegExp.prototype[Symbol.matchAll]`).
     pub regexp_string_iterator_proto: ObjRef,
+    /// %IteratorHelperPrototype% and %WrapForValidIteratorPrototype%.
+    pub iterator_helper_proto: ObjRef,
+    pub wrap_for_valid_iter_proto: ObjRef,
+    /// The intrinsic %Iterator% constructor.
+    pub iterator_ctor: ObjRef,
     /// The intrinsic %RegExp% constructor (set when the built-ins are installed).
     pub regexp_ctor: ObjRef,
     /// The intrinsic %Array% constructor.
@@ -376,6 +381,8 @@ impl Vm {
         let generator_proto = sub(iterator_proto);
         let builtin_iterator_proto = sub(iterator_proto);
         let regexp_string_iterator_proto = sub(iterator_proto);
+        let iterator_helper_proto = sub(iterator_proto);
+        let wrap_for_valid_iter_proto = sub(iterator_proto);
         let async_generator_proto = sub(async_iterator_proto);
         let async_function_proto = sub(function_proto);
         let generator_function_proto = sub(function_proto);
@@ -462,6 +469,9 @@ impl Vm {
             iterator_proto,
             builtin_iterator_proto,
             regexp_string_iterator_proto,
+            iterator_helper_proto,
+            wrap_for_valid_iter_proto,
+            iterator_ctor: function_proto,
             regexp_ctor: regexp_proto,
             array_values: array_proto,
             array_ctor: array_proto,
@@ -804,6 +814,7 @@ impl Vm {
         Val::Object(o)
     }
 
+    #[inline(never)]
     pub(crate) fn type_error_v(&mut self, msg: &str) -> Val {
         let p = self.realm.type_error_proto;
         self.make_error_v(p, msg)
@@ -850,6 +861,7 @@ impl Vm {
     /// a native loop, or `push_frame` before the new frame exists — live values sit in
     /// Rust locals the collector cannot see, so the check only fails once the heap is far
     /// past the limit and leaves the collection to the next safe point.
+    #[inline(never)]
     fn check_budget_at(&mut self, gc_safe: bool) -> Result<(), Val> {
         self.budget = self.budget.saturating_sub(256);
         let out_of_time = self.deadline.is_some_and(|d| Instant::now() >= d);
@@ -1026,6 +1038,16 @@ impl Vm {
             }
             ObjectKind::Native { f: native, .. } => {
                 let native = *native;
+                // `f.call(...)`, `f.apply(...)` and `Reflect.apply(f, ...)` call `f` from this
+                // same interpreter loop instead of re-entering it from a native frame, so
+                // recursion through them goes as deep as plain recursion.
+                let addr = native as usize;
+                if addr == crate::builtins::function_call as NativeFn as usize
+                    || addr == crate::builtins::function_apply as NativeFn as usize
+                    || addr == crate::proxy::reflect_apply as NativeFn as usize
+                {
+                    return self.redirect_call(addr, this, args, stop);
+                }
                 let res = native(self, this, &args, None);
                 self.recycle_args(args);
                 if self.terminating {
@@ -1081,6 +1103,69 @@ impl Vm {
                 Err(self.type_error_v(&format!("{s} is not a function")))
             }
         }
+    }
+
+    /// The calling half of `Function.prototype.call` / `apply` and `Reflect.apply`, run by
+    /// `prepare_call` so that the target gets a frame in the caller's interpreter loop.
+    #[inline(never)]
+    fn redirect_call(&mut self, which: usize, this: Val, mut args: Vec<Val>, stop: bool) -> Result<Option<Val>, Val> {
+        let arg = |args: &[Val], i: usize| args.get(i).cloned().unwrap_or(Val::Undefined);
+        let (func, this_arg, list) = if which == crate::builtins::function_call as NativeFn as usize {
+            if !self.is_callable_v(&this) {
+                let s = self.display_v(&this);
+                return Err(self.type_error_v(&format!("Function.prototype.call called on {s}, which is not a function")));
+            }
+            let this_arg = if args.is_empty() { Val::Undefined } else { args.remove(0) };
+            (this, this_arg, args)
+        } else if which == crate::builtins::function_apply as NativeFn as usize {
+            if !self.is_callable_v(&this) {
+                let s = self.display_v(&this);
+                return Err(self.type_error_v(&format!("Function.prototype.apply called on {s}, which is not a function")));
+            }
+            let list = crate::builtins::list_from_array_like(self, &arg(&args, 1))?;
+            (this, arg(&args, 0), list)
+        } else {
+            let target = arg(&args, 0);
+            if !self.is_callable_v(&target) {
+                return Err(self.type_error_v("Reflect.apply target is not callable"));
+            }
+            let list = crate::proxy::array_like_args(self, &arg(&args, 2))?;
+            (target, arg(&args, 1), list)
+        };
+        self.prepare_call(func, this_arg, list, stop)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn not_callable_error(&mut self, fi: usize, ip: usize, callee: &Val) -> Val {
+        let shown = self.display_v(callee);
+        let msg = match self.frames[fi].code.call_name(ip - 1) {
+            Some(name) => format!("{name} is not a function (it is {shown})"),
+            None => format!("{shown} is not a function"),
+        };
+        self.type_error_v(&msg)
+    }
+
+    /// `return` from a generator or async function body: completes the generator and
+    /// settles its promise. Kept out of the interpreter loop to keep its frame small.
+    #[inline(never)]
+    fn op_generator_return(&mut self, gen_obj: ObjRef, result: Val) -> Result<Val, Val> {
+        let (async_p, active_p, is_async_gen) = self.complete_generator(gen_obj);
+        Ok(if is_async_gen {
+            let iter_res = self.make_iter_result_v(result, true);
+            if let Some(p) = active_p {
+                self.resolve_promise_v(p, iter_res)?;
+                self.async_gen_drain_done(gen_obj);
+                Val::Object(p)
+            } else {
+                iter_res
+            }
+        } else if let Some(async_p) = async_p {
+            self.resolve_promise_v(async_p, result)?;
+            Val::Object(async_p)
+        } else {
+            self.make_iter_result_v(result, true)
+        })
     }
 
     /// `true` once nested native re-entries have used more than `native_stack_limit`
@@ -2297,6 +2382,7 @@ impl Vm {
         (gen_obj, async_promise, active_promise, is_async_gen)
     }
 
+    #[inline(never)]
     fn complete_generator(&mut self, gen_obj: ObjRef) -> (Option<ObjRef>, Option<ObjRef>, bool) {
         if let ObjectKind::Generator(gd) = &mut self.heap.get_mut(gen_obj).kind {
             gd.state = GenState::Completed;
@@ -2326,6 +2412,7 @@ impl Vm {
         p
     }
 
+    #[inline(never)]
     fn async_gen_drain_done(&mut self, gen_obj: ObjRef) {
         let queued: Vec<AsyncGenRequest> = match &mut self.heap.get_mut(gen_obj).kind {
             ObjectKind::Generator(gd) => gd.async_queue.drain(..).collect(),
@@ -2555,6 +2642,7 @@ impl Vm {
     }
 
     /// The promise resolve functions' steps after the already-resolved check (§27.2.1.3.2).
+    #[inline(never)]
     pub(crate) fn resolve_promise_v(&mut self, promise: ObjRef, val: Val) -> Result<(), Val> {
         if let Val::Object(o) = val {
             if o == promise {
@@ -3664,12 +3752,7 @@ impl Vm {
                     let callee = pop!();
                     self.frames[fi].ip = ip;
                     if !self.is_callable_v(&callee) {
-                        let shown = self.display_v(&callee);
-                        let msg = match self.frames[fi].code.call_name(ip - 1) {
-                            Some(name) => format!("{name} is not a function (it is {shown})"),
-                            None => format!("{shown} is not a function"),
-                        };
-                        let e = self.type_error_v(&msg);
+                        let e = self.not_callable_error(fi, ip, &callee);
                         tri!(Err(e));
                     }
                     match tri!(self.prepare_call(callee, this, args, false)) {
@@ -3688,22 +3771,7 @@ impl Vm {
                     let this_val = frame.this;
                     self.recycle_args(frame.args);
                     let result = if let Some(gen_obj) = generator {
-                        let (async_p, active_p, is_async_gen) = self.complete_generator(gen_obj);
-                        if is_async_gen {
-                            let iter_res = self.make_iter_result_v(result, true);
-                            if let Some(p) = active_p {
-                                self.resolve_promise_v(p, iter_res)?;
-                                self.async_gen_drain_done(gen_obj);
-                                Val::Object(p)
-                            } else {
-                                iter_res
-                            }
-                        } else if let Some(async_p) = async_p {
-                            self.resolve_promise_v(async_p, result)?;
-                            Val::Object(async_p)
-                        } else {
-                            self.make_iter_result_v(result, true)
-                        }
+                        self.op_generator_return(gen_obj, result)?
                     } else if is_derived {
                         self.op_derived_return(result, this_val)?
                     } else {
@@ -4710,6 +4778,7 @@ impl Vm {
         Ok(None)
     }
 
+    #[inline(never)]
     fn op_store_global_slow(&mut self, code: &FunctionCode, n: u32) -> Result<(), Val> {
         let v = self.stack.last().cloned().unwrap_or(Val::Undefined);
         let key = match &code.consts[n as usize] {
@@ -7662,6 +7731,7 @@ impl Vm {
     }
 
     /// A short human-readable rendering (error messages, console).
+    #[inline(never)]
     pub(crate) fn display_v(&mut self, v: &Val) -> String {
         match v {
             Val::String(s) => s.to_string(),
@@ -8346,6 +8416,9 @@ impl Vm {
             r.iterator_proto,
             r.builtin_iterator_proto,
             r.regexp_string_iterator_proto,
+            r.iterator_helper_proto,
+            r.wrap_for_valid_iter_proto,
+            r.iterator_ctor,
             r.regexp_ctor,
             r.array_values,
             r.array_ctor,
@@ -8546,6 +8619,14 @@ impl Vm {
                             IterState::RegExpString { matcher, .. } => mark_val(matcher, &mut obj_marks, &mut obj_work),
                             _ => {}
                         },
+                        ObjectKind::IterHelper { data: Some(d), .. } => {
+                            d.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
+                        }
+                        ObjectKind::IterHelper { data: None, .. } => {}
+                        ObjectKind::WrapForValidIter(r) => {
+                            mark_val(&r.iter, &mut obj_marks, &mut obj_work);
+                            mark_val(&r.next, &mut obj_marks, &mut obj_work);
+                        }
                         ObjectKind::Promise(pd) => {
                             mark_val(&pd.value, &mut obj_marks, &mut obj_work);
                             for rx in &pd.reactions {

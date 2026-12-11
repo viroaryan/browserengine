@@ -348,64 +348,6 @@
     def(g, 'FinalizationRegistry', FinalizationRegistry);
   }
 
-  // ---- Iterator helpers (ES2025) ---------------------------------------------------------
-  var IterProto = O.getPrototypeOf(O.getPrototypeOf([][Symbol.iterator]()));
-  if (typeof g.Iterator !== 'function') {
-    var Iterator = function Iterator() {
-      if (new.target === undefined || new.target === Iterator) throw new TypeError('Iterator is an abstract class');
-    };
-    Iterator.prototype = IterProto;
-    defProp(IterProto, 'constructor', { value: Iterator, writable: true, configurable: true });
-    def(g, 'Iterator', Iterator);
-    function wrap(nextFn, base) {
-      var it = O.create(IterProto);
-      def(it, 'next', nextFn);
-      def(it, 'return', function () { if (base && typeof base.return === 'function') base.return(); return { value: undefined, done: true }; });
-      return it;
-    }
-    def(Iterator, 'from', function from(o) {
-      var it = typeof o === 'string' || (o && o[Symbol.iterator]) ? o[Symbol.iterator]() : o;
-      if (IterProto.isPrototypeOf(it)) return it;
-      return wrap(function () { return it.next(); }, it);
-    });
-    defAll(IterProto, {
-      map: function map(fn) { var it = this, i = 0; return wrap(function () { var r = it.next(); return r.done ? r : { value: fn(r.value, i++), done: false }; }, it); },
-      filter: function filter(fn) { var it = this, i = 0; return wrap(function () { for (;;) { var r = it.next(); if (r.done || fn(r.value, i++)) return r; } }, it); },
-      take: function take(n) {
-        var it = this, left = Number(n);
-        if (left !== left || left < 0) throw new RangeError('take: limit must be a non-negative number');
-        return wrap(function () { if (left <= 0) { if (typeof it.return === 'function') it.return(); return { value: undefined, done: true }; } left--; return it.next(); }, it);
-      },
-      drop: function drop(n) {
-        var it = this, skip = Number(n);
-        if (skip !== skip || skip < 0) throw new RangeError('drop: limit must be a non-negative number');
-        return wrap(function () { while (skip > 0) { skip--; var s = it.next(); if (s.done) return s; } return it.next(); }, it);
-      },
-      flatMap: function flatMap(fn) {
-        var it = this, inner = null, i = 0;
-        return wrap(function () {
-          for (;;) {
-            if (inner) { var r = inner.next(); if (!r.done) return r; inner = null; }
-            var o = it.next();
-            if (o.done) return o;
-            inner = Iterator.from(fn(o.value, i++));
-          }
-        }, it);
-      },
-      toArray: function toArray() { var out = []; for (var r = this.next(); !r.done; r = this.next()) out.push(r.value); return out; },
-      forEach: function forEach(fn) { var i = 0; for (var r = this.next(); !r.done; r = this.next()) fn(r.value, i++); },
-      reduce: function reduce(fn, init) {
-        var i = 0, acc = init, r;
-        if (arguments.length < 2) { r = this.next(); if (r.done) throw new TypeError('Reduce of empty iterator with no initial value'); acc = r.value; i = 1; }
-        for (r = this.next(); !r.done; r = this.next()) acc = fn(acc, r.value, i++);
-        return acc;
-      },
-      some: function some(fn) { var i = 0; for (var r = this.next(); !r.done; r = this.next()) if (fn(r.value, i++)) { if (this.return) this.return(); return true; } return false; },
-      every: function every(fn) { var i = 0; for (var r = this.next(); !r.done; r = this.next()) if (!fn(r.value, i++)) { if (this.return) this.return(); return false; } return true; },
-      find: function find(fn) { var i = 0; for (var r = this.next(); !r.done; r = this.next()) if (fn(r.value, i++)) { if (this.return) this.return(); return r.value; } return undefined; }
-    });
-  }
-
   // ---- Intl (en-US only) -----------------------------------------------------------------
   // A small, English-only Intl so pages that format numbers and dates keep working.
   // Built on first use: most pages never touch Intl, and its classes are the costliest
