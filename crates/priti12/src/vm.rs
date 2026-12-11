@@ -181,6 +181,17 @@ pub struct Realm {
     /// Shared prototype of the built-in iterators (%ArrayIteratorPrototype% and friends):
     /// holds `next`, inherits from %IteratorPrototype%.
     pub builtin_iterator_proto: ObjRef,
+    /// %RegExpStringIteratorPrototype% (results of `RegExp.prototype[Symbol.matchAll]`).
+    pub regexp_string_iterator_proto: ObjRef,
+    /// The intrinsic %RegExp% constructor (set when the built-ins are installed).
+    pub regexp_ctor: ObjRef,
+    /// The intrinsic %Array% constructor.
+    pub array_ctor: ObjRef,
+    /// %Array.prototype.values%, also `Array.prototype[Symbol.iterator]` and the
+    /// `Symbol.iterator` of arguments objects.
+    pub array_values: ObjRef,
+    /// %ThrowTypeError% (the `callee` accessor of strict arguments objects).
+    pub throw_type_error: ObjRef,
     pub generator_proto: ObjRef,
     pub async_generator_proto: ObjRef,
     pub async_function_proto: ObjRef,
@@ -236,8 +247,14 @@ pub struct Vm {
     pub max_live_objects: usize,
     /// The last string a regex searched, encoded (see `builtins::rx`).
     pub(crate) regex_input: Option<(Rc<str>, Rc<crate::regexp::Encoded>)>,
+    /// Compiled patterns by `(source, flags)`, so a literal or `new RegExp` in a loop
+    /// compiles once. Bounded; cleared when full.
+    pub(crate) regexp_cache: HashMap<(Rc<str>, Rc<str>), Rc<crate::regexp::CompiledRegExp>>,
     /// The last string split into UTF-16 units for regex results.
     pub(crate) utf16_units: Option<(Rc<str>, Rc<[u16]>)>,
+    /// Small direct-mapped cache of UTF-16 facts about long strings, so `s.length`,
+    /// `s[i]` and `s.charCodeAt(i)` in loops stay O(1) instead of rescanning the string.
+    str_info: [Option<(Rc<str>, StrInfo)>; STR_INFO_SLOTS],
     /// Wall-clock time after which the script is terminated.
     pub deadline: Option<Instant>,
     terminating: bool,
@@ -345,6 +362,7 @@ impl Vm {
         let async_iterator_proto = sub(object_proto);
         let generator_proto = sub(iterator_proto);
         let builtin_iterator_proto = sub(iterator_proto);
+        let regexp_string_iterator_proto = sub(iterator_proto);
         let async_generator_proto = sub(async_iterator_proto);
         let async_function_proto = sub(function_proto);
         let generator_function_proto = sub(function_proto);
@@ -421,6 +439,11 @@ impl Vm {
             typed_array_protos,
             iterator_proto,
             builtin_iterator_proto,
+            regexp_string_iterator_proto,
+            regexp_ctor: regexp_proto,
+            array_values: array_proto,
+            array_ctor: array_proto,
+            throw_type_error: function_proto,
             generator_proto,
             async_generator_proto,
             async_function_proto,
@@ -460,7 +483,9 @@ impl Vm {
             native_ticks: 0,
             max_live_objects: 2_000_000,
             regex_input: None,
+            regexp_cache: HashMap::new(),
             utf16_units: None,
+            str_info: Default::default(),
             deadline: None,
             terminating: false,
             ticks: 0,
@@ -500,7 +525,11 @@ impl Vm {
         thread_local! {
             static COMPILED: Result<Rc<FunctionCode>, String> = crate::parser::parse_script(PRELUDE)
                 .map_err(|e| e.to_string())
-                .and_then(|p| crate::compiler::compile_script(&p).map_err(|e| e.to_string()));
+                .and_then(|p| crate::compiler::compile_script(&p).map_err(|e| e.to_string()))
+                .map(|mut c| {
+                    mark_prelude_methods(&mut c);
+                    c
+                });
         }
         let code = COMPILED.with(|c| c.as_ref().map(|c| c.fresh_copy()).map_err(Clone::clone))?;
         let global = Val::Object(self.global);
@@ -4765,12 +4794,25 @@ impl Vm {
             }
             Op::CreateArguments => {
                 let args = self.frames[fi].args.clone();
-                let o = self.heap.alloc(Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary));
+                let mut obj = Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary);
+                obj.is_arguments = true;
+                let o = self.heap.alloc(obj);
                 let len = args.len();
                 for (i, a) in args.into_iter().enumerate() {
                     self.heap.insert_prop(o, Rc::from(i.to_string()), Property::data(a));
                 }
                 self.heap.insert_prop(o, Rc::from("length"), Property::hidden(Val::Number(len as f64)));
+                let values = self.realm.array_values;
+                let sym_it = self.realm.sym_iterator;
+                self.define_sym_hidden_v(o, sym_it, Val::Object(values));
+                // §10.4.4.6/7: sloppy functions expose `callee`; strict ones throw on access.
+                if self.frames[fi].code.strict {
+                    let t = self.realm.throw_type_error;
+                    let slot = Slot::Accessor { get: Some(t), set: Some(t) };
+                    self.heap.insert_prop(o, Rc::from("callee"), Property { slot, enumerable: false, writable: false, configurable: false });
+                } else if let Some(callee) = self.frames[fi].callee {
+                    self.define_hidden_v(o, "callee", Val::Object(callee));
+                }
                 self.stack.push(Val::Object(o));
             }
             Op::DeleteProp(n) => {
@@ -5541,13 +5583,28 @@ impl Vm {
         Val::Object(self.heap.alloc(Object::new(Some(self.realm.array_proto), ObjectKind::Array(items))))
     }
 
-    pub(crate) fn new_regexp_v(&mut self, pattern: &str, flags: &str, proto: Option<ObjRef>) -> Result<ObjRef, Val> {
+    /// Compiles `pattern`/`flags`, reusing an earlier compilation of the same pair.
+    pub(crate) fn compile_regexp_cached(&mut self, pattern: &str, flags: &str) -> Result<Rc<crate::regexp::CompiledRegExp>, Val> {
+        const MAX_CACHED: usize = 512;
+        let key: (Rc<str>, Rc<str>) = (Rc::from(pattern), Rc::from(flags));
+        if let Some(c) = self.regexp_cache.get(&key) {
+            return Ok(c.clone());
+        }
         let compiled = match crate::regexp::CompiledRegExp::compile(pattern, flags) {
-            Ok(c) => c,
+            Ok(c) => Rc::new(c),
             Err(msg) => return Err(self.syntax_error_v(&msg)),
         };
+        if self.regexp_cache.len() >= MAX_CACHED {
+            self.regexp_cache.clear();
+        }
+        self.regexp_cache.insert(key, compiled.clone());
+        Ok(compiled)
+    }
+
+    pub(crate) fn new_regexp_v(&mut self, pattern: &str, flags: &str, proto: Option<ObjRef>) -> Result<ObjRef, Val> {
+        let compiled = self.compile_regexp_cached(pattern, flags)?;
         let p = proto.unwrap_or(self.realm.regexp_proto);
-        let mut obj = Object::new(Some(p), ObjectKind::RegExp(Rc::new(compiled)));
+        let mut obj = Object::new(Some(p), ObjectKind::RegExp(compiled));
         obj.shape = self.realm.regexp_shape;
         obj.slots = vec![Slot::Data(Val::Number(0.0))];
         Ok(self.heap.alloc(obj))
@@ -6015,16 +6072,85 @@ impl Vm {
         Ok(())
     }
 
+    /// UTF-16 length of `s`, cached for long strings.
+    pub(crate) fn str_len16(&mut self, s: &Rc<str>) -> usize {
+        if s.len() < STR_INFO_MIN_LEN {
+            return utf16_len(s);
+        }
+        self.str_info_of(s).len16
+    }
+
+    /// The UTF-16 code unit of `s` at `i`, with cached indexing for long strings.
+    pub(crate) fn str_unit_at(&mut self, s: &Rc<str>, i: usize) -> Option<u16> {
+        if s.len() < STR_INFO_MIN_LEN {
+            return utf16_at(s, i);
+        }
+        let info = self.str_info_of(s);
+        match &info.units {
+            None => s.as_bytes().get(i).map(|b| *b as u16),
+            Some(u) => u.get(i).copied(),
+        }
+    }
+
+    /// `s` restricted to UTF-16 offsets `start..end` (clamped), using the cached index.
+    pub(crate) fn str_slice16(&mut self, s: &Rc<str>, start: usize, end: usize) -> Rc<str> {
+        if s.len() < STR_INFO_MIN_LEN {
+            return Rc::from(crate::value::utf16_slice(s, start, end));
+        }
+        let info = self.str_info_of(s);
+        let end = end.min(info.len16);
+        let start = start.min(end);
+        if start == 0 && end == info.len16 {
+            return s.clone();
+        }
+        match &info.units {
+            None => Rc::from(&s[start..end]),
+            Some(u) => Rc::from(String::from_utf16_lossy(&u[start..end])),
+        }
+    }
+
+    /// The UTF-16 code units of a long non-ASCII string (cached); `None` for ASCII text,
+    /// whose bytes are its code units.
+    pub(crate) fn str_units(&mut self, s: &Rc<str>) -> Option<Rc<[u16]>> {
+        if s.len() < STR_INFO_MIN_LEN {
+            return if s.is_ascii() { None } else { Some(s.encode_utf16().collect()) };
+        }
+        self.str_info_of(s).units.clone()
+    }
+
+    /// A one-code-unit string, shared for ASCII.
+    pub(crate) fn unit_string(&self, u: u16) -> Val {
+        if u < 128 {
+            Val::String(Rc::clone(&self.ascii_chars[u as usize]))
+        } else {
+            Val::String(Rc::from(String::from_utf16_lossy(&[u])))
+        }
+    }
+
+    fn str_info_of(&mut self, s: &Rc<str>) -> &StrInfo {
+        let addr = Rc::as_ptr(s) as *const u8 as usize;
+        let slot = (addr >> 4) % STR_INFO_SLOTS;
+        let hit = matches!(&self.str_info[slot], Some((k, _)) if Rc::ptr_eq(k, s));
+        if !hit {
+            let info = if s.is_ascii() {
+                StrInfo { len16: s.len(), units: None }
+            } else {
+                let u: Rc<[u16]> = s.encode_utf16().collect();
+                StrInfo { len16: u.len(), units: Some(u) }
+            };
+            self.str_info[slot] = Some((s.clone(), info));
+        }
+        &self.str_info[slot].as_ref().expect("just filled").1
+    }
+
     pub(crate) fn get_v(&mut self, base: &Val, key: &str) -> Result<Val, Val> {
         match base {
             Val::String(s) => {
                 if key == "length" {
-                    return Ok(Val::Number(utf16_len(s) as f64));
+                    return Ok(Val::Number(self.str_len16(s) as f64));
                 }
                 if let Some(i) = array_index(key) {
-                    return Ok(utf16_at(s, i)
-                        .map(|u| Val::String(Rc::from(String::from_utf16_lossy(&[u]))))
-                        .unwrap_or(Val::Undefined));
+                    return Ok(self.str_unit_at(s, i).map(|u| self.unit_string(u)).unwrap_or(Val::Undefined));
                 }
             }
             Val::Rope(r) => {
@@ -6033,9 +6159,7 @@ impl Vm {
                 }
                 if let Some(i) = array_index(key) {
                     let flat = r.flatten();
-                    return Ok(utf16_at(&flat, i)
-                        .map(|u| Val::String(Rc::from(String::from_utf16_lossy(&[u]))))
-                        .unwrap_or(Val::Undefined));
+                    return Ok(self.str_unit_at(&flat, i).map(|u| self.unit_string(u)).unwrap_or(Val::Undefined));
                 }
             }
             _ => {}
@@ -6191,6 +6315,12 @@ impl Vm {
             }
             return Ok(());
         }
+        // String exotic objects: `length` and the in-range indices are read-only.
+        if let ObjectKind::StringBox(s) = &self.heap.get(o).kind
+            && (&*key == "length" || array_index(&key).is_some_and(|i| i < utf16_len(s)))
+        {
+            return self.readonly(strict, &key);
+        }
         // Arrays: indices and length (respecting custom overrides, writability, extensibility, and proto setters).
         if matches!(self.heap.get(o).kind, ObjectKind::Array(_)) {
             if let Some(i) = array_index(&key)
@@ -6343,6 +6473,12 @@ impl Vm {
     }
 
     pub fn delete_property(&mut self, o: ObjRef, key: &str) -> bool {
+        match &self.heap.get(o).kind {
+            // String exotic objects: `length` and the index properties are non-configurable.
+            ObjectKind::StringBox(s) if key == "length" || array_index(key).is_some_and(|i| i < utf16_len(s)) => return false,
+            ObjectKind::Array(_) if key == "length" => return false,
+            _ => {}
+        }
         if let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(o).kind
             && let Some(i) = array_index(key)
         {
@@ -7025,6 +7161,9 @@ impl Vm {
             ObjectKind::StringBox(s) => {
                 for i in 0..utf16_len(s) {
                     out.push(Rc::from(i.to_string()));
+                }
+                if !only_enumerable {
+                    out.push(Rc::from("length"));
                 }
             }
             ObjectKind::TypedArray { kind, buffer, byte_offset, length } => {
@@ -7847,6 +7986,7 @@ impl Vm {
                 Ok(Some(self.get_v(&r, "value")?))
             }
             IterState::AsyncFromSync(sync_o) => self.iter_next_v(&Val::Object(sync_o)),
+            IterState::RegExpString { .. } => crate::builtins::regexp_string_iter_step(self, &Val::Object(io)),
         }
     }
 
@@ -7963,6 +8103,11 @@ impl Vm {
             r.typed_array_proto,
             r.iterator_proto,
             r.builtin_iterator_proto,
+            r.regexp_string_iterator_proto,
+            r.regexp_ctor,
+            r.array_values,
+            r.array_ctor,
+            r.throw_type_error,
             r.generator_proto,
             r.async_generator_proto,
             r.async_function_proto,
@@ -8151,6 +8296,7 @@ impl Vm {
                                 mark_val(iterator, &mut obj_marks, &mut obj_work);
                                 mark_val(next, &mut obj_marks, &mut obj_work);
                             }
+                            IterState::RegExpString { matcher, .. } => mark_val(matcher, &mut obj_marks, &mut obj_work),
                             _ => {}
                         },
                         ObjectKind::Promise(pd) => {
@@ -8539,6 +8685,17 @@ pub(crate) const MAX_DENSE_ELEMENTS: usize = 1 << 24;
 /// the vector still grows past it as elements actually arrive.
 pub(crate) const CAPACITY_HINT_MAX: usize = 1 << 16;
 
+const STR_INFO_SLOTS: usize = 16;
+/// Strings shorter than this are cheap to scan, so they bypass the cache.
+const STR_INFO_MIN_LEN: usize = 48;
+
+#[derive(Clone, Debug)]
+pub(crate) struct StrInfo {
+    len16: usize,
+    /// UTF-16 code units for non-ASCII strings (ASCII strings index their bytes).
+    units: Option<Rc<[u16]>>,
+}
+
 fn format_frames(frames: &[(Rc<FunctionCode>, u32)]) -> String {
     let mut out = String::new();
     for (code, ip) in frames {
@@ -8660,5 +8817,23 @@ pub fn resolve_module_specifier(referrer: Option<&str>, spec: &str) -> Rc<str> {
         Rc::from(format!("./{joined}"))
     } else {
         Rc::from(joined)
+    }
+}
+
+/// Built-in methods are not constructors (ECMA-262 §18: "Built-in function objects that are
+/// not identified as constructors do not implement [[Construct]]"). The prelude writes them
+/// as plain `function` expressions, so after compiling it every function whose name does not
+/// start with an upper-case letter (constructors such as `Iterator`, `AggregateError`) loses
+/// [[Construct]] and therefore never gets a `prototype` property either.
+fn mark_prelude_methods(code: &mut Rc<FunctionCode>) {
+    let Some(c) = Rc::get_mut(code) else { return };
+    for f in &mut c.functions {
+        if let Some(inner) = Rc::get_mut(f)
+            && !inner.is_class_constructor
+            && !inner.name.starts_with(|ch: char| ch.is_ascii_uppercase())
+        {
+            inner.is_constructor = false;
+        }
+        mark_prelude_methods(f);
     }
 }

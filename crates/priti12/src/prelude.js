@@ -142,51 +142,10 @@
 
   // ---- String -------------------------------------------------------------------------
   var SP = String.prototype;
-  def(String, 'raw', function raw(strings) {
-    var r = toObj(toObj(strings).raw), len = toLen(r.length), out = '';
-    for (var i = 0; i < len; i++) {
-      out += String(r[i]);
-      if (i + 1 < len && i + 1 < arguments.length) out += String(arguments[i + 1]);
-    }
-    return out;
-  });
-  defAll(SP, {
-    trimLeft: SP.trimStart,
-    trimRight: SP.trimEnd,
-    // Unicode normalization tables are not built in yet: strings are returned unchanged,
-    // which is already correct for text that is in NFC (nearly all web text).
-    normalize: function normalize(form) {
-      var f = form === undefined ? 'NFC' : String(form);
-      if (['NFC', 'NFD', 'NFKC', 'NFKD'].indexOf(f) < 0) throw new RangeError('The normalization form should be one of NFC, NFD, NFKC, NFKD.');
-      return String(this);
-    },
-    isWellFormed: function isWellFormed() {
-      var s = String(this);
-      for (var i = 0; i < s.length; i++) {
-        var c = s.charCodeAt(i);
-        if (c >= 0xD800 && c <= 0xDBFF) {
-          var n = s.charCodeAt(i + 1);
-          if (!(n >= 0xDC00 && n <= 0xDFFF)) return false;
-          i++;
-        } else if (c >= 0xDC00 && c <= 0xDFFF) return false;
-      }
-      return true;
-    },
-    toWellFormed: function toWellFormed() {
-      var s = String(this), out = '';
-      for (var i = 0; i < s.length; i++) {
-        var c = s.charCodeAt(i);
-        if (c >= 0xD800 && c <= 0xDBFF) {
-          var n = s.charCodeAt(i + 1);
-          if (n >= 0xDC00 && n <= 0xDFFF) { out += s[i] + s[i + 1]; i++; } else out += '�';
-        } else if (c >= 0xDC00 && c <= 0xDFFF) out += '�';
-        else out += s[i];
-      }
-      return out;
-    }
-  });
+  defAll(SP, { trimLeft: SP.trimStart, trimRight: SP.trimEnd });
   function html(tag, attr) {
     return function (v) {
+      if (this == null) throw new TypeError('String.prototype method called on null or undefined');
       var a = attr ? ' ' + attr + '="' + String(v).replace(/"/g, '&quot;') + '"' : '';
       return '<' + tag + a + '>' + String(this) + '</' + tag + '>';
     };
@@ -298,7 +257,6 @@
   }
 
   // ---- RegExp -------------------------------------------------------------------------
-  def(RegExp.prototype, 'compile', function compile() { return this; });
 
   // ---- Set methods (ES2025) -----------------------------------------------------------
   function setLike(o) {
@@ -623,10 +581,6 @@
       set: settle,
       configurable: true,
       enumerable: false
-    });
-    replaceMethod(SP, 'localeCompare', function localeCompare(that) {
-      var a = String(this), b = String(that);
-      return a < b ? -1 : a > b ? 1 : 0;
     });
   }
 })();

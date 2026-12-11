@@ -17,6 +17,10 @@ pub mod numconv;
 pub mod parser;
 pub mod proxy;
 pub mod regexp;
+pub mod unicode_tables;
+pub mod normalize;
+#[rustfmt::skip]
+pub mod normalize_tables;
 pub mod span;
 pub mod stack;
 pub mod token;

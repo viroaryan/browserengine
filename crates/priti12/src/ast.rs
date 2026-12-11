@@ -17,7 +17,9 @@ pub struct Program {
 pub enum Stmt {
     Expr(Box<Expr>, Span),
     /// A directive prologue entry such as `"use strict"` (kept for its raw text).
-    Directive(String, Span),
+    /// A directive-prologue string: raw source text and its string value (the statement's
+    /// completion value in scripts and eval code).
+    Directive(String, String, Span),
     Block(Vec<Stmt>, Span),
     Empty(Span),
     Debugger(Span),

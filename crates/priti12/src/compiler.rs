@@ -1809,7 +1809,15 @@ impl Compiler {
                     self.emit_expr_discard(e)?;
                 }
             }
-            Stmt::Directive(..) | Stmt::Empty(_) => {}
+            Stmt::Directive(_, value, _) => {
+                if let Some(c) = self.fr().completion {
+                    let k = self.str_const(value);
+                    self.emit(Op::Const(k));
+                    self.emit(Op::StoreLocal(c));
+                    self.emit(Op::Pop);
+                }
+            }
+            Stmt::Empty(_) => {}
             Stmt::Debugger(_) => {
                 self.emit(Op::Debugger);
             }

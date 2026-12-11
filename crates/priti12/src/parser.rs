@@ -359,8 +359,9 @@ impl<'a> Parser<'a> {
     fn directive_prologue(&mut self, body: &mut Vec<Stmt>) -> PResult<bool> {
         let mut use_strict = false;
         let mut octal_before: Option<Span> = None;
-        while let TokenKind::Str { legacy_octal, .. } = &self.tok.kind {
+        while let TokenKind::Str { legacy_octal, value } = &self.tok.kind {
             let legacy_octal = *legacy_octal;
+            let cooked = value.to_string();
             let tok_span = self.tok.span;
             let raw = &self.lexer.source()[tok_span.start as usize + 1..tok_span.end as usize - 1];
             let raw = raw.to_string();
@@ -392,7 +393,7 @@ impl<'a> Parser<'a> {
             } else if legacy_octal && self.ctx.strict {
                 return Err(self.err(tok_span, "octal escapes are not allowed in strict mode"));
             }
-            body.push(Stmt::Directive(raw, self.span_from(tok_span)));
+            body.push(Stmt::Directive(raw, cooked, self.span_from(tok_span)));
         }
         Ok(use_strict)
     }
@@ -2402,6 +2403,10 @@ impl<'a> Parser<'a> {
                 let TokenKind::RegExp { pattern, flags } = self.tok.kind.clone() else {
                     return Err(self.err(start, "expected regular expression"));
                 };
+                // Early error (ES 13.2.7.2): the body and flags must form a valid pattern.
+                if let Err(msg) = crate::regexp::CompiledRegExp::compile(&pattern, &flags) {
+                    return Err(self.err(start, &format!("Invalid regular expression: /{pattern}/{flags}: {msg}")));
+                }
                 self.advance()?;
                 Ok(Expr::RegExp { pattern, flags, span: self.span_from(start) })
             }

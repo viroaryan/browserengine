@@ -69,7 +69,7 @@ pub fn install(vm: &mut Vm) {
     install_number(vm, realm);
     install_bigint(vm, realm);
     install_boolean(vm, realm);
-    install_regexp(vm, realm);
+    regexp_builtins::install_regexp(vm, realm);
     install_promise(vm, realm);
     install_errors(vm, realm);
     install_math(vm);
@@ -475,48 +475,46 @@ fn object_own_symbols(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>
     Ok(vm.new_array_v(syms))
 }
 
+/// `Object.prototype.toString` (§20.1.3.6).
 fn object_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    if matches!(this, Val::Object(_)) {
-        let sym = vm.realm.sym_to_string_tag;
-        if let Ok(tag_val) = vm.get_sym_v(&this, sym)
-            && let Some(custom) = tag_val.flatten_str()
-        {
-            return Ok(Val::String(Rc::from(format!("[object {custom}]"))));
-        }
-    }
-    let tag = match &this {
-        Val::Undefined => "Undefined",
-        Val::Null => "Null",
+    let builtin = match &this {
+        Val::Undefined | Val::Empty => return Ok(Val::str("[object Undefined]")),
+        Val::Null => return Ok(Val::str("[object Null]")),
         Val::String(_) | Val::Rope(_) => "String",
         Val::Number(_) => "Number",
-        Val::SmallBigInt(_) | Val::BigInt(_) => "BigInt",
         Val::Bool(_) => "Boolean",
-        Val::Symbol(_) => "Symbol",
-        Val::Object(o) => match &vm.heap.get(*o).kind {
-            ObjectKind::Array(_) => "Array",
-            ObjectKind::Closure { .. }
-            | ObjectKind::Native { .. }
-            | ObjectKind::HostFn { .. }
-            | ObjectKind::Bound { .. } => "Function",
-            ObjectKind::Error => "Error",
-            ObjectKind::BooleanBox(_) => "Boolean",
-            ObjectKind::NumberBox(_) => "Number",
-            ObjectKind::BigIntBox(_) => "BigInt",
-            ObjectKind::StringBox(_) => "String",
-            ObjectKind::SymbolBox(_) => "Symbol",
-            ObjectKind::RegExp(_) => "RegExp",
-            ObjectKind::Date(_) => "Date",
-            ObjectKind::Map(_) => "Map",
-            ObjectKind::Set(_) => "Set",
-            ObjectKind::WeakMap(_) => "WeakMap",
-            ObjectKind::WeakSet(_) => "WeakSet",
-            ObjectKind::Promise(_) => "Promise",
-            ObjectKind::Generator(_) => "Generator",
-            ObjectKind::PromiseResolver { .. } | ObjectKind::PromiseHelper(_) => "Function",
-            _ => "Object",
-        },
-        Val::Empty => "Undefined",
+        Val::SmallBigInt(_) | Val::BigInt(_) | Val::Symbol(_) => "Object",
+        Val::Object(o) => {
+            let obj = vm.heap.get(*o);
+            let is_proxy = matches!(obj.kind, ObjectKind::Proxy(_));
+            let is_arguments = obj.is_arguments;
+            let kind_tag = match &obj.kind {
+                ObjectKind::Array(_) => "Array",
+                ObjectKind::Error => "Error",
+                ObjectKind::BooleanBox(_) => "Boolean",
+                ObjectKind::NumberBox(_) => "Number",
+                ObjectKind::StringBox(_) => "String",
+                ObjectKind::RegExp(_) => "RegExp",
+                ObjectKind::Date(_) => "Date",
+                _ => "Object",
+            };
+            if is_arguments {
+                "Arguments"
+            } else if is_proxy && vm.is_array_v(&this)? {
+                "Array"
+            } else if kind_tag == "Object" && vm.is_callable_v(&this) {
+                "Function"
+            } else {
+                kind_tag
+            }
+        }
     };
+    let sym = vm.realm.sym_to_string_tag;
+    let tag_val = vm.get_sym_v(&this, sym)?;
+    if let Some(custom) = tag_val.flatten_str() {
+        return Ok(Val::String(Rc::from(format!("[object {custom}]"))));
+    }
+    let tag = builtin;
     Ok(Val::String(Rc::from(format!("[object {tag}]"))))
 }
 
@@ -633,6 +631,7 @@ fn function_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>
 fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
     let p = realm.array_proto;
     let c = constructor(vm, "Array", 1, array_ctor, p);
+    vm.realm.array_ctor = c;
     method(vm, c, "isArray", 1, array_is_array);
     method(vm, c, "of", 0, array_of);
     method(vm, c, "from", 1, array_from);
@@ -708,6 +707,11 @@ fn is_real_array(vm: &Vm, this: &Val) -> bool {
 /// collections): copies its elements into a real array, applies `f`, and writes the
 /// elements and `length` back, as the generic algorithms in the spec do.
 fn generic_mutator(vm: &mut Vm, this: &Val, args: &[Val], f: fn(&mut Vm, Val, &[Val], Option<ObjRef>) -> R) -> R {
+    generic_mutator_ex(vm, this, args, f, true)
+}
+
+/// `sets_length: false` is for `sort` and `fill`, which never write `length` (§23.1.3.7, .30).
+fn generic_mutator_ex(vm: &mut Vm, this: &Val, args: &[Val], f: fn(&mut Vm, Val, &[Val], Option<ObjRef>) -> R, sets_length: bool) -> R {
     let o = vm.to_object_v(this)?;
     let old_len = length_of(vm, o)?;
     if old_len > 10_000_000 {
@@ -737,7 +741,9 @@ fn generic_mutator(vm: &mut Vm, this: &Val, args: &[Val], f: fn(&mut Vm, Val, &[
         vm.native_tick()?;
         vm.delete_property(o, &i.to_string());
     }
-    vm.set_v(&target, Rc::from("length"), Val::Number(new_items.len() as f64), true)?;
+    if sets_length || new_items.len() != old_len {
+        vm.set_v(&target, Rc::from("length"), Val::Number(new_items.len() as f64), true)?;
+    }
     Ok(if result.as_object() == Some(t) { target } else { result })
 }
 
@@ -821,34 +827,154 @@ fn array_is_array(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) ->
     Ok(Val::Bool(vm.is_array_v(&arg(args, 0))?))
 }
 
-fn array_of(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    Ok(vm.new_array_v(args.to_vec()))
+/// CreateDataPropertyOrThrow(o, key, v) (§7.3.7).
+fn create_data_property_or_throw(vm: &mut Vm, o: ObjRef, key: &str, v: Val) -> Result<(), Val> {
+    if let ObjectKind::Array(el) = &mut vm.heap.get_mut(o).kind
+        && let Some(i) = crate::numconv::array_index(key)
+        && i <= el.len()
+        && vm.heap.get(o).extensible
+    {
+        if let ObjectKind::Array(el) = &mut vm.heap.get_mut(o).kind {
+            if i == el.len() {
+                el.push(v);
+            } else {
+                el[i] = v;
+            }
+        }
+        return Ok(());
+    }
+    let desc = vm.new_object_v();
+    if let Val::Object(d) = &desc {
+        vm.define_v(*d, Rc::from("value"), v);
+        vm.define_v(*d, Rc::from("writable"), Val::Bool(true));
+        vm.define_v(*d, Rc::from("enumerable"), Val::Bool(true));
+        vm.define_v(*d, Rc::from("configurable"), Val::Bool(true));
+    }
+    if !vm.define_own_property_v(o, &Val::String(Rc::from(key)), &desc)? {
+        return Err(vm.type_error_v(&format!("Cannot define property {key}")));
+    }
+    Ok(())
 }
 
-fn array_from(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let src = arg(args, 0);
-    let items = match &src {
-        Val::Undefined | Val::Null => return Err(vm.type_error_v("Array.from requires an array-like or iterable object")),
-        Val::Object(o) if !matches!(vm.heap.get(*o).kind, ObjectKind::Array(_) | ObjectKind::Iterator(_)) => {
-            let next = vm.get_v(&src, "next")?;
-            if vm.is_callable_v(&next) { vm.iterate_to_vec_v(&src)? } else { list_from_array_like(vm, &src)? }
-        }
-        Val::Number(_) | Val::Bool(_) => Vec::new(),
-        _ => vm.iterate_to_vec_v(&src)?,
-    };
-    let map = arg(args, 1);
-    if map.is_undefined() {
-        return Ok(vm.new_array_v(items));
+/// Calls `iterator.return()` after an abrupt completion, ignoring what it does (§7.4.11).
+fn iterator_close_on_throw(vm: &mut Vm, iter: &Val) {
+    if let Ok(ret) = vm.get_v(iter, "return")
+        && vm.is_callable_v(&ret)
+    {
+        let _ = vm.call_v(&ret, iter.clone(), &[]);
     }
-    if !vm.is_callable_v(&map) {
+}
+
+fn is_intrinsic_array_ctor(vm: &Vm, c: &Val) -> bool {
+    matches!(c, Val::Object(o) if *o == vm.realm.array_ctor)
+}
+
+/// `Array.of` (§23.1.2.3).
+fn array_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if is_intrinsic_array_ctor(vm, &this) || !vm.is_constructor_v(&this) {
+        return Ok(vm.new_array_v(args.to_vec()));
+    }
+    let a = vm.construct_v(&this, &[Val::Number(args.len() as f64)])?;
+    let Val::Object(ao) = a else { return Err(vm.type_error_v("Array.of: constructor did not return an object")) };
+    for (k, v) in args.iter().enumerate() {
+        create_data_property_or_throw(vm, ao, &k.to_string(), v.clone())?;
+    }
+    vm.set_v(&a, Rc::from("length"), Val::Number(args.len() as f64), true)?;
+    Ok(a)
+}
+
+/// `Array.from` (§23.1.2.1).
+fn array_from(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let items = arg(args, 0);
+    let mapfn = arg(args, 1);
+    let this_arg = arg(args, 2);
+    let mapping = !mapfn.is_undefined();
+    if mapping && !vm.is_callable_v(&mapfn) {
         return Err(vm.type_error_v("Array.from: when provided, the second argument must be a function"));
     }
-    let this_arg = arg(args, 2);
-    let mut out = Vec::with_capacity(items.len());
-    for (i, v) in items.into_iter().enumerate() {
-        out.push(vm.call_v(&map, this_arg.clone(), &[v, Val::Number(i as f64)])?);
+    if items.is_nullish() {
+        return Err(vm.type_error_v("Array.from requires an array-like or iterable object"));
     }
-    Ok(vm.new_array_v(out))
+    let plain = is_intrinsic_array_ctor(vm, &this) || !vm.is_constructor_v(&this);
+    let sym_it = vm.realm.sym_iterator;
+    let using = vm.get_sym_v(&items, sym_it)?;
+    if !using.is_nullish() {
+        if !vm.is_callable_v(&using) {
+            return Err(vm.type_error_v("Array.from: @@iterator is not a function"));
+        }
+        // Fast path: built-in containers and iterators collected into a plain array.
+        let builtin_source = match &items {
+            Val::String(_) | Val::Rope(_) => true,
+            Val::Object(o) => {
+                let obj = vm.heap.get(*o);
+                matches!(obj.kind, ObjectKind::Array(_) | ObjectKind::Map(_) | ObjectKind::Set(_) | ObjectKind::Iterator(_))
+                    && obj.get_sym(sym_it).is_none()
+            }
+            _ => false,
+        };
+        if plain && builtin_source && !mapping {
+            let v = vm.iterate_to_vec_v(&items)?;
+            return Ok(vm.new_array_v(v));
+        }
+        let a = if plain { vm.new_array_v(Vec::new()) } else { vm.construct_v(&this, &[])? };
+        let Val::Object(ao) = a else { return Err(vm.type_error_v("Array.from: constructor did not return an object")) };
+        let iter = vm.call_v(&using, items.clone(), &[])?;
+        if !matches!(iter, Val::Object(_)) {
+            return Err(vm.type_error_v("Result of the Symbol.iterator method is not an object"));
+        }
+        let next = vm.get_v(&iter, "next")?;
+        let mut k = 0usize;
+        loop {
+            vm.native_tick()?;
+            let res = vm.call_v(&next, iter.clone(), &[])?;
+            if !matches!(res, Val::Object(_)) {
+                return Err(vm.type_error_v("Iterator result is not an object"));
+            }
+            if vm.get_v(&res, "done")?.truthy() {
+                vm.set_v(&a, Rc::from("length"), Val::Number(k as f64), true)?;
+                return Ok(a);
+            }
+            let value = vm.get_v(&res, "value")?;
+            let mapped = if mapping {
+                match vm.call_v(&mapfn, this_arg.clone(), &[value, Val::Number(k as f64)]) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        iterator_close_on_throw(vm, &iter);
+                        return Err(e);
+                    }
+                }
+            } else {
+                value
+            };
+            if let Err(e) = create_data_property_or_throw(vm, ao, &k.to_string(), mapped) {
+                iterator_close_on_throw(vm, &iter);
+                return Err(e);
+            }
+            k += 1;
+        }
+    }
+    // Array-like path.
+    let obj = vm.to_object_v(&items)?;
+    let len = length_of(vm, obj)?;
+    let a = if plain {
+        if len > u32::MAX as usize {
+            return Err(vm.range_error_v("Invalid array length"));
+        }
+        vm.new_array_v(Vec::with_capacity(len.min(crate::vm::CAPACITY_HINT_MAX)))
+    } else {
+        vm.construct_v(&this, &[Val::Number(len as f64)])?
+    };
+    let Val::Object(ao) = a else { return Err(vm.type_error_v("Array.from: constructor did not return an object")) };
+    let src = Val::Object(obj);
+    for k in 0..len {
+        vm.native_tick()?;
+        let key = k.to_string();
+        let v = vm.get_v(&src, &key)?;
+        let mapped = if mapping { vm.call_v(&mapfn, this_arg.clone(), &[v, Val::Number(k as f64)])? } else { v };
+        create_data_property_or_throw(vm, ao, &key, mapped)?;
+    }
+    vm.set_v(&a, Rc::from("length"), Val::Number(len as f64), true)?;
+    Ok(a)
 }
 
 fn array_push(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -1670,7 +1796,7 @@ fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<
 
 fn array_sort(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, args, array_sort);
+        return generic_mutator_ex(vm, &this, args, array_sort, false);
     }
     let cmp = arg(args, 0);
     if !cmp.is_undefined() && !vm.is_callable_v(&cmp) {
@@ -1707,7 +1833,7 @@ fn array_sort(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 
 fn array_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, args, array_fill);
+        return generic_mutator_ex(vm, &this, args, array_fill, false);
     }
     let o = array_mut(vm, &this)?;
     let n = elements(vm, o).len();
@@ -1834,6 +1960,7 @@ fn install_string(vm: &mut Vm, realm: crate::vm::Realm) {
     let c = constructor(vm, "String", 1, string_ctor, p);
     method(vm, c, "fromCharCode", 1, string_from_char_code);
     method(vm, c, "fromCodePoint", 1, string_from_code_point);
+    method(vm, c, "raw", 1, string_raw);
     let methods: &[(&str, u32, NativeFn)] = &[
         ("charAt", 1, string_char_at),
         ("charCodeAt", 1, string_char_code_at),
@@ -1855,8 +1982,8 @@ fn install_string(vm: &mut Vm, realm: crate::vm::Realm) {
         ("trimEnd", 0, string_trim_end),
         ("split", 2, string_split),
         ("repeat", 1, string_repeat),
-        ("padStart", 2, string_pad_start),
-        ("padEnd", 2, string_pad_end),
+        ("padStart", 1, string_pad_start),
+        ("padEnd", 1, string_pad_end),
         ("concat", 1, string_concat),
         ("at", 1, string_at),
         ("replace", 2, string_replace),
@@ -1865,6 +1992,9 @@ fn install_string(vm: &mut Vm, realm: crate::vm::Realm) {
         ("matchAll", 1, string_match_all),
         ("search", 1, string_search),
         ("localeCompare", 1, string_locale_compare),
+        ("normalize", 0, string_normalize),
+        ("isWellFormed", 0, string_is_well_formed),
+        ("toWellFormed", 0, string_to_well_formed),
         ("toString", 0, string_value_of),
         ("valueOf", 0, string_value_of),
     ];
@@ -1963,7 +2093,7 @@ fn string_char_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
     if i < 0.0 {
         return Ok(Val::str(""));
     }
-    Ok(utf16_at(&s, i as usize).map(|u| from_units(&[u])).unwrap_or(Val::str("")))
+    Ok(vm.str_unit_at(&s, i as usize).map(|u| vm.unit_string(u)).unwrap_or(Val::str("")))
 }
 
 fn string_char_code_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -1972,20 +2102,19 @@ fn string_char_code_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>
     if i < 0.0 {
         return Ok(Val::Number(f64::NAN));
     }
-    Ok(Val::Number(utf16_at(&s, i as usize).map(|u| u as f64).unwrap_or(f64::NAN)))
+    Ok(Val::Number(vm.str_unit_at(&s, i as usize).map(|u| u as f64).unwrap_or(f64::NAN)))
 }
 
 fn string_code_point_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let i = pos_arg(vm, args, 0)?;
-    let u = units(&s);
-    if i < 0.0 || i as usize >= u.len() {
+    if i < 0.0 {
         return Ok(Val::Undefined);
     }
     let i = i as usize;
-    let first = u[i];
+    let Some(first) = vm.str_unit_at(&s, i) else { return Ok(Val::Undefined) };
     if (0xD800..0xDC00).contains(&first)
-        && let Some(&second) = u.get(i + 1)
+        && let Some(second) = vm.str_unit_at(&s, i + 1)
         && (0xDC00..0xE000).contains(&second)
     {
         let cp = 0x10000 + ((first as u32 - 0xD800) << 10) + (second as u32 - 0xDC00);
@@ -1997,13 +2126,17 @@ fn string_code_point_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef
 fn string_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let raw_s = this_str(vm, &this)?;
     let raw_needle = vm.to_string_v(&arg(args, 0))?;
-    if raw_s.is_ascii() && raw_needle.is_ascii() {
+    let s_units = vm.str_units(&raw_s);
+    if s_units.is_none() && raw_needle.is_ascii() {
         let from = pos_arg(vm, args, 1)?.clamp(0.0, raw_s.len() as f64) as usize;
         return Ok(Val::Number(
             raw_s[from..].find(&*raw_needle).map(|i| (from + i) as f64).unwrap_or(-1.0),
         ));
     }
-    let s = units(&raw_s);
+    let s: Rc<[u16]> = match s_units {
+        Some(u) => u,
+        None => raw_s.encode_utf16().collect(),
+    };
     let needle = units(&raw_needle);
     let from = pos_arg(vm, args, 1)?.clamp(0.0, s.len() as f64) as usize;
     Ok(Val::Number(find_units(&s, &needle, from).map(|i| i as f64).unwrap_or(-1.0)))
@@ -2036,13 +2169,30 @@ fn string_last_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef
     Ok(Val::Number(found.map(|i| i as f64).unwrap_or(-1.0)))
 }
 
+/// §22.1.3.{8,9,24}: `includes`/`startsWith`/`endsWith` reject RegExp-like search strings.
+fn reject_regexp_arg(vm: &mut Vm, this: &Val, args: &[Val], name: &str) -> Result<(), Val> {
+    if this.is_nullish() {
+        return Err(vm.type_error_v(&format!("String.prototype.{name} called on null or undefined")));
+    }
+    if regexp_builtins::is_regexp(vm, &arg(args, 0))? {
+        return Err(vm.type_error_v(&format!("First argument to String.prototype.{name} must not be a regular expression")));
+    }
+    Ok(())
+}
+
 fn string_includes(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if this.is_nullish() {
+        return Err(vm.type_error_v("String.prototype.includes called on null or undefined"));
+    }
+    let this = Val::String(vm.to_string_v(&this)?);
+    reject_regexp_arg(vm, &this, args, "includes")?;
     let r = string_index_of(vm, this, args, None)?;
     Ok(Val::Bool(!matches!(r, Val::Number(n) if n < 0.0)))
 }
 
 fn string_starts_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let raw_s = this_str(vm, &this)?;
+    reject_regexp_arg(vm, &this, args, "startsWith")?;
     let raw_needle = vm.to_string_v(&arg(args, 0))?;
     if raw_s.is_ascii() && raw_needle.is_ascii() {
         let from = pos_arg(vm, args, 1)?.clamp(0.0, raw_s.len() as f64) as usize;
@@ -2056,6 +2206,7 @@ fn string_starts_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>)
 
 fn string_ends_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let raw_s = this_str(vm, &this)?;
+    reject_regexp_arg(vm, &this, args, "endsWith")?;
     let raw_needle = vm.to_string_v(&arg(args, 0))?;
     if raw_s.is_ascii() && raw_needle.is_ascii() {
         let end = match arg(args, 1) {
@@ -2075,32 +2226,32 @@ fn string_ends_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -
 
 fn string_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
-    let n = utf16_len(&s);
+    let n = vm.str_len16(&s);
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
     let end = rel_index(vm, &arg(args, 1), n, n)?;
-    Ok(Val::String(Rc::from(utf16_slice(&s, start, end.max(start)))))
+    Ok(Val::String(vm.str_slice16(&s, start, end.max(start))))
 }
 
 fn string_substring(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
-    let n = utf16_len(&s) as f64;
+    let n = vm.str_len16(&s) as f64;
     let a = pos_arg(vm, args, 0)?.clamp(0.0, n) as usize;
     let b = match arg(args, 1) {
         Val::Undefined => n as usize,
         v => to_integer_or_infinity(vm.to_number_v(&v)?).clamp(0.0, n) as usize,
     };
-    Ok(Val::String(Rc::from(utf16_slice(&s, a.min(b), a.max(b)))))
+    Ok(Val::String(vm.str_slice16(&s, a.min(b), a.max(b))))
 }
 
 fn string_substr(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
-    let n = utf16_len(&s);
+    let n = vm.str_len16(&s);
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
     let len = match arg(args, 1) {
         Val::Undefined => n - start,
         v => to_integer_or_infinity(vm.to_number_v(&v)?).clamp(0.0, (n - start) as f64) as usize,
     };
-    Ok(Val::String(Rc::from(utf16_slice(&s, start, start + len))))
+    Ok(Val::String(vm.str_slice16(&s, start, start + len)))
 }
 
 fn string_to_upper(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -2142,10 +2293,10 @@ fn string_split(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
         return Err(vm.type_error_v("String.prototype.split called on null or undefined"));
     }
     let sep = arg(args, 0);
-    if !sep.is_nullish() {
+    if matches!(sep, Val::Object(_)) {
         let sym = vm.realm.sym_split;
         let splitter = vm.get_sym_v(&sep, sym)?;
-        if !splitter.is_undefined() {
+        if !splitter.is_nullish() {
             return vm.call_v(&splitter, sep, &[this, arg(args, 1)]);
         }
     }
@@ -2155,19 +2306,14 @@ fn string_split(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
         v => to_uint32(vm.to_number_v(&v)?) as usize,
     };
     let mut out = Vec::new();
+    // §22.1.3.23 step 6: ToString(separator) happens before the limit check.
+    let sep_s = vm.to_string_v(&sep)?;
     if limit == 0 {
         return Ok(vm.new_array_v(out));
     }
     if sep.is_undefined() {
         return Ok(vm.new_array_v(vec![Val::String(s)]));
     }
-    if let Val::Object(ro) = sep
-        && let ObjectKind::RegExp(re) = &vm.heap.get(ro).kind
-    {
-        let re = Rc::clone(re);
-        return string_split_regexp(vm, &s, &re, limit);
-    }
-    let sep_s = vm.to_string_v(&sep)?;
     if s.is_ascii() && sep_s.is_ascii() {
         if sep_s.is_empty() {
             for &b in s.as_bytes().iter().take(limit) {
@@ -2254,13 +2400,13 @@ fn string_concat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R
 
 fn string_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
-    let n = utf16_len(&s) as f64;
+    let n = vm.str_len16(&s) as f64;
     let k = pos_arg(vm, args, 0)?;
     let i = if k < 0.0 { n + k } else { k };
     if i < 0.0 || i >= n {
         return Ok(Val::Undefined);
     }
-    Ok(utf16_at(&s, i as usize).map(|u| from_units(&[u])).unwrap_or(Val::Undefined))
+    Ok(vm.str_unit_at(&s, i as usize).map(|u| vm.unit_string(u)).unwrap_or(Val::Undefined))
 }
 
 /// Expands `$&`, `$$`, `` $` `` and `$'` in a replacement string.
@@ -2301,23 +2447,20 @@ fn replace(vm: &mut Vm, this: Val, args: &[Val], all: bool) -> R {
     }
     let search = arg(args, 0);
     let replacement = arg(args, 1);
-    if !all && !search.is_nullish() {
+    if matches!(search, Val::Object(_)) {
+        if all {
+            regexp_builtins::require_global_flag(vm, &search, "replaceAll")?;
+        }
         let sym = vm.realm.sym_replace;
         let replacer = vm.get_sym_v(&search, sym)?;
-        if !replacer.is_undefined() {
+        if !replacer.is_nullish() {
+            if !vm.is_callable_v(&replacer) {
+                return Err(vm.type_error_v("Symbol.replace method of the argument is not callable"));
+            }
             return vm.call_v(&replacer, search, &[this, replacement]);
         }
     }
     let s = vm.to_string_v(&this)?;
-    if let Val::Object(ro) = search
-        && let ObjectKind::RegExp(re) = &vm.heap.get(ro).kind
-    {
-        let re = Rc::clone(re);
-        if all && !re.flags.global {
-            return Err(vm.type_error_v("String.prototype.replaceAll called with a non-global RegExp argument"));
-        }
-        return string_replace_regexp(vm, &s, ro, &re, &replacement);
-    }
     let pattern = vm.to_string_v(&search)?;
     let func = vm.is_callable_v(&replacement);
     let template = if func { Rc::from("") } else { vm.to_string_v(&replacement)? };
@@ -2379,801 +2522,46 @@ fn string_replace_all(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>)
     replace(vm, this, args, true)
 }
 
-fn expand_regexp_replacement(
-    template: &str,
-    u: &[u16],
-    m: &crate::regexp::MatchResult,
-    named: &[(Rc<str>, usize)],
-) -> String {
-    // Most templates have no `$`: copy them as they are.
-    if !template.contains('$') {
-        return template.to_string();
-    }
-    let mut out = String::new();
-    let chars: Vec<char> = template.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] != '$' || i + 1 >= chars.len() {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        }
-        match chars[i + 1] {
-            '$' => {
-                out.push('$');
-                i += 2;
-            }
-            // Each piece is built only when the template uses it: `before`/`after` are
-            // as long as the input, and building them for every match was quadratic.
-            '&' => {
-                out.push_str(&String::from_utf16_lossy(&u[m.start..m.end]));
-                i += 2;
-            }
-            '`' => {
-                out.push_str(&String::from_utf16_lossy(&u[..m.start]));
-                i += 2;
-            }
-            '\'' => {
-                out.push_str(&String::from_utf16_lossy(&u[m.end..]));
-                i += 2;
-            }
-            '<' if !named.is_empty() => {
-                if let Some(close) = chars[i + 2..].iter().position(|&c| c == '>') {
-                    let gname: String = chars[i + 2..i + 2 + close].iter().collect();
-                    if let Some((_, gidx)) = named.iter().find(|(n, _)| **n == gname)
-                        && let Some((a, b)) = m.captures.get(*gidx).copied().flatten()
-                    {
-                        out.push_str(&String::from_utf16_lossy(&u[a..b]));
-                    }
-                    i += close + 3;
-                } else {
-                    out.push('$');
-                    i += 1;
-                }
-            }
-            d if d.is_ascii_digit() => {
-                let d1 = (d as u8 - b'0') as usize;
-                let (mut num, mut used) = (d1, 2);
-                if i + 2 < chars.len() && chars[i + 2].is_ascii_digit() {
-                    let two = d1 * 10 + (chars[i + 2] as u8 - b'0') as usize;
-                    if two >= 1 && two <= m.captures.len() {
-                        num = two;
-                        used = 3;
-                    }
-                }
-                if num >= 1 && num <= m.captures.len() {
-                    if let Some((a, b)) = m.captures[num - 1] {
-                        out.push_str(&String::from_utf16_lossy(&u[a..b]));
-                    }
-                    i += used;
-                } else {
-                    out.push('$');
-                    i += 1;
-                }
-            }
-            _ => {
-                out.push('$');
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
-fn string_replace_regexp(
-    vm: &mut Vm,
-    s: &Rc<str>,
-    ro: ObjRef,
-    re: &crate::regexp::CompiledRegExp,
-    replacement: &Val,
-) -> R {
-    let func = vm.is_callable_v(replacement);
-    let template = if func { Rc::from("") } else { vm.to_string_v(replacement)? };
-    let plain_lit = !func && !template.contains('$');
-    let global = re.flags.global;
-    let ascii = s.is_ascii();
-    let mut u: Option<Rc<[u16]>> = if ascii { None } else { Some(units_cached(vm, s)) };
-    let len16 = u.as_ref().map_or(s.len(), |x| x.len());
-    let mut matches = Vec::new();
-    if global {
-        vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
-        let mut pos = 0usize;
-        while pos <= len16 {
-            let Some(m) = rx(vm, re, s, pos)? else { break };
-            let next_pos = if m.end == m.start {
-                if ascii { m.end + 1 } else { re.advance_index(s, m.end) }
-            } else {
-                m.end
-            };
-            matches.push(m);
-            pos = next_pos;
-        }
-        vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
-    } else if let Some(m) = regexp_exec_raw(vm, ro, re, s)? {
-        matches.push(m);
-    }
-
-    let mut out = String::with_capacity(s.len());
-    let mut cursor = 0usize;
-    for m in &matches {
-        if m.start >= cursor {
-            if let Some(ref uv) = u {
-                out.push_str(&String::from_utf16_lossy(&uv[cursor..m.start]));
-            } else {
-                out.push_str(&s[cursor..m.start]);
-            }
-            if plain_lit {
-                out.push_str(&template);
-            } else if func {
-                let mut cb_args = Vec::with_capacity(m.captures.len() + 4);
-                let slice_val = |a: usize, b: usize| -> Val {
-                    if let Some(ref uv) = u {
-                        from_units(&uv[a..b])
-                    } else {
-                        Val::String(Rc::from(&s[a..b]))
-                    }
-                };
-                cb_args.push(slice_val(m.start, m.end));
-                for cap in &m.captures {
-                    cb_args.push(match cap {
-                        Some((a, b)) => slice_val(*a, *b),
-                        None => Val::Undefined,
-                    });
-                }
-                cb_args.push(Val::Number(m.start as f64));
-                cb_args.push(Val::String(Rc::clone(s)));
-                if !re.named_groups.is_empty() {
-                    let uv = u.get_or_insert_with(|| units_cached(vm, s));
-                    cb_args.push(build_groups_obj(vm, uv, m, &re.named_groups));
-                }
-                let r = vm.call_v(replacement, Val::Undefined, &cb_args)?;
-                out.push_str(&vm.to_string_v(&r)?);
-            } else {
-                let uv = u.get_or_insert_with(|| units_cached(vm, s));
-                out.push_str(&expand_regexp_replacement(&template, uv, m, &re.named_groups));
-            }
-            cursor = m.end;
-        }
-    }
-    if cursor <= len16 {
-        if let Some(ref uv) = u {
-            out.push_str(&String::from_utf16_lossy(&uv[cursor..]));
-        } else {
-            out.push_str(&s[cursor..]);
-        }
-    }
-    Ok(Val::String(Rc::from(out)))
-}
-
-fn string_split_regexp(vm: &mut Vm, s: &Rc<str>, re: &crate::regexp::CompiledRegExp, limit: usize) -> R {
-    let u = units_cached(vm, s);
-    if u.is_empty() {
-        if rx(vm, re, s, 0)?.is_some() {
-            return Ok(vm.new_array_v(Vec::new()));
-        }
-        return Ok(vm.new_array_v(vec![Val::String(Rc::clone(s))]));
-    }
-    let mut out = Vec::new();
-    let mut p = 0usize;
-    let mut q = 0usize;
-    while q < u.len() {
-        let Some(m) = rx(vm, re, s, q)? else { break };
-        if m.end == p {
-            q = re.advance_index(s, q);
-            continue;
-        }
-        out.push(from_units(&u[p..m.start]));
-        if out.len() >= limit {
-            return Ok(vm.new_array_v(out));
-        }
-        for cap in &m.captures {
-            out.push(match cap {
-                Some((a, b)) => from_units(&u[*a..*b]),
-                None => Val::Undefined,
-            });
-            if out.len() >= limit {
-                return Ok(vm.new_array_v(out));
-            }
-        }
-        p = m.end;
-        q = if m.end == m.start { re.advance_index(s, m.end) } else { m.end };
-    }
-    out.push(from_units(&u[p..]));
-    Ok(vm.new_array_v(out))
-}
-
-fn to_regexp_obj(vm: &mut Vm, v: &Val, default_flags: &str) -> Result<(ObjRef, Rc<crate::regexp::CompiledRegExp>), Val> {
-    if let Val::Object(o) = v
-        && let ObjectKind::RegExp(re) = &vm.heap.get(*o).kind
-    {
-        return Ok((*o, Rc::clone(re)));
-    }
-    let pat = if v.is_undefined() { Rc::from("") } else { vm.to_string_v(v)? };
-    let o = vm.new_regexp_v(&pat, default_flags, None)?;
-    let ObjectKind::RegExp(re) = &vm.heap.get(o).kind else { unreachable!() };
-    Ok((o, Rc::clone(re)))
-}
-
 fn string_match(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if this.is_nullish() {
-        return Err(vm.type_error_v("String.prototype.match called on null or undefined"));
-    }
-    let a0 = arg(args, 0);
-    if !a0.is_nullish() {
-        let sym = vm.realm.sym_match;
-        let matcher = vm.get_sym_v(&a0, sym)?;
-        if !matcher.is_undefined() {
-            return vm.call_v(&matcher, a0, &[this]);
-        }
-    }
-    let s = vm.to_string_v(&this)?;
-    let (ro, re) = to_regexp_obj(vm, &a0, "")?;
-    regexp_match_str(vm, ro, &re, &s)
-}
-
-fn regexp_match_str(vm: &mut Vm, ro: ObjRef, re: &crate::regexp::CompiledRegExp, s: &Rc<str>) -> R {
-    if !re.flags.global {
-        return regexp_exec_on(vm, ro, re, s);
-    }
-    vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
-    let ascii = s.is_ascii();
-    let u: Option<Rc<[u16]>> = if ascii { None } else { Some(units_cached(vm, s)) };
-    let len16 = u.as_ref().map_or(s.len(), |x| x.len());
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos <= len16 {
-        let Some(m) = rx(vm, re, s, pos)? else { break };
-        out.push(if let Some(ref uv) = u {
-            from_units(&uv[m.start..m.end])
-        } else {
-            Val::String(Rc::from(&s[m.start..m.end]))
-        });
-        pos = if m.end == m.start {
-            if ascii { m.end + 1 } else { re.advance_index(s, m.end) }
-        } else {
-            m.end
-        };
-    }
-    vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
-    if out.is_empty() {
-        Ok(Val::Null)
-    } else {
-        Ok(vm.new_array_v(out))
-    }
+    string_regexp_method(vm, this, args, "match", vm.realm.sym_match, "")
 }
 
 fn string_match_all(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if this.is_nullish() {
-        return Err(vm.type_error_v("String.prototype.matchAll called on null or undefined"));
-    }
-    let a0 = arg(args, 0);
-    if !a0.is_nullish() {
-        if let Val::Object(o) = a0
-            && let ObjectKind::RegExp(re) = &vm.heap.get(o).kind
-            && !re.flags.global
-        {
-            return Err(vm.type_error_v("String.prototype.matchAll called with a non-global RegExp argument"));
-        }
-        let sym = vm.realm.sym_match_all;
-        let matcher = vm.get_sym_v(&a0, sym)?;
-        if !matcher.is_undefined() {
-            return vm.call_v(&matcher, a0, &[this]);
-        }
-    }
-    let s = vm.to_string_v(&this)?;
-    let (_, re) = to_regexp_obj(vm, &a0, "g")?;
-    regexp_match_all_str(vm, &re, &s)
-}
-
-fn regexp_match_all_str(vm: &mut Vm, re: &crate::regexp::CompiledRegExp, s: &Rc<str>) -> R {
-    let ascii = s.is_ascii();
-    let u: Option<Rc<[u16]>> = if ascii { None } else { Some(units_cached(vm, s)) };
-    let len16 = u.as_ref().map_or(s.len(), |x| x.len());
-    let mut results = Vec::new();
-    let mut pos = 0usize;
-    while pos <= len16 {
-        let Some(m) = rx(vm, re, s, pos)? else { break };
-        let next_pos = if m.end == m.start {
-            if ascii { m.end + 1 } else { re.advance_index(s, m.end) }
-        } else {
-            m.end
-        };
-        results.push(build_match_array(vm, s, u.as_deref(), &m, &re.named_groups));
-        pos = next_pos;
-    }
-    let Val::Object(arr) = vm.new_array_v(results) else { unreachable!() };
-    let it = vm.heap.alloc(Object::new(
-        Some(vm.realm.builtin_iterator_proto),
-        ObjectKind::Iterator(IterState::Array { target: arr, index: 0 }),
-    ));
-    Ok(Val::Object(it))
+    string_regexp_method(vm, this, args, "matchAll", vm.realm.sym_match_all, "g")
 }
 
 fn string_search(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    string_regexp_method(vm, this, args, "search", vm.realm.sym_search, "")
+}
+
+/// `String.prototype.match`/`matchAll`/`search` (§22.1.3.13, .14, .23): delegate to the
+/// argument's `Symbol.*` method, or wrap the argument in a new RegExp.
+fn string_regexp_method(vm: &mut Vm, this: Val, args: &[Val], name: &str, sym: SymId, flags: &str) -> R {
     if this.is_nullish() {
-        return Err(vm.type_error_v("String.prototype.search called on null or undefined"));
+        return Err(vm.type_error_v(&format!("String.prototype.{name} called on null or undefined")));
     }
     let a0 = arg(args, 0);
-    if !a0.is_nullish() {
-        let sym = vm.realm.sym_search;
-        let searcher = vm.get_sym_v(&a0, sym)?;
-        if !searcher.is_undefined() {
-            return vm.call_v(&searcher, a0, &[this]);
+    if matches!(a0, Val::Object(_)) {
+        if name == "matchAll" {
+            regexp_builtins::require_global_flag(vm, &a0, name)?;
+        }
+        let method = vm.get_sym_v(&a0, sym)?;
+        if !method.is_nullish() {
+            if !vm.is_callable_v(&method) {
+                return Err(vm.type_error_v(&format!("{name} method of the argument is not callable")));
+            }
+            return vm.call_v(&method, a0, &[this]);
         }
     }
     let s = vm.to_string_v(&this)?;
-    let (_, re) = to_regexp_obj(vm, &a0, "")?;
-    let idx = rx(vm, &re, &s, 0)?.map(|m| m.start as f64).unwrap_or(-1.0);
-    Ok(Val::Number(idx))
+    regexp_builtins::string_regexp_invoke(vm, s, &a0, flags, sym)
 }
 
 // ---------------------------------------------------------------------------
-// RegExp
+// RegExp (see builtins/regexp_builtins.rs)
 
-fn define_getter(vm: &mut Vm, target: ObjRef, name: &str, f: NativeFn) {
-    let g = make_native(vm, &format!("get {name}"), 0, f, false);
-    vm.heap.insert_prop(
-        target,
-        Rc::from(name),
-        Property { slot: Slot::Accessor { get: Some(g), set: None }, enumerable: false, writable: true, configurable: true },
-    );
-}
-
-fn install_regexp(vm: &mut Vm, realm: crate::vm::Realm) {
-    let p = realm.regexp_proto;
-    let c = constructor(vm, "RegExp", 2, regexp_ctor, p);
-    method(vm, c, "escape", 1, regexp_static_escape);
-    let sp = make_native(vm, "get [Symbol.species]", 0, |_, this, _, _| Ok(this), false);
-    vm.define_sym_accessor(c, realm.sym_species, Some(sp), None, false);
-    method(vm, p, "exec", 1, regexp_exec);
-    method(vm, p, "test", 1, regexp_test);
-    method(vm, p, "toString", 0, regexp_to_string);
-    define_getter(vm, p, "source", regexp_get_source);
-    define_getter(vm, p, "flags", regexp_get_flags);
-    define_getter(vm, p, "global", regexp_get_global);
-    define_getter(vm, p, "ignoreCase", regexp_get_ignore_case);
-    define_getter(vm, p, "multiline", regexp_get_multiline);
-    define_getter(vm, p, "dotAll", regexp_get_dot_all);
-    define_getter(vm, p, "unicode", regexp_get_unicode);
-    define_getter(vm, p, "sticky", regexp_get_sticky);
-    define_getter(vm, p, "hasIndices", regexp_get_has_indices);
-    define_getter(vm, p, "unicodeSets", regexp_get_unicode_sets);
-    for (sym, label, len, f) in [
-        (realm.sym_match, "[Symbol.match]", 1u32, regexp_sym_match as NativeFn),
-        (realm.sym_match_all, "[Symbol.matchAll]", 1, regexp_sym_match_all),
-        (realm.sym_replace, "[Symbol.replace]", 2, regexp_sym_replace),
-        (realm.sym_search, "[Symbol.search]", 1, regexp_sym_search),
-        (realm.sym_split, "[Symbol.split]", 2, regexp_sym_split),
-    ] {
-        let fn_obj = make_native(vm, label, len, f, false);
-        vm.define_sym_hidden_v(p, sym, Val::Object(fn_obj));
-    }
-}
-
-fn regexp_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
-    let pat_arg = arg(args, 0);
-    let flags_arg = arg(args, 1);
-    if nt.is_none()
-        && flags_arg.is_undefined()
-        && let Val::Object(o) = pat_arg
-        && matches!(vm.heap.get(o).kind, ObjectKind::RegExp(_))
-    {
-        return Ok(Val::Object(o));
-    }
-    let (pattern, flags) = if let Val::Object(o) = pat_arg
-        && let ObjectKind::RegExp(re) = &vm.heap.get(o).kind
-    {
-        let src = re.source.to_string();
-        let fl = if flags_arg.is_undefined() {
-            re.flags.to_canonical_string()
-        } else {
-            vm.to_string_v(&flags_arg)?.to_string()
-        };
-        (src, fl)
-    } else {
-        let src = if pat_arg.is_undefined() { String::new() } else { vm.to_string_v(&pat_arg)?.to_string() };
-        let fl = if flags_arg.is_undefined() { String::new() } else { vm.to_string_v(&flags_arg)?.to_string() };
-        (src, fl)
-    };
-    let proto = proto_from(vm, nt, vm.realm.regexp_proto)?;
-    let obj = vm.new_regexp_v(&pattern, &flags, Some(proto))?;
-    Ok(Val::Object(obj))
-}
-
-fn regexp_static_escape(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let s = match arg(args, 0) {
-        Val::String(s) => s,
-        Val::Rope(r) => r.flatten(),
-        _ => return Err(vm.type_error_v("RegExp.escape requires a string argument")),
-    };
-    let mut out = String::with_capacity(s.len());
-    for (idx, c) in s.chars().enumerate() {
-        if idx == 0 && c.is_ascii_alphanumeric() {
-            out.push_str(&format!("\\x{:02x}", c as u32));
-            continue;
-        }
-        match c {
-            '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '/' => {
-                out.push('\\');
-                out.push(c);
-            }
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{000B}' => out.push_str("\\v"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            ',' | '-' | '=' | '<' | '>' | '#' | '&' | '!' | '%' | ':' | ';' | '@' | '~' | '\'' | '`' | '"' => {
-                out.push_str(&format!("\\x{:02x}", c as u32));
-            }
-            c if c.is_whitespace() || ('\u{0000}'..='\u{001F}').contains(&c) || c == '\u{007F}' => {
-                let cp = c as u32;
-                if cp < 0x100 {
-                    out.push_str(&format!("\\x{:02x}", cp));
-                } else {
-                    out.push_str(&format!("\\u{:04x}", cp));
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    Ok(Val::String(Rc::from(out)))
-}
-
-fn this_regexp(vm: &mut Vm, this: &Val) -> Result<(ObjRef, Rc<crate::regexp::CompiledRegExp>), Val> {
-    if let Val::Object(o) = this
-        && let ObjectKind::RegExp(re) = &vm.heap.get(*o).kind
-    {
-        return Ok((*o, Rc::clone(re)));
-    }
-    Err(vm.type_error_v("Method RegExp.prototype called on incompatible receiver"))
-}
-
-#[inline]
-fn rx_encoded(vm: &mut Vm, s: &Rc<str>, unicode: bool) -> Rc<crate::regexp::Encoded> {
-    match &vm.regex_input {
-        Some((k, e)) if Rc::ptr_eq(k, s) && e.unicode == unicode => e.clone(),
-        _ => {
-            let e = Rc::new(crate::regexp::Encoded::new(s, unicode));
-            vm.regex_input = Some((s.clone(), e.clone()));
-            e
-        }
-    }
-}
-
-#[inline]
-fn get_regexp_last_index(vm: &mut Vm, ro: ObjRef) -> Result<Val, Val> {
-    let obj = vm.heap.get(ro);
-    if obj.shape == vm.realm.regexp_shape
-        && let Some(Slot::Data(v)) = obj.slots.first()
-    {
-        return Ok(v.clone());
-    }
-    vm.get_v(&Val::Object(ro), "lastIndex")
-}
-
-#[inline]
-fn set_regexp_last_index(vm: &mut Vm, ro: ObjRef, idx: usize) -> Result<(), Val> {
-    if vm.heap.get(ro).shape == vm.realm.regexp_shape
-        && let Some(Slot::Data(slot)) = vm.heap.get_mut(ro).slots.first_mut()
-    {
-        *slot = Val::Number(idx as f64);
-        return Ok(());
-    }
-    vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(idx as f64), false)
-}
-
-fn regexp_exec_raw_with_meta(
-    vm: &mut Vm,
-    ro: ObjRef,
-    re: &crate::regexp::CompiledRegExp,
-    s: &Rc<str>,
-) -> Result<(Option<crate::regexp::MatchResult>, bool), Val> {
-    let stateful = re.flags.global || re.flags.sticky;
-    let last_index = if stateful {
-        let li_val = get_regexp_last_index(vm, ro)?;
-        if let Val::Number(n) = li_val
-            && n >= 0.0
-            && n < u32::MAX as f64
-        {
-            n as usize
-        } else {
-            let n = to_integer_or_infinity(vm.to_number_v(&li_val)?);
-            if n < 0.0 { 0usize } else { n.min(u32::MAX as f64) as usize }
-        }
-    } else {
-        0
-    };
-    let enc = rx_encoded(vm, s, re.is_unicode());
-    let ascii = enc.ascii;
-    if stateful && last_index > enc.len_utf16 {
-        set_regexp_last_index(vm, ro, 0)?;
-        return Ok((None, ascii));
-    }
-    let m = re
-        .exec_encoded(&enc, last_index)
-        .map_err(|_| vm.range_error_v("Maximum regular expression backtracking exceeded"))?;
-    match m {
-        Some(m) => {
-            if stateful {
-                set_regexp_last_index(vm, ro, m.end)?;
-            }
-            Ok((Some(m), ascii))
-        }
-        None => {
-            if stateful {
-                set_regexp_last_index(vm, ro, 0)?;
-            }
-            Ok((None, ascii))
-        }
-    }
-}
-
-fn regexp_exec_raw(
-    vm: &mut Vm,
-    ro: ObjRef,
-    re: &crate::regexp::CompiledRegExp,
-    s: &Rc<str>,
-) -> Result<Option<crate::regexp::MatchResult>, Val> {
-    Ok(regexp_exec_raw_with_meta(vm, ro, re, s)?.0)
-}
-
-fn build_groups_obj(vm: &mut Vm, u: &[u16], m: &crate::regexp::MatchResult, named: &[(Rc<str>, usize)]) -> Val {
-    let g = vm.heap.alloc(Object::new(None, ObjectKind::Ordinary));
-    for (name, idx) in named {
-        let val = match m.captures.get(*idx).copied().flatten() {
-            Some((a, b)) => from_units(&u[a..b]),
-            None => Val::Undefined,
-        };
-        vm.define_v(g, Rc::clone(name), val);
-    }
-    Val::Object(g)
-}
-
-fn build_match_array(
-    vm: &mut Vm,
-    s: &Rc<str>,
-    u: Option<&[u16]>,
-    m: &crate::regexp::MatchResult,
-    named: &[(Rc<str>, usize)],
-) -> Val {
-    let slice_val = |a: usize, b: usize| -> Val {
-        if let Some(uv) = u {
-            from_units(&uv[a..b])
-        } else {
-            Val::String(Rc::from(&s[a..b]))
-        }
-    };
-    let mut items = Vec::with_capacity(1 + m.captures.len());
-    items.push(slice_val(m.start, m.end));
-    for cap in &m.captures {
-        items.push(match cap {
-            Some((a, b)) => slice_val(*a, *b),
-            None => Val::Undefined,
-        });
-    }
-    let arr = vm.new_array_v(items);
-    if let Val::Object(ao) = arr {
-        let groups = if named.is_empty() {
-            Val::Undefined
-        } else if let Some(uv) = u {
-            build_groups_obj(vm, uv, m, named)
-        } else {
-            let uv = units_cached(vm, s);
-            build_groups_obj(vm, &uv, m, named)
-        };
-        let shape = vm.realm.match_array_shape;
-        let obj = vm.heap.get_mut(ao);
-        obj.shape = shape;
-        obj.slots = vec![
-            Slot::Data(Val::Number(m.start as f64)),
-            Slot::Data(Val::String(Rc::clone(s))),
-            Slot::Data(groups),
-        ];
-    }
-    arr
-}
-
-fn regexp_exec_on(vm: &mut Vm, ro: ObjRef, re: &crate::regexp::CompiledRegExp, s: &Rc<str>) -> R {
-    let (Some(m), ascii) = regexp_exec_raw_with_meta(vm, ro, re, s)? else {
-        return Ok(Val::Null);
-    };
-    if ascii && re.named_groups.is_empty() {
-        return Ok(build_match_array(vm, s, None, &m, &re.named_groups));
-    }
-    let u = units_cached(vm, s);
-    Ok(build_match_array(vm, s, Some(&u), &m, &re.named_groups))
-}
-
-fn regexp_exec(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ro, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    regexp_exec_on(vm, ro, &re, &s)
-}
-
-fn regexp_test(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ro, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    Ok(Val::Bool(regexp_exec_raw(vm, ro, &re, &s)?.is_some()))
-}
-
-fn regexp_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let src = vm.get_v(&this, "source")?;
-    let fl = vm.get_v(&this, "flags")?;
-    let s = vm.to_string_v(&src)?;
-    let f = vm.to_string_v(&fl)?;
-    Ok(Val::String(Rc::from(format!("/{s}/{f}"))))
-}
-
-fn regexp_get_source(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let Val::Object(o) = this else {
-        return Err(vm.type_error_v("RegExp.prototype.source getter called on non-object"));
-    };
-    if let ObjectKind::RegExp(re) = &vm.heap.get(o).kind {
-        return Ok(Val::String(Rc::clone(&re.source)));
-    }
-    if o == vm.realm.regexp_proto {
-        return Ok(Val::str("(?:)"));
-    }
-    Err(vm.type_error_v("Method get RegExp.prototype.source called on incompatible receiver"))
-}
-
-fn regexp_get_flags(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !matches!(this, Val::Object(_)) {
-        return Err(vm.type_error_v("RegExp.prototype.flags getter called on non-object"));
-    }
-    let mut out = String::with_capacity(8);
-    for (prop, ch) in [
-        ("hasIndices", 'd'),
-        ("global", 'g'),
-        ("ignoreCase", 'i'),
-        ("multiline", 'm'),
-        ("dotAll", 's'),
-        ("unicode", 'u'),
-        ("unicodeSets", 'v'),
-        ("sticky", 'y'),
-    ] {
-        if vm.get_v(&this, prop)?.truthy() {
-            out.push(ch);
-        }
-    }
-    Ok(Val::String(Rc::from(out)))
-}
-
-fn regexp_flag_getter(vm: &mut Vm, this: &Val, extract: impl FnOnce(&crate::regexp::RegExpFlags) -> bool) -> R {
-    let Val::Object(o) = *this else {
-        return Err(vm.type_error_v("RegExp.prototype getter called on non-object"));
-    };
-    if let ObjectKind::RegExp(re) = &vm.heap.get(o).kind {
-        return Ok(Val::Bool(extract(&re.flags)));
-    }
-    if o == vm.realm.regexp_proto {
-        return Ok(Val::Undefined);
-    }
-    Err(vm.type_error_v("Method RegExp.prototype called on incompatible receiver"))
-}
-
-fn regexp_get_global(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.global)
-}
-fn regexp_get_ignore_case(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.ignore_case)
-}
-fn regexp_get_multiline(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.multiline)
-}
-fn regexp_get_dot_all(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.dot_all)
-}
-fn regexp_get_unicode(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.unicode)
-}
-fn regexp_get_sticky(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.sticky)
-}
-fn regexp_get_has_indices(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.has_indices)
-}
-fn regexp_get_unicode_sets(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.unicode_sets)
-}
-
-fn regexp_sym_match(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let Val::Object(ro) = this else {
-        return Err(vm.type_error_v("RegExp.prototype[Symbol.match] called on non-object"));
-    };
-    let s = vm.to_string_v(&arg(args, 0))?;
-    if let ObjectKind::RegExp(re) = &vm.heap.get(ro).kind {
-        let re = Rc::clone(re);
-        if vm.get_v(&this, "exec").is_ok_and(|f| vm.is_callable_v(&f)) {
-            return regexp_match_str(vm, ro, &re, &s);
-        }
-    }
-    let global = vm.get_v(&this, "global")?.truthy();
-    let exec_fn = vm.get_v(&this, "exec")?;
-    if !global {
-        return if vm.is_callable_v(&exec_fn) {
-            vm.call_v(&exec_fn, this, &[Val::String(s)])
-        } else {
-            let (r, re) = this_regexp(vm, &this)?;
-            regexp_exec_on(vm, r, &re, &s)
-        };
-    }
-    vm.set_v(&this, Rc::from("lastIndex"), Val::Number(0.0), true)?;
-    let mut out = Vec::new();
-    let full_u = vm.get_v(&this, "unicode")?.truthy() || vm.get_v(&this, "unicodeSets")?.truthy();
-    loop {
-        let res = if vm.is_callable_v(&exec_fn) {
-            vm.call_v(&exec_fn, this.clone(), &[Val::String(Rc::clone(&s))])?
-        } else {
-            let (r, re) = this_regexp(vm, &this)?;
-            regexp_exec_on(vm, r, &re, &s)?
-        };
-        if matches!(res, Val::Null) {
-            break;
-        }
-        let m_str = vm.get_v(&res, "0")?;
-        let s_str = vm.to_string_v(&m_str)?;
-        let empty = s_str.is_empty();
-        out.push(Val::String(s_str));
-        if empty {
-            let li_v = vm.get_v(&this, "lastIndex")?;
-            let li = to_integer_or_infinity(vm.to_number_v(&li_v)?).max(0.0) as usize;
-            let next_i = advance_string_index(&s, li, full_u);
-            vm.set_v(&this, Rc::from("lastIndex"), Val::Number(next_i as f64), true)?;
-        }
-    }
-    Ok(if out.is_empty() { Val::Null } else { vm.new_array_v(out) })
-}
-
-fn regexp_sym_match_all(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ro, re) = this_regexp(vm, &this)?;
-    let _ = ro;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    regexp_match_all_str(vm, &re, &s)
-}
-
-fn regexp_sym_replace(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ro, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    string_replace_regexp(vm, &s, ro, &re, &arg(args, 1))
-}
-
-fn regexp_sym_search(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ro, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    let prev = vm.get_v(&this, "lastIndex")?;
-    vm.set_v(&this, Rc::from("lastIndex"), Val::Number(0.0), true)?;
-    let res = regexp_exec_raw(vm, ro, &re, &s);
-    vm.set_v(&this, Rc::from("lastIndex"), prev, true)?;
-    Ok(Val::Number(res?.map(|m| m.start as f64).unwrap_or(-1.0)))
-}
-
-fn regexp_sym_split(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (_, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    let limit = match arg(args, 1) {
-        Val::Undefined => u32::MAX as usize,
-        v => to_uint32(vm.to_number_v(&v)?) as usize,
-    };
-    if limit == 0 {
-        return Ok(vm.new_array_v(Vec::new()));
-    }
-    string_split_regexp(vm, &s, &re, limit)
-}
-
-fn advance_string_index(s: &str, idx: usize, unicode: bool) -> usize {
-    let u = units(s);
-    if !unicode || idx + 1 >= u.len() {
-        return idx + 1;
-    }
-    let first = u[idx];
-    let second = u[idx + 1];
-    if (0xD800..=0xDBFF).contains(&first) && (0xDC00..=0xDFFF).contains(&second) {
-        idx + 2
-    } else {
-        idx + 1
-    }
-}
+mod regexp_builtins;
+pub(crate) use regexp_builtins::regexp_string_iter_step;
 
 // ---------------------------------------------------------------------------
 // Promise, queueMicrotask, and Generator.prototype
@@ -3524,11 +2912,66 @@ fn async_generator_throw(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRe
 fn string_locale_compare(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let a = this_str(vm, &this)?;
     let b = vm.to_string_v(&arg(args, 0))?;
-    Ok(Val::Number(match a.cmp(&b) {
+    // Canonically equivalent strings must compare as equal (§22.1.3.12).
+    let nfc = crate::normalize::Form::Nfc;
+    let (a, b) = (crate::normalize::normalize(&a, nfc), crate::normalize::normalize(&b, nfc));
+    let (ua, ub): (Vec<u16>, Vec<u16>) = (a.encode_utf16().collect(), b.encode_utf16().collect());
+    Ok(Val::Number(match ua.cmp(&ub) {
         Ordering::Less => -1.0,
         Ordering::Equal => 0.0,
         Ordering::Greater => 1.0,
     }))
+}
+
+/// `String.prototype.normalize` (§22.1.3.15).
+fn string_normalize(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let s = this_str(vm, &this)?;
+    let form = match arg(args, 0) {
+        Val::Undefined => crate::normalize::Form::Nfc,
+        v => {
+            let f = vm.to_string_v(&v)?;
+            crate::normalize::Form::parse(&f)
+                .ok_or_else(|| vm.range_error_v("The normalization form should be one of NFC, NFD, NFKC, NFKD."))?
+        }
+    };
+    let out = crate::normalize::normalize(&s, form);
+    Ok(if *out == *s { Val::String(s) } else { Val::String(Rc::from(out)) })
+}
+
+/// `String.prototype.isWellFormed` (§22.1.3.10). Strings are stored as UTF-8, so lone
+/// surrogates cannot occur in them and every string is well formed.
+fn string_is_well_formed(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    this_str(vm, &this)?;
+    Ok(Val::Bool(true))
+}
+
+/// `String.prototype.toWellFormed` (§22.1.3.32).
+fn string_to_well_formed(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::String(this_str(vm, &this)?))
+}
+
+/// `String.raw` (§22.1.2.4).
+fn string_raw(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let cooked = vm.to_object_v(&arg(args, 0))?;
+    let raw = vm.get_v(&Val::Object(cooked), "raw")?;
+    let literals = Val::Object(vm.to_object_v(&raw)?);
+    let len_v = vm.get_v(&literals, "length")?;
+    let len = to_integer_or_infinity(vm.to_number_v(&len_v)?).clamp(0.0, 9007199254740991.0);
+    let mut out = String::new();
+    let subs = args.len().saturating_sub(1);
+    let mut i = 0usize;
+    while (i as f64) < len {
+        let lit = vm.get_v(&literals, &i.to_string())?;
+        out.push_str(&vm.to_string_v(&lit)?);
+        if (i + 1) as f64 >= len {
+            break;
+        }
+        if i < subs {
+            out.push_str(&vm.to_string_v(&args[i + 1])?);
+        }
+        i += 1;
+    }
+    Ok(Val::String(Rc::from(out)))
 }
 
 fn string_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -3973,6 +3416,11 @@ fn install_math(vm: &mut Vm) {
     let m = new_plain(vm);
     let g = vm.global;
     vm.define_hidden_v(g, "Math", Val::Object(m));
+    let tag_sym = vm.realm.sym_to_string_tag;
+    vm.heap.get_mut(m).insert_sym(
+        tag_sym,
+        Property { slot: Slot::Data(Val::str("Math")), enumerable: false, writable: false, configurable: true },
+    );
     let consts = [
         ("PI", std::f64::consts::PI),
         ("E", std::f64::consts::E),
@@ -5083,15 +4531,17 @@ fn global_is_finite(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) 
     Ok(Val::Bool(vm.to_number_v(&arg(args, 0))?.is_finite()))
 }
 
-/// Runs a regex search, turning a blown backtracking budget into a catchable error.
-fn rx(
-    vm: &mut Vm,
-    re: &crate::regexp::CompiledRegExp,
-    s: &Rc<str>,
-    pos: usize,
-) -> Result<Option<crate::regexp::MatchResult>, Val> {
-    let enc = rx_encoded(vm, s, re.is_unicode());
-    re.exec_encoded(&enc, pos).map_err(|_| vm.range_error_v("Maximum regular expression backtracking exceeded"))
+/// The regex input encoding of `s`, cached for the last string matched.
+#[inline]
+fn rx_encoded(vm: &mut Vm, s: &Rc<str>, unicode: bool) -> Rc<crate::regexp::Encoded> {
+    match &vm.regex_input {
+        Some((k, e)) if Rc::ptr_eq(k, s) && e.unicode == unicode => e.clone(),
+        _ => {
+            let e = Rc::new(crate::regexp::Encoded::new(s, unicode));
+            vm.regex_input = Some((s.clone(), e.clone()));
+            e
+        }
+    }
 }
 
 /// The UTF-16 units of `s`, cached for the last string asked for.

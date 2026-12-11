@@ -90,13 +90,23 @@ fn install_symbol(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "toString", 0, symbol_to_string);
     method(vm, p, "valueOf", 0, symbol_value_of);
     getter(vm, p, "description", symbol_description);
-    vm.define_sym_hidden_v(p, realm.sym_to_string_tag, Val::str("Symbol"));
+    vm.heap.get_mut(p).insert_sym(realm.sym_to_string_tag, Property { slot: Slot::Data(Val::str("Symbol")), enumerable: false, writable: false, configurable: true });
 }
 
 fn install_builtin_iterators(vm: &mut Vm, realm: crate::vm::Realm) {
     let sym_it = realm.sym_iterator;
-    let arr_it = make_native(vm, "values", 0, array_sym_iterator, false);
+    // `Array.prototype[Symbol.iterator]` is the same function object as `values`.
+    let arr_it = match vm.heap.get_prop(realm.array_proto, "values") {
+        Some(Property { slot: Slot::Data(Val::Object(f)), .. }) => f,
+        _ => make_native(vm, "values", 0, array_sym_iterator, false),
+    };
+    vm.realm.array_values = arr_it;
     vm.define_sym_hidden_v(realm.array_proto, sym_it, Val::Object(arr_it));
+    // %ThrowTypeError%: a frozen, anonymous function with length 0.
+    let thrower = make_native(vm, "", 0, throw_type_error, false);
+    vm.heap.freeze_props(thrower);
+    vm.heap.get_mut(thrower).extensible = false;
+    vm.realm.throw_type_error = thrower;
     let str_it = make_native(vm, "[Symbol.iterator]", 0, string_sym_iterator, false);
     vm.define_sym_hidden_v(realm.string_proto, sym_it, Val::Object(str_it));
     let self_it = make_native(vm, "[Symbol.iterator]", 0, iter_return_this, false);
@@ -108,7 +118,14 @@ fn array_sym_iterator(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>
     Ok(vm.new_iterator_v(IterState::Array { target: o, index: 0 }))
 }
 
+fn throw_type_error(vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Err(vm.type_error_v("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"))
+}
+
 fn string_sym_iterator(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    if this.is_nullish() {
+        return Err(vm.type_error_v("String.prototype[Symbol.iterator] called on null or undefined"));
+    }
     let s = vm.to_string_v(&this)?;
     Ok(vm.new_iterator_v(IterState::String { s, pos: 0 }))
 }
@@ -189,7 +206,7 @@ fn install_map(vm: &mut Vm, realm: crate::vm::Realm) {
     let entries_fn = make_native(vm, "entries", 0, map_entries, false);
     vm.define_hidden_v(p, "entries", Val::Object(entries_fn));
     vm.define_sym_hidden_v(p, realm.sym_iterator, Val::Object(entries_fn));
-    vm.define_sym_hidden_v(p, realm.sym_to_string_tag, Val::str("Map"));
+    vm.heap.get_mut(p).insert_sym(realm.sym_to_string_tag, Property { slot: Slot::Data(Val::str("Map")), enumerable: false, writable: false, configurable: true });
     getter(vm, p, "size", map_size);
 }
 
@@ -380,7 +397,7 @@ fn install_set(vm: &mut Vm, realm: crate::vm::Realm) {
     vm.define_hidden_v(p, "values", Val::Object(values_fn));
     vm.define_hidden_v(p, "keys", Val::Object(values_fn));
     vm.define_sym_hidden_v(p, realm.sym_iterator, Val::Object(values_fn));
-    vm.define_sym_hidden_v(p, realm.sym_to_string_tag, Val::str("Set"));
+    vm.heap.get_mut(p).insert_sym(realm.sym_to_string_tag, Property { slot: Slot::Data(Val::str("Set")), enumerable: false, writable: false, configurable: true });
     getter(vm, p, "size", set_size);
 }
 
@@ -506,7 +523,7 @@ fn install_weak_map(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "set", 2, weak_map_set);
     method(vm, p, "has", 1, weak_map_has);
     method(vm, p, "delete", 1, weak_map_delete);
-    vm.define_sym_hidden_v(p, realm.sym_to_string_tag, Val::str("WeakMap"));
+    vm.heap.get_mut(p).insert_sym(realm.sym_to_string_tag, Property { slot: Slot::Data(Val::str("WeakMap")), enumerable: false, writable: false, configurable: true });
 }
 
 fn this_weak_map(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
@@ -584,7 +601,7 @@ fn install_weak_set(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "add", 1, weak_set_add);
     method(vm, p, "has", 1, weak_set_has);
     method(vm, p, "delete", 1, weak_set_delete);
-    vm.define_sym_hidden_v(p, realm.sym_to_string_tag, Val::str("WeakSet"));
+    vm.heap.get_mut(p).insert_sym(realm.sym_to_string_tag, Property { slot: Slot::Data(Val::str("WeakSet")), enumerable: false, writable: false, configurable: true });
 }
 
 fn this_weak_set(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {

@@ -249,6 +249,8 @@ pub(crate) enum IterState {
     Script { iterator: Val, next: Val },
     /// Sync iterator adapted for `for await (... of ...)`.
     AsyncFromSync(ObjRef),
+    /// %RegExpStringIterator% from `matchAll`.
+    RegExpString { matcher: Val, s: Rc<str>, global: bool, unicode: bool, done: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -477,6 +479,8 @@ pub(crate) struct Object {
     pub extensible: bool,
     /// True once this object has been used as another object's prototype.
     pub is_proto: bool,
+    /// An arguments exotic object (`Object.prototype.toString` reports `[object Arguments]`).
+    pub is_arguments: bool,
     /// Class private fields / methods / accessors keyed by `(class_brand_id, "#name")`.
     /// Stays `None` on all objects that never receive private elements (zero overhead).
     pub private: Option<HashMap<(u64, Rc<str>), Slot>>,
@@ -493,6 +497,7 @@ impl Object {
             kind,
             extensible: true,
             is_proto: false,
+            is_arguments: false,
             private: None,
         }
     }
@@ -660,6 +665,7 @@ impl Heap {
             slot.kind = ObjectKind::Ordinary;
             slot.extensible = true;
             slot.is_proto = false;
+            slot.is_arguments = false;
             slot.private = None;
             slot.slots.clear();
             slot.slots.extend(stack.drain(start..).map(Slot::Data));
@@ -676,6 +682,7 @@ impl Heap {
             kind: ObjectKind::Ordinary,
             extensible: true,
             is_proto: false,
+            is_arguments: false,
             private: None,
         });
         ObjRef(self.objects.len() as u32 - 1)
@@ -729,6 +736,7 @@ impl Heap {
             slot.kind = ObjectKind::Ordinary;
             slot.extensible = true;
             slot.is_proto = false;
+            slot.is_arguments = false;
             slot.private = None;
             return ObjRef(idx);
         }
@@ -742,6 +750,7 @@ impl Heap {
             kind: ObjectKind::Ordinary,
             extensible: true,
             is_proto: false,
+            is_arguments: false,
             private: None,
         });
         ObjRef(self.objects.len() as u32 - 1)

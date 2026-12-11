@@ -530,6 +530,7 @@ impl<'a> Lexer<'a> {
     fn scan_string(&mut self, quote: char, start: usize) -> Result<TokenKind, LexError> {
         self.bump();
         let mut value = String::new();
+        let mut high: Option<(usize, u16)> = None;
         let mut legacy_octal = false;
         loop {
             let Some(c) = self.peek() else {
@@ -546,7 +547,7 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 match self.scan_escape(start, false)? {
                     Escape::Char(ch) => value.push(ch),
-                    Escape::Unit(u) => push_code_unit(&mut value, u),
+                    Escape::Unit(u) => push_code_unit(&mut value, u, &mut high),
                     Escape::LineContinuation => {}
                     Escape::LegacyOctal(ch) => {
                         legacy_octal = true;
@@ -635,6 +636,7 @@ impl<'a> Lexer<'a> {
     /// Scans a template piece starting just after `` ` `` or `}`.
     fn scan_template_part(&mut self, start: usize) -> Result<TokenKind, LexError> {
         let mut cooked = Some(String::new());
+        let mut cooked_high: Option<(usize, u16)> = None;
         let mut raw = String::new();
         loop {
             let Some(c) = self.peek() else {
@@ -663,7 +665,7 @@ impl<'a> Lexer<'a> {
                         }
                         Escape::Unit(u) => {
                             if let Some(s) = cooked.as_mut() {
-                                push_code_unit(s, u)
+                                push_code_unit(s, u, &mut cooked_high)
                             }
                         }
                         Escape::LineContinuation => {}
@@ -872,9 +874,22 @@ enum Escape {
 }
 
 /// Lone surrogates cannot live in a Rust `String`; they become U+FFFD for now.
-/// The VM's own string type (UTF-16) will keep them exactly.
-fn push_code_unit(s: &mut String, _unit: u16) {
+/// The VM's own string type (UTF-16) will keep them exactly. An escaped surrogate
+/// pair (`\uD83D\uDE00`) is one code point and is joined here. `high` remembers the
+/// string length right after the last high surrogate's placeholder, so only an
+/// immediately following low surrogate joins it.
+fn push_code_unit(s: &mut String, unit: u16, high: &mut Option<(usize, u16)>) {
+    if (0xDC00..0xE000).contains(&unit)
+        && let Some((len, h)) = high.take()
+        && len == s.len()
+    {
+        s.pop();
+        let cp = 0x10000 + (((h as u32) - 0xD800) << 10) + (unit as u32 - 0xDC00);
+        s.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+        return;
+    }
     s.push('\u{FFFD}');
+    *high = if (0xD800..0xDC00).contains(&unit) { Some((s.len(), unit)) } else { None };
 }
 
 fn normalize_newlines(text: &str) -> String {
