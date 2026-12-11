@@ -815,9 +815,26 @@ impl Canvas {
         match gradient.kind {
             nirvana_css::ast::GradientKind::Linear => {
                 let dt_dx = dir_x * inv_2extent;
+                // Most gradients run top to bottom, so `t` barely moves along a row. When
+                // every value it can take on this row lands on one table entry, an opaque
+                // row is a plain fill with exactly the colour the loop would pick.
+                let lut_index = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as usize;
+                let row_span = dt_dx.abs() * (x1 - x0) as f32 * 1.01 + 1e-6;
                 for y in y0..y1 {
                     let py = y as f32 + 0.5;
                     let mut t = (((x0 as f32 + 0.5 - cx) * dir_x + (py - cy) * dir_y) + extent) * inv_2extent;
+                    if fast_unclipped
+                        && lut_index(t - row_span) == lut_index(t + row_span)
+                        && lut[lut_index(t)].a == 255
+                    {
+                        let color = lut[lut_index(t)];
+                        let base = (y as usize) * stride + (x0 as usize) * 4;
+                        let px = [color.r, color.g, color.b, 255];
+                        for chunk in self.pixels[base..base + ((x1 - x0) as usize) * 4].as_chunks_mut::<4>().0 {
+                            *chunk = px;
+                        }
+                        continue;
+                    }
                     if fast_unclipped {
                         let base = (y as usize) * stride + (x0 as usize) * 4;
                         let row = &mut self.pixels[base..base + ((x1 - x0) as usize) * 4];
@@ -857,16 +874,22 @@ impl Canvas {
                 }
             }
             nirvana_css::ast::GradientKind::Radial => {
+                // Table indices for a whole row first: that loop has no branches, so the
+                // square roots run several at a time.
+                let mut row_idx = vec![0u8; if fast_unclipped { (x1 - x0) as usize } else { 0 }];
                 for y in y0..y1 {
                     let dy = (y as f32 + 0.5) - cy;
                     let dy_sq = dy * dy;
                     if fast_unclipped {
-                        let base = (y as usize) * stride + (x0 as usize) * 4;
-                        let row = &mut self.pixels[base..base + ((x1 - x0) as usize) * 4];
-                        for (i, chunk) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        for (i, slot) in row_idx.iter_mut().enumerate() {
                             let dx = (x0 as f32 + i as f32 + 0.5) - cx;
                             let t = ((dx * dx + dy_sq).sqrt() * inv_max_radius).clamp(0.0, 1.0);
-                            let color = lut[(t * 255.0) as usize];
+                            *slot = (t * 255.0) as u8;
+                        }
+                        let base = (y as usize) * stride + (x0 as usize) * 4;
+                        let row = &mut self.pixels[base..base + ((x1 - x0) as usize) * 4];
+                        for (chunk, &idx) in row.as_chunks_mut::<4>().0.iter_mut().zip(&row_idx) {
+                            let color = lut[idx as usize];
                             if color.a == 255 {
                                 chunk[0] = color.r;
                                 chunk[1] = color.g;
