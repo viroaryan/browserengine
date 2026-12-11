@@ -146,8 +146,10 @@ pub fn analyze(code: &FunctionCode) -> Option<Plan> {
     // Arguments read, and constants that must be numbers.
     let mut nargs = 0u32;
     for op in ops {
-        if let Op::LoadArg(i) = *op {
-            nargs = nargs.max(i + 1);
+        match *op {
+            Op::LoadArg(i) => nargs = nargs.max(i + 1),
+            Op::ArgToLocal { arg, .. } => nargs = nargs.max(u32::from(arg) + 1),
+            _ => {}
         }
     }
     if nargs > MAX_ARGS {
@@ -288,6 +290,14 @@ pub fn analyze(code: &FunctionCode) -> Option<Plan> {
                 *st.locals.get_mut(i as usize)? = t;
             }
             Op::LoadArg(_) => st.stack.push(Ty::Num),
+            Op::ArgToLocal { slot, .. } => *st.locals.get_mut(slot as usize)? = Ty::Num,
+            Op::EqNull | Op::NotEqNull | Op::StrictEqNull | Op::StrictNotEqNull => {
+                // Numbers and booleans are never `== null`.
+                if !pop(&mut st)?.numeric() {
+                    return None;
+                }
+                st.stack.push(Ty::Bool);
+            }
             Op::UpdateLocal { slot, .. } => {
                 local_num!(slot);
                 st.locals[slot as usize] = Ty::Num;

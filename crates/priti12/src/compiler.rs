@@ -189,6 +189,9 @@ struct FnState {
     chain_jumps: Vec<Vec<usize>>,
     /// Byte range of this function's source text, for `Function.prototype.toString`.
     src_span: Option<(u32, u32)>,
+    /// Every position at or below this may be a jump target (it was read with `here()`),
+    /// so `emit` never fuses an instruction into the one before it there.
+    label_floor: std::cell::Cell<usize>,
 }
 
 struct PrivateScope {
@@ -208,6 +211,9 @@ pub struct Compiler {
     stack: crate::stack::StackGuard,
     /// The source being compiled, when its functions should keep their source text.
     source: Option<Rc<str>>,
+    /// One shared `Rc<str>` per distinct string constant across every function of this
+    /// compilation, so names compare by pointer in inline caches and property tables.
+    strings: std::collections::HashSet<Rc<str>>,
 }
 
 /// Compiles a classic script. Top-level `var`/functions become global object
@@ -219,13 +225,13 @@ pub fn compile_script(program: &Program) -> CResult<Rc<FunctionCode>> {
 /// Compiles a classic script that was loaded from `url` (shown in `error.stack` and used
 /// as the referrer of its `import()` calls).
 pub fn compile_script_from(program: &Program, url: Option<&str>) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), source: None };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), source: None };
     c.script(program)
 }
 
 /// `compile_script_from`, keeping each function's source text from `src`.
 pub fn compile_script_with_source(program: &Program, url: Option<&str>, src: Rc<str>) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), source: Some(src) };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), source: Some(src) };
     c.script(program)
 }
 
@@ -238,6 +244,7 @@ pub fn compile_module_with_source(program: &Program, url: &str, src: Rc<str>) ->
         module_url: Some(Rc::from(url)),
         decl_fn: false,
         stack: crate::stack::StackGuard::new(),
+        strings: Default::default(),
         source: Some(src),
     };
     c.module(program)
@@ -251,7 +258,7 @@ pub(crate) fn compile_eval_with_source(
     caller_strict: bool,
     src: Rc<str>,
 ) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false, stack: crate::stack::StackGuard::new(), source: Some(src) };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), source: Some(src) };
     c.eval_script(program, outer, caller_strict)
 }
 
@@ -268,6 +275,7 @@ pub fn compile_module(program: &Program, url: &str) -> CResult<Rc<FunctionCode>>
         module_url: Some(Rc::from(url)),
         decl_fn: false,
         stack: crate::stack::StackGuard::new(),
+        strings: Default::default(),
         source: None,
     };
     c.module(program)
@@ -288,6 +296,19 @@ impl Compiler {
 
     fn emit(&mut self, op: Op) -> usize {
         let f = self.f();
+        let len = f.code.len();
+        // Peephole: `store; Pop` becomes one store-and-pop when nothing can jump between them.
+        if matches!(op, Op::Pop) && len > f.label_floor.get() {
+            let fused = match f.code[len - 1] {
+                Op::StoreLocal(i) if i <= u16::MAX as u32 => Some(Op::StorePopLocal(i as u16)),
+                Op::StoreCtx(d, i) => Some(Op::StorePopCtx(d, i)),
+                _ => None,
+            };
+            if let Some(fused) = fused {
+                f.code[len - 1] = fused;
+                return len - 1;
+            }
+        }
         f.code.push(op);
         f.lines.push(f.line);
         f.cols.push(f.col);
@@ -295,7 +316,12 @@ impl Compiler {
     }
 
     fn here(&self) -> usize {
-        self.fr().code.len()
+        let f = self.fr();
+        let len = f.code.len();
+        if f.label_floor.get() < len {
+            f.label_floor.set(len);
+        }
+        len
     }
 
     fn patch(&mut self, at: usize, target: usize) {
@@ -313,6 +339,8 @@ impl Compiler {
             Op::JumpIfTrueKeep(_) => Op::JumpIfTrueKeep(t),
             Op::JumpIfNotNullishKeep(_) => Op::JumpIfNotNullishKeep(t),
             Op::JumpIfNotNullish(_) => Op::JumpIfNotNullish(t),
+            Op::JumpIfNotNullishPop(_) => Op::JumpIfNotNullishPop(t),
+            Op::JumpIfNullishPop(_) => Op::JumpIfNullishPop(t),
             Op::JumpIfNotUndefinedKeep(_) => Op::JumpIfNotUndefinedKeep(t),
             Op::JumpIfEmpty(_) => Op::JumpIfEmpty(t),
             Op::EnterTry(_) => Op::EnterTry(t),
@@ -333,8 +361,16 @@ impl Compiler {
         if let Some(&i) = self.fr().str_consts.get(s) {
             return i;
         }
+        let rc = match self.strings.get(s) {
+            Some(rc) => Rc::clone(rc),
+            None => {
+                let rc: Rc<str> = Rc::from(s);
+                self.strings.insert(Rc::clone(&rc));
+                rc
+            }
+        };
         let f = self.f();
-        f.consts.push(Val::str(s));
+        f.consts.push(Val::String(rc));
         let i = f.consts.len() as u32 - 1;
         f.str_consts.insert(s.to_string(), i);
         i
@@ -383,6 +419,7 @@ impl Compiler {
             col: 0,
             chain_jumps: Vec::new(),
             src_span: None,
+            label_floor: std::cell::Cell::new(0),
         });
     }
 
@@ -532,9 +569,7 @@ impl Compiler {
                     self.emit(Op::Pop);
                 }
                 (Loc::Ctx(i), false) if b.kind != BindKind::Param => {
-                    self.emit(Op::Undefined);
-                    self.emit(Op::StoreCtx(0, i));
-                    self.emit(Op::Pop);
+                    self.emit(Op::InitCtxUndefined(i));
                 }
                 _ => {}
             }
@@ -1305,6 +1340,32 @@ impl Compiler {
                 }
                 if counting {
                     length += 1;
+                }
+                if p.default.is_none()
+                    && let Pattern::Ident(pn, _) = &p.pattern
+                    && i <= u16::MAX as usize
+                    && let (Resolved::Local(slot, kind, _), None) = self.resolve_full(pn)?
+                    && slot <= u16::MAX as u32
+                    && !matches!(kind, BindKind::Const | BindKind::Callee)
+                {
+                    self.emit(Op::ArgToLocal { arg: i as u16, slot: slot as u16 });
+                    if kind.is_tdz() {
+                        self.mark_ready(pn);
+                    }
+                    continue;
+                }
+                if p.default.is_none()
+                    && let Pattern::Ident(pn, _) = &p.pattern
+                    && i <= u16::MAX as usize
+                    && let (Resolved::Ctx(0, slot, kind, _), None) = self.resolve_full(pn)?
+                    && slot <= u16::MAX as u32
+                    && !matches!(kind, BindKind::Const | BindKind::Callee)
+                {
+                    self.emit(Op::ArgToCtx { arg: i as u16, slot: slot as u16 });
+                    if kind.is_tdz() {
+                        self.mark_ready(pn);
+                    }
+                    continue;
                 }
                 self.emit(Op::LoadArg(i as u32));
                 let hint = match &p.pattern {
@@ -2814,6 +2875,12 @@ impl Compiler {
                 _ => {}
             }
         }
+        if let Expr::Binary { op: op @ (BinaryOp::Eq | BinaryOp::NotEq), left, right, .. } = strip_paren(cond)
+            && matches!(strip_paren(right), Expr::Null(_))
+        {
+            self.expr(left)?;
+            return Ok(self.emit(if *op == BinaryOp::Eq { Op::JumpIfNotNullishPop(0) } else { Op::JumpIfNullishPop(0) }));
+        }
         self.expr(cond)?;
         Ok(self.emit(Op::JumpIfFalse(0)))
     }
@@ -3091,6 +3158,15 @@ impl Compiler {
                 }
                 self.emit(Op::This);
             }
+            Expr::Member { object, prop: MemberProp::Ident(n), optional: false, .. } => {
+                let c = self.str_const(n);
+                if matches!(strip_paren(object), Expr::This(_)) {
+                    self.emit(Op::ThisGetMethod(c));
+                } else {
+                    self.expr(object)?;
+                    self.emit(Op::GetMethod(c));
+                }
+            }
             Expr::Member { object, prop, optional, .. } => {
                 self.expr(object)?;
                 if *optional {
@@ -3183,6 +3259,19 @@ impl Compiler {
                     }
                 }
                 _ => {}
+            }
+        }
+        if matches!(strip_paren(right), Expr::Null(_)) {
+            let fused = match op {
+                BinaryOp::Eq => Some(Op::EqNull),
+                BinaryOp::NotEq => Some(Op::NotEqNull),
+                BinaryOp::StrictEq => Some(Op::StrictEqNull),
+                BinaryOp::StrictNotEq => Some(Op::StrictNotEqNull),
+                _ => None,
+            };
+            if let Some(fused) = fused {
+                self.emit(fused);
+                return Ok(());
             }
         }
         self.expr(right)?;
@@ -3363,6 +3452,25 @@ impl Compiler {
                         }
                         MemberProp::Private(_) => return unsupported("private fields on super", line),
                     }
+                    return Ok(());
+                }
+                if !*optional
+                    && let MemberProp::Ident(n) = prop
+                    && let Expr::Ident(obj_name, _) = strip_paren(object)
+                    && let (Resolved::Ctx(d, slot, kind, ready), None) = self.resolve_full(obj_name)?
+                    && slot <= u16::MAX as u32
+                    && !(kind.lexical() || (kind == BindKind::Param && !ready))
+                {
+                    let c = self.str_const(n);
+                    self.emit(Op::LoadCtxGetProp { depth: d, slot: slot as u16, name: c });
+                    return Ok(());
+                }
+                if !*optional
+                    && let MemberProp::Ident(n) = prop
+                    && let Expr::This(_) = strip_paren(object)
+                {
+                    let c = self.str_const(n);
+                    self.emit(Op::ThisGetProp(c));
                     return Ok(());
                 }
                 if !*optional

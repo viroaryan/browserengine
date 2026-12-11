@@ -210,6 +210,11 @@ pub fn generate<M: Masm>(m: &mut M, code: &FunctionCode, plan: &Plan) {
             Op::StoreLocal(i) => mov!(local(i), sk(sp - 1)),
             Op::StorePopLocal(i) => mov!(local(i as u32), sk(sp - 1)),
             Op::LoadArg(i) => mov!(sk(sp), arg(i)),
+            Op::ArgToLocal { arg: a, slot } => mov!(local(u32::from(slot)), arg(u32::from(a))),
+            Op::EqNull | Op::NotEqNull | Op::StrictEqNull | Op::StrictNotEqNull => {
+                m.ld_imm(F::F0, if matches!(op, Op::EqNull | Op::StrictEqNull) { 0.0 } else { 1.0 });
+                m.st(sk(sp - 1), F::F0);
+            }
             Op::UpdateLocal { slot, inc, prefix } => {
                 m.ld(F::F0, local(slot));
                 if !prefix {

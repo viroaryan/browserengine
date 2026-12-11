@@ -280,12 +280,20 @@ pub enum Hint {
     String,
 }
 
+/// Longest arguments object whose shape `Vm::args_shapes` remembers.
+const ARGS_SHAPE_MAX: usize = 16;
+
 pub struct Vm {
     pub heap: Heap,
     stack: Vec<Val>,
     frames: Vec<Frame>,
     /// Recycled `Frame::args` vectors to avoid per-call heap allocations on hot recursion.
     args_pool: Vec<Vec<Val>>,
+    /// Final shape of an unmodified arguments object, by kind (0 strict, 1 sloppy with
+    /// `callee`, 2 sloppy without) and length (`0` = not seen yet). Shapes never move or
+    /// die, so `CreateArguments` can build later ones in one step, and `apply` can read an
+    /// unmodified one's elements straight from its slots.
+    args_shapes: [[u32; ARGS_SHAPE_MAX]; 3],
     /// Single-character ASCII strings cached for `String.fromCharCode` fast path.
     pub(crate) ascii_chars: [Rc<str>; 128],
     pub global: ObjRef,
@@ -751,6 +759,7 @@ impl Vm {
             stack: Vec::with_capacity(1024),
             frames: Vec::new(),
             args_pool: Vec::with_capacity(32),
+            args_shapes: [[0; ARGS_SHAPE_MAX]; 3],
             ascii_chars: std::array::from_fn(|i| Rc::from(std::str::from_utf8(&[i as u8]).expect("ascii"))),
             global,
             global_lex: Vec::new(),
@@ -1416,7 +1425,8 @@ impl Vm {
                     None if !code.strict && !matches!(this, Val::Object(_)) => self.sloppy_this(f, this)?,
                     None => this,
                 };
-                if !code.is_async
+                if !code.jit.rejected()
+                    && !code.is_async
                     && !code.is_generator
                     && crate::jit::enabled()
                     && let Some(v) = self.try_jit(&code, &args)?
@@ -1729,7 +1739,8 @@ impl Vm {
         eff_this: Val,
         args: Vec<Val>,
     ) -> Result<Val, Val> {
-        if !code.is_async
+        if !code.jit.rejected()
+            && !code.is_async
             && !code.is_generator
             && crate::jit::enabled()
             && let Some(v) = self.try_jit(&code, &args)?
@@ -1880,6 +1891,22 @@ impl Vm {
                         Op::LoadArg(i) => {
                             st[sp] = args.get(i as usize).cloned().unwrap_or(Val::Undefined);
                             sp += 1;
+                        }
+                        Op::ArgToLocal { arg, slot } => {
+                            locals[slot as usize] = args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                        }
+                        Op::StrictEqNull | Op::StrictNotEqNull => {
+                            if sp > 0 {
+                                let is_null = matches!(st[sp - 1], Val::Null);
+                                st[sp - 1] = Val::Bool(is_null == matches!(op, Op::StrictEqNull));
+                            }
+                        }
+                        Op::EqNull | Op::NotEqNull => {
+                            if sp > 0 {
+                                let a = std::mem::replace(&mut st[sp - 1], Val::Undefined);
+                                let eq = self.loose_equals_v(&a, &Val::Null)?;
+                                st[sp - 1] = Val::Bool(if matches!(op, Op::EqNull) { eq } else { !eq });
+                            }
                         }
                         Op::LoadLocal(i) => {
                             st[sp] = locals[i as usize].clone();
@@ -2098,6 +2125,16 @@ impl Vm {
                                 ip = t as usize;
                             }
                         }
+                        Op::JumpIfNotNullishPop(t) => {
+                            if !leaf_pop!().is_nullish() {
+                                ip = t as usize;
+                            }
+                        }
+                        Op::JumpIfNullishPop(t) => {
+                            if leaf_pop!().is_nullish() {
+                                ip = t as usize;
+                            }
+                        }
                         Op::JumpIfNotUndefinedKeep(t) => {
                             if sp > 0 && !st[sp - 1].is_undefined() {
                                 ip = t as usize;
@@ -2188,6 +2225,9 @@ impl Vm {
                     st[sp] = if i == 0 { a0 } else if i == 1 { a1 } else { return None };
                     is_bool &= !(1 << sp);
                     sp += 1;
+                }
+                Op::ArgToLocal { arg, slot } => {
+                    locals[slot as usize] = if arg == 0 { a0 } else if arg == 1 { a1 } else { return None };
                 }
                 Op::LoadLocal(i) => {
                     st[sp] = locals[i as usize];
@@ -2391,6 +2431,33 @@ impl Vm {
                         _ => return None,
                     };
                     sp += 1;
+                }
+                Op::ArgToLocal { arg, slot } => {
+                    locals[slot as usize] = match args.get(arg as usize) {
+                        Some(Val::Number(n)) => Val::Number(*n),
+                        Some(Val::Bool(b)) => Val::Bool(*b),
+                        Some(Val::Undefined) | None => Val::Undefined,
+                        Some(Val::Null) => Val::Null,
+                        _ => return None,
+                    };
+                }
+                Op::StrictEqNull | Op::StrictNotEqNull => {
+                    if sp == 0 {
+                        return None;
+                    }
+                    let is_null = matches!(st[sp - 1], Val::Null);
+                    st[sp - 1] = Val::Bool(is_null == matches!(op, Op::StrictEqNull));
+                }
+                Op::EqNull | Op::NotEqNull => {
+                    if sp == 0 {
+                        return None;
+                    }
+                    let eq = match st[sp - 1] {
+                        Val::Undefined | Val::Null => true,
+                        Val::Number(_) | Val::Bool(_) => false,
+                        _ => return None,
+                    };
+                    st[sp - 1] = Val::Bool(if matches!(op, Op::EqNull) { eq } else { !eq });
                 }
                 Op::LoadLocal(i) => {
                     st[sp] = match locals[i as usize] {
@@ -3833,35 +3900,10 @@ impl Vm {
                     let o = self.stack[base + slot as usize].clone();
                     let ic_idx = code.prop_ic_map[ip - 1] as usize;
                     if let Val::Object(r) = o
-                        && let Some(ic) = code.prop_ic.get(ic_idx)
+                        && let Some(v) = self.prop_ic_get(r, code, ic_idx)
                     {
-                        let obj = self.heap.get(r);
-                        let shape = obj.shape.0;
-                        if shape != 0 {
-                            let mut hit = None;
-                            for k in 0..PROP_IC_CAP {
-                                if ic.shapes[k].get() == shape {
-                                    let e = ic.entries[k].get();
-                                    if e.kind == PROP_IC_OWN_WRITABLE || e.kind == PROP_IC_OWN_READONLY {
-                                        if let Slot::Data(ref v) = obj.slots[e.slot as usize] {
-                                            hit = Some(v.clone());
-                                            break;
-                                        }
-                                    } else if e.kind == PROP_IC_PROTO
-                                        && e.epoch == self.heap.proto_epoch
-                                        && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
-                                        && let Slot::Data(ref v) = self.heap.get(ObjRef(e.aux)).slots[e.slot as usize]
-                                    {
-                                        hit = Some(v.clone());
-                                        break;
-                                    }
-                                }
-                            }
-                            if let Some(v) = hit {
-                                self.stack.push(v);
-                                continue;
-                            }
-                        }
+                        self.stack.push(v);
+                        continue;
                     }
                     let v = tri!(self.get_const_prop_ic(&o, code, ic_idx, name));
                     self.stack.push(v);
@@ -3874,6 +3916,41 @@ impl Vm {
                     let c = self.ctx_at(self.frames[fi].ctx, d);
                     let v = self.stack.last().cloned().unwrap_or(Val::Undefined);
                     self.heap.ctx_mut(c).slots[i as usize] = v;
+                }
+                Op::InitCtxUndefined(i) => {
+                    let c = self.ctx_at(self.frames[fi].ctx, 0);
+                    self.heap.ctx_mut(c).slots[i as usize] = Val::Undefined;
+                }
+                Op::ArgToCtx { arg, slot } => {
+                    let v = self.frames[fi].args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                    let c = self.ctx_at(self.frames[fi].ctx, 0);
+                    self.heap.ctx_mut(c).slots[slot as usize] = v;
+                }
+                Op::LoadCtxGetProp { depth, slot, name } => {
+                    let c = self.ctx_at(self.frames[fi].ctx, depth);
+                    let o = self.heap.ctx(c).slots[slot as usize].clone();
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    if let Val::Object(r) = o
+                        && let Some(v) = self.prop_ic_get(r, code, ic_idx)
+                    {
+                        self.stack.push(v);
+                        continue;
+                    }
+                    let v = tri!(self.get_const_prop_ic(&o, code, ic_idx, name));
+                    self.stack.push(v);
+                }
+                Op::StorePopCtx(d, i) => {
+                    let c = self.ctx_at(self.frames[fi].ctx, d);
+                    let v = pop!();
+                    self.heap.ctx_mut(c).slots[i as usize] = v;
+                }
+                Op::StrictEqNull | Op::StrictNotEqNull => {
+                    let is_null = matches!(self.stack.last(), Some(Val::Null));
+                    let r = Val::Bool(is_null == matches!(op, Op::StrictEqNull));
+                    match self.stack.last_mut() {
+                        Some(top) => *top = r,
+                        None => self.stack.push(r),
+                    }
                 }
                 Op::LoadGlobal(n) => {
                     if let Some(v) = self.global_ic_load(code, n) {
@@ -3907,38 +3984,94 @@ impl Vm {
                     let o = pop!();
                     let ic_idx = code.prop_ic_map[ip - 1] as usize;
                     if let Val::Object(r) = o
-                        && let Some(ic) = code.prop_ic.get(ic_idx)
+                        && let Some(v) = self.prop_ic_get(r, code, ic_idx)
                     {
-                        let obj = self.heap.get(r);
-                        let shape = obj.shape.0;
-                        if shape != 0 {
-                            let mut hit = None;
-                            for k in 0..PROP_IC_CAP {
-                                if ic.shapes[k].get() == shape {
-                                    let e = ic.entries[k].get();
-                                    if e.kind == PROP_IC_OWN_WRITABLE || e.kind == PROP_IC_OWN_READONLY {
-                                        if let Slot::Data(ref v) = obj.slots[e.slot as usize] {
-                                            hit = Some(v.clone());
-                                            break;
-                                        }
-                                    } else if e.kind == PROP_IC_PROTO
-                                        && e.epoch == self.heap.proto_epoch
-                                        && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
-                                        && let Slot::Data(ref v) = self.heap.get(ObjRef(e.aux)).slots[e.slot as usize]
-                                    {
-                                        hit = Some(v.clone());
-                                        break;
-                                    }
-                                }
-                            }
-                            if let Some(v) = hit {
-                                self.stack.push(v);
-                                continue;
-                            }
-                        }
+                        self.stack.push(v);
+                        continue;
                     }
                     let v = tri!(self.get_const_prop_ic(&o, code, ic_idx, n));
                     self.stack.push(v);
+                }
+                Op::ThisGetProp(n) => {
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    if let Val::Object(r) = self.frames[fi].this
+                        && let Some(v) = self.prop_ic_get(r, code, ic_idx)
+                    {
+                        self.stack.push(v);
+                        continue;
+                    }
+                    let t = self.frames[fi].this.clone();
+                    if matches!(t, Val::Empty) {
+                        tri!(self.op_uninit_this_error());
+                    }
+                    let v = tri!(self.get_const_prop_ic(&t, code, ic_idx, n));
+                    self.stack.push(v);
+                }
+                Op::GetMethod(n) => {
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    let o = match self.stack.last() {
+                        Some(v) => v.clone(),
+                        None => Val::Undefined,
+                    };
+                    let f = match o {
+                        Val::Object(r) => match self.prop_ic_get(r, code, ic_idx) {
+                            Some(v) => v,
+                            None => tri!(self.get_const_prop_ic(&o, code, ic_idx, n)),
+                        },
+                        _ => tri!(self.get_const_prop_ic(&o, code, ic_idx, n)),
+                    };
+                    // `obj -> f obj`: the receiver stays where it was, under the callee.
+                    match self.stack.last_mut() {
+                        Some(top) => {
+                            let recv = std::mem::replace(top, f);
+                            self.stack.push(recv);
+                        }
+                        None => {
+                            self.stack.push(f);
+                            self.stack.push(o);
+                        }
+                    }
+                }
+                Op::ThisGetMethod(n) => {
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    let t = self.frames[fi].this.clone();
+                    let f = match t {
+                        Val::Object(r) => match self.prop_ic_get(r, code, ic_idx) {
+                            Some(v) => v,
+                            None => tri!(self.get_const_prop_ic(&t, code, ic_idx, n)),
+                        },
+                        Val::Empty => {
+                            tri!(self.op_uninit_this_error());
+                            Val::Undefined
+                        }
+                        _ => tri!(self.get_const_prop_ic(&t, code, ic_idx, n)),
+                    };
+                    self.stack.push(f);
+                    self.stack.push(t);
+                }
+                Op::ArgToLocal { arg, slot } => {
+                    let v = self.frames[fi].args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                    self.stack[base + slot as usize] = v;
+                }
+                Op::EqNull | Op::NotEqNull => {
+                    let top = self.stack.last_mut();
+                    let eq = match top {
+                        Some(Val::Undefined | Val::Null) | None => Some(true),
+                        Some(Val::Number(_) | Val::Bool(_) | Val::String(_) | Val::Symbol(_)) => Some(false),
+                        _ => None,
+                    };
+                    let eq = match eq {
+                        Some(e) => e,
+                        None => {
+                            let a = self.stack.last().cloned().unwrap_or(Val::Undefined);
+                            tri!(self.loose_equals_v(&a, &Val::Null))
+                        }
+                    };
+                    let r = Val::Bool(if matches!(op, Op::EqNull) { eq } else { !eq });
+                    match self.stack.last_mut() {
+                        Some(top) => *top = r,
+                        None => self.stack.push(r),
+                    }
                 }
                 Op::SetProp(n) => {
                     let v = pop!();
@@ -4345,15 +4478,21 @@ impl Vm {
                 }
                 Op::Return => {
                     let result = pop!();
-                    let frame = self.frames.pop().expect("frame");
-                    self.restore_realm(frame.saved_realm);
-                    self.stack.truncate(frame.base);
+                    debug_assert_eq!(fi + 1, self.frames.len());
+                    // Read what the caller needs, then drop the frame in place (no move).
+                    let frame = &mut self.frames[fi];
+                    let saved_realm = frame.saved_realm;
+                    let frame_base = frame.base;
                     let stop = frame.stop;
                     let construct = frame.construct;
                     let generator = frame.generator;
                     let is_derived = frame.code.is_derived_constructor;
-                    let this_val = frame.this;
-                    self.recycle_args(frame.args);
+                    let this_val = if is_derived { std::mem::replace(&mut frame.this, Val::Undefined) } else { Val::Undefined };
+                    let args = std::mem::take(&mut frame.args);
+                    self.frames.truncate(fi);
+                    self.restore_realm(saved_realm);
+                    self.stack.truncate(frame_base);
+                    self.recycle_args(args);
                     let result = if let Some(gen_obj) = generator {
                         self.op_generator_return(gen_obj, result)?
                     } else if is_derived {
@@ -4702,6 +4841,16 @@ impl Vm {
                         ip = t as usize;
                     }
                 }
+                Op::JumpIfNotNullishPop(t) => {
+                    if !pop!().is_nullish() {
+                        ip = t as usize;
+                    }
+                }
+                Op::JumpIfNullishPop(t) => {
+                    if pop!().is_nullish() {
+                        ip = t as usize;
+                    }
+                }
                 Op::JumpIfNotUndefinedKeep(t) => {
                     if !self.stack.last().is_none_or(Val::is_undefined) {
                         ip = t as usize;
@@ -4723,6 +4872,59 @@ impl Vm {
                 },
             }
         }
+    }
+
+    /// The elements of `o` when it is an arguments object nobody has reshaped (no property
+    /// added, deleted or redefined) and its `length` still covers exactly its own indices:
+    /// `CreateListFromArrayLike` then reads the same values as the generic path.
+    pub(crate) fn arguments_fast_list(&self, o: ObjRef) -> Option<Vec<Val>> {
+        let obj = self.heap.get(o);
+        if !obj.is_arguments || obj.shape == crate::heap::DICT_SHAPE {
+            return None;
+        }
+        let shape = obj.shape.0;
+        let n = self.args_shapes.iter().find_map(|row| row.iter().position(|&s| s == shape))?;
+        match obj.slots.get(n) {
+            Some(Slot::Data(Val::Number(l))) if *l == n as f64 => {}
+            _ => return None,
+        }
+        obj.slots[..n]
+            .iter()
+            .map(|s| match s {
+                Slot::Data(v) => Some(v.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Inline-cache hit for a named property read on `r`: own or prototype data slot whose
+    /// shape (and, for prototype hits, prototype epoch) still matches. `None` means the caller
+    /// takes the generic path, which also refills the cache.
+    #[inline(always)]
+    fn prop_ic_get(&self, r: ObjRef, code: &FunctionCode, ic_idx: usize) -> Option<Val> {
+        let ic = code.prop_ic.get(ic_idx)?;
+        let obj = self.heap.get(r);
+        let shape = obj.shape.0;
+        if shape == 0 {
+            return None;
+        }
+        for k in 0..PROP_IC_CAP {
+            if ic.shapes[k].get() == shape {
+                let e = ic.entries[k].get();
+                if e.kind == PROP_IC_OWN_WRITABLE || e.kind == PROP_IC_OWN_READONLY {
+                    if let Slot::Data(ref v) = obj.slots[e.slot as usize] {
+                        return Some(v.clone());
+                    }
+                } else if e.kind == PROP_IC_PROTO
+                    && e.epoch == self.heap.proto_epoch
+                    && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
+                    && let Slot::Data(ref v) = self.heap.get(ObjRef(e.aux)).slots[e.slot as usize]
+                {
+                    return Some(v.clone());
+                }
+            }
+        }
+        None
     }
 
     #[inline(never)]
@@ -5648,11 +5850,35 @@ impl Vm {
                 self.stack.push(a);
             }
             Op::CreateArguments => {
+                let strict = self.frames[fi].code.strict;
+                let callee = self.frames[fi].callee;
+                let kind = if strict { 0 } else if callee.is_some() { 1 } else { 2 };
+                let len = self.frames[fi].args.len();
+                let cached = if len < ARGS_SHAPE_MAX { self.args_shapes[kind][len] } else { 0 };
+                if cached != 0 {
+                    // Same layout as the slow path below: indices, `length`, then `callee`.
+                    let mut slots = Vec::with_capacity(len + 2);
+                    slots.extend(self.frames[fi].args.iter().cloned().map(Slot::Data));
+                    slots.push(Slot::Data(Val::Number(len as f64)));
+                    if strict {
+                        let t = self.realm.throw_type_error;
+                        slots.push(Slot::Accessor { get: Some(t), set: Some(t) });
+                    } else if let Some(c) = callee {
+                        slots.push(Slot::Data(Val::Object(c)));
+                    }
+                    let mut obj = Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary);
+                    obj.is_arguments = true;
+                    obj.shape = crate::heap::ShapeId(cached);
+                    obj.slots = slots;
+                    obj.insert_sym(self.realm.sym_iterator, Property::hidden(Val::Object(self.realm.array_values)));
+                    let o = self.heap.alloc(obj);
+                    self.stack.push(Val::Object(o));
+                    return Ok(ColdAction::Continue);
+                }
                 let args = self.frames[fi].args.clone();
                 let mut obj = Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary);
                 obj.is_arguments = true;
                 let o = self.heap.alloc(obj);
-                let len = args.len();
                 for (i, a) in args.into_iter().enumerate() {
                     self.heap.insert_prop(o, Rc::from(i.to_string()), Property::data(a));
                 }
@@ -5667,6 +5893,10 @@ impl Vm {
                     self.heap.insert_prop(o, Rc::from("callee"), Property { slot, enumerable: false, writable: false, configurable: false });
                 } else if let Some(callee) = self.frames[fi].callee {
                     self.define_hidden_v(o, "callee", Val::Object(callee));
+                }
+                let shape = self.heap.get(o).shape;
+                if len < ARGS_SHAPE_MAX && shape != crate::heap::DICT_SHAPE {
+                    self.args_shapes[kind][len] = shape.0;
                 }
                 self.stack.push(Val::Object(o));
             }

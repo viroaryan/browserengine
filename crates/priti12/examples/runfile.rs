@@ -11,5 +11,9 @@ fn main() {
         for (n, name) in counts.iter().take(40) {
             eprintln!("{n:>12} {:5.1}% {name}", *n as f64 * 100.0 / total as f64);
         }
+        eprintln!("top pairs:");
+        for (n, name) in priti12::op_stats::pairs().iter().take(40) {
+            eprintln!("{n:>12} {:5.1}% {name}", *n as f64 * 100.0 / total as f64);
+        }
     }
 }

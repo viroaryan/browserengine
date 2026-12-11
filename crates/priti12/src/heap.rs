@@ -1187,12 +1187,12 @@ impl Heap {
         if obj.shape == DICT_SHAPE {
             let (k, p) = obj.dict.as_ref()?.entry_at(i)?;
             return match &p.slot {
-                Slot::Data(v) if k == key => Some(v.clone()),
+                Slot::Data(v) if Rc::ptr_eq(k, key) || k == key => Some(v.clone()),
                 _ => None,
             };
         }
         let (k, attrs) = self.shapes[obj.shape.0 as usize].entries.get(i)?;
-        if k == key && !attrs.is_accessor
+        if (Rc::ptr_eq(k, key) || k == key) && !attrs.is_accessor
             && let Some(Slot::Data(v)) = obj.slots.get(i) {
                 return Some(v.clone());
             }
@@ -1203,7 +1203,7 @@ impl Heap {
         let obj = &mut self.objects[o.0 as usize];
         if obj.shape == DICT_SHAPE {
             if let Some((k, p)) = obj.dict.as_mut().and_then(|d| d.entry_at_mut(i))
-                && k == key
+                && (Rc::ptr_eq(k, key) || k == key)
                 && p.writable
                 && matches!(p.slot, Slot::Data(_))
             {
@@ -1214,7 +1214,7 @@ impl Heap {
         }
         let shape_id = obj.shape;
         if let Some((k, attrs)) = self.shapes[shape_id.0 as usize].entries.get(i)
-            && k == key
+            && (Rc::ptr_eq(k, key) || k == key)
             && attrs.writable
             && !attrs.is_accessor
             && i < obj.slots.len()
