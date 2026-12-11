@@ -858,11 +858,7 @@ fn create_data_property_or_throw(vm: &mut Vm, o: ObjRef, key: &str, v: Val) -> R
 
 /// Calls `iterator.return()` after an abrupt completion, ignoring what it does (§7.4.11).
 fn iterator_close_on_throw(vm: &mut Vm, iter: &Val) {
-    if let Ok(ret) = vm.get_v(iter, "return")
-        && vm.is_callable_v(&ret)
-    {
-        let _ = vm.call_v(&ret, iter.clone(), &[]);
-    }
+    vm.iter_close_on_throw_v(iter);
 }
 
 fn is_intrinsic_array_ctor(vm: &Vm, c: &Val) -> bool {
@@ -2566,306 +2562,8 @@ pub(crate) use regexp_builtins::regexp_string_iter_step;
 // ---------------------------------------------------------------------------
 // Promise, queueMicrotask, and Generator.prototype
 
-fn install_promise(vm: &mut Vm, realm: crate::vm::Realm) {
-    let p = realm.promise_proto;
-    let c = constructor(vm, "Promise", 1, promise_ctor, p);
-    method(vm, p, "then", 2, promise_proto_then);
-    method(vm, p, "catch", 1, promise_proto_catch);
-    method(vm, p, "finally", 1, promise_proto_finally);
-    method(vm, c, "resolve", 1, promise_static_resolve);
-    method(vm, c, "reject", 1, promise_static_reject);
-    method(vm, c, "all", 1, promise_static_all);
-    method(vm, c, "allSettled", 1, promise_static_all_settled);
-    method(vm, c, "race", 1, promise_static_race);
-    method(vm, c, "any", 1, promise_static_any);
-    method(vm, c, "withResolvers", 0, promise_static_with_resolvers);
-    method(vm, c, "try", 1, promise_static_try);
-    let g = vm.global;
-    method(vm, g, "queueMicrotask", 1, global_queue_microtask);
-}
-
-fn global_queue_microtask(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let f = arg(args, 0);
-    if !vm.is_callable_v(&f) {
-        return Err(vm.type_error_v("queueMicrotask argument is not a function"));
-    }
-    vm.jobs.push_back(crate::vm::Job::Callback { func: f, this: Val::Undefined, args: Vec::new() });
-    Ok(Val::Undefined)
-}
-
-fn promise_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
-    if nt.is_none() {
-        return Err(vm.type_error_v("Promise constructor cannot be invoked without 'new'"));
-    }
-    let executor = arg(args, 0);
-    if !vm.is_callable_v(&executor) {
-        return Err(vm.type_error_v("Promise resolver is not a function"));
-    }
-    let proto = proto_from(vm, nt, vm.realm.promise_proto)?;
-    let p = vm.new_promise(Some(proto));
-    let (res, rej) = vm.make_promise_resolvers(p);
-    if let Err(e) = vm.call_v(&executor, Val::Undefined, &[res, rej]) {
-        vm.reject_promise_v(p, e);
-    }
-    Ok(Val::Object(p))
-}
-
-fn this_promise(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
-    if let Val::Object(o) = this
-        && matches!(vm.heap.get(*o).kind, ObjectKind::Promise(_))
-    {
-        return Ok(*o);
-    }
-    Err(vm.type_error_v("Method Promise.prototype called on incompatible receiver"))
-}
-
-fn promise_proto_then(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let p = this_promise(vm, &this)?;
-    let f1 = arg(args, 0);
-    let f2 = arg(args, 1);
-    let on_ful = vm.is_callable_v(&f1).then_some(f1);
-    let on_rej = vm.is_callable_v(&f2).then_some(f2);
-    let next = vm.promise_then(p, on_ful, on_rej);
-    Ok(Val::Object(next))
-}
-
-fn promise_proto_catch(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let then = vm.get_v(&this, "then")?;
-    vm.call_v(&then, this, &[Val::Undefined, arg(args, 0)])
-}
-
-fn promise_proto_finally(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let p = this_promise(vm, &this)?;
-    let cb = arg(args, 0);
-    if !vm.is_callable_v(&cb) {
-        let next = vm.promise_then(p, None, None);
-        return Ok(Val::Object(next));
-    }
-    let f_ful = vm.heap.alloc(Object::new(
-        Some(vm.realm.function_proto),
-        ObjectKind::PromiseHelper(PromiseHelperKind::Finally { on_finally: cb.clone(), is_reject: false }),
-    ));
-    let f_rej = vm.heap.alloc(Object::new(
-        Some(vm.realm.function_proto),
-        ObjectKind::PromiseHelper(PromiseHelperKind::Finally { on_finally: cb, is_reject: true }),
-    ));
-    let next = vm.promise_then(p, Some(Val::Object(f_ful)), Some(Val::Object(f_rej)));
-    Ok(Val::Object(next))
-}
-
-fn promise_static_resolve(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let p = vm.promise_resolve_value(arg(args, 0))?;
-    Ok(Val::Object(p))
-}
-
-fn promise_static_reject(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let p = vm.new_promise(None);
-    vm.reject_promise_v(p, arg(args, 0));
-    Ok(Val::Object(p))
-}
-
-fn promise_static_with_resolvers(vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let p = vm.new_promise(None);
-    let (resolve, reject) = vm.make_promise_resolvers(p);
-    let obj = new_plain(vm);
-    vm.define_v(obj, Rc::from("promise"), Val::Object(p));
-    vm.define_v(obj, Rc::from("resolve"), resolve);
-    vm.define_v(obj, Rc::from("reject"), reject);
-    Ok(Val::Object(obj))
-}
-
-fn promise_static_try(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !matches!(this, Val::Object(_)) {
-        return Err(vm.type_error_v("Promise.try called on non-object"));
-    }
-    let cb = arg(args, 0);
-    let out_p = vm.new_promise(None);
-    let call_args = if args.len() > 1 { &args[1..] } else { &[] };
-    match vm.call_v(&cb, Val::Undefined, call_args) {
-        Ok(v) => {
-            if let Err(e) = vm.resolve_promise_v(out_p, v) {
-                vm.reject_promise_v(out_p, e);
-            }
-        }
-        Err(e) => {
-            vm.reject_promise_v(out_p, e);
-        }
-    }
-    Ok(Val::Object(out_p))
-}
-
-fn promise_static_all(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
-        Ok(v) => v,
-        Err(e) => {
-            vm.reject_promise_v(out_p, e);
-            return Ok(Val::Object(out_p));
-        }
-    };
-    if items.is_empty() {
-        let arr = vm.new_array_v(Vec::new());
-        vm.resolve_promise_v(out_p, arr)?;
-        return Ok(Val::Object(out_p));
-    }
-    let Val::Object(results) = vm.new_array_v(vec![Val::Undefined; items.len()]) else { unreachable!() };
-    let remaining = Rc::new(Cell::new(items.len()));
-    let settled = Rc::new(Cell::new(false));
-    let rej_fn = vm.heap.alloc(Object::new(
-        Some(vm.realm.function_proto),
-        ObjectKind::PromiseResolver { promise: out_p, reject: true, settled: Rc::clone(&settled) },
-    ));
-    for (idx, item) in items.into_iter().enumerate() {
-        let p = vm.promise_resolve_value(item)?;
-        let on_ful = vm.heap.alloc(Object::new(
-            Some(vm.realm.function_proto),
-            ObjectKind::PromiseHelper(PromiseHelperKind::AllElement {
-                index: idx,
-                results,
-                remaining: Rc::clone(&remaining),
-                promise: out_p,
-                settled: Rc::clone(&settled),
-            }),
-        ));
-        vm.attach_promise_reaction(
-            p,
-            PromiseReaction {
-                on_fulfilled: Some(Val::Object(on_ful)),
-                on_rejected: Some(Val::Object(rej_fn)),
-                next: None,
-                async_resume: None,
-            },
-        );
-    }
-    Ok(Val::Object(out_p))
-}
-
-fn promise_static_all_settled(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
-        Ok(v) => v,
-        Err(e) => {
-            vm.reject_promise_v(out_p, e);
-            return Ok(Val::Object(out_p));
-        }
-    };
-    if items.is_empty() {
-        let arr = vm.new_array_v(Vec::new());
-        vm.resolve_promise_v(out_p, arr)?;
-        return Ok(Val::Object(out_p));
-    }
-    let Val::Object(results) = vm.new_array_v(vec![Val::Undefined; items.len()]) else { unreachable!() };
-    let remaining = Rc::new(Cell::new(items.len()));
-    for (idx, item) in items.into_iter().enumerate() {
-        let p = vm.promise_resolve_value(item)?;
-        let on_ful = vm.heap.alloc(Object::new(
-            Some(vm.realm.function_proto),
-            ObjectKind::PromiseHelper(PromiseHelperKind::AllSettledElement {
-                index: idx,
-                results,
-                remaining: Rc::clone(&remaining),
-                promise: out_p,
-                is_reject: false,
-            }),
-        ));
-        let on_rej = vm.heap.alloc(Object::new(
-            Some(vm.realm.function_proto),
-            ObjectKind::PromiseHelper(PromiseHelperKind::AllSettledElement {
-                index: idx,
-                results,
-                remaining: Rc::clone(&remaining),
-                promise: out_p,
-                is_reject: true,
-            }),
-        ));
-        vm.attach_promise_reaction(
-            p,
-            PromiseReaction {
-                on_fulfilled: Some(Val::Object(on_ful)),
-                on_rejected: Some(Val::Object(on_rej)),
-                next: None,
-                async_resume: None,
-            },
-        );
-    }
-    Ok(Val::Object(out_p))
-}
-
-fn promise_static_race(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
-        Ok(v) => v,
-        Err(e) => {
-            vm.reject_promise_v(out_p, e);
-            return Ok(Val::Object(out_p));
-        }
-    };
-    let (res, rej) = vm.make_promise_resolvers(out_p);
-    for item in items {
-        let p = vm.promise_resolve_value(item)?;
-        vm.attach_promise_reaction(
-            p,
-            PromiseReaction {
-                on_fulfilled: Some(res.clone()),
-                on_rejected: Some(rej.clone()),
-                next: None,
-                async_resume: None,
-            },
-        );
-    }
-    Ok(Val::Object(out_p))
-}
-
-fn promise_static_any(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
-        Ok(v) => v,
-        Err(e) => {
-            vm.reject_promise_v(out_p, e);
-            return Ok(Val::Object(out_p));
-        }
-    };
-    if items.is_empty() {
-        let errs = vm.new_array_v(Vec::new());
-        let err = vm.make_error_v(vm.realm.error_proto, "All promises were rejected");
-        if let Val::Object(eo) = err {
-            vm.define_hidden_v(eo, "name", Val::str("AggregateError"));
-            vm.define_v(eo, Rc::from("errors"), errs);
-        }
-        vm.reject_promise_v(out_p, err);
-        return Ok(Val::Object(out_p));
-    }
-    let Val::Object(errors) = vm.new_array_v(vec![Val::Undefined; items.len()]) else { unreachable!() };
-    let remaining = Rc::new(Cell::new(items.len()));
-    let settled = Rc::new(Cell::new(false));
-    let res_fn = vm.heap.alloc(Object::new(
-        Some(vm.realm.function_proto),
-        ObjectKind::PromiseResolver { promise: out_p, reject: false, settled: Rc::clone(&settled) },
-    ));
-    for (idx, item) in items.into_iter().enumerate() {
-        let p = vm.promise_resolve_value(item)?;
-        let on_rej = vm.heap.alloc(Object::new(
-            Some(vm.realm.function_proto),
-            ObjectKind::PromiseHelper(PromiseHelperKind::AnyReject {
-                index: idx,
-                errors,
-                remaining: Rc::clone(&remaining),
-                promise: out_p,
-                settled: Rc::clone(&settled),
-            }),
-        ));
-        vm.attach_promise_reaction(
-            p,
-            PromiseReaction {
-                on_fulfilled: Some(Val::Object(res_fn)),
-                on_rejected: Some(Val::Object(on_rej)),
-                next: None,
-                async_resume: None,
-            },
-        );
-    }
-    Ok(Val::Object(out_p))
-}
+mod promise_builtins;
+use promise_builtins::install_promise;
 
 fn generator_next(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Some(g) = this.as_object() else {
@@ -3287,8 +2985,9 @@ fn boolean_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) 
 // Errors
 
 fn install_errors(vm: &mut Vm, realm: crate::vm::Realm) {
-    let list: [(&str, ObjRef, NativeFn); 6] = [
+    let list: [(&str, ObjRef, NativeFn); 7] = [
         ("Error", realm.error_proto, error_ctor),
+        ("EvalError", realm.eval_error_proto, eval_error_ctor),
         ("TypeError", realm.type_error_proto, type_error_ctor),
         ("RangeError", realm.range_error_proto, range_error_ctor),
         ("ReferenceError", realm.reference_error_proto, reference_error_ctor),
@@ -3307,6 +3006,19 @@ fn install_errors(vm: &mut Vm, realm: crate::vm::Realm) {
             }
             // Subclass constructors inherit from Error.
             Some(b) => vm.heap.get_mut(c).proto = Some(b),
+        }
+    }
+    let base = base.expect("Error is installed first");
+    for (name, proto, len, f) in [
+        ("AggregateError", realm.aggregate_error_proto, 2, aggregate_error_ctor as NativeFn),
+        ("SuppressedError", realm.suppressed_error_proto, 3, suppressed_error_ctor as NativeFn),
+    ] {
+        let c = constructor(vm, name, len, f, proto);
+        vm.define_hidden_v(proto, "name", Val::str(name));
+        vm.define_hidden_v(proto, "message", Val::str(""));
+        vm.heap.get_mut(c).proto = Some(base);
+        if name == "AggregateError" {
+            vm.realm.aggregate_error_ctor = c;
         }
     }
     method(vm, realm.error_proto, "toString", 0, error_to_string);
@@ -3363,6 +3075,34 @@ fn construct_error(vm: &mut Vm, args: &[Val], nt: Option<ObjRef>, default: ObjRe
 fn error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let p = vm.realm.error_proto;
     construct_error(vm, args, nt, p)
+}
+
+fn eval_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    let p = vm.realm.eval_error_proto;
+    construct_error(vm, args, nt, p)
+}
+
+/// `AggregateError(errors, message, options)` (§20.5.7.1.1).
+fn aggregate_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    let p = vm.realm.aggregate_error_proto;
+    let o = construct_error(vm, &[arg(args, 1), arg(args, 2)], nt, p)?;
+    let list = vm.iterate_to_vec_v(&arg(args, 0))?;
+    let arr = vm.new_array_v(list);
+    if let Val::Object(oo) = o {
+        vm.define_hidden_v(oo, "errors", arr);
+    }
+    Ok(o)
+}
+
+/// `SuppressedError(error, suppressed, message)` (Explicit Resource Management).
+fn suppressed_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    let p = vm.realm.suppressed_error_proto;
+    let o = construct_error(vm, &[arg(args, 2)], nt, p)?;
+    if let Val::Object(oo) = o {
+        vm.define_hidden_v(oo, "error", arg(args, 0));
+        vm.define_hidden_v(oo, "suppressed", arg(args, 1));
+    }
+    Ok(o)
 }
 
 fn type_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {

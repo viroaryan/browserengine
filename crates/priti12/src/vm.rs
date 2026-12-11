@@ -1,7 +1,7 @@
 //! The interpreter: runs bytecode, owns the heap and implements the language's
 //! object model, conversions and operators.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::Instant;
@@ -66,6 +66,9 @@ pub enum GenResume {
 #[derive(Clone, Debug)]
 pub(crate) enum Job {
     PromiseReaction { reaction: PromiseReaction, fulfilled: bool, value: Val },
+    /// NewPromiseResolveThenableJob (§27.2.2.2): calls `then` on a thenable that a
+    /// promise was resolved with.
+    ResolveThenable { promise: ObjRef, thenable: Val, then: Val },
     Callback { func: Val, this: Val, args: Vec<Val> },
 }
 
@@ -166,6 +169,9 @@ pub struct Realm {
     pub reference_error_proto: ObjRef,
     pub syntax_error_proto: ObjRef,
     pub uri_error_proto: ObjRef,
+    pub eval_error_proto: ObjRef,
+    pub aggregate_error_proto: ObjRef,
+    pub suppressed_error_proto: ObjRef,
     pub regexp_proto: ObjRef,
     pub promise_proto: ObjRef,
     pub map_proto: ObjRef,
@@ -187,6 +193,10 @@ pub struct Realm {
     pub regexp_ctor: ObjRef,
     /// The intrinsic %Array% constructor.
     pub array_ctor: ObjRef,
+    /// The intrinsic %Promise% constructor.
+    pub promise_ctor: ObjRef,
+    /// The intrinsic %AggregateError% constructor.
+    pub aggregate_error_ctor: ObjRef,
     /// %Array.prototype.values%, also `Array.prototype[Symbol.iterator]` and the
     /// `Symbol.iterator` of arguments objects.
     pub array_values: ObjRef,
@@ -257,7 +267,7 @@ pub struct Vm {
     str_info: [Option<(Rc<str>, StrInfo)>; STR_INFO_SLOTS],
     /// Wall-clock time after which the script is terminated.
     pub deadline: Option<Instant>,
-    terminating: bool,
+    pub(crate) terminating: bool,
     ticks: u64,
     next_brand: u64,
     /// FIFO microtask queue (Promise reactions, `async`/`await` resumptions, `queueMicrotask`).
@@ -373,6 +383,9 @@ impl Vm {
         let reference_error_proto = sub(error_proto);
         let syntax_error_proto = sub(error_proto);
         let uri_error_proto = sub(error_proto);
+        let eval_error_proto = sub(error_proto);
+        let aggregate_error_proto = sub(error_proto);
+        let suppressed_error_proto = sub(error_proto);
         let mut symbols: Vec<Option<Rc<str>>> = Vec::new();
         let mut wk = |desc: &str| {
             let id = SymId(symbols.len() as u32);
@@ -426,6 +439,9 @@ impl Vm {
             reference_error_proto,
             syntax_error_proto,
             uri_error_proto,
+            eval_error_proto,
+            aggregate_error_proto,
+            suppressed_error_proto,
             regexp_proto,
             promise_proto,
             map_proto,
@@ -443,6 +459,8 @@ impl Vm {
             regexp_ctor: regexp_proto,
             array_values: array_proto,
             array_ctor: array_proto,
+            promise_ctor: function_proto,
+            aggregate_error_ctor: function_proto,
             throw_type_error: function_proto,
             generator_proto,
             async_generator_proto,
@@ -2337,7 +2355,7 @@ impl Vm {
                                 PromiseReaction {
                                     on_fulfilled: Some(Val::Object(wrap)),
                                     on_rejected: None,
-                                    next: Some(req.promise),
+                                    next: Some(Capability::Native(req.promise)),
                                     async_resume: None,
                                 },
                             );
@@ -2362,7 +2380,7 @@ impl Vm {
                         PromiseReaction {
                             on_fulfilled: Some(Val::Object(wrap)),
                             on_rejected: None,
-                            next: Some(req.promise),
+                            next: Some(Capability::Native(req.promise)),
                             async_resume: None,
                         },
                     );
@@ -2500,19 +2518,24 @@ impl Vm {
         ))
     }
 
+    /// Allocates an anonymous built-in function object (`length` = `len`, `name` = "").
+    pub(crate) fn alloc_builtin_fn(&mut self, kind: ObjectKind, len: u32) -> ObjRef {
+        let o = self.heap.alloc(Object::new(Some(self.realm.function_proto), kind));
+        let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
+        self.heap.insert_prop(o, Rc::from("length"), ro(Val::Number(f64::from(len))));
+        self.heap.insert_prop(o, Rc::from("name"), ro(Val::str("")));
+        o
+    }
+
+    /// CreateResolvingFunctions (§27.2.1.3).
     pub(crate) fn make_promise_resolvers(&mut self, promise: ObjRef) -> (Val, Val) {
         let settled = Rc::new(Cell::new(false));
-        let res = self.heap.alloc(Object::new(
-            Some(self.realm.function_proto),
-            ObjectKind::PromiseResolver { promise, reject: false, settled: Rc::clone(&settled) },
-        ));
-        let rej = self.heap.alloc(Object::new(
-            Some(self.realm.function_proto),
-            ObjectKind::PromiseResolver { promise, reject: true, settled },
-        ));
+        let res = self.alloc_builtin_fn(ObjectKind::PromiseResolver { promise, reject: false, settled: Rc::clone(&settled) }, 1);
+        let rej = self.alloc_builtin_fn(ObjectKind::PromiseResolver { promise, reject: true, settled }, 1);
         (Val::Object(res), Val::Object(rej))
     }
 
+    /// The promise resolve functions' steps after the already-resolved check (§27.2.1.3.2).
     pub(crate) fn resolve_promise_v(&mut self, promise: ObjRef, val: Val) -> Result<(), Val> {
         if let Val::Object(o) = val {
             if o == promise {
@@ -2520,49 +2543,41 @@ impl Vm {
                 self.reject_promise_v(promise, e);
                 return Ok(());
             }
-            if matches!(self.heap.get(o).kind, ObjectKind::Promise(_)) {
-                let (res, rej) = self.make_promise_resolvers(promise);
-                self.attach_promise_reaction(
-                    o,
-                    PromiseReaction {
-                        on_fulfilled: Some(res),
-                        on_rejected: Some(rej),
-                        next: None,
-                        async_resume: None,
-                    },
-                );
-                return Ok(());
-            }
-            // Thenable check: look up `.then`
             match self.get_v(&Val::Object(o), "then") {
                 Ok(then) if self.is_callable_v(&then) => {
-                    let (res, rej) = self.make_promise_resolvers(promise);
-                    if let Err(e) = self.call_v(&then, Val::Object(o), &[res, rej]) {
-                        self.reject_promise_v(promise, e);
-                    }
+                    self.jobs.push_back(Job::ResolveThenable { promise, thenable: Val::Object(o), then });
                     return Ok(());
                 }
                 Err(e) => {
+                    if self.terminating {
+                        return Err(e);
+                    }
                     self.reject_promise_v(promise, e);
                     return Ok(());
                 }
                 _ => {}
             }
         }
+        self.fulfill_promise_v(promise, val);
+        Ok(())
+    }
+
+    /// FulfillPromise (§27.2.1.4).
+    fn fulfill_promise_v(&mut self, promise: ObjRef, val: Val) {
         let reactions = match &mut self.heap.get_mut(promise).kind {
             ObjectKind::Promise(pd) if pd.state == PromiseState::Pending => {
                 pd.state = PromiseState::Fulfilled;
                 pd.value = val.clone();
                 std::mem::take(&mut pd.reactions)
             }
-            _ => return Ok(()),
+            _ => return,
         };
         for r in reactions {
             self.jobs.push_back(Job::PromiseReaction { reaction: r, fulfilled: true, value: val.clone() });
         }
-        Ok(())
     }
 
+    /// RejectPromise (§27.2.1.7).
     pub(crate) fn reject_promise_v(&mut self, promise: ObjRef, err: Val) {
         let reactions = match &mut self.heap.get_mut(promise).kind {
             ObjectKind::Promise(pd) if pd.state == PromiseState::Pending => {
@@ -2598,24 +2613,124 @@ impl Vm {
         self.jobs.push_back(Job::PromiseReaction { reaction, fulfilled: settled.0, value: settled.1 });
     }
 
+    /// PromiseResolve(%Promise%, x) (§27.2.4.7.1).
     pub(crate) fn promise_resolve_value(&mut self, val: Val) -> Result<ObjRef, Val> {
         if let Val::Object(o) = val
             && matches!(self.heap.get(o).kind, ObjectKind::Promise(_))
         {
-            return Ok(o);
+            let c = self.get_v(&val, "constructor")?;
+            if matches!(c, Val::Object(co) if co == self.realm.promise_ctor) {
+                return Ok(o);
+            }
         }
         let p = self.new_promise(None);
         self.resolve_promise_v(p, val)?;
         Ok(p)
     }
 
+    /// PromiseResolve(C, x) (§27.2.4.7.1) for any constructor `C`.
+    pub(crate) fn promise_resolve_with(&mut self, c: &Val, x: Val) -> Result<Val, Val> {
+        if let Val::Object(o) = x
+            && matches!(self.heap.get(o).kind, ObjectKind::Promise(_))
+        {
+            let xc = self.get_v(&x, "constructor")?;
+            if val_same_value(&xc, c) {
+                return Ok(x);
+            }
+        }
+        let cap = self.new_promise_capability(c)?;
+        self.cap_resolve(&cap, x)?;
+        Ok(cap.promise_val())
+    }
+
+    /// `promise.then(onFulfilled, onRejected)` on an intrinsic promise, without the
+    /// species lookup: the derived promise is a fresh %Promise%.
     pub(crate) fn promise_then(&mut self, promise: ObjRef, on_fulfilled: Option<Val>, on_rejected: Option<Val>) -> ObjRef {
         let next = self.new_promise(None);
-        self.attach_promise_reaction(
-            promise,
-            PromiseReaction { on_fulfilled, on_rejected, next: Some(next), async_resume: None },
-        );
+        self.perform_promise_then(promise, on_fulfilled, on_rejected, Some(Capability::Native(next)));
         next
+    }
+
+    /// PerformPromiseThen (§27.2.5.4.1).
+    pub(crate) fn perform_promise_then(&mut self, promise: ObjRef, on_fulfilled: Option<Val>, on_rejected: Option<Val>, cap: Option<Capability>) {
+        self.attach_promise_reaction(promise, PromiseReaction { on_fulfilled, on_rejected, next: cap, async_resume: None });
+    }
+
+    /// SpeciesConstructor(o, default) (§7.3.22).
+    pub(crate) fn species_constructor_v(&mut self, o: &Val, default: Val) -> Result<Val, Val> {
+        let c = self.get_v(o, "constructor")?;
+        if c.is_undefined() {
+            return Ok(default);
+        }
+        if !matches!(c, Val::Object(_)) {
+            return Err(self.type_error_v("object.constructor is not an object"));
+        }
+        let sp = self.get_sym_v(&c, self.realm.sym_species)?;
+        if sp.is_nullish() {
+            return Ok(default);
+        }
+        if self.is_constructor_v(&sp) {
+            return Ok(sp);
+        }
+        Err(self.type_error_v("object.constructor[Symbol.species] is not a constructor"))
+    }
+
+    /// NewPromiseCapability(C) (§27.2.1.5).
+    pub(crate) fn new_promise_capability(&mut self, c: &Val) -> Result<Capability, Val> {
+        if matches!(c, Val::Object(o) if *o == self.realm.promise_ctor) {
+            return Ok(Capability::Native(self.new_promise(None)));
+        }
+        if !self.is_constructor_v(c) {
+            return Err(self.type_error_v("Promise capability constructor is not a constructor"));
+        }
+        let slot = Rc::new(RefCell::new((Val::Undefined, Val::Undefined)));
+        let executor = self.alloc_builtin_fn(ObjectKind::PromiseHelper(PromiseHelperKind::CapabilityExecutor(Rc::clone(&slot))), 2);
+        let promise = self.construct_v(c, &[Val::Object(executor)])?;
+        let (resolve, reject) = slot.borrow().clone();
+        if !self.is_callable_v(&resolve) {
+            return Err(self.type_error_v("Promise resolve function is not callable"));
+        }
+        if !self.is_callable_v(&reject) {
+            return Err(self.type_error_v("Promise reject function is not callable"));
+        }
+        Ok(Capability::Custom { promise, resolve, reject })
+    }
+
+    /// `(promise, resolve, reject)` of a capability, creating resolving functions for a
+    /// native one.
+    pub(crate) fn capability_fns(&mut self, cap: &Capability) -> (Val, Val, Val) {
+        match cap {
+            Capability::Native(p) => {
+                let (res, rej) = self.make_promise_resolvers(*p);
+                (Val::Object(*p), res, rej)
+            }
+            Capability::Custom { promise, resolve, reject } => (promise.clone(), resolve.clone(), reject.clone()),
+        }
+    }
+
+    /// `Call(capability.[[Resolve]], undefined, « v »)`.
+    pub(crate) fn cap_resolve(&mut self, cap: &Capability, v: Val) -> Result<(), Val> {
+        match cap {
+            Capability::Native(p) => self.resolve_promise_v(*p, v),
+            Capability::Custom { resolve, .. } => {
+                let f = resolve.clone();
+                self.call_v(&f, Val::Undefined, &[v]).map(|_| ())
+            }
+        }
+    }
+
+    /// `Call(capability.[[Reject]], undefined, « e »)`.
+    pub(crate) fn cap_reject(&mut self, cap: &Capability, e: Val) -> Result<(), Val> {
+        match cap {
+            Capability::Native(p) => {
+                self.reject_promise_v(*p, e);
+                Ok(())
+            }
+            Capability::Custom { reject, .. } => {
+                let f = reject.clone();
+                self.call_v(&f, Val::Undefined, &[e]).map(|_| ())
+            }
+        }
     }
 
     /// Drains all queued microtasks (Promise reactions, `async`/`await`, `queueMicrotask`).
@@ -2654,6 +2769,15 @@ impl Vm {
                 Job::Callback { func, this, args } => {
                     let _ = self.call_v(&func, this, &args);
                 }
+                Job::ResolveThenable { promise, thenable, then } => {
+                    let (res, rej) = self.make_promise_resolvers(promise);
+                    if let Err(e) = self.call_v(&then, thenable, &[res, rej.clone()]) {
+                        if self.terminating {
+                            return Err(e);
+                        }
+                        let _ = self.call_v(&rej, Val::Undefined, &[e]);
+                    }
+                }
                 Job::PromiseReaction { reaction, fulfilled, value } => {
                     if let Some(gen_obj) = reaction.async_resume {
                         let resume_kind = if fulfilled { GenResume::Next } else { GenResume::Throw };
@@ -2661,30 +2785,25 @@ impl Vm {
                         continue;
                     }
                     let handler = if fulfilled { reaction.on_fulfilled } else { reaction.on_rejected };
-                    if let Some(h) = handler
-                        && self.is_callable_v(&h)
+                    let outcome = match handler {
+                        Some(h) if self.is_callable_v(&h) => self.call_v(&h, Val::Undefined, &[value]),
+                        _ if fulfilled => Ok(value),
+                        _ => Err(value),
+                    };
+                    if let Err(e) = &outcome
+                        && self.terminating
                     {
-                        match self.call_v(&h, Val::Undefined, &[value]) {
-                            Ok(res) => {
-                                if let Some(next) = reaction.next {
-                                    self.resolve_promise_v(next, res)?;
-                                }
-                            }
-                            Err(err) => {
-                                if self.terminating {
-                                    return Err(err);
-                                }
-                                if let Some(next) = reaction.next {
-                                    self.reject_promise_v(next, err);
-                                }
-                            }
-                        }
-                    } else if let Some(next) = reaction.next {
-                        if fulfilled {
-                            self.resolve_promise_v(next, value)?;
-                        } else {
-                            self.reject_promise_v(next, value);
-                        }
+                        return Err(e.clone());
+                    }
+                    let Some(cap) = reaction.next else { continue };
+                    let r = match outcome {
+                        Ok(v) => self.cap_resolve(&cap, v),
+                        Err(e) => self.cap_reject(&cap, e),
+                    };
+                    if let Err(e) = r
+                        && self.terminating
+                    {
+                        return Err(e);
                     }
                 }
             }
@@ -2695,40 +2814,43 @@ impl Vm {
     fn run_promise_helper(&mut self, kind: PromiseHelperKind, args: &[Val]) -> Result<Val, Val> {
         let v = args.first().cloned().unwrap_or(Val::Undefined);
         match kind {
-            PromiseHelperKind::Finally { on_finally, is_reject } => {
+            PromiseHelperKind::Finally { on_finally, ctor, is_reject } => {
                 let res = self.call_v(&on_finally, Val::Undefined, &[])?;
-                let p = self.promise_resolve_value(res)?;
-                let cont_kind = if is_reject {
-                    PromiseHelperKind::ThrowValue(v)
-                } else {
-                    PromiseHelperKind::ReturnValue(v)
-                };
-                let cont = self.heap.alloc(Object::new(
-                    Some(self.realm.function_proto),
-                    ObjectKind::PromiseHelper(cont_kind),
-                ));
-                let next = self.promise_then(p, Some(Val::Object(cont)), None);
-                Ok(Val::Object(next))
+                let p = self.promise_resolve_with(&ctor, res)?;
+                let cont_kind = if is_reject { PromiseHelperKind::ThrowValue(v) } else { PromiseHelperKind::ReturnValue(v) };
+                let cont = self.alloc_builtin_fn(ObjectKind::PromiseHelper(cont_kind), 0);
+                let then = self.get_v(&p, "then")?;
+                self.call_v(&then, p, &[Val::Object(cont)])
             }
             PromiseHelperKind::ReturnValue(val) => Ok(val),
             PromiseHelperKind::ThrowValue(err) => Err(err),
-            PromiseHelperKind::AllElement { index, results, remaining, promise, settled } => {
-                if !settled.get() {
-                    if let ObjectKind::Array(el) = &mut self.heap.get_mut(results).kind
-                        && index < el.len()
-                    {
-                        el[index] = v;
-                    }
-                    let rem = remaining.get().saturating_sub(1);
-                    remaining.set(rem);
-                    if rem == 0 {
-                        settled.set(true);
-                        self.resolve_promise_v(promise, Val::Object(results))?;
+            PromiseHelperKind::CapabilityExecutor(slot) => {
+                let resolve = v;
+                let reject = args.get(1).cloned().unwrap_or(Val::Undefined);
+                {
+                    let cur = slot.borrow();
+                    if !cur.0.is_undefined() || !cur.1.is_undefined() {
+                        drop(cur);
+                        return Err(self.type_error_v("Promise executor has already been invoked with non-undefined arguments"));
                     }
                 }
+                *slot.borrow_mut() = (resolve, reject);
                 Ok(Val::Undefined)
             }
-            PromiseHelperKind::AllSettledElement { index, results, remaining, promise, is_reject } => {
+            PromiseHelperKind::AllElement { index, values, remaining, cap, called, keys } => {
+                if called.get() {
+                    return Ok(Val::Undefined);
+                }
+                called.set(true);
+                self.promise_list_set(values, index, v);
+                self.combinator_element_done(&remaining, values, keys, &cap)?;
+                Ok(Val::Undefined)
+            }
+            PromiseHelperKind::AllSettledElement { index, values, remaining, cap, called, is_reject, keys } => {
+                if called.get() {
+                    return Ok(Val::Undefined);
+                }
+                called.set(true);
                 let entry = self.heap.alloc(Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary));
                 if is_reject {
                     self.define_v(entry, Rc::from("status"), Val::str("rejected"));
@@ -2737,41 +2859,94 @@ impl Vm {
                     self.define_v(entry, Rc::from("status"), Val::str("fulfilled"));
                     self.define_v(entry, Rc::from("value"), v);
                 }
-                if let ObjectKind::Array(el) = &mut self.heap.get_mut(results).kind
-                    && index < el.len()
-                {
-                    el[index] = Val::Object(entry);
+                self.promise_list_set(values, index, Val::Object(entry));
+                self.combinator_element_done(&remaining, values, keys, &cap)?;
+                Ok(Val::Undefined)
+            }
+            PromiseHelperKind::AnyReject { index, errors, remaining, cap, called } => {
+                if called.get() {
+                    return Ok(Val::Undefined);
                 }
+                called.set(true);
+                self.promise_list_set(errors, index, v);
                 let rem = remaining.get().saturating_sub(1);
                 remaining.set(rem);
                 if rem == 0 {
-                    self.resolve_promise_v(promise, Val::Object(results))?;
-                }
-                Ok(Val::Undefined)
-            }
-            PromiseHelperKind::AnyReject { index, errors, remaining, promise, settled } => {
-                if !settled.get() {
-                    if let ObjectKind::Array(el) = &mut self.heap.get_mut(errors).kind
-                        && index < el.len()
-                    {
-                        el[index] = v;
-                    }
-                    let rem = remaining.get().saturating_sub(1);
-                    remaining.set(rem);
-                    if rem == 0 {
-                        settled.set(true);
-                        let err = self.make_error_v(self.realm.error_proto, "All promises were rejected");
-                        if let Val::Object(eo) = err {
-                            self.define_hidden_v(eo, "name", Val::str("AggregateError"));
-                            self.define_v(eo, Rc::from("errors"), Val::Object(errors));
-                        }
-                        self.reject_promise_v(promise, err);
-                    }
+                    let err = self.make_aggregate_error_v(errors)?;
+                    self.cap_reject(&cap, err)?;
                 }
                 Ok(Val::Undefined)
             }
             PromiseHelperKind::WrapIterResult(done) => Ok(self.make_iter_result_v(v, done)),
         }
+    }
+
+    /// Stores `v` at `index` of an internal promise-combinator list.
+    pub(crate) fn promise_list_set(&mut self, list: ObjRef, index: usize, v: Val) {
+        if let ObjectKind::Array(el) = &mut self.heap.get_mut(list).kind {
+            if index >= el.len() {
+                el.resize(index + 1, Val::Undefined);
+            }
+            el[index] = v;
+        }
+    }
+
+    /// Appends `v` to an internal promise-combinator list.
+    pub(crate) fn promise_list_push(&mut self, list: ObjRef, v: Val) {
+        if let ObjectKind::Array(el) = &mut self.heap.get_mut(list).kind {
+            el.push(v);
+        }
+    }
+
+    /// Decrements a combinator's remaining-elements count and resolves its capability
+    /// with the results once it reaches zero.
+    pub(crate) fn combinator_element_done(&mut self, remaining: &Rc<Cell<usize>>, values: ObjRef, keys: Option<ObjRef>, cap: &Capability) -> Result<(), Val> {
+        let rem = remaining.get().saturating_sub(1);
+        remaining.set(rem);
+        if rem == 0 {
+            let result = self.combinator_result_v(values, keys)?;
+            self.cap_resolve(cap, result)?;
+        }
+        Ok(())
+    }
+
+    /// CreateArrayFromList(values), or CreateKeyedPromiseCombinatorResultObject(keys, values).
+    pub(crate) fn combinator_result_v(&mut self, values: ObjRef, keys: Option<ObjRef>) -> Result<Val, Val> {
+        let vals = match &self.heap.get(values).kind {
+            ObjectKind::Array(el) => el.clone(),
+            _ => Vec::new(),
+        };
+        let Some(keys) = keys else { return Ok(self.new_array_v(vals)) };
+        let ks = match &self.heap.get(keys).kind {
+            ObjectKind::Array(el) => el.clone(),
+            _ => Vec::new(),
+        };
+        let obj = self.heap.alloc(Object::new(None, ObjectKind::Ordinary));
+        for (k, v) in ks.into_iter().zip(vals) {
+            let desc = self.heap.alloc(Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary));
+            self.define_v(desc, Rc::from("value"), v);
+            self.define_v(desc, Rc::from("writable"), Val::Bool(true));
+            self.define_v(desc, Rc::from("enumerable"), Val::Bool(true));
+            self.define_v(desc, Rc::from("configurable"), Val::Bool(true));
+            if !self.define_own_property_v(obj, &k, &Val::Object(desc))? {
+                return Err(self.type_error_v("Cannot define property on the keyed result"));
+            }
+        }
+        Ok(Val::Object(obj))
+    }
+
+    /// A new AggregateError whose `errors` is a copy of the internal list `errors`.
+    pub(crate) fn make_aggregate_error_v(&mut self, errors: ObjRef) -> Result<Val, Val> {
+        let list = match &self.heap.get(errors).kind {
+            ObjectKind::Array(el) => el.clone(),
+            _ => Vec::new(),
+        };
+        let arr = self.new_array_v(list);
+        let err = self.heap.alloc(Object::new(Some(self.realm.aggregate_error_proto), ObjectKind::Error));
+        self.define_hidden_v(err, "message", Val::str("All promises were rejected"));
+        self.define_hidden_v(err, "errors", arr);
+        self.attach_stack(err);
+        Ok(Val::Object(err))
     }
 
     /// Hot interpreter loop for a single activation frame.
@@ -7798,6 +7973,25 @@ impl Vm {
         Ok(self.new_iterator_v(IterState::AsyncFromSync(sync_o)))
     }
 
+    /// IteratorClose(iteratorRecord, throwCompletion) (§7.4.11): calls the iterator's
+    /// `return` and ignores what it does, so the original error stands. Looks through the
+    /// engine's wrapper around script iterators.
+    pub(crate) fn iter_close_on_throw_v(&mut self, iter: &Val) {
+        let target = match iter {
+            Val::Object(o) => match &self.heap.get(*o).kind {
+                ObjectKind::Iterator(IterState::Script { iterator, .. }) => iterator.clone(),
+                ObjectKind::Iterator(_) => return,
+                _ => iter.clone(),
+            },
+            _ => return,
+        };
+        if let Ok(ret) = self.get_v(&target, "return")
+            && self.is_callable_v(&ret)
+        {
+            let _ = self.call_v(&ret, target, &[]);
+        }
+    }
+
     pub(crate) fn async_iter_next_v(&mut self, it: &Val) -> Result<Val, Val> {
         if let Val::Object(io) = it {
             let io = *io;
@@ -7825,9 +8019,10 @@ impl Vm {
                 };
             }
         }
+        // The caller Awaits the raw result (§14.7.5.7 step 6.b), which performs the one
+        // PromiseResolve the spec asks for.
         let next_fn = self.get_v(it, "next")?;
-        let res = self.call_v(&next_fn, it.clone(), &[])?;
-        Ok(Val::Object(self.promise_resolve_value(res)?))
+        self.call_v(&next_fn, it.clone(), &[])
     }
 
     fn for_in_iterator(&mut self, v: &Val) -> Result<Val, Val> {
@@ -8091,6 +8286,11 @@ impl Vm {
             r.reference_error_proto,
             r.syntax_error_proto,
             r.uri_error_proto,
+            r.eval_error_proto,
+            r.aggregate_error_proto,
+            r.suppressed_error_proto,
+            r.promise_ctor,
+            r.aggregate_error_ctor,
             r.regexp_proto,
             r.promise_proto,
             r.map_proto,
@@ -8186,6 +8386,11 @@ impl Vm {
                         mark_val(a, &mut obj_marks, &mut obj_work);
                     }
                 }
+                Job::ResolveThenable { promise, thenable, then } => {
+                    mark_obj(*promise, &mut obj_marks, &mut obj_work);
+                    mark_val(thenable, &mut obj_marks, &mut obj_work);
+                    mark_val(then, &mut obj_marks, &mut obj_work);
+                }
                 Job::PromiseReaction { reaction, value, .. } => {
                     mark_val(value, &mut obj_marks, &mut obj_work);
                     if let Some(v) = &reaction.on_fulfilled {
@@ -8194,8 +8399,8 @@ impl Vm {
                     if let Some(v) = &reaction.on_rejected {
                         mark_val(v, &mut obj_marks, &mut obj_work);
                     }
-                    if let Some(o) = reaction.next {
-                        mark_obj(o, &mut obj_marks, &mut obj_work);
+                    if let Some(n) = &reaction.next {
+                        n.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
                     }
                     if let Some(o) = reaction.async_resume {
                         mark_obj(o, &mut obj_marks, &mut obj_work);
@@ -8308,8 +8513,8 @@ impl Vm {
                                 if let Some(v) = &rx.on_rejected {
                                     mark_val(v, &mut obj_marks, &mut obj_work);
                                 }
-                                if let Some(n) = rx.next {
-                                    mark_obj(n, &mut obj_marks, &mut obj_work);
+                                if let Some(n) = &rx.next {
+                                    n.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
                                 }
                                 if let Some(a) = rx.async_resume {
                                     mark_obj(a, &mut obj_marks, &mut obj_work);
@@ -8320,18 +8525,29 @@ impl Vm {
                             mark_obj(*promise, &mut obj_marks, &mut obj_work);
                         }
                         ObjectKind::PromiseHelper(kind) => match kind {
-                            PromiseHelperKind::Finally { on_finally, .. } => mark_val(on_finally, &mut obj_marks, &mut obj_work),
+                            PromiseHelperKind::Finally { on_finally, ctor, .. } => {
+                                mark_val(on_finally, &mut obj_marks, &mut obj_work);
+                                mark_val(ctor, &mut obj_marks, &mut obj_work);
+                            }
                             PromiseHelperKind::ReturnValue(v) | PromiseHelperKind::ThrowValue(v) => {
                                 mark_val(v, &mut obj_marks, &mut obj_work);
                             }
-                            PromiseHelperKind::AllElement { results, promise, .. }
-                            | PromiseHelperKind::AllSettledElement { results, promise, .. } => {
-                                mark_obj(*results, &mut obj_marks, &mut obj_work);
-                                mark_obj(*promise, &mut obj_marks, &mut obj_work);
+                            PromiseHelperKind::CapabilityExecutor(slot) => {
+                                let s = slot.borrow();
+                                mark_val(&s.0, &mut obj_marks, &mut obj_work);
+                                mark_val(&s.1, &mut obj_marks, &mut obj_work);
                             }
-                            PromiseHelperKind::AnyReject { errors, promise, .. } => {
+                            PromiseHelperKind::AllElement { values, cap, keys, .. }
+                            | PromiseHelperKind::AllSettledElement { values, cap, keys, .. } => {
+                                mark_obj(*values, &mut obj_marks, &mut obj_work);
+                                if let Some(k) = keys {
+                                    mark_obj(*k, &mut obj_marks, &mut obj_work);
+                                }
+                                cap.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
+                            }
+                            PromiseHelperKind::AnyReject { errors, cap, .. } => {
                                 mark_obj(*errors, &mut obj_marks, &mut obj_work);
-                                mark_obj(*promise, &mut obj_marks, &mut obj_work);
+                                cap.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
                             }
                             PromiseHelperKind::WrapIterResult(_) => {}
                         },

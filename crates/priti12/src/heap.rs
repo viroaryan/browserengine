@@ -2,7 +2,7 @@
 //! addressed by index. This keeps the engine free of `unsafe` and lets the garbage
 //! collector (next stage) walk every reference precisely.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -264,9 +264,38 @@ pub enum PromiseState {
 pub(crate) struct PromiseReaction {
     pub on_fulfilled: Option<Val>,
     pub on_rejected: Option<Val>,
-    pub next: Option<ObjRef>,
+    pub next: Option<Capability>,
     /// Suspended async function generator resumed when this promise settles.
     pub async_resume: Option<ObjRef>,
+}
+
+/// A PromiseCapability record (§27.2.1.1).
+#[derive(Clone, Debug)]
+pub(crate) enum Capability {
+    /// A promise made by the intrinsic %Promise%, settled directly.
+    Native(ObjRef),
+    /// A capability from `NewPromiseCapability(C)` for any other constructor.
+    Custom { promise: Val, resolve: Val, reject: Val },
+}
+
+impl Capability {
+    pub fn promise_val(&self) -> Val {
+        match self {
+            Capability::Native(p) => Val::Object(*p),
+            Capability::Custom { promise, .. } => promise.clone(),
+        }
+    }
+
+    pub fn for_each_val(&self, mut f: impl FnMut(&Val)) {
+        match self {
+            Capability::Native(p) => f(&Val::Object(*p)),
+            Capability::Custom { promise, resolve, reject } => {
+                f(promise);
+                f(resolve);
+                f(reject);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -436,31 +465,26 @@ pub(crate) enum ObjectKind {
 
 #[derive(Clone, Debug)]
 pub(crate) enum PromiseHelperKind {
-    Finally { on_finally: Val, is_reject: bool },
+    /// thenFinally / catchFinally of `Promise.prototype.finally` (§27.2.5.3).
+    Finally { on_finally: Val, ctor: Val, is_reject: bool },
     ReturnValue(Val),
     ThrowValue(Val),
-    AllElement {
-        index: usize,
-        results: ObjRef,
-        remaining: Rc<Cell<usize>>,
-        promise: ObjRef,
-        settled: Rc<Cell<bool>>,
-    },
+    /// GetCapabilitiesExecutor (§27.2.1.5.1): records `resolve` and `reject`.
+    CapabilityExecutor(Rc<RefCell<(Val, Val)>>),
+    /// Promise.all resolve element (§27.2.4.1.3) and its keyed variant.
+    AllElement { index: usize, values: ObjRef, remaining: Rc<Cell<usize>>, cap: Capability, called: Rc<Cell<bool>>, keys: Option<ObjRef> },
+    /// Promise.allSettled resolve / reject element (§27.2.4.2.2-3) and its keyed variant.
     AllSettledElement {
         index: usize,
-        results: ObjRef,
+        values: ObjRef,
         remaining: Rc<Cell<usize>>,
-        promise: ObjRef,
+        cap: Capability,
+        called: Rc<Cell<bool>>,
         is_reject: bool,
+        keys: Option<ObjRef>,
     },
-    AnyReject {
-        index: usize,
-        errors: ObjRef,
-        remaining: Rc<Cell<usize>>,
-        promise: ObjRef,
-        settled: Rc<Cell<bool>>,
-    },
-    /// Maps a resolved value `v` to `{ value: v, done }`.
+    /// Promise.any reject element (§27.2.4.3.2).
+    AnyReject { index: usize, errors: ObjRef, remaining: Rc<Cell<usize>>, cap: Capability, called: Rc<Cell<bool>> },
     WrapIterResult(bool),
 }
 

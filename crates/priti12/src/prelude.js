@@ -295,31 +295,6 @@
   });
 
   // ---- Errors ---------------------------------------------------------------------------
-  if (typeof g.AggregateError !== 'function') {
-    var AggregateError = function AggregateError(errors, message) {
-      if (!(this instanceof AggregateError)) return new AggregateError(errors, message);
-      if (message !== undefined) defProp(this, 'message', { value: String(message), writable: true, configurable: true });
-      defProp(this, 'errors', { value: Array.from(errors), writable: true, configurable: true });
-    };
-    AggregateError.prototype = O.create(Error.prototype, {
-      constructor: { value: AggregateError, writable: true, configurable: true },
-      name: { value: 'AggregateError', writable: true, configurable: true },
-      message: { value: '', writable: true, configurable: true }
-    });
-    def(g, 'AggregateError', AggregateError);
-  }
-  if (typeof g.EvalError !== 'function') {
-    var EvalError = function EvalError(message) {
-      if (!(this instanceof EvalError)) return new EvalError(message);
-      if (message !== undefined) defProp(this, 'message', { value: String(message), writable: true, configurable: true });
-    };
-    EvalError.prototype = O.create(Error.prototype, {
-      constructor: { value: EvalError, writable: true, configurable: true },
-      name: { value: 'EvalError', writable: true, configurable: true },
-      message: { value: '', writable: true, configurable: true }
-    });
-    def(g, 'EvalError', EvalError);
-  }
   def(Error, 'captureStackTrace', function captureStackTrace(target) {
     if (target !== null && typeof target === 'object') {
       // Drop the first frame: it is this function.
