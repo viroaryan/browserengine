@@ -733,6 +733,9 @@ pub struct ComputedValues {
     /// `display: inline-table`: laid out as an inline-level box holding a table that
     /// fills it (CSS 2.1 §17.2).
     pub inline_table: bool,
+    /// Which kind of row group this is: 0 for a body group or none, 1 for
+    /// `table-header-group`, 2 for `table-footer-group` (CSS 2.1 §17.2).
+    pub table_group: u8,
     /// `border-spacing` between table cells, horizontal and vertical (inherited).
     pub border_spacing_h: f32,
     pub border_spacing_v: f32,
@@ -1057,6 +1060,7 @@ impl Default for ComputedValues {
             object_fit: ObjectFit::Fill,
             overflow_visible_declared: false,
             inline_table: false,
+            table_group: 0,
             border_spacing_h: 0.0,
             border_spacing_v: 0.0,
             border_collapse: false,

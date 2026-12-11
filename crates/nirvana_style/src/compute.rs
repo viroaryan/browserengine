@@ -1870,6 +1870,11 @@ fn apply_declaration(
                 let lk = k.to_ascii_lowercase();
                 if lk != "none" && lk != "contents" {
                     computed.inline_table = lk == "inline-table";
+                    computed.table_group = match lk.as_str() {
+                        "table-header-group" => 1,
+                        "table-footer-group" => 2,
+                        _ => 0,
+                    };
                 }
                 match lk.as_str() {
                     "inline-table" => {

@@ -120,6 +120,7 @@ pub fn apply_css_wide_keyword(
             computed.is_grid = src.display.is_grid();
             computed.flow_root = src.flow_root;
             computed.inline_table = src.inline_table;
+            computed.table_group = src.table_group;
         }
         "grid-template-columns" => {
             computed.grid_tracks = src.grid_tracks.clone();

@@ -725,8 +725,13 @@ fn build_box(
             .get_style(node_id)
             .is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None);
     layout_box.colspan = cell_colspan;
+    if display_mode == Display::TableRowGroup {
+        layout_box.table_group = style_tree.get_style(node_id).map_or(0, |s| s.table_group);
+    }
+    let mut final_children = final_children;
     if display_mode == Display::Table {
         layout_box.column_widths = collect_column_widths(dom, style_tree, node_id);
+        order_table_groups(&mut final_children);
     }
     if let Some(size) = initial_size {
         layout_box.dimensions.content.size = size;
@@ -999,6 +1004,37 @@ fn clears_floats(b: &LayoutBox, style_tree: &StyleTree) -> bool {
         || b.children.iter().any(|c| clears_floats(c, style_tree))
 }
 
+/// CSS 2.1 §17.2: the first `table-header-group` is drawn above every other row and
+/// the first `table-footer-group` below them, wherever they sit in the source (old
+/// pages put `<tfoot>` before `<tbody>`). Later header or footer groups stay where they
+/// are, as body groups.
+fn order_table_groups(children: &mut Vec<LayoutBox>) {
+    let is_group = |c: &LayoutBox, kind: u8| {
+        c.display_mode == Display::TableRowGroup && c.table_group == kind && !c.is_out_of_flow() && !c.is_float
+    };
+    if let Some(i) = children.iter().position(|c| is_group(c, 1)) {
+        // After any captions and column boxes at the start, before the first row.
+        let first_row = children
+            .iter()
+            .position(|c| matches!(c.display_mode, Display::TableRow | Display::TableRowGroup))
+            .unwrap_or(0);
+        if i > first_row {
+            let head = children.remove(i);
+            children.insert(first_row, head);
+        }
+    }
+    if let Some(i) = children.iter().position(|c| is_group(c, 2)) {
+        let last_row = children
+            .iter()
+            .rposition(|c| matches!(c.display_mode, Display::TableRow | Display::TableRowGroup))
+            .unwrap_or(i);
+        if i < last_row {
+            let foot = children.remove(i);
+            children.insert(last_row, foot);
+        }
+    }
+}
+
 fn is_orphan_table_part(c: &LayoutBox) -> bool {
     matches!(c.display_mode, Display::TableCell | Display::TableRow | Display::TableRowGroup)
         && !c.is_out_of_flow()
@@ -1042,6 +1078,7 @@ fn wrap_orphan_table_parts(children: Vec<LayoutBox>) -> Vec<LayoutBox> {
             row.children = cells;
             table.children.push(row);
         }
+        order_table_groups(&mut table.children);
         table
     }
     let mut out = Vec::with_capacity(children.len());

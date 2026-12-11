@@ -205,3 +205,22 @@ fn a_text_cell_fits_its_line_exactly() {
     assert!((d - cell).abs() < 0.5, "the absolute box should wrap the table exactly, got {d} vs {cell}");
     assert!(h < 25.0, "the text should stay on one line, got height {h}");
 }
+
+#[test]
+fn header_and_footer_groups_go_first_and_last() {
+    let mut e = render(
+        r#"<table style="border-spacing:0">
+             <tfoot><tr><td id="f" style="padding:0;height:10px">f</td></tr></tfoot>
+             <tbody><tr><td id="b" style="padding:0;height:10px">b</td></tr></tbody>
+             <thead><tr><td id="h" style="padding:0;height:10px">h</td></tr></thead>
+           </table>
+           <div><span style="display:table-row-group"><span style="display:table-row"><span id="b2" style="display:table-cell;height:10px">b</span></span></span><span style="display:table-header-group"><span style="display:table-row"><span id="h2" style="display:table-cell;height:10px">h</span></span></span></div>"#,
+    );
+    let h = rect(&mut e, "h", "top");
+    let b = rect(&mut e, "b", "top");
+    let f = rect(&mut e, "f", "top");
+    assert!(h < b && b < f, "header, body, footer order expected, got tops {h} {b} {f}");
+    let h2 = rect(&mut e, "h2", "top");
+    let b2 = rect(&mut e, "b2", "top");
+    assert!(h2 < b2, "anonymous table header should be first too, got {h2} {b2}");
+}

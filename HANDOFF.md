@@ -136,11 +136,11 @@ Work happens on `browser/round-N` branches cut from `main`; each round is merged
 only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-fast` shows
 0 failures, then both `main` and the round branch are pushed.
 
-### Where it stands after round 23
-- Workspace tests: **1253 passed, 0 failed, 3 ignored**.
+### Where it stands after round 24
+- Workspace tests: **1255 passed, 0 failed, 3 ignored**.
 - WPT reftests (`crates/nirvana_android/examples/wpt_reftest.rs`, 800×600, pixel compare
-  against each test's reference), passes before round 17 work began → after round 23:
-  - CSS2/tables 56 → 184, css-tables 69 → 88, css-position 103 → 127
+  against each test's reference), passes before round 17 work began → after round 24:
+  - CSS2/tables 56 → 192, css-tables 69 → 89, css-position 103 → 127
   - CSS2/margin-padding-clear 551 → 583, CSS2/floats 60 → 72, CSS2/floats-clear 116 → 129
   - CSS2/normal-flow 562 → 570, css-flexbox 529 → 539, css-backgrounds 241 → 245
   - CSS2/positioning 415, css-ui 852, css-overflow 220, css-images `object-*` 75 (steady)
@@ -148,7 +148,7 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   `css-flexbox/flexbox-baseline-multi-line-vert-001` (216 px, vertical writing mode) and
   `css-tables/paint/col-paint-vrl-rtl` (vertical-rl tables are not supported).
 
-### What rounds 17–23 added
+### What rounds 17–24 added
 - Round 17: `position: sticky` inside scroll containers, relative offsets on inline boxes,
   no forced 20px minimum on floats, `object-position` and clipping of replaced content.
 - Round 18: auto-width tables shrink to their columns; cell widths include padding and
@@ -162,6 +162,8 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
 - Round 21: `<col>`/`<colgroup>` widths (with `span`, min/max-width, empty fixed columns).
 - Round 22: HTML `border` attribute on tables (outset table border, 1px inset cell borders).
 - Round 23: exact text widths for table cells (`EXACT_TEXT_ESTIMATE` in flex.rs).
+- Round 24: `thead`/`table-header-group` drawn first and `tfoot`/`table-footer-group` last,
+  wherever they sit in the source (`order_table_groups` in tree_builder.rs).
 
 ### How to run WPT locally
 1. Clone WPT sparsely (`git clone --filter=blob:none --sparse https://github.com/web-platform-tests/wpt`,

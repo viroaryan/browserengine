@@ -5726,7 +5726,11 @@ fn lookup_computed_style_prop(
             Display::Grid => "grid",
             Display::InlineGrid => "inline-grid",
             Display::Table => "table",
-            Display::TableRowGroup => "table-row-group",
+            Display::TableRowGroup => match s.table_group {
+                1 => "table-header-group",
+                2 => "table-footer-group",
+                _ => "table-row-group",
+            },
             Display::TableRow => "table-row",
             Display::TableCell => "table-cell",
             Display::Contents => "contents",
