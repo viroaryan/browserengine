@@ -330,7 +330,7 @@ pub(crate) fn flow_inline_box(
     let mut max_y = f32::NEG_INFINITY;
 
     for child in &children {
-        collect_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
+        flowed_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
     }
 
     if min_x.is_finite() && min_y.is_finite() {
@@ -559,7 +559,7 @@ pub(crate) fn align_inline_children(
         let mut max_x = f32::NEG_INFINITY;
         let mut max_y = f32::NEG_INFINITY;
         for child in &b.children {
-            collect_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
+            flowed_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
         }
         if min_x.is_finite() && min_y.is_finite() {
             b.dimensions.content =
@@ -603,6 +603,42 @@ pub(crate) fn align_inline_children(
             style_tree,
             nirvana_style::values::VerticalAlign::Baseline,
         );
+    }
+}
+
+/// [`collect_visual_bounds`] of a box that inline layout has just placed. A plain inline
+/// wrapper (`<span>`, `<b>`, an anonymous inline) has its content box set to exactly the
+/// visual bounds of its children by that layout, so it answers in O(1) instead of walking its
+/// subtree again at every nesting level (quadratic on deeply nested inline markup).
+fn flowed_visual_bounds(lbox: &LayoutBox, min_x: &mut f32, min_y: &mut f32, max_x: &mut f32, max_y: &mut f32) {
+    let plain_wrapper = lbox.text_runs.is_empty()
+        && !lbox.children.is_empty()
+        && !lbox.is_line_break
+        && !lbox.is_replaced()
+        && lbox.display_mode == Display::Inline;
+    if !plain_wrapper {
+        collect_visual_bounds(lbox, min_x, min_y, max_x, max_y);
+        return;
+    }
+    let c = lbox.dimensions.content;
+    #[cfg(debug_assertions)]
+    {
+        let (mut a, mut b, mut cc, mut d) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        collect_visual_bounds(lbox, &mut a, &mut b, &mut cc, &mut d);
+        if a.is_finite() {
+            debug_assert!(
+                (a - c.x()).abs() < 0.01 && (b - c.y()).abs() < 0.01 && (cc - c.right()).abs() < 0.01 && (d - c.bottom()).abs() < 0.01,
+                "inline wrapper content {c:?} differs from its children's bounds ({a}, {b}, {cc}, {d})"
+            );
+        } else {
+            debug_assert!(c.width() <= 0.0 && c.height() <= 0.0, "empty inline wrapper has content {c:?}");
+        }
+    }
+    if c.width() > 0.0 || c.height() > 0.0 {
+        *min_x = (*min_x).min(c.x());
+        *min_y = (*min_y).min(c.y());
+        *max_x = (*max_x).max(c.right());
+        *max_y = (*max_y).max(c.bottom());
     }
 }
 

@@ -814,7 +814,18 @@ fn paint_box_self(
             });
         }
 
-        if let Some(fragments) = inline_line_fragments(layout_box, s) {
+        // Only a box that paints a background or a border needs its line fragments, which
+        // walk its whole subtree: skipping the rest keeps deep inline nesting linear.
+        let brd = layout_box.dimensions.border;
+        let paints_box = s.background_color.a > 0
+            || s.background_image.is_some()
+            || s.background_image_url.is_some()
+            || brd.top > 0.0
+            || brd.right > 0.0
+            || brd.bottom > 0.0
+            || brd.left > 0.0;
+        if !paints_box {
+        } else if let Some(fragments) = inline_line_fragments(layout_box, s) {
             let paint_bg = !s.background_clip_text;
             let bg = (paint_bg && s.background_color.a > 0).then(|| s.fade(s.background_color));
             let b_color = s.fade(s.border_color.unwrap_or(s.color));

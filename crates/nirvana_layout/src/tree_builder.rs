@@ -118,7 +118,11 @@ pub fn build_layout_tree(dom: &DomTree, style_tree: &StyleTree) -> Option<Layout
     build_layout_tree_with_context(dom, style_tree, &LayoutContext::default())
 }
 
-const MAX_LAYOUT_DEPTH: usize = 256;
+/// Boxes nest at most this deep, so every recursive layout and paint pass has a bounded
+/// stack. It sits above the HTML parser's own nesting limit (512), so any parsed page lays out
+/// as written; deeper trees that scripts build get their deeper content hoisted (see
+/// [`hoist_deep_content`]) rather than dropped.
+pub const MAX_LAYOUT_DEPTH: usize = 600;
 
 /// Builds the root of the layout tree using additional asset information (such as image dimensions).
 pub fn build_layout_tree_with_context(
@@ -544,6 +548,8 @@ fn build_box(
                     depth + 1,
                     &mut raw_children,
                 );
+            } else if depth + 1 >= MAX_LAYOUT_DEPTH {
+                hoist_deep_content(child, dom, style_tree, context, &mut raw_children);
             } else if let Some(child_box) = build_box(child, dom, style_tree, context, depth + 1) {
                 raw_children.push(child_box);
             }
@@ -793,6 +799,41 @@ fn collect_descendant_text(dom: &DomTree, node_id: Id<Node>) -> String {
     s
 }
 
+/// Content nested past [`MAX_LAYOUT_DEPTH`]: its text and childless elements (images,
+/// inputs, empty boxes) join the deepest allowed box as children, in document order, the way
+/// the HTML parser flattens past its own limit. The containers in between lose their own
+/// boxes, but nothing the page shows is dropped and the walk needs no recursion.
+fn hoist_deep_content(
+    top: Id<Node>,
+    dom: &DomTree,
+    style_tree: &StyleTree,
+    context: &LayoutContext,
+    out: &mut Vec<LayoutBox>,
+) {
+    const MAX_HOISTED: usize = 50_000;
+    let mut stack = vec![top];
+    let mut hoisted = 0usize;
+    while let Some(node) = stack.pop() {
+        if hoisted >= MAX_HOISTED {
+            break;
+        }
+        let is_element = dom.node_type(node) == Some(NodeType::Element);
+        if is_element && style_tree.get_style(node).is_none_or(|s| s.display == Display::None) {
+            continue;
+        }
+        let kids = dom.composed_children(node);
+        if is_element && !kids.is_empty() {
+            // Children are pushed last-first so they pop in document order.
+            stack.extend(kids.into_iter().rev());
+            continue;
+        }
+        if let Some(b) = build_box(node, dom, style_tree, context, MAX_LAYOUT_DEPTH - 1) {
+            out.push(b);
+            hoisted += 1;
+        }
+    }
+}
+
 fn append_display_contents_children(
     node_id: Id<Node>,
     dom: &DomTree,
@@ -810,6 +851,8 @@ fn append_display_contents_children(
             .is_some_and(|s| s.display == Display::Contents)
         {
             append_display_contents_children(child, dom, style_tree, context, depth + 1, out);
+        } else if depth + 1 >= MAX_LAYOUT_DEPTH {
+            hoist_deep_content(child, dom, style_tree, context, out);
         } else if let Some(child_box) = build_box(child, dom, style_tree, context, depth + 1) {
             out.push(child_box);
         }

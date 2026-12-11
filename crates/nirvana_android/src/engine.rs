@@ -2054,8 +2054,8 @@ impl NirvanaEngine {
             }
 
             let canonical = img_url.as_str();
-            if let Some(existing) = self.images.get(&canonical) {
-                self.images.insert(src.clone(), existing.clone());
+            if let Some(existing) = self.images.get(&canonical).cloned() {
+                self.images.insert(src.clone(), existing);
                 continue;
             }
 

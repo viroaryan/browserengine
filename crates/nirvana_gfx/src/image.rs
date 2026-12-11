@@ -189,7 +189,85 @@ pub fn decode_animated_image(bytes: &[u8]) -> Result<AnimatedImage, ImageError> 
 }
 
 /// Map associating resolved image URLs to decoded image assets.
-pub type ImageMap = HashMap<String, Arc<DecodedImage>>;
+///
+/// Keys can be multi-megabyte `data:` URLs, and the map is looked up for every image box on
+/// every paint, so its hasher reads a long key's length, ends and an even sample of its
+/// middle instead of every byte ([`UrlKeyState`]). Lookups still compare whole keys.
+#[derive(Debug, Clone, Default)]
+pub struct ImageMap(HashMap<String, Arc<DecodedImage>, UrlKeyState>);
+
+impl ImageMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl std::ops::Deref for ImageMap {
+    type Target = HashMap<String, Arc<DecodedImage>, UrlKeyState>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ImageMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Builds [`SampledHasher`]s: keyed per map like the standard hasher, so collisions can't be
+/// planned ahead, but cheap on very long keys.
+#[derive(Debug, Clone, Default)]
+pub struct UrlKeyState(std::hash::RandomState);
+
+impl std::hash::BuildHasher for UrlKeyState {
+    type Hasher = SampledHasher;
+    fn build_hasher(&self) -> SampledHasher {
+        SampledHasher(self.0.build_hasher())
+    }
+}
+
+/// Hashes writes of up to [`SampledHasher::FULL`] bytes whole; longer ones by their length,
+/// first and last [`SampledHasher::EDGE`] bytes and [`SampledHasher::SAMPLES`] evenly spaced
+/// 16-byte windows in between.
+pub struct SampledHasher(std::hash::DefaultHasher);
+
+impl SampledHasher {
+    pub const FULL: usize = 4096;
+    pub const EDGE: usize = 1024;
+    pub const SAMPLES: usize = 64;
+}
+
+impl std::hash::Hasher for SampledHasher {
+    fn finish(&self) -> u64 {
+        self.0.finish()
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let n = bytes.len();
+        if n <= Self::FULL {
+            self.0.write(bytes);
+            return;
+        }
+        self.0.write_usize(n);
+        self.0.write(&bytes[..Self::EDGE]);
+        self.0.write(&bytes[n - Self::EDGE..]);
+        let middle = &bytes[Self::EDGE..n - Self::EDGE];
+        let step = middle.len() / Self::SAMPLES;
+        for i in 0..Self::SAMPLES {
+            let at = i * step;
+            self.0.write(&middle[at..(at + 16).min(middle.len())]);
+        }
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.0.write_u8(i);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.0.write_usize(i);
+    }
+}
 
 /// Decodes an image and, when it has multiple frames, its full animation too.
 /// Animated bytes (GIF / APNG / animated WebP) decode once — frame 0 is the still —
