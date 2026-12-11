@@ -666,24 +666,8 @@ impl BigInt {
                     let r = Self::from_i64(if na && r_val != 0 { -r_val } else { r_val });
                     return Ok((q, r));
                 }
-                // Binary long division on magnitudes.
-                let n_bits = self.bit_len();
-                let mut q_digits: Vec<u32> = Vec::new();
-                let mut rem_digits: Vec<u32> = Vec::new();
-                for bit in (0..n_bits).rev() {
-                    shl_one_in_place(&mut rem_digits);
-                    if get_bit_slice(da, bit) {
-                        if rem_digits.is_empty() {
-                            rem_digits.push(1);
-                        } else {
-                            rem_digits[0] |= 1;
-                        }
-                    }
-                    if Self::cmp_mag(&rem_digits, db) != Ordering::Less {
-                        rem_digits = Self::sub_mag(&rem_digits, db);
-                        set_bit_vec(&mut q_digits, bit);
-                    }
-                }
+                // Knuth's Algorithm D on 32-bit limbs.
+                let (q_digits, rem_digits) = knuth_div_rem(da, db);
                 Ok((from_parts(na ^ nb, q_digits), from_parts(na, rem_digits)))
             })
         })
@@ -1183,6 +1167,89 @@ fn push_radix_u32(out: &mut String, mut v: u32, radix: u32, pad: usize) {
     out.push_str(std::str::from_utf8(&buf[pos..]).expect("ascii"));
 }
 
+/// Knuth, TAOCP vol. 2, 4.3.1 Algorithm D: `(u / v, u % v)` on little-endian magnitudes.
+/// Requires `v.len() >= 2`, `v` normalised (no trailing zero limb) and `u >= v`.
+fn knuth_div_rem(u: &[u32], v: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let n = v.len();
+    let m = u.len() - n;
+    // D1: normalise so the divisor's top limb has its high bit set.
+    let s = v[n - 1].leading_zeros();
+    let mut vn = vec![0u32; n];
+    let mut un = vec![0u32; u.len() + 1];
+    if s == 0 {
+        vn.copy_from_slice(v);
+        un[..u.len()].copy_from_slice(u);
+    } else {
+        for i in (1..n).rev() {
+            vn[i] = (v[i] << s) | (v[i - 1] >> (32 - s));
+        }
+        vn[0] = v[0] << s;
+        un[u.len()] = u[u.len() - 1] >> (32 - s);
+        for i in (1..u.len()).rev() {
+            un[i] = (u[i] << s) | (u[i - 1] >> (32 - s));
+        }
+        un[0] = u[0] << s;
+    }
+    let b: u64 = 1 << 32;
+    let vtop = vn[n - 1] as u64;
+    let vnext = vn[n - 2] as u64;
+    let mut q = vec![0u32; m + 1];
+    for j in (0..=m).rev() {
+        // D3: estimate q̂ from the top two limbs, then correct it at most twice.
+        let num = ((un[j + n] as u64) << 32) | un[j + n - 1] as u64;
+        let mut qhat = num / vtop;
+        let mut rhat = num % vtop;
+        while qhat >= b || qhat * vnext > ((rhat << 32) | un[j + n - 2] as u64) {
+            qhat -= 1;
+            rhat += vtop;
+            if rhat >= b {
+                break;
+            }
+        }
+        // D4: multiply and subtract.
+        let mut borrow: i64 = 0;
+        let mut carry: u64 = 0;
+        for i in 0..n {
+            let p = qhat * vn[i] as u64 + carry;
+            carry = p >> 32;
+            let t = un[i + j] as i64 - borrow - (p & 0xFFFF_FFFF) as i64;
+            un[i + j] = t as u32;
+            borrow = if t < 0 { 1 } else { 0 };
+        }
+        let t = un[j + n] as i64 - borrow - carry as i64;
+        un[j + n] = t as u32;
+        if t < 0 {
+            // D6: q̂ was one too large; add the divisor back.
+            qhat -= 1;
+            let mut c: u64 = 0;
+            for i in 0..n {
+                let sum = un[i + j] as u64 + vn[i] as u64 + c;
+                un[i + j] = sum as u32;
+                c = sum >> 32;
+            }
+            un[j + n] = un[j + n].wrapping_add(c as u32);
+        }
+        q[j] = qhat as u32;
+    }
+    // D8: unnormalise the remainder.
+    let mut r = vec![0u32; n];
+    if s == 0 {
+        r.copy_from_slice(&un[..n]);
+    } else {
+        for i in 0..n {
+            r[i] = (un[i] >> s) | (un[i + 1] << (32 - s));
+        }
+    }
+    while q.last() == Some(&0) {
+        q.pop();
+    }
+    while r.last() == Some(&0) {
+        r.pop();
+    }
+    (q, r)
+}
+
+#[cfg(test)]
 fn shl_one_in_place(digits: &mut Vec<u32>) {
     let mut carry = 0u32;
     for d in digits.iter_mut() {
@@ -1208,4 +1275,67 @@ fn set_bit_vec(digits: &mut Vec<u32>, bit: usize) {
         digits.resize(limb + 1, 0);
     }
     digits[limb] |= 1u32 << off;
+}
+
+#[cfg(test)]
+mod div_tests {
+    use super::*;
+
+    /// The binary long division this replaced, kept as the reference.
+    fn slow_div_rem(u: &[u32], v: &[u32]) -> (Vec<u32>, Vec<u32>) {
+        let n_bits = u.len() * 32;
+        let mut q: Vec<u32> = Vec::new();
+        let mut r: Vec<u32> = Vec::new();
+        for bit in (0..n_bits).rev() {
+            shl_one_in_place(&mut r);
+            if get_bit_slice(u, bit) {
+                if r.is_empty() { r.push(1) } else { r[0] |= 1 }
+            }
+            if BigInt::cmp_mag(&r, v) != Ordering::Less {
+                r = BigInt::sub_mag(&r, v);
+                set_bit_vec(&mut q, bit);
+            }
+        }
+        while q.last() == Some(&0) { q.pop(); }
+        while r.last() == Some(&0) { r.pop(); }
+        (q, r)
+    }
+
+    #[test]
+    fn knuth_matches_long_division() {
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        let mut checked = 0;
+        for round in 0..4000 {
+            let vl = 2 + (next() % 8) as usize;
+            let ul = vl + (next() % 8) as usize;
+            let pick = |x: u64, round: usize| -> u32 {
+                // Mix in edge limbs (0, max, high bit) that stress q̂ correction.
+                match (x >> 40) % 6 { 0 => 0, 1 => u32::MAX, 2 => 0x8000_0000, 3 => (round as u32) | 1, _ => x as u32 }
+            };
+            let mut u: Vec<u32> = (0..ul).map(|_| pick(next(), round)).collect();
+            let mut v: Vec<u32> = (0..vl).map(|_| pick(next(), round)).collect();
+            if u.last() == Some(&0) { *u.last_mut().unwrap() = 1; }
+            if v.last() == Some(&0) { *v.last_mut().unwrap() = 1; }
+            if BigInt::cmp_mag(&u, &v) == Ordering::Less { continue; }
+            assert_eq!(knuth_div_rem(&u, &v), slow_div_rem(&u, &v), "u={u:?} v={v:?}");
+            checked += 1;
+        }
+        assert!(checked > 1000);
+        // A case where q̂ needs the add-back step (Knuth's classic example shape).
+        let u = [0, 0, 0x8000_0000, 0x7FFF_FFFF];
+        let v = [1, 0, 0x8000_0000];
+        assert_eq!(knuth_div_rem(&u, &v), slow_div_rem(&u, &v));
+    }
+
+    #[test]
+    fn signed_division_results() {
+        let a = BigInt::parse_literal("123456789012345678901234567890123456789").unwrap();
+        let b = BigInt::parse_literal("98765432109876543210987").unwrap();
+        let (q, r) = a.div_rem(&b).unwrap();
+        assert_eq!(q.to_radix_string(10), "1249999988609375");
+        assert_eq!(r.to_radix_string(10), "14063317902772253664");
+        let (q, r) = a.neg().div_rem(&b).unwrap();
+        assert_eq!((q.to_radix_string(10), r.to_radix_string(10)), ("-1249999988609375".into(), "-14063317902772253664".into()));
+    }
 }

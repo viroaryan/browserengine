@@ -528,6 +528,10 @@ pub struct FunctionCode {
     pub leaf_max_arg: u8,
     /// Peak operand stack pushes for a `pure_leaf` function.
     pub leaf_max_stack: u8,
+    /// True for tiny straight-line readers such as `get(r, c) { return this[r][c]; }`: only
+    /// argument, local, `this` and constant loads plus element reads, then `Return`. Calls run
+    /// them without a frame when every element read hits a dense array (see `Vm::try_elem_leaf`).
+    pub elem_leaf: bool,
     /// Resolved module URL when compiled inside an ES module (used by `import()`, `import.meta`).
     pub module_url: Option<Rc<str>>,
     /// Source line of each instruction, for error messages.
@@ -593,6 +597,7 @@ impl FunctionCode {
             pure_leaf: self.pure_leaf,
             leaf_max_arg: self.leaf_max_arg,
             leaf_max_stack: self.leaf_max_stack,
+            elem_leaf: self.elem_leaf,
             module_url: self.module_url.clone(),
             lines: self.lines.clone(),
             cols: self.cols.clone(),
@@ -676,6 +681,66 @@ pub fn compute_pure_leaf_meta(
         }
     }
     (true, max_arg.min(255) as u8, pushes as u8)
+}
+
+/// Whether `ops` is an "element reader" body that `Vm::try_elem_leaf` can run without a
+/// frame: straight-line code over at most 4 locals and 8 stack slots, built only from
+/// argument, local, `this` and constant loads, element reads, and one final `Return`. Every
+/// local read must follow a write of that slot by `ArgToLocal`, so no read can see a
+/// temporal-dead-zone hole. Element reads are the only ops that could have effects, and the
+/// runner gives up before doing anything when one of them is not a plain dense-array read.
+pub fn compute_elem_leaf(ops: &[Op], nlocals: u32, is_derived: bool, is_gen: bool, is_async: bool) -> bool {
+    if is_derived || is_gen || is_async || nlocals > 4 || ops.len() > 24 {
+        return false;
+    }
+    let mut written = [false; 4];
+    let mut depth: i32 = 0;
+    let mut reads = 0;
+    for op in ops.iter() {
+        match *op {
+            Op::ArgToLocal { arg, slot } => {
+                if slot >= 4 || arg >= 8 {
+                    return false;
+                }
+                written[slot as usize] = true;
+            }
+            Op::LoadArg(i) => {
+                if i >= 8 {
+                    return false;
+                }
+                depth += 1;
+            }
+            Op::LoadLocal(s) => {
+                if s >= 4 || !written[s as usize] {
+                    return false;
+                }
+                depth += 1;
+            }
+            Op::This | Op::Const(_) => depth += 1,
+            Op::GetElem => {
+                if depth < 2 {
+                    return false;
+                }
+                depth -= 1;
+                reads += 1;
+            }
+            Op::GetElemLocal { arr, idx } => {
+                if arr >= 4 || idx >= 4 || !written[arr as usize] || !written[idx as usize] {
+                    return false;
+                }
+                depth += 1;
+                reads += 1;
+            }
+            // Straight-line code: whatever follows the first `Return` (the compiler's
+            // implicit `ReturnUndefined`) can never run.
+            Op::Return => return depth >= 1 && reads > 0,
+            _ => return false,
+        }
+        if depth > 8 {
+            return false;
+        }
+    }
+    false
 }
 
 pub fn compute_pure_leaf(
