@@ -63,6 +63,15 @@ pub enum Op {
     GetMethod(u32),
     /// `-> this.prop(name) this` (`This` + `GetMethod`).
     ThisGetMethod(u32),
+    /// `apply_fn func this_arg -> result`: `func.apply(this_arg, arguments)` in a function whose
+    /// only uses of `arguments` are such calls. When `apply_fn` is the intrinsic
+    /// `Function.prototype.apply`, `func` is called with the frame's own arguments and no
+    /// arguments object is made; otherwise one is made and `apply_fn` is called as written.
+    CallApplyArgs,
+    /// `return undefined` (`Undefined` + `Return`): explicit `return;` and a body's implicit end.
+    ReturnUndefined,
+    /// `this.prop(name) = local[slot]` as a statement (`This` + `LoadLocal` + `SetPropPop`).
+    ThisSetPropLocal { slot: u16, name: u32 },
     /// `local[slot] = arguments[arg]` (or `undefined`): a plain parameter's prologue copy.
     ArgToLocal { arg: u16, slot: u16 },
     /// Pops `x`; jumps when `x` is not `null` or `undefined` (`if (x == null)`'s false branch).
@@ -109,6 +118,8 @@ pub enum Op {
     DeclareLex(u32, bool),
     InitGlobalLex(u32),
     ThrowConstAssign(u32),
+    /// Throws ReferenceError for a function call used as an assignment target.
+    ThrowInvalidAssignTarget,
 
     // Function environment
     LoadArg(u32),
@@ -456,6 +467,7 @@ pub fn build_prop_ic_map(code: &[Op]) -> (Rc<[u32]>, usize) {
                 | Op::GetMethod(_)
                 | Op::ThisGetMethod(_)
                 | Op::LoadCtxGetProp { .. }
+                | Op::ThisSetPropLocal { .. }
         ) {
             if let Ok(slot) = u32::try_from(count) {
                 map.push(slot);
@@ -645,7 +657,7 @@ pub fn compute_pure_leaf_meta(
             | Op::AddConst(_) | Op::SubConst(_) | Op::MulConst(_) | Op::ModConst(_) | Op::BitAndConst(_)
             | Op::AddLocal(_) | Op::SubLocal(_) | Op::MulLocal(_) | Op::StrictEq
             | Op::StrictNotEq | Op::Eq | Op::NotEq | Op::Lt | Op::LtEq | Op::Gt | Op::GtEq
-            | Op::Return => {}
+            | Op::Return | Op::ReturnUndefined => {}
             Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::JumpIfFalseKeep(t)
             | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotNullish(t)
             | Op::JumpIfNotNullishPop(t) | Op::JumpIfNullishPop(t)

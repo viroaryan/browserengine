@@ -142,14 +142,10 @@ pub fn string_to_number(s: &str) -> f64 {
         if body.is_empty() {
             return f64::NAN;
         }
-        let mut v = 0.0f64;
-        for c in body.chars() {
-            match c.to_digit(radix) {
-                Some(d) => v = v * radix as f64 + d as f64,
-                None => return f64::NAN,
-            }
+        if !body.chars().all(|c| c.is_digit(radix)) {
+            return f64::NAN;
         }
-        return v;
+        return parse_pow2_digits(body, radix.trailing_zeros());
     }
     match t {
         "Infinity" | "+Infinity" => return f64::INFINITY,
@@ -283,21 +279,59 @@ pub fn parse_int(s: &str, radix: i32) -> f64 {
         t = &t[2..];
         radix = 16;
     }
-    let mut v = 0.0f64;
-    let mut any = false;
-    for c in t.chars() {
-        match c.to_digit(radix as u32) {
-            Some(d) => {
-                v = v * radix as f64 + d as f64;
-                any = true;
-            }
-            None => break,
-        }
-    }
-    if !any {
+    let end = t.find(|c: char| c.to_digit(radix as u32).is_none()).unwrap_or(t.len());
+    let digits = &t[..end];
+    if digits.is_empty() {
         return f64::NAN;
     }
+    // §19.2.5 step 16: radix 10 and the power-of-two radixes must give the correctly rounded
+    // value even past 2^53 ("18446462598732840000" is not 18446462598732839000).
+    let v = match radix {
+        10 => digits.parse().unwrap_or(f64::NAN),
+        2 | 4 | 8 | 16 | 32 => parse_pow2_digits(digits, (radix as u32).trailing_zeros()),
+        _ => digits.chars().fold(0.0f64, |v, c| v * radix as f64 + c.to_digit(radix as u32).unwrap_or(0) as f64),
+    };
     sign * v
+}
+
+/// The value of `digits` in radix `2^bits_per`, rounded to the nearest double (ties to even).
+pub fn parse_pow2_digits(digits: &str, bits_per: u32) -> f64 {
+    let (mut m, mut nbits, mut exp, mut sticky) = (0u64, 0u32, 0i32, false);
+    for c in digits.chars() {
+        let d = c.to_digit(1 << bits_per).unwrap_or(0) as u64;
+        for b in (0..bits_per).rev() {
+            let bit = (d >> b) & 1;
+            if nbits == 0 && bit == 0 {
+                continue;
+            }
+            if nbits < 64 {
+                m = (m << 1) | bit;
+                nbits += 1;
+            } else {
+                exp = exp.saturating_add(1);
+                sticky |= bit == 1;
+            }
+        }
+    }
+    let scale = |q: u64, e: i32| -> f64 {
+        let mut v = q as f64;
+        let mut e = e;
+        while e > 0 && v.is_finite() {
+            let step = e.min(1000);
+            v *= 2f64.powi(step);
+            e -= step;
+        }
+        v
+    };
+    if nbits <= 53 {
+        return scale(m, exp);
+    }
+    let shift = nbits - 53;
+    let keep = m >> shift;
+    let rem = m & ((1u64 << shift) - 1);
+    let half = 1u64 << (shift - 1);
+    let q = if rem > half || (rem == half && (sticky || keep & 1 == 1)) { keep + 1 } else { keep };
+    scale(q, exp.saturating_add(shift as i32))
 }
 
 #[cfg(test)]
@@ -329,6 +363,13 @@ mod tests {
         assert_eq!(string_to_number("-Infinity"), f64::NEG_INFINITY);
         assert_eq!(parse_int("  -42px", 0), -42.0);
         assert_eq!(parse_int("0x1A", 0), 26.0);
+        assert_eq!(parse_int("18446462598732840000", 10), 18446462598732840000.0);
+        assert_eq!(parse_int("123456789012345678901234567890", 10), 1.2345678901234568e29);
+        assert_eq!(parse_int("1fffffffffffff1", 16), 144115188075855860.0);
+        assert_eq!(parse_int("20000000000001", 16), 9007199254740992.0);
+        assert_eq!(parse_int("20000000000003", 16), 9007199254740996.0);
+        assert_eq!(parse_int("200000000000011", 16), 144115188075855900.0);
+        assert_eq!(parse_int("0000ff", 16), 255.0);
         assert_eq!(parse_float("2.5abc"), 2.5);
         assert_eq!(to_int32(4294967297.0), 1);
         assert_eq!(to_int32(-1.0), -1);

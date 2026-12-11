@@ -31,9 +31,28 @@ enum Bt {
     Barrier,
 }
 
-pub struct Exec<'a> {
+/// A unit of matcher input: a byte of an ASCII string, or a UTF-16 unit / code point.
+pub trait Unit: Copy {
+    fn u(self) -> u32;
+}
+
+impl Unit for u8 {
+    #[inline(always)]
+    fn u(self) -> u32 {
+        self as u32
+    }
+}
+
+impl Unit for u32 {
+    #[inline(always)]
+    fn u(self) -> u32 {
+        self
+    }
+}
+
+pub struct Exec<'a, U: Unit> {
     prog: &'a Program,
-    units: &'a [u32],
+    units: &'a [U],
     pub caps: Vec<usize>,
     counts: Vec<u64>,
     loop_pos: Vec<usize>,
@@ -52,8 +71,8 @@ fn is_word(c: u32, extended: bool) -> bool {
     matches!(c, 0x30..=0x39 | 0x41..=0x5A | 0x5F | 0x61..=0x7A) || (extended && (c == 0x17F || c == 0x212A))
 }
 
-impl<'a> Exec<'a> {
-    pub fn new(prog: &'a Program, units: &'a [u32], group_count: usize) -> Self {
+impl<'a, U: Unit> Exec<'a, U> {
+    pub fn new(prog: &'a Program, units: &'a [U], group_count: usize) -> Self {
         Self {
             prog,
             units,
@@ -80,6 +99,25 @@ impl<'a> Exec<'a> {
             return Ok(self.try_at(start)?.map(|e| (start, e)));
         }
         let prog = self.prog;
+        // A leading `^` without `m` can only match at 0: try there and nowhere else, with
+        // no scan of the rest of the input. A lexer that matches /^token/ against the
+        // remaining source (the classic tokenizer loop) would otherwise read the whole
+        // input on every token.
+        if prog.anchored_start {
+            if start > 0 {
+                return Ok(None);
+            }
+            if !starts_with_units(self.units, &prog.prefix) {
+                return Ok(None);
+            }
+            if let Some(first) = &prog.first
+                && !self.units.first().is_some_and(|&u| first.contains(u.u()))
+            {
+                return Ok(None);
+            }
+            self.steps += 1;
+            return Ok(self.try_at(0)?.map(|e| (0, e)));
+        }
         let mut pos = start;
         // A match starting at `p` consumes the required literal at or after `p`, so no
         // match can start after the literal's last occurrence.
@@ -89,7 +127,7 @@ impl<'a> Exec<'a> {
             if start > len || len - start < need.len() {
                 return Ok(None);
             }
-            match self.units[start..].windows(need.len()).rposition(|w| w == need) {
+            match rfind_units(&self.units[start..], need) {
                 Some(off) => last_start = start + off,
                 None => return Ok(None),
             }
@@ -100,19 +138,19 @@ impl<'a> Exec<'a> {
             }
             if !prog.prefix.is_empty() {
                 let p0 = prog.prefix[0];
-                match self.units[pos.min(len)..].iter().position(|&u| u == p0) {
+                match self.units[pos.min(len)..].iter().position(|&u| u.u() == p0) {
                     Some(off) => pos += off,
                     None => return Ok(None),
                 }
                 if pos + prog.prefix.len() > len {
                     return Ok(None);
                 }
-                if self.units[pos..pos + prog.prefix.len()] != prog.prefix[..] {
+                if !starts_with_units(&self.units[pos..], &prog.prefix) {
                     pos += 1;
                     continue;
                 }
             } else if let Some(first) = &prog.first {
-                while pos < len && !first.contains(self.units[pos]) {
+                while pos < len && !first.contains(self.units[pos].u()) {
                     pos += 1;
                 }
                 if pos >= len {
@@ -131,9 +169,9 @@ impl<'a> Exec<'a> {
     #[inline]
     fn step(&self, pos: usize, back: bool) -> Option<(usize, u32)> {
         if back {
-            if pos == 0 { None } else { Some((pos - 1, self.units[pos - 1])) }
+            if pos == 0 { None } else { Some((pos - 1, self.units[pos - 1].u())) }
         } else if pos < self.units.len() {
-            Some((pos + 1, self.units[pos]))
+            Some((pos + 1, self.units[pos].u()))
         } else {
             None
         }
@@ -255,11 +293,11 @@ impl<'a> Exec<'a> {
                 Inst::Assert { kind, multiline, unicode_ignore_case } => {
                     let u = self.units;
                     let ok = match kind {
-                        AssertKind::Start => pos == 0 || (*multiline && is_line_terminator(u[pos - 1])),
-                        AssertKind::End => pos == u.len() || (*multiline && is_line_terminator(u[pos])),
+                        AssertKind::Start => pos == 0 || (*multiline && is_line_terminator(u[pos - 1].u())),
+                        AssertKind::End => pos == u.len() || (*multiline && is_line_terminator(u[pos].u())),
                         AssertKind::WordBoundary | AssertKind::NotWordBoundary => {
-                            let a = pos > 0 && is_word(u[pos - 1], *unicode_ignore_case);
-                            let b = pos < u.len() && is_word(u[pos], *unicode_ignore_case);
+                            let a = pos > 0 && is_word(u[pos - 1].u(), *unicode_ignore_case);
+                            let b = pos < u.len() && is_word(u[pos].u(), *unicode_ignore_case);
                             (a != b) == (*kind == AssertKind::WordBoundary)
                         }
                     };
@@ -314,7 +352,7 @@ impl<'a> Exec<'a> {
                                 None
                             };
                             match start {
-                                Some(st) if (0..len).all(|i| Self::chars_eq(u[st + i], u[s + i], *ignore_case, *unicode)) => {
+                                Some(st) if (0..len).all(|i| Self::chars_eq(u[st + i].u(), u[s + i].u(), *ignore_case, *unicode)) => {
                                     pos = if *back { st } else { st + len };
                                     pc += 1;
                                     true
@@ -444,4 +482,27 @@ impl<'a> Exec<'a> {
             }
         }
     }
+}
+
+/// The start of the last occurrence of `need` (non-empty) in `hay`: a scan for its first
+/// unit, comparing the rest only there.
+fn rfind_units<U: Unit>(hay: &[U], need: &[u32]) -> Option<usize> {
+    let n = need.len();
+    if n == 0 || hay.len() < n {
+        return if n == 0 { Some(hay.len()) } else { None };
+    }
+    let (first, rest) = (need[0], &need[1..]);
+    let mut i = hay.len() - n + 1;
+    while i > 0 {
+        i -= 1;
+        if hay[i].u() == first && starts_with_units(&hay[i + 1..], rest) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+#[inline]
+fn starts_with_units<U: Unit>(hay: &[U], need: &[u32]) -> bool {
+    hay.len() >= need.len() && hay.iter().zip(need).all(|(&h, &n)| h.u() == n)
 }

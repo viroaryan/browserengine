@@ -345,6 +345,7 @@ pub fn generate<M: Masm>(m: &mut M, code: &FunctionCode, plan: &Plan) {
                 m.ld(F::F1, local(b as u32));
                 cond_jump!(target, |when, l| m.br_cmp(F::F0, F::F1, cond, sense == when, l));
             }
+            Op::ReturnUndefined => m.exit(STATUS_UNDEF),
             Op::Return => {
                 let status = match st.stack[sp - 1] {
                     Ty::Num => STATUS_NUM,

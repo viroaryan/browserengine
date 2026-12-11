@@ -790,7 +790,14 @@ fn function_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>
         },
         _ => Rc::from(""),
     };
-    let name: Rc<str> = if is_identifier_name(&name) || name.starts_with("get ") || name.starts_with("set ") || name.starts_with('[') { name } else { Rc::from("") };
+    // NativeFunction: `get`/`set` then a PropertyName; keep only names that parse.
+    let valid = |n: &str| is_identifier_name(n) || (n.starts_with('[') && n.ends_with(']'));
+    let name: Rc<str> = match name.strip_prefix("get ").or_else(|| name.strip_prefix("set ")) {
+        Some(rest) if valid(rest) => name,
+        Some(_) => Rc::from(""),
+        None if valid(&name) => name,
+        None => Rc::from(""),
+    };
     Ok(Val::String(Rc::from(format!("function {name}() {{ [native code] }}"))))
 }
 
@@ -1455,6 +1462,9 @@ fn eval_stateless_elem(code: &crate::bytecode::FunctionCode, item: &Val) -> Opti
     Vm::eval_pure_leaf_stateless(code, std::slice::from_ref(item))
 }
 
+// Kept out of line: its 64-entry result buffer would otherwise sit in the frame of every
+// array method on the callback-recursion path (e.g. `children.map(render)`).
+#[inline(never)]
 fn each_pure_dense(
     vm: &mut Vm,
     o: ObjRef,
@@ -3066,7 +3076,7 @@ fn string_regexp_method(vm: &mut Vm, this: Val, args: &[Val], name: &str, sym: S
 // ---------------------------------------------------------------------------
 // RegExp (see builtins/regexp_builtins.rs)
 
-mod regexp_builtins;
+pub(crate) mod regexp_builtins;
 pub(crate) use regexp_builtins::regexp_string_iter_step;
 
 // ---------------------------------------------------------------------------
@@ -4823,9 +4833,83 @@ fn install_console(vm: &mut Vm) {
     let c = new_plain(vm);
     let g = vm.global;
     vm.define_hidden_v(g, "console", Val::Object(c));
-    for name in ["log", "info", "warn", "error", "debug"] {
+    // The WHATWG Console namespace. Output goes to `vm.console`, one line per call.
+    for name in ["log", "info", "warn", "error", "debug", "dir", "dirxml", "table", "trace"] {
         method(vm, c, name, 0, console_log);
     }
+    method(vm, c, "assert", 0, console_assert);
+    method(vm, c, "group", 0, console_log);
+    method(vm, c, "groupCollapsed", 0, console_log);
+    method(vm, c, "groupEnd", 0, console_nothing);
+    method(vm, c, "clear", 0, console_nothing);
+    method(vm, c, "count", 0, console_count);
+    method(vm, c, "countReset", 0, console_count_reset);
+    method(vm, c, "time", 0, console_time);
+    method(vm, c, "timeLog", 0, console_time_log);
+    method(vm, c, "timeEnd", 0, console_time_end);
+}
+
+fn console_nothing(_vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Undefined)
+}
+
+/// `console.assert(condition, ...data)`: logs "Assertion failed" and the data when the
+/// condition is falsy; it never throws.
+fn console_assert(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if arg(args, 0).truthy() {
+        return Ok(Val::Undefined);
+    }
+    let rest: Vec<String> = args.iter().skip(1).map(|a| vm.display_v(a)).collect();
+    let line = if rest.is_empty() { "Assertion failed".to_string() } else { format!("Assertion failed: {}", rest.join(" ")) };
+    vm.console.push(line);
+    Ok(Val::Undefined)
+}
+
+fn console_label(vm: &mut Vm, args: &[Val]) -> Result<String, Val> {
+    match arg(args, 0) {
+        Val::Undefined => Ok("default".to_string()),
+        v => vm.to_string_v(&v).map(|s| s.to_string()),
+    }
+}
+
+fn console_count(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let label = console_label(vm, args)?;
+    let n = vm.console_counts.entry(label.clone()).or_insert(0);
+    *n += 1;
+    let line = format!("{label}: {n}");
+    vm.console.push(line);
+    Ok(Val::Undefined)
+}
+
+fn console_count_reset(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let label = console_label(vm, args)?;
+    vm.console_counts.insert(label, 0);
+    Ok(Val::Undefined)
+}
+
+fn console_time(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let label = console_label(vm, args)?;
+    vm.console_timers.entry(label).or_insert_with(std::time::Instant::now);
+    Ok(Val::Undefined)
+}
+
+fn console_time_report(vm: &mut Vm, args: &[Val], end: bool) -> R {
+    let label = console_label(vm, args)?;
+    let start = if end { vm.console_timers.remove(&label) } else { vm.console_timers.get(&label).copied() };
+    let line = match start {
+        Some(t) => format!("{label}: {:.3} ms", t.elapsed().as_secs_f64() * 1000.0),
+        None => format!("Timer '{label}' does not exist"),
+    };
+    vm.console.push(line);
+    Ok(Val::Undefined)
+}
+
+fn console_time_log(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    console_time_report(vm, args, false)
+}
+
+fn console_time_end(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    console_time_report(vm, args, true)
 }
 
 fn console_log(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -4854,7 +4938,7 @@ fn global_eval(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
     let Some(s) = v.flatten_str() else {
         return Ok(v);
     };
-    vm.eval_script_v(&s)
+    vm.indirect_eval_v(&s)
 }
 
 fn is_uri_unescaped(b: u8, full_uri: bool) -> bool {
@@ -4995,7 +5079,7 @@ fn rx_encoded(vm: &mut Vm, s: &Rc<str>, unicode: bool) -> Rc<crate::regexp::Enco
     match &vm.regex_input {
         Some((k, e)) if Rc::ptr_eq(k, s) && e.unicode == unicode => e.clone(),
         _ => {
-            let e = Rc::new(crate::regexp::Encoded::new(s, unicode));
+            let e = Rc::new(crate::regexp::Encoded::from_rc(s, unicode));
             vm.regex_input = Some((s.clone(), e.clone()));
             e
         }

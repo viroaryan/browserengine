@@ -118,18 +118,24 @@
   // ---- String -------------------------------------------------------------------------
   var SP = String.prototype;
   defAll(SP, { trimLeft: SP.trimStart, trimRight: SP.trimEnd });
-  function html(tag, attr) {
-    return function (v) {
-      if (this == null) throw new TypeError('String.prototype method called on null or undefined');
-      var a = attr ? ' ' + attr + '="' + String(v).replace(/"/g, '&quot;') + '"' : '';
-      return '<' + tag + a + '>' + String(this) + '</' + tag + '>';
-    };
+  // B.2.2.2 CreateHTML: the string first, then the attribute value; each method has its
+  // own name, and length 1 with an attribute and 0 without.
+  function html(name, tag, attr) {
+    function open(self) {
+      if (self == null) throw new TypeError('String.prototype.' + name + ' called on null or undefined');
+      return String(self);
+    }
+    var f = attr
+      ? function (v) { var s = open(this); return '<' + tag + ' ' + attr + '="' + String(v).replace(/"/g, '&quot;') + '">' + s + '</' + tag + '>'; }
+      : function () { var s = open(this); return '<' + tag + '>' + s + '</' + tag + '>'; };
+    Object.defineProperty(f, 'name', { value: name });
+    return f;
   }
   defAll(SP, {
-    anchor: html('a', 'name'), big: html('big'), blink: html('blink'), bold: html('b'),
-    fixed: html('tt'), fontcolor: html('font', 'color'), fontsize: html('font', 'size'),
-    italics: html('i'), link: html('a', 'href'), small: html('small'), strike: html('strike'),
-    sub: html('sub'), sup: html('sup')
+    anchor: html('anchor', 'a', 'name'), big: html('big', 'big'), blink: html('blink', 'blink'), bold: html('bold', 'b'),
+    fixed: html('fixed', 'tt'), fontcolor: html('fontcolor', 'font', 'color'), fontsize: html('fontsize', 'font', 'size'),
+    italics: html('italics', 'i'), link: html('link', 'a', 'href'), small: html('small', 'small'), strike: html('strike', 'strike'),
+    sub: html('sub', 'sub'), sup: html('sup', 'sup')
   });
 
   // ---- Number formatting (en-US) ------------------------------------------------------
@@ -187,21 +193,41 @@
   if (!('stackTraceLimit' in Error)) Error.stackTraceLimit = 10;
 
   // ---- escape / unescape (Annex B) ------------------------------------------------------
+  // Plain loops (no RegExp use, so the legacy RegExp.lastMatch statics stay untouched).
+  // A template literal is ToString, which throws for a Symbol.
   def(g, 'escape', function escape(s) {
-    s = String(s);
+    s = `${s}`;
     var out = '';
     for (var i = 0; i < s.length; i++) {
       var c = s.charCodeAt(i);
-      if (/[A-Za-z0-9@*_+\-./]/.test(s[i])) out += s[i];
+      if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+          c === 64 || c === 42 || c === 95 || c === 43 || c === 45 || c === 46 || c === 47) out += s[i];
       else if (c < 256) out += '%' + (c < 16 ? '0' : '') + c.toString(16).toUpperCase();
       else out += '%u' + ('000' + c.toString(16).toUpperCase()).slice(-4);
     }
     return out;
   });
+  function hexv(c) {
+    return c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c >= 97 && c <= 102 ? c - 87 : -1;
+  }
   def(g, 'unescape', function unescape(s) {
-    return String(s).replace(/%u([0-9a-fA-F]{4})|%([0-9a-fA-F]{2})/g, function (m, u, b) {
-      return String.fromCharCode(parseInt(u || b, 16));
-    });
+    s = `${s}`;
+    var out = '', n = s.length;
+    for (var i = 0; i < n; i++) {
+      var ch = s[i];
+      if (ch === '%') {
+        if (i + 5 < n && s[i + 1] === 'u') {
+          var a = hexv(s.charCodeAt(i + 2)), b = hexv(s.charCodeAt(i + 3)), c = hexv(s.charCodeAt(i + 4)), d = hexv(s.charCodeAt(i + 5));
+          if ((a | b | c | d) >= 0) { out += String.fromCharCode((a << 12) | (b << 8) | (c << 4) | d); i += 5; continue; }
+        }
+        if (i + 2 < n) {
+          var h = hexv(s.charCodeAt(i + 1)), l = hexv(s.charCodeAt(i + 2));
+          if ((h | l) >= 0) { out += String.fromCharCode((h << 4) | l); i += 2; continue; }
+        }
+      }
+      out += ch;
+    }
+    return out;
   });
 
   // ---- Intl (en-US only) -----------------------------------------------------------------

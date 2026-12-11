@@ -306,6 +306,9 @@ pub struct Vm {
     realms: Vec<Option<RealmStash>>,
     /// Lines written with `console.log` and friends.
     pub console: Vec<String>,
+    /// `console.count` counters and `console.time` start times, by label.
+    pub(crate) console_counts: std::collections::HashMap<String, u64>,
+    pub(crate) console_timers: std::collections::HashMap<String, std::time::Instant>,
     /// Loop iterations plus calls left before the script is terminated (`u64::MAX`: unlimited).
     pub budget: u64,
     /// Calls to [`Vm::native_tick`] since the budget was last checked.
@@ -317,6 +320,11 @@ pub struct Vm {
     pub max_live_objects: usize,
     /// The last string a regex searched, encoded (see `builtins::rx`).
     pub(crate) regex_input: Option<(Rc<str>, Rc<crate::regexp::Encoded>)>,
+    /// The legacy static match properties of `RegExp` (`RegExp.lastMatch`, `$1`...).
+    pub(crate) legacy_regexp: crate::builtins::regexp_builtins::LegacyRegExp,
+    /// Set while the job queue is drained from a top level where every live value is in
+    /// a GC root, so the drain may collect between jobs.
+    jobs_gc_safe: bool,
     /// Compiled patterns by `(source, flags)`, so a literal or `new RegExp` in a loop
     /// compiles once. Bounded; cleared when full.
     pub(crate) regexp_cache: HashMap<(Rc<str>, Rc<str>), Rc<crate::regexp::CompiledRegExp>>,
@@ -768,11 +776,15 @@ impl Vm {
             realm,
             realms: vec![None],
             console: Vec::new(),
+            console_counts: std::collections::HashMap::new(),
+            console_timers: std::collections::HashMap::new(),
             budget: u64::MAX,
             native_ticks: 0,
             date_tz: None,
             max_live_objects: 2_000_000,
             regex_input: None,
+            legacy_regexp: Default::default(),
+            jobs_gc_safe: false,
             regexp_cache: HashMap::new(),
             utf16_units: None,
             str_info: Default::default(),
@@ -855,7 +867,14 @@ impl Vm {
         self.push_frame(code, None, global, Vec::new(), None, None, None, None, None, true).map_err(|e| self.describe_error_v(&e))?;
         match self.run() {
             Ok(v) => {
-                if let Err(e) = self.run_jobs_v() {
+                // The completion value lives only in this Rust local: root it while the jobs
+                // run, as they may collect.
+                let rooted = if let Val::Object(o) = v { self.host_roots.push(o); true } else { false };
+                let r = self.run_jobs_gc_safe();
+                if rooted {
+                    self.host_roots.pop();
+                }
+                if let Err(e) = r {
                     self.terminating = false;
                     self.last_error_stack = self.error_stack_v(&e);
                     return Err(self.describe_error_v(&e));
@@ -896,6 +915,22 @@ impl Vm {
         self.run()
     }
 
+    /// Indirect `eval(src)` (PerformEval with direct = false): global eval code, whose
+    /// `var`s and functions are configurable globals and whose `let`/`const` stay local.
+    pub(crate) fn indirect_eval_v(&mut self, src: &str) -> Result<Val, Val> {
+        let program = match crate::parser::parse_eval(src, false, false, false) {
+            Ok(p) => p,
+            Err(e) => return Err(self.syntax_error_v(&e.to_string())),
+        };
+        let code = match crate::compiler::compile_eval_with_source(&program, &[], false, Rc::from(src)) {
+            Ok(c) => c,
+            Err(e) => return Err(self.syntax_error_v(&e.message)),
+        };
+        let global = Val::Object(self.global);
+        self.push_frame(code, None, global, Vec::new(), None, None, None, None, None, true)?;
+        self.run()
+    }
+
     /// Runs compiled script code as global code of the current realm.
     pub(crate) fn run_global_code_v(&mut self, code: Rc<FunctionCode>) -> Result<Val, Val> {
         let global = Val::Object(self.global);
@@ -927,7 +962,10 @@ impl Vm {
         self.terminating = false;
         match self.load_resolved_module(Rc::clone(&key), &key) {
             Ok(ns) => {
-                if let Err(e) = self.run_jobs_v() {
+                self.host_roots.push(ns);
+                let r = self.run_jobs_gc_safe();
+                self.host_roots.pop();
+                if let Err(e) = r {
                     self.terminating = false;
                     self.last_error_stack = self.error_stack_v(&e);
                     return Err(self.describe_error_v(&e));
@@ -1919,6 +1957,7 @@ impl Vm {
                         Op::StorePopLocal(i) => {
                             locals[i as usize] = leaf_pop!();
                         }
+                        Op::ReturnUndefined => return Ok(Val::Undefined),
                         Op::Return => {
                             return Ok(if sp > 0 {
                                 std::mem::replace(&mut st[sp - 1], Val::Undefined)
@@ -2247,6 +2286,7 @@ impl Vm {
                 Op::Pop => {
                     if sp > 0 { sp -= 1; }
                 }
+                Op::ReturnUndefined => return Some(Val::Undefined),
                 Op::Return => {
                     if sp == 0 { return Some(Val::Undefined); }
                     let idx = sp - 1;
@@ -2373,7 +2413,7 @@ impl Vm {
     /// Runs a pure numeric/boolean leaf callback without borrowing `&mut self` (only `&code`,
     /// `&consts`, and scalar args). Returns `Some(val)` on success or `None` if a slow/general
     /// coercion path is needed so the caller can fall back cleanly to `eval_pure_leaf`.
-    #[inline]
+    #[inline(never)]
     pub(crate) fn eval_pure_leaf_stateless(code: &FunctionCode, args: &[Val]) -> Option<Val> {
         if code.nlocals > 4 || code.leaf_max_stack > 8 {
             return None;
@@ -2486,6 +2526,7 @@ impl Vm {
                         locals[i as usize] = std::mem::replace(&mut st[sp], Val::Undefined);
                     }
                 }
+                Op::ReturnUndefined => return Some(Val::Undefined),
                 Op::Return => {
                     return Some(if sp > 0 {
                         std::mem::replace(&mut st[sp - 1], Val::Undefined)
@@ -3467,7 +3508,7 @@ impl Vm {
     /// Drains the job queue from the embedder's top level. A job that runs out of budget
     /// ends the drain, and the VM is left ready for the next script.
     pub fn run_jobs_toplevel(&mut self) -> Result<(), Value> {
-        let r = self.run_jobs_v().map_err(Val::into_value);
+        let r = self.run_jobs_gc_safe().map_err(Val::into_value);
         self.terminating = false;
         if self.jobs.is_empty() {
             self.flush_unhandled_rejections();
@@ -3489,6 +3530,16 @@ impl Vm {
         }
     }
 
+    /// [`Vm::run_jobs_v`] from a top level with no unrooted values: promise-driven code
+    /// (callbacks with no loops) can then reclaim memory between jobs, as a browser's
+    /// event loop does.
+    fn run_jobs_gc_safe(&mut self) -> Result<(), Val> {
+        let saved = std::mem::replace(&mut self.jobs_gc_safe, self.native_depth == 0);
+        let r = self.run_jobs_v();
+        self.jobs_gc_safe = saved;
+        r
+    }
+
     pub(crate) fn run_jobs_v(&mut self) -> Result<(), Val> {
         let r = self.drain_jobs_v();
         if self.jobs.is_empty() {
@@ -3499,7 +3550,12 @@ impl Vm {
     }
 
     fn drain_jobs_v(&mut self) -> Result<(), Val> {
-        while let Some(job) = self.jobs.pop_front() {
+        loop {
+            // Between jobs every live value is in the queue or another root.
+            if self.jobs_gc_safe && self.native_depth == 0 && self.heap.should_gc() {
+                self.collect_garbage();
+            }
+            let Some(job) = self.jobs.pop_front() else { break };
             self.ticks += 1;
             if self.ticks & 255 == 0 {
                 self.check_budget_v()?;
@@ -4119,39 +4175,25 @@ impl Vm {
                     let o = pop!();
                     let ic_idx = code.prop_ic_map[ip - 1] as usize;
                     if let Val::Object(r) = o
-                        && let Some(ic) = code.prop_ic.get(ic_idx)
+                        && self.prop_ic_set(r, code, ic_idx, &mut v)
                     {
-                        let epoch = self.heap.proto_epoch;
-                        let obj = self.heap.get_mut(r);
-                        let shape = obj.shape.0;
-                        if shape != 0 {
-                            let mut handled = false;
-                            for k in 0..PROP_IC_CAP {
-                                if ic.shapes[k].get() == shape {
-                                    let e = ic.entries[k].get();
-                                    if e.kind == PROP_IC_OWN_WRITABLE {
-                                        obj.slots[e.slot as usize] = Slot::Data(v.take().unwrap());
-                                        handled = true;
-                                        break;
-                                    } else if e.kind == PROP_IC_TRANSITION
-                                        && e.epoch == epoch
-                                        && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
-                                        && obj.extensible
-                                        && !obj.is_proto
-                                    {
-                                        obj.shape = ShapeId(e.aux);
-                                        obj.slots.push(Slot::Data(v.take().unwrap()));
-                                        handled = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            if handled {
-                                continue;
-                            }
-                        }
+                        continue;
                     }
                     tri!(self.set_const_prop_ic(&o, code, ic_idx, n, v.take().unwrap(), code.strict));
+                }
+                Op::ThisSetPropLocal { slot, name } => {
+                    let mut v = Some(self.stack[base + slot as usize].clone());
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    if let Val::Object(r) = self.frames[fi].this
+                        && self.prop_ic_set(r, code, ic_idx, &mut v)
+                    {
+                        continue;
+                    }
+                    let t = self.frames[fi].this.clone();
+                    if matches!(t, Val::Empty) {
+                        tri!(self.op_uninit_this_error());
+                    }
+                    tri!(self.set_const_prop_ic(&t, code, ic_idx, name, v.take().unwrap(), code.strict));
                 }
                 Op::DefineField(n) => {
                     let v = pop!();
@@ -4476,8 +4518,8 @@ impl Vm {
                         None => return Ok(StepOutcome::SwitchFrame),
                     }
                 }
-                Op::Return => {
-                    let result = pop!();
+                Op::Return | Op::ReturnUndefined => {
+                    let result = if let Op::Return = op { pop!() } else { Val::Undefined };
                     debug_assert_eq!(fi + 1, self.frames.len());
                     // Read what the caller needs, then drop the frame in place (no move).
                     let frame = &mut self.frames[fi];
@@ -4874,6 +4916,58 @@ impl Vm {
         }
     }
 
+    /// Builds the `arguments` object for frame `fi` (§10.4.4): indices, `length`, then
+    /// `callee` (strict frames get the throwing accessor). Objects of one kind and length
+    /// share a cached shape, so later ones are built without per-property transitions.
+    #[inline(never)]
+    pub(crate) fn make_arguments_object(&mut self, fi: usize) -> ObjRef {
+        let strict = self.frames[fi].code.strict;
+        let callee = self.frames[fi].callee;
+        let kind = if strict { 0 } else if callee.is_some() { 1 } else { 2 };
+        let len = self.frames[fi].args.len();
+        let cached = if len < ARGS_SHAPE_MAX { self.args_shapes[kind][len] } else { 0 };
+        if cached != 0 {
+            let mut slots = Vec::with_capacity(len + 2);
+            slots.extend(self.frames[fi].args.iter().cloned().map(Slot::Data));
+            slots.push(Slot::Data(Val::Number(len as f64)));
+            if strict {
+                let t = self.realm.throw_type_error;
+                slots.push(Slot::Accessor { get: Some(t), set: Some(t) });
+            } else if let Some(c) = callee {
+                slots.push(Slot::Data(Val::Object(c)));
+            }
+            let mut obj = Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary);
+            obj.is_arguments = true;
+            obj.shape = crate::heap::ShapeId(cached);
+            obj.slots = slots;
+            obj.insert_sym(self.realm.sym_iterator, Property::hidden(Val::Object(self.realm.array_values)));
+            return self.heap.alloc(obj);
+        }
+        let args = self.frames[fi].args.clone();
+        let mut obj = Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary);
+        obj.is_arguments = true;
+        let o = self.heap.alloc(obj);
+        for (i, a) in args.into_iter().enumerate() {
+            self.heap.insert_prop(o, Rc::from(i.to_string()), Property::data(a));
+        }
+        self.heap.insert_prop(o, Rc::from("length"), Property::hidden(Val::Number(len as f64)));
+        let values = self.realm.array_values;
+        let sym_it = self.realm.sym_iterator;
+        self.define_sym_hidden_v(o, sym_it, Val::Object(values));
+        if strict {
+            let t = self.realm.throw_type_error;
+            let slot = Slot::Accessor { get: Some(t), set: Some(t) };
+            self.heap.insert_prop(o, Rc::from("callee"), Property { slot, enumerable: false, writable: false, configurable: false });
+        } else if let Some(callee) = callee {
+            self.define_hidden_v(o, "callee", Val::Object(callee));
+        }
+        let shape = self.heap.get(o).shape;
+        if len < ARGS_SHAPE_MAX && shape != crate::heap::DICT_SHAPE {
+            self.args_shapes[kind][len] = shape.0;
+        }
+        o
+    }
+
     /// The elements of `o` when it is an arguments object nobody has reshaped (no property
     /// added, deleted or redefined) and its `length` still covers exactly its own indices:
     /// `CreateListFromArrayLike` then reads the same values as the generic path.
@@ -4895,6 +4989,39 @@ impl Vm {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Inline-cache hit for a named property write on `r`: an own writable data slot, or an
+    /// add-property transition whose prototype chain is unchanged. Takes the value out of `v`
+    /// and returns `true` on a hit; on a miss `v` is left for the generic path.
+    #[inline(always)]
+    fn prop_ic_set(&mut self, r: ObjRef, code: &FunctionCode, ic_idx: usize, v: &mut Option<Val>) -> bool {
+        let Some(ic) = code.prop_ic.get(ic_idx) else { return false };
+        let epoch = self.heap.proto_epoch;
+        let obj = self.heap.get_mut(r);
+        let shape = obj.shape.0;
+        if shape == 0 {
+            return false;
+        }
+        for k in 0..PROP_IC_CAP {
+            if ic.shapes[k].get() == shape {
+                let e = ic.entries[k].get();
+                if e.kind == PROP_IC_OWN_WRITABLE {
+                    obj.slots[e.slot as usize] = Slot::Data(v.take().unwrap());
+                    return true;
+                } else if e.kind == PROP_IC_TRANSITION
+                    && e.epoch == epoch
+                    && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
+                    && obj.extensible
+                    && !obj.is_proto
+                {
+                    obj.shape = ShapeId(e.aux);
+                    obj.slots.push(Slot::Data(v.take().unwrap()));
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Inline-cache hit for a named property read on `r`: own or prototype data slot whose
@@ -5823,7 +5950,8 @@ impl Vm {
                 let key = const_name(n);
                 if self.heap.get_prop_slot(self.global, &key).is_none() {
                     let g = self.global;
-                    self.heap.insert_prop(g, key, Property::data(Val::Undefined));
+                    // CreateGlobalVarBinding / CreateGlobalFunctionBinding: not deletable.
+                    self.heap.insert_prop(g, key, Property { slot: Slot::Data(Val::Undefined), enumerable: true, writable: true, configurable: false });
                 }
             }
             Op::DeclareLex(n, is_const) => {
@@ -5841,6 +5969,9 @@ impl Vm {
                     self.global_lex[i as usize].value = v;
                 }
             }
+            Op::ThrowInvalidAssignTarget => {
+                return Err(self.reference_error_v("Invalid left-hand side in assignment"));
+            }
             Op::ThrowConstAssign(n) => {
                 return Err(self.type_error_v(&format!("Assignment to constant variable '{}'.", const_name(n))));
             }
@@ -5850,54 +5981,7 @@ impl Vm {
                 self.stack.push(a);
             }
             Op::CreateArguments => {
-                let strict = self.frames[fi].code.strict;
-                let callee = self.frames[fi].callee;
-                let kind = if strict { 0 } else if callee.is_some() { 1 } else { 2 };
-                let len = self.frames[fi].args.len();
-                let cached = if len < ARGS_SHAPE_MAX { self.args_shapes[kind][len] } else { 0 };
-                if cached != 0 {
-                    // Same layout as the slow path below: indices, `length`, then `callee`.
-                    let mut slots = Vec::with_capacity(len + 2);
-                    slots.extend(self.frames[fi].args.iter().cloned().map(Slot::Data));
-                    slots.push(Slot::Data(Val::Number(len as f64)));
-                    if strict {
-                        let t = self.realm.throw_type_error;
-                        slots.push(Slot::Accessor { get: Some(t), set: Some(t) });
-                    } else if let Some(c) = callee {
-                        slots.push(Slot::Data(Val::Object(c)));
-                    }
-                    let mut obj = Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary);
-                    obj.is_arguments = true;
-                    obj.shape = crate::heap::ShapeId(cached);
-                    obj.slots = slots;
-                    obj.insert_sym(self.realm.sym_iterator, Property::hidden(Val::Object(self.realm.array_values)));
-                    let o = self.heap.alloc(obj);
-                    self.stack.push(Val::Object(o));
-                    return Ok(ColdAction::Continue);
-                }
-                let args = self.frames[fi].args.clone();
-                let mut obj = Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary);
-                obj.is_arguments = true;
-                let o = self.heap.alloc(obj);
-                for (i, a) in args.into_iter().enumerate() {
-                    self.heap.insert_prop(o, Rc::from(i.to_string()), Property::data(a));
-                }
-                self.heap.insert_prop(o, Rc::from("length"), Property::hidden(Val::Number(len as f64)));
-                let values = self.realm.array_values;
-                let sym_it = self.realm.sym_iterator;
-                self.define_sym_hidden_v(o, sym_it, Val::Object(values));
-                // §10.4.4.6/7: sloppy functions expose `callee`; strict ones throw on access.
-                if self.frames[fi].code.strict {
-                    let t = self.realm.throw_type_error;
-                    let slot = Slot::Accessor { get: Some(t), set: Some(t) };
-                    self.heap.insert_prop(o, Rc::from("callee"), Property { slot, enumerable: false, writable: false, configurable: false });
-                } else if let Some(callee) = self.frames[fi].callee {
-                    self.define_hidden_v(o, "callee", Val::Object(callee));
-                }
-                let shape = self.heap.get(o).shape;
-                if len < ARGS_SHAPE_MAX && shape != crate::heap::DICT_SHAPE {
-                    self.args_shapes[kind][len] = shape.0;
-                }
+                let o = self.make_arguments_object(fi);
                 self.stack.push(Val::Object(o));
             }
             Op::DeleteProp(n) => {
@@ -6196,6 +6280,40 @@ impl Vm {
                 {
                     let (home, fo) = (*home, *fo);
                     self.set_closure_home(fo, home);
+                }
+            }
+            Op::CallApplyArgs => {
+                let this_arg = pop(&mut self.stack);
+                let func = pop(&mut self.stack);
+                let apply_fn = pop(&mut self.stack);
+                self.frames[fi].ip = *ip;
+                let intrinsic_apply = match &apply_fn {
+                    Val::Object(a) => matches!(
+                        self.heap.get(*a).kind,
+                        ObjectKind::Native { f, .. } if f as usize == crate::builtins::function_apply as NativeFn as usize
+                    ),
+                    _ => false,
+                };
+                let (callee, this, args) = if intrinsic_apply && self.is_callable_v(&func) {
+                    let n = self.frames[fi].args.len();
+                    let mut args = self.args_pool.pop().unwrap_or_else(|| Vec::with_capacity(n));
+                    args.extend(self.frames[fi].args.iter().cloned());
+                    (func, this_arg, args)
+                } else {
+                    // Not the intrinsic `apply` (or a non-callable receiver, whose TypeError
+                    // `apply` itself reports): run the call exactly as written.
+                    if !self.is_callable_v(&apply_fn) {
+                        return Err(self.not_callable_error(fi, *ip, &apply_fn));
+                    }
+                    let o = self.make_arguments_object(fi);
+                    let mut args = self.args_pool.pop().unwrap_or_default();
+                    args.push(this_arg);
+                    args.push(Val::Object(o));
+                    (apply_fn, func, args)
+                };
+                match self.prepare_call(callee, this, args, false)? {
+                    Some(v) => self.stack.push(v),
+                    None => return Ok(ColdAction::SwitchFrame),
                 }
             }
             Op::SuperCall(_) | Op::SuperCallSpread => {
@@ -7527,7 +7645,7 @@ impl Vm {
         }
     }
 
-    #[inline]
+    #[inline(never)]
     pub(crate) fn get_elem_v(&mut self, base: &Val, key: &Val) -> Result<Val, Val> {
         if let (Val::Object(o), Val::Number(n)) = (base, key) {
             if *n >= 0.0 && n.fract() == 0.0 {
@@ -7567,7 +7685,7 @@ impl Vm {
         self.get_v(base, &k)
     }
 
-    #[inline]
+    #[inline(never)]
     pub(crate) fn set_elem_v(&mut self, base: &Val, key: &Val, v: Val, strict: bool) -> Result<(), Val> {
         if let Val::Symbol(sym) = key {
             return self.set_sym_v(base, *sym, v, strict);
@@ -9027,9 +9145,18 @@ impl Vm {
                         self.describe_error_v(&e)
                     }
                     _ => {
+                        // Like Node: `Foo { ... }` for instances of a named class (data
+                        // properties only, so no user code runs).
+                        let class_prefix = self.heap.get(o).proto.and_then(|p| match self.heap.get_prop_slot(p, "constructor") {
+                            Some((_, _, Slot::Data(Val::Object(c)))) => match &self.heap.get(*c).kind {
+                                ObjectKind::Closure { code, .. } if !code.name.is_empty() && &*code.name != "Object" => Some(format!("{} ", code.name)),
+                                _ => None,
+                            },
+                            _ => None,
+                        }).unwrap_or_default();
                         let keys = self.own_keys(o, true);
                         if keys.is_empty() {
-                            return "{}".into();
+                            return format!("{class_prefix}{{}}");
                         }
                         let mut parts = Vec::new();
                         for k in keys.iter().take(8) {
@@ -9045,7 +9172,7 @@ impl Vm {
                             };
                             parts.push(format!("{k}: {s}"));
                         }
-                        format!("{{ {} }}", parts.join(", "))
+                        format!("{class_prefix}{{ {} }}", parts.join(", "))
                     }
                 }
             }

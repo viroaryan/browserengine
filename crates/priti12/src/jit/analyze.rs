@@ -398,6 +398,7 @@ pub fn analyze(code: &FunctionCode) -> Option<Plan> {
                 }
                 falls_through = false;
             }
+            Op::ReturnUndefined => falls_through = false,
             _ => return None,
         }
         max_stack = max_stack.max(st.stack.len());

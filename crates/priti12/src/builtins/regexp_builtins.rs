@@ -168,6 +168,7 @@ fn builtin_exec(vm: &mut Vm, ro: ObjRef, re: &Rc<CompiledRegExp>, s: &Rc<str>) -
             if global || sticky {
                 set_last_index(vm, &r, m.end as f64)?;
             }
+            update_legacy_statics(vm, ro, s, &m);
             Ok(Some(m))
         }
         None => {
@@ -304,6 +305,7 @@ pub(super) fn install_regexp(vm: &mut Vm, realm: crate::vm::Realm) {
     let c = constructor(vm, "RegExp", 2, regexp_ctor, p);
     vm.realm.regexp_ctor = c;
     method(vm, c, "escape", 1, regexp_static_escape);
+    install_legacy_statics(vm, c);
     let sp = make_native(vm, "get [Symbol.species]", 0, |_, this, _, _| Ok(this), false);
     vm.define_sym_accessor(c, realm.sym_species, Some(sp), None, false);
     method(vm, p, "exec", 1, regexp_exec);
@@ -411,6 +413,11 @@ fn regexp_compile(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
     let Some((ro, _)) = native_regexp(vm, &this) else {
         return Err(vm.type_error_v("RegExp.prototype.compile called on incompatible receiver"));
     };
+    // Legacy RegExp features: only for plain %RegExp% instances of this realm (not
+    // subclass instances or other realms' RegExps).
+    if vm.heap.get(ro).proto != Some(vm.realm.regexp_proto) {
+        return Err(vm.type_error_v("RegExp.prototype.compile is not available on this object"));
+    }
     let pattern = arg(args, 0);
     let flags = arg(args, 1);
     let (p, f) = if let Some((_, re)) = native_regexp(vm, &pattern) {
@@ -1019,6 +1026,7 @@ fn regexp_sym_split(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -
     if fast && let Some((_, re)) = native_regexp(vm, &splitter) {
         let enc = rx_encoded(vm, &s, re.is_unicode());
         let (mut p, mut q) = (0usize, 0usize);
+        let splitter_obj = match &splitter { Val::Object(o) => *o, _ => unreachable!() };
         while q < size {
             let m = re
                 .exec_encoded_mode(&enc, q, false)
@@ -1027,6 +1035,7 @@ fn regexp_sym_split(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -
             if m.start >= size {
                 break;
             }
+            update_legacy_statics(vm, splitter_obj, &s, &m);
             let e = m.end.min(size);
             if e == p {
                 q = src.advance(m.start.max(q), unicode);
@@ -1188,4 +1197,144 @@ pub(super) fn require_global_flag(vm: &mut Vm, v: &Val, method: &str) -> Result<
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Legacy static properties (RegExp.lastMatch, RegExp.$1 ...), the "Legacy RegExp
+// features" proposal that every browser ships: each successful match by a plain RegExp
+// records its input and match; a match by a subclass instance makes them unreadable.
+
+#[derive(Clone, Debug)]
+pub(crate) struct LegacyRegExp {
+    valid: bool,
+    /// `RegExp.input`, which can also be assigned.
+    input: Rc<str>,
+    /// The string of the last match, and the match and captures in UTF-16 offsets.
+    subject: Rc<str>,
+    start: usize,
+    end: usize,
+    captures: Vec<Option<(usize, usize)>>,
+}
+
+impl Default for LegacyRegExp {
+    fn default() -> Self {
+        LegacyRegExp { valid: true, input: Rc::from(""), subject: Rc::from(""), start: 0, end: 0, captures: Vec::new() }
+    }
+}
+
+/// UpdateLegacyRegExpStaticProperties, or InvalidateLegacyRegExpStaticProperties for a
+/// RegExp not made by this realm's %RegExp% directly ([[LegacyFeaturesEnabled]] false).
+fn update_legacy_statics(vm: &mut Vm, ro: ObjRef, s: &Rc<str>, m: &MatchResult) {
+    let legacy = vm.heap.get(ro).proto == Some(vm.realm.regexp_proto);
+    let st = &mut vm.legacy_regexp;
+    if !legacy {
+        st.valid = false;
+        return;
+    }
+    st.valid = true;
+    st.input = Rc::clone(s);
+    st.subject = Rc::clone(s);
+    st.start = m.start;
+    st.end = m.end;
+    st.captures.clear();
+    st.captures.extend_from_slice(&m.captures);
+}
+
+#[derive(Clone, Copy)]
+enum LegacyKind {
+    Input,
+    LastMatch,
+    LastParen,
+    LeftContext,
+    RightContext,
+    Paren(usize),
+}
+
+/// GetLegacyRegExpStaticProperty(%RegExp%, this, slot).
+fn legacy_get(vm: &mut Vm, this: &Val, kind: LegacyKind) -> R {
+    let is_ctor = matches!(this, Val::Object(o) if *o == vm.realm.regexp_ctor);
+    if !is_ctor {
+        return Err(vm.type_error_v("RegExp legacy static accessor called on an object that is not %RegExp%"));
+    }
+    if !vm.legacy_regexp.valid {
+        return Err(vm.type_error_v("RegExp legacy static properties are unavailable after a match by a RegExp subclass"));
+    }
+    let st = vm.legacy_regexp.clone();
+    if let LegacyKind::Input = kind {
+        return Ok(Val::String(st.input));
+    }
+    let src = Src::new(vm, Rc::clone(&st.subject));
+    let len = src.len();
+    let range = match kind {
+        LegacyKind::Input => unreachable!(),
+        LegacyKind::LastMatch => Some((st.start, st.end)),
+        LegacyKind::LastParen => st.captures.last().copied().flatten(),
+        LegacyKind::LeftContext => Some((0, st.start)),
+        LegacyKind::RightContext => Some((st.end, len)),
+        LegacyKind::Paren(n) => st.captures.get(n - 1).copied().flatten(),
+    };
+    Ok(match range {
+        Some((a, b)) if a <= b && b <= len => src.slice(a, b),
+        _ => Val::String(Rc::from("")),
+    })
+}
+
+/// SetLegacyRegExpStaticProperty(%RegExp%, this, [[RegExpInput]], v).
+fn legacy_set_input(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let is_ctor = matches!(this, Val::Object(o) if o == vm.realm.regexp_ctor);
+    if !is_ctor {
+        return Err(vm.type_error_v("RegExp.input setter called on an object that is not %RegExp%"));
+    }
+    let s = vm.to_string_v(&arg(args, 0))?;
+    vm.legacy_regexp.input = s;
+    Ok(Val::Undefined)
+}
+
+macro_rules! legacy_getters {
+    ($($f:ident => $k:expr),* $(,)?) => {
+        $(fn $f(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R { legacy_get(vm, &this, $k) })*
+    };
+}
+
+legacy_getters! {
+    legacy_input => LegacyKind::Input,
+    legacy_last_match => LegacyKind::LastMatch,
+    legacy_last_paren => LegacyKind::LastParen,
+    legacy_left_context => LegacyKind::LeftContext,
+    legacy_right_context => LegacyKind::RightContext,
+    legacy_paren1 => LegacyKind::Paren(1),
+    legacy_paren2 => LegacyKind::Paren(2),
+    legacy_paren3 => LegacyKind::Paren(3),
+    legacy_paren4 => LegacyKind::Paren(4),
+    legacy_paren5 => LegacyKind::Paren(5),
+    legacy_paren6 => LegacyKind::Paren(6),
+    legacy_paren7 => LegacyKind::Paren(7),
+    legacy_paren8 => LegacyKind::Paren(8),
+    legacy_paren9 => LegacyKind::Paren(9),
+}
+
+fn install_legacy_statics(vm: &mut Vm, c: ObjRef) {
+    let put = |vm: &mut Vm, names: &[&str], get: NativeFn, set: Option<NativeFn>| {
+        for name in names {
+            let g = make_native(vm, &format!("get {name}"), 0, get, false);
+            let s = set.map(|f| make_native(vm, &format!("set {name}"), 1, f, false));
+            vm.heap.insert_prop(
+                c,
+                Rc::from(*name),
+                Property { slot: Slot::Accessor { get: Some(g), set: s }, enumerable: false, writable: true, configurable: true },
+            );
+        }
+    };
+    put(vm, &["input", "$_"], legacy_input, Some(legacy_set_input));
+    put(vm, &["lastMatch", "$&"], legacy_last_match, None);
+    put(vm, &["lastParen", "$+"], legacy_last_paren, None);
+    put(vm, &["leftContext", "$`"], legacy_left_context, None);
+    put(vm, &["rightContext", "$'"], legacy_right_context, None);
+    let parens: [(&str, NativeFn); 9] = [
+        ("$1", legacy_paren1), ("$2", legacy_paren2), ("$3", legacy_paren3), ("$4", legacy_paren4), ("$5", legacy_paren5),
+        ("$6", legacy_paren6), ("$7", legacy_paren7), ("$8", legacy_paren8), ("$9", legacy_paren9),
+    ];
+    for (name, f) in parens {
+        put(vm, &[name], f, None);
+    }
 }

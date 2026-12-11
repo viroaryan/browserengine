@@ -179,7 +179,15 @@ struct FnState {
     is_async: bool,
     is_generator: bool,
     has_eval: bool,
+    /// Every `arguments` in this function is the last argument of an `f.apply(x, arguments)`
+    /// call (see `Op::CallApplyArgs`).
+    apply_arguments_only: bool,
     in_eval: bool,
+    /// In eval code, the scope count at the eval body's top level (Annex B copies
+    /// apply only to functions declared deeper than this).
+    eval_top_scopes: usize,
+    /// Block functions (by address) that Annex B does not copy to a `var`.
+    annex_b_skip: Vec<usize>,
     ctx_metas: Vec<Rc<crate::heap::EvalScopeMeta>>,
     controls: Vec<Control>,
     pending_labels: Vec<String>,
@@ -309,6 +317,10 @@ impl Compiler {
                 return len - 1;
             }
         }
+        if matches!(op, Op::Return) && len > f.label_floor.get() && matches!(f.code[len - 1], Op::Undefined) {
+            f.code[len - 1] = Op::ReturnUndefined;
+            return len - 1;
+        }
         f.code.push(op);
         f.lines.push(f.line);
         f.cols.push(f.col);
@@ -410,7 +422,10 @@ impl Compiler {
             is_async: false,
             is_generator: false,
             has_eval: false,
+            apply_arguments_only: false,
             in_eval: false,
+            eval_top_scopes: 0,
+            annex_b_skip: Vec::new(),
             ctx_metas: Vec::new(),
             controls: Vec::new(),
             pending_labels: Vec::new(),
@@ -786,7 +801,15 @@ impl Compiler {
         let Some((func_idx, func_scope)) = f.scopes.iter().enumerate().rev().find(|(_, s)| s.is_var_env).or_else(|| f.scopes.first().map(|s| (0, s))) else {
             return Ok(());
         };
-        let Some(b) = func_scope.bindings.iter().find(|b| b.name == name && b.kind == BindKind::Var).cloned() else {
+        let Some(b) = func_scope.bindings.iter().find(|b| b.name == name && (b.kind == BindKind::Var || ((func_scope.is_var_env || (func_idx == 0 && f.is_script && !f.in_eval)) && (b.kind == BindKind::Function || (f.in_eval && b.kind == BindKind::Param))))).cloned() else {
+            if f.in_eval {
+                // Eval code declares its vars dynamically (`DeclareEvalVar`): store through
+                // the dynamic chain, which skips the block's own lexical binding.
+                self.emit_load_name(name)?;
+                let n = self.str_const(name);
+                self.emit(Op::StoreEvalDyn(n));
+                self.emit(Op::Pop);
+            }
             return Ok(());
         };
         let depth = f.scopes[func_idx + 1..].iter().filter(|s| s.has_ctx).count() as u16;
@@ -818,7 +841,9 @@ impl Compiler {
         self.f().has_eval = refs.has_eval;
 
         let mut vars = Vec::new();
-        var_declared_names(&p.body, !p.strict, &mut vars);
+        let mut skip = Vec::new();
+        var_declared_names_ex(&p.body, !p.strict, &[], &mut vars, &mut skip);
+        self.f().annex_b_skip = skip;
         let funcs = function_decls(&p.body);
         let lex = lexical_decls(&p.body, false);
         let mut decls: Vec<(String, BindKind)> = vars.iter().map(|n| (n.clone(), BindKind::Var)).collect();
@@ -864,10 +889,57 @@ impl Compiler {
         refs.stmts(&p.body);
         refs.check(1)?;
 
-        let mut vars = Vec::new();
-        var_declared_names(&p.body, !strict, &mut vars);
+        let target_var_idx = if strict {
+            None
+        } else {
+            outer.iter().rposition(|d| d.meta.as_ref().is_some_and(|m| m.is_var_env))
+        };
+        // Would a `var vname` in this eval clash with a lexical binding of the caller?
+        let clash = |vname: &str| -> bool {
+            if strict {
+                return false;
+            }
+            let boundary = target_var_idx.unwrap_or(0);
+            for (idx, desc) in outer.iter().enumerate().rev() {
+                if idx < boundary && target_var_idx.is_some() {
+                    break;
+                }
+                let Some(meta) = &desc.meta else { continue };
+                if idx > boundary || target_var_idx.is_none() {
+                    if meta.names.iter().any(|(n, tag)| &**n == vname && matches!(BindKind::from_tag(*tag), BindKind::Let | BindKind::Const | BindKind::Class | BindKind::Function)) {
+                        return true;
+                    }
+                } else {
+                    if meta.is_param_env && meta.has_implicit_arguments && vname == "arguments" {
+                        return true;
+                    }
+                    for (n, tag) in &meta.names {
+                        if &**n == vname {
+                            let k = BindKind::from_tag(*tag);
+                            if k.lexical() || (meta.is_param_env && k == BindKind::Param) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            false
+        };
+
+        let mut plain_vars = Vec::new();
+        var_declared_names(&p.body, false, &mut plain_vars);
         let funcs = function_decls(&p.body);
         let lex = lexical_decls(&p.body, false);
+
+        // Annex B (B.3.3.3): block functions whose `var` would clash with a caller's
+        // lexical binding are not hoisted (no error).
+        let mut probe = Vec::new();
+        let mut probe_skip = Vec::new();
+        var_declared_names_ex(&p.body, !strict, &[], &mut probe, &mut probe_skip);
+        let blocked: Vec<String> = probe.iter().filter(|n| !plain_vars.contains(n) && clash(n)).cloned().collect();
+        let mut vars = Vec::new();
+        let mut annex_skip = Vec::new();
+        var_declared_names_ex(&p.body, !strict, &blocked, &mut vars, &mut annex_skip);
 
         let mut all_var_names = vars.clone();
         for f in &funcs {
@@ -878,45 +950,16 @@ impl Compiler {
             }
         }
 
-        let target_var_idx = if strict {
-            None
-        } else {
-            outer.iter().rposition(|d| d.meta.as_ref().is_some_and(|m| m.is_var_env))
-        };
-
-        if !strict {
-            let boundary = target_var_idx.unwrap_or(0);
-            for (idx, desc) in outer.iter().enumerate().rev() {
-                if idx < boundary && target_var_idx.is_some() {
-                    break;
-                }
-                let Some(meta) = &desc.meta else { continue };
-                for vname in &all_var_names {
-                    let v_str: &str = vname;
-                    if idx > boundary || target_var_idx.is_none() {
-                        if meta.names.iter().any(|(n, tag)| &**n == v_str && matches!(BindKind::from_tag(*tag), BindKind::Let | BindKind::Const | BindKind::Class | BindKind::Function)) {
-                            return Err(CompileError { message: format!("Identifier '{vname}' has already been declared"), line: 1 });
-                        }
-                    } else {
-                        if meta.is_param_env && meta.has_implicit_arguments && v_str == "arguments" {
-                            return Err(CompileError { message: format!("Identifier '{vname}' has already been declared"), line: 1 });
-                        }
-                        for (n, tag) in &meta.names {
-                            if &**n == v_str {
-                                let k = BindKind::from_tag(*tag);
-                                if k.lexical() || (meta.is_param_env && k == BindKind::Param) {
-                                    return Err(CompileError { message: format!("Identifier '{vname}' has already been declared"), line: 1 });
-                                }
-                            }
-                        }
-                    }
-                }
+        for vname in &all_var_names {
+            if clash(vname) {
+                return Err(CompileError { message: format!("Identifier '{vname}' has already been declared"), line: 1 });
             }
         }
 
         self.new_fn(strict, true, refs.nested);
         self.f().has_eval = refs.has_eval;
         self.f().in_eval = true;
+        self.f().annex_b_skip = annex_skip;
 
         for desc in outer {
             let mut bindings = Vec::new();
@@ -962,6 +1005,7 @@ impl Compiler {
 
         let completion = self.new_local();
         self.f().completion = Some(completion);
+        self.f().eval_top_scopes = self.fr().scopes.len();
         self.hoist_functions(&funcs)?;
         for s in &p.body {
             self.stmt(s)?;
@@ -1244,7 +1288,15 @@ impl Compiler {
             FunctionBody::Expr(e) => refs.expr(e),
         }
         refs.check(line)?;
-        let uses_arguments = !func.is_arrow && (refs.all.contains("arguments") || refs.has_eval);
+        // Every `arguments` here is the last argument of a top-level `f.apply(x, arguments)`:
+        // those calls read the frame's arguments directly, so no arguments object is made.
+        let apply_arguments_only = !func.is_arrow
+            && !refs.has_eval
+            && !refs.has_with
+            && !refs.arguments_bound
+            && refs.arguments_in_apply > 0
+            && refs.arguments_mentions == refs.arguments_in_apply;
+        let uses_arguments = !func.is_arrow && ((refs.all.contains("arguments") && !apply_arguments_only) || refs.has_eval);
         self.new_fn(func.strict, false, refs.nested);
         self.f().line = line;
         self.f().col = col;
@@ -1252,6 +1304,7 @@ impl Compiler {
         self.f().is_async = func.is_async;
         self.f().is_generator = func.is_generator;
         self.f().has_eval = refs.has_eval;
+        self.f().apply_arguments_only = apply_arguments_only;
 
         let body: &[Stmt] = match &func.body {
             FunctionBody::Block(b) => b,
@@ -1263,7 +1316,12 @@ impl Compiler {
             collect_names(&p.pattern, &mut param_names);
         }
         let mut vars = Vec::new();
-        var_declared_names(body, !func.strict, &mut vars);
+        let mut skip = Vec::new();
+        // B.3.3.1: block functions named like a parameter (or `arguments`) are not hoisted.
+        let mut annex_blocked = param_names.clone();
+        annex_blocked.push("arguments".into());
+        var_declared_names_ex(body, !func.strict, &annex_blocked, &mut vars, &mut skip);
+        self.f().annex_b_skip = skip;
         let funcs = function_decls(body);
         let lex = lexical_decls(body, false);
         let mut body_declared_names: HashSet<&str> = HashSet::new();
@@ -1964,7 +2022,13 @@ impl Compiler {
             Stmt::Var(d) => self.var_decl(d)?,
             Stmt::Function(f) => {
                 // Hoisted at scope entry; in sloppy blocks also copied to the var (Annex B).
-                if !self.fr().strict && self.fr().scopes.len() > 1 && !self.fr().is_script_top()
+                let nested = if self.fr().in_eval {
+                    self.fr().scopes.len() > self.fr().eval_top_scopes
+                } else {
+                    self.fr().scopes.len() > 1 && !self.fr().is_script_top()
+                };
+                if !self.fr().strict && nested
+                    && !self.fr().annex_b_skip.contains(&(&**f as *const Function as usize))
                     && let Some(n) = &f.name
                 {
                     self.emit_annex_b_copy(n)?;
@@ -2655,6 +2719,10 @@ impl Compiler {
                     self.emit_store_name(n, init)?;
                     self.emit(Op::Pop);
                 }
+                Expr::Call { .. } => {
+                    self.emit_call_target_error(e)?;
+                    self.emit(Op::Pop);
+                }
                 _ => return unsupported("this assignment target", line),
             },
             Pattern::Object { props, rest, .. } => {
@@ -2993,6 +3061,15 @@ impl Compiler {
                                     return Ok(());
                                 }
                                 MemberProp::Ident(prop_name) => {
+                                    if matches!(strip_paren(object), Expr::This(_))
+                                        && let Expr::Ident(vname, _) = strip_paren(value)
+                                        && let Some(slot) = self.plain_read_local(vname)?
+                                        && slot <= u16::MAX as u32
+                                    {
+                                        let c = self.str_const(prop_name);
+                                        self.emit(Op::ThisSetPropLocal { slot: slot as u16, name: c });
+                                        return Ok(());
+                                    }
                                     self.expr(object)?;
                                     self.expr_named(value, prop_name)?;
                                     let c = self.str_const(prop_name);
@@ -3539,6 +3616,18 @@ impl Compiler {
                     self.emit(Op::Intrinsic(id, argc));
                     return Ok(());
                 }
+                if self.fr().apply_arguments_only
+                    && is_apply_arguments_call(callee, args, *optional)
+                    && let [ArrayElem::Expr(this_arg), _] = &args[..]
+                {
+                    self.callee(callee)?;
+                    self.expr(this_arg)?;
+                    let at = self.emit(Op::CallApplyArgs);
+                    if let Some(name) = callee_text(callee, 0) {
+                        self.f().call_names.push((at as u32, Rc::from(name)));
+                    }
+                    return Ok(());
+                }
                 let is_direct_eval = !*optional && matches!(strip_paren(callee), Expr::Ident(n, _) if n == "eval");
                 self.callee(callee)?;
                 if *optional {
@@ -3914,9 +4003,20 @@ impl Compiler {
         Ok(())
     }
 
+    /// Annex B (runtime errors for function call assignment targets): evaluates the call,
+    /// then throws a ReferenceError. Leaves one (unreachable) value on the stack.
+    fn emit_call_target_error(&mut self, call: &Expr) -> CResult<()> {
+        self.expr(call)?;
+        self.emit(Op::ThrowInvalidAssignTarget);
+        Ok(())
+    }
+
     fn update(&mut self, op: UpdateOp, prefix: bool, arg: &Expr) -> CResult<()> {
         let line = self.line();
         let step = if op == UpdateOp::Inc { Op::Inc } else { Op::Dec };
+        if let Expr::Call { .. } = strip_paren(arg) {
+            return self.emit_call_target_error(arg);
+        }
         match strip_paren(arg) {
             Expr::Ident(n, _) if self.plain_local(n)?.is_some() => {
                 let slot = self.plain_local(n)?.expect("checked");
@@ -4040,6 +4140,16 @@ impl Compiler {
 
     fn assign(&mut self, op: AssignOp, target: &Pattern, value: &Expr) -> CResult<()> {
         let line = self.line();
+        if let Pattern::Expr(e) = target
+            && let Expr::Call { .. } = strip_paren(e)
+        {
+            // Annex B: `f() = v` calls `f`, then throws before `v` is evaluated. A
+            // logical assignment to a call is always an early error.
+            if matches!(op, AssignOp::Logical(_)) {
+                return Err(CompileError { message: "Invalid left-hand side in assignment".into(), line });
+            }
+            return self.emit_call_target_error(e);
+        }
         // Simple targets.
         let simple: Option<&Expr> = match target {
             Pattern::Expr(e) => Some(strip_paren(e)),
@@ -4388,68 +4498,144 @@ fn collect_names(p: &Pattern, out: &mut Vec<String>) {
 /// Names declared with `var` anywhere in `stmts` (not inside nested functions), plus,
 /// in sloppy code, functions declared in blocks (Annex B).
 fn var_declared_names(stmts: &[Stmt], annex_b: bool, out: &mut Vec<String>) {
+    let mut skip = Vec::new();
+    var_declared_names_ex(stmts, annex_b, &[], out, &mut skip);
+}
+
+/// Like [`var_declared_names`], and also records (by address) the block functions that
+/// Annex B B.3.3 does *not* hoist, because a `var` of that name would clash with an
+/// enclosing lexical declaration (`blocked` adds names that clash from outside `stmts`,
+/// as for eval code).
+fn var_declared_names_ex(stmts: &[Stmt], annex_b: bool, blocked: &[String], out: &mut Vec<String>, skip: &mut Vec<usize>) {
+    let mut w = VarWalk { annex_b, lex: vec![blocked.to_vec()], out, skip };
     for s in stmts {
-        var_names_in(s, annex_b, out, true);
+        w.stmt(s, true);
     }
 }
 
-fn var_names_in(s: &Stmt, annex_b: bool, out: &mut Vec<String>, top: bool) {
-    match s {
-        Stmt::Var(d) if d.kind == VarKind::Var => {
-            for decl in &d.decls {
-                collect_names(&decl.target, out);
-            }
-        }
-        Stmt::Export(e) => {
-            if let ExportDecl::Decl(inner, _) = &**e {
-                var_names_in(inner, annex_b, out, top);
-            }
-        }
-        Stmt::Function(f) if !top && annex_b => {
-            if let Some(n) = &f.name {
-                out.push(n.clone());
-            }
-        }
-        Stmt::Block(b, _) => b.iter().for_each(|s| var_names_in(s, annex_b, out, false)),
-        Stmt::If { cons, alt, .. } => {
-            var_names_in(cons, annex_b, out, false);
-            if let Some(a) = alt {
-                var_names_in(a, annex_b, out, false);
-            }
-        }
-        Stmt::Labeled { body, .. } => var_names_in(body, annex_b, out, top),
-        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::With { body, .. } => var_names_in(body, annex_b, out, false),
-        Stmt::For { init, body, .. } => {
-            if let Some(ForInit::Var(d)) = init
-                && d.kind == VarKind::Var
-            {
+struct VarWalk<'a> {
+    annex_b: bool,
+    /// Lexical names of each enclosing block (innermost last).
+    lex: Vec<Vec<String>>,
+    out: &'a mut Vec<String>,
+    skip: &'a mut Vec<usize>,
+}
+
+impl VarWalk<'_> {
+    fn scoped(&mut self, names: Vec<String>, f: impl FnOnce(&mut Self)) {
+        self.lex.push(names);
+        f(self);
+        self.lex.pop();
+    }
+
+    fn block_names(stmts: &[Stmt]) -> Vec<String> {
+        lexical_decls(stmts, true).into_iter().map(|(n, _)| n).collect()
+    }
+
+    fn block(&mut self, stmts: &[Stmt]) {
+        let names = Self::block_names(stmts);
+        self.scoped(names, |w| stmts.iter().for_each(|s| w.stmt(s, false)));
+    }
+
+    fn stmt(&mut self, s: &Stmt, top: bool) {
+        match s {
+            Stmt::Var(d) if d.kind == VarKind::Var => {
                 for decl in &d.decls {
-                    collect_names(&decl.target, out);
+                    collect_names(&decl.target, self.out);
                 }
             }
-            var_names_in(body, annex_b, out, false);
-        }
-        Stmt::ForIn { left, body, .. } | Stmt::ForOf { left, body, .. } => {
-            if let ForHead::Var(VarKind::Var, p) = left {
-                collect_names(p, out);
+            Stmt::Export(e) => {
+                if let ExportDecl::Decl(inner, _) = &**e {
+                    self.stmt(inner, top);
+                }
             }
-            var_names_in(body, annex_b, out, false);
-        }
-        Stmt::Try { block, handler, finalizer, .. } => {
-            block.iter().for_each(|s| var_names_in(s, annex_b, out, false));
-            if let Some(h) = handler {
-                h.body.iter().for_each(|s| var_names_in(s, annex_b, out, false));
+            Stmt::Function(f) if !top && self.annex_b => {
+                if let Some(n) = &f.name {
+                    // The function's own block is the last frame (or, for a bare
+                    // `if (x) function f(){}`, no frame of its own).
+                    let outer = self.lex.len().saturating_sub(1);
+                    let clash = self.lex[..outer].iter().any(|frame| frame.iter().any(|x| x == n));
+                    if clash || f.is_async || f.is_generator {
+                        self.skip.push(&**f as *const Function as usize);
+                    } else {
+                        self.out.push(n.clone());
+                    }
+                }
             }
-            if let Some(f) = finalizer {
-                f.iter().for_each(|s| var_names_in(s, annex_b, out, false));
+            Stmt::Block(b, _) => self.block(b),
+            Stmt::If { cons, alt, .. } => {
+                // A function directly in an `if` arm acts as if wrapped in its own block.
+                self.arm(cons);
+                if let Some(a) = alt {
+                    self.arm(a);
+                }
             }
-        }
-        Stmt::Switch { cases, .. } => {
-            for c in cases {
-                c.body.iter().for_each(|s| var_names_in(s, annex_b, out, false));
+            Stmt::Labeled { body, .. } => self.stmt(body, top),
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::With { body, .. } => self.stmt(body, false),
+            Stmt::For { init, body, .. } => {
+                let mut names = Vec::new();
+                match init {
+                    Some(ForInit::Var(d)) if d.kind == VarKind::Var => {
+                        for decl in &d.decls {
+                            collect_names(&decl.target, self.out);
+                        }
+                    }
+                    Some(ForInit::Var(d)) => {
+                        for decl in &d.decls {
+                            collect_names(&decl.target, &mut names);
+                        }
+                    }
+                    _ => {}
+                }
+                self.scoped(names, |w| w.stmt(body, false));
             }
+            Stmt::ForIn { left, body, .. } | Stmt::ForOf { left, body, .. } => {
+                let mut names = Vec::new();
+                match left {
+                    ForHead::Var(VarKind::Var, p) => collect_names(p, self.out),
+                    ForHead::Var(_, p) => collect_names(p, &mut names),
+                    ForHead::Pattern(_) => {}
+                }
+                self.scoped(names, |w| w.stmt(body, false));
+            }
+            Stmt::Try { block, handler, finalizer, .. } => {
+                self.block(block);
+                if let Some(h) = handler {
+                    // B.3.5: a plain identifier catch parameter may be redeclared by
+                    // `var`; a destructuring one may not.
+                    let mut names = Vec::new();
+                    if let Some(p) = &h.param
+                        && !matches!(p, Pattern::Ident(..))
+                    {
+                        collect_names(p, &mut names);
+                    }
+                    self.scoped(names, |w| w.block(&h.body));
+                }
+                if let Some(f) = finalizer {
+                    self.block(f);
+                }
+            }
+            Stmt::Switch { cases, .. } => {
+                let mut names = Vec::new();
+                for c in cases {
+                    names.extend(Self::block_names(&c.body));
+                }
+                self.scoped(names, |w| {
+                    for c in cases {
+                        c.body.iter().for_each(|s| w.stmt(s, false));
+                    }
+                });
+            }
+            _ => {}
         }
-        _ => {}
+    }
+
+    fn arm(&mut self, s: &Stmt) {
+        if let Stmt::Function(_) = s {
+            self.scoped(Vec::new(), |w| w.stmt(s, false));
+        } else {
+            self.stmt(s, false);
+        }
     }
 }
 
@@ -4515,6 +4701,13 @@ struct Refs {
     nested: HashSet<String>,
     all: HashSet<String>,
     has_eval: bool,
+    has_with: bool,
+    /// Every mention of `arguments`, and those that are the last argument of a top-level
+    /// `f.apply(x, arguments)` call; equal counts let the call skip the arguments object.
+    arguments_mentions: u32,
+    arguments_in_apply: u32,
+    /// `arguments` is declared or assigned somewhere (so it may not be the arguments object).
+    arguments_bound: bool,
     guard: crate::stack::StackGuard,
     /// Set when the walk stopped early because nesting used up the stack budget.
     overflow: bool,
@@ -4538,6 +4731,9 @@ impl Refs {
     }
 
     fn name(&mut self, n: &str) {
+        if n == "arguments" {
+            self.arguments_mentions += 1;
+        }
         if self.depth > 0 {
             self.nested.insert(n.to_string());
         }
@@ -4547,6 +4743,7 @@ impl Refs {
     fn func(&mut self, f: &Function) {
         self.depth += 1;
         if let Some(n) = &f.name {
+            self.arguments_bound |= n == "arguments";
             self.name(n);
         }
         for p in &f.params {
@@ -4592,6 +4789,7 @@ impl Refs {
             }
             Stmt::Labeled { body, .. } => self.stmt(body),
             Stmt::With { object, body, .. } => {
+                self.has_with = true;
                 self.expr(object);
                 self.stmt(body);
             }
@@ -4660,6 +4858,7 @@ impl Refs {
 
     fn class(&mut self, c: &Class) {
         if let Some(n) = &c.name {
+            self.arguments_bound |= n == "arguments";
             self.name(n);
         }
         if let Some(s) = &c.super_class {
@@ -4692,7 +4891,10 @@ impl Refs {
 
     fn pattern(&mut self, p: &Pattern) {
         match p {
-            Pattern::Ident(n, _) => self.name(n),
+            Pattern::Ident(n, _) => {
+                self.arguments_bound |= n == "arguments";
+                self.name(n)
+            }
             Pattern::Expr(e) => self.expr(e),
             Pattern::Object { props, rest, .. } => {
                 for prop in props {
@@ -4802,6 +5004,9 @@ impl Refs {
                 if !*optional && matches!(strip_paren(callee), Expr::Ident(n, _) if n == "eval") {
                     self.has_eval = true;
                 }
+                if self.depth == 0 && is_apply_arguments_call(callee, args, *optional) {
+                    self.arguments_in_apply += 1;
+                }
                 self.expr(callee);
                 self.elems(args);
             }
@@ -4824,6 +5029,15 @@ impl Refs {
             Expr::This(_) | Expr::Super(_) | Expr::Null(_) | Expr::Bool(..) | Expr::Number(..) | Expr::BigInt(..) | Expr::Str(..) | Expr::RegExp { .. } | Expr::NewTarget(_) | Expr::ImportMeta(_) => {}
         }
     }
+}
+
+/// `callee(x, arguments)` where `callee` is a plain `<expr>.apply` member: a call whose
+/// arguments object can be skipped when `apply` turns out to be the intrinsic one.
+fn is_apply_arguments_call(callee: &Expr, args: &[ArrayElem], optional: bool) -> bool {
+    !optional
+        && matches!(callee, Expr::Member { prop: MemberProp::Ident(p), optional: false, object, .. }
+            if p == "apply" && !matches!(strip_paren(object), Expr::Super(_)))
+        && matches!(args, [ArrayElem::Expr(_), ArrayElem::Expr(Expr::Ident(a, _))] if a == "arguments")
 }
 
 /// Returns `true` if `e` references `name` (or contains nested scopes/assignments where evaluation order matters).

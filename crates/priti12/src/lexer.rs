@@ -897,11 +897,8 @@ fn normalize_newlines(text: &str) -> String {
 }
 
 fn parse_radix(digits: &str, radix: u32) -> f64 {
-    let mut v = 0.0f64;
-    for c in digits.chars() {
-        v = v * radix as f64 + c.to_digit(radix).unwrap_or(0) as f64;
-    }
-    v
+    // 2, 8 and 16 only: rounded correctly past 2^53, like the parser of every engine.
+    crate::numconv::parse_pow2_digits(digits, radix.trailing_zeros())
 }
 
 /// Converts digits in `radix` to a decimal digit string (for BigInt literals of any size).

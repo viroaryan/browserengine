@@ -1596,3 +1596,275 @@ fn numeric_comparators_are_recognised_for_the_sort_fast_path() {
     assert_eq!(sign_of("(x, y) => x.v - y.v"), None);
     assert_eq!(sign_of("(y, x) => x - y"), Some(-1));
 }
+
+/// `f.apply(x, arguments)` skips the arguments object when `apply` is the intrinsic one; every
+/// case here (overridden `apply`, non-callable targets, shadowed or captured `arguments`,
+/// bound and native targets, generators) must behave exactly as with a real arguments object.
+/// Expected output taken from Node.
+#[test]
+fn apply_with_arguments_matches_a_real_arguments_object() {
+    let src = r#"var out = [];
+function log(x) { out.push(String(x)); }
+function sum() { var s = 0; for (var i = 0; i < arguments.length; i++) s += arguments[i]; return s + ":" + arguments.length; }
+function w1() { return sum.apply(null, arguments); }
+log(w1(1, 2, 3)); log(w1()); log(w1(5));
+// this binding
+var o = { k: 10, m: function () { return this.k + arguments.length; } };
+function w2() { return o.m.apply(o, arguments); }
+log(w2(1, 2));
+// strict
+function w3() { "use strict"; return (function () { return this; }).apply(undefined, arguments); }
+log(w3(1));
+// params reassigned: arguments unmapped here (strict)
+function w4(a) { "use strict"; a = 99; return sum.apply(null, arguments); }
+log(w4(1, 2));
+// apply overridden on a function
+function fake() {}
+fake.apply = function (t, a) { return "fake:" + t + ":" + Object.prototype.toString.call(a) + ":" + a.length + ":" + a[0]; };
+function w5() { return fake.apply("T", arguments); }
+log(w5(7, 8));
+// non-callable target
+function w6() { try { return Function.prototype.apply.apply(5, arguments); } catch (e) { return e.constructor.name; } }
+log(w6(1));
+var nf = { apply: Function.prototype.apply };
+function w7() { try { return nf.apply(null, arguments); } catch (e) { return e.constructor.name; } }
+log(w7(1));
+// constructor pattern (Class.create)
+var Class = { create: function () { return function () { this.initialize.apply(this, arguments); }; } };
+var P = Class.create(); P.prototype = { initialize: function (x, y) { this.x = x; this.y = y; } };
+var p = new P(3, 4); log(p.x + p.y);
+// arguments used elsewhere too -> normal path
+function w8() { var a = arguments; return sum.apply(null, arguments) + "|" + a.length; }
+log(w8(1, 2));
+// arrow capturing arguments
+function w9() { var f = () => arguments.length; return sum.apply(null, arguments) + "|" + f(); }
+log(w9(4, 4, 4));
+// apply via call chain receiver getter
+var cnt = 0; var holder = { get fn() { cnt++; return sum; } };
+function w10() { return holder.fn.apply(null, arguments) + "|" + cnt; }
+log(w10(2, 3));
+// extra args to apply is not this pattern
+function w11() { return sum.apply(null, arguments, 1); }
+log(w11(1, 1));
+// shadowed arguments variable
+function w12() { var arguments = [9, 9]; return sum.apply(null, arguments); }
+log(w12(1));
+function w13() { { let q = 1; } return sum.apply(null, arguments); }
+log(w13(1, 2, 3, 4));
+// error stack name / missing apply
+var noApply = {};
+function w14() { try { return noApply.apply(null, arguments); } catch (e) { return e.constructor.name; } }
+log(w14());
+// bound function target
+var bsum = sum.bind(null, 100);
+function w15() { return bsum.apply(null, arguments); }
+log(w15(1));
+// sloppy this coercion
+function w16() { return (function () { return typeof this; }).apply(null, arguments); }
+log(w16());
+// native target
+function w17() { return Math.max.apply(Math, arguments); }
+log(w17(3, 9, 2));
+// generator
+function* g() { yield sum.apply(null, arguments); }
+log(g(5, 6).next().value);
+// async
+async function af() { return sum.apply(null, arguments); }
+out.join(" ");
+"#;
+    assert_eq!(val(src), "6:3 0:0 5:1 12 undefined 3:2 fake:T:[object Arguments]:2:7 TypeError TypeError 7 3:2|2 12:3|3 5:2|1 2:2 18:2 10:4 TypeError 101:2 object 9 11:2");
+}
+
+/// `this.x = local`, `return;` and implicit returns run as single fused instructions; the
+/// fused forms must keep `this` checks, setters, frozen objects and derived constructors.
+#[test]
+fn fused_this_store_and_return_undefined_keep_semantics() {
+    let src = r#"
+        var out = [];
+        function P(a, b) { this.a = a; this.b = b; }
+        var p = new P(1, 2); out.push(p.a + p.b);
+        function S(v) { this.v = v; }
+        Object.defineProperty(S.prototype, "v", { set(x) { this.w = x * 10; }, configurable: true });
+        out.push(new S(4).w, Object.keys(new S(4)).join());
+        function F(v) { "use strict"; Object.freeze(this); try { this.v = v; } catch (e) { return e.name; } }
+        out.push(F.call({}, 1));
+        class B { constructor() { this.k = 1; } }
+        class D extends B { constructor(x) { try { this.q = x; } catch (e) { out.push(e.name); } super(); this.q = x; } }
+        out.push(new D(7).q);
+        function r1() { return; } function r2() {} function* g() { return; }
+        out.push(r1(), r2(), JSON.stringify(g().next()));
+        async function af() { return; }
+        out.push(af() instanceof Promise);
+        out.join(" ");
+    "#;
+    assert_eq!(val(src), "3 40 w TypeError ReferenceError 7   {\"done\":true} true");
+}
+
+/// Promise-driven code (callbacks, no loops) only runs inside the job queue. The queue
+/// must reclaim garbage between jobs, or a long chain runs out of memory although almost
+/// nothing it allocates stays alive.
+#[test]
+fn promise_jobs_collect_garbage_between_jobs() {
+    let mut vm = Vm::new();
+    vm.max_live_objects = 60_000;
+    let src = r#"
+        var done = 0;
+        function step(n) {
+          if (n === 0) { done++; return; }
+          Promise.resolve({ a: [n, n + 1], b: { c: n } }).then(function () { step(n - 1); });
+        }
+        for (var i = 0; i < 20; i++) step(2000);
+        "started"
+    "#;
+    assert_eq!(vm.eval(src).map(|v| vm.display(&v)), Ok("started".to_string()));
+    let r = vm.eval("done").map(|v| vm.display(&v));
+    assert_eq!(r, Ok("20".to_string()));
+}
+
+/// Numbers past 2^53 from parseInt, Number() and literals are rounded correctly (nearest,
+/// ties to even), not accumulated digit by digit.
+#[test]
+fn long_integer_strings_round_correctly() {
+    let src = r#"
+        [parseInt("ffff000000000000", 16), parseInt("18446462598732840000"), parseInt("123456789012345678901234567890"),
+         Number("0x200000000000011"), 0x200000000000011, 0o20000000000000000041, 0b100000000000000000000000000000000000000000000000000011,
+         parseInt("1fffffffffffff8", 16), parseInt("20000000000003", 16), parseInt("-0x10", 16), parseInt("777", 8), parseInt("zz", 36)].join(" ")
+    "#;
+    assert_eq!(
+        val(src),
+        "18446462598732840000 18446462598732840000 1.2345678901234568e+29 144115188075855900 144115188075855900 288230376151711800 9007199254740996 144115188075855870 9007199254740996 -16 511 1295"
+    );
+}
+
+/// RegExp.lastMatch, $1..$9, leftContext and friends (the legacy RegExp statics every
+/// browser has): updated by each match of a plain RegExp, unreadable after a subclass's.
+#[test]
+fn legacy_regexp_statics() {
+    let src = r#"
+        var o = [];
+        o.push(RegExp.lastMatch === "", RegExp.input === "");
+        /(\d+)-(\w+)/.test("ab 12-cd ef");
+        o.push(RegExp.lastMatch, RegExp.$1, RegExp.$2, RegExp.$3 === "", RegExp.lastParen, RegExp.leftContext, RegExp.rightContext, RegExp["$_"]);
+        "héllo wörld".replace(/ö(r)/, "x"); o.push(RegExp.leftContext, RegExp.rightContext, RegExp.$1);
+        "a,b;c".split(/([,;])/); o.push(RegExp.lastMatch);
+        /zz/.exec("abc"); o.push(RegExp.lastMatch);
+        RegExp.input = 42; o.push(typeof RegExp.input);
+        try { Object.getOwnPropertyDescriptor(RegExp, "lastMatch").get.call({}); } catch (e) { o.push(e.name); }
+        class R extends RegExp {}
+        new R("b").exec("abc");
+        try { RegExp.lastMatch; } catch (e) { o.push("sub:" + e.name); }
+        /c/.exec("abc"); o.push(RegExp.lastMatch);
+        o.push(Object.keys(RegExp).length);
+        var line = "10 print x"; /^[0-9]+/.test(line); o.push(+RegExp.lastMatch, RegExp.rightContext);
+        o.join("|")
+    "#;
+    assert_eq!(val(src), "true|true|12-cd|12|cd|true|cd|ab | ef|ab 12-cd ef|héllo w|ld|r|;|;|string|TypeError|sub:TypeError|c|0|10| print x");
+}
+
+/// A pattern anchored with a leading `^` is tried at the start only; the tokenizer loop
+/// that matches /^token/ against the rest of the source must stay linear and correct.
+#[test]
+fn anchored_patterns_only_match_at_the_start() {
+    let src = r#"
+        var o = [];
+        o.push(/^ab/.test("xab"), /^ab/.test("abx"), /^a|b/.test("xb"), /^(a|b)c/.test("bc"), /^b/m.test("a\nb"));
+        var g = /^a/g; g.lastIndex = 1; o.push(g.test("aa"), g.lastIndex);
+        var y = /^a/y; y.lastIndex = 1; o.push(y.test("aa"));
+        o.push("aXbX".replace(/^X|b/g, "-"), "xxx".split(/^x/).length, JSON.stringify("ab".match(/^(?:a)(b)/)));
+        var src = "", n = 0; for (var i = 0; i < 4000; i++) src += "ident" + i + " = 42;\n";
+        var s = src, tok;
+        while (s.length) {
+          if (tok = s.match(/^[a-z]+[0-9]*/)) n++;
+          else if (tok = s.match(/^\s+/)) {}
+          else if (tok = s.match(/^[0-9]+/)) n++;
+          else tok = s.match(/^[=;]/);
+          s = s.slice(tok[0].length);
+        }
+        o.push(n);
+        o.join(" ")
+    "#;
+    assert_eq!(val(src), "false true true true true false 0 false aX-X 2 [\"ab\",\"b\"] 8000");
+}
+
+/// console.assert/count/time exist (frameworks and benchmarks call them) and never throw.
+#[test]
+fn console_namespace_methods() {
+    let mut vm = Vm::new();
+    let src = r#"
+        console.assert(1 === 1, "no"); console.assert(false, "bad", 2); console.assert(0);
+        console.count(); console.count("k"); console.count(); console.countReset(); console.count();
+        console.time("t"); console.timeLog("nope"); console.timeEnd("t"); console.group("g"); console.groupEnd(); console.table([1]);
+        typeof console.dir + typeof console.trace + typeof console.clear
+    "#;
+    let r = vm.eval(src).map(|v| vm.display(&v));
+    assert_eq!(r, Ok("functionfunctionfunction".to_string()));
+    let lines = vm.console.join("\n");
+    assert!(lines.starts_with("Assertion failed: bad 2\nAssertion failed\ndefault: 1\nk: 1\ndefault: 2\ndefault: 1\nTimer 'nope' does not exist\nt: "), "{lines}");
+}
+
+/// Annex B.3.3 in eval code: block functions update the caller's var (or param), are not
+/// hoisted when a `var` would clash with a lexical binding, and never in strict eval.
+#[test]
+fn annex_b_block_functions_in_eval() {
+    let src = r#"
+        var o = [];
+        (function (f) { eval('o.push(typeof f); { function f() {} } o.push(typeof f);'); })(1);
+        (function () { eval('{ function g() { return 1 } } o.push(typeof g);'); })();
+        (function () { let h = 5; eval('{ function h() {} }'); o.push(h); })();
+        (function () { eval('{ let k = 1; { function k() {} } } o.push(typeof k);'); })();
+        (function () { 'use strict'; eval('{ function s() {} }'); o.push(typeof s); })();
+        (0, eval)('{ function ig() { return "in"; } } function ig() { return "out"; }');
+        o.push(ig());
+        (function (p) { { function p() {} } o.push(typeof p); })(2);
+        (function () { { function arguments() {} } o.push(typeof arguments); })();
+        { function d() { return 1 } function d() { return 2 } }
+        o.push(d());
+        o.join(" ")
+    "#;
+    assert_eq!(val(src), "number function function 5 undefined undefined in number object 2");
+}
+
+/// `f() = v` calls `f` and throws a ReferenceError before evaluating `v` (sloppy code).
+#[test]
+fn call_expression_assignment_target_throws_at_runtime() {
+    let src = r#"
+        var calls = [];
+        function f() { calls.push("f"); return {}; }
+        function g() { calls.push("g"); return 1; }
+        var r = [];
+        try { f() = g(); } catch (e) { r.push(e.name); }
+        try { f() += g(); } catch (e) { r.push(e.name); }
+        try { f()++; } catch (e) { r.push(e.name); }
+        try { for (f() of [1]) {} } catch (e) { r.push(e.name); }
+        try { eval("f() &&= 1"); } catch (e) { r.push(e.name); }
+        r.join(",") + " " + calls.join("")
+    "#;
+    assert_eq!(val(src), "ReferenceError,ReferenceError,ReferenceError,ReferenceError,SyntaxError ffff");
+}
+
+/// Global `var`s are not deletable, indirect-eval `var`s are, and indirect-eval
+/// `let`/`const` stay local to that eval.
+#[test]
+fn global_var_bindings_and_indirect_eval_scoping() {
+    let src = r#"
+        var gv = 1;
+        var a = Object.getOwnPropertyDescriptor(globalThis, "gv").configurable;
+        (0, eval)("var ev = 2; let el = 3;");
+        var b = Object.getOwnPropertyDescriptor(globalThis, "ev").configurable;
+        [a, b, delete globalThis.gv, typeof gv, delete globalThis.ev, typeof ev, typeof el].join(" ")
+    "#;
+    assert_eq!(val(src), "false true false number true undefined undefined");
+}
+
+/// escape/unescape: ToString (Symbol throws), round trip, and no effect on RegExp statics.
+#[test]
+fn escape_unescape() {
+    let src = r#"
+        /zz/.test("azzb");
+        var r = [escape("a b+é€"), unescape("%u20AC%41%zz%4"), unescape(escape("xሴ y"))];
+        try { escape(Symbol()); } catch (e) { r.push(e.name); }
+        r.push(RegExp.lastMatch);
+        r.join("|")
+    "#;
+    assert_eq!(val(src), "a%20b+%E9%u20AC|€A%zz%4|x\u{1234} y|TypeError|zz");
+}
