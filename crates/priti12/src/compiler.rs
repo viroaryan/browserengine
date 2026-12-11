@@ -433,6 +433,7 @@ impl Compiler {
             prop_ic_map,
             prop_ic: vec![PropIc::default(); prop_ic_len],
             ctx_metas: f.ctx_metas,
+            jit: crate::jit::JitSlot::default(),
             source_text: match (&self.source, f.src_span) {
                 (Some(s), Some((a, b))) if a < b => Some((Rc::clone(s), a, b)),
                 _ => None,
@@ -1414,6 +1415,7 @@ impl Compiler {
             prop_ic_map: Rc::clone(&code.prop_ic_map),
             prop_ic: vec![PropIc::default(); code.prop_ic.len()],
             ctx_metas: code.ctx_metas.clone(),
+            jit: crate::jit::JitSlot::default(),
             source_text: code.source_text.clone(),
         });
         let parent = self.f();
@@ -1523,6 +1525,7 @@ impl Compiler {
                     prop_ic_map: Rc::clone(&base.prop_ic_map),
                     prop_ic: vec![PropIc::default(); base.prop_ic.len()],
                     ctx_metas: base.ctx_metas.clone(),
+                    jit: crate::jit::JitSlot::default(),
                     source_text: self.source.as_ref().map(|s| (Rc::clone(s), c.span.start, c.span.end)),
                 })
             }

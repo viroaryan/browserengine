@@ -321,3 +321,53 @@ fn legacy_accessor_helpers() {
     );
     assert_eq!(out, "42,10,function,function,,true,true,TypeError");
 }
+
+// ---------------------------------------------------------------------------
+// Proxies in the global object's prototype chain (reported by the browser engine:
+// a page that puts a Proxy above `globalThis` crashed the process).
+
+#[test]
+fn proxy_cycle_above_global_object_is_a_range_error() {
+    let out = on_small_stack(
+        r#"
+        Object.setPrototypeOf(globalThis, new Proxy(globalThis, {}));
+        var out = [];
+        try { out.push(String(foo)); } catch (e) { out.push(e.name); }
+        try { out.push(typeof bar); } catch (e) { out.push(e.name); }
+        try { out.push(String(globalThis.baz)); } catch (e) { out.push(e.name); }
+        try { out.push(String(globalThis[Symbol.iterator])); } catch (e) { out.push(e.name); }
+        try { out.push(String("qux" in globalThis)); } catch (e) { out.push(e.name); }
+        out.join()
+        "#,
+    );
+    assert_eq!(out, "RangeError,RangeError,RangeError,RangeError,RangeError");
+}
+
+#[test]
+fn proxy_traps_above_global_object_keep_working() {
+    let out = on_small_stack(
+        r#"
+        var seen = [];
+        var p = new Proxy({ fromProxy: 7 }, {
+          get(t, k, r) { if (typeof k === "string") seen.push(k); return Reflect.get(t, k, r); },
+          has(t, k) { return k in t; },
+        });
+        Object.setPrototypeOf(globalThis, p);
+        var r = [fromProxy, typeof missing, typeof Math];
+        try { missing; } catch (e) { r.push(e.name); }
+        r.concat(seen.indexOf("fromProxy") >= 0).join()
+        "#,
+    );
+    assert_eq!(out, "7,undefined,object,ReferenceError,true");
+}
+
+#[test]
+fn trap_recursing_through_global_lookup_is_a_range_error() {
+    let out = on_small_stack(
+        r#"
+        Object.setPrototypeOf(globalThis, new Proxy({}, { has() { return true; }, get() { return stillMissing; } }));
+        try { String(anything); "no error" } catch (e) { e.name }
+        "#,
+    );
+    assert_eq!(out, "RangeError");
+}

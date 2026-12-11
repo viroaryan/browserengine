@@ -501,6 +501,8 @@ pub struct FunctionCode {
     pub source_text: Option<(Rc<str>, u32, u32)>,
     /// Optional eval scope metadata referenced by `Op::SetCtxMeta`. Empty for non-eval functions.
     pub(crate) ctx_metas: Vec<Rc<crate::heap::EvalScopeMeta>>,
+    /// Native code from the baseline JIT, made on the first call.
+    pub jit: crate::jit::JitSlot,
 }
 
 impl FunctionCode {
@@ -533,6 +535,7 @@ impl FunctionCode {
             prop_ic: vec![PropIc::default(); self.prop_ic.len()],
             call_names: self.call_names.clone(),
             ctx_metas: self.ctx_metas.clone(),
+            jit: crate::jit::JitSlot::default(),
             source_text: self.source_text.clone(),
         })
     }

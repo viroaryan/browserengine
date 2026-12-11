@@ -14,10 +14,13 @@ pub mod compiler;
 pub mod date;
 pub mod heap;
 pub mod iterator_helpers;
+pub mod jit;
 pub mod atomics;
 pub mod disposal;
 pub mod lexer;
 pub mod numconv;
+#[cfg(feature = "op-stats")]
+pub mod op_stats;
 pub mod parser;
 pub mod proxy;
 pub mod regexp;

@@ -21,6 +21,10 @@ const MAX_FRAMES: usize = 10_000;
 /// Cap re-entrant Rust-stack VM entries (`native_depth`) so adversarial or cyclic
 /// getters/proxies/callbacks throw `RangeError` cleanly instead of overflowing the OS stack.
 const MAX_NATIVE_DEPTH: u32 = 10_000;
+/// Proxies a single property lookup may pass through: a proxy without a `get` trap
+/// forwards to its target, so a target whose prototype chain contains the proxy would
+/// otherwise be looked up forever (V8 reports such cycles as a RangeError too).
+const MAX_PROXY_HOPS: u32 = 100_000;
 /// Rust stack that nested native re-entries (getters, callbacks, module loads) may use.
 /// Each re-entry runs the interpreter loop again on the Rust stack, so a getter cycle can
 /// exhaust a 1 MiB thread (the Windows main-thread default) well before MAX_NATIVE_DEPTH;
@@ -351,6 +355,10 @@ pub struct Vm {
     pub(crate) yield_star_kind: u8,
     /// Stack address at the outermost native re-entry; see `native_stack_exhausted`.
     native_stack_base: usize,
+    /// Stack address where the outermost interpreter entry started, so recursion that
+    /// never re-enters the interpreter (a proxy forwarding to an object whose prototype
+    /// chain leads back to the proxy) can still be stopped with a RangeError.
+    outer_stack_base: usize,
     /// Bytes of Rust stack nested native re-entries may use before a RangeError.
     native_stack_limit: usize,
     /// Registered ES module source texts keyed by normalized specifier/URL.
@@ -775,6 +783,7 @@ impl Vm {
             host_roots: Vec::new(),
             native_depth: 0,
             native_stack_base: 0,
+            outer_stack_base: 0,
             native_stack_limit: DEFAULT_NATIVE_STACK_LIMIT,
             gen_return_pending: false,
             yield_raw: false,
@@ -1407,6 +1416,14 @@ impl Vm {
                     None if !code.strict && !matches!(this, Val::Object(_)) => self.sloppy_this(f, this)?,
                     None => this,
                 };
+                if !code.is_async
+                    && !code.is_generator
+                    && crate::jit::enabled()
+                    && let Some(v) = self.try_jit(&code, &args)?
+                {
+                    self.recycle_args(args);
+                    return Ok(Some(v));
+                }
                 if code.is_async && !code.is_generator {
                     let p = self.new_promise(None);
                     let g = self.heap.alloc(Object::new(
@@ -1712,10 +1729,43 @@ impl Vm {
         eff_this: Val,
         args: Vec<Val>,
     ) -> Result<Val, Val> {
+        if !code.is_async
+            && !code.is_generator
+            && crate::jit::enabled()
+            && let Some(v) = self.try_jit(&code, &args)?
+        {
+            self.recycle_args(args);
+            return Ok(v);
+        }
         self.with_native_depth(|vm| {
             vm.push_frame(code, ctx, eff_this, args, Some(f_obj), None, None, None, None, true)
                 .map(|()| None)
         })
+    }
+
+    /// Runs `code` as native code from the baseline JIT when it is compiled (or can be)
+    /// and `args` suit it; `Ok(None)` means the interpreter must run it.
+    fn try_jit(&mut self, code: &FunctionCode, args: &[Val]) -> Result<Option<Val>, Val> {
+        let Some(c) = crate::jit::get(code) else { return Ok(None) };
+        if !crate::jit::accepts(&c, args) {
+            return Ok(None);
+        }
+        // The same accounting as `push_frame` and the interpreter's loop back-edges.
+        self.ticks += 1;
+        if self.ticks & 255 == 0 {
+            self.check_budget_v()?;
+        }
+        let mut resume = 0;
+        loop {
+            match crate::jit::run(&c, args, resume) {
+                crate::jit::Exit::Done(v) => return Ok(Some(v)),
+                crate::jit::Exit::Budget(r) => {
+                    self.ticks += crate::jit::BUDGET_STEP;
+                    self.check_budget_v()?;
+                    resume = r;
+                }
+            }
+        }
     }
 
     /// Executes an acyclic `pure_leaf` function body directly on fixed stack arrays without
@@ -2674,6 +2724,9 @@ impl Vm {
     }
 
     fn run_inner(&mut self, mut pending_err: Option<Val>) -> Result<Val, Val> {
+        if self.native_depth == 0 {
+            self.outer_stack_base = stack_marker();
+        }
         loop {
             let err = match pending_err.take() {
                 Some(e) => e,
@@ -3675,6 +3728,8 @@ impl Vm {
         loop {
             let op = ops[ip];
             ip += 1;
+            #[cfg(feature = "op-stats")]
+            crate::op_stats::count(&op);
             match op {
                 Op::Const(i) => self.stack.push(consts[i as usize].clone()),
                 Op::Undefined => self.stack.push(Val::Undefined),
@@ -4421,8 +4476,16 @@ impl Vm {
                         *a = Val::Bool(!val_strict_equals(a, &b));
                     }
                 }
-                Op::Eq => tri!(self.op_eq_stack(false)),
-                Op::NotEq => tri!(self.op_eq_stack(true)),
+                Op::Eq | Op::NotEq => {
+                    let n = self.stack.len();
+                    match (n >= 2).then(|| loose_eq_fast(&self.stack[n - 2], &self.stack[n - 1])).flatten() {
+                        Some(eq) => {
+                            self.stack.pop();
+                            self.stack[n - 2] = Val::Bool(eq == matches!(op, Op::Eq));
+                        }
+                        None => tri!(self.op_eq_stack(matches!(op, Op::NotEq))),
+                    }
+                }
                 Op::Lt => match self.stack.pop() {
                     Some(Val::Number(y)) => {
                         if let Some(top) = self.stack.last_mut() {
@@ -6982,6 +7045,7 @@ impl Vm {
 
     pub(crate) fn get_sym_v(&mut self, base: &Val, sym: SymId) -> Result<Val, Val> {
         let mut o = self.proto_for_primitive(base, "Symbol")?;
+        let mut hops = 0u32;
         loop {
             if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
                 let (target, handler, trap) = self.proxy_trap_v(o, "get")?;
@@ -6994,6 +7058,11 @@ impl Vm {
                     let td = crate::proxy_invariants::target_own(self, target, &Val::Symbol(sym))?;
                     crate::proxy_invariants::check_get(self, td, &r)?;
                     return Ok(r);
+                }
+                // A proxy whose target's prototype chain leads back to it loops forever.
+                hops += 1;
+                if hops > MAX_PROXY_HOPS {
+                    return Err(self.range_error_v("Maximum call stack size exceeded"));
                 }
                 o = target;
                 continue;
@@ -7184,6 +7253,7 @@ impl Vm {
     }
 
     fn get_from(&mut self, mut o: ObjRef, key: &str, receiver: &Val) -> Result<Val, Val> {
+        let mut hops = 0u32;
         loop {
             if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
                 let (target, handler, trap) = self.proxy_trap_v(o, "get")?;
@@ -7196,6 +7266,11 @@ impl Vm {
                     let td = crate::proxy_invariants::target_own_str(self, target, key)?;
                     crate::proxy_invariants::check_get(self, td, &r)?;
                     return Ok(r);
+                }
+                // A proxy whose target's prototype chain leads back to it loops forever.
+                hops += 1;
+                if hops > MAX_PROXY_HOPS {
+                    return Err(self.range_error_v("Maximum call stack size exceeded"));
                 }
                 o = target;
                 continue;
@@ -7656,6 +7731,12 @@ impl Vm {
         };
         if revoked {
             return Err(self.type_error_v(&format!("Cannot perform '{trap}' on a proxy that has been revoked")));
+        }
+        // A proxy without a trap forwards to its target, and the target's prototype chain
+        // may lead back to the proxy (`Object.setPrototypeOf(globalThis, new
+        // Proxy(globalThis, {}))`): that loop runs entirely in Rust, so bound it by stack.
+        if self.outer_stack_base != 0 && self.outer_stack_base.saturating_sub(stack_marker()) > self.native_stack_limit {
+            return Err(self.range_error_v("Maximum call stack size exceeded"));
         }
         let f = self.get_v(&Val::Object(handler), trap)?;
         if f.is_nullish() {
@@ -10275,7 +10356,7 @@ pub(crate) fn primitive_to_string_v(v: &Val) -> String {
 
 /// `%` on numbers: integer fast path avoids libm `fmod` for common loop arithmetic.
 #[inline]
-fn js_rem(x: f64, y: f64) -> f64 {
+pub(crate) fn js_rem(x: f64, y: f64) -> f64 {
     if x > 0.0
         && y > 0.0
         && x < 4_503_599_627_370_496.0
@@ -10381,4 +10462,17 @@ fn mark_prelude_methods(code: &mut Rc<FunctionCode>) {
         }
         mark_prelude_methods(f);
     }
+}
+
+/// IsLooselyEqual without conversions, for the cases that need none: two values of the
+/// same type compare as with `===`, and null or undefined equal only each other (there
+/// is no [[IsHTMLDDA]] object). None means the full algorithm must run.
+#[inline]
+fn loose_eq_fast(a: &Val, b: &Val) -> Option<bool> {
+    if std::mem::discriminant(a) == std::mem::discriminant(b) {
+        return Some(val_strict_equals(a, b));
+    }
+    let an = matches!(a, Val::Undefined | Val::Null);
+    let bn = matches!(b, Val::Undefined | Val::Null);
+    (an || bn).then_some(an && bn)
 }
