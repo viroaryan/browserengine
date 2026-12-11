@@ -53,6 +53,10 @@ pub struct LayoutBox {
     pub text_runs: Vec<TextRun>,
     /// True when this box represents a forced line break (`<br>`).
     pub is_line_break: bool,
+    /// A floated box (`float: left | right`), taken out of its parent's flow height.
+    pub is_float: bool,
+    /// Lowest float bottom in the formatting context this box starts, if it starts one.
+    pub float_bottom: Option<f32>,
     /// Table cell `colspan` (defaults to 1).
     pub colspan: usize,
     /// Computed style for generated `::before` / `::after` boxes. Boxed: the style is
@@ -91,6 +95,8 @@ impl LayoutBox {
             text_content: None,
             text_runs: Vec::new(),
             is_line_break: false,
+            is_float: false,
+            float_bottom: None,
             colspan: 1,
             pseudo_style: None,
             shrink_to_fit: false,

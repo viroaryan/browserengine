@@ -193,6 +193,10 @@ struct StackingCollector<'a> {
     neg: Vec<PendingContext<'a>>,
     zero: Vec<PendingContext<'a>>,
     pos: Vec<PendingContext<'a>>,
+    /// Non-positioned floats, painted whole after the block backgrounds of the in-flow
+    /// content (CSS 2.1 Appendix E step 5), so a block that runs under a float does not
+    /// cover it.
+    floats: Vec<DisplayList>,
     next_order: usize,
 }
 
@@ -633,6 +637,10 @@ fn render_stacking_context(
 
         // 2. Non-stacking in-flow & normal descendants in tree order
         list.commands.extend(normal_list.commands);
+        // 2b. Floats, each painted as if it were a stacking context.
+        for pre in collector.floats.drain(..) {
+            list.commands.extend(pre.commands);
+        }
 
         // 3. z-index: 0 / auto-positioned stacking contexts (opacity, transform, sticky, fixed, z:0) in tree order
         collector.zero.sort_by_key(|item| item.tree_order);
@@ -818,11 +826,16 @@ fn walk_in_stacking_context<'a>(
             push_clip_spec(&mut pre, clip);
         }
         let mut my_clips = clips.clone();
+        // Floats inside this box paint within its layer, after its in-flow content.
+        let outer_floats = std::mem::take(&mut collector.floats);
         walk_box_contents(
             layout_box, style, true, style_tree, dom, images, form_state, &mut my_clips, collector, &mut pre,
         );
         for &clip in clips.iter().rev() {
             pop_clip_spec(&mut pre, clip);
+        }
+        for inner in std::mem::replace(&mut collector.floats, outer_floats) {
+            pre.commands.extend(inner.commands);
         }
         collector.zero.push(PendingContext {
             layout_box,
@@ -832,6 +845,27 @@ fn walk_in_stacking_context<'a>(
             clips: Vec::new(),
             prepainted: Some(pre),
         });
+        return;
+    }
+    if let Some(s) = style
+        && s.float_mode != nirvana_style::values::FloatMode::None
+        && s.position == Position::Static
+    {
+        let mut pre = DisplayList::new();
+        for &clip in active_clips.iter() {
+            push_clip_spec(&mut pre, clip);
+        }
+        let mut my_clips = active_clips.clone();
+        // Floats nested in this one land in the collector before it; keep tree order.
+        let slot = collector.floats.len();
+        collector.floats.push(DisplayList::new());
+        walk_box_contents(
+            layout_box, style, false, style_tree, dom, images, form_state, &mut my_clips, collector, &mut pre,
+        );
+        for &clip in active_clips.iter().rev() {
+            pop_clip_spec(&mut pre, clip);
+        }
+        collector.floats[slot] = pre;
         return;
     }
     walk_box_contents(

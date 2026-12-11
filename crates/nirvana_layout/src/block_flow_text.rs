@@ -257,6 +257,16 @@ pub(crate) fn flow_text_node(
                 token_str = word.clone();
                 token_w = measure_styled(font, &token_str, font_size, letter_spacing, rtl);
             }
+            // A word that does not fit beside the floats on an empty line moves the line
+            // down past them.
+            if can_wrap && line_buf.is_empty() && cursor.cursor_x + token_w > cursor.max_right {
+                let (bx, by) = (cursor.cursor_x, cursor.cursor_y);
+                cursor.fit_first(token_w, line_h);
+                if cursor.cursor_x != bx || cursor.cursor_y != by {
+                    line_start_x = cursor.cursor_x;
+                    line_start_y = cursor.cursor_y;
+                }
+            }
 
             let trimmed_word = token_str.trim_start();
             let should_split_overlong = can_wrap

@@ -130,6 +130,7 @@ pub(crate) fn layout_out_of_flow_child(
         ..Default::default()
     };
     child.layout_block(&child_cb, style_tree);
+    zero_unresolved_auto_margins(child, &child_style, left_opt, right_opt, top_opt, bottom_opt);
 
     // An absolutely positioned box always has a definite containing block, so a
     // percentage height resolves against it, even when that height is 0.
@@ -213,6 +214,45 @@ pub(crate) fn layout_out_of_flow_child(
         effective_static = Point::new(sx, sy);
     }
     apply_positioned_offsets_inner(child, containing_block, &child_style, Some(effective_static));
+}
+
+/// CSS 2.1 §10.3.7 / §10.6.4: unless both opposite insets are set, an absolutely positioned
+/// box's `auto` margins are 0. Block layout gave them the leftover width (pushing a
+/// `margin-left: auto` box to the far right), so take that back here.
+fn zero_unresolved_auto_margins(
+    child: &mut LayoutBox,
+    style: &ComputedValues,
+    left: Option<f32>,
+    right: Option<f32>,
+    top: Option<f32>,
+    bottom: Option<f32>,
+) {
+    if left.is_none() || right.is_none() {
+        let mut dx = 0.0;
+        if style.margin_left == Length::Auto {
+            dx = -child.dimensions.margin.left;
+            child.dimensions.margin.left = 0.0;
+        }
+        if style.margin_right == Length::Auto {
+            child.dimensions.margin.right = 0.0;
+        }
+        if dx.abs() > 0.01 {
+            translate_layout_box(child, dx, 0.0);
+        }
+    }
+    if top.is_none() || bottom.is_none() {
+        let mut dy = 0.0;
+        if style.margin_top == Length::Auto {
+            dy = -child.dimensions.margin.top;
+            child.dimensions.margin.top = 0.0;
+        }
+        if style.margin_bottom == Length::Auto {
+            child.dimensions.margin.bottom = 0.0;
+        }
+        if dy.abs() > 0.01 {
+            translate_layout_box(child, 0.0, dy);
+        }
+    }
 }
 
 /// Applies `top`/`right`/`bottom`/`left` offsets after box geometry is computed.

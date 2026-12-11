@@ -373,11 +373,21 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
         |_vm, h| {
             let dom = h.dom.borrow();
             let title = find_descendant(&dom, dom.root_id(), |n| is_tag(&dom, n, "title"));
-            Ok(js_str(&title.map(|n| collect_text_content(&dom, n)).unwrap_or_default()))
+            // HTML: strip and collapse ASCII whitespace.
+            let raw = title.map(|n| collect_text_content(&dom, n)).unwrap_or_default();
+            Ok(js_str(&raw.split_ascii_whitespace().collect::<Vec<_>>().join(" ")))
         },
         Some(Box::new(|vm, h, args| {
             let text = arg_str(vm, args, 0)?;
             let title = first_element(h, |dom, n| is_tag(dom, n, "title"));
+            let title = title.or_else(|| {
+                // No `<title>` yet: one is added to `<head>` (HTML "document.title" setter).
+                let head = first_element(h, |dom, n| is_tag(dom, n, "head"))?;
+                let mut dom = h.dom.borrow_mut();
+                let t = dom.create_element("title");
+                dom.append_child(head, t).ok()?;
+                Some(t)
+            });
             if let Some(n) = title {
                 set_text_content(&mut h.dom.borrow_mut(), n, &text);
                 *h.mutated.borrow_mut() = true;

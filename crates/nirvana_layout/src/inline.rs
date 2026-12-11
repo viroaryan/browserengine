@@ -11,19 +11,30 @@ use nirvana_style::compute::StyleTree;
 use nirvana_style::values::{ComputedValues, Display, Length, TextAlign};
 
 pub(crate) struct InlineFlowCursor {
+    /// Start of the current line: the container's left edge, or further right beside a
+    /// left float.
     pub(crate) origin_x: f32,
     pub(crate) origin_y: f32,
+    /// The container's content width (percentages resolve against it).
     pub(crate) max_width: f32,
+    /// End of the current line: the container's right edge, or the edge of a right float.
     pub(crate) max_right: f32,
     pub(crate) cursor_x: f32,
     pub(crate) cursor_y: f32,
     pub(crate) line_height: f32,
     pub(crate) _text_align: TextAlign,
+    /// The container's own edges, before floats.
+    pub(crate) left0: f32,
+    pub(crate) right0: f32,
+    /// Expected height of a line, used to find the floats beside it.
+    pub(crate) line_hint: f32,
+    /// Lines that floats shortened: `(top, left, right)`, for `text-align`.
+    pub(crate) bands: Vec<(f32, f32, f32)>,
 }
 
 impl InlineFlowCursor {
     pub(crate) fn new(origin_x: f32, start_y: f32, max_width: f32, text_align: TextAlign) -> Self {
-        Self {
+        let mut c = Self {
             origin_x,
             origin_y: start_y,
             max_width,
@@ -32,6 +43,69 @@ impl InlineFlowCursor {
             cursor_y: start_y,
             line_height: 0.0,
             _text_align: text_align,
+            left0: origin_x,
+            right0: origin_x + max_width,
+            line_hint: 16.0,
+            bands: Vec::new(),
+        };
+        c.refresh_band(0.0);
+        c
+    }
+
+    /// Sets the expected line height and re-reads the floats beside the first line.
+    pub(crate) fn set_line_hint(&mut self, h: f32) {
+        if h > 0.0 {
+            self.line_hint = h;
+        }
+        if self.cursor_x <= self.origin_x + 0.01 && self.line_height == 0.0 {
+            self.refresh_band(0.0);
+        }
+    }
+
+    /// Puts the start and end of a new, empty line beside the floats around it.
+    pub(crate) fn refresh_band(&mut self, min_h: f32) {
+        let floats = crate::float_ctx::any();
+        let (l, r) = if floats {
+            crate::float_ctx::band(self.cursor_y, self.line_hint.max(min_h), self.left0, self.right0)
+        } else {
+            (self.left0, self.right0)
+        };
+        self.origin_x = l;
+        self.max_right = r.max(l);
+        self.cursor_x = l;
+        if floats {
+            self.bands.push((self.cursor_y, l, r.max(l)));
+        }
+    }
+
+    /// Before the first item of a line goes in: when `w` does not fit beside the floats,
+    /// the line moves down past them (CSS 2.1 §9.5: "the line box is shifted downward
+    /// until it fits or there are no more floats"). `h` is the item's height.
+    pub(crate) fn fit_first(&mut self, w: f32, h: f32) {
+        if self.cursor_x > self.origin_x + 0.01 || !crate::float_ctx::any() {
+            return;
+        }
+        let line_h = self.line_hint.max(h);
+        for _ in 0..256 {
+            let (l, r) = crate::float_ctx::band(self.cursor_y, line_h, self.left0, self.right0);
+            if r - l >= w - 0.01 {
+                if (l - self.origin_x).abs() > 0.01 || (r - self.max_right).abs() > 0.01 {
+                    self.origin_x = l;
+                    self.max_right = r;
+                    self.cursor_x = l;
+                    self.bands.push((self.cursor_y, l, r));
+                }
+                return;
+            }
+            match crate::float_ctx::next_bottom(self.cursor_y, line_h, self.left0, self.right0) {
+                Some(b) => self.cursor_y = b,
+                None => {
+                    self.origin_x = l;
+                    self.max_right = r.max(l);
+                    self.cursor_x = l;
+                    return;
+                }
+            }
         }
     }
 
@@ -40,6 +114,7 @@ impl InlineFlowCursor {
         self.cursor_y += step;
         self.cursor_x = self.origin_x;
         self.line_height = 0.0;
+        self.refresh_band(0.0);
     }
 
     pub(crate) fn finish_line(&mut self) {
@@ -47,6 +122,7 @@ impl InlineFlowCursor {
             self.cursor_y += self.line_height;
             self.cursor_x = self.origin_x;
             self.line_height = 0.0;
+            self.refresh_band(0.0);
         }
     }
 }
@@ -64,8 +140,20 @@ pub(crate) fn flow_inline_box(
         .unwrap_or_else(|| parent_style.clone());
 
     if lbox.is_line_break {
-        lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, 0.0, 0.0);
-        cursor.new_line(crate::block_flow_text::used_line_height(&style));
+        // The break ends a line box at least one strut tall, so a line holding only a
+        // `<br>` (e.g. `<div><br></div>`) still gives its block a height.
+        let lh = crate::block_flow_text::used_line_height(&style);
+        lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, 0.0, lh.max(0.0));
+        cursor.new_line(lh);
+        // `<br clear>` / `br { clear: … }`: the next line starts below the floats.
+        let (cl, cr) = crate::block::clear_sides(style.clear);
+        if cl || cr {
+            let y = crate::float_ctx::clear_y(cl, cr, cursor.cursor_y);
+            if y > cursor.cursor_y {
+                cursor.cursor_y = y;
+                cursor.refresh_band(0.0);
+            }
+        }
         return;
     }
 
@@ -77,13 +165,13 @@ pub(crate) fn flow_inline_box(
     if lbox.is_block_level() {
         cursor.finish_line();
         let cb = Dimensions {
-            content: Rect::new(cursor.origin_x, cursor.cursor_y, cursor.max_width, 0.0),
+            content: Rect::new(cursor.left0, cursor.cursor_y, cursor.max_width, 0.0),
             ..Default::default()
         };
         lbox.layout_block(&cb, style_tree);
         cursor.cursor_y += lbox.dimensions.margin_box().height();
-        cursor.cursor_x = cursor.origin_x;
         cursor.line_height = 0.0;
+        cursor.refresh_band(0.0);
         return;
     }
 
@@ -195,6 +283,7 @@ pub(crate) fn flow_inline_box(
         {
             cursor.new_line(height);
         }
+        cursor.fit_first(total_w, total_h);
 
         let x = cursor.cursor_x
             + lbox.dimensions.margin.left
@@ -242,19 +331,25 @@ pub(crate) fn flow_inline_box(
 
         lbox.dimensions.content.origin = Point::new(0.0, 0.0);
         lbox.dimensions.content.size.width = avail_inner;
-        if lbox.display_mode == Display::InlineGrid {
-            crate::grid::layout_grid(lbox, &style, style_tree);
-        } else if lbox.display_mode == Display::InlineFlex {
-            crate::flex::layout_flex(lbox, &style, style_tree);
-        } else if explicit_w.is_none() && style.text_align != TextAlign::Left {
-            // Shrink-to-fit inline-block: lay out left-aligned first so `text-align: center/right`
-            // does not inflate `intrinsic_child_w` with centering offsets against `avail_inner`.
-            let mut left_style = style.clone();
-            left_style.text_align = TextAlign::Left;
-            lbox.layout_block_or_inline_children(&left_style, style_tree);
-        } else {
-            lbox.layout_block_or_inline_children(&style, style_tree);
-        }
+        // An atomic inline starts its own formatting context: its floats stay inside it
+        // and do not shorten the lines around it.
+        let items_fc = matches!(lbox.display_mode, Display::InlineGrid | Display::InlineFlex);
+        let ((), float_bottom) = crate::block::in_new_formatting_context(items_fc, || {
+            if lbox.display_mode == Display::InlineGrid {
+                crate::grid::layout_grid(lbox, &style, style_tree);
+            } else if lbox.display_mode == Display::InlineFlex {
+                crate::flex::layout_flex(lbox, &style, style_tree);
+            } else if explicit_w.is_none() && style.text_align != TextAlign::Left {
+                // Shrink-to-fit inline-block: lay out left-aligned first so `text-align: center/right`
+                // does not inflate `intrinsic_child_w` with centering offsets against `avail_inner`.
+                let mut left_style = style.clone();
+                left_style.text_align = TextAlign::Left;
+                lbox.layout_block_or_inline_children(&left_style, style_tree);
+            } else {
+                lbox.layout_block_or_inline_children(&style, style_tree);
+            }
+        });
+        lbox.float_bottom = if items_fc { None } else { float_bottom };
         lbox.calculate_block_height(&style);
 
         if explicit_w.is_none() {
@@ -267,7 +362,7 @@ pub(crate) fn flow_inline_box(
                 && lbox.children.iter().all(|c| c.is_inline_level())
             {
                 let final_w = lbox.dimensions.content.size.width;
-                align_inline_children(&mut lbox.children, 0.0, final_w, style.text_align, style_tree);
+                align_inline_children(&mut lbox.children, 0.0, final_w, style.text_align, style_tree, &[]);
             }
         }
 
@@ -281,6 +376,7 @@ pub(crate) fn flow_inline_box(
         {
             cursor.new_line(total_h);
         }
+        cursor.fit_first(total_w, total_h);
 
         let target_x = cursor.cursor_x
             + lbox.dimensions.margin.left
@@ -364,6 +460,7 @@ pub(crate) fn align_inline_children(
     container_w: f32,
     align: TextAlign,
     style_tree: &StyleTree,
+    bands: &[(f32, f32, f32)],
 ) {
     if children.is_empty() {
         return;
@@ -579,6 +676,13 @@ pub(crate) fn align_inline_children(
         .v
         .iter()
         .map(|line| {
+            // A line beside floats is aligned within the space they leave.
+            let (origin_x, container_w) = bands
+                .iter()
+                .rev()
+                .find(|b| b.0 <= line.y_top + 0.5)
+                .filter(|b| line.min_x >= b.1 - 0.5 && line.max_x <= b.2 + 0.5)
+                .map_or((origin_x, container_w), |b| (b.1, b.2 - b.1));
             if align == TextAlign::Left || line.max_x <= origin_x {
                 return 0.0;
             }

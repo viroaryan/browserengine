@@ -636,7 +636,11 @@ pub struct ComputedValues {
     pub flex_wrap: bool,
     /// `flex-wrap: balance`: as many lines as `wrap`, with the items spread evenly.
     pub flex_wrap_balance: bool,
+    /// `flex-wrap: wrap-reverse`: lines stack from the cross-end side.
+    pub flex_wrap_reverse: bool,
     pub is_grid: bool,
+    /// `display: flow-root`: a block box that starts a new block formatting context.
+    pub flow_root: bool,
     pub grid_auto_flow_column: bool,
     pub grid_auto_flow_dense: bool,
     pub grid_cols: usize,
@@ -963,6 +967,7 @@ impl Default for ComputedValues {
             flex_reverse: false,
             flex_wrap: false,
             is_grid: false,
+            flow_root: false,
             grid_auto_flow_column: false,
             grid_auto_flow_dense: false,
             grid_cols: 1,
@@ -1000,6 +1005,7 @@ impl Default for ComputedValues {
             min_width_fit_content: false,
             min_height_content: false,
             flex_wrap_balance: false,
+            flex_wrap_reverse: false,
             vertical_writing_mode: false,
             flex_basis: Length::Auto,
             flex_order: 0,

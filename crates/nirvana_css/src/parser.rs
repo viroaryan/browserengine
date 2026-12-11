@@ -925,6 +925,15 @@ impl CssParser {
             return;
         }
 
+        // `overflow: <x> <y>` keeps both axes as text; the style crate splits them.
+        if prop_lower == "overflow"
+            && values.len() == 2
+            && clean_tokens.iter().all(|t| matches!(t, Token::Ident(_)))
+        {
+            push("overflow", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+            return;
+        }
+
         // 1.056. outline shorthand (`outline: none | 0 | 2px solid #2563eb | var(--o)`)
         if prop_lower == "outline" {
             if values.len() == 1
@@ -1182,13 +1191,14 @@ impl CssParser {
             };
             if let (Some(a), Some(b)) = (first, second) {
                 match prop_lower.as_str() {
+                    // Inline sides stay logical: the style crate maps them with `direction`.
                     "padding-inline" => {
-                        push("padding-left", a.clone(), decls);
-                        push("padding-right", b.clone(), decls);
+                        push("padding-inline-start", a.clone(), decls);
+                        push("padding-inline-end", b.clone(), decls);
                     }
                     "margin-inline" => {
-                        push("margin-left", a.clone(), decls);
-                        push("margin-right", b.clone(), decls);
+                        push("margin-inline-start", a.clone(), decls);
+                        push("margin-inline-end", b.clone(), decls);
                     }
                     "padding-block" => {
                         push("padding-top", a.clone(), decls);
@@ -1216,10 +1226,10 @@ impl CssParser {
         ) {
             if let Some(v) = values.into_iter().find(is_valid_length_or_auto) {
                 let mapped = match prop_lower.as_str() {
-                    "padding-inline-start" => "padding-left",
-                    "padding-inline-end" => "padding-right",
-                    "margin-inline-start" => "margin-left",
-                    "margin-inline-end" => "margin-right",
+                    "padding-inline-start" => "padding-inline-start",
+                    "padding-inline-end" => "padding-inline-end",
+                    "margin-inline-start" => "margin-inline-start",
+                    "margin-inline-end" => "margin-inline-end",
                     "padding-block-start" => "padding-top",
                     "padding-block-end" => "padding-bottom",
                     "margin-block-start" => "margin-top",
@@ -1275,8 +1285,8 @@ impl CssParser {
                 _ => return,
             };
             if prop_lower == "inset-inline" {
-                push("left", a.clone(), decls);
-                push("right", b.clone(), decls);
+                push("inset-inline-start", a.clone(), decls);
+                push("inset-inline-end", b.clone(), decls);
             } else {
                 push("top", a.clone(), decls);
                 push("bottom", b.clone(), decls);
@@ -1284,8 +1294,8 @@ impl CssParser {
             return;
         }
         if let Some(mapped) = match prop_lower.as_str() {
-            "inset-inline-start" => Some("left"),
-            "inset-inline-end" => Some("right"),
+            "inset-inline-start" => Some("inset-inline-start"),
+            "inset-inline-end" => Some("inset-inline-end"),
             "inset-block-start" => Some("top"),
             "inset-block-end" => Some("bottom"),
             "inline-size" => Some("width"),

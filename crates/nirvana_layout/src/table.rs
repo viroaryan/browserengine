@@ -9,9 +9,9 @@ use nirvana_style::compute::StyleTree;
 use nirvana_style::values::Display;
 
 #[derive(Debug, Clone, Copy, Default)]
-struct IntrinsicWidth {
-    min_content: f32,
-    max_content: f32,
+pub(crate) struct IntrinsicWidth {
+    pub(crate) min_content: f32,
+    pub(crate) max_content: f32,
 }
 
 pub(crate) fn layout_standalone_table_row(lbox: &mut LayoutBox, style_tree: &StyleTree) {
@@ -339,7 +339,7 @@ fn measure_cell_intrinsic(cell: &LayoutBox, table_w: f32, style_tree: &StyleTree
     }
 }
 
-fn measure_subtree_intrinsic(
+pub(crate) fn measure_subtree_intrinsic(
     lbox: &LayoutBox,
     style_tree: &StyleTree,
     depth: usize,

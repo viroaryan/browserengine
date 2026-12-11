@@ -638,7 +638,24 @@ impl JsRuntime {
         let listeners = handle.events.take_phase_listeners(target, event_type, None);
         let Ok(target_val) = self.target_value(&handle, target) else { return };
         let handler_prop = format!("on{event_type}");
-        let on_handler = get(&mut self.vm, &target_val, &handler_prop);
+        let mut on_handler = get(&mut self.vm, &target_val, &handler_prop);
+        // HTML: `<body onload>` (and the other window-reflecting handlers on `<body>` or
+        // `<frameset>`) is the window's `onload` handler unless script replaced it.
+        if !self.vm.is_callable(&on_handler)
+            && target == EventTargetId::Window
+            && BODY_WINDOW_HANDLERS.contains(&event_type)
+            && let Some(code) = body_window_handler_code(&handle.dom.borrow(), &handler_prop)
+        {
+            let wrapped = format!("(function(event){{ {code} \n}})");
+            self.arm(DEFAULT_TICKS, None);
+            let compiled = self.vm.eval(&wrapped);
+            self.disarm();
+            if let Ok(f) = compiled
+                && self.vm.is_callable(&f)
+            {
+                on_handler = f;
+            }
+        }
         let has_on_handler = self.vm.is_callable(&on_handler);
         if listeners.is_empty() && !has_on_handler {
             return;
@@ -1166,4 +1183,26 @@ fn init_storage(vm: &mut Vm, backend: Rc<RefCell<StorageBackend>>, origin: Rc<Re
     let g = vm.global;
     vm.define(g, "localStorage".into(), local);
     vm.define(g, "sessionStorage".into(), session);
+}
+
+/// Event types whose `on<type>` content attribute on `<body>` or `<frameset>` sets the
+/// window's handler (HTML "Window-reflecting body element event handler set").
+const BODY_WINDOW_HANDLERS: &[&str] = &[
+    "load", "blur", "error", "focus", "resize", "scroll", "afterprint", "beforeprint", "beforeunload",
+    "hashchange", "languagechange", "message", "offline", "online", "pagehide", "pageshow", "popstate",
+    "rejectionhandled", "storage", "unhandledrejection", "unload",
+];
+
+/// The source of the `<body>` (or `<frameset>`) handler attribute `attr`, if set.
+fn body_window_handler_code(dom: &nirvana_dom::DomTree, attr: &str) -> Option<String> {
+    let html = dom
+        .children(dom.root_id())
+        .into_iter()
+        .find(|&c| dom.tag_name(c).is_some_and(|t| t.eq_ignore_ascii_case("html")))?;
+    let body = dom
+        .children(html)
+        .into_iter()
+        .find(|&c| dom.tag_name(c).is_some_and(|t| t.eq_ignore_ascii_case("body") || t.eq_ignore_ascii_case("frameset")))?;
+    let code = dom.get_attribute(body, attr)?.trim();
+    (!code.is_empty()).then(|| code.to_string())
 }

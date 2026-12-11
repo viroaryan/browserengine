@@ -77,7 +77,11 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             .unwrap_or(0);
         (ord, i)
     });
-    if style.flex_reverse {
+    // Items are held in visual order, left to right (top to bottom for columns). In a
+    // right-to-left row, main-start is the right edge, so `row` runs like `row-reverse`.
+    let rtl_row = !style.flex_direction_column && style.direction == nirvana_style::values::Direction::Rtl;
+    let main_reverse = style.flex_reverse != rtl_row;
+    if main_reverse {
         ordered_indices.reverse();
     }
 
@@ -277,7 +281,15 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     {
         let mut cur: Vec<usize> = Vec::new();
         let mut cur_w = 0.0f32;
-        for (k, it) in items.iter().enumerate() {
+        // Lines fill in order-modified document order; `row-reverse` only flips where
+        // each line's items sit, so its items (held right to left) are taken backwards.
+        let seq: Vec<usize> = if main_reverse {
+            (0..items.len()).rev().collect()
+        } else {
+            (0..items.len()).collect()
+        };
+        for k in seq {
+            let it = &items[k];
             let outer = it.hyp + it.ml + it.mr;
             let add = if cur.is_empty() { outer } else { col_gap + outer };
             if wrap && !cur.is_empty() && cur_w + add > container_w + 0.5 {
@@ -290,6 +302,11 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         }
         if !cur.is_empty() {
             lines.push(cur);
+        }
+        if main_reverse {
+            for line in &mut lines {
+                line.sort_unstable();
+            }
         }
     }
 
@@ -379,10 +396,29 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         }
     }
 
+    // `wrap-reverse` swaps cross-start and cross-end: the first line sits at the bottom.
+    if style.flex_wrap_reverse && !line_boxes.is_empty() {
+        let total = if definite_h {
+            explicit_container_h
+        } else {
+            line_boxes.iter().map(|l| l.0 + l.1).fold(origin_y, f32::max) - origin_y
+        };
+        for (li, lb) in line_boxes.iter_mut().enumerate() {
+            let top = origin_y + total - (lb.0 - origin_y) - lb.1;
+            let dy = top - lb.0;
+            if dy.abs() > 0.01 {
+                for &k in &lines[li] {
+                    translate_layout_box(&mut lbox.children[items[k].idx], 0.0, dy);
+                }
+                lb.0 = top;
+            }
+        }
+    }
+
     let (pack_center, pack_end) = {
         let (c, e) = (style.justify_center, style.justify_end);
         // row-reverse lays items from the right: flex-start is the right edge.
-        if style.flex_reverse && !c { (false, !e) } else { (c, e) }
+        if main_reverse && !c { (false, !e) } else { (c, e) }
     };
     for (li, line) in lines.iter().enumerate() {
         let line_cross = line_boxes[li].1;

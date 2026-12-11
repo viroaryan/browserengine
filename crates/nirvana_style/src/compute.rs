@@ -944,7 +944,8 @@ fn apply_cascaded(
     let mut font_dirty = false;
     let first_pass = |name: &str| {
         // `color` goes first too: `currentColor` in any other property means its value.
-        name == "font-size" || name == "font-family" || name == "color-scheme" || name == "color"
+        // `direction` too: logical inline sides map to physical ones through it.
+        name == "font-size" || name == "font-family" || name == "color-scheme" || name == "color" || name == "direction"
     };
     for decl in ordered.iter().filter(|d| first_pass(&d.name)) {
         font_dirty |= apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
@@ -1227,6 +1228,18 @@ fn apply_html_presentational_attrs(
         {
             computed.height = Length::Percent(p);
         }
+    }
+    // `<br clear="all">` (HTML §15.3.4): the line after the break starts below floats.
+    if computed.clear == ClearMode::None
+        && dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("br"))
+        && let Some(v) = dom.get_attribute(node_id, "clear")
+    {
+        computed.clear = match v.trim().to_ascii_lowercase().as_str() {
+            "all" | "both" => ClearMode::Both,
+            "left" => ClearMode::Left,
+            "right" => ClearMode::Right,
+            _ => ClearMode::None,
+        };
     }
     if computed.background_color.a == 0
         && let Some(bg) = dom.get_attribute(node_id, "bgcolor")
@@ -1647,6 +1660,12 @@ fn apply_declaration(
     parent_font_size: f32,
     parent_style: Option<&ComputedValues>,
 ) -> bool {
+    // CSS Logical 1: inline-start/end sides are left/right, or right/left when the
+    // element's `direction` is rtl.
+    if let Some(physical) = logical_inline_side(&decl.name, computed.direction) {
+        let mapped = Declaration { name: physical.to_string(), value: decl.value.clone(), important: decl.important };
+        return apply_declaration(computed, &mapped, parent_font_size, parent_style);
+    }
     // Generic W3C CSS-wide keywords (`inherit`, `initial`, `unset`, `revert`)
     if let PropertyValue::Keyword(k) = &decl.value
         && let Some(dirty) = apply_css_wide_keyword(computed, &decl.name, k, parent_style)
@@ -1723,7 +1742,13 @@ fn apply_declaration(
         "display" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 match k.to_ascii_lowercase().as_str() {
+                    "flow-root" => {
+                        computed.display = Display::Block;
+                        computed.is_grid = false;
+                        computed.flow_root = true;
+                    }
                     "block" | "list-item" => {
+                        computed.flow_root = false;
                         computed.display = if k.eq_ignore_ascii_case("list-item") {
                             Display::ListItem
                         } else {
@@ -2665,24 +2690,32 @@ fn apply_declaration(
             if let PropertyValue::Keyword(k) = &decl.value {
                 computed.flex_wrap = !k.eq_ignore_ascii_case("nowrap");
                 computed.flex_wrap_balance = k.eq_ignore_ascii_case("balance");
+                computed.flex_wrap_reverse = k.trim().eq_ignore_ascii_case("wrap-reverse");
             }
         }
         "flex-flow" => {
             if let PropertyValue::Keyword(k) = &decl.value {
+                // `flex-flow: <direction> || <wrap>`; a part left out goes back to its
+                // initial value (`row`, `nowrap`).
                 let low = k.to_ascii_lowercase();
-                if low.contains("column") {
-                    computed.flex_direction_column = true;
-                } else if low.contains("row") {
-                    computed.flex_direction_column = false;
+                let (mut col, mut rev, mut wrap, mut wrap_rev) = (false, false, false, false);
+                for t in low.split_whitespace() {
+                    match t {
+                        "row" => (col, rev) = (false, false),
+                        "row-reverse" => (col, rev) = (false, true),
+                        "column" => (col, rev) = (true, false),
+                        "column-reverse" => (col, rev) = (true, true),
+                        "nowrap" => (wrap, wrap_rev) = (false, false),
+                        "wrap" => (wrap, wrap_rev) = (true, false),
+                        "wrap-reverse" => (wrap, wrap_rev) = (true, true),
+                        _ => {}
+                    }
                 }
-                if low.contains("reverse") {
-                    computed.flex_reverse = true;
-                }
-                if low.contains("wrap") && !low.contains("nowrap") {
-                    computed.flex_wrap = true;
-                } else if low.contains("nowrap") {
-                    computed.flex_wrap = false;
-                }
+                computed.flex_direction_column = col;
+                computed.flex_reverse = rev;
+                computed.flex_wrap = wrap;
+                computed.flex_wrap_reverse = wrap_rev;
+                computed.flex_wrap_balance = false;
             }
         }
         "grid-template-columns" => match &decl.value {
@@ -3865,4 +3898,19 @@ fn layer_urls(s: &ComputedValues) -> Vec<String> {
             .collect(),
         None => Vec::new(),
     }
+}
+
+/// The physical property for a logical inline-side one (`margin-inline-start` …).
+fn logical_inline_side(name: &str, dir: Direction) -> Option<&'static str> {
+    let rtl = dir == Direction::Rtl;
+    let (start, end) = match name {
+        "margin-inline-start" => ("margin-left", "margin-right"),
+        "padding-inline-start" => ("padding-left", "padding-right"),
+        "inset-inline-start" => ("left", "right"),
+        "margin-inline-end" => ("margin-right", "margin-left"),
+        "padding-inline-end" => ("padding-right", "padding-left"),
+        "inset-inline-end" => ("right", "left"),
+        _ => return None,
+    };
+    Some(if rtl { end } else { start })
 }

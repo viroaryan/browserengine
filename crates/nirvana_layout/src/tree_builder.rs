@@ -658,7 +658,11 @@ fn build_box(
                 coalesced.push(child);
             } else if child.is_inline_level() {
                 inline_run.push(child);
-            } else if is_float(&child) && !inline_run.is_empty() && run_text_len(&inline_run) < 60 {
+            } else if is_float(&child)
+                && !inline_run.is_empty()
+                && run_text_len(&inline_run) < 60
+                && !inline_run.iter().any(|c| clears_floats(c, style_tree))
+            {
                 // A float met after a short run of inline content (one line, e.g. an icon
                 // or two) belongs on that same line (CSS 2.1 §9.5.1 rule 6). Placing it
                 // first and keeping the run whole lets the inline content before and after
@@ -693,6 +697,11 @@ fn build_box(
     layout_box.shrink_to_fit = shrink_button;
     layout_box.text_content = text_content;
     layout_box.is_line_break = is_line_break;
+    layout_box.is_float = position_mode != nirvana_style::values::Position::Absolute
+        && position_mode != nirvana_style::values::Position::Fixed
+        && style_tree
+            .get_style(node_id)
+            .is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None);
     layout_box.colspan = cell_colspan;
     if let Some(size) = initial_size {
         layout_box.dimensions.content.size = size;
@@ -953,4 +962,14 @@ fn run_text_len(run: &[LayoutBox]) -> usize {
         b.text_content.as_deref().map_or(0, |t| t.trim().len()) + b.children.iter().map(walk).sum::<usize>()
     }
     run.iter().map(walk).sum()
+}
+
+/// Whether an inline-level box is (or holds) a `<br>` that clears floats: content after it
+/// starts below them, so a following float must not be hoisted above it.
+fn clears_floats(b: &LayoutBox, style_tree: &StyleTree) -> bool {
+    (b.is_line_break
+        && b.node_id()
+            .and_then(|id| style_tree.get_style(id))
+            .is_some_and(|s| s.clear != nirvana_style::values::ClearMode::None))
+        || b.children.iter().any(|c| clears_floats(c, style_tree))
 }

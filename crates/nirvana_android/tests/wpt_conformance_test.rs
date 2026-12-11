@@ -165,7 +165,18 @@ fn wpt_css21_floats_and_clear_both() {
 
     assert!((fl.x() - 0.0).abs() <= 1.5, "left float x={}", fl.x());
     assert!((fr.x() - 200.0).abs() <= 2.0, "right float x={}", fr.x());
-    assert!(mid.x() >= fl.right() - 1.0, "middle block must sit beside left float: mid_x={} fl_right={}", mid.x(), fl.right());
+    // CSS 2.1 §9.5: a block that is not a new formatting context runs under the floats
+    // (its box keeps the full width); only its line boxes get shorter beside them.
+    assert!(mid.x().abs() <= 1.0 && (mid.width() - 300.0).abs() <= 1.0, "middle block spans the container: x={} w={}", mid.x(), mid.width());
+    let mid_box = find_box(root, find_by_id(dom, "mid")).unwrap();
+    let mut xs = Vec::new();
+    fn text_xs(b: &LayoutBox, out: &mut Vec<f32>) {
+        out.extend(b.text_runs.iter().map(|r| r.rect.x()));
+        for c in &b.children { text_xs(c, out); }
+    }
+    text_xs(mid_box, &mut xs);
+    assert!(!xs.is_empty(), "middle block has laid-out text");
+    assert!(xs.iter().all(|&x| x >= fl.right() - 1.0), "text of the middle block must sit beside the left float: {:?}", xs);
     assert!(clr.y() >= fl.bottom() - 1.0, "clear:both must drop below tallest float: clr_y={} fl_bottom={}", clr.y(), fl.bottom());
 }
 

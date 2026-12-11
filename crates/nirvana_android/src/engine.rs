@@ -5764,12 +5764,21 @@ fn lookup_computed_style_prop(
         }
         .to_string(),
         "overflow" | "overflow-x" | "overflow-y" => {
-            if s.overflow_x_scroll && prop != "overflow-y" {
-                "auto".to_string()
-            } else if s.overflow_hidden {
-                "hidden".to_string()
-            } else {
-                "visible".to_string()
+            use nirvana_style::values::Overflow;
+            let name = |o: Overflow| match o {
+                Overflow::Visible => "visible",
+                Overflow::Hidden => "hidden",
+                Overflow::Clip => "clip",
+                Overflow::Scroll => "scroll",
+                Overflow::Auto => "auto",
+            };
+            // Computed values, with the visible/clip fix-up next to a scrolling axis.
+            let (x, y) = s.used_overflow();
+            match prop {
+                "overflow-x" => name(x).to_string(),
+                "overflow-y" => name(y).to_string(),
+                _ if x == y => name(x).to_string(),
+                _ => format!("{} {}", name(x), name(y)),
             }
         }
         "text-overflow" => match s.text_overflow {

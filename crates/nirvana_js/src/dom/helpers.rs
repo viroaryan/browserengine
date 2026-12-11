@@ -310,6 +310,15 @@ pub fn set_style_property(dom: &mut DomTree, node_id: NodeId, prop: &str, val: &
 }
 
 pub fn camel_to_kebab(s: &str) -> String {
+    // CSSOM: `cssFloat` is the `float` property; `webkitFoo` is `-webkit-foo`.
+    if s == "cssFloat" {
+        return "float".to_string();
+    }
+    if let Some(rest) = s.strip_prefix("webkit")
+        && rest.starts_with(|c: char| c.is_ascii_uppercase())
+    {
+        return format!("-webkit{}", camel_to_kebab(rest));
+    }
     let mut out = String::new();
     for c in s.chars() {
         if c.is_ascii_uppercase() {

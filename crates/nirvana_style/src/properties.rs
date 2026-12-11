@@ -111,6 +111,7 @@ pub fn apply_css_wide_keyword(
         "display" => {
             computed.display = src.display;
             computed.is_grid = src.display.is_grid();
+            computed.flow_root = src.flow_root;
         }
         "grid-template-columns" => {
             computed.grid_tracks = src.grid_tracks.clone();
@@ -287,6 +288,8 @@ pub fn apply_css_wide_keyword(
         "overflow" | "overflow-x" | "overflow-y" => {
             computed.overflow_hidden = src.overflow_hidden;
             computed.overflow_x_scroll = src.overflow_x_scroll;
+            computed.overflow_x = src.overflow_x;
+            computed.overflow_y = src.overflow_y;
         }
         "appearance" | "-webkit-appearance" | "-moz-appearance" => {
             computed.appearance_none = src.appearance_none;
