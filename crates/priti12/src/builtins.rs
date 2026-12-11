@@ -139,6 +139,7 @@ fn install_object(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, c, "create", 2, object_create);
     method(vm, c, "getPrototypeOf", 1, object_get_proto);
     method(vm, c, "setPrototypeOf", 2, object_set_proto);
+    install_annex_b_object(vm, p);
     method(vm, c, "defineProperty", 3, object_define_property);
     method(vm, c, "defineProperties", 2, object_define_properties);
     method(vm, c, "getOwnPropertyNames", 1, object_own_names);
@@ -266,6 +267,109 @@ fn object_set_proto(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) 
         }
     }
     Ok(v)
+}
+
+/// Annex B.2.2: `Object.prototype.__proto__` and the legacy accessor helpers that
+/// older libraries (and transpiled code) still rely on.
+fn install_annex_b_object(vm: &mut Vm, proto: ObjRef) {
+    let get = make_native(vm, "get __proto__", 0, object_proto_getter, false);
+    let set = make_native(vm, "set __proto__", 1, object_proto_setter, false);
+    vm.heap.insert_prop(
+        proto,
+        Rc::from("__proto__"),
+        Property { slot: Slot::Accessor { get: Some(get), set: Some(set) }, enumerable: false, writable: true, configurable: true },
+    );
+    method(vm, proto, "__defineGetter__", 2, object_define_getter);
+    method(vm, proto, "__defineSetter__", 2, object_define_setter);
+    method(vm, proto, "__lookupGetter__", 1, object_lookup_getter);
+    method(vm, proto, "__lookupSetter__", 1, object_lookup_setter);
+}
+
+fn object_proto_getter(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    Ok(vm.get_proto_of_v(o)?.map(Val::Object).unwrap_or(Val::Null))
+}
+
+fn object_proto_setter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if this.is_nullish() {
+        return Err(vm.type_error_v("Object.prototype.__proto__ called on null or undefined"));
+    }
+    let proto = match arg(args, 0) {
+        Val::Object(p) => Some(p),
+        Val::Null => None,
+        _ => return Ok(Val::Undefined),
+    };
+    let Val::Object(o) = this else { return Ok(Val::Undefined) };
+    if !vm.set_proto_of_v(o, proto)? {
+        return Err(vm.type_error_v("Cyclic __proto__ value"));
+    }
+    Ok(Val::Undefined)
+}
+
+fn legacy_define_accessor(vm: &mut Vm, this: Val, args: &[Val], getter: bool) -> R {
+    let o = vm.to_object_v(&this)?;
+    let f = arg(args, 1);
+    if !vm.is_callable_v(&f) {
+        let which = if getter { "__defineGetter__" } else { "__defineSetter__" };
+        return Err(vm.type_error_v(&format!("Object.prototype.{which}: Expecting function")));
+    }
+    let key = to_property_key_val(vm, &arg(args, 0))?;
+    let desc = new_plain(vm);
+    let dv = Val::Object(desc);
+    vm.set_v(&dv, Rc::from(if getter { "get" } else { "set" }), f, true)?;
+    vm.set_v(&dv, Rc::from("enumerable"), Val::Bool(true), true)?;
+    vm.set_v(&dv, Rc::from("configurable"), Val::Bool(true), true)?;
+    if !vm.define_own_property_v(o, &key, &dv)? {
+        return Err(vm.type_error_v("Cannot redefine property"));
+    }
+    Ok(Val::Undefined)
+}
+
+fn object_define_getter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    legacy_define_accessor(vm, this, args, true)
+}
+
+fn object_define_setter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    legacy_define_accessor(vm, this, args, false)
+}
+
+fn legacy_lookup_accessor(vm: &mut Vm, this: Val, args: &[Val], getter: bool) -> R {
+    let mut o = vm.to_object_v(&this)?;
+    let key = to_property_key_val(vm, &arg(args, 0))?;
+    // Bounded walk: prototype chains are acyclic, but proxies may invent new ones forever.
+    for _ in 0..100_000 {
+        let d = vm.get_own_property_descriptor_v(o, &key)?;
+        if let Val::Object(_) = d {
+            let Val::Object(dobj) = d else { unreachable!() };
+            let has = vm.has_property_v(dobj, if getter { "get" } else { "set" })?;
+            if has {
+                return vm.get_v(&d, if getter { "get" } else { "set" });
+            }
+            return Ok(Val::Undefined);
+        }
+        match vm.get_proto_of_v(o)? {
+            Some(p) => o = p,
+            None => return Ok(Val::Undefined),
+        }
+    }
+    Err(vm.range_error_v(crate::stack::STACK_EXCEEDED))
+}
+
+fn object_lookup_getter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    legacy_lookup_accessor(vm, this, args, true)
+}
+
+fn object_lookup_setter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    legacy_lookup_accessor(vm, this, args, false)
+}
+
+/// ToPropertyKey, keeping symbols as symbols and turning everything else into a string.
+fn to_property_key_val(vm: &mut Vm, v: &Val) -> R {
+    let prim = vm.to_primitive_v(v, crate::vm::Hint::String)?;
+    if matches!(prim, Val::Symbol(_)) {
+        return Ok(prim);
+    }
+    Ok(Val::String(vm.to_string_v(&prim)?))
 }
 
 fn define_properties(vm: &mut Vm, o: ObjRef, props: &Val) -> Result<(), Val> {
@@ -502,13 +606,16 @@ fn function_bind(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R
         Val::Number(n) => n,
         _ => 0.0,
     };
-    let name = vm.get_v(&this, "name")?.flatten_str().unwrap_or_else(|| Rc::from(""));
+    let name = vm.get_v(&this, "name")?;
+    let name = if name.str_byte_len().is_some() { name } else { Val::str("") };
+    // Keep the name as a rope: `f.bind().bind()...` must not copy an ever-growing string.
+    let name = crate::value::concat_str_vals(Val::str("bound "), name).unwrap_or_else(|| Val::str("bound "));
     let len = (target_len - bound_args.len() as f64).max(0.0);
     let kind = ObjectKind::Bound { target, this: arg(args, 0), args: bound_args };
     let f = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), kind));
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
     vm.heap.insert_prop(f, Rc::from("length"), ro(Val::Number(len)));
-    vm.heap.insert_prop(f, Rc::from("name"), ro(Val::String(Rc::from(format!("bound {name}")))));
+    vm.heap.insert_prop(f, Rc::from("name"), ro(name));
     Ok(Val::Object(f))
 }
 
@@ -1613,17 +1720,29 @@ fn array_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(this)
 }
 
-fn flatten_into(vm: &mut Vm, out: &mut Vec<Val>, items: Vec<Val>, depth: f64) {
-    for v in items {
-        if depth >= 1.0
+/// FlattenIntoArray without native recursion: `flat(Infinity)` on a 10^5-deep (or
+/// self-referential) array must throw a RangeError, never overflow the stack.
+fn flatten_into(vm: &mut Vm, out: &mut Vec<Val>, items: Vec<Val>, depth: f64) -> Result<(), Val> {
+    const MAX_FLAT_NESTING: usize = 100_000;
+    let mut work: Vec<(std::vec::IntoIter<Val>, f64)> = vec![(items.into_iter(), depth)];
+    loop {
+        let next = match work.last_mut() {
+            None => return Ok(()),
+            Some((it, d)) => it.next().map(|v| (v, *d)),
+        };
+        let Some((v, d)) = next else {
+            work.pop();
+            continue;
+        };
+        if d >= 1.0
             && let Val::Object(o) = &v
-            && matches!(vm.heap.get(*o).kind, ObjectKind::Array(_))
+            && let ObjectKind::Array(el) = &vm.heap.get(*o).kind
         {
-            let inner: Vec<Val> = match &vm.heap.get(*o).kind {
-                ObjectKind::Array(el) => el.iter().filter(|x| !matches!(x, Val::Empty)).cloned().collect(),
-                _ => Vec::new(),
-            };
-            flatten_into(vm, out, inner, depth - 1.0);
+            let inner: Vec<Val> = el.iter().filter(|x| !matches!(x, Val::Empty)).cloned().collect();
+            if work.len() >= MAX_FLAT_NESTING {
+                return Err(vm.range_error_v(crate::stack::STACK_EXCEEDED));
+            }
+            work.push((inner.into_iter(), d - 1.0));
         } else if !matches!(v, Val::Empty) {
             out.push(v);
         }
@@ -1636,9 +1755,13 @@ fn array_flat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         v => to_integer_or_infinity(vm.to_number_v(&v)?),
     };
     let o = vm.to_object_v(&this)?;
-    let items = list_from_array_like(vm, &Val::Object(o))?;
+    // Dense arrays keep their holes (`Val::Empty`) so FlattenIntoArray skips them.
+    let items = match &vm.heap.get(o).kind {
+        ObjectKind::Array(el) => el.clone(),
+        _ => list_from_array_like(vm, &Val::Object(o))?,
+    };
     let mut out = Vec::new();
-    flatten_into(vm, &mut out, items, depth);
+    flatten_into(vm, &mut out, items, depth)?;
     Ok(vm.new_array_v(out))
 }
 
@@ -1646,7 +1769,7 @@ fn array_flat_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
     let mapped = array_map(vm, this, args, None)?;
     let items = vm.array_values_v(&mapped);
     let mut out = Vec::new();
-    flatten_into(vm, &mut out, items, 1.0);
+    flatten_into(vm, &mut out, items, 1.0)?;
     Ok(vm.new_array_v(out))
 }
 
@@ -4082,6 +4205,8 @@ struct JsonWriter {
     props: Option<Vec<Rc<str>>>,
     /// True when Object.prototype and Array.prototype have no `toJSON` property at stringify start.
     clean_builtin_protos: bool,
+    /// Deeply nested structures throw a RangeError instead of overflowing the native stack.
+    guard: crate::stack::StackGuard,
 }
 
 impl JsonWriter {
@@ -4116,6 +4241,9 @@ impl JsonWriter {
 
     /// SerializeJSONProperty: `v` is `holder[key]`.
     fn write(&mut self, vm: &mut Vm, holder: &Val, key: &str, mut v: Val, indent: &str, out: &mut String) -> Result<bool, Val> {
+        if self.guard.exceeded() {
+            return Err(vm.range_error_v(crate::stack::STACK_EXCEEDED));
+        }
         let wants_to_json = match v {
             Val::Object(o) => has_custom_to_json(vm, o, self.clean_builtin_protos),
             Val::SmallBigInt(_) | Val::BigInt(_) => true,
@@ -4391,7 +4519,7 @@ fn json_stringify(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) ->
     };
     let clean_builtin_protos = !has_custom_to_json(vm, vm.realm.object_proto, false)
         && !has_custom_to_json(vm, vm.realm.array_proto, false);
-    let mut w = JsonWriter { gap, stack: Vec::new(), replacer, props, clean_builtin_protos };
+    let mut w = JsonWriter { gap, stack: Vec::new(), replacer, props, clean_builtin_protos, guard: crate::stack::StackGuard::new() };
     let mut out = String::with_capacity(1024);
     if w.write(vm, &holder, "", value, "", &mut out)? {
         Ok(Val::String(Rc::from(out)))
@@ -4401,8 +4529,8 @@ fn json_stringify(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) ->
 }
 
 /// InternalizeJSONProperty(holder, name, reviver).
-fn json_internalize(vm: &mut Vm, holder: &Val, name: Rc<str>, reviver: &Val, depth: usize) -> R {
-    if depth > 10_000 {
+fn json_internalize(vm: &mut Vm, holder: &Val, name: Rc<str>, reviver: &Val, guard: &crate::stack::StackGuard) -> R {
+    if guard.exceeded() {
         return Err(vm.range_error_v("Maximum call stack size exceeded"));
     }
     let val = vm.get_v(holder, &name)?;
@@ -4415,7 +4543,7 @@ fn json_internalize(vm: &mut Vm, holder: &Val, name: Rc<str>, reviver: &Val, dep
         };
         for k in keys {
             vm.native_tick()?;
-            let new_el = json_internalize(vm, &val, Rc::clone(&k), reviver, depth + 1)?;
+            let new_el = json_internalize(vm, &val, Rc::clone(&k), reviver, guard)?;
             let key_v = Val::String(Rc::clone(&k));
             if new_el.is_undefined() {
                 vm.delete_key_v(o, &key_v)?;
@@ -4439,6 +4567,7 @@ struct JsonParser<'a> {
     keys: FxHashMap<&'a str, Rc<str>>,
     key_stack: Vec<Rc<str>>,
     slot_stack: Vec<Slot>,
+    guard: crate::stack::StackGuard,
 }
 
 impl<'a> JsonParser<'a> {
@@ -4457,6 +4586,9 @@ impl<'a> JsonParser<'a> {
     }
 
     fn value(&mut self, vm: &mut Vm) -> R {
+        if self.guard.exceeded() {
+            return Err(vm.range_error_v(crate::stack::STACK_EXCEEDED));
+        }
         self.ws();
         let Some(&c) = self.s.get(self.i) else { return Err(self.fail(vm)) };
         match c {
@@ -4762,6 +4894,7 @@ fn json_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         keys: FxHashMap::default(),
         key_stack: Vec::with_capacity(16),
         slot_stack: Vec::with_capacity(16),
+        guard: crate::stack::StackGuard::new(),
     };
     let v = p.value(vm)?;
     p.ws();
@@ -4774,7 +4907,7 @@ fn json_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     }
     let root = new_plain(vm);
     vm.define_v(root, Rc::from(""), v);
-    json_internalize(vm, &Val::Object(root), Rc::from(""), &reviver, 0)
+    json_internalize(vm, &Val::Object(root), Rc::from(""), &reviver, &crate::stack::StackGuard::new())
 }
 
 // ---------------------------------------------------------------------------

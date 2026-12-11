@@ -184,6 +184,8 @@ pub struct Compiler {
     /// The next `function()` compiles a function declaration: its name is bound in the
     /// enclosing scope (mutable), not inside its own body like a function expression's.
     decl_fn: bool,
+    /// Bounds recursion so absurdly nested code is an error, not a process abort.
+    stack: crate::stack::StackGuard,
 }
 
 /// Compiles a classic script. Top-level `var`/functions become global object
@@ -195,7 +197,7 @@ pub fn compile_script(program: &Program) -> CResult<Rc<FunctionCode>> {
 /// Compiles a classic script that was loaded from `url` (shown in `error.stack` and used
 /// as the referrer of its `import()` calls).
 pub fn compile_script_from(program: &Program, url: Option<&str>) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new() };
     c.script(program)
 }
 
@@ -209,7 +211,7 @@ pub(crate) fn compile_eval(
     outer: &[EvalScopeDesc],
     caller_strict: bool,
 ) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false, stack: crate::stack::StackGuard::new() };
     c.eval_script(program, outer, caller_strict)
 }
 
@@ -221,6 +223,7 @@ pub fn compile_module(program: &Program, url: &str) -> CResult<Rc<FunctionCode>>
         next_synth: 0,
         module_url: Some(Rc::from(url)),
         decl_fn: false,
+        stack: crate::stack::StackGuard::new(),
     };
     c.module(program)
 }
@@ -721,6 +724,7 @@ impl Compiler {
         }
         let mut refs = Refs::default();
         refs.stmts(&p.body);
+        refs.check(1)?;
         self.new_fn(p.strict, true, refs.nested);
         self.f().has_eval = refs.has_eval;
 
@@ -769,6 +773,7 @@ impl Compiler {
         let strict = caller_strict || p.strict;
         let mut refs = Refs::default();
         refs.stmts(&p.body);
+        refs.check(1)?;
 
         let mut vars = Vec::new();
         var_declared_names(&p.body, !strict, &mut vars);
@@ -882,6 +887,7 @@ impl Compiler {
     fn module(&mut self, p: &Program) -> CResult<Rc<FunctionCode>> {
         let mut refs = Refs::default();
         refs.stmts(&p.body);
+        refs.check(1)?;
 
         // Collect all static import sources and local/re-export metadata.
         let mut import_sources: Vec<String> = Vec::new();
@@ -1148,6 +1154,7 @@ impl Compiler {
             FunctionBody::Block(b) => refs.stmts(b),
             FunctionBody::Expr(e) => refs.expr(e),
         }
+        refs.check(line)?;
         let uses_arguments = !func.is_arrow && (refs.all.contains("arguments") || refs.has_eval);
         self.new_fn(func.strict, false, refs.nested);
         self.f().line = line;
@@ -1785,6 +1792,9 @@ impl Compiler {
     }
 
     fn stmt(&mut self, s: &Stmt) -> CResult<()> {
+        if self.stack.exceeded() {
+            return Err(CompileError { message: crate::stack::STACK_EXCEEDED.into(), line: stmt_line(s).map_or(0, |(l, _)| l) });
+        }
         if let Some((line, col)) = stmt_line(s) {
             self.f().line = line;
             self.f().col = col;
@@ -2843,7 +2853,77 @@ impl Compiler {
         Ok(())
     }
 
+    /// Emits `right` and the operator of a binary expression whose left operand is
+    /// already on the stack.
+    fn binary_tail(&mut self, op: BinaryOp, right: &Expr) -> CResult<()> {
+        if matches!(
+            op,
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Mod | BinaryOp::BitAnd
+        ) {
+            match strip_paren(right) {
+                Expr::Number(n, _) => {
+                    let k = self.num_const(*n);
+                    if k <= u16::MAX as u32 {
+                        self.emit(match op {
+                            BinaryOp::Add => Op::AddConst(k as u16),
+                            BinaryOp::Sub => Op::SubConst(k as u16),
+                            BinaryOp::Mul => Op::MulConst(k as u16),
+                            BinaryOp::Mod => Op::ModConst(k as u16),
+                            BinaryOp::BitAnd => Op::BitAndConst(k as u16),
+                            _ => unreachable!(),
+                        });
+                        return Ok(());
+                    }
+                }
+                Expr::Ident(rname, _) if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul) => {
+                    if let Some(rslot) = self.plain_read_local(rname)?
+                        && rslot <= u16::MAX as u32
+                    {
+                        self.emit(match op {
+                            BinaryOp::Add => Op::AddLocal(rslot as u16),
+                            BinaryOp::Sub => Op::SubLocal(rslot as u16),
+                            BinaryOp::Mul => Op::MulLocal(rslot as u16),
+                            _ => unreachable!(),
+                        });
+                        return Ok(());
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.expr(right)?;
+        self.emit(binary_op(op));
+        Ok(())
+    }
+
+    /// Compiles a left-deep chain of binary/logical operators (`a + b + c + ...`)
+    /// without recursing once per operator: generated code can chain 10^5 terms.
+    fn binary_chain(&mut self, e: &Expr) -> CResult<()> {
+        let mut spine: Vec<&Expr> = Vec::new();
+        let mut cur = e;
+        while let Expr::Binary { left, .. } | Expr::Logical { left, .. } = cur {
+            spine.push(cur);
+            cur = left;
+        }
+        self.expr(cur)?;
+        for node in spine.into_iter().rev() {
+            match node {
+                Expr::Binary { op, right, .. } => self.binary_tail(*op, right)?,
+                Expr::Logical { op, right, .. } => {
+                    let j = self.emit(logical_jump(*op));
+                    self.expr(right)?;
+                    self.patch_here(j);
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+
     fn expr(&mut self, e: &Expr) -> CResult<()> {
+        if self.stack.exceeded() {
+            return Err(CompileError { message: crate::stack::STACK_EXCEEDED.into(), line: e.span().line });
+        }
         let sp = e.span();
         let line = sp.line;
         if line > 0 {
@@ -2959,58 +3039,14 @@ impl Compiler {
             Expr::Class(c) => self.compile_class(c, "")?,
             Expr::Unary { op, arg, .. } => self.unary(*op, arg)?,
             Expr::Update { op, prefix, arg, .. } => self.update(*op, *prefix, arg)?,
-            Expr::Binary { op, left, right, .. } => {
-                self.expr(left)?;
-                if matches!(
-                    *op,
-                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Mod | BinaryOp::BitAnd
-                ) {
-                    match strip_paren(right) {
-                        Expr::Number(n, _) => {
-                            let k = self.num_const(*n);
-                            if k <= u16::MAX as u32 {
-                                self.emit(match *op {
-                                    BinaryOp::Add => Op::AddConst(k as u16),
-                                    BinaryOp::Sub => Op::SubConst(k as u16),
-                                    BinaryOp::Mul => Op::MulConst(k as u16),
-                                    BinaryOp::Mod => Op::ModConst(k as u16),
-                                    BinaryOp::BitAnd => Op::BitAndConst(k as u16),
-                                    _ => unreachable!(),
-                                });
-                                return Ok(());
-                            }
-                        }
-                        Expr::Ident(rname, _) if matches!(*op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul) => {
-                            if let Some(rslot) = self.plain_read_local(rname)?
-                                && rslot <= u16::MAX as u32
-                            {
-                                self.emit(match *op {
-                                    BinaryOp::Add => Op::AddLocal(rslot as u16),
-                                    BinaryOp::Sub => Op::SubLocal(rslot as u16),
-                                    BinaryOp::Mul => Op::MulLocal(rslot as u16),
-                                    _ => unreachable!(),
-                                });
-                                return Ok(());
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                self.expr(right)?;
-                self.emit(binary_op(*op));
-            }
+            Expr::Binary { .. } => self.binary_chain(e)?,
             Expr::PrivateIn { name, right, .. } => {
                 self.expr(right)?;
                 self.emit_load_private_brand(name)?;
                 let c = self.str_const(name);
                 self.emit(Op::HasPrivate(c));
             }
-            Expr::Logical { op, left, right, .. } => {
-                self.expr(left)?;
-                let j = self.emit(logical_jump(*op));
-                self.expr(right)?;
-                self.patch_here(j);
-            }
+            Expr::Logical { .. } => self.binary_chain(e)?,
             Expr::Assign { op, target, value, .. } => self.assign(*op, target, value)?,
             Expr::Conditional { test, cons, alt, .. } => {
                 let jf = self.emit_jump_if_false(test)?;
@@ -4028,9 +4064,28 @@ struct Refs {
     nested: HashSet<String>,
     all: HashSet<String>,
     has_eval: bool,
+    guard: crate::stack::StackGuard,
+    /// Set when the walk stopped early because nesting used up the stack budget.
+    overflow: bool,
 }
 
 impl Refs {
+    /// `true` (and remembers it) once nesting has used up the stack budget.
+    #[inline]
+    fn too_deep(&mut self) -> bool {
+        if !self.overflow && self.guard.exceeded() {
+            self.overflow = true;
+        }
+        self.overflow
+    }
+
+    fn check(&self, line: u32) -> CResult<()> {
+        if self.overflow {
+            return Err(CompileError { message: crate::stack::STACK_EXCEEDED.into(), line });
+        }
+        Ok(())
+    }
+
     fn name(&mut self, n: &str) {
         if self.depth > 0 {
             self.nested.insert(n.to_string());
@@ -4063,6 +4118,9 @@ impl Refs {
     }
 
     fn stmt(&mut self, s: &Stmt) {
+        if self.too_deep() {
+            return;
+        }
         match s {
             Stmt::Expr(e, _) | Stmt::Throw(e, _) => self.expr(e),
             Stmt::Block(b, _) => self.stmts(b),
@@ -4220,6 +4278,9 @@ impl Refs {
     }
 
     fn expr(&mut self, e: &Expr) {
+        if self.too_deep() {
+            return;
+        }
         match e {
             Expr::Ident(n, _) => self.name(n),
             Expr::Template { exprs, .. } => exprs.iter().for_each(|e| self.expr(e)),
@@ -4258,9 +4319,17 @@ impl Refs {
             Expr::Function(f) | Expr::Arrow(f) => self.func(f),
             Expr::Class(c) => self.class(c),
             Expr::Unary { arg, .. } | Expr::Update { arg, .. } | Expr::Await(arg, _) | Expr::Paren(arg, _) | Expr::OptionalChain(arg, _) => self.expr(arg),
-            Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
-                self.expr(left);
-                self.expr(right);
+            Expr::Binary { .. } | Expr::Logical { .. } => {
+                let mut rights = Vec::new();
+                let mut cur = e;
+                while let Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } = cur {
+                    rights.push(&**right);
+                    cur = left;
+                }
+                self.expr(cur);
+                for r in rights.into_iter().rev() {
+                    self.expr(r);
+                }
             }
             Expr::PrivateIn { right, .. } => self.expr(right),
             Expr::Assign { target, value, .. } => {
@@ -4317,7 +4386,16 @@ fn expr_mentions_ident(e: &Expr, name: &str) -> bool {
         Expr::Ident(n, _) => n == name,
         Expr::This(_) | Expr::Super(_) | Expr::Null(_) | Expr::Bool(..) | Expr::Number(..) | Expr::BigInt(..) | Expr::Str(..) | Expr::RegExp { .. } | Expr::NewTarget(_) | Expr::ImportMeta(_) => false,
         Expr::Unary { arg, .. } | Expr::Update { arg, .. } | Expr::Await(arg, _) | Expr::Paren(arg, _) | Expr::OptionalChain(arg, _) => expr_mentions_ident(arg, name),
-        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => expr_mentions_ident(left, name) || expr_mentions_ident(right, name),
+        Expr::Binary { .. } | Expr::Logical { .. } => {
+            let mut cur = e;
+            while let Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } = cur {
+                if expr_mentions_ident(right, name) {
+                    return true;
+                }
+                cur = left;
+            }
+            expr_mentions_ident(cur, name)
+        }
         Expr::PrivateIn { right, .. } => expr_mentions_ident(right, name),
         Expr::Conditional { test, cons, alt, .. } => expr_mentions_ident(test, name) || expr_mentions_ident(cons, name) || expr_mentions_ident(alt, name),
         Expr::Member { object, prop, .. } => expr_mentions_ident(object, name) || matches!(prop, MemberProp::Computed(k) if expr_mentions_ident(k, name)),

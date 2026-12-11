@@ -42,6 +42,11 @@ const MICROTASK_DRAIN_MS: u64 = 500;
 const HOST_CALL_MS: u64 = 1000;
 /// Live-object ceiling for one realm (the engine collects garbage before refusing).
 const MAX_LIVE_OBJECTS: usize = 4_000_000;
+/// Rust stack page scripts may use for re-entrant calls (callbacks, getters, `yield*`).
+/// The Android app runs the engine on its 8 MiB `NirvanaRender` thread (4 MiB for
+/// `NirvanaNet`); 3 MiB leaves room for the caller plus the 1 MiB parse/compile budget,
+/// and lets callback recursion (`tree.map(render)`) go several hundred levels deep.
+const NATIVE_STACK_LIMIT: usize = 3 * 1024 * 1024;
 
 /// True for the error priti12 raises when a script runs out of budget or time.
 fn is_budget_abort(err: &str) -> bool {
@@ -147,6 +152,7 @@ impl JsRuntime {
         };
 
         let mut vm = Vm::new();
+        vm.set_native_stack_limit(NATIVE_STACK_LIMIT);
         vm.max_live_objects = MAX_LIVE_OBJECTS;
         vm.budget = DEFAULT_TICKS;
         let provider_roots = roots.clone();

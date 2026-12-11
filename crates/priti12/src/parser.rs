@@ -98,6 +98,8 @@ pub struct Parser<'a> {
     /// A primary expression already parsed by the arrow cover grammar, consumed by
     /// the next call to `lhs_expression`.
     pending_primary: Option<Expr>,
+    /// Bounds recursion so hostile nesting is a SyntaxError, not a process abort.
+    stack: crate::stack::StackGuard,
 }
 
 struct Checkpoint {
@@ -133,6 +135,7 @@ impl<'a> Parser<'a> {
             },
             peeked: None,
             pending_primary: None,
+            stack: crate::stack::StackGuard::new(),
         })
     }
 
@@ -221,6 +224,15 @@ impl<'a> Parser<'a> {
         } else {
             Err(self.unexpected(&format!("expected '{w}'")))
         }
+    }
+
+    /// Fails once nesting has used up this parse's stack budget.
+    #[inline]
+    fn guard(&self) -> PResult<()> {
+        if self.stack.exceeded() {
+            return Err(self.err(self.tok.span, crate::stack::STACK_EXCEEDED));
+        }
+        Ok(())
     }
 
     fn err(&self, span: Span, msg: impl Into<String>) -> ParseError {
@@ -389,6 +401,7 @@ impl<'a> Parser<'a> {
     // Statements
 
     fn statement_list_item(&mut self) -> PResult<Stmt> {
+        self.guard()?;
         if self.is_word("function") {
             return Ok(Stmt::Function(Box::new(self.function(false, true, false)?)));
         }
@@ -462,6 +475,7 @@ impl<'a> Parser<'a> {
     }
 
     fn statement(&mut self) -> PResult<Stmt> {
+        self.guard()?;
         let start = self.tok.span;
         match &self.tok.kind {
             TokenKind::Punct(Punct::LBrace) => {
@@ -968,6 +982,7 @@ impl<'a> Parser<'a> {
     // Binding patterns
 
     fn binding_target(&mut self) -> PResult<Pattern> {
+        self.guard()?;
         let start = self.tok.span;
         if self.is(Punct::LBracket) {
             self.advance()?;
@@ -1679,6 +1694,7 @@ impl<'a> Parser<'a> {
 
     /// AssignmentExpression.
     fn assignment(&mut self, no_in: bool) -> PResult<Expr> {
+        self.guard()?;
         let start = self.tok.span;
 
         // `yield`
@@ -1860,8 +1876,9 @@ impl<'a> Parser<'a> {
                         }
                         Param { pattern: self.expr_to_pattern(e, true)?, default: None, rest: true }
                     }
-                    ArrayElem::Expr(Expr::Assign { op: AssignOp::Assign, target, value, .. }) => {
-                        Param { pattern: *target, default: Some(value), rest: false }
+                    ArrayElem::Expr(e @ Expr::Assign { op: AssignOp::Assign, .. }) => {
+                        let el = self.expr_to_elem(e, true)?;
+                        Param { pattern: el.target, default: el.default, rest: false }
                     }
                     ArrayElem::Expr(e) => Param { pattern: self.expr_to_pattern(e, true)?, default: None, rest: false },
                 };
@@ -2095,6 +2112,7 @@ impl<'a> Parser<'a> {
     }
 
     fn unary(&mut self) -> PResult<Expr> {
+        self.guard()?;
         if self.pending_primary.is_some() {
             return self.postfix();
         }
@@ -2353,6 +2371,7 @@ impl<'a> Parser<'a> {
     }
 
     fn primary(&mut self) -> PResult<Expr> {
+        self.guard()?;
         let start = self.tok.span;
         let tok = self.tok.clone();
         match tok.kind {
@@ -2579,9 +2598,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expr_to_pattern(&self, e: Expr, binding: bool) -> PResult<Pattern> {
-        match e {
+    fn expr_to_pattern(&self, mut e: Expr, binding: bool) -> PResult<Pattern> {
+        match &mut e {
             Expr::Ident(n, s) => {
+                let (n, s) = (std::mem::take(n), *s);
                 if self.ctx.strict && (n == "eval" || n == "arguments") {
                     return Err(self.err(s, format!("cannot assign to '{n}' in strict mode")));
                 }
@@ -2589,11 +2609,12 @@ impl<'a> Parser<'a> {
             }
             Expr::Member { optional: false, .. } if !binding => Ok(Pattern::Expr(Box::new(e))),
             Expr::Call { optional: false, .. } if !binding && !self.ctx.strict => Ok(Pattern::Expr(Box::new(e))),
-            Expr::Paren(inner, s) => match *inner {
-                Expr::Object(..) | Expr::Array(..) => Err(self.err(s, "invalid destructuring target")),
-                other => self.expr_to_pattern(other, binding),
+            Expr::Paren(inner, s) => match &**inner {
+                Expr::Object(..) | Expr::Array(..) => Err(self.err(*s, "invalid destructuring target")),
+                _ => self.expr_to_pattern(inner.take(), binding),
             },
             Expr::Array(elems, span) => {
+                let (elems, span) = (std::mem::take(elems), *span);
                 let mut out = Vec::new();
                 let mut rest = None;
                 let n = elems.len();
@@ -2615,6 +2636,7 @@ impl<'a> Parser<'a> {
                 Ok(Pattern::Array { elems: out, rest, span })
             }
             Expr::Object(props, span) => {
+                let (props, span) = (std::mem::take(props), *span);
                 let mut out = Vec::new();
                 let mut rest = None;
                 let n = props.len();
@@ -2655,9 +2677,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expr_to_elem(&self, e: Expr, binding: bool) -> PResult<PatternElem> {
-        if let Expr::Assign { op: AssignOp::Assign, target, value, .. } = e {
-            return Ok(PatternElem { target: *target, default: Some(value) });
+    fn expr_to_elem(&self, mut e: Expr, binding: bool) -> PResult<PatternElem> {
+        if let Expr::Assign { op: AssignOp::Assign, target, value, span } = &mut e {
+            let target = std::mem::replace(&mut **target, Pattern::Ident(String::new(), *span));
+            let value = std::mem::replace(value, Box::new(Expr::Null(*span)));
+            return Ok(PatternElem { target, default: Some(value) });
         }
         Ok(PatternElem { target: self.expr_to_pattern(e, binding)?, default: None })
     }
@@ -2955,7 +2979,16 @@ fn params_contain_yield_or_await(params: &[Param], yield_kw: bool, await_kw: boo
             Expr::Yield { .. } => y,
             Expr::Await(..) => a,
             Expr::Paren(i, _) | Expr::Unary { arg: i, .. } | Expr::Update { arg: i, .. } => expr_has(i, y, a),
-            Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => expr_has(left, y, a) || expr_has(right, y, a),
+            Expr::Binary { .. } | Expr::Logical { .. } => {
+                let mut cur = e;
+                while let Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } = cur {
+                    if expr_has(right, y, a) {
+                        return true;
+                    }
+                    cur = left;
+                }
+                expr_has(cur, y, a)
+            }
             Expr::Assign { value, .. } => expr_has(value, y, a),
             Expr::Conditional { test, cons, alt, .. } => expr_has(test, y, a) || expr_has(cons, y, a) || expr_has(alt, y, a),
             Expr::Sequence(list, _) => list.iter().any(|x| expr_has(x, y, a)),

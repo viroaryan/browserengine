@@ -20,7 +20,7 @@ const PRELUDE: &str = include_str!("prelude.js");
 const MAX_FRAMES: usize = 10_000;
 /// Cap re-entrant Rust-stack VM entries (`native_depth`) so adversarial or cyclic
 /// getters/proxies/callbacks throw `RangeError` cleanly instead of overflowing the OS stack.
-const MAX_NATIVE_DEPTH: u32 = 256;
+const MAX_NATIVE_DEPTH: u32 = 10_000;
 /// Rust stack that nested native re-entries (getters, callbacks, module loads) may use.
 /// Each re-entry runs the interpreter loop again on the Rust stack, so a getter cycle can
 /// exhaust a 1 MiB thread (the Windows main-thread default) well before MAX_NATIVE_DEPTH;
@@ -883,6 +883,41 @@ impl Vm {
     }
 
     /// Sets up a call. Script functions get a frame (returns None); natives run now.
+    /// Follows a chain of bound functions to its final target: returns that target,
+    /// the innermost bound `this`, and the bound arguments of every layer (innermost
+    /// first) followed by `args`.
+    fn unwrap_bound_chain(&self, f: ObjRef, args: Vec<Val>) -> (ObjRef, Val, Vec<Val>) {
+        let mut layers: Vec<&[Val]> = Vec::new();
+        let mut this = Val::Undefined;
+        let mut cur = f;
+        while let ObjectKind::Bound { target, this: t, args: a } = &self.heap.get(cur).kind {
+            layers.push(a);
+            this = t.clone();
+            cur = *target;
+        }
+        let extra: usize = layers.iter().map(|l| l.len()).sum();
+        let mut all = Vec::with_capacity(extra + args.len());
+        for l in layers.iter().rev() {
+            all.extend_from_slice(l);
+        }
+        all.extend(args);
+        (cur, this, all)
+    }
+
+    /// `true` if `x` is `f` or any bound function `f` (transitively) wraps.
+    fn bound_chain_contains(&self, f: ObjRef, x: ObjRef) -> bool {
+        let mut cur = f;
+        loop {
+            if cur == x {
+                return true;
+            }
+            match &self.heap.get(cur).kind {
+                ObjectKind::Bound { target, .. } => cur = *target,
+                _ => return false,
+            }
+        }
+    }
+
     fn prepare_call(&mut self, callee: Val, this: Val, args: Vec<Val>, stop: bool) -> Result<Option<Val>, Val> {
         let Val::Object(f) = callee else {
             let s = self.display_v(&callee);
@@ -936,11 +971,10 @@ impl Vm {
                 let host_fn = host_fn.0.clone();
                 Ok(Some(self.invoke_host_fn(host_fn, this, args, None)?))
             }
-            ObjectKind::Bound { target, this: bound_this, args: bound_args } => {
-                let target = *target;
-                let this = bound_this.clone();
-                let mut all = bound_args.clone();
-                all.extend(args);
+            ObjectKind::Bound { .. } => {
+                // Unwrap the whole bound chain in a loop: `f.bind().bind()...` nested
+                // 10^5 deep must not recurse natively.
+                let (target, this, all) = self.unwrap_bound_chain(f, args);
                 self.prepare_call(Val::Object(target), this, all, stop)
             }
             ObjectKind::PromiseResolver { promise, reject, settled } => {
@@ -1938,11 +1972,10 @@ impl Vm {
                 let host_fn = host_fn.0.clone();
                 Ok(Some(self.invoke_host_fn(host_fn, Val::Undefined, args, Some(new_target))?))
             }
-            ObjectKind::Bound { target, args: bound_args, .. } => {
-                let target = *target;
-                let mut all = bound_args.clone();
-                all.extend(args);
-                let nt = if new_target == f { target } else { new_target };
+            ObjectKind::Bound { .. } => {
+                let (target, _, all) = self.unwrap_bound_chain(f, args);
+                // new.target pointing at any function of the chain becomes the final target.
+                let nt = if self.bound_chain_contains(f, new_target) { target } else { new_target };
                 self.prepare_construct(Val::Object(target), all, nt, stop)
             }
             ObjectKind::Proxy(_) => {
@@ -2336,6 +2369,18 @@ impl Vm {
     }
 
     pub(crate) fn resume_generator_v(&mut self, gen_obj: ObjRef, kind: GenResume, arg: Val) -> Result<Val, Val> {
+        // Resuming re-enters the interpreter on the Rust stack (`yield*` delegation nests
+        // one level per generator), so it shares the native re-entry budget.
+        if self.native_depth >= MAX_NATIVE_DEPTH || self.native_stack_exhausted() {
+            return Err(self.range_error_v("Maximum call stack size exceeded"));
+        }
+        self.native_depth += 1;
+        let res = self.resume_generator_inner(gen_obj, kind, arg);
+        self.native_depth -= 1;
+        res
+    }
+
+    fn resume_generator_inner(&mut self, gen_obj: ObjRef, kind: GenResume, arg: Val) -> Result<Val, Val> {
         let (state, saved_frame, async_promise) = match &mut self.heap.get_mut(gen_obj).kind {
             ObjectKind::Generator(gd) => {
                 let s = gd.state;

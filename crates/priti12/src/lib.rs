@@ -18,6 +18,7 @@ pub mod parser;
 pub mod proxy;
 pub mod regexp;
 pub mod span;
+pub mod stack;
 pub mod token;
 pub mod typed_array;
 pub mod value;

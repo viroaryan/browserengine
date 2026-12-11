@@ -157,6 +157,7 @@ impl CompiledRegExp {
             named_groups: Vec::new(),
             named_map: HashMap::new(),
             pending_named_refs: Vec::new(),
+            guard: crate::stack::StackGuard::new(),
         };
         let mut root = p.parse_alt()?;
         if p.pos < p.chars.len() {
@@ -220,7 +221,7 @@ impl CompiledRegExp {
             &mut heap_caps
         };
         if self.flags.sticky {
-            let mut m = Matcher { units, flags: self.flags, steps: 0 };
+            let mut m = Matcher { units, flags: self.flags, steps: 0, guard: crate::stack::StackGuard::new() };
             let r = m.match_node(&self.root, start_idx, caps, false);
             *steps_out = m.steps;
             if let Some(end_idx) = r {
@@ -229,7 +230,7 @@ impl CompiledRegExp {
             return None;
         }
 
-        let mut m = Matcher { units, flags: self.flags, steps: 0 };
+        let mut m = Matcher { units, flags: self.flags, steps: 0, guard: crate::stack::StackGuard::new() };
         let mut pos = start_idx;
         let max_pos = if self.first_ascii_mask.is_some() { units.len().saturating_sub(1) } else { units.len() };
         let mut cached_lit_hit: Option<usize> = None;
@@ -416,6 +417,8 @@ struct PatternParser<'a> {
     named_groups: Vec<(Rc<str>, usize)>,
     named_map: HashMap<String, usize>,
     pending_named_refs: Vec<String>,
+    /// Bounds group nesting so `((((...))))` is a SyntaxError, not a stack overflow.
+    guard: crate::stack::StackGuard,
 }
 
 impl<'a> PatternParser<'a> {
@@ -439,6 +442,9 @@ impl<'a> PatternParser<'a> {
     }
 
     fn parse_alt(&mut self) -> Result<Node, String> {
+        if self.guard.exceeded() {
+            return Err("regular expression too large: nesting too deep".into());
+        }
         let mut branches = vec![self.parse_seq()?];
         while self.eat('|') {
             branches.push(self.parse_seq()?);
@@ -884,6 +890,9 @@ struct Matcher<'a> {
     units: &'a [u32],
     flags: RegExpFlags,
     steps: usize,
+    /// The backtracking matcher recurses per matched unit; once it has used its
+    /// stack budget the match is abandoned like a backtrack-limit overrun.
+    guard: crate::stack::StackGuard,
 }
 
 type Cont<'b, 'a> = &'b dyn Fn(&mut Matcher<'a>, usize, &mut [Option<(usize, usize)>]) -> Option<usize>;
@@ -891,6 +900,9 @@ type Cont<'b, 'a> = &'b dyn Fn(&mut Matcher<'a>, usize, &mut [Option<(usize, usi
 impl<'a> Matcher<'a> {
     fn tick(&mut self) -> bool {
         self.steps += 1;
+        if self.steps & 31 == 0 && self.guard.exceeded() {
+            self.steps = MAX_BACKTRACK_STEPS + 1;
+        }
         self.steps <= MAX_BACKTRACK_STEPS
     }
 
