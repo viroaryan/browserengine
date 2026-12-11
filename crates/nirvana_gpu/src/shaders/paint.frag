@@ -10,7 +10,7 @@ layout(location = 3) flat in vec4 v_p2;
 layout(location = 4) flat in uvec4 v_info;
 
 layout(set = 0, binding = 0) uniform sampler2D u_glyphs;  // R8 glyph atlas
-layout(set = 0, binding = 1) uniform sampler2D u_ramps;   // 256-wide gradient LUT rows
+layout(set = 0, binding = 1) uniform sampler2D u_ramps;   // 1024-wide gradient LUT rows
 layout(std430, set = 0, binding = 2) readonly buffer Clips { vec4 rclips[]; } clips;
 layout(set = 1, binding = 0) uniform sampler2D u_image;   // image / gradient tile
 
@@ -28,6 +28,8 @@ const uint BLUR_H = 8u;
 const uint BLUR_V = 9u;
 const uint LAYER = 10u;
 const uint SHADOW = 11u;
+const uint CONIC = 12u;
+const uint STYLED_BORDER = 13u;
 
 // Rust's f32::round (half away from zero); GLSL round() leaves .5 to the driver.
 float round_away(float x) {
@@ -116,6 +118,92 @@ float shadow_value(vec4 s, float r, float sigma, uint n, vec2 c) {
 
 uint to8(float v) {
     return uint(floor(v * 255.0 + 0.5));
+}
+
+// nirvana_gfx::border::in_rrect, radii top-left, top-right, bottom-right, bottom-left.
+bool sb_in_rrect(vec2 p, vec4 box, vec2 r0, vec2 r1, vec2 r2, vec2 r3) {
+    if (p.x < box.x || p.x >= box.z || p.y < box.y || p.y >= box.w) { return false; }
+    if (r0.x > 0.0 && r0.y > 0.0 && p.x < box.x + r0.x && p.y < box.y + r0.y) {
+        vec2 d = (p - vec2(box.x + r0.x, box.y + r0.y)) / r0; return dot(d, d) <= 1.0;
+    }
+    if (r1.x > 0.0 && r1.y > 0.0 && p.x > box.z - r1.x && p.y < box.y + r1.y) {
+        vec2 d = (p - vec2(box.z - r1.x, box.y + r1.y)) / r1; return dot(d, d) <= 1.0;
+    }
+    if (r2.x > 0.0 && r2.y > 0.0 && p.x > box.z - r2.x && p.y > box.w - r2.y) {
+        vec2 d = (p - vec2(box.z - r2.x, box.w - r2.y)) / r2; return dot(d, d) <= 1.0;
+    }
+    if (r3.x > 0.0 && r3.y > 0.0 && p.x < box.x + r3.x && p.y > box.w - r3.y) {
+        vec2 d = (p - vec2(box.x + r3.x, box.w - r3.y)) / r3; return dot(d, d) <= 1.0;
+    }
+    return true;
+}
+
+// nirvana_gfx::border::side_of. g = (x0, y0, x1, y1); w = (top, right, bottom, left).
+uint sb_side_of(vec4 g, vec4 w, vec2 p) {
+    float dx0 = p.x - g.x; float dx1 = g.z - p.x; float dy0 = p.y - g.y; float dy1 = g.w - p.y;
+    uint best = 0u;
+    uint best_a = 2u;
+    float best_b = 1e30;
+    for (uint i = 0u; i < 4u; i++) {
+        bool wedge; float depth; float wid;
+        if (i == 0u) {
+            wedge = dx0 * w.x >= dy0 * w.w && dx1 * w.x >= dy0 * w.y; depth = dy0; wid = w.x;
+        } else if (i == 1u) {
+            wedge = dy0 * w.y > dx1 * w.x && dy1 * w.y > dx1 * w.z; depth = dx1; wid = w.y;
+        } else if (i == 2u) {
+            wedge = dx0 * w.z >= dy1 * w.w && dx1 * w.z >= dy1 * w.y; depth = dy1; wid = w.z;
+        } else {
+            wedge = dy0 * w.w > dx0 * w.x && dy1 * w.w > dx0 * w.z; depth = dx0; wid = w.w;
+        }
+        if (wid <= 0.0) { continue; }
+        uint ka = wedge ? 0u : 1u;
+        float kb = depth / wid;
+        if (ka < best_a || (ka == best_a && kb < best_b)) { best = i; best_a = ka; best_b = kb; }
+    }
+    return best;
+}
+
+float sb_band(uint code) {
+    if (code == 0u) { return 0.0; }
+    if (code == 1u) { return 1.0 / 3.0; }
+    if (code == 2u) { return 0.5; }
+    if (code == 3u) { return 2.0 / 3.0; }
+    return 1.0;
+}
+
+// nirvana_gfx::border::sample. flags: side | pattern << 2 | d0 << 4 | d1 << 8.
+bool sb_sample(vec4 g, vec4 w, float r, uint flags, float dash, float period, vec2 p) {
+    if (!sb_in_rrect(p, g, vec2(r), vec2(r), vec2(r), vec2(r))) { return false; }
+    vec4 inner = vec4(g.x + w.w, g.y + w.x, g.z - w.y, g.w - w.z);
+    vec2 i0 = vec2(max(r - w.w, 0.0), max(r - w.x, 0.0));
+    vec2 i1 = vec2(max(r - w.y, 0.0), max(r - w.x, 0.0));
+    vec2 i2 = vec2(max(r - w.y, 0.0), max(r - w.z, 0.0));
+    vec2 i3 = vec2(max(r - w.w, 0.0), max(r - w.z, 0.0));
+    if (sb_in_rrect(p, inner, i0, i1, i2, i3)) { return false; }
+    uint side = flags & 3u;
+    if (sb_side_of(g, w, p) != side) { return false; }
+    float thick; float along; float depth;
+    if (side == 0u) { thick = w.x; along = p.x - g.x; depth = p.y - g.y; }
+    else if (side == 1u) { thick = w.y; along = p.y - g.y; depth = g.z - p.x; }
+    else if (side == 2u) { thick = w.z; along = p.x - g.x; depth = g.w - p.y; }
+    else { thick = w.w; along = p.y - g.y; depth = p.x - g.x; }
+    float d = depth / thick;
+    float d0 = sb_band((flags >> 4) & 15u);
+    float d1 = sb_band((flags >> 8) & 15u);
+    if (d < d0 || d >= d1) {
+        if (!(d1 >= 1.0 && d >= d0)) { return false; }
+    }
+    uint pat = (flags >> 2) & 3u;
+    if (pat == 1u) {
+        return along - period * floor(along / period) < dash;
+    }
+    if (pat == 2u) {
+        float c = (floor(along / period) + 0.5) * period;
+        float h = thick * 0.5;
+        float ex = along - c; float ey = depth - h;
+        return ex * ex + ey * ey <= h * h;
+    }
+    return true;
 }
 
 void main() {
@@ -226,6 +314,18 @@ void main() {
         float cov = min(clamp(0.5 - sdf, 0.0, 1.0), clamp(sdf + stroke + 0.5, 0.0, 1.0));
         if (cov <= 0.0) { discard; }
         a = round_away(a * cov);
+    } else if (kind == STYLED_BORDER) {
+        // Canvas::draw_styled_border. p0 = box; p1 = widths; p2 = (radius, dash, period).
+        vec2 px = floor(p);
+        uint n = 0u;
+        for (int j = 0; j < 4; j++) {
+            for (int i = 0; i < 4; i++) {
+                vec2 sp = px + vec2((float(i) + 0.5) * 0.25, (float(j) + 0.5) * 0.25);
+                if (sb_sample(v_p0, v_p1, v_p2.x, v_info.w, v_p2.y, v_p2.z, sp)) { n++; }
+            }
+        }
+        if (n == 0u) { discard; }
+        a = round_away(a * (float(n) / 16.0));
     } else if (kind == GLYPH) {
         // Canvas::draw_text. p0 = (gx_base, gy_base, w, h); p1 = (atlas x, atlas y, baseline, shear).
         int x = int(floor(p.x));
@@ -268,16 +368,27 @@ void main() {
         uvec4 c = (s + 32768u) >> 16u;
         rgb = vec3(c.rgb);
         a = float(c.a);
-    } else if (kind == LINEAR || kind == RADIAL) {
-        // Canvas::fill_gradient. p0 = (cx, cy, dir_x, dir_y); p1 = (extent, 1/(2 extent), 1/max_radius, row).
+    } else if (kind == LINEAR || kind == RADIAL || kind == CONIC) {
+        // nirvana_gfx::gradient::Resolved. p0 = geometry (centre, then direction / inverse
+        // radii / from-turns); p1 = (t_off, inv, 0, ramp row); flags bit 0 = repeating.
+        vec2 d = p - v_p0.xy;
         float t = 0.0;
         if (kind == LINEAR) {
-            t = ((p.x - v_p0.x) * v_p0.z + (p.y - v_p0.y) * v_p0.w + v_p1.x) * v_p1.y;
+            t = d.x * v_p0.z + d.y * v_p0.w;
+        } else if (kind == RADIAL) {
+            vec2 e = d * v_p0.zw;
+            t = sqrt(e.x * e.x + e.y * e.y);
         } else {
-            vec2 d = p - v_p0.xy;
-            t = sqrt(d.x * d.x + d.y * d.y) * v_p1.z;
+            float turns = atan(d.x, -d.y) * 0.15915494 - v_p0.z;
+            t = turns - floor(turns);
         }
-        int idx = int(clamp(t, 0.0, 1.0) * 255.0);
+        float u = (t + v_p1.x) * v_p1.y;
+        if ((v_info.w & 1u) != 0u) {
+            u = u - floor(u);
+        } else {
+            u = clamp(u, 0.0, 1.0);
+        }
+        int idx = min(int(u * 1023.0 + 0.5), 1023);
         vec4 c = floor(texelFetch(u_ramps, ivec2(idx, int(v_p1.w)), 0) * 255.0 + 0.5);
         rgb = c.rgb;
         a = c.a;

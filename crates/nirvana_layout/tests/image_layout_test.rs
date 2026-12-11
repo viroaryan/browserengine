@@ -213,10 +213,10 @@ fn test_image_html_attributes_override_context_intrinsic_dimensions() {
 
 #[test]
 fn test_inline_image_box_model_offsets() {
-    let html = "<html><body style=\"margin: 0;\"><img src=\"small.png\" style=\"margin-left: 20px; padding-left: 10px; border-width: 5px;\"></body></html>";
+    let html = "<html><body style=\"margin: 0;\"><img src=\"small.png\" style=\"margin-left: 20px; padding-left: 10px; border-width: 5px; border-style: solid;\"></body></html>";
     let dom = parse_html(html);
     let ua_sheet = nirvana_style::user_agent::user_agent_stylesheet();
-    let css = parse_css("img { margin-left: 20px; padding-left: 10px; border-width: 5px; }");
+    let css = parse_css("img { margin-left: 20px; padding-left: 10px; border-width: 5px; border-style: solid; }");
     let style_tree = compute_styles(&dom, &[ua_sheet, &css]);
 
     let img_id = find_img_node(&dom);

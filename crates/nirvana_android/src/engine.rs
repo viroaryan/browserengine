@@ -223,6 +223,8 @@ pub struct NirvanaEngine {
     page_zoom: f32,
     /// True while the document came from `load_html` rather than a network navigation.
     content_is_app_html: bool,
+    /// See [`NirvanaEngine::set_device_width_layout`].
+    device_width_layout: bool,
     pub desktop_mode: bool,
     pub https_only: bool,
     pub do_not_track: bool,
@@ -365,6 +367,7 @@ impl NirvanaEngine {
             scale_factor: 1.0,
             page_zoom: 1.0,
             content_is_app_html: true,
+            device_width_layout: false,
             desktop_mode: false,
             https_only: false,
             do_not_track: true,
@@ -434,7 +437,7 @@ impl NirvanaEngine {
         let layout_w = if self.desktop_mode && !self.content_is_app_html {
             DEFAULT_LAYOUT_VIEWPORT_WIDTH
         } else {
-            let default_w = if self.content_is_app_html {
+            let default_w = if self.content_is_app_html || self.device_width_layout {
                 device_w
             } else {
                 DEFAULT_LAYOUT_VIEWPORT_WIDTH
@@ -472,6 +475,13 @@ impl NirvanaEngine {
         if let Some(dom) = self.dom.clone() {
             self.rebuild_stylesheets(&dom);
         }
+    }
+
+    /// Lays out pages without a `<meta name="viewport">` at the device width (zoom 1), as
+    /// desktop browsers and the Web Platform Tests runner do, instead of the 980px mobile
+    /// default zoomed out to fit.
+    pub fn set_device_width_layout(&mut self, on: bool) {
+        self.device_width_layout = on;
     }
 
     /// Toggles Desktop User-Agent mode.

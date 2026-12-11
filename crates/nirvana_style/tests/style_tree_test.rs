@@ -365,7 +365,7 @@ fn tailwind_utilities_and_youtube_css_vars_resolve() {
         Some((0.0, 2.0, 6.0, Rgba::new(0, 0, 0, 64)))
     );
     assert_eq!(pill_s.border_width, 1.0);
-    assert_eq!(pill_s.border_color, Some(Rgba::new(33, 33, 33, 128)));
+    assert_eq!(pill_s.border_colors, [Some(Rgba::new(33, 33, 33, 128)); 4]);
 }
 
 #[test]

@@ -174,6 +174,18 @@ impl Canvas {
         tile_h: f32,
         gradient: &nirvana_css::ast::Gradient,
     ) {
+        self.fill_tiled_gradient_scaled(rect, tile_w, tile_h, gradient, 1.0);
+    }
+
+    /// [`Self::fill_tiled_gradient`] with CSS px lengths in the gradient scaled by `scale`.
+    pub fn fill_tiled_gradient_scaled(
+        &mut self,
+        rect: Rect,
+        tile_w: f32,
+        tile_h: f32,
+        gradient: &nirvana_css::ast::Gradient,
+        scale: f32,
+    ) {
         let tw = (tile_w.round() as usize).clamp(2, 256);
         let th = (tile_h.round() as usize).clamp(2, 256);
         let (cx0, cy0, cx1, cy1) = self.active_clip();
@@ -184,14 +196,7 @@ impl Canvas {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let mut tile = Vec::with_capacity(tw * th);
-        for ty in 0..th {
-            let v = (ty as f32 + 0.5) / th as f32;
-            for tx in 0..tw {
-                let u = (tx as f32 + 0.5) / tw as f32;
-                tile.push(crate::effects::sample_gradient(gradient, u, v));
-            }
-        }
+        let tile = crate::gradient::tile(gradient, tw, th, scale);
         let ox = rect.x().floor() as i64;
         let oy = rect.y().floor() as i64;
         for py in y0..y1 {
@@ -557,6 +562,48 @@ impl Canvas {
         }
     }
 
+    /// Paints a border whose sides differ (see [`crate::border`]).
+    pub fn draw_styled_border(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        widths: EdgeSizes,
+        sides: &[crate::border::BorderSide; 4],
+    ) {
+        use crate::border;
+        let g = border::Geometry::new(
+            rect.x(),
+            rect.y(),
+            rect.width(),
+            rect.height(),
+            [widths.top, widths.right, widths.bottom, widths.left],
+            radius,
+        );
+        let (cx0, cy0, cx1, cy1) = self.active_clip();
+        for piece in border::pieces(&g, sides) {
+            let (bx0, by0, bx1, by1) = border::side_bounds(&g, piece.side);
+            let x0 = (bx0.floor() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+            let y0 = (by0.floor() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+            let x1 = (bx1.ceil() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+            let y1 = (by1.ceil() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (px, py) = (x as f32, y as f32);
+                    let cov = if border::full_pixel(&g, &piece, px, py) {
+                        1.0
+                    } else {
+                        border::coverage(&g, &piece, px, py)
+                    };
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let a = (piece.color.a as f32 * cov).round() as u8;
+                    self.put_pixel(x, y, Rgba::new(piece.color.r, piece.color.g, piece.color.b, a));
+                }
+            }
+        }
+    }
+
     /// Draws borders around a rectangle.
     pub fn draw_borders(&mut self, rect: Rect, widths: EdgeSizes, color: Rgba) {
         if color.a == 0 {
@@ -781,14 +828,16 @@ impl Canvas {
 
     /// Fills a rectangle with a parsed CSS gradient (linear or radial).
     pub fn fill_gradient(&mut self, rect: Rect, gradient: &nirvana_css::ast::Gradient) {
-        if gradient.stops.is_empty()
-            || !rect.width().is_finite()
-            || !rect.height().is_finite()
-            || rect.width() <= 0.0
-            || rect.height() <= 0.0
-        {
+        self.fill_gradient_scaled(rect, gradient, 1.0);
+    }
+
+    /// Fills `rect` (device px) with a CSS gradient; `scale` turns the gradient's CSS px
+    /// lengths (stop positions, radii, centre offsets) into device px.
+    pub fn fill_gradient_scaled(&mut self, rect: Rect, gradient: &nirvana_css::ast::Gradient, scale: f32) {
+        let Some(res) = crate::gradient::resolve(gradient, (rect.x(), rect.y(), rect.width(), rect.height()), scale)
+        else {
             return;
-        }
+        };
         let (clip_x0, clip_y0, clip_x1, clip_y1) = self.active_clip();
         let x0 = (rect.x().floor() as i64).clamp(clip_x0 as i64, clip_x1 as i64) as u32;
         let y0 = (rect.y().floor() as i64).clamp(clip_y0 as i64, clip_y1 as i64) as u32;
@@ -797,129 +846,74 @@ impl Canvas {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-
-        let lut = gradient_lut(&gradient.stops);
-
-        let cx = rect.x() + rect.width() / 2.0;
-        let cy = rect.y() + rect.height() / 2.0;
-        let rad = gradient.angle_deg.to_radians();
-        let (dir_x, dir_y) = (rad.sin(), -rad.cos());
-        let half_w = (rect.width() / 2.0).abs().max(0.001);
-        let half_h = (rect.height() / 2.0).abs().max(0.001);
-        let extent = (dir_x.abs() * half_w + dir_y.abs() * half_h).max(0.001);
-        let inv_2extent = 1.0 / (extent * 2.0);
-        let inv_max_radius = 1.0 / (half_w * half_w + half_h * half_h).sqrt().max(0.001);
-        let fast_unclipped = !self.has_active_rounded_clip();
+        let lut = res.lut.clone();
+        if self.has_active_rounded_clip() {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let color = lut[res.index(res.t_at(x as f32 + 0.5, y as f32 + 0.5))];
+                    if color.a > 0 {
+                        self.put_pixel(x, y, color);
+                    }
+                }
+            }
+            return;
+        }
         let stride = self.width as usize * 4;
-
-        match gradient.kind {
-            nirvana_css::ast::GradientKind::Linear => {
-                let dt_dx = dir_x * inv_2extent;
-                // Most gradients run top to bottom, so `t` barely moves along a row. When
-                // every value it can take on this row lands on one table entry, an opaque
-                // row is a plain fill with exactly the colour the loop would pick.
-                let lut_index = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as usize;
-                let row_span = dt_dx.abs() * (x1 - x0) as f32 * 1.01 + 1e-6;
-                for y in y0..y1 {
-                    let py = y as f32 + 0.5;
-                    let mut t = (((x0 as f32 + 0.5 - cx) * dir_x + (py - cy) * dir_y) + extent) * inv_2extent;
-                    if fast_unclipped
-                        && lut_index(t - row_span) == lut_index(t + row_span)
-                        && lut[lut_index(t)].a == 255
-                    {
-                        let color = lut[lut_index(t)];
+        let w = (x1 - x0) as usize;
+        let mut idx = vec![0u16; w];
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let px0 = x0 as f32 + 0.5;
+            match res.geometry {
+                crate::gradient::Geometry::Linear { dx, .. } => {
+                    // t moves by the same step at every pixel of a row.
+                    let t0 = res.t_at(px0, py);
+                    let (ia, ib) = (res.index(t0), res.index(t0 + dx * (w - 1) as f32));
+                    let no_wrap = !res.repeating || {
+                        let (ua, ub) = ((t0 + res.t_off) * res.inv, (t0 + dx * (w - 1) as f32 + res.t_off) * res.inv);
+                        ua.floor() == ub.floor()
+                    };
+                    if no_wrap && ia == ib && lut[ia].a == 255 {
+                        let c = lut[ia];
                         let base = (y as usize) * stride + (x0 as usize) * 4;
-                        let px = [color.r, color.g, color.b, 255];
-                        for chunk in self.pixels[base..base + ((x1 - x0) as usize) * 4].as_chunks_mut::<4>().0 {
+                        let px = [c.r, c.g, c.b, 255];
+                        for chunk in self.pixels[base..base + w * 4].as_chunks_mut::<4>().0 {
                             *chunk = px;
                         }
                         continue;
                     }
-                    if fast_unclipped {
-                        let base = (y as usize) * stride + (x0 as usize) * 4;
-                        let row = &mut self.pixels[base..base + ((x1 - x0) as usize) * 4];
-                        for chunk in row.as_chunks_mut::<4>().0 {
-                            let idx = (t.clamp(0.0, 1.0) * 255.0) as usize;
-                            let color = lut[idx];
-                            if color.a == 255 {
-                                chunk[0] = color.r;
-                                chunk[1] = color.g;
-                                chunk[2] = color.b;
-                                chunk[3] = 255;
-                            } else if color.a > 0 && chunk[3] == 255 {
-                                let a = color.a as u32;
-                                let inv_a = 255 - a;
-                                let r = color.r as u32 * a + chunk[0] as u32 * inv_a + 128;
-                                let g = color.g as u32 * a + chunk[1] as u32 * inv_a + 128;
-                                let b = color.b as u32 * a + chunk[2] as u32 * inv_a + 128;
-                                chunk[0] = ((r + (r >> 8)) >> 8) as u8;
-                                chunk[1] = ((g + (g >> 8)) >> 8) as u8;
-                                chunk[2] = ((b + (b >> 8)) >> 8) as u8;
-                            } else if color.a > 0 {
-                                // Translucent stop over a translucent backdrop (inside an
-                                // opacity/transform/filter layer): straight-alpha source-over.
-                                over_straight(chunk, color);
-                            }
-                            t += dt_dx;
-                        }
-                    } else {
-                        for x in x0..x1 {
-                            let color = lut[(t.clamp(0.0, 1.0) * 255.0) as usize];
-                            if color.a > 0 {
-                                self.put_pixel(x, y, color);
-                            }
-                            t += dt_dx;
-                        }
+                    for (i, slot) in idx.iter_mut().enumerate() {
+                        *slot = res.index(t0 + dx * i as f32) as u16;
+                    }
+                }
+                _ => {
+                    for (i, slot) in idx.iter_mut().enumerate() {
+                        *slot = res.index(res.t_at(px0 + i as f32, py)) as u16;
                     }
                 }
             }
-            nirvana_css::ast::GradientKind::Radial => {
-                // Table indices for a whole row first: that loop has no branches, so the
-                // square roots run several at a time.
-                let mut row_idx = vec![0u8; if fast_unclipped { (x1 - x0) as usize } else { 0 }];
-                for y in y0..y1 {
-                    let dy = (y as f32 + 0.5) - cy;
-                    let dy_sq = dy * dy;
-                    if fast_unclipped {
-                        for (i, slot) in row_idx.iter_mut().enumerate() {
-                            let dx = (x0 as f32 + i as f32 + 0.5) - cx;
-                            let t = ((dx * dx + dy_sq).sqrt() * inv_max_radius).clamp(0.0, 1.0);
-                            *slot = (t * 255.0) as u8;
-                        }
-                        let base = (y as usize) * stride + (x0 as usize) * 4;
-                        let row = &mut self.pixels[base..base + ((x1 - x0) as usize) * 4];
-                        for (chunk, &idx) in row.as_chunks_mut::<4>().0.iter_mut().zip(&row_idx) {
-                            let color = lut[idx as usize];
-                            if color.a == 255 {
-                                chunk[0] = color.r;
-                                chunk[1] = color.g;
-                                chunk[2] = color.b;
-                                chunk[3] = 255;
-                            } else if color.a > 0 && chunk[3] == 255 {
-                                let a = color.a as u32;
-                                let inv_a = 255 - a;
-                                let r = color.r as u32 * a + chunk[0] as u32 * inv_a + 128;
-                                let g = color.g as u32 * a + chunk[1] as u32 * inv_a + 128;
-                                let b = color.b as u32 * a + chunk[2] as u32 * inv_a + 128;
-                                chunk[0] = ((r + (r >> 8)) >> 8) as u8;
-                                chunk[1] = ((g + (g >> 8)) >> 8) as u8;
-                                chunk[2] = ((b + (b >> 8)) >> 8) as u8;
-                            } else if color.a > 0 {
-                                // Translucent stop over a translucent backdrop (inside an
-                                // opacity/transform/filter layer): straight-alpha source-over.
-                                over_straight(chunk, color);
-                            }
-                        }
-                    } else {
-                        for x in x0..x1 {
-                            let dx = (x as f32 + 0.5) - cx;
-                            let t = ((dx * dx + dy_sq).sqrt() * inv_max_radius).clamp(0.0, 1.0);
-                            let color = lut[(t * 255.0) as usize];
-                            if color.a > 0 {
-                                self.put_pixel(x, y, color);
-                            }
-                        }
-                    }
+            let base = (y as usize) * stride + (x0 as usize) * 4;
+            let row = &mut self.pixels[base..base + w * 4];
+            for (chunk, &i) in row.as_chunks_mut::<4>().0.iter_mut().zip(&idx) {
+                let color = lut[i as usize];
+                if color.a == 255 {
+                    chunk[0] = color.r;
+                    chunk[1] = color.g;
+                    chunk[2] = color.b;
+                    chunk[3] = 255;
+                } else if color.a > 0 && chunk[3] == 255 {
+                    let a = color.a as u32;
+                    let inv_a = 255 - a;
+                    let r = color.r as u32 * a + chunk[0] as u32 * inv_a + 128;
+                    let g = color.g as u32 * a + chunk[1] as u32 * inv_a + 128;
+                    let b = color.b as u32 * a + chunk[2] as u32 * inv_a + 128;
+                    chunk[0] = ((r + (r >> 8)) >> 8) as u8;
+                    chunk[1] = ((g + (g >> 8)) >> 8) as u8;
+                    chunk[2] = ((b + (b >> 8)) >> 8) as u8;
+                } else if color.a > 0 {
+                    // Translucent stop over a translucent backdrop (inside an
+                    // opacity/transform/filter layer): straight-alpha source-over.
+                    over_straight(chunk, color);
                 }
             }
         }
@@ -1307,6 +1301,29 @@ impl Canvas {
                     );
                     self.fill_rounded_rect(scaled_rect, *radius * s, *color);
                 }
+                DisplayCommand::StyledBorder {
+                    rect,
+                    radius,
+                    widths,
+                    sides,
+                } => {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
+                        continue;
+                    }
+                    let scaled_rect = Rect::new(
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
+                        rect.width() * s,
+                        rect.height() * s,
+                    );
+                    let scaled_widths = EdgeSizes::new(
+                        widths.top * s,
+                        widths.right * s,
+                        widths.bottom * s,
+                        widths.left * s,
+                    );
+                    self.draw_styled_border(scaled_rect, *radius * s, scaled_widths, sides);
+                }
                 DisplayCommand::RoundedBorder {
                     rect,
                     radius,
@@ -1372,7 +1389,7 @@ impl Canvas {
                         rect.width() * s,
                         rect.height() * s,
                     );
-                    self.fill_gradient(scaled_rect, gradient);
+                    self.fill_gradient_scaled(scaled_rect, gradient, s);
                 }
                 DisplayCommand::DrawImage { rect, image } => {
                     if !rect_visible(rect, off_x, off_y, cur_region) {
@@ -1488,7 +1505,7 @@ impl Canvas {
                         rect.width() * s,
                         rect.height() * s,
                     );
-                    self.fill_tiled_gradient(scaled_rect, *tile_w * s, *tile_h * s, gradient);
+                    self.fill_tiled_gradient_scaled(scaled_rect, *tile_w * s, *tile_h * s, gradient, s);
                 }
                 DisplayCommand::PushTransform { tx, ty, .. } => {
                     tx_stack.push((*tx, *ty));
@@ -1685,44 +1702,6 @@ impl Canvas {
 /// Samples a gradient stop list at normalised position `t` with straight-alpha lerp.
 /// The 256-entry colour lookup table the painter samples gradients from (index =
 /// `t * 255` truncated). Shared with the GPU renderer so both paint identical colours.
-pub fn gradient_lut(stops: &[nirvana_css::ast::GradientStop]) -> [Rgba; 256] {
-    let mut lut = [Rgba::TRANSPARENT; 256];
-    if stops.is_empty() {
-        return lut;
-    }
-    for (i, slot) in lut.iter_mut().enumerate() {
-        *slot = sample_stops(stops, i as f32 / 255.0);
-    }
-    lut
-}
-
-fn sample_stops(stops: &[nirvana_css::ast::GradientStop], t: f32) -> Rgba {
-    let first = stops[0];
-    let last = stops[stops.len() - 1];
-    if t <= first.position {
-        return first.color;
-    }
-    if t >= last.position {
-        return last.color;
-    }
-    for pair in stops.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        if t >= a.position && t <= b.position {
-            let span = (b.position - a.position).max(0.0001);
-            let f = ((t - a.position) / span).clamp(0.0, 1.0);
-            let lerp = |x: u8, y: u8| -> u8 {
-                round_u8(x as f32 + (y as f32 - x as f32) * f)
-            };
-            return Rgba::new(
-                lerp(a.color.r, b.color.r),
-                lerp(a.color.g, b.color.g),
-                lerp(a.color.b, b.color.b),
-                lerp(a.color.a, b.color.a),
-            );
-        }
-    }
-    last.color
-}
 /// Device matrix of a layer transform: D = S·T(off)·M·T(-off)·S⁻¹.
 fn layer_device_matrix(m: &[f32; 9], off: (f32, f32), s: f32) -> [f32; 9] {
     let a = [s, 0.0, s * off.0, 0.0, s, s * off.1, 0.0, 0.0, 1.0];
@@ -1804,6 +1783,7 @@ fn cmd_device_rect(cmd: &DisplayCommand, ox: f32, oy: f32, s: f32) -> Option<cra
         | DisplayCommand::Border { rect, .. }
         | DisplayCommand::RoundedRect { rect, .. }
         | DisplayCommand::RoundedBorder { rect, .. }
+        | DisplayCommand::StyledBorder { rect, .. }
         | DisplayCommand::Gradient { rect, .. }
         | DisplayCommand::DrawImage { rect, .. }
         | DisplayCommand::Caret { rect, .. }

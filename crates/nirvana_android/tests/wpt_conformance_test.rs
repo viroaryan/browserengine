@@ -45,7 +45,8 @@ fn find_box<'a>(b: &'a LayoutBox, target: NodeId) -> Option<&'a LayoutBox> {
 fn wpt_css_cascade_generic_keywords_and_unclamped_hero_font_size() {
     let html = r#"<html><body>
         <div id="p" style="color: #0ea5e9; direction: rtl; font-size: 140px; border: 2px solid #000;">
-            <span id="inh" style="border-width: inherit; color: unset;">A</span>
+            <span id="inh" style="border-width: inherit; border-style: solid; color: unset;">A</span>
+            <span id="nostyle" style="border-width: inherit;">C</span>
             <span id="ini" style="color: initial; direction: initial;">B</span>
         </div>
     </body></html>"#;
@@ -59,6 +60,9 @@ fn wpt_css_cascade_generic_keywords_and_unclamped_hero_font_size() {
     let inh = styles.get_style(find_by_id(&dom, "inh")).unwrap();
     assert_eq!(inh.color, Rgba::new(0x0e, 0xa5, 0xe9, 255), "color: unset must inherit");
     assert_eq!(inh.border_width, 2.0, "border-width: inherit must copy parent's 2px");
+    // border-style does not inherit: with no style the used width is 0, as in every browser.
+    let nostyle = styles.get_style(find_by_id(&dom, "nostyle")).unwrap();
+    assert_eq!(nostyle.border_width, 0.0, "no border-style means no border");
 
     let ini = styles.get_style(find_by_id(&dom, "ini")).unwrap();
     assert_eq!(ini.color, Rgba::new(0, 0, 0, 255), "color: initial must reset to black");

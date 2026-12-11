@@ -746,6 +746,55 @@ fn inline_line_fragments(
     Some(fragments)
 }
 
+/// The display command for a box's border: the plain solid kinds when every painted
+/// side is solid in one colour, a [`DisplayCommand::StyledBorder`] otherwise.
+fn border_command(
+    s: &nirvana_style::values::ComputedValues,
+    rect: Rect,
+    radius: f32,
+    widths: EdgeSizes,
+) -> Option<DisplayCommand> {
+    use crate::border::{inset_color, BorderLine, BorderSide};
+    use nirvana_style::values::BorderStyle;
+    let w = [widths.top, widths.right, widths.bottom, widths.left];
+    if w.iter().all(|v| *v <= 0.0) {
+        return None;
+    }
+    let sides: [BorderSide; 4] = std::array::from_fn(|i| {
+        let c = s.fade(s.border_side_color(i));
+        let (color, line) = match s.border_styles[i] {
+            BorderStyle::Dashed => (c, BorderLine::Dashed),
+            BorderStyle::Dotted => (c, BorderLine::Dotted),
+            BorderStyle::Double => (c, BorderLine::Double),
+            BorderStyle::Groove => (c, BorderLine::Groove),
+            BorderStyle::Ridge => (c, BorderLine::Ridge),
+            BorderStyle::Inset => (inset_color(c, i, true), BorderLine::Solid),
+            BorderStyle::Outset => (inset_color(c, i, false), BorderLine::Solid),
+            _ => (c, BorderLine::Solid),
+        };
+        BorderSide { color, line }
+    });
+    let mut painted = (0..4).filter(|&i| w[i] > 0.0);
+    let first = painted.next()?;
+    let uniform = sides[first].line == BorderLine::Solid
+        && painted.all(|i| sides[i] == sides[first]);
+    if uniform {
+        let color = sides[first].color;
+        if color.a == 0 {
+            return None;
+        }
+        return Some(if radius > 0.5 {
+            DisplayCommand::RoundedBorder { rect, radius, widths, color }
+        } else {
+            DisplayCommand::Border { rect, widths, color }
+        });
+    }
+    if (0..4).all(|i| w[i] <= 0.0 || sides[i].color.a == 0) {
+        return None;
+    }
+    Some(DisplayCommand::StyledBorder { rect, radius, widths, sides })
+}
+
 fn paint_box_self(
     layout_box: &LayoutBox,
     style_tree: &StyleTree,
@@ -816,11 +865,14 @@ fn paint_box_self(
         } else if let Some(fragments) = inline_line_fragments(layout_box, s) {
             let paint_bg = !s.background_clip_text;
             let bg = (paint_bg && s.background_color.a > 0).then(|| s.fade(s.background_color));
-            let b_color = s.fade(s.border_color.unwrap_or(s.color));
             let gradient_opt = paint_bg.then(|| s.background_image.as_ref()).flatten().map(|gradient| {
                 let mut painted = gradient.clone();
-                if s.opacity < 1.0 {
-                    for stop in &mut painted.stops {
+                for stop in &mut painted.stops {
+                    if stop.current_color {
+                        stop.color = s.color;
+                        stop.current_color = false;
+                    }
+                    if s.opacity < 1.0 {
                         stop.color = s.fade(stop.color);
                     }
                 }
@@ -848,22 +900,8 @@ fn paint_box_self(
                         gradient: painted.clone(),
                     });
                 }
-                if frag_b.top > 0.0 || frag_b.right > 0.0 || frag_b.bottom > 0.0 || frag_b.left > 0.0
-                {
-                    if frag_radius > 0.5 {
-                        list.push(DisplayCommand::RoundedBorder {
-                            rect: frag_rect,
-                            radius: frag_radius,
-                            widths: frag_b,
-                            color: b_color,
-                        });
-                    } else {
-                        list.push(DisplayCommand::Border {
-                            rect: frag_rect,
-                            widths: frag_b,
-                            color: b_color,
-                        });
-                    }
+                if let Some(cmd) = border_command(s, frag_rect, frag_radius, frag_b) {
+                    list.push(cmd);
                 }
             }
         } else {
@@ -917,8 +955,14 @@ fn paint_box_self(
                 && let Some(gradient) = &s.background_image
             {
                 let mut painted = gradient.clone();
-                if s.opacity < 1.0 {
-                    for stop in &mut painted.stops { stop.color = s.fade(stop.color); }
+                for stop in &mut painted.stops {
+                    if stop.current_color {
+                        stop.color = s.color;
+                        stop.current_color = false;
+                    }
+                    if s.opacity < 1.0 {
+                        stop.color = s.fade(stop.color);
+                    }
                 }
                 if let nirvana_style::values::BackgroundSize::Explicit(tw, th) = s.background_size
                     && tw >= 2.0
@@ -937,13 +981,8 @@ fn paint_box_self(
             }
 
             let b = layout_box.dimensions.border;
-            if b.top > 0.0 || b.right > 0.0 || b.bottom > 0.0 || b.left > 0.0 {
-                let b_color = s.fade(s.border_color.unwrap_or(s.color));
-                if eff_radius > 0.5 {
-                    list.push(DisplayCommand::RoundedBorder { rect: bbox, radius: eff_radius, widths: b, color: b_color });
-                } else {
-                    list.push(DisplayCommand::Border { rect: bbox, widths: b, color: b_color });
-                }
+            if let Some(cmd) = border_command(s, bbox, eff_radius, b) {
+                list.push(cmd);
             }
         }
 

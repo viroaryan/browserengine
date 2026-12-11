@@ -181,18 +181,21 @@ pub fn apply_css_wide_keyword(
         "right" => computed.right = src.right,
         "bottom" => computed.bottom = src.bottom,
         "left" => computed.left = src.left,
-        "border" | "border-width" => {
-            computed.border_width = src.border_width;
-            computed.border_top_width = src.border_top_width;
-            computed.border_right_width = src.border_right_width;
-            computed.border_bottom_width = src.border_bottom_width;
-            computed.border_left_width = src.border_left_width;
-        }
-        "border-top-width" => computed.border_top_width = src.border_top_width,
-        "border-right-width" => computed.border_right_width = src.border_right_width,
-        "border-bottom-width" => computed.border_bottom_width = src.border_bottom_width,
-        "border-left-width" => computed.border_left_width = src.border_left_width,
-        "border-color" => computed.border_color = src.border_color,
+        "border" | "border-width" => computed.border_spec_widths = src.border_spec_widths,
+        "border-top-width" => computed.border_spec_widths[0] = src.border_spec_widths[0],
+        "border-right-width" => computed.border_spec_widths[1] = src.border_spec_widths[1],
+        "border-bottom-width" => computed.border_spec_widths[2] = src.border_spec_widths[2],
+        "border-left-width" => computed.border_spec_widths[3] = src.border_spec_widths[3],
+        "border-color" => computed.border_colors = src.border_colors,
+        "border-top-color" => computed.border_colors[0] = src.border_colors[0],
+        "border-right-color" => computed.border_colors[1] = src.border_colors[1],
+        "border-bottom-color" => computed.border_colors[2] = src.border_colors[2],
+        "border-left-color" => computed.border_colors[3] = src.border_colors[3],
+        "border-style" => computed.border_styles = src.border_styles,
+        "border-top-style" => computed.border_styles[0] = src.border_styles[0],
+        "border-right-style" => computed.border_styles[1] = src.border_styles[1],
+        "border-bottom-style" => computed.border_styles[2] = src.border_styles[2],
+        "border-left-style" => computed.border_styles[3] = src.border_styles[3],
         "border-radius" => {
             computed.border_radius = src.border_radius;
             computed.border_radius_pct = src.border_radius_pct;

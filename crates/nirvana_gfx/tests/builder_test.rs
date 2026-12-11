@@ -65,7 +65,7 @@ fn test_text_inherits_parent_computed_color() {
 
 #[test]
 fn test_background_covers_border_box() {
-    let html = r#"<div style="background-color: #ff0000; width: 100px; height: 100px; padding: 10px; border: 5px;"></div>"#;
+    let html = r#"<div style="background-color: #ff0000; width: 100px; height: 100px; padding: 10px; border: 5px solid;"></div>"#;
     let dom = parse_html(html);
     let style_tree = compute_styles(&dom, &[]);
     let layout_root = layout_document(&dom, &style_tree, Size::new(800.0, 600.0)).unwrap();

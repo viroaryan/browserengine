@@ -5,6 +5,49 @@ use nirvana_css::ast::Gradient;
 use nirvana_font::ResolvedFont;
 
 /// White-space collapsing / wrapping mode.
+/// `medium`, the initial `border-*-width`.
+pub const BORDER_MEDIUM_PX: f32 = 3.0;
+
+/// `border-*-style`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BorderStyle {
+    #[default]
+    None,
+    Hidden,
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
+}
+
+impl BorderStyle {
+    /// Parses a `border-style` keyword.
+    pub fn parse(k: &str) -> Option<Self> {
+        Some(match k.trim().to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "hidden" => Self::Hidden,
+            "solid" => Self::Solid,
+            "dashed" => Self::Dashed,
+            "dotted" => Self::Dotted,
+            "double" => Self::Double,
+            "groove" => Self::Groove,
+            "ridge" => Self::Ridge,
+            "inset" => Self::Inset,
+            "outset" => Self::Outset,
+            _ => return None,
+        })
+    }
+
+    /// Whether the side paints and takes up its width.
+    pub fn is_visible(self) -> bool {
+        !matches!(self, Self::None | Self::Hidden)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WhiteSpace {
     /// Collapse runs of whitespace and wrap lines.
@@ -452,7 +495,12 @@ pub struct ComputedValues {
     pub border_right_width: f32,
     pub border_bottom_width: f32,
     pub border_left_width: f32,
-    pub border_color: Option<Rgba>,
+    /// Per-side colours, top/right/bottom/left; `None` is `currentcolor`.
+    pub border_colors: [Option<Rgba>; 4],
+    /// Per-side `border-*-style`, top/right/bottom/left.
+    pub border_styles: [BorderStyle; 4],
+    /// Per-side specified widths (before `border-style: none` zeroes the used width).
+    pub border_spec_widths: [f32; 4],
     pub border_radius: f32,
     pub border_radius_pct: f32,
     pub aspect_ratio: f32,
@@ -637,6 +685,28 @@ pub struct ComputedValues {
 }
 
 impl ComputedValues {
+    /// Turns the specified border widths and styles into used widths: a side whose style
+    /// is `none` or `hidden` has no width (CSS Backgrounds 3 §4.3).
+    pub fn finalize_borders(&mut self) {
+        let mut used = [0.0f32; 4];
+        for (i, slot) in used.iter_mut().enumerate() {
+            if self.border_styles[i].is_visible() {
+                let w = self.border_spec_widths[i];
+                *slot = if w.is_finite() { w.max(0.0) } else { 0.0 };
+            }
+        }
+        self.border_top_width = used[0];
+        self.border_right_width = used[1];
+        self.border_bottom_width = used[2];
+        self.border_left_width = used[3];
+        self.border_width = used[0].max(used[1]).max(used[2]).max(used[3]);
+    }
+
+    /// The colour of one side (0 top, 1 right, 2 bottom, 3 left), with `currentcolor` resolved.
+    pub fn border_side_color(&self, side: usize) -> Rgba {
+        self.border_colors[side.min(3)].unwrap_or(self.color)
+    }
+
     /// Re-resolves the concrete font face after any font-affecting property changed.
     pub fn refresh_font(&mut self) {
         self.font = nirvana_font::resolve_font(
@@ -718,7 +788,9 @@ impl Default for ComputedValues {
             border_right_width: 0.0,
             border_bottom_width: 0.0,
             border_left_width: 0.0,
-            border_color: None,
+            border_colors: [None; 4],
+            border_styles: [BorderStyle::None; 4],
+            border_spec_widths: [BORDER_MEDIUM_PX; 4],
             border_radius: 0.0,
             border_radius_pct: 0.0,
             aspect_ratio: 0.0,

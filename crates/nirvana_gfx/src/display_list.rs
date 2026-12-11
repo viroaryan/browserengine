@@ -46,6 +46,15 @@ pub enum DisplayCommand {
         widths: EdgeSizes,
         color: Rgba,
     },
+    /// Borders whose sides differ in colour or line style (CSS triangles and arrows,
+    /// dashed, dotted, double, groove, ridge, inset and outset borders).
+    StyledBorder {
+        rect: Rect,
+        radius: f32,
+        widths: EdgeSizes,
+        /// Top, right, bottom, left.
+        sides: [crate::border::BorderSide; 4],
+    },
     /// Draws a decoded image scaled to fit inside the specified rectangle.
     DrawImage {
         rect: Rect,

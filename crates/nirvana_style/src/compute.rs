@@ -4,7 +4,7 @@ use crate::matcher::matches_selector;
 use crate::properties::{apply_css_wide_keyword, inherit_from_parent};
 use crate::user_agent::user_agent_stylesheet;
 use crate::values::{
-    BoxShadowLayer,
+    BORDER_MEDIUM_PX, BorderStyle, BoxShadowLayer,
     AlignSelf, BackgroundPosition, BackgroundRepeat, BackgroundSize, CalcLength, CalcOp, ClearMode,
     ComputedValues, ContentKind, Direction, Display, FloatMode, GridTrack, Length, MixBlendMode,
     ObjectFit, OverflowWrap, PosCoord, Position, TextAlign, TextOverflow, TextTransform,
@@ -916,6 +916,21 @@ fn compute_pseudo_style<'r, 'a>(
 /// `font-size` is resolved first: every other `em`-relative value, and a unitless
 /// `line-height`, depends on the element's final font size, whatever order the
 /// winning declarations appear in.
+/// Which sides (0 top, 1 right, 2 bottom, 3 left) a border property names.
+fn border_sides(name: &str) -> &'static [usize] {
+    if name.starts_with("border-top") {
+        &[0]
+    } else if name.starts_with("border-right") {
+        &[1]
+    } else if name.starts_with("border-bottom") {
+        &[2]
+    } else if name.starts_with("border-left") {
+        &[3]
+    } else {
+        &[0, 1, 2, 3]
+    }
+}
+
 fn apply_cascaded(
     computed: &mut ComputedValues,
     ordered: &[&Declaration],
@@ -942,6 +957,7 @@ fn apply_cascaded(
     for decl in ordered.iter().filter(|d| !first_pass(&d.name)) {
         font_dirty |= apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
     }
+    computed.finalize_borders();
     if let Some(factor) = computed.line_height_factor {
         computed.line_height = factor * computed.font_size;
     }
@@ -1063,13 +1079,49 @@ fn compute_single_element_style<'r, 'a>(
     let root_vars: &VarScope = inherited_vars.as_ref();
 
     // Pass 2: Apply declarations in cascade order, resolving var(--x) against local & root vars
-    let ordered: Vec<&Declaration> = normal
+    let mut ordered: Vec<&Declaration> = normal
         .iter()
         .map(|m| m.decl)
         .chain(inline_normal.iter())
         .chain(important.iter().map(|m| m.decl))
         .chain(inline_important.iter())
         .collect();
+    // `sibling-index()` / `sibling-count()`: substitute this element's numbers and re-parse.
+    let counted: Vec<(usize, Vec<Declaration>)>;
+    if ordered.iter().any(|d| uses_tree_counting(&d.value))
+        || local_vars.values().any(uses_tree_counting)
+    {
+        let (index, count) = sibling_position(dom, node_id);
+        for v in local_vars.values_mut() {
+            if let PropertyValue::Keyword(k) = v
+                && let Some(text) = substitute_tree_counting(k, index, count)
+            {
+                *k = text;
+            }
+        }
+        counted = ordered
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                let PropertyValue::Keyword(k) = &d.value else { return None };
+                let text = substitute_tree_counting(k, index, count)?;
+                let css = format!("{}: {}{}", d.name, text, if d.important { " !important" } else { "" });
+                Some((i, nirvana_css::parse_inline_declarations(&css)))
+            })
+            .collect();
+        let mut rebuilt: Vec<&Declaration> = Vec::with_capacity(ordered.len());
+        let mut next = counted.iter().peekable();
+        for (i, d) in ordered.iter().enumerate() {
+            match next.peek() {
+                Some((j, repl)) if *j == i => {
+                    rebuilt.extend(repl.iter());
+                    next.next();
+                }
+                _ => rebuilt.push(d),
+            }
+        }
+        ordered = rebuilt;
+    }
     apply_cascaded(&mut computed, &ordered, parent_font_size, parent_style, &local_vars, root_vars);
 
     apply_html_presentational_attrs(dom, node_id, &mut computed);
@@ -1341,15 +1393,26 @@ fn expand_vars_to_css(
 
 /// CSS text for a numeric value, for re-parsing after `var()` substitution.
 fn value_to_css(v: &PropertyValue) -> Option<String> {
+    // `inf` is not CSS: an infinite value is written back as `calc(infinity * 1unit)`.
+    let dim = |n: f32, unit: &str| -> String {
+        if n.is_nan() {
+            format!("0{unit}")
+        } else if n.is_infinite() {
+            let sign = if n < 0.0 { "-" } else { "" };
+            if unit.is_empty() { format!("calc({sign}infinity)") } else { format!("calc({sign}infinity * 1{unit})") }
+        } else {
+            format!("{n}{unit}")
+        }
+    };
     Some(match v {
-        PropertyValue::Number(n) => format!("{n}"),
-        PropertyValue::Px(n) => format!("{n}px"),
-        PropertyValue::Percent(n) => format!("{n}%"),
-        PropertyValue::Em(n) => format!("{n}em"),
-        PropertyValue::Rem(n) => format!("{n}rem"),
-        PropertyValue::Pt(n) => format!("{n}pt"),
-        PropertyValue::Vw(n) => format!("{n}vw"),
-        PropertyValue::Vh(n) => format!("{n}vh"),
+        PropertyValue::Number(n) => dim(*n, ""),
+        PropertyValue::Px(n) => dim(*n, "px"),
+        PropertyValue::Percent(n) => dim(*n, "%"),
+        PropertyValue::Em(n) => dim(*n, "em"),
+        PropertyValue::Rem(n) => dim(*n, "rem"),
+        PropertyValue::Pt(n) => dim(*n, "pt"),
+        PropertyValue::Vw(n) => dim(*n, "vw"),
+        PropertyValue::Vh(n) => dim(*n, "vh"),
         PropertyValue::Calc(node) => node.to_css(),
         PropertyValue::Keyword(k) => k.clone(),
         PropertyValue::FontFamily(list) => list.join(", "),
@@ -1565,7 +1628,9 @@ fn apply_declaration(
                     computed.border_right_width = 0.0;
                     computed.border_bottom_width = 0.0;
                     computed.border_left_width = 0.0;
-                    computed.border_color = None;
+                    computed.border_colors = [None; 4];
+                    computed.border_styles = [BorderStyle::None; 4];
+                    computed.border_spec_widths = [BORDER_MEDIUM_PX; 4];
                     computed.border_radius = 0.0;
                     computed.border_radius_pct = 0.0;
                     computed.padding_top = Length::Px(0.0);
@@ -1988,7 +2053,14 @@ fn apply_declaration(
         },
         "background-image" => match &decl.value {
             PropertyValue::Gradient(gradient) => {
-                computed.background_image = Some(gradient.clone());
+                let mut gradient = gradient.clone();
+                gradient.resolve_lengths(
+                    elem_fs,
+                    rem_px(),
+                    ACTIVE_VW_PX.with(Cell::get),
+                    ACTIVE_VH_PX.with(Cell::get),
+                );
+                computed.background_image = Some(gradient);
                 computed.background_image_url = None;
             }
             PropertyValue::ImageUrl(url) => {
@@ -2014,13 +2086,26 @@ fn apply_declaration(
             }
             _ => {}
         },
-        "border-color" => match &decl.value {
-            PropertyValue::Color(c) => computed.border_color = Some(*c),
-            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") => {
-                computed.border_color = Some(computed.color)
+        "border-color" | "border-top-color" | "border-right-color" | "border-bottom-color"
+        | "border-left-color" => {
+            let color = match &decl.value {
+                PropertyValue::Color(c) => Some(Some(*c)),
+                PropertyValue::Keyword(k)
+                    if matches!(
+                        k.trim().to_ascii_lowercase().as_str(),
+                        "currentcolor" | "initial" | "unset" | "revert"
+                    ) =>
+                {
+                    Some(None)
+                }
+                _ => None,
+            };
+            if let Some(c) = color {
+                for &i in border_sides(&decl.name) {
+                    computed.border_colors[i] = c;
+                }
             }
-            _ => {}
-        },
+        }
         "margin-top" => apply_length(&mut computed.margin_top, &decl.value, elem_fs),
         "margin-right" => apply_length(&mut computed.margin_right, &decl.value, elem_fs),
         "margin-bottom" => apply_length(&mut computed.margin_bottom, &decl.value, elem_fs),
@@ -2028,81 +2113,37 @@ fn apply_declaration(
         "padding-right" => apply_padding(&mut computed.padding_right, &decl.value, elem_fs),
         "padding-bottom" => apply_padding(&mut computed.padding_bottom, &decl.value, elem_fs),
         "padding-left" => apply_padding(&mut computed.padding_left, &decl.value, elem_fs),
-        "border" | "border-width" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
-                let p = p.max(0.0);
-                computed.border_width = p;
-                computed.border_top_width = p;
-                computed.border_right_width = p;
-                computed.border_bottom_width = p;
-                computed.border_left_width = p;
+        "border" | "border-width" | "border-top-width" | "border-right-width"
+        | "border-bottom-width" | "border-left-width" => {
+            let px = match &decl.value {
+                PropertyValue::Keyword(k) => match k.trim().to_ascii_lowercase().as_str() {
+                    "thin" => Some(1.0),
+                    "medium" | "initial" | "unset" | "revert" => Some(BORDER_MEDIUM_PX),
+                    "thick" => Some(5.0),
+                    _ => resolve_px(&decl.value, elem_fs),
+                },
+                other => resolve_px(other, elem_fs),
+            };
+            if let Some(p) = px.filter(|p| p.is_finite()) {
+                for &i in border_sides(&decl.name) {
+                    computed.border_spec_widths[i] = p.max(0.0);
+                }
             }
         }
-        "border-top-width" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
-                let p = p.max(0.0);
-                computed.border_top_width = p;
-                computed.border_width = computed.border_width.max(p);
-            }
-        }
-        "border-right-width" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
-                let p = p.max(0.0);
-                computed.border_right_width = p;
-                computed.border_width = computed.border_width.max(p);
-            }
-        }
-        "border-bottom-width" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
-                let p = p.max(0.0);
-                computed.border_bottom_width = p;
-                computed.border_width = computed.border_width.max(p);
-            }
-        }
-        "border-left-width" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
-                let p = p.max(0.0);
-                computed.border_left_width = p;
-                computed.border_width = computed.border_width.max(p);
-            }
-        }
-        "border-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
-            {
-                computed.border_width = 0.0;
-                computed.border_top_width = 0.0;
-                computed.border_right_width = 0.0;
-                computed.border_bottom_width = 0.0;
-                computed.border_left_width = 0.0;
-            }
-        }
-        "border-top-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
-            {
-                computed.border_top_width = 0.0;
-            }
-        }
-        "border-right-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
-            {
-                computed.border_right_width = 0.0;
-            }
-        }
-        "border-bottom-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
-            {
-                computed.border_bottom_width = 0.0;
-            }
-        }
-        "border-left-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
-            {
-                computed.border_left_width = 0.0;
+        "border-style" | "border-top-style" | "border-right-style" | "border-bottom-style"
+        | "border-left-style" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let low = k.trim().to_ascii_lowercase();
+                let style = if matches!(low.as_str(), "initial" | "unset" | "revert") {
+                    Some(BorderStyle::None)
+                } else {
+                    BorderStyle::parse(&low)
+                };
+                if let Some(st) = style {
+                    for &i in border_sides(&decl.name) {
+                        computed.border_styles[i] = st;
+                    }
+                }
             }
         }
         "border-radius" => match &decl.value {
@@ -3396,4 +3437,74 @@ fn parse_color_text(t: &str) -> Option<nirvana_core::color::Rgba> {
         Some(PropertyValue::Color(c)) => Some(*c),
         _ => None,
     }
+}
+
+/// True when a kept-as-text value uses `sibling-index()` or `sibling-count()`.
+fn uses_tree_counting(v: &PropertyValue) -> bool {
+    match v {
+        PropertyValue::Keyword(k) => {
+            let low = k.to_ascii_lowercase();
+            low.contains("sibling-index(") || low.contains("sibling-count(")
+        }
+        _ => false,
+    }
+}
+
+/// 1-based position of the element among its parent's element children, and how many
+/// element children the parent has (CSS Values 5 tree-counting functions).
+fn sibling_position(dom: &DomTree, node_id: Id<Node>) -> (usize, usize) {
+    let mut before = 0usize;
+    let mut cursor = dom.get_node(node_id).and_then(|n| n.prev_sibling);
+    while let Some(sib) = cursor {
+        if dom.node_type(sib) == Some(NodeType::Element) {
+            before += 1;
+        }
+        cursor = dom.get_node(sib).and_then(|n| n.prev_sibling);
+    }
+    let mut after = 0usize;
+    let mut cursor = dom.get_node(node_id).and_then(|n| n.next_sibling);
+    while let Some(sib) = cursor {
+        if dom.node_type(sib) == Some(NodeType::Element) {
+            after += 1;
+        }
+        cursor = dom.get_node(sib).and_then(|n| n.next_sibling);
+    }
+    (before + 1, before + after + 1)
+}
+
+/// Replaces `sibling-index()` and `sibling-count()` (any case, optional inner spaces)
+/// with the numbers. Returns None when the text uses neither.
+fn substitute_tree_counting(text: &str, index: usize, count: usize) -> Option<String> {
+    let low = text.to_ascii_lowercase();
+    if !low.contains("sibling-index(") && !low.contains("sibling-count(") {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let bytes = text.as_bytes();
+    while i < text.len() {
+        let rest = &low[i..];
+        let hit = if rest.starts_with("sibling-index(") {
+            Some(("sibling-index(".len(), index))
+        } else if rest.starts_with("sibling-count(") {
+            Some(("sibling-count(".len(), count))
+        } else {
+            None
+        };
+        if let Some((len, n)) = hit {
+            let mut j = i + len;
+            while j < text.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < text.len() && bytes[j] == b')' {
+                out.push_str(&n.to_string());
+                i = j + 1;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Some(out)
 }
