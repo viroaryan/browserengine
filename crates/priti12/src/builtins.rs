@@ -45,7 +45,7 @@ fn new_plain(vm: &mut Vm) -> ObjRef {
 }
 
 /// The prototype for `new X()`: `newTarget.prototype`, or the built-in default.
-fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Val> {
+pub(crate) fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Val> {
     if let Some(n) = nt
         && let Val::Object(p) = vm.get_v(&Val::Object(n), "prototype")?
     {
@@ -80,6 +80,7 @@ pub fn install(vm: &mut Vm) {
     crate::typed_array::install(vm);
     crate::proxy::install(vm);
     crate::iterator_helpers::install(vm);
+    crate::disposal::install(vm);
 
     let it = realm.builtin_iterator_proto;
     method(vm, it, "next", 0, iterator_next);
@@ -401,7 +402,7 @@ fn object_lookup_setter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef
 }
 
 /// ToPropertyKey, keeping symbols as symbols and turning everything else into a string.
-fn to_property_key_val(vm: &mut Vm, v: &Val) -> R {
+pub(crate) fn to_property_key_val(vm: &mut Vm, v: &Val) -> R {
     let prim = vm.to_primitive_v(v, crate::vm::Hint::String)?;
     if matches!(prim, Val::Symbol(_)) {
         return Ok(prim);

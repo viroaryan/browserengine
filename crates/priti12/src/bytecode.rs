@@ -297,6 +297,34 @@ pub enum Op {
     ExportStar,
 
     Debugger,
+    /// Calls engine intrinsic `.0` (see `disposal::intrinsic_id`) with the top `.1` stack
+    /// values as arguments and pushes its result.
+    Intrinsic(u16, u8),
+    /// Right after a `Yield` inside a try statement: falls through when the generator was
+    /// resumed by `return(value)` (so the return runs the enclosing finally blocks), else
+    /// jumps to `.0`.
+    GenReturnCheck(u32),
+    /// IteratorStepValue for a sync for-of loop: like IterNext, but when `next()` fails it
+    /// first leaves the loop's own handler, whose job is closing the iterator.
+    IterNextGuarded(u32),
+    /// IteratorClose(normal) on the popped iterator.
+    IterClose,
+    /// [iterator, exception] -> IteratorClose(throw): call `return`, ignore what it does,
+    /// rethrow the exception.
+    IterCloseThrow,
+    /// [iterator, exception] -> like IterCloseThrow, but only closes if local `slot`
+    /// ([[Done]]) is false.
+    IterCloseThrowIfNotDone(u32),
+    /// Pops an async iterator and calls its `return` method, pushing the result; jumps to
+    /// the target without pushing when there is no such method.
+    AsyncIterReturnCall(u32),
+    /// Pops a value; TypeError unless it is an object (an iterator `return` result).
+    CheckIterResultObject,
+    /// IteratorClose(normal) of the iterator in local `iter` unless local `done` is true
+    /// (leaving an array destructuring early, as a generator's `return()` does).
+    IterCloseLocalIfNotDone { iter: u32, done: u32 },
+    /// ToPropertyKey on the top of the stack (only objects can change).
+    ToPropertyKey,
 }
 
 /// One entry in a 4-way polymorphic inline cache for property access.

@@ -7,11 +7,26 @@
 
 use priti12::Vm;
 
+/// Debug builds use several times more Rust stack per recursion level than release
+/// builds, for which the engine's default stack budgets are tuned. In debug builds the
+/// test threads and the budgets grow by the same factor, so the depths checked here
+/// stay the same in both builds.
+const STACK_SCALE: usize = if cfg!(debug_assertions) { 8 } else { 1 };
+
+fn scaled_vm() -> Vm {
+    let mut vm = Vm::new();
+    if STACK_SCALE > 1 {
+        vm.set_native_stack_limit(640 * 1024 * STACK_SCALE);
+        priti12::stack::set_stack_budget(priti12::stack::DEFAULT_STACK_BUDGET * STACK_SCALE);
+    }
+    vm
+}
+
 fn on_small_stack(src: &'static str) -> String {
     std::thread::Builder::new()
-        .stack_size(4 * 1024 * 1024)
+        .stack_size(4 * 1024 * 1024 * STACK_SCALE)
         .spawn(move || {
-            let mut vm = Vm::new();
+            let mut vm = scaled_vm();
             match vm.eval(src) {
                 Ok(v) => vm.display(&v),
                 Err(e) => format!("ERROR {e}"),
@@ -25,9 +40,9 @@ fn on_small_stack(src: &'static str) -> String {
 /// Builds a program at runtime (the deep sources are too large to write literally).
 fn run_built(src: String) -> String {
     std::thread::Builder::new()
-        .stack_size(4 * 1024 * 1024)
+        .stack_size(4 * 1024 * 1024 * STACK_SCALE)
         .spawn(move || {
-            let mut vm = Vm::new();
+            let mut vm = scaled_vm();
             match vm.eval(&src) {
                 Ok(v) => vm.display(&v),
                 Err(e) => format!("ERROR {e}"),

@@ -127,6 +127,24 @@ struct Control {
     scope_len: usize,
     /// Values this construct keeps on the stack (popped when a jump crosses it).
     stack_items: u32,
+    /// An iterator to close when a jump leaves this construct: 0 none, 1 a sync for-of
+    /// loop (its handler is installed for the whole loop), 2 an async for-of loop, 3 an
+    /// array destructuring (closed only while its [[Done]] local is false).
+    iter_close: u8,
+    /// The local holding that iterator, so it can be closed whatever else is on the
+    /// stack (a `yield` inside an expression leaves temporaries above it).
+    iter_slot: u32,
+    /// The [[Done]] local of an array destructuring.
+    done_slot: u32,
+}
+
+/// A destructuring target's evaluated property reference: object local plus a constant
+/// name, a key local, or a private name's brand local and name constant.
+#[derive(Clone, Copy)]
+enum TargetRef {
+    Named(u32, u32),
+    Keyed(u32, u32),
+    Private(u32, u32, u32),
 }
 
 /// A key an object rest pattern must leave out.
@@ -272,6 +290,9 @@ impl Compiler {
             Op::JumpIfEmpty(_) => Op::JumpIfEmpty(t),
             Op::EnterTry(_) => Op::EnterTry(t),
             Op::IterNext(_) => Op::IterNext(t),
+            Op::IterNextGuarded(_) => Op::IterNextGuarded(t),
+            Op::AsyncIterReturnCall(_) => Op::AsyncIterReturnCall(t),
+            Op::GenReturnCheck(_) => Op::GenReturnCheck(t),
             other => other,
         };
     }
@@ -1846,7 +1867,7 @@ impl Compiler {
                         self.emit(Op::Undefined);
                     }
                 }
-                if self.fr().controls.iter().any(|c| matches!(c.kind, ControlKind::Try | ControlKind::Finally(_))) {
+                if self.needs_exit_cleanup() {
                     let tmp = self.new_local();
                     self.emit(Op::StoreLocal(tmp));
                     self.emit(Op::Pop);
@@ -1994,7 +2015,7 @@ impl Compiler {
 
     fn push_control(&mut self, kind: ControlKind, labels: Vec<String>, stack_items: u32) {
         let scope_len = self.fr().scopes.len();
-        self.f().controls.push(Control { kind, labels, breaks: Vec::new(), continues: Vec::new(), scope_len, stack_items });
+        self.f().controls.push(Control { kind, labels, breaks: Vec::new(), continues: Vec::new(), scope_len, stack_items, iter_close: 0, iter_slot: 0, done_slot: 0 });
     }
 
     fn loop_control(&mut self, stack_items: u32) {
@@ -2017,6 +2038,50 @@ impl Compiler {
 
     /// Emits the cleanup for leaving every control above `target` (all of them if None):
     /// closing contexts, popping kept stack values, leaving `try`s and running `finally`s.
+    /// After a `yield` inside a try statement: if the generator is resumed by
+    /// `return(value)`, return from here the way a `return` statement would, running the
+    /// enclosing finally blocks (GeneratorResumeAbrupt with a return completion).
+    fn emit_yield_return_path(&mut self) -> CResult<()> {
+        if !self.needs_exit_cleanup() {
+            return Ok(());
+        }
+        let normal = self.emit(Op::GenReturnCheck(0));
+        let tmp = self.new_local();
+        self.emit(Op::StoreLocal(tmp));
+        self.emit(Op::Pop);
+        self.emit_cleanup(None)?;
+        self.emit(Op::LoadLocal(tmp));
+        if self.fr().is_async && self.fr().is_generator {
+            self.emit(Op::Await);
+        }
+        self.emit(Op::Return);
+        self.patch_here(normal);
+        Ok(())
+    }
+
+    /// Whether leaving the function from here has work to do: a `try` to leave, a
+    /// `finally` to run or a for-of iterator to close.
+    fn needs_exit_cleanup(&self) -> bool {
+        self.fr().controls.iter().any(|c| c.iter_close != 0 || matches!(c.kind, ControlKind::Try | ControlKind::Finally(_)))
+    }
+
+    /// IteratorClose / AsyncIteratorClose with a normal completion for the iterator kept
+    /// in local `slot`. A sync for-of loop first leaves the handler it keeps installed
+    /// for the whole loop.
+    fn emit_iter_close(&mut self, mode: u8, slot: u32) {
+        if mode == 1 {
+            self.emit(Op::ExitTry);
+            self.emit(Op::LoadLocal(slot));
+            self.emit(Op::IterClose);
+        } else {
+            self.emit(Op::LoadLocal(slot));
+            let skip = self.emit(Op::AsyncIterReturnCall(0));
+            self.emit(Op::Await);
+            self.emit(Op::CheckIterResultObject);
+            self.patch_here(skip);
+        }
+    }
+
     fn emit_cleanup(&mut self, target: Option<usize>) -> CResult<()> {
         let controls = self.fr().controls.clone();
         let first = target.map(|t| t + 1).unwrap_or(0);
@@ -2025,12 +2090,20 @@ impl Compiler {
             let c = &controls[i];
             self.pop_scopes(cur_scopes, c.scope_len);
             cur_scopes = cur_scopes.min(c.scope_len);
+            if matches!(c.iter_close, 1 | 2) {
+                // Leaving a for-of loop closes its iterator (IteratorClose with a
+                // normal completion) before dropping it.
+                self.emit_iter_close(c.iter_close, c.iter_slot);
+            }
             for _ in 0..c.stack_items {
                 self.emit(Op::Pop);
             }
             match &c.kind {
                 ControlKind::Try => {
                     self.emit(Op::ExitTry);
+                    if c.iter_close == 3 {
+                        self.emit(Op::IterCloseLocalIfNotDone { iter: c.iter_slot, done: c.done_slot });
+                    }
                 }
                 ControlKind::Finally(body) => self.inline_finally(body, i, c.scope_len)?,
                 _ => {}
@@ -2077,6 +2150,10 @@ impl Compiler {
             return Err(CompileError { message: "jump target not found".into(), line });
         };
         self.emit_cleanup(Some(target))?;
+        let (iter_close, iter_slot) = (self.fr().controls[target].iter_close, self.fr().controls[target].iter_slot);
+        if !is_continue && matches!(iter_close, 1 | 2) {
+            self.emit_iter_close(iter_close, iter_slot);
+        }
         let j = self.emit(Op::Jump(0));
         let c = &mut self.f().controls[target];
         if is_continue {
@@ -2137,9 +2214,26 @@ impl Compiler {
     fn for_in_of(&mut self, left: &ForHead, right: &Expr, body: &Stmt, is_of: bool) -> CResult<()> {
         self.expr(right)?;
         self.emit(if is_of { Op::GetIterator } else { Op::ForInPrepare });
+        // for-of: one handler covers every iteration, so an exception thrown by the
+        // head's assignment or the body closes the iterator (IteratorClose with a throw
+        // completion). IterNextGuarded leaves the handler first when `next()` itself
+        // throws, since that error must not close the iterator.
+        let iter_slot = if is_of {
+            let slot = self.new_local();
+            self.emit(Op::StoreLocal(slot));
+            Some(slot)
+        } else {
+            None
+        };
+        let handler = is_of.then(|| self.emit(Op::EnterTry(0)));
         let top = self.here();
-        let next = self.emit(Op::IterNext(0));
+        let next = self.emit(if is_of { Op::IterNextGuarded(0) } else { Op::IterNext(0) });
         self.loop_control(1);
+        if let Some(slot) = iter_slot {
+            let c = self.f().controls.last_mut().expect("loop");
+            c.iter_close = 1;
+            c.iter_slot = slot;
+        }
         let lexical = match left {
             ForHead::Var(VarKind::Var, p) => {
                 self.destructure(p, false)?;
@@ -2166,14 +2260,26 @@ impl Compiler {
         let cont = self.here();
         self.emit(Op::Jump(top as u32));
         self.patch_here(next);
-        self.pop_control(Some(cont));
-        self.emit(Op::Pop);
+        if let Some(h) = handler {
+            self.emit(Op::ExitTry);
+            self.pop_control(Some(cont));
+            self.emit(Op::Pop);
+            let end = self.emit(Op::Jump(0));
+            self.patch_here(h);
+            self.emit(Op::IterCloseThrow);
+            self.patch_here(end);
+        } else {
+            self.pop_control(Some(cont));
+            self.emit(Op::Pop);
+        }
         Ok(())
     }
 
     fn for_await_of(&mut self, left: &ForHead, right: &Expr, body: &Stmt) -> CResult<()> {
         self.expr(right)?;
         self.emit(Op::GetAsyncIterator);
+        let iter_slot = self.new_local();
+        self.emit(Op::StoreLocal(iter_slot));
         let done_c = self.str_const("done");
         let val_c = self.str_const("value");
         let top = self.here();
@@ -2185,6 +2291,20 @@ impl Compiler {
         let done_jump = self.emit(Op::JumpIfTrue(0));
         self.emit(Op::GetProp(val_c));
         self.loop_control(1);
+        {
+            let c = self.f().controls.last_mut().expect("loop");
+            c.iter_close = 2;
+            c.iter_slot = iter_slot;
+        }
+        // An exception from the head's assignment or the body closes the iterator
+        // (AsyncIteratorClose with a throw completion); errors from next() do not.
+        // The handler is entered with only the iterator on the stack.
+        let value_tmp = self.new_local();
+        self.emit(Op::StoreLocal(value_tmp));
+        self.emit(Op::Pop);
+        let handler = self.emit(Op::EnterTry(0));
+        self.emit(Op::LoadLocal(value_tmp));
+        self.push_control(ControlKind::Try, Vec::new(), 0);
         let lexical = match left {
             ForHead::Var(VarKind::Var, p) => {
                 self.destructure(p, false)?;
@@ -2208,8 +2328,31 @@ impl Compiler {
         if lexical {
             self.exit_scope();
         }
+        self.f().controls.pop();
+        self.emit(Op::ExitTry);
         let cont = self.here();
         self.emit(Op::Jump(top as u32));
+        // Throw path: [iterator, exception] -> call return(), await it, ignore whatever
+        // it does, rethrow the original exception.
+        self.patch_here(handler);
+        let exc = self.new_local();
+        self.emit(Op::StoreLocal(exc));
+        self.emit(Op::Pop);
+        // Stack [iterator] at every merge point below.
+        let h2 = self.emit(Op::EnterTry(0));
+        self.emit(Op::Dup);
+        let skip = self.emit(Op::AsyncIterReturnCall(0));
+        self.emit(Op::Await);
+        self.emit(Op::Pop);
+        self.patch_here(skip);
+        self.emit(Op::ExitTry);
+        let merge = self.emit(Op::Jump(0));
+        self.patch_here(h2);
+        self.emit(Op::Pop);
+        self.patch_here(merge);
+        self.emit(Op::Pop);
+        self.emit(Op::LoadLocal(exc));
+        self.emit(Op::Throw);
         self.patch_here(done_jump);
         self.emit(Op::Pop); // pop { value, done: true }
         self.pop_control(Some(cont));
@@ -2404,20 +2547,25 @@ impl Compiler {
                 let mut keys = Vec::new();
                 for p in props {
                     self.emit(Op::Dup);
+                    let tref;
                     match &p.key {
                         PropKey::Computed(k) => {
                             self.expr(k)?;
+                            // The key is a property key before the target is evaluated.
+                            self.emit(Op::ToPropertyKey);
                             if rest.is_some() {
                                 // Keep the evaluated key so the rest object can exclude it.
                                 let tmp = self.new_local();
                                 self.emit(Op::StoreLocal(tmp));
                                 keys.push(RestKey::Temp(tmp));
                             }
+                            tref = self.eval_target_ref(&p.value)?;
                             self.emit(Op::GetElem);
                         }
                         key => {
                             let name = static_key(key).unwrap_or_default();
                             keys.push(RestKey::Static(name.clone()));
+                            tref = self.eval_target_ref(&p.value)?;
                             let c = self.str_const(&name);
                             self.emit(Op::GetProp(c));
                         }
@@ -2427,7 +2575,7 @@ impl Compiler {
                         _ => String::new(),
                     };
                     self.emit_default(&p.default, &hint)?;
-                    self.destructure(&p.value, init)?;
+                    self.store_target(&p.value, tref, init)?;
                 }
                 match rest {
                     Some(r) => {
@@ -2452,43 +2600,127 @@ impl Compiler {
             }
             Pattern::Array { elems, rest, .. } => {
                 self.emit(Op::GetIterator);
-                let track_done = rest.is_none().then(|| {
-                    let slot = self.new_local();
-                    self.emit(Op::False);
-                    self.emit(Op::StoreLocal(slot));
-                    self.emit(Op::Pop);
-                    slot
-                });
+                let iter_slot = self.new_local();
+                self.emit(Op::StoreLocal(iter_slot));
+                // [[Done]] of the iterator record: an abrupt completion while it is
+                // false closes the iterator (IteratorClose with a throw completion).
+                let slot = self.new_local();
+                self.emit(Op::False);
+                self.emit(Op::StoreLocal(slot));
+                self.emit(Op::Pop);
+                let handler = self.emit(Op::EnterTry(0));
+                self.push_control(ControlKind::Try, Vec::new(), 0);
+                {
+                    let c = self.f().controls.last_mut().expect("try");
+                    c.iter_close = 3;
+                    c.iter_slot = iter_slot;
+                    c.done_slot = slot;
+                }
                 for el in elems {
-                    if let Some(slot) = track_done {
-                        self.emit(Op::IterStepTracked(slot));
-                    } else {
-                        self.emit(Op::IterStep);
-                    }
                     match el {
                         None => {
+                            self.emit(Op::IterStepTracked(slot));
                             self.emit(Op::Pop);
                         }
                         Some(el) => {
+                            // A target that is not a pattern is evaluated before the
+                            // iterator steps (IteratorDestructuringAssignmentEvaluation).
+                            let tref = self.eval_target_ref(&el.target)?;
+                            self.emit(Op::IterStepTracked(slot));
                             let hint = match &el.target {
                                 Pattern::Ident(n, _) => n.clone(),
                                 _ => String::new(),
                             };
                             self.emit_default(&el.default, &hint)?;
-                            self.destructure(&el.target, init)?;
+                            self.store_target(&el.target, tref, init)?;
                         }
                     }
                 }
                 if let Some(r) = rest {
+                    let tref = self.eval_target_ref(r)?;
+                    // The rest element runs the iterator to completion (or to an error
+                    // from next(), which also marks it done), so nothing closes it after.
+                    self.emit(Op::True);
+                    self.emit(Op::StoreLocal(slot));
+                    self.emit(Op::Pop);
                     self.emit(Op::IterRest);
-                    self.destructure(r, init)?;
-                } else if let Some(slot) = track_done {
+                    self.store_target(r, tref, init)?;
+                }
+                self.f().controls.pop();
+                self.emit(Op::ExitTry);
+                if rest.is_none() {
                     self.emit(Op::IterCloseIfNotDone(slot));
                 }
                 self.emit(Op::Pop);
+                let end = self.emit(Op::Jump(0));
+                self.patch_here(handler);
+                self.emit(Op::IterCloseThrowIfNotDone(slot));
+                self.patch_here(end);
             }
         }
         Ok(())
+    }
+
+    /// Evaluates the reference of a destructuring target that is a property access
+    /// (its object, and its key when computed) into locals, leaving the stack as it
+    /// was. Other targets are resolved when stored.
+    fn eval_target_ref(&mut self, pat: &Pattern) -> CResult<Option<TargetRef>> {
+        let Pattern::Expr(e) = pat else { return Ok(None) };
+        let Expr::Member { object, prop, optional: false, .. } = strip_paren(e) else { return Ok(None) };
+        self.expr(object)?;
+        let obj = self.new_local();
+        self.emit(Op::StoreLocal(obj));
+        self.emit(Op::Pop);
+        Ok(Some(match prop {
+            MemberProp::Ident(n) => TargetRef::Named(obj, self.str_const(n)),
+            MemberProp::Computed(k) => {
+                self.expr(k)?;
+                let key = self.new_local();
+                self.emit(Op::StoreLocal(key));
+                self.emit(Op::Pop);
+                TargetRef::Keyed(obj, key)
+            }
+            MemberProp::Private(p) => {
+                self.emit_load_private_brand(p)?;
+                let brand = self.new_local();
+                self.emit(Op::StoreLocal(brand));
+                self.emit(Op::Pop);
+                TargetRef::Private(obj, brand, self.str_const(p))
+            }
+        }))
+    }
+
+    /// Stores the value on top of the stack (consuming it) into `pat`, through the
+    /// reference `eval_target_ref` evaluated for it, if any.
+    fn store_target(&mut self, pat: &Pattern, tref: Option<TargetRef>, init: bool) -> CResult<()> {
+        match tref {
+            None => self.destructure(pat, init),
+            Some(TargetRef::Named(obj, c)) => {
+                self.emit(Op::LoadLocal(obj));
+                self.emit(Op::Swap);
+                self.emit(Op::SetProp(c));
+                self.emit(Op::Pop);
+                Ok(())
+            }
+            Some(TargetRef::Keyed(obj, key)) => {
+                self.emit(Op::LoadLocal(obj));
+                self.emit(Op::LoadLocal(key));
+                self.emit(Op::Rot3);
+                self.emit(Op::Rot3);
+                self.emit(Op::SetElem);
+                self.emit(Op::Pop);
+                Ok(())
+            }
+            Some(TargetRef::Private(obj, brand, c)) => {
+                self.emit(Op::LoadLocal(obj));
+                self.emit(Op::LoadLocal(brand));
+                self.emit(Op::Rot3);
+                self.emit(Op::Rot3);
+                self.emit(Op::SetPrivate(c));
+                self.emit(Op::Pop);
+                Ok(())
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -3130,6 +3362,21 @@ impl Compiler {
                     self.emit(Op::BindThis);
                     return Ok(());
                 }
+                if let Expr::Ident(n, _) = &**callee
+                    && let Some((id, argc)) = crate::disposal::intrinsic_id(n)
+                {
+                    // A hidden helper of a lowered `using` scope: never a user binding,
+                    // since no identifier in source text can start with `%`.
+                    for a in args {
+                        match a {
+                            ArrayElem::Expr(e) => self.expr(e)?,
+                            ArrayElem::Spread(_) => unreachable!("intrinsic calls never spread"),
+                        }
+                    }
+                    debug_assert_eq!(args.len(), argc as usize);
+                    self.emit(Op::Intrinsic(id, argc));
+                    return Ok(());
+                }
                 let is_direct_eval = !*optional && matches!(strip_paren(callee), Expr::Ident(n, _) if n == "eval");
                 self.callee(callee)?;
                 if *optional {
@@ -3246,6 +3493,7 @@ impl Compiler {
                         self.emit(Op::Await);
                     }
                     self.emit(Op::Yield);
+                    self.emit_yield_return_path()?;
                 }
             }
             Expr::Await(arg, _) => {

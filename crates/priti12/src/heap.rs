@@ -550,6 +550,11 @@ pub(crate) enum ObjectKind {
     IterHelper { state: HelperState, data: Option<Box<HelperData>> },
     /// An object of %WrapForValidIteratorPrototype% (from `Iterator.from`).
     WrapForValidIter(IterRec),
+    /// A DisposeCapability (Explicit Resource Management): the resources of one `using`
+    /// scope, or of one `AsyncDisposableStack.prototype.disposeAsync` run.
+    DisposeCapability(Box<DisposeCap>),
+    /// A `DisposableStack` or `AsyncDisposableStack`.
+    DisposableStack { disposed: bool, is_async: bool, resources: Vec<DisposableResource> },
     ProxyRevoker(Rc<Cell<bool>>),
     /// Host-owned object carrying an opaque host ID (e.g., Nirvana DOM NodeId).
     Host(u32),
@@ -580,6 +585,69 @@ pub(crate) enum PromiseHelperKind {
     /// Promise.any reject element (§27.2.4.3.2).
     AnyReject { index: usize, errors: ObjRef, remaining: Rc<Cell<usize>>, cap: Capability, called: Rc<Cell<bool>> },
     WrapIterResult(bool),
+    /// Settles one awaited disposal of an async DisposeCapability and runs the next step.
+    AsyncDisposeStep { cap: ObjRef, rejected: bool },
+}
+
+/// How a disposable resource is released (DisposableResource Record, plus the closures
+/// that `adopt`, `defer` and `await using` of a sync disposable create).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisposeCall {
+    /// `method.call(value)`.
+    Method,
+    /// `await using` of an object with only `[Symbol.dispose]`: `method.call(value)`, result ignored.
+    SyncInAsync,
+    /// `stack.adopt(value, onDispose)`: `onDispose(value)`.
+    Adopt,
+    /// `stack.defer(onDispose)`: `onDispose()`.
+    Defer,
+    /// `await using x = null`: nothing to call, but disposal still awaits once.
+    Null,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DisposableResource {
+    pub value: Val,
+    pub method: Val,
+    pub call: DisposeCall,
+    /// The resource's hint is async-dispose.
+    pub is_async: bool,
+}
+
+/// The state of DisposeResources (§9.4.?) while it runs, possibly across awaits.
+#[derive(Clone, Debug)]
+pub(crate) struct DisposeCap {
+    pub resources: Vec<DisposableResource>,
+    /// The completion so far: `Some` once the scope body or a disposal threw.
+    pub error: Option<Val>,
+    pub needs_await: bool,
+    pub has_awaited: bool,
+    /// The value the next await is for.
+    pub pending: Val,
+    /// Settled when an `AsyncDisposableStack.prototype.disposeAsync` run finishes.
+    pub promise: Option<ObjRef>,
+}
+
+impl Default for DisposeCap {
+    fn default() -> Self {
+        Self { resources: Vec::new(), error: None, needs_await: false, has_awaited: false, pending: Val::Undefined, promise: None }
+    }
+}
+
+impl DisposeCap {
+    pub(crate) fn for_each_val(&self, mut f: impl FnMut(&Val)) {
+        for r in &self.resources {
+            f(&r.value);
+            f(&r.method);
+        }
+        if let Some(e) = &self.error {
+            f(e);
+        }
+        f(&self.pending);
+        if let Some(p) = self.promise {
+            f(&Val::Object(p));
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

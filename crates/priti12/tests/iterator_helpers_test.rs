@@ -11,6 +11,28 @@ fn val(src: &str) -> String {
     }
 }
 
+/// Runs a deeply nested script on its own thread. Debug builds use several times more
+/// Rust stack per level than release builds (which the default budget is tuned for), so
+/// there the thread and the VM's native stack budget grow by the same factor.
+fn deep_val(src: &'static str) -> String {
+    const SCALE: usize = if cfg!(debug_assertions) { 8 } else { 1 };
+    std::thread::Builder::new()
+        .stack_size(4 * 1024 * 1024 * SCALE)
+        .spawn(move || {
+            let mut vm = Vm::new();
+            if SCALE > 1 {
+                vm.set_native_stack_limit(640 * 1024 * SCALE);
+            }
+            match vm.eval(src) {
+                Ok(v) => vm.display(&v),
+                Err(e) => panic!("script failed: {e}\n--- source ---\n{src}"),
+            }
+        })
+        .expect("spawn")
+        .join()
+        .expect("script thread crashed")
+}
+
 fn err(src: &str) -> String {
     let mut vm = Vm::new();
     match vm.eval(src) {
@@ -241,11 +263,11 @@ fn long_chains_and_large_inputs_stay_fast() {
                a.values().map(x => x + 1).filter(x => x % 2 === 0).drop(10).take(50000).reduce((s, x) => s + x, 0)";
     assert_eq!(val(src), "2501050000");
     let src2 = "var it = [1].values(); for (var i = 0; i < 150; i++) it = it.map(x => x + 1); it.toArray()[0]";
-    assert_eq!(val(src2), "151");
+    assert_eq!(deep_val(src2), "151");
     // Absurdly deep chains must fail with a catchable RangeError, never overflow the Rust stack.
     let src3 = "var it = [1].values(); for (var i = 0; i < 5000; i++) it = it.map(x => x + 1);
                 try { it.toArray(); 'no error' } catch (e) { e instanceof RangeError ? 'range' : String(e) }";
-    assert_eq!(val(src3), "range");
+    assert_eq!(deep_val(src3), "range");
     assert!(start.elapsed().as_secs() < 20, "iterator helpers took {:?}", start.elapsed());
 }
 

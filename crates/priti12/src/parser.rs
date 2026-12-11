@@ -77,6 +77,8 @@ struct Ctx {
     allow_super_call: bool,
     allow_super_prop: bool,
     allow_new_target: bool,
+    /// Inside a class static block (arrows included, functions not): `await` is reserved.
+    in_static_block: bool,
 }
 
 #[derive(Clone)]
@@ -127,6 +129,7 @@ impl<'a> Parser<'a> {
                 allow_super_call: false,
                 allow_super_prop: false,
                 allow_new_target: false,
+                in_static_block: false,
             },
             labels: Labels {
                 names: Vec::new(),
@@ -291,7 +294,7 @@ impl<'a> Parser<'a> {
         RESERVED.contains(&name)
             || (self.ctx.strict && STRICT_RESERVED.contains(&name))
             || (name == "yield" && self.ctx.yield_kw)
-            || (name == "await" && (self.ctx.await_kw || self.module))
+            || (name == "await" && (self.ctx.await_kw || self.module || self.ctx.in_static_block))
     }
 
     /// Whether the current token can start an identifier reference or binding.
@@ -346,6 +349,19 @@ impl<'a> Parser<'a> {
             body.push(self.statement_list_item()?);
         }
         self.check_top_level_decls(&body, &[], start)?;
+        if let Some(Stmt::Var(d)) = body.iter().find(|s| is_using_decl(s)) {
+            if !self.module {
+                return Err(self.err(d.span, "'using' declarations are not allowed at the top level of a script"));
+            }
+            if body.iter().any(|s| matches!(s, Stmt::Export(_))) {
+                body = lower_using_module(body);
+            } else {
+                // Imports stay at the top; everything else becomes the disposal scope.
+                let (imports, rest): (Vec<Stmt>, Vec<Stmt>) = body.into_iter().partition(|s| matches!(s, Stmt::Import(_)));
+                body = imports;
+                body.extend(lower_using_scope(rest));
+            }
+        }
         Ok(Program {
             body,
             module: self.module,
@@ -434,6 +450,14 @@ impl<'a> Parser<'a> {
             self.semicolon()?;
             return Ok(Stmt::Var(d));
         }
+        if self.at_await_using_declaration(false)? {
+            let start = self.tok.span;
+            self.advance()?;
+            let mut d = self.var_decl(VarKind::AwaitUsing, false)?;
+            d.span = self.span_from(start);
+            self.semicolon()?;
+            return Ok(Stmt::Var(d));
+        }
         if self.module && self.is_word("import") {
             let next = self.peek()?;
             if !next.is_punct(Punct::LParen) && !next.is_punct(Punct::Dot) {
@@ -473,6 +497,40 @@ impl<'a> Parser<'a> {
         let next = self.peek()?;
         Ok(!next.newline_before
             && matches!(&next.kind, TokenKind::Ident { name, .. } if name != "in" && name != "of" && name != "instanceof"))
+    }
+
+    /// `await using x` ahead: `await` in a context where it is a keyword, then `using`
+    /// and a binding name, with no line break between the three.
+    fn at_await_using_declaration(&mut self, in_for_head: bool) -> PResult<bool> {
+        if !self.is_word("await") || !self.ctx.await_kw || self.tok_has_escape() {
+            return Ok(false);
+        }
+        let next = self.peek()?;
+        if !next.is_word("using") || next.newline_before || matches!(next.kind, TokenKind::Ident { escaped: true, .. }) {
+            return Ok(false);
+        }
+        let cp = self.checkpoint();
+        self.advance()?;
+        self.advance()?;
+        let third = self.tok.clone();
+        self.rewind(cp);
+        Ok(!third.newline_before
+            && matches!(&third.kind, TokenKind::Ident { name, .. }
+                if name != "in" && name != "instanceof" && (!in_for_head || name != "of" || self.ctx.await_kw)))
+    }
+
+    /// `using of =` ahead, with no line break after `using`.
+    fn at_using_of_initializer(&mut self) -> PResult<bool> {
+        let next = self.peek()?;
+        if !next.is_word("of") || next.newline_before {
+            return Ok(false);
+        }
+        let cp = self.checkpoint();
+        self.advance()?;
+        self.advance()?;
+        let third = self.tok.is_punct(Punct::Eq);
+        self.rewind(cp);
+        Ok(third)
     }
 
     fn statement(&mut self) -> PResult<Stmt> {
@@ -597,7 +655,7 @@ impl<'a> Parser<'a> {
         }
         self.advance()?;
         self.check_block_decls(&body)?;
-        Ok(body)
+        Ok(lower_using_scope(body))
     }
 
     fn loop_body(&mut self) -> PResult<Stmt> {
@@ -709,6 +767,9 @@ impl<'a> Parser<'a> {
             });
         }
         self.labels.switch_depth -= 1;
+        if let Some(Stmt::Var(d)) = cases.iter().flat_map(|c| c.body.iter()).find(|s| is_using_decl(s)) {
+            return Err(self.err(d.span, "'using' declarations are not allowed directly in a case clause"));
+        }
         let all_case_stmts: Vec<&Stmt> = cases.iter().flat_map(|c| c.body.iter()).collect();
         self.check_block_decls_refs(&all_case_stmts)?;
         Ok(Stmt::Switch {
@@ -779,13 +840,23 @@ impl<'a> Parser<'a> {
                 Some(VarKind::Const)
             } else if self.at_let_declaration()? {
                 Some(VarKind::Let)
-            } else if self.at_using_declaration()? && !self.peek()?.is_word("of") {
+            } else if self.at_using_declaration()? {
                 Some(VarKind::Using)
+            } else if self.is_word("using") && self.at_using_of_initializer()? {
+                // `for (using of = r;;)`: only for-of forbids a `using` binding named `of`.
+                Some(VarKind::Using)
+            } else if self.at_await_using_declaration(true)? {
+                self.advance()?;
+                Some(VarKind::AwaitUsing)
             } else {
                 None
             };
             if let Some(kind) = decl_kind {
+                let is_using = matches!(kind, VarKind::Using | VarKind::AwaitUsing);
                 let decl = self.var_decl(kind, true)?;
+                if is_using && self.is_word("in") {
+                    return Err(self.err(decl.span, "'using' declarations are not allowed in for-in loops"));
+                }
                 if (self.is_word("of") || self.is_word("in")) && decl.decls.len() == 1 {
                     let is_of = self.is_word("of");
                     let d = &decl.decls[0];
@@ -801,7 +872,7 @@ impl<'a> Parser<'a> {
                     return self.for_in_of_rest(start, ForHead::Var(kind, target), is_of, is_await);
                 }
                 for d in &decl.decls {
-                    if d.init.is_none() && (kind == VarKind::Const || !matches!(d.target, Pattern::Ident(..))) {
+                    if d.init.is_none() && (kind == VarKind::Const || is_using || !matches!(d.target, Pattern::Ident(..))) {
                         return Err(self.err(d.span, "missing initializer in declaration"));
                     }
                 }
@@ -843,12 +914,27 @@ impl<'a> Parser<'a> {
         };
         self.expect(Punct::RParen)?;
         let body = self.loop_body()?;
+        let span = self.span_from(start);
+        if let Some(ForInit::Var(d)) = &init
+            && d.kind != VarKind::Var
+        {
+            let pats: Vec<&Pattern> = d.decls.iter().map(|x| &x.target).collect();
+            self.check_for_head_names(&pats, &body)?;
+        }
+        if let Some(ForInit::Var(d)) = &init
+            && matches!(d.kind, VarKind::Using | VarKind::AwaitUsing)
+        {
+            // `for (using x = r; ...)`: the resources live as long as the whole loop.
+            let Some(ForInit::Var(d)) = init else { unreachable!() };
+            let looped = Stmt::For { init: None, test, update, body: Box::new(body), span };
+            return Ok(Stmt::Block(lower_using_scope(vec![Stmt::Var(d), looped]), span));
+        }
         Ok(Stmt::For {
             init,
             test,
             update,
             body: Box::new(body),
-            span: self.span_from(start),
+            span,
         })
     }
 
@@ -866,6 +952,28 @@ impl<'a> Parser<'a> {
         Ok(first)
     }
 
+    /// Early errors of a lexical for head (§14.7.4.1, §14.7.5.1): its bound names must be
+    /// distinct and none may also be a var-declared name of the body.
+    fn check_for_head_names(&self, pats: &[&Pattern], body: &Stmt) -> PResult<()> {
+        let mut names = Vec::new();
+        for p in pats {
+            collect_pattern_names(p, &mut names);
+        }
+        for (i, (n, sp)) in names.iter().enumerate() {
+            if names[..i].iter().any(|(m, _)| m == n) {
+                return Err(self.err(*sp, format!("Identifier '{n}' has already been declared")));
+            }
+        }
+        let mut vars = Vec::new();
+        collect_stmt_var_names(body, &mut vars);
+        for (v, sp) in vars {
+            if names.iter().any(|(n, _)| *n == v) {
+                return Err(self.err(sp, format!("Identifier '{v}' has already been declared")));
+            }
+        }
+        Ok(())
+    }
+
     fn for_in_of_rest(&mut self, start: Span, left: ForHead, is_of: bool, is_await: bool) -> PResult<Stmt> {
         self.advance()?;
         let right = if is_of {
@@ -874,8 +982,22 @@ impl<'a> Parser<'a> {
             self.expression(false)?
         };
         self.expect(Punct::RParen)?;
-        let body = self.loop_body()?;
+        let mut body = self.loop_body()?;
         let span = self.span_from(start);
+        if let ForHead::Var(kind, p) = &left
+            && *kind != VarKind::Var
+        {
+            self.check_for_head_names(&[p], &body)?;
+        }
+        let mut left = left;
+        if let ForHead::Var(kind @ (VarKind::Using | VarKind::AwaitUsing), Pattern::Ident(name, nspan)) = &left {
+            // `for (using x of xs) body`: each iteration's value is disposed when that
+            // iteration ends.
+            let is_async = *kind == VarKind::AwaitUsing;
+            let add = add_resource_stmt(is_async, name, *nspan);
+            body = Stmt::Block(wrap_dispose(vec![add, body], is_async, span), span);
+            left = ForHead::Var(VarKind::Const, Pattern::Ident(name.clone(), *nspan));
+        }
         Ok(if is_of {
             Stmt::ForOf {
                 left,
@@ -938,7 +1060,7 @@ impl<'a> Parser<'a> {
         let mut decls = Vec::new();
         loop {
             let dstart = self.tok.span;
-            let target = if kind == VarKind::Using {
+            let target = if kind == VarKind::Using || kind == VarKind::AwaitUsing {
                 let (n, s) = self.binding_identifier()?;
                 Pattern::Ident(n, s)
             } else {
@@ -956,8 +1078,11 @@ impl<'a> Parser<'a> {
                 None
             };
             if !in_for && init.is_none() {
-                if kind == VarKind::Const || kind == VarKind::Using {
+                if kind == VarKind::Const {
                     return Err(self.err(dstart, "missing initializer in const declaration"));
+                }
+                if kind == VarKind::Using || kind == VarKind::AwaitUsing {
+                    return Err(self.err(dstart, "missing initializer in 'using' declaration"));
                 }
                 if !matches!(target, Pattern::Ident(..)) {
                     return Err(self.err(dstart, "missing initializer in destructuring declaration"));
@@ -1092,6 +1217,7 @@ impl<'a> Parser<'a> {
                 let inner = Ctx {
                     yield_kw: is_generator,
                     await_kw: is_async || self.module,
+                    in_static_block: false,
                     ..self.ctx
                 };
                 self.with_ctx(inner, |p| p.check_binding_name(&name, span))?;
@@ -1123,6 +1249,7 @@ impl<'a> Parser<'a> {
             allow_super_call: self.ctx.allow_super_call && is_method,
             allow_super_prop: is_method,
             allow_new_target: true,
+            in_static_block: false,
         };
         let ctx = Ctx {
             allow_super_call: if is_method { self.ctx.allow_super_call } else { false },
@@ -1166,7 +1293,7 @@ impl<'a> Parser<'a> {
             Ok(Function {
                 name: None,
                 params,
-                body: FunctionBody::Block(body),
+                body: FunctionBody::Block(lower_using_body(body)),
                 is_async,
                 is_generator,
                 is_arrow: false,
@@ -1318,6 +1445,7 @@ impl<'a> Parser<'a> {
                     allow_super_call: false,
                     allow_super_prop: true,
                     allow_new_target: true,
+                    in_static_block: true,
                     ..self.ctx
                 };
                 let saved = std::mem::replace(&mut self.labels, Labels { names: vec![], iteration_depth: 0, switch_depth: 0 });
@@ -1398,6 +1526,7 @@ impl<'a> Parser<'a> {
                 allow_super_call: false,
                 allow_super_prop: true,
                 allow_new_target: true,
+                in_static_block: false,
                 ..self.ctx
             };
             Some(Box::new(self.with_ctx(ctx, |p| p.assignment(false))?))
@@ -1951,6 +2080,7 @@ impl<'a> Parser<'a> {
             yield_kw: false,
             await_kw: is_async,
             in_class_field: self.ctx.in_class_field && !is_async,
+            in_static_block: false,
             ..self.ctx
         };
         let saved_labels = std::mem::replace(&mut self.labels, Labels { names: vec![], iteration_depth: 0, switch_depth: 0 });
@@ -1972,7 +2102,7 @@ impl<'a> Parser<'a> {
                     body.push(p.statement_list_item()?);
                 }
                 p.advance()?;
-                Ok((FunctionBody::Block(body), p.ctx.strict))
+                Ok((FunctionBody::Block(lower_using_body(body)), p.ctx.strict))
             } else {
                 if p.ctx.strict {
                     p.recheck_params_strict(&params)?;
@@ -3019,4 +3149,166 @@ fn pattern_has_expr_target(p: &Pattern) -> bool {
             elems.iter().flatten().any(|x| pattern_has_expr_target(&x.target)) || rest.as_deref().is_some_and(pattern_has_expr_target)
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Lowering of `using` / `await using` (Explicit Resource Management)
+//
+// A statement list that declares `using` bindings becomes
+//
+//     const %ds = %DisposeNew();
+//     try {
+//         const x = init; if (%DisposeAddSync(%ds, x)) {}      // per binding, in order
+//         ...the rest of the list...
+//     } catch (%e) { if (%DisposeSetError(%ds, %e)) {} }
+//     finally { if (%DisposeAllSync(%ds)) {} }
+//
+// and, when any binding is `await using`, a finally that awaits between resources:
+//
+//     finally {
+//         while (%DisposeStep(%ds)) {
+//             try { if (await %DisposeTakePending(%ds)) {} } catch (%e) { if (%DisposeSetError(%ds, %e)) {} }
+//         }
+//         if (%DisposeFinish(%ds)) {}
+//     }
+//
+// `%` names cannot be written in source, so the lowering never collides with user code.
+// Wrapping hidden calls in `if` keeps them out of the statement-list completion value.
+
+const DISPOSE_CAP: &str = "%ds";
+const DISPOSE_ERR: &str = "%e";
+
+fn is_using_decl(s: &Stmt) -> bool {
+    matches!(s, Stmt::Var(d) if matches!(d.kind, VarKind::Using | VarKind::AwaitUsing))
+}
+
+fn hidden_call(name: &str, args: Vec<Expr>, span: Span) -> Expr {
+    Expr::Call {
+        callee: Box::new(Expr::Ident(name.to_string(), span)),
+        args: args.into_iter().map(ArrayElem::Expr).collect(),
+        optional: false,
+        span,
+    }
+}
+
+fn ident(name: &str, span: Span) -> Expr {
+    Expr::Ident(name.to_string(), span)
+}
+
+/// `if (e) {}`: evaluates `e` for its effects without touching the completion value.
+fn effect_stmt(e: Expr, span: Span) -> Stmt {
+    Stmt::If { test: Box::new(e), cons: Box::new(Stmt::Empty(span)), alt: None, span }
+}
+
+fn add_resource_stmt(is_async: bool, name: &str, span: Span) -> Stmt {
+    let f = if is_async { "%DisposeAddAsync" } else { "%DisposeAddSync" };
+    effect_stmt(hidden_call(f, vec![ident(DISPOSE_CAP, span), ident(name, span)], span), span)
+}
+
+fn set_error_handler(span: Span) -> CatchClause {
+    CatchClause {
+        param: Some(Pattern::Ident(DISPOSE_ERR.to_string(), span)),
+        body: vec![effect_stmt(hidden_call("%DisposeSetError", vec![ident(DISPOSE_CAP, span), ident(DISPOSE_ERR, span)], span), span)],
+        span,
+    }
+}
+
+/// The statements that dispose the scope's resources: the `finally` of the lowering.
+fn dispose_finalizer(is_async: bool, span: Span) -> Vec<Stmt> {
+    let cap = || ident(DISPOSE_CAP, span);
+    if !is_async {
+        return vec![effect_stmt(hidden_call("%DisposeAllSync", vec![cap()], span), span)];
+    }
+    let awaited = Expr::Await(Box::new(hidden_call("%DisposeTakePending", vec![cap()], span)), span);
+    let step = Stmt::Try {
+        block: vec![effect_stmt(awaited, span)],
+        handler: Some(set_error_handler(span)),
+        finalizer: None,
+        span,
+    };
+    vec![
+        Stmt::While { test: Box::new(hidden_call("%DisposeStep", vec![cap()], span)), body: Box::new(Stmt::Block(vec![step], span)), span },
+        effect_stmt(hidden_call("%DisposeFinish", vec![cap()], span), span),
+    ]
+}
+
+/// `const %ds = %DisposeNew();`
+fn cap_decl(span: Span) -> Stmt {
+    Stmt::Var(VarDecl {
+        kind: VarKind::Const,
+        decls: vec![VarDeclarator {
+            target: Pattern::Ident(DISPOSE_CAP.to_string(), span),
+            init: Some(Box::new(hidden_call("%DisposeNew", Vec::new(), span))),
+            span,
+        }],
+        span,
+    })
+}
+
+/// Wraps `body` in the try statement that disposes the scope's resources.
+fn wrap_dispose(body: Vec<Stmt>, is_async: bool, span: Span) -> Vec<Stmt> {
+    let finalizer = dispose_finalizer(is_async, span);
+    vec![
+        cap_decl(span),
+        Stmt::Try { block: body, handler: Some(set_error_handler(span)), finalizer: Some(finalizer), span },
+    ]
+}
+
+/// Replaces each `using` declaration with `const` bindings, each followed by the call
+/// that adds it to the scope's resources. Returns the span of the first one and whether
+/// any is `await using`.
+fn expand_using_decls(stmts: Vec<Stmt>) -> (Vec<Stmt>, Option<Span>, bool) {
+    let mut first = None;
+    let mut is_async = false;
+    let mut body = Vec::with_capacity(stmts.len() + 4);
+    for s in stmts {
+        match s {
+            Stmt::Var(d) if matches!(d.kind, VarKind::Using | VarKind::AwaitUsing) => {
+                let decl_async = d.kind == VarKind::AwaitUsing;
+                is_async |= decl_async;
+                first.get_or_insert(d.span);
+                for decl in d.decls {
+                    let Pattern::Ident(name, nspan) = &decl.target else { unreachable!("using binds identifiers only") };
+                    let add = add_resource_stmt(decl_async, name, *nspan);
+                    body.push(Stmt::Var(VarDecl { kind: VarKind::Const, decls: vec![decl], span: d.span }));
+                    body.push(add);
+                }
+            }
+            other => body.push(other),
+        }
+    }
+    (body, first, is_async)
+}
+
+/// A module that exports bindings keeps its declarations at the top level: its `using`
+/// resources are disposed when evaluation reaches the end of the module.
+fn lower_using_module(stmts: Vec<Stmt>) -> Vec<Stmt> {
+    let (body, first, is_async) = expand_using_decls(stmts);
+    let Some(span) = first else { return body };
+    let (imports, rest): (Vec<Stmt>, Vec<Stmt>) = body.into_iter().partition(|s| matches!(s, Stmt::Import(_)));
+    let mut out = imports;
+    out.push(cap_decl(span));
+    out.extend(rest);
+    out.extend(dispose_finalizer(is_async, span));
+    out
+}
+
+/// Lowers a block's statement list when it declares `using` bindings (see above).
+fn lower_using_scope(stmts: Vec<Stmt>) -> Vec<Stmt> {
+    if !stmts.iter().any(is_using_decl) {
+        return stmts;
+    }
+    let (body, first, is_async) = expand_using_decls(stmts);
+    wrap_dispose(body, is_async, first.unwrap_or_default())
+}
+
+/// Lowers a function body, keeping its directive prologue in front.
+fn lower_using_body(mut stmts: Vec<Stmt>) -> Vec<Stmt> {
+    if !stmts.iter().any(is_using_decl) {
+        return stmts;
+    }
+    let n = stmts.iter().take_while(|s| matches!(s, Stmt::Directive(..))).count();
+    let rest = stmts.split_off(n);
+    stmts.extend(lower_using_scope(rest));
+    stmts
 }
