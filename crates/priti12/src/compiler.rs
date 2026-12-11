@@ -187,6 +187,8 @@ struct FnState {
     line: u32,
     col: u32,
     chain_jumps: Vec<Vec<usize>>,
+    /// Byte range of this function's source text, for `Function.prototype.toString`.
+    src_span: Option<(u32, u32)>,
 }
 
 struct PrivateScope {
@@ -204,6 +206,8 @@ pub struct Compiler {
     decl_fn: bool,
     /// Bounds recursion so absurdly nested code is an error, not a process abort.
     stack: crate::stack::StackGuard,
+    /// The source being compiled, when its functions should keep their source text.
+    source: Option<Rc<str>>,
 }
 
 /// Compiles a classic script. Top-level `var`/functions become global object
@@ -215,22 +219,44 @@ pub fn compile_script(program: &Program) -> CResult<Rc<FunctionCode>> {
 /// Compiles a classic script that was loaded from `url` (shown in `error.stack` and used
 /// as the referrer of its `import()` calls).
 pub fn compile_script_from(program: &Program, url: Option<&str>) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new() };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), source: None };
     c.script(program)
+}
+
+/// `compile_script_from`, keeping each function's source text from `src`.
+pub fn compile_script_with_source(program: &Program, url: Option<&str>, src: Rc<str>) -> CResult<Rc<FunctionCode>> {
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), source: Some(src) };
+    c.script(program)
+}
+
+/// `compile_module`, keeping each function's source text from `src`.
+pub fn compile_module_with_source(program: &Program, url: &str, src: Rc<str>) -> CResult<Rc<FunctionCode>> {
+    let mut c = Compiler {
+        fns: Vec::new(),
+        private_scopes: Vec::new(),
+        next_synth: 0,
+        module_url: Some(Rc::from(url)),
+        decl_fn: false,
+        stack: crate::stack::StackGuard::new(),
+        source: Some(src),
+    };
+    c.module(program)
+}
+
+/// Compiles a direct `eval` script with access to enclosing `Context` chains, keeping
+/// each function's source text from `src`.
+pub(crate) fn compile_eval_with_source(
+    program: &Program,
+    outer: &[EvalScopeDesc],
+    caller_strict: bool,
+    src: Rc<str>,
+) -> CResult<Rc<FunctionCode>> {
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false, stack: crate::stack::StackGuard::new(), source: Some(src) };
+    c.eval_script(program, outer, caller_strict)
 }
 
 pub(crate) struct EvalScopeDesc {
     pub meta: Option<Rc<crate::heap::EvalScopeMeta>>,
-}
-
-/// Compiles a direct `eval` script with access to enclosing `Context` chains.
-pub(crate) fn compile_eval(
-    program: &Program,
-    outer: &[EvalScopeDesc],
-    caller_strict: bool,
-) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false, stack: crate::stack::StackGuard::new() };
-    c.eval_script(program, outer, caller_strict)
 }
 
 /// Compiles an ES module. The module's namespace object is passed as argument 0.
@@ -242,6 +268,7 @@ pub fn compile_module(program: &Program, url: &str) -> CResult<Rc<FunctionCode>>
         module_url: Some(Rc::from(url)),
         decl_fn: false,
         stack: crate::stack::StackGuard::new(),
+        source: None,
     };
     c.module(program)
 }
@@ -355,6 +382,7 @@ impl Compiler {
             line: 1,
             col: 0,
             chain_jumps: Vec::new(),
+            src_span: None,
         });
     }
 
@@ -405,6 +433,10 @@ impl Compiler {
             prop_ic_map,
             prop_ic: vec![PropIc::default(); prop_ic_len],
             ctx_metas: f.ctx_metas,
+            source_text: match (&self.source, f.src_span) {
+                (Some(s), Some((a, b))) if a < b => Some((Rc::clone(s), a, b)),
+                _ => None,
+            },
         })
     }
 
@@ -1180,6 +1212,7 @@ impl Compiler {
         self.new_fn(func.strict, false, refs.nested);
         self.f().line = line;
         self.f().col = col;
+        self.f().src_span = Some((func.span.start, func.span.end));
         self.f().is_async = func.is_async;
         self.f().is_generator = func.is_generator;
         self.f().has_eval = refs.has_eval;
@@ -1365,6 +1398,7 @@ impl Compiler {
             prop_ic_map: Rc::clone(&code.prop_ic_map),
             prop_ic: vec![PropIc::default(); code.prop_ic.len()],
             ctx_metas: code.ctx_metas.clone(),
+            source_text: code.source_text.clone(),
         });
         let parent = self.f();
         parent.functions.push(code);
@@ -1473,11 +1507,13 @@ impl Compiler {
                     prop_ic_map: Rc::clone(&base.prop_ic_map),
                     prop_ic: vec![PropIc::default(); base.prop_ic.len()],
                     ctx_metas: base.ctx_metas.clone(),
+                    source_text: self.source.as_ref().map(|s| (Rc::clone(s), c.span.start, c.span.end)),
                 })
             }
             None => {
                 self.new_fn(true, false, HashSet::new());
                 self.f().line = line;
+                self.f().src_span = Some((c.span.start, c.span.end));
                 if has_super {
                     self.emit(Op::RestArgs(0));
                     self.emit(Op::SuperCallSpread);
@@ -2051,9 +2087,6 @@ impl Compiler {
         self.emit(Op::Pop);
         self.emit_cleanup(None)?;
         self.emit(Op::LoadLocal(tmp));
-        if self.fr().is_async && self.fr().is_generator {
-            self.emit(Op::Await);
-        }
         self.emit(Op::Return);
         self.patch_here(normal);
         Ok(())
@@ -3430,58 +3463,75 @@ impl Compiler {
             }
             Expr::Yield { arg, delegate, .. } => {
                 if *delegate {
-                    // `yield* iterable`: drive inner iterator, forwarding sent values,
-                    // evaluating to the inner iterator's final return value.
+                    // `yield* iterable` (§15.5.5): every resumption of this generator
+                    // (next, throw, return) is forwarded to the inner iterator; the
+                    // expression's value is the inner iterator's final value.
+                    let is_async = self.fr().is_async;
                     let it_slot = self.new_local();
-                    let sent_slot = self.new_local();
-                    let res_slot = self.new_local();
+                    let next_slot = self.new_local();
+                    let rv = self.new_local();
+                    let rk = self.new_local();
+                    let tmp = self.new_local();
                     match arg {
                         Some(e) => self.expr(e)?,
                         None => {
                             self.emit(Op::Undefined);
                         }
                     }
-                    if self.fr().is_async {
-                        self.emit(Op::GetAsyncIterator);
-                    } else {
-                        self.emit(Op::GetIterator);
-                    }
+                    self.emit(Op::YieldStarInit);
+                    self.emit(Op::StoreLocal(next_slot));
+                    self.emit(Op::Pop);
                     self.emit(Op::StoreLocal(it_slot));
                     self.emit(Op::Pop);
                     self.emit(Op::Undefined);
-                    self.emit(Op::StoreLocal(sent_slot));
+                    self.emit(Op::StoreLocal(rv));
                     self.emit(Op::Pop);
-
-                    let next_c = self.str_const("next");
-                    let done_c = self.str_const("done");
-                    let val_c = self.str_const("value");
+                    let zero = self.num_const(0.0);
+                    self.emit(Op::Const(zero));
+                    self.emit(Op::StoreLocal(rk));
+                    self.emit(Op::Pop);
 
                     let loop_top = self.here();
-                    // Call `it.next(sent)` -> [fn, it, sent] -> Call(1)
                     self.emit(Op::LoadLocal(it_slot));
-                    self.emit(Op::Dup);
-                    self.emit(Op::GetProp(next_c));
-                    self.emit(Op::Swap);
-                    self.emit(Op::LoadLocal(sent_slot));
-                    self.emit(Op::Call(1));
-                    if self.fr().is_async {
+                    self.emit(Op::LoadLocal(next_slot));
+                    self.emit(Op::LoadLocal(rv));
+                    self.emit(Op::LoadLocal(rk));
+                    let call_at = self.emit(Op::YieldStarCall { ret: 0, close: 0 });
+                    if is_async {
                         self.emit(Op::Await);
                     }
-                    self.emit(Op::StoreLocal(res_slot));
-                    self.emit(Op::GetProp(done_c));
-                    let j_done = self.emit(Op::JumpIfTrue(0));
-                    self.emit(Op::LoadLocal(res_slot));
-                    self.emit(Op::GetProp(val_c));
-                    if self.fr().is_async {
-                        self.emit(Op::Await);
+                    self.emit(Op::LoadLocal(rk));
+                    let check_at = self.emit(Op::YieldStarCheck { done: 0, ret: 0 });
+                    if is_async {
+                        self.emit(Op::Yield);
+                    } else {
+                        self.emit(Op::YieldRaw);
                     }
-                    self.emit(Op::Yield);
-                    self.emit(Op::StoreLocal(sent_slot));
-                    self.emit(Op::Pop);
+                    self.emit(Op::YieldStarResume { val: rv, kind: rk });
                     self.emit(Op::Jump(loop_top as u32));
-                    self.patch_here(j_done);
-                    self.emit(Op::LoadLocal(res_slot));
-                    self.emit(Op::GetProp(val_c));
+
+                    // An async inner iterator without `throw`: await its `return()`
+                    // result, then throw the protocol TypeError.
+                    let l_close = self.here();
+                    if is_async {
+                        self.emit(Op::Await);
+                    }
+                    self.emit(Op::YieldStarNoThrow);
+
+                    // A forwarded return completed: return from this generator.
+                    let l_ret = self.here();
+                    if is_async {
+                        self.emit(Op::Await);
+                    }
+                    self.emit(Op::StoreLocal(tmp));
+                    self.emit(Op::Pop);
+                    self.emit_cleanup(None)?;
+                    self.emit(Op::LoadLocal(tmp));
+                    self.emit(Op::Return);
+
+                    let l_done = self.here() as u32;
+                    self.f().code[call_at] = Op::YieldStarCall { ret: l_ret as u32, close: l_close as u32 };
+                    self.f().code[check_at] = Op::YieldStarCheck { done: l_done, ret: l_ret as u32 };
                 } else {
                     match arg {
                         Some(e) => self.expr(e)?,

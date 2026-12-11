@@ -11,6 +11,7 @@ pub mod builtins;
 pub mod bytecode;
 pub mod collections;
 pub mod compiler;
+pub mod date;
 pub mod heap;
 pub mod iterator_helpers;
 pub mod atomics;
@@ -37,6 +38,7 @@ pub mod shadow_realm;
 pub mod temporal;
 pub mod value;
 pub mod vm;
+pub mod yield_star;
 
 pub use lexer::{LexError, Lexer};
 pub use parser::{ParseError, Parser, parse_module, parse_script};

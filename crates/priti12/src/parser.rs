@@ -1265,6 +1265,11 @@ impl<'a> Parser<'a> {
         );
         let r = self.with_ctx(ctx, |p| {
             let params = p.formal_params()?;
+            if (is_generator || is_async) && params_contain_yield_or_await(&params, is_generator, is_async) {
+                // Early errors (§15.5.1, §15.8.1, §15.6.1): FormalParameters Contains
+                // YieldExpression / AwaitExpression.
+                return Err(p.err(start, "yield and await expressions are not allowed in formal parameters"));
+            }
             let simple = params.iter().all(|x| x.default.is_none() && !x.rest && matches!(x.pattern, Pattern::Ident(..)));
             p.expect(Punct::LBrace)?;
             let mut body = Vec::new();
@@ -1459,6 +1464,8 @@ impl<'a> Parser<'a> {
                 return Ok(ClassMember::StaticBlock(body?, self.span_from(start)));
             }
         }
+        // A method's source text (Function.prototype.toString) starts after `static`.
+        let method_start = self.tok.span;
         if self.is_word("accessor") && modifier_follows(self)? && !self.peek()?.newline_before {
             self.advance()?;
             is_accessor = true;
@@ -1494,7 +1501,7 @@ impl<'a> Parser<'a> {
             }
             let saved = self.ctx.allow_super_call;
             self.ctx.allow_super_call = kind == MethodKind::Constructor && derived;
-            let func = self.function_rest(start, is_async, is_generator, true);
+            let func = self.function_rest(method_start, is_async, is_generator, true);
             self.ctx.allow_super_call = saved;
             let func = func?;
             check_accessor_params(kind, &func).map_err(|m| self.err(key_span, m))?;

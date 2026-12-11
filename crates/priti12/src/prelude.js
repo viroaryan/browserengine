@@ -90,21 +90,6 @@
   // ---- Array --------------------------------------------------------------------------
   var AP = Array.prototype;
   defAll(AP, {
-    copyWithin: function copyWithin(target, start, end) {
-      var o = toObj(this), len = toLen(o.length);
-      var to = relIndex(target, len, 0), from = relIndex(start, len, 0), fin = relIndex(end, len, len);
-      var count = Math.min(fin - from, len - to);
-      if (from < to && to < from + count) {
-        for (var i = count - 1; i >= 0; i--) {
-          if (from + i in o) o[to + i] = o[from + i]; else delete o[to + i];
-        }
-      } else {
-        for (var j = 0; j < count; j++) {
-          if (from + j in o) o[to + j] = o[from + j]; else delete o[to + j];
-        }
-      }
-      return o;
-    },
     toReversed: function toReversed() {
       var o = toObj(this), len = toLen(o.length), out = new Array(len);
       for (var i = 0; i < len; i++) out[i] = o[len - 1 - i];
@@ -128,16 +113,6 @@
       out[i] = value;
       return out;
     }
-  });
-  def(Array, 'fromAsync', async function fromAsync(items, mapFn, thisArg) {
-    var out = [], i = 0;
-    if (items != null && (items[Symbol.asyncIterator] || items[Symbol.iterator])) {
-      for await (var v of items) out.push(mapFn ? await mapFn.call(thisArg, v, i++) : v);
-    } else {
-      var o = toObj(items), len = toLen(o.length);
-      for (; i < len; i++) { var x = await o[i]; out.push(mapFn ? await mapFn.call(thisArg, x, i) : x); }
-    }
-    return out;
   });
 
   // ---- String -------------------------------------------------------------------------
@@ -197,64 +172,6 @@
     value: function toLocaleString(locales, opts) { return formatNumber(Number.prototype.valueOf.call(this), opts); },
     writable: true, configurable: true
   });
-
-  // ---- Date (the engine has no time-zone database: local time is UTC) -----------------
-  var DP = Date.prototype;
-  var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  var LONG_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  var LONG_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  function p2(n) { return (n < 10 ? '0' : '') + n; }
-  function valid(d) { return !isNaN(DP.getTime.call(d)); }
-  function yearStr(y) { return y < 0 ? '-' + String(-y).padStart(6, '0') : String(y).padStart(4, '0'); }
-  function dateString(d) { return DAYS[d.getUTCDay()] + ' ' + MONTHS[d.getUTCMonth()] + ' ' + p2(d.getUTCDate()) + ' ' + yearStr(d.getUTCFullYear()); }
-  function timeString(d) { return p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds()) + ' GMT+0000 (Coordinated Universal Time)'; }
-  function localeDate(d) { return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '/' + d.getUTCFullYear(); }
-  function localeTime(d) {
-    var h = d.getUTCHours();
-    return ((h % 12) || 12) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds()) + ' ' + (h < 12 ? 'AM' : 'PM');
-  }
-  function replaceMethod(target, name, fn) { defProp(target, name, { value: fn, writable: true, configurable: true }); }
-  replaceMethod(DP, 'toString', function toString() { return valid(this) ? dateString(this) + ' ' + timeString(this) : 'Invalid Date'; });
-  replaceMethod(DP, 'toDateString', function toDateString() { return valid(this) ? dateString(this) : 'Invalid Date'; });
-  replaceMethod(DP, 'toTimeString', function toTimeString() { return valid(this) ? timeString(this) : 'Invalid Date'; });
-  replaceMethod(DP, 'toLocaleDateString', function toLocaleDateString(l, o) { return valid(this) ? (o ? formatDate(this, o) : localeDate(this)) : 'Invalid Date'; });
-  replaceMethod(DP, 'toLocaleTimeString', function toLocaleTimeString() { return valid(this) ? localeTime(this) : 'Invalid Date'; });
-  replaceMethod(DP, 'toLocaleString', function toLocaleString(l, o) { return valid(this) ? (o ? formatDate(this, o) : localeDate(this) + ', ' + localeTime(this)) : 'Invalid Date'; });
-  def(DP, 'toGMTString', DP.toUTCString);
-  def(DP, 'getYear', function getYear() { return this.getFullYear() - 1900; });
-  def(DP, 'setYear', function setYear(y) {
-    y = Number(y);
-    if (y >= 0 && y <= 99) y += 1900;
-    return this.setFullYear(y);
-  });
-  function formatDate(d, o) {
-    var parts = [];
-    var datePart = [];
-    if (o.weekday) datePart.push(o.weekday === 'long' ? LONG_DAYS[d.getUTCDay()] : DAYS[d.getUTCDay()]);
-    var m = d.getUTCMonth(), day = d.getUTCDate(), y = d.getUTCFullYear();
-    if (o.month === 'long' || o.month === 'short') {
-      var mn = o.month === 'long' ? LONG_MONTHS[m] : MONTHS[m];
-      var md = mn + (o.day ? ' ' + day : '');
-      datePart.push(o.year ? md + ', ' + (o.year === '2-digit' ? p2(y % 100) : y) : md);
-    } else if (o.month || o.day || o.year) {
-      var bits = [];
-      if (o.month) bits.push(o.month === '2-digit' ? p2(m + 1) : m + 1);
-      if (o.day) bits.push(o.day === '2-digit' ? p2(day) : day);
-      if (o.year) bits.push(o.year === '2-digit' ? p2(y % 100) : y);
-      datePart.push(bits.join('/'));
-    }
-    if (datePart.length) parts.push(datePart.join(', '));
-    if (o.hour || o.minute || o.second) {
-      var h = d.getUTCHours(), h12 = o.hour12 !== false && o.hourCycle !== 'h23';
-      var t = [];
-      if (o.hour) t.push(h12 ? String((h % 12) || 12) : (o.hour === '2-digit' ? p2(h) : String(h)));
-      if (o.minute) t.push(p2(d.getUTCMinutes()));
-      if (o.second) t.push(p2(d.getUTCSeconds()));
-      parts.push(t.join(':') + (h12 && o.hour ? ' ' + (h < 12 ? 'AM' : 'PM') : ''));
-    }
-    return parts.length ? parts.join(', ') : localeDate(d);
-  }
 
   // ---- RegExp -------------------------------------------------------------------------
 
@@ -321,23 +238,14 @@
     }, {
       format: function (d) {
         var date = d === undefined ? new Date() : new Date(typeof d === 'number' ? d : +d);
-        if (!valid(date)) throw new RangeError('Invalid time value');
-        var o = this._o;
-        if (o.dateStyle || o.timeStyle) {
-          var ds = o.dateStyle, out = [];
-          if (ds === 'full') out.push(formatDate(date, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }));
-          else if (ds === 'long') out.push(formatDate(date, { month: 'long', day: 'numeric', year: 'numeric' }));
-          else if (ds === 'medium') out.push(formatDate(date, { month: 'short', day: 'numeric', year: 'numeric' }));
-          else if (ds === 'short') out.push(formatDate(date, { month: 'numeric', day: 'numeric', year: '2-digit' }));
-          if (o.timeStyle) out.push(formatDate(date, { hour: 'numeric', minute: '2-digit', second: o.timeStyle === 'short' ? undefined : '2-digit' }));
-          return out.join(', ');
-        }
-        var hasAny = o.weekday || o.year || o.month || o.day || o.hour || o.minute || o.second;
-        return formatDate(date, hasAny ? o : { month: 'numeric', day: 'numeric', year: 'numeric' });
+        if (isNaN(date.getTime())) throw new RangeError('Invalid time value');
+        var o = this._o, any = false;
+        for (var k in { weekday: 1, year: 1, month: 1, day: 1, hour: 1, minute: 1, second: 1, dateStyle: 1, timeStyle: 1, fractionalSecondDigits: 1 }) if (o[k] !== undefined) any = true;
+        return any ? date.toLocaleString(this._locale, o) : date.toLocaleDateString(this._locale, o);
       },
       formatToParts: function (d) { return [{ type: 'literal', value: this.format(d) }]; },
       formatRange: function (a, b) { return this.format(a) + ' – ' + this.format(b); },
-      resolvedOptions: function () { return O.assign({ locale: this._locale, calendar: 'gregory', numberingSystem: 'latn', timeZone: 'UTC' }, this._o); }
+      resolvedOptions: function () { return O.assign({ locale: this._locale, calendar: 'gregory', numberingSystem: 'latn', timeZone: Temporal.Now.timeZoneId() }, this._o); }
     });
     var Collator = defIntl(function Collator(locales, opts) {
       if (!(this instanceof Collator)) return new Collator(locales, opts);

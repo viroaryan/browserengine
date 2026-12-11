@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use priti12::compiler::{compile_module, compile_script};
+use priti12::compiler::{compile_module, compile_script_with_source};
 use priti12::vm::resolve_module_specifier;
 use priti12::{ModuleHost, Value, Vm, parse_module, parse_script};
 
@@ -441,7 +441,8 @@ fn run_single_variant(
     } else {
         match parse_script(&code_text) {
             Err(e) => PhaseOutcome::EarlyError(format!("SyntaxError: {e}")),
-            Ok(prog) => match compile_script(&prog) {
+            // Like the browser host (Vm::precompile_script): functions keep their source text.
+            Ok(prog) => match compile_script_with_source(&prog, None, std::rc::Rc::from(code_text.as_str())) {
                 Err(e) => PhaseOutcome::EarlyError(format!("SyntaxError: {}", e.message)),
                 Ok(code) => match vm.eval_code(code) {
                     Ok(_) => {

@@ -83,6 +83,7 @@ pub fn install(vm: &mut Vm) {
     crate::iterator_helpers::install(vm);
     crate::disposal::install(vm);
     crate::atomics::install(vm);
+    function_ctor::install(vm);
 
     let it = realm.builtin_iterator_proto;
     method(vm, it, "next", 0, iterator_next);
@@ -633,7 +634,7 @@ fn object_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -
 
 fn install_function(vm: &mut Vm, realm: crate::vm::Realm) {
     let p = realm.function_proto;
-    let c = make_native(vm, "Function", 1, function_ctor, true);
+    let c = make_native(vm, "Function", 1, function_ctor::function_ctor, true);
     vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Val::Object(p)));
     vm.define_hidden_v(p, "constructor", Val::Object(c));
     let g = vm.global;
@@ -642,33 +643,6 @@ fn install_function(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "apply", 2, function_apply);
     method(vm, p, "bind", 1, function_bind);
     method(vm, p, "toString", 0, function_to_string);
-}
-
-fn function_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
-    let mut params = String::new();
-    let body = if args.is_empty() {
-        String::new()
-    } else {
-        for (i, a) in args[..args.len() - 1].iter().enumerate() {
-            if i > 0 {
-                params.push(',');
-            }
-            params.push_str(&vm.to_string_v(a)?);
-        }
-        vm.to_string_v(&args[args.len() - 1])?.to_string()
-    };
-    // Validate parameter list independently so body syntax cannot leak out of parens.
-    let param_check = format!("(function({params}\n){{}})");
-    if let Err(e) = crate::parser::parse_script(&param_check) {
-        return Err(vm.syntax_error_v(&e.to_string()));
-    }
-    let src = format!("(function anonymous({params}\n) {{\n{body}\n}})");
-    let val = vm.eval_script_v(&src)?;
-    if let (Some(n), Val::Object(f)) = (nt, &val) {
-        let proto = proto_from(vm, Some(n), vm.realm.function_proto)?;
-        vm.heap.set_proto(*f, Some(proto));
-    }
-    Ok(val)
 }
 
 pub(crate) fn function_call(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -709,9 +683,18 @@ fn function_bind(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R
         return Err(vm.type_error_v("Bind must be called on a function"));
     };
     let bound_args: Vec<Val> = args.iter().skip(1).cloned().collect();
-    let target_len = match vm.get_v(&this, "length")? {
-        Val::Number(n) => n,
-        _ => 0.0,
+    // §20.2.3.2 steps 4-6: only an own `length` counts; ToIntegerOrInfinity of a Number.
+    let len_key = Val::str("length");
+    let has_len = has_own(vm, target, &len_key)?;
+    let target_len = if has_len {
+        match vm.get_v(&this, "length")? {
+            Val::Number(n) if n == f64::INFINITY => f64::INFINITY,
+            Val::Number(n) if n.is_nan() => 0.0,
+            Val::Number(n) => n.trunc(),
+            _ => 0.0,
+        }
+    } else {
+        0.0
     };
     let name = vm.get_v(&this, "name")?;
     let name = if name.str_byte_len().is_some() { name } else { Val::str("") };
@@ -726,11 +709,37 @@ fn function_bind(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R
     Ok(Val::Object(f))
 }
 
+/// Whether `s` is an IdentifierName (the NativeFunction form only allows a
+/// PropertyName there).
+fn is_identifier_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c == '$' || c == '_' || c.is_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c == '$' || c == '_' || c.is_alphanumeric() || c == '\u{200c}' || c == '\u{200d}')
+}
+
 fn function_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     if !vm.is_callable_v(&this) {
         return Err(vm.type_error_v("Function.prototype.toString requires that 'this' be a Function"));
     }
-    let name = vm.get_v(&this, "name")?.flatten_str().unwrap_or_else(|| Rc::from(""));
+    // §20.2.3.5: the source text of a function written in ECMAScript code, and the
+    // NativeFunction form for everything else.
+    if let Val::Object(o) = &this
+        && let ObjectKind::Closure { code, .. } = &vm.heap.get(*o).kind
+        && let Some(text) = code.source_slice()
+    {
+        return Ok(Val::String(Rc::from(text)));
+    }
+    let name = match &this {
+        Val::Object(o) => match vm.heap.get_prop(*o, "name") {
+            Some(Property { slot: Slot::Data(v), .. }) => v.flatten_str().unwrap_or_else(|| Rc::from("")),
+            _ => Rc::from(""),
+        },
+        _ => Rc::from(""),
+    };
+    let name: Rc<str> = if is_identifier_name(&name) || name.starts_with("get ") || name.starts_with("set ") || name.starts_with('[') { name } else { Rc::from("") };
     Ok(Val::String(Rc::from(format!("function {name}() {{ [native code] }}"))))
 }
 
@@ -744,6 +753,7 @@ fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, c, "isArray", 1, array_is_array);
     method(vm, c, "of", 0, array_of);
     method(vm, c, "from", 1, array_from);
+    method(vm, c, "fromAsync", 1, array_from_async::from_async);
     let sp = make_native(vm, "get [Symbol.species]", 0, species_identity, false);
     vm.define_sym_accessor(c, realm.sym_species, Some(sp), None, false);
     let methods: &[(&str, u32, NativeFn)] = &[
@@ -774,6 +784,7 @@ fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
         ("reverse", 0, array_reverse),
         ("sort", 1, array_sort),
         ("fill", 1, array_fill),
+        ("copyWithin", 2, array_generic::copy_within),
         ("flat", 0, array_flat),
         ("flatMap", 1, array_flat_map),
         ("at", 1, array_at),
@@ -788,6 +799,20 @@ fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
     for (name, len, f) in methods {
         method(vm, p, name, *len, *f);
     }
+    // Array.prototype[@@unscopables] (§23.1.3.41): a null-prototype object naming the
+    // methods added after ES5, so `with (arr)` blocks keep resolving the outer bindings.
+    let un = vm.heap.alloc(Object::new(None, ObjectKind::Ordinary));
+    for name in [
+        "at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap",
+        "includes", "keys", "toReversed", "toSorted", "toSpliced", "values",
+    ] {
+        vm.heap.insert_prop(un, Rc::from(name), Property::data(Val::Bool(true)));
+    }
+    let sym = realm.sym_unscopables;
+    vm.heap.get_mut(p).insert_sym(
+        sym,
+        Property { slot: Slot::Data(Val::Object(un)), enumerable: false, writable: false, configurable: true },
+    );
 }
 
 #[inline]
@@ -824,7 +849,7 @@ fn simple_array(vm: &Vm, this: &Val, grows: bool, no_holes: bool) -> bool {
     let Val::Object(o) = this else { return false };
     let obj = vm.heap.get(*o);
     let ObjectKind::Array(el) = &obj.kind else { return false };
-    if grows && !obj.extensible {
+    if grows && (!obj.extensible || !array_generic::protos_index_free(vm, *o)) {
         return false;
     }
     if vm.heap.get_prop(*o, "length").is_some_and(|p| !p.writable) {
@@ -833,85 +858,6 @@ fn simple_array(vm: &Vm, this: &Val, grows: bool, no_holes: bool) -> bool {
     !no_holes || !el.iter().any(|v| matches!(v, Val::Empty))
 }
 
-fn is_real_array(vm: &Vm, this: &Val) -> bool {
-    matches!(this, Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)))
-}
-
-/// Runs an array mutator on an array-like object (`{length, 0: ..}`, `arguments`, jQuery
-/// collections): copies its elements into a real array, applies `f`, and writes the
-/// elements and `length` back, as the generic algorithms in the spec do.
-fn generic_mutator(vm: &mut Vm, this: &Val, args: &[Val], f: fn(&mut Vm, Val, &[Val], Option<ObjRef>) -> R) -> R {
-    generic_mutator_ex(vm, this, args, f, true)
-}
-
-/// `sets_length: false` is for `sort` and `fill`, which never write `length` (§23.1.3.7, .30).
-fn generic_mutator_ex(vm: &mut Vm, this: &Val, args: &[Val], f: fn(&mut Vm, Val, &[Val], Option<ObjRef>) -> R, sets_length: bool) -> R {
-    let o = vm.to_object_v(this)?;
-    let old_len = length_of(vm, o)?;
-    if old_len > 10_000_000 {
-        return Err(vm.range_error_v("Invalid array length"));
-    }
-    let mut items = Vec::with_capacity(old_len);
-    for i in 0..old_len {
-        items.push(elem(vm, o, i)?.unwrap_or(Val::Empty));
-    }
-    let tmp = vm.new_array_v(items);
-    let result = f(vm, tmp.clone(), args, None)?;
-    let Val::Object(t) = tmp else { unreachable!("new_array returns an object") };
-    let new_items = match &vm.heap.get(t).kind {
-        ObjectKind::Array(el) => el.clone(),
-        _ => Vec::new(),
-    };
-    let target = Val::Object(o);
-    for (i, v) in new_items.iter().enumerate() {
-        let key: Rc<str> = Rc::from(i.to_string());
-        if matches!(v, Val::Empty) {
-            vm.delete_property(o, &key);
-        } else {
-            vm.set_v(&target, key, v.clone(), true)?;
-        }
-    }
-    for i in new_items.len()..old_len {
-        vm.native_tick()?;
-        vm.delete_property(o, &i.to_string());
-    }
-    if sets_length || new_items.len() != old_len {
-        vm.set_v(&target, Rc::from("length"), Val::Number(new_items.len() as f64), true)?;
-    }
-    Ok(if result.as_object() == Some(t) { target } else { result })
-}
-
-/// `Array.prototype.push` on an array-like, per spec: O(arguments), no copy.
-fn generic_push(vm: &mut Vm, this: &Val, args: &[Val]) -> R {
-    let o = vm.to_object_v(this)?;
-    let len = length_of(vm, o)?;
-    if len + args.len() > 9_007_199_254_740_991 {
-        return Err(vm.type_error_v("Pushing too many elements onto an array-like"));
-    }
-    let target = Val::Object(o);
-    for (i, v) in args.iter().enumerate() {
-        vm.set_v(&target, Rc::from((len + i).to_string()), v.clone(), true)?;
-    }
-    let n = Val::Number((len + args.len()) as f64);
-    vm.set_v(&target, Rc::from("length"), n.clone(), true)?;
-    Ok(n)
-}
-
-/// `Array.prototype.pop` on an array-like, per spec.
-fn generic_pop(vm: &mut Vm, this: &Val) -> R {
-    let o = vm.to_object_v(this)?;
-    let len = length_of(vm, o)?;
-    let target = Val::Object(o);
-    if len == 0 {
-        vm.set_v(&target, Rc::from("length"), Val::Number(0.0), true)?;
-        return Ok(Val::Undefined);
-    }
-    let key = (len - 1).to_string();
-    let v = vm.get_v(&target, &key)?;
-    vm.delete_property(o, &key);
-    vm.set_v(&target, Rc::from("length"), Val::Number((len - 1) as f64), true)?;
-    Ok(v)
-}
 
 fn array_mut(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
     match this {
@@ -1193,7 +1139,7 @@ fn array_from(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 
 fn array_push(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !simple_array(vm, &this, true, false) {
-        return generic_push(vm, &this, args);
+        return array_generic::push(vm, &this, args);
     }
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
@@ -1204,7 +1150,7 @@ fn array_push(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 fn array_pop(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let last_is_hole = matches!(&this, Val::Object(o) if matches!(&vm.heap.get(*o).kind, ObjectKind::Array(el) if matches!(el.last(), Some(Val::Empty))));
     if last_is_hole || !simple_array(vm, &this, false, false) {
-        return generic_pop(vm, &this);
+        return array_generic::pop(vm, &this);
     }
     let o = array_mut(vm, &this)?;
     let v = elements(vm, o).pop().unwrap_or(Val::Undefined);
@@ -1213,7 +1159,7 @@ fn array_pop(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
 
 fn array_shift(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     if !simple_array(vm, &this, false, true) {
-        return generic_mutator(vm, &this, _args, array_shift_fast);
+        return array_generic::shift(vm, &this);
     }
     array_shift_fast(vm, this, _args, None)
 }
@@ -1231,7 +1177,7 @@ fn array_shift_fast(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) 
 
 fn array_unshift(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !simple_array(vm, &this, true, true) {
-        return generic_mutator(vm, &this, args, array_unshift_fast);
+        return array_generic::unshift(vm, &this, args);
     }
     array_unshift_fast(vm, this, args, None)
 }
@@ -1244,9 +1190,7 @@ fn array_unshift_fast(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>)
     Ok(Val::Number(el.len() as f64))
 }
 
-fn join(vm: &mut Vm, this: &Val, sep: &str) -> Result<String, Val> {
-    let o = vm.to_object_v(this)?;
-    let n = length_of(vm, o)?;
+fn join(vm: &mut Vm, o: ObjRef, n: usize, sep: &str) -> Result<String, Val> {
     let est = n.min(4096).saturating_mul(sep.len() + 4);
     let mut out = String::with_capacity(est);
     let is_arr = matches!(vm.heap.get(o).kind, ObjectKind::Array(_));
@@ -1294,11 +1238,14 @@ fn join(vm: &mut Vm, this: &Val, sep: &str) -> Result<String, Val> {
 }
 
 fn array_join(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    // §23.1.3.18: ToObject, then LengthOfArrayLike, then ToString(separator).
+    let o = vm.to_object_v(&this)?;
+    let n = length_of(vm, o)?;
     let sep = match arg(args, 0) {
         Val::Undefined => Rc::from(","),
         v => vm.to_string_v(&v)?,
     };
-    Ok(Val::String(Rc::from(join(vm, &this, &sep)?)))
+    Ok(Val::String(Rc::from(join(vm, o, n, &sep)?)))
 }
 
 /// Array.prototype.toString (§23.1.3.36): calls the object's own `join` when it is
@@ -1341,6 +1288,9 @@ fn array_to_locale_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjR
 fn array_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
+    if n == 0 {
+        return Ok(Val::Number(-1.0));
+    }
     let start = rel_index(vm, &arg(args, 1), n, 0)?;
     let target = arg(args, 0);
     for i in start..n {
@@ -1381,10 +1331,20 @@ fn array_last_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>
 fn array_includes(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
+    if n == 0 {
+        return Ok(Val::Bool(false));
+    }
     let start = rel_index(vm, &arg(args, 1), n, 0)?;
     let target = arg(args, 0);
+    // includes uses [[Get]] for every index (holes read as undefined), never HasProperty.
     for i in start..n {
-        let v = elem(vm, o, i)?.unwrap_or(Val::Undefined);
+        let v = match &vm.heap.get(o).kind {
+            ObjectKind::Array(el) if el.get(i).is_some_and(|v| !matches!(v, Val::Empty)) => el[i].clone(),
+            _ => {
+                vm.native_tick()?;
+                vm.get_v(&Val::Object(o), &i.to_string())?
+            }
+        };
         if val_same_value_zero(&v, &target) {
             return Ok(Val::Bool(true));
         }
@@ -1833,7 +1793,7 @@ fn array_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 
 fn array_splice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !simple_array(vm, &this, true, true) {
-        return generic_mutator(vm, &this, args, array_splice_fast);
+        return array_generic::splice(vm, &this, args);
     }
     array_splice_fast(vm, this, args, None)
 }
@@ -2051,8 +2011,23 @@ fn read_dense_elements(vm: &mut Vm, o: ObjRef, n: usize) -> Result<Vec<Val>, Val
 fn array_to_reversed(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
-    let mut out = read_dense_elements(vm, o, n)?;
-    out.reverse();
+    if n as f64 > 4294967295.0 {
+        return Err(vm.range_error_v("Invalid array length"));
+    }
+    vm.check_dense_len(n)?;
+    // §23.1.3.33: element k of the result is Get(O, len - k - 1), read in that order.
+    let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
+    for k in 0..n {
+        let from = n - k - 1;
+        let v = match &vm.heap.get(o).kind {
+            ObjectKind::Array(el) if el.get(from).is_some_and(|v| !matches!(v, Val::Empty)) => el[from].clone(),
+            _ => {
+                vm.native_tick()?;
+                vm.get_v(&Val::Object(o), &from.to_string())?
+            }
+        };
+        out.push(v);
+    }
     Ok(vm.new_array_v(out))
 }
 
@@ -2098,6 +2073,10 @@ fn array_to_spliced(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -
     };
     let insert_len = args.len().saturating_sub(2);
     let new_len = n - skip + insert_len;
+    if new_len > MAX_SAFE_LEN {
+        return Err(vm.type_error_v("Array.prototype.toSpliced: result length exceeds 2^53 - 1"));
+    }
+    array_create_len(vm, new_len as f64)?;
     vm.check_dense_len(new_len)?;
     let mut out = Vec::with_capacity(new_len.min(crate::vm::CAPACITY_HINT_MAX));
     for i in 0..start {
@@ -2247,45 +2226,51 @@ pub(crate) fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> 
 }
 
 fn array_sort(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) || matches!(&this, Val::Object(o) if vm.heap.has_index_props(*o)) {
-        return generic_mutator_ex(vm, &this, args, array_sort, false);
-    }
     let cmp = arg(args, 0);
     if !cmp.is_undefined() && !vm.is_callable_v(&cmp) {
         return Err(vm.type_error_v("The comparison function must be either a function or undefined"));
     }
+    // The fast path is only exact when holes cannot inherit values: an indexed property
+    // on a prototype would be read by SortIndexedProperties.
+    let fast = simple_array(vm, &this, false, false)
+        && matches!(&this, Val::Object(o) if !vm.heap.has_index_props(*o)
+            && (array_generic::protos_index_free(vm, *o) || simple_array(vm, &this, false, true)));
+    if !fast {
+        return array_generic::sort(vm, &this, &cmp);
+    }
     let o = array_mut(vm, &this)?;
-    let all = std::mem::take(elements(vm, o));
-    let mut holes = 0usize;
-    let mut undefs = 0usize;
-    let mut defined = Vec::with_capacity(all.len());
-    for v in all {
-        match v {
-            Val::Empty => holes += 1,
-            Val::Undefined => undefs += 1,
-            other => defined.push(other),
+    // SortIndexedProperties reads every element before the comparator runs, so the
+    // comparator sees (and may mutate) the array while the sorted list is private.
+    let all: Vec<Val> = elements(vm, o).clone();
+    let holes = all.iter().filter(|v| matches!(v, Val::Empty)).count();
+    let present: Vec<Val> = all.into_iter().filter(|v| !matches!(v, Val::Empty)).collect();
+    let mut sorted = array_generic::sort_values(vm, present, &cmp)?;
+    sorted.extend(std::iter::repeat_n(Val::Empty, holes));
+    let untouched = !vm.heap.has_index_props(o) && vm.heap.get(o).extensible;
+    if untouched
+        && let ObjectKind::Array(el) = &mut vm.heap.get_mut(o).kind
+        && el.len() == sorted.len()
+    {
+        *el = sorted;
+    } else {
+        // The comparator resized the array: write back with Set, delete the rest.
+        let len = length_of(vm, o)?;
+        let target = Val::Object(o);
+        let mut j = 0usize;
+        for v in sorted.into_iter().filter(|v| !matches!(v, Val::Empty)) {
+            vm.set_v(&target, Rc::from(j.to_string()), v, true)?;
+            j += 1;
+        }
+        for k in j..len.max(j) {
+            delete_or_throw(vm, o, k)?;
         }
     }
-    let mut sorted = if cmp.is_undefined() {
-        let mut keyed: Vec<(Rc<str>, Val)> = Vec::with_capacity(defined.len());
-        for v in defined {
-            let s = vm.to_string_v(&v)?;
-            keyed.push((s, v));
-        }
-        keyed.sort_by(|(a, _), (b, _)| compare_utf16(a, b));
-        keyed.into_iter().map(|(_, v)| v).collect()
-    } else {
-        merge_sort_with_cmp(vm, defined, &cmp)?
-    };
-    sorted.extend(std::iter::repeat_n(Val::Undefined, undefs));
-    sorted.extend(std::iter::repeat_n(Val::Empty, holes));
-    *elements(vm, o) = sorted;
     Ok(this)
 }
 
 fn array_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) || matches!(&this, Val::Object(o) if vm.heap.has_index_props(*o)) {
-        return generic_mutator_ex(vm, &this, args, array_fill, false);
+    if !simple_array(vm, &this, false, false) || matches!(&this, Val::Object(o) if vm.heap.has_index_props(*o)) {
+        return array_generic::fill(vm, &this, args);
     }
     let o = array_mut(vm, &this)?;
     let n = elements(vm, o).len();
@@ -3050,7 +3035,12 @@ pub(crate) use regexp_builtins::regexp_string_iter_step;
 // ---------------------------------------------------------------------------
 // Promise, queueMicrotask, and Generator.prototype
 
+mod array_from_async;
+mod array_generic;
+mod function_ctor;
 mod promise_builtins;
+pub(crate) use function_ctor::is_has_instance_native;
+pub(crate) use array_from_async::{FaStep, FromAsyncSt, resume as from_async_resume};
 use promise_builtins::install_promise;
 
 fn generator_next(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {

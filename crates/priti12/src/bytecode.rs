@@ -320,6 +320,27 @@ pub enum Op {
     AsyncIterReturnCall(u32),
     /// Pops a value; TypeError unless it is an object (an iterator `return` result).
     CheckIterResultObject,
+    /// Like `Yield`, but a sync generator returns the popped object to its caller as the
+    /// iterator result itself, unwrapped (`yield*` re-yields the inner result object).
+    YieldRaw,
+    /// `[iterable]` -> `[iterator, next]`: GetIterator (sync or async by the function's
+    /// kind) for `yield*`, with `next` read once. `next` is undefined when the engine
+    /// steps the iterator itself (built-in iterators, async-from-sync wrappers).
+    YieldStarInit,
+    /// `[iterator, next, received, kind]` -> forwards the received completion (0 normal,
+    /// 1 throw, 2 return) to the inner iterator and pushes the call's result. Jumps to
+    /// `ret` with the value when a return has no inner `return` method, and to `close`
+    /// with `return()`'s result when an async inner iterator lacks `throw`.
+    YieldStarCall { ret: u32, close: u32 },
+    /// `[innerResult, kind]` -> TypeError unless an object; when done, pushes its value
+    /// and jumps to `done` (or to `ret` for a forwarded return); else pushes what to
+    /// yield (the result itself for sync, its value for async).
+    YieldStarCheck { done: u32, ret: u32 },
+    /// After a `yield*`'s yield: stores the resumption value and kind in the locals.
+    YieldStarResume { val: u32, kind: u32 },
+    /// `[returnResult]` -> TypeError: the inner async iterator has no `throw` method
+    /// (after it was closed and `return()`'s awaited result checked).
+    YieldStarNoThrow,
     /// IteratorClose(normal) of the iterator in local `iter` unless local `done` is true
     /// (leaving an array destructuring early, as a generator's `return()` does).
     IterCloseLocalIfNotDone { iter: u32, done: u32 },
@@ -469,6 +490,10 @@ pub struct FunctionCode {
     /// Source text of each call's callee (`obj.method`), by instruction offset, for
     /// "x is not a function" messages. Sorted by offset.
     pub call_names: Rc<[(u32, Rc<str>)]>,
+    /// The function's source text for `Function.prototype.toString` (§20.2.3.5): the
+    /// whole script it came from and the byte range of this function in it. `None` for
+    /// the built-in prelude, whose functions read as native code.
+    pub source_text: Option<(Rc<str>, u32, u32)>,
     /// Optional eval scope metadata referenced by `Op::SetCtxMeta`. Empty for non-eval functions.
     pub(crate) ctx_metas: Vec<Rc<crate::heap::EvalScopeMeta>>,
 }
@@ -503,7 +528,14 @@ impl FunctionCode {
             prop_ic: vec![PropIc::default(); self.prop_ic.len()],
             call_names: self.call_names.clone(),
             ctx_metas: self.ctx_metas.clone(),
+            source_text: self.source_text.clone(),
         })
+    }
+
+    /// The source text of this function (`Function.prototype.toString`), if it has one.
+    pub fn source_slice(&self) -> Option<&str> {
+        let (text, start, end) = self.source_text.as_ref()?;
+        text.get(*start as usize..*end as usize)
     }
 
     /// The callee text of the call instruction at `ip`, if it was a plain name or member.

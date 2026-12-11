@@ -298,6 +298,9 @@ pub struct Vm {
     pub budget: u64,
     /// Calls to [`Vm::native_tick`] since the budget was last checked.
     native_ticks: u32,
+    /// The local time zone `Date` uses; the host's (`TZ` or `/etc/localtime`) until
+    /// set with [`Vm::set_time_zone`].
+    pub(crate) date_tz: Option<Rc<crate::temporal::tz::TimeZone>>,
     /// Maximum live heap objects allowed after GC before terminating with `RangeError`.
     pub max_live_objects: usize,
     /// The last string a regex searched, encoded (see `builtins::rx`).
@@ -340,6 +343,12 @@ pub struct Vm {
     native_depth: u32,
     /// Set while a generator resumes by `return(value)` until its GenReturnCheck runs.
     gen_return_pending: bool,
+    /// Set by `YieldRaw`: the sync generator hands the yielded object to its caller as
+    /// the iterator result itself (`yield*`'s GeneratorYield(innerResult)).
+    pub(crate) yield_raw: bool,
+    /// How a generator suspended at a `YieldStarResume` was resumed: 0 next, 1 throw,
+    /// 2 return (`yield*` forwards each to the inner iterator).
+    pub(crate) yield_star_kind: u8,
     /// Stack address at the outermost native re-entry; see `native_stack_exhausted`.
     native_stack_base: usize,
     /// Bytes of Rust stack nested native re-entries may use before a RangeError.
@@ -737,6 +746,7 @@ impl Vm {
             console: Vec::new(),
             budget: u64::MAX,
             native_ticks: 0,
+            date_tz: None,
             max_live_objects: 2_000_000,
             regex_input: None,
             regexp_cache: HashMap::new(),
@@ -760,6 +770,8 @@ impl Vm {
             native_stack_base: 0,
             native_stack_limit: DEFAULT_NATIVE_STACK_LIMIT,
             gen_return_pending: false,
+            yield_raw: false,
+            yield_star_kind: 0,
             module_sources: HashMap::new(),
             module_cache: HashMap::new(),
             module_meta_cache: HashMap::new(),
@@ -802,7 +814,7 @@ impl Vm {
     /// Parses and compiles `src` into cacheable bytecode (use `.fresh_copy()` per realm).
     pub fn precompile_script(src: &str, name: Option<&str>) -> Result<Rc<FunctionCode>, String> {
         let program = crate::parser::parse_script(src).map_err(|e| e.to_string())?;
-        crate::compiler::compile_script_from(&program, name).map_err(|e| format!("SyntaxError: {e}"))
+        crate::compiler::compile_script_with_source(&program, name, Rc::from(src)).map_err(|e| format!("SyntaxError: {e}"))
     }
 
     pub(crate) fn eval_v(&mut self, src: &str) -> Result<Val, String> {
@@ -850,7 +862,7 @@ impl Vm {
             Ok(p) => p,
             Err(e) => return Err(self.syntax_error_v(&e.to_string())),
         };
-        let code = match crate::compiler::compile_script(&program) {
+        let code = match crate::compiler::compile_script_with_source(&program, None, Rc::from(src)) {
             Ok(c) => c,
             Err(e) => return Err(self.syntax_error_v(&e.to_string())),
         };
@@ -946,7 +958,7 @@ impl Vm {
             Ok(p) => p,
             Err(e) => return Err(self.syntax_error_v(&e.to_string())),
         };
-        let code = match crate::compiler::compile_module(&program, &resolved) {
+        let code = match crate::compiler::compile_module_with_source(&program, &resolved, Rc::clone(&src)) {
             Ok(c) => c,
             Err(e) => return Err(self.syntax_error_v(&e.to_string())),
         };
@@ -2747,6 +2759,9 @@ impl Vm {
                         }
                         return Ok(Val::Undefined);
                     }
+                    if std::mem::take(&mut self.yield_raw) {
+                        return Ok(val);
+                    }
                     return Ok(self.make_iter_result_v(val, false));
                 }
                 StepOutcome::Await(val) => {
@@ -2847,7 +2862,7 @@ impl Vm {
     }
 
     #[inline(never)]
-    fn async_gen_drain_done(&mut self, gen_obj: ObjRef) {
+    pub(crate) fn async_gen_drain_done(&mut self, gen_obj: ObjRef) {
         let queued: Vec<AsyncGenRequest> = match &mut self.heap.get_mut(gen_obj).kind {
             ObjectKind::Generator(gd) => gd.async_queue.drain(..).collect(),
             _ => return,
@@ -2867,7 +2882,7 @@ impl Vm {
         }
     }
 
-    fn async_gen_pump(&mut self, gen_obj: ObjRef) {
+    pub(crate) fn async_gen_pump(&mut self, gen_obj: ObjRef) {
         loop {
             let (req, state) = match &mut self.heap.get_mut(gen_obj).kind {
                 ObjectKind::Generator(gd) => {
@@ -2907,6 +2922,21 @@ impl Vm {
                     }
                 }
                 continue;
+            }
+            if req.kind == 2
+                && state == GenState::SuspendedYield
+                && let ObjectKind::Generator(gd) = &self.heap.get(gen_obj).kind
+                && gd.frame.as_ref().is_some_and(|f| {
+                    matches!(f.code.code.get(f.ip), Some(Op::GenReturnCheck(_) | Op::YieldStarResume { .. }))
+                })
+            {
+                // A `finally` (or a delegated iterator) is in the way: await the value,
+                // then resume the body with the return completion.
+                if let ObjectKind::Generator(gd) = &mut self.heap.get_mut(gen_obj).kind {
+                    gd.active_promise = Some(req.promise);
+                }
+                self.async_gen_return_at_yield(gen_obj, req.arg);
+                return;
             }
             if req.kind == 2 {
                 self.complete_generator(gen_obj);
@@ -2993,7 +3023,9 @@ impl Vm {
                 }
                 if s == GenState::SuspendedYield
                     && kind == GenResume::Return
-                    && !gd.frame.as_ref().is_some_and(|f| matches!(f.code.code.get(f.ip), Some(Op::GenReturnCheck(_))))
+                    && !gd.frame.as_ref().is_some_and(|f| {
+                        matches!(f.code.code.get(f.ip), Some(Op::GenReturnCheck(_) | Op::YieldStarResume { .. }))
+                    })
                 {
                     // Not inside a try statement: nothing runs before completing.
                     gd.state = GenState::Completed;
@@ -3040,6 +3072,20 @@ impl Vm {
             stop: true,
             saved_realm,
         });
+        if state == GenState::SuspendedYield
+            && let Some(f) = self.frames.last()
+            && matches!(f.code.code.get(f.ip), Some(Op::YieldStarResume { .. }))
+        {
+            // Suspended inside `yield*`: every resumption, throw and return included,
+            // is handed to the delegation loop, which forwards it to the inner iterator.
+            self.yield_star_kind = match kind {
+                GenResume::Next => 0,
+                GenResume::Throw => 1,
+                GenResume::Return => 2,
+            };
+            self.stack.push(arg);
+            return self.run();
+        }
         match kind {
             GenResume::Next => {
                 if state == GenState::SuspendedYield {
@@ -3197,14 +3243,6 @@ impl Vm {
         let cap = self.new_promise_capability(c)?;
         self.cap_resolve(&cap, x)?;
         Ok(cap.promise_val())
-    }
-
-    /// `promise.then(onFulfilled, onRejected)` on an intrinsic promise, without the
-    /// species lookup: the derived promise is a fresh %Promise%.
-    pub(crate) fn promise_then(&mut self, promise: ObjRef, on_fulfilled: Option<Val>, on_rejected: Option<Val>) -> ObjRef {
-        let next = self.new_promise(None);
-        self.perform_promise_then(promise, on_fulfilled, on_rejected, Some(Capability::Native(next)));
-        next
     }
 
     /// PerformPromiseThen (§27.2.5.4.1).
@@ -3445,6 +3483,18 @@ impl Vm {
             PromiseHelperKind::WrapIterResult(done) => Ok(self.make_iter_result_v(v, done)),
             PromiseHelperKind::AsyncDisposeStep { cap, rejected } => {
                 crate::disposal::async_step_settled(self, cap, rejected, v);
+                Ok(Val::Undefined)
+            }
+            PromiseHelperKind::CloseSyncIterator(iter) => {
+                self.iter_close_on_throw_v(&iter);
+                Err(v)
+            }
+            PromiseHelperKind::AsyncGenReturn { generator, rejected } => {
+                self.async_gen_resume_settled(generator, rejected, v);
+                Ok(Val::Undefined)
+            }
+            PromiseHelperKind::FromAsync { st, step, rejected } => {
+                crate::builtins::from_async_resume(self, st, step, rejected, v);
                 Ok(Val::Undefined)
             }
         }
@@ -5192,7 +5242,7 @@ impl Vm {
                 Ok(p) => p,
                 Err(e) => return Err(self.syntax_error_v(&e.to_string())),
             };
-            let eval_code = match crate::compiler::compile_eval(&prog, &outer, code.strict) {
+            let eval_code = match crate::compiler::compile_eval_with_source(&prog, &outer, code.strict, Rc::from(&*src)) {
                 Ok(c) => c,
                 Err(e) => return Err(self.syntax_error_v(&e.to_string())),
             };
@@ -6246,6 +6296,68 @@ impl Vm {
                 self.frames[fi].ip = *ip;
                 return Ok(ColdAction::Yield(v));
             }
+            Op::YieldRaw => {
+                let v = pop(&mut self.stack);
+                self.frames[fi].ip = *ip;
+                self.yield_raw = true;
+                return Ok(ColdAction::Yield(v));
+            }
+            Op::YieldStarInit => {
+                let v = pop(&mut self.stack);
+                let is_async = self.frames[fi].code.is_async;
+                let (it, next) = self.yield_star_init(&v, is_async)?;
+                self.stack.push(it);
+                self.stack.push(next);
+            }
+            Op::YieldStarCall { ret, close } => {
+                let kind = pop(&mut self.stack);
+                let val = pop(&mut self.stack);
+                let next = pop(&mut self.stack);
+                let it = pop(&mut self.stack);
+                let is_async = self.frames[fi].code.is_async;
+                let k = if let Val::Number(n) = kind { n as u8 } else { 0 };
+                match self.yield_star_call(&it, &next, val, k, is_async)? {
+                    crate::yield_star::Step::Result(r) => self.stack.push(r),
+                    crate::yield_star::Step::Return(v) => {
+                        self.stack.push(v);
+                        *ip = ret as usize;
+                    }
+                    crate::yield_star::Step::Close(r) => {
+                        self.stack.push(r);
+                        *ip = close as usize;
+                    }
+                }
+            }
+            Op::YieldStarCheck { done, ret } => {
+                let kind = pop(&mut self.stack);
+                let res = pop(&mut self.stack);
+                let is_async = self.frames[fi].code.is_async;
+                let k = if let Val::Number(n) = kind { n as u8 } else { 0 };
+                match self.yield_star_check(&res, k, is_async)? {
+                    crate::yield_star::Check::Continue(v) => self.stack.push(v),
+                    crate::yield_star::Check::Done(v) => {
+                        self.stack.push(v);
+                        *ip = done as usize;
+                    }
+                    crate::yield_star::Check::Return(v) => {
+                        self.stack.push(v);
+                        *ip = ret as usize;
+                    }
+                }
+            }
+            Op::YieldStarResume { val, kind } => {
+                let v = pop(&mut self.stack);
+                let k = std::mem::take(&mut self.yield_star_kind);
+                self.stack[base + val as usize] = v;
+                self.stack[base + kind as usize] = Val::Number(k as f64);
+            }
+            Op::YieldStarNoThrow => {
+                let r = pop(&mut self.stack);
+                if !matches!(r, Val::Object(_)) {
+                    return Err(self.type_error_v("Iterator result is not an object"));
+                }
+                return Err(self.type_error_v("The iterator does not provide a 'throw' method"));
+            }
             Op::Await => {
                 let v = pop(&mut self.stack);
                 self.frames[fi].ip = *ip;
@@ -7180,17 +7292,26 @@ impl Vm {
                 return Ok(());
             }
             if &*key == "length" {
-                let (cur_len, len_writable) = match (&self.heap.get(o).kind, self.heap.get_prop(o, "length")) {
-                    (ObjectKind::Array(el), hp) => (el.len(), hp.is_none_or(|p| p.writable)),
-                    _ => unreachable!(),
-                };
+                // ToUint32(v) then ToNumber(v): two observable coercions (§10.4.2.4).
                 let n = match &v {
                     Val::Number(n) => *n,
-                    _ => self.to_number_v(&v)?,
+                    _ => {
+                        let first = self.to_number_v(&v)?;
+                        let second = self.to_number_v(&v)?;
+                        if crate::numconv::to_uint32(first) as f64 != second {
+                            return Err(self.range_error_v("Invalid array length"));
+                        }
+                        second
+                    }
                 };
                 if n.is_nan() || n.is_infinite() || n < 0.0 || n.fract() != 0.0 || n > 4_294_967_295.0 {
                     return Err(self.range_error_v("Invalid array length"));
                 }
+                // Read only now: the coercions above may have changed `length`.
+                let (cur_len, len_writable) = match (&self.heap.get(o).kind, self.heap.get_prop(o, "length")) {
+                    (ObjectKind::Array(el), hp) => (el.len(), hp.is_none_or(|p| p.writable)),
+                    _ => return self.set_v(&Val::Object(o), key, v, strict),
+                };
                 if !len_writable {
                     return self.readonly(strict, "length");
                 }
@@ -7802,6 +7923,32 @@ impl Vm {
             _ => None,
         };
         let str_key = if sym_key.is_none() { Some(self.to_property_key_v(key)?) } else { None };
+        // ArraySetLength (§10.4.2.4) steps 3-5: the new length is coerced (ToUint32, then
+        // ToNumber) and range-checked before the current `length` descriptor is read, so
+        // user code in valueOf may still change it, and a bad value is a RangeError even
+        // when the descriptor would be rejected anyway.
+        let mut value = value;
+        if let (Some(v), Some(k)) = (&value, &str_key)
+            && &**k == "length"
+            && matches!(self.heap.get(o).kind, ObjectKind::Array(_))
+            && !matches!(v, Val::Number(_))
+        {
+            let v = v.clone();
+            let n1 = self.to_number_v(&v)?;
+            let new_len = crate::numconv::to_uint32(n1);
+            let n2 = self.to_number_v(&v)?;
+            if new_len as f64 != n2 {
+                return Err(self.range_error_v("Invalid array length"));
+            }
+            value = Some(Val::Number(new_len as f64));
+        }
+        if let (Some(Val::Number(n)), Some(k)) = (&value, &str_key)
+            && &**k == "length"
+            && matches!(self.heap.get(o).kind, ObjectKind::Array(_))
+            && crate::numconv::to_uint32(*n) as f64 != *n
+        {
+            return Err(self.range_error_v("Invalid array length"));
+        }
         let existing = match (sym_key, &str_key) {
             (Some(sym), _) => self.heap.get(o).get_sym(sym).cloned(),
             (None, Some(k)) => self.get_own_property(o, k),
@@ -8293,13 +8440,8 @@ impl Vm {
             }
             return Ok(res);
         }
-        // Date objects default to String hint per ES spec.
-        let eff_hint = if hint == Hint::Default && matches!(self.heap.get(*o).kind, ObjectKind::Date(_)) {
-            Hint::String
-        } else {
-            hint
-        };
-        let order = if eff_hint == Hint::String { ["toString", "valueOf"] } else { ["valueOf", "toString"] };
+        let _ = o;
+        let order = if hint == Hint::String { ["toString", "valueOf"] } else { ["valueOf", "toString"] };
         for m in order {
             let f = self.get_v(v, m)?;
             if self.is_callable_v(&f) {
@@ -8634,38 +8776,53 @@ impl Vm {
         Ok(Val::Bool(self.has_property_v(*o, &key)?))
     }
 
+    /// InstanceofOperator (§13.10.2).
     fn op_instance_of(&mut self, a: &Val, b: &Val) -> Result<Val, Val> {
-        if let Val::Object(_) = b {
-            let sym = self.realm.sym_has_instance;
-            let checker = self.get_sym_v(b, sym)?;
-            if !checker.is_nullish() {
-                let res = self.call_v(&checker, b.clone(), std::slice::from_ref(a))?;
-                return Ok(Val::Bool(res.truthy()));
+        let Val::Object(bo) = b else {
+            return Err(self.type_error_v("Right-hand side of 'instanceof' is not an object"));
+        };
+        let sym = self.realm.sym_has_instance;
+        let checker = self.get_sym_v(b, sym)?;
+        if !checker.is_nullish() {
+            // The built-in Function.prototype[@@hasInstance] is OrdinaryHasInstance:
+            // skip the call.
+            let builtin = matches!(&checker, Val::Object(c)
+                if matches!(self.heap.get(*c).kind, ObjectKind::Native { f, .. } if crate::builtins::is_has_instance_native(f)));
+            if builtin {
+                return Ok(Val::Bool(self.ordinary_has_instance_v(b, a)?));
             }
+            let res = self.call_v(&checker, b.clone(), std::slice::from_ref(a))?;
+            return Ok(Val::Bool(res.truthy()));
         }
+        let _ = bo;
         if !self.is_callable_v(b) {
             return Err(self.type_error_v("Right-hand side of 'instanceof' is not callable"));
         }
-        let mut target = b.as_object().expect("callable");
-        while let ObjectKind::Bound { target: t, .. } = &self.heap.get(target).kind {
-            target = *t;
+        Ok(Val::Bool(self.ordinary_has_instance_v(b, a)?))
+    }
+
+    /// OrdinaryHasInstance (§7.3.21).
+    pub(crate) fn ordinary_has_instance_v(&mut self, c: &Val, o: &Val) -> Result<bool, Val> {
+        if !self.is_callable_v(c) {
+            return Ok(false);
         }
-        let Val::Object(mut o) = a.clone() else { return Ok(Val::Bool(false)) };
-        let Val::Object(proto) = self.get_v(&Val::Object(target), "prototype")? else {
+        let co = c.as_object().expect("callable");
+        if let ObjectKind::Bound { target, .. } = &self.heap.get(co).kind {
+            let t = Val::Object(*target);
+            return Ok(self.op_instance_of(o, &t)?.truthy());
+        }
+        let Val::Object(mut o) = o.clone() else { return Ok(false) };
+        let Val::Object(proto) = self.get_v(c, "prototype")? else {
             return Err(self.type_error_v("Function has non-object prototype in instanceof check"));
         };
-        let mut depth = 0usize;
-        while let Some(p) = self.get_proto_of_v(o)? {
-            if p == proto {
-                return Ok(Val::Bool(true));
+        loop {
+            self.native_tick()?;
+            match self.get_proto_of_v(o)? {
+                Some(p) if p == proto => return Ok(true),
+                Some(p) => o = p,
+                None => return Ok(false),
             }
-            depth += 1;
-            if depth > 10_000 {
-                break;
-            }
-            o = p;
         }
-        Ok(Val::Bool(false))
     }
 
     // -----------------------------------------------------------------------
@@ -8700,11 +8857,6 @@ impl Vm {
                 if self.typed_array_iteration_intact(o) {
                     return Ok(self.new_iterator_v(IterState::Indexed { target: o, index: 0, mode: IndexedMode::Values }));
                 }
-                if matches!(self.heap.get(o).kind, ObjectKind::Iterator(_) | ObjectKind::Generator(_))
-                    && self.heap.get(o).get_sym(sym_it).is_none()
-                {
-                    return Ok(v.clone());
-                }
                 // ECMAScript standard iterator protocol: check `v[Symbol.iterator]()`.
                 let iter_fn = self.get_sym_v(v, sym_it)?;
                 if !iter_fn.is_nullish() {
@@ -8730,12 +8882,13 @@ impl Vm {
                     }
                     return Err(self.type_error_v("Result of the Symbol.iterator method is not an object"));
                 }
-                let next = self.get_v(v, "next")?;
-                if self.is_callable_v(&next) {
-                    return Ok(self.new_iterator_v(IterState::Script { iterator: v.clone(), next }));
-                }
-                // Array-likes such as `arguments`.
-                if self.has_property_v(o, "length")? && !self.is_callable_v(v) {
+                // Web compatibility for host collections that predate `@@iterator`: a plain
+                // object with a `length` iterates as an array-like. Objects whose kind the
+                // spec defines (arrays, iterators, typed arrays, functions...) never do.
+                if matches!(self.heap.get(o).kind, ObjectKind::Ordinary)
+                    && !self.is_callable_v(v)
+                    && self.has_property_v(o, "length")?
+                {
                     let len = self.get_v(v, "length")?;
                     let n = self.to_number_v(&len)? as usize;
                     let mut items = Vec::with_capacity(n.min(CAPACITY_HINT_MAX));
@@ -8853,25 +9006,9 @@ impl Vm {
         let target = match iter {
             Val::Object(io) => match &self.heap.get(*io).kind {
                 ObjectKind::Iterator(IterState::AsyncFromSync(sync_o)) => {
+                    // %AsyncFromSyncIteratorPrototype%.return (§27.1.6.2.2).
                     let sync_o = *sync_o;
-                    // %AsyncFromSyncIteratorPrototype%.return goes to the sync iterator.
-                    let sync_v = Val::Object(sync_o);
-                    let inner = match &self.heap.get(sync_o).kind {
-                        ObjectKind::Iterator(IterState::Script { iterator, .. }) => iterator.clone(),
-                        _ => sync_v,
-                    };
-                    let ret = self.get_v(&inner, "return")?;
-                    if ret.is_nullish() {
-                        return Ok(None);
-                    }
-                    if !self.is_callable_v(&ret) {
-                        return Err(self.type_error_v("Iterator return method is not callable"));
-                    }
-                    let r = self.call_v(&ret, inner, &[])?;
-                    if !matches!(r, Val::Object(_)) {
-                        return Err(self.type_error_v("Iterator result is not an object"));
-                    }
-                    return Ok(Some(r));
+                    return Ok(Some(self.async_from_sync_step(sync_o, 2, None)));
                 }
                 ObjectKind::Iterator(IterState::Script { iterator, .. }) => iterator.clone(),
                 _ => iter.clone(),
@@ -8914,21 +9051,8 @@ impl Vm {
                 return Ok(Val::Object(p));
             }
             if let ObjectKind::Iterator(IterState::AsyncFromSync(sync_o)) = self.heap.get(io).kind {
-                return match self.iter_next_v(&Val::Object(sync_o))? {
-                    None => {
-                        let done = self.make_iter_result_v(Val::Undefined, true);
-                        Ok(Val::Object(self.promise_resolve_value(done)?))
-                    }
-                    Some(val) => {
-                        let resolved = self.promise_resolve_value(val)?;
-                        let wrap = self.heap.alloc(Object::new(
-                            Some(self.realm.function_proto),
-                            ObjectKind::PromiseHelper(PromiseHelperKind::WrapIterResult(false)),
-                        ));
-                        let next_p = self.promise_then(resolved, Some(Val::Object(wrap)), None);
-                        Ok(Val::Object(next_p))
-                    }
-                };
+                // %AsyncFromSyncIteratorPrototype%.next (§27.1.6.2.1).
+                return Ok(self.async_from_sync_step(sync_o, 0, None));
             }
         }
         // The caller Awaits the raw result (§14.7.5.7 step 6.b), which performs the one
@@ -9530,6 +9654,9 @@ impl Vm {
                             }
                             PromiseHelperKind::WrapIterResult(_) => {}
                             PromiseHelperKind::AsyncDisposeStep { cap, .. } => mark_obj(*cap, &mut obj_marks, &mut obj_work),
+                            PromiseHelperKind::CloseSyncIterator(it) => mark_val(it, &mut obj_marks, &mut obj_work),
+                            PromiseHelperKind::AsyncGenReturn { generator, .. } => mark_obj(*generator, &mut obj_marks, &mut obj_work),
+                            PromiseHelperKind::FromAsync { st, .. } => st.borrow().for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work)),
                         },
                         ObjectKind::Generator(gd) => {
                             if let Some(p) = gd.async_promise {

@@ -73,7 +73,7 @@ fn shadow_realm_evaluate(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRe
     // Parsing happens before entering the other realm, so a syntax error is a
     // SyntaxError of the caller's realm.
     let program = crate::parser::parse_script(&src).map_err(|e| vm.syntax_error_v(&e.to_string()))?;
-    let code = crate::compiler::compile_script(&program).map_err(|e| vm.syntax_error_v(&e.to_string()))?;
+    let code = crate::compiler::compile_script_with_source(&program, None, std::rc::Rc::from(&*src)).map_err(|e| vm.syntax_error_v(&e.to_string()))?;
     let caller = vm.current_realm();
     let result = vm.with_realm(eval_realm, |vm| vm.run_global_code_v(code));
     match result {

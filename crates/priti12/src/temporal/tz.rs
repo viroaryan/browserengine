@@ -402,14 +402,15 @@ impl ZoneRules {
     fn offset_at(&self, t: i64) -> i32 {
         match self.transitions.binary_search(&t) {
             Ok(k) => self.offsets[k],
-            Err(0) => self.initial,
             Err(k) => {
+                // After the last listed transition (or with none listed) the POSIX rule
+                // decides.
                 if k == self.transitions.len()
                     && let Some(tail) = &self.tail
                 {
                     return tail.offset_at(t);
                 }
-                self.offsets[k - 1]
+                if k == 0 { self.initial } else { self.offsets[k - 1] }
             }
         }
     }
@@ -622,6 +623,19 @@ pub fn time_zone_from_id(id: &super::parse::TzId) -> TRes<TimeZone> {
             if let Some((id, rules)) = load_zone(&lower) {
                 let primary = primary_of(&id);
                 return Ok(TimeZone::Named { id: id.clone(), primary, zone: Zone::Rules(rules) });
+            }
+            // No host database (or not this zone in it): the built-in table of current rules.
+            if let Some((id, info)) = crate::date::zone_names::find(&lower)
+                && let Some(rule) = parse_posix_tz(info.posix)
+            {
+                let id: Rc<str> = Rc::from(id);
+                let primary = primary_of(&id);
+                let zone = if rule.dst.is_none() {
+                    Zone::Fixed(rule.std_offset)
+                } else {
+                    Zone::Rules(Rc::new(ZoneRules { transitions: Vec::new(), offsets: Vec::new(), initial: rule.std_offset, tail: Some(rule) }))
+                };
+                return Ok(TimeZone::Named { id, primary, zone });
             }
             Err(TErr::range(&format!("unknown time zone: {name}")))
         }

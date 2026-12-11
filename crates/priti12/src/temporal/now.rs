@@ -29,7 +29,7 @@ fn system_ns() -> i128 {
 }
 
 fn zone_arg(vm: &mut Vm, v: &Val) -> Result<TimeZone, Val> {
-    if v.is_undefined() { Ok(super::tz::system_time_zone()) } else { to_time_zone(vm, v) }
+    if v.is_undefined() { Ok((*vm.local_time_zone()).clone()) } else { to_time_zone(vm, v) }
 }
 
 /// SystemDateTime.
@@ -42,8 +42,8 @@ fn instant(vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     create(vm, Slot::Instant(system_ns()), None)
 }
 
-fn time_zone_id(_vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    Ok(Val::str(&super::tz::system_time_zone().id()))
+fn time_zone_id(vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::str(&vm.local_time_zone().id()))
 }
 
 fn zoned_date_time_iso(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {

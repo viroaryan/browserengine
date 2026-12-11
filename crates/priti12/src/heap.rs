@@ -156,6 +156,9 @@ pub struct Shape {
     pub entries: Vec<(Rc<str>, PropAttrs)>,
     pub index: FxHashMap<Rc<str>, u32>,
     pub transitions: FxHashMap<(Rc<str>, PropAttrs), ShapeId>,
+    /// Some key starts with a digit (an array-index-like key): cached so the array fast
+    /// paths can ask "does this prototype carry indexed properties?" in O(1).
+    pub has_index: bool,
 }
 
 impl Shape {
@@ -614,6 +617,14 @@ pub(crate) enum PromiseHelperKind {
     WrapIterResult(bool),
     /// Settles one awaited disposal of an async DisposeCapability and runs the next step.
     AsyncDisposeStep { cap: ObjRef, rejected: bool },
+    /// AsyncFromSyncIteratorContinuation's onRejected (§27.1.6.4 step 13): closes the
+    /// sync iterator, then rethrows the rejection reason.
+    CloseSyncIterator(Val),
+    /// AsyncGeneratorUnwrapYieldResumption (§27.6.3.7): the awaited value of a
+    /// `return(value)` request settled; resume the generator with it.
+    AsyncGenReturn { generator: ObjRef, rejected: bool },
+    /// Resumes an `Array.fromAsync` run at one of its `Await` points.
+    FromAsync { st: Rc<RefCell<crate::builtins::FromAsyncSt>>, step: crate::builtins::FaStep, rejected: bool },
 }
 
 /// How a disposable resource is released (DisposableResource Record, plus the closures
@@ -1024,13 +1035,14 @@ impl Heap {
         if let Some(&next) = s.transitions.get(&(key.clone(), attrs)) {
             return next;
         }
+        let has_index = s.has_index || key.as_bytes().first().is_some_and(|b| b.is_ascii_digit());
         let mut entries = s.entries.clone();
         let mut index = s.index.clone();
         let slot = entries.len() as u32;
         index.insert(key.clone(), slot);
         entries.push((key.clone(), attrs));
         let next = ShapeId(self.shapes.len() as u32);
-        self.shapes.push(Shape { entries, index, transitions: FxHashMap::default() });
+        self.shapes.push(Shape { entries, index, transitions: FxHashMap::default(), has_index });
         self.shapes[from.0 as usize].transitions.insert((key, attrs), next);
         next
     }
@@ -1219,7 +1231,7 @@ impl Heap {
         if obj.shape == DICT_SHAPE {
             return obj.dict.as_ref().is_some_and(|d| d.iter().any(|(k, _)| is_idx(k)));
         }
-        self.shapes[obj.shape.0 as usize].entries.iter().any(|(k, _)| is_idx(k))
+        self.shapes[obj.shape.0 as usize].has_index
     }
 
     pub fn own_prop_keys(&self, o: ObjRef, enum_only: bool) -> Vec<Rc<str>> {
