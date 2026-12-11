@@ -28,7 +28,12 @@ struct Src {
 
 impl Src {
     fn new(vm: &mut Vm, s: Rc<str>) -> Self {
-        let ascii = s.is_ascii();
+        // Reuse the ASCII flag of the cached regex input encoding when it is this
+        // string: re-scanning a long subject on every `exec` makes global loops O(n²).
+        let ascii = match &vm.regex_input {
+            Some((k, e)) if Rc::ptr_eq(k, &s) => e.ascii,
+            _ => s.is_ascii(),
+        };
         let u = if ascii { None } else { Some(units_cached(vm, &s)) };
         Src { s, ascii, u }
     }
