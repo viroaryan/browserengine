@@ -543,6 +543,9 @@ pub(crate) enum ObjectKind {
     Bound { target: ObjRef, this: Val, args: Vec<Val> },
     Error,
     BooleanBox(bool),
+    /// An object made by `JSON.rawJSON` (it has [[IsRawJSON]]): `JSON.stringify` emits
+    /// its frozen `rawJSON` text as is.
+    RawJson,
     NumberBox(f64),
     BigIntBox(Rc<crate::bigint::BigInt>),
     StringBox(Rc<str>),
@@ -1267,6 +1270,15 @@ impl Heap {
                 }
             }
         }
+        // Symbol-keyed properties are frozen too.
+        if let Some(syms) = &mut obj.symbols {
+            for (_, p) in syms.iter_mut() {
+                p.configurable = false;
+                if matches!(p.slot, Slot::Data(_)) {
+                    p.writable = false;
+                }
+            }
+        }
         if is_proto {
             self.proto_epoch = self.proto_epoch.wrapping_add(1);
         }
@@ -1275,6 +1287,13 @@ impl Heap {
     pub fn all_props_frozen(&self, o: ObjRef) -> bool {
         let obj = &self.objects[o.0 as usize];
         if obj.extensible {
+            return false;
+        }
+        if obj
+            .symbols
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|(_, p)| p.configurable || (p.writable && matches!(p.slot, Slot::Data(_)))))
+        {
             return false;
         }
         if obj.shape == DICT_SHAPE {

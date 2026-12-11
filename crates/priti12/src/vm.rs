@@ -371,10 +371,17 @@ pub struct Vm {
     pub last_error_stack: Option<String>,
     /// Call frames captured when an Error was created or thrown, formatted into its
     /// `stack` string only when a script reads it (capturing is cheap, formatting is not).
-    error_traces: HashMap<ObjRef, Box<[ErrorFrame]>>,
+    error_traces: HashMap<ObjRef, ErrorTrace>,
 }
 
 type ErrorFrame = (Rc<FunctionCode>, u32);
+
+/// The stack trace of an Error object: the frames captured when it was created or
+/// thrown, formatted into its `stack` string on first read.
+enum ErrorTrace {
+    Frames(Box<[ErrorFrame]>),
+    Text(Rc<str>),
+}
 
 /// Pushes every object the embedder holds into the given list, so the collector keeps it.
 pub type RootProvider = Rc<dyn Fn(&mut Vec<ObjRef>)>;
@@ -1034,31 +1041,40 @@ impl Vm {
             return;
         }
         let frames = self.capture_frames().into_boxed_slice();
-        self.error_traces.insert(o, frames);
+        self.error_traces.insert(o, ErrorTrace::Frames(frames));
     }
 
-    /// Formats (once) the captured stack of an Error object: `Name: message` plus its
-    /// frames. The result is stored on the object as an own `stack` data property.
+    /// The stack string of an Error object (what `Error.prototype.stack` returns):
+    /// `Name: message` plus the frames captured at creation or throw. It is formatted
+    /// once, on first read, and kept; it is never an own property of the error.
     pub(crate) fn materialize_stack(&mut self, o: ObjRef) -> Option<Val> {
-        let frames = self.error_traces.remove(&o)?;
+        if !matches!(self.heap.get(o).kind, ObjectKind::Error) {
+            return None;
+        }
+        if let Some(ErrorTrace::Text(t)) = self.error_traces.get(&o) {
+            return Some(Val::String(Rc::clone(t)));
+        }
+        let frames = match self.error_traces.remove(&o) {
+            Some(ErrorTrace::Frames(f)) => f,
+            _ => Box::default(),
+        };
         let header = self.describe_error_v(&Val::Object(o));
-        let v = Val::String(Rc::from(header + &format_frames(&frames)));
-        self.heap.insert_prop(o, Rc::from("stack"), Property::hidden(v.clone()));
-        Some(v)
+        let text: Rc<str> = Rc::from(header + &format_frames(&frames));
+        self.error_traces.insert(o, ErrorTrace::Text(Rc::clone(&text)));
+        Some(Val::String(text))
     }
 
-    /// The `stack` string of an error value, if it is an object that has one.
+    /// The `stack` string of an error value, if it is an object that has one: an own
+    /// `stack` data property a script set, else the captured trace.
     pub(crate) fn error_stack_v(&mut self, e: &Val) -> Option<String> {
         let Val::Object(o) = e else { return None };
-        if let Some(v) = self.materialize_stack(*o)
-            && let Some(s) = v.flatten_str()
-        {
-            return Some(s.to_string());
+        if let Some(p) = self.heap.get_prop(*o, "stack") {
+            return match &p.slot {
+                Slot::Data(v) => v.flatten_str().map(|s| s.to_string()),
+                _ => None,
+            };
         }
-        match &self.heap.get_prop(*o, "stack")?.slot {
-            Slot::Data(v) => v.flatten_str().map(|s| s.to_string()),
-            _ => None,
-        }
+        self.materialize_stack(*o).and_then(|v| v.flatten_str().map(|s| s.to_string()))
     }
 
     pub(crate) fn make_error_v(&mut self, proto: ObjRef, msg: &str) -> Val {
@@ -5725,7 +5741,7 @@ impl Vm {
                 let mut keys = Vec::with_capacity(n as usize);
                 for _ in 0..n {
                     let k = pop(&mut self.stack);
-                    keys.push(self.to_property_key_v(&k)?);
+                    keys.push(self.to_property_key_val_v(&k)?);
                 }
                 let src = pop(&mut self.stack);
                 let o = self.new_object_v();
@@ -5866,6 +5882,24 @@ impl Vm {
                 let n = self.stack.len();
                 if n >= 2
                     && let (Val::Object(home), Val::Object(fo)) = (&self.stack[n - 2], &self.stack[n - 1])
+                {
+                    let (home, fo) = (*home, *fo);
+                    self.set_closure_home(fo, home);
+                }
+            }
+            Op::SetFnName(prefix) => {
+                let n = self.stack.len();
+                if n >= 2
+                    && let Val::Object(fo) = self.stack[n - 1].clone()
+                {
+                    let key = self.stack[n - 2].clone();
+                    self.set_function_name_v(fo, &key, prefix);
+                }
+            }
+            Op::SetHomeObjectUnder => {
+                let n = self.stack.len();
+                if n >= 3
+                    && let (Val::Object(home), Val::Object(fo)) = (&self.stack[n - 3], &self.stack[n - 1])
                 {
                     let (home, fo) = (*home, *fo);
                     self.set_closure_home(fo, home);
@@ -6609,15 +6643,87 @@ impl Vm {
         self.heap.insert_prop(o, key, Property { slot, enumerable: true, writable: true, configurable: true });
     }
 
-    fn copy_data_props(&mut self, target: ObjRef, src: &Val, exclude: &[Rc<str>]) -> Result<(), Val> {
+    /// ToPropertyKey (§7.1.19) keeping symbols: a Symbol, or a String key.
+    pub(crate) fn to_property_key_val_v(&mut self, v: &Val) -> Result<Val, Val> {
+        match v {
+            Val::Symbol(_) => Ok(v.clone()),
+            Val::Object(_) => {
+                let p = self.to_primitive_v(v, Hint::String)?;
+                if matches!(p, Val::Symbol(_)) { Ok(p) } else { Ok(Val::String(self.to_property_key_v(&p)?)) }
+            }
+            _ => Ok(Val::String(self.to_property_key_v(v)?)),
+        }
+    }
+
+    /// SetFunctionName (§10.2.9) for a function made from an anonymous definition whose
+    /// name is only known at run time. A class that defined its own `name` keeps it.
+    pub(crate) fn set_function_name_v(&mut self, f: ObjRef, key: &Val, prefix: u8) {
+        let base: Rc<str> = match key {
+            Val::Symbol(sym) => match self.symbol_description(*sym) {
+                Some(d) => Rc::from(format!("[{d}]")),
+                None => Rc::from(""),
+            },
+            Val::String(s) => Rc::clone(s),
+            other => match self.to_string_v(other) {
+                Ok(s) => s,
+                Err(_) => return,
+            },
+        };
+        let name: Rc<str> = match prefix {
+            1 => Rc::from(format!("get {base}")),
+            2 => Rc::from(format!("set {base}")),
+            _ => base,
+        };
+        match self.get_own_property(f, "name") {
+            Some(p) if !matches!(&p.slot, Slot::Data(Val::String(s)) if s.is_empty()) => {}
+            Some(p) => {
+                self.heap.insert_prop(f, Rc::from("name"), Property { slot: Slot::Data(Val::String(name)), ..p });
+            }
+            None => {
+                self.heap.insert_prop(
+                    f,
+                    Rc::from("name"),
+                    Property { slot: Slot::Data(Val::String(name)), enumerable: false, writable: false, configurable: true },
+                );
+            }
+        }
+    }
+
+    /// CopyDataProperties (§7.3.25): own enumerable string and symbol keyed properties of
+    /// `src`, except `exclude`, become data properties of `target`.
+    fn copy_data_props(&mut self, target: ObjRef, src: &Val, exclude: &[Val]) -> Result<(), Val> {
+        let excluded = |k: &Val| exclude.iter().any(|e| match (e, k) {
+            (Val::String(a), Val::String(b)) => a == b,
+            (Val::Symbol(a), Val::Symbol(b)) => a == b,
+            _ => false,
+        });
         let Val::Object(s) = src else {
             if let Some(st) = src.flatten_str() {
                 for (i, c) in st.chars().enumerate() {
-                    self.define_v(target, Rc::from(i.to_string()), Val::String(Rc::from(c.to_string())));
+                    let k: Rc<str> = Rc::from(i.to_string());
+                    if excluded(&Val::String(Rc::clone(&k))) {
+                        continue;
+                    }
+                    self.define_v(target, k, Val::String(Rc::from(c.to_string())));
                 }
             }
             return Ok(());
         };
+        if matches!(self.heap.get(*s).kind, ObjectKind::Proxy(_)) {
+            // Through the traps: ownKeys, then getOwnPropertyDescriptor and get per key.
+            for k in self.own_all_keys_v(*s)? {
+                if excluded(&k) {
+                    continue;
+                }
+                let d = self.get_own_property_descriptor_v(*s, &k)?;
+                if d.is_undefined() || !self.get_v(&d, "enumerable")?.truthy() {
+                    continue;
+                }
+                let v = self.get_elem_v(src, &k)?;
+                self.define_key_data_v(target, &k, v);
+            }
+            return Ok(());
+        }
         let shape_id = {
             let obj = self.heap.get(*s);
             if matches!(obj.kind, ObjectKind::Ordinary) && obj.shape != DICT_SHAPE {
@@ -6632,14 +6738,16 @@ impl Vm {
         };
         if let Some((saved_shape, len)) = shape_id {
             for idx in 0..len {
-                let (k, attrs) = {
+                let k = {
                     let e = &self.heap.shape(saved_shape).entries[idx];
-                    if !e.1.enumerable || exclude.iter().any(|ex| &**ex == &*e.0) {
+                    if !e.1.enumerable {
                         continue;
                     }
-                    (Rc::clone(&e.0), e.1)
+                    Rc::clone(&e.0)
                 };
-                let _ = attrs;
+                if !exclude.is_empty() && excluded(&Val::String(Rc::clone(&k))) {
+                    continue;
+                }
                 if self.heap.get(*s).shape != saved_shape {
                     let v = self.get_v(src, &k)?;
                     self.heap.insert_prop(target, k, Property::data(v));
@@ -6649,16 +6757,35 @@ impl Vm {
                     self.heap.insert_prop(target, k, Property::data(val.clone()));
                 }
             }
-            return Ok(());
+        } else {
+            for key in self.own_keys(*s, true) {
+                if !exclude.is_empty() && excluded(&Val::String(Rc::clone(&key))) {
+                    continue;
+                }
+                let v = self.get_v(src, &key)?;
+                self.define_v(target, key, v);
+            }
         }
-        for key in self.own_keys(*s, true) {
-            if exclude.contains(&key) {
+        // Symbol keys follow the string keys; each one's enumerability is read when it
+        // is reached, since a getter may have changed it.
+        for sym in self.heap.get(*s).sym_keys() {
+            let k = Val::Symbol(sym);
+            if excluded(&k) || !self.heap.get(*s).get_sym(sym).is_some_and(|p| p.enumerable) {
                 continue;
             }
-            let v = self.get_v(src, &key)?;
-            self.define_v(target, key, v);
+            let v = self.get_elem_v(src, &k)?;
+            self.define_key_data_v(target, &k, v);
         }
         Ok(())
+    }
+
+    /// CreateDataProperty(o, key, v) on an ordinary object, for a String or Symbol key.
+    fn define_key_data_v(&mut self, o: ObjRef, key: &Val, v: Val) {
+        match key {
+            Val::Symbol(sym) => self.heap.get_mut(o).insert_sym(*sym, Property::data(v)),
+            Val::String(k) => self.define_v(o, Rc::clone(k), v),
+            _ => {}
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -9546,7 +9673,7 @@ impl Vm {
                             }
                         }
                         ObjectKind::WrappedFunction(target) => mark_obj(*target, &mut obj_marks, &mut obj_work),
-                        ObjectKind::ShadowRealm(_) => {}
+                        ObjectKind::ShadowRealm(_) | ObjectKind::RawJson => {}
                         ObjectKind::Bound { target, this, args } => {
                             mark_obj(*target, &mut obj_marks, &mut obj_work);
                             mark_val(this, &mut obj_marks, &mut obj_work);

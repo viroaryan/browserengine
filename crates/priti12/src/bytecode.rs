@@ -119,6 +119,11 @@ pub enum Op {
     DefineClassAccessorComputed(bool),
     /// `[home, fn]` -> `[home, fn]` (sets `fn.home = Some(home)`)
     SetHomeObject,
+    /// Like `SetHomeObject`, with the home object one slot lower: `[home, key, fn]`.
+    SetHomeObjectUnder,
+    /// SetFunctionName (§10.2.9) with stack `[key, fn]`: names an anonymous function
+    /// from a computed key; the operand is the prefix (0 none, 1 `get`, 2 `set`).
+    SetFnName(u8),
     /// `a0..an-1` -> constructed super instance
     SuperCall(u32),
     /// `argsArray` -> constructed super instance

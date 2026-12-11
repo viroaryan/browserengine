@@ -228,9 +228,36 @@ fn object_assign(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
             continue;
         }
         let s = vm.to_object_v(src)?;
+        let from = Val::Object(s);
+        let to = Val::Object(target);
+        if matches!(vm.heap.get(s).kind, ObjectKind::Proxy(_)) {
+            // OwnPropertyKeys through the trap, then [[GetOwnProperty]] per key, in the
+            // trap's order (strings and symbols alike).
+            for k in vm.own_all_keys_v(s)? {
+                let d = vm.get_own_property_descriptor_v(s, &k)?;
+                if d.is_undefined() || !vm.get_v(&d, "enumerable")?.truthy() {
+                    continue;
+                }
+                let v = vm.get_elem_v(&from, &k)?;
+                vm.set_elem_v(&to, &k, v, true)?;
+            }
+            continue;
+        }
         for k in vm.own_string_keys_trapped_v(s, true)? {
-            let v = vm.get_v(&Val::Object(s), &k)?;
-            vm.set_v(&Val::Object(target), k, v, true)?;
+            let v = vm.get_v(&from, &k)?;
+            vm.set_v(&to, k, v, true)?;
+        }
+        // Symbol keys come after the string keys (OrdinaryOwnPropertyKeys); each one's
+        // enumerability is read when it is reached, since a getter may change it.
+        let syms = vm.heap.get(s).sym_keys();
+        for sym in syms {
+            let enumerable = vm.heap.get(s).get_sym(sym).is_some_and(|p| p.enumerable);
+            if !enumerable {
+                continue;
+            }
+            let k = Val::Symbol(sym);
+            let v = vm.get_elem_v(&from, &k)?;
+            vm.set_elem_v(&to, &k, v, true)?;
         }
     }
     Ok(Val::Object(target))
@@ -488,12 +515,33 @@ fn object_is(_vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn object_from_entries(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    // §20.1.2.7 with AddEntriesFromIterable (§24.1.1.2): one entry is read fully before
+    // the next step, and any abrupt completion while reading an entry closes the iterator.
+    let iterable = arg(args, 0);
+    if matches!(iterable, Val::Undefined | Val::Null) {
+        return Err(vm.type_error_v("Object.fromEntries requires an iterable"));
+    }
     let o = new_plain(vm);
-    for entry in vm.iterate_to_vec_v(&arg(args, 0))? {
-        let k = vm.get_elem_v(&entry, &Val::Number(0.0))?;
-        let v = vm.get_elem_v(&entry, &Val::Number(1.0))?;
-        let key = vm.to_property_key_v(&k)?;
-        vm.define_v(o, key, v);
+    let it = vm.get_iterator_v(&iterable)?;
+    while let Some(entry) = vm.iter_next_v(&it)? {
+        let r = (|| -> Result<(), Val> {
+            if !matches!(entry, Val::Object(_)) {
+                return Err(vm.type_error_v("Iterator value is not an entry object"));
+            }
+            let k = vm.get_elem_v(&entry, &Val::Number(0.0))?;
+            let v = vm.get_elem_v(&entry, &Val::Number(1.0))?;
+            let key = property_key_val(vm, &k)?;
+            match key {
+                Val::Symbol(sym) => vm.heap.get_mut(o).insert_sym(sym, Property::data(v)),
+                Val::String(k) => vm.define_v(o, k, v),
+                _ => {}
+            }
+            Ok(())
+        })();
+        if let Err(e) = r {
+            vm.iter_close_on_throw_v(&it);
+            return Err(e);
+        }
     }
     Ok(Val::Object(o))
 }
@@ -3037,6 +3085,7 @@ pub(crate) use regexp_builtins::regexp_string_iter_step;
 
 mod array_from_async;
 mod array_generic;
+mod math_sum_precise;
 mod function_ctor;
 mod promise_builtins;
 pub(crate) use function_ctor::is_has_instance_native;
@@ -3520,14 +3569,40 @@ fn error_static_is_error(_vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<Obj
     Ok(Val::Bool(is_err))
 }
 
+/// get Error.prototype.stack (error stack accessor): a string for Error objects,
+/// undefined for other objects.
 fn error_stack_get(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let Val::Object(o) = this else { return Ok(Val::Undefined) };
+    let Val::Object(o) = this else {
+        return Err(vm.type_error_v("Error.prototype.stack getter called on a non-object"));
+    };
     Ok(vm.materialize_stack(o).unwrap_or(Val::Undefined))
 }
 
+/// set Error.prototype.stack: SetterThatIgnoresPrototypeProperties(this,
+/// %Error.prototype%, "stack", v) for a String `v`.
 fn error_stack_set(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if let Val::Object(o) = this {
-        vm.define_hidden_v(o, "stack", arg(args, 0));
+    let Val::Object(o) = this else {
+        return Err(vm.type_error_v("Error.prototype.stack setter called on a non-object"));
+    };
+    let v = arg(args, 0);
+    if !matches!(v, Val::String(_) | Val::Rope(_)) {
+        return Err(vm.type_error_v("Error.prototype.stack must be set to a string"));
+    }
+    if o == vm.realm.error_proto {
+        return Err(vm.type_error_v("Cannot set stack on Error.prototype"));
+    }
+    let key = Val::str("stack");
+    let desc = vm.get_own_property_descriptor_v(o, &key)?;
+    if desc.is_undefined() {
+        let d = new_plain(vm);
+        for (k, val) in [("value", v), ("writable", Val::Bool(true)), ("enumerable", Val::Bool(true)), ("configurable", Val::Bool(true))] {
+            vm.define_v(d, Rc::from(k), val);
+        }
+        if !vm.define_own_property_v(o, &key, &Val::Object(d))? {
+            return Err(vm.type_error_v("Cannot define property stack"));
+        }
+    } else {
+        vm.set_v(&this, Rc::from("stack"), v, true)?;
     }
     Ok(Val::Undefined)
 }
@@ -3688,6 +3763,7 @@ fn install_math(vm: &mut Vm) {
         ("max", 2, math_max),
         ("min", 2, math_min),
         ("hypot", 2, math_hypot),
+        ("sumPrecise", 1, math_sum_precise::sum_precise),
         ("random", 0, math_random),
     ];
     for (name, len, f) in fns {
@@ -3786,6 +3862,8 @@ fn install_json(vm: &mut Vm) {
     vm.define_hidden_v(g, "JSON", Val::Object(j));
     method(vm, j, "stringify", 3, json_stringify);
     method(vm, j, "parse", 2, json_parse);
+    method(vm, j, "rawJSON", 1, json_raw_json);
+    method(vm, j, "isRawJSON", 1, json_is_raw_json);
     let tag_sym = vm.realm.sym_to_string_tag;
     vm.heap.get_mut(j).insert_sym(
         tag_sym,
@@ -3935,6 +4013,14 @@ impl JsonWriter {
                     _ => {}
                 }
             }
+        }
+        if let Val::Object(o2) = v
+            && matches!(vm.heap.get(o2).kind, ObjectKind::RawJson)
+        {
+            // A raw JSON object (§25.5.2.2 step 4): its text, verbatim.
+            let raw = vm.get_v(&v, "rawJSON")?;
+            out.push_str(&vm.to_string_v(&raw)?);
+            return Ok(true);
         }
         if let Some(res) = Self::write_primitive(vm, &v, out)? {
             return Ok(res);
@@ -4196,21 +4282,144 @@ fn json_stringify(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) ->
 }
 
 /// InternalizeJSONProperty(holder, name, reviver).
-fn json_internalize(vm: &mut Vm, holder: &Val, name: Rc<str>, reviver: &Val, guard: &crate::stack::StackGuard) -> R {
+/// A JSON Parse Record (JSON.parse source text access): the value a parse node produced,
+/// its source text when it is a primitive, and the records of its elements or entries.
+enum JsonRec {
+    Prim { val: Val, src: Rc<str> },
+    Arr { val: Val, elems: Vec<JsonRec> },
+    Obj { val: Val, entries: Vec<(Rc<str>, JsonRec)> },
+}
+
+impl JsonRec {
+    fn val(&self) -> &Val {
+        match self {
+            JsonRec::Prim { val, .. } | JsonRec::Arr { val, .. } | JsonRec::Obj { val, .. } => val,
+        }
+    }
+}
+
+/// Builds the parse records for already-validated JSON `text` whose parsed value is `val`.
+fn json_build_rec(vm: &mut Vm, text: &str, pos: &mut usize, val: Val, guard: &crate::stack::StackGuard) -> Result<JsonRec, Val> {
+    if guard.exceeded() {
+        return Err(vm.range_error_v(crate::stack::STACK_EXCEEDED));
+    }
+    let b = text.as_bytes();
+    let ws = |pos: &mut usize| {
+        while *pos < b.len() && matches!(b[*pos], b' ' | b'\t' | b'\n' | b'\r') {
+            *pos += 1;
+        }
+    };
+    let string_end = |mut i: usize| {
+        i += 1;
+        while i < b.len() && b[i] != b'"' {
+            i += if b[i] == b'\\' { 2 } else { 1 };
+        }
+        i + 1
+    };
+    ws(pos);
+    match b.get(*pos) {
+        Some(b'[') => {
+            *pos += 1;
+            let mut elems = Vec::new();
+            loop {
+                ws(pos);
+                match b.get(*pos) {
+                    Some(b']') | None => break,
+                    Some(b',') => *pos += 1,
+                    _ => {
+                        let child = vm.get_v(&val, &elems.len().to_string())?;
+                        elems.push(json_build_rec(vm, text, pos, child, guard)?);
+                    }
+                }
+            }
+            *pos += 1;
+            Ok(JsonRec::Arr { val, elems })
+        }
+        Some(b'{') => {
+            *pos += 1;
+            let mut entries: Vec<(Rc<str>, JsonRec)> = Vec::new();
+            loop {
+                ws(pos);
+                match b.get(*pos) {
+                    Some(b'}') | None => break,
+                    Some(b',') => *pos += 1,
+                    _ => {
+                        let end = string_end(*pos);
+                        let raw = &text[*pos..end];
+                        let key: Rc<str> = if raw.contains('\\') {
+                            let mut p = JsonParser {
+                                s: raw.as_bytes(),
+                                src: raw,
+                                i: 0,
+                                keys: FxHashMap::default(),
+                                key_stack: Vec::new(),
+                                slot_stack: Vec::new(),
+                                guard: crate::stack::StackGuard::new(),
+                            };
+                            let k = p.value(vm)?;
+                            vm.to_string_v(&k)?
+                        } else {
+                            Rc::from(&raw[1..raw.len() - 1])
+                        };
+                        *pos = end;
+                        ws(pos);
+                        *pos += 1; // ':'
+                        // Only the last of duplicate keys is in the object.
+                        let child = vm.get_v(&val, &key)?;
+                        let rec = json_build_rec(vm, text, pos, child, guard)?;
+                        entries.retain(|(k, _)| *k != key);
+                        entries.push((key, rec));
+                    }
+                }
+            }
+            *pos += 1;
+            Ok(JsonRec::Obj { val, entries })
+        }
+        Some(b'"') => {
+            let end = string_end(*pos);
+            let src = Rc::from(&text[*pos..end]);
+            *pos = end;
+            Ok(JsonRec::Prim { val, src })
+        }
+        _ => {
+            let start = *pos;
+            while *pos < b.len() && !matches!(b[*pos], b',' | b']' | b'}' | b' ' | b'\t' | b'\n' | b'\r') {
+                *pos += 1;
+            }
+            Ok(JsonRec::Prim { val, src: Rc::from(&text[start..*pos]) })
+        }
+    }
+}
+
+/// InternalizeJSONProperty (§25.5.1.1), with the source text access context.
+fn json_internalize(vm: &mut Vm, holder: &Val, name: Rc<str>, reviver: &Val, rec: Option<&JsonRec>, guard: &crate::stack::StackGuard) -> R {
     if guard.exceeded() {
         return Err(vm.range_error_v("Maximum call stack size exceeded"));
     }
     let val = vm.get_v(holder, &name)?;
+    let context = new_plain(vm);
+    let rec = rec.filter(|r| val_same_value(r.val(), &val));
+    if let Some(JsonRec::Prim { src, .. }) = rec
+        && !matches!(val, Val::Object(_))
+    {
+        vm.define_v(context, Rc::from("source"), Val::String(Rc::clone(src)));
+    }
     if let Val::Object(o) = val {
-        let keys: Vec<Rc<str>> = if vm.is_array_v(&val)? {
+        let is_array = vm.is_array_v(&val)?;
+        let keys: Vec<Rc<str>> = if is_array {
             let len = length_of(vm, o)?;
             (0..len).map(|i| Rc::from(i.to_string())).collect()
         } else {
             vm.own_string_keys_trapped_v(o, true)?
         };
-        for k in keys {
+        for (i, k) in keys.into_iter().enumerate() {
             vm.native_tick()?;
-            let new_el = json_internalize(vm, &val, Rc::clone(&k), reviver, guard)?;
+            let child = match rec {
+                Some(JsonRec::Arr { elems, .. }) if is_array => elems.get(i),
+                Some(JsonRec::Obj { entries, .. }) if !is_array => entries.iter().find(|(ek, _)| *ek == k).map(|(_, r)| r),
+                _ => None,
+            };
+            let new_el = json_internalize(vm, &val, Rc::clone(&k), reviver, child, guard)?;
             let key_v = Val::String(Rc::clone(&k));
             if new_el.is_undefined() {
                 vm.delete_key_v(o, &key_v)?;
@@ -4224,7 +4433,7 @@ fn json_internalize(vm: &mut Vm, holder: &Val, name: Rc<str>, reviver: &Val, gua
             }
         }
     }
-    vm.call_v(reviver, holder.clone(), &[Val::String(name), val])
+    vm.call_v(reviver, holder.clone(), &[Val::String(name), val, Val::Object(context)])
 }
 
 struct JsonParser<'a> {
@@ -4572,9 +4781,50 @@ fn json_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !vm.is_callable_v(&reviver) {
         return Ok(v);
     }
+    let guard = crate::stack::StackGuard::new();
+    let mut pos = 0;
+    let rec = json_build_rec(vm, &text, &mut pos, v.clone(), &guard)?;
     let root = new_plain(vm);
     vm.define_v(root, Rc::from(""), v);
-    json_internalize(vm, &Val::Object(root), Rc::from(""), &reviver, &crate::stack::StackGuard::new())
+    json_internalize(vm, &Val::Object(root), Rc::from(""), &reviver, Some(&rec), &guard)
+}
+
+/// `JSON.rawJSON(text)`: a frozen, null-prototype object whose `rawJSON` is `text`, which
+/// must be one JSON primitive (no object or array, no surrounding whitespace).
+fn json_raw_json(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let text = vm.to_string_v(&arg(args, 0))?;
+    let bytes = text.as_bytes();
+    let edge_ws = |b: u8| matches!(b, b'\t' | b'\n' | b'\r' | b' ');
+    if bytes.is_empty() || edge_ws(bytes[0]) || edge_ws(bytes[bytes.len() - 1]) {
+        return Err(vm.syntax_error_v("JSON.rawJSON: the text must not be empty or start or end with whitespace"));
+    }
+    if matches!(bytes[0], b'{' | b'[') {
+        return Err(vm.syntax_error_v("JSON.rawJSON: the text must be a JSON primitive, not an object or array"));
+    }
+    let mut p = JsonParser {
+        s: bytes,
+        src: &text,
+        i: 0,
+        keys: FxHashMap::default(),
+        key_stack: Vec::new(),
+        slot_stack: Vec::new(),
+        guard: crate::stack::StackGuard::new(),
+    };
+    p.value(vm)?;
+    p.ws();
+    if p.i < p.s.len() {
+        return Err(p.fail(vm));
+    }
+    let o = vm.heap.alloc(Object::new(None, ObjectKind::RawJson));
+    vm.define_v(o, Rc::from("rawJSON"), Val::String(text));
+    vm.heap.get_mut(o).extensible = false;
+    vm.heap.freeze_props(o);
+    Ok(Val::Object(o))
+}
+
+/// `JSON.isRawJSON(O)`: whether `O` was made by `JSON.rawJSON`.
+fn json_is_raw_json(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(matches!(arg(args, 0), Val::Object(o) if matches!(vm.heap.get(o).kind, ObjectKind::RawJson))))
 }
 
 // ---------------------------------------------------------------------------

@@ -1357,6 +1357,22 @@ impl Compiler {
         self.method_with_strict(func, name, false)
     }
 
+    /// Whether the function just compiled into this function's table reads its
+    /// [[HomeObject]]: a `super` property access in its body or in a nested arrow
+    /// function, or a direct `eval` that might contain one. Object literal methods
+    /// get a home object only then, so the rest keep the fast call path.
+    fn last_fn_needs_home(&mut self) -> bool {
+        fn needs(code: &FunctionCode) -> bool {
+            code.code.iter().any(|op| {
+                matches!(
+                    op,
+                    Op::GetSuperProp(_) | Op::GetSuperElem | Op::SetSuperProp(_) | Op::SetSuperElem | Op::DirectEval(_) | Op::DirectEvalSpread
+                )
+            }) || code.functions.iter().any(|f| f.is_arrow && needs(f))
+        }
+        self.f().functions.last().is_some_and(|f| needs(f))
+    }
+
     fn class_method(&mut self, func: &Function, name: &str) -> CResult<()> {
         self.method_with_strict(func, name, true)
     }
@@ -1595,7 +1611,9 @@ impl Compiler {
                         match key {
                             PropKey::Computed(k) => {
                                 self.expr(k)?;
+                                self.emit(Op::ToPropertyKey);
                                 self.class_method(func, "")?;
+                                self.emit(Op::SetFnName(accessor_prefix(kind)));
                                 self.emit(match kind {
                                     MethodKind::Get => Op::DefineClassAccessorComputed(true),
                                     MethodKind::Set => Op::DefineClassAccessorComputed(false),
@@ -1604,7 +1622,7 @@ impl Compiler {
                             }
                             other => {
                                 let name = static_key(other).unwrap_or_default();
-                                self.class_method(func, &name)?;
+                                self.class_method(func, &prefixed_fn_name(kind, &name))?;
                                 let sc = self.str_const(&name);
                                 self.emit(match kind {
                                     MethodKind::Get => Op::DefineClassAccessor { name: sc, is_get: true },
@@ -3619,7 +3637,13 @@ impl Compiler {
             match p {
                 ObjectProp::KeyValue(PropKey::Computed(k), v) => {
                     self.expr(k)?;
-                    self.expr(v)?;
+                    self.emit(Op::ToPropertyKey);
+                    if is_anonymous_fn_def(v) {
+                        self.expr_named(v, "")?;
+                        self.emit(Op::SetFnName(0));
+                    } else {
+                        self.expr(v)?;
+                    }
                     self.emit(Op::DefineComputed);
                 }
                 ObjectProp::KeyValue(key, v) => {
@@ -3637,7 +3661,13 @@ impl Compiler {
                 ObjectProp::Method { key, func, kind } => {
                     if let PropKey::Computed(k) = key {
                         self.expr(k)?;
+                        self.emit(Op::ToPropertyKey);
                         self.method(func, "")?;
+                        self.emit(Op::SetFnName(accessor_prefix(kind)));
+                        // `[obj, key, fn]`: the object is the method's [[HomeObject]].
+                        if self.last_fn_needs_home() {
+                            self.emit(Op::SetHomeObjectUnder);
+                        }
                         self.emit(match kind {
                             MethodKind::Get => Op::DefineGetterComputed,
                             MethodKind::Set => Op::DefineSetterComputed,
@@ -3645,7 +3675,11 @@ impl Compiler {
                         });
                     } else {
                         let name = static_key(key).unwrap_or_default();
-                        self.method(func, &name)?;
+                        self.method(func, &prefixed_fn_name(kind, &name))?;
+                        // `[obj, fn]`: the object is the method's [[HomeObject]].
+                        if self.last_fn_needs_home() {
+                            self.emit(Op::SetHomeObject);
+                        }
                         let c = self.str_const(&name);
                         self.emit(match kind {
                             MethodKind::Get => Op::DefineGetter(c),
@@ -4735,5 +4769,33 @@ fn callee_text(e: &Expr, depth: u32) -> Option<String> {
             Some(format!("{base}[...]"))
         }
         _ => None,
+    }
+}
+
+/// IsAnonymousFunctionDefinition (§8.4.3).
+fn is_anonymous_fn_def(e: &Expr) -> bool {
+    match strip_paren(e) {
+        Expr::Function(f) => f.name.is_none(),
+        Expr::Arrow(_) => true,
+        Expr::Class(c) => c.name.is_none(),
+        _ => false,
+    }
+}
+
+/// The SetFunctionName prefix operand for a method of this kind.
+fn accessor_prefix(kind: &MethodKind) -> u8 {
+    match kind {
+        MethodKind::Get => 1,
+        MethodKind::Set => 2,
+        _ => 0,
+    }
+}
+
+/// A method's own `name`: `get x` and `set x` for accessors.
+fn prefixed_fn_name(kind: &MethodKind, name: &str) -> String {
+    match kind {
+        MethodKind::Get => format!("get {name}"),
+        MethodKind::Set => format!("set {name}"),
+        _ => name.to_string(),
     }
 }
