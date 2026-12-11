@@ -17,6 +17,11 @@ pub(crate) fn measure_styled(
     nirvana_font::measure_run_directed(font, text, font_size, letter_spacing, rtl)
 }
 
+/// How far a run may pass the line's end and still fit: sums of separately measured runs
+/// differ from one measurement in the last bits, and a shrink-to-fit box is exactly as wide
+/// as its line (browsers lay out on a 1/64px grid for the same reason).
+pub(crate) const FIT_EPSILON: f32 = 0.02;
+
 /// Truncates `text` cleanly with an ellipsis (`…`) to fit within `max_w` CSS pixels.
 pub(crate) fn truncate_with_ellipsis(
     text: &str,
@@ -208,7 +213,7 @@ pub(crate) fn flow_text_node(
                 letter_spacing,
                 rtl,
             );
-            if cursor.cursor_x + seg_w > cursor.max_right {
+            if cursor.cursor_x + seg_w > cursor.max_right + FIT_EPSILON {
                 cursor.new_line(line_h);
                 line_start_x = cursor.cursor_x;
                 line_start_y = cursor.cursor_y;
@@ -237,7 +242,7 @@ pub(crate) fn flow_text_node(
 
             if can_wrap
                 && cursor.cursor_x > cursor.origin_x
-                && cursor.cursor_x + token_w > cursor.max_right
+                && cursor.cursor_x + token_w > cursor.max_right + FIT_EPSILON
             {
                 if let Some(run) = flush_run(
                     &mut line_buf,
@@ -259,7 +264,7 @@ pub(crate) fn flow_text_node(
             }
             // A word that does not fit beside the floats on an empty line moves the line
             // down past them.
-            if can_wrap && line_buf.is_empty() && cursor.cursor_x + token_w > cursor.max_right {
+            if can_wrap && line_buf.is_empty() && cursor.cursor_x + token_w > cursor.max_right + FIT_EPSILON {
                 let (bx, by) = (cursor.cursor_x, cursor.cursor_y);
                 cursor.fit_first(token_w, line_h);
                 if cursor.cursor_x != bx || cursor.cursor_y != by {

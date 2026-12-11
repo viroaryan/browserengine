@@ -572,6 +572,28 @@ fn build_box(
         }
     }
 
+    // CSS 2.1 §17.2.1: table cells, rows and row groups outside a table get an anonymous
+    // table around each run of them (`display: table-cell` columns, nav bars and centring
+    // wrappers rely on this). Flex and grid items are blockified instead.
+    if !display_mode.is_flex()
+        && !display_mode.is_grid()
+        && !matches!(display_mode, Display::Table | Display::TableRowGroup | Display::TableRow)
+    {
+        raw_children = wrap_orphan_table_parts(raw_children);
+        // An `inline-table` is a table: the anonymous table inside fills it.
+        // With an auto width it shrinks to the table, so the table shrinks too.
+        if style_tree
+            .get_style(node_id)
+            .is_some_and(|s| s.inline_table && !matches!(s.width, nirvana_style::values::Length::Auto))
+        {
+            for c in raw_children.iter_mut() {
+                if c.box_type == BoxType::AnonymousBlock && c.display_mode == Display::Table {
+                    c.fills_container = true;
+                }
+            }
+        }
+    }
+
     let has_block_child = raw_children
         .iter()
         .any(|c| c.is_block_level() && !c.is_out_of_flow());
@@ -972,4 +994,73 @@ fn clears_floats(b: &LayoutBox, style_tree: &StyleTree) -> bool {
             .and_then(|id| style_tree.get_style(id))
             .is_some_and(|s| s.clear != nirvana_style::values::ClearMode::None))
         || b.children.iter().any(|c| clears_floats(c, style_tree))
+}
+
+fn is_orphan_table_part(c: &LayoutBox) -> bool {
+    matches!(c.display_mode, Display::TableCell | Display::TableRow | Display::TableRowGroup)
+        && !c.is_out_of_flow()
+        && !c.is_float
+}
+
+fn is_collapsible_whitespace(c: &LayoutBox) -> bool {
+    c.children.is_empty()
+        && !c.is_replaced()
+        && !matches!(c.box_type, BoxType::PseudoElement { .. })
+        && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty())
+}
+
+/// Wraps each run of table cells, rows and row groups that sit outside a table in an
+/// anonymous table, with anonymous rows around runs of cells (CSS 2.1 §17.2.1). White
+/// space between the parts of one run belongs to no box.
+fn wrap_orphan_table_parts(children: Vec<LayoutBox>) -> Vec<LayoutBox> {
+    if !children.iter().any(is_orphan_table_part) {
+        return children;
+    }
+    fn make_table(run: Vec<LayoutBox>) -> LayoutBox {
+        let mut table = LayoutBox::new(BoxType::AnonymousBlock);
+        table.display_mode = Display::Table;
+        let mut cells = Vec::new();
+        for part in run {
+            if part.display_mode == Display::TableCell {
+                cells.push(part);
+                continue;
+            }
+            if !cells.is_empty() {
+                let mut row = LayoutBox::new(BoxType::AnonymousBlock);
+                row.display_mode = Display::TableRow;
+                row.children = std::mem::take(&mut cells);
+                table.children.push(row);
+            }
+            table.children.push(part);
+        }
+        if !cells.is_empty() {
+            let mut row = LayoutBox::new(BoxType::AnonymousBlock);
+            row.display_mode = Display::TableRow;
+            row.children = cells;
+            table.children.push(row);
+        }
+        table
+    }
+    let mut out = Vec::with_capacity(children.len());
+    let mut run: Vec<LayoutBox> = Vec::new();
+    let mut held_space: Vec<LayoutBox> = Vec::new();
+    for child in children {
+        if is_orphan_table_part(&child) {
+            held_space.clear();
+            run.push(child);
+        } else if !run.is_empty() && is_collapsible_whitespace(&child) {
+            held_space.push(child);
+        } else {
+            if !run.is_empty() {
+                out.push(make_table(std::mem::take(&mut run)));
+                out.append(&mut held_space);
+            }
+            out.push(child);
+        }
+    }
+    if !run.is_empty() {
+        out.push(make_table(run));
+        out.append(&mut held_space);
+    }
+    out
 }

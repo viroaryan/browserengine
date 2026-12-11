@@ -2,7 +2,7 @@
 //! per-visual-line horizontal alignment, and visual bounding box collection.
 
 use crate::block_flow_text::flow_text_node;
-use crate::box_type::LayoutBox;
+use crate::box_type::{BoxType, LayoutBox};
 use crate::dimensions::{Dimensions, EdgeSizes};
 use crate::flex::estimate_flex_item_natural_width;
 use crate::length::{length_to_px_or_pct, resolve_optional_length, resolve_px_nonneg};
@@ -279,7 +279,7 @@ pub(crate) fn flow_inline_box(
         // No soft wrap opportunity around atomic inlines inside `white-space: nowrap|pre`.
         if parent_style.white_space.wraps()
             && cursor.cursor_x > cursor.origin_x
-            && cursor.cursor_x + total_w > cursor.max_right
+            && cursor.cursor_x + total_w > cursor.max_right + crate::block_flow_text::FIT_EPSILON
         {
             cursor.new_line(height);
         }
@@ -316,7 +316,23 @@ pub(crate) fn flow_inline_box(
                 w.max(0.0)
             }
         });
+        // CSS 2.1 §10.4: `max-width` then `min-width` limit the used content width.
+        let to_inner = |w: f32| {
+            if style.box_sizing_border_box {
+                (w - pad_border).max(0.0)
+            } else {
+                w.max(0.0)
+            }
+        };
+        let max_w_limit = resolve_optional_length(&style.max_width, cursor.max_width).map(to_inner);
+        let min_w_limit = resolve_optional_length(&style.min_width, cursor.max_width).map(to_inner);
+        let clamp_inner = |w: f32| {
+            let w = max_w_limit.map_or(w, |m| w.min(m));
+            min_w_limit.map_or(w, |m| w.max(m))
+        };
+        let explicit_w = explicit_w.map(clamp_inner);
         let max_inner = (cursor.max_width - pad_border).max(20.0);
+        let max_inner = max_w_limit.map_or(max_inner, |m| max_inner.min(m));
         let avail_inner = if let Some(ew) = explicit_w {
             ew
         } else if matches!(lbox.display_mode, Display::InlineFlex | Display::InlineGrid) {
@@ -354,8 +370,16 @@ pub(crate) fn flow_inline_box(
 
         if explicit_w.is_none() {
             let intrinsic_child_w = compute_children_max_right(&lbox.children, 0.0);
-            if intrinsic_child_w > 0.0 {
+            // A lone anonymous table can legitimately be 0px wide (empty cells), and then
+            // the inline-table shrinks to nothing as well.
+            let only_table = lbox.children.len() == 1
+                && lbox.children[0].box_type == BoxType::AnonymousBlock
+                && lbox.children[0].display_mode == Display::Table;
+            if intrinsic_child_w > 0.0 || only_table {
                 lbox.dimensions.content.size.width = intrinsic_child_w.min(avail_inner);
+            }
+            if let Some(m) = min_w_limit {
+                lbox.dimensions.content.size.width = lbox.dimensions.content.size.width.max(m);
             }
             if lbox.display_mode == Display::InlineBlock
                 && style.text_align != TextAlign::Left
@@ -372,7 +396,7 @@ pub(crate) fn flow_inline_box(
         // so horizontally scrolling tab rows stay on one line.
         if parent_style.white_space.wraps()
             && cursor.cursor_x > cursor.origin_x
-            && cursor.cursor_x + total_w > cursor.max_right
+            && cursor.cursor_x + total_w > cursor.max_right + crate::block_flow_text::FIT_EPSILON
         {
             cursor.new_line(total_h);
         }

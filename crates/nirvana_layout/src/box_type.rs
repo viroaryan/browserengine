@@ -66,6 +66,9 @@ pub struct LayoutBox {
     /// Block-level boxes that still size to their content when `width: auto`
     /// (HTML §15.5.2: a `<button>` laid out as a block or flex container).
     pub shrink_to_fit: bool,
+    /// An anonymous table that is the whole content of an `inline-table` box: it takes the
+    /// box's full width instead of shrinking to its columns.
+    pub fills_container: bool,
     /// Border-box width a flex container decided for this item (its used main or cross
     /// size); block layout takes it instead of resolving `width` again.
     pub forced_width: Option<f32>,
@@ -100,6 +103,7 @@ impl LayoutBox {
             colspan: 1,
             pseudo_style: None,
             shrink_to_fit: false,
+            fills_container: false,
             forced_width: None,
             forced_height: None,
             percent_base_height: None,

@@ -4557,6 +4557,8 @@ fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>)> {
         if dom.node_type(node_id) == Some(NodeType::Element)
             && let Some(tag) = dom.tag_name(node_id)
             && tag.eq_ignore_ascii_case("style")
+            // `styleElement.disabled = true` from script (CSSOM §6.1).
+            && dom.get_attribute(node_id, "nirvana-sheet-disabled").is_none()
         {
             let mut css_text = String::new();
             for child in dom.children(node_id) {

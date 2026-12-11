@@ -247,10 +247,31 @@ pub(crate) fn table_intrinsic_width(
 ) -> IntrinsicWidth {
     let cols = table_column_count(table_children);
     let (col_min, col_max, _) = table_column_extents(table_children, cols, avail, style_tree);
-    IntrinsicWidth {
+    let mut out = IntrinsicWidth {
         min_content: col_min.iter().sum(),
         max_content: col_max.iter().sum(),
+    };
+    // Captions and other non-row children span the table, so it is at least as wide
+    // as they need, margins included.
+    for child in table_children {
+        if matches!(child.display_mode, Display::TableRow | Display::TableRowGroup) || child.is_out_of_flow() {
+            continue;
+        }
+        if child.children.is_empty() && child.text_content.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            continue;
+        }
+        let c = measure_subtree_intrinsic(child, style_tree, 1);
+        let margins = child
+            .node_id()
+            .and_then(|id| style_tree.get_style(id))
+            .map_or(0.0, |s| {
+                (match s.margin_left { Length::Px(v) => v, _ => 0.0 }).max(0.0)
+                    + (match s.margin_right { Length::Px(v) => v, _ => 0.0 }).max(0.0)
+            });
+        out.min_content = out.min_content.max(c.min_content + margins);
+        out.max_content = out.max_content.max(c.max_content + margins);
     }
+    out
 }
 
 fn table_column_extents(
@@ -259,8 +280,8 @@ fn table_column_extents(
     table_w: f32,
     style_tree: &StyleTree,
 ) -> (Vec<f32>, Vec<f32>, Vec<Option<f32>>) {
-    let mut col_min = vec![16.0f32; cols];
-    let mut col_max = vec![24.0f32; cols];
+    let mut col_min = vec![0.0f32; cols];
+    let mut col_max = vec![0.0f32; cols];
     let mut col_explicit: Vec<Option<f32>> = vec![None; cols];
     let mut spanned_cells: Vec<(usize, usize, IntrinsicWidth)> = Vec::new();
 
@@ -424,11 +445,12 @@ fn measure_cell_intrinsic(cell: &LayoutBox, table_w: f32, style_tree: &StyleTree
         static DEFAULT_STYLE: std::sync::LazyLock<nirvana_style::values::ComputedValues> =
             std::sync::LazyLock::new(nirvana_style::values::ComputedValues::default);
         let est = crate::flex::estimate_flex_item_natural_width(cell, &DEFAULT_STYLE, style_tree, table_w);
-        raw.max_content = raw.max_content.max(est);
+        // The estimate pads text by 2px for safety; a column wants the exact line.
+        raw.max_content = raw.max_content.max(est - 2.0);
     }
     IntrinsicWidth {
-        min_content: css_clamp_size(raw.min_content, 16.0, table_w),
-        max_content: css_clamp_size(raw.max_content, 20.0, table_w.max(24.0)),
+        min_content: css_clamp_size(raw.min_content, 0.0, table_w),
+        max_content: css_clamp_size(raw.max_content, 0.0, table_w),
     }
 }
 
@@ -456,7 +478,8 @@ pub(crate) fn measure_subtree_intrinsic(
         && lbox.children.is_empty()
         && !lbox.is_replaced()
     {
-        let trimmed = txt.trim();
+        let preserve = style.is_some_and(|s| s.white_space.preserves_spaces());
+        let trimmed = if preserve { txt.as_str() } else { txt.trim() };
         if trimmed.is_empty() {
             return IntrinsicWidth::default();
         }
@@ -476,6 +499,10 @@ pub(crate) fn measure_subtree_intrinsic(
         one_line.push_str(&trimmed.split_whitespace().collect::<Vec<_>>().join(" "));
         if txt.ends_with(char::is_whitespace) {
             one_line.push(' ');
+        }
+        if preserve {
+            // Preserved white space keeps every space; the widest line sets the width.
+            one_line = txt.lines().max_by_key(|l| l.len()).unwrap_or("").to_string();
         }
         let max_w = nirvana_font::measure_run(font, &one_line, font_size, ls) + h_chrome;
         let min_w = if !wraps {
@@ -525,6 +552,26 @@ pub(crate) fn measure_subtree_intrinsic(
         return IntrinsicWidth {
             min_content: h_chrome,
             max_content: h_chrome,
+        };
+    }
+
+    if lbox.display_mode == Display::Table {
+        let t = table_intrinsic_width(&lbox.children, 4096.0, style_tree);
+        return IntrinsicWidth {
+            min_content: t.min_content + h_chrome,
+            max_content: t.max_content + h_chrome,
+        };
+    }
+    if lbox.display_mode == Display::TableRow {
+        let mut sum = IntrinsicWidth::default();
+        for cell in lbox.children.iter().filter(|c| !c.is_out_of_flow()) {
+            let c = measure_subtree_intrinsic(cell, style_tree, depth + 1);
+            sum.min_content += c.min_content;
+            sum.max_content += c.max_content;
+        }
+        return IntrinsicWidth {
+            min_content: sum.min_content + h_chrome,
+            max_content: sum.max_content + h_chrome,
         };
     }
 

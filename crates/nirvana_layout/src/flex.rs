@@ -1042,6 +1042,12 @@ pub(crate) fn estimate_flex_item_natural_width(
         }
     }
 
+    // An auto-width table is as wide as its columns want (CSS 2.1 §17.5.2.2).
+    if lbox.display_mode == nirvana_style::values::Display::Table && !lbox.children.is_empty() {
+        let t = crate::table::table_intrinsic_width(&lbox.children, max_w, style_tree);
+        return (t.max_content + h_chrome).min(max_w);
+    }
+
     if let Some(intr) = lbox.intrinsic_size {
         let w = if let Some(eh) = resolve_optional_length(&style.height, max_w).filter(|&h| h > 0.5)
             && intr.height > 0.0

@@ -1441,7 +1441,8 @@
         ownerNode: el,
         cssRules: rules,
         rules: rules,
-        disabled: false,
+        get disabled() { return el.disabled; },
+        set disabled(v) { el.disabled = v; },
         type: 'text/css',
         insertRule: function (rule, idx) {
           var i = (idx === undefined || idx === null) ? 0 : idx | 0;
@@ -1466,6 +1467,11 @@
     }
     return el.__sheet;
   });
+  // `style.disabled` (and its sheet's `disabled`) takes the sheet out of the cascade
+  // (CSSOM §6.1); theme switchers and print previews toggle it. The engine reads the
+  // internal marker attribute when it gathers the page's style sheets.
+  getter(g.HTMLStyleElement.prototype, 'disabled', function () { return this.hasAttribute('nirvana-sheet-disabled'); },
+    function (v) { if (v) this.setAttribute('nirvana-sheet-disabled', ''); else this.removeAttribute('nirvana-sheet-disabled'); });
   getter(g.HTMLLinkElement.prototype, 'sheet', function () { return null; });
   function makeRelList(el, supported) {
     var list = {

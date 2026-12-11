@@ -140,6 +140,22 @@ impl LayoutBox {
         anon_style.text_overflow = parent_style.text_overflow;
         anon_style.overflow_hidden = parent_style.overflow_hidden;
         self.calculate_block_width(containing_block, &anon_style, style_tree);
+        if self.display_mode == Display::Table {
+            // An anonymous table around table parts that had no table of their own.
+            if !self.fills_container {
+                self.shrink_table_to_content(containing_block, &anon_style, style_tree);
+                // An anonymous box has no margins of its own; leave the free space empty
+                // so a shrink-to-fit parent sees only the table.
+                self.dimensions.margin.left = 0.0;
+                self.dimensions.margin.right = 0.0;
+            }
+            self.calculate_block_position(containing_block);
+            let outer = IN_NON_BLOCK_FC.with(|c| c.replace(true));
+            crate::table::layout_table(self, style_tree);
+            IN_NON_BLOCK_FC.with(|c| c.set(outer));
+            self.calculate_block_height(&anon_style);
+            return;
+        }
         self.calculate_block_position(containing_block);
         // Percentages inside an anonymous block resolve against the real parent's height.
         let base = containing_block.content.height();
@@ -193,12 +209,12 @@ impl LayoutBox {
                 + self.dimensions.padding.right
                 + self.dimensions.border.left
                 + self.dimensions.border.right;
-            let fit_border = crate::flex::estimate_flex_item_natural_width(
-                self,
-                style,
-                style_tree,
-                container_width,
-            );
+            // A table is never narrower than its columns' minimum (CSS 2.1 §17.5.2.2).
+            let fit_border = if self.display_mode == Display::Table {
+                crate::table::table_intrinsic_width(&self.children, container_width, style_tree).min_content + chrome
+            } else {
+                crate::flex::estimate_flex_item_natural_width(self, style, style_tree, container_width)
+            };
             let fit_content = (fit_border - chrome).max(0.0);
             min_w = min_w.max(fit_content);
         }
@@ -325,7 +341,7 @@ impl LayoutBox {
         } else {
             crate::table::table_intrinsic_width(&self.children, avail, style_tree)
         };
-        let used = intr.max_content.min(avail).max(intr.min_content.min(avail)).ceil();
+        let used = intr.max_content.min(avail).max(intr.min_content.min(avail));
         if used + 0.5 >= avail {
             return;
         }

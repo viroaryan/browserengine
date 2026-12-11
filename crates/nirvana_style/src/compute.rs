@@ -980,7 +980,8 @@ fn apply_cascaded(
         };
     } else if computed.float_mode != FloatMode::None {
         computed.display = match computed.display {
-            Display::Inline => Display::Block,
+            // CSS 2.1 §9.7: a float is a block box (a floated inline-table is a table).
+            Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
             other => other,
@@ -1190,7 +1191,10 @@ fn apply_html_presentational_attrs(
     if dom.get_attribute(node_id, "hidden").is_some() {
         computed.display = Display::None;
     }
-    if let Some(align) = dom.get_attribute(node_id, "align") {
+    // `<table align>` places the table itself (handled below), not its text.
+    if let Some(align) = dom.get_attribute(node_id, "align")
+        && !dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("table"))
+    {
         match align.to_ascii_lowercase().as_str() {
             "center" => computed.text_align = TextAlign::Center,
             "right" => computed.text_align = TextAlign::Right,
@@ -1227,6 +1231,73 @@ fn apply_html_presentational_attrs(
             && let Some(p) = pct("height")
         {
             computed.height = Length::Percent(p);
+        }
+    }
+    // Table presentational hints (HTML §15.3.9): `width` / `height` on tables and cells,
+    // `align` on tables, and `cellpadding` on a table for its cells. Author CSS wins: a hint
+    // only fills a value that is still at its default.
+    let tag_lc = dom.tag_name(node_id).map(|t| t.to_ascii_lowercase());
+    if let Some(tag) = tag_lc.as_deref()
+        && matches!(tag, "table" | "td" | "th" | "col" | "colgroup" | "tr")
+    {
+        let dim = |name: &str| -> Option<Length> {
+            let v = dom.get_attribute(node_id, name)?;
+            let v = v.trim();
+            if let Some(p) = v.strip_suffix('%') {
+                return p.trim().parse::<f32>().ok().filter(|p| p.is_finite() && *p > 0.0).map(Length::Percent);
+            }
+            let digits: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            digits.parse::<f32>().ok().filter(|p| p.is_finite() && *p > 0.0).map(Length::Px)
+        };
+        if tag != "tr" && matches!(computed.width, Length::Auto)
+            && let Some(w) = dim("width")
+        {
+            computed.width = w;
+        }
+        if tag != "col" && tag != "colgroup" && matches!(computed.height, Length::Auto)
+            && let Some(h) = dim("height")
+        {
+            computed.height = h;
+        }
+        if tag == "table"
+            && let Some(a) = dom.get_attribute(node_id, "align")
+        {
+            match a.trim().to_ascii_lowercase().as_str() {
+                "center" => {
+                    computed.margin_left = Length::Auto;
+                    computed.margin_right = Length::Auto;
+                }
+                "right" if computed.float_mode == FloatMode::None => computed.float_mode = FloatMode::Right,
+                "left" if computed.float_mode == FloatMode::None => computed.float_mode = FloatMode::Left,
+                _ => {}
+            }
+        }
+        if matches!(tag, "td" | "th")
+            && let Some(table) = {
+                let mut cur = dom.parent(node_id);
+                let mut found = None;
+                while let Some(id) = cur {
+                    if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("table")) {
+                        found = Some(id);
+                        break;
+                    }
+                    cur = dom.parent(id);
+                }
+                found
+            }
+            && let Some(cp) = dom.get_attribute(table, "cellpadding")
+            && let Ok(px) = cp.trim().trim_end_matches("px").parse::<f32>()
+            && px.is_finite()
+            && px >= 0.0
+            && computed.padding_top == Length::Px(1.0)
+            && computed.padding_right == Length::Px(1.0)
+            && computed.padding_bottom == Length::Px(1.0)
+            && computed.padding_left == Length::Px(1.0)
+        {
+            computed.padding_top = Length::Px(px);
+            computed.padding_right = Length::Px(px);
+            computed.padding_bottom = Length::Px(px);
+            computed.padding_left = Length::Px(px);
         }
     }
     // `<br clear="all">` (HTML §15.3.4): the line after the break starts below floats.
@@ -1741,7 +1812,15 @@ fn apply_declaration(
         }
         "display" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                match k.to_ascii_lowercase().as_str() {
+                let lk = k.to_ascii_lowercase();
+                if lk != "none" && lk != "contents" {
+                    computed.inline_table = lk == "inline-table";
+                }
+                match lk.as_str() {
+                    "inline-table" => {
+                        computed.display = Display::InlineBlock;
+                        computed.is_grid = false;
+                    }
                     "flow-root" => {
                         computed.display = Display::Block;
                         computed.is_grid = false;
