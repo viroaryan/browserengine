@@ -19,9 +19,17 @@
 #![forbid(unsafe_code)]
 
 use crate::engine::NirvanaEngine;
-use nirvana_net::cookie::CookieJar;
+use nirvana_js::LocalStore;
+use nirvana_net::cookie::{unix_now, CookieJar};
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+/// File inside the profile directory that holds persistent cookies.
+pub const COOKIES_FILE: &str = "cookies.txt";
+
+/// File inside the profile directory that holds `localStorage`.
+pub const LOCAL_STORAGE_FILE: &str = "local_storage.txt";
 
 /// Maximum number of tabs whose engine (DOM + JavaScript realm) stays alive.
 pub const MAX_LIVE_ENGINES: usize = 3;
@@ -66,6 +74,11 @@ pub struct Tab {
     pub pending_scroll: Option<(f32, f32)>,
     /// True while the engine was dropped and must be rebuilt before the next paint.
     pub pending_restore: bool,
+    /// Web Storage kept while the tab is frozen, so its `sessionStorage` (and a private
+    /// tab's `localStorage`) is still there after the restore.
+    saved_storage: Option<Rc<RefCell<nirvana_js::StorageBackend>>>,
+    /// A frozen private tab's own cookie jar, so it stays signed in after the restore.
+    saved_private_cookies: Option<Rc<RefCell<CookieJar>>>,
 }
 
 impl Tab {
@@ -139,6 +152,18 @@ pub struct TabManager {
     viewport: (u32, u32),
     scale: f32,
     shared_cookies: Rc<RefCell<CookieJar>>,
+    shared_local: Rc<RefCell<LocalStore>>,
+    profile_dir: Option<PathBuf>,
+    saved_versions: (u64, u64),
+}
+
+/// What [`TabManager::set_profile_dir`] loaded from disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ProfileLoad {
+    /// Persistent cookies restored into the shared jar.
+    pub cookies: usize,
+    /// `localStorage` entries restored into the shared store.
+    pub storage_entries: usize,
 }
 
 impl Default for TabManager {
@@ -158,6 +183,82 @@ impl TabManager {
             viewport: (1080, 1920),
             scale: 1.0,
             shared_cookies: Rc::new(RefCell::new(CookieJar::new())),
+            shared_local: Rc::new(RefCell::new(LocalStore::new())),
+            profile_dir: None,
+            saved_versions: (0, 0),
+        }
+    }
+
+    /// The cookie jar shared by every non-private tab.
+    pub fn shared_cookies(&self) -> Rc<RefCell<CookieJar>> {
+        self.shared_cookies.clone()
+    }
+
+    /// The `localStorage` store shared by every non-private tab.
+    pub fn shared_local_store(&self) -> Rc<RefCell<LocalStore>> {
+        self.shared_local.clone()
+    }
+
+    /// Points the session at a profile directory on disk and loads the cookies and
+    /// `localStorage` saved there, so sign-ins and site settings survive an app restart.
+    ///
+    /// The directory is created when missing. Missing or unreadable files load nothing.
+    /// Private tabs never read from or write to the profile.
+    pub fn set_profile_dir(&mut self, dir: &Path) -> Result<ProfileLoad, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create profile dir: {e}"))?;
+        let now = unix_now();
+        let mut load = ProfileLoad::default();
+        if let Ok(data) = std::fs::read_to_string(dir.join(COOKIES_FILE)) {
+            load.cookies = self.shared_cookies.borrow_mut().load_persistent_str(&data, now);
+        }
+        if let Ok(data) = std::fs::read_to_string(dir.join(LOCAL_STORAGE_FILE)) {
+            load.storage_entries = self.shared_local.borrow_mut().load_persistent_str(&data);
+        }
+        self.profile_dir = Some(dir.to_path_buf());
+        self.saved_versions = self.profile_versions();
+        Ok(load)
+    }
+
+    /// The profile directory set by [`TabManager::set_profile_dir`], if any.
+    pub fn profile_dir(&self) -> Option<&Path> {
+        self.profile_dir.as_deref()
+    }
+
+    fn profile_versions(&self) -> (u64, u64) {
+        (self.shared_cookies.borrow().version(), self.shared_local.borrow().version())
+    }
+
+    /// Writes changed cookies and `localStorage` to the profile directory.
+    ///
+    /// Returns `Ok(true)` when something was written and `Ok(false)` when nothing changed
+    /// since the last save (or no profile is set). Files are replaced atomically, so a
+    /// crash mid-write keeps the previous copy.
+    pub fn flush_profile(&mut self) -> Result<bool, String> {
+        let Some(dir) = self.profile_dir.clone() else {
+            return Ok(false);
+        };
+        let versions = self.profile_versions();
+        if versions == self.saved_versions {
+            return Ok(false);
+        }
+        if versions.0 != self.saved_versions.0 {
+            let data = self.shared_cookies.borrow().to_persistent_string(unix_now());
+            write_atomic(&dir.join(COOKIES_FILE), &data)?;
+        }
+        if versions.1 != self.saved_versions.1 {
+            let data = self.shared_local.borrow().to_persistent_string();
+            write_atomic(&dir.join(LOCAL_STORAGE_FILE), &data)?;
+        }
+        self.saved_versions = versions;
+        Ok(true)
+    }
+
+    /// Gives a new or rebuilt engine the profile's shared cookie jar and `localStorage`,
+    /// or nothing for a private tab, which keeps its own throwaway jar and storage.
+    fn attach_profile(&self, engine: &mut NirvanaEngine, is_private: bool) {
+        if !is_private {
+            engine.set_cookie_jar(self.shared_cookies.clone());
+            engine.set_local_store(self.shared_local.clone());
         }
     }
 
@@ -254,9 +355,7 @@ impl TabManager {
         self.next_id += 1;
 
         let mut engine = NirvanaEngine::new(width, height);
-        if !is_private {
-            engine.set_cookie_jar(self.shared_cookies.clone());
-        }
+        self.attach_profile(&mut engine, is_private);
         engine.set_scale_factor(self.scale);
 
         self.epoch += 1;
@@ -272,6 +371,8 @@ impl TabManager {
             saved_scroll: (0.0, 0.0),
             pending_scroll: None,
             pending_restore: false,
+            saved_storage: None,
+            saved_private_cookies: None,
         });
         self.active = Some(id);
         self.enforce_memory_policy();
@@ -381,6 +482,8 @@ impl TabManager {
         if let Some(title) = engine.page_title().map(str::to_string) {
             tab.title = title;
         }
+        tab.saved_storage = Some(engine.storage_backend());
+        tab.saved_private_cookies = tab.is_private.then(|| engine.cookie_jar());
         tab.engine = None;
         tab.pending_restore = true;
         true
@@ -392,19 +495,24 @@ impl TabManager {
     pub fn restore(&mut self, id: TabId) -> Result<Option<String>, String> {
         let (width, height) = self.viewport;
         let scale = self.scale;
-        let shared = self.shared_cookies.clone();
-        let Some(tab) = self.tab_mut(id) else {
-            return Err(format!("tab {id} does not exist"));
-        };
-        if !tab.pending_restore {
-            return Ok(None);
-        }
-        tab.pending_restore = false;
         let mut engine = NirvanaEngine::new(width, height);
         engine.set_scale_factor(scale);
         engine.release_framebuffer();
-        if !tab.is_private {
-            engine.set_cookie_jar(shared);
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            return Err(format!("tab {id} does not exist"));
+        };
+        if !self.tabs[index].pending_restore {
+            return Ok(None);
+        }
+        let is_private = self.tabs[index].is_private;
+        self.attach_profile(&mut engine, is_private);
+        let tab = &mut self.tabs[index];
+        tab.pending_restore = false;
+        if let Some(storage) = tab.saved_storage.take() {
+            engine.set_storage_backend(storage);
+        }
+        if let Some(jar) = tab.saved_private_cookies.take() {
+            engine.set_cookie_jar(jar);
         }
         tab.engine = Some(engine);
         let pending = tab.url.clone();
@@ -422,10 +530,14 @@ impl TabManager {
 
     /// Applies any pending scroll restore and records the committed document in the
     /// tab history. Called after a navigation commit.
+    ///
+    /// Also saves changed cookies and `localStorage` to the profile, so a sign-in made on
+    /// this page is not lost if the app is killed before it is paused.
     pub fn commit_navigation(&mut self, id: TabId) {
         if let Some(tab) = self.tab_mut(id) {
             tab.commit_navigation();
         }
+        let _ = self.flush_profile();
     }
 
     /// Steps the tab history one entry back. Returns true when the current entry changed.
@@ -474,6 +586,7 @@ impl TabManager {
     /// deferred restore-navigation.
     pub fn set_private(&mut self, id: TabId, is_private: bool) -> bool {
         let shared = self.shared_cookies.clone();
+        let shared_local = self.shared_local.clone();
         let Some(tab) = self.tab_mut(id) else {
             return false;
         };
@@ -488,11 +601,23 @@ impl TabManager {
         };
         if let Some(engine) = tab.engine.as_mut() {
             engine.set_cookie_jar(new_jar);
+            if is_private {
+                engine.set_storage_backend(Rc::new(RefCell::new(nirvana_js::StorageBackend::new())));
+            } else {
+                engine.set_local_store(shared_local);
+            }
         }
         if tab.url.is_empty() {
             return false;
         }
-        self.freeze_inner(id, true)
+        let frozen = self.freeze_inner(id, true);
+        if let Some(tab) = self.tab_mut(id) {
+            // Switching between private and normal starts from that mode's own data, never
+            // the data the tab had in the other mode.
+            tab.saved_storage = None;
+            tab.saved_private_cookies = None;
+        }
+        frozen
     }
 
     /// Clears cookies, Web Storage, and the image cache of a tab.
@@ -511,8 +636,12 @@ impl TabManager {
             engine.clear_storage();
             engine.clear_image_cache();
         }
+        tab.saved_storage = None;
+        tab.saved_private_cookies = None;
         if !tab.is_private {
             shared.borrow_mut().clear();
+            self.shared_local.borrow_mut().clear();
+            let _ = self.flush_profile();
         }
         true
     }
@@ -589,4 +718,15 @@ fn json_escape(s: &str) -> String {
         }
     }
     out
+}
+
+/// Writes `data` to `path` through a temporary file and a rename, so a crash or a full
+/// disk mid-write leaves the previous file intact instead of a half-written one.
+fn write_atomic(path: &Path, data: &str) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("cannot replace {}: {e}", path.display())
+    })
 }

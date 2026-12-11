@@ -482,7 +482,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeNavig
         let Some(engine) = tab.engine.as_mut() else {
             return 0;
         };
-        match engine.navigate(&url_str) {
+let committed = match engine.navigate(&url_str) {
             Ok(()) => {
                 log_android(&format!("nativeNavigate SUCCESS for: {url_str}"));
                 tab.commit_navigation();
@@ -497,7 +497,12 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeNavig
                 log_android(&format!("nativeNavigate ERROR for {url_str}: {e}"));
                 0
             }
+        };
+        if committed == 1 {
+            // Saves a sign-in the page just made, even if the app is killed later.
+            let _ = guard.flush_profile();
         }
+        committed
     }));
     match result {
         Ok(code) => code,
@@ -767,6 +772,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeClear
 ) {
     let _ = catch_unwind(|| {
         let _ = with_engine_mut(engine_ptr, NirvanaEngine::clear_cookies);
+        let _ = manager().flush_profile();
     });
 }
 
@@ -779,6 +785,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeClear
 ) {
     let _ = catch_unwind(|| {
         let _ = with_engine_mut(engine_ptr, NirvanaEngine::clear_storage);
+        let _ = manager().flush_profile();
     });
 }
 
@@ -1070,7 +1077,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCommi
         let Some(engine) = tab.engine.as_mut() else {
             return 0;
         };
-        match *boxed {
+let committed = match *boxed {
             Ok(prepared) => {
                 engine.apply_prepared_navigation(prepared);
                 tab.commit_navigation();
@@ -1085,6 +1092,51 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCommi
                 engine.last_nav_error = Some(e);
                 0
             }
+        };
+        if committed == 1 {
+            let _ = guard.flush_profile();
+        }
+        committed
+    })
+    .unwrap_or(0)
+}
+
+// --- Browsing profile on disk (see `ProfileStore.kt`) ---
+
+/// Points the session at the app's profile directory and loads the cookies and
+/// `localStorage` saved there. Returns how many cookies and entries were loaded, or `-1`
+/// when the directory cannot be used.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_ProfileStore_nativeSetProfileDir(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jint {
+    let Ok(path) = env.get_string(&path).map(String::from) else {
+        return -1;
+    };
+    catch_unwind(|| match manager().set_profile_dir(std::path::Path::new(&path)) {
+        Ok(load) => (load.cookies + load.storage_entries).min(jint::MAX as usize) as jint,
+        Err(e) => {
+            log_android(&format!("profile dir unusable: {e}"));
+            -1
+        }
+    })
+    .unwrap_or(-1)
+}
+
+/// Writes changed cookies and `localStorage` to the profile directory. Returns true when
+/// something was written.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_ProfileStore_nativeFlushProfile(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    catch_unwind(|| match manager().flush_profile() {
+        Ok(wrote) => wrote as jboolean,
+        Err(e) => {
+            log_android(&format!("profile save failed: {e}"));
+            0
         }
     })
     .unwrap_or(0)

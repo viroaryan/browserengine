@@ -25,6 +25,7 @@ fn test_engine_cookie_jar_lifecycle_and_clear() {
             same_site: nirvana_net::cookie::SameSite::Lax,
             max_age: None,
             host_only: false,
+            expires: None,
         });
         jar_mut.add_cookie(Cookie {
             name: "admin_token".to_string(),
@@ -36,6 +37,7 @@ fn test_engine_cookie_jar_lifecycle_and_clear() {
             same_site: nirvana_net::cookie::SameSite::Lax,
             max_age: None,
             host_only: false,
+            expires: None,
         });
     }
 

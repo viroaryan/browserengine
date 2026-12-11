@@ -139,6 +139,7 @@ fn test_e2e_httponly_isolation_under_script_execution() {
             same_site: nirvana_net::cookie::SameSite::Strict,
             max_age: None,
             host_only: false,
+            expires: None,
         });
         jar_mut.add_cookie(Cookie {
             name: "display_theme".to_string(),
@@ -150,6 +151,7 @@ fn test_e2e_httponly_isolation_under_script_execution() {
             same_site: nirvana_net::cookie::SameSite::Lax,
             max_age: None,
             host_only: false,
+            expires: None,
         });
     }
 

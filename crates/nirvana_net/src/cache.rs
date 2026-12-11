@@ -1,25 +1,98 @@
-//! RFC 9111-aware thread-safe HTTP resource cache with `Cache-Control` TTL expiration,
-//! `ETag` / `Last-Modified` metadata, and true LRU eviction.
+//! RFC 9111 private HTTP cache: freshness from `Cache-Control`, `Expires` and
+//! `Last-Modified`, revalidation with `ETag` / `Last-Modified`, and LRU eviction bounded by
+//! both an entry count and a byte budget, so heavy sites cannot grow it without limit.
+//!
+//! What it stores and for how long:
+//!
+//! * only reusable status codes (200, 203, 204, 300, 301, 308, 404, 405, 410, 414, 501);
+//!   error codes only when the server gave an explicit lifetime;
+//! * `no-store` and `Vary: *` are never stored; `no-cache` (and `max-age=0`) is stored only
+//!   when it has a validator, and is revalidated on every use;
+//! * lifetime is `max-age` (capped at a day), else `Expires - Date`, else a heuristic: 10% of
+//!   the age since `Last-Modified`, or 5 minutes for static subresources. HTML documents and
+//!   JSON with no explicit lifetime are never served from cache without revalidation, so a
+//!   reload always shows the current page;
+//! * bodies above [`DEFAULT_MAX_ENTRY_BYTES`] are not stored, and the total is kept under
+//!   [`DEFAULT_MAX_BYTES`] by evicting stale entries first, then the least recently used.
 
 use crate::response::Response;
 use std::collections::HashMap;
-use std::sync::RwLock;
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Default byte budget for all cached bodies (48 MiB).
+pub const DEFAULT_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+/// Largest single body the cache keeps (6 MiB); bigger responses are fetched every time.
+pub const DEFAULT_MAX_ENTRY_BYTES: usize = 6 * 1024 * 1024;
+
+/// Longest lifetime the cache grants (one day).
+const MAX_TTL_SECS: i64 = 86_400;
+
+/// Heuristic lifetime for static subresources that carry no freshness information.
+const DEFAULT_SUBRESOURCE_TTL_SECS: i64 = 300;
 
 #[derive(Debug, Clone)]
 struct CacheEntry {
     response: Response,
-    expires_at: Option<Instant>,
-    last_used: Instant,
+    /// Unix seconds after which the entry must be revalidated before use.
+    expires_at: i64,
+    last_used: u64,
+    size: usize,
     etag: Option<String>,
     last_modified: Option<String>,
 }
 
-/// Thread-safe LRU cache for fetched web resources honoring `Cache-Control` freshness directives.
+impl CacheEntry {
+    fn has_validator(&self) -> bool {
+        self.etag.is_some() || self.last_modified.is_some()
+    }
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    entries: HashMap<String, CacheEntry>,
+    total_bytes: usize,
+    tick: u64,
+}
+
+impl Inner {
+    fn remove(&mut self, url: &str) -> Option<CacheEntry> {
+        let entry = self.entries.remove(url)?;
+        self.total_bytes -= entry.size;
+        Some(entry)
+    }
+
+    fn touch(&mut self) -> u64 {
+        self.tick += 1;
+        self.tick
+    }
+}
+
+/// What the cache holds for a URL.
+#[derive(Debug, Clone)]
+pub enum Lookup {
+    /// A fresh response that can be used as is.
+    Fresh(Response),
+    /// An expired response that can be revalidated with these request headers; send them,
+    /// and on `304 Not Modified` call [`ResourceCache::revalidated`].
+    Stale {
+        /// Value for `If-None-Match`.
+        if_none_match: Option<String>,
+        /// Value for `If-Modified-Since`.
+        if_modified_since: Option<String>,
+    },
+    /// Nothing usable.
+    Miss,
+}
+
+/// Thread-safe private HTTP cache shared by the page loader and `fetch`/XHR.
 #[derive(Debug)]
 pub struct ResourceCache {
-    entries: RwLock<HashMap<String, CacheEntry>>,
+    inner: Mutex<Inner>,
     max_entries: usize,
+    max_bytes: usize,
+    max_entry_bytes: usize,
 }
 
 impl Default for ResourceCache {
@@ -28,28 +101,104 @@ impl Default for ResourceCache {
     }
 }
 
-/// Parses `Cache-Control` directives -> `(may_store, ttl_seconds_opt)`.
-fn parse_cache_control(response: &Response) -> (bool, Option<u64>) {
-    let Some(cc) = response.headers.get("cache-control") else {
-        // Default short freshness window (300s) for cacheable static assets without directives
-        return (true, Some(300));
-    };
-    let low = cc.to_ascii_lowercase();
-    if low.contains("no-store") || low.contains("no-cache") {
-        return (false, None);
+/// Current time in Unix seconds.
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn directive_value<'a>(cc: &'a str, name: &str) -> Option<&'a str> {
+    cc.split(',').find_map(|part| {
+        let part = part.trim();
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        key.trim().eq_ignore_ascii_case(name).then(|| value.trim().trim_matches('"'))
+    })
+}
+
+fn has_directive(cc: &str, name: &str) -> bool {
+    directive_value(cc, name).is_some()
+}
+
+fn status_is_cacheable(status: u16) -> bool {
+    matches!(status, 200 | 203 | 204 | 300 | 301 | 308 | 404 | 405 | 410 | 414 | 501)
+}
+
+fn status_is_heuristically_cacheable(status: u16) -> bool {
+    matches!(status, 200 | 203 | 204 | 300 | 301 | 308 | 410)
+}
+
+/// True for responses that are whole pages or API data rather than static subresources.
+fn is_document_like(response: &Response) -> bool {
+    let mime = response
+        .mime_type
+        .as_deref()
+        .or_else(|| response.headers.get("content-type").map(String::as_str))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    mime.starts_with("text/html")
+        || mime.starts_with("application/xhtml")
+        || mime.contains("json")
+        || mime.starts_with("text/plain")
+}
+
+/// Lifetime in seconds granted to `response` received at `now`, or `None` when it must not
+/// be stored. `Some(0)` means "store, but revalidate before every use".
+fn freshness_lifetime(response: &Response, now: i64) -> Option<i64> {
+    if !status_is_cacheable(response.status) {
+        return None;
     }
-    for part in low.split(',') {
-        let trimmed = part.trim();
-        if let Some(secs) = trimmed.strip_prefix("max-age=")
-            && let Ok(n) = secs.trim().parse::<u64>()
-        {
-            if n == 0 {
-                return (false, None);
-            }
-            return (true, Some(n.min(86_400)));
-        }
+    if response
+        .headers
+        .get("vary")
+        .is_some_and(|v| v.split(',').any(|p| p.trim() == "*"))
+    {
+        return None;
     }
-    (true, Some(300))
+    let has_validator =
+        response.headers.contains_key("etag") || response.headers.contains_key("last-modified");
+    let cc = response.headers.get("cache-control").map(String::as_str).unwrap_or("");
+    if has_directive(cc, "no-store") {
+        return None;
+    }
+    if has_directive(cc, "no-cache") {
+        return has_validator.then_some(0);
+    }
+    if let Some(max_age) = directive_value(cc, "max-age") {
+        return match max_age.parse::<i64>() {
+            Ok(n) if n > 0 => Some(n.min(MAX_TTL_SECS)),
+            // Zero, negative or malformed: stale at once (RFC 9111 §4.2.1).
+            _ => has_validator.then_some(0),
+        };
+    }
+    let date = response
+        .headers
+        .get("date")
+        .and_then(|d| crate::cookie::parse_cookie_date(d))
+        .unwrap_or(now);
+    if let Some(expires) = response.headers.get("expires") {
+        return match crate::cookie::parse_cookie_date(expires) {
+            Some(at) if at > date => Some((at - date).min(MAX_TTL_SECS)),
+            _ => has_validator.then_some(0),
+        };
+    }
+    // Heuristic freshness (RFC 9111 §4.2.2).
+    if !status_is_heuristically_cacheable(response.status) {
+        return None;
+    }
+    if is_document_like(response) {
+        return has_validator.then_some(0);
+    }
+    if let Some(lm) = response
+        .headers
+        .get("last-modified")
+        .and_then(|d| crate::cookie::parse_cookie_date(d))
+        && lm < date
+    {
+        return Some(((date - lm) / 10).clamp(1, MAX_TTL_SECS));
+    }
+    Some(DEFAULT_SUBRESOURCE_TTL_SECS)
 }
 
 /// True when `response` is explicitly safe to reuse across cookie-bearing GETs of a page
@@ -68,42 +217,41 @@ pub fn is_public_cacheable(response: &Response) -> bool {
     let Some(cc) = response.headers.get("cache-control") else {
         return false;
     };
-    let low = cc.to_ascii_lowercase();
-    if low.contains("no-store")
-        || low.contains("no-cache")
-        || low.contains("private")
-        || low.contains("max-age=0")
-    {
+    if has_directive(cc, "no-store") || has_directive(cc, "no-cache") || has_directive(cc, "private") {
         return false;
     }
-    low.contains("public") || low.contains("max-age=") || low.contains("immutable")
+    match directive_value(cc, "max-age") {
+        Some(v) => v.parse::<i64>().is_ok_and(|n| n > 0),
+        None => has_directive(cc, "public") || has_directive(cc, "immutable"),
+    }
 }
 
 impl ResourceCache {
-    /// Creates a new cache with specified maximum capacity.
+    /// Creates a cache holding at most `max_entries` responses and the default byte budget.
     pub fn new(max_entries: usize) -> Self {
+        Self::with_limits(max_entries, DEFAULT_MAX_BYTES, DEFAULT_MAX_ENTRY_BYTES)
+    }
+
+    /// Creates a cache with explicit entry, total byte and per-entry byte limits.
+    pub fn with_limits(max_entries: usize, max_bytes: usize, max_entry_bytes: usize) -> Self {
+        let max_bytes = max_bytes.max(1);
         Self {
-            entries: RwLock::new(HashMap::new()),
+            inner: Mutex::new(Inner::default()),
             max_entries: max_entries.max(1),
+            max_bytes,
+            max_entry_bytes: max_entry_bytes.min(max_bytes),
         }
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Retrieves a fresh cached response by canonical URL string.
-    /// Automatically expires entries whose `Cache-Control: max-age` TTL has elapsed.
     pub fn get(&self, url: &str) -> Option<Response> {
-        let now = Instant::now();
-        {
-            let lock = self.entries.read().ok()?;
-            let entry = lock.get(url)?;
-            if entry.expires_at.is_some_and(|exp| now >= exp) {
-                drop(lock);
-                if let Ok(mut w) = self.entries.write() {
-                    w.remove(url);
-                }
-                return None;
-            }
-            let _ = (&entry.etag, &entry.last_modified);
-            Some(entry.response.clone())
+        match self.lookup_at(url, now_secs()) {
+            Lookup::Fresh(response) => Some(response),
+            _ => None,
         }
     }
 
@@ -112,66 +260,151 @@ impl ResourceCache {
         self.get(url).filter(is_public_cacheable)
     }
 
+    /// Looks a URL up as of now.
+    pub fn lookup(&self, url: &str) -> Lookup {
+        self.lookup_at(url, now_secs())
+    }
+
+    /// Looks a URL up as of `now` (Unix seconds). A fresh hit counts as a use for LRU.
+    pub fn lookup_at(&self, url: &str, now: i64) -> Lookup {
+        let mut inner = self.lock();
+        let tick = inner.touch();
+        let Some(entry) = inner.entries.get_mut(url) else {
+            return Lookup::Miss;
+        };
+        if now < entry.expires_at {
+            entry.last_used = tick;
+            return Lookup::Fresh(entry.response.clone());
+        }
+        if entry.has_validator() {
+            return Lookup::Stale {
+                if_none_match: entry.etag.clone(),
+                if_modified_since: entry.last_modified.clone(),
+            };
+        }
+        inner.remove(url);
+        Lookup::Miss
+    }
+
     /// Returns stored `ETag` or `Last-Modified` validators for conditional revalidation.
     pub fn validators(&self, url: &str) -> (Option<String>, Option<String>) {
-        let Ok(lock) = self.entries.read() else {
-            return (None, None);
-        };
-        match lock.get(url) {
+        let inner = self.lock();
+        match inner.entries.get(url) {
             Some(e) => (e.etag.clone(), e.last_modified.clone()),
             None => (None, None),
         }
     }
 
-    /// Inserts a response into the cache if permitted by `Cache-Control`, evicting
-    /// the least-recently-used entry when capacity is reached.
+    /// Applies a `304 Not Modified` answer to a stale entry and returns the stored response
+    /// with its headers updated, or `None` when nothing is stored for `url`.
+    pub fn revalidated(&self, url: &str, not_modified: &Response) -> Option<Response> {
+        self.revalidated_at(url, not_modified, now_secs())
+    }
+
+    /// [`ResourceCache::revalidated`] as of `now` (Unix seconds).
+    pub fn revalidated_at(&self, url: &str, not_modified: &Response, now: i64) -> Option<Response> {
+        let mut inner = self.lock();
+        let tick = inner.touch();
+        let entry = inner.entries.get_mut(url)?;
+        for (name, value) in &not_modified.headers {
+            if matches!(
+                name.as_str(),
+                "cache-control" | "expires" | "date" | "etag" | "last-modified" | "vary"
+            ) {
+                entry.response.headers.insert(name.clone(), value.clone());
+            }
+        }
+        if let Some(etag) = not_modified.headers.get("etag") {
+            entry.etag = Some(etag.clone());
+        }
+        if let Some(lm) = not_modified.headers.get("last-modified") {
+            entry.last_modified = Some(lm.clone());
+        }
+        match freshness_lifetime(&entry.response, now) {
+            Some(ttl) => {
+                entry.expires_at = now.saturating_add(ttl);
+                entry.last_used = tick;
+                Some(entry.response.clone())
+            }
+            None => inner.remove(url).map(|e| e.response),
+        }
+    }
+
+    /// Inserts a response if HTTP caching rules allow it, evicting stale and then
+    /// least-recently-used entries to stay inside the entry and byte budgets.
     pub fn insert(&self, url: String, response: Response) {
-        let (may_store, ttl_secs) = parse_cache_control(&response);
-        if !may_store {
+        self.insert_at(url, response, now_secs());
+    }
+
+    /// [`ResourceCache::insert`] as of `now` (Unix seconds).
+    pub fn insert_at(&self, url: String, response: Response, now: i64) {
+        let mut inner = self.lock();
+        inner.remove(&url);
+        let Some(ttl) = freshness_lifetime(&response, now) else {
+            return;
+        };
+        let size = response.body.len() + url.len() + 256;
+        if size > self.max_entry_bytes {
             return;
         }
-        let now = Instant::now();
-        let expires_at = ttl_secs.map(|s| now + Duration::from_secs(s));
+        while !inner.entries.is_empty()
+            && (inner.entries.len() >= self.max_entries || inner.total_bytes + size > self.max_bytes)
+        {
+            // Stale entries without a validator go first, then stale ones with a validator,
+            // then the least recently used.
+            let victim = inner
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| (now < e.expires_at, e.has_validator(), e.last_used))
+                .map(|(k, _)| k.clone());
+            match victim {
+                Some(key) => {
+                    inner.remove(&key);
+                }
+                None => break,
+            }
+        }
+        let tick = inner.touch();
         let etag = response.headers.get("etag").cloned();
         let last_modified = response.headers.get("last-modified").cloned();
+        inner.total_bytes += size;
+        inner.entries.insert(
+            url,
+            CacheEntry {
+                response,
+                expires_at: now.saturating_add(ttl),
+                last_used: tick,
+                size,
+                etag,
+                last_modified,
+            },
+        );
+    }
 
-        if let Ok(mut lock) = self.entries.write() {
-            if lock.len() >= self.max_entries
-                && !lock.contains_key(&url)
-                && let Some(lru_key) = lock
-                    .iter()
-                    .min_by_key(|(_, e)| e.last_used)
-                    .map(|(k, _)| k.clone())
-            {
-                lock.remove(&lru_key);
-            }
-            lock.insert(
-                url,
-                CacheEntry {
-                    response,
-                    expires_at,
-                    last_used: now,
-                    etag,
-                    last_modified,
-                },
-            );
-        }
+    /// Removes one URL.
+    pub fn remove(&self, url: &str) {
+        self.lock().remove(url);
     }
 
     /// Clears all entries from the cache.
     pub fn clear(&self) {
-        if let Ok(mut lock) = self.entries.write() {
-            lock.clear();
-        }
+        let mut inner = self.lock();
+        inner.entries.clear();
+        inner.total_bytes = 0;
     }
 
     /// Returns the number of cached items.
     pub fn len(&self) -> usize {
-        self.entries.read().map(|l| l.len()).unwrap_or(0)
+        self.lock().entries.len()
     }
 
     /// Returns true if the cache contains no items.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Bytes the cache currently accounts for (bodies plus a small per-entry overhead).
+    pub fn total_bytes(&self) -> usize {
+        self.lock().total_bytes
     }
 }

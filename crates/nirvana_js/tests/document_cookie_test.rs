@@ -26,6 +26,7 @@ fn test_document_cookie_read_filters_http_only() {
             same_site: nirvana_net::cookie::SameSite::Lax,
             max_age: None,
             host_only: false,
+            expires: None,
         });
         jar_mut.add_cookie(Cookie {
             name: "theme".to_string(),
@@ -37,6 +38,7 @@ fn test_document_cookie_read_filters_http_only() {
             same_site: nirvana_net::cookie::SameSite::Lax,
             max_age: None,
             host_only: false,
+            expires: None,
         });
     }
 

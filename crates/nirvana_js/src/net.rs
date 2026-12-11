@@ -233,7 +233,11 @@ impl NetBridge {
         let host = origin_url.host().unwrap_or("").to_string();
         for (k, v) in &resp.raw_headers {
             if k == "set-cookie"
-                && let Some(c) = nirvana_net::parse_set_cookie(v, &host, "/")
+                && let Some(c) = nirvana_net::parse_set_cookie(
+                    v,
+                    &host,
+                    nirvana_net::cookie::default_cookie_path(origin_url.path()),
+                )
             {
                 jar.store_with_context(c, &origin_url, true);
             }

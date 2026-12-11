@@ -72,15 +72,33 @@ impl ResourceLoader {
             .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
         let has_cookie = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie"));
 
-        // 1. Check cache
-        if !has_auth {
-            let cached = if has_cookie {
-                self.cache.get_public(&url_str)
-            } else {
-                self.cache.get(&url_str)
-            };
-            if let Some(cached) = cached {
-                return Ok(cached);
+        // 1. Check cache. `data:` bodies are already in hand, so they are never cached.
+        let cacheable_scheme = url.scheme() != "data";
+        let mut validators: Vec<(&str, String)> = Vec::new();
+        if !has_auth && cacheable_scheme {
+            match self.cache.lookup(&url_str) {
+                crate::cache::Lookup::Fresh(cached) => {
+                    if !has_cookie || crate::cache::is_public_cacheable(&cached) {
+                        return Ok(cached);
+                    }
+                }
+                crate::cache::Lookup::Stale {
+                    if_none_match,
+                    if_modified_since,
+                } => {
+                    let caller_validates = headers.iter().any(|(k, _)| {
+                        k.eq_ignore_ascii_case("if-none-match") || k.eq_ignore_ascii_case("if-modified-since")
+                    });
+                    if !caller_validates {
+                        if let Some(etag) = if_none_match {
+                            validators.push(("If-None-Match", etag));
+                        }
+                        if let Some(lm) = if_modified_since {
+                            validators.push(("If-Modified-Since", lm));
+                        }
+                    }
+                }
+                crate::cache::Lookup::Miss => {}
             }
         }
 
@@ -91,20 +109,31 @@ impl ResourceLoader {
             .find(|h| h.can_handle(url.scheme()))
             .ok_or_else(|| NetError::UnsupportedScheme(url.scheme().to_string()))?;
 
-        // 3. Fetch resource
-        let response = if fast {
-            handler.fetch_fast_with_headers(url, headers)?
-        } else {
-            handler.fetch_with_headers(url, headers)?
+        // 3. Fetch resource, revalidating a stale copy when we have one.
+        let send = |extra: &[(&str, String)]| -> Result<Response, NetError> {
+            let mut all: Vec<(&str, &str)> = headers.to_vec();
+            all.extend(extra.iter().map(|(k, v)| (*k, v.as_str())));
+            if fast {
+                handler.fetch_fast_with_headers(url, &all)
+            } else {
+                handler.fetch_with_headers(url, &all)
+            }
         };
+        let mut response = send(&validators)?;
+        if response.status == 304 && !validators.is_empty() {
+            if let Some(cached) = self.cache.revalidated(&url_str, &response) {
+                return Ok(cached);
+            }
+            // The stored copy vanished meanwhile: ask again without validators.
+            response = send(&[])?;
+        }
 
-        // 4. Store in cache on success (2xx HTTP / OK status) when request is cacheable
-        if response.status >= 200
-            && response.status < 300
-            && !has_auth
-            && (!has_cookie || crate::cache::is_public_cacheable(&response))
-        {
+        // 4. Store in cache when the request is cacheable; the cache applies the
+        // status and Cache-Control rules.
+        if cacheable_scheme && !has_auth && (!has_cookie || crate::cache::is_public_cacheable(&response)) {
             self.cache.insert(url_str, response.clone());
+        } else if cacheable_scheme {
+            self.cache.remove(&url_str);
         }
 
         Ok(response)

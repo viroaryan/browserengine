@@ -955,6 +955,26 @@ impl NirvanaEngine {
         self.cookie_jar = jar;
     }
 
+    /// Replaces the whole Web Storage backend, e.g. to give a rebuilt tab back the
+    /// `sessionStorage` it had before it was frozen.
+    pub fn set_storage_backend(
+        &mut self,
+        backend: std::rc::Rc<std::cell::RefCell<nirvana_js::storage::StorageBackend>>,
+    ) {
+        self.storage_backend = backend;
+    }
+
+    /// Makes this tab's `localStorage` the shared `store` (every non-private tab of a
+    /// profile uses one store, so values are shared across tabs and survive a tab being
+    /// frozen). This tab keeps its own `sessionStorage`, which starts empty.
+    pub fn set_local_store(
+        &mut self,
+        store: std::rc::Rc<std::cell::RefCell<nirvana_js::LocalStore>>,
+    ) {
+        let backend = nirvana_js::storage::StorageBackend::with_local_store(store);
+        self.storage_backend = std::rc::Rc::new(std::cell::RefCell::new(backend));
+    }
+
     /// Clears the in-memory decoded image cache, freeing bitmap buffers.
     /// Returns `(stylesheet_count, rules, background_declarations)` for diagnostics.
     pub fn stylesheet_stats(&self) -> (usize, usize, usize) {
@@ -1249,7 +1269,11 @@ impl NirvanaEngine {
             for (cookie_url, raw_val) in &nav.raw_set_cookies {
                 let dom_host = cookie_url.host().unwrap_or("");
                 let dom_path = cookie_url.path();
-                if let Some(cookie) = nirvana_net::cookie::parse_set_cookie(raw_val, dom_host, dom_path) {
+                if let Some(cookie) = nirvana_net::cookie::parse_set_cookie(
+                    raw_val,
+                    dom_host,
+                    nirvana_net::cookie::default_cookie_path(dom_path),
+                ) {
                     jar.store(cookie, cookie_url);
                 }
             }

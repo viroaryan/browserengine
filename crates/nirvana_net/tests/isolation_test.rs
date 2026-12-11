@@ -336,6 +336,7 @@ fn cross_site_requests_withhold_lax_and_strict_cookies() {
             same_site,
             max_age: None,
             host_only: false,
+            expires: None,
         });
     }
     jar.add_cookie(Cookie {
@@ -348,6 +349,7 @@ fn cross_site_requests_withhold_lax_and_strict_cookies() {
         same_site: SameSite::None,
         max_age: None,
         host_only: false,
+        expires: None,
     });
 
     // Same-site request: everything is visible.

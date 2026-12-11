@@ -345,7 +345,11 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
             if let Ok(url) = nirvana_url::Url::parse(&url_str) {
                 let domain = url.host().unwrap_or("");
                 let path = url.path();
-                if let Some(mut cookie) = nirvana_net::cookie::parse_set_cookie(&header, domain, path) {
+                if let Some(mut cookie) = nirvana_net::cookie::parse_set_cookie(
+                    &header,
+                    domain,
+                    nirvana_net::cookie::default_cookie_path(path),
+                ) {
                     cookie.http_only = false;
                     h.cookie_jar.borrow_mut().store_with_context(cookie, &url, false);
                 }

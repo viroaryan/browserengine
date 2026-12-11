@@ -24,5 +24,5 @@ pub use console::{LogEntry, LogLevel};
 pub use dom::{DomHandle, ScrollIntent, SharedDom};
 pub use events::{EventRegistry, EventTargetId};
 pub use runtime::JsRuntime;
-pub use storage::StorageBackend;
+pub use storage::{LocalStore, StorageBackend};
 pub use timers::{Timer, TimerQueue};
