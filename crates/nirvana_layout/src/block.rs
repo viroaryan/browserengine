@@ -37,12 +37,14 @@ impl LayoutBox {
     }
 
     pub(crate) fn layout_block(&mut self, containing_block: &Dimensions, style_tree: &StyleTree) {
-        let default_style = ComputedValues::default();
+        static DEFAULT_STYLE: std::sync::LazyLock<ComputedValues> =
+            std::sync::LazyLock::new(ComputedValues::default);
+        let default_style: &ComputedValues = &DEFAULT_STYLE;
         let pseudo = self.pseudo_style.take();
         let style = pseudo
-            .as_ref()
+            .as_deref()
             .or_else(|| self.node_id().and_then(|id| style_tree.get_style(id)))
-            .unwrap_or(&default_style);
+            .unwrap_or(default_style);
 
         // 1. Resolve width, margins, padding, borders
         self.calculate_block_width(containing_block, style, style_tree);

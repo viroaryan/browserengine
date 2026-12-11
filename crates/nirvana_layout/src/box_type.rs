@@ -55,8 +55,10 @@ pub struct LayoutBox {
     pub is_line_break: bool,
     /// Table cell `colspan` (defaults to 1).
     pub colspan: usize,
-    /// Computed style for generated `::before` / `::after` boxes.
-    pub pseudo_style: Option<nirvana_style::values::ComputedValues>,
+    /// Computed style for generated `::before` / `::after` boxes. Boxed: the style is
+    /// ~1.7 KB and only generated boxes carry one, so keeping it inline made every
+    /// layout box that large.
+    pub pseudo_style: Option<Box<nirvana_style::values::ComputedValues>>,
     /// Block-level boxes that still size to their content when `width: auto`
     /// (HTML §15.5.2: a `<button>` laid out as a block or flex container).
     pub shrink_to_fit: bool,
@@ -142,7 +144,7 @@ impl LayoutBox {
 
     /// Returns the generated-content style when this is a pseudo-element box.
     pub fn pseudo_style(&self) -> Option<&nirvana_style::values::ComputedValues> {
-        self.pseudo_style.as_ref()
+        self.pseudo_style.as_deref()
     }
 
     /// Returns this box's own pseudo-element style, or looks up its DOM node style.

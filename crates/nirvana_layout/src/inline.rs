@@ -384,30 +384,68 @@ pub(crate) fn align_inline_children(
             )
     }
 
-    fn add_atom(lines: &mut Vec<VisualLine>, top: f32, bottom: f32, left: f32, right: f32) {
-        if right <= left && bottom <= top {
-            return;
-        }
-        for line in lines.iter_mut() {
+    /// The visual lines found so far, plus running maxima of each line's top and bottom
+    /// edge so the first line an atom belongs to is found by binary search instead of a
+    /// scan over every earlier line (which made 80k-line `<pre>` blocks quadratic).
+    #[derive(Default)]
+    struct Lines {
+        v: Vec<VisualLine>,
+        /// `pb[i]` = max `y_bottom` over lines `0..=i`.
+        pb: Vec<f32>,
+        /// `pt[i]` = max `y_top` over lines `0..=i` (an upper bound after merges).
+        pt: Vec<f32>,
+    }
+
+    impl Lines {
+        fn matches(line: &VisualLine, top: f32, bottom: f32) -> bool {
             let overlaps = top < line.y_bottom - 1.0 && line.y_top < bottom - 1.0;
             let close_top = (top - line.y_top).abs() <= 4.0;
-            if overlaps || close_top {
+            overlaps || close_top
+        }
+
+        /// Index of the first line (in insertion order) that the atom `top..bottom` joins.
+        fn find_first(&self, top: f32, bottom: f32) -> Option<usize> {
+            // Lines before `start` neither overlap (their bottoms are all <= top + 1) nor
+            // sit within 4px of `top` (their tops are all < top - 4).
+            let a = self.pb.partition_point(|&b| b <= top + 1.0);
+            let b = self.pt.partition_point(|&t| t < top - 4.0);
+            let start = a.min(b);
+            (start..self.v.len()).find(|&i| Self::matches(&self.v[i], top, bottom))
+        }
+
+        fn add(&mut self, top: f32, bottom: f32, left: f32, right: f32) {
+            if right <= left && bottom <= top {
+                return;
+            }
+            if let Some(i) = self.find_first(top, bottom) {
+                let line = &mut self.v[i];
                 line.y_top = line.y_top.min(top);
                 line.y_bottom = line.y_bottom.max(bottom);
                 line.min_x = line.min_x.min(left);
                 line.max_x = line.max_x.max(right);
+                let nb = line.y_bottom;
+                // Keep the running bottom maxima exact (they only grow).
+                for j in i..self.pb.len() {
+                    if self.pb[j] >= nb {
+                        break;
+                    }
+                    self.pb[j] = nb;
+                }
                 return;
             }
+            let pb = self.pb.last().map_or(bottom, |&p| p.max(bottom));
+            let pt = self.pt.last().map_or(top, |&p| p.max(top));
+            self.v.push(VisualLine { y_top: top, y_bottom: bottom, min_x: left, max_x: right });
+            self.pb.push(pb);
+            self.pt.push(pt);
         }
-        lines.push(VisualLine {
-            y_top: top,
-            y_bottom: bottom,
-            min_x: left,
-            max_x: right,
-        });
     }
 
-    fn collect_lines(b: &LayoutBox, lines: &mut Vec<VisualLine>) {
+    fn add_atom(lines: &mut Lines, top: f32, bottom: f32, left: f32, right: f32) {
+        lines.add(top, bottom, left, right);
+    }
+
+    fn collect_lines(b: &LayoutBox, lines: &mut Lines) {
         if !b.text_runs.is_empty() {
             for run in &b.text_runs {
                 if run.rect.width() > 0.0 || run.rect.height() > 0.0 {
@@ -429,17 +467,16 @@ pub(crate) fn align_inline_children(
     }
 
     fn find_line_shifts(
-        lines: &[VisualLine],
+        lines: &Lines,
         dxs: &[f32],
         top: f32,
         bottom: f32,
         valign: nirvana_style::values::VerticalAlign,
     ) -> (f32, f32) {
         use nirvana_style::values::VerticalAlign;
-        for (idx, line) in lines.iter().enumerate() {
-            let overlaps = top < line.y_bottom - 1.0 && line.y_top < bottom - 1.0;
-            let close_top = (top - line.y_top).abs() <= 4.0;
-            if overlaps || close_top {
+        if let Some(idx) = lines.find_first(top, bottom) {
+            let line = &lines.v[idx];
+            {
                 let line_h = (line.y_bottom - line.y_top).max(0.0);
                 let item_h = (bottom - top).max(0.0);
                 let target_top = match valign {
@@ -470,7 +507,7 @@ pub(crate) fn align_inline_children(
 
     fn apply_line_shifts(
         b: &mut LayoutBox,
-        lines: &[VisualLine],
+        lines: &Lines,
         dxs: &[f32],
         style_tree: &StyleTree,
         inherited_valign: nirvana_style::values::VerticalAlign,
@@ -530,15 +567,16 @@ pub(crate) fn align_inline_children(
         }
     }
 
-    let mut lines: Vec<VisualLine> = Vec::new();
+    let mut lines = Lines::default();
     for child in children.iter() {
         collect_lines(child, &mut lines);
     }
-    if lines.is_empty() {
+    if lines.v.is_empty() {
         return;
     }
 
     let dxs: Vec<f32> = lines
+        .v
         .iter()
         .map(|line| {
             if align == TextAlign::Left || line.max_x <= origin_x {

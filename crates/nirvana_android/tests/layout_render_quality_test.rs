@@ -96,8 +96,9 @@ fn test_table_and_inline_flow_render_cleanly_at_mobile_dpi() {
     );
 
     // Save rasterized high-DPI frame for offline visual inspection
-    let preview_dir = std::path::Path::new(r"C:\Users\aryan\.gemini\antigravity\brain\0af6cdb4-b4ba-46de-bb56-059f45362c12\scratch");
-    let _ = std::fs::create_dir_all(preview_dir);
+    // (temp dir: a hard-coded Windows path became a stray file inside the repo on Linux)
+    let preview_dir = std::env::temp_dir().join("nirvana_previews");
+    let _ = std::fs::create_dir_all(&preview_dir);
     let preview_path = preview_dir.join("serp_preview.png");
     let mut png_canvas = nirvana_gfx::Canvas::new(1080, 2400);
     png_canvas.pixels.copy_from_slice(engine.pixels());

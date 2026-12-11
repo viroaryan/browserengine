@@ -93,6 +93,13 @@ impl TransformFrame {
 
 /// Fast O(W*H) separable 2-pass box blur applied in-place to `rect` on an RGBA8 framebuffer.
 /// Powers CSS `backdrop-filter: blur(...)` frosted-glass headers and panels.
+/// How many device pixels away a backdrop blur of `blur_px` (device px) reads from:
+/// two box-blur passes of the radius `apply_backdrop_blur` uses.
+pub fn backdrop_blur_reach(blur_px: f32) -> u32 {
+    let rad = if blur_px.is_finite() { (blur_px.round() as i32).clamp(1, 24) } else { 24 };
+    2 * rad as u32 + 1
+}
+
 pub fn apply_backdrop_blur(
     pixels: &mut [u8],
     fb_w: u32,

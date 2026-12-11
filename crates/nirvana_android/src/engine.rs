@@ -34,6 +34,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 
+/// Upper bound on concurrent image fetch+decode threads for one page.
+const IMAGE_FETCH_WORKERS: usize = 8;
 const MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const DARK_MODE_CSS: &str = r#"
@@ -1857,41 +1859,51 @@ impl NirvanaEngine {
                 _ => Vec::new(),
             }
         } else {
+            // Bounded worker pool: a page with hundreds of <img> tags must not spawn
+            // hundreds of OS threads (each with its own stack and decode buffers).
+            let workers = jobs.len().min(IMAGE_FETCH_WORKERS);
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<(String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>)>>> =
+                (0..jobs.len()).map(|_| std::sync::Mutex::new(None)).collect();
             std::thread::scope(|s| {
-                let handles: Vec<_> = jobs
-                    .iter()
-                    .map(|(src, img_url, cookie)| {
-                        let loader_ref = &loader;
-                        s.spawn(move || {
-                            let mut headers = Vec::new();
-                            headers.push(("User-Agent", ua));
-                            if dnt {
-                                headers.push(("DNT", "1"));
+                for _ in 0..workers {
+                    let loader_ref = &loader;
+                    let jobs_ref = &jobs;
+                    let next_ref = &next;
+                    let slots_ref = &slots;
+                    s.spawn(move || loop {
+                        let i = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((src, img_url, cookie)) = jobs_ref.get(i) else { break };
+                        let mut headers = Vec::new();
+                        headers.push(("User-Agent", ua));
+                        if dnt {
+                            headers.push(("DNT", "1"));
+                        }
+                        if let Some(c) = cookie.as_deref() {
+                            headers.push(("Cookie", c));
+                        }
+                        let out = match loader_ref.fetch_with_headers(img_url, &headers) {
+                            Ok(resp)
+                                if resp.status >= 200
+                                    && resp.status < 300
+                                    && resp.body.len() <= max_image_bytes =>
+                            {
+                                decode_image_with_animation(&resp.body)
+                                    .ok()
+                                    .map(|(dec, anim)| (src.clone(), img_url.as_str(), Arc::new(dec), anim))
                             }
-                            if let Some(c) = cookie.as_deref() {
-                                headers.push(("Cookie", c));
-                            }
-                            match loader_ref.fetch_with_headers(img_url, &headers) {
-                                Ok(resp)
-                                    if resp.status >= 200
-                                        && resp.status < 300
-                                        && resp.body.len() <= max_image_bytes =>
-                                {
-                                    decode_image_with_animation(&resp.body)
-                                        .ok()
-                                        .map(|(dec, anim)| (src.clone(), img_url.as_str(), Arc::new(dec), anim))
-                                }
-                                _ => None,
-                            }
-                        })
-                    })
-                    .collect();
-
-                handles
-                    .into_iter()
-                    .filter_map(|h| h.join().ok().flatten())
-                    .collect()
-            })
+                            _ => None,
+                        };
+                        if let Ok(mut slot) = slots_ref[i].lock() {
+                            *slot = out;
+                        }
+                    });
+                }
+            });
+            slots
+                .into_iter()
+                .filter_map(|m| m.into_inner().ok().flatten())
+                .collect()
         };
 
         let mut succeeded_srcs = HashSet::new();

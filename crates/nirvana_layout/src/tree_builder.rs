@@ -711,7 +711,7 @@ fn build_pseudo_box(
     let mut pseudo_box = LayoutBox::new(BoxType::PseudoElement { host, after });
     pseudo_box.display_mode = pseudo_style.display;
     pseudo_box.position_mode = pseudo_style.position;
-    pseudo_box.pseudo_style = Some(pseudo_style.clone());
+    pseudo_box.pseudo_style = Some(Box::new(pseudo_style.clone()));
     if text.is_empty() {
         // An empty generated box has no text run; it is sized from its own style.
     } else if pseudo_box.is_block_level() {
@@ -723,7 +723,7 @@ fn build_pseudo_box(
         let mut text_box = LayoutBox::new(BoxType::PseudoElement { host, after });
         text_box.display_mode = Display::Inline;
         text_box.text_content = Some(text);
-        text_box.pseudo_style = Some(text_style);
+        text_box.pseudo_style = Some(Box::new(text_style));
         pseudo_box.children.push(text_box);
     } else {
         pseudo_box.text_content = Some(text);
