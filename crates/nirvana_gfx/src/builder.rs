@@ -348,6 +348,8 @@ pub fn build_display_list_full_with_viewport(
 thread_local! {
     /// How many transformed stacking contexts enclose the box being painted.
     static TRANSFORM_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Offsets of sticky boxes that stick inside an element scroller, by box address.
+    static ELEMENT_STICKY: std::cell::RefCell<HashMap<usize, (f32, f32)>> = std::cell::RefCell::new(HashMap::new());
     /// The element whose background is painted on the canvas instead of its own box.
     static CANVAS_BG_NODE: std::cell::Cell<Option<nirvana_dom::NodeId>> = const { std::cell::Cell::new(None) };
 }
@@ -453,6 +455,8 @@ fn build_display_list_inner(
     let canvas_node = paint_canvas_background(layout_root, style_tree, dom, images, &mut list);
     let prev_canvas = CANVAS_BG_NODE.with(|c| c.replace(canvas_node));
     let root_bottom = layout_root.dimensions.border_box().bottom();
+    let sticky = crate::sticky::element_sticky_offsets(layout_root, style_tree, form_state);
+    let prev_sticky = ELEMENT_STICKY.with(|c| c.replace(sticky));
     render_stacking_context(
         layout_root,
         style_tree,
@@ -463,6 +467,7 @@ fn build_display_list_inner(
         &mut list,
     );
     CANVAS_BG_NODE.with(|c| c.set(prev_canvas));
+    ELEMENT_STICKY.with(|c| c.replace(prev_sticky));
     if let Ok(needle) = std::env::var("NIRVANA_DEBUG_TEXT") {
         debug_dump_text(&list, &needle);
     }
@@ -519,8 +524,13 @@ fn render_stacking_context(
     let style = sc_root.node_id().and_then(|id| style_tree.get_style(id));
 
     let is_fixed = style.is_some_and(|s| s.position == nirvana_style::values::Position::Fixed);
+    // Sticky inside an element scroller: resolved now, painted as a translation.
+    let element_sticky = style
+        .filter(|s| s.position == nirvana_style::values::Position::Sticky)
+        .and_then(|_| ELEMENT_STICKY.with(|m| m.borrow().get(&crate::sticky::box_key(sc_root)).copied()));
     let sticky_params = style.and_then(|s| {
-        if s.position == nirvana_style::values::Position::Sticky
+        if element_sticky.is_none()
+            && s.position == nirvana_style::values::Position::Sticky
             && let nirvana_style::values::Length::Px(sticky_top) = s.top
         {
             let bb = sc_root.dimensions.border_box();
@@ -545,6 +555,8 @@ fn render_stacking_context(
             sticky_top,
             max_y,
         });
+    } else if let Some((dx, dy)) = element_sticky {
+        list.push(DisplayCommand::PushTransform { tx: dx, ty: dy, scale_x: 1.0, scale_y: 1.0, origin: Point::new(0.0, 0.0) });
     }
     if let Some(s) = style
         && has_transform
@@ -569,6 +581,8 @@ fn render_stacking_context(
             list.push(DisplayCommand::FixedEnd);
         } else if sticky_params.is_some() {
             list.push(DisplayCommand::StickyEnd);
+        } else if element_sticky.is_some() {
+            list.push(DisplayCommand::PopTransform);
         }
         return;
     }
@@ -705,6 +719,8 @@ fn render_stacking_context(
         list.push(DisplayCommand::FixedEnd);
     } else if sticky_params.is_some() {
         list.push(DisplayCommand::StickyEnd);
+    } else if element_sticky.is_some() {
+        list.push(DisplayCommand::PopTransform);
     }
 }
 

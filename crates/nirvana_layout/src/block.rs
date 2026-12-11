@@ -101,6 +101,7 @@ impl LayoutBox {
 
         // 4. Final height resolution (must precede Pass 2 so `padding_box()` has final height!)
         self.calculate_block_height_with_cb(containing_block.content.height(), style);
+        self.apply_line_relative_offsets(style, style_tree);
 
         // 5. Out-of-flow (`absolute` / `fixed`) descendants are laid out in the document-level
         // CSS 2.1 §10.1 containing-block pass (`position::layout_all_out_of_flow`).
@@ -141,6 +142,19 @@ impl LayoutBox {
         self.percent_base_height = (base > 0.0).then_some(base);
         self.layout_block_or_inline_children(&anon_style, style_tree);
         self.calculate_block_height(&anon_style);
+        self.apply_line_relative_offsets(&anon_style, style_tree);
+    }
+
+    /// Moves relatively positioned boxes inside this block's lines, after the block's
+    /// height is known (the moved boxes take no extra room).
+    fn apply_line_relative_offsets(&mut self, style: &ComputedValues, style_tree: &StyleTree) {
+        let flow_inline = !matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+            && !self.children.is_empty()
+            && self.children.iter().all(|c| c.is_inline_level());
+        if flow_inline {
+            let dims = self.dimensions;
+            crate::inline::apply_inline_relative_offsets(&mut self.children, &dims, style_tree);
+        }
     }
 
     fn apply_box_edges(&mut self, style: &ComputedValues, container_w: f32) {

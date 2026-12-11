@@ -13,6 +13,7 @@ pub mod hit;
 pub mod image;
 pub mod layer;
 pub mod shadow;
+mod sticky;
 pub mod svg;
 
 pub use builder::{

@@ -454,6 +454,34 @@ pub(crate) fn flow_inline_box(
 /// Aligns every visual line independently:
 /// - Horizontally for `text-align: center` / `right`
 /// - Vertically centers shorter inline items (icons, badges, text runs) within their visual line box.
+/// `position: relative` on boxes inside a line (CSS 2.1 §9.4.3): once the lines are laid
+/// out and aligned, each such box (with everything inside it) moves by its offsets. The
+/// line itself keeps the space the box had, so nothing else on it moves.
+pub(crate) fn apply_inline_relative_offsets(
+    children: &mut [LayoutBox],
+    containing_block: &crate::dimensions::Dimensions,
+    style_tree: &StyleTree,
+) {
+    for child in children.iter_mut() {
+        if child.is_out_of_flow() || child.is_block_level() {
+            continue;
+        }
+        let style = child.node_id().and_then(|id| style_tree.get_style(id));
+        if let Some(s) = style
+            && s.position == nirvana_style::values::Position::Relative
+        {
+            let (dx, dy) = crate::position::relative_offset(s, containing_block);
+            if dx != 0.0 || dy != 0.0 {
+                crate::length::translate_layout_box(child, dx, dy);
+            }
+        }
+        // Atomic inlines (inline-block, replaced) placed their own contents already.
+        if matches!(child.box_type, crate::box_type::BoxType::InlineNode(_)) && child.display_mode == Display::Inline {
+            apply_inline_relative_offsets(&mut child.children, containing_block, style_tree);
+        }
+    }
+}
+
 pub(crate) fn align_inline_children(
     children: &mut [LayoutBox],
     origin_x: f32,
