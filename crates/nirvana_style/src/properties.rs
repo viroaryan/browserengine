@@ -276,6 +276,7 @@ pub fn apply_css_wide_keyword(
         "direction" => computed.direction = src.direction,
         "vertical-align" => computed.vertical_align = src.vertical_align,
         "object-fit" => computed.object_fit = src.object_fit,
+        "object-position" => computed.object_position = src.object_position,
         "float" => {
             computed.float_mode = src.float_mode;
             computed.float_active = src.float_mode != FloatMode::None;
@@ -290,6 +291,7 @@ pub fn apply_css_wide_keyword(
             computed.overflow_x_scroll = src.overflow_x_scroll;
             computed.overflow_x = src.overflow_x;
             computed.overflow_y = src.overflow_y;
+            computed.overflow_visible_declared = src.overflow_visible_declared;
         }
         "appearance" | "-webkit-appearance" | "-moz-appearance" => {
             computed.appearance_none = src.appearance_none;

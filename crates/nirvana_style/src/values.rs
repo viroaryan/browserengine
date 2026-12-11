@@ -727,6 +727,11 @@ pub struct ComputedValues {
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
     pub object_fit: ObjectFit,
+    /// The page set `overflow: visible` itself. Replaced content (`<img>`) is clipped to
+    /// its box unless this is set (the UA sheet's `overflow: clip` for replaced elements).
+    pub overflow_visible_declared: bool,
+    /// `object-position`: where a replaced element's image sits in its box (default centered).
+    pub object_position: BackgroundPosition,
     pub direction: Direction,
     pub text_indent: Length,
     pub text_shadow: Option<(f32, f32, f32, Rgba)>,
@@ -1042,6 +1047,8 @@ impl Default for ComputedValues {
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             object_fit: ObjectFit::Fill,
+            overflow_visible_declared: false,
+            object_position: BackgroundPosition { x: PosCoord::linear(0.5, 0.0), y: PosCoord::linear(0.5, 0.0) },
             direction: Direction::Ltr,
             text_indent: Length::Px(0.0),
             text_shadow: None,

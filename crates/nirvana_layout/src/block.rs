@@ -472,7 +472,7 @@ impl LayoutBox {
                     crate::flex::estimate_flex_item_natural_width(
                         child, style, style_tree, parent_w,
                     )
-                    .max(20.0)
+                    .max(0.0)
                     .min(parent_w)
                 });
                 // A float's top is not above the previous block's bottom margin.

@@ -1997,6 +1997,8 @@ fn apply_declaration(
                 PropertyValue::Auto => Some("auto"),
                 _ => None,
             };
+            computed.overflow_visible_declared =
+                kw.is_some_and(|k| k.split_whitespace().all(|t| t.eq_ignore_ascii_case("visible")));
             if let Some(k) = kw {
                 let low = k.to_ascii_lowercase();
                 // `overflow: <x> <y>`; one value sets both. A visible axis next to a
@@ -2508,6 +2510,11 @@ fn apply_declaration(
                     }
                     _ => WordBreak::Normal,
                 };
+            }
+        }
+        "object-position" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.object_position = parse_background_position(&k.to_ascii_lowercase(), elem_fs);
             }
         }
         "object-fit" => {

@@ -1487,6 +1487,7 @@ impl CssParser {
                 | "-webkit-mask-position"
                 | "mask-repeat"
                 | "-webkit-mask-repeat"
+                | "object-position"
         ) {
             let norm = prop_lower.strip_prefix("-webkit-").unwrap_or(&prop_lower);
             let formatted = format_tokens(clean_tokens);

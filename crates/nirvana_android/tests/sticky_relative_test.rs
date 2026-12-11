@@ -124,3 +124,11 @@ fn a_relatively_moved_link_inside_a_scrolled_element_scrolls_with_it() {
     assert_eq!(rgb(&e, 10, 30), GREEN);
     assert_eq!(rgb(&e, 10, 70), WHITE);
 }
+
+#[test]
+fn a_float_shrinks_to_a_narrow_child() {
+    // CSS 2.1 §10.3.5: no minimum width; 8px child + 2px padding + 2px border = 12px.
+    let mut e = render(r#"<div id="o" style="float:left; border:1px dashed gray; padding:1px"><div style="width:8px;height:8px"></div></div>"#);
+    let w = num(&mut e, "document.getElementById('o').getBoundingClientRect().width");
+    assert_eq!(w, 12.0);
+}

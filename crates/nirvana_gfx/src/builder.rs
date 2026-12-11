@@ -1448,60 +1448,39 @@ fn paint_box_self(
             let bw = box_rect.width().max(1.0);
             let bh = box_rect.height().max(1.0);
 
-            let (draw_rect, needs_clip) = match fit {
-                nirvana_style::values::ObjectFit::Fill => (box_rect, false),
+            // Size of the drawn image for each `object-fit`, then placed by `object-position`
+            // (CSS Images 3 §5.5–5.6).
+            let (dw, dh) = match fit {
+                nirvana_style::values::ObjectFit::Fill => (bw, bh),
                 nirvana_style::values::ObjectFit::Contain => {
                     let scale = (bw / iw).min(bh / ih);
-                    let dw = iw * scale;
-                    let dh = ih * scale;
-                    (
-                        Rect::new(
-                            box_rect.x() + (bw - dw) * 0.5,
-                            box_rect.y() + (bh - dh) * 0.5,
-                            dw,
-                            dh,
-                        ),
-                        false,
-                    )
+                    (iw * scale, ih * scale)
                 }
                 nirvana_style::values::ObjectFit::Cover => {
                     let scale = (bw / iw).max(bh / ih);
-                    let dw = iw * scale;
-                    let dh = ih * scale;
-                    (
-                        Rect::new(
-                            box_rect.x() + (bw - dw) * 0.5,
-                            box_rect.y() + (bh - dh) * 0.5,
-                            dw,
-                            dh,
-                        ),
-                        true,
-                    )
+                    (iw * scale, ih * scale)
                 }
-                nirvana_style::values::ObjectFit::None => (
-                    Rect::new(
-                        box_rect.x() + (bw - iw) * 0.5,
-                        box_rect.y() + (bh - ih) * 0.5,
-                        iw,
-                        ih,
-                    ),
-                    iw > bw + 0.5 || ih > bh + 0.5,
-                ),
+                nirvana_style::values::ObjectFit::None => (iw, ih),
                 nirvana_style::values::ObjectFit::ScaleDown => {
                     let scale = (bw / iw).min(bh / ih).min(1.0);
-                    let dw = iw * scale;
-                    let dh = ih * scale;
-                    (
-                        Rect::new(
-                            box_rect.x() + (bw - dw) * 0.5,
-                            box_rect.y() + (bh - dh) * 0.5,
-                            dw,
-                            dh,
-                        ),
-                        false,
-                    )
+                    (iw * scale, ih * scale)
                 }
             };
+            let pos = style.map(|s| s.object_position).unwrap_or_default();
+            let draw_rect = Rect::new(
+                box_rect.x() + pos.x.resolve(bw, dw),
+                box_rect.y() + pos.y.resolve(bh, dh),
+                dw,
+                dh,
+            );
+            let spills = draw_rect.x() < box_rect.x() - 0.5
+                || draw_rect.y() < box_rect.y() - 0.5
+                || draw_rect.right() > box_rect.right() + 0.5
+                || draw_rect.bottom() > box_rect.bottom() + 0.5;
+            // Replaced content is clipped to the content box (`overflow: clip` in the UA
+            // sheet) unless the page sets `overflow: visible` on the element.
+            let visible = style.is_some_and(|s| s.overflow_visible_declared);
+            let needs_clip = spills && !visible;
 
             // A replaced element's content is always clipped to its own rounded border
             // box (`img { border-radius: 50% }` avatars), with or without `overflow`.
