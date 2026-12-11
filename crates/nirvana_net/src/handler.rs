@@ -68,34 +68,128 @@ impl ProtocolHandler for DataUriHandler {
     }
 
     fn fetch(&self, url: &Url) -> Result<Response, NetError> {
-        let payload = url.path();
-        let comma_idx = payload
-            .find(',')
-            .ok_or_else(|| NetError::DataUriDecodeError("Missing comma in data URI".to_string()))?;
-
-        let metadata = &payload[..comma_idx];
-        let raw_data = &payload[comma_idx + 1..];
-
-        let (mime, is_base64) = if let Some(m) = metadata.strip_suffix(";base64") {
-            (m, true)
-        } else {
-            (metadata, false)
-        };
-
-        let mime_type = if mime.is_empty() {
-            "text/plain;charset=US-ASCII"
-        } else {
-            mime
-        };
-
-        let body = if is_base64 {
-            decode_base64(raw_data)?
-        } else {
-            percent_decode(raw_data)
-        };
-
-        Ok(Response::ok(body, Some(mime_type.to_string())))
+        let (body, mime) = process_data_url(url.path())?;
+        Ok(Response::ok(body, Some(mime)))
     }
+}
+
+/// The fetch standard's data: URL processor, given everything after `data:`. Returns the
+/// body and its MIME type, or an error where the standard returns failure.
+pub fn process_data_url(payload: &str) -> Result<(Vec<u8>, String), NetError> {
+    let comma_idx = payload
+        .find(',')
+        .ok_or_else(|| NetError::DataUriDecodeError("Missing comma in data URI".to_string()))?;
+    let mut mime = payload[..comma_idx].trim_matches(is_ascii_ws_char);
+    let encoded = &payload[comma_idx + 1..];
+    let body = if encoded.as_bytes().contains(&b'%') {
+        std::borrow::Cow::Owned(percent_decode(encoded))
+    } else {
+        std::borrow::Cow::Borrowed(encoded.as_bytes())
+    };
+
+    // `;base64`, any spaces before the word, any case.
+    let mut is_base64 = false;
+    if mime.len() >= 6 && mime.is_char_boundary(mime.len() - 6) {
+        let (head, word) = mime.split_at(mime.len() - 6);
+        let head = head.trim_end_matches(' ');
+        if word.eq_ignore_ascii_case("base64") && head.ends_with(';') {
+            is_base64 = true;
+            mime = &head[..head.len() - 1];
+        }
+    }
+    let body = if is_base64 {
+        forgiving_base64_decode(&body)
+            .ok_or_else(|| NetError::DataUriDecodeError("Invalid base64 in data URI".to_string()))?
+    } else {
+        body.into_owned()
+    };
+    let mime = if mime.starts_with(';') {
+        format!("text/plain{mime}")
+    } else if mime.is_empty() || !mime.contains('/') {
+        "text/plain;charset=US-ASCII".to_string()
+    } else {
+        mime.to_string()
+    };
+    Ok((body, mime))
+}
+
+fn is_ascii_ws_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{0C}' | '\r' | ' ')
+}
+
+const B64_INVALID: u8 = 0xFF;
+const B64_SPACE: u8 = 0xFE;
+
+const B64_TABLE: [u8; 256] = {
+    let mut t = [B64_INVALID; 256];
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut i = 0;
+    while i < 64 {
+        t[alphabet[i] as usize] = i as u8;
+        i += 1;
+    }
+    t[b'\t' as usize] = B64_SPACE;
+    t[b'\n' as usize] = B64_SPACE;
+    t[0x0C] = B64_SPACE;
+    t[b'\r' as usize] = B64_SPACE;
+    t[b' ' as usize] = B64_SPACE;
+    t
+};
+
+/// The infra standard's forgiving-base64 decode: ASCII whitespace is ignored, one or two
+/// `=` may close a length that is a multiple of four, and anything else outside the
+/// alphabet, or a length that leaves one stray character, is a failure.
+pub fn forgiving_base64_decode(input: &[u8]) -> Option<Vec<u8>> {
+    let cleaned;
+    let mut data: &[u8] = input;
+    if input.iter().any(|&b| B64_TABLE[b as usize] == B64_SPACE) {
+        cleaned = input
+            .iter()
+            .copied()
+            .filter(|&b| B64_TABLE[b as usize] != B64_SPACE)
+            .collect::<Vec<u8>>();
+        data = &cleaned;
+    }
+    if data.len() % 4 == 0 {
+        if let Some(rest) = data.strip_suffix(b"==") {
+            data = rest;
+        } else if let Some(rest) = data.strip_suffix(b"=") {
+            data = rest;
+        }
+    }
+    if data.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len() / 4 * 3 + 2);
+    let mut chunks = data.chunks_exact(4);
+    let mut bad = 0u8;
+    for c in &mut chunks {
+        let a = B64_TABLE[c[0] as usize];
+        let b = B64_TABLE[c[1] as usize];
+        let d = B64_TABLE[c[2] as usize];
+        let e = B64_TABLE[c[3] as usize];
+        // Valid values are below 64, so any invalid byte sets bit 7.
+        bad |= a | b | d | e;
+        let n = (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(d) << 6) | u32::from(e);
+        out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8]);
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut n = 0u32;
+        for (i, &ch) in rem.iter().enumerate() {
+            let v = B64_TABLE[ch as usize];
+            bad |= v;
+            n |= u32::from(v & 0x3F) << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if rem.len() == 3 {
+            out.push((n >> 8) as u8);
+        }
+    }
+    if bad & 0x80 != 0 {
+        return None;
+    }
+    Some(out)
 }
 
 fn guess_mime_type(path: &Path) -> &'static str {
@@ -116,38 +210,13 @@ fn guess_mime_type(path: &Path) -> &'static str {
     }
 }
 
-fn decode_base64(input: &str) -> Result<Vec<u8>, NetError> {
-    let mut clean = Vec::new();
-    for b in input.bytes() {
-        if !b.is_ascii_whitespace() {
-            clean.push(b);
-        }
+fn hex_value(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
-    while clean.last() == Some(&b'=') {
-        clean.pop();
-    }
-
-    let mut output = Vec::with_capacity((clean.len() * 3) / 4);
-    let mut buffer: u32 = 0;
-    let mut bits_collected: u32 = 0;
-
-    for &b in &clean {
-        let val = match b {
-            b'A'..=b'Z' => (b - b'A') as u32,
-            b'a'..=b'z' => (b - b'a' + 26) as u32,
-            b'0'..=b'9' => (b - b'0' + 52) as u32,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return Err(NetError::DataUriDecodeError(format!("Invalid base64 byte: {b}"))),
-        };
-        buffer = (buffer << 6) | val;
-        bits_collected += 6;
-        if bits_collected >= 8 {
-            bits_collected -= 8;
-            output.push(((buffer >> bits_collected) & 0xFF) as u8);
-        }
-    }
-    Ok(output)
 }
 
 fn percent_decode(input: &str) -> Vec<u8> {
@@ -157,10 +226,9 @@ fn percent_decode(input: &str) -> Vec<u8> {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..=i + 2])
-            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+            && let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2]))
         {
-            output.push(val);
+            output.push(hi << 4 | lo);
             i += 3;
             continue;
         }

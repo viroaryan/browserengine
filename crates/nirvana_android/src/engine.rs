@@ -192,7 +192,7 @@ pub struct NirvanaEngine {
     cached_discovered_images: Vec<(NodeId, String)>,
     images_cache_dirty: bool,
     failed_bg_urls: HashSet<String>,
-    failed_dom_image_urls: HashSet<String>,
+    failed_dom_image_urls: HashSet<String, nirvana_gfx::image::UrlKeyState>,
     loaded_image_nodes: HashSet<(NodeId, String)>,
     executed_scripts: HashSet<NodeId>,
     focused_element: Option<NodeId>,
@@ -338,7 +338,7 @@ impl NirvanaEngine {
             cached_discovered_images: Vec::new(),
             images_cache_dirty: true,
             failed_bg_urls: HashSet::new(),
-            failed_dom_image_urls: HashSet::new(),
+            failed_dom_image_urls: HashSet::default(),
             loaded_image_nodes: HashSet::new(),
             executed_scripts: HashSet::new(),
             focused_element: None,
@@ -2013,7 +2013,9 @@ impl NirvanaEngine {
     fn fetch_and_decode_images(&mut self, dom: &DomTree, base_url: Option<&Url>) {
         let discovered = discover_images(dom);
         let mut jobs: Vec<(String, Url, Option<String>)> = Vec::new();
-        let mut seen = HashSet::new();
+        // Image sources can be multi-megabyte data: URLs; the sampled hasher keeps the
+        // duplicate check from hashing every byte of them.
+        let mut seen: HashSet<String, nirvana_gfx::image::UrlKeyState> = HashSet::default();
 
         let gate = base_url.as_ref().map(|base| {
             SecurityGate::new(base, self.csp_policy.clone(), self.counters.clone())

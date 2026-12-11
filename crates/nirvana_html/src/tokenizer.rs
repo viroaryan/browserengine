@@ -102,6 +102,37 @@ fn is_ws(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\u{0C}' | ' ')
 }
 
+/// §13.2.3.5: every CR LF pair and every lone CR becomes LF. Works on bytes, since CR and
+/// LF are ASCII and never occur inside a multi-byte UTF-8 character, and copies the input
+/// whole when it holds no CR at all.
+fn normalize_newlines(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let Some(first_cr) = memchr::memchr(b'\r', bytes) else {
+        return input.to_owned();
+    };
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..first_cr]);
+    let mut i = first_cr;
+    while i < bytes.len() {
+        match memchr::memchr(b'\r', &bytes[i..]) {
+            Some(off) => {
+                out.extend_from_slice(&bytes[i..i + off]);
+                out.push(b'\n');
+                i += off + 1;
+                if bytes.get(i) == Some(&b'\n') {
+                    i += 1;
+                }
+            }
+            None => {
+                out.extend_from_slice(&bytes[i..]);
+                break;
+            }
+        }
+    }
+    // Only ASCII bytes were replaced or dropped, so the result is still valid UTF-8.
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 pub struct Tokenizer {
     /// The preprocessed input (newlines normalized); `pos` is a byte offset into it. Kept as
     /// UTF-8 rather than one `char` per character, which took four times the page's size.
@@ -138,21 +169,7 @@ pub struct Tokenizer {
 impl Tokenizer {
     pub fn new(input: &str) -> Self {
         // §13.2.3.5 Preprocessing the input stream: normalize newlines.
-        let mut chars = String::with_capacity(input.len());
-        let mut prev_cr = false;
-        for c in input.chars() {
-            match c {
-                '\r' => {
-                    chars.push('\n');
-                    prev_cr = true;
-                }
-                '\n' if prev_cr => prev_cr = false,
-                _ => {
-                    chars.push(c);
-                    prev_cr = false;
-                }
-            }
-        }
+        let chars = normalize_newlines(input);
         // U+FEFF passes through as text here; a leading byte-order mark is removed by
         // the document decoding layer (`parse_html_with_options`), not the tokenizer.
         Self {
@@ -294,8 +311,7 @@ impl Tokenizer {
         };
         // The stop characters are ASCII, and UTF-8 never reuses ASCII bytes inside a
         // multi-byte character, so a byte search finds exactly the stop characters.
-        let q = quote as u8;
-        let len = rest.bytes().position(|b| b == q || b == b'&' || b == 0).unwrap_or(rest.len());
+        let len = memchr::memchr3(quote as u8, b'&', 0, rest.as_bytes()).unwrap_or(rest.len());
         if len > 0 {
             self.attr_value.push_str(&rest[..len]);
             self.pos = start + len;
@@ -322,10 +338,12 @@ impl Tokenizer {
         let rest = self.input.as_bytes().get(start..)?;
         // The stop characters are ASCII, which UTF-8 never reuses inside a multi-byte
         // character, so the run always ends on a character boundary.
-        let len = rest
-            .iter()
-            .position(|&b| b == 0 || (stop_at_lt && b == b'<') || (stop_at_amp && b == b'&'))
-            .unwrap_or(rest.len());
+        let found = match (stop_at_lt, stop_at_amp) {
+            (true, true) => memchr::memchr3(b'<', b'&', 0, rest),
+            (true, false) => memchr::memchr2(b'<', 0, rest),
+            _ => memchr::memchr(0, rest),
+        };
+        let len = found.unwrap_or(rest.len());
         if len == 0 {
             return None;
         }
