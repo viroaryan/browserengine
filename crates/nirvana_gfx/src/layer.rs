@@ -145,7 +145,7 @@ pub fn apply_filters_in(px: &mut [u8], w: u32, h: u32, filters: &[FilterOp], sca
                 for y in area.y0 as usize..area.y1 as usize {
                     let row = &mut px[(y * stride + area.x0 as usize) * 4..(y * stride + area.x1 as usize) * 4];
                     for p in row.chunks_exact_mut(4) {
-                        p[3] = (p[3] as f32 * a).round() as u8;
+                        p[3] = round_u8(p[3] as f32 * a);
                     }
                 }
             }
@@ -159,9 +159,9 @@ pub fn apply_filters_in(px: &mut [u8], w: u32, h: u32, filters: &[FilterOp], sca
                             continue;
                         }
                         let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
-                        p[0] = (c[0] * r + c[1] * g + c[2] * b + o[0]).round().clamp(0.0, 255.0) as u8;
-                        p[1] = (c[3] * r + c[4] * g + c[5] * b + o[1]).round().clamp(0.0, 255.0) as u8;
-                        p[2] = (c[6] * r + c[7] * g + c[8] * b + o[2]).round().clamp(0.0, 255.0) as u8;
+                        p[0] = round_u8(c[0] * r + c[1] * g + c[2] * b + o[0]);
+                        p[1] = round_u8(c[3] * r + c[4] * g + c[5] * b + o[1]);
+                        p[2] = round_u8(c[6] * r + c[7] * g + c[8] * b + o[2]);
                     }
                 }
             }
@@ -266,12 +266,12 @@ pub fn gaussian_blur(px: &mut [u8], w: u32, area: PxRect, sigma: f32) {
             let di = ((area.y0 as usize + y) * stride + area.x0 as usize + x) * 4;
             let si = (y * aw + x) * 4;
             let a = buf[si + 3];
-            px[di + 3] = a.round().clamp(0.0, 255.0) as u8;
+            px[di + 3] = round_u8(a);
             if a > 0.01 {
                 let k = 255.0 / a;
-                px[di] = (buf[si] * k).round().clamp(0.0, 255.0) as u8;
-                px[di + 1] = (buf[si + 1] * k).round().clamp(0.0, 255.0) as u8;
-                px[di + 2] = (buf[si + 2] * k).round().clamp(0.0, 255.0) as u8;
+                px[di] = round_u8(buf[si] * k);
+                px[di + 1] = round_u8(buf[si + 1] * k);
+                px[di + 2] = round_u8(buf[si + 2] * k);
             }
         }
     }
@@ -344,7 +344,7 @@ fn drop_shadow(px: &mut [u8], w: u32, h: u32, bounds: PxRect, off: (f32, f32), b
             shadow[d] = color.r;
             shadow[d + 1] = color.g;
             shadow[d + 2] = color.b;
-            shadow[d + 3] = (a as f32 * ca).round() as u8;
+            shadow[d + 3] = round_u8(a as f32 * ca);
         }
     }
     if blur >= 0.5 {
@@ -374,8 +374,16 @@ fn over(bottom: [u8; 4], top: [u8; 4]) -> [u8; 4] {
     if oa <= 0.0 {
         return [0; 4];
     }
-    let ch = |t: u8, b: u8| ((t as f32 * ta + b as f32 * ba * (1.0 - ta)) / oa).round() as u8;
-    [ch(top[0], bottom[0]), ch(top[1], bottom[1]), ch(top[2], bottom[2]), (oa * 255.0).round() as u8]
+    let ch = |t: u8, b: u8| round_u8((t as f32 * ta + b as f32 * ba * (1.0 - ta)) / oa);
+    [ch(top[0], bottom[0]), ch(top[1], bottom[1]), ch(top[2], bottom[2]), round_u8(oa * 255.0)]
+}
+
+/// Rounds a channel value to the nearest byte, halves up, saturating at 0 and 255 (NaN
+/// gives 0). `f32::round` is a library call on x86 without SSE4.1, and the blending loops
+/// below round several times per pixel.
+#[inline(always)]
+pub fn round_u8(v: f32) -> u8 {
+    (v + 0.5) as u8
 }
 
 // ------------------------------------------------------------------ clip-path
@@ -387,7 +395,99 @@ pub fn apply_clip_polygon(px: &mut [u8], w: u32, h: u32, poly: &[(f32, f32)]) {
 }
 
 /// [`apply_clip_polygon`] limited to `area` (pixels outside it must be transparent).
+///
+/// Coverage is 16 samples per pixel (4 rows of 4) under the non-zero rule, found per
+/// sample row from the polygon edges that cross it rather than by testing every edge at
+/// every sample, so a clip-path circle of a hundred edges costs the same as a triangle.
 pub fn apply_clip_polygon_in(px: &mut [u8], w: u32, h: u32, poly: &[(f32, f32)], area: PxRect) {
+    let area = area.intersect(&PxRect::full(w, h));
+    if area.is_empty() {
+        return;
+    }
+    let stride = w as usize;
+    if poly.len() < 3 {
+        for y in area.y0 as usize..area.y1 as usize {
+            px[(y * stride + area.x0 as usize) * 4..(y * stride + area.x1 as usize) * 4].fill(0);
+        }
+        return;
+    }
+    let x0 = area.x0 as usize;
+    let cols = (area.x1 - area.x0) as usize;
+    // Sample k of the row sits at x0 + (k + 0.5) / 4; `diff` marks where runs of inside
+    // samples start and stop, `count` collects the inside samples of each pixel.
+    let mut diff = vec![0i32; cols * 4 + 1];
+    let mut count = vec![0u8; cols];
+    let mut crossings: Vec<(f32, i32)> = Vec::with_capacity(poly.len());
+    for y in area.y0 as usize..area.y1 as usize {
+        let row = &mut px[(y * stride + x0) * 4..(y * stride + x0 + cols) * 4];
+        if row.chunks_exact(4).all(|p| p[3] == 0) {
+            continue;
+        }
+        count.fill(0);
+        for sy in 0..4 {
+            let yy = y as f32 + (sy as f32 + 0.5) / 4.0;
+            crossings.clear();
+            for i in 0..poly.len() {
+                let (ax, ay) = poly[i];
+                let (bx, by) = poly[(i + 1) % poly.len()];
+                // Same half-open rule as the winding-number test: an upward edge counts
+                // when ay <= y < by, a downward one when by <= y < ay.
+                let dir = if ay <= yy && by > yy {
+                    1
+                } else if by <= yy && ay > yy {
+                    -1
+                } else {
+                    continue;
+                };
+                let xc = ax + (bx - ax) * (yy - ay) / (by - ay);
+                crossings.push((xc, dir));
+            }
+            if crossings.is_empty() {
+                continue;
+            }
+            crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // A point at x is inside when the directions of the crossings to its right
+            // sum to non-zero; walk the crossings from the right.
+            diff.fill(0);
+            let mut wind = 0i32;
+            for k in (0..crossings.len()).rev() {
+                let right = crossings[k].0;
+                wind += crossings[k].1;
+                let left = if k == 0 { f32::NEG_INFINITY } else { crossings[k - 1].0 };
+                if wind == 0 || left >= right {
+                    continue;
+                }
+                // Inside on [left, right): samples s with left <= x0 + (s + 0.5) / 4 < right.
+                let to_sample = |x: f32| -> usize {
+                    let v = ((x - x0 as f32) * 4.0 - 0.5).ceil();
+                    if v <= 0.0 { 0 } else { (v as usize).min(cols * 4) }
+                };
+                let (a, b) = (to_sample(left), to_sample(right));
+                if a < b {
+                    diff[a] += 1;
+                    diff[b] -= 1;
+                }
+            }
+            let mut run = 0i32;
+            for (k, d) in diff[..cols * 4].iter().enumerate() {
+                run += d;
+                if run > 0 {
+                    count[k / 4] += 1;
+                }
+            }
+        }
+        for (p, &n) in row.chunks_exact_mut(4).zip(&count) {
+            if n < 16 {
+                p[3] = ((u32::from(p[3]) * u32::from(n) + 8) / 16) as u8;
+            }
+        }
+    }
+}
+
+/// The previous per-pixel version of [`apply_clip_polygon_in`] (corner tests, then 16
+/// point-in-polygon samples). Kept only so tests can compare the two.
+#[doc(hidden)]
+pub fn apply_clip_polygon_in_reference(px: &mut [u8], w: u32, h: u32, poly: &[(f32, f32)], area: PxRect) {
     let area = area.intersect(&PxRect::full(w, h));
     if area.is_empty() {
         return;
@@ -452,7 +552,7 @@ pub fn apply_clip_polygon_in(px: &mut [u8], w: u32, h: u32, poly: &[(f32, f32)],
                 }
                 n as f32 / 16.0
             };
-            px[i + 3] = (px[i + 3] as f32 * cov).round() as u8;
+            px[i + 3] = round_u8(px[i + 3] as f32 * cov);
         }
     }
 }
@@ -592,46 +692,88 @@ pub fn composite_in(
     }
     let stride = w as usize;
     for y in area.y0..area.y1 {
+        if inv.is_none() {
+            // No transform: source row y - oy maps straight onto destination row y.
+            let sy = y - oy;
+            if sy < 0 || sy >= sh as i32 {
+                continue;
+            }
+            let lo = area.x0.max(ox);
+            let hi = area.x1.min(ox + sw as i32);
+            for x in lo..hi {
+                let si = (sy as usize * sw as usize + (x - ox) as usize) * 4;
+                let src_a = src[si + 3];
+                if src_a == 0 || !keep(x as u32, y as u32) {
+                    continue;
+                }
+                let di = (y as usize * stride + x as usize) * 4;
+                let px = [src[si], src[si + 1], src[si + 2], src_a];
+                composite_pixel(&mut dst[di..di + 4], px, opacity, blend);
+            }
+            continue;
+        }
         for x in area.x0..area.x1 {
             if !keep(x as u32, y as u32) {
                 continue;
             }
             let s = match &inv {
-                None => {
-                    let (sx, sy) = (x - ox, y - oy);
-                    if sx < 0 || sy < 0 || sx >= sw as i32 || sy >= sh as i32 {
-                        continue;
-                    }
-                    let i = (sy as usize * sw as usize + sx as usize) * 4;
-                    let a = src[i + 3] as f32 / 255.0;
-                    [src[i] as f32 / 255.0 * a, src[i + 1] as f32 / 255.0 * a, src[i + 2] as f32 / 255.0 * a, a]
-                }
                 Some(m) => match apply3(m, x as f32 + 0.5, y as f32 + 0.5) {
                     Some((sx, sy)) => sample(src, sw, sh, sx - ox as f32, sy - oy as f32),
                     None => continue,
                 },
+                None => continue,
             };
-            let sa = s[3] * opacity;
-            if sa <= 0.0005 {
-                continue;
-            }
             let di = (y as usize * stride + x as usize) * 4;
-            let ba = dst[di + 3] as f32 / 255.0;
-            // Unpremultiplied source and backdrop colours.
-            let cs = [s[0] / s[3], s[1] / s[3], s[2] / s[3]];
-            let cb = [dst[di] as f32 / 255.0, dst[di + 1] as f32 / 255.0, dst[di + 2] as f32 / 255.0];
-            let mixed = if blend == MixBlendMode::Normal || ba <= 0.0 { cs } else { blend_colors(blend, cb, cs) };
-            // Compositing and Blending §5.8: Cs' = (1 - ab)·Cs + ab·B(Cb, Cs), then source-over.
-            let oa = sa + ba * (1.0 - sa);
-            for c in 0..3 {
-                let csp = (1.0 - ba) * cs[c] + ba * mixed[c];
-                let v = (csp * sa + cb[c] * ba * (1.0 - sa)) / oa;
-                dst[di + c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-            dst[di + 3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+            composite_premul(&mut dst[di..di + 4], s, opacity, blend);
         }
     }
     area
+}
+
+/// One straight-alpha source pixel over `d`, as [`composite_premul`] would, with the
+/// two common cases done without its divisions: an opaque source with full opacity
+/// replaces the pixel, and a normal blend over a transparent pixel copies the colour.
+#[inline]
+fn composite_pixel(d: &mut [u8], s: [u8; 4], opacity: f32, blend: MixBlendMode) {
+    if s[3] == 255 && opacity >= 1.0 && (blend == MixBlendMode::Normal || d[3] == 0) {
+        d.copy_from_slice(&s);
+        return;
+    }
+    let sa = s[3] as f32 / 255.0 * opacity;
+    if sa <= 0.0005 {
+        return;
+    }
+    if d[3] == 0 {
+        d[..3].copy_from_slice(&s[..3]);
+        d[3] = round_u8(sa * 255.0);
+        return;
+    }
+    let a = s[3] as f32 / 255.0;
+    let p = [s[0] as f32 / 255.0 * a, s[1] as f32 / 255.0 * a, s[2] as f32 / 255.0 * a, a];
+    composite_premul(d, p, opacity, blend);
+}
+
+/// Composites one premultiplied source sample `s` (alpha `s[3]`) over the straight-alpha
+/// pixel `d` with `opacity` and `blend`.
+#[inline]
+fn composite_premul(d: &mut [u8], s: [f32; 4], opacity: f32, blend: MixBlendMode) {
+    let sa = s[3] * opacity;
+    if sa <= 0.0005 {
+        return;
+    }
+    let ba = d[3] as f32 / 255.0;
+    // Unpremultiplied source and backdrop colours.
+    let cs = [s[0] / s[3], s[1] / s[3], s[2] / s[3]];
+    let cb = [d[0] as f32 / 255.0, d[1] as f32 / 255.0, d[2] as f32 / 255.0];
+    let mixed = if blend == MixBlendMode::Normal || ba <= 0.0 { cs } else { blend_colors(blend, cb, cs) };
+    // Compositing and Blending §5.8: Cs' = (1 - ab)·Cs + ab·B(Cb, Cs), then source-over.
+    let oa = sa + ba * (1.0 - sa);
+    for c in 0..3 {
+        let csp = (1.0 - ba) * cs[c] + ba * mixed[c];
+        let v = (csp * sa + cb[c] * ba * (1.0 - sa)) / oa;
+        d[c] = round_u8(v * 255.0);
+    }
+    d[3] = round_u8(oa * 255.0);
 }
 
 fn lum(c: [f32; 3]) -> f32 {

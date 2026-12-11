@@ -1,5 +1,6 @@
 //! 2D software pixel framebuffer with Porter-Duff alpha blending and rasterization.
 
+use crate::layer::round_u8;
 use crate::display_list::{DisplayCommand, DisplayList};
 use nirvana_core::color::Rgba;
 use nirvana_core::geometry::Rect;
@@ -273,14 +274,14 @@ impl Canvas {
             let dst_g = self.pixels[idx + 1] as f32 * dst_a;
             let dst_b = self.pixels[idx + 2] as f32 * dst_a;
 
-            let out_r = ((src_r + dst_r * inv_src_a) / out_a).round() as u8;
-            let out_g = ((src_g + dst_g * inv_src_a) / out_a).round() as u8;
-            let out_b = ((src_b + dst_b * inv_src_a) / out_a).round() as u8;
+            let out_r = round_u8((src_r + dst_r * inv_src_a) / out_a);
+            let out_g = round_u8((src_g + dst_g * inv_src_a) / out_a);
+            let out_b = round_u8((src_b + dst_b * inv_src_a) / out_a);
 
             self.pixels[idx] = out_r;
             self.pixels[idx + 1] = out_g;
             self.pixels[idx + 2] = out_b;
-            self.pixels[idx + 3] = (out_a * 255.0).round() as u8;
+            self.pixels[idx + 3] = round_u8(out_a * 255.0);
         }
     }
 
@@ -344,7 +345,7 @@ impl Canvas {
                 let dist = (dx * dx + dy_sq).sqrt();
                 let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
                 if cov <= 0.0 { continue; }
-                let eff_a = ((color.a as f32) * cov).round() as u8;
+                let eff_a = round_u8((color.a as f32) * cov);
                 if eff_a > 0 { self.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a)); }
             }
         }
@@ -441,7 +442,7 @@ impl Canvas {
                     let inner_cov = (sdf + stroke + 0.5).clamp(0.0, 1.0);
                     let cov = outer_cov.min(inner_cov);
                     if cov > 0.0 {
-                        let eff_a = (alpha_f * cov).round() as u8;
+                        let eff_a = round_u8(alpha_f * cov);
                         if eff_a > 0 {
                             self.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a));
                         }
@@ -517,10 +518,10 @@ impl Canvas {
                         let out_a = src_a + dst_a * (1.0 - src_a);
                         if out_a > 0.0 {
                             let inv = 1.0 - src_a;
-                            chunk[0] = ((color.r as f32 * src_a + chunk[0] as f32 * dst_a * inv) / out_a).round() as u8;
-                            chunk[1] = ((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a).round() as u8;
-                            chunk[2] = ((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a).round() as u8;
-                            chunk[3] = (out_a * 255.0).round() as u8;
+                            chunk[0] = round_u8((color.r as f32 * src_a + chunk[0] as f32 * dst_a * inv) / out_a);
+                            chunk[1] = round_u8((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a);
+                            chunk[2] = round_u8((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a);
+                            chunk[3] = round_u8(out_a * 255.0);
                         }
                     }
                 }
@@ -1580,9 +1581,9 @@ impl Canvas {
         let mut premul = Vec::with_capacity(self.pixels.len());
         for chunk in self.pixels.as_chunks::<4>().0 {
             let a = chunk[3] as f32 / 255.0;
-            let r = (chunk[0] as f32 * a).round() as u8;
-            let g = (chunk[1] as f32 * a).round() as u8;
-            let b = (chunk[2] as f32 * a).round() as u8;
+            let r = round_u8(chunk[0] as f32 * a);
+            let g = round_u8(chunk[1] as f32 * a);
+            let b = round_u8(chunk[2] as f32 * a);
             premul.push(r);
             premul.push(g);
             premul.push(b);
@@ -1638,7 +1639,7 @@ fn sample_stops(stops: &[nirvana_css::ast::GradientStop], t: f32) -> Rgba {
             let span = (b.position - a.position).max(0.0001);
             let f = ((t - a.position) / span).clamp(0.0, 1.0);
             let lerp = |x: u8, y: u8| -> u8 {
-                (x as f32 + (y as f32 - x as f32) * f).round().clamp(0.0, 255.0) as u8
+                round_u8(x as f32 + (y as f32 - x as f32) * f)
             };
             return Rgba::new(
                 lerp(a.color.r, b.color.r),
@@ -1773,8 +1774,8 @@ fn over_straight(chunk: &mut [u8; 4], color: Rgba) {
         return;
     }
     let inv = 1.0 - src_a;
-    chunk[0] = ((color.r as f32 * src_a + chunk[0] as f32 * dst_a * inv) / out_a).round() as u8;
-    chunk[1] = ((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a).round() as u8;
-    chunk[2] = ((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a).round() as u8;
-    chunk[3] = (out_a * 255.0).round() as u8;
+    chunk[0] = round_u8((color.r as f32 * src_a + chunk[0] as f32 * dst_a * inv) / out_a);
+    chunk[1] = round_u8((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a);
+    chunk[2] = round_u8((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a);
+    chunk[3] = round_u8(out_a * 255.0);
 }
