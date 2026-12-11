@@ -185,6 +185,8 @@ pub struct Realm {
     pub data_view_proto: ObjRef,
     pub typed_array_proto: ObjRef,
     pub typed_array_protos: [ObjRef; TypedArrayKind::COUNT],
+    /// Prototypes of the Temporal classes, indexed by `temporal::Class`.
+    pub temporal_protos: [ObjRef; crate::temporal::CLASS_COUNT],
     pub iterator_proto: ObjRef,
     /// Shared prototype of the built-in iterators (%ArrayIteratorPrototype% and friends):
     /// holds `next`, inherits from %IteratorPrototype%.
@@ -406,6 +408,7 @@ impl Vm {
             sub(typed_array_proto),
             sub(typed_array_proto),
         ];
+        let temporal_protos = std::array::from_fn(|_| sub(object_proto));
         let async_iterator_proto = sub(object_proto);
         let generator_proto = sub(iterator_proto);
         let builtin_iterator_proto = sub(iterator_proto);
@@ -503,6 +506,7 @@ impl Vm {
             data_view_proto,
             typed_array_proto,
             typed_array_protos,
+            temporal_protos,
             iterator_proto,
             builtin_iterator_proto,
             regexp_string_iterator_proto,
@@ -8821,7 +8825,7 @@ impl Vm {
         for root in r.typed_array_ctors {
             mark_obj(root, &mut obj_marks, &mut obj_work);
         }
-        for root in r.typed_array_protos {
+        for root in r.typed_array_protos.into_iter().chain(r.temporal_protos) {
             mark_obj(root, &mut obj_marks, &mut obj_work);
         }
         for &ns in self.module_cache.values() {
@@ -9148,6 +9152,7 @@ impl Vm {
                         | ObjectKind::ArrayBuffer { .. }
                         | ObjectKind::ProxyRevoker(_)
                         | ObjectKind::Host(_)
+                        | ObjectKind::Temporal(_)
                         | ObjectKind::Free => {}
                     }
                 }

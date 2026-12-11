@@ -1073,6 +1073,7 @@ fn install_date(vm: &mut Vm, realm: crate::vm::Realm) {
         ("valueOf", 0, date_get_time),
         ("setTime", 1, date_set_time),
         ("toISOString", 0, date_to_iso),
+        ("toTemporalInstant", 0, date_to_temporal_instant),
         ("toJSON", 1, date_to_json),
         ("toUTCString", 0, date_to_utc_string),
         ("toString", 0, date_to_utc_string),
@@ -1200,6 +1201,15 @@ fn date_to_iso(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R 
         Some(s) => Ok(Val::String(Rc::from(s))),
         None => Err(vm.range_error_v("Invalid time value")),
     }
+}
+
+/// Date.prototype.toTemporalInstant.
+fn date_to_temporal_instant(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let (_, t) = this_date(vm, &this)?;
+    if !t.is_finite() {
+        return Err(vm.range_error_v("Invalid time value"));
+    }
+    crate::temporal::instant::create_instant(vm, (t as i128) * 1_000_000, None)
 }
 
 fn date_to_json(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {

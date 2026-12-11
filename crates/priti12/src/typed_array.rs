@@ -223,6 +223,7 @@ pub fn install(vm: &mut Vm) {
     install_array_buffer(vm);
     install_data_view(vm);
     install_typed_arrays(vm);
+    crate::base64::install(vm);
 }
 
 fn install_array_buffer(vm: &mut Vm) {

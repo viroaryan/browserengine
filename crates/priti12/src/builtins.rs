@@ -78,6 +78,7 @@ pub fn install(vm: &mut Vm) {
     install_globals(vm);
     crate::collections::install(vm);
     crate::typed_array::install(vm);
+    crate::temporal::install(vm);
     crate::proxy::install(vm);
     crate::iterator_helpers::install(vm);
     crate::disposal::install(vm);

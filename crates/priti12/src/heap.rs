@@ -552,6 +552,8 @@ pub(crate) enum ObjectKind {
     /// A `WeakRef`: its target, or `None` once the target has been collected.
     WeakRef(Option<WeakKey>),
     FinalizationRegistry(Box<FinRegistry>),
+    /// A Temporal object (`Temporal.PlainDate` and friends): its internal slots.
+    Temporal(Box<crate::temporal::Slot>),
     Date(f64),
     Iterator(IterState),
     Promise(PromiseData),
