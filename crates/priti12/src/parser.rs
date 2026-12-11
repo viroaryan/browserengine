@@ -2864,6 +2864,7 @@ impl<'a> Parser<'a> {
         use std::collections::HashSet;
         let mut lex_all = HashSet::new();
         let mut lex_strict = HashSet::new();
+        let mut plain_fns: HashSet<String> = HashSet::new();
         let mut lex_tmp = Vec::new();
         for stmt in body {
             match stmt {
@@ -2889,8 +2890,17 @@ impl<'a> Parser<'a> {
                 }
                 Stmt::Function(f) => {
                     if let Some(ref name) = f.name {
+                        let plain = !f.is_async && !f.is_generator;
                         if !lex_all.insert(name.clone()) {
-                            return Err(self.err(f.span, format!("Identifier '{name}' has already been declared")));
+                            // B.3.2.4: sloppy blocks may repeat plain function declarations.
+                            if !(plain && !self.ctx.strict && plain_fns.contains(name)) {
+                                return Err(self.err(f.span, format!("Identifier '{name}' has already been declared")));
+                            }
+                        }
+                        if plain {
+                            plain_fns.insert(name.clone());
+                        } else {
+                            plain_fns.remove(name);
                         }
                         lex_strict.insert(name.clone());
                     }

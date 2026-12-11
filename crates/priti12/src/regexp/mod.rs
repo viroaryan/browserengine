@@ -156,7 +156,14 @@ impl CompiledRegExp {
         }
         let mapped = enc.unicode && !enc.ascii;
         let start_idx = if mapped { enc.utf16_to_idx[start_utf16] } else { start_utf16 };
-        let mut ex = exec::Exec::new(&self.program, &enc.units, self.group_count);
+        match &enc.units {
+            Units::Ascii(s) => self.run_exec(exec::Exec::new(&self.program, s.as_bytes(), self.group_count), enc, start_idx, sticky, mapped),
+            Units::Wide(v) => self.run_exec(exec::Exec::new(&self.program, &v[..], self.group_count), enc, start_idx, sticky, mapped),
+        }
+    }
+
+    #[inline]
+    fn run_exec<U: exec::Unit>(&self, mut ex: exec::Exec<'_, U>, enc: &Encoded, start_idx: usize, sticky: bool, mapped: bool) -> Result<Option<MatchResult>, BacktrackLimit> {
         let found = ex.search(start_idx, sticky).map_err(|_| BacktrackLimit)?;
         let Some((s, e)) = found else { return Ok(None) };
         let map = |i: usize| if mapped { enc.idx_to_utf16[i] } else { i };
@@ -228,10 +235,12 @@ fn escape_source(pattern: &str) -> String {
     out
 }
 
-/// A regex input converted to the matcher's units, with UTF-16 offset maps.
+/// A regex input converted to the matcher's units, with UTF-16 offset maps. An ASCII
+/// string is matched on its own bytes, with no copy: a tokenizer that matches each token
+/// against the rest of a large source would otherwise convert the whole rest every time.
 #[derive(Debug)]
 pub struct Encoded {
-    units: Vec<u32>,
+    units: Units,
     idx_to_utf16: Vec<usize>,
     utf16_to_idx: Vec<usize>,
     pub unicode: bool,
@@ -239,18 +248,28 @@ pub struct Encoded {
     pub len_utf16: usize,
 }
 
+#[derive(Debug)]
+enum Units {
+    Ascii(std::rc::Rc<str>),
+    Wide(Vec<u32>),
+}
+
 impl Encoded {
     pub fn new(input: &str, unicode: bool) -> Self {
+        Self::from_rc(&std::rc::Rc::from(input), unicode)
+    }
+
+    pub fn from_rc(input: &std::rc::Rc<str>, unicode: bool) -> Self {
         let ascii = input.is_ascii();
-        if !unicode || ascii {
-            let units: Vec<u32> = if ascii {
-                input.bytes().map(u32::from).collect()
-            } else {
-                input.encode_utf16().map(u32::from).collect()
-            };
+        if ascii {
+            let len = input.len();
+            return Self { units: Units::Ascii(std::rc::Rc::clone(input)), idx_to_utf16: Vec::new(), utf16_to_idx: Vec::new(), unicode, ascii, len_utf16: len };
+        }
+        if !unicode {
+            let units: Vec<u32> = input.encode_utf16().map(u32::from).collect();
             let len = units.len();
-            // ASCII input (or non-Unicode mode): match units are UTF-16 offsets.
-            return Self { units, idx_to_utf16: Vec::new(), utf16_to_idx: Vec::new(), unicode, ascii, len_utf16: len };
+            // Non-Unicode mode: match units are UTF-16 offsets.
+            return Self { units: Units::Wide(units), idx_to_utf16: Vec::new(), utf16_to_idx: Vec::new(), unicode, ascii, len_utf16: len };
         }
         let mut units = Vec::with_capacity(input.len());
         let mut idx_to_utf16 = Vec::with_capacity(input.len() + 1);
@@ -268,7 +287,7 @@ impl Encoded {
         }
         idx_to_utf16.push(u16_off);
         utf16_to_idx.push(units.len());
-        Self { units, idx_to_utf16, utf16_to_idx, unicode, ascii, len_utf16: u16_off }
+        Self { units: Units::Wide(units), idx_to_utf16, utf16_to_idx, unicode, ascii, len_utf16: u16_off }
     }
 }
 
