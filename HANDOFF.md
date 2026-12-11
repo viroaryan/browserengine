@@ -105,3 +105,27 @@
 - `crates/nirvana_layout/Cargo.toml`, `crates/nirvana_layout/src/{grid.rs,lib.rs,table.rs}` (and deleted `taffy_grid.rs`), `crates/nirvana_layout/tests/{block_layout_test.rs,m2_grid_position_test.rs}`
 - `crates/nirvana_net/src/{sandbox.rs,security.rs}`, `crates/nirvana_net/tests/isolation_test.rs`
 - `crates/nirvana_style/src/{compute.rs,properties.rs,values.rs}`, `crates/nirvana_style/tests/style_tree_test.rs`
+
+## 5. priti12 hardening rounds 9–16 (Dec 11, 2026)
+
+Each round landed on `main` only after the full checks below passed. Commits are titled `priti12 round N: …`.
+
+### Where it stands after round 16 (commit `487e6e0`)
+- **test262** (`crates/priti12`, `../../target/release/examples/test262 <test262>/test/<dir> --verbose`): language 22,916 / 23,979, built-ins 23,672 / 23,908, annexB 1,059 / 1,086. No new failures in rounds 13–16.
+- **Workspace tests:** `cargo test --release --workspace` 1,239 passed, 0 failed. priti12 alone: 316 passed.
+- **Real libraries:** `node tools/realworld/run.mjs <pkgs> ./target/release/examples/realworld` 19/19 match Node.
+- **Octane** (`crates/priti12/tools/octane/run.mjs`): priti12 1038, V8 jitless ~5,000, V8 ~57,000 on the same machine.
+- **JetStream 3 JS subset** (`crates/priti12/tools/jetstream/run.mjs … --iters=10 --engines=p`): geomean 14.4–14.9 (round 12: 14.08). Wall time on the test machine swings ~15%; use `valgrind --tool=callgrind` instruction counts to judge small changes.
+- A Chrome-match score for the JS engine alone was not measured.
+
+### What rounds 13–16 added
+- Round 13: Knuth Algorithm D BigInt division (bigint-noble 2.2 → 10.8), direct-eval scope capture only where needed (ML +70%), frameless element-reader calls.
+- Round 14: regex inputs keep their cached ASCII check and backtrack buffers (js-tokens +22%), own-keys `for-in` fast path, inline cache for absent properties.
+- Round 15: shapes up to 256 properties under a global entry budget, inline cache for property reads on numbers, `toFixed` rounds exact ties up per spec.
+- Round 16: string slices record their length and ASCII-ness in the string info cache.
+
+### Suggested next work for priti12
+1. **Sliced strings:** `slice`/`substring` of a long string share the parent buffer (like V8's SlicedString). OfflineAssembler spends 22% of its instructions copying in `str = str.slice(n)`.
+2. Property reads on dictionary-mode objects (big namespaces like `THREE.*`) and proto accessor getters.
+3. Lone surrogates: `Val::String` is `Rc<str>`, so a lone surrogate becomes U+FFFD (`"😀".slice(1).charCodeAt(0)` gives 65533, Node gives 56832).
+4. Extend the baseline JIT beyond numeric-only functions.

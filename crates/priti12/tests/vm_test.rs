@@ -2046,3 +2046,22 @@ fn to_fixed_rounds_exact_ties_up() {
     let src = r#"[(0.25).toFixed(1),(1.25).toFixed(1),(2.5).toFixed(0),(1.005).toFixed(2),(1.45).toFixed(1),(0.125).toFixed(2),(8.345).toFixed(2),(1e21).toFixed(2),(-0.25).toFixed(1),(-0.0001).toFixed(2),(9.5).toFixed(0),(99.95).toFixed(1),(0.5).toFixed(0),(-1.5).toFixed(0),(123.456).toFixed(10),(0).toFixed(2),(-0).toFixed(1),(1e-10).toFixed(3),(999.995).toFixed(2),(0.000001).toFixed(100).length,(5e-324).toFixed(2),(4.35).toFixed(1),(1.0000000000000002).toFixed(20),(2**52+0.5).toFixed(0),(0.0625).toFixed(3),(10.5).toFixed(0)].join()"#;
     assert_eq!(val(src), "0.3,1.3,3,1.00,1.4,0.13,8.35,1e+21,-0.3,-0.00,10,100.0,1,-2,123.4560000000,0.00,0.0,0.000,1000.00,102,0.00,4.3,1.00000000000000022204,4503599627370496,0.063,11");
 }
+
+#[test]
+fn repeated_slices_of_long_strings() {
+    let src = r#"
+var out = [];
+var a = "abcdefghij".repeat(10);
+var s = a; var n = 0; while (s.length > 0) { s = s.slice(7); n++; } out.push(n);
+var u = "héllo wörld ✓ ".repeat(8) + "end";
+var t = u; var parts = []; while (t.length > 3) { t = t.slice(5); parts.push(t.length, t.charCodeAt(0), t.indexOf("✓")); }
+out.push(parts.join(":"));
+var e = "😀ab😀cd".repeat(12);
+var x = e.slice(1); out.push(x.length, x.slice(1).length, x.slice(1).codePointAt(0), /😀/u.test(x.slice(2)));
+var y = e.slice(3, 60); out.push(y.length, y.slice(2, 40).length, y.slice(2, 40) === e.slice(5, 43));
+var m = ("x".repeat(60) + "é").slice(10); out.push(m.length, m.slice(49), /^x+é$/.test(m), m.match(/é/).index);
+var big = "a".repeat(100) + "b"; var r = big.slice(50); out.push(r.length, r.search(/b/), r.slice(-1), r.substring(10, 12));
+out.join(",");
+    "#;
+    assert_eq!(val(src), "15,110:32:7:105:100:2:100:233:11:95:119:6:90:32:1:85:108:10:80:246:5:75:10003:0:70:108:9:65:114:4:60:32:13:55:111:8:50:108:3:45:104:12:40:32:7:35:100:2:30:233:11:25:119:6:20:32:1:15:108:10:10:246:5:5:10003:0:0:NaN:-1,95,94,97,true,57,38,true,51,xé,true,50,51,50,b,aa");
+}
