@@ -129,3 +129,46 @@ Each round landed on `main` only after the full checks below passed. Commits are
 2. Property reads on dictionary-mode objects (big namespaces like `THREE.*`) and proto accessor getters.
 3. Lone surrogates: `Val::String` is `Rc<str>`, so a lone surrogate becomes U+FFFD (`"😀".slice(1).charCodeAt(0)` gives 65533, Node gives 56832).
 4. Extend the baseline JIT beyond numeric-only functions.
+
+## 6. Browser engine hardening rounds (Dec 2026, every crate except `priti12`)
+
+Work happens on `browser/round-N` branches cut from `main`; each round is merged to `main`
+only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-fast` shows
+0 failures, then both `main` and the round branch are pushed.
+
+### Where it stands after round 19 (merged to `main` as `71760ac`)
+- Workspace tests: **1249 passed, 0 failed, 3 ignored**.
+- WPT reftests (`crates/nirvana_android/examples/wpt_reftest.rs`, 800×600, pixel compare
+  against each test's reference), passes before round 17 work began → after round 19:
+  - CSS2/tables 56 → 175, css-tables 69 → 86, css-position 103 → 127
+  - CSS2/margin-padding-clear 551 → 576, CSS2/floats 60 → 72, CSS2/floats-clear 116 → 122
+  - CSS2/normal-flow 562 → 570, css-flexbox 529 → 539, css-backgrounds 241 → 245
+  - CSS2/positioning 414, css-ui 852, css-overflow 220, css-images `object-*` 75 (steady)
+- Known losses vs round 18: `CSS2/positioning/abspos-027` (1px red edges: the abspos
+  shrink-to-fit estimate is 2px wider than the table) and
+  `css-flexbox/flexbox-baseline-multi-line-vert-001` (216 px, vertical writing mode).
+
+### What rounds 17–19 added
+- Round 17: `position: sticky` inside scroll containers, relative offsets on inline boxes,
+  no forced 20px minimum on floats, `object-position` and clipping of replaced content.
+- Round 18: auto-width tables shrink to their columns; cell widths include padding and
+  border; relative offsets on rows and row groups (`table_width_test.rs`).
+- Round 19: anonymous tables around loose `table-cell`/`table-row` boxes; HTML `width`,
+  `height`, `align` and `cellpadding` table attributes; `display: inline-table`; floated
+  inline-blocks now float; `max-width`/`min-width` on inline-blocks; captions widen
+  tables; `<style>.disabled`; sub-pixel fit tolerance for text (`table_parts_test.rs`).
+
+### How to run WPT locally
+1. Clone WPT sparsely (`git clone --filter=blob:none --sparse https://github.com/web-platform-tests/wpt`,
+   then `git sparse-checkout add css/CSS2 css/css-tables css/css-flexbox ...`).
+2. Serve it: `python3 -m http.server 8765` from the WPT root.
+3. `cargo build --release -p nirvana_android --examples`, then
+   `NO_PROXY=127.0.0.1 target/release/examples/wpt_reftest run <wpt-root> http://127.0.0.1:8765 css/<dir> --out out.tsv`
+   (`--filter <substr>` to narrow; `shot <url> out.rgba` dumps one page).
+
+### Suggested next work for the browser engine
+- `<col>`/`<colgroup>` widths and `border-spacing` from `cellspacing` in table layout.
+- abspos shrink-to-fit should use the table's exact width, not the inline estimator.
+- Vertical writing modes in flex baseline alignment.
+- Real-site checks (heavy sites, video sites) and phone testing could not be done in the
+  cloud session: real websites are blocked there and there is no device. Run them on the phone.
