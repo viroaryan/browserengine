@@ -1272,6 +1272,18 @@ fn apply_html_presentational_attrs(
                 _ => {}
             }
         }
+        // `cellspacing` maps to `border-spacing` unless an author rule changed the 2px default.
+        if tag == "table"
+            && computed.border_spacing_h == 2.0
+            && computed.border_spacing_v == 2.0
+            && let Some(cs) = dom.get_attribute(node_id, "cellspacing")
+            && let Ok(px) = cs.trim().trim_end_matches("px").parse::<f32>()
+            && px.is_finite()
+            && px >= 0.0
+        {
+            computed.border_spacing_h = px;
+            computed.border_spacing_v = px;
+        }
         if matches!(tag, "td" | "th")
             && let Some(table) = {
                 let mut cur = dom.parent(node_id);
@@ -3190,6 +3202,31 @@ fn apply_declaration(
             }
             _ => {}
         },
+        "-nirvana-border-spacing-h" => {
+            if let Some(px) = resolve_px(&decl.value, elem_fs) {
+                computed.border_spacing_h = px.max(0.0);
+            }
+        }
+        "-nirvana-border-spacing-v" => {
+            if let Some(px) = resolve_px(&decl.value, elem_fs) {
+                computed.border_spacing_v = px.max(0.0);
+            }
+        }
+        "border-spacing" => {
+            if let Some(px) = resolve_px(&decl.value, elem_fs) {
+                computed.border_spacing_h = px.max(0.0);
+                computed.border_spacing_v = px.max(0.0);
+            }
+        }
+        "border-collapse" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                match k.to_ascii_lowercase().as_str() {
+                    "collapse" => computed.border_collapse = true,
+                    "separate" => computed.border_collapse = false,
+                    _ => {}
+                }
+            }
+        }
         "letter-spacing" => match &decl.value {
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("normal") => {
                 computed.letter_spacing = 0.0

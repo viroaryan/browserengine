@@ -57,6 +57,8 @@ pub struct LayoutBox {
     pub is_float: bool,
     /// Lowest float bottom in the formatting context this box starts, if it starts one.
     pub float_bottom: Option<f32>,
+    /// A table's content bottom including the `border-spacing` below its last row.
+    pub table_bottom: Option<f32>,
     /// Table cell `colspan` (defaults to 1).
     pub colspan: usize,
     /// Computed style for generated `::before` / `::after` boxes. Boxed: the style is
@@ -100,6 +102,7 @@ impl LayoutBox {
             is_line_break: false,
             is_float: false,
             float_bottom: None,
+            table_bottom: None,
             colspan: 1,
             pseudo_style: None,
             shrink_to_fit: false,

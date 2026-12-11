@@ -46,6 +46,10 @@ pub fn is_inherited_property(prop: &str) -> bool {
             | "cursor"
             | "quotes"
             | "color-scheme"
+            | "border-spacing"
+            | "-nirvana-border-spacing-h"
+            | "-nirvana-border-spacing-v"
+            | "border-collapse"
     )
 }
 
@@ -62,6 +66,9 @@ pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValue
     computed.font_family = parent.font_family.clone();
     computed.font = parent.font.clone();
     computed.letter_spacing = parent.letter_spacing;
+    computed.border_spacing_h = parent.border_spacing_h;
+    computed.border_spacing_v = parent.border_spacing_v;
+    computed.border_collapse = parent.border_collapse;
     computed.word_spacing = parent.word_spacing;
     computed.line_height = parent.line_height;
     computed.line_height_factor = parent.line_height_factor;
@@ -258,6 +265,11 @@ pub fn apply_css_wide_keyword(
             font_dirty = true;
         }
         "letter-spacing" => computed.letter_spacing = src.letter_spacing,
+        "border-spacing" | "-nirvana-border-spacing-h" | "-nirvana-border-spacing-v" => {
+            computed.border_spacing_h = src.border_spacing_h;
+            computed.border_spacing_v = src.border_spacing_v;
+        }
+        "border-collapse" => computed.border_collapse = src.border_collapse,
         "word-spacing" => computed.word_spacing = src.word_spacing,
         "line-height" => {
             computed.line_height = src.line_height;

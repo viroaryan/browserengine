@@ -122,3 +122,34 @@ fn an_inline_table_with_empty_cells_is_only_its_border() {
     let w = rect(&mut e, "t", "width");
     assert!((w - 10.0).abs() < 1.5, "inline-table should be just its 10px border, got {w}");
 }
+
+#[test]
+fn table_cells_are_two_pixels_apart_by_default() {
+    let mut e = render(
+        r#"<table id="t"><tr>
+             <td id="a" style="padding:0"><div style="width:40px;height:10px"></div></td>
+             <td id="b" style="padding:0"><div style="width:40px;height:10px"></div></td>
+           </tr></table>"#,
+    );
+    let w = rect(&mut e, "t", "width");
+    let gap = rect(&mut e, "b", "left") - rect(&mut e, "a", "right");
+    assert!((w - 86.0).abs() < 1.5, "two 40px cells and three 2px gaps make 86px, got {w}");
+    assert!((gap - 2.0).abs() < 0.5, "cells should be 2px apart, got {gap}");
+}
+
+#[test]
+fn cellspacing_and_border_spacing_set_the_gaps() {
+    let mut e = render(
+        r#"<table id="t" cellspacing="10"><tr><td id="a" style="padding:0"><div style="width:40px;height:10px"></div></td></tr></table>
+           <table id="u" style="border-spacing:4px 6px"><tr><td style="padding:0"><div style="width:40px;height:10px"></div></td></tr></table>
+           <table id="v" style="border-collapse:collapse"><tr><td style="padding:0"><div style="width:40px;height:10px"></div></td></tr></table>"#,
+    );
+    let t = rect(&mut e, "t", "width");
+    let th = rect(&mut e, "t", "height");
+    let u = rect(&mut e, "u", "width");
+    let uh = rect(&mut e, "u", "height");
+    let v = rect(&mut e, "v", "width");
+    assert!((t - 60.0).abs() < 1.5 && (th - 30.0).abs() < 1.5, "cellspacing=10 gives 60x30, got {t}x{th}");
+    assert!((u - 48.0).abs() < 1.5 && (uh - 22.0).abs() < 1.5, "4px 6px spacing gives 48x22, got {u}x{uh}");
+    assert!((v - 40.0).abs() < 1.5, "collapsed borders have no spacing, got {v}");
+}

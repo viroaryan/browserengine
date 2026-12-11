@@ -211,7 +211,7 @@ impl LayoutBox {
                 + self.dimensions.border.right;
             // A table is never narrower than its columns' minimum (CSS 2.1 §17.5.2.2).
             let fit_border = if self.display_mode == Display::Table {
-                crate::table::table_intrinsic_width(&self.children, container_width, style_tree).min_content + chrome
+                crate::table::table_intrinsic_width(self, container_width, style_tree).min_content + chrome
             } else {
                 crate::flex::estimate_flex_item_natural_width(self, style, style_tree, container_width)
             };
@@ -339,7 +339,7 @@ impl LayoutBox {
         let intr = if self.children.is_empty() {
             crate::table::IntrinsicWidth::default()
         } else {
-            crate::table::table_intrinsic_width(&self.children, avail, style_tree)
+            crate::table::table_intrinsic_width(self, avail, style_tree)
         };
         let used = intr.max_content.min(avail).max(intr.min_content.min(avail));
         if used + 0.5 >= avail {
@@ -849,6 +849,7 @@ impl LayoutBox {
                 mb.y() + mb.height()
             })
             .chain(self.float_bottom)
+            .chain(self.table_bottom)
             .fold(origin_y, f32::max)
             - origin_y;
 

@@ -1580,6 +1580,29 @@ impl CssParser {
             }
             return;
         }
+        if prop_lower == "border-spacing" {
+            let lens: Vec<&PropertyValue> = values
+                .iter()
+                .filter(|v| {
+                    matches!(
+                        v,
+                        PropertyValue::Px(_)
+                            | PropertyValue::Em(_)
+                            | PropertyValue::Rem(_)
+                            | PropertyValue::Pt(_)
+                            | PropertyValue::Vw(_)
+                            | PropertyValue::Vh(_)
+                            | PropertyValue::Calc(_)
+                    ) || matches!(v, PropertyValue::Number(n) if *n == 0.0)
+                })
+                .collect();
+            if let [h, rest @ ..] = lens.as_slice() {
+                let v = rest.first().copied().unwrap_or(h);
+                push("-nirvana-border-spacing-h", (*h).clone(), decls);
+                push("-nirvana-border-spacing-v", (*v).clone(), decls);
+                return;
+            }
+        }
         if prop_lower == "gap" {
             let lens: Vec<&PropertyValue> = values
                 .iter()

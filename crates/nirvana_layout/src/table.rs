@@ -46,7 +46,24 @@ pub(crate) fn layout_standalone_table_row(lbox: &mut LayoutBox, style_tree: &Sty
             vec![row_w / cols as f32; cols]
         }
     };
-    layout_table_row(lbox, origin_x, origin_y, row_w, &normalized, style_tree);
+    layout_table_row(lbox, origin_x, origin_y, row_w, &normalized, 0.0, style_tree);
+}
+
+/// The table's `border-spacing` (horizontal, vertical); none under `border-collapse`.
+pub(crate) fn table_spacing(table: &LayoutBox, style_tree: &StyleTree) -> (f32, f32) {
+    table
+        .node_id()
+        .and_then(|id| style_tree.get_style(id))
+        .filter(|s| !s.border_collapse)
+        .map_or((0.0, 0.0), |s| (s.border_spacing_h.max(0.0), s.border_spacing_v.max(0.0)))
+}
+
+fn has_table_rows(children: &[LayoutBox]) -> bool {
+    children.iter().any(|c| match c.display_mode {
+        Display::TableRow => true,
+        Display::TableRowGroup => c.children.iter().any(|r| r.display_mode == Display::TableRow),
+        _ => false,
+    })
 }
 
 pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
@@ -72,7 +89,18 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
         }
     }
     let cols = max_cols.max(1);
-    let col_widths = compute_table_col_widths(&lbox.children, cols, table_w, style_tree);
+    // CSS 2.1 §17.6.1: `border-spacing` separates the cells from each other and from
+    // the table's edges.
+    let (hs, vs) = if has_table_rows(&lbox.children) { table_spacing(lbox, style_tree) } else { (0.0, 0.0) };
+    let grid_w = (table_w - hs * (cols as f32 + 1.0)).max(0.0);
+    let col_widths = compute_table_col_widths(&lbox.children, cols, grid_w, style_tree);
+    let mut first_row = true;
+    let mut row_gap = |cursor_y: &mut f32| {
+        if first_row {
+            *cursor_y += vs;
+            first_row = false;
+        }
+    };
     let table_cb = Dimensions {
         content: lbox.dimensions.content,
         ..Default::default()
@@ -81,8 +109,9 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
     for child in &mut lbox.children {
         match child.display_mode {
             Display::TableRow => {
-                layout_table_row(child, origin_x, cursor_y, table_w, &col_widths, style_tree);
-                cursor_y += child.dimensions.margin_box().height();
+                row_gap(&mut cursor_y);
+                layout_table_row(child, origin_x, cursor_y, table_w, &col_widths, hs, style_tree);
+                cursor_y += child.dimensions.margin_box().height() + vs;
                 shift_relative_table_part(child, &table_cb, style_tree);
             }
             Display::TableRowGroup => {
@@ -91,8 +120,9 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
                 child.dimensions.content.size.width = table_w;
                 for row in &mut child.children {
                     if row.display_mode == Display::TableRow {
-                        layout_table_row(row, origin_x, cursor_y, table_w, &col_widths, style_tree);
-                        cursor_y += row.dimensions.margin_box().height();
+                        row_gap(&mut cursor_y);
+                        layout_table_row(row, origin_x, cursor_y, table_w, &col_widths, hs, style_tree);
+                        cursor_y += row.dimensions.margin_box().height() + vs;
                         shift_relative_table_part(row, &table_cb, style_tree);
                     } else {
                         let row_cb = Dimensions {
@@ -116,6 +146,7 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
             }
         }
     }
+    lbox.table_bottom = (vs > 0.0 && !first_row).then_some(cursor_y);
 }
 
 /// `position: relative` on a table row or row group moves it, and everything in it, after
@@ -136,12 +167,13 @@ pub(crate) fn layout_table_row(
     origin_y: f32,
     row_w: f32,
     col_widths: &[f32],
+    h_spacing: f32,
     style_tree: &StyleTree,
 ) {
     row.dimensions.content.origin = Point::new(origin_x, origin_y);
     row.dimensions.content.size.width = row_w;
 
-    let mut cell_x = origin_x;
+    let mut cell_x = origin_x + h_spacing;
     let mut max_row_h: f32 = 0.0;
     let cell_count = row.children.len().max(1);
 
@@ -150,7 +182,7 @@ pub(crate) fn layout_table_row(
         let span = cell.colspan.max(1);
         let cw: f32 = if col_idx < col_widths.len() {
             let end = (col_idx + span).min(col_widths.len());
-            col_widths[col_idx..end].iter().sum()
+            col_widths[col_idx..end].iter().sum::<f32>() + h_spacing * (end - col_idx).saturating_sub(1) as f32
         } else {
             (row_w / cell_count as f32).max(20.0)
         };
@@ -181,7 +213,7 @@ pub(crate) fn layout_table_row(
             cell.calculate_block_height(cstyle);
         }
         max_row_h = max_row_h.max(cell.dimensions.margin_box().height());
-        cell_x += cw;
+        cell_x += cw + h_spacing;
         col_idx += span;
     }
 
@@ -241,15 +273,19 @@ pub(crate) fn table_column_count(table_children: &[LayoutBox]) -> usize {
 /// The min-content and max-content widths of a table's columns together (CSS 2.1 §17.5.2.2),
 /// which bound the used width of an `auto`-width table.
 pub(crate) fn table_intrinsic_width(
-    table_children: &[LayoutBox],
+    table: &LayoutBox,
     avail: f32,
     style_tree: &StyleTree,
 ) -> IntrinsicWidth {
+    let table_children = &table.children;
     let cols = table_column_count(table_children);
-    let (col_min, col_max, _) = table_column_extents(table_children, cols, avail, style_tree);
+    let (hs, _) = table_spacing(table, style_tree);
+    let spacing = if has_table_rows(table_children) { hs * (cols as f32 + 1.0) } else { 0.0 };
+    let (col_min, col_max, _) =
+        table_column_extents(table_children, cols, (avail - spacing).max(0.0), style_tree);
     let mut out = IntrinsicWidth {
-        min_content: col_min.iter().sum(),
-        max_content: col_max.iter().sum(),
+        min_content: col_min.iter().sum::<f32>() + spacing,
+        max_content: col_max.iter().sum::<f32>() + spacing,
     };
     // Captions and other non-row children span the table, so it is at least as wide
     // as they need, margins included.
@@ -556,7 +592,7 @@ pub(crate) fn measure_subtree_intrinsic(
     }
 
     if lbox.display_mode == Display::Table {
-        let t = table_intrinsic_width(&lbox.children, 4096.0, style_tree);
+        let t = table_intrinsic_width(lbox, 4096.0, style_tree);
         return IntrinsicWidth {
             min_content: t.min_content + h_chrome,
             max_content: t.max_content + h_chrome,

@@ -194,6 +194,10 @@ table {
     border-spacing: 2px;
 }
 
+table[rules] {
+    border-collapse: collapse;
+}
+
 caption {
     text-align: center;
 }

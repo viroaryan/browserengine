@@ -733,6 +733,11 @@ pub struct ComputedValues {
     /// `display: inline-table`: laid out as an inline-level box holding a table that
     /// fills it (CSS 2.1 §17.2).
     pub inline_table: bool,
+    /// `border-spacing` between table cells, horizontal and vertical (inherited).
+    pub border_spacing_h: f32,
+    pub border_spacing_v: f32,
+    /// `border-collapse: collapse` (inherited): cells share borders and have no spacing.
+    pub border_collapse: bool,
     /// `object-position`: where a replaced element's image sits in its box (default centered).
     pub object_position: BackgroundPosition,
     pub direction: Direction,
@@ -1052,6 +1057,9 @@ impl Default for ComputedValues {
             object_fit: ObjectFit::Fill,
             overflow_visible_declared: false,
             inline_table: false,
+            border_spacing_h: 0.0,
+            border_spacing_v: 0.0,
+            border_collapse: false,
             object_position: BackgroundPosition { x: PosCoord::linear(0.5, 0.0), y: PosCoord::linear(0.5, 0.0) },
             direction: Direction::Ltr,
             text_indent: Length::Px(0.0),
