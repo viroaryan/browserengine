@@ -47,6 +47,27 @@ fn shot(url: &str, out: &str) -> i32 {
         return 3;
     }
     engine.render();
+    // WPT `reftest-wait`: the page removes the class from <html> once it is ready
+    // (often after a couple of animation frames). Run frames until then, up to 3 s,
+    // as the WPT harness does before taking the screenshot.
+    let waiting = |e: &mut NirvanaEngine| {
+        e.evaluate_js("document.documentElement.classList.contains('reftest-wait') ? 'y' : 'n'")
+            .map(|v| v.contains('y'))
+            .unwrap_or(false)
+    };
+    let mut frames = 0;
+    while frames < 180 && waiting(&mut engine) {
+        engine.step_timers(16);
+        engine.advance_animations();
+        frames += 1;
+    }
+    if frames > 0 {
+        engine.render();
+    }
+    // WPT_DEBUG=<js expression>: print it, the frames run and the console, for triage.
+    if let Ok(expr) = std::env::var("WPT_DEBUG") {
+        eprintln!("frames={frames} eval={:?} console={:?}", engine.evaluate_js(&expr), engine.js_logs());
+    }
     let px = engine.pixels();
     if px.len() < (W * H * 4) as usize {
         eprintln!("framebuffer too small: {}", px.len());

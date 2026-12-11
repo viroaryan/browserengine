@@ -1039,7 +1039,21 @@ impl CssParser {
             let is_none_img = values.iter().any(|v| {
                 matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
             });
-            if let Some(img) = first_img {
+            // Several comma-separated layers: keep every one, top layer first.
+            let layer_toks = split_top_level_commas(clean_tokens);
+            let multi = layer_toks.len() >= 2 && !tokens_have_var(clean_tokens);
+            if multi {
+                let layers: Vec<PropertyValue> = layer_toks
+                    .iter()
+                    .map(|lt| {
+                        parse_value_list(lt)
+                            .into_iter()
+                            .find(|v| matches!(v, PropertyValue::Gradient(_) | PropertyValue::ImageUrl(_)))
+                            .unwrap_or_else(|| PropertyValue::Keyword("none".to_string()))
+                    })
+                    .collect();
+                push("background-image", PropertyValue::ImageLayers(layers), decls);
+            } else if let Some(img) = first_img {
                 match img {
                     FirstBgImage::Gradient(gradient) => {
                         push("background-image", PropertyValue::Gradient(gradient), decls);
@@ -1427,6 +1441,8 @@ impl CssParser {
             prop_lower.as_str(),
             "background-size"
                 | "background-position"
+                | "background-repeat"
+                | "background-origin"
                 | "background-clip"
                 | "-webkit-background-clip"
                 | "mask-size"
@@ -2042,86 +2058,94 @@ fn extract_var_call(tokens: &[Token]) -> Option<String> {
     None
 }
 
-/// Extracts `repeat`, `position`, and `size` (after `/`) sub-properties from a
-/// `background` or `mask` shorthand token slice (`prefix` is `"background"` or `"mask"`).
+/// Extracts `repeat`, `position`, `size` (after `/`), `origin` and `clip` sub-properties
+/// from a `background` or `mask` shorthand token slice (`prefix` is `"background"` or
+/// `"mask"`), one comma-separated entry per layer.
 fn emit_image_layer_subprops(
     prefix: &str,
     tokens: &[Token],
     push: &mut impl FnMut(&str, PropertyValue),
 ) {
-    // Only inspect the first comma-separated layer.
-    let mut layer_end = tokens.len();
-    let mut depth = 0usize;
-    for (i, tok) in tokens.iter().enumerate() {
-        match tok {
-            Token::Function(_) | Token::OpenParen => depth += 1,
-            Token::CloseParen => depth = depth.saturating_sub(1),
-            Token::Comma if depth == 0 => {
-                layer_end = i;
-                break;
-            }
-            _ => {}
-        }
-    }
-    let layer = &tokens[..layer_end];
-    let (before_slash, after_slash) = match find_top_level_slash(layer) {
-        Some(idx) => (&layer[..idx], Some(&layer[idx + 1..])),
-        None => (layer, None),
-    };
+    let mut repeats: Vec<String> = Vec::new();
+    let mut positions: Vec<String> = Vec::new();
+    let mut sizes: Vec<String> = Vec::new();
+    let mut origins: Vec<String> = Vec::new();
+    let mut clips: Vec<String> = Vec::new();
+    for layer in split_top_level_commas(tokens) {
+        let (before_slash, after_slash) = match find_top_level_slash(layer) {
+            Some(idx) => (&layer[..idx], Some(&layer[idx + 1..])),
+            None => (layer, None),
+        };
 
-    let mut repeat: Option<String> = None;
-    let mut pos_toks: Vec<Token> = Vec::new();
-    let mut i = 0usize;
-    while i < before_slash.len() {
-        match &before_slash[i] {
-            Token::Function(f) => {
-                let is_calc = f.eq_ignore_ascii_case("calc");
-                let start = i;
-                let mut d = 1usize;
-                i += 1;
-                while i < before_slash.len() && d > 0 {
-                    match before_slash[i] {
-                        Token::Function(_) | Token::OpenParen => d += 1,
-                        Token::CloseParen => d -= 1,
-                        _ => {}
-                    }
+        let mut repeat: Vec<String> = Vec::new();
+        let mut boxes: Vec<String> = Vec::new();
+        let mut pos_toks: Vec<Token> = Vec::new();
+        let mut i = 0usize;
+        while i < before_slash.len() {
+            match &before_slash[i] {
+                Token::Function(f) => {
+                    let is_calc = f.eq_ignore_ascii_case("calc");
+                    let start = i;
+                    let mut d = 1usize;
                     i += 1;
+                    while i < before_slash.len() && d > 0 {
+                        match before_slash[i] {
+                            Token::Function(_) | Token::OpenParen => d += 1,
+                            Token::CloseParen => d -= 1,
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                    if is_calc {
+                        pos_toks.extend_from_slice(&before_slash[start..i]);
+                    }
+                    continue;
                 }
-                if is_calc {
-                    pos_toks.extend_from_slice(&before_slash[start..i]);
+                Token::Ident(id) => {
+                    let low = id.to_ascii_lowercase();
+                    if matches!(low.as_str(), "no-repeat" | "repeat-x" | "repeat-y" | "repeat" | "space" | "round") {
+                        repeat.push(low);
+                    } else if matches!(low.as_str(), "left" | "center" | "right" | "top" | "bottom") {
+                        pos_toks.push(Token::Ident(low));
+                    } else if matches!(low.as_str(), "border-box" | "padding-box" | "content-box" | "text") {
+                        boxes.push(low);
+                    }
                 }
-                continue;
-            }
-            Token::Ident(id) => {
-                let low = id.to_ascii_lowercase();
-                if matches!(low.as_str(), "no-repeat" | "repeat-x" | "repeat-y" | "repeat") {
-                    repeat = Some(low);
-                } else if matches!(low.as_str(), "left" | "center" | "right" | "top" | "bottom") {
-                    pos_toks.push(Token::Ident(low));
+                Token::Dimension(_, _) | Token::Number(_) => {
+                    pos_toks.push(before_slash[i].clone());
                 }
+                _ => {}
             }
-            Token::Dimension(_, _) | Token::Number(_) => {
-                pos_toks.push(before_slash[i].clone());
-            }
-            _ => {}
+            i += 1;
         }
-        i += 1;
+
+        repeats.push(if repeat.is_empty() { "repeat".to_string() } else { repeat.join(" ") });
+        positions.push(if pos_toks.is_empty() { "0% 0%".to_string() } else { format_tokens(&pos_toks) });
+        sizes.push(
+            after_slash
+                .map(format_tokens)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "auto".to_string()),
+        );
+        // One box sets both origin and clip; two set origin then clip.
+        let origin = boxes.iter().find(|b| *b != "text").cloned().unwrap_or_else(|| "padding-box".to_string());
+        let clip = match boxes.as_slice() {
+            [] => "border-box".to_string(),
+            [one] => one.clone(),
+            [_, second, ..] => second.clone(),
+        };
+        origins.push(origin);
+        clips.push(clip);
     }
 
-    let rep = repeat.unwrap_or_else(|| "repeat".to_string());
-    push(&format!("{prefix}-repeat"), PropertyValue::Keyword(rep));
-    let pos = if pos_toks.is_empty() {
-        "0% 0%".to_string()
-    } else {
-        format_tokens(&pos_toks)
-    };
-    push(&format!("{prefix}-position"), PropertyValue::Keyword(pos));
-    let size = after_slash
-        .map(format_tokens)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "auto".to_string());
-    push(&format!("{prefix}-size"), PropertyValue::Keyword(size));
+    push(&format!("{prefix}-repeat"), PropertyValue::Keyword(repeats.join(", ")));
+    push(&format!("{prefix}-position"), PropertyValue::Keyword(positions.join(", ")));
+    push(&format!("{prefix}-size"), PropertyValue::Keyword(sizes.join(", ")));
+    if prefix == "background" {
+        push("background-origin", PropertyValue::Keyword(origins.join(", ")));
+        push("background-clip", PropertyValue::Keyword(clips.join(", ")));
+    }
 }
 
 fn find_top_level_slash(tokens: &[Token]) -> Option<usize> {
@@ -3658,13 +3682,19 @@ fn parse_color_mix(inner: &[Token]) -> Option<Rgba> {
     if parts.len() != 3 {
         return None;
     }
-    let space = parts[0]
+    // `in <space> [<hue-method> hue]?`, with every CSS Color 4 space and hue method.
+    let words: Vec<String> = parts[0]
         .iter()
         .filter_map(|t| match t {
-            Token::Ident(s) if !s.eq_ignore_ascii_case("in") => Some(s.to_ascii_lowercase()),
+            Token::Ident(s) => Some(s.to_ascii_lowercase()),
             _ => None,
         })
-        .next()?;
+        .collect();
+    if words.first().map(String::as_str) != Some("in") {
+        return None;
+    }
+    let word_refs: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let interp = nirvana_core::colorspace::ColorInterp::parse(&word_refs)?;
     let side = |toks: &[Token]| -> Option<(Rgba, Option<f32>)> {
         let mut pct = None;
         let mut rest = Vec::new();
@@ -3704,53 +3734,12 @@ fn parse_color_mix(inner: &[Token]) -> Option<Rgba> {
     }
     // Weights below 100% in total scale the result's alpha (CSS Color 5 §2.1).
     let alpha_scale = (sum / 100.0).min(1.0) as f64;
-    let (t1, t2) = ((w1 / sum) as f64, (w2 / sum) as f64);
+    let t2 = (w2 / sum) as f64;
 
-    let a1 = c1.a as f64 / 255.0;
-    let a2 = c2.a as f64 / 255.0;
-    let alpha = a1 * t1 + a2 * t2;
-    let to_space = |c: &Rgba| -> [f64; 3] {
-        let (r, g, b) = (c.r as f64 / 255.0, c.g as f64 / 255.0, c.b as f64 / 255.0);
-        match space.as_str() {
-            "srgb" | "hsl" | "hwb" => [r, g, b],
-            "srgb-linear" | "xyz" | "xyz-d65" | "xyz-d50" => {
-                [srgb_decode(r), srgb_decode(g), srgb_decode(b)]
-            }
-            _ => linear_to_oklab(srgb_decode(r), srgb_decode(g), srgb_decode(b)),
-        }
-    };
-    let v1 = to_space(&c1);
-    let v2 = to_space(&c2);
-    let mut mixed = [0.0f64; 3];
-    for i in 0..3 {
-        let pre = v1[i] * a1 * t1 + v2[i] * a2 * t2;
-        mixed[i] = if alpha > 0.0 { pre / alpha } else { 0.0 };
-    }
-    let out_alpha = (alpha * alpha_scale) as f32;
-    Some(match space.as_str() {
-        "srgb" | "hsl" | "hwb" => Rgba::new(
-            (mixed[0] * 255.0).round().clamp(0.0, 255.0) as u8,
-            (mixed[1] * 255.0).round().clamp(0.0, 255.0) as u8,
-            (mixed[2] * 255.0).round().clamp(0.0, 255.0) as u8,
-            (out_alpha * 255.0).round().clamp(0.0, 255.0) as u8,
-        ),
-        "srgb-linear" | "xyz" | "xyz-d65" | "xyz-d50" => {
-            linear_rgb_to_rgba(mixed[0], mixed[1], mixed[2], out_alpha)
-        }
-        _ => oklab_to_rgba(mixed[0] as f32, mixed[1] as f32, mixed[2] as f32, out_alpha),
-    })
-}
-
-/// Linear sRGB to Oklab `[L, a, b]`.
-fn linear_to_oklab(r: f64, g: f64, b: f64) -> [f64; 3] {
-    let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
-    let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
-    let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
-    [
-        0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s,
-        1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
-        0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
-    ]
+    let f = |c: &Rgba| [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0, c.a as f32 / 255.0];
+    let m = nirvana_core::colorspace::mix(interp, f(&c1), f(&c2), t2 as f32);
+    let ch = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    Some(Rgba::new(ch(m[0]), ch(m[1]), ch(m[2]), ch((m[3] as f64 * alpha_scale) as f32)))
 }
 
 /// Parses `rgb() hsl() hwb() lab() lch() oklab() oklch() color()` colour functions.
@@ -4178,6 +4167,44 @@ fn parse_gradient_stops(parts: &[Vec<Token>], conic: bool) -> Option<Vec<crate::
 
 /// Parses `linear-gradient()`, `radial-gradient()`, `conic-gradient()`, their `repeating-*`
 /// forms and the legacy `-webkit-`/`-moz-` prefixed forms into a gradient.
+/// True when the tokens hold a colour that CSS Color 4 does not call "legacy": `lab()`,
+/// `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()`, or relative colour syntax
+/// (`rgb(from ...)`). Gradients between such colours blend in OKLab by default.
+fn has_non_legacy_color(tokens: &[Token]) -> bool {
+    let mut prev_fn = false;
+    for t in tokens {
+        match t {
+            Token::Function(name) => {
+                let n = name.to_ascii_lowercase();
+                if matches!(n.as_str(), "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix") {
+                    return true;
+                }
+                prev_fn = matches!(n.as_str(), "rgb" | "rgba" | "hsl" | "hsla" | "hwb");
+            }
+            Token::Ident(w) if prev_fn && w.eq_ignore_ascii_case("from") => return true,
+            _ => prev_fn = false,
+        }
+    }
+    // A missing component (`rgb(none 255 0)`) only exists in modern syntax, which Blink
+    // and WebKit treat as non-legacy for interpolation.
+    let mut stack: Vec<bool> = Vec::new();
+    for t in tokens {
+        match t {
+            Token::Function(name) => stack.push(matches!(
+                name.to_ascii_lowercase().as_str(),
+                "rgb" | "rgba" | "hsl" | "hsla" | "hwb"
+            )),
+            Token::OpenParen => stack.push(false),
+            Token::CloseParen => {
+                stack.pop();
+            }
+            Token::Ident(w) if w.eq_ignore_ascii_case("none") && stack.last() == Some(&true) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gradient> {
     use crate::ast::{GradLen, Gradient, GradientKind, RadialShape, RadialSize};
     if tokens_have_var(inner) {
@@ -4228,6 +4255,7 @@ fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gr
         g.angle_deg = 0.0;
     }
 
+    let mut explicit_interpolation = false;
     // The first part sets the geometry when it holds no colour.
     let first_is_config = !parse_value_list(&parts[0]).iter().any(|v| {
         matches!(v, PropertyValue::Color(_) | PropertyValue::LightDark(_, _))
@@ -4235,18 +4263,37 @@ fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gr
     });
     if first_is_config {
         let cfg = &parts[0];
-        // Colour-space choice (`in oklab`, `in hsl longer hue`) is accepted and ignored.
+        // `in <colour-space> [<hue-method> hue]?` may come before or after the geometry.
         let mut toks: Vec<Token> = Vec::with_capacity(cfg.len());
-        let mut skip_space = false;
+        let mut in_words: Option<Vec<String>> = None;
+        let mut collecting = false;
         for t in cfg {
             match t {
-                Token::Ident(w) if w.eq_ignore_ascii_case("in") => skip_space = true,
-                Token::Ident(w) if skip_space && !w.eq_ignore_ascii_case("at") && !w.eq_ignore_ascii_case("from") && !w.eq_ignore_ascii_case("to") => {}
+                Token::Ident(w) if w.eq_ignore_ascii_case("in") => {
+                    if in_words.is_some() {
+                        return None;
+                    }
+                    in_words = Some(Vec::new());
+                    collecting = true;
+                }
+                Token::Ident(w)
+                    if collecting
+                        && !w.eq_ignore_ascii_case("at")
+                        && !w.eq_ignore_ascii_case("from")
+                        && !w.eq_ignore_ascii_case("to") =>
+                {
+                    in_words.as_mut()?.push(w.clone());
+                }
                 other => {
-                    skip_space = false;
+                    collecting = false;
                     toks.push(other.clone());
                 }
             }
+        }
+        if let Some(words) = in_words {
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            g.interpolation = nirvana_core::colorspace::ColorInterp::parse(&words)?;
+            explicit_interpolation = true;
         }
         let at = toks.iter().position(|t| matches!(t, Token::Ident(w) if w.eq_ignore_ascii_case("at")));
         let (head, pos) = match at {
@@ -4359,6 +4406,9 @@ fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gr
     let stop_parts = if first_is_config { &parts[1..] } else { &parts[..] };
     g.stops = parse_gradient_stops(stop_parts, kind == GradientKind::Conic)?;
     g.fallback = g.stops.iter().find(|s| !s.hint).map(|s| s.color).unwrap_or(Rgba::new(0, 0, 0, 0));
+    if !explicit_interpolation && stop_parts.iter().any(|p| has_non_legacy_color(p)) {
+        g.interpolation = nirvana_core::colorspace::ColorInterp::OKLAB;
+    }
     Some(g)
 }
 

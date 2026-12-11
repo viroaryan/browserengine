@@ -4,6 +4,7 @@ pub mod document;
 pub mod element;
 pub mod extras;
 pub mod helpers;
+pub mod named;
 pub mod selector;
 
 use std::cell::{Cell, RefCell};
@@ -60,6 +61,8 @@ pub struct DomHandle {
     pub computed_style_lookup: Rc<RefCell<Option<ComputedStyleLookup>>>,
     /// Backing `DocumentFragment` nodes for `<template>.content`, cloned deeply by `cloneNode(true)`.
     pub template_contents: Rc<RefCell<HashMap<NodeId, NodeId>>>,
+    /// Names the WindowProperties object currently exposes (`window.someId`).
+    pub named: Rc<named::NamedProps>,
 }
 
 impl DomHandle {
@@ -92,6 +95,7 @@ impl DomHandle {
             scroll_offset: Rc::new(RefCell::new((0.0, 0.0))),
             computed_style_lookup: Rc::new(RefCell::new(None)),
             template_contents: Rc::new(RefCell::new(HashMap::new())),
+            named: Rc::new(named::NamedProps::default()),
         }
     }
 }

@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nirvana_core::color::Rgba;
+use nirvana_core::colorspace::ColorInterp;
 use nirvana_css::ast::{GradLen, Gradient, GradientKind, RadialShape, RadialSize};
 
 /// Entries in a colour table. The GPU ramp texture rows have the same width.
@@ -256,8 +257,27 @@ pub fn fix_stops(g: &Gradient, line_px: f32, scale: f32) -> Vec<FixedStop> {
     out
 }
 
+/// Straight-alpha colour of a premultiplied one.
+fn straight(c: [f32; 4]) -> [f32; 4] {
+    let a = c[3];
+    if a <= 0.0 { [0.0; 4] } else { [c[0] / a, c[1] / a, c[2] / a, a] }
+}
+
+/// Blends two premultiplied sRGB stop colours at `f` in `interp`.
+fn blend(interp: ColorInterp, a: [f32; 4], b: [f32; 4], f: f32) -> [f32; 4] {
+    if interp == ColorInterp::SRGB {
+        let mut c = [0.0; 4];
+        for k in 0..4 {
+            c[k] = a[k] + (b[k] - a[k]) * f;
+        }
+        return c;
+    }
+    let m = nirvana_core::colorspace::mix(interp, straight(a), straight(b), f);
+    [m[0] * m[3], m[1] * m[3], m[2] * m[3], m[3]]
+}
+
 /// Premultiplied colour of the fixed stops at `t` (non-repeating).
-fn sample(stops: &[FixedStop], t: f32) -> [f32; 4] {
+fn sample(stops: &[FixedStop], t: f32, interp: ColorInterp) -> [f32; 4] {
     let first = &stops[0];
     let last = &stops[stops.len() - 1];
     if t <= first.pos {
@@ -287,11 +307,7 @@ fn sample(stops: &[FixedStop], t: f32) -> [f32; 4] {
                     f.powf(0.5f32.ln() / hf.ln())
                 };
             }
-            let mut c = [0.0; 4];
-            for k in 0..4 {
-                c[k] = a.color[k] + (b.color[k] - a.color[k]) * f;
-            }
-            return c;
+            return blend(interp, a.color, b.color, f);
         }
     }
     last.color
@@ -308,7 +324,7 @@ fn unpremultiply(c: [f32; 4]) -> Rgba {
 
 /// Builds the colour table for fixed stops. Entry `i` is the colour at
 /// `first + (last - first) * i / (LUT_SIZE - 1)`.
-fn build_lut(stops: &[FixedStop], repeating: bool) -> Vec<Rgba> {
+fn build_lut(stops: &[FixedStop], repeating: bool, interp: ColorInterp) -> Vec<Rgba> {
     let first = stops[0].pos;
     let span = stops[stops.len() - 1].pos - first;
     if span <= 1e-6 {
@@ -322,7 +338,7 @@ fn build_lut(stops: &[FixedStop], repeating: bool) -> Vec<Rgba> {
                 .collect();
             let mut sum = [0.0f32; 4];
             for i in 0..LUT_SIZE {
-                let c = sample(&spread, i as f32 / (LUT_SIZE - 1) as f32);
+                let c = sample(&spread, i as f32 / (LUT_SIZE - 1) as f32, interp);
                 for k in 0..4 {
                     sum[k] += c[k];
                 }
@@ -335,7 +351,7 @@ fn build_lut(stops: &[FixedStop], repeating: bool) -> Vec<Rgba> {
         return (0..LUT_SIZE).map(|i| if i < LUT_SIZE / 2 { lo } else { hi }).collect();
     }
     (0..LUT_SIZE)
-        .map(|i| unpremultiply(sample(stops, first + span * i as f32 / (LUT_SIZE - 1) as f32)))
+        .map(|i| unpremultiply(sample(stops, first + span * i as f32 / (LUT_SIZE - 1) as f32, interp)))
         .collect()
 }
 
@@ -345,9 +361,11 @@ thread_local! {
     static LUT_CACHE: RefCell<HashMap<Vec<u32>, Arc<[Rgba]>>> = RefCell::new(HashMap::new());
 }
 
-fn cached_lut(stops: &[FixedStop], repeating: bool) -> Arc<[Rgba]> {
-    let mut key = Vec::with_capacity(stops.len() * 6 + 1);
+fn cached_lut(stops: &[FixedStop], repeating: bool, interp: ColorInterp) -> Arc<[Rgba]> {
+    let mut key = Vec::with_capacity(stops.len() * 6 + 3);
     key.push(repeating as u32);
+    key.push(interp.space as u32);
+    key.push(interp.hue as u32);
     for s in stops {
         key.push(s.pos.to_bits());
         key.push(s.hint.map_or(u32::MAX, f32::to_bits));
@@ -361,7 +379,7 @@ fn cached_lut(stops: &[FixedStop], repeating: bool) -> Arc<[Rgba]> {
         if cache.len() >= 256 {
             cache.clear();
         }
-        let lut: Arc<[Rgba]> = build_lut(stops, repeating).into();
+        let lut: Arc<[Rgba]> = build_lut(stops, repeating, interp).into();
         cache.insert(key, lut.clone());
         lut
     })
@@ -402,7 +420,7 @@ pub fn resolve(g: &Gradient, rect: (f32, f32, f32, f32), scale: f32) -> Option<R
     let inv = if span > 1e-6 { 1.0 / span } else { 1e6 };
     // Linear t is 0 at the box centre; stop positions count from the line's start.
     let t_off = t_center - first;
-    let lut = cached_lut(&stops, g.repeating);
+    let lut = cached_lut(&stops, g.repeating, g.interpolation);
     Some(Resolved { geometry, t_off, inv, repeating: g.repeating && span > 1e-6, lut })
 }
 

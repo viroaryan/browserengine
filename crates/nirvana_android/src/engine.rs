@@ -4600,7 +4600,9 @@ pub fn fetch_navigation_offline_safe(
                 resp.status, url
             )
         } else {
-            return Err(format!("Empty response body from {}", url));
+            // A successful empty response is a blank page in every browser (204s, empty
+            // files, placeholder endpoints), not a load failure.
+            String::new()
         }
     } else {
         decoded

@@ -2522,3 +2522,32 @@
     nval('scheduling', { isInputPending: function () { return false; } });
   }
 })();
+
+// Named access on Window (`<div id="menu">` is the global `menu`). The names live on a
+// plain object between the global object and Object.prototype, as the spec's
+// WindowProperties object does, so the page's own globals shadow them. The engine
+// fills it through __nirvanaNamedApply(removedNames, [name, element, ...]).
+(function () {
+  var g = globalThis;
+  if (typeof g.__nirvanaNamedApply === 'function') return;
+  var holder = Object.create(Object.getPrototypeOf(g));
+  try {
+    Object.setPrototypeOf(g, holder);
+  } catch (e) {
+    return;
+  }
+  if (Object.getPrototypeOf(g) !== holder) return;
+  var hasOwn = Object.prototype.hasOwnProperty;
+  var defineProperty = Object.defineProperty;
+  Object.defineProperty(g, '__nirvanaNamedApply', {
+    value: function (removes, adds) {
+      for (var i = 0; i < removes.length; i++) {
+        if (hasOwn.call(holder, removes[i])) delete holder[removes[i]];
+      }
+      for (var j = 0; j + 1 < adds.length; j += 2) {
+        defineProperty(holder, adds[j], { value: adds[j + 1], writable: true, configurable: true, enumerable: false });
+      }
+    },
+    writable: false, configurable: false, enumerable: false
+  });
+})();

@@ -373,6 +373,11 @@ impl JsRuntime {
     fn arm(&mut self, ticks: u64, deadline: Option<Instant>) {
         self.vm.budget = ticks.max(1);
         self.vm.deadline = deadline;
+        // Every entry into page script passes here, so `window.someId` always reflects
+        // the DOM the script is about to see.
+        if let Some(handle) = self.dom_handle.clone() {
+            crate::dom::named::sync(&mut self.vm, &handle);
+        }
     }
 
     fn disarm(&mut self) {

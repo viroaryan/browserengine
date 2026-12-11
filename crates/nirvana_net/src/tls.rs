@@ -125,6 +125,11 @@ mod imp {
         cell.get_or_init(|| {
             let mut roots = RootCertStore::empty();
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            // rustls 0.23.48 marks the ring provider deprecated only because ring has no
+            // post-quantum key exchange. ring still gives TLS 1.2/1.3 with the standard
+            // suites and builds for every Android target; aws-lc-rs would add PQ but needs
+            // a CMake/NASM toolchain for the NDK builds. Kept on purpose.
+            #[allow(deprecated)]
             let provider = Arc::new(rustls::crypto::ring::default_provider());
             let mut cfg = ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()

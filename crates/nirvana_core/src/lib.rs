@@ -5,6 +5,7 @@ pub mod arena;
 pub mod brotli;
 mod brotli_tables;
 pub mod color;
+pub mod colorspace;
 pub mod geometry;
 pub mod inflate;
 pub mod media_embed;

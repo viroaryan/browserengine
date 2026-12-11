@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod background;
 pub mod border;
 pub mod builder;
 pub mod canvas;

@@ -295,6 +295,10 @@ pub struct Gradient {
     pub stops: Vec<GradientStop>,
     /// First declared colour of `background` / `background-image` shorthand, if any.
     pub fallback: Rgba,
+    /// Colour space the stops blend in: `in oklab`, `in hsl longer hue`. Without `in`,
+    /// sRGB when every stop is a legacy colour (hex, named, rgb(), hsl(), hwb()) and
+    /// OKLab otherwise (CSS Images 4 §3.1, CSS Color 4 §12.1).
+    pub interpolation: nirvana_core::colorspace::ColorInterp,
 }
 
 impl Gradient {
@@ -311,6 +315,7 @@ impl Gradient {
             position: (GradLen::Percent(50.0), GradLen::Percent(50.0)),
             stops,
             fallback,
+            interpolation: nirvana_core::colorspace::ColorInterp::SRGB,
         }
     }
 
@@ -405,6 +410,9 @@ pub enum PropertyValue {
     Gradient(Gradient),
     /// Unresolved `url(...)` reference for background images.
     ImageUrl(String),
+    /// Every layer of a multi-layer `background-image`, first layer on top. Each entry is
+    /// a [`PropertyValue::Gradient`], a [`PropertyValue::ImageUrl`] or `none`.
+    ImageLayers(Vec<PropertyValue>),
     /// Parsed `box-shadow` (offset x/y, blur radius, colour).
     Shadow {
         /// Horizontal offset in CSS pixels.

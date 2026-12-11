@@ -143,14 +143,34 @@ pub fn apply_css_wide_keyword(
         "background-color" => computed.background_color = src.background_color,
         "background-clip" | "-webkit-background-clip" => {
             computed.background_clip_text = src.background_clip_text;
+            let v = src.bg.as_ref().map(|b| b.clips.clone()).unwrap_or_else(|| crate::background::BgLists::default().clips);
+            computed.bg_mut().clips = v;
         }
         "background-image" => {
             computed.background_image = src.background_image.clone();
             computed.background_image_url = src.background_image_url.clone();
+            let v = src.bg.as_ref().map(|b| b.images.clone()).unwrap_or_default();
+            computed.bg_mut().images = v;
         }
-        "background-size" => computed.background_size = src.background_size,
-        "background-position" => computed.background_position = src.background_position,
-        "background-repeat" => computed.background_repeat = src.background_repeat,
+        "background-size" => {
+            computed.background_size = src.background_size;
+            let v = src.bg.as_ref().map(|b| b.sizes.clone()).unwrap_or_else(|| crate::background::BgLists::default().sizes);
+            computed.bg_mut().sizes = v;
+        }
+        "background-position" => {
+            computed.background_position = src.background_position;
+            let v = src.bg.as_ref().map(|b| b.positions.clone()).unwrap_or_else(|| crate::background::BgLists::default().positions);
+            computed.bg_mut().positions = v;
+        }
+        "background-repeat" => {
+            computed.background_repeat = src.background_repeat;
+            let v = src.bg.as_ref().map(|b| b.repeats.clone()).unwrap_or_else(|| crate::background::BgLists::default().repeats);
+            computed.bg_mut().repeats = v;
+        }
+        "background-origin" => {
+            let v = src.bg.as_ref().map(|b| b.origins.clone()).unwrap_or_else(|| crate::background::BgLists::default().origins);
+            computed.bg_mut().origins = v;
+        }
         "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask" => {
             computed.mask_image_url = src.mask_image_url.clone();
         }

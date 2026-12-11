@@ -857,6 +857,7 @@ fn paint_box_self(
         let paints_box = s.background_color.a > 0
             || s.background_image.is_some()
             || s.background_image_url.is_some()
+            || s.bg.as_ref().is_some_and(|b| !b.images.is_empty())
             || brd.top > 0.0
             || brd.right > 0.0
             || brd.bottom > 0.0
@@ -864,41 +865,14 @@ fn paint_box_self(
         if !paints_box {
         } else if let Some(fragments) = inline_line_fragments(layout_box, s) {
             let paint_bg = !s.background_clip_text;
+            let (layers, color_clip) = s.background_layers();
             let bg = (paint_bg && s.background_color.a > 0).then(|| s.fade(s.background_color));
-            let gradient_opt = paint_bg.then(|| s.background_image.as_ref()).flatten().map(|gradient| {
-                let mut painted = gradient.clone();
-                for stop in &mut painted.stops {
-                    if stop.current_color {
-                        stop.color = s.color;
-                        stop.current_color = false;
-                    }
-                    if s.opacity < 1.0 {
-                        stop.color = s.fade(stop.color);
-                    }
-                }
-                painted
-            });
+            let pad = layout_box.dimensions.padding;
             for (frag_rect, frag_b) in fragments {
                 let frag_radius = s.resolved_border_radius(frag_rect.width(), frag_rect.height());
-                if let Some(bg_col) = bg {
-                    if frag_radius > 0.5 {
-                        list.push(DisplayCommand::RoundedRect {
-                            rect: frag_rect,
-                            radius: frag_radius,
-                            color: bg_col,
-                        });
-                    } else {
-                        list.push(DisplayCommand::SolidColor {
-                            rect: frag_rect,
-                            color: bg_col,
-                        });
-                    }
-                }
-                if let Some(ref painted) = gradient_opt {
-                    list.push(DisplayCommand::Gradient {
-                        rect: frag_rect,
-                        gradient: painted.clone(),
-                    });
+                let geo = box_geometry_from_border(frag_rect, frag_radius, frag_b, pad);
+                if paint_bg {
+                    paint_background(list, s, &geo, &layers, color_clip, bg, images);
                 }
                 if let Some(cmd) = border_command(s, frag_rect, frag_radius, frag_b) {
                     list.push(cmd);
@@ -928,56 +902,27 @@ fn paint_box_self(
                     );
                 }
                 // Do not paint an unmasked solid background rectangle when `mask-image` is active.
-            } else if !s.background_clip_text && s.background_color.a > 0 {
-                let bg = s.fade(s.background_color);
-                if eff_radius > 0.5 {
-                    list.push(DisplayCommand::RoundedRect { rect: bbox, radius: eff_radius, color: bg });
-                } else {
-                    list.push(DisplayCommand::SolidColor { rect: bbox, color: bg });
-                }
-            }
-
-            if !s.background_clip_text
-                && let Some(url) = &s.background_image_url
-                && let Some(img) = images.get(url)
-            {
-                paint_css_image(
-                    list,
+            } else if !s.background_clip_text {
+                let (layers, color_clip) = s.background_layers();
+                let bg = (s.background_color.a > 0).then(|| s.fade(s.background_color));
+                let geo = box_geometry_from_border(
                     bbox,
-                    with_opacity(img, s.opacity),
-                    s.background_size,
-                    s.background_position,
-                    s.background_repeat,
+                    eff_radius,
+                    layout_box.dimensions.border,
+                    layout_box.dimensions.padding,
                 );
+                paint_background(list, s, &geo, &layers, color_clip, bg, images);
             }
-
-            if !s.background_clip_text
-                && let Some(gradient) = &s.background_image
-            {
-                let mut painted = gradient.clone();
-                for stop in &mut painted.stops {
-                    if stop.current_color {
-                        stop.color = s.color;
-                        stop.current_color = false;
-                    }
-                    if s.opacity < 1.0 {
-                        stop.color = s.fade(stop.color);
-                    }
-                }
-                if let nirvana_style::values::BackgroundSize::Explicit(tw, th) = s.background_size
-                    && tw >= 2.0
-                    && th >= 2.0
-                    && s.background_repeat != nirvana_style::values::BackgroundRepeat::NoRepeat
-                {
-                    list.push(DisplayCommand::TiledGradient {
-                        rect: bbox,
-                        tile_w: tw,
-                        tile_h: th,
-                        gradient: painted,
-                    });
-                } else {
-                    list.push(DisplayCommand::Gradient { rect: bbox, gradient: painted });
-                }
+            if s.mask_image_url.is_some() && !s.background_clip_text {
+                // A masked element still shows its image layers above the tinted mask.
+                let (layers, _) = s.background_layers();
+                let geo = box_geometry_from_border(
+                    bbox,
+                    eff_radius,
+                    layout_box.dimensions.border,
+                    layout_box.dimensions.padding,
+                );
+                paint_background(list, s, &geo, &layers, nirvana_style::background::BoxArea::BorderBox, None, images);
             }
 
             let b = layout_box.dimensions.border;
@@ -1772,4 +1717,67 @@ fn play_badge_image() -> std::sync::Arc<crate::image::DecodedImage> {
             })
         })
         .clone()
+}
+
+/// The border, padding and content boxes of a box from its border box and edges.
+fn box_geometry_from_border(
+    border_box: Rect,
+    radius: f32,
+    b: EdgeSizes,
+    p: EdgeSizes,
+) -> crate::background::BoxGeometry {
+    let shrink = |r: Rect, e: [f32; 4]| {
+        Rect::new(
+            r.x() + e[3],
+            r.y() + e[0],
+            (r.width() - e[1] - e[3]).max(0.0),
+            (r.height() - e[0] - e[2]).max(0.0),
+        )
+    };
+    let borders = [b.top, b.right, b.bottom, b.left];
+    let paddings = [p.top, p.right, p.bottom, p.left];
+    let padding = shrink(border_box, borders);
+    let content = shrink(padding, paddings);
+    crate::background::BoxGeometry { border: border_box, padding, content, radius, borders, paddings }
+}
+
+/// Paints `background-color` in the bottom layer's clip box, then every image layer.
+fn paint_background(
+    list: &mut DisplayList,
+    s: &nirvana_style::values::ComputedValues,
+    geo: &crate::background::BoxGeometry,
+    layers: &[nirvana_style::background::BgLayer],
+    color_clip: nirvana_style::background::BoxArea,
+    color: Option<Rgba>,
+    images: &ImageMap,
+) {
+    if let Some(color) = color {
+        let rect = geo.rect(color_clip);
+        let radius = geo.radius(color_clip);
+        if rect.width() > 0.0 && rect.height() > 0.0 {
+            if radius > 0.5 {
+                list.push(DisplayCommand::RoundedRect { rect, radius, color });
+            } else {
+                list.push(DisplayCommand::SolidColor { rect, color });
+            }
+        }
+    }
+    if layers.is_empty() {
+        return;
+    }
+    let gradient_for = |g: &nirvana_css::ast::Gradient| {
+        let mut painted = g.clone();
+        for stop in &mut painted.stops {
+            if stop.current_color {
+                stop.color = s.color;
+                stop.current_color = false;
+            }
+            if s.opacity < 1.0 {
+                stop.color = s.fade(stop.color);
+            }
+        }
+        painted
+    };
+    let image_for = |u: &str| images.get(u).map(|img| with_opacity(img, s.opacity));
+    crate::background::paint_layers(list, layers, geo, &gradient_for, &image_for);
 }

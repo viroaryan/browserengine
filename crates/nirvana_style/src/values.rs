@@ -353,16 +353,27 @@ pub enum BackgroundSize {
 pub struct PosCoord {
     pub pct: f32,
     pub px: f32,
+    /// A `min()` / `max()` / `clamp()` position, whose value depends on the sign and size
+    /// of `box - item` and so can't fold into `pct` and `px`. When set, it replaces them.
+    pub math: Option<CalcLength>,
 }
 
 impl PosCoord {
-    pub const ZERO: Self = Self { pct: 0.0, px: 0.0 };
-    pub const CENTER: Self = Self { pct: 0.5, px: 0.0 };
-    pub const END: Self = Self { pct: 1.0, px: 0.0 };
+    pub const ZERO: Self = Self { pct: 0.0, px: 0.0, math: None };
+    pub const CENTER: Self = Self { pct: 0.5, px: 0.0, math: None };
+    pub const END: Self = Self { pct: 1.0, px: 0.0, math: None };
+
+    /// `pct` (a fraction, 0.5 = 50%) of the free space plus `px`.
+    pub const fn linear(pct: f32, px: f32) -> Self {
+        Self { pct, px, math: None }
+    }
 
     #[inline]
     pub fn resolve(self, box_dim: f32, item_dim: f32) -> f32 {
-        (box_dim - item_dim) * self.pct + self.px
+        match self.math {
+            Some(m) => m.resolve(box_dim - item_dim),
+            None => (box_dim - item_dim) * self.pct + self.px,
+        }
     }
 }
 
@@ -560,6 +571,9 @@ pub struct ComputedValues {
     pub background_image: Option<Gradient>,
     /// Unresolved background image URL, if any.
     pub background_image_url: Option<String>,
+    /// Per-layer background lists (`None` = every property at its initial value and the
+    /// single image in `background_image` / `background_image_url`).
+    pub bg: Option<std::sync::Arc<crate::background::BgLists>>,
     /// `-webkit-text-fill-color` override when set (`None` uses `color`).
     pub text_fill_color: Option<Rgba>,
     /// `background-clip: text` / `-webkit-background-clip: text`: paints text without a box background fill.
@@ -703,6 +717,33 @@ impl ComputedValues {
     }
 
     /// The colour of one side (0 top, 1 right, 2 bottom, 3 left), with `currentcolor` resolved.
+    /// The background layers to paint, top layer first, and the box that clips
+    /// `background-color` (the bottom layer's `background-clip`).
+    pub fn background_layers(&self) -> (Vec<crate::background::BgLayer>, crate::background::BoxArea) {
+        use crate::background::{BgImage, BgLists};
+        let images: Vec<BgImage> = match &self.bg {
+            Some(lists) if !lists.images.is_empty() => lists.images.clone(),
+            _ => match (&self.background_image, &self.background_image_url) {
+                (Some(g), _) => vec![BgImage::Gradient(g.clone())],
+                (None, Some(u)) => vec![BgImage::Url(u.clone())],
+                (None, None) => Vec::new(),
+            },
+        };
+        let n = images.len();
+        match &self.bg {
+            Some(lists) => (lists.layers(images), lists.color_clip(n)),
+            None => {
+                let defaults = BgLists::default();
+                (defaults.layers(images), defaults.color_clip(n))
+            }
+        }
+    }
+
+    /// Mutable access to the per-layer lists, creating them at their initial values.
+    pub fn bg_mut(&mut self) -> &mut crate::background::BgLists {
+        std::sync::Arc::make_mut(self.bg.get_or_insert_with(Default::default))
+    }
+
     pub fn border_side_color(&self, side: usize) -> Rgba {
         self.border_colors[side.min(3)].unwrap_or(self.color)
     }
@@ -826,6 +867,7 @@ impl Default for ComputedValues {
             background_repeat: BackgroundRepeat::Repeat,
             background_image: None,
             background_image_url: None,
+            bg: None,
             text_fill_color: None,
             background_clip_text: false,
             mask_image_url: None,

@@ -127,6 +127,7 @@ impl StyleTree {
                     .clone()
                     .into_iter()
                     .chain(s.mask_image_url.clone())
+                    .chain(layer_urls(s))
             })
             .collect();
         urls.extend(self.pseudo.values().flat_map(|s| {
@@ -134,6 +135,7 @@ impl StyleTree {
                 .clone()
                 .into_iter()
                 .chain(s.mask_image_url.clone())
+                .chain(layer_urls(s))
         }));
         urls.sort();
         urls.dedup();
@@ -1623,6 +1625,7 @@ fn apply_declaration(
                     computed.background_color = Rgba::new(0, 0, 0, 0);
                     computed.background_image = None;
                     computed.background_image_url = None;
+                    computed.bg = None;
                     computed.border_width = 0.0;
                     computed.border_top_width = 0.0;
                     computed.border_right_width = 0.0;
@@ -1829,17 +1832,40 @@ fn apply_declaration(
         }
         "background-size" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.background_size = parse_background_size(&k.to_ascii_lowercase(), elem_fs);
+                let low = k.to_ascii_lowercase();
+                let len = |t: &str| parse_css_len_str(t, elem_fs);
+                if let Some(list) = crate::background::parse_list(&low, |e| crate::background::parse_size(e, &len)) {
+                    computed.bg_mut().sizes = list;
+                }
+                computed.background_size = parse_background_size(&low, elem_fs);
             }
         }
         "background-position" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.background_position = parse_background_position(&k.to_ascii_lowercase(), elem_fs);
+                let low = k.to_ascii_lowercase();
+                // An invalid entry anywhere drops the whole declaration, as in browsers.
+                if let Some(list) = crate::background::parse_list(&low, |p| parse_bg_position(p, elem_fs))
+                    && let Some(first) = list.first()
+                {
+                    computed.background_position = *first;
+                    computed.bg_mut().positions = list;
+                }
             }
         }
         "background-repeat" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.background_repeat = parse_background_repeat(&k.to_ascii_lowercase());
+                let low = k.to_ascii_lowercase();
+                if let Some(list) = crate::background::parse_list(&low, crate::background::parse_repeat) {
+                    computed.bg_mut().repeats = list;
+                }
+                computed.background_repeat = parse_background_repeat(&low);
+            }
+        }
+        "background-origin" => {
+            if let PropertyValue::Keyword(k) = &decl.value
+                && let Some(list) = crate::background::parse_list(k, crate::background::parse_box)
+            {
+                computed.bg_mut().origins = list;
             }
         }
         "mask-size" | "-webkit-mask-size" => {
@@ -2052,7 +2078,41 @@ fn apply_declaration(
             _ => {}
         },
         "background-image" => match &decl.value {
+            PropertyValue::ImageLayers(layers) => {
+                use crate::background::BgImage;
+                let mut images = Vec::with_capacity(layers.len());
+                for layer in layers {
+                    images.push(match layer {
+                        PropertyValue::Gradient(g) => {
+                            let mut g = g.clone();
+                            g.resolve_lengths(
+                                elem_fs,
+                                rem_px(),
+                                ACTIVE_VW_PX.with(Cell::get),
+                                ACTIVE_VH_PX.with(Cell::get),
+                            );
+                            BgImage::Gradient(g)
+                        }
+                        PropertyValue::ImageUrl(u) => BgImage::Url(u.clone()),
+                        _ => BgImage::None,
+                    });
+                }
+                // The single-image fields keep the top visible layer for code that only
+                // looks at one image (background-clip: text, image preloading).
+                computed.background_image = images.iter().find_map(|i| match i {
+                    BgImage::Gradient(g) if !g.is_fully_transparent() => Some(g.clone()),
+                    _ => None,
+                });
+                computed.background_image_url = images.iter().find_map(|i| match i {
+                    BgImage::Url(u) => Some(u.clone()),
+                    _ => None,
+                });
+                computed.bg_mut().images = images;
+            }
             PropertyValue::Gradient(gradient) => {
+                if let Some(bg) = computed.bg.as_mut() {
+                    std::sync::Arc::make_mut(bg).images.clear();
+                }
                 let mut gradient = gradient.clone();
                 gradient.resolve_lengths(
                     elem_fs,
@@ -2064,10 +2124,16 @@ fn apply_declaration(
                 computed.background_image_url = None;
             }
             PropertyValue::ImageUrl(url) => {
+                if let Some(bg) = computed.bg.as_mut() {
+                    std::sync::Arc::make_mut(bg).images.clear();
+                }
                 computed.background_image_url = Some(url.clone());
                 computed.background_image = None;
             }
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
+                if let Some(bg) = computed.bg.as_mut() {
+                    std::sync::Arc::make_mut(bg).images.clear();
+                }
                 computed.background_image = None;
                 computed.background_image_url = None;
             }
@@ -2077,6 +2143,17 @@ fn apply_declaration(
             if let PropertyValue::Keyword(k) = &decl.value {
                 computed.background_clip_text = k.split(',')
                     .any(|part| part.trim().eq_ignore_ascii_case("text"));
+                // `text` clips to the glyphs; for box painting it reads as border-box.
+                let entry = |e: &str| {
+                    if e.trim().eq_ignore_ascii_case("text") {
+                        Some(crate::background::BoxArea::BorderBox)
+                    } else {
+                        crate::background::parse_box(e)
+                    }
+                };
+                if let Some(list) = crate::background::parse_list(k, entry) {
+                    computed.bg_mut().clips = list;
+                }
             }
         }
         "-webkit-text-fill-color" => match &decl.value {
@@ -3236,80 +3313,215 @@ fn parse_background_repeat(low: &str) -> BackgroundRepeat {
     }
 }
 
-fn parse_pos_token(tok: &str, elem_fs: f32) -> Option<PosCoord> {
-    match tok {
-        "left" | "top" => Some(PosCoord::ZERO),
-        "center" => Some(PosCoord::CENTER),
-        "right" | "bottom" => Some(PosCoord::END),
-        _ => {
-            if let Some(p) = tok.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()) {
-                Some(PosCoord { pct: p / 100.0, px: 0.0 })
-            } else {
-                parse_css_len_str(tok, elem_fs)
-                    .or_else(|| (tok == "0").then_some(0.0))
-                    .map(|px| PosCoord { pct: 0.0, px })
+/// Splits a value at top-level whitespace, keeping `calc(a + b)` and the like whole.
+fn split_top_level_ws(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start: Option<usize> = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => {
+                depth += 1;
+                start.get_or_insert(i);
             }
+            ')' => depth -= 1,
+            c if c.is_whitespace() && depth <= 0 => {
+                if let Some(st) = start.take() {
+                    out.push(&text[st..i]);
+                }
+                continue;
+            }
+            _ => {
+                start.get_or_insert(i);
+            }
+        }
+    }
+    if let Some(st) = start {
+        out.push(&text[st..]);
+    }
+    out
+}
+
+/// A `<length-percentage>` position offset: `25%`, `10px`, `0`, `calc(50% - 4px)`,
+/// `min(0%, 100%)`.
+fn parse_pos_offset(tok: &str, elem_fs: f32) -> Option<PosCoord> {
+    if let Some(p) = tok.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()) {
+        return Some(PosCoord::linear(p / 100.0, 0.0));
+    }
+    if tok == "0" {
+        return Some(PosCoord::ZERO);
+    }
+    if let Some(open) = tok.find('(')
+        && tok.ends_with(')')
+    {
+        let name = &tok[..open];
+        if !matches!(name, "calc" | "min" | "max" | "clamp" | "-webkit-calc") {
+            return None;
+        }
+        let name = if name == "-webkit-calc" { "calc" } else { name };
+        let mut toks = nirvana_css::tokenizer::CssTokenizer::new(&tok[open + 1..tok.len() - 1]).tokenize_all();
+        toks.pop();
+        let node = nirvana_css::calc::parse_math_function(name, &toks)?;
+        if !node.has_percent() {
+            let px = node.eval(&calc_context(elem_fs, 0.0));
+            return px.is_finite().then_some(PosCoord::linear(0.0, px));
+        }
+        let c = reduce_calc(&node, elem_fs)?;
+        return Some(if c.op == CalcOp::Linear {
+            PosCoord::linear(c.args[0].1 / 100.0, c.args[0].0)
+        } else {
+            PosCoord { pct: 0.0, px: 0.0, math: Some(c) }
+        });
+    }
+    parse_css_len_str(tok, elem_fs).map(|px| PosCoord::linear(0.0, px))
+}
+
+/// `100% - offset`: an offset measured from the right or bottom edge.
+fn from_far_edge(off: PosCoord) -> PosCoord {
+    match off.math {
+        None => PosCoord::linear(1.0 - off.pct, -off.px),
+        Some(m) => {
+            let mut out = m;
+            let n = (m.len as usize).clamp(1, 3);
+            for k in 0..n {
+                out.args[k] = (-m.args[k].0, 100.0 - m.args[k].1);
+            }
+            out.op = match m.op {
+                CalcOp::Min => CalcOp::Max,
+                CalcOp::Max => CalcOp::Min,
+                CalcOp::Linear => CalcOp::Linear,
+                // -clamp(a, b, c) = clamp(-c, -b, -a)
+                CalcOp::Clamp => {
+                    out.args.swap(0, 2);
+                    CalcOp::Clamp
+                }
+            };
+            PosCoord { pct: 0.0, px: 0.0, math: Some(out) }
         }
     }
 }
 
-fn parse_background_position(low: &str, elem_fs: f32) -> BackgroundPosition {
-    let tokens: Vec<&str> = low.split_whitespace().collect();
-    if tokens.is_empty() {
-        return BackgroundPosition::default();
+#[derive(Clone, Copy, PartialEq)]
+enum PosKw {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+}
+
+fn pos_keyword(tok: &str) -> Option<PosKw> {
+    Some(match tok {
+        "left" => PosKw::Left,
+        "right" => PosKw::Right,
+        "top" => PosKw::Top,
+        "bottom" => PosKw::Bottom,
+        "center" => PosKw::Center,
+        _ => return None,
+    })
+}
+
+fn keyword_coord(kw: PosKw) -> PosCoord {
+    match kw {
+        PosKw::Left | PosKw::Top => PosCoord::ZERO,
+        PosKw::Center => PosCoord::CENTER,
+        PosKw::Right | PosKw::Bottom => PosCoord::END,
     }
-    if tokens.len() == 1 {
-        let t = tokens[0];
-        if t == "top" || t == "bottom" {
-            return BackgroundPosition {
-                x: PosCoord::CENTER,
-                y: parse_pos_token(t, elem_fs).unwrap_or(PosCoord::ZERO),
-            };
+}
+
+/// Parses one `<bg-position>` (CSS Backgrounds 3 §3.6): one to four values, with edge
+/// keywords that may carry an offset (`right 25% bottom 10px`). Returns `None` when the
+/// value is invalid.
+fn parse_bg_position(low: &str, elem_fs: f32) -> Option<BackgroundPosition> {
+    let tokens = split_top_level_ws(low.trim());
+    let is_x = |k: PosKw| matches!(k, PosKw::Left | PosKw::Right);
+    let is_y = |k: PosKw| matches!(k, PosKw::Top | PosKw::Bottom);
+    match tokens.as_slice() {
+        [] => None,
+        [t] => {
+            if let Some(k) = pos_keyword(t) {
+                return Some(if is_y(k) {
+                    BackgroundPosition { x: PosCoord::CENTER, y: keyword_coord(k) }
+                } else {
+                    BackgroundPosition { x: keyword_coord(k), y: PosCoord::CENTER }
+                });
+            }
+            Some(BackgroundPosition { x: parse_pos_offset(t, elem_fs)?, y: PosCoord::CENTER })
         }
-        return BackgroundPosition {
-            x: parse_pos_token(t, elem_fs).unwrap_or(PosCoord::CENTER),
-            y: PosCoord::CENTER,
-        };
-    }
-    // Check edge + offset pairs (`right 12px`, `bottom 4px`) when 3 or 4 tokens appear.
-    let mut x = PosCoord::ZERO;
-    let mut y = PosCoord::ZERO;
-    if tokens.len() >= 3 {
-        let mut i = 0;
-        let mut assigned_x = false;
-        while i < tokens.len() {
-            let t = tokens[i];
-            let is_x_edge = matches!(t, "left" | "right");
-            let is_y_edge = matches!(t, "top" | "bottom");
-            let mut coord = parse_pos_token(t, elem_fs).unwrap_or(PosCoord::CENTER);
-            if (is_x_edge || is_y_edge)
-                && i + 1 < tokens.len()
-                && !matches!(tokens[i + 1], "left" | "right" | "top" | "bottom" | "center")
-                && let Some(off) = parse_css_len_str(tokens[i + 1], elem_fs)
-            {
-                coord.px = if t == "right" || t == "bottom" { -off } else { off };
+        [a, b] => {
+            let (ka, kb) = (pos_keyword(a), pos_keyword(b));
+            match (ka, kb) {
+                (Some(ka), Some(kb)) => {
+                    // Two keywords: either order, but not both on one axis.
+                    if is_x(ka) && is_x(kb) || is_y(ka) && is_y(kb) {
+                        return None;
+                    }
+                    if is_y(ka) || is_x(kb) {
+                        Some(BackgroundPosition { x: keyword_coord(kb), y: keyword_coord(ka) })
+                    } else {
+                        Some(BackgroundPosition { x: keyword_coord(ka), y: keyword_coord(kb) })
+                    }
+                }
+                // A length-percentage fixes the order: first is horizontal.
+                (Some(ka), None) => {
+                    if is_y(ka) {
+                        return None;
+                    }
+                    Some(BackgroundPosition { x: keyword_coord(ka), y: parse_pos_offset(b, elem_fs)? })
+                }
+                (None, Some(kb)) => {
+                    if is_x(kb) {
+                        return None;
+                    }
+                    Some(BackgroundPosition { x: parse_pos_offset(a, elem_fs)?, y: keyword_coord(kb) })
+                }
+                (None, None) => Some(BackgroundPosition {
+                    x: parse_pos_offset(a, elem_fs)?,
+                    y: parse_pos_offset(b, elem_fs)?,
+                }),
+            }
+        }
+        _ if tokens.len() <= 4 => {
+            // Groups of a keyword optionally followed by an offset.
+            let mut groups: Vec<(PosKw, Option<PosCoord>)> = Vec::new();
+            let mut i = 0;
+            while i < tokens.len() {
+                let k = pos_keyword(tokens[i])?;
+                let off = match tokens.get(i + 1) {
+                    Some(t) if pos_keyword(t).is_none() => {
+                        if k == PosKw::Center {
+                            return None;
+                        }
+                        i += 1;
+                        Some(parse_pos_offset(t, elem_fs)?)
+                    }
+                    _ => None,
+                };
+                groups.push((k, off));
                 i += 1;
             }
-            if is_y_edge || (!is_x_edge && assigned_x) {
-                y = coord;
-            } else {
-                x = coord;
-                assigned_x = true;
+            if groups.len() != 2 {
+                return None;
             }
-            i += 1;
+            let (g0, g1) = (groups[0], groups[1]);
+            // Put the horizontal group first; `center` takes whichever axis is left.
+            let (gx, gy) = if is_y(g0.0) || is_x(g1.0) { (g1, g0) } else { (g0, g1) };
+            if is_y(gx.0) || is_x(gy.0) {
+                return None;
+            }
+            let coord = |(k, off): (PosKw, Option<PosCoord>)| match off {
+                None => keyword_coord(k),
+                Some(o) if matches!(k, PosKw::Right | PosKw::Bottom) => from_far_edge(o),
+                Some(o) => o,
+            };
+            Some(BackgroundPosition { x: coord(gx), y: coord(gy) })
         }
-        return BackgroundPosition { x, y };
+        _ => None,
     }
-    // 2 tokens: handle swapped keywords (`top left` / `center left`).
-    let (a, b) = (tokens[0], tokens[1]);
-    if matches!(a, "top" | "bottom") || matches!(b, "left" | "right") {
-        x = parse_pos_token(b, elem_fs).unwrap_or(PosCoord::ZERO);
-        y = parse_pos_token(a, elem_fs).unwrap_or(PosCoord::ZERO);
-    } else {
-        x = parse_pos_token(a, elem_fs).unwrap_or(PosCoord::ZERO);
-        y = parse_pos_token(b, elem_fs).unwrap_or(PosCoord::ZERO);
-    }
-    BackgroundPosition { x, y }
+}
+
+fn parse_background_position(low: &str, elem_fs: f32) -> BackgroundPosition {
+    parse_bg_position(low, elem_fs).unwrap_or_default()
 }
 
 fn parse_background_size(low: &str, elem_fs: f32) -> BackgroundSize {
@@ -3507,4 +3719,19 @@ fn substitute_tree_counting(text: &str, index: usize, count: usize) -> Option<St
         i += ch.len_utf8();
     }
     Some(out)
+}
+
+/// Image URLs of every background layer beyond the first.
+fn layer_urls(s: &ComputedValues) -> Vec<String> {
+    match &s.bg {
+        Some(lists) => lists
+            .images
+            .iter()
+            .filter_map(|i| match i {
+                crate::background::BgImage::Url(u) => Some(u.clone()),
+                _ => None,
+            })
+            .collect(),
+        None => Vec::new(),
+    }
 }
