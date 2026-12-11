@@ -4,6 +4,7 @@ use crate::matcher::matches_selector;
 use crate::properties::{apply_css_wide_keyword, inherit_from_parent};
 use crate::user_agent::user_agent_stylesheet;
 use crate::values::{
+    BoxShadowLayer,
     AlignSelf, BackgroundPosition, BackgroundRepeat, BackgroundSize, CalcLength, CalcOp, ClearMode,
     ComputedValues, ContentKind, Direction, Display, FloatMode, GridTrack, Length, MixBlendMode,
     ObjectFit, OverflowWrap, PosCoord, Position, TextAlign, TextOverflow, TextTransform,
@@ -1496,6 +1497,7 @@ fn apply_declaration(
                     computed.margin_bottom = Length::Px(0.0);
                     computed.margin_left = Length::Px(0.0);
                     computed.box_shadow = None;
+                    computed.box_shadows = None;
                     computed.text_decoration_underline = false;
                     if low == "unset" {
                         if let Some(p) = parent_style {
@@ -1830,32 +1832,56 @@ fn apply_declaration(
             _ => {}
         },
         "box-shadow" => match &decl.value {
-            PropertyValue::Shadow {
-                x,
-                y,
-                blur,
-                color,
-            } => computed.box_shadow = Some((*x, *y, *blur, *color)),
-            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
-                computed.box_shadow = None
-            }
-            PropertyValue::Keyword(k) => {
-                let first_layer = k.split(',').next().unwrap_or(k);
-                let nums: Vec<f32> = first_layer
-                    .split_whitespace()
-                    .filter_map(|t| parse_css_len_str(t, elem_fs))
+            PropertyValue::BoxShadows(layers) => {
+                let resolved: Option<Vec<BoxShadowLayer>> = layers
+                    .iter()
+                    .map(|l| {
+                        Some(BoxShadowLayer {
+                            offset_x: resolve_px(&l.offset_x, elem_fs)?,
+                            offset_y: resolve_px(&l.offset_y, elem_fs)?,
+                            blur: resolve_px(&l.blur, elem_fs)?.max(0.0),
+                            spread: resolve_px(&l.spread, elem_fs)?,
+                            color: l.color,
+                            inset: l.inset,
+                        })
+                    })
                     .collect();
-                if nums.len() >= 2 && computed.color.a > 0 {
-                    computed.box_shadow = Some((
-                        nums[0],
-                        nums[1],
-                        nums.get(2).copied().unwrap_or(0.0).max(0.0),
-                        computed.color,
-                    ));
+                if let Some(resolved) = resolved {
+                    computed.box_shadow = resolved
+                        .iter()
+                        .find(|l| !l.inset)
+                        .map(|l| (l.offset_x, l.offset_y, l.blur, l.color.unwrap_or(computed.color)));
+                    computed.box_shadows = Some(resolved.into());
+                }
+            }
+            PropertyValue::Shadow { x, y, blur, color } => {
+                computed.box_shadow = Some((*x, *y, *blur, *color));
+                computed.box_shadows = Some(
+                    vec![BoxShadowLayer {
+                        offset_x: *x,
+                        offset_y: *y,
+                        blur: *blur,
+                        spread: 0.0,
+                        color: Some(*color),
+                        inset: false,
+                    }]
+                    .into(),
+                );
+            }
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
+                computed.box_shadow = None;
+                computed.box_shadows = None;
+            }
+            PropertyValue::Keyword(k) if !k.contains("var(") => {
+                // A value only known after var() substitution: parse it as a declaration.
+                for d in nirvana_css::parse_inline_declarations(&format!("box-shadow: {k}")) {
+                    if matches!(d.value, PropertyValue::BoxShadows(_)) {
+                        apply_declaration(computed, &d, parent_font_size, parent_style);
+                    }
                 }
             }
             _ => {}
-        }
+        },
         "color-scheme" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 let mut has_dark = false;

@@ -27,6 +27,7 @@ const uint TILE = 7u;
 const uint BLUR_H = 8u;
 const uint BLUR_V = 9u;
 const uint LAYER = 10u;
+const uint SHADOW = 11u;
 
 // Rust's f32::round (half away from zero); GLSL round() leaves .5 to the driver.
 float round_away(float x) {
@@ -50,6 +51,67 @@ bool in_rounded_clip(vec2 p, vec4 r, float radius) {
     float dy = 0.0;
     if (p.y < it) { dy = it - p.y; } else if (p.y > ib) { dy = p.y - ib; } else { return true; }
     return dx * dx + dy * dy <= radius * radius;
+}
+
+// nirvana_gfx::shadow: error function (Abramowitz & Stegun 7.1.26) and normal CDF.
+float erf_as(float x) {
+    float ax = abs(x);
+    float t = 1.0 / (1.0 + 0.3275911 * ax);
+    float poly = ((((1.0614054 * t - 1.4531521) * t) + 1.4214138) * t - 0.28449674) * t + 0.2548296;
+    float y = 1.0 - poly * t * exp(-ax * ax);
+    if (x < 0.0) { return -y; }
+    return y;
+}
+
+float phi(float x) {
+    return 0.5 + 0.5 * erf_as(x * 0.70710678);
+}
+
+// BlurredRoundedRect::span: blurred width of the row cut in by `inset` on both sides.
+float shadow_span(vec4 s, float inset, float cx, float inv) {
+    float l = s.x + inset;
+    float r = s.z - inset;
+    if (r <= l) { return 0.0; }
+    return phi((r - cx) * inv) - phi((l - cx) * inv);
+}
+
+// shadow::rounded_rect_coverage.
+float rr_coverage(vec4 b, float radius, vec2 c) {
+    float cov_x = clamp(min(b.z, c.x + 0.5) - max(b.x, c.x - 0.5), 0.0, 1.0);
+    float cov_y = clamp(min(b.w, c.y + 0.5) - max(b.y, c.y - 0.5), 0.0, 1.0);
+    float cov = cov_x * cov_y;
+    float r = min(radius, min((b.z - b.x) * 0.5, (b.w - b.y) * 0.5));
+    if (cov <= 0.0 || r <= 0.5) { return cov; }
+    float dx = 0.0;
+    if (c.x < b.x + r) { dx = b.x + r - c.x; } else if (c.x > b.z - r) { dx = c.x - (b.z - r); }
+    float dy = 0.0;
+    if (c.y < b.y + r) { dy = b.y + r - c.y; } else if (c.y > b.w - r) { dy = c.y - (b.w - r); }
+    if (dx <= 0.0 || dy <= 0.0) { return cov; }
+    return min(cov, clamp(r + 0.5 - sqrt(dx * dx + dy * dy), 0.0, 1.0));
+}
+
+// BlurredRoundedRect::value. s = shape (x0, y0, x1, y1); r = radius; n = slices.
+float shadow_value(vec4 s, float r, float sigma, uint n, vec2 c) {
+    if (s.z <= s.x || s.w <= s.y) { return 0.0; }
+    if (sigma < 0.3) { return rr_coverage(s, r, c); }
+    float inv = 1.0 / sigma;
+    float v = shadow_span(s, 0.0, c.x, inv) * (phi((s.w - r - c.y) * inv) - phi((s.y + r - c.y) * inv));
+    if (n > 0u) {
+        float h = r / float(n);
+        for (uint k = 0u; k < n; k++) {
+            float a = float(k) * h;
+            float b = float(k + 1u) * h;
+            float w_top = phi((s.y + b - c.y) * inv) - phi((s.y + a - c.y) * inv);
+            float w_bottom = phi((s.w - a - c.y) * inv) - phi((s.w - b - c.y) * inv);
+            float w = w_top + w_bottom;
+            if (w > 1e-7) {
+                float d = r - (float(k) + 0.5) * h;
+                float inset = r - sqrt(max(r * r - d * d, 0.0));
+                v += w * shadow_span(s, inset, c.x, inv);
+            }
+        }
+    }
+    return clamp(v, 0.0, 1.0);
 }
 
 uint to8(float v) {
@@ -253,6 +315,22 @@ void main() {
         }
         rgb = vec3(sum / max(count, 1u));
         a = 255.0;
+    } else if (kind == SHADOW) {
+        // Canvas::draw_box_shadow. p0 = blurred shape; p1 = (radius, sigma, clip radius,
+        // slices); p2 = clip box; flags bit 0 = inset, bit 1 = inset with an empty hole.
+        float cov = rr_coverage(v_p2, v_p1.z, p);
+        float alpha = 0.0;
+        if ((v_info.w & 1u) != 0u) {
+            if ((v_info.w & 2u) != 0u) {
+                alpha = cov;
+            } else {
+                alpha = cov * (1.0 - shadow_value(v_p0, v_p1.x, v_p1.y, uint(v_p1.w), p));
+            }
+        } else {
+            if (cov >= 1.0) { discard; }
+            alpha = (1.0 - cov) * shadow_value(v_p0, v_p1.x, v_p1.y, uint(v_p1.w), p);
+        }
+        a = round_away(a * alpha);
     } else if (kind == TILE) {
         // Canvas::fill_tiled_gradient. p0 = (origin x, origin y, tile w, tile h).
         int tw = int(v_p0.z);

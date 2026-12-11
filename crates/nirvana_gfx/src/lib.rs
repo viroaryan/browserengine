@@ -8,6 +8,7 @@ pub mod display_list;
 pub mod effects;
 pub mod image;
 pub mod layer;
+pub mod shadow;
 pub mod svg;
 
 pub use builder::{

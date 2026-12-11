@@ -351,6 +351,27 @@ impl Canvas {
         }
     }
 
+    /// Paints one CSS `box-shadow` layer (all values in device pixels): a Gaussian blur
+    /// of the box, cut away outside `rect` for outer shadows, kept inside it for inset ones.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_box_shadow(&mut self, rect: Rect, radius: f32, ox: f32, oy: f32, blur: f32, spread: f32, color: Rgba, inset: bool) {
+        if color.a == 0 {
+            return;
+        }
+        let Some(g) = crate::shadow::shadow_geometry(rect, radius, ox, oy, blur, spread, inset) else { return };
+        let (cx0, cy0, cx1, cy1) = self.active_clip();
+        if cx0 >= cx1 || cy0 >= cy1 {
+            return;
+        }
+        let ca = color.a as f32;
+        crate::shadow::paint_rows(&g, cx0 as i32, cy0 as i32, cx1 as i32, cy1 as i32, |x, y, a| {
+            let eff = round_u8(ca * a);
+            if eff > 0 {
+                self.put_pixel(x as u32, y as u32, Rgba::new(color.r, color.g, color.b, eff));
+            }
+        });
+    }
+
     /// Draws rounded borders around a rectangle (falls back to square borders for small radii).
     pub fn draw_rounded_borders(
         &mut self,
@@ -1406,6 +1427,34 @@ impl Canvas {
                         *blur_px * s,
                     );
                 }
+                DisplayCommand::BoxShadow { rect, radius, offset_x, offset_y, blur, spread, color, inset } => {
+                    let reach = if *inset { 0.0 } else { spread.max(0.0) + blur * 2.0 + 1.0 };
+                    let area = Rect::new(
+                        rect.x() + offset_x.min(0.0) - reach,
+                        rect.y() + offset_y.min(0.0) - reach,
+                        rect.width() + offset_x.abs() + 2.0 * reach,
+                        rect.height() + offset_y.abs() + 2.0 * reach,
+                    );
+                    if !rect_visible(&area, off_x, off_y, cur_region) {
+                        continue;
+                    }
+                    let scaled_rect = Rect::new(
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
+                        rect.width() * s,
+                        rect.height() * s,
+                    );
+                    self.draw_box_shadow(
+                        scaled_rect,
+                        *radius * s,
+                        *offset_x * s,
+                        *offset_y * s,
+                        *blur * s,
+                        *spread * s,
+                        *color,
+                        *inset,
+                    );
+                }
                 DisplayCommand::TiledGradient { rect, tile_w, tile_h, gradient } => {
                     if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
@@ -1738,6 +1787,19 @@ fn cmd_device_rect(cmd: &DisplayCommand, ox: f32, oy: f32, s: f32) -> Option<cra
         | DisplayCommand::TextSelection { rect, .. }
         | DisplayCommand::BackdropBlur { rect, .. }
         | DisplayCommand::TiledGradient { rect, .. } => Some(from_rect(rect, 2.0)),
+        DisplayCommand::BoxShadow { rect, offset_x, offset_y, blur, spread, inset, .. } => {
+            if *inset {
+                return Some(from_rect(rect, 2.0));
+            }
+            let reach = spread.max(0.0) + blur * 2.0 + 1.0;
+            let area = Rect::new(
+                rect.x() + offset_x.min(0.0) - reach,
+                rect.y() + offset_y.min(0.0) - reach,
+                rect.width() + offset_x.abs() + 2.0 * reach,
+                rect.height() + offset_y.abs() + 2.0 * reach,
+            );
+            Some(from_rect(&area, 2.0))
+        }
         DisplayCommand::Text { text, origin, font_size, letter_spacing, rtl, .. } => {
             let fs = font_size * s;
             let est = text_extent_estimate(text, fs, letter_spacing * s) / s;

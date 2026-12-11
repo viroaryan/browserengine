@@ -36,6 +36,7 @@ const TILE: u32 = 7;
 const BLUR_H: u32 = 8;
 const BLUR_V: u32 = 9;
 const LAYER: u32 = 10;
+const SHADOW: u32 = 11;
 
 const INSTANCE_SIZE: usize = 96;
 const RAMP_ROWS: u32 = 256;
@@ -1760,6 +1761,24 @@ impl Builder<'_> {
         }
     }
 
+    /// `Canvas::draw_box_shadow`: the same blurred-rounded-rect formula per fragment.
+    #[allow(clippy::too_many_arguments)]
+    fn box_shadow(&mut self, rect: Rect, radius: f32, ox: f32, oy: f32, blur: f32, spread: f32, color: Rgba, inset: bool) {
+        if color.a == 0 {
+            return;
+        }
+        let Some(g) = nirvana_gfx::shadow::shadow_geometry(rect, radius, ox, oy, blur, spread, inset) else { return };
+        let (bx0, by0, bx1, by1) = g.bounds;
+        let Some(q) = self.snap(bx0, by0, bx1, by1) else { return };
+        let sh = g.shape;
+        let n = if g.solid { 0 } else { sh.slices() };
+        let flags = inset as u32 | (g.solid as u32) << 1;
+        self.push(q, col(color), SHADOW, [sh.x0, sh.y0, sh.x1, sh.y1], [sh.radius, sh.sigma, g.clip.4, n as f32], flags, None);
+        if let Some(i) = self.f.instances.last_mut() {
+            i.p2 = [g.clip.0, g.clip.1, g.clip.2, g.clip.3];
+        }
+    }
+
     fn backdrop_blur(&mut self, rect: Rect, radius: f32, blur_px: f32) {
         let rad = (blur_px.round() as i32).clamp(1, 24);
         let (w, h) = (self.clips.w as i64, self.clips.h as i64);
@@ -2321,6 +2340,18 @@ impl Builder<'_> {
                 DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
                         self.backdrop_blur(sr(rect, ox, oy), *radius * s, *blur_px * s);
+                    }
+                }
+                DisplayCommand::BoxShadow { rect, radius, offset_x, offset_y, blur, spread, color, inset } => {
+                    let reach = if *inset { 0.0 } else { spread.max(0.0) + blur * 2.0 + 1.0 };
+                    let area = Rect::new(
+                        rect.x() + offset_x.min(0.0) - reach,
+                        rect.y() + offset_y.min(0.0) - reach,
+                        rect.width() + offset_x.abs() + 2.0 * reach,
+                        rect.height() + offset_y.abs() + 2.0 * reach,
+                    );
+                    if visible(&area, ox, oy, moved_layers > 0) {
+                        self.box_shadow(sr(rect, ox, oy), *radius * s, *offset_x * s, *offset_y * s, *blur * s, *spread * s, *color, *inset);
                     }
                 }
                 DisplayCommand::PushTransform { tx, ty, .. } => {

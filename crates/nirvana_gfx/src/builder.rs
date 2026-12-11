@@ -773,36 +773,24 @@ fn paint_box_self(
         let bbox = layout_box.dimensions.border_box();
         let eff_radius = s.resolved_border_radius(bbox.width(), bbox.height());
 
-        if let Some((sx, sy, blur, color)) = s.box_shadow {
-            // An outer shadow is clipped to outside the border box (CSS Backgrounds 3
-            // §7.1.1). An opaque background hides the part underneath; a box without one
-            // gets the shadow drawn only as bands around it, so it does not show through.
-            let opaque_bg = s.background_color.a == 255 || s.background_image.is_some();
-            let layers = 4;
-            for i in (0..layers).rev() {
-                let frac = (i as f32 + 1.0) / layers as f32;
-                let spread = blur * frac * 0.85;
-                let alpha = ((color.a as f32) * (1.0 - frac * 0.65) / layers as f32).round() as u8;
-                if alpha == 0 { continue; }
-                let shade = Rgba::new(color.r, color.g, color.b, alpha);
-                let outer = Rect::new(bbox.x() + sx - spread, bbox.y() + sy - spread, bbox.width() + spread * 2.0, bbox.height() + spread * 2.0);
-                if opaque_bg {
-                    list.push(DisplayCommand::RoundedRect { rect: outer, radius: eff_radius + spread, color: shade });
+        // Outer shadows paint behind the background, the last layer first (the first
+        // layer is on top). CSS Backgrounds 3 §7.1.
+        if let Some(layers) = &s.box_shadows {
+            for l in layers.iter().rev().filter(|l| !l.inset) {
+                let color = s.fade(l.color.unwrap_or(s.color));
+                if color.a == 0 {
                     continue;
                 }
-                let (ox0, oy0, ox1, oy1) = (outer.x(), outer.y(), outer.x() + outer.width(), outer.y() + outer.height());
-                let (ix0, iy0, ix1, iy1) = (bbox.x(), bbox.y(), bbox.x() + bbox.width(), bbox.y() + bbox.height());
-                let bands = [
-                    (ox0, oy0, ox1, iy0.max(oy0).min(oy1)),
-                    (ox0, iy1.max(oy0).min(oy1), ox1, oy1),
-                    (ox0, iy0.max(oy0), ix0.max(ox0).min(ox1), iy1.min(oy1)),
-                    (ix1.max(ox0).min(ox1), iy0.max(oy0), ox1, iy1.min(oy1)),
-                ];
-                for (x0, y0, x1, y1) in bands {
-                    if x1 - x0 > 0.01 && y1 - y0 > 0.01 {
-                        list.push(DisplayCommand::SolidColor { rect: Rect::new(x0, y0, x1 - x0, y1 - y0), color: shade });
-                    }
-                }
+                list.push(DisplayCommand::BoxShadow {
+                    rect: bbox,
+                    radius: eff_radius,
+                    offset_x: l.offset_x,
+                    offset_y: l.offset_y,
+                    blur: l.blur,
+                    spread: l.spread,
+                    color,
+                    inset: false,
+                });
             }
         }
 
@@ -956,6 +944,31 @@ fn paint_box_self(
                 } else {
                     list.push(DisplayCommand::Border { rect: bbox, widths: b, color: b_color });
                 }
+            }
+        }
+
+        // Inset shadows paint above the background, inside the padding box.
+        if let Some(layers) = &s.box_shadows
+            && layers.iter().any(|l| l.inset)
+        {
+            let pbox = layout_box.dimensions.padding_box();
+            let b = layout_box.dimensions.border;
+            let inner_radius = (eff_radius - b.top.max(b.right).max(b.bottom).max(b.left)).max(0.0);
+            for l in layers.iter().rev().filter(|l| l.inset) {
+                let color = s.fade(l.color.unwrap_or(s.color));
+                if color.a == 0 {
+                    continue;
+                }
+                list.push(DisplayCommand::BoxShadow {
+                    rect: pbox,
+                    radius: inner_radius,
+                    offset_x: l.offset_x,
+                    offset_y: l.offset_y,
+                    blur: l.blur,
+                    spread: l.spread,
+                    color,
+                    inset: true,
+                });
             }
         }
 

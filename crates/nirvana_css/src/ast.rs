@@ -231,6 +231,19 @@ pub struct GridPlacement {
     pub span: Option<u16>,
 }
 
+/// One layer of a `box-shadow` list (CSS Backgrounds 3 §7.1). Lengths stay as parsed
+/// (`Px`, `Em`, `Calc`, ...) so they resolve against the element's own font size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShadowLayer {
+    pub offset_x: PropertyValue,
+    pub offset_y: PropertyValue,
+    pub blur: PropertyValue,
+    pub spread: PropertyValue,
+    /// `None` means `currentcolor`.
+    pub color: Option<Rgba>,
+    pub inset: bool,
+}
+
 /// Resolved property value representation in the CSS AST.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertyValue {
@@ -263,6 +276,8 @@ pub enum PropertyValue {
         /// Shadow colour including alpha.
         color: Rgba,
     },
+    /// Every layer of a `box-shadow` list, first layer on top.
+    BoxShadows(Vec<ShadowLayer>),
     /// RGBA Color value.
     Color(Rgba),
     /// CSS Color 5 `light-dark(<light>, <dark>)` resolved against inherited `color-scheme`.

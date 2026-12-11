@@ -243,6 +243,33 @@ fn box_shadow_paints_outside_the_border_box() {
 }
 
 #[test]
+fn box_shadow_layers_render_like_a_browser() {
+    let engine = engine_with(
+        r#"<body style="margin:0;background:#ffffff">
+        <div style="position:absolute;left:40px;top:40px;width:100px;height:60px;background:#ffffff;
+                    box-shadow:0 0 0 4px #0000ff, 0 20px 10px -5px rgba(255,0,0,1)"></div>
+        <div style="position:absolute;left:220px;top:40px;width:100px;height:100px;background:#ffffff;
+                    border:2px solid #000000;box-shadow:inset 0 0 12px #00aa00"></div>
+        </body>"#,
+    );
+    // The 4px blue ring hugs the box crisply, on top of the red drop shadow.
+    assert_pixel(&engine, 38, 70, Rgba::rgb(0, 0, 255), "ring on the left");
+    assert_pixel(&engine, 90, 102, Rgba::rgb(0, 0, 255), "ring at the bottom");
+    assert_pixel(&engine, 33, 70, Rgba::rgb(255, 255, 255), "nothing past the ring");
+    // The red shadow is pushed 20px down and pulled in 5px by the negative spread.
+    let below = pixel_at(&engine, 90, 112);
+    assert!(below.r > 200 && below.g < 200, "red shadow under the box, got {below:?}");
+    assert_pixel(&engine, 90, 30, Rgba::rgb(255, 255, 255), "no red shadow above");
+    // The box itself still shows its own background.
+    assert_pixel(&engine, 90, 70, Rgba::rgb(255, 255, 255), "box background");
+    // Inset: green inside the edge of the padding box, clear in the middle, none outside.
+    let edge = pixel_at(&engine, 224, 92);
+    assert!(edge.g > edge.r + 40, "inset shadow at the inner edge, got {edge:?}");
+    assert_pixel(&engine, 272, 92, Rgba::rgb(255, 255, 255), "inset centre");
+    assert_pixel(&engine, 214, 92, Rgba::rgb(255, 255, 255), "no inset shadow outside");
+}
+
+#[test]
 fn fixed_positioning_stays_anchored_while_scrolling() {
     let mut engine = NirvanaEngine::new(300, 300);
     engine.set_scale_factor(1.0);

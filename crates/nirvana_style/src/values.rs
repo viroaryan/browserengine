@@ -420,6 +420,18 @@ impl CalcLength {
     }
 }
 
+/// One computed `box-shadow` layer, lengths in CSS px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoxShadowLayer {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    /// `None` means `currentcolor` (the element's `color`).
+    pub color: Option<Rgba>,
+    pub inset: bool,
+}
+
 /// Fully computed and resolved style properties for a DOM element.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComputedValues {
@@ -514,8 +526,10 @@ pub struct ComputedValues {
     pub mask_repeat: BackgroundRepeat,
     /// Inherited CSS `color-scheme: dark` flag used to resolve `light-dark(l, d)`.
     pub color_scheme_dark: bool,
-    /// `box-shadow`: (x, y, blur, colour).
+    /// First outer `box-shadow` layer as (x, y, blur, colour), kept for older callers.
     pub box_shadow: Option<(f32, f32, f32, Rgba)>,
+    /// Every `box-shadow` layer, first on top.
+    pub box_shadows: Option<std::sync::Arc<[BoxShadowLayer]>>,
     /// Resolved generated `content` (for `::before` / `::after`).
     pub content: ContentKind,
     pub text_decoration_underline: bool,
@@ -748,6 +762,7 @@ impl Default for ComputedValues {
             mask_repeat: BackgroundRepeat::Repeat,
             color_scheme_dark: false,
             box_shadow: None,
+            box_shadows: None,
             content: ContentKind::None,
             text_decoration_underline: false,
             text_align: TextAlign::Left,

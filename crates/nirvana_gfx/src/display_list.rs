@@ -83,6 +83,19 @@ pub enum DisplayCommand {
         radius: f32,
         blur_px: f32,
     },
+    /// One CSS `box-shadow` layer (CSS Backgrounds 3 §7.1): a Gaussian-blurred copy of
+    /// the box. Outer shadows use the border box as `rect` and paint only outside it;
+    /// inset shadows use the padding box and paint only inside it. Lengths in CSS px.
+    BoxShadow {
+        rect: Rect,
+        radius: f32,
+        offset_x: f32,
+        offset_y: f32,
+        blur: f32,
+        spread: f32,
+        color: Rgba,
+        inset: bool,
+    },
     /// Renders a CSS gradient tiled across `rect` at explicit `tile_w x tile_h` cell size.
     TiledGradient {
         rect: Rect,

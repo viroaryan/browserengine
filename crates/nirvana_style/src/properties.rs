@@ -158,7 +158,10 @@ pub fn apply_css_wide_keyword(
         "mask-position" | "-webkit-mask-position" => computed.mask_position = src.mask_position,
         "mask-repeat" | "-webkit-mask-repeat" => computed.mask_repeat = src.mask_repeat,
         "box-sizing" => computed.box_sizing_border_box = src.box_sizing_border_box,
-        "box-shadow" => computed.box_shadow = src.box_shadow,
+        "box-shadow" => {
+            computed.box_shadow = src.box_shadow;
+            computed.box_shadows = src.box_shadows.clone();
+        }
         "text-shadow" => computed.text_shadow = src.text_shadow,
         "width" => computed.width = src.width,
         "height" => computed.height = src.height,

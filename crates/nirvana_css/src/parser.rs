@@ -1,6 +1,7 @@
 //! CSS recursive-descent parser converting tokens into AST RuleSets and StyleSheets.
 
 use crate::ast::{
+    ShadowLayer,
     AttrOp, Combinator, Declaration, FontFaceRule, GridPlacement, GridTrackDef, PropertyValue,
     RelativeSelector, RuleSet, Selector, SelectorSegment, SimpleSelector, StyleSheet,
 };
@@ -897,6 +898,13 @@ impl CssParser {
             }
             if tokens_have_var(clean_tokens) {
                 push(&prop_lower, PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+                return;
+            }
+            if prop_lower == "box-shadow" {
+                if let Some(layers) = parse_box_shadow_layers(clean_tokens) {
+                    push(&prop_lower, PropertyValue::BoxShadows(layers), decls);
+                }
+                // An invalid box-shadow declaration is dropped (CSS Syntax §5.4.4).
                 return;
             }
             if let Some(shadow) = parse_shadow_layers(clean_tokens) {
@@ -2126,6 +2134,98 @@ fn border_width_value(val: &PropertyValue) -> Option<PropertyValue> {
         };
     }
     None
+}
+
+/// Splits a comma-separated list at top-level commas.
+fn split_top_level_commas(tokens: &[Token]) -> Vec<&[Token]> {
+    let mut layers: Vec<&[Token]> = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (idx, tok) in tokens.iter().enumerate() {
+        match tok {
+            Token::Function(_) | Token::OpenParen => depth += 1,
+            Token::CloseParen => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                layers.push(&tokens[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    layers.push(&tokens[start..]);
+    layers
+}
+
+/// `box-shadow: <shadow>#` where `<shadow> = <color>? && [<length>{2} <length [0,inf]>?
+/// <length>?] && inset?` (CSS Backgrounds 3 §7.1). Any invalid layer makes the whole
+/// value invalid.
+fn parse_box_shadow_layers(tokens: &[Token]) -> Option<Vec<ShadowLayer>> {
+    let is_length = |v: &PropertyValue| {
+        matches!(
+            v,
+            PropertyValue::Px(_)
+                | PropertyValue::Em(_)
+                | PropertyValue::Rem(_)
+                | PropertyValue::Pt(_)
+                | PropertyValue::Vw(_)
+                | PropertyValue::Vh(_)
+                | PropertyValue::Calc(_)
+        ) || matches!(v, PropertyValue::Number(n) if *n == 0.0)
+    };
+    let mut out = Vec::new();
+    for layer in split_top_level_commas(tokens) {
+        let parsed = parse_value_list(layer);
+        if parsed.is_empty() {
+            return None;
+        }
+        let mut lengths: Vec<PropertyValue> = Vec::new();
+        let mut color: Option<Option<Rgba>> = None;
+        let mut inset = false;
+        // Lengths must be one contiguous run.
+        let mut lengths_done = false;
+        for v in parsed {
+            if is_length(&v) {
+                if lengths_done || lengths.len() == 4 {
+                    return None;
+                }
+                lengths.push(v);
+                continue;
+            }
+            if !lengths.is_empty() {
+                lengths_done = true;
+            }
+            match v {
+                PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("inset") && !inset => inset = true,
+                PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") && color.is_none() => color = Some(None),
+                PropertyValue::Color(c) if color.is_none() => color = Some(Some(c)),
+                // `light-dark()` resolves at compute time elsewhere; a shadow keeps the light one.
+                PropertyValue::LightDark(light, _) if color.is_none() => match *light {
+                    PropertyValue::Color(c) => color = Some(Some(c)),
+                    _ => color = Some(None),
+                },
+                _ => return None,
+            }
+        }
+        if lengths.len() < 2 {
+            return None;
+        }
+        let zero = PropertyValue::Px(0.0);
+        let blur = lengths.get(2).cloned().unwrap_or_else(|| zero.clone());
+        if matches!(blur, PropertyValue::Px(b) | PropertyValue::Em(b) | PropertyValue::Rem(b) | PropertyValue::Pt(b) if b < 0.0) {
+            return None;
+        }
+        let spread = lengths.get(3).cloned().unwrap_or(zero);
+        let mut it = lengths.into_iter();
+        out.push(ShadowLayer {
+            offset_x: it.next()?,
+            offset_y: it.next()?,
+            blur,
+            spread,
+            color: color.unwrap_or(None),
+            inset,
+        });
+    }
+    Some(out)
 }
 
 fn parse_shadow_layers(tokens: &[Token]) -> Option<PropertyValue> {
