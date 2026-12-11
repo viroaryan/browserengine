@@ -399,11 +399,12 @@ pub struct PropIcEntry {
     pub proto: u32,
     /// For `PROP_IC_PROTO`: holder `ObjRef.0`. For `PROP_IC_TRANSITION`: target `ShapeId.0`.
     pub aux: u32,
-    /// For `PROP_IC_PROTO` / `PROP_IC_TRANSITION`: expected `heap.proto_epoch`.
+    /// For `PROP_IC_PROTO` / `PROP_IC_TRANSITION` / `PROP_IC_ABSENT`: expected `heap.proto_epoch`.
     pub epoch: u32,
     /// Slot offset in `obj.slots` or `holder.slots`.
     pub slot: u16,
-    /// 0 = empty, 1 = own data (writable), 2 = own data (read-only), 3 = proto data hit, 4 = shape transition add.
+    /// 0 = empty, 1 = own data (writable), 2 = own data (read-only), 3 = proto data hit, 4 = shape transition add,
+    /// 5 = absent everywhere on the chain.
     pub kind: u8,
 }
 
@@ -423,7 +424,7 @@ impl PropIc {
         if shape == 0 {
             return;
         }
-        let check_proto = entry.kind == PROP_IC_PROTO || entry.kind == PROP_IC_TRANSITION;
+        let check_proto = entry.kind == PROP_IC_PROTO || entry.kind == PROP_IC_TRANSITION || entry.kind == PROP_IC_ABSENT;
         for i in 0..PROP_IC_CAP {
             let s = self.shapes[i].get();
             if s == 0 {
@@ -447,6 +448,9 @@ pub const PROP_IC_OWN_WRITABLE: u8 = 1;
 pub const PROP_IC_OWN_READONLY: u8 = 2;
 pub const PROP_IC_PROTO: u8 = 3;
 pub const PROP_IC_TRANSITION: u8 = 4;
+/// A read that finds nothing: the receiver's shape lacks the key and so does every object on
+/// its prototype chain, as of `epoch`. Only plain objects, arrays and functions qualify.
+pub const PROP_IC_ABSENT: u8 = 5;
 /// Sentinel in `FunctionCode::prop_ic_map` for instructions without a property inline cache.
 pub const NO_PROP_IC: u32 = u32::MAX;
 

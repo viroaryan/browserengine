@@ -87,6 +87,8 @@ pub struct CompiledRegExp {
     /// `(name, group index)` per named group in pattern order. A name appears more than
     /// once when duplicate names sit in different alternatives.
     pub named_groups: Vec<(Rc<str>, usize)>,
+    /// Search buffers reused from one `exec` to the next.
+    scratch: std::cell::RefCell<exec::Scratch>,
 }
 
 impl std::fmt::Debug for CompiledRegExp {
@@ -125,6 +127,7 @@ impl CompiledRegExp {
             program,
             group_count: parsed.group_count,
             named_groups: parsed.named_groups.into_iter().map(|(n, i)| (Rc::from(n), i)).collect(),
+            scratch: std::cell::RefCell::new(exec::Scratch::default()),
         })
     }
 
@@ -156,24 +159,36 @@ impl CompiledRegExp {
         }
         let mapped = enc.unicode && !enc.ascii;
         let start_idx = if mapped { enc.utf16_to_idx[start_utf16] } else { start_utf16 };
+        // A nested search of the same regex (none happens today) would find the buffers
+        // taken and simply start with empty ones.
+        let sc = self.scratch.try_borrow_mut().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default();
         match &enc.units {
-            Units::Ascii(s) => self.run_exec(exec::Exec::new(&self.program, s.as_bytes(), self.group_count), enc, start_idx, sticky, mapped),
-            Units::Wide(v) => self.run_exec(exec::Exec::new(&self.program, &v[..], self.group_count), enc, start_idx, sticky, mapped),
+            Units::Ascii(s) => self.run_exec(exec::Exec::with_scratch(&self.program, s.as_bytes(), self.group_count, sc), enc, start_idx, sticky, mapped),
+            Units::Wide(v) => self.run_exec(exec::Exec::with_scratch(&self.program, &v[..], self.group_count, sc), enc, start_idx, sticky, mapped),
         }
     }
 
     #[inline]
     fn run_exec<U: exec::Unit>(&self, mut ex: exec::Exec<'_, U>, enc: &Encoded, start_idx: usize, sticky: bool, mapped: bool) -> Result<Option<MatchResult>, BacktrackLimit> {
-        let found = ex.search(start_idx, sticky).map_err(|_| BacktrackLimit)?;
-        let Some((s, e)) = found else { return Ok(None) };
-        let map = |i: usize| if mapped { enc.idx_to_utf16[i] } else { i };
-        let caps = (0..self.group_count)
-            .map(|g| {
-                let (a, b) = (ex.caps[2 * g + 2], ex.caps[2 * g + 3]);
-                if a == usize::MAX || b == usize::MAX { None } else { Some((map(a), map(b))) }
-            })
-            .collect();
-        Ok(Some(MatchResult { start: map(s), end: map(e), captures: caps }))
+        let found = ex.search(start_idx, sticky);
+        let res = match found {
+            Err(_) => Err(BacktrackLimit),
+            Ok(None) => Ok(None),
+            Ok(Some((s, e))) => {
+                let map = |i: usize| if mapped { enc.idx_to_utf16[i] } else { i };
+                let caps = (0..self.group_count)
+                    .map(|g| {
+                        let (a, b) = (ex.caps[2 * g + 2], ex.caps[2 * g + 3]);
+                        if a == usize::MAX || b == usize::MAX { None } else { Some((map(a), map(b))) }
+                    })
+                    .collect();
+                Ok(Some(MatchResult { start: map(s), end: map(e), captures: caps }))
+            }
+        };
+        if let Ok(mut slot) = self.scratch.try_borrow_mut() {
+            *slot = ex.into_scratch();
+        }
+        res
     }
 
     /// Returns the next UTF-16 position after an empty match (steps over a surrogate
@@ -257,6 +272,13 @@ enum Units {
 impl Encoded {
     pub fn new(input: &str, unicode: bool) -> Self {
         Self::from_rc(&std::rc::Rc::from(input), unicode)
+    }
+
+    /// The encoding of an input already known to be ASCII, skipping the scan that checks it.
+    pub fn from_ascii_rc(input: &std::rc::Rc<str>, unicode: bool) -> Self {
+        debug_assert!(input.is_ascii());
+        let len = input.len();
+        Self { units: Units::Ascii(std::rc::Rc::clone(input)), idx_to_utf16: Vec::new(), utf16_to_idx: Vec::new(), unicode, ascii: true, len_utf16: len }
     }
 
     pub fn from_rc(input: &std::rc::Rc<str>, unicode: bool) -> Self {
