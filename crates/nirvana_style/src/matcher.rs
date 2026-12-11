@@ -45,7 +45,44 @@ pub fn matches_selector(node_id: Id<Node>, selector: &Selector, dom: &DomTree) -
         return true;
     }
 
-    match_combinator_chain(node_id, &selector.ancestors, 0, dom)
+    match_combinator_chain(node_id, &selector.ancestors, 0, dom) == Chain::Matched
+}
+
+/// Outcome of matching the rest of a selector from one element, so a failure can tell the
+/// callers further right how far back it is worth retrying (the scheme Servo and Blink
+/// use). Without it, `div div div … span` on a deep page retries every ancestor
+/// combination and runs in time exponential in the number of descendant combinators.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Chain {
+    Matched,
+    /// The compound didn't match here: try the next candidate for the nearest `~` or ` `.
+    RestartFromClosestLaterSibling,
+    /// Retrying siblings can't help: try the next candidate for the nearest ` `.
+    RestartFromClosestDescendant,
+    /// No candidate further up can match either: give up on the whole selector.
+    NotMatchedGlobally,
+}
+
+/// The element `combinator` moves to from `current`: its parent element for `>`, its
+/// closest element ancestor for ` `, its previous element sibling for `+` and `~`.
+#[inline]
+fn next_for_combinator(dom: &DomTree, current: Id<Node>, combinator: Combinator) -> Option<Id<Node>> {
+    match combinator {
+        Combinator::Child => dom
+            .parent(current)
+            .filter(|p| dom.node_type(*p) == Some(NodeType::Element)),
+        Combinator::Descendant => {
+            let mut cursor = dom.parent(current);
+            while let Some(anc) = cursor {
+                if dom.node_type(anc) == Some(NodeType::Element) {
+                    return Some(anc);
+                }
+                cursor = dom.parent(anc);
+            }
+            None
+        }
+        Combinator::NextSibling | Combinator::SubsequentSibling => prev_element_sibling(dom, current),
+    }
 }
 
 fn match_combinator_chain(
@@ -53,58 +90,36 @@ fn match_combinator_chain(
     segments: &[nirvana_css::ast::SelectorSegment],
     idx: usize,
     dom: &DomTree,
-) -> bool {
-    if idx >= segments.len() {
-        return true;
-    }
-    let seg = &segments[idx];
-
-    match seg.combinator {
-        Combinator::Child => {
-            if let Some(parent_id) = dom.parent(current_id)
-                && dom.node_type(parent_id) == Some(NodeType::Element)
-                && matches_compound(parent_id, &seg.simple_selectors, dom)
-            {
-                return match_combinator_chain(parent_id, segments, idx + 1, dom);
-            }
-            false
+) -> Chain {
+    let Some(seg) = segments.get(idx) else {
+        return Chain::Matched;
+    };
+    let combinator = seg.combinator;
+    let not_found = match combinator {
+        Combinator::NextSibling | Combinator::SubsequentSibling => Chain::RestartFromClosestDescendant,
+        Combinator::Child | Combinator::Descendant => Chain::NotMatchedGlobally,
+    };
+    let mut next = next_for_combinator(dom, current_id, combinator);
+    loop {
+        let Some(element) = next else {
+            return not_found;
+        };
+        let result = if matches_compound(element, &seg.simple_selectors, dom) {
+            match_combinator_chain(element, segments, idx + 1, dom)
+        } else {
+            Chain::RestartFromClosestLaterSibling
+        };
+        match (result, combinator) {
+            (Chain::Matched, _) | (Chain::NotMatchedGlobally, _) | (_, Combinator::NextSibling) => return result,
+            (_, Combinator::Child) => return Chain::RestartFromClosestDescendant,
+            (Chain::RestartFromClosestDescendant, Combinator::SubsequentSibling) => return result,
+            _ => {}
         }
-        Combinator::Descendant => {
-            let mut cursor = dom.parent(current_id);
-            while let Some(anc_id) = cursor {
-                if dom.node_type(anc_id) == Some(NodeType::Element)
-                    && matches_compound(anc_id, &seg.simple_selectors, dom)
-                    && match_combinator_chain(anc_id, segments, idx + 1, dom)
-                {
-                    return true;
-                }
-                cursor = dom.parent(anc_id);
-            }
-            false
-        }
-        Combinator::NextSibling => {
-            if let Some(prev_elem) = prev_element_sibling(dom, current_id)
-                && matches_compound(prev_elem, &seg.simple_selectors, dom)
-            {
-                return match_combinator_chain(prev_elem, segments, idx + 1, dom);
-            }
-            false
-        }
-        Combinator::SubsequentSibling => {
-            let mut cursor = prev_element_sibling(dom, current_id);
-            while let Some(sib_id) = cursor {
-                if matches_compound(sib_id, &seg.simple_selectors, dom)
-                    && match_combinator_chain(sib_id, segments, idx + 1, dom)
-                {
-                    return true;
-                }
-                cursor = prev_element_sibling(dom, sib_id);
-            }
-            false
-        }
+        next = next_for_combinator(dom, element, combinator);
     }
 }
 
+#[inline]
 fn prev_element_sibling(dom: &DomTree, node_id: Id<Node>) -> Option<Id<Node>> {
     let mut cursor = dom.get_node(node_id)?.prev_sibling;
     while let Some(sib) = cursor {

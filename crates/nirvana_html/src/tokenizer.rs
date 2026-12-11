@@ -262,6 +262,24 @@ impl Tokenizer {
     // ---------------------------------------------------------------------------------
 
     #[inline]
+    /// Copies the run of plain characters of a quoted attribute value in one go, up to the
+    /// closing quote, a character reference or a NUL, which the state machine then handles.
+    /// A multi-megabyte `data:` URL would otherwise go through the state machine one char at
+    /// a time.
+    #[inline]
+    fn take_attr_value_run(&mut self, quote: char) {
+        let start = self.pos;
+        if start >= self.input.len() {
+            return;
+        }
+        let rest = &self.input[start..];
+        let len = rest.iter().position(|&c| c == quote || c == '&' || c == '\0').unwrap_or(rest.len());
+        if len > 0 {
+            self.attr_value.extend(&rest[..len]);
+            self.pos = start + len;
+        }
+    }
+
     fn emit_char(&mut self, c: char) {
         self.pending.push_back(Token::Character(c));
     }
@@ -810,26 +828,32 @@ impl Tokenizer {
                     self.reconsume();
                 }
             },
-            S::AttributeValueDoubleQuoted => match self.consume() {
-                Some('"') => self.state = S::AfterAttributeValueQuoted,
-                Some('&') => {
-                    self.return_state = S::AttributeValueDoubleQuoted;
-                    self.state = S::CharacterReference;
+            S::AttributeValueDoubleQuoted => {
+                self.take_attr_value_run('"');
+                match self.consume() {
+                    Some('"') => self.state = S::AfterAttributeValueQuoted,
+                    Some('&') => {
+                        self.return_state = S::AttributeValueDoubleQuoted;
+                        self.state = S::CharacterReference;
+                    }
+                    Some('\0') => self.attr_value.push(REPLACEMENT),
+                    Some(c) => self.attr_value.push(c),
+                    None => self.emit_eof(),
                 }
-                Some('\0') => self.attr_value.push(REPLACEMENT),
-                Some(c) => self.attr_value.push(c),
-                None => self.emit_eof(),
-            },
-            S::AttributeValueSingleQuoted => match self.consume() {
-                Some('\'') => self.state = S::AfterAttributeValueQuoted,
-                Some('&') => {
-                    self.return_state = S::AttributeValueSingleQuoted;
-                    self.state = S::CharacterReference;
+            }
+            S::AttributeValueSingleQuoted => {
+                self.take_attr_value_run('\'');
+                match self.consume() {
+                    Some('\'') => self.state = S::AfterAttributeValueQuoted,
+                    Some('&') => {
+                        self.return_state = S::AttributeValueSingleQuoted;
+                        self.state = S::CharacterReference;
+                    }
+                    Some('\0') => self.attr_value.push(REPLACEMENT),
+                    Some(c) => self.attr_value.push(c),
+                    None => self.emit_eof(),
                 }
-                Some('\0') => self.attr_value.push(REPLACEMENT),
-                Some(c) => self.attr_value.push(c),
-                None => self.emit_eof(),
-            },
+            }
             S::AttributeValueUnquoted => match self.consume() {
                 Some(c) if is_ws(c) => self.state = S::BeforeAttributeName,
                 Some('&') => {
