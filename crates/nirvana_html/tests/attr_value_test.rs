@@ -37,3 +37,41 @@ fn multi_megabyte_values_parse_quickly_and_whole() {
     assert_eq!(attr(&html, "p", "title").len(), 100_000);
     assert!(t.elapsed().as_secs_f32() < 10.0, "{:?}", t.elapsed());
 }
+
+#[test]
+fn non_ascii_text_tags_and_values_survive_byte_offsets() {
+    let html = "<p id=a title=é>日本語 &amp;テキスト &notin; &notit; 😀</p>\
+                <div id=b data-x='ü&lt;ß' data-y=\"€\" data-z=ñ></div>\
+                <span id=c>a&ampé</span><x-ünï id=d>ok</x-ünï>\r\n<p id=e>line1\r\nline2\rline3</p>";
+    let dom = parse_html(html);
+    let text_of = |id: &str| {
+        let mut stack = vec![dom.root_id()];
+        while let Some(n) = stack.pop() {
+            if dom.get_attribute(n, "id") == Some(id) {
+                let mut out = String::new();
+                let mut todo = vec![n];
+                while let Some(m) = todo.pop() {
+                    if let Some(node) = dom.get_node(m)
+                        && let nirvana_dom::NodeData::Text(t) = &node.data
+                    {
+                        out.push_str(t);
+                    }
+                    let mut kids = dom.children(m);
+                    kids.reverse();
+                    todo.extend(kids);
+                }
+                return out;
+            }
+            stack.extend(dom.children(n));
+        }
+        panic!("no #{id}");
+    };
+    assert_eq!(attr(html, "a", "title"), "é");
+    assert_eq!(text_of("a"), "日本語 &テキスト ∉ ¬it; 😀");
+    assert_eq!(attr(html, "b", "data-x"), "ü<ß");
+    assert_eq!(attr(html, "b", "data-y"), "€");
+    assert_eq!(attr(html, "b", "data-z"), "ñ");
+    assert_eq!(text_of("c"), "a&é");
+    assert_eq!(text_of("d"), "ok");
+    assert_eq!(text_of("e"), "line1\nline2\nline3");
+}

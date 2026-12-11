@@ -30,6 +30,23 @@ pub fn match_longest_named(input: &[char]) -> Option<(usize, &'static str)> {
         .find_map(|len| lookup_named(&candidate[..len]).map(|v| (len, v)))
 }
 
+/// [`match_longest_named`] over text: the length returned is in bytes, which for the
+/// all-ASCII names equals the character count.
+pub fn match_longest_named_str(input: &str) -> Option<(usize, &'static str)> {
+    let bytes = input.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() && end < MAX_ENTITY_NAME_LEN && bytes[end].is_ascii_alphanumeric() {
+        end += 1;
+    }
+    if end < bytes.len() && end < MAX_ENTITY_NAME_LEN && bytes[end] == b';' {
+        end += 1;
+    }
+    let candidate = &input[..end];
+    (1..=candidate.len())
+        .rev()
+        .find_map(|len| lookup_named(&candidate[..len]).map(|v| (len, v)))
+}
+
 /// Maps a numeric character reference code point to the character the spec mandates
 /// (§13.2.5.80 numeric character reference end state).
 pub fn numeric_reference_char(code: u32) -> char {

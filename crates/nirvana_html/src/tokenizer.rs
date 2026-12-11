@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 
-use crate::entities::{match_longest_named, numeric_reference_char};
+use crate::entities::{match_longest_named_str, numeric_reference_char};
 use crate::token::{DoctypeData, TagData, Token};
 
 /// Tokenizer states. `pub` so the tree builder can switch content models.
@@ -103,7 +103,9 @@ fn is_ws(c: char) -> bool {
 }
 
 pub struct Tokenizer {
-    input: Vec<char>,
+    /// The preprocessed input (newlines normalized); `pos` is a byte offset into it. Kept as
+    /// UTF-8 rather than one `char` per character, which took four times the page's size.
+    input: String,
     pos: usize,
     state: State,
     return_state: State,
@@ -136,7 +138,7 @@ pub struct Tokenizer {
 impl Tokenizer {
     pub fn new(input: &str) -> Self {
         // §13.2.3.5 Preprocessing the input stream: normalize newlines.
-        let mut chars = Vec::with_capacity(input.len());
+        let mut chars = String::with_capacity(input.len());
         let mut prev_cr = false;
         for c in input.chars() {
             match c {
@@ -227,21 +229,40 @@ impl Tokenizer {
 
     #[inline]
     fn consume(&mut self) -> Option<char> {
-        let c = self.input.get(self.pos).copied();
-        self.pos += 1;
-        c
+        let bytes = self.input.as_bytes();
+        match bytes.get(self.pos) {
+            Some(&b) if b < 0x80 => {
+                self.pos += 1;
+                Some(b as char)
+            }
+            Some(_) => {
+                let c = self.input[self.pos..].chars().next();
+                self.pos += c.map_or(1, char::len_utf8);
+                c
+            }
+            None => {
+                // Past the end: still advance, so `reconsume` lands back on the end.
+                self.pos += 1;
+                None
+            }
+        }
     }
 
     /// Reconsumes the current input character in the next state.
     #[inline]
     fn reconsume(&mut self) {
         self.pos -= 1;
+        while self.pos < self.input.len() && !self.input.is_char_boundary(self.pos) {
+            self.pos -= 1;
+        }
     }
 
     fn lookahead_is(&self, s: &str, case_insensitive: bool) -> bool {
-        for (idx, expected) in (self.pos..).zip(s.chars()) {
-            match self.input.get(idx) {
-                Some(&c) => {
+        let rest = self.input.get(self.pos..).unwrap_or("");
+        let mut have = rest.chars();
+        for expected in s.chars() {
+            match have.next() {
+                Some(c) => {
                     let eq = if case_insensitive {
                         c.eq_ignore_ascii_case(&expected)
                     } else {
@@ -261,7 +282,6 @@ impl Tokenizer {
     // Emission helpers
     // ---------------------------------------------------------------------------------
 
-    #[inline]
     /// Copies the run of plain characters of a quoted attribute value in one go, up to the
     /// closing quote, a character reference or a NUL, which the state machine then handles.
     /// A multi-megabyte `data:` URL would otherwise go through the state machine one char at
@@ -269,15 +289,53 @@ impl Tokenizer {
     #[inline]
     fn take_attr_value_run(&mut self, quote: char) {
         let start = self.pos;
-        if start >= self.input.len() {
+        let Some(rest) = self.input.get(start..) else {
             return;
-        }
-        let rest = &self.input[start..];
-        let len = rest.iter().position(|&c| c == quote || c == '&' || c == '\0').unwrap_or(rest.len());
+        };
+        // The stop characters are ASCII, and UTF-8 never reuses ASCII bytes inside a
+        // multi-byte character, so a byte search finds exactly the stop characters.
+        let q = quote as u8;
+        let len = rest.bytes().position(|b| b == q || b == b'&' || b == 0).unwrap_or(rest.len());
         if len > 0 {
-            self.attr_value.extend(&rest[..len]);
+            self.attr_value.push_str(&rest[..len]);
             self.pos = start + len;
         }
+    }
+
+    /// Takes, in one piece, the text at the current position that the present state would
+    /// otherwise emit as one `Character` token per character: in the data and RCDATA states
+    /// up to `<`, `&` or NUL, in RAWTEXT and script data up to `<` or NUL, and in PLAINTEXT
+    /// up to NUL. The stop characters are left for the state machine. Returns the byte range
+    /// of the run in the input, or None when tokens are already queued, the state is any
+    /// other, or the run is empty.
+    pub fn take_text_run(&mut self) -> Option<std::ops::Range<usize>> {
+        if !self.pending.is_empty() || self.eof_emitted {
+            return None;
+        }
+        let stop_at_amp = match self.state {
+            State::Data | State::Rcdata => true,
+            State::Rawtext | State::ScriptData | State::Plaintext => false,
+            _ => return None,
+        };
+        let stop_at_lt = self.state != State::Plaintext;
+        let start = self.pos;
+        let rest = self.input.as_bytes().get(start..)?;
+        // The stop characters are ASCII, which UTF-8 never reuses inside a multi-byte
+        // character, so the run always ends on a character boundary.
+        let len = rest
+            .iter()
+            .position(|&b| b == 0 || (stop_at_lt && b == b'<') || (stop_at_amp && b == b'&'))
+            .unwrap_or(rest.len());
+        if len == 0 {
+            return None;
+        }
+        self.pos = start + len;
+        Some(start..start + len)
+    }
+
+    /// The input text in `range`, as returned by [`Tokenizer::take_text_run`].
+    pub fn input_slice(&self, range: std::ops::Range<usize>) -> &str {
+        self.input.get(range).unwrap_or("")
     }
 
     fn emit_char(&mut self, c: char) {
@@ -1113,7 +1171,8 @@ impl Tokenizer {
                     self.doctype.force_quirks = true;
                     self.emit_doctype();
                     self.emit_eof();
-                } else if self.input[self.pos].is_ascii_whitespace() && is_ws(self.input[self.pos])
+                } else if self.input.as_bytes()[self.pos].is_ascii_whitespace()
+                    && is_ws(self.input.as_bytes()[self.pos] as char)
                 {
                     self.pos += 1;
                 } else if self.lookahead_is("public", true) {
@@ -1293,18 +1352,16 @@ impl Tokenizer {
                 }
             }
             S::NamedCharacterReference => {
-                match match_longest_named(&self.input[self.pos..]) {
+                match match_longest_named_str(self.input.get(self.pos..).unwrap_or("")) {
                     Some((len, value)) => {
-                        let last = self.input[self.pos + len - 1];
-                        let next = self.input.get(self.pos + len).copied();
+                        let last = self.input.as_bytes()[self.pos + len - 1] as char;
+                        let next = self.input[self.pos + len..].chars().next();
                         if self.in_attribute_return_state()
                             && last != ';'
                             && next.is_some_and(|n| n == '=' || n.is_ascii_alphanumeric())
                         {
-                            for i in 0..len {
-                                let ch = self.input[self.pos + i];
-                                self.temp_buffer.push(ch);
-                            }
+                            let (from, to) = (self.pos, self.pos + len);
+                            self.temp_buffer.push_str(&self.input[from..to]);
                             self.pos += len;
                             self.flush_char_ref_buffer();
                             self.state = self.return_state;
