@@ -3409,7 +3409,47 @@ fn number_to_fixed(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) ->
         return Ok(Val::String(Rc::from(number_to_string(x))));
     }
     let x = if x == 0.0 { 0.0 } else { x };
-    Ok(Val::String(Rc::from(format!("{:.*}", d as usize, x))))
+    let body = fixed_half_up(x.abs(), d as usize);
+    Ok(Val::String(Rc::from(if x < 0.0 { format!("-{body}") } else { body })))
+}
+
+/// `ax` (finite, non-negative, below 1e21) with `d` digits after the point, rounding an exact
+/// tie up as Number.prototype.toFixed requires; Rust's own formatting rounds ties to even.
+fn fixed_half_up(ax: f64, d: usize) -> String {
+    let near = format!("{:.*}", d, ax);
+    // Only a value whose next digit rounds to 5 can sit exactly halfway.
+    if !format!("{:.*}", d + 1, ax).ends_with('5') {
+        return near;
+    }
+    // A double's exact decimal expansion has at most 1074 digits after the point.
+    let exact = format!("{:.1074}", ax);
+    let (int_part, frac) = exact.split_once('.').unwrap_or((&exact, ""));
+    let next = frac.as_bytes().get(d).copied().unwrap_or(b'0');
+    if next < b'5' {
+        return near;
+    }
+    let mut digits: Vec<u8> = int_part.bytes().chain(frac.bytes().take(d)).collect();
+    let mut i = digits.len();
+    loop {
+        if i == 0 {
+            digits.insert(0, b'1');
+            break;
+        }
+        i -= 1;
+        if digits[i] == b'9' {
+            digits[i] = b'0';
+        } else {
+            digits[i] += 1;
+            break;
+        }
+    }
+    let split = digits.len() - d;
+    let mut out = String::from_utf8(digits[..split].to_vec()).unwrap_or_default();
+    if d > 0 {
+        out.push('.');
+        out.push_str(std::str::from_utf8(&digits[split..]).unwrap_or(""));
+    }
+    out
 }
 
 /// Rust's `{:e}` output (`1.5e3`, `2e-7`) in JavaScript's form (`1.5e+3`, `2e-7`).

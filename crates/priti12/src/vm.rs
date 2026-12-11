@@ -5144,6 +5144,16 @@ impl Vm {
             Val::String(s) => s,
             _ => "",
         };
+        if let Val::Number(_) = obj {
+            if let Some(v) = self.num_prop_ic_get(code, ic_idx) {
+                return Ok(v);
+            }
+            let val = self.get_v(obj, key)?;
+            if key != "length" && array_index(key).is_none() {
+                self.cache_number_prop(code, ic_idx, key, &val);
+            }
+            return Ok(val);
+        }
         let val = self.get_v(obj, key)?;
         // Populate monomorphic IC for non-special keys on shape-backed objects.
         if let Val::Object(r) = *obj
@@ -5215,6 +5225,69 @@ impl Vm {
         Ok(val)
     }
 
+    /// Cached read of a named property on a number primitive, which looks it up from the
+    /// realm's `Number.prototype`: a data property found on that chain, or a known absence.
+    fn num_prop_ic_get(&self, code: &FunctionCode, ic_idx: usize) -> Option<Val> {
+        let ic = code.prop_ic.get(ic_idx)?;
+        let np = self.realm.number_proto.0;
+        for k in 0..PROP_IC_CAP {
+            if ic.shapes[k].get() == NUM_PSEUDO_SHAPE {
+                let e = ic.entries[k].get();
+                if e.epoch != self.heap.proto_epoch || e.proto != np {
+                    continue;
+                }
+                if e.kind == PROP_IC_ABSENT {
+                    return Some(Val::Undefined);
+                }
+                if e.kind == PROP_IC_PROTO
+                    && let Slot::Data(ref v) = self.heap.get(ObjRef(e.aux)).slots[e.slot as usize]
+                {
+                    return Some(v.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Records in the IC where a number's property `key` (not `length` or an index) was found,
+    /// valid while `Number.prototype` stays the realm's and `heap.proto_epoch` holds.
+    fn cache_number_prop(&mut self, code: &FunctionCode, ic_idx: usize, key: &str, val: &Val) {
+        let np = self.realm.number_proto;
+        // Changes to `Number.prototype` must move the epoch like any other prototype's.
+        self.heap.get_mut(np).is_proto = true;
+        let epoch = self.heap.proto_epoch;
+        let mut cur = Some(np);
+        let mut depth = 0;
+        while let Some(h) = cur {
+            depth += 1;
+            if depth > 32 || (h != np && !self.heap.get(h).is_proto) {
+                return;
+            }
+            if self.heap.get(h).shape != DICT_SHAPE
+                && let Some((slot_idx, _, Slot::Data(_))) = self.heap.get_prop_slot(h, key)
+                && slot_idx <= u16::MAX as u32
+            {
+                if let Some(ic) = code.prop_ic.get(ic_idx) {
+                    ic.insert(
+                        NUM_PSEUDO_SHAPE,
+                        PropIcEntry { proto: np.0, aux: h.0, epoch, slot: slot_idx as u16, kind: PROP_IC_PROTO },
+                    );
+                }
+                return;
+            }
+            if self.own_slot(h, key).is_some() {
+                return;
+            }
+            cur = self.heap.get(h).proto;
+        }
+        if matches!(val, Val::Undefined)
+            && self.absent_on_chain(np, key)
+            && let Some(ic) = code.prop_ic.get(ic_idx)
+        {
+            ic.insert(NUM_PSEUDO_SHAPE, PropIcEntry { proto: np.0, aux: 0, epoch, slot: 0, kind: PROP_IC_ABSENT });
+        }
+    }
+
     /// Whether `key` (not `length`, `prototype` or an index) is missing from `r` and its whole
     /// prototype chain, with every object on it a plain object, array or function, so that
     /// the answer stays true while `r`'s shape and prototype and `heap.proto_epoch` hold.
@@ -5227,7 +5300,10 @@ impl Vm {
                 return false;
             }
             let obj = self.heap.get(o);
-            if !matches!(obj.kind, ObjectKind::Ordinary | ObjectKind::Array(_) | ObjectKind::Closure { .. }) {
+            if !matches!(
+                obj.kind,
+                ObjectKind::Ordinary | ObjectKind::Array(_) | ObjectKind::Closure { .. } | ObjectKind::NumberBox(_)
+            ) {
                 return false;
             }
             // Every object after the receiver must be a prototype, so changes to it move the epoch.
@@ -10845,6 +10921,8 @@ pub(crate) const CAPACITY_HINT_MAX: usize = 1 << 16;
 const STR_INFO_SLOTS: usize = 16;
 /// Strings shorter than this are cheap to scan, so they bypass the cache.
 pub(crate) const STR_INFO_MIN_LEN: usize = 48;
+/// IC key for property reads on number primitives (no real shape id gets this large).
+const NUM_PSEUDO_SHAPE: u32 = u32::MAX - 1;
 
 #[derive(Clone, Debug)]
 pub(crate) struct StrInfo {

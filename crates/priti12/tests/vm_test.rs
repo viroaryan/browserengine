@@ -1970,3 +1970,79 @@ fn for_in_own_and_inherited_keys() {
     "#;
     assert_eq!(val(src), "01abinh|xy|z|02|01");
 }
+
+#[test]
+fn objects_with_many_properties() {
+    let src = r#"
+function mk(n, pre) { var o = {}; for (var i = 0; i < n; i++) o[pre + i] = i; return o; }
+var out = [];
+var a = mk(130, "k"), b = mk(130, "k");
+out.push(a.k0 + a.k129 + b.k128, Object.keys(a).length, Object.keys(a)[129]);
+function rd(o) { return o.k5 + o.k129; }
+var s = 0; for (var i = 0; i < 50; i++) s += rd(i % 2 ? a : b);
+out.push(s);
+var c = mk(300, "z"); out.push(c.z299, Object.keys(c).length, c.z1000);
+var d = mk(200, "q"); delete d.q150; out.push(d.q150, d.q199, Object.keys(d).length, "q150" in d);
+var e = mk(140, "w"); Object.defineProperty(e, "w135", { value: 7, writable: false });
+e.w135 = 9; out.push(e.w135, Object.getOwnPropertyDescriptor(e, "w135").writable, e.w139);
+var f = mk(170, "p"); Object.freeze(f); f.p1 = 100; out.push(f.p1, Object.isFrozen(f));
+var g = mk(129, "r"); g.r0 = "x"; g.extra = 1; out.push(g.r0, g.extra, JSON.stringify(g).length);
+var keys = []; for (var k in mk(135, "f")) keys.push(k); out.push(keys.length, keys[134]);
+var h = Object.assign({}, mk(150, "y")); out.push(h.y149, Object.keys(h).length);
+out.join(",");
+    "#;
+    assert_eq!(val(src), "257,130,k129,6700,299,300,,,199,199,false,7,false,139,1,true,x,1,1212,135,f134,149,150");
+}
+
+#[test]
+fn many_big_objects_past_shape_budget() {
+    // Enough distinct 250-key objects to use up the budget for big shapes; later ones
+    // fall back to dictionary mode and must read and enumerate the same way.
+    let src = r#"
+        let ok = 0;
+        for (let j = 0; j < 60; j++) {
+            const o = {};
+            for (let i = 0; i < 250; i++) o["p" + j + "_" + i] = i * j;
+            if (o["p" + j + "_249"] === 249 * j && Object.keys(o).length === 250 && Object.keys(o)[200] === "p" + j + "_200") ok++;
+        }
+        ok
+    "#;
+    assert_eq!(val(src), "60");
+}
+
+#[test]
+fn number_property_cache_invalidates() {
+    let src = r#"
+var out = [];
+function rd(x) { return x.isVector4; }
+function m(x) { return x.toFixed(1); }
+for (var i = 0; i < 5; i++) { out.push(rd(i)); out.push(m(i + 0.25)); }
+Number.prototype.isVector4 = "np";
+out.push(rd(3));
+delete Number.prototype.isVector4;
+out.push(rd(3));
+Object.prototype.isVector4 = "op";
+out.push(rd(3));
+delete Object.prototype.isVector4;
+Object.defineProperty(Number.prototype, "isVector4", { get: function () { return typeof this + this; }, configurable: true });
+out.push(rd(7), rd(8));
+delete Number.prototype.isVector4;
+out.push(rd(1));
+var old = Number.prototype.toFixed;
+Number.prototype.toFixed = function () { return "mine"; };
+out.push(m(2));
+Number.prototype.toFixed = old;
+out.push(m(2));
+function c(x) { return x.constructor === Number; }
+out.push(c(1), c(2.5));
+var nb = new Number(4); out.push(rd(nb), m(nb));
+out.join(",");
+    "#;
+    assert_eq!(val(src), ",0.3,,1.3,,2.3,,3.3,,4.3,np,,op,object7,object8,,mine,2.0,true,true,,4.0");
+}
+
+#[test]
+fn to_fixed_rounds_exact_ties_up() {
+    let src = r#"[(0.25).toFixed(1),(1.25).toFixed(1),(2.5).toFixed(0),(1.005).toFixed(2),(1.45).toFixed(1),(0.125).toFixed(2),(8.345).toFixed(2),(1e21).toFixed(2),(-0.25).toFixed(1),(-0.0001).toFixed(2),(9.5).toFixed(0),(99.95).toFixed(1),(0.5).toFixed(0),(-1.5).toFixed(0),(123.456).toFixed(10),(0).toFixed(2),(-0).toFixed(1),(1e-10).toFixed(3),(999.995).toFixed(2),(0.000001).toFixed(100).length,(5e-324).toFixed(2),(4.35).toFixed(1),(1.0000000000000002).toFixed(20),(2**52+0.5).toFixed(0),(0.0625).toFixed(3),(10.5).toFixed(0)].join()"#;
+    assert_eq!(val(src), "0.3,1.3,3,1.00,1.4,0.13,8.35,1e+21,-0.3,-0.00,10,100.0,1,-2,123.4560000000,0.00,0.0,0.000,1000.00,102,0.00,4.3,1.00000000000000022204,4503599627370496,0.063,11");
+}

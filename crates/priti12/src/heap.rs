@@ -119,12 +119,17 @@ impl Property {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ShapeId(pub u32);
 
-/// Dictionary-mode shape (used after `delete` or >128 own properties).
+/// Dictionary-mode shape (used after `delete` or too many own properties).
 pub const DICT_SHAPE: ShapeId = ShapeId(0);
 /// Empty root shape (0 own properties).
 pub const ROOT_SHAPE: ShapeId = ShapeId(1);
-/// Max properties before an object switches to dictionary mode (prevents shape explosion).
+/// Properties an object can always hold before it switches to dictionary mode.
 pub(crate) const MAX_SHAPE_PROPS: usize = 128;
+/// Upper limit for objects with many properties (big option bags, module namespaces).
+/// Shapes past `MAX_SHAPE_PROPS` copy their whole key table, so they are only made while
+/// the entries held by such shapes stay under `BIG_SHAPE_ENTRY_BUDGET`.
+pub(crate) const MAX_BIG_SHAPE_PROPS: usize = 256;
+const BIG_SHAPE_ENTRY_BUDGET: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PropAttrs {
@@ -177,7 +182,7 @@ impl Shape {
     }
 }
 
-/// Dictionary-mode property map (fallback after `delete` or >128 properties).
+/// Dictionary-mode property map (fallback after `delete` or too many properties).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PropertyMap {
     entries: Vec<(Rc<str>, Property)>,
@@ -815,6 +820,8 @@ pub struct Heap {
     pub(crate) shapes: Vec<Shape>,
     /// Bumped whenever any prototype object's shape or properties change (invalidates prototype ICs).
     pub(crate) proto_epoch: u32,
+    /// Key entries held by shapes past `MAX_SHAPE_PROPS` (bounded by `BIG_SHAPE_ENTRY_BUDGET`).
+    big_shape_entries: usize,
     /// The id of the realm whose code is running; stamped on every new object.
     pub(crate) cur_realm: u16,
 }
@@ -834,6 +841,7 @@ impl Default for Heap {
             gc_freed_objects: 0,
             shapes: vec![Shape::default(), Shape::default()],
             proto_epoch: 1,
+            big_shape_entries: 0,
             cur_realm: 0,
         }
     }
@@ -1018,7 +1026,7 @@ impl Heap {
         let attrs = PropAttrs::data();
         if from != DICT_SHAPE {
             let s = &self.shapes[from.0 as usize];
-            if s.entries.len() < MAX_SHAPE_PROPS
+            if s.entries.len() < MAX_BIG_SHAPE_PROPS
                 && let Some(&next) = s.transitions.get(&(Rc::clone(key), attrs))
             {
                 return next;
@@ -1032,12 +1040,20 @@ impl Heap {
             return DICT_SHAPE;
         }
         let s = &self.shapes[from.0 as usize];
-        if s.entries.len() >= MAX_SHAPE_PROPS {
+        let n = s.entries.len();
+        if n >= MAX_BIG_SHAPE_PROPS {
             return DICT_SHAPE;
         }
         if let Some(&next) = s.transitions.get(&(key.clone(), attrs)) {
             return next;
         }
+        if n >= MAX_SHAPE_PROPS {
+            if self.big_shape_entries >= BIG_SHAPE_ENTRY_BUDGET {
+                return DICT_SHAPE;
+            }
+            self.big_shape_entries += n + 1;
+        }
+        let s = &self.shapes[from.0 as usize];
         let has_index = s.has_index || key.as_bytes().first().is_some_and(|b| b.is_ascii_digit());
         let mut entries = s.entries.clone();
         let mut index = s.index.clone();
