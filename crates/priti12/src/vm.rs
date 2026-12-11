@@ -1472,6 +1472,12 @@ impl Vm {
                     self.recycle_args(args);
                     return Ok(Some(v));
                 }
+                if code.elem_leaf
+                    && let Some(v) = self.try_elem_leaf(&code, &this, &args)
+                {
+                    self.recycle_args(args);
+                    return Ok(Some(v));
+                }
                 if code.is_async && !code.is_generator {
                     let p = self.new_promise(None);
                     let g = self.heap.alloc(Object::new(
@@ -1815,6 +1821,77 @@ impl Vm {
                 }
             }
         }
+    }
+
+    /// Runs an `elem_leaf` body (see `compute_elem_leaf`) without a frame. Returns `None`,
+    /// having done nothing visible, when an element read is anything but an in-range,
+    /// non-hole read of a plain array with a non-negative integer index; the caller then
+    /// makes the ordinary call, which handles getters, proxies, strings and so on.
+    #[inline(never)]
+    #[cold]
+    fn try_elem_leaf(&mut self, code: &FunctionCode, this: &Val, args: &[Val]) -> Option<Val> {
+        fn read(heap: &crate::heap::Heap, o: &Val, k: &Val) -> Option<Val> {
+            let (Val::Object(obj), Val::Number(n)) = (o, k) else { return None };
+            if !(*n >= 0.0 && n.fract() == 0.0) {
+                return None;
+            }
+            match &heap.get(*obj).kind {
+                ObjectKind::Array(el) => match el.get(*n as usize) {
+                    Some(Val::Empty) | None => None,
+                    Some(v) => Some(v.clone()),
+                },
+                _ => None,
+            }
+        }
+        let mut locals = [const { Val::Undefined }; 4];
+        let mut st = [const { Val::Undefined }; 8];
+        let mut sp = 0usize;
+        for op in code.code.iter() {
+            match *op {
+                Op::ArgToLocal { arg, slot } => {
+                    locals[slot as usize] = args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                }
+                Op::LoadArg(i) => {
+                    st[sp] = args.get(i as usize).cloned().unwrap_or(Val::Undefined);
+                    sp += 1;
+                }
+                Op::LoadLocal(i) => {
+                    st[sp] = locals[i as usize].clone();
+                    sp += 1;
+                }
+                Op::This => {
+                    if matches!(this, Val::Empty) {
+                        return None;
+                    }
+                    st[sp] = this.clone();
+                    sp += 1;
+                }
+                Op::Const(i) => {
+                    st[sp] = code.consts[i as usize].clone();
+                    sp += 1;
+                }
+                Op::GetElem => {
+                    let v = read(&self.heap, &st[sp - 2], &st[sp - 1])?;
+                    sp -= 1;
+                    st[sp - 1] = v;
+                }
+                Op::GetElemLocal { arr, idx } => {
+                    st[sp] = read(&self.heap, &locals[arr as usize], &locals[idx as usize])?;
+                    sp += 1;
+                }
+                Op::Return => {
+                    self.ticks += 1;
+                    if self.ticks & 255 == 0 && self.check_budget_v().is_err() {
+                        // Let the ordinary call path raise the budget error from a real frame.
+                        self.ticks -= 1;
+                        return None;
+                    }
+                    return Some(std::mem::replace(&mut st[sp - 1], Val::Undefined));
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Executes an acyclic `pure_leaf` function body directly on fixed stack arrays without

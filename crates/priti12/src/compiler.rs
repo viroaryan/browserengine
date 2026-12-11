@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::ast::*;
-use crate::bytecode::{build_prop_ic_map, compute_pure_leaf_meta, FunctionCode, ObjectTemplate, Op, PropIc};
+use crate::bytecode::{build_prop_ic_map, compute_elem_leaf, compute_pure_leaf_meta, FunctionCode, ObjectTemplate, Op, PropIc};
 use crate::numconv::number_to_string;
 use crate::value::Val;
 
@@ -459,6 +459,8 @@ impl Compiler {
         let (prop_ic_map, prop_ic_len) = build_prop_ic_map(&f.code);
         let (pure_leaf, leaf_max_arg, leaf_max_stack) =
             compute_pure_leaf_meta(&f.code, f.nlocals, is_derived_constructor, is_generator, is_async);
+        let elem_leaf = !pure_leaf
+            && compute_elem_leaf(&f.code, f.nlocals, is_derived_constructor, is_generator, is_async);
         Rc::new(FunctionCode {
             name: Rc::from(name),
             code: f.code,
@@ -477,6 +479,7 @@ impl Compiler {
             pure_leaf,
             leaf_max_arg,
             leaf_max_stack,
+            elem_leaf,
             module_url: self.module_url.clone(),
             lines: f.lines,
             cols: f.cols,
@@ -534,7 +537,10 @@ impl Compiler {
         has_implicit_arguments: bool,
     ) {
         let mut scope = Scope { is_var_env, ..Scope::default() };
-        let capture_all = !global && self.any_eval_env();
+        // Only an eval inside this function (or a function nested in it) can see this
+        // function's bindings by name; an eval in an enclosing function cannot, so the
+        // enclosing functions' evals do not force this function's locals into contexts.
+        let capture_all = !global && (self.fr().has_eval || self.fr().in_eval);
         let mut ctx_slots = 0u32;
         let mut ctx_meta_names: Vec<(Rc<str>, u8)> = Vec::new();
         let mut seen = HashSet::new();
@@ -1526,6 +1532,7 @@ impl Compiler {
             pure_leaf: code.pure_leaf,
             leaf_max_arg: code.leaf_max_arg,
             leaf_max_stack: code.leaf_max_stack,
+            elem_leaf: code.elem_leaf,
             module_url: code.module_url.clone(),
             lines: code.lines.clone(),
             cols: code.cols.clone(),
@@ -1636,6 +1643,7 @@ impl Compiler {
                     pure_leaf: pl,
                     leaf_max_arg: lma,
                     leaf_max_stack: lms,
+                    elem_leaf: false,
                     module_url: base.module_url.clone(),
                     lines: base.lines.clone(),
                     cols: base.cols.clone(),

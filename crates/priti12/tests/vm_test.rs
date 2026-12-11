@@ -1868,3 +1868,46 @@ fn escape_unescape() {
     "#;
     assert_eq!(val(src), "a%20b+%E9%u20AC|€A%zz%4|x\u{1234} y|TypeError|zz");
 }
+
+#[test]
+fn outer_direct_eval_with_nested_closures() {
+    // A direct eval in an outer function must still see and update the locals of that
+    // function, while nested closures (which have no eval of their own) keep plain locals.
+    let src = r#"
+        function outer() {
+            var a = 1;
+            function inner(x, y) { var t = x * y; return t + a; }
+            var mk = function (k) { return function () { return k + a; }; };
+            eval("a = 10; var b = 5;");
+            var g = mk(2);
+            return [inner(3, 4), g(), b, eval("typeof t")].join(",");
+        }
+        function deep() {
+            var hidden = 7;
+            function mid() { var z = 3; return eval("z + hidden"); }
+            return mid();
+        }
+        outer() + "|" + deep()
+    "#;
+    assert_eq!(val(src), "22,12,5,undefined|10");
+}
+
+#[test]
+fn frameless_element_reader_falls_back_correctly() {
+    // Tiny `this[r][c]` / `a[i]` readers run without a frame only for plain dense-array
+    // reads; holes, prototype elements, strings, objects and odd keys take the normal path.
+    let src = r#"
+        class M extends Array { get(r, c) { return this[r][c]; } }
+        function g(a, i) { return a[i]; }
+        const m = new M(); m.push([1, , 3]);
+        Array.prototype[1] = "proto";
+        const r = [m.get(0, 0), m.get(0, 1), m.get(0, 5), m.get(0, "2"), m.get.call("ab", 0, 0),
+                   g({ 0: 9 }, 0), g([7], -0), g([7], 0.5), g(new Proxy([4], {}), 0)];
+        delete Array.prototype[1];
+        let t = 0; for (let i = 0; i < 1000; i++) t += g(m[0], 0) + m.get(0, 2);
+        r.push(t);
+        try { m.get(5, 0); } catch (e) { r.push(e.name); }
+        r.join(",")
+    "#;
+    assert_eq!(val(src), "1,proto,,3,a,9,7,,4,4000,TypeError");
+}
