@@ -6,7 +6,7 @@ use crate::dimensions::Dimensions;
 use crate::length::{css_clamp_size, resolve_optional_length, resolve_px_nonneg};
 use nirvana_core::geometry::{Point, Rect};
 use nirvana_style::compute::StyleTree;
-use nirvana_style::values::Display;
+use nirvana_style::values::{Display, Length};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct IntrinsicWidth {
@@ -73,12 +73,17 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
     }
     let cols = max_cols.max(1);
     let col_widths = compute_table_col_widths(&lbox.children, cols, table_w, style_tree);
+    let table_cb = Dimensions {
+        content: lbox.dimensions.content,
+        ..Default::default()
+    };
 
     for child in &mut lbox.children {
         match child.display_mode {
             Display::TableRow => {
                 layout_table_row(child, origin_x, cursor_y, table_w, &col_widths, style_tree);
                 cursor_y += child.dimensions.margin_box().height();
+                shift_relative_table_part(child, &table_cb, style_tree);
             }
             Display::TableRowGroup => {
                 let group_start_y = cursor_y;
@@ -88,6 +93,7 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
                     if row.display_mode == Display::TableRow {
                         layout_table_row(row, origin_x, cursor_y, table_w, &col_widths, style_tree);
                         cursor_y += row.dimensions.margin_box().height();
+                        shift_relative_table_part(row, &table_cb, style_tree);
                     } else {
                         let row_cb = Dimensions {
                             content: Rect::new(origin_x, cursor_y, table_w, 0.0),
@@ -98,6 +104,7 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
                     }
                 }
                 child.dimensions.content.size.height = (cursor_y - group_start_y).max(0.0);
+                shift_relative_table_part(child, &table_cb, style_tree);
             }
             _ => {
                 let child_cb = Dimensions {
@@ -108,6 +115,18 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
                 cursor_y += child.dimensions.margin_box().height();
             }
         }
+    }
+}
+
+/// `position: relative` on a table row or row group moves it, and everything in it, after
+/// the table has placed it; the rows after it keep their places (CSS Position 3 §3.4).
+fn shift_relative_table_part(part: &mut LayoutBox, table_cb: &Dimensions, style_tree: &StyleTree) {
+    let Some(style) = part.node_id().and_then(|id| style_tree.get_style(id)) else {
+        return;
+    };
+    let (dx, dy) = crate::position::relative_offset(style, table_cb);
+    if dx != 0.0 || dy != 0.0 {
+        crate::length::translate_layout_box(part, dx, dy);
     }
 }
 
@@ -194,6 +213,52 @@ fn compute_table_col_widths(
     table_w: f32,
     style_tree: &StyleTree,
 ) -> Vec<f32> {
+    let (col_min, col_max, col_explicit) =
+        table_column_extents(table_children, cols, table_w, style_tree);
+    distribute_table_columns(col_min, col_max, col_explicit, cols, table_w)
+}
+
+/// Number of columns in a table: the widest row, counting `colspan`.
+pub(crate) fn table_column_count(table_children: &[LayoutBox]) -> usize {
+    let row_col_sum = |row: &LayoutBox| -> usize { row.children.iter().map(|c| c.colspan.max(1)).sum() };
+    let mut max_cols = 0usize;
+    for child in table_children {
+        match child.display_mode {
+            Display::TableRow => max_cols = max_cols.max(row_col_sum(child)),
+            Display::TableRowGroup => {
+                for row in &child.children {
+                    if row.display_mode == Display::TableRow {
+                        max_cols = max_cols.max(row_col_sum(row));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    max_cols.max(1)
+}
+
+/// The min-content and max-content widths of a table's columns together (CSS 2.1 §17.5.2.2),
+/// which bound the used width of an `auto`-width table.
+pub(crate) fn table_intrinsic_width(
+    table_children: &[LayoutBox],
+    avail: f32,
+    style_tree: &StyleTree,
+) -> IntrinsicWidth {
+    let cols = table_column_count(table_children);
+    let (col_min, col_max, _) = table_column_extents(table_children, cols, avail, style_tree);
+    IntrinsicWidth {
+        min_content: col_min.iter().sum(),
+        max_content: col_max.iter().sum(),
+    }
+}
+
+fn table_column_extents(
+    table_children: &[LayoutBox],
+    cols: usize,
+    table_w: f32,
+    style_tree: &StyleTree,
+) -> (Vec<f32>, Vec<f32>, Vec<Option<f32>>) {
     let mut col_min = vec![16.0f32; cols];
     let mut col_max = vec![24.0f32; cols];
     let mut col_explicit: Vec<Option<f32>> = vec![None; cols];
@@ -223,6 +288,16 @@ fn compute_table_col_widths(
                     && let Some(w) = resolve_optional_length(&style.width, table_w)
                     && w > 0.0
                 {
+                    // A column holds the cell's border box, so a content-box width grows by
+                    // the cell's padding and borders.
+                    let w = if style.box_sizing_border_box {
+                        w
+                    } else {
+                        w + resolve_px_nonneg(&style.padding_left, table_w)
+                            + resolve_px_nonneg(&style.padding_right, table_w)
+                            + style.border_left_width
+                            + style.border_right_width
+                    };
                     let clamped = css_clamp_size(w, min_w.unwrap_or(16.0), table_w);
                     col_explicit[col_idx] = Some(col_explicit[col_idx].map_or(clamped, |p| p.max(clamped)));
                     col_min[col_idx] = col_min[col_idx].max(intr.min_content.min(clamped));
@@ -281,6 +356,16 @@ fn compute_table_col_widths(
         }
     }
 
+    (col_min, col_max, col_explicit)
+}
+
+fn distribute_table_columns(
+    col_min: Vec<f32>,
+    col_max: Vec<f32>,
+    col_explicit: Vec<Option<f32>>,
+    cols: usize,
+    table_w: f32,
+) -> Vec<f32> {
     let sum_max: f32 = col_max.iter().sum();
     let sum_min: f32 = col_min.iter().sum();
 
@@ -332,7 +417,15 @@ fn compute_table_col_widths(
 }
 
 fn measure_cell_intrinsic(cell: &LayoutBox, table_w: f32, style_tree: &StyleTree) -> IntrinsicWidth {
-    let raw = measure_subtree_intrinsic(cell, style_tree, 0);
+    let mut raw = measure_subtree_intrinsic(cell, style_tree, 0);
+    // A cell of text and inline boxes is as wide on one line as the inline layout makes it;
+    // the shrink-to-fit estimate shapes its runs the same way, so the line fits exactly.
+    if !cell.children.is_empty() && cell.children.iter().all(|c| c.is_inline_level() || c.is_out_of_flow()) {
+        static DEFAULT_STYLE: std::sync::LazyLock<nirvana_style::values::ComputedValues> =
+            std::sync::LazyLock::new(nirvana_style::values::ComputedValues::default);
+        let est = crate::flex::estimate_flex_item_natural_width(cell, &DEFAULT_STYLE, style_tree, table_w);
+        raw.max_content = raw.max_content.max(est);
+    }
     IntrinsicWidth {
         min_content: css_clamp_size(raw.min_content, 16.0, table_w),
         max_content: css_clamp_size(raw.max_content, 20.0, table_w.max(24.0)),
@@ -373,7 +466,18 @@ pub(crate) fn measure_subtree_intrinsic(
         let ls = style.map_or(0.0, |s| s.letter_spacing);
         let wraps = style.is_none_or(|s| s.white_space.wraps());
 
-        let max_w = nirvana_font::measure_run(font, trimmed, font_size, ls) + h_chrome;
+        // The spaces at either end separate this text from the boxes beside it on the
+        // line, so they count toward the one-line width; a space too many only leaves a
+        // little room, a space too few wraps the last word.
+        let mut one_line = String::with_capacity(txt.len());
+        if txt.starts_with(char::is_whitespace) {
+            one_line.push(' ');
+        }
+        one_line.push_str(&trimmed.split_whitespace().collect::<Vec<_>>().join(" "));
+        if txt.ends_with(char::is_whitespace) {
+            one_line.push(' ');
+        }
+        let max_w = nirvana_font::measure_run(font, &one_line, font_size, ls) + h_chrome;
         let min_w = if !wraps {
             max_w
         } else {
@@ -397,6 +501,19 @@ pub(crate) fn measure_subtree_intrinsic(
         let w = style
             .and_then(|s| resolve_optional_length(&s.width, 0.0))
             .unwrap_or(intr.width);
+        let total = w + h_chrome;
+        return IntrinsicWidth {
+            min_content: total,
+            max_content: total,
+        };
+    }
+
+    // A box with a fixed `width` is that wide whatever it holds (CSS Sizing 3 §5.1).
+    if let Some(s) = style
+        && let Length::Px(w) = s.width
+        && !matches!(lbox.display_mode, Display::Inline | Display::TableCell)
+    {
+        let w = if s.box_sizing_border_box { (w - h_chrome).max(0.0) } else { w.max(0.0) };
         let total = w + h_chrome;
         return IntrinsicWidth {
             min_content: total,

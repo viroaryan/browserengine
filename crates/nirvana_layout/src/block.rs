@@ -52,6 +52,10 @@ impl LayoutBox {
             self.apply_forced_width(bw, containing_block.content.width(), style);
         } else if self.shrink_to_fit && !self.is_replaced() && resolve_optional_length(&style.width, containing_block.content.width()).is_none() {
             self.shrink_width_to_content(containing_block, style, style_tree);
+        } else if self.display_mode == Display::Table
+            && resolve_optional_length(&style.width, containing_block.content.width()).is_none()
+        {
+            self.shrink_table_to_content(containing_block, style, style_tree);
         }
 
         // 2. Resolve top-left content origin
@@ -307,6 +311,31 @@ impl LayoutBox {
             self.solve_horizontal_margins(w, mt, mb, container_width, style);
             self.dimensions.content.size.width = w;
         }
+    }
+
+    /// An `auto`-width table is as wide as its columns want, but no wider than the space it
+    /// has and never narrower than its columns' minimum (CSS 2.1 §17.5.2.2).
+    fn shrink_table_to_content(&mut self, containing_block: &Dimensions, style: &ComputedValues, style_tree: &StyleTree) {
+        let avail = self.dimensions.content.width();
+        if avail <= 0.0 {
+            return;
+        }
+        let intr = if self.children.is_empty() {
+            crate::table::IntrinsicWidth::default()
+        } else {
+            crate::table::table_intrinsic_width(&self.children, avail, style_tree)
+        };
+        let used = intr.max_content.min(avail).max(intr.min_content.min(avail)).ceil();
+        if used + 0.5 >= avail {
+            return;
+        }
+        let container_width = containing_block.content.width();
+        let min_w = resolve_optional_length(&style.min_width, container_width).unwrap_or(0.0);
+        let max_w = resolve_optional_length(&style.max_width, container_width).unwrap_or(f32::INFINITY);
+        let w = css_clamp_size(used, min_w, max_w).min(avail);
+        let (mt, mb) = (self.dimensions.margin.top, self.dimensions.margin.bottom);
+        self.solve_horizontal_margins(w, mt, mb, container_width, style);
+        self.dimensions.content.size.width = w;
     }
 
     fn solve_horizontal_margins(
