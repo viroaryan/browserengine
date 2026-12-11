@@ -7744,10 +7744,30 @@ impl Vm {
         if start == 0 && end == info.len16 {
             return s.clone();
         }
-        match &info.units {
-            None => Rc::from(&s[start..end]),
-            Some(u) => Rc::from(String::from_utf16_lossy(&u[start..end])),
+        let (out, units, known) = match &info.units {
+            None => (Rc::<str>::from(&s[start..end]), None, true),
+            Some(u) => {
+                let part = &u[start..end];
+                let out = Rc::<str>::from(String::from_utf16_lossy(part));
+                if part.iter().all(|&c| c < 0x80) {
+                    (out, None, true)
+                } else if part.iter().any(|c| (0xD800..0xE000).contains(c)) {
+                    // Surrogates may have turned into U+FFFD, so the units would not match.
+                    (out, None, false)
+                } else {
+                    let units = (out.len() >= STR_INFO_MIN_LEN).then(|| Rc::<[u16]>::from(part));
+                    (out, units, true)
+                }
+            }
+        };
+        // A lexer that keeps cutting the front off a long string (`str = str.slice(n)`) would
+        // otherwise rescan every new piece; the slice already knows its length and units.
+        if known && out.len() >= STR_INFO_MIN_LEN {
+            let addr = Rc::as_ptr(&out) as *const u8 as usize;
+            let slot = (addr >> 4) % STR_INFO_SLOTS;
+            self.str_info[slot] = Some((out.clone(), StrInfo { len16: end - start, units }));
         }
+        out
     }
 
     /// The UTF-16 code units of a long non-ASCII string (cached); `None` for ASCII text,
