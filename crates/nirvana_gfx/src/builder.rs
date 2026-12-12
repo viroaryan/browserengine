@@ -967,6 +967,7 @@ fn with_opacity(
         height: img.height,
         rgba_pixels: pixels,
         natural: img.natural,
+        vector: None,
     })
 }
 
@@ -1273,6 +1274,7 @@ fn paint_box_self(
                         height: mask_img.height,
                         rgba_pixels: tinted,
                         natural: mask_img.natural,
+                        vector: None,
                     });
                     paint_css_image(
                         list,
@@ -1451,27 +1453,24 @@ fn paint_box_self(
             let fit = style
                 .map(|s| s.object_fit)
                 .unwrap_or(nirvana_style::values::ObjectFit::Fill);
-            let (iw, ih) = img.natural_size();
-            let (iw, ih) = (iw.max(1.0), ih.max(1.0));
             let bw = box_rect.width().max(1.0);
             let bh = box_rect.height().max(1.0);
 
             // Size of the drawn image for each `object-fit`, then placed by `object-position`
-            // (CSS Images 3 §5.5–5.6).
+            // (CSS Images 3 §5.5–5.6). An SVG may lack a natural width, height or ratio;
+            // the default sizing algorithm against the content box fills those in.
+            use nirvana_style::background::{BgSize, SizeAxis};
+            let nat = crate::background::Natural::of(img);
+            let sized = |size| crate::background::tile_size_natural(size, bw, bh, nat);
             let (dw, dh) = match fit {
                 nirvana_style::values::ObjectFit::Fill => (bw, bh),
-                nirvana_style::values::ObjectFit::Contain => {
-                    let scale = (bw / iw).min(bh / ih);
-                    (iw * scale, ih * scale)
-                }
-                nirvana_style::values::ObjectFit::Cover => {
-                    let scale = (bw / iw).max(bh / ih);
-                    (iw * scale, ih * scale)
-                }
-                nirvana_style::values::ObjectFit::None => (iw, ih),
+                nirvana_style::values::ObjectFit::Contain => sized(BgSize::Contain),
+                nirvana_style::values::ObjectFit::Cover => sized(BgSize::Cover),
+                nirvana_style::values::ObjectFit::None => sized(BgSize::Axes(SizeAxis::Auto, SizeAxis::Auto)),
                 nirvana_style::values::ObjectFit::ScaleDown => {
-                    let scale = (bw / iw).min(bh / ih).min(1.0);
-                    (iw * scale, ih * scale)
+                    let (nw, nh) = sized(BgSize::Axes(SizeAxis::Auto, SizeAxis::Auto));
+                    let (cw, ch) = sized(BgSize::Contain);
+                    if cw * ch < nw * nh { (cw, ch) } else { (nw, nh) }
                 }
             };
             let pos = style.map(|s| s.object_position).unwrap_or_default();
@@ -1506,7 +1505,11 @@ fn paint_box_self(
             }
             list.push(DisplayCommand::DrawImage {
                 rect: draw_rect,
-                image: with_opacity(img, style.map(|s| s.opacity).unwrap_or(1.0)),
+                // An SVG is drawn again at the shown size, so it stays sharp.
+                image: with_opacity(
+                    &crate::svg::vector_raster(img, draw_rect.width(), draw_rect.height()),
+                    style.map(|s| s.opacity).unwrap_or(1.0),
+                ),
             });
             if needs_clip {
                 list.push(DisplayCommand::PopClip);
@@ -2088,6 +2091,7 @@ fn play_badge_image() -> std::sync::Arc<crate::image::DecodedImage> {
                 height: N,
                 rgba_pixels: px,
                 natural: None,
+                vector: None,
             })
         })
         .clone()

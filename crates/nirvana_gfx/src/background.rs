@@ -87,7 +87,41 @@ impl TilePlan {
 /// The used tile size (CSS Backgrounds 3 §3.9). `intrinsic` is the image's natural size;
 /// gradients have none, so `auto` makes them fill the positioning area.
 pub fn tile_size(size: BgSize, area_w: f32, area_h: f32, intrinsic: Option<(f32, f32)>) -> (f32, f32) {
-    let ratio = intrinsic.filter(|&(w, h)| w > 0.0 && h > 0.0).map(|(w, h)| w / h);
+    let nat = match intrinsic {
+        Some((w, h)) => Natural {
+            width: Some(w),
+            height: Some(h),
+            ratio: (w > 0.0 && h > 0.0).then(|| w / h),
+        },
+        None => Natural::default(),
+    };
+    tile_size_natural(size, area_w, area_h, nat)
+}
+
+/// An image's natural width, height and ratio, any of which may be missing: an SVG
+/// with `width="100%"` has no natural width, a gradient has none of the three.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Natural {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub ratio: Option<f32>,
+}
+
+impl Natural {
+    /// The natural sizing of a decoded image: an SVG's own, else its size.
+    pub fn of(image: &crate::image::DecodedImage) -> Self {
+        if let Some(v) = image.vector.as_ref() {
+            return Natural { width: v.width, height: v.height, ratio: v.ratio.filter(|r| *r > 0.0 && r.is_finite()) };
+        }
+        let (w, h) = image.natural_size();
+        Natural { width: Some(w), height: Some(h), ratio: (w > 0.0 && h > 0.0).then(|| w / h) }
+    }
+}
+
+/// The used tile size from natural sizing that may lack any part (CSS Backgrounds 3
+/// §3.9 with the CSS Images 3 §5.3 default sizing algorithm against the area).
+pub fn tile_size_natural(size: BgSize, area_w: f32, area_h: f32, nat: Natural) -> (f32, f32) {
+    let ratio = nat.ratio.filter(|r| *r > 0.0 && r.is_finite());
     match size {
         BgSize::Cover | BgSize::Contain => match ratio {
             None => (area_w, area_h),
@@ -108,13 +142,24 @@ pub fn tile_size(size: BgSize, area_w: f32, area_h: f32, intrinsic: Option<(f32,
                 (Some(w), Some(h)) => (w, h),
                 (Some(w), None) => match ratio {
                     Some(r) => (w, w / r),
-                    None => (w, intrinsic.map_or(area_h, |i| i.1)),
+                    None => (w, nat.height.unwrap_or(area_h)),
                 },
                 (None, Some(h)) => match ratio {
                     Some(r) => (h * r, h),
-                    None => (intrinsic.map_or(area_w, |i| i.0), h),
+                    None => (nat.width.unwrap_or(area_w), h),
                 },
-                (None, None) => intrinsic.unwrap_or((area_w, area_h)),
+                (None, None) => match (nat.width, nat.height, ratio) {
+                    (Some(w), Some(h), _) => (w, h),
+                    (Some(w), None, Some(r)) => (w, w / r),
+                    (None, Some(h), Some(r)) => (h * r, h),
+                    (Some(w), None, None) => (w, area_h),
+                    (None, Some(h), None) => (area_w, h),
+                    // Only a ratio: the largest box of that ratio inside the area.
+                    (None, None, Some(r)) => {
+                        if area_w / r <= area_h { (area_w, area_w / r) } else { (area_h * r, area_h) }
+                    }
+                    (None, None, None) => (area_w, area_h),
+                },
             }
         }
     }
@@ -154,13 +199,22 @@ fn plan_axis(repeat: RepeatAxis, o0: f32, len: f32, c0: f32, c1: f32, tile: f32,
 
 /// Plans one layer, or None when it paints nothing.
 pub fn plan_layer(layer: &BgLayer, geo: &BoxGeometry, intrinsic: Option<(f32, f32)>) -> Option<TilePlan> {
+    let nat = match intrinsic {
+        Some((w, h)) => Natural { width: Some(w), height: Some(h), ratio: (w > 0.0 && h > 0.0).then(|| w / h) },
+        None => Natural::default(),
+    };
+    plan_layer_natural(layer, geo, nat)
+}
+
+/// [`plan_layer`] for an image whose natural sizing may lack parts.
+pub fn plan_layer_natural(layer: &BgLayer, geo: &BoxGeometry, nat: Natural) -> Option<TilePlan> {
     let area = geo.rect(layer.origin);
     let clip = geo.clip_rect(layer.clip);
     if clip.width() <= 0.0 || clip.height() <= 0.0 {
         return None;
     }
     let (aw, ah) = (area.width().max(0.0), area.height().max(0.0));
-    let (mut tw, mut th) = tile_size(layer.size, aw, ah, intrinsic);
+    let (mut tw, mut th) = tile_size_natural(layer.size, aw, ah, nat);
     let (rx, ry) = layer.repeat;
     // `round`: fit a whole number of tiles; an `auto` other axis keeps the aspect ratio.
     let auto_w = matches!(layer.size, BgSize::Axes(SizeAxis::Auto, _));
@@ -262,8 +316,9 @@ pub fn paint_image_layer(
 ) {
     // The natural size, not the pixel size: an SVG icon is rasterized sharper than
     // its CSS size, and a huge photo smaller.
-    let intrinsic = Some(image.natural_size());
-    let Some(plan) = plan_layer(layer, geo, intrinsic) else { return };
+    let Some(plan) = plan_layer_natural(layer, geo, Natural::of(&image)) else { return };
+    // An SVG is drawn again at the tile size, so it stays sharp.
+    let image = crate::svg::vector_raster(&image, plan.tile_w, plan.tile_h);
     push_clip(list, geo, layer.clip);
     let gapless = (plan.x.count <= 1 || (plan.x.step - plan.tile_w).abs() < 1e-3)
         && (plan.y.count <= 1 || (plan.y.step - plan.tile_h).abs() < 1e-3);

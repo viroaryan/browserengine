@@ -7,11 +7,12 @@
 //! then the `style` attribute. Paint servers (linear and radial gradients), clip
 //! paths and `<use>`/`<symbol>` are supported.
 
-use crate::image::{DecodedImage, ImageError, MAX_IMAGE_DIMENSION};
+use crate::image::{DecodedImage, ImageError, VectorSource, MAX_IMAGE_DIMENSION};
 use nirvana_core::color::Rgba;
 use nirvana_dom::{DomTree, NodeId, NodeType};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
     PathBuilder, Pixmap, Point as TsPoint, RadialGradient, Shader, SpreadMode, Stroke, Transform,
@@ -79,6 +80,26 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
         (None, None) => (vb_w, vb_h),
     };
 
+    // Natural sizing for CSS: a length side is natural, a percent or missing side is
+    // not; the ratio comes from two lengths, else from the viewBox.
+    let ratio = match (attr_w, attr_h) {
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+        (Some(_), Some(_)) => None,
+        _ => view_box.map(|(_, _, w, h)| w / h),
+    };
+    let (nat_w, nat_h) = match (attr_w, attr_h, ratio) {
+        (Some(w), None, Some(r)) => (Some(w), Some(w / r)),
+        (None, Some(h), Some(r)) => (Some(h * r), Some(h)),
+        other => (other.0, other.1),
+    };
+    let source = Arc::new(VectorSource {
+        id: hash_bytes(bytes),
+        bytes: bytes.to_vec(),
+        width: nat_w,
+        height: nat_h,
+        ratio,
+    });
+
     // A viewBox with a zero width or height disables rendering: such an image
     // paints nothing at all, whatever size it is drawn at.
     let zero_view_box = root
@@ -96,6 +117,7 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
 
     // Kept exact (not rounded) so an extreme ratio like 8 x 0.0000001 keeps its shape.
     let natural = (out_w.max(1e-6), out_h.max(1e-6));
+    let (css_w, css_h) = (out_w, out_h);
     // Rasterize small vector icons at crisp minimum resolution, cap huge ones
     let max_dim = out_w.max(out_h).max(1.0);
     if max_dim < 48.0 {
@@ -110,14 +132,103 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
 
     let pw = (out_w.round() as u32).clamp(1, MAX_IMAGE_DIMENSION);
     let ph = (out_h.round() as u32).clamp(1, MAX_IMAGE_DIMENSION);
-    let mut pixmap = Pixmap::new(pw, ph).ok_or(ImageError::InvalidDimensions)?;
+    let pixmap = render_image_root(root, css_w, css_h, pw, ph).ok_or(ImageError::InvalidDimensions)?;
+    let mut img = pixmap_to_decoded_image(&pixmap).with_natural(natural.0, natural.1);
+    img.vector = Some(source);
+    Ok(img)
+}
+
+/// Draws a standalone SVG image's root at `css_w`×`css_h` CSS px into a `pw`×`ph`
+/// pixmap. With no viewBox, user units are CSS px of an image of its own natural
+/// length size (scaled to the shown size), or of the shown size when it has none.
+fn render_image_root(root: &XmlNode, css_w: f32, css_h: f32, pw: u32, ph: u32) -> Option<Pixmap> {
+    let mut pixmap = Pixmap::new(pw, ph)?;
     // A standalone SVG image paints its root element's CSS background (as browsers do
     // for `<img src="x.svg">`), so `<svg style="background: green">` is a filled square.
     if let Some(bg) = root_style_background(root) {
         pixmap.fill(Color::from_rgba8(bg.r, bg.g, bg.b, bg.a));
     }
-    render_root(root, pw, ph, Rgba::new(0, 0, 0, 255), &mut pixmap);
-    Ok(pixmap_to_decoded_image(&pixmap).with_natural(natural.0, natural.1))
+    if root.attr("viewBox").is_none() {
+        let attr_w = root.attr("width").and_then(parse_svg_len);
+        let attr_h = root.attr("height").and_then(parse_svg_len);
+        let (uw, uh) = match (attr_w, attr_h) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => (w, h),
+            _ => (css_w.max(1e-3), css_h.max(1e-3)),
+        };
+        let mut root = root.clone();
+        root.attrs.push(("viewBox".to_string(), format!("0 0 {uw} {uh}")));
+        root.attrs.retain(|(k, _)| k != "preserveAspectRatio");
+        root.attrs.push(("preserveAspectRatio".to_string(), "none".to_string()));
+        render_root(&root, pw, ph, Rgba::new(0, 0, 0, 255), &mut pixmap);
+    } else {
+        render_root(root, pw, ph, Rgba::new(0, 0, 0, 255), &mut pixmap);
+    }
+    Some(pixmap)
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+/// Most pixels one cached vector raster may hold (16 MB of RGBA).
+const MAX_VECTOR_RASTER_PIXELS: f32 = 4.0 * 1024.0 * 1024.0;
+/// Rasters kept per thread before the cache is emptied.
+const VECTOR_CACHE_ENTRIES: usize = 256;
+/// Bytes of raster kept per thread before the cache is emptied (phones have little memory).
+const VECTOR_CACHE_BYTES: usize = 48 * 1024 * 1024;
+
+thread_local! {
+    static VECTOR_CACHE: std::cell::RefCell<(HashMap<(u64, u32, u32), Arc<DecodedImage>>, usize)> =
+        std::cell::RefCell::new((HashMap::new(), 0));
+}
+
+/// The image to draw into a `w`×`h` CSS px rect. An SVG is drawn again from its source
+/// at that size (twice as many pixels, for sharp edges on dense screens), so a 16px
+/// icon shown at 200px is not a blurry stretch of a small raster. Other images, and
+/// SVGs whose raster already fits, are returned as they are.
+pub fn vector_raster(img: &Arc<DecodedImage>, w: f32, h: f32) -> Arc<DecodedImage> {
+    let Some(src) = img.vector.as_ref() else { return img.clone() };
+    if !(w >= 0.5 && h >= 0.5) || !w.is_finite() || !h.is_finite() {
+        return img.clone();
+    }
+    let mut scale = 2.0f32;
+    scale = scale.min(MAX_IMAGE_DIMENSION as f32 / w.max(h));
+    scale = scale.min((MAX_VECTOR_RASTER_PIXELS / (w * h)).sqrt());
+    let pw = ((w * scale).round() as u32).clamp(1, MAX_IMAGE_DIMENSION);
+    let ph = ((h * scale).round() as u32).clamp(1, MAX_IMAGE_DIMENSION);
+    // The decode raster is already as sharp as this would be.
+    if img.width >= pw && img.height >= ph && img.width <= pw * 2 && img.height <= ph * 2 {
+        let (iw, ih) = (img.width as f32, img.height as f32);
+        if ((iw / ih) - (w / h)).abs() < 0.01 * (w / h) {
+            return img.clone();
+        }
+    }
+    let key = (src.id, pw, ph);
+    if let Some(hit) = VECTOR_CACHE.with(|c| c.borrow().0.get(&key).cloned()) {
+        return hit;
+    }
+    let Ok(text) = std::str::from_utf8(&src.bytes) else { return img.clone() };
+    let nodes = parse_svg_xml(text);
+    let Some(root) = nodes.iter().find(|n| local_name(&n.tag) == "svg") else { return img.clone() };
+    let Some(pixmap) = render_image_root(root, w, h, pw, ph) else { return img.clone() };
+    let mut out = pixmap_to_decoded_image(&pixmap);
+    out.natural = img.natural.or(Some((img.width as f32, img.height as f32)));
+    out.vector = img.vector.clone();
+    let out = Arc::new(out);
+    VECTOR_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        let bytes = out.rgba_pixels.len();
+        if c.0.len() >= VECTOR_CACHE_ENTRIES || c.1 + bytes > VECTOR_CACHE_BYTES {
+            c.0.clear();
+            c.1 = 0;
+        }
+        c.1 += bytes;
+        c.0.insert(key, out.clone());
+    });
+    out
 }
 
 /// Computes intrinsic `(width, height)` for an inline `<svg>` DOM element.

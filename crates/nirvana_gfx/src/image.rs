@@ -14,6 +14,22 @@ pub struct DecodedImage {
     /// SVG rasterized sharper than its `width`/`height`, or a huge photo shrunk while
     /// decoding. `None` means the pixel size is the natural size.
     pub natural: Option<(f32, f32)>,
+    /// For an SVG: its source and natural sizing, so it can be drawn again, sharp, at
+    /// whatever size it is shown (`crate::svg::vector_raster`).
+    pub vector: Option<Arc<VectorSource>>,
+}
+
+/// An SVG image's source and natural sizing (CSS Images 3 §4.1, SVG 2 §8.2). A side
+/// given as a percentage or left out has no natural length.
+#[derive(Debug, PartialEq)]
+pub struct VectorSource {
+    /// Hash of `bytes`, used to cache rasters.
+    pub id: u64,
+    pub bytes: Vec<u8>,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    /// width / height.
+    pub ratio: Option<f32>,
 }
 
 impl DecodedImage {
@@ -34,6 +50,7 @@ impl DecodedImage {
             height,
             rgba_pixels,
             natural: None,
+            vector: None,
         }
     }
 
