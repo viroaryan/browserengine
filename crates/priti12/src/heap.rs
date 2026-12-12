@@ -182,6 +182,65 @@ impl Shape {
     }
 }
 
+/// Private elements (`#x` fields, methods and accessors) of one object, keyed by the
+/// class brand and the private name. Objects carry a handful, so a flat list beats hashing.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PrivateMap {
+    entries: Vec<(u64, Rc<str>, Slot)>,
+    /// Indices into `entries` that hold private methods, which cannot be assigned.
+    methods: Vec<u32>,
+}
+
+impl PrivateMap {
+    #[inline]
+    fn find(&self, brand: u64, key: &str) -> Option<usize> {
+        self.entries.iter().position(|(b, k, _)| *b == brand && (Rc::as_ptr(k) as *const u8 == key.as_ptr() || &**k == key))
+    }
+
+    #[inline]
+    pub fn get(&self, brand: u64, key: &str) -> Option<&Slot> {
+        self.find(brand, key).map(|i| &self.entries[i].2)
+    }
+
+    /// The element for `brand` and `key` unless it is a private method.
+    #[inline]
+    pub fn get_mut(&mut self, brand: u64, key: &str) -> Option<&mut Slot> {
+        let i = self.find(brand, key)?;
+        if !self.methods.is_empty() && self.methods.contains(&(i as u32)) {
+            return None;
+        }
+        Some(&mut self.entries[i].2)
+    }
+
+    /// Whether the element for `brand` and `key` is a private method.
+    pub fn is_method(&self, brand: u64, key: &str) -> bool {
+        self.find(brand, key).is_some_and(|i| self.methods.contains(&(i as u32)))
+    }
+
+    /// Adds a private method (the caller has checked that the name is not present).
+    pub fn insert_method(&mut self, brand: u64, key: Rc<str>, f: Slot) {
+        self.methods.push(self.entries.len() as u32);
+        self.entries.push((brand, key, f));
+    }
+
+    #[inline]
+    pub fn contains(&self, brand: u64, key: &str) -> bool {
+        self.find(brand, key).is_some()
+    }
+
+    /// Adds or replaces the element for `brand` and `key`.
+    pub fn insert(&mut self, brand: u64, key: Rc<str>, slot: Slot) {
+        match self.find(brand, &key) {
+            Some(i) => self.entries[i].2 = slot,
+            None => self.entries.push((brand, key, slot)),
+        }
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Slot> {
+        self.entries.iter().map(|(_, _, s)| s)
+    }
+}
+
 /// Dictionary-mode property map (fallback after `delete` or too many properties).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PropertyMap {
@@ -715,7 +774,7 @@ pub(crate) struct Object {
     pub is_arguments: bool,
     /// Class private fields / methods / accessors keyed by `(class_brand_id, "#name")`.
     /// Stays `None` on all objects that never receive private elements (zero overhead).
-    pub private: Option<HashMap<(u64, Rc<str>), Slot>>,
+    pub private: Option<Box<PrivateMap>>,
     /// The realm that was current when the object was allocated. For a function this is
     /// its [[Realm]]: calling it runs in that realm.
     pub realm: u16,

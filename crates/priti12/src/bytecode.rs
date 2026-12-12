@@ -173,6 +173,8 @@ pub enum Op {
     NewPrivateBrand,
     /// `[obj, brand, val]` -> `[obj]`
     DefinePrivateField(u32),
+    /// `obj brand fn -> obj`: adds a private method (read-only) to `obj`.
+    DefinePrivateMethod(u32),
     /// `[obj, brand, fn]` -> `[obj]`
     DefinePrivateAccessor { name: u32, is_get: bool },
     /// `[obj, brand]` -> `val`

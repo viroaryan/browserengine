@@ -2065,3 +2065,62 @@ out.join(",");
     "#;
     assert_eq!(val(src), "15,110:32:7:105:100:2:100:233:11:95:119:6:90:32:1:85:108:10:80:246:5:75:10003:0:70:108:9:65:114:4:60:32:13:55:111:8:50:108:3:45:104:12:40:32:7:35:100:2:30:233:11:25:119:6:20:32:1:15:108:10:10:246:5:5:10003:0:0:NaN:-1,95,94,97,true,57,38,true,51,xé,true,50,51,50,b,aa");
 }
+
+#[test]
+fn private_fields_methods_and_accessors() {
+    let src = r#"
+var out = [];
+class A { #x = 1; #y; static #s = 5; constructor(v) { this.#y = v; }
+  get x() { return this.#x; } bump() { this.#x += 10; return ++this.#y; }
+  #m() { return "m" + this.#x; } callM() { return this.#m(); }
+  get #acc() { return this.#y * 2; } set #acc(v) { this.#y = v / 2; }
+  useAcc(v) { var a = this.#acc; this.#acc = v; return a + ":" + this.#acc; }
+  static s() { return A.#s++; } static has(o) { return #x in o; }
+  static peek(o) { return o.#x; } }
+class B { #x = "bx"; static peek(o) { return o.#x; } static has(o) { return #x in o; } }
+var a = new A(3), b = new B();
+out.push(a.x, a.bump(), a.x, a.callM(), a.useAcc(40), A.s(), A.s(), A.has(a), A.has(b), B.has(a), B.peek(b));
+try { A.peek(b); } catch (e) { out.push(e.constructor.name); }
+try { B.peek(a); } catch (e) { out.push(e.constructor.name); }
+try { A.peek({}); } catch (e) { out.push(e.constructor.name); }
+class Base { constructor(o) { return o; } }
+class Stamp extends Base { #tag = "t"; static get(o) { return o.#tag; } }
+var plain = {}; new Stamp(plain); out.push(Stamp.get(plain));
+try { new Stamp(plain); } catch (e) { out.push(e.constructor.name); }
+class C extends A { #x = "cx"; cx() { return this.#x; } }
+var c = new C(1); out.push(c.cx(), c.x, A.has(c));
+class D { #a = 0; #b = 0; #c = 0; #d = 0; #e = 0; run() { for (var i = 0; i < 1000; i++) { this.#a += i; this.#e = this.#a + this.#d; } return this.#e; } }
+out.push(new D().run());
+class RO { get #g() { return 1; } tryset() { try { this.#g = 2; } catch (e) { return e.constructor.name; } } }
+out.push(new RO().tryset());
+class WO { set #w(v) {} tryget() { try { return this.#w; } catch (e) { return e.constructor.name; } } }
+out.push(new WO().tryget());
+class M { #m() {} trywrite() { try { this.#m = 1; } catch (e) { return e.constructor.name; } } }
+out.push(new M().trywrite());
+var objs = []; for (var i = 0; i < 3; i++) { objs.push(new (class { #v = i; get v() { return this.#v; } })()); }
+out.push(objs.map(o => o.v).join(""));
+out.join(",");
+    "#;
+    assert_eq!(val(src), "1,4,11,m11,8:40,5,6,true,false,false,bx,TypeError,TypeError,TypeError,t,TypeError,cx,1,true,499500,TypeError,TypeError,TypeError,012");
+}
+
+#[test]
+fn private_methods_shared_and_names_checked_early() {
+    let src = r#"
+var r = [];
+class S { #m() { return 1; } get m() { return this.#m; } }
+r.push(new S().m === new S().m);
+class H { #v = 1; static #sm() { return "s"; } static call() { return H.#sm(); } }
+r.push(H.call());
+try { eval("class X { #a; #a; }"); } catch (e) { r.push(e.constructor.name); }
+try { eval("class X { get #a() {} get #a() {} }"); } catch (e) { r.push(e.constructor.name); }
+try { eval("class X { get #a() {} set #a(v) {} }"); r.push("ok"); } catch (e) { r.push(e.constructor.name); }
+try { eval("class X { static get #a() {} set #a(v) {} }"); } catch (e) { r.push(e.constructor.name); }
+try { eval("class X extends (o => o.#p) { #p; }"); } catch (e) { r.push(e.constructor.name); }
+class Sup { hi() { return "hi"; } }
+class Sub extends Sup { #m() { return super.hi(); } go() { return this.#m(); } }
+r.push(new Sub().go());
+r.join(",");
+    "#;
+    assert_eq!(val(src), "true,s,SyntaxError,SyntaxError,ok,SyntaxError,SyntaxError,hi");
+}
