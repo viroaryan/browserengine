@@ -161,7 +161,7 @@ pub(crate) fn install(vm: &mut Vm, base_ctor: ObjRef, base_proto: ObjRef) {
     method(vm, base_ctor, "from", 1, ta_from);
     method(vm, base_ctor, "of", 0, ta_of);
     let species = vm.realm.sym_species;
-    let sp = make_native(vm, "get [Symbol.species]", 0, |_, this, _, _| Ok(this), false);
+    let sp = make_native(vm, "get [Symbol.species]", 0, crate::builtins::species_identity, false);
     vm.define_sym_accessor(base_ctor, species, Some(sp), None, false);
 
     getter(vm, base_proto, "buffer", ta_buffer);

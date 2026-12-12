@@ -445,24 +445,36 @@ pub(crate) enum Capability {
     /// A promise made by the intrinsic %Promise%, settled directly.
     Native(ObjRef),
     /// A capability from `NewPromiseCapability(C)` for any other constructor.
-    Custom { promise: Val, resolve: Val, reject: Val },
+    Custom(Box<CustomCap>),
+}
+
+/// The three values of a non-intrinsic PromiseCapability, boxed to keep `Capability` small.
+#[derive(Clone, Debug)]
+pub(crate) struct CustomCap {
+    pub promise: Val,
+    pub resolve: Val,
+    pub reject: Val,
 }
 
 impl Capability {
+    pub fn custom(promise: Val, resolve: Val, reject: Val) -> Self {
+        Capability::Custom(Box::new(CustomCap { promise, resolve, reject }))
+    }
+
     pub fn promise_val(&self) -> Val {
         match self {
             Capability::Native(p) => Val::Object(*p),
-            Capability::Custom { promise, .. } => promise.clone(),
+            Capability::Custom(c) => c.promise.clone(),
         }
     }
 
     pub fn for_each_val(&self, mut f: impl FnMut(&Val)) {
         match self {
             Capability::Native(p) => f(&Val::Object(*p)),
-            Capability::Custom { promise, resolve, reject } => {
-                f(promise);
-                f(resolve);
-                f(reject);
+            Capability::Custom(c) => {
+                f(&c.promise);
+                f(&c.resolve);
+                f(&c.reject);
             }
         }
     }
@@ -615,8 +627,8 @@ pub(crate) enum ObjectKind {
     StringBox(Rc<str>),
     SymbolBox(SymId),
     RegExp(Rc<crate::regexp::CompiledRegExp>),
-    Map(OrderedMap),
-    Set(OrderedSet),
+    Map(Box<OrderedMap>),
+    Set(Box<OrderedSet>),
     WeakMap(HashMap<WeakKey, Val>),
     WeakSet(HashSet<WeakKey>),
     /// A `WeakRef`: its target, or `None` once the target has been collected.
@@ -631,7 +643,7 @@ pub(crate) enum ObjectKind {
     PromiseResolver { promise: ObjRef, reject: bool, settled: Rc<Cell<bool>> },
     /// Built-in callback used by `Promise.prototype.finally`, `Promise.all`, etc.
     PromiseHelper(PromiseHelperKind),
-    Generator(GeneratorData),
+    Generator(Box<GeneratorData>),
     /// `immutable`: created by transferToImmutable or sliceToImmutable; its bytes never change.
     ArrayBuffer { data: Vec<u8>, detached: bool, max_byte_length: Option<usize>, shared: bool, immutable: bool },
     DataView { buffer: ObjRef, byte_offset: usize, byte_length: Option<usize> },
@@ -765,7 +777,7 @@ pub(crate) struct Object {
     /// Dictionary-mode fallback (only allocated when `shape == DICT_SHAPE`).
     pub dict: Option<Box<PropertyMap>>,
     /// Lazily-allocated symbol-keyed properties.
-    pub symbols: Option<Vec<(SymId, Property)>>,
+    pub symbols: Option<Box<Vec<(SymId, Property)>>>,
     pub kind: ObjectKind,
     pub extensible: bool,
     /// True once this object has been used as another object's prototype.
@@ -825,7 +837,7 @@ impl Object {
     }
 
     pub fn insert_sym(&mut self, sym: SymId, prop: Property) {
-        let vec = self.symbols.get_or_insert_with(Vec::new);
+        let vec = self.symbols.get_or_insert_with(Box::default);
         if let Some((_, p)) = vec.iter_mut().find(|(k, _)| *k == sym) {
             *p = prop;
             return;
@@ -1799,5 +1811,18 @@ impl OrderedSet {
     /// The live element at position `i`.
     pub fn value_at(&self, i: usize) -> Option<&Val> {
         self.0.entry_at(i).map(|(k, _)| k)
+    }
+}
+#[cfg(test)]
+mod size_guard {
+    use super::*;
+
+    /// Every allocation copies an `Object` into the heap and every property access walks
+    /// them, so the struct must stay small: box any big new `ObjectKind` payload.
+    #[test]
+    fn object_stays_small() {
+        assert!(std::mem::size_of::<ObjectKind>() <= 64, "ObjectKind is {} bytes", std::mem::size_of::<ObjectKind>());
+        assert!(std::mem::size_of::<Object>() <= 144, "Object is {} bytes", std::mem::size_of::<Object>());
+        assert!(std::mem::size_of::<Capability>() <= 16, "Capability is {} bytes", std::mem::size_of::<Capability>());
     }
 }

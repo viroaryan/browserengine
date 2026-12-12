@@ -119,7 +119,7 @@ fn contains(vm: &Vm, o: ObjRef, v: &Val) -> bool {
 
 fn new_set(vm: &mut Vm, data: OrderedSet) -> Val {
     let proto = vm.realm.set_proto;
-    Val::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::Set(data))))
+    Val::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::Set(Box::new(data)))))
 }
 
 /// Calls `rec.has(e)` and converts the answer with ToBoolean.

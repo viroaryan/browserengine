@@ -142,6 +142,8 @@ fn async_generator_function_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Opti
 }
 
 /// `Function.prototype[@@hasInstance](V)`: OrdinaryHasInstance(this, V).
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 fn function_has_instance(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(Val::Bool(vm.ordinary_has_instance_v(&this, &arg(args, 0))?))
 }

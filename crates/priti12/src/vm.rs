@@ -294,6 +294,16 @@ pub struct Vm {
     /// die, so `CreateArguments` can build later ones in one step, and `apply` can read an
     /// unmodified one's elements straight from its slots.
     args_shapes: [[u32; ARGS_SHAPE_MAX]; 3],
+    /// Shape of a fresh built-in function object (`length`, then `name`, both read-only,
+    /// configurable), or `0` before the first one is made.
+    builtin_fn_shape: u32,
+    /// The last `constructor` (index 0) and `then` (index 1) lookups by the promise and
+    /// species machinery that missed the receiver and hit its prototype: (receiver shape,
+    /// prototype, prototype shape, slot). Shapes fix both the miss and the slot, so a
+    /// match reads the prototype's slot directly.
+    inherited_lookup: [(u32, u32, u32, u32); 2],
+    /// The shared empty string, for anonymous built-in function names.
+    empty_str: Rc<str>,
     /// Single-character ASCII strings cached for `String.fromCharCode` fast path.
     pub(crate) ascii_chars: [Rc<str>; 128],
     pub global: ObjRef,
@@ -768,6 +778,9 @@ impl Vm {
             frames: Vec::new(),
             args_pool: Vec::with_capacity(32),
             args_shapes: [[0; ARGS_SHAPE_MAX]; 3],
+            builtin_fn_shape: 0,
+            inherited_lookup: [(0, 0, 0, 0); 2],
+            empty_str: Rc::from(""),
             ascii_chars: std::array::from_fn(|i| Rc::from(std::str::from_utf8(&[i as u8]).expect("ascii"))),
             global,
             global_lex: Vec::new(),
@@ -1482,7 +1495,7 @@ impl Vm {
                     let p = self.new_promise(None);
                     let g = self.heap.alloc(Object::new(
                         Some(self.realm.generator_proto),
-                        ObjectKind::Generator(GeneratorData {
+                        ObjectKind::Generator(Box::new(GeneratorData {
                             state: GenState::Executing,
                             frame: None,
                             stack_buf: Vec::new(),
@@ -1490,7 +1503,7 @@ impl Vm {
                             is_async_gen: false,
                             active_promise: None,
                             async_queue: VecDeque::new(),
-                        }),
+                        })),
                     ));
                     self.push_frame(code, ctx, this, args, Some(f), home, None, None, Some(g), true)?;
                     let res = self.run()?;
@@ -3375,10 +3388,21 @@ impl Vm {
 
     /// Allocates an anonymous built-in function object (`length` = `len`, `name` = "").
     pub(crate) fn alloc_builtin_fn(&mut self, kind: ObjectKind, len: u32) -> ObjRef {
+        let name = Val::String(Rc::clone(&self.empty_str));
+        if self.builtin_fn_shape != 0 {
+            let mut obj = Object::new(Some(self.realm.function_proto), kind);
+            obj.shape = crate::heap::ShapeId(self.builtin_fn_shape);
+            obj.slots = vec![Slot::Data(Val::Number(f64::from(len))), Slot::Data(name)];
+            return self.heap.alloc(obj);
+        }
         let o = self.heap.alloc(Object::new(Some(self.realm.function_proto), kind));
         let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
         self.heap.insert_prop(o, Rc::from("length"), ro(Val::Number(f64::from(len))));
-        self.heap.insert_prop(o, Rc::from("name"), ro(Val::str("")));
+        self.heap.insert_prop(o, Rc::from("name"), ro(name));
+        let shape = self.heap.get(o).shape;
+        if shape != crate::heap::DICT_SHAPE && self.heap.get(o).slots.len() == 2 {
+            self.builtin_fn_shape = shape.0;
+        }
         o
     }
 
@@ -3399,9 +3423,14 @@ impl Vm {
                 self.reject_promise_v(promise, e);
                 return Ok(());
             }
-            match self.get_v(&Val::Object(o), "then") {
+            let thenable = Val::Object(o);
+            let then = match self.inherited_data(&thenable, "then", 1) {
+                Some(t) => Ok(t),
+                None => self.get_v(&thenable, "then"),
+            };
+            match then {
                 Ok(then) if self.is_callable_v(&then) => {
-                    self.jobs.push_back(Job::ResolveThenable { promise, thenable: Val::Object(o), then });
+                    self.jobs.push_back(Job::ResolveThenable { promise, thenable, then });
                     return Ok(());
                 }
                 Err(e) => {
@@ -3474,7 +3503,10 @@ impl Vm {
         if let Val::Object(o) = val
             && matches!(self.heap.get(o).kind, ObjectKind::Promise(_))
         {
-            let c = self.get_v(&val, "constructor")?;
+            let c = match self.inherited_data(&val, "constructor", 0) {
+                Some(c) => c,
+                None => self.get_v(&val, "constructor")?,
+            };
             if matches!(c, Val::Object(co) if co == self.realm.promise_ctor) {
                 return Ok(o);
             }
@@ -3489,7 +3521,10 @@ impl Vm {
         if let Val::Object(o) = x
             && matches!(self.heap.get(o).kind, ObjectKind::Promise(_))
         {
-            let xc = self.get_v(&x, "constructor")?;
+            let xc = match self.inherited_data(&x, "constructor", 0) {
+                Some(c) => c,
+                None => self.get_v(&x, "constructor")?,
+            };
             if val_same_value(&xc, c) {
                 return Ok(x);
             }
@@ -3504,16 +3539,60 @@ impl Vm {
         self.attach_promise_reaction(promise, PromiseReaction { on_fulfilled, on_rejected, next: cap, async_resume: None });
     }
 
+    /// `o[key]` without a generic lookup, when `o` is a promise, array, regexp or ordinary object
+    /// without its own `key` and its prototype holds `key` as a data property. `which`
+    /// picks the cache entry, one per key.
+    pub(crate) fn inherited_data(&mut self, o: &Val, key: &str, which: usize) -> Option<Val> {
+        let Val::Object(r) = *o else { return None };
+        let obj = self.heap.get(r);
+        if obj.shape == DICT_SHAPE || !matches!(obj.kind, ObjectKind::Promise(_) | ObjectKind::Ordinary | ObjectKind::Array(_) | ObjectKind::RegExp(_)) {
+            return None;
+        }
+        let proto = obj.proto?;
+        let own = obj.shape.0;
+        let p = self.heap.get(proto);
+        let pshape = p.shape.0;
+        let (cs, cp, cps, slot) = self.inherited_lookup[which];
+        if cs == own && cp == proto.0 && cps == pshape {
+            return match &p.slots[slot as usize] {
+                Slot::Data(v) => Some(v.clone()),
+                Slot::Accessor { .. } => None,
+            };
+        }
+        if pshape == DICT_SHAPE.0 || !matches!(p.kind, ObjectKind::Ordinary) {
+            return None;
+        }
+        if self.heap.shapes[own as usize].lookup(key).is_some() {
+            return None;
+        }
+        let (i, _) = self.heap.shapes[pshape as usize].lookup(key)?;
+        let Slot::Data(v) = &p.slots[i as usize] else { return None };
+        let v = v.clone();
+        self.inherited_lookup[which] = (own, proto.0, pshape, i);
+        Some(v)
+    }
+
     /// SpeciesConstructor(o, default) (§7.3.22).
     pub(crate) fn species_constructor_v(&mut self, o: &Val, default: Val) -> Result<Val, Val> {
-        let c = self.get_v(o, "constructor")?;
+        let c = match self.inherited_data(o, "constructor", 0) {
+            Some(c) => c,
+            None => self.get_v(o, "constructor")?,
+        };
         if c.is_undefined() {
             return Ok(default);
         }
-        if !matches!(c, Val::Object(_)) {
+        let Val::Object(co) = c else {
             return Err(self.type_error_v("object.constructor is not an object"));
-        }
-        let sp = self.get_sym_v(&c, self.realm.sym_species)?;
+        };
+        // A built-in constructor whose @@species is still the original `return this` getter.
+        let sp = if let Some(Property { slot: Slot::Accessor { get: Some(g), .. }, .. }) =
+            self.heap.get(co).get_sym(self.realm.sym_species)
+            && crate::builtins::is_species_identity(self, *g)
+        {
+            c
+        } else {
+            self.get_sym_v(&c, self.realm.sym_species)?
+        };
         if sp.is_nullish() {
             return Ok(default);
         }
@@ -3541,7 +3620,7 @@ impl Vm {
         if !self.is_callable_v(&reject) {
             return Err(self.type_error_v("Promise reject function is not callable"));
         }
-        Ok(Capability::Custom { promise, resolve, reject })
+        Ok(Capability::custom(promise, resolve, reject))
     }
 
     /// `(promise, resolve, reject)` of a capability, creating resolving functions for a
@@ -3552,7 +3631,7 @@ impl Vm {
                 let (res, rej) = self.make_promise_resolvers(*p);
                 (Val::Object(*p), res, rej)
             }
-            Capability::Custom { promise, resolve, reject } => (promise.clone(), resolve.clone(), reject.clone()),
+            Capability::Custom(c) => (c.promise.clone(), c.resolve.clone(), c.reject.clone()),
         }
     }
 
@@ -3560,8 +3639,8 @@ impl Vm {
     pub(crate) fn cap_resolve(&mut self, cap: &Capability, v: Val) -> Result<(), Val> {
         match cap {
             Capability::Native(p) => self.resolve_promise_v(*p, v),
-            Capability::Custom { resolve, .. } => {
-                let f = resolve.clone();
+            Capability::Custom(c) => {
+                let f = c.resolve.clone();
                 self.call_v(&f, Val::Undefined, &[v]).map(|_| ())
             }
         }
@@ -3574,8 +3653,8 @@ impl Vm {
                 self.reject_promise_v(*p, e);
                 Ok(())
             }
-            Capability::Custom { reject, .. } => {
-                let f = reject.clone();
+            Capability::Custom(c) => {
+                let f = c.reject.clone();
                 self.call_v(&f, Val::Undefined, &[e]).map(|_| ())
             }
         }
@@ -7106,7 +7185,7 @@ impl Vm {
                 };
                 let g = self.heap.alloc(Object::new(
                     Some(gen_proto),
-                    ObjectKind::Generator(GeneratorData {
+                    ObjectKind::Generator(Box::new(GeneratorData {
                         state: GenState::SuspendedStart,
                         frame: Some(saved),
                         stack_buf: Vec::new(),
@@ -7114,7 +7193,7 @@ impl Vm {
                         is_async_gen: is_async,
                         active_promise: None,
                         async_queue: VecDeque::new(),
-                    }),
+                    })),
                 ));
                 if stop {
                     return Ok(ColdAction::Return(Val::Object(g)));
@@ -10556,7 +10635,7 @@ impl Vm {
                         }
                     }
                     if let Some(syms) = &obj.symbols {
-                        for (_, prop) in syms {
+                        for (_, prop) in syms.iter() {
                             mark_slot(&prop.slot, &mut obj_marks, &mut obj_work);
                         }
                     }
@@ -10866,6 +10945,7 @@ impl Vm {
                 obj.extensible = false;
                 obj.is_proto = false;
                 obj.private = None;
+                obj.arg_map = None;
                 self.heap.free_objects.push(i as u32);
                 freed += 1;
             }

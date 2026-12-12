@@ -306,7 +306,7 @@ pub(super) fn install_regexp(vm: &mut Vm, realm: crate::vm::Realm) {
     vm.realm.regexp_ctor = c;
     method(vm, c, "escape", 1, regexp_static_escape);
     install_legacy_statics(vm, c);
-    let sp = make_native(vm, "get [Symbol.species]", 0, |_, this, _, _| Ok(this), false);
+    let sp = make_native(vm, "get [Symbol.species]", 0, crate::builtins::species_identity, false);
     vm.define_sym_accessor(c, realm.sym_species, Some(sp), None, false);
     method(vm, p, "exec", 1, regexp_exec);
     method(vm, p, "test", 1, regexp_test);
@@ -671,6 +671,8 @@ fn this_object(vm: &mut Vm, this: &Val, what: &str) -> Result<(), Val> {
     }
 }
 
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 fn regexp_sym_match(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     this_object(vm, &this, "Symbol.match")?;
     let s = vm.to_string_v(&arg(args, 0))?;
@@ -973,7 +975,7 @@ fn regexp_sym_replace(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>)
 /// SpeciesConstructor(O, %RegExp%) (§7.3.22).
 fn species_constructor(vm: &mut Vm, o: &Val) -> Result<Val, Val> {
     let default = Val::Object(vm.realm.regexp_ctor);
-    let c = vm.get_v(o, "constructor")?;
+    let c = match vm.inherited_data(o, "constructor", 0) { Some(c) => c, None => vm.get_v(o, "constructor")? };
     if c.is_undefined() {
         return Ok(default);
     }

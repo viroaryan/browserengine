@@ -119,6 +119,8 @@ pub(crate) fn array_like_args(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
     Ok(out)
 }
 
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 pub(crate) fn reflect_apply(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = arg(args, 0);
     if !vm.is_callable_v(&target) {

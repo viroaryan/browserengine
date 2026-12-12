@@ -116,7 +116,7 @@ fn install_shared_array_buffer(vm: &mut Vm) {
     vm.define_hidden_v(g, "SharedArrayBuffer", Val::Object(c));
 
     let species = vm.realm.sym_species;
-    let sp = make_native(vm, "get [Symbol.species]", 0, |_, this, _, _| Ok(this), false);
+    let sp = make_native(vm, "get [Symbol.species]", 0, crate::builtins::species_identity, false);
     vm.define_sym_accessor(c, species, Some(sp), None, false);
 
     getter(vm, p, "byteLength", sab_byte_length);
