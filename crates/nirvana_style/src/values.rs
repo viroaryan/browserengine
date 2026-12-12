@@ -688,6 +688,8 @@ pub struct ComputedValues {
     pub min_width_fit_content: bool,
     /// `min-height: min-content | max-content | fit-content`: the box's content height.
     pub min_height_content: bool,
+    /// `max-height: min-content | max-content | fit-content` (the content height caps it).
+    pub max_height_content: bool,
     /// `writing-mode: vertical-*` / `sideways-*` (inherited). Layout is horizontal-only, so
     /// main-axis flexing of a column is skipped in vertical text.
     pub vertical_writing_mode: bool,
@@ -1030,6 +1032,7 @@ impl Default for ComputedValues {
             flex_shrink_zero: false,
             min_width_fit_content: false,
             min_height_content: false,
+            max_height_content: false,
             flex_wrap_balance: false,
             flex_wrap_reverse: false,
             vertical_writing_mode: false,

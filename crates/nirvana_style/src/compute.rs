@@ -2515,7 +2515,11 @@ fn apply_declaration(
                 computed.vertical_writing_mode = k.starts_with("vertical") || k.starts_with("sideways") || k == "tb" || k.starts_with("tb-");
             }
         }
-        "max-height" => apply_length(&mut computed.max_height, &decl.value, elem_fs),
+        "max-height" => {
+            computed.max_height_content = matches!(&decl.value, PropertyValue::Keyword(k)
+                if matches!(k.to_ascii_lowercase().as_str(), "min-content" | "max-content" | "fit-content"));
+            apply_length(&mut computed.max_height, &decl.value, elem_fs);
+        }
         "text-indent" => apply_length(&mut computed.text_indent, &decl.value, elem_fs),
         "outline-width" => {
             if let Some(p) = resolve_px(&decl.value, elem_fs) {

@@ -156,6 +156,17 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 lbox.children[idx].layout_block(&child_cb, style_tree);
             } else {
                 lbox.children[idx].layout(&child_cb, style_tree);
+                // A definite `flex-basis` sets the column item's main size (CSS Flexbox
+                // §9.2 step 3), clamped by its min/max heights and its automatic minimum
+                // (§4.5); laying it out again at that height lets percentage heights
+                // inside it resolve.
+                if let Some(target) = column_basis_height(&lbox.children[idx], explicit_container_h, style_tree) {
+                    let bb = lbox.children[idx].dimensions.border_box();
+                    if (bb.height() - target).abs() > 0.5 {
+                        lbox.children[idx].forced_height = Some(target);
+                        lbox.children[idx].layout(&child_cb, style_tree);
+                    }
+                }
             }
 
             // Auto margins absorb the free space first (CSS Flexbox §8.1), which block
@@ -922,7 +933,9 @@ fn resolve_column_flex(
         // what its children take up (stacked, for a column flex container whose
         // justify-content may have moved them).
         let content_h = || -> f32 {
-            if specified.is_none() || child.is_replaced() {
+            // A box laid out at a forced height (its flex-basis) no longer shows its
+            // content height directly: measure its children instead.
+            if (specified.is_none() && child.forced_height.is_none()) || child.is_replaced() {
                 return bb_h;
             }
             let kids = child.children.iter().filter(|c| !c.is_out_of_flow());
@@ -1005,10 +1018,63 @@ fn set_column_item_height(child: &mut LayoutBox, target: f32, container_w: f32, 
     }
 }
 
+/// The border-box height a definite `flex-basis` gives a column item, or `None` when its
+/// basis is `auto`/`content` (its laid-out height is then already its base size).
+fn column_basis_height(child: &LayoutBox, container_h: f32, style_tree: &StyleTree) -> Option<f32> {
+    if child.text_content.is_some() || child.is_replaced() {
+        return None;
+    }
+    let cs = child.effective_style(style_tree)?;
+    let basis = match &cs.flex_basis {
+        Length::Px(p) => *p,
+        Length::Percent(_) | Length::Calc(_) if container_h > 0.0 => {
+            resolve_optional_length(&cs.flex_basis, container_h)?
+        }
+        _ => return None,
+    }
+    .max(0.0);
+    let d = &child.dimensions;
+    let chrome = d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+    let to_border = |h: f32| if cs.box_sizing_border_box { h.max(chrome) } else { h + chrome };
+    let mut target = to_border(basis);
+    let px = |l: &Length| match l {
+        Length::Px(p) => Some(*p),
+        Length::Percent(_) | Length::Calc(_) if container_h > 0.0 => resolve_optional_length(l, container_h),
+        _ => None,
+    };
+    if let Some(mx) = px(&cs.max_height) {
+        target = target.min(to_border(mx));
+    } else if cs.max_height_content && cs.height == Length::Auto {
+        target = target.min(d.border_box().height());
+    }
+    let min = match px(&cs.min_height) {
+        Some(mn) => to_border(mn),
+        None if cs.min_height_content => d.border_box().height(),
+        // min-height: auto (§4.5): the content size, capped by a definite height, for a
+        // box that does not scroll.
+        None if !cs.is_scroll_container() && !cs.overflow_hidden => match px(&cs.height) {
+            None => d.border_box().height(),
+            Some(h) => {
+                let top = d.content.y();
+                let extent = child
+                    .children
+                    .iter()
+                    .filter(|c| !c.is_out_of_flow())
+                    .map(|c| c.dimensions.margin_box().bottom() - top)
+                    .fold(0.0f32, f32::max);
+                to_border(h).min(extent + chrome)
+            }
+        },
+        None => 0.0,
+    };
+    Some(target.max(min))
+}
+
 fn grow_column_item(child: &mut LayoutBox, extra: f32, container_w: f32, style_tree: &StyleTree) {
     let bb = child.dimensions.border_box();
     let target = bb.height() + extra;
-    let relayout = matches!(child.display_mode, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid);
+    let relayout = matches!(child.display_mode, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+        || has_percent_height_child(child, style_tree);
     let depth = STRETCH_DEPTH.with(|c| c.get());
     if relayout && depth < 4 {
         let ml = child.dimensions.margin.left;

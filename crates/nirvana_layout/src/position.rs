@@ -129,7 +129,36 @@ pub(crate) fn layout_out_of_flow_child(
         content: Rect::new(cb_rect.x(), cb_rect.y(), avail_w, cb_h),
         ..Default::default()
     };
+    // CSS 2.1 §10.6.4: with `height: auto` and both `top` and `bottom` set, the height is
+    // what the insets leave, and it is definite, so percentage heights inside resolve
+    // against it (app shells: `position:absolute; inset:0; display:flex`).
+    let inset_height = (child_style.height == Length::Auto
+        && cb_h > 0.0
+        && child.forced_height.is_none()
+        && !child.is_replaced())
+    .then_some(())
+    .and(top_opt.zip(bottom_opt))
+    .map(|(t, b)| {
+        let m = |l: &Length| match l {
+            Length::Auto => 0.0,
+            l => resolve_optional_length(l, cb_w).unwrap_or(0.0),
+        };
+        let mut h = (cb_h - t - b - m(&child_style.margin_top) - m(&child_style.margin_bottom)).max(0.0);
+        if let Some(mx) = resolve_optional_length(&child_style.max_height, cb_h) {
+            h = h.min(mx);
+        }
+        if let Some(mn) = resolve_optional_length(&child_style.min_height, cb_h) {
+            h = h.max(mn);
+        }
+        h
+    });
+    if let Some(h) = inset_height {
+        child.forced_height = Some(h);
+    }
     child.layout_block(&child_cb, style_tree);
+    if inset_height.is_some() {
+        child.forced_height = None;
+    }
     zero_unresolved_auto_margins(child, &child_style, left_opt, right_opt, top_opt, bottom_opt);
 
     // An absolutely positioned box always has a definite containing block, so a
