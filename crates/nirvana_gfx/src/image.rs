@@ -4,12 +4,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Decoded 32-bit RGBA image representation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
     /// Raw RGBA8 pixel bytes (width * height * 4).
     pub rgba_pixels: Vec<u8>,
+    /// The image's natural (CSS px) size when the pixels were made at another size: an
+    /// SVG rasterized sharper than its `width`/`height`, or a huge photo shrunk while
+    /// decoding. `None` means the pixel size is the natural size.
+    pub natural: Option<(f32, f32)>,
 }
 
 impl DecodedImage {
@@ -29,7 +33,24 @@ impl DecodedImage {
             width,
             height,
             rgba_pixels,
+            natural: None,
         }
+    }
+
+    /// The same pixels, reporting `(w, h)` as the natural size.
+    pub fn with_natural(mut self, w: f32, h: f32) -> Self {
+        let same = w == self.width as f32 && h == self.height as f32;
+        if !same && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+            self.natural = Some((w, h));
+        }
+        self
+    }
+
+    /// The natural size in CSS px used for layout and background sizing.
+    #[inline]
+    pub fn natural_size(&self) -> (f32, f32) {
+        self.natural
+            .unwrap_or((self.width as f32, self.height as f32))
     }
 
     /// Returns intrinsic dimensions (width, height) in pixels.
@@ -77,14 +98,14 @@ pub const MAX_DECODED_LONG_SIDE: u32 = 2048;
 pub const MAX_IMAGE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
 /// One frame of a multi-frame image animation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AnimatedFrame {
     pub image: DecodedImage,
     pub duration_ms: u32,
 }
 
 /// Decoded animation sequence returned by [`decode_animated_image`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AnimatedImage {
     /// Number of loops (`0` = loop indefinitely).
     pub loop_count: u16,
@@ -95,6 +116,7 @@ fn finish_decoded(decoded: crate::codec::Rgba8Image) -> Result<DecodedImage, Ima
     // A phone never shows an image wider than ~2000 device pixels: shrink huge photos while
     // decoding so a page of camera-sized JPEGs stays within memory.
     let long = decoded.width.max(decoded.height);
+    let natural = (decoded.width, decoded.height);
     let decoded = if long > MAX_DECODED_LONG_SIDE {
         let scale = MAX_DECODED_LONG_SIDE as f32 / long as f32;
         let nw = ((decoded.width as f32 * scale).round() as u32).max(1);
@@ -108,7 +130,7 @@ fn finish_decoded(decoded: crate::codec::Rgba8Image) -> Result<DecodedImage, Ima
     if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
         return Err(ImageError::InvalidDimensions);
     }
-    Ok(DecodedImage::new(width, height, decoded.pixels))
+    Ok(DecodedImage::new(width, height, decoded.pixels).with_natural(natural.0 as f32, natural.1 as f32))
 }
 
 /// A decoder offered by the host platform for formats the engine has no codec for, such

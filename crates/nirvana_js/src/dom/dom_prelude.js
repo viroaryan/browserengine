@@ -1295,8 +1295,17 @@
   // Images.
   var IP = g.HTMLImageElement.prototype;
   getter(IP, 'complete', function () { return true; });
-  getter(IP, 'naturalWidth', function () { return parseInt(this.getAttribute('width'), 10) || 0; });
-  getter(IP, 'naturalHeight', function () { return parseInt(this.getAttribute('height'), 10) || 0; });
+  function imgNatural(el) {
+    try { return typeof __nirvanaImgNatural === 'function' ? __nirvanaImgNatural(el) : null; } catch (e) { return null; }
+  }
+  getter(IP, 'naturalWidth', function () {
+    var n = imgNatural(this);
+    return n ? Math.round(n[0]) : (parseInt(this.getAttribute('width'), 10) || 0);
+  });
+  getter(IP, 'naturalHeight', function () {
+    var n = imgNatural(this);
+    return n ? Math.round(n[1]) : (parseInt(this.getAttribute('height'), 10) || 0);
+  });
   getter(IP, 'currentSrc', function () { return this.src || ''; });
   def(IP, 'decode', function () { return Promise.resolve(); });
   // Canvas: the 2D context lives in canvas_prelude.js.

@@ -261,6 +261,16 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
         Ok(crate::host::array(vm, items))
     });
     global_set(vm, "__nirvanaElScroll", Value::Object(el_scroll));
+    // `[naturalWidth, naturalHeight]` of a loaded `<img>`, or `null` before it has loaded.
+    let h = handle.clone();
+    let img_natural = host_fn(vm, "__nirvanaImgNatural", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Null) };
+        let Some((w, hh)) = h.image_natural.borrow().get(&id).copied() else {
+            return Ok(Value::Null);
+        };
+        Ok(crate::host::array(vm, vec![Value::Number(f64::from(w)), Value::Number(f64::from(hh))]))
+    });
+    global_set(vm, "__nirvanaImgNatural", Value::Object(img_natural));
     let h = handle.clone();
     let set_el_scroll = host_fn(vm, "__nirvanaSetElScroll", 3, move |vm, _this, args, _| {
         let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Bool(false)) };

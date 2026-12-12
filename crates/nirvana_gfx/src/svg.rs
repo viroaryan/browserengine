@@ -19,13 +19,33 @@ use tiny_skia::{
 
 /// Returns `true` if `bytes` looks like an SVG XML document.
 pub fn is_svg_bytes(bytes: &[u8]) -> bool {
-    let prefix = &bytes[..bytes.len().min(512)];
-    let Ok(s) = std::str::from_utf8(prefix) else {
-        return false;
+    let prefix = &bytes[..bytes.len().min(4096)];
+    // The cut may split a multi-byte character; only the valid start matters.
+    let s = match std::str::from_utf8(prefix) {
+        Ok(s) => s,
+        Err(e) => std::str::from_utf8(&prefix[..e.valid_up_to()]).unwrap_or(""),
     };
-    let trimmed = s.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
-    let low = trimmed.to_ascii_lowercase();
-    low.starts_with("<svg") || (low.starts_with("<?xml") && low.contains("<svg"))
+    let mut rest = s.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
+    // Skip an XML declaration, comments, processing instructions and a DOCTYPE: editors
+    // and build tools put licence comments or `<!DOCTYPE svg ...>` before the root.
+    loop {
+        let low = rest.get(..9).unwrap_or(rest).to_ascii_lowercase();
+        let end = if low.starts_with("<!--") {
+            rest.find("-->").map(|i| i + 3)
+        } else if low.starts_with("<?") {
+            rest.find("?>").map(|i| i + 2)
+        } else if low.starts_with("<!doctype") {
+            rest.find('>').map(|i| i + 1)
+        } else {
+            break;
+        };
+        match end {
+            Some(e) => rest = rest[e..].trim_start_matches([' ', '\t', '\r', '\n']),
+            None => return false,
+        }
+    }
+    rest.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("<svg"))
+        || rest.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("<svg:svg"))
 }
 
 /// Decodes standalone SVG bytes into an RGBA8 `DecodedImage`.
@@ -59,6 +79,23 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
         (None, None) => (vb_w, vb_h),
     };
 
+    // A viewBox with a zero width or height disables rendering: such an image
+    // paints nothing at all, whatever size it is drawn at.
+    let zero_view_box = root
+        .attr("viewBox")
+        .map(|v| {
+            let n = parse_number_list(v);
+            n.len() >= 4 && (n[2] == 0.0 || n[3] == 0.0)
+        })
+        .unwrap_or(false);
+    if zero_view_box {
+        let pixmap = Pixmap::new(1, 1).ok_or(ImageError::InvalidDimensions)?;
+        let (w, h) = (attr_w.unwrap_or(0.0), attr_h.unwrap_or(0.0));
+        return Ok(pixmap_to_decoded_image(&pixmap).with_natural(w.max(0.001), h.max(0.001)));
+    }
+
+    // Kept exact (not rounded) so an extreme ratio like 8 x 0.0000001 keeps its shape.
+    let natural = (out_w.max(1e-6), out_h.max(1e-6));
     // Rasterize small vector icons at crisp minimum resolution, cap huge ones
     let max_dim = out_w.max(out_h).max(1.0);
     if max_dim < 48.0 {
@@ -80,7 +117,7 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
         pixmap.fill(Color::from_rgba8(bg.r, bg.g, bg.b, bg.a));
     }
     render_root(root, pw, ph, Rgba::new(0, 0, 0, 255), &mut pixmap);
-    Ok(pixmap_to_decoded_image(&pixmap))
+    Ok(pixmap_to_decoded_image(&pixmap).with_natural(natural.0, natural.1))
 }
 
 /// Computes intrinsic `(width, height)` for an inline `<svg>` DOM element.

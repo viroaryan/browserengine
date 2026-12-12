@@ -181,6 +181,11 @@ pub fn plan_layer(layer: &BgLayer, geo: &BoxGeometry, intrinsic: Option<(f32, f3
     if !(tw > 0.0 && th > 0.0) || !tw.is_finite() || !th.is_finite() {
         return None;
     }
+    // A single (unrepeated) tile thinner than half a pixel covers no pixel at all,
+    // e.g. `contain` on an SVG whose ratio is 8 : 0.0000001.
+    if (rx == RepeatAxis::NoRepeat && tw < 0.5) || (ry == RepeatAxis::NoRepeat && th < 0.5) {
+        return None;
+    }
     let ox = layer.position.x.resolve(aw, tw);
     let oy = layer.position.y.resolve(ah, th);
     let x = plan_axis(rx, area.x(), aw, clip.x(), clip.right(), tw, ox);
@@ -255,7 +260,9 @@ pub fn paint_image_layer(
     image: std::sync::Arc<crate::image::DecodedImage>,
     geo: &BoxGeometry,
 ) {
-    let intrinsic = Some((image.width.max(1) as f32, image.height.max(1) as f32));
+    // The natural size, not the pixel size: an SVG icon is rasterized sharper than
+    // its CSS size, and a huge photo smaller.
+    let intrinsic = Some(image.natural_size());
     let Some(plan) = plan_layer(layer, geo, intrinsic) else { return };
     push_clip(list, geo, layer.clip);
     let gapless = (plan.x.count <= 1 || (plan.x.step - plan.tile_w).abs() < 1e-3)

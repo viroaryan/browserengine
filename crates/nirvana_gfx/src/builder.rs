@@ -50,8 +50,10 @@ fn paint_css_image(
     if bw <= 0.5 || bh <= 0.5 {
         return;
     }
-    let iw = image.width.max(1) as f32;
-    let ih = image.height.max(1) as f32;
+    let (iw, ih) = image.natural_size();
+    // Not clamped to 1px: an SVG with an extreme ratio (8 x 0.0000001) must keep it,
+    // so `contain` shrinks it to nothing instead of a 1px stripe.
+    let (iw, ih) = (iw.max(1e-6), ih.max(1e-6));
     let (dw, dh) = match size {
         BackgroundSize::Contain => {
             let scale = (bw / iw).min(bh / ih);
@@ -84,6 +86,10 @@ fn paint_css_image(
         }
     };
 
+    if !(dw >= 0.5 && dh >= 0.5) || !dw.is_finite() || !dh.is_finite() {
+        // Less than half a pixel on a side: nothing would be drawn.
+        return;
+    }
     let ox = bbox.x() + pos.x.resolve(bw, dw);
     let oy = bbox.y() + pos.y.resolve(bh, dh);
     let needs_clip = ox < bbox.x() - 0.5
@@ -960,6 +966,7 @@ fn with_opacity(
         width: img.width,
         height: img.height,
         rgba_pixels: pixels,
+        natural: img.natural,
     })
 }
 
@@ -1265,6 +1272,7 @@ fn paint_box_self(
                         width: mask_img.width,
                         height: mask_img.height,
                         rgba_pixels: tinted,
+                        natural: mask_img.natural,
                     });
                     paint_css_image(
                         list,
@@ -1443,8 +1451,8 @@ fn paint_box_self(
             let fit = style
                 .map(|s| s.object_fit)
                 .unwrap_or(nirvana_style::values::ObjectFit::Fill);
-            let iw = img.width.max(1) as f32;
-            let ih = img.height.max(1) as f32;
+            let (iw, ih) = img.natural_size();
+            let (iw, ih) = (iw.max(1.0), ih.max(1.0));
             let bw = box_rect.width().max(1.0);
             let bh = box_rect.height().max(1.0);
 
@@ -2079,6 +2087,7 @@ fn play_badge_image() -> std::sync::Arc<crate::image::DecodedImage> {
                 width: N,
                 height: N,
                 rgba_pixels: px,
+                natural: None,
             })
         })
         .clone()

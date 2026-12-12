@@ -1799,10 +1799,11 @@ impl NirvanaEngine {
             if let Some(img) = self.images.get(src) {
                 layout_ctx
                     .image_dimensions
-                    .insert(*node_id, (img.width as f32, img.height as f32));
+                    .insert(*node_id, img.natural_size());
             }
         }
 
+        let layout_ctx_image_dims = layout_ctx.image_dimensions.clone();
         let viewport = Size::new(logical_w, logical_h);
         let max_boxes = self.budget.limits().max_layout_boxes;
         let layout_key = LayoutKey {
@@ -1925,6 +1926,7 @@ impl NirvanaEngine {
                 }
                 js.set_layout_rects(rects);
                 js.set_scroll_metrics(metrics);
+                js.set_image_natural_sizes(layout_ctx_image_dims.clone());
                 if js.set_viewport(logical_w, logical_h) {
                     self.resize_due = true;
                 }

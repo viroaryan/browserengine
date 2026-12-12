@@ -262,6 +262,14 @@ impl JsRuntime {
         }
     }
 
+    /// Publishes the natural size of each loaded `<img>` (for `naturalWidth`/`naturalHeight`
+    /// and `complete`).
+    pub fn set_image_natural_sizes(&self, sizes: std::collections::HashMap<NodeId, (f32, f32)>) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.image_natural.borrow_mut() = sizes;
+        }
+    }
+
     /// Updates the viewport scroll offset seen by `getBoundingClientRect()`.
     pub fn set_scroll_offset(&self, x: f32, y: f32) {
         if let Some(ref handle) = self.dom_handle {

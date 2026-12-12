@@ -136,20 +136,20 @@ Work happens on `browser/round-N` branches cut from `main`; each round is merged
 only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-fast` shows
 0 failures, then both `main` and the round branch are pushed.
 
-### Where it stands after round 29
-- Workspace tests: **1274 passed, 0 failed, 3 ignored**.
+### Where it stands after round 30
+- Workspace tests: **1279 passed, 0 failed, 3 ignored**.
 - WPT reftests (`crates/nirvana_android/examples/wpt_reftest.rs`, 800×600, pixel compare
-  against each test's reference), passes before round 17 work began → after round 29:
+  against each test's reference), passes before round 17 work began → after round 30:
   - CSS2/tables 56 → 206, css-tables 69 → 92, css-position 103 → 128
   - CSS2/margin-padding-clear 551 → 583, CSS2/floats 60 → 72, CSS2/floats-clear 116 → 129
-  - CSS2/normal-flow 562 → 573, css-flexbox 529 → 552, css-backgrounds 241 → 245
+  - CSS2/normal-flow 562 → 573, css-flexbox 529 → 552, css-backgrounds 241 → 305
   - css-overflow 220 → 225, css-ui 852 → 867
   - CSS2/positioning 415, css-images `object-*` 75 (steady)
 - Known losses vs round 18:
   `css-flexbox/flexbox-baseline-multi-line-vert-001` (216 px, vertical writing mode) and
   `css-tables/paint/col-paint-vrl-rtl` (vertical-rl tables are not supported).
 
-### What rounds 17–29 added
+### What rounds 17–30 added
 - Round 17: `position: sticky` inside scroll containers, relative offsets on inline boxes,
   no forced 20px minimum on floats, `object-position` and clipping of replaced content.
 - Round 18: auto-width tables shrink to their columns; cell widths include padding and
@@ -188,6 +188,14 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   (`max_height_content`), and an abspos box with `top` + `bottom` and `height: auto` is
   laid out at its inset height so percentages inside resolve (position.rs)
   (flex_percent_height_test.rs).
+- Round 30: SVG files that start with a comment, `<?xml ?>` or `<!DOCTYPE>` are now
+  recognised as SVG (`is_svg_bytes` looks past them; 187 background tests had drawn
+  nothing); images keep their natural CSS size apart from their pixel size
+  (`DecodedImage.natural`, `natural_size()`), so a 16px SVG icon lays out and tiles at
+  16px instead of the 48px it is rasterized at, and `naturalWidth`/`naturalHeight` report
+  it (`set_image_natural_sizes`, `__nirvanaImgNatural`); a zero-size `viewBox` paints
+  nothing and extreme ratios are kept exact for `contain`/`cover`
+  (svg_natural_test.rs, svg_img_natural_test.rs).
 
 ### How to run WPT locally
 1. Clone WPT sparsely (`git clone --filter=blob:none --sparse https://github.com/web-platform-tests/wpt`,
