@@ -341,6 +341,13 @@ class NirvanaEngine internal constructor(
         return nativeEvaluateJs(nativePtr, script)
     }
 
+    /** Whether pages see `prefers-color-scheme: dark` (the phone's theme). */
+    @Synchronized
+    fun setPrefersDark(dark: Boolean) {
+        checkOpen()
+        nativeSetPrefersDark(nativePtr, dark)
+    }
+
     /** The `Cookie` header this browser sends to [url], for media the player fetches. */
     @Synchronized
     fun cookieHeader(url: String): String? {
@@ -587,6 +594,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeAdvanceAnimations(enginePtr: Long): Boolean
     private external fun nativeClearCookies(enginePtr: Long)
     private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
+    private external fun nativeSetPrefersDark(enginePtr: Long, dark: Boolean)
     private external fun nativeClearStorage(enginePtr: Long)
     private external fun nativeClearImageCache(enginePtr: Long)
     private external fun nativeGetFrameMetrics(enginePtr: Long): FloatArray?

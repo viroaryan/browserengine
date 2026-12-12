@@ -46,3 +46,6 @@ harness/out/
 
 # Upstream html5lib-tests checkout used by the parser conformance runner
 crates/nirvana_html/tests/html5lib-tests/
+
+# Phone survey screenshots (Chrome is signed in on the test phone): keep only results
+harness/phone/*/*.png

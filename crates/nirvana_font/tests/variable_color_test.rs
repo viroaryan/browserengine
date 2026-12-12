@@ -34,6 +34,6 @@ fn colour_emoji_glyph_has_rgba_pixels() {
     let rgba = g.color.as_ref().expect("colour glyph");
     assert_eq!(rgba.len(), g.width * g.height * 4);
     // Not monochrome: some pixel has distinct channels.
-    assert!(rgba.chunks_exact(4).any(|p| p[3] > 200 && (p[0] as i32 - p[2] as i32).abs() > 60));
+    assert!(rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 200 && (p[0] as i32 - p[2] as i32).abs() > 60));
     assert!(g.width > 20 && g.height > 20);
 }

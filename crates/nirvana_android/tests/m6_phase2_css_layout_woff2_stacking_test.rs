@@ -343,7 +343,7 @@ fn inline_grid_min_content_button_keeps_icon_label_and_counter_on_one_line() {
     engine.load_html(html, None);
     engine.render();
 
-    fn find_box<'a>(b: &'a nirvana_layout::box_type::LayoutBox, target: nirvana_dom::NodeId) -> Option<&'a nirvana_layout::box_type::LayoutBox> {
+    fn find_box(b: &nirvana_layout::box_type::LayoutBox, target: nirvana_dom::NodeId) -> Option<&nirvana_layout::box_type::LayoutBox> {
         if b.node_id() == Some(target) {
             return Some(b);
         }
@@ -376,10 +376,10 @@ fn inline_grid_min_content_button_keeps_icon_label_and_counter_on_one_line() {
     );
 }
 
-fn find_layout_box<'a>(
-    b: &'a nirvana_layout::box_type::LayoutBox,
+fn find_layout_box(
+    b: &nirvana_layout::box_type::LayoutBox,
     target: nirvana_dom::NodeId,
-) -> Option<&'a nirvana_layout::box_type::LayoutBox> {
+) -> Option<&nirvana_layout::box_type::LayoutBox> {
     if b.node_id() == Some(target) {
         return Some(b);
     }

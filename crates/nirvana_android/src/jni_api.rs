@@ -739,6 +739,19 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeStepT
     result.unwrap_or(0)
 }
 
+/// Follows the system's light/dark theme for `prefers-color-scheme`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSetPrefersDark(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    dark: jni::sys::jboolean,
+) {
+    let _ = catch_unwind(|| {
+        let _ = with_engine_mut(engine_ptr, |engine| engine.set_prefers_dark(dark != 0));
+    });
+}
+
 /// The `Cookie` header for a request to `url`, or null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCookieHeader(

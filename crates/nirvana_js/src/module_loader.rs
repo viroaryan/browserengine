@@ -70,13 +70,11 @@ impl ImportMap {
     /// Resolves `specifier` for a module loaded from `referrer_url`.
     pub fn resolve(&self, specifier: &str, referrer_url: &str) -> Option<String> {
         for (scope_prefix, entries) in &self.scopes {
-            if referrer_url == scope_prefix
-                || (scope_prefix.ends_with('/') && referrer_url.starts_with(scope_prefix))
-            {
-                if let Some(hit) = match_entries(entries, specifier) {
+            if (referrer_url == scope_prefix
+                || (scope_prefix.ends_with('/') && referrer_url.starts_with(scope_prefix)))
+                && let Some(hit) = match_entries(entries, specifier) {
                     return Some(hit);
                 }
-            }
         }
         match_entries(&self.imports, specifier)
     }

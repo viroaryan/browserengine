@@ -1019,7 +1019,7 @@ impl Canvas {
         if width == 0 || height == 0 {
             return;
         }
-        let rows_per_tile = ((height as usize) + tiles - 1) / tiles;
+        let rows_per_tile = (height as usize).div_ceil(tiles);
         let row_bytes = width as usize * 4;
         let band_bytes = rows_per_tile * row_bytes;
         if band_bytes == 0 {

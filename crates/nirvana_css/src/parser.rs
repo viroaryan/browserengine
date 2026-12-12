@@ -1479,6 +1479,8 @@ impl CssParser {
                 | "transform-origin"
                 | "-webkit-transform-origin"
                 | "perspective-origin"
+                // `color-scheme: light dark` is a list: keep every keyword.
+                | "color-scheme"
         ) {
             let name = match prop_lower.as_str() {
                 "-webkit-transform" | "-webkit-filter" | "-webkit-transform-origin" => &prop_lower[8..],
@@ -2847,8 +2849,19 @@ fn container_query_matches(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
     media_query_matches(&mapped, vp_w, vp_h)
 }
 
+/// Whether a media query list (the text after `@media`, or an `@import` / `<link media>`
+/// value) matches the default mobile viewport and the user's colour scheme.
+pub fn media_text_matches(text: &str) -> bool {
+    let mut tokens = CssTokenizer::new(text).tokenize_all();
+    tokens.retain(|t| !matches!(t, Token::Eof));
+    media_query_matches(&tokens, DEFAULT_MEDIA_VIEWPORT_WIDTH, DEFAULT_MEDIA_VIEWPORT_HEIGHT)
+}
+
+/// Media Queries 4: a comma-separated list matches when any query does.
 fn media_query_matches(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
-    // Support comma-separated media query lists (OR semantics per CSS Media Queries 4)
+    if tokens.is_empty() {
+        return true;
+    }
     let mut start = 0usize;
     let mut depth = 0usize;
     let mut branches: Vec<&[Token]> = Vec::new();
@@ -2869,19 +2882,113 @@ fn media_query_matches(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
         .any(|b| media_query_single_matches(b, vp_w, vp_h))
 }
 
+fn is_ident(tok: Option<&Token>, word: &str) -> bool {
+    matches!(tok, Some(Token::Ident(s)) if s.eq_ignore_ascii_case(word))
+}
+
+/// `[not|only] <media-type> [and <condition>]` or `<condition>`.
 fn media_query_single_matches(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
-    let mut negated = false;
     let mut i = 0;
-    if let Some(Token::Ident(first)) = tokens.first() {
-        if first.eq_ignore_ascii_case("not") {
-            negated = true;
-            i = 1;
-        } else if first.eq_ignore_ascii_case("only") {
-            i = 1;
+    let mut negated = false;
+    // `not` before a media type negates the whole query; before `(` it is a condition.
+    if is_ident(tokens.first(), "not") && matches!(tokens.get(1), Some(Token::Ident(_))) {
+        negated = true;
+        i = 1;
+    } else if is_ident(tokens.first(), "only") {
+        i = 1;
+    }
+    let mut result = true;
+    if let Some(Token::Ident(kind)) = tokens.get(i)
+        && !kind.eq_ignore_ascii_case("not")
+    {
+        result = matches!(kind.to_ascii_lowercase().as_str(), "all" | "screen");
+        i += 1;
+        if is_ident(tokens.get(i), "and") {
+            i += 1;
+        } else if i < tokens.len() {
+            // Unexpected tokens after the type: fall back to the lenient flat check.
+            return eval_media_conditions(tokens, vp_w, vp_h) != negated;
         }
     }
-    let raw_match = eval_media_conditions(&tokens[i..], vp_w, vp_h);
-    if negated { !raw_match } else { raw_match }
+    if result && i < tokens.len() {
+        result = match media_condition(&tokens[i..], vp_w, vp_h) {
+            Some(v) => v,
+            None => eval_media_conditions(&tokens[i..], vp_w, vp_h),
+        };
+    }
+    result != negated
+}
+
+/// `<term> [(and|or) <term>]*`; `None` when the tokens are not a well-formed condition.
+fn media_condition(tokens: &[Token], vp_w: f32, vp_h: f32) -> Option<bool> {
+    let (mut acc, mut i) = media_term(tokens, 0, vp_w, vp_h)?;
+    while i < tokens.len() {
+        let op_and = if is_ident(tokens.get(i), "and") {
+            true
+        } else if is_ident(tokens.get(i), "or") {
+            false
+        } else {
+            return None;
+        };
+        let (v, next) = media_term(tokens, i + 1, vp_w, vp_h)?;
+        acc = if op_and { acc && v } else { acc || v };
+        i = next;
+    }
+    Some(acc)
+}
+
+/// `not <term>` or `( <condition> )` or `( <feature> )`; returns the value and the next index.
+fn media_term(tokens: &[Token], i: usize, vp_w: f32, vp_h: f32) -> Option<(bool, usize)> {
+    if is_ident(tokens.get(i), "not") {
+        let (v, next) = media_term(tokens, i + 1, vp_w, vp_h)?;
+        return Some((!v, next));
+    }
+    if tokens.get(i) != Some(&Token::OpenParen) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut close = None;
+    for (j, tok) in tokens.iter().enumerate().skip(i) {
+        match tok {
+            Token::OpenParen | Token::Function(_) => depth += 1,
+            Token::CloseParen => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(j);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let inner = &tokens[i + 1..close];
+    let nested = matches!(inner.first(), Some(Token::OpenParen)) || is_ident(inner.first(), "not");
+    let value = if nested { media_condition(inner, vp_w, vp_h)? } else { media_feature(inner, vp_w, vp_h) };
+    Some((value, close + 1))
+}
+
+/// One `(name: value)` feature, or a bare `(name)` boolean feature.
+fn media_feature(inner: &[Token], vp_w: f32, vp_h: f32) -> bool {
+    if let (Some(Token::Ident(name)), Some(Token::Colon), Some(Token::Ident(v))) = (inner.first(), inner.get(1), inner.get(2)) {
+        let v = v.to_ascii_lowercase();
+        match name.to_ascii_lowercase().as_str() {
+            // The user asked for no extra contrast, forced colours or reduced motion.
+            "prefers-contrast" => return v == "no-preference",
+            "forced-colors" => return v == "none",
+            "prefers-reduced-motion" | "prefers-reduced-transparency" => return v == "no-preference",
+            "prefers-reduced-data" => return v == "no-preference",
+            _ => {}
+        }
+    }
+    if let [Token::Ident(name)] = inner {
+        match name.to_ascii_lowercase().as_str() {
+            "prefers-contrast" | "forced-colors" | "prefers-reduced-motion" | "prefers-reduced-data" | "inverted-colors" => return false,
+            "color" | "prefers-color-scheme" => return true,
+            _ => {}
+        }
+    }
+    eval_media_conditions(inner, vp_w, vp_h)
 }
 
 fn eval_media_conditions(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
@@ -2926,9 +3033,12 @@ fn eval_media_conditions(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
             }
             if lower == "prefers-color-scheme"
                 && tokens.get(i + 1) == Some(&Token::Colon)
-                && matches!(tokens.get(i + 2), Some(Token::Ident(v)) if v.eq_ignore_ascii_case("dark"))
+                && let Some(Token::Ident(v)) = tokens.get(i + 2)
             {
-                return false;
+                let dark = crate::prefers_dark();
+                if (v.eq_ignore_ascii_case("dark") && !dark) || (v.eq_ignore_ascii_case("light") && dark) {
+                    return false;
+                }
             }
             if lower == "orientation"
                 && tokens.get(i + 1) == Some(&Token::Colon)

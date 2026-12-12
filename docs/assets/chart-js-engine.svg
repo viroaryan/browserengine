@@ -1,126 +1,86 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="755" viewBox="0 0 920 755" role="img" aria-label="priti12 JS engine speed vs Boa" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
-<title>priti12 JS engine speed vs Boa</title>
-<defs>
-  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f8fbff"/></linearGradient>
-  <linearGradient id="gFast" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#059669"/><stop offset="1" stop-color="#10b981"/></linearGradient>
-  <linearGradient id="gDom" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#4f46e5"/><stop offset="1" stop-color="#38bdf8"/></linearGradient>
-  <linearGradient id="gSlow" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#d97706"/><stop offset="1" stop-color="#f59e0b"/></linearGradient>
-</defs>
-<rect width="920" height="755" rx="18" fill="url(#bg)"/>
-<rect x="0.75" y="0.75" width="918.5" height="753.5" rx="17.5" fill="none" stroke="#dbeafe" stroke-width="1.5"/>
-<text x="32" y="42" font-size="21" font-weight="700" fill="#0f172a">priti12 JS engine speed vs Boa</text>
-<text x="32" y="66" font-size="13.5" fill="#475569">Boa time ÷ priti12 time across 21 workloads (higher is better) · beats full V8 JIT on sort &amp; try/catch.</text>
-<g transform="translate(662.4 24)"><rect width="225.6" height="28" rx="14" fill="#ecfdf5" stroke="#6ee7b7"/><text x="112.8" y="18" font-size="12" font-weight="700" text-anchor="middle" fill="#047857">4.63× Boa · 0.40× V8-jitless</text></g>
-<line x1="232.0" y1="104" x2="232.0" y2="685" stroke="#cbd5e1" stroke-width="1"/>
-<text x="232.0" y="705" font-size="11.5" text-anchor="middle" fill="#64748b">0×</text>
-<line x1="325.3" y1="104" x2="325.3" y2="685" stroke="#e2e8f0" stroke-width="1"/>
-<text x="325.3" y="705" font-size="11.5" text-anchor="middle" fill="#64748b">2×</text>
-<line x1="418.7" y1="104" x2="418.7" y2="685" stroke="#e2e8f0" stroke-width="1"/>
-<text x="418.7" y="705" font-size="11.5" text-anchor="middle" fill="#64748b">4×</text>
-<line x1="512.0" y1="104" x2="512.0" y2="685" stroke="#e2e8f0" stroke-width="1"/>
-<text x="512.0" y="705" font-size="11.5" text-anchor="middle" fill="#64748b">6×</text>
-<line x1="605.3" y1="104" x2="605.3" y2="685" stroke="#e2e8f0" stroke-width="1"/>
-<text x="605.3" y="705" font-size="11.5" text-anchor="middle" fill="#64748b">8×</text>
-<line x1="698.7" y1="104" x2="698.7" y2="685" stroke="#e2e8f0" stroke-width="1"/>
-<text x="698.7" y="705" font-size="11.5" text-anchor="middle" fill="#64748b">10×</text>
-<line x1="792.0" y1="104" x2="792.0" y2="685" stroke="#e2e8f0" stroke-width="1"/>
-<text x="792.0" y="705" font-size="11.5" text-anchor="middle" fill="#64748b">12×</text>
-<line x1="278.7" y1="102" x2="278.7" y2="685" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3"/>
-<text x="284.7" y="100" font-size="11.5" font-weight="600" fill="#475569">1× = Boa</text>
-<rect x="24" y="111" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="129" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">string build</text>
-<path d="M232.0,116.0 H787.5 Q792.0,116.0 792.0,120.5 V128.5 Q792.0,133.0 787.5,133.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="802.0" y="129" font-size="12" font-weight="700" fill="#047857">43.04× ▸</text>
-<text x="888" y="129" font-size="11" text-anchor="end" fill="#64748b">26.4 ms</text>
-<text x="218" y="156" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">string ops</text>
-<path d="M232.0,143.0 H787.5 Q792.0,143.0 792.0,147.5 V155.5 Q792.0,160.0 787.5,160.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="802.0" y="156" font-size="12" font-weight="700" fill="#047857">22.32× ▸</text>
-<text x="888" y="156" font-size="11" text-anchor="end" fill="#64748b">24.3 ms</text>
-<rect x="24" y="165" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="183" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">sort</text>
-<path d="M232.0,170.0 H787.5 Q792.0,170.0 792.0,174.5 V182.5 Q792.0,187.0 787.5,187.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="802.0" y="183" font-size="12" font-weight="700" fill="#047857">14.47× ▸</text>
-<text x="888" y="183" font-size="11" text-anchor="end" fill="#64748b">72.9 ms</text>
-<text x="218" y="210" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">json</text>
-<path d="M232.0,197.0 H756.1 Q760.6,197.0 760.6,201.5 V209.5 Q760.6,214.0 756.1,214.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="770.6" y="210" font-size="12" font-weight="700" fill="#047857">11.33×</text>
-<text x="888" y="210" font-size="11" text-anchor="end" fill="#64748b">62.5 ms</text>
-<rect x="24" y="219" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="237" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">regex</text>
-<path d="M232.0,224.0 H716.7 Q721.2,224.0 721.2,228.5 V236.5 Q721.2,241.0 716.7,241.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="731.2" y="237" font-size="12" font-weight="700" fill="#047857">10.48×</text>
-<text x="888" y="237" font-size="11" text-anchor="end" fill="#64748b">37.7 ms</text>
-<text x="218" y="264" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">array hof</text>
-<path d="M232.0,251.0 H674.6 Q679.1,251.0 679.1,255.5 V263.5 Q679.1,268.0 674.6,268.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="689.1" y="264" font-size="12" font-weight="700" fill="#047857">9.58×</text>
-<text x="888" y="264" font-size="11" text-anchor="end" fill="#64748b">81.7 ms</text>
-<rect x="24" y="273" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="291" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">sieve</text>
-<path d="M232.0,278.0 H513.5 Q518.0,278.0 518.0,282.5 V290.5 Q518.0,295.0 513.5,295.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="528.0" y="291" font-size="12" font-weight="700" fill="#047857">6.13×</text>
-<text x="888" y="291" font-size="11" text-anchor="end" fill="#64748b">170.6 ms</text>
-<text x="218" y="318" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">typed array</text>
-<path d="M232.0,305.0 H510.5 Q515.0,305.0 515.0,309.5 V317.5 Q515.0,322.0 510.5,322.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="525.0" y="318" font-size="12" font-weight="700" fill="#047857">6.07×</text>
-<text x="888" y="318" font-size="11" text-anchor="end" fill="#64748b">39.3 ms</text>
-<rect x="24" y="327" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="345" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">destructuring</text>
-<path d="M232.0,332.0 H458.7 Q463.2,332.0 463.2,336.5 V344.5 Q463.2,349.0 458.7,349.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="473.2" y="345" font-size="12" font-weight="700" fill="#047857">4.95×</text>
-<text x="888" y="345" font-size="11" text-anchor="end" fill="#64748b">405.6 ms</text>
-<text x="218" y="372" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">object alloc</text>
-<path d="M232.0,359.0 H430.6 Q435.1,359.0 435.1,363.5 V371.5 Q435.1,376.0 430.6,376.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="445.1" y="372" font-size="12" font-weight="700" fill="#047857">4.35×</text>
-<text x="888" y="372" font-size="11" text-anchor="end" fill="#64748b">137.1 ms</text>
-<rect x="24" y="381" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="399" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">prototype calls</text>
-<path d="M232.0,386.0 H374.1 Q378.6,386.0 378.6,390.5 V398.5 Q378.6,403.0 374.1,403.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="388.6" y="399" font-size="12" font-weight="700" fill="#047857">3.14×</text>
-<text x="888" y="399" font-size="11" text-anchor="end" fill="#64748b">213.5 ms</text>
-<text x="218" y="426" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">nbody</text>
-<path d="M232.0,413.0 H373.4 Q377.9,413.0 377.9,417.5 V425.5 Q377.9,430.0 373.4,430.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="387.9" y="426" font-size="12" font-weight="700" fill="#047857">3.13×</text>
-<text x="888" y="426" font-size="11" text-anchor="end" fill="#64748b">205.9 ms</text>
-<rect x="24" y="435" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="453" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">classes</text>
-<path d="M232.0,440.0 H366.0 Q370.5,440.0 370.5,444.5 V452.5 Q370.5,457.0 366.0,457.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="380.5" y="453" font-size="12" font-weight="700" fill="#047857">2.97×</text>
-<text x="888" y="453" font-size="11" text-anchor="end" fill="#64748b">72.1 ms</text>
-<text x="218" y="480" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">poly props</text>
-<path d="M232.0,467.0 H359.0 Q363.5,467.0 363.5,471.5 V479.5 Q363.5,484.0 359.0,484.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="373.5" y="480" font-size="12" font-weight="700" fill="#047857">2.82×</text>
-<text x="888" y="480" font-size="11" text-anchor="end" fill="#64748b">138.4 ms</text>
-<rect x="24" y="489" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="507" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">matrix</text>
-<path d="M232.0,494.0 H352.7 Q357.2,494.0 357.2,498.5 V506.5 Q357.2,511.0 352.7,511.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="367.2" y="507" font-size="12" font-weight="700" fill="#047857">2.68×</text>
-<text x="888" y="507" font-size="11" text-anchor="end" fill="#64748b">74.3 ms</text>
-<text x="218" y="534" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">generators</text>
-<path d="M232.0,521.0 H341.1 Q345.6,521.0 345.6,525.5 V533.5 Q345.6,538.0 341.1,538.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="355.6" y="534" font-size="12" font-weight="700" fill="#047857">2.43×</text>
-<text x="888" y="534" font-size="11" text-anchor="end" fill="#64748b">233.7 ms</text>
-<rect x="24" y="543" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="561" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">closures</text>
-<path d="M232.0,548.0 H334.0 Q338.5,548.0 338.5,552.5 V560.5 Q338.5,565.0 334.0,565.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="348.5" y="561" font-size="12" font-weight="700" fill="#047857">2.28×</text>
-<text x="888" y="561" font-size="11" text-anchor="end" fill="#64748b">175.7 ms</text>
-<text x="218" y="588" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">map set</text>
-<path d="M232.0,575.0 H332.4 Q336.9,575.0 336.9,579.5 V587.5 Q336.9,592.0 332.4,592.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="346.9" y="588" font-size="12" font-weight="700" fill="#047857">2.25×</text>
-<text x="888" y="588" font-size="11" text-anchor="end" fill="#64748b">85.6 ms</text>
-<rect x="24" y="597" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="615" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">fib</text>
-<path d="M232.0,602.0 H325.7 Q330.2,602.0 330.2,606.5 V614.5 Q330.2,619.0 325.7,619.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="340.2" y="615" font-size="12" font-weight="700" fill="#047857">2.10×</text>
-<text x="888" y="615" font-size="11" text-anchor="end" fill="#64748b">78.1 ms</text>
-<text x="218" y="642" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">loop math</text>
-<path d="M232.0,629.0 H293.1 Q297.6,629.0 297.6,633.5 V641.5 Q297.6,646.0 293.1,646.0 H232.0 Z" fill="url(#gFast)"/>
-<text x="307.6" y="642" font-size="12" font-weight="700" fill="#047857">1.41×</text>
-<text x="888" y="642" font-size="11" text-anchor="end" fill="#64748b">224.5 ms</text>
-<rect x="24" y="651" width="872" height="26" rx="6" fill="#f1f5f9" fill-opacity="0.72"/>
-<text x="218" y="669" font-size="12.5" font-weight="500" text-anchor="end" fill="#1e293b">bigint</text>
-<path d="M232.0,656.0 H270.9 Q275.4,656.0 275.4,660.5 V668.5 Q275.4,673.0 270.9,673.0 H232.0 Z" fill="url(#gSlow)"/>
-<text x="290.7" y="669" font-size="12" font-weight="700" fill="#b45309">0.93×</text>
-<text x="888" y="669" font-size="11" text-anchor="end" fill="#64748b">1.0 ms</text>
-<text x="32" y="737" font-size="11.5" fill="#64748b">Axis capped at 12× (string build reaches 43.04×; sort reaches 14.47×). Release builds, best of 3. 22/22 match V8; full V8 JIT is ~6.9× faster.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="714" viewBox="0 0 920 714" role="img" aria-label="priti12 vs Boa: how many times faster" font-family="'Inter','Segoe UI',system-ui,-apple-system,Helvetica,Arial,sans-serif">
+<title>priti12 vs Boa: how many times faster</title>
+<rect x="0.5" y="0.5" width="919" height="713" rx="12" fill="#ffffff" stroke="#e6e6e6"/>
+<text x="32" y="44" font-size="20" font-weight="650" fill="#000000">priti12 vs Boa: how many times faster</text>
+<text x="32" y="68" font-size="13" fill="#4d4d4d">Boa time ÷ priti12 time on 21 workloads (higher is better) · geometric mean 4.33× Boa, 0.43× V8-jitless.</text>
+<line x1="230.0" y1="98" x2="230.0" y2="650" stroke="#bdbdbd" stroke-width="1"/>
+<text x="230.0" y="668" font-size="11.5" text-anchor="middle" fill="#4d4d4d">0×</text>
+<line x1="326.7" y1="98" x2="326.7" y2="650" stroke="#eeeeee" stroke-width="1"/>
+<text x="326.7" y="668" font-size="11.5" text-anchor="middle" fill="#4d4d4d">2×</text>
+<line x1="423.3" y1="98" x2="423.3" y2="650" stroke="#eeeeee" stroke-width="1"/>
+<text x="423.3" y="668" font-size="11.5" text-anchor="middle" fill="#4d4d4d">4×</text>
+<line x1="520.0" y1="98" x2="520.0" y2="650" stroke="#eeeeee" stroke-width="1"/>
+<text x="520.0" y="668" font-size="11.5" text-anchor="middle" fill="#4d4d4d">6×</text>
+<line x1="616.7" y1="98" x2="616.7" y2="650" stroke="#eeeeee" stroke-width="1"/>
+<text x="616.7" y="668" font-size="11.5" text-anchor="middle" fill="#4d4d4d">8×</text>
+<line x1="713.3" y1="98" x2="713.3" y2="650" stroke="#eeeeee" stroke-width="1"/>
+<text x="713.3" y="668" font-size="11.5" text-anchor="middle" fill="#4d4d4d">10×</text>
+<line x1="810.0" y1="98" x2="810.0" y2="650" stroke="#eeeeee" stroke-width="1"/>
+<text x="810.0" y="668" font-size="11.5" text-anchor="middle" fill="#4d4d4d">12×</text>
+<line x1="278.3" y1="94" x2="278.3" y2="650" stroke="#000000" stroke-width="1" stroke-dasharray="3 3"/>
+<text x="283.3" y="92" font-size="11.5" fill="#000000">1× = Boa</text>
+<text x="218" y="119" font-size="12.5" text-anchor="end" fill="#000000">string build</text>
+<path d="M230.0,108.0 H806.0 Q810.0,108.0 810.0,112.0 V119.0 Q810.0,123.0 806.0,123.0 H230.0 Z" fill="#257de0"><title>05_string_build: Boa 1273.0 ms, priti12 29.1 ms</title></path>
+<text x="818.0" y="119" font-size="12" font-weight="600" fill="#000000">43.78× ›</text>
+<text x="218" y="145" font-size="12.5" text-anchor="end" fill="#000000">string ops</text>
+<path d="M230.0,134.0 H806.0 Q810.0,134.0 810.0,138.0 V145.0 Q810.0,149.0 806.0,149.0 H230.0 Z" fill="#257de0"><title>15_string_ops: Boa 557.9 ms, priti12 38.1 ms</title></path>
+<text x="818.0" y="145" font-size="12" font-weight="600" fill="#000000">14.64× ›</text>
+<text x="218" y="171" font-size="12.5" text-anchor="end" fill="#000000">sort</text>
+<path d="M230.0,160.0 H793.2 Q797.2,160.0 797.2,164.0 V171.0 Q797.2,175.0 793.2,175.0 H230.0 Z" fill="#257de0"><title>10_sort: Boa 1051.0 ms, priti12 89.5 ms</title></path>
+<text x="805.2" y="171" font-size="12" font-weight="600" fill="#000000">11.74×</text>
+<text x="218" y="197" font-size="12.5" text-anchor="end" fill="#000000">json</text>
+<path d="M230.0,186.0 H733.6 Q737.6,186.0 737.6,190.0 V197.0 Q737.6,201.0 733.6,201.0 H230.0 Z" fill="#257de0"><title>08_json: Boa 741.0 ms, priti12 70.6 ms</title></path>
+<text x="745.6" y="197" font-size="12" font-weight="600" fill="#000000">10.50×</text>
+<text x="218" y="223" font-size="12.5" text-anchor="end" fill="#000000">regex</text>
+<path d="M230.0,212.0 H684.1 Q688.1,212.0 688.1,216.0 V223.0 Q688.1,227.0 684.1,227.0 H230.0 Z" fill="#257de0"><title>09_regex: Boa 403.4 ms, priti12 42.6 ms</title></path>
+<text x="696.1" y="223" font-size="12" font-weight="600" fill="#000000">9.48×</text>
+<text x="218" y="249" font-size="12.5" text-anchor="end" fill="#000000">array hof</text>
+<path d="M230.0,238.0 H620.9 Q624.9,238.0 624.9,242.0 V249.0 Q624.9,253.0 620.9,253.0 H230.0 Z" fill="#257de0"><title>04_array_hof: Boa 744.7 ms, priti12 91.2 ms</title></path>
+<text x="632.9" y="249" font-size="12" font-weight="600" fill="#000000">8.17×</text>
+<text x="218" y="275" font-size="12.5" text-anchor="end" fill="#000000">sieve</text>
+<path d="M230.0,264.0 H602.7 Q606.7,264.0 606.7,268.0 V275.0 Q606.7,279.0 602.7,279.0 H230.0 Z" fill="#257de0"><title>20_sieve: Boa 1298.0 ms, priti12 166.6 ms</title></path>
+<text x="614.7" y="275" font-size="12" font-weight="600" fill="#000000">7.79×</text>
+<text x="218" y="301" font-size="12.5" text-anchor="end" fill="#000000">typed array</text>
+<path d="M230.0,290.0 H499.1 Q503.1,290.0 503.1,294.0 V301.0 Q503.1,305.0 499.1,305.0 H230.0 Z" fill="#257de0"><title>13_typed_array: Boa 277.4 ms, priti12 49.1 ms</title></path>
+<text x="511.1" y="301" font-size="12" font-weight="600" fill="#000000">5.65×</text>
+<text x="218" y="327" font-size="12.5" text-anchor="end" fill="#000000">destructuring</text>
+<path d="M230.0,316.0 H482.0 Q486.0,316.0 486.0,320.0 V327.0 Q486.0,331.0 482.0,331.0 H230.0 Z" fill="#257de0"><title>17_destructuring: Boa 2267.8 ms, priti12 428.1 ms</title></path>
+<text x="494.0" y="327" font-size="12" font-weight="600" fill="#000000">5.30×</text>
+<text x="218" y="353" font-size="12.5" text-anchor="end" fill="#000000">object alloc</text>
+<path d="M230.0,342.0 H442.1 Q446.1,342.0 446.1,346.0 V353.0 Q446.1,357.0 442.1,357.0 H230.0 Z" fill="#257de0"><title>03_object_alloc: Boa 691.5 ms, priti12 154.7 ms</title></path>
+<text x="454.1" y="353" font-size="12" font-weight="600" fill="#000000">4.47×</text>
+<text x="218" y="379" font-size="12.5" text-anchor="end" fill="#000000">matrix</text>
+<path d="M230.0,368.0 H370.8 Q374.8,368.0 374.8,372.0 V379.0 Q374.8,383.0 370.8,383.0 H230.0 Z" fill="#257de0"><title>21_matrix: Boa 236.5 ms, priti12 79.0 ms</title></path>
+<text x="382.8" y="379" font-size="12" font-weight="600" fill="#000000">3.00×</text>
+<text x="218" y="405" font-size="12.5" text-anchor="end" fill="#000000">nbody</text>
+<path d="M230.0,394.0 H359.4 Q363.4,394.0 363.4,398.0 V405.0 Q363.4,409.0 359.4,409.0 H230.0 Z" fill="#257de0"><title>14_nbody: Boa 651.3 ms, priti12 236.0 ms</title></path>
+<text x="371.4" y="405" font-size="12" font-weight="600" fill="#000000">2.76×</text>
+<text x="218" y="431" font-size="12.5" text-anchor="end" fill="#000000">prototype calls</text>
+<path d="M230.0,420.0 H359.0 Q363.0,420.0 363.0,424.0 V431.0 Q363.0,435.0 359.0,435.0 H230.0 Z" fill="#257de0"><title>06_prototype_calls: Boa 619.7 ms, priti12 225.2 ms</title></path>
+<text x="371.0" y="431" font-size="12" font-weight="600" fill="#000000">2.75×</text>
+<text x="218" y="457" font-size="12.5" text-anchor="end" fill="#000000">poly props</text>
+<path d="M230.0,446.0 H356.4 Q360.4,446.0 360.4,450.0 V457.0 Q360.4,461.0 356.4,461.0 H230.0 Z" fill="#257de0"><title>19_poly_props: Boa 392.8 ms, priti12 145.6 ms</title></path>
+<text x="368.4" y="457" font-size="12" font-weight="600" fill="#000000">2.70×</text>
+<text x="218" y="483" font-size="12.5" text-anchor="end" fill="#000000">classes</text>
+<path d="M230.0,472.0 H350.7 Q354.7,472.0 354.7,476.0 V483.0 Q354.7,487.0 350.7,487.0 H230.0 Z" fill="#257de0"><title>12_classes: Boa 217.1 ms, priti12 84.2 ms</title></path>
+<text x="362.7" y="483" font-size="12" font-weight="600" fill="#000000">2.58×</text>
+<text x="218" y="509" font-size="12.5" text-anchor="end" fill="#000000">map set</text>
+<path d="M230.0,498.0 H339.6 Q343.6,498.0 343.6,502.0 V509.0 Q343.6,513.0 339.6,513.0 H230.0 Z" fill="#257de0"><title>11_map_set: Boa 225.6 ms, priti12 96.0 ms</title></path>
+<text x="351.6" y="509" font-size="12" font-weight="600" fill="#000000">2.35×</text>
+<text x="218" y="535" font-size="12.5" text-anchor="end" fill="#000000">generators</text>
+<path d="M230.0,524.0 H338.7 Q342.7,524.0 342.7,528.0 V535.0 Q342.7,539.0 338.7,539.0 H230.0 Z" fill="#257de0"><title>18_generators: Boa 609.3 ms, priti12 261.4 ms</title></path>
+<text x="350.7" y="535" font-size="12" font-weight="600" fill="#000000">2.33×</text>
+<text x="218" y="561" font-size="12.5" text-anchor="end" fill="#000000">closures</text>
+<path d="M230.0,550.0 H333.2 Q337.2,550.0 337.2,554.0 V561.0 Q337.2,565.0 333.2,565.0 H230.0 Z" fill="#257de0"><title>07_closures: Boa 451.5 ms, priti12 203.6 ms</title></path>
+<text x="345.2" y="561" font-size="12" font-weight="600" fill="#000000">2.22×</text>
+<text x="218" y="587" font-size="12.5" text-anchor="end" fill="#000000">fib</text>
+<path d="M230.0,576.0 H330.9 Q334.9,576.0 334.9,580.0 V587.0 Q334.9,591.0 330.9,591.0 H230.0 Z" fill="#257de0"><title>01_fib: Boa 213.5 ms, priti12 98.4 ms</title></path>
+<text x="342.9" y="587" font-size="12" font-weight="600" fill="#000000">2.17×</text>
+<text x="218" y="613" font-size="12.5" text-anchor="end" fill="#000000">loop math</text>
+<path d="M230.0,602.0 H308.0 Q312.0,602.0 312.0,606.0 V613.0 Q312.0,617.0 308.0,617.0 H230.0 Z" fill="#257de0"><title>02_loop_math: Boa 401.3 ms, priti12 236.7 ms</title></path>
+<text x="320.0" y="613" font-size="12" font-weight="600" fill="#000000">1.70×</text>
+<text x="218" y="639" font-size="12.5" text-anchor="end" fill="#000000">bigint</text>
+<path d="M230.0,628.0 H251.0 Q255.0,628.0 255.0,632.0 V639.0 Q255.0,643.0 251.0,643.0 H230.0 Z" fill="#257de0"><title>22_bigint: Boa 1.2 ms, priti12 2.3 ms</title></path>
+<text x="263.0" y="639" font-size="12" font-weight="600" fill="#000000">0.52×</text>
+<text x="32" y="692" font-size="11.5" fill="#4d4d4d">Axis stops at 12×; › marks longer bars. Release builds, best of 3. 22/22 results equal V8&#x27;s; full V8 with JIT is 6.4× faster than priti12.</text>
 </svg>

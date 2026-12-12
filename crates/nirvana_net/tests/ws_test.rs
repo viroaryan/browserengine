@@ -100,7 +100,7 @@ fn handshake_echo_and_clean_close() {
     assert_eq!(proto, None, "the test server selects no subprotocol");
 
     client.send_text("hello nirvana").unwrap();
-    let msg = poll(&mut client, |r| matches!(r, Ok(_))).expect("echo");
+    let msg = poll(&mut client, |r| r.is_ok()).expect("echo");
     assert_eq!(msg, Incoming::Text("hello nirvana".into()));
 
     // The server initiates the close; our client confirms and reports it as clean.

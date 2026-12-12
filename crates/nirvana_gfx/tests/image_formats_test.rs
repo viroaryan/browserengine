@@ -81,7 +81,7 @@ fn vs_source(name: &str, alpha: bool) -> f64 {
     let want = reference("src.png");
     assert_eq!((got.width, got.height), want.dimensions(), "{name}");
     let mut sum = 0u64;
-    for (a, b) in got.pixels.chunks_exact(4).zip(want.as_raw().chunks_exact(4)) {
+    for (a, b) in got.pixels.as_chunks::<4>().0.iter().zip(want.as_raw().chunks_exact(4)) {
         for c in 0..3 {
             sum += a[c].abs_diff(b[c]) as u64;
         }

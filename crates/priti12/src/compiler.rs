@@ -3243,14 +3243,10 @@ impl Compiler {
                             break;
                         }
                     }
-                    ObjectProp::Shorthand(name, None, _) => {
-                        if name != "__proto__" && seen.insert(name.clone()) {
+                    ObjectProp::Shorthand(name, None, _)
+                        if name != "__proto__" && seen.insert(name.clone()) => {
                             template_keys.push(Rc::from(name.as_str()));
-                        } else {
-                            can_template = false;
-                            break;
                         }
-                    }
                     _ => {
                         can_template = false;
                         break;

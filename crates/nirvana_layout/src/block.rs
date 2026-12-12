@@ -588,8 +588,8 @@ impl LayoutBox {
         // Bottom: the last child's margin escapes through an auto-height bottom edge.
         let auto_height = matches!(style.height, Length::Auto)
             && matches!(style.min_height, Length::Auto | Length::Px(0.0));
-        if auto_height && self.dimensions.border.bottom == 0.0 && self.dimensions.padding.bottom == 0.0 {
-            if let Some(last) = self.children.iter_mut().rev().find(|c| in_flow(c)) {
+        if auto_height && self.dimensions.border.bottom == 0.0 && self.dimensions.padding.bottom == 0.0
+            && let Some(last) = self.children.iter_mut().rev().find(|c| in_flow(c)) {
                 let m = last.dimensions.margin.bottom;
                 if m != 0.0 {
                     last.dimensions.margin.bottom = 0.0;
@@ -597,7 +597,6 @@ impl LayoutBox {
                     changed = true;
                 }
             }
-        }
         if changed {
             self.calculate_block_height(style);
         }

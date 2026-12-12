@@ -277,8 +277,11 @@ const WEBAPI_SHIM: &str = r#"
                     matched = true;
                     if (minW !== null && w < minW) matched = false;
                     if (maxW !== null && w > maxW) matched = false;
-                } else if (/prefers-color-scheme\s*:\s*light/i.test(query)
-                    || /prefers-reduced-motion\s*:\s*no-preference/i.test(query)
+                } else if (/prefers-color-scheme\s*:\s*dark/i.test(query)) {
+                    matched = !!g.__nirvanaPrefersDark;
+                } else if (/prefers-color-scheme\s*:\s*light/i.test(query)) {
+                    matched = !g.__nirvanaPrefersDark;
+                } else if (/prefers-reduced-motion\s*:\s*no-preference/i.test(query)
                     || /hover\s*:\s*none/i.test(query)
                     || /pointer\s*:\s*coarse/i.test(query)
                     || /^(all|screen)$/i.test(query.trim())) {

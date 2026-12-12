@@ -236,8 +236,8 @@ fn main() {
         let st_r = engine.style_tree();
         walk(root, &mut |b: &LayoutBox| {
             let bb = b.dimensions.border_box();
-            if bb.x() <= ix && bb.right() >= ix && bb.y() <= iy && bb.bottom() >= iy {
-                if let Some(nid) = b.node_id() {
+            if bb.x() <= ix && bb.right() >= ix && bb.y() <= iy && bb.bottom() >= iy
+                && let Some(nid) = b.node_id() {
                     let tag = dom_r.and_then(|d| d.tag_name(nid)).unwrap_or("?");
                     let id_attr = dom_r.and_then(|d| d.get_attribute(nid, "id")).unwrap_or("");
                     let cls = dom_r.and_then(|d| d.get_attribute(nid, "class")).unwrap_or("");
@@ -256,7 +256,6 @@ fn main() {
                     }).unwrap_or_default();
                     println!("BOX <{tag} id={id_attr:?} class={cls:?}> bb=({:.1},{:.1},{:.1}x{:.1}) txt={:?} {st_info}", bb.x(), bb.y(), bb.width(), bb.height(), b.text_content);
                 }
-            }
         });
     }
 }

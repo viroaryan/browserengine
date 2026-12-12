@@ -222,7 +222,7 @@ pub fn decode_animated(bytes: &[u8], max_pixels: usize) -> Result<AnimatedPng, C
             b"acTL" => {
                 actl_seen = true;
                 if len >= 8 {
-                    num_plays = (be32(&body[4..]) as u16).min(u16::MAX);
+                    num_plays = be32(&body[4..]) as u16;
                 }
             }
             b"fcTL" => {
@@ -302,7 +302,7 @@ pub fn decode_animated(bytes: &[u8], max_pixels: usize) -> Result<AnimatedPng, C
     let mut canvas_before: Vec<u8> = Vec::new();
     let mut frames: Vec<PngFrame> = Vec::new();
     let mut bytes_held = 0usize;
-    for (_idx, (rh, stream, fctl)) in streams.iter().enumerate() {
+    for (rh, stream, fctl) in streams.iter() {
         let fctl = *fctl;
         // Dispose of the previous frame, as its fcTL asked.
         if !frames.is_empty() {
@@ -314,11 +314,10 @@ pub fn decode_animated(bytes: &[u8], max_pixels: usize) -> Result<AnimatedPng, C
             }
         }
         canvas_before.clear();
-        if let Some(f) = fctl {
-            if f.dispose == 2 {
+        if let Some(f) = fctl
+            && f.dispose == 2 {
                 canvas_before.extend_from_slice(&canvas);
             }
-        }
         let region = render_stream(rh, stream, &palette, trns.as_deref())?;
         let (fw, fh) = (region.width as usize, region.height as usize);
         let (x0, y0) = match fctl {

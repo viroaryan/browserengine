@@ -107,9 +107,9 @@ fn main() {
             gv += (v / p).ln();
             n += 1;
         }
-        let _ = write!(
+        let _ = writeln!(
             json,
-            "  {{\"name\":\"{}\",\"boa\":{},\"priti12\":{},\"v8_jitless\":{},\"v8\":{},\"agree\":{}}}{}\n",
+            "  {{\"name\":\"{}\",\"boa\":{},\"priti12\":{},\"v8_jitless\":{},\"v8\":{},\"agree\":{}}}{}",
             r.name,
             r.boa.map_or("null".into(), |x| format!("{x:.2}")),
             r.priti.map_or("null".into(), |x| format!("{x:.2}")),

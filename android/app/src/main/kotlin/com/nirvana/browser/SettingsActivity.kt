@@ -539,17 +539,29 @@ class SettingsActivity : AppCompatActivity() {
         })
         val col = LinearLayout(this@SettingsActivity).apply { orientation = LinearLayout.VERTICAL }
         col.addView(Ui.text(this@SettingsActivity, TextRole.HEADLINE, pal.primaryText, "Nirvana"))
-        col.addView(Ui.text(this@SettingsActivity, TextRole.SUPPORTING, pal.secondaryText, versionLabel()).apply {
+        val label = versionLabel()
+        col.addView(Ui.text(this@SettingsActivity, TextRole.SUPPORTING, pal.secondaryText, label).apply {
             setPadding(0, Ui.dp(this@SettingsActivity, 3), 0, 0)
         })
         addView(col)
+        // Long-press copies the exact build, for bug reports.
+        contentDescription = "Nirvana. ${label.replace('\n', ' ')}. Long-press to copy."
+        setOnLongClickListener {
+            val cm = getSystemService(android.content.ClipboardManager::class.java)
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Nirvana version", label.replace('\n', ' ')))
+            android.widget.Toast.makeText(this@SettingsActivity, "Version copied", android.widget.Toast.LENGTH_SHORT).show()
+            true
+        }
     }
 
+    /** e.g. "Version 1.214.0 (build 214) · a1b2c3d · 2026-12-12 18:40". */
     private fun versionLabel(): String = try {
         val info = packageManager.getPackageInfo(packageName, 0)
-        "Version ${info.versionName} · Work in progress"
+        @Suppress("DEPRECATION")
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        "Version ${info.versionName} (build $code)\n${BuildConfig.GIT_HASH} · built ${BuildConfig.BUILD_TIME}"
     } catch (_: Exception) {
-        "Work in progress"
+        "Version ${BuildConfig.GIT_HASH}"
     }
 
     // ---- search filter --------------------------------------------------------------------

@@ -344,7 +344,9 @@ fn matches_compound(dom: &DomTree, node_id: NodeId, compound: &str) -> bool {
                     return false;
                 } else if pseudo.eq_ignore_ascii_case("last-child") && next_elem_sibling(dom, node_id).is_some() {
                     return false;
-                } else if pseudo.eq_ignore_ascii_case("empty") && dom.get_node(node_id).is_some_and(|n| n.first_child.is_some()) {
+                } else if pseudo.eq_ignore_ascii_case("empty")
+                    // Comments don't count: only element and text children make it non-empty.
+                    && dom.children(node_id).into_iter().any(|c| matches!(dom.node_type(c), Some(NodeType::Element | NodeType::Text))) {
                     return false;
                 } else if pseudo.eq_ignore_ascii_case("root") && !dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("html")) {
                     return false;

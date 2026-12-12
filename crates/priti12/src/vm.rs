@@ -1529,7 +1529,7 @@ impl Vm {
                     locals[i as usize] = st[sp];
                 }
                 Op::Pop => {
-                    if sp > 0 { sp -= 1; }
+                    sp = sp.saturating_sub(1);
                 }
                 Op::Return => {
                     if sp == 0 { return Some(Val::Undefined); }
@@ -5658,7 +5658,7 @@ impl Vm {
             for idx in 0..len {
                 let (k, attrs) = {
                     let e = &self.heap.shape(saved_shape).entries[idx];
-                    if !e.1.enumerable || exclude.iter().any(|ex| &**ex == &*e.0) {
+                    if !e.1.enumerable || exclude.iter().any(|ex| **ex == *e.0) {
                         continue;
                     }
                     (Rc::clone(&e.0), e.1)

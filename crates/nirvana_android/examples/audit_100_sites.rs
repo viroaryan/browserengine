@@ -178,11 +178,10 @@ fn walk(b: &LayoutBox, f: &mut impl FnMut(&LayoutBox)) {
 
 fn child_spills_box(parent_bb: nirvana_core::geometry::Rect, b: &LayoutBox) -> bool {
     let bb = b.dimensions.border_box();
-    if bb.width() > 0.5 && bb.height() > 0.5 {
-        if bb.bottom() > parent_bb.bottom() + 4.0 || bb.right() > parent_bb.right() + 4.0 {
+    if bb.width() > 0.5 && bb.height() > 0.5
+        && (bb.bottom() > parent_bb.bottom() + 4.0 || bb.right() > parent_bb.right() + 4.0) {
             return true;
         }
-    }
     for c in &b.children {
         if !c.is_out_of_flow() && child_spills_box(parent_bb, c) {
             return true;
@@ -240,7 +239,7 @@ fn main() {
                             idx: idx + 1,
                             url,
                             grade: "FAIL",
-                            reasons: format!("nav_error"),
+                            reasons: "nav_error".to_string(),
                             nav_ok: false,
                             crashed: engine.is_crashed(),
                             panicked: false,

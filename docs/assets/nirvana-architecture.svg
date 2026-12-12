@@ -1,132 +1,81 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="430" viewBox="0 0 1200 430" role="img" aria-label="Nirvana Browser Engine end-to-end architecture diagram" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
-  <title>Nirvana Browser Engine — End-to-End Pipeline Architecture</title>
-  <defs>
-    <linearGradient id="bgArch" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#f8fbff"/>
-    </linearGradient>
-    <linearGradient id="col1" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#eff6ff"/>
-      <stop offset="1" stop-color="#f8fbff"/>
-    </linearGradient>
-    <linearGradient id="col2" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ecfdf5"/>
-      <stop offset="1" stop-color="#f7fefb"/>
-    </linearGradient>
-    <linearGradient id="col3" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#f5f3ff"/>
-      <stop offset="1" stop-color="#faf8ff"/>
-    </linearGradient>
-    <linearGradient id="col4" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fffbeb"/>
-      <stop offset="1" stop-color="#fffdf5"/>
-    </linearGradient>
-    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M0,1 L9,5 L0,9 Z" fill="#64748b"/>
-    </marker>
-  </defs>
-
-  <rect width="1200" height="430" rx="18" fill="url(#bgArch)"/>
-  <rect x="0.75" y="0.75" width="1198.5" height="428.5" rx="17.5" fill="none" stroke="#dbeafe" stroke-width="1.5"/>
-
-  <!-- Header -->
-  <text x="36" y="42" font-size="21" font-weight="700" fill="#0f172a">Sovereign Engine Pipeline</text>
-  <text x="36" y="65" font-size="13.5" fill="#475569">17 Rust crates (15 with #![forbid(unsafe_code)]) + Android Kotlin app — from raw TLS bytes to Vulkan GPU pixels &amp; Media3 video.</text>
-  <g transform="translate(968 24)">
-    <rect width="196" height="30" rx="15" fill="#ecfdf5" stroke="#6ee7b7"/>
-    <text x="98" y="19.5" font-size="12" font-weight="700" text-anchor="middle" fill="#047857">Zero WebView · Zero Boa</text>
-  </g>
-
-  <!-- Stage 1: Network & Security -->
-  <g transform="translate(36 88)">
-    <rect width="260" height="270" rx="14" fill="url(#col1)" stroke="#bfdbfe"/>
-    <text x="18" y="28" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#1d4ed8">01 · NETWORK &amp; SECURITY</text>
-    <rect x="16" y="44" width="228" height="62" rx="10" fill="#ffffff" stroke="#dbeafe"/>
-    <text x="28" y="67" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_net + nirvana_url</text>
-    <text x="28" y="86" font-size="11.5" fill="#475569">HTTP/1.1, HTTP/2 (HPACK), WS</text>
-    <text x="28" y="100" font-size="11" fill="#64748b">RFC 8305 Happy Eyeballs · TLS</text>
-
-    <rect x="16" y="118" width="228" height="62" rx="10" fill="#ffffff" stroke="#dbeafe"/>
-    <text x="28" y="141" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_core</text>
-    <text x="28" y="160" font-size="11.5" fill="#475569">Own RFC 7932 Brotli &amp; DEFLATE</text>
-    <text x="28" y="174" font-size="11" fill="#64748b">Geometry, Color, Shared Cache</text>
-
-    <rect x="16" y="192" width="228" height="62" rx="10" fill="#ffffff" stroke="#dbeafe"/>
-    <text x="28" y="215" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_adblock</text>
-    <text x="28" y="234" font-size="11.5" fill="#475569">uBlock / ABP Network &amp; Cosmetic</text>
-    <text x="28" y="248" font-size="11" fill="#64748b">CSP, SOP, Same-Origin Cookies</text>
-  </g>
-
-  <!-- Arrow 1 -> 2 -->
-  <line x1="296" y1="223" x2="324" y2="223" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
-
-  <!-- Stage 2: Parse & DOM -->
-  <g transform="translate(328 88)">
-    <rect width="260" height="270" rx="14" fill="url(#col2)" stroke="#a7f3d0"/>
-    <text x="18" y="28" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#047857">02 · PARSE &amp; DOM</text>
-    <rect x="16" y="44" width="228" height="62" rx="10" fill="#ffffff" stroke="#d1fae5"/>
-    <text x="28" y="67" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_html</text>
-    <text x="28" y="86" font-size="11.5" fill="#475569">WHATWG HTML5 Tokenizer</text>
-    <text x="28" y="100" font-size="11" font-weight="600" fill="#059669">100% html5lib (8,701 / 8,701)</text>
-
-    <rect x="16" y="118" width="228" height="62" rx="10" fill="#ffffff" stroke="#d1fae5"/>
-    <text x="28" y="141" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_dom</text>
-    <text x="28" y="160" font-size="11.5" fill="#475569">Arena DOM + Shadow DOM</text>
-    <text x="28" y="174" font-size="11" fill="#64748b">&lt;slot&gt; Composed Tree · Live Lists</text>
-
-    <rect x="16" y="192" width="228" height="62" rx="10" fill="#ffffff" stroke="#d1fae5"/>
-    <text x="28" y="215" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_css + nirvana_style</text>
-    <text x="28" y="234" font-size="11.5" fill="#475569">Cascade, var(), @layer, calc()</text>
-    <text x="28" y="248" font-size="11" fill="#64748b">:host, ::slotted, background-clip</text>
-  </g>
-
-  <!-- Arrow 2 -> 3 -->
-  <line x1="588" y1="223" x2="616" y2="223" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
-
-  <!-- Stage 3: Layout, Fonts & JS -->
-  <g transform="translate(620 88)">
-    <rect width="260" height="270" rx="14" fill="url(#col3)" stroke="#ddd6fe"/>
-    <text x="18" y="28" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#6d28d9">03 · LAYOUT, FONTS &amp; JS</text>
-    <rect x="16" y="44" width="228" height="62" rx="10" fill="#ffffff" stroke="#ede9fe"/>
-    <text x="28" y="67" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_layout</text>
-    <text x="28" y="86" font-size="11.5" fill="#475569">Block, Inline, Flex, Table, Grid</text>
-    <text x="28" y="100" font-size="11" fill="#64748b">Own CSS Grid L1 · RTL BiDi</text>
-
-    <rect x="16" y="118" width="228" height="62" rx="10" fill="#ffffff" stroke="#ede9fe"/>
-    <text x="28" y="141" font-size="13.5" font-weight="700" fill="#0f172a">priti12 + nirvana_js</text>
-    <text x="28" y="160" font-size="11.5" fill="#475569">Own ES2025 Bytecode VM + GC</text>
-    <text x="28" y="174" font-size="11" font-weight="600" fill="#6d28d9">4.63× Boa · Streams · MSE · Modules</text>
-
-    <rect x="16" y="192" width="228" height="62" rx="10" fill="#ffffff" stroke="#ede9fe"/>
-    <text x="28" y="215" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_font</text>
-    <text x="28" y="234" font-size="11.5" fill="#475569">Own WOFF / WOFF2 Decoders</text>
-    <text x="28" y="248" font-size="11" fill="#64748b">unicode-range · CJK/Indic/RTL</text>
-  </g>
-
-  <!-- Arrow 3 -> 4 -->
-  <line x1="880" y1="223" x2="908" y2="223" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
-
-  <!-- Stage 4: Paint, GPU & Android -->
-  <g transform="translate(912 88)">
-    <rect width="252" height="270" rx="14" fill="url(#col4)" stroke="#fde68a"/>
-    <text x="18" y="28" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#b45309">04 · PAINT, GPU &amp; APP</text>
-    <rect x="16" y="44" width="220" height="62" rx="10" fill="#ffffff" stroke="#fef3c7"/>
-    <text x="28" y="67" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_gfx</text>
-    <text x="28" y="86" font-size="11.5" fill="#475569">Display List, SVG, Own Codecs</text>
-    <text x="28" y="100" font-size="11" fill="#64748b">PNG/JPEG/WebP/APNG/AVIF/GIF</text>
-
-    <rect x="16" y="118" width="220" height="62" rx="10" fill="#ffffff" stroke="#fef3c7"/>
-    <text x="28" y="141" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_gpu + shader</text>
-    <text x="28" y="160" font-size="11.5" fill="#475569">Own Vulkan + GLSL→SPIR-V</text>
-    <text x="28" y="174" font-size="11" font-weight="600" fill="#b45309">Offscreen Layers · 1.67 ms GPU</text>
-
-    <rect x="16" y="192" width="220" height="62" rx="10" fill="#ffffff" stroke="#fef3c7"/>
-    <text x="28" y="215" font-size="13.5" font-weight="700" fill="#0f172a">nirvana_android + Kotlin</text>
-    <text x="28" y="234" font-size="11.5" fill="#475569">JNI · Multi-Tab · Touch · IME</text>
-    <text x="28" y="248" font-size="11" fill="#64748b">Media3 HLS/DASH/MSE Player</text>
-  </g>
-
-  <!-- Bottom footer strip -->
-  <rect x="36" y="376" width="1128" height="34" rx="10" fill="#f1f5f9" stroke="#e2e8f0"/>
-  <text x="54" y="397" font-size="12" fill="#475569"><tspan fill="#047857" font-weight="700">Verified Continuously:</tspan>  nirvana_harness compares every build against live headless Chrome (412×915) · Vulkan GPU verified within ±2/255 vs CPU · ARM64 APK assembled with NDK r30</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="652" viewBox="0 0 1200 652" role="img" aria-label="Nirvana engine architecture" font-family="'Inter','Segoe UI',system-ui,-apple-system,Helvetica,Arial,sans-serif">
+<title>Nirvana engine architecture</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#4d4d4d"/></marker></defs>
+<rect x="0.5" y="0.5" width="1199" height="651" rx="14" fill="#ffffff" stroke="#e6e6e6"/>
+<text x="48" y="52" font-size="24" font-weight="700" fill="#000000">How a page moves through the engine</text>
+<text x="48" y="80" font-size="14" fill="#4d4d4d">17 Rust crates and a Kotlin Android app. Grey lines name the outside libraries each crate uses at runtime.</text>
+<text x="48" y="108" font-size="14" font-weight="650" fill="#257de0">Network</text>
+<rect x="48" y="116" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="62" y="142" font-size="15" font-weight="650" fill="#000000">nirvana_net</text>
+<text x="62" y="166" font-size="12.5" fill="#000000">HTTP/1.1, HTTP/2, WebSocket, cookies</text>
+<text x="62" y="190" font-size="11.5" fill="#4d4d4d">uses native-tls, rustls, webpki-roots</text>
+<rect x="48" y="234" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="62" y="260" font-size="15" font-weight="650" fill="#000000">nirvana_url</text>
+<text x="62" y="284" font-size="12.5" fill="#000000">WHATWG URL parsing</text>
+<text x="62" y="308" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<rect x="48" y="352" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="62" y="378" font-size="15" font-weight="650" fill="#000000">nirvana_core</text>
+<text x="62" y="402" font-size="12.5" fill="#000000">Brotli + DEFLATE decoders, geometry, colour</text>
+<text x="62" y="426" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<rect x="48" y="470" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="62" y="496" font-size="15" font-weight="650" fill="#000000">nirvana_adblock</text>
+<text x="62" y="520" font-size="12.5" fill="#000000">ABP/uBlock network + cosmetic filters</text>
+<text x="62" y="544" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<line x1="315" y1="345" x2="333" y2="345" stroke="#4d4d4d" stroke-width="1.4" marker-end="url(#arrow)"/>
+<text x="336" y="108" font-size="14" font-weight="650" fill="#257de0">Parse and style</text>
+<rect x="336" y="116" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="350" y="142" font-size="15" font-weight="650" fill="#000000">nirvana_html</text>
+<text x="350" y="166" font-size="12.5" fill="#000000">WHATWG tokenizer + tree builder</text>
+<text x="350" y="190" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<rect x="336" y="234" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="350" y="260" font-size="15" font-weight="650" fill="#000000">nirvana_dom</text>
+<text x="350" y="284" font-size="12.5" fill="#000000">arena DOM, shadow DOM, slots</text>
+<text x="350" y="308" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<rect x="336" y="352" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="350" y="378" font-size="15" font-weight="650" fill="#000000">nirvana_css</text>
+<text x="350" y="402" font-size="12.5" fill="#000000">CSS syntax, selectors, media queries</text>
+<text x="350" y="426" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<rect x="336" y="470" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="350" y="496" font-size="15" font-weight="650" fill="#000000">nirvana_style</text>
+<text x="350" y="520" font-size="12.5" fill="#000000">cascade, var(), calc(), @layer</text>
+<text x="350" y="544" font-size="11.5" fill="#4d4d4d">uses rayon</text>
+<line x1="603" y1="345" x2="621" y2="345" stroke="#4d4d4d" stroke-width="1.4" marker-end="url(#arrow)"/>
+<text x="624" y="108" font-size="14" font-weight="650" fill="#257de0">Layout and script</text>
+<rect x="624" y="116" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="638" y="142" font-size="15" font-weight="650" fill="#000000">nirvana_layout</text>
+<text x="638" y="166" font-size="12.5" fill="#000000">block, inline, flex, grid, table, RTL</text>
+<text x="638" y="190" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<rect x="624" y="234" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="638" y="260" font-size="15" font-weight="650" fill="#000000">priti12</text>
+<text x="638" y="284" font-size="12.5" fill="#000000">own ECMAScript bytecode VM + GC</text>
+<text x="638" y="308" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<rect x="624" y="352" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="638" y="378" font-size="15" font-weight="650" fill="#000000">nirvana_js</text>
+<text x="638" y="402" font-size="12.5" fill="#000000">DOM + Web API bindings for priti12</text>
+<text x="638" y="426" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<rect x="624" y="470" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="638" y="496" font-size="15" font-weight="650" fill="#000000">nirvana_font</text>
+<text x="638" y="520" font-size="12.5" fill="#000000">font matching, WOFF/WOFF2, fallback</text>
+<text x="638" y="544" font-size="11.5" fill="#4d4d4d">uses fontdue, rustybuzz, tiny-skia,</text>
+<text x="638" y="559" font-size="11.5" fill="#4d4d4d">ttf-parser, unicode-bidi, unicode-linebreak</text>
+<line x1="891" y1="345" x2="909" y2="345" stroke="#4d4d4d" stroke-width="1.4" marker-end="url(#arrow)"/>
+<text x="912" y="108" font-size="14" font-weight="650" fill="#257de0">Paint and app</text>
+<rect x="912" y="116" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="926" y="142" font-size="15" font-weight="650" fill="#000000">nirvana_gfx</text>
+<text x="926" y="166" font-size="12.5" fill="#000000">display list, SVG, PNG/JPEG/WebP/GIF</text>
+<text x="926" y="190" font-size="11.5" fill="#4d4d4d">uses jxl-oxide, rav1d, rayon, tiff,</text>
+<text x="926" y="205" font-size="11.5" fill="#4d4d4d">tiny-skia</text>
+<rect x="912" y="234" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="926" y="260" font-size="15" font-weight="650" fill="#000000">nirvana_gpu</text>
+<text x="926" y="284" font-size="12.5" fill="#000000">Vulkan renderer, offscreen layers</text>
+<text x="926" y="308" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<rect x="912" y="352" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="926" y="378" font-size="15" font-weight="650" fill="#000000">nirvana_shader</text>
+<text x="926" y="402" font-size="12.5" fill="#000000">GLSL → SPIR-V build step</text>
+<text x="926" y="426" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<rect x="912" y="470" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
+<text x="926" y="496" font-size="15" font-weight="650" fill="#000000">nirvana_android</text>
+<text x="926" y="520" font-size="12.5" fill="#000000">JNI bridge, tabs, input; Kotlin app</text>
+<text x="926" y="544" font-size="11.5" fill="#4d4d4d">uses jni</text>
+<text x="48" y="626" font-size="12" fill="#4d4d4d">AVIF, JPEG XL and TIFF decoding use rav1d, jxl-oxide and tiff; shaping uses rustybuzz; tiny-skia rasterises the CPU path. Everything else above is this repository.</text>
 </svg>

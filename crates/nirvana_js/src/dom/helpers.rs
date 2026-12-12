@@ -226,7 +226,7 @@ fn clone_node_inner(
                 let _ = dom.append_child(new_id, cloned_child);
             }
         }
-        if let Some(map) = template_contents.as_deref_mut()
+        if let Some(map) = template_contents
             && let Some(&src_frag) = map.get(&src_node)
             && let Some(cloned_frag) = clone_node_inner(dom, Some(map), src_frag, true)
         {

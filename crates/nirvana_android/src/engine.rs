@@ -483,6 +483,12 @@ impl NirvanaEngine {
         self.gpu.present(&empty, self.width, self.height, -self.scroll_x, -self.scroll_y, s, self.canvas_bg)
     }
 
+    /// Follows the system theme for `prefers-color-scheme` and `color-scheme: light dark`
+    /// (process-wide; applies to pages loaded after the call).
+    pub fn set_prefers_dark(&mut self, dark: bool) {
+        nirvana_css::set_prefers_dark(dark);
+    }
+
     /// Viewport background colour used under the page.
     pub fn canvas_background(&self) -> nirvana_core::color::Rgba {
         self.canvas_bg
@@ -1634,6 +1640,12 @@ impl NirvanaEngine {
             {
                 return style.background_color;
             }
+        }
+        // A root in the dark colour scheme gets the dark Canvas colour, as in Chrome.
+        if let Some(id) = find_first_tag(dom, "html")
+            && style_tree.get_style(id).is_some_and(|s| s.color_scheme_dark)
+        {
+            return nirvana_core::color::Rgba::new(0x12, 0x12, 0x12, 255);
         }
         nirvana_core::color::Rgba::WHITE
     }
@@ -3120,6 +3132,10 @@ impl NirvanaEngine {
     /// Routes page `fetch()` / XHR through the same checks as other subresources:
     /// the sandbox gate (CSP `connect-src`, mixed content) and the ad blocker.
     fn install_js_request_filter(&self, js: &mut nirvana_js::JsRuntime) {
+        // matchMedia('(prefers-color-scheme: dark)') follows the same system theme as CSS.
+        if nirvana_css::prefers_dark() {
+            let _ = js.eval("Object.defineProperty(globalThis,'__nirvanaPrefersDark',{value:true,configurable:true})");
+        }
         let adblock = self.adblock.clone();
         let csp = self.csp_policy.clone();
         let counters = self.counters.clone();
@@ -3496,13 +3512,12 @@ fn resolve_css_imports(
             continue;
         }
         // Only leading `@import` / `@charset` / `@layer` statements precede rule blocks.
-        if lower.starts_with("@charset") || lower.starts_with("@layer") {
-            if let Some(semi) = find_css_statement_semicolon(trimmed) {
+        if (lower.starts_with("@charset") || lower.starts_with("@layer"))
+            && let Some(semi) = find_css_statement_semicolon(trimmed) {
                 out.push_str(&trimmed[..=semi]);
                 rest = &trimmed[semi + 1..];
                 continue;
             }
-        }
         out.push_str(trimmed);
         break;
     }
@@ -3569,33 +3584,10 @@ fn parse_css_import_stmt(stmt: &str) -> Option<(String, &str)> {
 }
 
 fn stylesheet_media_matches(media: &str) -> bool {
-    let m = media.trim().to_ascii_lowercase();
-    if m.is_empty() || m == "all" || m == "screen" {
-        return true;
-    }
-    if m.contains("print")
-        || m.contains("prefers-color-scheme: dark")
-        || m.contains("prefers-color-scheme:dark")
-        || m.contains("prefers-contrast: more")
-        || m.contains("prefers-contrast:more")
-        || m.contains("forced-colors: active")
-        || m.contains("forced-colors:active")
-    {
-        return false;
-    }
-    if let Some(pos) = m.find("min-width:") {
-        let rest = m[pos + "min-width:".len()..].trim();
-        let num: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
-        if let Ok(px) = num.parse::<f32>()
-            && px >= 768.0
-        {
-            return false;
-        }
-    }
-    true
+    // The same Media Queries 4 evaluator as `@media`: nested `not`, `and`/`or`, and the
+    // user's colour scheme (lobste.rs picks its theme with
+    // `@import url(dark.css) (prefers-color-scheme: dark) and (not (prefers-contrast: more))`).
+    nirvana_css::parser::media_text_matches(media)
 }
 
 /// Absolute URLs of `<link rel=stylesheet>` elements that carry `disabled`.

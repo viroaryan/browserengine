@@ -36,11 +36,13 @@ fn main() {
         .spawn(move || match args.first().map(String::as_str) {
             Some("shot") => cmd_shot(&args[1..]),
             Some("run") => cmd_run(&args[1..]),
+            Some("compare") => cmd_compare(&args[1..]),
             _ => {
                 eprintln!(
                     "usage:\n  nirvana-harness run [--sites FILE] [--out DIR] [--width W] [--height H] \
                      [--label NAME] [--only SUBSTR] [--timeout SECS] [--reuse-reference] [--reference PATH]\n  \
-                     nirvana-harness shot <url-or-file> <out.png> <width> <height>"
+                     nirvana-harness shot <url-or-file> <out.png> <width> <height>\n  \
+                     nirvana-harness compare <reference.png> <actual.png> [heatmap.png]"
                 );
                 2
             }
@@ -66,6 +68,8 @@ fn cmd_shot(args: &[String]) -> i32 {
 
     let start = Instant::now();
     let mut engine = nirvana_engine::engine::NirvanaEngine::new(width, height);
+    // NIRVANA_DARK=1: render as on a phone in dark mode (prefers-color-scheme: dark).
+    engine.set_prefers_dark(std::env::var_os("NIRVANA_DARK").is_some());
     engine.set_scale_factor(1.0);
     // A/B switch for measuring what page scripts change.
     if std::env::var_os("NIRVANA_NO_JS").is_some() {
@@ -353,6 +357,28 @@ fn slug(url: &str) -> String {
         .map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' })
         .collect();
     s.trim_matches('_').chars().take(80).collect()
+}
+
+// -------------------------------------------------------------------------------------
+// compare: score two screenshots taken elsewhere (e.g. Chrome and Nirvana on a phone)
+// -------------------------------------------------------------------------------------
+
+/// Prints `content=<n> blocks=<n> pixels=<n>` using the same metric as `run`.
+fn cmd_compare(args: &[String]) -> i32 {
+    if args.len() < 2 {
+        eprintln!("usage: nirvana-harness compare <reference.png> <actual.png> [heatmap.png]");
+        return 2;
+    }
+    let (Some(r), Some(a)) = (load_png(Path::new(&args[0])), load_png(Path::new(&args[1]))) else {
+        eprintln!("could not read both images");
+        return 1;
+    };
+    let c = compare(&r, &a);
+    if let Some(out) = args.get(2) {
+        let _ = fs::write(out, png::encode_rgba(c.heatmap.width, c.heatmap.height, &c.heatmap.rgba));
+    }
+    println!("content={:.2} blocks={:.2} pixels={:.2}", c.content_score, c.block_score, c.pixel_score);
+    0
 }
 
 fn load_png(path: &Path) -> Option<Image> {

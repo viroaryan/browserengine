@@ -29,7 +29,7 @@ fn find_by_id(dom: &DomTree, id: &str) -> NodeId {
     panic!("node #{id} not found");
 }
 
-fn find_box<'a>(b: &'a LayoutBox, target: NodeId) -> Option<&'a LayoutBox> {
+fn find_box(b: &LayoutBox, target: NodeId) -> Option<&LayoutBox> {
     if b.node_id() == Some(target) {
         return Some(b);
     }

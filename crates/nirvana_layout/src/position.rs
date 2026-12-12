@@ -36,7 +36,7 @@ pub(crate) fn layout_all_out_of_flow(
             ..Default::default()
         }
     } else {
-        abs_cb.clone()
+        *abs_cb
     };
     let next_fixed = if establishes_fixed_cb(lbox, style_tree) {
         Dimensions {
@@ -44,7 +44,7 @@ pub(crate) fn layout_all_out_of_flow(
             ..Default::default()
         }
     } else {
-        fixed_cb.clone()
+        *fixed_cb
     };
     let parent_flex: Option<(Rect, ComputedValues)> = lbox
         .effective_style(style_tree)
@@ -66,9 +66,9 @@ pub(crate) fn layout_all_out_of_flow(
                 ..Default::default()
             };
             let child_fixed = if establishes_fixed_cb(child, style_tree) {
-                child_abs.clone()
+                child_abs
             } else {
-                next_fixed.clone()
+                next_fixed
             };
             layout_all_out_of_flow(child, &child_abs, &child_fixed, style_tree);
         } else {

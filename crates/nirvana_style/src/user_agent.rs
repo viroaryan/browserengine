@@ -36,7 +36,7 @@ slot {
 html {
     font-family: serif;
     font-size: 16px;
-    color: #000000;
+    color: canvastext;
     line-height: normal;
 }
 
@@ -176,7 +176,7 @@ hr {
 }
 
 a[href] {
-    color: #0000ee;
+    color: linktext;
     text-decoration: underline;
 }
 

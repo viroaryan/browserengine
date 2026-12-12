@@ -566,12 +566,11 @@ fn build_box(
     // CSS 2.1 §9.2.1.1: Non-replaced inline wrappers (e.g. custom <react-partial>, <a><div>)
     // containing block-level children must lay out as block containers so block flow is preserved.
     let mut box_type = box_type;
-    if has_block_child && display_mode == Display::Inline && intrinsic_size.is_none() {
-        if let BoxType::InlineNode(id) = box_type {
+    if has_block_child && display_mode == Display::Inline && intrinsic_size.is_none()
+        && let BoxType::InlineNode(id) = box_type {
             box_type = BoxType::BlockNode(id);
             display_mode = Display::Block;
         }
-    }
     let is_flex_or_grid_container = display_mode.is_flex() || display_mode.is_grid();
     let is_table_container = matches!(display_mode, Display::Table | Display::TableRowGroup);
     let is_block_container = matches!(box_type, BoxType::BlockNode(_))

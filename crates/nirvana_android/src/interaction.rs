@@ -66,16 +66,10 @@ pub fn find_fragment_target(dom: &DomTree, fragment: &str) -> Option<NodeId> {
             return Some(nid);
         }
     }
-    for nid in dom.nodes() {
-        if dom.tag_name(nid).is_some_and(|t| t.eq_ignore_ascii_case("a"))
+    dom.nodes().find(|&nid| dom.tag_name(nid).is_some_and(|t| t.eq_ignore_ascii_case("a"))
             && dom
                 .get_attribute(nid, "name")
-                .is_some_and(|v| v == fragment || v == decoded)
-        {
-            return Some(nid);
-        }
-    }
-    None
+                .is_some_and(|v| v == fragment || v == decoded))
 }
 
 /// Computes the vertical scroll offset (`y` in logical CSS px) for `target_node` inside `root`,

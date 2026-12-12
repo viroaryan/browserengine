@@ -1340,8 +1340,8 @@ fn apply_decl_with_vars_inner(
         && k.contains("var(")
     {
         let low = k.trim();
-        if decl.name == "transform" && low.contains("var(--tw-translate-x") {
-            if let Some(val) = local_vars
+        if decl.name == "transform" && low.contains("var(--tw-translate-x")
+            && let Some(val) = local_vars
                 .get("--tw-translate-x")
                 .or_else(|| root_vars.get("--tw-translate-x"))
                 .and_then(|v| resolve_var_value("left", v, local_vars, root_vars))
@@ -1351,7 +1351,6 @@ fn apply_decl_with_vars_inner(
                 computed.offscreen_hidden = true;
                 return false;
             }
-        }
         if is_single_var_call(low) {
             if !allow_var_bg && decl.name == "background-color" {
                 return false;
@@ -1804,7 +1803,22 @@ fn apply_declaration(
                 "inherit" | "unset" | "currentcolor" => {
                     computed.color = parent_style.map(|p| p.color).unwrap_or(Rgba::new(0, 0, 0, 255));
                 }
-                "initial" => computed.color = Rgba::new(0, 0, 0, 255),
+                // CSS Color 4 system colour: the UA's `html { color: CanvasText }` is
+                // black in the light scheme and white in the dark one.
+                "initial" | "canvastext" | "fieldtext" | "buttontext" => {
+                    computed.color = if computed.color_scheme_dark {
+                        Rgba::new(255, 255, 255, 255)
+                    } else {
+                        Rgba::new(0, 0, 0, 255)
+                    };
+                }
+                "linktext" => {
+                    computed.color = if computed.color_scheme_dark {
+                        Rgba::new(0x9e, 0x9e, 0xff, 255)
+                    } else {
+                        Rgba::new(0, 0, 0xee, 255)
+                    };
+                }
                 _ => {}
             },
             _ => {}
@@ -1861,8 +1875,8 @@ fn apply_declaration(
                         has_light = true;
                     }
                 }
-                // `color-scheme: dark` forces dark; `light dark` keeps user default (light).
-                computed.color_scheme_dark = has_dark && !has_light;
+                // `color-scheme: dark` forces dark; `light dark` follows the user's scheme.
+                computed.color_scheme_dark = has_dark && (!has_light || nirvana_css::prefers_dark());
             }
         }
         "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask" => match &decl.value {

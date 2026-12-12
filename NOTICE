@@ -12,19 +12,24 @@ time of writing.
   Library            Used for                              License
   -----------------  ------------------------------------  ---------------------------
   tiny-skia          anti-aliased rasterizing              BSD-3-Clause
-  taffy              CSS Grid layout                       MIT
   fontdue            glyph rasterizing, font metrics       MIT OR Apache-2.0 OR Zlib
   rustybuzz          text shaping                          MIT
+  ttf-parser         reading font tables                   MIT OR Apache-2.0
   unicode-bidi       bidirectional text                    MIT OR Apache-2.0
   unicode-linebreak  line-break opportunities              Apache-2.0
-  wuff               WOFF/WOFF2 web font decoding          MIT
-  image              PNG, JPEG, WebP, GIF, ICO decoding    MIT OR Apache-2.0
-  ureq               HTTP client                           MIT OR Apache-2.0
+  rav1d (sqzer-)     AVIF (AV1) image decoding             BSD-2-Clause
+  jxl-oxide          JPEG XL image decoding                MIT OR Apache-2.0
+  tiff               TIFF image decoding                   MIT
   rustls             TLS on Android                        Apache-2.0 OR ISC OR MIT
   ring               cryptography used by rustls           Apache-2.0 AND ISC
+  webpki-roots       root certificates for rustls          CDLA-Permissive-2.0
   native-tls         TLS on Windows (uses the OS)          MIT OR Apache-2.0
   rayon              parallel style and painting           MIT OR Apache-2.0
   jni                Rust <-> Java bridge                  MIT OR Apache-2.0
+
+Tests and benchmarks only (not linked into the engine or the app): boa_engine
+(benchmark baseline), image, brotli-decompressor and wuff (reference decoders the
+engine's own PNG/JPEG/WebP/GIF, Brotli and WOFF2 decoders are checked against).
 
 The Android application also uses AndroidX and Material Components libraries
 (Apache-2.0).

@@ -73,13 +73,13 @@ pub fn apply_filters(px: &mut [u8], w: u32, h: u32, filters: &[FilterOp], scale:
                 drop_shadow(px, w, h, bounds, (x * scale, y * scale), blur * scale, *color);
             }
             FilterOp::Opacity(a) => {
-                for p in px.chunks_exact_mut(4) {
+                for p in px.as_chunks_mut::<4>().0 {
                     p[3] = (p[3] as f32 * a).round() as u8;
                 }
             }
             other => {
                 let m = color_matrix(other);
-                for p in px.chunks_exact_mut(4) {
+                for p in px.as_chunks_mut::<4>().0 {
                     if p[3] == 0 {
                         continue;
                     }
@@ -267,7 +267,7 @@ fn drop_shadow(px: &mut [u8], w: u32, h: u32, bounds: PxRect, off: (f32, f32), b
         gaussian_blur(&mut shadow, w, moved.grow((blur * 3.0).ceil() as i32).intersect(&full), blur);
     }
     // The element is painted over its shadow.
-    for (s, d) in shadow.chunks_exact(4).zip(px.chunks_exact_mut(4)) {
+    for (s, d) in shadow.as_chunks::<4>().0.iter().zip(px.chunks_exact_mut(4)) {
         if s[3] == 0 {
             continue;
         }

@@ -635,7 +635,7 @@ fn with_opacity(
         return img.clone();
     }
     let mut pixels = img.rgba_pixels.clone();
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         px[3] = (px[3] as f32 * opacity).round() as u8;
     }
     std::sync::Arc::new(crate::image::DecodedImage {
@@ -818,7 +818,7 @@ fn paint_box_self(
             let paint_bg = !s.background_clip_text;
             let bg = (paint_bg && s.background_color.a > 0).then(|| s.fade(s.background_color));
             let b_color = s.fade(s.border_color.unwrap_or(s.color));
-            let gradient_opt = paint_bg.then(|| s.background_image.as_ref()).flatten().map(|gradient| {
+            let gradient_opt = paint_bg.then_some(s.background_image.as_ref()).flatten().map(|gradient| {
                 let mut painted = gradient.clone();
                 if s.opacity < 1.0 {
                     for stop in &mut painted.stops {
@@ -872,7 +872,7 @@ fn paint_box_self(
                 if s.background_color.a > 0 && let Some(mask_img) = images.get(mask_url) {
                     let bg = s.fade(s.background_color);
                     let mut tinted = Vec::with_capacity(mask_img.rgba_pixels.len());
-                    for px in mask_img.rgba_pixels.chunks_exact(4) {
+                    for px in mask_img.rgba_pixels.as_chunks::<4>().0 {
                         let a = ((u16::from(px[3]) * u16::from(bg.a) + 127) / 255) as u8;
                         tinted.extend_from_slice(&[bg.r, bg.g, bg.b, a]);
                     }

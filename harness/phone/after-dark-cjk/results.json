@@ -1,0 +1,292 @@
+{
+ "label": "after-dark-cjk",
+ "time": 1797061016,
+ "device": "I2217",
+ "app_version": "1.164.2229",
+ "sites": 40,
+ "content": 37.59,
+ "blocks": 55.89,
+ "pixels": 76.52,
+ "results": [
+  {
+   "url": "https://example.com",
+   "slug": "example_com",
+   "content": 58.17,
+   "blocks": 80.42,
+   "pixels": 93.42
+  },
+  {
+   "url": "http://info.cern.ch",
+   "slug": "info_cern_ch",
+   "content": 44.9,
+   "blocks": 96.64,
+   "pixels": 98.94
+  },
+  {
+   "url": "https://www.gnu.org",
+   "slug": "gnu_org",
+   "content": 69.6,
+   "blocks": 79.58,
+   "pixels": 88.59
+  },
+  {
+   "url": "https://www.rfc-editor.org",
+   "slug": "rfc_editor_org",
+   "content": 52.57,
+   "blocks": 67.23,
+   "pixels": 90.22
+  },
+  {
+   "url": "https://www.sqlite.org",
+   "slug": "sqlite_org",
+   "content": 68.91,
+   "blocks": 85.64,
+   "pixels": 92.22
+  },
+  {
+   "url": "https://lite.cnn.com",
+   "slug": "lite_cnn_com",
+   "content": 55.14,
+   "blocks": 76.59,
+   "pixels": 90.31
+  },
+  {
+   "url": "https://www.rust-lang.org",
+   "slug": "rust_lang_org",
+   "content": 52.47,
+   "blocks": 78.28,
+   "pixels": 92.75
+  },
+  {
+   "url": "https://doc.rust-lang.org/book/",
+   "slug": "doc_rust_lang_org_book",
+   "content": 91.49,
+   "blocks": 96.1,
+   "pixels": 95.82
+  },
+  {
+   "url": "https://www.python.org",
+   "slug": "python_org",
+   "content": 44.04,
+   "blocks": 51.03,
+   "pixels": 84.0
+  },
+  {
+   "url": "https://go.dev",
+   "slug": "go_dev",
+   "content": 37.88,
+   "blocks": 26.2,
+   "pixels": 79.54
+  },
+  {
+   "url": "https://developer.mozilla.org/en-US/",
+   "slug": "developer_mozilla_org_en_US",
+   "content": 58.3,
+   "blocks": 74.77,
+   "pixels": 90.97
+  },
+  {
+   "url": "https://git-scm.com",
+   "slug": "git_scm_com",
+   "content": 84.05,
+   "blocks": 91.67,
+   "pixels": 95.49
+  },
+  {
+   "url": "https://kubernetes.io",
+   "slug": "kubernetes_io",
+   "content": 49.47,
+   "blocks": 75.06,
+   "pixels": 91.01
+  },
+  {
+   "url": "https://en.m.wikipedia.org/wiki/Rust_(programming_language)",
+   "slug": "en_m_wikipedia_org_wiki_Rust_programming_language",
+   "content": 55.91,
+   "blocks": 79.8,
+   "pixels": 93.63
+  },
+  {
+   "url": "https://hi.wikipedia.org",
+   "slug": "hi_wikipedia_org",
+   "content": 58.75,
+   "blocks": 72.75,
+   "pixels": 91.96
+  },
+  {
+   "url": "https://html.duckduckgo.com/html/?q=rust+programming",
+   "slug": "html_duckduckgo_com_html_q_rust_programming",
+   "content": 42.03,
+   "blocks": 65.44,
+   "pixels": 89.93
+  },
+  {
+   "url": "https://www.bing.com/search?q=rust+programming",
+   "slug": "bing_com_search_q_rust_programming",
+   "content": 0.08,
+   "blocks": 0.04,
+   "pixels": 18.62
+  },
+  {
+   "url": "https://archive.org",
+   "slug": "archive_org",
+   "content": 9.57,
+   "blocks": 47.13,
+   "pixels": 72.55
+  },
+  {
+   "url": "https://news.ycombinator.com",
+   "slug": "news_ycombinator_com",
+   "content": 55.55,
+   "blocks": 67.87,
+   "pixels": 88.76
+  },
+  {
+   "url": "https://lobste.rs",
+   "slug": "lobste_rs",
+   "content": 43.95,
+   "blocks": 67.15,
+   "pixels": 91.15
+  },
+  {
+   "url": "https://www.bbc.com/news",
+   "slug": "bbc_com_news",
+   "content": 42.78,
+   "blocks": 60.06,
+   "pixels": 83.75
+  },
+  {
+   "url": "https://www.theguardian.com/international",
+   "slug": "theguardian_com_international",
+   "content": 18.85,
+   "blocks": 17.54,
+   "pixels": 66.52
+  },
+  {
+   "url": "https://old.reddit.com",
+   "slug": "old_reddit_com",
+   "content": 18.05,
+   "blocks": 61.54,
+   "pixels": 80.55
+  },
+  {
+   "url": "https://github.com",
+   "slug": "github_com",
+   "content": 0.85,
+   "blocks": 0.64,
+   "pixels": 24.34
+  },
+  {
+   "url": "https://www.flipkart.com",
+   "slug": "flipkart_com",
+   "content": 24.35,
+   "blocks": 44.31,
+   "pixels": 83.43
+  },
+  {
+   "url": "https://m.youtube.com",
+   "slug": "m_youtube_com",
+   "content": 0.71,
+   "blocks": 0.45,
+   "pixels": 16.89
+  },
+  {
+   "url": "https://www.google.com/search?q=rust+programming",
+   "slug": "google_com_search_q_rust_programming",
+   "content": 1.93,
+   "blocks": 0.97,
+   "pixels": 23.3
+  },
+  {
+   "url": "https://www.reddit.com",
+   "slug": "reddit_com",
+   "content": 0.24,
+   "blocks": 0.16,
+   "pixels": 15.34
+  },
+  {
+   "url": "https://x.com",
+   "slug": "x_com",
+   "content": 30.25,
+   "blocks": 78.46,
+   "pixels": 86.74
+  },
+  {
+   "url": "https://www.instagram.com",
+   "slug": "instagram_com",
+   "content": 20.49,
+   "blocks": 88.62,
+   "pixels": 95.98
+  },
+  {
+   "url": "https://www.ndtv.com",
+   "slug": "ndtv_com",
+   "content": 83.01,
+   "blocks": 86.09,
+   "pixels": 89.8
+  },
+  {
+   "url": "https://timesofindia.indiatimes.com",
+   "slug": "timesofindia_indiatimes_com",
+   "content": 21.81,
+   "blocks": 36.01,
+   "pixels": 77.24
+  },
+  {
+   "url": "https://www.cricbuzz.com",
+   "slug": "cricbuzz_com",
+   "content": 12.89,
+   "blocks": 28.98,
+   "pixels": 68.13
+  },
+  {
+   "url": "https://medium.com",
+   "slug": "medium_com",
+   "content": 23.73,
+   "blocks": 74.09,
+   "pixels": 86.58
+  },
+  {
+   "url": "https://www.quora.com",
+   "slug": "quora_com",
+   "content": 42.91,
+   "blocks": 72.22,
+   "pixels": 89.5
+  },
+  {
+   "url": "https://www.amazon.in",
+   "slug": "amazon_in",
+   "content": 16.85,
+   "blocks": 13.75,
+   "pixels": 59.46
+  },
+  {
+   "url": "https://stackoverflow.com/questions",
+   "slug": "stackoverflow_com_questions",
+   "content": 24.96,
+   "blocks": 17.52,
+   "pixels": 34.1
+  },
+  {
+   "url": "https://www.w3schools.com",
+   "slug": "w3schools_com",
+   "content": 47.54,
+   "blocks": 78.85,
+   "pixels": 90.04
+  },
+  {
+   "url": "https://www.npmjs.com",
+   "slug": "npmjs_com",
+   "content": 21.45,
+   "blocks": 33.92,
+   "pixels": 76.89
+  },
+  {
+   "url": "https://www.apple.com",
+   "slug": "apple_com",
+   "content": 17.31,
+   "blocks": 62.04,
+   "pixels": 82.48
+  }
+ ]
+}

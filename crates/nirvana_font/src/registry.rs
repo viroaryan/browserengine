@@ -281,8 +281,26 @@ fn file_stem_aliases(key: &str) -> &'static [&'static str] {
         "segoeuisymbol" => &["seguisym"],
         "segoeuihistoric" => &["seguihis"],
         "dejavusansmono" => &["dejavusansmono"],
+        // Android ships its symbol fallbacks as subsets (geometric shapes such as △ live in
+        // Symbols 2).
+        "notosanssymbols2" => &["notosanssymbolsregularsubsetted2"],
+        "notosanssymbols" => &["notosanssymbolsregularsubsetted"],
+        // Android: vendor builds of the CJK fallback face (vivo ships "BBK").
+        "droidsansfallback" => &["droidsansfallbackbbk", "droidsansfallbackfull"],
         _ => &[],
     }
+}
+
+/// Whether a font file whose name indexed it under `key` really is that family, by the
+/// family it declares. Collections name a regional face first: Android's
+/// `NotoSansCJK-Regular.ttc` declares "Noto Sans CJK JP" (`notosanscjkjp`), which still
+/// is the `notosanscjk` family a page or a script fallback asks for.
+fn declared_family_matches(key: &str, declared: &str) -> bool {
+    if declared == key {
+        return true;
+    }
+    const REGIONS: &[&str] = &["jp", "sc", "tc", "hk", "kr", "ui", "cn", "tw"];
+    declared.strip_prefix(key).is_some_and(|rest| REGIONS.contains(&rest))
 }
 
 /// Well-known family substitutions browsers apply when a family is not installed
@@ -389,7 +407,7 @@ impl FontRegistry {
                 italic: candidate.italic,
             });
             // Trust the file's own declared family when it disagrees with the filename.
-            if normalize_family(&info.family) != key {
+            if !declared_family_matches(key, &normalize_family(&info.family)) {
                 continue;
             }
             faces.push(FaceMeta {
@@ -686,7 +704,7 @@ impl FontRegistry {
 
     fn build_implicit_fallback(&mut self) {
         let mut chain: Vec<String> = Vec::new();
-        for family in ["roboto", "noto sans", "dejavu sans", "segoe ui", "arial", "noto sans devanagari", "nirmala ui", "noto sans symbols2", "segoe ui symbol"] {
+        for family in ["roboto", "noto sans", "dejavu sans", "segoe ui", "arial", "noto sans devanagari", "nirmala ui", "noto sans symbols2", "noto sans symbols", "segoe ui symbol"] {
             chain.push(family.to_string());
         }
         for family in chain {
@@ -737,5 +755,20 @@ pub(crate) fn register_dynamic_face(normalized_key: &str, face: Arc<FontFace>) {
             entry.push(face);
             entry.sort_by_key(|f| f.weight);
         }
+    }
+}
+
+#[cfg(test)]
+mod family_match_tests {
+    use super::declared_family_matches;
+
+    #[test]
+    fn collections_match_their_family_but_other_families_do_not() {
+        assert!(declared_family_matches("notosanscjk", "notosanscjkjp"));
+        assert!(declared_family_matches("notosanscjk", "notosanscjksc"));
+        assert!(declared_family_matches("arial", "arial"));
+        assert!(!declared_family_matches("arial", "arialnarrow"));
+        assert!(!declared_family_matches("noto", "notosans"));
+        assert!(!declared_family_matches("timesnewroman", "arial"));
     }
 }

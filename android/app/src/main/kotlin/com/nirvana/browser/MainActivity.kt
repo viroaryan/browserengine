@@ -340,6 +340,12 @@ class MainActivity : AppCompatActivity() {
             forceDark = prefs.forceDarkWeb,
             doNotTrack = prefs.doNotTrack
         )
+        // Pages see the phone's theme through prefers-color-scheme, as in Chrome. The system
+        // configuration, not this activity's: the app's own light/dark theme setting
+        // overrides the activity's uiMode.
+        val night = android.content.res.Resources.getSystem().configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        engine.setPrefersDark(night == android.content.res.Configuration.UI_MODE_NIGHT_YES)
     }
 
     /** Runs [action] against every open tab engine, closing the temporary handles. */

@@ -109,11 +109,10 @@ fn test_horizontal_flex_carousel_and_fixed_header_clearance() {
     let list = engine.display_list().expect("display list built");
     let mut card_rects = Vec::new();
     for cmd in &list.commands {
-        if let nirvana_gfx::display_list::DisplayCommand::RoundedRect { rect, color, .. } = cmd {
-            if color.r == 0xf6 && color.g == 0xf8 && color.b == 0xfa {
+        if let nirvana_gfx::display_list::DisplayCommand::RoundedRect { rect, color, .. } = cmd
+            && color.r == 0xf6 && color.g == 0xf8 && color.b == 0xfa {
                 card_rects.push(*rect);
             }
-        }
     }
     assert_eq!(card_rects.len(), 5, "all 5 carousel cards should emit rounded rects");
     assert!(card_rects[0].width() >= 200.0, "carousel card width should stay >=200px, got {}", card_rects[0].width());

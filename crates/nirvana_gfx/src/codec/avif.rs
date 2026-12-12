@@ -25,7 +25,7 @@ fn has_brand(bytes: &[u8], brands: &[&[u8; 4]]) -> bool {
     }
     let size = (be32(bytes, 0) as usize).clamp(16, bytes.len());
     let major = &bytes[8..12];
-    brands.iter().any(|b| major == *b) || bytes[16..size].chunks_exact(4).any(|c| brands.iter().any(|b| c == *b))
+    brands.iter().any(|b| major == *b) || bytes[16..size].as_chunks::<4>().0.iter().any(|c| brands.contains(&c))
 }
 
 fn be16(b: &[u8], o: usize) -> u16 {
@@ -606,7 +606,7 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
     let color = decode_item(&h, h.primary, false, max_pixels)?;
     let (w, hh) = (color.w, color.h);
     let mut img = Rgba8Image { width: w, height: hh, pixels: Vec::with_capacity(w as usize * hh as usize * 4) };
-    for c in color.px.chunks_exact(3) {
+    for c in color.px.as_chunks::<3>().0 {
         img.pixels.extend_from_slice(&[c[0], c[1], c[2], 255]);
     }
     if let Some(aid) = h.alpha_for(h.primary)
@@ -615,7 +615,7 @@ pub fn decode(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Image, CodecError>
         && a.h == hh
     {
         let prem = h.premultiplied(aid, h.primary);
-        for (p, &al) in img.pixels.chunks_exact_mut(4).zip(a.px.iter()) {
+        for (p, &al) in img.pixels.as_chunks_mut::<4>().0.iter_mut().zip(a.px.iter()) {
             p[3] = al;
             if prem && al > 0 && al < 255 {
                 for c in &mut p[..3] {
@@ -672,7 +672,7 @@ fn decode_first_track_frame(bytes: &[u8], max_pixels: usize) -> Result<Rgba8Imag
         h2.items.insert(1, item);
         let color = decode_av01(&h2, 1, false, max_pixels)?;
         let mut img = Rgba8Image { width: color.w, height: color.h, pixels: Vec::with_capacity(color.px.len() / 3 * 4) };
-        for c in color.px.chunks_exact(3) {
+        for c in color.px.as_chunks::<3>().0 {
             img.pixels.extend_from_slice(&[c[0], c[1], c[2], 255]);
         }
         return Ok(img);

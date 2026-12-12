@@ -508,9 +508,9 @@ pub fn parse_clip_path(value: &str, len: &dyn Fn(&str) -> Option<f32>) -> Option
             let v: Vec<Length> = edges.split_whitespace().filter_map(length).collect();
             let get = |i: usize| v.get(i).cloned();
             let top = get(0)?;
-            let right = get(1).unwrap_or_else(|| top.clone());
-            let bottom = get(2).unwrap_or_else(|| top.clone());
-            let left = get(3).unwrap_or_else(|| right.clone());
+            let right = get(1).unwrap_or(top);
+            let bottom = get(2).unwrap_or(top);
+            let left = get(3).unwrap_or(right);
             Some(ClipShape::Inset { top, right, bottom, left, radius: radius.unwrap_or(Length::Px(0.0)) })
         }
         "polygon" => {

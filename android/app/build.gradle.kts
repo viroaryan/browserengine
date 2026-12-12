@@ -1,7 +1,29 @@
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// Version from git, so every build that contains new work gets a new number:
+// versionName = 1.<commits>.<patch>: patch is 0 on a clean commit, else the minutes since that
+// commit, so every rebuild of uncommitted work shows a new number. Plus the short hash
+// (and "-dirty" when built from uncommitted changes). Settings shows all of it.
+fun git(vararg args: String): String? = try {
+    val p = ProcessBuilder("git", *args).directory(rootDir.parentFile).redirectErrorStream(true).start()
+    val out = p.inputStream.bufferedReader().readText().trim()
+    if (p.waitFor() == 0) out else null
+} catch (_: Exception) {
+    null
+}
+val gitCommits = git("rev-list", "--count", "HEAD")?.toIntOrNull() ?: 1
+val gitHash = git("rev-parse", "--short", "HEAD") ?: "unknown"
+val gitDirty = !git("status", "--porcelain", "--untracked-files=no").isNullOrEmpty()
+val commitTime = git("log", "-1", "--format=%ct")?.toLongOrNull() ?: 0L
+val gitPatch: Int = if (!gitDirty || commitTime == 0L) 0
+    else ((System.currentTimeMillis() / 1000 - commitTime) / 60).coerceIn(1, 9999).toInt()
+val buildStamp: String = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
 
 android {
     namespace = "com.nirvana.browser"
@@ -11,8 +33,10 @@ android {
         applicationId = "com.nirvana.browser"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = gitCommits * 10000 + gitPatch
+        versionName = "1.$gitCommits.$gitPatch"
+        buildConfigField("String", "GIT_HASH", "\"$gitHash${if (gitDirty) "-dirty" else ""}\"")
+        buildConfigField("String", "BUILD_TIME", "\"$buildStamp\"")
 
         ndk {
             abiFilters.add("arm64-v8a")
@@ -30,6 +54,10 @@ android {
         debug {
             isDebuggable = true
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {
