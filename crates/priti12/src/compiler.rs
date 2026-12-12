@@ -96,6 +96,9 @@ struct Binding {
     /// A lexical local whose declaration has been compiled: later references in the
     /// same function cannot see it uninitialised, so they skip the TDZ check.
     ready: bool,
+    /// A parameter a mapped arguments object may alias: the context slot holding that
+    /// arguments object.
+    mapped: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -158,6 +161,8 @@ enum Resolved {
     /// Slot, kind, and whether the binding is known to be initialised here.
     Local(u32, BindKind, bool),
     Ctx(u16, u32, BindKind, bool),
+    /// A mapped parameter: depth, its slot, and the slot of the arguments object.
+    Mapped(u16, u32, u32),
     Global(Option<BindKind>),
     Import(String, String),
 }
@@ -564,7 +569,7 @@ impl Compiler {
             } else {
                 Loc::Local(self.new_local())
             };
-            scope.bindings.push(Binding { name: name.clone(), kind: *kind, loc, ready: false });
+            scope.bindings.push(Binding { name: name.clone(), kind: *kind, loc, ready: false, mapped: None });
         }
         scope.has_ctx = ctx_slots > 0 || (capture_all && is_var_env);
         if scope.has_ctx {
@@ -625,7 +630,10 @@ impl Compiler {
                                 line: self.fr().line,
                             });
                         }
-                        Loc::Ctx(i) => Resolved::Ctx(depth, *i, b.kind, b.ready),
+                        Loc::Ctx(i) => match b.mapped {
+                            Some(m) => Resolved::Mapped(depth, *i, m),
+                            None => Resolved::Ctx(depth, *i, b.kind, b.ready),
+                        },
                         Loc::Global => Resolved::Global(Some(b.kind)),
                         Loc::Import { ns_var, prop } => Resolved::Import(ns_var.clone(), prop.clone()),
                     };
@@ -692,6 +700,9 @@ impl Compiler {
             }
             Resolved::Ctx(d, i, _, _) => {
                 self.emit(Op::LoadCtx(*d, *i));
+            }
+            Resolved::Mapped(d, i, m) => {
+                self.emit(Op::LoadMappedParam(*d, *i | (*m << 16)));
             }
             Resolved::Global(_) => {
                 if name == "undefined" {
@@ -762,6 +773,9 @@ impl Compiler {
                 if init && k.is_tdz() {
                     self.mark_ready(name);
                 }
+            }
+            Resolved::Mapped(d, i, m) => {
+                self.emit(Op::StoreMappedParam(*d, *i | (*m << 16)));
             }
             Resolved::Global(Some(BindKind::Const)) if !init => {
                 self.emit(Op::ThrowConstAssign(n));
@@ -977,6 +991,7 @@ impl Compiler {
                         kind: BindKind::from_tag(*tag),
                         loc: Loc::Ctx(slot as u32),
                         ready: true,
+                        mapped: None,
                     });
                 }
             }
@@ -1167,6 +1182,7 @@ impl Compiler {
                     kind: BindKind::Import,
                     loc: Loc::Import { ns_var: ns_var.clone(), prop: prop.clone() },
                     ready: true,
+                    mapped: None,
                 });
             }
         }
@@ -1353,6 +1369,27 @@ impl Compiler {
         if make_arguments {
             decls.push(("arguments".into(), BindKind::Var));
         }
+        // §10.2.11 step 22: a sloppy function with simple parameters gets a mapped
+        // arguments object. Its parameters live in the context so the arguments object
+        // can alias them. (Functions with direct eval or `with` keep unmapped arguments.)
+        let mapped_args = make_arguments
+            && !func.strict
+            && !has_param_expr
+            && !func.params.iter().any(|p| p.rest)
+            && !refs.has_eval
+            && !refs.has_with
+            && !param_names.is_empty()
+            && param_names.len() <= 1024
+            // Without a write through either side the aliasing cannot be observed.
+            && (refs.arguments_escape || param_names.iter().any(|p| refs.assigned.contains(p)));
+        let margs = mapped_args.then(|| self.fresh_synth("margs"));
+        if let Some(m) = &margs {
+            for n in &param_names {
+                self.f().captured.insert(n.clone());
+            }
+            self.f().captured.insert(m.clone());
+            decls.push((m.clone(), BindKind::Var));
+        }
         decls.extend(param_names.iter().map(|n| (n.clone(), BindKind::Param)));
         if !split_param_scope {
             decls.extend(vars.iter().map(|n| (n.clone(), BindKind::Var)));
@@ -1360,6 +1397,27 @@ impl Compiler {
             decls.extend(lex.iter().cloned());
         }
         self.enter_scope_meta(&decls, false, true, has_param_expr, !func.is_arrow);
+        // The mapping needs every slot to fit the packed operand; otherwise parameters
+        // stay unmapped.
+        let margs = margs.and_then(|m| {
+            let scope = self.fr().scopes.last()?;
+            let slot_of = |n: &str| match scope.bindings.iter().find(|b| b.name == n).map(|b| &b.loc) {
+                Some(Loc::Ctx(i)) if *i <= 0xFFFF => Some(*i),
+                _ => None,
+            };
+            let ms = slot_of(&m)?;
+            param_names.iter().all(|n| slot_of(n).is_some()).then_some((m, ms))
+        });
+        if let Some((_, ms)) = &margs {
+            let ms = *ms;
+            if let Some(scope) = self.f().scopes.last_mut() {
+                for b in scope.bindings.iter_mut() {
+                    if b.kind == BindKind::Param {
+                        b.mapped = Some(ms);
+                    }
+                }
+            }
+        }
         if has_param_expr {
             let param_locals: Vec<u32> = self
                 .fr()
@@ -1389,6 +1447,21 @@ impl Compiler {
         }
         if make_arguments {
             self.emit(Op::CreateArguments);
+            if let Some((m, _)) = &margs {
+                // Later parameters with a repeated name win (§10.4.4.6 step 15).
+                let mut seen: Vec<&str> = Vec::new();
+                for (i, n) in param_names.iter().enumerate().rev() {
+                    if seen.contains(&n.as_str()) || i > u16::MAX as usize {
+                        continue;
+                    }
+                    seen.push(n);
+                    if let (Resolved::Mapped(0, slot, _), None) = self.resolve_full(n)? {
+                        self.emit(Op::MapArgParam(i as u16, slot));
+                    }
+                }
+                let m = m.clone();
+                self.emit_store_name(&m, true)?;
+            }
             self.emit_store_name("arguments", true)?;
             self.emit(Op::Pop);
         }
@@ -4176,6 +4249,7 @@ impl Compiler {
             Expr::Member { object, prop: MemberProp::Computed(k), .. } => {
                 self.expr(object)?;
                 self.expr(k)?;
+                self.emit_key_once(k);
                 self.emit(Op::Dup2);
                 self.emit(Op::GetElem);
                 self.emit(Op::ToNumeric);
@@ -4193,6 +4267,14 @@ impl Compiler {
             _ => return unsupported("this update target", line),
         }
         Ok(())
+    }
+
+    /// A computed key read and then written (`o[k] += v`, `o[k]++`) is converted to a
+    /// property key once, before the read (§13.15.2). Literal keys need nothing.
+    fn emit_key_once(&mut self, k: &Expr) {
+        if !matches!(k, Expr::Number(..) | Expr::Str(..)) {
+            self.emit(Op::ToElemKey);
+        }
     }
 
     fn assign(&mut self, op: AssignOp, target: &Pattern, value: &Expr) -> CResult<()> {
@@ -4389,6 +4471,7 @@ impl Compiler {
                             self.emit(Op::SetElem);
                         }
                         AssignOp::Binary(b) => {
+                            self.emit_key_once(k);
                             self.emit(Op::Dup2);
                             self.emit(Op::GetElem);
                             self.expr(value)?;
@@ -4396,6 +4479,7 @@ impl Compiler {
                             self.emit(Op::SetElem);
                         }
                         AssignOp::Logical(l) => {
+                            self.emit_key_once(k);
                             self.emit(Op::Dup2);
                             self.emit(Op::GetElem);
                             let short = self.emit(logical_jump(l));
@@ -4765,6 +4849,11 @@ struct Refs {
     arguments_in_apply: u32,
     /// `arguments` is declared or assigned somewhere (so it may not be the arguments object).
     arguments_bound: bool,
+    /// `arguments` is used other than as `arguments.length` or an `arguments[k]` read,
+    /// so code outside this function's own reads could change or observe its elements.
+    arguments_escape: bool,
+    /// Names that are assigned (or redeclared with a value) somewhere, nested code included.
+    assigned: HashSet<String>,
     guard: crate::stack::StackGuard,
     /// Set when the walk stopped early because nesting used up the stack budget.
     overflow: bool,
@@ -4830,7 +4919,12 @@ impl Refs {
             Stmt::Expr(e, _) | Stmt::Throw(e, _) => self.expr(e),
             Stmt::Block(b, _) => self.stmts(b),
             Stmt::Var(d) => self.var_decl(d),
-            Stmt::Function(f) => self.func(f),
+            Stmt::Function(f) => {
+                if let Some(n) = &f.name {
+                    self.assigned.insert(n.clone());
+                }
+                self.func(f)
+            }
             Stmt::Class(c) => self.class(c),
             Stmt::Return(e, _) => {
                 if let Some(e) = e {
@@ -4891,7 +4985,7 @@ impl Refs {
             }
             Stmt::ForIn { left, right, body, .. } | Stmt::ForOf { left, right, body, .. } => {
                 match left {
-                    ForHead::Var(_, p) | ForHead::Pattern(p) => self.pattern(p),
+                    ForHead::Var(_, p) | ForHead::Pattern(p) => self.target(p),
                 }
                 self.expr(right);
                 self.stmt(body);
@@ -4906,7 +5000,11 @@ impl Refs {
 
     fn var_decl(&mut self, d: &VarDecl) {
         for decl in &d.decls {
-            self.pattern(&decl.target);
+            if decl.init.is_some() {
+                self.target(&decl.target);
+            } else {
+                self.pattern(&decl.target);
+            }
             if let Some(i) = &decl.init {
                 self.expr(i);
             }
@@ -4979,6 +5077,18 @@ impl Refs {
         }
     }
 
+    /// A pattern that is written to: its names are assigned, and an `arguments` member in
+    /// it is a write to the arguments object.
+    fn target(&mut self, p: &Pattern) {
+        let mut names = Vec::new();
+        collect_names(p, &mut names);
+        self.assigned.extend(names);
+        if pattern_has_arguments_member(p) {
+            self.arguments_escape = true;
+        }
+        self.pattern(p);
+    }
+
     fn elems(&mut self, list: &[ArrayElem]) {
         for a in list {
             match a {
@@ -4992,9 +5102,13 @@ impl Refs {
             return;
         }
         match e {
-            Expr::Ident(n, _) => self.name(n),
+            Expr::Ident(n, _) => {
+                self.arguments_escape |= n == "arguments";
+                self.name(n)
+            }
             Expr::Template { exprs, .. } => exprs.iter().for_each(|e| self.expr(e)),
             Expr::TaggedTemplate { tag, exprs, .. } => {
+                self.arguments_escape |= is_arguments_member(tag);
                 self.expr(tag);
                 exprs.iter().for_each(|e| self.expr(e));
             }
@@ -5028,7 +5142,18 @@ impl Refs {
             }
             Expr::Function(f) | Expr::Arrow(f) => self.func(f),
             Expr::Class(c) => self.class(c),
-            Expr::Unary { arg, .. } | Expr::Update { arg, .. } | Expr::Await(arg, _) | Expr::Paren(arg, _) | Expr::OptionalChain(arg, _) => self.expr(arg),
+            Expr::Update { arg, .. } => {
+                if let Expr::Ident(n, _) = strip_paren(arg) {
+                    self.assigned.insert(n.clone());
+                }
+                self.arguments_escape |= is_arguments_member(arg);
+                self.expr(arg)
+            }
+            Expr::Unary { arg, .. } => {
+                self.arguments_escape |= is_arguments_member(arg);
+                self.expr(arg)
+            }
+            Expr::Await(arg, _) | Expr::Paren(arg, _) | Expr::OptionalChain(arg, _) => self.expr(arg),
             Expr::Binary { .. } | Expr::Logical { .. } => {
                 let mut rights = Vec::new();
                 let mut cur = e;
@@ -5043,7 +5168,7 @@ impl Refs {
             }
             Expr::PrivateIn { right, .. } => self.expr(right),
             Expr::Assign { target, value, .. } => {
-                self.pattern(target);
+                self.target(target);
                 self.expr(value);
             }
             Expr::Conditional { test, cons, alt, .. } => {
@@ -5052,12 +5177,18 @@ impl Refs {
                 self.expr(alt);
             }
             Expr::Member { object, prop, .. } => {
-                self.expr(object);
+                if is_arguments_member(e) {
+                    self.name("arguments");
+                } else {
+                    self.expr(object);
+                }
                 if let MemberProp::Computed(k) = prop {
                     self.expr(k);
                 }
             }
             Expr::Call { callee, optional, args, .. } => {
+                // `arguments[k]()` passes the arguments object as `this`.
+                self.arguments_escape |= is_arguments_member(callee);
                 if !*optional && matches!(strip_paren(callee), Expr::Ident(n, _) if n == "eval") {
                     self.has_eval = true;
                 }
@@ -5086,6 +5217,26 @@ impl Refs {
             Expr::This(_) | Expr::Super(_) | Expr::Null(_) | Expr::Bool(..) | Expr::Number(..) | Expr::BigInt(..) | Expr::Str(..) | Expr::RegExp { .. } | Expr::NewTarget(_) | Expr::ImportMeta(_) => {}
         }
     }
+}
+
+fn pattern_has_arguments_member(p: &Pattern) -> bool {
+    match p {
+        Pattern::Ident(..) => false,
+        Pattern::Expr(e) => is_arguments_member(e),
+        Pattern::Object { props, rest, .. } => {
+            props.iter().any(|x| pattern_has_arguments_member(&x.value)) || rest.as_deref().is_some_and(pattern_has_arguments_member)
+        }
+        Pattern::Array { elems, rest, .. } => {
+            elems.iter().flatten().any(|x| pattern_has_arguments_member(&x.target))
+                || rest.as_deref().is_some_and(pattern_has_arguments_member)
+        }
+    }
+}
+
+/// `arguments.length` or `arguments[k]`.
+fn is_arguments_member(e: &Expr) -> bool {
+    matches!(strip_paren(e), Expr::Member { object, prop: MemberProp::Ident(_) | MemberProp::Computed(_), .. }
+        if matches!(strip_paren(object), Expr::Ident(n, _) if n == "arguments"))
 }
 
 /// `callee(x, arguments)` where `callee` is a plain `<expr>.apply` member: a call whose

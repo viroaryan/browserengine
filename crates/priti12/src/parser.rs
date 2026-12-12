@@ -102,6 +102,12 @@ pub struct Parser<'a> {
     pending_primary: Option<Expr>,
     /// Bounds recursion so hostile nesting is a SyntaxError, not a process abort.
     stack: crate::stack::StackGuard,
+    /// Set just before parsing the body of an `if`, loop or `with`, where a labelled
+    /// function is an early error; `statement` takes it on entry.
+    sub_stmt: bool,
+    /// Start offsets of array literals with a comma after a spread element (`[...x,]`),
+    /// which cannot become a destructuring pattern.
+    spread_trailing_comma: Vec<u32>,
 }
 
 struct Checkpoint {
@@ -138,6 +144,8 @@ impl<'a> Parser<'a> {
             },
             peeked: None,
             pending_primary: None,
+            sub_stmt: false,
+            spread_trailing_comma: Vec::new(),
             stack: crate::stack::StackGuard::new(),
         })
     }
@@ -535,6 +543,7 @@ impl<'a> Parser<'a> {
 
     fn statement(&mut self) -> PResult<Stmt> {
         self.guard()?;
+        let sub = std::mem::take(&mut self.sub_stmt);
         let start = self.tok.span;
         match &self.tok.kind {
             TokenKind::Punct(Punct::LBrace) => {
@@ -608,6 +617,7 @@ impl<'a> Parser<'a> {
                         self.expect(Punct::LParen)?;
                         let object = self.expression(false)?;
                         self.expect(Punct::RParen)?;
+                        self.sub_stmt = true;
                         let body = self.statement()?;
                         Ok(Stmt::With {
                             object: Box::new(object),
@@ -637,10 +647,10 @@ impl<'a> Parser<'a> {
                         Err(self.err(start, "function declarations are not allowed here"))
                     }
                     "class" => Err(self.err(start, "class declarations are not allowed here")),
-                    _ => self.expression_or_labeled(),
+                    _ => self.expression_or_labeled(sub),
                 }
             }
-            _ => self.expression_or_labeled(),
+            _ => self.expression_or_labeled(sub),
         }
     }
 
@@ -660,6 +670,7 @@ impl<'a> Parser<'a> {
 
     fn loop_body(&mut self) -> PResult<Stmt> {
         self.labels.iteration_depth += 1;
+        self.sub_stmt = true;
         let r = self.statement();
         self.labels.iteration_depth -= 1;
         r
@@ -688,8 +699,12 @@ impl<'a> Parser<'a> {
     /// Annex B: `if (x) function f() {}` in sloppy code.
     fn if_body(&mut self) -> PResult<Stmt> {
         if !self.ctx.strict && self.is_word("function") {
+            if self.peek()?.is_punct(Punct::Star) {
+                return Err(self.err(self.tok.span, "generator declarations are not allowed here"));
+            }
             return Ok(Stmt::Function(Box::new(self.function(false, true, false)?)));
         }
+        self.sub_stmt = true;
         self.statement()
     }
 
@@ -794,6 +809,31 @@ impl<'a> Parser<'a> {
                 None
             };
             let body = self.block()?;
+            if let Some(p) = &param {
+                let mut names = Vec::new();
+                collect_pattern_names(p, &mut names);
+                for (i, (n, sp)) in names.iter().enumerate() {
+                    if names[..i].iter().any(|(m, _)| m == n) {
+                        return Err(self.err(*sp, format!("Identifier '{n}' has already been declared")));
+                    }
+                }
+                for st in &body {
+                    let mut lex = Vec::new();
+                    match st {
+                        Stmt::Var(vd) if !matches!(vd.kind, VarKind::Var) => {
+                            for d in &vd.decls {
+                                collect_pattern_names(&d.target, &mut lex);
+                            }
+                        }
+                        Stmt::Class(c) => lex.extend(c.name.clone().map(|n| (n, c.span))),
+                        Stmt::Function(f) => lex.extend(f.name.clone().map(|n| (n, f.span))),
+                        _ => {}
+                    }
+                    if let Some((n, sp)) = lex.iter().find(|(n, _)| names.iter().any(|(m, _)| m == n)) {
+                        return Err(self.err(*sp, format!("Identifier '{n}' has already been declared")));
+                    }
+                }
+            }
             Some(CatchClause {
                 param,
                 body,
@@ -1016,7 +1056,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn expression_or_labeled(&mut self) -> PResult<Stmt> {
+    fn expression_or_labeled(&mut self, sub: bool) -> PResult<Stmt> {
         let start = self.tok.span;
         // `label: statement`
         let label_name = self.tok.ident_name().map(str::to_string);
@@ -1031,12 +1071,16 @@ impl<'a> Parser<'a> {
             }
             let is_loop = self.is_word("for") || self.is_word("while") || self.is_word("do");
             self.labels.names.push((label.clone(), is_loop));
-            let body = if !self.ctx.strict && self.is_word("function") {
-                match self.function(false, true, false) {
-                    Ok(f) => Ok(Stmt::Function(Box::new(f))),
-                    Err(e) => Err(e),
+            let body = if self.is_word("function") {
+                // Annex B: a labelled plain function in sloppy code, except as the body
+                // of an `if`, a loop or `with`.
+                if self.ctx.strict || sub || self.peek()?.is_punct(Punct::Star) {
+                    Err(self.err(self.tok.span, "function declarations are not allowed here"))
+                } else {
+                    self.function(false, true, false).map(|f| Stmt::Function(Box::new(f)))
                 }
             } else {
+                self.sub_stmt = sub;
                 self.statement()
             };
             self.labels.names.pop();
@@ -1048,6 +1092,12 @@ impl<'a> Parser<'a> {
         }
         if self.is_word("let") && self.peek()?.is_punct(Punct::LBracket) {
             return Err(self.err(start, "an expression statement cannot start with 'let ['"));
+        }
+        if self.is_word("async") && !self.tok_has_escape() {
+            let next = self.peek()?;
+            if next.is_word("function") && !next.newline_before {
+                return Err(self.err(start, "async function declarations are not allowed here"));
+            }
         }
         let expr = self.expression(false)?;
         self.semicolon()?;
@@ -1228,6 +1278,9 @@ impl<'a> Parser<'a> {
             Some(name)
         };
         let mut f = self.function_rest(start, is_async, is_generator, false)?;
+        if f.strict && matches!(name.as_deref(), Some("eval" | "arguments")) {
+            return Err(self.err(start, "a strict function cannot be named 'eval' or 'arguments'"));
+        }
         f.name = name;
         Ok(f)
     }
@@ -1518,7 +1571,7 @@ impl<'a> Parser<'a> {
             return Err(self.unexpected("expected '('"));
         }
         // A field.
-        if is_ctor_name || matches!(&key, PropKey::Private(n) if n == "constructor") {
+        if matches!(&key, PropKey::Ident(n) | PropKey::Str(n) | PropKey::Private(n) if n == "constructor") {
             return Err(self.err(key_span, "a class field cannot be named 'constructor'"));
         }
         if is_static && matches!(&key, PropKey::Ident(n) | PropKey::Str(n) if n == "prototype") {
@@ -2638,7 +2691,8 @@ impl<'a> Parser<'a> {
                 elems.push(None);
                 continue;
             }
-            let e = if self.eat(Punct::Ellipsis)? {
+            let spread = self.eat(Punct::Ellipsis)?;
+            let e = if spread {
                 ArrayElem::Spread(self.assignment(false)?)
             } else {
                 ArrayElem::Expr(self.assignment(false)?)
@@ -2646,6 +2700,9 @@ impl<'a> Parser<'a> {
             elems.push(Some(e));
             if !self.is(Punct::RBracket) {
                 self.expect(Punct::Comma)?;
+                if spread && self.is(Punct::RBracket) {
+                    self.spread_trailing_comma.push(start.start);
+                }
             }
         }
         Ok(Expr::Array(elems, self.span_from(start)))
@@ -2764,7 +2821,7 @@ impl<'a> Parser<'a> {
                     match el {
                         None => out.push(None),
                         Some(ArrayElem::Spread(e)) => {
-                            if i + 1 != n {
+                            if i + 1 != n || self.spread_trailing_comma.contains(&span.start) {
                                 return Err(self.err(span, "rest element must be last"));
                             }
                             if matches!(e, Expr::Assign { .. }) {

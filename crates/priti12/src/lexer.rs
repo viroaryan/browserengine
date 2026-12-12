@@ -54,49 +54,24 @@ fn is_whitespace(c: char) -> bool {
     )
 }
 
-/// ID_Start plus `$` and `_`. Unicode letters are approximated with `is_alphabetic`.
+/// ID_Start plus `$` and `_`, from the Unicode tables (Other_ID_Start included).
 pub(crate) fn is_id_start(c: char) -> bool {
     c.is_ascii_alphabetic()
         || c == '$'
         || c == '_'
-        || (!c.is_ascii() && (c.is_alphabetic() || is_other_id_start(c)))
+        || (!c.is_ascii() && crate::regexp::charset::is_id_start(c as u32))
 }
 
-/// Unicode `Other_ID_Start`: symbols kept as identifier starts for backward compatibility
-/// (`℘`, `℮`, the Japanese sound marks), which `char::is_alphabetic` does not cover.
-fn is_other_id_start(c: char) -> bool {
-    matches!(c, '\u{1885}' | '\u{1886}' | '\u{2118}' | '\u{212E}' | '\u{309B}' | '\u{309C}')
-}
-
-/// Unicode `Other_ID_Continue` and connector punctuation (`Pc`) outside ASCII.
-fn is_other_id_continue(c: char) -> bool {
-    matches!(c,
-        '\u{00B7}' | '\u{0387}' | '\u{1369}'..='\u{1371}' | '\u{19DA}' | '\u{30FB}' | '\u{FF65}'
-        | '\u{203F}' | '\u{2040}' | '\u{2054}' | '\u{FE33}' | '\u{FE34}' | '\u{FE4D}'..='\u{FE4F}' | '\u{FF3F}')
-}
-
-/// ID_Continue plus `$`, ZWNJ and ZWJ.
+/// ID_Continue plus `$`, ZWNJ and ZWJ, from the Unicode tables.
 pub(crate) fn is_id_continue(c: char) -> bool {
     c.is_ascii_alphanumeric()
         || c == '$'
         || c == '_'
         || c == '\u{200C}'
         || c == '\u{200D}'
-        || (!c.is_ascii()
-            && (c.is_alphanumeric() || is_combining_mark(c) || is_other_id_start(c) || is_other_id_continue(c)))
+        || (!c.is_ascii() && crate::regexp::charset::is_id_continue(c as u32))
 }
 
-fn is_combining_mark(c: char) -> bool {
-    matches!(c,
-        '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0487}' | '\u{0591}'..='\u{05BD}'
-        | '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{0900}'..='\u{0903}'
-        | '\u{093A}'..='\u{094F}' | '\u{0951}'..='\u{0957}' | '\u{0962}'..='\u{0963}'
-        | '\u{0981}'..='\u{0983}' | '\u{09BC}'..='\u{09D7}' | '\u{0E31}'..='\u{0E3A}'
-        | '\u{0E47}'..='\u{0E4E}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
-        | '\u{20D0}'..='\u{20FF}' | '\u{FE00}'..='\u{FE0F}' | '\u{FE20}'..='\u{FE2F}'
-        | '\u{203F}' | '\u{2040}' | '\u{2054}' | '\u{FE33}' | '\u{FE34}' | '\u{FE4D}'..='\u{FE4F}' | '\u{FF3F}'
-    )
-}
 
 impl<'a> Lexer<'a> {
     pub fn new(src: &'a str) -> Self {
@@ -456,6 +431,9 @@ impl<'a> Lexer<'a> {
                 }
                 self.check_after_number(start)?;
                 return Ok(TokenKind::Number(parse_radix(&digits, radix)));
+            }
+            if self.peek_at(1) == Some('_') {
+                return Err(self.error(start, "numeric separators are not allowed after a leading 0"));
             }
             // Legacy octal (`017`) or a decimal with a leading zero (`089`).
             if self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {

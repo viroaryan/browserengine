@@ -775,6 +775,9 @@ pub(crate) struct Object {
     /// Class private fields / methods / accessors keyed by `(class_brand_id, "#name")`.
     /// Stays `None` on all objects that never receive private elements (zero overhead).
     pub private: Option<Box<PrivateMap>>,
+    /// A mapped arguments object (sloppy function, simple parameters): which indices
+    /// still alias a parameter, and where that parameter lives.
+    pub arg_map: Option<Box<ArgMap>>,
     /// The realm that was current when the object was allocated. For a function this is
     /// its [[Realm]]: calling it runs in that realm.
     pub realm: u16,
@@ -793,6 +796,7 @@ impl Object {
             is_proto: false,
             is_arguments: false,
             private: None,
+            arg_map: None,
             realm: 0,
         }
     }
@@ -850,6 +854,24 @@ pub(crate) struct EvalScopeMeta {
     pub is_var_env: bool,
     pub is_param_env: bool,
     pub has_implicit_arguments: bool,
+}
+
+/// Parameter aliasing of a mapped arguments object (§10.4.4). While index `i` is
+/// mapped, the parameter's value is the object's own data property `i`; the context
+/// slot `slots[i]` (`u32::MAX` once unmapped) takes it back when the link breaks.
+#[derive(Clone, Debug)]
+pub struct ArgMap {
+    pub ctx: CtxRef,
+    pub slots: Vec<u32>,
+    /// The object's shape when it was made, whose slot `i` is index `i` (`u32::MAX` for
+    /// none): while the shape is unchanged, element `i` is read and written in place.
+    pub shape: u32,
+}
+
+impl ArgMap {
+    pub fn index_of(&self, slot: u32) -> Option<usize> {
+        self.slots.iter().position(|&s| s == slot)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -970,6 +992,7 @@ impl Heap {
             slot.is_proto = false;
             slot.is_arguments = false;
             slot.private = None;
+            slot.arg_map = None;
             slot.slots.clear();
             slot.slots.extend(stack.drain(start..).map(Slot::Data));
             return ObjRef(idx);
@@ -987,6 +1010,7 @@ impl Heap {
             is_proto: false,
             is_arguments: false,
             private: None,
+            arg_map: None,
             realm: self.cur_realm,
         });
         ObjRef(self.objects.len() as u32 - 1)
@@ -1056,6 +1080,7 @@ impl Heap {
             slot.is_proto = false;
             slot.is_arguments = false;
             slot.private = None;
+            slot.arg_map = None;
             return ObjRef(idx);
         }
         let slots: Vec<Slot> = slot_stack.drain(base..).collect();
@@ -1070,6 +1095,7 @@ impl Heap {
             is_proto: false,
             is_arguments: false,
             private: None,
+            arg_map: None,
             realm: self.cur_realm,
         });
         ObjRef(self.objects.len() as u32 - 1)
