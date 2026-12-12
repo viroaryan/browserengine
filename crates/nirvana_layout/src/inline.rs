@@ -30,6 +30,13 @@ pub(crate) struct InlineFlowCursor {
     pub(crate) line_hint: f32,
     /// Lines that floats shortened: `(top, left, right)`, for `text-align`.
     pub(crate) bands: Vec<(f32, f32, f32)>,
+    /// The block clips its content with `text-overflow: ellipsis` (CSS Overflow 3 §3.2):
+    /// text inside nested inline boxes is cut with "…" at the line's end too.
+    pub(crate) ellipsis: bool,
+    /// The line (by its top) that already ends in an ellipsis; later text on it is hidden.
+    pub(crate) ellipsis_line: Option<f32>,
+    /// Font, size and letter spacing of the clipping block: the "…" is drawn in them.
+    pub(crate) ellipsis_font: Option<(nirvana_font::ResolvedFont, f32, f32)>,
 }
 
 impl InlineFlowCursor {
@@ -47,6 +54,9 @@ impl InlineFlowCursor {
             right0: origin_x + max_width,
             line_hint: 16.0,
             bands: Vec::new(),
+            ellipsis: false,
+            ellipsis_line: None,
+            ellipsis_font: None,
         };
         c.refresh_band(0.0);
         c

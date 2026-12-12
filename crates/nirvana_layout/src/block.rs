@@ -446,6 +446,11 @@ impl LayoutBox {
             let start_y = self.dimensions.content.y();
             let mut cursor = InlineFlowCursor::new(origin_x, start_y, max_w, style.text_align);
             cursor.set_line_hint(crate::block_flow_text::used_line_height(style));
+            cursor.ellipsis = style.overflow_hidden
+                && style.text_overflow == nirvana_style::values::TextOverflow::Ellipsis;
+            if cursor.ellipsis {
+                cursor.ellipsis_font = Some((style.font.clone(), style.font_size, style.letter_spacing));
+            }
 
             let mut children = std::mem::take(&mut self.children);
             for child in &mut children {
