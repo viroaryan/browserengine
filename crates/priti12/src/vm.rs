@@ -4982,6 +4982,51 @@ impl Vm {
                         ip = t as usize;
                     }
                 }
+                Op::GetPrivate(n) => {
+                    // `obj brand -> value`: a private data field read without leaving the loop.
+                    let len = self.stack.len();
+                    if len >= 2
+                        && let (Val::Object(o), Val::Number(b)) = (&self.stack[len - 2], &self.stack[len - 1])
+                        && let Val::String(key) = &code.consts[n as usize]
+                        && let Some(Slot::Data(v)) = self.heap.get(*o).private.as_ref().and_then(|m| m.get(*b as u64, key))
+                    {
+                        let v = v.clone();
+                        self.stack.truncate(len - 2);
+                        self.stack.push(v);
+                        continue;
+                    }
+                    match tri!(self.exec_cold_op(fi, base, &mut ip, code, Op::GetPrivate(n))) {
+                        ColdAction::Continue => {}
+                        ColdAction::SwitchFrame => return Ok(StepOutcome::SwitchFrame),
+                        ColdAction::Return(v) => return Ok(StepOutcome::Return(v)),
+                        ColdAction::Yield(v) => return Ok(StepOutcome::Yield(v)),
+                        ColdAction::Await(v) => return Ok(StepOutcome::Await(v)),
+                    }
+                }
+                Op::SetPrivate(n) => {
+                    // `obj brand value -> value`: a write to an existing private data field.
+                    let len = self.stack.len();
+                    if len >= 3
+                        && let (Val::Object(o), Val::Number(b)) = (&self.stack[len - 3], &self.stack[len - 2])
+                        && let Val::String(key) = &code.consts[n as usize]
+                    {
+                        let (o, b) = (*o, *b as u64);
+                        if let Some(Slot::Data(d)) = self.heap.get_mut(o).private.as_mut().and_then(|m| m.get_mut(b, key)) {
+                            let v = self.stack[len - 1].clone();
+                            *d = v.clone();
+                            self.stack.truncate(len - 3);
+                            self.stack.push(v);
+                            continue;
+                        }
+                    }
+                    match tri!(self.exec_cold_op(fi, base, &mut ip, code, Op::SetPrivate(n))) {
+                        ColdAction::Continue => {}
+                        ColdAction::SwitchFrame => return Ok(StepOutcome::SwitchFrame),
+                        ColdAction::Return(v) => return Ok(StepOutcome::Return(v)),
+                        ColdAction::Yield(v) => return Ok(StepOutcome::Yield(v)),
+                        ColdAction::Await(v) => return Ok(StepOutcome::Await(v)),
+                    }
+                }
                 cold => match tri!(self.exec_cold_op(fi, base, &mut ip, code, cold)) {
                     ColdAction::Continue => {}
                     ColdAction::SwitchFrame => return Ok(StepOutcome::SwitchFrame),
@@ -6594,11 +6639,24 @@ impl Vm {
                 let Some(Val::Object(o)) = self.stack.last().cloned() else {
                     return Err(self.type_error_v("Cannot define private field on non-object"));
                 };
-                let map = self.heap.get_mut(o).private.get_or_insert_with(HashMap::new);
-                if map.contains_key(&(brand, Rc::clone(&key))) {
+                let map = self.heap.get_mut(o).private.get_or_insert_with(Box::default);
+                if map.contains(brand, &key) {
                     return Err(self.type_error_v(&format!("Cannot initialize private field #{key} twice on the same object")));
                 }
-                map.insert((brand, key), Slot::Data(val));
+                map.insert(brand, key, Slot::Data(val));
+            }
+            Op::DefinePrivateMethod(n) => {
+                let f = pop(&mut self.stack);
+                let brand = Self::brand_id(&pop(&mut self.stack));
+                let key = const_name(n);
+                let Some(Val::Object(o)) = self.stack.last().cloned() else {
+                    return Err(self.type_error_v("Cannot define private method on non-object"));
+                };
+                let map = self.heap.get_mut(o).private.get_or_insert_with(Box::default);
+                if map.contains(brand, &key) {
+                    return Err(self.type_error_v(&format!("Cannot initialize #{key} twice on the same object")));
+                }
+                map.insert_method(brand, key, Slot::Data(f));
             }
             Op::DefinePrivateAccessor { name, is_get } => {
                 let f = pop(&mut self.stack).as_object();
@@ -6607,14 +6665,15 @@ impl Vm {
                 let Some(Val::Object(o)) = self.stack.last().cloned() else {
                     return Err(self.type_error_v("Cannot define private accessor on non-object"));
                 };
-                let map = self.heap.get_mut(o).private.get_or_insert_with(HashMap::new);
+                let map = self.heap.get_mut(o).private.get_or_insert_with(Box::default);
                 let (mut g, mut s) = (None, None);
-                if let Some(Slot::Accessor { get, set }) = map.get(&(brand, Rc::clone(&key))) {
+                if let Some(Slot::Accessor { get, set }) = map.get(brand, &key) {
                     g = *get;
                     s = *set;
                 }
                 map.insert(
-                    (brand, key),
+                    brand,
+                    key,
                     Slot::Accessor {
                         get: if is_get { f.or(g) } else { g },
                         set: if !is_get { f.or(s) } else { s },
@@ -6628,7 +6687,7 @@ impl Vm {
                 let Val::Object(o) = obj else {
                     return Err(self.type_error_v(&format!("Cannot read private member #{key} from an object whose class did not declare it")));
                 };
-                let slot = self.heap.get(o).private.as_ref().and_then(|m| m.get(&(brand, Rc::clone(&key)))).cloned();
+                let slot = self.heap.get(o).private.as_ref().and_then(|m| m.get(brand, &key)).cloned();
                 match slot {
                     Some(Slot::Data(v)) => self.stack.push(v),
                     Some(Slot::Accessor { get: Some(g), .. }) => {
@@ -6651,11 +6710,14 @@ impl Vm {
                 let Val::Object(o) = obj else {
                     return Err(self.type_error_v(&format!("Cannot write private member #{key} to an object whose class did not declare it")));
                 };
-                let slot = self.heap.get(o).private.as_ref().and_then(|m| m.get(&(brand, Rc::clone(&key)))).cloned();
+                let slot = self.heap.get(o).private.as_ref().and_then(|m| m.get(brand, &key)).cloned();
                 match slot {
+                    Some(Slot::Data(_)) if self.heap.get(o).private.as_ref().is_some_and(|m| m.is_method(brand, &key)) => {
+                        return Err(self.type_error_v(&format!("Private method #{key} is not writable")));
+                    }
                     Some(Slot::Data(_)) => {
-                        if let Some(map) = &mut self.heap.get_mut(o).private {
-                            map.insert((brand, key), Slot::Data(val.clone()));
+                        if let Some(Slot::Data(d)) = self.heap.get_mut(o).private.as_mut().and_then(|m| m.get_mut(brand, &key)) {
+                            *d = val.clone();
                         }
                         self.stack.push(val);
                     }
@@ -6678,7 +6740,7 @@ impl Vm {
                 let Val::Object(o) = obj else {
                     return Err(self.type_error_v("Cannot use 'in' operator to search for private field in non-object"));
                 };
-                let has = self.heap.get(o).private.as_ref().is_some_and(|m| m.contains_key(&(brand, key)));
+                let has = self.heap.get(o).private.as_ref().is_some_and(|m| m.contains(brand, &key));
                 self.stack.push(Val::Bool(has));
             }
             Op::DirectEval(argc) => {

@@ -1561,15 +1561,38 @@ impl Compiler {
         let has_super = c.super_class.is_some();
 
         // Collect all private names declared in this class.
+        // A name may be declared once, except for one getter and one setter of the same placement.
         let mut priv_names = HashSet::new();
+        let mut priv_seen: HashMap<String, (u8, bool)> = HashMap::new();
         for m in &c.members {
-            match m {
-                ClassMember::Method { key: PropKey::Private(n), .. }
-                | ClassMember::Field { key: PropKey::Private(n), .. } => {
-                    priv_names.insert(n.clone());
+            let (n, kind_bit, is_static) = match m {
+                ClassMember::Method { key: PropKey::Private(n), kind, is_static, .. } => {
+                    let bit = match kind {
+                        MethodKind::Get => 1,
+                        MethodKind::Set => 2,
+                        _ => 4,
+                    };
+                    (n, bit, *is_static)
                 }
-                _ => {}
+                ClassMember::Field { key: PropKey::Private(n), is_static, .. } => (n, 4, *is_static),
+                _ => continue,
+            };
+            if n == "constructor" {
+                return Err(CompileError { message: "Classes may not have a private field named '#constructor'".into(), line });
             }
+            match priv_seen.get_mut(n.as_str()) {
+                None => {
+                    priv_seen.insert(n.clone(), (kind_bit, is_static));
+                }
+                Some((bits, st)) => {
+                    let pair = (*bits | kind_bit) == 3 && *bits != kind_bit && *st == is_static;
+                    if !pair {
+                        return Err(CompileError { message: format!("Identifier '#{n}' has already been declared"), line });
+                    }
+                    *bits |= kind_bit;
+                }
+            }
+            priv_names.insert(n.clone());
         }
         let brand_var = (!priv_names.is_empty()).then(|| self.fresh_synth("brand"));
 
@@ -1581,6 +1604,19 @@ impl Compiler {
                 computed_key_vars.push(Some(self.fresh_synth("ckey")));
             } else {
                 computed_key_vars.push(None);
+            }
+        }
+
+        // Private instance methods and accessors are made once, when the class is defined,
+        // and every instance gets those same function objects.
+        let mut priv_method_vars: Vec<Option<String>> = Vec::with_capacity(c.members.len());
+        for m in &c.members {
+            if let ClassMember::Method { key: PropKey::Private(_), is_static: false, kind, .. } = m
+                && !matches!(kind, MethodKind::Constructor)
+            {
+                priv_method_vars.push(Some(self.fresh_synth("pmeth")));
+            } else {
+                priv_method_vars.push(None);
             }
         }
 
@@ -1598,6 +1634,10 @@ impl Compiler {
             self.f().captured.insert(kv.clone());
             scope_decls.push((kv.clone(), BindKind::Const));
         }
+        for pv in priv_method_vars.iter().flatten() {
+            self.f().captured.insert(pv.clone());
+            scope_decls.push((pv.clone(), BindKind::Const));
+        }
         let has_scope = !scope_decls.is_empty();
         if has_scope {
             self.enter_scope(&scope_decls, false);
@@ -1606,12 +1646,15 @@ impl Compiler {
             self.emit(Op::NewPrivateBrand);
             self.emit_store_name(bv, true)?;
             self.emit(Op::Pop);
-            self.private_scopes.push(PrivateScope { brand_var: bv.clone(), names: priv_names });
         }
 
-        // Evaluate `extends` expression (if present) before defining class constructor.
+        // Evaluate `extends` expression (if present) before defining class constructor. It sits
+        // outside the class's own private names.
         if let Some(sup) = &c.super_class {
             self.expr(sup)?;
+        }
+        if let Some(bv) = &brand_var {
+            self.private_scopes.push(PrivateScope { brand_var: bv.clone(), names: priv_names });
         }
 
         // Compile explicit constructor or synthesize the default constructor.
@@ -1686,9 +1729,9 @@ impl Compiler {
         }
 
         // Partition members while evaluating computed keys & installing public/static methods in order.
-        enum InstPrivMethod<'a> {
-            Method { name: String, func: &'a Function },
-            Accessor { name: String, func: &'a Function, is_get: bool },
+        enum InstPrivMethod {
+            Method { name: String, var: String },
+            Accessor { name: String, var: String, is_get: bool },
         }
         enum FieldSpec<'a> {
             PublicStatic { name: String, value: Option<&'a Expr> },
@@ -1700,7 +1743,7 @@ impl Compiler {
             Block(&'a [Stmt]),
         }
 
-        let mut inst_priv_methods: Vec<InstPrivMethod<'_>> = Vec::new();
+        let mut inst_priv_methods: Vec<InstPrivMethod> = Vec::new();
         let mut inst_fields: Vec<FieldSpec<'_>> = Vec::new();
         let mut static_steps: Vec<StaticStep<'_>> = Vec::new();
 
@@ -1723,14 +1766,25 @@ impl Compiler {
                             match kind {
                                 MethodKind::Get => self.emit(Op::DefinePrivateAccessor { name: sc, is_get: true }),
                                 MethodKind::Set => self.emit(Op::DefinePrivateAccessor { name: sc, is_get: false }),
-                                _ => self.emit(Op::DefinePrivateField(sc)),
+                                _ => self.emit(Op::DefinePrivateMethod(sc)),
                             };
                             self.emit(Op::Swap);
                         } else {
+                            // Stack: `[Class, proto]` -> `[Class, proto, fn]`; the method's home is the prototype.
+                            let var = priv_method_vars[idx].clone().expect("pmeth");
+                            let fname = match kind {
+                                MethodKind::Get => format!("get #{pname}"),
+                                MethodKind::Set => format!("set #{pname}"),
+                                _ => format!("#{pname}"),
+                            };
+                            self.class_method(func, &fname)?;
+                            self.emit(Op::SetHomeObject);
+                            self.emit_store_name(&var, true)?;
+                            self.emit(Op::Pop);
                             match kind {
-                                MethodKind::Get => inst_priv_methods.push(InstPrivMethod::Accessor { name: pname.clone(), func, is_get: true }),
-                                MethodKind::Set => inst_priv_methods.push(InstPrivMethod::Accessor { name: pname.clone(), func, is_get: false }),
-                                _ => inst_priv_methods.push(InstPrivMethod::Method { name: pname.clone(), func }),
+                                MethodKind::Get => inst_priv_methods.push(InstPrivMethod::Accessor { name: pname.clone(), var, is_get: true }),
+                                MethodKind::Set => inst_priv_methods.push(InstPrivMethod::Accessor { name: pname.clone(), var, is_get: false }),
+                                _ => inst_priv_methods.push(InstPrivMethod::Method { name: pname.clone(), var }),
                             }
                         }
                     }
@@ -1798,11 +1852,6 @@ impl Compiler {
         // Compile instance field + private instance method initializer (if any).
         if !inst_priv_methods.is_empty() || !inst_fields.is_empty() {
             let mut refs = Refs::default();
-            for pm in &inst_priv_methods {
-                match pm {
-                    InstPrivMethod::Method { func, .. } | InstPrivMethod::Accessor { func, .. } => refs.func(func),
-                }
-            }
             for f in &inst_fields {
                 match f {
                     FieldSpec::PublicStatic { value: Some(v), .. }
@@ -1816,18 +1865,18 @@ impl Compiler {
             for pm in &inst_priv_methods {
                 let bv = brand_var.as_ref().expect("brand");
                 match pm {
-                    InstPrivMethod::Method { name, func } => {
+                    InstPrivMethod::Method { name, var } => {
                         self.emit(Op::This);
                         self.emit_load_name(bv)?;
-                        self.class_method(func, &format!("#{name}"))?;
+                        self.emit_load_name(var)?;
                         let sc = self.str_const(name);
-                        self.emit(Op::DefinePrivateField(sc));
+                        self.emit(Op::DefinePrivateMethod(sc));
                         self.emit(Op::Pop);
                     }
-                    InstPrivMethod::Accessor { name, func, is_get } => {
+                    InstPrivMethod::Accessor { name, var, is_get } => {
                         self.emit(Op::This);
                         self.emit_load_name(bv)?;
-                        self.class_method(func, &format!("#{name}"))?;
+                        self.emit_load_name(var)?;
                         let sc = self.str_const(name);
                         self.emit(Op::DefinePrivateAccessor { name: sc, is_get: *is_get });
                         self.emit(Op::Pop);
