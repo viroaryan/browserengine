@@ -1284,6 +1284,9 @@ fn estimate_min_word_width_inner(
     if style.overflow_hidden && let Some(w) = specified {
         return w;
     }
+    if lbox.no_natural_width {
+        return specified.unwrap_or(0.0).min(220.0);
+    }
     if let Some(intr) = lbox.intrinsic_size {
         // A replaced element's min-content width is its used width, not its natural size:
         // a 256px icon styled `width: 18px` contributes 18px.

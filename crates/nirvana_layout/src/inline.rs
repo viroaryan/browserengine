@@ -222,41 +222,57 @@ pub(crate) fn flow_inline_box(
         } else {
             None
         };
-        let mut width = match resolve_optional_length(&style.width, cursor.max_width) {
-            Some(w) => w,
-            None => match resolve_optional_length(&style.height, cursor.max_width) {
-                Some(h) if eff_ratio.is_some() => h * eff_ratio.unwrap(),
-                _ => intrinsic.width,
-            },
-        };
-        let mut height = match resolve_optional_length(&style.height, cursor.max_width) {
-            Some(h) => h,
-            None => match resolve_optional_length(&style.width, cursor.max_width) {
-                Some(w) if eff_ratio.is_some() => w / eff_ratio.unwrap(),
-                _ if style.aspect_ratio > 0.0 && intrinsic.width > 0.0 => {
-                    intrinsic.width / style.aspect_ratio
+        // CSS 2.1 §10.3.2 / §10.6.2 with `box-sizing`: work in content-box units, then
+        // apply `min-*`/`max-*` (the §10.4 table keeps the ratio when both sides are auto).
+        let chrome_w = lbox.dimensions.padding.left
+            + lbox.dimensions.padding.right
+            + lbox.dimensions.border.left
+            + lbox.dimensions.border.right;
+        let chrome_h = lbox.dimensions.padding.top
+            + lbox.dimensions.padding.bottom
+            + lbox.dimensions.border.top
+            + lbox.dimensions.border.bottom;
+        let bb = style.box_sizing_border_box;
+        let inner_w = |v: f32| if bb { (v - chrome_w).max(0.0) } else { v.max(0.0) };
+        let inner_h = |v: f32| if bb { (v - chrome_h).max(0.0) } else { v.max(0.0) };
+        let spec_w = resolve_optional_length(&style.width, cursor.max_width).map(inner_w);
+        let spec_h = resolve_optional_length(&style.height, cursor.max_width).map(inner_h);
+        let min_w = resolve_optional_length(&style.min_width, cursor.max_width).map_or(0.0, inner_w);
+        let max_w = resolve_optional_length(&style.max_width, cursor.max_width)
+            .map_or(f32::INFINITY, inner_w)
+            .max(min_w);
+        let min_h = resolve_optional_length(&style.min_height, cursor.max_width).map_or(0.0, inner_h);
+        let max_h = resolve_optional_length(&style.max_height, cursor.max_width)
+            .map_or(f32::INFINITY, inner_h)
+            .max(min_h);
+        let (mut width, mut height) = match (spec_w, spec_h) {
+            (Some(w), Some(h)) => (w.clamp(min_w, max_w), h.clamp(min_h, max_h)),
+            (Some(w), None) => {
+                let w = w.clamp(min_w, max_w);
+                let h = match eff_ratio {
+                    Some(r) if r > 0.0 => w / r,
+                    _ => intrinsic.height,
+                };
+                (w, h.clamp(min_h, max_h))
+            }
+            (None, Some(h)) => {
+                let h = h.clamp(min_h, max_h);
+                let w = match eff_ratio {
+                    Some(r) => h * r,
+                    None => intrinsic.width,
+                };
+                (w.clamp(min_w, max_w), h)
+            }
+            (None, None) => {
+                let w = intrinsic.width;
+                let h = if style.aspect_ratio > 0.0 && w > 0.0 { w / style.aspect_ratio } else { intrinsic.height };
+                if eff_ratio.is_some() && w > 0.0 && h > 0.0 {
+                    clamp_keeping_ratio(w, h, min_w, max_w, min_h, max_h)
+                } else {
+                    (w.clamp(min_w, max_w), h.clamp(min_h, max_h))
                 }
-                _ => intrinsic.height,
-            },
+            }
         };
-
-        if let Some(max_w) = resolve_optional_length(&style.max_width, cursor.max_width)
-            && width > max_w
-            && max_w > 0.0
-        {
-            if style.height == Length::Auto && width > 0.0 {
-                height = (height * (max_w / width)).max(1.0);
-            }
-            width = max_w;
-        }
-        if let Some(min_w) = resolve_optional_length(&style.min_width, cursor.max_width)
-            && width < min_w
-        {
-            if style.height == Length::Auto && width > 0.0 {
-                height = (height * (min_w / width)).max(1.0);
-            }
-            width = min_w;
-        }
 
         if style.width == Length::Auto
             && style.height == Length::Auto
@@ -847,4 +863,36 @@ pub(crate) fn compute_children_max_right(children: &[LayoutBox], origin_x: f32) 
         .filter(|c| !c.is_out_of_flow())
         .map(|c| (c.dimensions.margin_box().right() - origin_x).max(0.0))
         .fold(0.0, f32::max)
+}
+
+/// CSS 2.1 §10.4's table for a replaced box whose width and height are both `auto`: the
+/// `min-`/`max-` limits scale it while keeping its aspect ratio where they can.
+fn clamp_keeping_ratio(w: f32, h: f32, min_w: f32, max_w: f32, min_h: f32, max_h: f32) -> (f32, f32) {
+    if w > max_w && h > max_h {
+        if max_w / w <= max_h / h {
+            (max_w, (max_w * h / w).max(min_h))
+        } else {
+            ((max_h * w / h).max(min_w), max_h)
+        }
+    } else if w < min_w && h < min_h {
+        if min_w / w <= min_h / h {
+            ((min_h * w / h).min(max_w), min_h)
+        } else {
+            (min_w, (min_w * h / w).min(max_h))
+        }
+    } else if w < min_w && h > max_h {
+        (min_w, max_h)
+    } else if w > max_w && h < min_h {
+        (max_w, min_h)
+    } else if w > max_w {
+        (max_w, (max_w * h / w).max(min_h))
+    } else if w < min_w {
+        (min_w, (min_w * h / w).min(max_h))
+    } else if h > max_h {
+        ((max_h * w / h).max(min_w), max_h)
+    } else if h < min_h {
+        ((min_h * w / h).min(max_w), min_h)
+    } else {
+        (w, h)
+    }
 }

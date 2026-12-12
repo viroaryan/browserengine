@@ -158,6 +158,7 @@ fn build_box(
     let mut text_content = None;
     let mut is_line_break = false;
     let mut cell_colspan = 1usize;
+    let mut no_natural_width = false;
 
     let box_type = match node_type {
         NodeType::Element => {
@@ -275,8 +276,13 @@ fn build_box(
                             let s = (48.0 / vw.max(vh)).min(1.0);
                             (vw * s, vh * s)
                         }
-                        _ => (20.0, 20.0),
+                        // No viewBox: a missing side takes the default object size, 300×150
+                        // (CSS Images 3 §4.1; SVG 2 §8.2 `width`/`height` default to auto).
+                        (Some(w), None, None) => (w, 150.0),
+                        (None, Some(h), None) => (300.0, h),
+                        (None, None, None) => (300.0, 150.0),
                     };
+                    no_natural_width = attr_w.is_none() && vb.is_none();
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(w, h));
                 } else if tag.eq_ignore_ascii_case("input") {
                     let input_type = dom
@@ -725,6 +731,7 @@ fn build_box(
             .get_style(node_id)
             .is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None);
     layout_box.colspan = cell_colspan;
+    layout_box.no_natural_width = no_natural_width;
     if display_mode == Display::TableRowGroup {
         layout_box.table_group = style_tree.get_style(node_id).map_or(0, |s| s.table_group);
     }

@@ -50,6 +50,10 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
 
     let (mut out_w, mut out_h) = match (attr_w, attr_h) {
         (Some(w), Some(h)) => (w, h),
+        // No viewBox means no natural ratio: the missing side takes the default
+        // object size (300x150), as browsers do for an SVG image.
+        (Some(w), None) if view_box.is_none() => (w, 150.0),
+        (None, Some(h)) if view_box.is_none() => (300.0, h),
         (Some(w), None) => (w, w * (vb_h / vb_w.max(1.0))),
         (None, Some(h)) => (h * (vb_w / vb_h.max(1.0)), h),
         (None, None) => (vb_w, vb_h),
@@ -70,6 +74,11 @@ pub fn decode_svg(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
     let pw = (out_w.round() as u32).clamp(1, MAX_IMAGE_DIMENSION);
     let ph = (out_h.round() as u32).clamp(1, MAX_IMAGE_DIMENSION);
     let mut pixmap = Pixmap::new(pw, ph).ok_or(ImageError::InvalidDimensions)?;
+    // A standalone SVG image paints its root element's CSS background (as browsers do
+    // for `<img src="x.svg">`), so `<svg style="background: green">` is a filled square.
+    if let Some(bg) = root_style_background(root) {
+        pixmap.fill(Color::from_rgba8(bg.r, bg.g, bg.b, bg.a));
+    }
     render_root(root, pw, ph, Rgba::new(0, 0, 0, 255), &mut pixmap);
     Ok(pixmap_to_decoded_image(&pixmap))
 }
@@ -1642,6 +1651,21 @@ fn parse_svg_len(s: &str) -> Option<f32> {
         }
     }
     t.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+/// Reads a plain colour from the root `<svg>` element's `style="background[-color]: …"`.
+fn root_style_background(root: &XmlNode) -> Option<Rgba> {
+    let style = root.attr("style")?;
+    let mut found = None;
+    for decl in style.split(';') {
+        let Some((k, v)) = decl.split_once(':') else { continue };
+        let k = k.trim().to_ascii_lowercase();
+        if k == "background" || k == "background-color" {
+            let v = v.trim().trim_end_matches("!important").trim();
+            found = parse_css_color(v);
+        }
+    }
+    found.filter(|c| c.a > 0)
 }
 
 /// Parses a `fill`/`stroke` value. `None` means "no paint".

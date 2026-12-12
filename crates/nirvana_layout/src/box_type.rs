@@ -75,6 +75,9 @@ pub struct LayoutBox {
     pub fills_container: bool,
     /// 1 for a `table-header-group`, 2 for a `table-footer-group`, 0 otherwise.
     pub table_group: u8,
+    /// A replaced box with no natural width (an `<svg>` without `width` or `viewBox`): it
+    /// is 300px wide by default but adds nothing to a min-content size.
+    pub no_natural_width: bool,
     /// Border-box width a flex container decided for this item (its used main or cross
     /// size); block layout takes it instead of resolving `width` again.
     pub forced_width: Option<f32>,
@@ -113,6 +116,7 @@ impl LayoutBox {
             shrink_to_fit: false,
             fills_container: false,
             table_group: 0,
+            no_natural_width: false,
             forced_width: None,
             forced_height: None,
             percent_base_height: None,
