@@ -302,25 +302,7 @@ pub(super) fn sort(vm: &mut Vm, this: &Val, cmp: &Val) -> R {
 /// properties, so writing past the end of a plain array cannot reach a setter or a
 /// non-writable inherited element.
 pub(super) fn protos_index_free(vm: &Vm, o: ObjRef) -> bool {
-    let mut p = vm.heap.get(o).proto;
-    let mut depth = 0;
-    while let Some(q) = p {
-        let obj = vm.heap.get(q);
-        match &obj.kind {
-            ObjectKind::Array(el) if el.is_empty() => {}
-            ObjectKind::Ordinary => {}
-            _ => return false,
-        }
-        if vm.heap.has_index_props(q) {
-            return false;
-        }
-        depth += 1;
-        if depth > 8 {
-            return false;
-        }
-        p = obj.proto;
-    }
-    true
+    vm.protos_index_free(o)
 }
 
 #[cfg(test)]

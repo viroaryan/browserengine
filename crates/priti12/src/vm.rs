@@ -2126,63 +2126,101 @@ impl Vm {
     #[inline(never)]
     #[cold]
     fn try_elem_leaf(&mut self, code: &FunctionCode, this: &Val, args: &[Val]) -> Option<Val> {
-        fn read(heap: &crate::heap::Heap, o: &Val, k: &Val) -> Option<Val> {
-            let (Val::Object(obj), Val::Number(n)) = (o, k) else { return None };
-            if !(*n >= 0.0 && n.fract() == 0.0) {
+        let out = Self::eval_elem_leaf(&self.heap, code, this, args)?;
+        self.ticks += 1;
+        if self.ticks & 255 == 0 && self.check_budget_v().is_err() {
+            // Let the ordinary call path raise the budget error from a real frame.
+            self.ticks -= 1;
+            return None;
+        }
+        Some(out)
+    }
+
+    /// The effect-free part of `try_elem_leaf`: runs the body against `heap` and returns
+    /// the value it would return, or `None` to make the ordinary call.
+    fn eval_elem_leaf(heap: &crate::heap::Heap, code: &FunctionCode, this: &Val, args: &[Val]) -> Option<Val> {
+        // Nothing runs between the loads and the final `Return`, so the stack holds only
+        // `Copy` descriptions of where each value lives; the one value returned is cloned
+        // at the end. That keeps the run free of reference-count traffic and drops.
+        #[derive(Clone, Copy)]
+        enum Cell {
+            Undef,
+            This,
+            Arg(u8),
+            Const(u16),
+            Elem(ObjRef, u32),
+        }
+        fn val_of<'a>(heap: &'a crate::heap::Heap, code: &'a FunctionCode, this: &'a Val, args: &'a [Val], c: Cell) -> Option<&'a Val> {
+            match c {
+                Cell::Undef => None,
+                Cell::This => Some(this),
+                Cell::Arg(i) => args.get(i as usize),
+                Cell::Const(i) => code.consts.get(i as usize),
+                Cell::Elem(o, i) => match &heap.get(o).kind {
+                    ObjectKind::Array(el) => el.get(i as usize),
+                    _ => None,
+                },
+            }
+        }
+        let read = |base: Cell, key: Cell| -> Option<Cell> {
+            let Some(Val::Object(obj)) = val_of(heap, code, this, args, base) else { return None };
+            let Some(Val::Number(n)) = val_of(heap, code, this, args, key) else { return None };
+            let n = *n;
+            // An integer index without a `trunc` call: NaN and out-of-range values fail the
+            // round trip, and -0 reads index 0 like its key "0".
+            let i = n as u32;
+            if !(n >= 0.0 && i as f64 == n) {
                 return None;
             }
             match &heap.get(*obj).kind {
-                ObjectKind::Array(el) => match el.get(*n as usize) {
+                ObjectKind::Array(el) => match el.get(i as usize) {
                     Some(Val::Empty) | None => None,
-                    Some(v) => Some(v.clone()),
+                    Some(_) => Some(Cell::Elem(*obj, i)),
                 },
                 _ => None,
             }
-        }
-        let mut locals = [const { Val::Undefined }; 4];
-        let mut st = [const { Val::Undefined }; 8];
+        };
+        let mut locals = [Cell::Undef; 4];
+        let mut st = [Cell::Undef; 8];
         let mut sp = 0usize;
         for op in code.code.iter() {
             match *op {
                 Op::ArgToLocal { arg, slot } => {
-                    locals[slot as usize] = args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                    locals[slot as usize] = if (arg as usize) < args.len() { Cell::Arg(arg as u8) } else { Cell::Undef };
                 }
                 Op::LoadArg(i) => {
-                    st[sp] = args.get(i as usize).cloned().unwrap_or(Val::Undefined);
+                    st[sp] = if (i as usize) < args.len() { Cell::Arg(i as u8) } else { Cell::Undef };
                     sp += 1;
                 }
                 Op::LoadLocal(i) => {
-                    st[sp] = locals[i as usize].clone();
+                    st[sp] = locals[i as usize];
                     sp += 1;
                 }
                 Op::This => {
                     if matches!(this, Val::Empty) {
                         return None;
                     }
-                    st[sp] = this.clone();
+                    st[sp] = Cell::This;
                     sp += 1;
                 }
                 Op::Const(i) => {
-                    st[sp] = code.consts[i as usize].clone();
+                    st[sp] = Cell::Const(u16::try_from(i).ok()?);
                     sp += 1;
                 }
                 Op::GetElem => {
-                    let v = read(&self.heap, &st[sp - 2], &st[sp - 1])?;
+                    let c = read(st[sp - 2], st[sp - 1])?;
                     sp -= 1;
-                    st[sp - 1] = v;
+                    st[sp - 1] = c;
                 }
                 Op::GetElemLocal { arr, idx } => {
-                    st[sp] = read(&self.heap, &locals[arr as usize], &locals[idx as usize])?;
+                    st[sp] = read(locals[arr as usize], locals[idx as usize])?;
                     sp += 1;
                 }
                 Op::Return => {
-                    self.ticks += 1;
-                    if self.ticks & 255 == 0 && self.check_budget_v().is_err() {
-                        // Let the ordinary call path raise the budget error from a real frame.
-                        self.ticks -= 1;
-                        return None;
-                    }
-                    return Some(std::mem::replace(&mut st[sp - 1], Val::Undefined));
+                    return match st[sp - 1] {
+                        Cell::Undef => Some(Val::Undefined),
+                        c => val_of(heap, code, this, args, c).cloned(),
+                    };
                 }
                 _ => return None,
             }
@@ -4960,6 +4998,22 @@ impl Vm {
                     }
                 }
                 Op::Call(argc) => {
+                    // An element-reader callee (`get(r, c) { return this[r][c] }`) runs
+                    // straight off the operand stack, without moving its arguments.
+                    let at = self.stack.len() - argc as usize;
+                    if let Val::Object(f) = &self.stack[at - 2]
+                        && let ObjectKind::Closure { code: fc, this: None, .. } = &self.heap.get(*f).kind
+                        && fc.elem_leaf
+                        && (fc.strict || matches!(self.stack[at - 1], Val::Object(_)))
+                        && !fc.is_class_constructor
+                        && (self.ticks + 1) & 255 != 0
+                        && let Some(v) = Self::eval_elem_leaf(&self.heap, fc, &self.stack[at - 1], &self.stack[at..])
+                    {
+                        self.ticks += 1;
+                        self.stack.truncate(at - 2);
+                        self.stack.push(v);
+                        continue;
+                    }
                     let args = self.take_call_args(argc as usize);
                     let this = pop!();
                     let callee = pop!();
@@ -8569,6 +8623,13 @@ impl Vm {
                     el[i] = v;
                     return Ok(());
                 }
+                let o = *o;
+                let v = match self.store_new_dense_element(o, i, v) {
+                    Ok(()) => return Ok(()),
+                    Err(v) => v,
+                };
+                let k = self.to_property_key_v(key)?;
+                return self.set_v(base, k, v, strict);
             }
         }
         if base.is_nullish() {
@@ -8578,6 +8639,56 @@ impl Vm {
         }
         let k = self.to_property_key_v(key)?;
         self.set_v(base, k, v, strict)
+    }
+
+    /// Stores `v` into a hole of an array or appends it at `length`, when nothing can
+    /// observe the difference from a full [[Set]]: the array is extensible, has no index
+    /// properties of its own (and, to append, no own named properties, so `length` is
+    /// writable), and no object on its prototype chain has index properties or exotic
+    /// behaviour. Hands `v` back when any of that does not hold.
+    #[inline(never)]
+    fn store_new_dense_element(&mut self, o: ObjRef, i: usize, v: Val) -> Result<(), Val> {
+        let obj = self.heap.get(o);
+        let len = match &obj.kind {
+            ObjectKind::Array(el) => el.len(),
+            _ => return Err(v),
+        };
+        let fits = if i < len { !self.heap.has_index_props(o) } else { i == len && obj.shape == ROOT_SHAPE };
+        if !fits || !obj.extensible || i >= MAX_DENSE_ELEMENTS || !self.protos_index_free(o) {
+            return Err(v);
+        }
+        if let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind {
+            if i == el.len() {
+                el.push(v);
+            } else {
+                el[i] = v;
+            }
+        }
+        Ok(())
+    }
+
+    /// True when every object on `o`'s prototype chain is an ordinary object (or an
+    /// empty array) without index-like keys, so an index lookup or store can skip it.
+    pub(crate) fn protos_index_free(&self, o: ObjRef) -> bool {
+        let mut p = self.heap.get(o).proto;
+        let mut depth = 0;
+        while let Some(q) = p {
+            let obj = self.heap.get(q);
+            match &obj.kind {
+                ObjectKind::Array(el) if el.is_empty() => {}
+                ObjectKind::Ordinary => {}
+                _ => return false,
+            }
+            if self.heap.has_index_props(q) {
+                return false;
+            }
+            depth += 1;
+            if depth > 8 {
+                return false;
+            }
+            p = obj.proto;
+        }
+        true
     }
 
     pub(crate) fn set_v(&mut self, base: &Val, key: Rc<str>, v: Val, strict: bool) -> Result<(), Val> {
@@ -8648,11 +8759,6 @@ impl Vm {
                         }
                         return Ok(());
                     }
-                } else if !extensible || !len_writable {
-                    if strict {
-                        return Err(self.type_error_v(&format!("Cannot assign to read only or non-extensible index '{key}'")));
-                    }
-                    return Ok(());
                 }
                 // Hole or append: check inherited setters / read-only properties before storing dense element.
                 let mut p = self.heap.get(o).proto;
@@ -8678,6 +8784,14 @@ impl Vm {
                         }
                     }
                     p = self.heap.get(pr).proto;
+                }
+                // OrdinarySet consults the prototype chain first; only then does defining the
+                // new element fail on a non-extensible array or a read-only `length`.
+                if !extensible || (i >= cur_len && !len_writable) {
+                    if strict {
+                        return Err(self.type_error_v(&format!("Cannot assign to read only or non-extensible index '{key}'")));
+                    }
+                    return Ok(());
                 }
                 if i >= MAX_DENSE_ELEMENTS {
                     return Err(self.range_error_v("Invalid array length: too large for this engine"));

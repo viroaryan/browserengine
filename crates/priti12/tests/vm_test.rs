@@ -2228,3 +2228,56 @@ Promise.resolve().then(()=>0).then(()=>0).then(()=>0).then(()=>0).then(()=>0).th
 "#;
     assert_eq!(out(src), "patched patched patched patched patched patched patched patched patched patched patched own then patched v5 w2");
 }
+
+
+#[test]
+fn array_hole_and_append_writes_respect_spec() {
+    // Writes into holes and at `length` take a fast path; prototype setters, read-only
+    // inherited indices, proxies on the chain, a read-only length and non-extensible
+    // arrays must still behave as a full [[Set]] (expected values from Node).
+    let src = r#"var r=[];
+var a=new Array(3); a[0]=1; a[3]=4; r.push(a.length, a.join());
+var log="";
+Object.defineProperty(Array.prototype,"1",{set(v){log+="AP"+v},configurable:true});
+var b=new Array(3); b[1]=9; r.push(1 in b, log);
+var c=[]; c[0]=1; c[1]=2; r.push(c.length, 1 in c, log);
+delete Array.prototype[1];
+Object.defineProperty(Object.prototype,"2",{value:7,writable:false,configurable:true});
+var d=new Array(4); d[2]=5; r.push(d[2], d.hasOwnProperty(2));
+var e=[1,2]; e[2]=3; r.push(e.hasOwnProperty(2));
+delete Object.prototype[2];
+var f=[1]; Object.defineProperty(f,"length",{writable:false}); f[1]=2; r.push(f.length, 1 in f);
+var g=[1,,3]; Object.setPrototypeOf(g,new Proxy([], {set(t,k,v){log+="PX"+k; return true}})); g[1]=2; r.push(1 in g, log);
+class M extends Array{}; var m=new M(); m[0]=1; m[1]=2; r.push(m.length, m instanceof M);
+var h=[]; for (var i=0;i<5;i++) h[i]=i*i; r.push(h.join());
+var t=[1,,3]; Object.preventExtensions(t); t[3]=1; t[1]=1; r.push(t.length, 1 in t);
+r.join(" | ")"#;
+    assert_eq!(
+        val(src),
+        "4 | 1,,,4 | true | AP9 | 1 | true | AP9AP2 | 7 | false | false | 1 | false | false | AP9AP2PX1 | 2 | true | 0,1,4,9,16 | 3 | false"
+    );
+    let src = r#"var r=[];
+var a=[,1]; Object.preventExtensions(a); a[0]=5; r.push(0 in a, a[0]);
+(function(){"use strict"; var a=[,1]; Object.preventExtensions(a); try{a[0]=5; r.push("nothrow", 0 in a)}catch(e){r.push(e.constructor.name)}})();
+var s=[,1]; Object.seal(s); s[0]=5; r.push(0 in s);
+r.join(" ")"#;
+    assert_eq!(val(src), "false  TypeError false");
+}
+
+#[test]
+fn element_reader_calls_fall_back_on_anything_unusual() {
+    // `get(r, c) { return this[r][c] }` runs without a frame only for dense, in-range,
+    // integer reads; holes, fractions, NaN, strings, proxies and prototype getters fall
+    // back to the ordinary call (expected values from Node).
+    let src = r#"class M extends Array { get(r,c){ return this[r][c]; } }
+function g(a,i){ return a[i]; } function h(a){ return a[0]; } function k(a,i,j){return a[i][j][0]}
+var m=new M(); m.push([1,2],[3,,5]);
+var r=[m.get(0,1), m.get(1,1), m.get(1,2), m.get(-0,0)];
+for (var q of [0.5,NaN,2,5]) { try { r.push(m.get(q,0)) } catch(e){ r.push(q+e.constructor.name) } }
+r.push(g([7,8],1), g([7,8]), g("ab",1), h([{x:1}]).x, k([[["z"]]],0,0), g([1,2], "1"), g(new Proxy([4],{}),0));
+Object.defineProperty(Array.prototype, 1, {get(){return "proto"}, configurable:true});
+r.push(m.get(1,1)); delete Array.prototype[1];
+var s=0; for (var i=0;i<100000;i++) s+=m.get(i&1,0); r.push(s);
+r.join(" ")"#;
+    assert_eq!(val(src), "2  5 1 0.5TypeError NaNTypeError 2TypeError 5TypeError 8  b 1 z 2 4 proto 200000");
+}
