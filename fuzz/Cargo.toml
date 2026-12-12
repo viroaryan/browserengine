@@ -1,0 +1,51 @@
+[package]
+name = "nirvana-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+nirvana_css = { path = "../crates/nirvana_css" }
+nirvana_gfx = { path = "../crates/nirvana_gfx" }
+nirvana_html = { path = "../crates/nirvana_html" }
+nirvana_url = { path = "../crates/nirvana_url" }
+priti12 = { path = "../crates/priti12" }
+
+[[bin]]
+name = "html_parse"
+path = "fuzz_targets/html_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "css_parse"
+path = "fuzz_targets/css_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "url_parse"
+path = "fuzz_targets/url_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "js_eval"
+path = "fuzz_targets/js_eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image_decode"
+path = "fuzz_targets/image_decode.rs"
+test = false
+doc = false
+bench = false

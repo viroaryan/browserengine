@@ -18,6 +18,7 @@ members = [
     "crates/nirvana_adblock",
     "crates/nirvana_harness",
 ]
+exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]

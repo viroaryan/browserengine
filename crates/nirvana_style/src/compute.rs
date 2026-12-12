@@ -2376,7 +2376,9 @@ fn apply_declaration(
         }
         "z-index" => match &decl.value {
             v if unitless_number(v).is_some() => {
-                computed.z_index = Some(unitless_number(v).unwrap().round() as i32);
+                if let Some(n) = unitless_number(v) {
+                    computed.z_index = Some(n.round() as i32);
+                }
             }
             PropertyValue::Auto => {
                 computed.z_index = None;

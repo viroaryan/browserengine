@@ -2167,23 +2167,23 @@ impl NirvanaEngine {
                             .filter(|r| r.status >= 200 && r.status < 300 && r.body.len() <= max_bytes)
                             .and_then(|r| decode_image_with_animation(&r.body).ok());
                         if let Some((dec, anim)) = ok {
-                            decoded_out.lock().unwrap().push((
+                            decoded_out.lock().unwrap_or_else(|e| e.into_inner()).push((
                                 raw.clone(),
                                 target.as_str(),
                                 Arc::new(dec),
                                 anim,
                             ));
                         } else {
-                            failed_out.lock().unwrap().push(raw.clone());
+                            failed_out.lock().unwrap_or_else(|e| e.into_inner()).push(raw.clone());
                         }
                     }
                 });
             }
         });
 
-        let decoded = decoded_out.into_inner().unwrap();
+        let decoded = decoded_out.into_inner().unwrap_or_else(|e| e.into_inner());
         if std::env::var_os("NIRVANA_PROFILE").is_some() {
-            let failed = failed_out.lock().unwrap();
+            let failed = failed_out.lock().unwrap_or_else(|e| e.into_inner());
             eprintln!(
                 "[profile] css images: {} jobs, {} decoded, {} failed, {:.0} ms {:?}",
                 jobs.len(),
@@ -2196,7 +2196,7 @@ impl NirvanaEngine {
         for (raw, canonical, arc, anim) in decoded {
             self.store_image_arc(&raw, &canonical, arc, anim);
         }
-        for raw in failed_out.into_inner().unwrap() {
+        for raw in failed_out.into_inner().unwrap_or_else(|e| e.into_inner()) {
             self.failed_bg_urls.insert(raw);
         }
     }
@@ -5338,13 +5338,13 @@ pub fn fetch_navigation_offline_safe(
                                             }
                                             css_results
                                                 .lock()
-                                                .unwrap()
+                                                .unwrap_or_else(|e| e.into_inner())
                                                 .push((*order_idx, landed, raw_css, sheet));
                                         } else if r.status >= 200 && r.status < 300 {
                                             if std::env::var_os("NIRVANA_PROFILE").is_some() {
                                                 eprintln!("PROFILE css too big: {} ({} > {})", css_url.as_str(), r.body.len(), limits.max_stylesheet_bytes);
                                             }
-                                            let mut t = worker_truncations.lock().unwrap();
+                                            let mut t = worker_truncations.lock().unwrap_or_else(|e| e.into_inner());
                                             if !t.contains(&"stylesheet_bytes") {
                                                 t.push("stylesheet_bytes");
                                             }
@@ -5366,7 +5366,7 @@ pub fn fetch_navigation_offline_safe(
                                         .check_redirect(RequestKind::Image, img_url, &landed)
                                         .is_ok();
                                     if accepted && r.body.len() > limits.max_image_bytes {
-                                        let mut t = worker_truncations.lock().unwrap();
+                                        let mut t = worker_truncations.lock().unwrap_or_else(|e| e.into_inner());
                                         if !t.contains(&"image_bytes") {
                                             t.push("image_bytes");
                                         }
@@ -5377,13 +5377,13 @@ pub fn fetch_navigation_offline_safe(
                                         && r.status < 300
                                         && let Ok((dec, anim)) = decode_image_with_animation(&r.body)
                                     {
-                                        img_results.lock().unwrap().push((
+                                        img_results.lock().unwrap_or_else(|e| e.into_inner()).push((
                                             src.clone(),
                                             canonical.clone(),
                                             Arc::new(dec),
                                         ));
                                         if let Some(anim) = anim {
-                                            anim_results.lock().unwrap().push((src.clone(), canonical.clone(), anim));
+                                            anim_results.lock().unwrap_or_else(|e| e.into_inner()).push((src.clone(), canonical.clone(), anim));
                                         }
                                     }
                                 }
@@ -5403,7 +5403,7 @@ pub fn fetch_navigation_offline_safe(
                                     if r.status >= 200 && r.status < 300 && r.body.len() <= MAX_SCRIPT_BYTES {
                                         script_results
                                             .lock()
-                                            .unwrap()
+                                            .unwrap_or_else(|e| e.into_inner())
                                             .push((*dom_idx, r.decoded_text()));
                                     }
                                 }
@@ -5421,7 +5421,7 @@ pub fn fetch_navigation_offline_safe(
                                         let code = r.decoded_text();
                                         module_preload_results
                                             .lock()
-                                            .unwrap()
+                                            .unwrap_or_else(|e| e.into_inner())
                                             .push((mod_url.as_str(), code));
                                     }
                                 }
@@ -5433,8 +5433,8 @@ pub fn fetch_navigation_offline_safe(
         });
     }
 
-    budget_truncations.extend(worker_truncations.into_inner().unwrap());
-    let mut css_vec = css_results.into_inner().unwrap();
+    budget_truncations.extend(worker_truncations.into_inner().unwrap_or_else(|e| e.into_inner()));
+    let mut css_vec = css_results.into_inner().unwrap_or_else(|e| e.into_inner());
     css_vec.sort_by_key(|(idx, _, _, _)| *idx);
 
     let css_for_fonts: Vec<(usize, Url, &StyleSheet)> = css_vec
@@ -5460,7 +5460,7 @@ pub fn fetch_navigation_offline_safe(
         external_stylesheets.push(sheet);
     }
 
-    for (idx, code) in script_results.into_inner().unwrap() {
+    for (idx, code) in script_results.into_inner().unwrap_or_else(|e| e.into_inner()) {
         if let Some(slot) = ordered_scripts.get_mut(idx) {
             slot.code = Some(code);
         }
@@ -5476,10 +5476,10 @@ pub fn fetch_navigation_offline_safe(
         external_stylesheets,
         external_stylesheet_sources,
         external_stylesheet_urls,
-        decoded_images: img_results.into_inner().unwrap(),
-        animated_images: anim_results.into_inner().unwrap(),
+        decoded_images: img_results.into_inner().unwrap_or_else(|e| e.into_inner()),
+        animated_images: anim_results.into_inner().unwrap_or_else(|e| e.into_inner()),
         ordered_scripts,
-        prefetched_modules: module_preload_results.into_inner().unwrap(),
+        prefetched_modules: module_preload_results.into_inner().unwrap_or_else(|e| e.into_inner()),
         loaded_web_fonts,
         blocked_delta: local_adblock.blocked_count(),
         budget_truncations,
@@ -5741,7 +5741,7 @@ fn fetch_web_fonts_from_sheets(
                         if r.status >= 200 && r.status < 300 && r.body.len() <= MAX_FONT_BYTES {
                             results
                                 .lock()
-                                .unwrap()
+                                .unwrap_or_else(|e| e.into_inner())
                                 .push((family.clone(), *weight, *italic, r.body));
                         }
                     }
@@ -5750,7 +5750,7 @@ fn fetch_web_fonts_from_sheets(
         }
     });
 
-    let mut results = results.into_inner().unwrap();
+    let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
     for (idx, fam, w, it) in aliases {
         let (jf, jw, ji, _) = &jobs[idx];
         if let Some(bytes) = results.iter().find(|(f, rw, ri, _)| f == jf && rw == jw && ri == ji).map(|r| r.3.clone()) {

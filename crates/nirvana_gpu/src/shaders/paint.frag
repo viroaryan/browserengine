@@ -195,7 +195,10 @@ bool sb_sample(vec4 g, vec4 w, float r, uint flags, float dash, float period, ve
     }
     uint pat = (flags >> 2) & 3u;
     if (pat == 1u) {
-        return along - period * floor(along / period) < dash;
+        float rem = along - period * floor(along / period);
+        if (rem >= period) { rem -= period; }
+        if (rem < 0.0) { rem += period; }
+        return rem < dash;
     }
     if (pat == 2u) {
         float c = (floor(along / period) + 0.5) * period;

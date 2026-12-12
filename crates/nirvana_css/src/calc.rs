@@ -151,7 +151,13 @@ impl CalcNode {
                     if acc != CalcTerms::default() {
                         rest.insert(0, CalcNode::Leaf(acc));
                     }
-                    if rest.len() == 1 { rest.pop().unwrap() } else { CalcNode::Sum(rest) }
+                    if rest.len() == 1
+                        && let Some(only) = rest.pop()
+                    {
+                        only
+                    } else {
+                        CalcNode::Sum(rest)
+                    }
                 }
             }
             CalcNode::Scale(n, k) => match n.simplify() {

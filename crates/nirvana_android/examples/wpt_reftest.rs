@@ -204,7 +204,7 @@ fn render(me: &Path, url: &str, tmp: &Path) -> Shot {
 fn diff(a: &[u8], b: &[u8]) -> (usize, u8) {
     let mut count = 0;
     let mut max = 0u8;
-    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
         let d = pa[..3].iter().zip(&pb[..3]).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
         if d > 0 {
             count += 1;

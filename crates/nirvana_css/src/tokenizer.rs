@@ -229,8 +229,8 @@ impl<'a> CssTokenizer<'a> {
                     let name = self.consume_ident_chars();
                     return (Token::Hash(name), had_ws);
                 }
-                '"' | '\'' => {
-                    let quote = self.advance().unwrap();
+                quote @ ('"' | '\'') => {
+                    self.advance();
                     let mut s = String::new();
                     while let Some(c) = self.advance() {
                         if c == quote {

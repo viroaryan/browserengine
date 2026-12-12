@@ -118,6 +118,14 @@ impl Vm {
                     };
                     return Ok(Step::Result(r));
                 }
+                // Fast-path unmodified `Generator.prototype.next` on a generator so recursive
+                // `yield*` delegation avoids an extra `call_v` -> `prepare_call` native frame.
+                if let (Val::Object(g), Val::Object(nf)) = (it, next)
+                    && matches!(self.heap.get(*g).kind, ObjectKind::Generator(_))
+                    && matches!(self.heap.get(*nf).kind, ObjectKind::Native { f, .. } if std::ptr::fn_addr_eq(f, crate::builtins::generator_next as NativeFn))
+                {
+                    return Ok(Step::Result(self.resume_generator_v(*g, GenResume::Next, received)?));
+                }
                 Ok(Step::Result(self.call_v(next, it.clone(), &[received])?))
             }
             1 => {

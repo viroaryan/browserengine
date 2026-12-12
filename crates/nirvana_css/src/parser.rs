@@ -906,8 +906,8 @@ impl CssParser {
             for t in clean_tokens {
                 if matches!(t, Token::Comma) {
                     groups.push(Vec::new());
-                } else {
-                    groups.last_mut().expect("group").push(t);
+                } else if let Some(last) = groups.last_mut() {
+                    last.push(t);
                 }
             }
             if prop_lower == "font"
@@ -1829,12 +1829,10 @@ fn push_built_selector(
     if !current_compound.is_empty() {
         segments.push(std::mem::take(current_compound));
     }
-    if segments.is_empty() {
+    let Some(subject) = segments.pop() else {
         combinators.clear();
         return;
-    }
-
-    let subject = segments.pop().unwrap();
+    };
     let mut ancestors = Vec::new();
     while let Some(seg_simples) = segments.pop() {
         let comb = combinators.pop().unwrap_or(Combinator::Descendant);

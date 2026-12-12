@@ -109,7 +109,7 @@ impl Drop for ExecMem {
 
 /// Makes freshly written code visible to instruction fetch. x86-64 keeps the caches
 /// coherent; ARM64 needs the data cache cleaned and the instruction cache invalidated.
-#[allow(unused_variables)]
+#[allow(unused_variables, dead_code)]
 fn flush_icache(start: *mut u8, len: usize) {
     #[cfg(target_arch = "aarch64")]
     {

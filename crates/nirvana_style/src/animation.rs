@@ -1721,8 +1721,9 @@ fn apply_keyframes(
             let entry = match props.iter_mut().position(|(n, _)| *n == d.name) {
                 Some(i) => &mut props[i].1,
                 None => {
+                    let idx = props.len();
                     props.push((d.name.clone(), Vec::new()));
-                    &mut props.last_mut().unwrap().1
+                    &mut props[idx].1
                 }
             };
             let off = kf.offset as f64;

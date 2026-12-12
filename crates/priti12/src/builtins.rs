@@ -3109,7 +3109,7 @@ use promise_builtins::install_promise;
 
 // Compared by address (fast paths), so it must keep a single address.
 #[inline(never)]
-fn generator_next(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+pub(crate) fn generator_next(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Some(g) = this.as_object() else {
         return Err(vm.type_error_v("Generator.prototype.next called on non-object"));
     };

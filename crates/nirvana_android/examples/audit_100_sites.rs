@@ -347,7 +347,7 @@ fn main() {
                     }
 
                     let mut top_tags: Vec<(String, usize)> = overflow_tags.into_iter().collect();
-                    top_tags.sort_by(|a, b| b.1.cmp(&a.1));
+                    top_tags.sort_by_key(|a| std::cmp::Reverse(a.1));
                     let overflow_top_tags: String = top_tags
                         .into_iter()
                         .take(3)

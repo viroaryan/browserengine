@@ -4,7 +4,7 @@
 
 <br/>
 
-[![Tests](https://img.shields.io/badge/tests-1%2C396_passing_·_2_failing-000000?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-1%2C398_passing-000000?style=flat-square)](#testing)
 [![Phone vs Chrome](https://img.shields.io/badge/phone_match_vs_Chrome-49.0%2F100_(20_sites)-257de0?style=flat-square)](#on-a-real-phone-today)
 [![Desktop vs Chrome](https://img.shields.io/badge/desktop_harness-53.3%2F100_(27_sites)-257de0?style=flat-square)](#desktop-harness)
 [![test262](https://img.shields.io/badge/test262-language_96.6%25_·_built--ins_99.0%25-000000?style=flat-square)](#priti12-the-javascript-engine)
@@ -131,9 +131,10 @@ the engine links. In words:
 | GPU painting | yes: Vulkan renderer and a GLSL → SPIR-V compiler | the Vulkan driver |
 | Android app | yes, in Kotlin; video through AndroidX Media3 | `jni` |
 
-DRM (Widevine / EME) is not implemented. 15 of the 17 crates forbid `unsafe` code; the other
-two only call the Vulkan driver (`nirvana_gpu`) and the JNI bridge (`nirvana_android`, where
-every entry point is wrapped in `catch_unwind`).
+DRM (Widevine / EME) is not implemented. 14 of the 17 crates forbid `unsafe` code; the other
+three isolate it to the Vulkan driver (`nirvana_gpu`), the JNI bridge (`nirvana_android`, where
+every entry point is wrapped in `catch_unwind`), and the JIT executable-memory allocator
+(`priti12::jit::exec_mem`, with `unsafe_code = "deny"` on the rest of `priti12`).
 
 ## priti12, the JavaScript engine
 
@@ -186,7 +187,7 @@ and 8,932 in the Kotlin app, not counting tests.
 
 | Suite | Result |
 | :--- | :--- |
-| `cargo test --release --workspace --no-fail-fast` | **1,396 passed, 2 failed** (207 suites, 3 ignored). The two failures, a GPU border pixel test and a deep `yield*` recursion test, also fail on the branch they came from and are open. |
+| `cargo test --release --workspace --no-fail-fast` | **1,398 passed, 0 failed** (207 suites, 3 ignored). Parser/decoder fuzz targets live in [`fuzz/`](fuzz/). |
 | html5lib tokenizer / tree construction | 7,028 / 7,028 and 1,673 / 1,673 |
 | test262 language / built-ins | 96.6% / 99.0% (see above) |
 | Phone survey, 20 live sites | mean 49.0, median load 4.0 s (see above) |
