@@ -43,7 +43,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -52,4 +52,6 @@ jobs:
 
       - name: Compile Kotlin & run Android unit tests
         working-directory: android
-        run: ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
