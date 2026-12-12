@@ -741,6 +741,9 @@ pub struct ComputedValues {
     pub border_spacing_v: f32,
     /// `border-collapse: collapse` (inherited): cells share borders and have no spacing.
     pub border_collapse: bool,
+    /// `table-layout: fixed`: column widths come from the table's width, its columns and
+    /// its first row, not from the cells' content (CSS 2.1 §17.5.2.1).
+    pub table_layout_fixed: bool,
     /// `object-position`: where a replaced element's image sits in its box (default centered).
     pub object_position: BackgroundPosition,
     pub direction: Direction,
@@ -1064,6 +1067,7 @@ impl Default for ComputedValues {
             border_spacing_h: 0.0,
             border_spacing_v: 0.0,
             border_collapse: false,
+            table_layout_fixed: false,
             object_position: BackgroundPosition { x: PosCoord::linear(0.5, 0.0), y: PosCoord::linear(0.5, 0.0) },
             direction: Direction::Ltr,
             text_indent: Length::Px(0.0),

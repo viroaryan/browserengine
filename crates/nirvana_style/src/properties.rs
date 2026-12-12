@@ -271,6 +271,7 @@ pub fn apply_css_wide_keyword(
             computed.border_spacing_v = src.border_spacing_v;
         }
         "border-collapse" => computed.border_collapse = src.border_collapse,
+        "table-layout" => computed.table_layout_fixed = src.table_layout_fixed,
         "word-spacing" => computed.word_spacing = src.word_spacing,
         "line-height" => {
             computed.line_height = src.line_height;

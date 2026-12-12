@@ -224,3 +224,51 @@ fn header_and_footer_groups_go_first_and_last() {
     let b2 = rect(&mut e, "b2", "top");
     assert!(h2 < b2, "anonymous table header should be first too, got {h2} {b2}");
 }
+
+#[test]
+fn fixed_layout_columns_come_from_the_first_row() {
+    let mut e = render(
+        r#"<table style="table-layout:fixed;width:400px;border-spacing:0">
+             <tr><td id="a" style="width:100px;padding:0"></td><td id="b" style="padding:0"></td><td id="c" style="padding:0"></td></tr>
+             <tr><td style="padding:0"><div style="width:380px">wide content</div></td><td></td><td></td></tr>
+           </table>"#,
+    );
+    let a = rect(&mut e, "a", "width");
+    let b = rect(&mut e, "b", "width");
+    let c = rect(&mut e, "c", "width");
+    assert!((a - 100.0).abs() < 1.0, "the first row's width sets column 1, got {a}");
+    assert!((b - 150.0).abs() < 1.0 && (c - 150.0).abs() < 1.0, "the rest share 300px, got {b} and {c}");
+}
+
+#[test]
+fn fixed_layout_col_percentages_and_growth() {
+    let mut e = render(
+        r#"<table id="t" style="table-layout:fixed;width:200px;border-spacing:0">
+             <col style="width:25%"><col>
+             <tr><td id="a" style="padding:0">x</td><td id="b" style="padding:0">y</td></tr>
+           </table>
+           <table id="u" style="table-layout:fixed;width:100px;border-spacing:0">
+             <tr><td style="width:80px;padding:0"></td><td style="width:80px;padding:0"></td></tr>
+           </table>"#,
+    );
+    let a = rect(&mut e, "a", "width");
+    let b = rect(&mut e, "b", "width");
+    let u = rect(&mut e, "u", "width");
+    assert!((a - 50.0).abs() < 1.0 && (b - 150.0).abs() < 1.0, "25% col gives 50 and 150, got {a} and {b}");
+    assert!((u - 160.0).abs() < 1.0, "columns wider than the table make it grow, got {u}");
+}
+
+#[test]
+fn a_cell_fills_its_column_and_honours_max_width() {
+    let mut e = render(
+        r#"<table style="width:300px;border-spacing:0"><tr>
+             <td id="a" style="width:50px;padding:0">x</td><td id="b" style="width:50px;padding:0">y</td>
+           </tr></table>
+           <div style="display:table"><div style="display:table-row"><div id="c" style="display:table-cell;width:300px;max-width:100px;height:10px"></div></div></div>"#,
+    );
+    let a = rect(&mut e, "a", "width");
+    let b = rect(&mut e, "b", "width");
+    let c = rect(&mut e, "c", "width");
+    assert!((a + b - 300.0).abs() < 1.0 && (a - b).abs() < 1.0, "cells stretch to fill the table, got {a} and {b}");
+    assert!((c - 100.0).abs() < 1.0, "max-width limits the cell, got {c}");
+}

@@ -3266,6 +3266,15 @@ fn apply_declaration(
                 computed.border_spacing_v = px.max(0.0);
             }
         }
+        "table-layout" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                match k.to_ascii_lowercase().as_str() {
+                    "fixed" => computed.table_layout_fixed = true,
+                    "auto" => computed.table_layout_fixed = false,
+                    _ => {}
+                }
+            }
+        }
         "border-collapse" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 match k.to_ascii_lowercase().as_str() {

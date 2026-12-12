@@ -76,7 +76,7 @@ fn has_table_rows(children: &[LayoutBox]) -> bool {
 }
 
 pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
-    let table_w = lbox.dimensions.content.width().max(40.0);
+    let mut table_w = lbox.dimensions.content.width().max(40.0);
     let origin_x = lbox.dimensions.content.x();
     let mut cursor_y = lbox.dimensions.content.y();
 
@@ -102,7 +102,22 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
     // the table's edges.
     let (hs, vs) = if has_table_rows(&lbox.children) { table_spacing(lbox, style_tree) } else { (0.0, 0.0) };
     let grid_w = (table_w - hs * (cols as f32 + 1.0)).max(0.0);
-    let col_widths = compute_table_col_widths(&lbox.children, &lbox.column_widths, cols, grid_w, style_tree);
+    let fixed = lbox
+        .node_id()
+        .and_then(|id| style_tree.get_style(id))
+        .is_some_and(|s| s.table_layout_fixed && !matches!(s.width, Length::Auto));
+    let col_widths = if fixed {
+        let widths = fixed_column_widths(lbox, cols, grid_w, style_tree);
+        // Columns wider than the table make the table wider (CSS 2.1 §17.5.2.1).
+        let needed = widths.iter().sum::<f32>() + hs * (cols as f32 + 1.0);
+        if needed > table_w + 0.01 {
+            table_w = needed;
+            lbox.dimensions.content.size.width = needed;
+        }
+        widths
+    } else {
+        compute_table_col_widths(&lbox.children, &lbox.column_widths, cols, grid_w, style_tree)
+    };
     let mut first_row = true;
     let mut row_gap = |cursor_y: &mut f32| {
         if first_row {
@@ -158,6 +173,72 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
     lbox.table_bottom = (vs > 0.0 && !first_row).then_some(cursor_y);
 }
 
+/// CSS 2.1 §17.5.2.1 fixed table layout: a column's width comes from its `<col>` width,
+/// else from the cell in the first row that starts it (split across a `colspan`); the
+/// columns left over share the rest of the table's width equally. When every column has a
+/// width and they fall short of the table, each grows in proportion. Cell content never
+/// changes a column, so huge tables lay out without measuring every cell.
+fn fixed_column_widths(table: &LayoutBox, cols: usize, grid_w: f32, style_tree: &StyleTree) -> Vec<f32> {
+    let mut widths: Vec<Option<f32>> = vec![None; cols];
+    for (i, def) in table.column_widths.iter().take(cols).enumerate() {
+        if let Some(w) = resolve_optional_length(def, grid_w).filter(|w| w.is_finite() && *w >= 0.0) {
+            widths[i] = Some(w);
+        }
+    }
+    let first_row = table.children.iter().find_map(|c| match c.display_mode {
+        Display::TableRow => Some(c),
+        Display::TableRowGroup => c.children.iter().find(|r| r.display_mode == Display::TableRow),
+        _ => None,
+    });
+    if let Some(row) = first_row {
+        let mut col = 0usize;
+        for cell in &row.children {
+            if col >= cols {
+                break;
+            }
+            let span = cell.colspan.max(1).min(cols - col);
+            if let Some(style) = cell.node_id().and_then(|id| style_tree.get_style(id))
+                && let Some(w) = resolve_optional_length(&style.width, grid_w).filter(|w| w.is_finite() && *w >= 0.0)
+            {
+                let w = resolve_optional_length(&style.max_width, grid_w).map_or(w, |m| w.min(m.max(0.0)));
+                let border_box = if style.box_sizing_border_box {
+                    w
+                } else {
+                    w + resolve_px_nonneg(&style.padding_left, grid_w)
+                        + resolve_px_nonneg(&style.padding_right, grid_w)
+                        + style.border_left_width
+                        + style.border_right_width
+                };
+                let each = border_box / span as f32;
+                for slot in &mut widths[col..col + span] {
+                    if slot.is_none() {
+                        *slot = Some(each);
+                    }
+                }
+            }
+            col += span;
+        }
+    }
+    let set_sum: f32 = widths.iter().flatten().sum();
+    let unset = widths.iter().filter(|w| w.is_none()).count();
+    if unset > 0 {
+        let each = ((grid_w - set_sum) / unset as f32).max(0.0);
+        return widths.into_iter().map(|w| w.unwrap_or(each)).collect();
+    }
+    let mut out: Vec<f32> = widths.into_iter().flatten().collect();
+    if set_sum < grid_w {
+        if set_sum > 0.0 {
+            let scale = grid_w / set_sum;
+            for w in &mut out {
+                *w *= scale;
+            }
+        } else {
+            out = vec![grid_w / cols as f32; cols];
+        }
+    }
+    out
+}
+
 /// `position: relative` on a table row or row group moves it, and everything in it, after
 /// the table has placed it; the rows after it keep their places (CSS Position 3 §3.4).
 fn shift_relative_table_part(part: &mut LayoutBox, table_cb: &Dimensions, style_tree: &StyleTree) {
@@ -201,8 +282,10 @@ pub(crate) fn layout_table_row(
         };
         cell.layout_block(&cell_cb, style_tree);
         // Table cell width must never overflow its allocated column track width.
+        // A cell is exactly as wide as its columns (CSS 2.1 §17.5.2): narrower `width`
+        // values grow to the column, wider ones are cut to it.
         let bb_w = cell.dimensions.border_box().width();
-        if bb_w > cw + 0.5 {
+        if (bb_w - cw).abs() > 0.5 {
             let h_chrome = cell.dimensions.padding.left
                 + cell.dimensions.padding.right
                 + cell.dimensions.border.left
@@ -364,6 +447,8 @@ fn table_column_extents(
                     && let Some(w) = resolve_optional_length(&style.width, table_w)
                     && w > 0.0
                 {
+                    // `max-width` limits a cell's width as for any box.
+                    let w = resolve_optional_length(&style.max_width, table_w).map_or(w, |m| w.min(m.max(0.0)));
                     // A column holds the cell's border box, so a content-box width grows by
                     // the cell's padding and borders.
                     let w = if style.box_sizing_border_box {
