@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="662" viewBox="0 0 920 662" role="img" aria-label="How long Nirvana takes to load each page on the phone" font-family="'Inter','Segoe UI',system-ui,-apple-system,Helvetica,Arial,sans-serif">
+<title>How long Nirvana takes to load each page on the phone</title>
+<rect x="0.5" y="0.5" width="919" height="661" rx="12" fill="#ffffff" stroke="#e6e6e6"/>
+<text x="32" y="44" font-size="20" font-weight="650" fill="#000000">How long Nirvana takes to load each page on the phone</text>
+<text x="32" y="68" font-size="13" fill="#4d4d4d">Seconds from opening the URL to the load finishing, Nirvana 1.251.18 · median 4.0 s.</text>
+<line x1="230.0" y1="98" x2="230.0" y2="598" stroke="#bdbdbd" stroke-width="1"/>
+<text x="230.0" y="616" font-size="11.5" text-anchor="middle" fill="#4d4d4d">0 s</text>
+<line x1="302.5" y1="98" x2="302.5" y2="598" stroke="#eeeeee" stroke-width="1"/>
+<text x="302.5" y="616" font-size="11.5" text-anchor="middle" fill="#4d4d4d">2 s</text>
+<line x1="375.0" y1="98" x2="375.0" y2="598" stroke="#eeeeee" stroke-width="1"/>
+<text x="375.0" y="616" font-size="11.5" text-anchor="middle" fill="#4d4d4d">4 s</text>
+<line x1="447.5" y1="98" x2="447.5" y2="598" stroke="#eeeeee" stroke-width="1"/>
+<text x="447.5" y="616" font-size="11.5" text-anchor="middle" fill="#4d4d4d">6 s</text>
+<line x1="520.0" y1="98" x2="520.0" y2="598" stroke="#eeeeee" stroke-width="1"/>
+<text x="520.0" y="616" font-size="11.5" text-anchor="middle" fill="#4d4d4d">8 s</text>
+<line x1="592.5" y1="98" x2="592.5" y2="598" stroke="#eeeeee" stroke-width="1"/>
+<text x="592.5" y="616" font-size="11.5" text-anchor="middle" fill="#4d4d4d">10 s</text>
+<line x1="665.0" y1="98" x2="665.0" y2="598" stroke="#eeeeee" stroke-width="1"/>
+<text x="665.0" y="616" font-size="11.5" text-anchor="middle" fill="#4d4d4d">12 s</text>
+<line x1="737.5" y1="98" x2="737.5" y2="598" stroke="#eeeeee" stroke-width="1"/>
+<text x="737.5" y="616" font-size="11.5" text-anchor="middle" fill="#4d4d4d">14 s</text>
+<line x1="810.0" y1="98" x2="810.0" y2="598" stroke="#eeeeee" stroke-width="1"/>
+<text x="810.0" y="616" font-size="11.5" text-anchor="middle" fill="#4d4d4d">16 s</text>
+<line x1="374.2" y1="94" x2="374.2" y2="598" stroke="#000000" stroke-width="1" stroke-dasharray="3 3"/>
+<text x="379.2" y="92" font-size="11.5" fill="#000000">median 4.0 s</text>
+<text x="218" y="119" font-size="12.5" text-anchor="end" fill="#000000">lite.cnn.com</text>
+<path d="M230.0,108.0 H245.4 Q249.4,108.0 249.4,112.0 V119.0 Q249.4,123.0 245.4,123.0 H230.0 Z" fill="#257de0"><title>lite.cnn.com: 535 ms</title></path>
+<text x="257.4" y="119" font-size="12" font-weight="600" fill="#000000">0.5 s</text>
+<text x="218" y="145" font-size="12.5" text-anchor="end" fill="#000000">reddit.com</text>
+<path d="M230.0,134.0 H255.1 Q259.1,134.0 259.1,138.0 V145.0 Q259.1,149.0 255.1,149.0 H230.0 Z" fill="#257de0"><title>reddit.com: 803 ms</title></path>
+<text x="267.1" y="145" font-size="12" font-weight="600" fill="#000000">0.8 s</text>
+<text x="218" y="171" font-size="12.5" text-anchor="end" fill="#000000">git-scm.com</text>
+<path d="M230.0,160.0 H268.2 Q272.2,160.0 272.2,164.0 V171.0 Q272.2,175.0 268.2,175.0 H230.0 Z" fill="#257de0"><title>git-scm.com: 1163 ms</title></path>
+<text x="280.2" y="171" font-size="12" font-weight="600" fill="#000000">1.2 s</text>
+<text x="218" y="197" font-size="12.5" text-anchor="end" fill="#000000">Rust book</text>
+<path d="M230.0,186.0 H271.1 Q275.1,186.0 275.1,190.0 V197.0 Q275.1,201.0 271.1,201.0 H230.0 Z" fill="#257de0"><title>Rust book: 1243 ms</title></path>
+<text x="283.1" y="197" font-size="12" font-weight="600" fill="#000000">1.2 s</text>
+<text x="218" y="223" font-size="12.5" text-anchor="end" fill="#000000">news.ycombinator.com</text>
+<path d="M230.0,212.0 H289.9 Q293.9,212.0 293.9,216.0 V223.0 Q293.9,227.0 289.9,227.0 H230.0 Z" fill="#257de0"><title>news.ycombinator.com: 1763 ms</title></path>
+<text x="301.9" y="223" font-size="12" font-weight="600" fill="#000000">1.8 s</text>
+<text x="218" y="249" font-size="12.5" text-anchor="end" fill="#000000">rust-lang.org</text>
+<path d="M230.0,238.0 H299.4 Q303.4,238.0 303.4,242.0 V249.0 Q303.4,253.0 299.4,253.0 H230.0 Z" fill="#257de0"><title>rust-lang.org: 2026 ms</title></path>
+<text x="311.4" y="249" font-size="12" font-weight="600" fill="#000000">2.0 s</text>
+<text x="218" y="275" font-size="12.5" text-anchor="end" fill="#000000">example.com</text>
+<path d="M230.0,264.0 H305.7 Q309.7,264.0 309.7,268.0 V275.0 Q309.7,279.0 305.7,279.0 H230.0 Z" fill="#257de0"><title>example.com: 2199 ms</title></path>
+<text x="317.7" y="275" font-size="12" font-weight="600" fill="#000000">2.2 s</text>
+<text x="218" y="301" font-size="12.5" text-anchor="end" fill="#000000">lobste.rs</text>
+<path d="M230.0,290.0 H326.0 Q330.0,290.0 330.0,294.0 V301.0 Q330.0,305.0 326.0,305.0 H230.0 Z" fill="#257de0"><title>lobste.rs: 2758 ms</title></path>
+<text x="338.0" y="301" font-size="12" font-weight="600" fill="#000000">2.8 s</text>
+<text x="218" y="327" font-size="12.5" text-anchor="end" fill="#000000">bing.com search</text>
+<path d="M230.0,316.0 H339.4 Q343.4,316.0 343.4,320.0 V327.0 Q343.4,331.0 339.4,331.0 H230.0 Z" fill="#257de0"><title>bing.com search: 3128 ms</title></path>
+<text x="351.4" y="327" font-size="12" font-weight="600" fill="#000000">3.1 s</text>
+<text x="218" y="353" font-size="12.5" text-anchor="end" fill="#000000">hi.wikipedia.org</text>
+<path d="M230.0,342.0 H370.2 Q374.2,342.0 374.2,346.0 V353.0 Q374.2,357.0 370.2,357.0 H230.0 Z" fill="#257de0"><title>hi.wikipedia.org: 3977 ms</title></path>
+<text x="382.2" y="353" font-size="12" font-weight="600" fill="#000000">4.0 s</text>
+<text x="218" y="379" font-size="12.5" text-anchor="end" fill="#000000">kubernetes.io</text>
+<path d="M230.0,368.0 H378.6 Q382.6,368.0 382.6,372.0 V379.0 Q382.6,383.0 378.6,383.0 H230.0 Z" fill="#257de0"><title>kubernetes.io: 4209 ms</title></path>
+<text x="390.6" y="379" font-size="12" font-weight="600" fill="#000000">4.2 s</text>
+<text x="218" y="405" font-size="12.5" text-anchor="end" fill="#000000">developer.mozilla.org</text>
+<path d="M230.0,394.0 H382.5 Q386.5,394.0 386.5,398.0 V405.0 Q386.5,409.0 382.5,409.0 H230.0 Z" fill="#257de0"><title>developer.mozilla.org: 4318 ms</title></path>
+<text x="394.5" y="405" font-size="12" font-weight="600" fill="#000000">4.3 s</text>
+<text x="218" y="431" font-size="12.5" text-anchor="end" fill="#000000">gnu.org</text>
+<path d="M230.0,420.0 H412.7 Q416.7,420.0 416.7,424.0 V431.0 Q416.7,435.0 412.7,435.0 H230.0 Z" fill="#257de0"><title>gnu.org: 5151 ms</title></path>
+<text x="424.7" y="431" font-size="12" font-weight="600" fill="#000000">5.2 s</text>
+<text x="218" y="457" font-size="12.5" text-anchor="end" fill="#000000">sqlite.org</text>
+<path d="M230.0,446.0 H444.9 Q448.9,446.0 448.9,450.0 V457.0 Q448.9,461.0 444.9,461.0 H230.0 Z" fill="#257de0"><title>sqlite.org: 6040 ms</title></path>
+<text x="456.9" y="457" font-size="12" font-weight="600" fill="#000000">6.0 s</text>
+<text x="218" y="483" font-size="12.5" text-anchor="end" fill="#000000">go.dev</text>
+<path d="M230.0,472.0 H476.6 Q480.6,472.0 480.6,476.0 V483.0 Q480.6,487.0 476.6,487.0 H230.0 Z" fill="#257de0"><title>go.dev: 6912 ms</title></path>
+<text x="488.6" y="483" font-size="12" font-weight="600" fill="#000000">6.9 s</text>
+<text x="218" y="509" font-size="12.5" text-anchor="end" fill="#000000">w3schools.com</text>
+<path d="M230.0,498.0 H487.1 Q491.1,498.0 491.1,502.0 V509.0 Q491.1,513.0 487.1,513.0 H230.0 Z" fill="#257de0"><title>w3schools.com: 7202 ms</title></path>
+<text x="499.1" y="509" font-size="12" font-weight="600" fill="#000000">7.2 s</text>
+<text x="218" y="535" font-size="12.5" text-anchor="end" fill="#000000">rfc-editor.org</text>
+<path d="M230.0,524.0 H563.5 Q567.5,524.0 567.5,528.0 V535.0 Q567.5,539.0 563.5,539.0 H230.0 Z" fill="#257de0"><title>rfc-editor.org: 9311 ms</title></path>
+<text x="575.5" y="535" font-size="12" font-weight="600" fill="#000000">9.3 s</text>
+<text x="218" y="561" font-size="12.5" text-anchor="end" fill="#000000">bbc.com</text>
+<path d="M230.0,550.0 H611.0 Q615.0,550.0 615.0,554.0 V561.0 Q615.0,565.0 611.0,565.0 H230.0 Z" fill="#257de0"><title>bbc.com: 10621 ms</title></path>
+<text x="623.0" y="561" font-size="12" font-weight="600" fill="#000000">10.6 s</text>
+<text x="218" y="587" font-size="12.5" text-anchor="end" fill="#000000">ndtv.com</text>
+<path d="M230.0,576.0 H769.3 Q773.3,576.0 773.3,580.0 V587.0 Q773.3,591.0 769.3,591.0 H230.0 Z" fill="#257de0"><title>ndtv.com: 14987 ms</title></path>
+<text x="781.3" y="587" font-size="12" font-weight="600" fill="#000000">15.0 s</text>
+<text x="32" y="640" font-size="11.5" fill="#4d4d4d">Read from the app&#x27;s own NirvanaLoad log line during the phone survey; pages without a finished load are left out.</text>
+</svg>

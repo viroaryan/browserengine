@@ -1,224 +1,124 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="1162" viewBox="0 0 920 1162" role="img" aria-label="Live sites on a real phone: Nirvana vs Chrome" font-family="'Inter','Segoe UI',system-ui,-apple-system,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="682" viewBox="0 0 920 682" role="img" aria-label="Live sites on a real phone: Nirvana vs Chrome" font-family="'Inter','Segoe UI',system-ui,-apple-system,Helvetica,Arial,sans-serif">
 <title>Live sites on a real phone: Nirvana vs Chrome</title>
-<rect x="0.5" y="0.5" width="919" height="1161" rx="12" fill="#ffffff" stroke="#e6e6e6"/>
+<rect x="0.5" y="0.5" width="919" height="681" rx="12" fill="#ffffff" stroke="#e6e6e6"/>
 <text x="32" y="44" font-size="20" font-weight="650" fill="#000000">Live sites on a real phone: Nirvana vs Chrome</text>
 <text x="32" y="68" font-size="13" fill="#4d4d4d">Android phone (I2217): each site opened in Chrome, then in Nirvana seconds later; screenshots scored 0–100 (100 = identical).</text>
-<line x1="230.0" y1="114" x2="230.0" y2="1080" stroke="#bdbdbd" stroke-width="1"/>
-<text x="230.0" y="1098" font-size="11.5" text-anchor="middle" fill="#4d4d4d">0</text>
-<line x1="354.0" y1="114" x2="354.0" y2="1080" stroke="#eeeeee" stroke-width="1"/>
-<text x="354.0" y="1098" font-size="11.5" text-anchor="middle" fill="#4d4d4d">20</text>
-<line x1="478.0" y1="114" x2="478.0" y2="1080" stroke="#eeeeee" stroke-width="1"/>
-<text x="478.0" y="1098" font-size="11.5" text-anchor="middle" fill="#4d4d4d">40</text>
-<line x1="602.0" y1="114" x2="602.0" y2="1080" stroke="#eeeeee" stroke-width="1"/>
-<text x="602.0" y="1098" font-size="11.5" text-anchor="middle" fill="#4d4d4d">60</text>
-<line x1="726.0" y1="114" x2="726.0" y2="1080" stroke="#eeeeee" stroke-width="1"/>
-<text x="726.0" y="1098" font-size="11.5" text-anchor="middle" fill="#4d4d4d">80</text>
-<line x1="850.0" y1="114" x2="850.0" y2="1080" stroke="#eeeeee" stroke-width="1"/>
-<text x="850.0" y="1098" font-size="11.5" text-anchor="middle" fill="#4d4d4d">100</text>
+<line x1="230.0" y1="114" x2="230.0" y2="600" stroke="#bdbdbd" stroke-width="1"/>
+<text x="230.0" y="618" font-size="11.5" text-anchor="middle" fill="#4d4d4d">0</text>
+<line x1="354.0" y1="114" x2="354.0" y2="600" stroke="#eeeeee" stroke-width="1"/>
+<text x="354.0" y="618" font-size="11.5" text-anchor="middle" fill="#4d4d4d">20</text>
+<line x1="478.0" y1="114" x2="478.0" y2="600" stroke="#eeeeee" stroke-width="1"/>
+<text x="478.0" y="618" font-size="11.5" text-anchor="middle" fill="#4d4d4d">40</text>
+<line x1="602.0" y1="114" x2="602.0" y2="600" stroke="#eeeeee" stroke-width="1"/>
+<text x="602.0" y="618" font-size="11.5" text-anchor="middle" fill="#4d4d4d">60</text>
+<line x1="726.0" y1="114" x2="726.0" y2="600" stroke="#eeeeee" stroke-width="1"/>
+<text x="726.0" y="618" font-size="11.5" text-anchor="middle" fill="#4d4d4d">80</text>
+<line x1="850.0" y1="114" x2="850.0" y2="600" stroke="#eeeeee" stroke-width="1"/>
+<text x="850.0" y="618" font-size="11.5" text-anchor="middle" fill="#4d4d4d">100</text>
 <rect x="32" y="87" width="10" height="10" rx="2" fill="#b8b8b8"/>
-<text x="48" y="96" font-size="12" fill="#000000">before: Nirvana 1.164.0 · mean 28.7</text>
+<text x="48" y="96" font-size="12" fill="#000000">before: Nirvana 1.164.0 · mean 35.2</text>
 <rect x="296.0" y="87" width="10" height="10" rx="2" fill="#257de0"/>
-<text x="312.0" y="96" font-size="12" fill="#000000">after: Nirvana 1.164.2229 · mean 40.5</text>
+<text x="312.0" y="96" font-size="12" fill="#000000">after: Nirvana 1.251.18 · mean 49.0</text>
 <text x="218" y="136" font-size="12.5" text-anchor="end" fill="#000000">Rust book</text>
-<line x1="238.4" y1="132" x2="797.2" y2="132" stroke="#bdbdbd" stroke-width="2"/>
+<line x1="238.4" y1="132" x2="828.8" y2="132" stroke="#bdbdbd" stroke-width="2"/>
 <circle cx="238.4" cy="132" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>Rust book: 1.4 before</title></circle>
-<circle cx="797.2" cy="132" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>Rust book: 91.5</title></circle>
-<text x="807.2" y="136" font-size="11.5" font-weight="600" fill="#000000">91.5</text>
+<circle cx="828.8" cy="132" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>Rust book: 96.6</title></circle>
+<text x="838.8" y="136" font-size="11.5" font-weight="600" fill="#000000">96.6</text>
 <text x="218" y="160" font-size="12.5" text-anchor="end" fill="#000000">git-scm.com</text>
-<line x1="231.2" y1="156" x2="751.1" y2="156" stroke="#bdbdbd" stroke-width="2"/>
+<line x1="231.2" y1="156" x2="674.5" y2="156" stroke="#bdbdbd" stroke-width="2"/>
 <circle cx="231.2" cy="156" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>git-scm.com: 0.2 before</title></circle>
-<circle cx="751.1" cy="156" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>git-scm.com: 84.0</title></circle>
-<text x="761.1" y="160" font-size="11.5" font-weight="600" fill="#000000">84.0</text>
-<text x="218" y="184" font-size="12.5" text-anchor="end" fill="#000000">ndtv.com</text>
-<line x1="547.9" y1="180" x2="744.7" y2="180" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="547.9" cy="180" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>ndtv.com: 51.3 before</title></circle>
-<circle cx="744.7" cy="180" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>ndtv.com: 83.0</title></circle>
-<text x="754.7" y="184" font-size="11.5" font-weight="600" fill="#000000">83.0</text>
-<text x="218" y="208" font-size="12.5" text-anchor="end" fill="#000000">gnu.org</text>
-<line x1="550.7" y1="204" x2="661.5" y2="204" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="550.7" cy="204" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>gnu.org: 51.7 before</title></circle>
-<circle cx="661.5" cy="204" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>gnu.org: 69.6</title></circle>
-<text x="671.5" y="208" font-size="11.5" font-weight="600" fill="#000000">69.6</text>
-<text x="218" y="232" font-size="12.5" text-anchor="end" fill="#000000">sqlite.org</text>
-<line x1="657.2" y1="228" x2="657.2" y2="228" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="657.2" cy="228" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>sqlite.org: 68.9 before</title></circle>
-<circle cx="657.2" cy="228" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>sqlite.org: 68.9</title></circle>
-<text x="667.2" y="232" font-size="11.5" font-weight="600" fill="#000000">68.9</text>
-<text x="218" y="256" font-size="12.5" text-anchor="end" fill="#000000">hi.wikipedia.org</text>
-<line x1="594.2" y1="252" x2="594.2" y2="252" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="594.2" cy="252" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>hi.wikipedia.org: 58.8 before</title></circle>
-<circle cx="594.2" cy="252" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>hi.wikipedia.org: 58.8</title></circle>
-<text x="604.2" y="256" font-size="11.5" font-weight="600" fill="#000000">58.8</text>
-<text x="218" y="280" font-size="12.5" text-anchor="end" fill="#000000">developer.mozilla.org</text>
-<line x1="585.5" y1="276" x2="591.5" y2="276" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="585.5" cy="276" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>developer.mozilla.org: 57.3 before</title></circle>
-<circle cx="591.5" cy="276" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>developer.mozilla.org: 58.3</title></circle>
-<text x="601.5" y="280" font-size="11.5" font-weight="600" fill="#000000">58.3</text>
-<text x="218" y="304" font-size="12.5" text-anchor="end" fill="#000000">example.com</text>
-<line x1="230.0" y1="300" x2="590.7" y2="300" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="230.0" cy="300" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>example.com: 0.0 before</title></circle>
-<circle cx="590.7" cy="300" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>example.com: 58.2</title></circle>
-<text x="600.7" y="304" font-size="11.5" font-weight="600" fill="#000000">58.2</text>
+<circle cx="674.5" cy="156" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>git-scm.com: 71.7</title></circle>
+<text x="684.5" y="160" font-size="11.5" font-weight="600" fill="#000000">71.7</text>
+<text x="218" y="184" font-size="12.5" text-anchor="end" fill="#000000">gnu.org</text>
+<line x1="550.7" y1="180" x2="658.4" y2="180" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="550.7" cy="180" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>gnu.org: 51.7 before</title></circle>
+<circle cx="658.4" cy="180" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>gnu.org: 69.1</title></circle>
+<text x="668.4" y="184" font-size="11.5" font-weight="600" fill="#000000">69.1</text>
+<text x="218" y="208" font-size="12.5" text-anchor="end" fill="#000000">go.dev</text>
+<line x1="310.4" y1="204" x2="646.2" y2="204" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="310.4" cy="204" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>go.dev: 13.0 before</title></circle>
+<circle cx="646.2" cy="204" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>go.dev: 67.1</title></circle>
+<text x="656.2" y="208" font-size="11.5" font-weight="600" fill="#000000">67.1</text>
+<text x="218" y="232" font-size="12.5" text-anchor="end" fill="#000000">developer.mozilla.org</text>
+<line x1="585.5" y1="228" x2="600.9" y2="228" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="585.5" cy="228" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>developer.mozilla.org: 57.3 before</title></circle>
+<circle cx="600.9" cy="228" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>developer.mozilla.org: 59.8</title></circle>
+<text x="610.9" y="232" font-size="11.5" font-weight="600" fill="#000000">59.8</text>
+<text x="218" y="256" font-size="12.5" text-anchor="end" fill="#000000">lite.cnn.com</text>
+<line x1="607.1" y1="252" x2="598.1" y2="252" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="607.1" cy="252" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>lite.cnn.com: 60.8 before</title></circle>
+<circle cx="598.1" cy="252" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>lite.cnn.com: 59.4</title></circle>
+<text x="617.1" y="256" font-size="11.5" font-weight="600" fill="#000000">59.4</text>
+<text x="218" y="280" font-size="12.5" text-anchor="end" fill="#000000">ndtv.com</text>
+<line x1="547.9" y1="276" x2="587.4" y2="276" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="547.9" cy="276" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>ndtv.com: 51.3 before</title></circle>
+<circle cx="587.4" cy="276" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>ndtv.com: 57.6</title></circle>
+<text x="597.4" y="280" font-size="11.5" font-weight="600" fill="#000000">57.6</text>
+<text x="218" y="304" font-size="12.5" text-anchor="end" fill="#000000">news.ycombinator.com</text>
+<line x1="565.1" y1="300" x2="581.5" y2="300" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="565.1" cy="300" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>news.ycombinator.com: 54.0 before</title></circle>
+<circle cx="581.5" cy="300" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>news.ycombinator.com: 56.7</title></circle>
+<text x="591.5" y="304" font-size="11.5" font-weight="600" fill="#000000">56.7</text>
 <text x="218" y="328" font-size="12.5" text-anchor="end" fill="#000000">en.m.wikipedia.org article</text>
-<line x1="630.4" y1="324" x2="576.6" y2="324" stroke="#bdbdbd" stroke-width="2"/>
+<line x1="630.4" y1="324" x2="574.0" y2="324" stroke="#bdbdbd" stroke-width="2"/>
 <circle cx="630.4" cy="324" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>en.m.wikipedia.org article: 64.6 before</title></circle>
-<circle cx="576.6" cy="324" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>en.m.wikipedia.org article: 55.9</title></circle>
-<text x="640.4" y="328" font-size="11.5" font-weight="600" fill="#000000">55.9</text>
-<text x="218" y="352" font-size="12.5" text-anchor="end" fill="#000000">news.ycombinator.com</text>
-<line x1="565.1" y1="348" x2="574.4" y2="348" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="565.1" cy="348" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>news.ycombinator.com: 54.0 before</title></circle>
-<circle cx="574.4" cy="348" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>news.ycombinator.com: 55.5</title></circle>
-<text x="584.4" y="352" font-size="11.5" font-weight="600" fill="#000000">55.5</text>
-<text x="218" y="376" font-size="12.5" text-anchor="end" fill="#000000">lite.cnn.com</text>
-<line x1="607.1" y1="372" x2="571.9" y2="372" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="607.1" cy="372" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>lite.cnn.com: 60.8 before</title></circle>
-<circle cx="571.9" cy="372" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>lite.cnn.com: 55.1</title></circle>
-<text x="617.1" y="376" font-size="11.5" font-weight="600" fill="#000000">55.1</text>
-<text x="218" y="400" font-size="12.5" text-anchor="end" fill="#000000">rfc-editor.org</text>
-<line x1="249.0" y1="396" x2="555.9" y2="396" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="249.0" cy="396" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>rfc-editor.org: 3.1 before</title></circle>
-<circle cx="555.9" cy="396" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>rfc-editor.org: 52.6</title></circle>
+<circle cx="574.0" cy="324" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>en.m.wikipedia.org article: 55.5</title></circle>
+<text x="640.4" y="328" font-size="11.5" font-weight="600" fill="#000000">55.5</text>
+<text x="218" y="352" font-size="12.5" text-anchor="end" fill="#000000">example.com</text>
+<line x1="230.0" y1="348" x2="558.6" y2="348" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="230.0" cy="348" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>example.com: 0.0 before</title></circle>
+<circle cx="558.6" cy="348" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>example.com: 53.0</title></circle>
+<text x="568.6" y="352" font-size="11.5" font-weight="600" fill="#000000">53.0</text>
+<text x="218" y="376" font-size="12.5" text-anchor="end" fill="#000000">rfc-editor.org</text>
+<line x1="249.0" y1="372" x2="556.6" y2="372" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="249.0" cy="372" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>rfc-editor.org: 3.1 before</title></circle>
+<circle cx="556.6" cy="372" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>rfc-editor.org: 52.7</title></circle>
+<text x="566.6" y="376" font-size="11.5" font-weight="600" fill="#000000">52.7</text>
+<text x="218" y="400" font-size="12.5" text-anchor="end" fill="#000000">rust-lang.org</text>
+<line x1="555.3" y1="396" x2="555.9" y2="396" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="555.3" cy="396" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>rust-lang.org: 52.5 before</title></circle>
+<circle cx="555.9" cy="396" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>rust-lang.org: 52.6</title></circle>
 <text x="565.9" y="400" font-size="11.5" font-weight="600" fill="#000000">52.6</text>
-<text x="218" y="424" font-size="12.5" text-anchor="end" fill="#000000">rust-lang.org</text>
-<line x1="555.3" y1="420" x2="555.3" y2="420" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="555.3" cy="420" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>rust-lang.org: 52.5 before</title></circle>
-<circle cx="555.3" cy="420" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>rust-lang.org: 52.5</title></circle>
-<text x="565.3" y="424" font-size="11.5" font-weight="600" fill="#000000">52.5</text>
-<text x="218" y="448" font-size="12.5" text-anchor="end" fill="#000000">kubernetes.io</text>
-<line x1="457.1" y1="444" x2="536.7" y2="444" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="457.1" cy="444" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>kubernetes.io: 36.6 before</title></circle>
-<circle cx="536.7" cy="444" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>kubernetes.io: 49.5</title></circle>
-<text x="546.7" y="448" font-size="11.5" font-weight="600" fill="#000000">49.5</text>
-<text x="218" y="472" font-size="12.5" text-anchor="end" fill="#000000">w3schools.com</text>
-<line x1="521.0" y1="468" x2="524.7" y2="468" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="521.0" cy="468" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>w3schools.com: 46.9 before</title></circle>
-<circle cx="524.7" cy="468" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>w3schools.com: 47.5</title></circle>
-<text x="534.7" y="472" font-size="11.5" font-weight="600" fill="#000000">47.5</text>
-<text x="218" y="496" font-size="12.5" text-anchor="end" fill="#000000">info.cern.ch</text>
-<line x1="508.4" y1="492" x2="508.4" y2="492" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="508.4" cy="492" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>info.cern.ch: 44.9 before</title></circle>
-<circle cx="508.4" cy="492" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>info.cern.ch: 44.9</title></circle>
-<text x="518.4" y="496" font-size="11.5" font-weight="600" fill="#000000">44.9</text>
-<text x="218" y="520" font-size="12.5" text-anchor="end" fill="#000000">python.org</text>
-<line x1="503.0" y1="516" x2="503.0" y2="516" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="503.0" cy="516" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>python.org: 44.0 before</title></circle>
-<circle cx="503.0" cy="516" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>python.org: 44.0</title></circle>
-<text x="513.0" y="520" font-size="11.5" font-weight="600" fill="#000000">44.0</text>
-<text x="218" y="544" font-size="12.5" text-anchor="end" fill="#000000">lobste.rs</text>
-<line x1="230.0" y1="540" x2="502.5" y2="540" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="230.0" cy="540" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>lobste.rs: 0.0 before</title></circle>
-<circle cx="502.5" cy="540" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>lobste.rs: 44.0</title></circle>
-<text x="512.5" y="544" font-size="11.5" font-weight="600" fill="#000000">44.0</text>
-<text x="218" y="568" font-size="12.5" text-anchor="end" fill="#000000">quora.com</text>
-<line x1="478.2" y1="564" x2="496.0" y2="564" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="478.2" cy="564" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>quora.com: 40.0 before</title></circle>
-<circle cx="496.0" cy="564" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>quora.com: 42.9</title></circle>
-<text x="506.0" y="568" font-size="11.5" font-weight="600" fill="#000000">42.9</text>
-<text x="218" y="592" font-size="12.5" text-anchor="end" fill="#000000">bbc.com</text>
-<line x1="519.0" y1="588" x2="495.2" y2="588" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="519.0" cy="588" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>bbc.com: 46.6 before</title></circle>
-<circle cx="495.2" cy="588" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>bbc.com: 42.8</title></circle>
-<text x="529.0" y="592" font-size="11.5" font-weight="600" fill="#000000">42.8</text>
-<text x="218" y="616" font-size="12.5" text-anchor="end" fill="#000000">html.duckduckgo.com search</text>
-<line x1="498.5" y1="612" x2="490.6" y2="612" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="498.5" cy="612" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>html.duckduckgo.com search: 43.3 before</title></circle>
-<circle cx="490.6" cy="612" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>html.duckduckgo.com search: 42.0</title></circle>
-<text x="508.5" y="616" font-size="11.5" font-weight="600" fill="#000000">42.0</text>
-<text x="218" y="640" font-size="12.5" text-anchor="end" fill="#000000">go.dev</text>
-<line x1="310.4" y1="636" x2="464.9" y2="636" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="310.4" cy="636" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>go.dev: 13.0 before</title></circle>
-<circle cx="464.9" cy="636" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>go.dev: 37.9</title></circle>
-<text x="474.9" y="640" font-size="11.5" font-weight="600" fill="#000000">37.9</text>
-<text x="218" y="664" font-size="12.5" text-anchor="end" fill="#000000">x.com</text>
-<line x1="380.4" y1="660" x2="417.6" y2="660" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="380.4" cy="660" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>x.com: 24.3 before</title></circle>
-<circle cx="417.6" cy="660" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>x.com: 30.2</title></circle>
-<text x="427.6" y="664" font-size="11.5" font-weight="600" fill="#000000">30.2</text>
-<text x="218" y="688" font-size="12.5" text-anchor="end" fill="#000000">stackoverflow.com</text>
-<line x1="319.0" y1="684" x2="384.8" y2="684" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="319.0" cy="684" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>stackoverflow.com: 14.3 before</title></circle>
-<circle cx="384.8" cy="684" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>stackoverflow.com: 25.0</title></circle>
-<text x="394.8" y="688" font-size="11.5" font-weight="600" fill="#000000">25.0</text>
-<text x="218" y="712" font-size="12.5" text-anchor="end" fill="#000000">flipkart.com</text>
-<line x1="272.2" y1="708" x2="381.0" y2="708" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="272.2" cy="708" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>flipkart.com: 6.8 before</title></circle>
-<circle cx="381.0" cy="708" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>flipkart.com: 24.4</title></circle>
-<text x="391.0" y="712" font-size="11.5" font-weight="600" fill="#000000">24.4</text>
-<text x="218" y="736" font-size="12.5" text-anchor="end" fill="#000000">medium.com</text>
-<line x1="320.0" y1="732" x2="377.1" y2="732" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="320.0" cy="732" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>medium.com: 14.5 before</title></circle>
-<circle cx="377.1" cy="732" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>medium.com: 23.7</title></circle>
-<text x="387.1" y="736" font-size="11.5" font-weight="600" fill="#000000">23.7</text>
-<text x="218" y="760" font-size="12.5" text-anchor="end" fill="#000000">timesofindia.indiatimes.com</text>
-<line x1="303.8" y1="756" x2="365.2" y2="756" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="303.8" cy="756" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>timesofindia.indiatimes.com: 11.9 before</title></circle>
-<circle cx="365.2" cy="756" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>timesofindia.indiatimes.com: 21.8</title></circle>
-<text x="375.2" y="760" font-size="11.5" font-weight="600" fill="#000000">21.8</text>
-<text x="218" y="784" font-size="12.5" text-anchor="end" fill="#000000">npmjs.com</text>
-<line x1="348.1" y1="780" x2="363.0" y2="780" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="348.1" cy="780" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>npmjs.com: 19.1 before</title></circle>
-<circle cx="363.0" cy="780" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>npmjs.com: 21.4</title></circle>
-<text x="373.0" y="784" font-size="11.5" font-weight="600" fill="#000000">21.4</text>
-<text x="218" y="808" font-size="12.5" text-anchor="end" fill="#000000">instagram.com</text>
-<line x1="230.0" y1="804" x2="357.0" y2="804" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="230.0" cy="804" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>instagram.com: 0.0 before</title></circle>
-<circle cx="357.0" cy="804" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>instagram.com: 20.5</title></circle>
-<text x="367.0" y="808" font-size="11.5" font-weight="600" fill="#000000">20.5</text>
-<text x="218" y="832" font-size="12.5" text-anchor="end" fill="#000000">theguardian.com</text>
-<line x1="352.6" y1="828" x2="346.9" y2="828" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="352.6" cy="828" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>theguardian.com: 19.8 before</title></circle>
-<circle cx="346.9" cy="828" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>theguardian.com: 18.9</title></circle>
-<text x="362.6" y="832" font-size="11.5" font-weight="600" fill="#000000">18.9</text>
-<text x="218" y="856" font-size="12.5" text-anchor="end" fill="#000000">old.reddit.com</text>
-<line x1="352.9" y1="852" x2="341.9" y2="852" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="352.9" cy="852" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>old.reddit.com: 19.8 before</title></circle>
-<circle cx="341.9" cy="852" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>old.reddit.com: 18.1</title></circle>
-<text x="362.9" y="856" font-size="11.5" font-weight="600" fill="#000000">18.1</text>
-<text x="218" y="880" font-size="12.5" text-anchor="end" fill="#000000">apple.com</text>
-<line x1="341.7" y1="876" x2="337.3" y2="876" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="341.7" cy="876" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>apple.com: 18.0 before</title></circle>
-<circle cx="337.3" cy="876" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>apple.com: 17.3</title></circle>
-<text x="351.7" y="880" font-size="11.5" font-weight="600" fill="#000000">17.3</text>
-<text x="218" y="904" font-size="12.5" text-anchor="end" fill="#000000">amazon.in</text>
-<line x1="366.4" y1="900" x2="334.5" y2="900" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="366.4" cy="900" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>amazon.in: 22.0 before</title></circle>
-<circle cx="334.5" cy="900" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>amazon.in: 16.9</title></circle>
-<text x="376.4" y="904" font-size="11.5" font-weight="600" fill="#000000">16.9</text>
-<text x="218" y="928" font-size="12.5" text-anchor="end" fill="#000000">cricbuzz.com</text>
-<line x1="230.0" y1="924" x2="309.9" y2="924" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="230.0" cy="924" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>cricbuzz.com: 0.0 before</title></circle>
-<circle cx="309.9" cy="924" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>cricbuzz.com: 12.9</title></circle>
-<text x="319.9" y="928" font-size="11.5" font-weight="600" fill="#000000">12.9</text>
-<text x="218" y="952" font-size="12.5" text-anchor="end" fill="#000000">archive.org</text>
-<line x1="318.6" y1="948" x2="289.3" y2="948" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="318.6" cy="948" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>archive.org: 14.3 before</title></circle>
-<circle cx="289.3" cy="948" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>archive.org: 9.6</title></circle>
-<text x="328.6" y="952" font-size="11.5" font-weight="600" fill="#000000">9.6</text>
-<text x="218" y="976" font-size="12.5" text-anchor="end" fill="#000000">google.com search *</text>
-<line x1="242.3" y1="972" x2="242.0" y2="972" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="242.3" cy="972" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>google.com search *: 2.0 before</title></circle>
-<circle cx="242.0" cy="972" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>google.com search *: 1.9</title></circle>
-<text x="252.3" y="976" font-size="11.5" font-weight="600" fill="#000000">1.9</text>
-<text x="218" y="1000" font-size="12.5" text-anchor="end" fill="#000000">github.com *</text>
-<line x1="235.3" y1="996" x2="235.3" y2="996" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="235.3" cy="996" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>github.com *: 0.8 before</title></circle>
-<circle cx="235.3" cy="996" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>github.com *: 0.8</title></circle>
-<text x="245.3" y="1000" font-size="11.5" font-weight="600" fill="#000000">0.8</text>
-<text x="218" y="1024" font-size="12.5" text-anchor="end" fill="#000000">m.youtube.com *</text>
-<line x1="233.3" y1="1020" x2="234.4" y2="1020" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="233.3" cy="1020" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>m.youtube.com *: 0.5 before</title></circle>
-<circle cx="234.4" cy="1020" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>m.youtube.com *: 0.7</title></circle>
-<text x="244.4" y="1024" font-size="11.5" font-weight="600" fill="#000000">0.7</text>
-<text x="218" y="1048" font-size="12.5" text-anchor="end" fill="#000000">reddit.com</text>
-<line x1="282.6" y1="1044" x2="231.5" y2="1044" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="282.6" cy="1044" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>reddit.com: 8.5 before</title></circle>
-<circle cx="231.5" cy="1044" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>reddit.com: 0.2</title></circle>
-<text x="292.6" y="1048" font-size="11.5" font-weight="600" fill="#000000">0.2</text>
-<text x="218" y="1072" font-size="12.5" text-anchor="end" fill="#000000">bing.com search</text>
-<line x1="405.1" y1="1068" x2="230.5" y2="1068" stroke="#bdbdbd" stroke-width="2"/>
-<circle cx="405.1" cy="1068" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>bing.com search: 28.2 before</title></circle>
-<circle cx="230.5" cy="1068" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>bing.com search: 0.1</title></circle>
-<text x="415.1" y="1072" font-size="11.5" font-weight="600" fill="#000000">0.1</text>
-<text x="32" y="1122" font-size="11.5" fill="#4d4d4d">* Chrome is signed in on this phone, Nirvana is not: drawn, not in the mean (37 sites). Phone in dark mode; toolbars cropped, page scaled to 412 px, 8×8-block match.</text>
-<text x="32" y="1140" font-size="11.5" fill="#4d4d4d">Sites change daily, so every run takes fresh Chrome screenshots on the same phone — no stored references.</text>
+<text x="218" y="424" font-size="12.5" text-anchor="end" fill="#000000">kubernetes.io</text>
+<line x1="457.1" y1="420" x2="534.5" y2="420" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="457.1" cy="420" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>kubernetes.io: 36.6 before</title></circle>
+<circle cx="534.5" cy="420" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>kubernetes.io: 49.1</title></circle>
+<text x="544.5" y="424" font-size="11.5" font-weight="600" fill="#000000">49.1</text>
+<text x="218" y="448" font-size="12.5" text-anchor="end" fill="#000000">lobste.rs</text>
+<line x1="230.0" y1="444" x2="522.1" y2="444" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="230.0" cy="444" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>lobste.rs: 0.0 before</title></circle>
+<circle cx="522.1" cy="444" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>lobste.rs: 47.1</title></circle>
+<text x="532.1" y="448" font-size="11.5" font-weight="600" fill="#000000">47.1</text>
+<text x="218" y="472" font-size="12.5" text-anchor="end" fill="#000000">hi.wikipedia.org</text>
+<line x1="594.2" y1="468" x2="475.6" y2="468" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="594.2" cy="468" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>hi.wikipedia.org: 58.8 before</title></circle>
+<circle cx="475.6" cy="468" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>hi.wikipedia.org: 39.6</title></circle>
+<text x="604.2" y="472" font-size="11.5" font-weight="600" fill="#000000">39.6</text>
+<text x="218" y="496" font-size="12.5" text-anchor="end" fill="#000000">w3schools.com</text>
+<line x1="521.0" y1="492" x2="438.1" y2="492" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="521.0" cy="492" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>w3schools.com: 46.9 before</title></circle>
+<circle cx="438.1" cy="492" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>w3schools.com: 33.6</title></circle>
+<text x="531.0" y="496" font-size="11.5" font-weight="600" fill="#000000">33.6</text>
+<text x="218" y="520" font-size="12.5" text-anchor="end" fill="#000000">sqlite.org</text>
+<line x1="657.2" y1="516" x2="430.0" y2="516" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="657.2" cy="516" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>sqlite.org: 68.9 before</title></circle>
+<circle cx="430.0" cy="516" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>sqlite.org: 32.2</title></circle>
+<text x="667.2" y="520" font-size="11.5" font-weight="600" fill="#000000">32.2</text>
+<text x="218" y="544" font-size="12.5" text-anchor="end" fill="#000000">bbc.com</text>
+<line x1="519.0" y1="540" x2="397.3" y2="540" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="519.0" cy="540" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>bbc.com: 46.6 before</title></circle>
+<circle cx="397.3" cy="540" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>bbc.com: 27.0</title></circle>
+<text x="529.0" y="544" font-size="11.5" font-weight="600" fill="#000000">27.0</text>
+<text x="218" y="568" font-size="12.5" text-anchor="end" fill="#000000">reddit.com</text>
+<line x1="282.6" y1="564" x2="231.9" y2="564" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="282.6" cy="564" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>reddit.com: 8.5 before</title></circle>
+<circle cx="231.9" cy="564" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>reddit.com: 0.3</title></circle>
+<text x="292.6" y="568" font-size="11.5" font-weight="600" fill="#000000">0.3</text>
+<text x="218" y="592" font-size="12.5" text-anchor="end" fill="#000000">bing.com search</text>
+<line x1="405.1" y1="588" x2="230.5" y2="588" stroke="#bdbdbd" stroke-width="2"/>
+<circle cx="405.1" cy="588" r="5" fill="#b8b8b8" stroke="#fff" stroke-width="2"><title>bing.com search: 28.2 before</title></circle>
+<circle cx="230.5" cy="588" r="5.5" fill="#257de0" stroke="#fff" stroke-width="2"><title>bing.com search: 0.1</title></circle>
+<text x="415.1" y="592" font-size="11.5" font-weight="600" fill="#000000">0.1</text>
+<text x="32" y="642" font-size="11.5" fill="#4d4d4d">Phone in dark mode; toolbars cropped, page scaled to 412 px, 8×8-block match.</text>
+<text x="32" y="660" font-size="11.5" fill="#4d4d4d">Sites change daily, so every run takes fresh Chrome screenshots on the same phone — no stored references.</text>
 </svg>

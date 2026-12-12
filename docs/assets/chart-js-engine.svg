@@ -2,7 +2,7 @@
 <title>priti12 vs Boa: how many times faster</title>
 <rect x="0.5" y="0.5" width="919" height="713" rx="12" fill="#ffffff" stroke="#e6e6e6"/>
 <text x="32" y="44" font-size="20" font-weight="650" fill="#000000">priti12 vs Boa: how many times faster</text>
-<text x="32" y="68" font-size="13" fill="#4d4d4d">Boa time ÷ priti12 time on 21 workloads (higher is better) · geometric mean 4.33× Boa, 0.43× V8-jitless.</text>
+<text x="32" y="68" font-size="13" fill="#4d4d4d">Boa time ÷ priti12 time on 21 workloads (higher is better) · geometric mean 4.29× Boa, 0.44× V8-jitless.</text>
 <line x1="230.0" y1="98" x2="230.0" y2="650" stroke="#bdbdbd" stroke-width="1"/>
 <text x="230.0" y="668" font-size="11.5" text-anchor="middle" fill="#4d4d4d">0×</text>
 <line x1="326.7" y1="98" x2="326.7" y2="650" stroke="#eeeeee" stroke-width="1"/>
@@ -20,67 +20,67 @@
 <line x1="278.3" y1="94" x2="278.3" y2="650" stroke="#000000" stroke-width="1" stroke-dasharray="3 3"/>
 <text x="283.3" y="92" font-size="11.5" fill="#000000">1× = Boa</text>
 <text x="218" y="119" font-size="12.5" text-anchor="end" fill="#000000">string build</text>
-<path d="M230.0,108.0 H806.0 Q810.0,108.0 810.0,112.0 V119.0 Q810.0,123.0 806.0,123.0 H230.0 Z" fill="#257de0"><title>05_string_build: Boa 1273.0 ms, priti12 29.1 ms</title></path>
-<text x="818.0" y="119" font-size="12" font-weight="600" fill="#000000">43.78× ›</text>
+<path d="M230.0,108.0 H806.0 Q810.0,108.0 810.0,112.0 V119.0 Q810.0,123.0 806.0,123.0 H230.0 Z" fill="#257de0"><title>05_string_build: Boa 1265.5 ms, priti12 32.8 ms</title></path>
+<text x="818.0" y="119" font-size="12" font-weight="600" fill="#000000">38.62× ›</text>
 <text x="218" y="145" font-size="12.5" text-anchor="end" fill="#000000">string ops</text>
-<path d="M230.0,134.0 H806.0 Q810.0,134.0 810.0,138.0 V145.0 Q810.0,149.0 806.0,149.0 H230.0 Z" fill="#257de0"><title>15_string_ops: Boa 557.9 ms, priti12 38.1 ms</title></path>
-<text x="818.0" y="145" font-size="12" font-weight="600" fill="#000000">14.64× ›</text>
-<text x="218" y="171" font-size="12.5" text-anchor="end" fill="#000000">sort</text>
-<path d="M230.0,160.0 H793.2 Q797.2,160.0 797.2,164.0 V171.0 Q797.2,175.0 793.2,175.0 H230.0 Z" fill="#257de0"><title>10_sort: Boa 1051.0 ms, priti12 89.5 ms</title></path>
-<text x="805.2" y="171" font-size="12" font-weight="600" fill="#000000">11.74×</text>
-<text x="218" y="197" font-size="12.5" text-anchor="end" fill="#000000">json</text>
-<path d="M230.0,186.0 H733.6 Q737.6,186.0 737.6,190.0 V197.0 Q737.6,201.0 733.6,201.0 H230.0 Z" fill="#257de0"><title>08_json: Boa 741.0 ms, priti12 70.6 ms</title></path>
-<text x="745.6" y="197" font-size="12" font-weight="600" fill="#000000">10.50×</text>
+<path d="M230.0,134.0 H806.0 Q810.0,134.0 810.0,138.0 V145.0 Q810.0,149.0 806.0,149.0 H230.0 Z" fill="#257de0"><title>15_string_ops: Boa 578.1 ms, priti12 42.9 ms</title></path>
+<text x="818.0" y="145" font-size="12" font-weight="600" fill="#000000">13.47× ›</text>
+<text x="218" y="171" font-size="12.5" text-anchor="end" fill="#000000">json</text>
+<path d="M230.0,160.0 H806.0 Q810.0,160.0 810.0,164.0 V171.0 Q810.0,175.0 806.0,175.0 H230.0 Z" fill="#257de0"><title>08_json: Boa 1134.1 ms, priti12 86.3 ms</title></path>
+<text x="818.0" y="171" font-size="12" font-weight="600" fill="#000000">13.15× ›</text>
+<text x="218" y="197" font-size="12.5" text-anchor="end" fill="#000000">sort</text>
+<path d="M230.0,186.0 H791.4 Q795.4,186.0 795.4,190.0 V197.0 Q795.4,201.0 791.4,201.0 H230.0 Z" fill="#257de0"><title>10_sort: Boa 2785.0 ms, priti12 238.1 ms</title></path>
+<text x="803.4" y="197" font-size="12" font-weight="600" fill="#000000">11.70×</text>
 <text x="218" y="223" font-size="12.5" text-anchor="end" fill="#000000">regex</text>
-<path d="M230.0,212.0 H684.1 Q688.1,212.0 688.1,216.0 V223.0 Q688.1,227.0 684.1,227.0 H230.0 Z" fill="#257de0"><title>09_regex: Boa 403.4 ms, priti12 42.6 ms</title></path>
-<text x="696.1" y="223" font-size="12" font-weight="600" fill="#000000">9.48×</text>
+<path d="M230.0,212.0 H702.9 Q706.9,212.0 706.9,216.0 V223.0 Q706.9,227.0 702.9,227.0 H230.0 Z" fill="#257de0"><title>09_regex: Boa 659.9 ms, priti12 66.9 ms</title></path>
+<text x="714.9" y="223" font-size="12" font-weight="600" fill="#000000">9.87×</text>
 <text x="218" y="249" font-size="12.5" text-anchor="end" fill="#000000">array hof</text>
-<path d="M230.0,238.0 H620.9 Q624.9,238.0 624.9,242.0 V249.0 Q624.9,253.0 620.9,253.0 H230.0 Z" fill="#257de0"><title>04_array_hof: Boa 744.7 ms, priti12 91.2 ms</title></path>
-<text x="632.9" y="249" font-size="12" font-weight="600" fill="#000000">8.17×</text>
+<path d="M230.0,238.0 H629.2 Q633.2,238.0 633.2,242.0 V249.0 Q633.2,253.0 629.2,253.0 H230.0 Z" fill="#257de0"><title>04_array_hof: Boa 902.6 ms, priti12 108.2 ms</title></path>
+<text x="641.2" y="249" font-size="12" font-weight="600" fill="#000000">8.34×</text>
 <text x="218" y="275" font-size="12.5" text-anchor="end" fill="#000000">sieve</text>
-<path d="M230.0,264.0 H602.7 Q606.7,264.0 606.7,268.0 V275.0 Q606.7,279.0 602.7,279.0 H230.0 Z" fill="#257de0"><title>20_sieve: Boa 1298.0 ms, priti12 166.6 ms</title></path>
-<text x="614.7" y="275" font-size="12" font-weight="600" fill="#000000">7.79×</text>
-<text x="218" y="301" font-size="12.5" text-anchor="end" fill="#000000">typed array</text>
-<path d="M230.0,290.0 H499.1 Q503.1,290.0 503.1,294.0 V301.0 Q503.1,305.0 499.1,305.0 H230.0 Z" fill="#257de0"><title>13_typed_array: Boa 277.4 ms, priti12 49.1 ms</title></path>
-<text x="511.1" y="301" font-size="12" font-weight="600" fill="#000000">5.65×</text>
-<text x="218" y="327" font-size="12.5" text-anchor="end" fill="#000000">destructuring</text>
-<path d="M230.0,316.0 H482.0 Q486.0,316.0 486.0,320.0 V327.0 Q486.0,331.0 482.0,331.0 H230.0 Z" fill="#257de0"><title>17_destructuring: Boa 2267.8 ms, priti12 428.1 ms</title></path>
-<text x="494.0" y="327" font-size="12" font-weight="600" fill="#000000">5.30×</text>
-<text x="218" y="353" font-size="12.5" text-anchor="end" fill="#000000">object alloc</text>
-<path d="M230.0,342.0 H442.1 Q446.1,342.0 446.1,346.0 V353.0 Q446.1,357.0 442.1,357.0 H230.0 Z" fill="#257de0"><title>03_object_alloc: Boa 691.5 ms, priti12 154.7 ms</title></path>
-<text x="454.1" y="353" font-size="12" font-weight="600" fill="#000000">4.47×</text>
-<text x="218" y="379" font-size="12.5" text-anchor="end" fill="#000000">matrix</text>
-<path d="M230.0,368.0 H370.8 Q374.8,368.0 374.8,372.0 V379.0 Q374.8,383.0 370.8,383.0 H230.0 Z" fill="#257de0"><title>21_matrix: Boa 236.5 ms, priti12 79.0 ms</title></path>
-<text x="382.8" y="379" font-size="12" font-weight="600" fill="#000000">3.00×</text>
-<text x="218" y="405" font-size="12.5" text-anchor="end" fill="#000000">nbody</text>
-<path d="M230.0,394.0 H359.4 Q363.4,394.0 363.4,398.0 V405.0 Q363.4,409.0 359.4,409.0 H230.0 Z" fill="#257de0"><title>14_nbody: Boa 651.3 ms, priti12 236.0 ms</title></path>
-<text x="371.4" y="405" font-size="12" font-weight="600" fill="#000000">2.76×</text>
-<text x="218" y="431" font-size="12.5" text-anchor="end" fill="#000000">prototype calls</text>
-<path d="M230.0,420.0 H359.0 Q363.0,420.0 363.0,424.0 V431.0 Q363.0,435.0 359.0,435.0 H230.0 Z" fill="#257de0"><title>06_prototype_calls: Boa 619.7 ms, priti12 225.2 ms</title></path>
-<text x="371.0" y="431" font-size="12" font-weight="600" fill="#000000">2.75×</text>
+<path d="M230.0,264.0 H519.1 Q523.1,264.0 523.1,268.0 V275.0 Q523.1,279.0 519.1,279.0 H230.0 Z" fill="#257de0"><title>20_sieve: Boa 1187.4 ms, priti12 195.8 ms</title></path>
+<text x="531.1" y="275" font-size="12" font-weight="600" fill="#000000">6.06×</text>
+<text x="218" y="301" font-size="12.5" text-anchor="end" fill="#000000">destructuring</text>
+<path d="M230.0,290.0 H508.8 Q512.8,290.0 512.8,294.0 V301.0 Q512.8,305.0 508.8,305.0 H230.0 Z" fill="#257de0"><title>17_destructuring: Boa 2382.3 ms, priti12 407.2 ms</title></path>
+<text x="520.8" y="301" font-size="12" font-weight="600" fill="#000000">5.85×</text>
+<text x="218" y="327" font-size="12.5" text-anchor="end" fill="#000000">object alloc</text>
+<path d="M230.0,316.0 H472.5 Q476.5,316.0 476.5,320.0 V327.0 Q476.5,331.0 472.5,331.0 H230.0 Z" fill="#257de0"><title>03_object_alloc: Boa 711.5 ms, priti12 139.5 ms</title></path>
+<text x="484.5" y="327" font-size="12" font-weight="600" fill="#000000">5.10×</text>
+<text x="218" y="353" font-size="12.5" text-anchor="end" fill="#000000">nbody</text>
+<path d="M230.0,342.0 H455.1 Q459.1,342.0 459.1,346.0 V353.0 Q459.1,357.0 455.1,357.0 H230.0 Z" fill="#257de0"><title>14_nbody: Boa 1360.2 ms, priti12 287.0 ms</title></path>
+<text x="467.1" y="353" font-size="12" font-weight="600" fill="#000000">4.74×</text>
+<text x="218" y="379" font-size="12.5" text-anchor="end" fill="#000000">prototype calls</text>
+<path d="M230.0,368.0 H411.5 Q415.5,368.0 415.5,372.0 V379.0 Q415.5,383.0 411.5,383.0 H230.0 Z" fill="#257de0"><title>06_prototype_calls: Boa 782.5 ms, priti12 203.9 ms</title></path>
+<text x="423.5" y="379" font-size="12" font-weight="600" fill="#000000">3.84×</text>
+<text x="218" y="405" font-size="12.5" text-anchor="end" fill="#000000">classes</text>
+<path d="M230.0,394.0 H375.6 Q379.6,394.0 379.6,398.0 V405.0 Q379.6,409.0 375.6,409.0 H230.0 Z" fill="#257de0"><title>12_classes: Boa 530.0 ms, priti12 171.2 ms</title></path>
+<text x="387.6" y="405" font-size="12" font-weight="600" fill="#000000">3.10×</text>
+<text x="218" y="431" font-size="12.5" text-anchor="end" fill="#000000">typed array</text>
+<path d="M230.0,420.0 H359.9 Q363.9,420.0 363.9,424.0 V431.0 Q363.9,435.0 359.9,435.0 H230.0 Z" fill="#257de0"><title>13_typed_array: Boa 448.0 ms, priti12 161.7 ms</title></path>
+<text x="371.9" y="431" font-size="12" font-weight="600" fill="#000000">2.77×</text>
 <text x="218" y="457" font-size="12.5" text-anchor="end" fill="#000000">poly props</text>
-<path d="M230.0,446.0 H356.4 Q360.4,446.0 360.4,450.0 V457.0 Q360.4,461.0 356.4,461.0 H230.0 Z" fill="#257de0"><title>19_poly_props: Boa 392.8 ms, priti12 145.6 ms</title></path>
-<text x="368.4" y="457" font-size="12" font-weight="600" fill="#000000">2.70×</text>
-<text x="218" y="483" font-size="12.5" text-anchor="end" fill="#000000">classes</text>
-<path d="M230.0,472.0 H350.7 Q354.7,472.0 354.7,476.0 V483.0 Q354.7,487.0 350.7,487.0 H230.0 Z" fill="#257de0"><title>12_classes: Boa 217.1 ms, priti12 84.2 ms</title></path>
-<text x="362.7" y="483" font-size="12" font-weight="600" fill="#000000">2.58×</text>
-<text x="218" y="509" font-size="12.5" text-anchor="end" fill="#000000">map set</text>
-<path d="M230.0,498.0 H339.6 Q343.6,498.0 343.6,502.0 V509.0 Q343.6,513.0 339.6,513.0 H230.0 Z" fill="#257de0"><title>11_map_set: Boa 225.6 ms, priti12 96.0 ms</title></path>
-<text x="351.6" y="509" font-size="12" font-weight="600" fill="#000000">2.35×</text>
-<text x="218" y="535" font-size="12.5" text-anchor="end" fill="#000000">generators</text>
-<path d="M230.0,524.0 H338.7 Q342.7,524.0 342.7,528.0 V535.0 Q342.7,539.0 338.7,539.0 H230.0 Z" fill="#257de0"><title>18_generators: Boa 609.3 ms, priti12 261.4 ms</title></path>
-<text x="350.7" y="535" font-size="12" font-weight="600" fill="#000000">2.33×</text>
-<text x="218" y="561" font-size="12.5" text-anchor="end" fill="#000000">closures</text>
-<path d="M230.0,550.0 H333.2 Q337.2,550.0 337.2,554.0 V561.0 Q337.2,565.0 333.2,565.0 H230.0 Z" fill="#257de0"><title>07_closures: Boa 451.5 ms, priti12 203.6 ms</title></path>
-<text x="345.2" y="561" font-size="12" font-weight="600" fill="#000000">2.22×</text>
-<text x="218" y="587" font-size="12.5" text-anchor="end" fill="#000000">fib</text>
-<path d="M230.0,576.0 H330.9 Q334.9,576.0 334.9,580.0 V587.0 Q334.9,591.0 330.9,591.0 H230.0 Z" fill="#257de0"><title>01_fib: Boa 213.5 ms, priti12 98.4 ms</title></path>
-<text x="342.9" y="587" font-size="12" font-weight="600" fill="#000000">2.17×</text>
-<text x="218" y="613" font-size="12.5" text-anchor="end" fill="#000000">loop math</text>
-<path d="M230.0,602.0 H308.0 Q312.0,602.0 312.0,606.0 V613.0 Q312.0,617.0 308.0,617.0 H230.0 Z" fill="#257de0"><title>02_loop_math: Boa 401.3 ms, priti12 236.7 ms</title></path>
-<text x="320.0" y="613" font-size="12" font-weight="600" fill="#000000">1.70×</text>
+<path d="M230.0,446.0 H353.2 Q357.2,446.0 357.2,450.0 V457.0 Q357.2,461.0 353.2,461.0 H230.0 Z" fill="#257de0"><title>19_poly_props: Boa 379.5 ms, priti12 144.2 ms</title></path>
+<text x="365.2" y="457" font-size="12" font-weight="600" fill="#000000">2.63×</text>
+<text x="218" y="483" font-size="12.5" text-anchor="end" fill="#000000">generators</text>
+<path d="M230.0,472.0 H346.8 Q350.8,472.0 350.8,476.0 V483.0 Q350.8,487.0 346.8,487.0 H230.0 Z" fill="#257de0"><title>18_generators: Boa 614.0 ms, priti12 245.6 ms</title></path>
+<text x="358.8" y="483" font-size="12" font-weight="600" fill="#000000">2.50×</text>
+<text x="218" y="509" font-size="12.5" text-anchor="end" fill="#000000">matrix</text>
+<path d="M230.0,498.0 H337.7 Q341.7,498.0 341.7,502.0 V509.0 Q341.7,513.0 337.7,513.0 H230.0 Z" fill="#257de0"><title>21_matrix: Boa 185.7 ms, priti12 80.4 ms</title></path>
+<text x="349.7" y="509" font-size="12" font-weight="600" fill="#000000">2.31×</text>
+<text x="218" y="535" font-size="12.5" text-anchor="end" fill="#000000">map set</text>
+<path d="M230.0,524.0 H335.3 Q339.3,524.0 339.3,528.0 V535.0 Q339.3,539.0 335.3,539.0 H230.0 Z" fill="#257de0"><title>11_map_set: Boa 510.3 ms, priti12 225.8 ms</title></path>
+<text x="347.3" y="535" font-size="12" font-weight="600" fill="#000000">2.26×</text>
+<text x="218" y="561" font-size="12.5" text-anchor="end" fill="#000000">fib</text>
+<path d="M230.0,550.0 H320.3 Q324.3,550.0 324.3,554.0 V561.0 Q324.3,565.0 320.3,565.0 H230.0 Z" fill="#257de0"><title>01_fib: Boa 190.5 ms, priti12 97.7 ms</title></path>
+<text x="332.3" y="561" font-size="12" font-weight="600" fill="#000000">1.95×</text>
+<text x="218" y="587" font-size="12.5" text-anchor="end" fill="#000000">loop math</text>
+<path d="M230.0,576.0 H311.8 Q315.8,576.0 315.8,580.0 V587.0 Q315.8,591.0 311.8,591.0 H230.0 Z" fill="#257de0"><title>02_loop_math: Boa 421.9 ms, priti12 237.6 ms</title></path>
+<text x="323.8" y="587" font-size="12" font-weight="600" fill="#000000">1.78×</text>
+<text x="218" y="613" font-size="12.5" text-anchor="end" fill="#000000">closures</text>
+<path d="M230.0,602.0 H309.1 Q313.1,602.0 313.1,606.0 V613.0 Q313.1,617.0 309.1,617.0 H230.0 Z" fill="#257de0"><title>07_closures: Boa 626.4 ms, priti12 364.4 ms</title></path>
+<text x="321.1" y="613" font-size="12" font-weight="600" fill="#000000">1.72×</text>
 <text x="218" y="639" font-size="12.5" text-anchor="end" fill="#000000">bigint</text>
-<path d="M230.0,628.0 H251.0 Q255.0,628.0 255.0,632.0 V639.0 Q255.0,643.0 251.0,643.0 H230.0 Z" fill="#257de0"><title>22_bigint: Boa 1.2 ms, priti12 2.3 ms</title></path>
-<text x="263.0" y="639" font-size="12" font-weight="600" fill="#000000">0.52×</text>
-<text x="32" y="692" font-size="11.5" fill="#4d4d4d">Axis stops at 12×; › marks longer bars. Release builds, best of 3. 22/22 results equal V8&#x27;s; full V8 with JIT is 6.4× faster than priti12.</text>
+<path d="M230.0,628.0 H249.7 Q253.7,628.0 253.7,632.0 V639.0 Q253.7,643.0 249.7,643.0 H230.0 Z" fill="#257de0"><title>22_bigint: Boa 1.1 ms, priti12 2.2 ms</title></path>
+<text x="261.7" y="639" font-size="12" font-weight="600" fill="#000000">0.49×</text>
+<text x="32" y="692" font-size="11.5" fill="#4d4d4d">Axis stops at 12×; › marks longer bars. Release builds, best of 3. 22/22 results equal V8&#x27;s; full V8 with JIT is 6.2× faster than priti12.</text>
 </svg>

@@ -45,8 +45,9 @@ def signed_in(url):
     return host_label(url).split(" ")[0] in SIGNED_IN
 
 
-def fair_mean(run):
-    vals = [r["content"] for r in run["results"] if r["content"] is not None and not signed_in(r["url"])]
+def fair_mean(run, urls=None):
+    vals = [r["content"] for r in run["results"] if r["content"] is not None and not signed_in(r["url"])
+            and (urls is None or r["url"] in urls)]
     return sum(vals) / len(vals), len(vals)
 
 
@@ -69,7 +70,8 @@ def phone_chart(before, after):
     fa, n = fair_mean(after)
     leg = [(f"after: Nirvana {after['app_version']} · mean {fa:.1f}", SERIES)]
     if not same:
-        leg.insert(0, (f"before: Nirvana {before['app_version']} · mean {fair_mean(before)[0]:.1f}", BEFORE))
+        urls = {r["url"] for r in after["results"]}
+        leg.insert(0, (f"before: Nirvana {before['app_version']} · mean {fair_mean(before, urls)[0]:.1f}", BEFORE))
     out.append(legend(leg, 32, 96))
     for i, (label, v0, v1) in enumerate(rows):
         y = top + i * row_h + 12
@@ -82,8 +84,9 @@ def phone_chart(before, after):
         out.append(f'<circle cx="{x1:.1f}" cy="{y}" r="5.5" fill="{SERIES}" stroke="#fff" stroke-width="2"><title>{escape(label)}: {v1:.1f}</title></circle>')
         tx = max(x1, left + (v0 or 0) * scale) + 10
         out.append(f'<text x="{tx:.1f}" y="{y + 4}" font-size="11.5" font-weight="600" fill="{INK}">{v1:.1f}</text>')
-    out.append(footnote(f"* Chrome is signed in on this phone, Nirvana is not: drawn, not in the mean ({n} sites). Phone in dark mode; toolbars cropped, "
-                        "page scaled to 412 px, 8×8-block match.", height - 40))
+    starred = any(signed_in(r["url"]) for r in after["results"])
+    note = (f"* Chrome is signed in on this phone, Nirvana is not: drawn, not in the mean ({n} sites). " if starred else "")
+    out.append(footnote(note + "Phone in dark mode; toolbars cropped, page scaled to 412 px, 8×8-block match.", height - 40))
     out.append(footnote("Sites change daily, so every run takes fresh Chrome screenshots on the same phone — no stored references.", height - 22))
     return doc(width, height, title, "\n".join(out))
 
@@ -182,6 +185,19 @@ def main():
     before, after = latest_phone_runs()
     if after:
         open(os.path.join(OUT, "chart-phone.svg"), "w", encoding="utf-8").write(phone_chart(before, after))
+        timed = [r for r in after["results"] if r.get("nirvana_load_ms")]
+        if timed:
+            timed.sort(key=lambda r: r["nirvana_load_ms"])
+            rows = [(host_label(r["url"]), r["nirvana_load_ms"] / 1000, f"{host_label(r['url'])}: {r['nirvana_load_ms']} ms")
+                    for r in timed]
+            hi = int(max(v for _, v, _ in rows)) + 2
+            med = sorted(v for _, v, _ in rows)[len(rows) // 2]
+            open(os.path.join(OUT, "chart-load.svg"), "w", encoding="utf-8").write(bar_chart(
+                "How long Nirvana takes to load each page on the phone",
+                f"Seconds from opening the URL to the load finishing, Nirvana {after['app_version']} · median {med:.1f} s.",
+                rows, hi, list(range(0, hi + 1, 2)),
+                "Read from the app's own NirvanaLoad log line during the phone survey; pages without a finished load are left out.",
+                lambda v: f"{v:.1f} s", fmt_tick=lambda t: f"{t:g} s", ref=(med, f"median {med:.1f} s")))
         print(f"phone: {before['label']} {before['content']} -> {after['label']} {after['content']} ({after['sites']} sites)")
     print(f"desktop sites={len(ok)} overall={overall:.1f} blocks={blocks:.1f} pixels={pixels:.1f} runs={len(progress)} loc={total}")
 

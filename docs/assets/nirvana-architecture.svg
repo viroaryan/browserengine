@@ -26,7 +26,7 @@
 <rect x="336" y="116" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
 <text x="350" y="142" font-size="15" font-weight="650" fill="#000000">nirvana_html</text>
 <text x="350" y="166" font-size="12.5" fill="#000000">WHATWG tokenizer + tree builder</text>
-<text x="350" y="190" font-size="11.5" fill="#4d4d4d">no outside runtime crates</text>
+<text x="350" y="190" font-size="11.5" fill="#4d4d4d">uses memchr</text>
 <rect x="336" y="234" width="264" height="104" rx="8" fill="#f2f7fd" stroke="#d5e3f5"/>
 <text x="350" y="260" font-size="15" font-weight="650" fill="#000000">nirvana_dom</text>
 <text x="350" y="284" font-size="12.5" fill="#000000">arena DOM, shadow DOM, slots</text>
