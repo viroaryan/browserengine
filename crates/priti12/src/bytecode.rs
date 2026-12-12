@@ -125,6 +125,14 @@ pub enum Op {
     LoadArg(u32),
     RestArgs(u32),
     CreateArguments,
+    /// `args -> args`: argument `index` of a mapped arguments object aliases the
+    /// parameter in context slot `slot` of the current context.
+    MapArgParam(u16, u32),
+    /// A parameter that a mapped arguments object may alias: `(depth, slot | args_slot << 16)`,
+    /// where `args_slot` holds the arguments object in the same context.
+    LoadMappedParam(u16, u32),
+    /// Like `LoadMappedParam`, storing the top of the stack (left in place).
+    StoreMappedParam(u16, u32),
     Callee,
     This,
     NewTarget,
@@ -392,6 +400,9 @@ pub enum Op {
     IterCloseLocalIfNotDone { iter: u32, done: u32 },
     /// ToPropertyKey on the top of the stack (only objects can change).
     ToPropertyKey,
+    /// `base key -> base key'`: ToPropertyKey on an object key of an element access that
+    /// is read and then written, after a TypeError for a null or undefined base.
+    ToElemKey,
 }
 
 /// One entry in a 4-way polymorphic inline cache for property access.

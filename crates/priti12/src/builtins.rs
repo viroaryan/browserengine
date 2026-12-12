@@ -293,8 +293,10 @@ fn object_freeze(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
         {
             return Err(vm.type_error_v("Cannot freeze array buffer views with elements"));
         }
+        vm.args_map_pull(o);
         vm.freeze_array_elements(o);
         vm.heap.freeze_props(o);
+        vm.args_map_push(o);
     }
     Ok(v)
 }

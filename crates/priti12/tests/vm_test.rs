@@ -2124,3 +2124,70 @@ r.join(",");
     "#;
     assert_eq!(val(src), "true,s,SyntaxError,SyntaxError,ok,SyntaxError,SyntaxError,hi");
 }
+
+#[test]
+fn mapped_arguments_alias_parameters() {
+    let src = r#"
+var out = [];
+function f(a){ a=2; return arguments[0] }
+function g(a){ arguments[0]=3; return a }
+function h(a,b){ var c = function(){ return a }; arguments[0]=7; b=9; return [c(), arguments[1], arguments.length].join('/') }
+function d(a){ delete arguments[0]; arguments[0]=5; return a }
+function e(a){ Object.defineProperty(arguments,'0',{value:4, writable:false}); a=6; return [a, arguments[0]].join('/') }
+function x(a,a){ a=8; return [arguments[0],arguments[1]].join('/') }
+function y(a,b){ b=1; return [arguments.length, arguments[1]].join('/') }
+function z(a){ "use strict"; a=2; return arguments[0] }
+function w(a){ Object.freeze(arguments); a=3; return [a, arguments[0]].join('/') }
+function v(a){ Object.defineProperty(arguments,'0',{configurable:false}); a=2; return [arguments[0], Object.getOwnPropertyDescriptor(arguments,'0').value].join('/') }
+function u(a){ var s=[].slice.call(arguments); a=5; return [s[0], [].slice.call(arguments)[0]].join('/') }
+function t(a){ Object.defineProperty(arguments,'0',{get(){return 11}}); a=12; return [a, arguments[0]].join('/') }
+function* gen(a){ a=4; yield arguments[0] }
+function r(a, ...rest){ arguments[0]=1; return a }
+function q(a=0){ arguments[0]=1; return a }
+out.push(f(1), g(1), h(1,2), d(1), e(1), x(1,2), y(1), z(1), w(1), v(1), u(1), t(1), gen(1).next().value, r(3), q(3));
+out.join(' ')
+"#;
+    assert_eq!(val(src), "2 3 7/9/2 1 6/4 1/8 1/ 1 3/1 2/2 1/5 12/11 4 3 3");
+}
+
+#[test]
+fn early_errors_for_statement_positions_and_names() {
+    let cases = [
+        "if (1) async function f() {}",
+        "if (1) function* g() {}",
+        "while (0) l: function f() {}",
+        "for (;;) a: b: function f() {}",
+        "l: async function f() {}",
+        "l: function* g() {}",
+        "[...x,] = [1]",
+        "for ([...x,] in {}) ;",
+        "try {} catch (e) { let e; }",
+        "try {} catch (e) { function e() {} }",
+        "try {} catch ([x, x]) {}",
+        "0_1",
+        "function eval() { 'use strict'; }",
+        "(function arguments() { 'use strict'; })",
+        "class A { static 'constructor' = 1 }",
+    ];
+    let mut out = Vec::new();
+    for c in cases {
+        let src = format!("try {{ eval({c:?}); 'ok' }} catch (e) {{ e.constructor.name }}");
+        out.push(val(&src));
+    }
+    assert!(out.iter().all(|r| r == "SyntaxError"), "{out:?}");
+    let ok = "try { eval('l: function f() {} try {} catch (e) { var e; } var \\u0524\\u0800x = 1; 0.0_1') } catch (e) { e.constructor.name }";
+    assert_eq!(val(ok), "0.01");
+}
+
+#[test]
+fn compound_assignment_converts_key_once() {
+    let src = r#"
+var n = 0, k = { toString() { n++; return "a"; } }, o = { a: 1 };
+o[k] += 1; o[k]++; o[k] ||= 5; o[k] &&= 7; o[k] ??= 9;
+var a = [1, 2, 3]; for (var i = 0; i < 3; i++) a[i] *= 2;
+var t;
+try { var base = null; base[{ toString() { throw 1; } }] += 1; } catch (e) { t = e instanceof TypeError; }
+[n, o.a, a.join(), t].join(" ")
+"#;
+    assert_eq!(val(src), "5 7 2,4,6 true");
+}

@@ -5042,6 +5042,91 @@ impl Vm {
     /// `callee` (strict frames get the throwing accessor). Objects of one kind and length
     /// share a cached shape, so later ones are built without per-property transitions.
     #[inline(never)]
+    /// The arguments object in `ctx` for a mapped parameter, with the index that still
+    /// aliases the parameter's slot.
+    fn mapped_param_link(&self, ctx: CtxRef, packed: u32) -> Option<(ObjRef, usize)> {
+        let (slot, args_slot) = (packed & 0xFFFF, packed >> 16);
+        let Val::Object(o) = self.heap.ctx(ctx).slots.get(args_slot as usize)? else {
+            return None;
+        };
+        let m = self.heap.get(*o).arg_map.as_ref()?;
+        if m.ctx != ctx {
+            return None;
+        }
+        Some((*o, m.index_of(slot)?))
+    }
+
+    fn mapped_param_get(&self, ctx: CtxRef, packed: u32) -> Val {
+        if let Some((o, i)) = self.mapped_param_link(ctx, packed) {
+            let obj = self.heap.get(o);
+            if obj.arg_map.as_ref().is_some_and(|m| m.shape == obj.shape.0)
+                && let Some(Slot::Data(v)) = obj.slots.get(i)
+            {
+                return v.clone();
+            }
+            if let Some(Property { slot: Slot::Data(v), .. }) = self.heap.get_prop(o, &i.to_string()) {
+                return v;
+            }
+        }
+        self.heap.ctx(ctx).slots[(packed & 0xFFFF) as usize].clone()
+    }
+
+    fn mapped_param_set(&mut self, ctx: CtxRef, packed: u32, v: Val) {
+        self.heap.ctx_mut(ctx).slots[(packed & 0xFFFF) as usize] = v.clone();
+        if let Some((o, i)) = self.mapped_param_link(ctx, packed) {
+            let obj = self.heap.get_mut(o);
+            if obj.arg_map.as_ref().is_some_and(|m| m.shape == obj.shape.0)
+                && let Some(slot @ Slot::Data(_)) = obj.slots.get_mut(i)
+            {
+                *slot = Slot::Data(v);
+                return;
+            }
+            let key: Rc<str> = Rc::from(i.to_string());
+            if let Some(p) = self.heap.get_prop(o, &key)
+                && matches!(p.slot, Slot::Data(_))
+            {
+                self.heap.insert_prop(o, key, Property { slot: Slot::Data(v), ..p });
+            }
+        }
+    }
+
+    /// Before a define, delete or freeze on a mapped arguments object: each mapped
+    /// parameter takes the current value of its index.
+    pub(crate) fn args_map_pull(&mut self, o: ObjRef) {
+        let Some(m) = self.heap.get(o).arg_map.as_deref().cloned() else { return };
+        for (i, &s) in m.slots.iter().enumerate() {
+            if s != u32::MAX
+                && let Some(Property { slot: Slot::Data(v), .. }) = self.heap.get_prop(o, &i.to_string())
+            {
+                self.heap.ctx_mut(m.ctx).slots[s as usize] = v;
+            }
+        }
+    }
+
+    /// After such a change (§10.4.4.2, §10.4.4.5): an index whose property is gone, an
+    /// accessor or read-only stops aliasing; a data value is copied to the parameter.
+    pub(crate) fn args_map_push(&mut self, o: ObjRef) {
+        let Some(m) = self.heap.get(o).arg_map.as_deref().cloned() else { return };
+        let mut slots = m.slots.clone();
+        for (i, s) in slots.iter_mut().enumerate() {
+            if *s == u32::MAX {
+                continue;
+            }
+            match self.heap.get_prop(o, &i.to_string()) {
+                Some(Property { slot: Slot::Data(v), writable, .. }) => {
+                    self.heap.ctx_mut(m.ctx).slots[*s as usize] = v;
+                    if !writable {
+                        *s = u32::MAX;
+                    }
+                }
+                _ => *s = u32::MAX,
+            }
+        }
+        if let Some(am) = self.heap.get_mut(o).arg_map.as_mut() {
+            am.slots = slots;
+        }
+    }
+
     pub(crate) fn make_arguments_object(&mut self, fi: usize) -> ObjRef {
         let strict = self.frames[fi].code.strict;
         let callee = self.frames[fi].callee;
@@ -6230,6 +6315,44 @@ impl Vm {
                 let o = self.make_arguments_object(fi);
                 self.stack.push(Val::Object(o));
             }
+            Op::LoadMappedParam(d, packed) => {
+                let c = self.ctx_at(self.frames[fi].ctx, d);
+                let v = self.mapped_param_get(c, packed);
+                self.stack.push(v);
+            }
+            Op::StoreMappedParam(d, packed) => {
+                let c = self.ctx_at(self.frames[fi].ctx, d);
+                let v = self.stack.last().cloned().unwrap_or(Val::Undefined);
+                self.mapped_param_set(c, packed, v);
+            }
+            Op::ToElemKey => {
+                if matches!(self.stack.last(), Some(Val::Object(_))) {
+                    let len = self.stack.len();
+                    if len >= 2 && self.stack[len - 2].is_nullish() {
+                        let s = self.display_v(&self.stack[len - 2].clone());
+                        return Err(self.type_error_v(&format!("Cannot read properties of {s}")));
+                    }
+                    let v = pop(&mut self.stack);
+                    let k = crate::builtins::to_property_key_val(self, &v)?;
+                    self.stack.push(k);
+                }
+            }
+            Op::MapArgParam(index, slot) => {
+                if (index as usize) < self.frames[fi].args.len()
+                    && let Some(Val::Object(o)) = self.stack.last()
+                {
+                    let o = *o;
+                    let ctx = self.ctx_at(self.frames[fi].ctx, 0);
+                    let sh = self.heap.get(o).shape;
+                    let shape = if sh == crate::heap::DICT_SHAPE { u32::MAX } else { sh.0 };
+                    let m = self.heap.get_mut(o).arg_map.get_or_insert_with(|| Box::new(crate::heap::ArgMap { ctx, slots: Vec::new(), shape }));
+                    if m.slots.len() <= index as usize {
+                        m.slots.resize(index as usize + 1, u32::MAX);
+                    }
+                    m.slots[index as usize] = slot;
+                }
+            }
+
             Op::DeleteProp(n) => {
                 let o = pop(&mut self.stack);
                 let key = Val::String(const_name(n));
@@ -8566,6 +8689,16 @@ impl Vm {
     }
 
     pub(crate) fn delete_key_v(&mut self, o: ObjRef, key: &Val) -> Result<bool, Val> {
+        if self.heap.get(o).arg_map.is_some() {
+            self.args_map_pull(o);
+            let r = self.delete_key_plain_v(o, key);
+            self.args_map_push(o);
+            return r;
+        }
+        self.delete_key_plain_v(o, key)
+    }
+
+    fn delete_key_plain_v(&mut self, o: ObjRef, key: &Val) -> Result<bool, Val> {
         if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
             let (target, handler, trap) = self.proxy_trap_v(o, "deleteProperty")?;
             if let Some(trap_fn) = trap {
@@ -8715,6 +8848,16 @@ impl Vm {
     }
 
     pub(crate) fn define_own_property_v(&mut self, o: ObjRef, key: &Val, desc: &Val) -> Result<bool, Val> {
+        if self.heap.get(o).arg_map.is_some() {
+            self.args_map_pull(o);
+            let r = self.define_own_property_plain_v(o, key, desc);
+            self.args_map_push(o);
+            return r;
+        }
+        self.define_own_property_plain_v(o, key, desc)
+    }
+
+    fn define_own_property_plain_v(&mut self, o: ObjRef, key: &Val, desc: &Val) -> Result<bool, Val> {
         if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
             let pd = crate::proxy_invariants::to_prop_desc(self, desc)?;
             let (target, handler, trap) = self.proxy_trap_v(o, "defineProperty")?;
@@ -10421,6 +10564,9 @@ impl Vm {
                         for slot in privs.values() {
                             mark_slot(slot, &mut obj_marks, &mut obj_work);
                         }
+                    }
+                    if let Some(m) = &obj.arg_map {
+                        mark_ctx(m.ctx, &mut ctx_marks, &mut ctx_work);
                     }
                     match &obj.kind {
                         ObjectKind::Array(el) => {
