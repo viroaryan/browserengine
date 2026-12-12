@@ -949,7 +949,7 @@ fn compute_pseudo_style<'r, 'a>(
     let local_vars: HashMap<String, PropertyValue> = HashMap::new();
     let ordered: Vec<&Declaration> = matched.iter().map(|m| m.decl).collect();
     apply_cascaded(&mut computed, &ordered, font_size, parent_style, &local_vars, root_vars);
-    if computed.animation.is_some() || computed.transition.is_some() {
+    if computed.animation.is_some() || computed.transition.is_some() || crate::animation::has_script_animation((node_id.raw(), pseudo_tag)) {
         run_animations((node_id.raw(), pseudo_tag), &mut computed, &ordered, font_size, parent_style, &local_vars, root_vars);
     }
     Some(computed)
@@ -1235,7 +1235,7 @@ fn compute_single_element_style<'r, 'a>(
 
     apply_html_presentational_attrs(dom, node_id, &mut computed);
     resolve_svg_paints(dom, node_id, &mut computed, &local_vars, root_vars);
-    if computed.animation.is_some() || computed.transition.is_some() {
+    if computed.animation.is_some() || computed.transition.is_some() || crate::animation::has_script_animation((node_id.raw(), 0)) {
         run_animations((node_id.raw(), 0), &mut computed, &ordered, parent_font_size, parent_style, &local_vars, root_vars);
     }
     computed.svg_inner = dom.namespace(node_id) == Some(nirvana_dom::node::Namespace::Svg)

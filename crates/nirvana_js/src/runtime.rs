@@ -312,6 +312,14 @@ impl JsRuntime {
         Some(handle.element_scroll.borrow().clone())
     }
 
+    /// Connects the Web Animations API (`element.animate()`, `getAnimations()`) to the
+    /// engine's animation timeline.
+    pub fn set_animation_host(&self, host: crate::dom::AnimationHost) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.animation_host.borrow_mut() = Some(host);
+        }
+    }
+
     /// Installs a live `StyleTree`-backed computed property lookup for `window.getComputedStyle(el)`.
     pub fn set_computed_style_lookup(&self, lookup: crate::dom::ComputedStyleLookup) {
         if let Some(ref handle) = self.dom_handle {

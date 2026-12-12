@@ -295,6 +295,8 @@ pub struct AnimationSpec {
     pub direction: AnimationDirection,
     pub fill: FillMode,
     pub paused: bool,
+    /// Web Animations' `endDelay`: time after the active interval before it ends.
+    pub end_delay_ms: f64,
 }
 
 fn pick<T: Clone>(list: &[T], i: usize, default: T) -> T {
@@ -315,6 +317,7 @@ impl AnimationList {
                 direction: pick(&self.directions, i, AnimationDirection::Normal),
                 fill: pick(&self.fills, i, FillMode::None),
                 paused: pick(&self.paused, i, false),
+                end_delay_ms: 0.0,
             })
             .collect()
     }
@@ -439,6 +442,7 @@ fn parse_animation_item(item: &str) -> Option<AnimationSpec> {
         direction: AnimationDirection::Normal,
         fill: FillMode::None,
         paused: false,
+        end_delay_ms: 0.0,
     };
     let (mut dur, mut del, mut ease, mut iter, mut dir, mut fill, mut play, mut name) =
         (false, false, false, false, false, false, false, false);
@@ -1060,46 +1064,182 @@ pub fn interpolate(a: &AnimValue, b: &AnimValue, t: f32) -> Option<AnimValue> {
 /// Which box of an element an animation runs on (the element itself or a pseudo).
 pub type AnimTarget = (u32, u8);
 
+/// An animation's time (Web Animations 1 §4.4): its current time is `base_local` at
+/// timeline time `base_time`, moving at `rate` unless held (paused, or a script set it
+/// while paused).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Clock {
+    pub base_time: f64,
+    pub base_local: f64,
+    pub held: bool,
+    pub rate: f64,
+}
+
+impl Clock {
+    pub(crate) fn new(now: f64) -> Self {
+        Self { base_time: now, base_local: 0.0, held: false, rate: 1.0 }
+    }
+
+    /// The current time at timeline time `now`. A style pass can sample a little before
+    /// the time a script last changed the clock; it then sees that change's time.
+    pub(crate) fn local(&self, now: f64) -> f64 {
+        if self.held { self.base_local } else { self.base_local + (now.max(self.base_time) - self.base_time) * self.rate }
+    }
+
+    /// Like [`Clock::local`], but an animation that played to its end stays there (the
+    /// "update the finished state" step), unless a script put it past the end itself.
+    pub(crate) fn local_clamped(&self, now: f64, end: f64) -> f64 {
+        let l = self.local(now);
+        if self.held {
+            return l;
+        }
+        if self.rate > 0.0 && l > end && self.base_local <= end {
+            end
+        } else if self.rate < 0.0 && l < 0.0 && self.base_local >= 0.0 {
+            0.0
+        } else {
+            l
+        }
+    }
+
+    pub(crate) fn hold(&mut self, now: f64) {
+        self.base_local = self.local(now);
+        self.base_time = now;
+        self.held = true;
+    }
+
+    pub(crate) fn resume(&mut self, now: f64) {
+        self.base_time = now;
+        self.held = false;
+    }
+
+    pub(crate) fn seek(&mut self, now: f64, t: f64) {
+        self.base_local = t;
+        self.base_time = now;
+    }
+
+    pub(crate) fn set_rate(&mut self, now: f64, rate: f64) {
+        self.base_local = self.local(now);
+        self.base_time = now;
+        self.rate = rate;
+    }
+
+    /// The timeline time at which the current time was 0, when it is moving.
+    pub(crate) fn start_time(&self) -> Option<f64> {
+        if self.held || self.rate == 0.0 { None } else { Some(self.base_time - self.base_local / self.rate) }
+    }
+
+    pub(crate) fn set_start_time(&mut self, now: f64, start: f64) {
+        self.held = false;
+        self.base_time = now;
+        self.base_local = (now - start) * self.rate;
+    }
+}
+
+/// What a script changed about an animation's timing with `effect.updateTiming()`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct TimingOverride {
+    pub duration_ms: Option<f64>,
+    pub delay_ms: Option<f64>,
+    pub end_delay_ms: Option<f64>,
+    pub iterations: Option<f64>,
+    pub direction: Option<AnimationDirection>,
+    pub fill: Option<FillMode>,
+    pub easing: Option<Easing>,
+}
+
+impl TimingOverride {
+    pub(crate) fn apply(&self, spec: &mut AnimationSpec) {
+        if let Some(v) = self.duration_ms { spec.duration_ms = v; }
+        if let Some(v) = self.delay_ms { spec.delay_ms = v; }
+        if let Some(v) = self.end_delay_ms { spec.end_delay_ms = v; }
+        if let Some(v) = self.iterations { spec.iterations = v; }
+        if let Some(v) = self.direction { spec.direction = v; }
+        if let Some(v) = self.fill { spec.fill = v; }
+        if let Some(v) = &self.easing { spec.easing = v.clone(); }
+    }
+}
+
+/// The script-visible state of a CSS animation, a transition or a script animation.
 #[derive(Debug, Clone)]
-struct Record {
-    start_ms: f64,
-    paused_at: Option<f64>,
-    seen: u64,
-    /// The phase (0 not sampled yet, 1 before, 2 active, 3 after) and iteration at the
-    /// last sample, for the animation events.
-    phase: u8,
-    iteration: f64,
+pub(crate) struct Control {
+    pub clock: Clock,
+    /// `pause()` / `play()` from script; cleared when `animation-play-state` changes.
+    pub play_override: Option<bool>,
+    pub cancelled: bool,
+    pub timing: TimingOverride,
+    /// Whether the `finish` notification for the current run went out.
+    pub finish_sent: bool,
+}
+
+impl Control {
+    pub(crate) fn new(now: f64) -> Self {
+        Self { clock: Clock::new(now), play_override: None, cancelled: false, timing: TimingOverride::default(), finish_sent: false }
+    }
 }
 
 #[derive(Debug, Clone)]
-struct TransitionRecord {
-    from: AnimValue,
-    to: AnimValue,
-    start_ms: f64,
-    duration_ms: f64,
-    delay_ms: f64,
-    easing: Easing,
+pub(crate) struct Record {
+    pub ctl: Control,
+    /// The last `animation-play-state` seen, so a change of it overrides a script's.
+    pub css_paused: bool,
+    pub seen: u64,
+    /// The phase (0 not sampled yet, 1 before, 2 active, 3 after) and iteration at the
+    /// last sample, for the animation events.
+    pub phase: u8,
+    pub iteration: f64,
+    /// The timing the style last gave it, for `effect.getTiming()`.
+    pub spec: AnimationSpec,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TransitionRecord {
+    pub from: AnimValue,
+    pub to: AnimValue,
+    pub ctl: Control,
+    pub duration_ms: f64,
+    pub delay_ms: f64,
+    pub easing: Easing,
+    /// Start order, for `document.getAnimations()`.
+    pub seq: u64,
+}
+
+/// An animation a script made with `element.animate()` (Web Animations 1 §6.6).
+#[derive(Debug, Clone)]
+pub(crate) struct ScriptAnimation {
+    pub id: u64,
+    pub target: AnimTarget,
+    pub rule: Arc<KeyframesRule>,
+    pub spec: AnimationSpec,
+    pub ctl: Control,
 }
 
 /// One element's transitions: the last value of each property its `transition-property`
 /// covers (the "before-change style" of CSS Transitions 1 §3), and those running.
 #[derive(Debug, Default)]
-struct ElementTransitions {
-    seen: u64,
-    last: HashMap<&'static str, AnimValue>,
-    running: HashMap<&'static str, TransitionRecord>,
+pub(crate) struct ElementTransitions {
+    pub seen: u64,
+    pub last: HashMap<&'static str, AnimValue>,
+    pub running: HashMap<&'static str, TransitionRecord>,
 }
 
 #[derive(Debug, Default)]
-struct TimelineState {
-    animations: HashMap<(AnimTarget, usize, String), Record>,
-    transitions: HashMap<AnimTarget, ElementTransitions>,
-    generation: u64,
-    running: bool,
-    events: Vec<AnimationEvent>,
+pub(crate) struct TimelineState {
+    pub animations: HashMap<(AnimTarget, usize, String), Record>,
+    pub transitions: HashMap<AnimTarget, ElementTransitions>,
+    pub script: Vec<ScriptAnimation>,
+    pub next_id: u64,
+    /// The timeline's time now, as the engine last set it (scripts read and change
+    /// animations at this time).
+    pub clock_ms: f64,
+    /// A script changed an animation, so the page needs a new style pass.
+    pub dirty: bool,
+    pub generation: u64,
+    pub running: bool,
+    pub events: Vec<AnimationEvent>,
     /// The page's `@keyframes` by name, with a fingerprint of the sheets they came from,
     /// so each frame does not rebuild them.
-    keyframes_cache: Option<(Vec<(usize, usize, u64)>, Arc<HashMap<String, Arc<KeyframesRule>>>)>,
+    pub keyframes_cache: Option<(Vec<(usize, usize, u64)>, Arc<HashMap<String, Arc<KeyframesRule>>>)>,
 }
 
 /// An event an animation or transition fired, for the page's scripts.
@@ -1116,7 +1256,7 @@ pub struct AnimationEvent {
 /// The document timeline: when each running animation and transition started.
 #[derive(Debug, Clone, Default)]
 pub struct Timeline {
-    state: Arc<Mutex<TimelineState>>,
+    pub(crate) state: Arc<Mutex<TimelineState>>,
 }
 
 impl Timeline {
@@ -1137,6 +1277,18 @@ impl Timeline {
         self.state.lock().map(|s| s.running).unwrap_or(false)
     }
 
+    /// Sets the timeline's current time (once per frame, before scripts run).
+    pub fn set_clock(&self, now_ms: f64) {
+        if let Ok(mut s) = self.state.lock() {
+            s.clock_ms = now_ms;
+        }
+    }
+
+    /// Whether a script changed an animation since the last call.
+    pub fn take_dirty(&self) -> bool {
+        self.state.lock().map(|mut s| std::mem::take(&mut s.dirty)).unwrap_or(false)
+    }
+
     /// Takes the events fired since the last call.
     pub fn take_events(&self) -> Vec<AnimationEvent> {
         self.state.lock().map(|mut s| std::mem::take(&mut s.events)).unwrap_or_default()
@@ -1148,6 +1300,8 @@ impl Timeline {
 #[derive(Clone)]
 pub struct AnimationFrame {
     keyframes: Arc<HashMap<String, Arc<KeyframesRule>>>,
+    /// The boxes script animations (`element.animate()`) run on.
+    script_targets: Arc<std::collections::HashSet<AnimTarget>>,
     now_ms: f64,
     timeline: Option<Timeline>,
     generation: u64,
@@ -1178,10 +1332,12 @@ impl AnimationFrame {
             }
             Arc::new(keyframes)
         };
+        let mut script_targets = std::collections::HashSet::new();
         let (keyframes, generation) = match timeline.and_then(|t| t.state.lock().ok()) {
             Some(mut s) => {
                 s.generation += 1;
                 s.running = false;
+                script_targets.extend(s.script.iter().filter(|a| !a.ctl.cancelled).map(|a| a.target));
                 let keyframes = match &s.keyframes_cache {
                     Some((fp, map)) if *fp == fingerprint => map.clone(),
                     _ => {
@@ -1194,7 +1350,7 @@ impl AnimationFrame {
             }
             None => (build(), 0),
         };
-        Self { keyframes, now_ms, timeline: timeline.cloned(), generation }
+        Self { keyframes, script_targets: Arc::new(script_targets), now_ms, timeline: timeline.cloned(), generation }
     }
 
     /// Drops what no element used in this pass: animations whose element went away or
@@ -1206,6 +1362,45 @@ impl AnimationFrame {
             let g = self.generation;
             s.animations.retain(|_, r| r.seen == g);
             s.transitions.retain(|_, r| r.seen == g);
+            // Script animations outlive their element's style (it may be re-inserted),
+            // but one that is over and holds no value goes, and so does a cancelled one.
+            let now = self.now_ms;
+            let mut events = Vec::new();
+            let mut running = false;
+            for a in s.script.iter_mut() {
+                let end = end_time(&a.spec);
+                let local = a.ctl.clock.local_clamped(now, end);
+                if a.ctl.cancelled {
+                    continue;
+                }
+                if finished_at(&a.ctl.clock, local, end) {
+                    if !a.ctl.finish_sent {
+                        a.ctl.finish_sent = true;
+                        events.push(AnimationEvent { target: a.target, kind: "__finish", name: format!("s{}", a.id), elapsed_s: local / 1000.0 });
+                    }
+                } else if end.is_finite() && !a.ctl.clock.held && a.ctl.clock.rate != 0.0 {
+                    // Keep frames coming until it finishes, even when its element is not
+                    // styled (removed from the page), so its `finished` promise resolves.
+                    running = true;
+                }
+            }
+            if running {
+                s.running = true;
+            }
+            s.events.extend(events);
+            let keep = |a: &ScriptAnimation| {
+                if a.ctl.cancelled {
+                    return false;
+                }
+                let end = end_time(&a.spec);
+                let over = finished_at(&a.ctl.clock, a.ctl.clock.local_clamped(now, end), end) && a.ctl.finish_sent;
+                !over || matches!(a.spec.fill, FillMode::Forwards | FillMode::Both)
+            };
+            s.script.retain(keep);
+            if s.script.len() > 2000 {
+                let extra = s.script.len() - 2000;
+                s.script.drain(..extra);
+            }
         }
     }
 }
@@ -1231,6 +1426,12 @@ impl Drop for FrameGuard {
         let prev = self.prev.take();
         FRAME.with(|f| *f.borrow_mut() = prev);
     }
+}
+
+/// Whether the element box `target` has anything to animate in this thread's frame
+/// beyond its own `animation` / `transition` values (a script animation).
+pub fn has_script_animation(target: AnimTarget) -> bool {
+    FRAME.with(|f| f.borrow().as_ref().is_some_and(|fr| !fr.script_targets.is_empty() && fr.script_targets.contains(&target)))
 }
 
 /// The frame this thread's style computation samples.
@@ -1301,12 +1502,108 @@ struct PropFrame<'k> {
 /// values into `computed` (which holds the cascaded values).
 pub(crate) fn animate_element(target: AnimTarget, computed: &mut ComputedValues, cascade: &ElementCascade<'_>) {
     let Some(frame) = current_frame() else { return };
-    if computed.transition.is_some() || frame.timeline.as_ref().is_some_and(|t| has_transition_state(t, target)) {
+    let (has_transitions, has_script) = frame.timeline.as_ref().map_or((false, false), |t| element_state(t, target));
+    if computed.transition.is_some() || has_transitions {
         run_transitions(&frame, target, computed, cascade);
     }
-    let Some(list) = computed.animation.clone() else { return };
+    if let Some(list) = computed.animation.clone() {
+        run_css_animations(&frame, target, &list, computed, cascade);
+    }
+    if has_script {
+        run_script_animations(&frame, target, computed, cascade);
+    }
+}
+
+/// When `spec`'s active interval ends, after its start delay.
+pub(crate) fn end_time(spec: &AnimationSpec) -> f64 {
+    let active = if spec.duration_ms <= 0.0 || spec.iterations <= 0.0 { 0.0 } else { spec.duration_ms * spec.iterations };
+    (spec.delay_ms + active + spec.end_delay_ms).max(0.0)
+}
+
+/// Web Animations 1 §5.4.5 side effects: while an animation of `opacity`, `transform` or
+/// `filter` is current or in effect, its element is a stacking context, so the frame it
+/// turns those on does not reorder the page.
+fn stacking_side_effect(rule: &KeyframesRule, computed: &mut ComputedValues) {
+    let hit = rule.keyframes.iter().any(|k| {
+        k.declarations.iter().any(|d| matches!(d.name.as_str(), "opacity" | "transform" | "translate" | "rotate" | "scale" | "filter" | "backdrop-filter"))
+    });
+    if hit {
+        computed.isolation_isolate = true;
+    }
+}
+
+/// Whether an animation is "current" (Web Animations 1 §4.5.3): in its before phase
+/// playing forwards, active, or after it playing backwards.
+fn is_current(spec: &AnimationSpec, local: f64, rate: f64) -> bool {
+    let t = local - spec.delay_ms;
+    let active = if spec.duration_ms <= 0.0 || spec.iterations <= 0.0 { 0.0 } else { spec.duration_ms * spec.iterations };
+    if t < 0.0 { rate >= 0.0 } else if t < active || active.is_infinite() { true } else { rate < 0.0 }
+}
+
+/// Whether an animation at current time `local` has played to its end (or, played
+/// backwards, to its start).
+pub(crate) fn finished_at(clock: &Clock, local: f64, end: f64) -> bool {
+    if clock.rate > 0.0 { local >= end } else if clock.rate < 0.0 { local <= 0.0 } else { false }
+}
+
+fn element_state(t: &Timeline, target: AnimTarget) -> (bool, bool) {
+    t.state
+        .lock()
+        .map(|s| (s.transitions.contains_key(&target), s.script.iter().any(|a| a.target == target)))
+        .unwrap_or((false, false))
+}
+
+fn run_script_animations(frame: &AnimationFrame, target: AnimTarget, computed: &mut ComputedValues, cascade: &ElementCascade<'_>) {
+    let Some(timeline) = &frame.timeline else { return };
+    let work: Vec<(Arc<KeyframesRule>, AnimationSpec, f64, f64)> = {
+        let Ok(mut s) = timeline.state.lock() else { return };
+        let now = frame.now_ms;
+        let mut running = false;
+        let mut events = Vec::new();
+        let mut out = Vec::new();
+        for a in s.script.iter_mut().filter(|a| a.target == target && !a.ctl.cancelled) {
+            let end = end_time(&a.spec);
+            let local = a.ctl.clock.local_clamped(now, end);
+            let done = finished_at(&a.ctl.clock, local, end);
+            if done && !a.ctl.finish_sent {
+                a.ctl.finish_sent = true;
+                events.push(AnimationEvent { target, kind: "__finish", name: format!("s{}", a.id), elapsed_s: local / 1000.0 });
+            }
+            if !done && !a.ctl.clock.held && a.ctl.clock.rate != 0.0 {
+                running = true;
+            }
+            out.push((a.rule.clone(), a.spec.clone(), local, a.ctl.clock.rate));
+        }
+        if running {
+            s.running = true;
+        }
+        s.events.extend(events);
+        out
+    };
+    for (rule, mut spec, local, rate) in work {
+        if is_current(&spec, local, rate) {
+            stacking_side_effect(&rule, computed);
+        }
+        if let Some(mut smp) = sample(&spec, local) {
+            stacking_side_effect(&rule, computed);
+            // Web Animations 1 §4.9: the effect's easing shapes the whole iteration; each
+            // keyframe's own easing (linear unless given) shapes its interval.
+            smp.progress = spec.easing.apply(smp.progress, smp.before);
+            spec.easing = Easing::Linear;
+            apply_keyframes(&rule, &spec, smp, computed, cascade);
+        }
+    }
+}
+
+fn run_css_animations(
+    frame: &AnimationFrame,
+    target: AnimTarget,
+    list: &AnimationList,
+    computed: &mut ComputedValues,
+    cascade: &ElementCascade<'_>,
+) {
     let mut state = frame.timeline.as_ref().and_then(|t| t.state.lock().ok());
-    for (index, spec) in list.specs().into_iter().enumerate() {
+    for (index, mut spec) in list.specs().into_iter().enumerate() {
         if spec.name.is_empty() {
             continue;
         }
@@ -1316,15 +1613,32 @@ pub(crate) fn animate_element(target: AnimTarget, computed: &mut ComputedValues,
             let pass_gen = frame.generation;
             let key = (target, index, spec.name.clone());
             let now = frame.now_ms;
-            let rec = s.animations.entry(key).or_insert(Record { start_ms: now, paused_at: None, seen: pass_gen, phase: 0, iteration: 0.0 });
+            let rec = s.animations.entry(key).or_insert_with(|| Record {
+                ctl: Control::new(now),
+                css_paused: spec.paused,
+                seen: pass_gen,
+                phase: 0,
+                iteration: 0.0,
+                spec: spec.clone(),
+            });
             rec.seen = pass_gen;
-            if spec.paused {
-                rec.paused_at.get_or_insert(now);
-            } else if let Some(p) = rec.paused_at.take() {
-                rec.start_ms += now - p;
+            if rec.css_paused != spec.paused {
+                rec.css_paused = spec.paused;
+                rec.ctl.play_override = None;
             }
-            let local = rec.paused_at.unwrap_or(now) - rec.start_ms;
-            let active_end = spec.delay_ms + spec.duration_ms * spec.iterations;
+            rec.ctl.timing.apply(&mut spec);
+            rec.spec = spec.clone();
+            if rec.ctl.cancelled {
+                continue;
+            }
+            let paused = rec.ctl.play_override.unwrap_or(spec.paused);
+            if paused && !rec.ctl.clock.held {
+                rec.ctl.clock.hold(now);
+            } else if !paused && rec.ctl.clock.held {
+                rec.ctl.clock.resume(now);
+            }
+            let active_end = end_time(&spec);
+            let local = rec.ctl.clock.local_clamped(now, active_end);
             let active_ms = (spec.duration_ms * spec.iterations).max(0.0);
             let t = local - spec.delay_ms;
             let phase = if t < 0.0 { 1 } else if t < active_ms || active_ms.is_infinite() { 2 } else { 3 };
@@ -1332,8 +1646,18 @@ pub(crate) fn animate_element(target: AnimTarget, computed: &mut ComputedValues,
             let (prev_phase, prev_iter) = (rec.phase, rec.iteration);
             rec.phase = phase;
             rec.iteration = iteration;
-            if !spec.paused && local < active_end {
+            let done = finished_at(&rec.ctl.clock, local, active_end);
+            let finish_note = done && !rec.ctl.finish_sent;
+            if done {
+                rec.ctl.finish_sent = true;
+            } else {
+                rec.ctl.finish_sent = false;
+            }
+            if !rec.ctl.clock.held && rec.ctl.clock.rate != 0.0 && !done {
                 s.running = true;
+            }
+            if finish_note {
+                s.events.push(AnimationEvent { target, kind: "__finish", name: css_id(target, index, &spec.name), elapsed_s: local / 1000.0 });
             }
             // CSS Animations 1 §4.2: the events a change of phase fires.
             let (start, end, iter) = match (prev_phase, phase) {
@@ -1359,7 +1683,11 @@ pub(crate) fn animate_element(target: AnimTarget, computed: &mut ComputedValues,
         } else {
             0.0
         };
+        if is_current(&spec, local, 1.0) {
+            stacking_side_effect(&rule, computed);
+        }
         let Some(sample) = sample(&spec, local) else { continue };
+        stacking_side_effect(&rule, computed);
         apply_keyframes(&rule, &spec, sample, computed, cascade);
     }
 }
@@ -1476,8 +1804,9 @@ fn apply_keyframes(
     }
 }
 
-fn has_transition_state(t: &Timeline, target: AnimTarget) -> bool {
-    t.state.lock().map(|s| s.transitions.contains_key(&target)).unwrap_or(false)
+/// The script id of a CSS animation.
+pub(crate) fn css_id(target: AnimTarget, index: usize, name: &str) -> String {
+    format!("c{}.{}.{}.{}", target.0, target.1, index, name)
 }
 
 /// The interpolated properties `list` covers.
@@ -1493,7 +1822,7 @@ fn covered_properties(list: &TransitionList) -> Vec<&'static str> {
 }
 
 fn progress_of(rec: &TransitionRecord, now: f64) -> Option<AnimValue> {
-    let local = now - rec.start_ms - rec.delay_ms;
+    let local = rec.ctl.clock.local(now) - rec.delay_ms;
     if local < 0.0 {
         return Some(rec.from.clone());
     }
@@ -1516,6 +1845,7 @@ fn run_transitions(frame: &AnimationFrame, target: AnimTarget, computed: &mut Co
     let props = covered_properties(&list);
     let mut events: Vec<AnimationEvent> = Vec::new();
     let mut running = false;
+    let mut seq_counter = s.next_id;
     let el = s.transitions.entry(target).or_default();
     el.seen = pass_gen;
     el.last.retain(|p, _| props.contains(p));
@@ -1537,12 +1867,19 @@ fn run_transitions(frame: &AnimationFrame, target: AnimTarget, computed: &mut Co
         if let Some(rec) = el.running.get(prop)
             && rec.to == target_value
         {
-            if now - rec.start_ms - rec.delay_ms >= rec.duration_ms {
+            if rec.ctl.cancelled {
+                continue;
+            }
+            let local = rec.ctl.clock.local(now);
+            if (rec.ctl.clock.rate >= 0.0 && local - rec.delay_ms >= rec.duration_ms) || (rec.ctl.clock.rate < 0.0 && local <= 0.0) {
                 events.push(AnimationEvent { target, kind: "transitionend", name: prop.to_string(), elapsed_s: rec.duration_ms / 1000.0 });
+                events.push(AnimationEvent { target, kind: "__finish", name: format!("t{}.{}.{}", target.0, target.1, prop), elapsed_s: 0.0 });
                 el.running.remove(prop);
                 continue;
             }
-            running = true;
+            if !rec.ctl.clock.held && rec.ctl.clock.rate != 0.0 {
+                running = true;
+            }
             if let Some(v) = progress_of(rec, now) {
                 write(prop, computed, v);
             }
@@ -1559,7 +1896,8 @@ fn run_transitions(frame: &AnimationFrame, target: AnimTarget, computed: &mut Co
             el.running.remove(prop);
             continue;
         }
-        let rec = TransitionRecord { from, to: target_value, start_ms: now, duration_ms: duration, delay_ms: delay, easing };
+        let seq = s_next_seq(&mut seq_counter);
+        let rec = TransitionRecord { from, to: target_value, ctl: Control::new(now), duration_ms: duration, delay_ms: delay, easing, seq };
         if let Some(v) = progress_of(&rec, now) {
             write(prop, computed, v);
         }
@@ -1570,10 +1908,16 @@ fn run_transitions(frame: &AnimationFrame, target: AnimTarget, computed: &mut Co
     if el.last.is_empty() && el.running.is_empty() {
         s.transitions.remove(&target);
     }
+    s.next_id = seq_counter;
     if running {
         s.running = true;
     }
     s.events.extend(events);
+}
+
+fn s_next_seq(counter: &mut u64) -> u64 {
+    *counter += 1;
+    *counter
 }
 
 /// A declaration's value as CSS text (keywords and numbers), for re-parsing.
@@ -1640,6 +1984,7 @@ mod tests {
             direction: dir,
             fill,
             paused: false,
+            end_delay_ms: 0.0,
         };
         assert!(sample(&spec(FillMode::None, AnimationDirection::Normal, 1.0), 0.0).is_none());
         assert_eq!(sample(&spec(FillMode::Backwards, AnimationDirection::Normal, 1.0), 0.0).unwrap().progress, 0.0);

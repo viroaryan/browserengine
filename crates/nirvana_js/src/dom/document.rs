@@ -491,6 +491,39 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
         Ok(Value::Undefined)
     });
     global_set(vm, "__nirvanaComputedStyleProp", Value::Object(computed));
+    // `__nirvanaAnim(op, ...args)`: the engine's animation timeline. A DOM node argument
+    // goes over as its node id. `undefined` when no engine timeline is connected.
+    let h = handle.clone();
+    let anim = host_fn(vm, "__nirvanaAnim", 6, move |vm, _this, args, _| {
+        let Some(host) = h.animation_host.borrow().clone() else { return Ok(Value::Undefined) };
+        let op = to_str(vm, &arg(args, 0))?;
+        let mut rest = Vec::with_capacity(args.len().saturating_sub(1));
+        for v in args.iter().skip(1) {
+            let s = match node_id(vm, v) {
+                Some(n) => n.raw().to_string(),
+                None => match v {
+                    Value::Undefined | Value::Null => String::new(),
+                    _ => to_str(vm, v)?,
+                },
+            };
+            rest.push(s);
+        }
+        Ok(js_str(&host(&op, &rest)))
+    });
+    global_set(vm, "__nirvanaAnim", Value::Object(anim));
+    let h = handle.clone();
+    let node_by_id = host_fn(vm, "__nirvanaNodeById", 1, move |vm, _this, args, _| {
+        let n = arg_num(vm, args, 0, -1.0);
+        if !(n >= 0.0) {
+            return Ok(Value::Null);
+        }
+        let id = NodeId::from_raw(n as u32);
+        if h.dom.borrow().get_node(id).is_none() {
+            return Ok(Value::Null);
+        }
+        wrap(vm, &h, Some(id))
+    });
+    global_set(vm, "__nirvanaNodeById", Value::Object(node_by_id));
     global_set(vm, "document", doc);
     // The document object is reachable from the global, but keep it pinned: the host
     // dispatches events to it even if a page deletes `window.document`.

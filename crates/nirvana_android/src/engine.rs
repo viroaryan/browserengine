@@ -69,6 +69,15 @@ pub struct FrameMetrics {
 }
 
 /// Everything computed styles depend on. Two renders with equal keys produce equal style trees.
+/// The inputs of the style pass a script can ask for (see `connect_animation_host`).
+#[derive(Default)]
+struct StyleFlush {
+    sheets: std::rc::Rc<Vec<StyleSheet>>,
+    viewport: (f32, f32),
+    /// The DOM version and sheets the timeline last saw styled.
+    styled: Option<(u64, usize)>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StyleKey {
     dom_version: u64,
@@ -79,6 +88,8 @@ struct StyleKey {
     /// The animation clock while CSS animations or transitions run (0 otherwise), so
     /// each frame of a running animation restyles.
     anim_time_bits: u64,
+    /// Bumped when a script changes an animation (`currentTime = ...`, `pause()`).
+    anim_epoch: u64,
 }
 
 /// Everything layout depends on beyond the style tree.
@@ -153,8 +164,10 @@ pub struct NirvanaEngine {
     width: u32,
     height: u32,
     dom: Option<DomTree>,
-    stylesheets: Vec<StyleSheet>,
+    stylesheets: std::rc::Rc<Vec<StyleSheet>>,
     external_stylesheets: Vec<StyleSheet>,
+    /// What a script's `getAnimations()` needs to bring styles up to date first.
+    style_flush: std::rc::Rc<std::cell::RefCell<StyleFlush>>,
     external_stylesheet_sources: Vec<String>,
     /// Request URL of each external sheet, to honour `<link disabled>` on rebuilds.
     external_stylesheet_urls: Vec<String>,
@@ -224,6 +237,8 @@ pub struct NirvanaEngine {
     anim_sample_ms: f64,
     /// What the last restyle and relayout cost (ms).
     anim_frame_cost_ms: f32,
+    /// Counts script changes to animations, so the next frame restyles.
+    anim_epoch: u64,
     cached_discovered_images: Vec<(NodeId, String)>,
     images_cache_dirty: bool,
     failed_bg_urls: HashSet<String>,
@@ -339,8 +354,9 @@ impl NirvanaEngine {
             width,
             height,
             dom: None,
-            stylesheets: Vec::new(),
+            stylesheets: std::rc::Rc::new(Vec::new()),
             external_stylesheets: Vec::new(),
+            style_flush: std::rc::Rc::new(std::cell::RefCell::new(StyleFlush::default())),
             external_stylesheet_sources: Vec::new(),
             external_stylesheet_urls: Vec::new(),
             attempted_stylesheet_urls: std::collections::HashSet::new(),
@@ -383,6 +399,7 @@ impl NirvanaEngine {
             anim_time_ms: 0.0,
             anim_sample_ms: 0.0,
             anim_frame_cost_ms: 0.0,
+            anim_epoch: 0,
             cached_discovered_images: Vec::new(),
             images_cache_dirty: true,
             failed_bg_urls: HashSet::new(),
@@ -1188,7 +1205,9 @@ impl NirvanaEngine {
     /// Releases excess capacity held by internal collections.
     pub fn shrink_to_fit(&mut self) {
         self.images.shrink_to_fit();
-        self.stylesheets.shrink_to_fit();
+        if let Some(v) = std::rc::Rc::get_mut(&mut self.stylesheets) {
+            v.shrink_to_fit();
+        }
         self.external_stylesheets.shrink_to_fit();
         self.input_buffers.shrink_to_fit();
     }
@@ -1281,7 +1300,8 @@ impl NirvanaEngine {
         self.failed_bg_urls.clear();
         self.images_cache_dirty = true;
         self.fetch_and_decode_images(&dom, None);
-        self.stylesheets.clear();
+        self.stylesheets = std::rc::Rc::new(Vec::new());
+        self.style_flush.borrow_mut().sheets = self.stylesheets.clone();
         self.sheets_gen += 1;
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
@@ -1335,6 +1355,7 @@ impl NirvanaEngine {
         self.install_js_request_filter(&mut js);
         self.page_requests.borrow_mut().new_page();
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
+        self.connect_animation_host(&js, &shared_dom);
 
         let base_url = self.current_url.clone();
         if self.js_enabled {
@@ -1550,6 +1571,7 @@ impl NirvanaEngine {
         self.install_js_request_filter(&mut js);
         self.page_requests.borrow_mut().new_page();
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
+        self.connect_animation_host(&js, &shared_dom);
 
         if self.js_enabled {
             let limits = *self.budget.limits();
@@ -1785,7 +1807,12 @@ impl NirvanaEngine {
         let style_start = std::time::Instant::now();
         let (logical_w, logical_h) = self.css_viewport();
         let anim_running = self.css_timeline.is_running();
-        if anim_running {
+        self.css_timeline.set_clock(self.anim_time_ms);
+        if self.css_timeline.take_dirty() {
+            // A script seeked or paused an animation: show it at the current time.
+            self.anim_epoch += 1;
+            self.anim_sample_ms = self.anim_time_ms;
+        } else if anim_running {
             let interval = (f64::from(self.anim_frame_cost_ms) * 3.0).clamp(16.0, 250.0);
             if self.anim_time_ms - self.anim_sample_ms >= interval - 0.5 {
                 self.anim_sample_ms = self.anim_time_ms;
@@ -1800,12 +1827,18 @@ impl NirvanaEngine {
             viewport_bits: (logical_w.to_bits(), logical_h.to_bits()),
             focused: self.focused_element,
             anim_time_bits: if anim_running { self.anim_sample_ms.to_bits() } else { 0 },
+            anim_epoch: self.anim_epoch,
         };
         let style_reused = self.style_key == Some(style_key) && self.style_tree.is_some();
         let style_tree_arc = match self.style_tree.take() {
             Some(tree) if style_reused => tree,
             _ => {
                 let sheets: Vec<&StyleSheet> = self.stylesheets.iter().collect();
+                {
+                    let mut f = self.style_flush.borrow_mut();
+                    f.viewport = (logical_w, logical_h);
+                    f.styled = Some((dom.version(), std::rc::Rc::as_ptr(&self.stylesheets) as usize));
+                }
                 std::sync::Arc::new(compute_styles_animated(
                     &dom,
                     &sheets,
@@ -3247,7 +3280,8 @@ impl NirvanaEngine {
         if self.force_dark_mode {
             sheets.push(parse_css(DARK_MODE_CSS));
         }
-        self.stylesheets = sheets;
+        self.stylesheets = std::rc::Rc::new(sheets);
+        self.style_flush.borrow_mut().sheets = self.stylesheets.clone();
         self.sheets_gen += 1;
         self.register_inline_data_fonts(gate.as_ref());
     }
@@ -3833,10 +3867,47 @@ impl NirvanaEngine {
             return Err("JsRuntime is not initialized".to_string());
         };
         let res = js.eval(script);
-        if js.has_mutated() {
+        let animations_changed = self.css_timeline.take_dirty();
+        if animations_changed {
+            self.anim_epoch += 1;
+            self.anim_sample_ms = self.anim_time_ms;
+        }
+        if js.has_mutated() || animations_changed {
             self.render_guarded();
         }
         res
+    }
+
+    /// Connects the page's Web Animations API to the CSS animation timeline.
+    fn connect_animation_host(&self, js: &nirvana_js::JsRuntime, dom: &std::rc::Rc<std::cell::RefCell<DomTree>>) {
+        let timeline = self.css_timeline.clone();
+        {
+            let mut f = self.style_flush.borrow_mut();
+            f.viewport = self.css_viewport();
+            f.sheets = self.stylesheets.clone();
+            f.styled = None;
+        }
+        let flush = self.style_flush.clone();
+        let dom = std::rc::Rc::downgrade(dom);
+        js.set_animation_host(std::rc::Rc::new(move |op: &str, args: &[String]| {
+            // `getAnimations()` and reading an animation see the page as it is now, so
+            // bring styles up to date when the page changed since the last style pass
+            // (browsers flush style there too).
+            if matches!(op, "list" | "get")
+                && let Some(dom) = dom.upgrade()
+                && let Ok(dom) = dom.try_borrow()
+            {
+                let mut f = flush.borrow_mut();
+                let key = (dom.version(), std::rc::Rc::as_ptr(&f.sheets) as usize);
+                if f.styled != Some(key) {
+                    f.styled = Some(key);
+                    let sheets: Vec<&StyleSheet> = f.sheets.iter().collect();
+                    let now = timeline.script_call("clock", &[]).parse::<f64>().unwrap_or(0.0);
+                    let _ = compute_styles_animated(&dom, &sheets, f.viewport.0, f.viewport.1, Some(&timeline), now);
+                }
+            }
+            timeline.script_call(op, args)
+        }));
     }
 
     /// Steps the active JS event loop timers by `delta_ms` milliseconds and fires expired timers.
@@ -3845,6 +3916,7 @@ impl NirvanaEngine {
     /// loops forever still yields control back to the UI.
     pub fn step_timers(&mut self, delta_ms: u64) -> usize {
         self.anim_time_ms += delta_ms as f64;
+        self.css_timeline.set_clock(self.anim_time_ms);
         let mut executed = 0;
         let mut mutated = self.flush_scroll_work();
         let limits = *self.budget.limits();
@@ -3860,7 +3932,18 @@ impl NirvanaEngine {
             // They go out after this frame's timers, so an animation frame callback a
             // listener asks for runs on the next frame, as in browsers.
             for ev in anim_events {
-                let _ = js.dispatch_event(NodeId::from_raw(ev.target.0), ev.kind);
+                if ev.kind == "__finish" {
+                    // An `Animation` object's finish: its `finished` promise and event.
+                    let call = format!("typeof __nirvanaAnimNotify === 'function' && __nirvanaAnimNotify({:?}, 'finish')", ev.name);
+                    let _ = js.eval(&call);
+                } else {
+                    let _ = js.dispatch_event(NodeId::from_raw(ev.target.0), ev.kind);
+                }
+            }
+            if self.css_timeline.take_dirty() {
+                self.anim_epoch += 1;
+                self.anim_sample_ms = self.anim_time_ms;
+                mutated = true;
             }
             if js.has_mutated() {
                 mutated = true;

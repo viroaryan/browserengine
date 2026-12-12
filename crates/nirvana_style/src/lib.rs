@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod animation;
+pub mod web_animations;
 pub mod background;
 pub mod compute;
 pub mod effects;
