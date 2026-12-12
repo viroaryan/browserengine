@@ -37,8 +37,16 @@ SITES = [
     "https://www.npmjs.com", "https://www.apple.com",
 ]
 
-CHROME_WAIT = 12
-NIRVANA_WAIT = 25
+# The 20-site set: documentation, news, Indian sites, and two script-heavy apps
+# (Reddit, Bing) so the mean is not only easy pages. No site Chrome is signed in to.
+SITES_20 = [
+    "https://example.com", "https://www.gnu.org", "https://www.rfc-editor.org", "https://www.sqlite.org",
+    "https://lite.cnn.com", "https://www.rust-lang.org", "https://doc.rust-lang.org/book/", "https://go.dev",
+    "https://developer.mozilla.org/en-US/", "https://git-scm.com", "https://kubernetes.io",
+    "https://en.m.wikipedia.org/wiki/Rust_(programming_language)", "https://hi.wikipedia.org",
+    "https://news.ycombinator.com", "https://lobste.rs", "https://www.bbc.com/news", "https://www.ndtv.com",
+    "https://www.w3schools.com", "https://www.reddit.com", "https://www.bing.com/search?q=rust+programming",
+]
 
 
 def adb(*args, binary=False):
@@ -106,11 +114,15 @@ def main():
     ap.add_argument("--chrome-top", type=int, default=0, help="page starts at this y in Chrome shots (0 = detect)")
     ap.add_argument("--nirvana-top", type=int, default=0)
     ap.add_argument("--bottom", type=int, default=80)
+    ap.add_argument("--sites", type=int, default=40, help="20 = the SITES_20 set")
+    ap.add_argument("--chrome-wait", type=int, default=12, help="seconds before the Chrome screenshot")
+    ap.add_argument("--nirvana-wait", type=int, default=25, help="seconds before the Nirvana screenshot")
     args = ap.parse_args()
 
     out_dir = os.path.join(ROOT, "harness", "phone", args.label)
     os.makedirs(out_dir, exist_ok=True)
-    sites = [s for s in SITES if not args.only or args.only in s]
+    base = SITES_20 if args.sites == 20 else SITES
+    sites = [s for s in base if not args.only or args.only in s]
     model = adb("shell", "getprop", "ro.product.model").strip()
     version = re.search(r"versionName=(\S+)", adb("shell", "dumpsys", "package", "com.nirvana.browser"))
     results = []
@@ -120,11 +132,14 @@ def main():
         adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
         adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url,
             "-e", "com.android.browser.application_id", "nirvana-survey", "com.android.chrome")
-        time.sleep(CHROME_WAIT)
+        time.sleep(args.chrome_wait)
         screencap(raw_c)
         t0 = time.time()
+        adb("logcat", "-c")
         adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url, "-n", "com.nirvana.browser/.MainActivity")
-        time.sleep(NIRVANA_WAIT)
+        time.sleep(args.nirvana_wait)
+        loads = re.findall(r"NirvanaLoad.*?ms=(\d+)", adb("logcat", "-d", "-s", "NirvanaLoad:I"))
+        load_ms = int(loads[-1]) if loads else None
         screencap(raw_n)
         ct = args.chrome_top or toolbar_bottom(raw_c)
         nt = args.nirvana_top or toolbar_bottom(raw_n)
@@ -135,9 +150,9 @@ def main():
         os.remove(raw_n)
         sc = score(pc, pn, os.path.join(out_dir, s + "-diff.png"))
         row = {"url": url, "slug": s, "content": sc[0] if sc else None, "blocks": sc[1] if sc else None,
-               "pixels": sc[2] if sc else None}
+               "pixels": sc[2] if sc else None, "nirvana_load_ms": load_ms}
         results.append(row)
-        print(f"[{i + 1}/{len(sites)}] {url}: {sc}", flush=True)
+        print(f"[{i + 1}/{len(sites)}] {url}: {sc} load={load_ms} ms", flush=True)
 
     ok = [r for r in results if r["content"] is not None]
     mean = lambda k: round(sum(r[k] for r in ok) / len(ok), 2) if ok else 0

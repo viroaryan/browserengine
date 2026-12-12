@@ -759,9 +759,16 @@ class MainActivity : AppCompatActivity() {
         btnRefresh.setImageResource(R.drawable.ic_refresh)
     }
 
+    private var loadStartedAt = 0L
+
     private fun setLoadingState(loading: Boolean) {
         val wasLoading = isLoading
         isLoading = loading
+        // One line per finished load, read by scripts/phone_survey.py for load times.
+        if (loading && !wasLoading) loadStartedAt = android.os.SystemClock.elapsedRealtime()
+        if (!loading && wasLoading && loadStartedAt > 0) {
+            android.util.Log.i("NirvanaLoad", "ms=${android.os.SystemClock.elapsedRealtime() - loadStartedAt} url=${currentTab().url}")
+        }
         if (loading) progressBar.start() else if (wasLoading) progressBar.finish()
         btnRefresh.setImageResource(if (loading) R.drawable.ic_stop else R.drawable.ic_refresh)
     }

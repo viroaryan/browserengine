@@ -989,7 +989,11 @@ fn apply_cascaded(
         // `direction` too: logical inline sides map to physical ones through it.
         name == "font-size" || name == "font-family" || name == "color-scheme" || name == "color" || name == "direction"
     };
-    for decl in ordered.iter().filter(|d| first_pass(&d.name)) {
+    // `color-scheme` before everything: `color: CanvasText` and `light-dark()` read it.
+    for decl in ordered.iter().filter(|d| d.name == "color-scheme") {
+        apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
+    }
+    for decl in ordered.iter().filter(|d| first_pass(&d.name) && d.name != "color-scheme") {
         font_dirty |= apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
     }
     // Chromium's generic-monospace size: 13px where other text gets 16px.

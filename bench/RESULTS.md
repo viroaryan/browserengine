@@ -5,28 +5,28 @@ Times are milliseconds, best of 3 (lower is better). Same machine, release build
 
 | Benchmark | Boa | priti12 | V8 jitless | V8 (JIT) | priti12 vs Boa | Same result as V8 |
 |---|---:|---:|---:|---:|---:|:---:|
-| 01_fib | 123.4 | 105.7 | 74.8 | 53.4 | 1.17× | ✓ |
-| 02_loop_math | 281.8 | 287.7 | 111.1 | 24.3 | 0.98× | ✓ |
-| 03_object_alloc | 508.2 | 168.2 | 61.1 | 4.7 | 3.02× | ✓ |
-| 04_array_hof | 598.2 | 114.5 | 61.3 | 41.2 | 5.23× | ✓ |
-| 05_string_build | 1189.3 | 36.6 | 47.2 | 37.7 | 32.51× | ✓ |
-| 06_prototype_calls | 496.6 | 240.8 | 83.4 | 42.4 | 2.06× | ✓ |
-| 07_closures | 312.0 | 222.6 | 46.1 | 6.2 | 1.40× | ✓ |
-| 08_json | 671.4 | 66.7 | 34.0 | 34.8 | 10.07× | ✓ |
-| 09_regex | 417.1 | 31.3 | 10.4 | 6.3 | 13.34× | ✓ |
-| 10_sort | 831.1 | 125.6 | 158.4 | 114.6 | 6.62× | ✓ |
-| 11_map_set | 139.9 | 89.2 | 29.6 | 22.9 | 1.57× | ✓ |
-| 12_classes | 128.5 | 88.1 | 23.2 | 3.6 | 1.46× | ✓ |
-| 13_typed_array | 227.4 | 59.1 | 47.6 | 7.7 | 3.85× | ✓ |
-| 14_nbody | 445.2 | 330.0 | 127.0 | 38.0 | 1.35× | ✓ |
-| 15_string_ops | 761.1 | 27.6 | 19.9 | 20.5 | 27.54× | ✓ |
-| 16_try_catch | — | 66.0 | 101.0 | 120.8 | — | ✓ |
-| 17_destructuring | 1654.7 | 418.1 | 177.8 | 60.6 | 3.96× | ✓ |
-| 18_generators | 464.0 | 250.2 | 69.9 | 19.2 | 1.85× | ✓ |
-| 19_poly_props | 252.5 | 205.0 | 64.6 | 5.8 | 1.23× | ✓ |
-| 20_sieve | 1066.7 | 206.6 | 168.4 | 15.4 | 5.16× | ✓ |
-| 21_matrix | 178.4 | 87.8 | 40.8 | 5.9 | 2.03× | ✓ |
-| 22_bigint | 1.0 | 1.8 | 0.4 | 0.5 | 0.56× | ✓ |
+| 01_fib | 190.5 | 97.7 | 58.5 | 51.7 | 1.95× | ✓ |
+| 02_loop_math | 421.9 | 237.6 | 81.9 | 18.7 | 1.78× | ✓ |
+| 03_object_alloc | 711.5 | 139.5 | 59.7 | 4.3 | 5.10× | ✓ |
+| 04_array_hof | 902.6 | 108.2 | 63.6 | 32.5 | 8.34× | ✓ |
+| 05_string_build | 1265.5 | 32.8 | 35.1 | 27.9 | 38.62× | ✓ |
+| 06_prototype_calls | 782.5 | 203.9 | 139.1 | 60.3 | 3.84× | ✓ |
+| 07_closures | 626.4 | 364.4 | 85.6 | 12.4 | 1.72× | ✓ |
+| 08_json | 1134.1 | 86.3 | 18.3 | 20.6 | 13.15× | ✓ |
+| 09_regex | 659.9 | 66.9 | 26.3 | 15.1 | 9.87× | ✓ |
+| 10_sort | 2785.0 | 238.1 | 356.2 | 227.9 | 11.70× | ✓ |
+| 11_map_set | 510.3 | 225.8 | 93.2 | 54.6 | 2.26× | ✓ |
+| 12_classes | 530.0 | 171.2 | 55.5 | 4.9 | 3.10× | ✓ |
+| 13_typed_array | 448.0 | 161.7 | 161.3 | 11.5 | 2.77× | ✓ |
+| 14_nbody | 1360.2 | 287.0 | 139.5 | 45.9 | 4.74× | ✓ |
+| 15_string_ops | 578.1 | 42.9 | 19.9 | 16.5 | 13.47× | ✓ |
+| 16_try_catch | — | 86.7 | 89.5 | 126.4 | — | ✓ |
+| 17_destructuring | 2382.3 | 407.2 | 134.0 | 51.8 | 5.85× | ✓ |
+| 18_generators | 613.9 | 245.6 | 59.6 | 20.0 | 2.50× | ✓ |
+| 19_poly_props | 379.5 | 144.2 | 55.2 | 5.0 | 2.63× | ✓ |
+| 20_sieve | 1187.4 | 195.8 | 164.5 | 12.8 | 6.06× | ✓ |
+| 21_matrix | 185.7 | 80.4 | 33.7 | 6.0 | 2.31× | ✓ |
+| 22_bigint | 1.1 | 2.2 | 0.3 | 0.6 | 0.49× | ✓ |
 
 Where Boa got a different answer or failed (the last column compares priti12 with V8):
 
@@ -36,4 +36,4 @@ Where Boa got a different answer or failed (the last column compares priti12 wit
     at <main> (unknown at :3:4)
 - `17_destructuring`: Boa returned 40001800000; V8 and priti12 returned 40001400000
 
-**Geometric mean over 21 benchmarks:** priti12 is 3.13× Boa's speed, 0.46× V8-jitless's speed, and 0.155× full V8's speed (values above 1 mean priti12 is faster).
+**Geometric mean over 21 benchmarks:** priti12 is 4.29× Boa's speed, 0.44× V8-jitless's speed, and 0.145× full V8's speed (values above 1 mean priti12 is faster).
