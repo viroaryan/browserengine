@@ -729,6 +729,10 @@ pub struct ComputedValues {
     /// `-webkit-box-flex`: in a legacy `display: -webkit-box` both how much an item grows
     /// and how much it shrinks.
     pub webkit_box_flex: f32,
+    /// `animation-*` (CSS Animations 1); not inherited.
+    pub animation: Option<std::sync::Arc<crate::animation::AnimationList>>,
+    /// `transition-*` (CSS Transitions 1); not inherited.
+    pub transition: Option<std::sync::Arc<crate::animation::TransitionList>>,
     /// `align-content`: how a multi-line flex container (or grid) spreads its lines/tracks.
     pub align_content_center: bool,
     pub align_content_end: bool,
@@ -1108,6 +1112,8 @@ impl Default for ComputedValues {
             align_self_safe: false,
             justify_content_safe: false,
             webkit_box_flex: 0.0,
+            animation: None,
+            transition: None,
             align_self: AlignSelf::Auto,
             justify_self: AlignSelf::Auto,
             top: Length::Auto,

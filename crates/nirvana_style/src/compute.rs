@@ -576,6 +576,38 @@ pub fn compute_styles_with_viewport(
     viewport_w: f32,
     viewport_h: f32,
 ) -> StyleTree {
+    compute_styles_animated(dom, stylesheets, viewport_w, viewport_h, None, 0.0)
+}
+
+/// Like [`compute_styles_with_viewport`], sampling CSS animations and transitions at
+/// `now_ms` on `timeline` (which remembers when each one started). Without a timeline
+/// every animation is sampled at its start.
+pub fn compute_styles_animated(
+    dom: &DomTree,
+    stylesheets: &[&StyleSheet],
+    viewport_w: f32,
+    viewport_h: f32,
+    timeline: Option<&crate::animation::Timeline>,
+    now_ms: f64,
+) -> StyleTree {
+    let has_keyframes = stylesheets.iter().any(|s| !s.keyframes.is_empty());
+    let frame = (has_keyframes || timeline.is_some())
+        .then(|| crate::animation::AnimationFrame::new(stylesheets, now_ms, timeline));
+    let _anim_guard = crate::animation::FrameGuard::enter(frame.clone());
+    let tree = compute_styles_inner(dom, stylesheets, viewport_w, viewport_h, frame.as_ref());
+    if let Some(f) = &frame {
+        f.finish();
+    }
+    tree
+}
+
+fn compute_styles_inner(
+    dom: &DomTree,
+    stylesheets: &[&StyleSheet],
+    viewport_w: f32,
+    viewport_h: f32,
+    frame: Option<&crate::animation::AnimationFrame>,
+) -> StyleTree {
     let _vp_guard = ViewportUnitGuard::enter(viewport_w, viewport_h, ROOT_FONT_SIZE_PX);
     let mut style_tree = StyleTree::default();
     let ua_sheet = user_agent_stylesheet();
@@ -688,6 +720,7 @@ pub fn compute_styles_with_viewport(
             .par_iter()
             .map(|(root_child, parent_arc, bloom, vars)| {
                 let _guard = ViewportUnitGuard::enter(viewport_w, viewport_h, root_rem);
+                let _anim = crate::animation::FrameGuard::enter(frame.cloned());
                 style_subtree_local(dom, *root_child, parent_arc.clone(), *bloom, vars.clone(), &index)
             })
             .collect();
@@ -729,6 +762,7 @@ fn compute_pseudos_into<'r, 'a>(
             Some(elem_arc.as_ref()),
             next_vars,
             None,
+            1,
         )
         && style.content != ContentKind::None
     {
@@ -745,6 +779,7 @@ fn compute_pseudos_into<'r, 'a>(
             Some(elem_arc.as_ref()),
             next_vars,
             None,
+            2,
         )
         && style.content != ContentKind::None
     {
@@ -767,6 +802,7 @@ fn compute_pseudos_into<'r, 'a>(
             Some(elem_arc.as_ref()),
             next_vars,
             Some(Rgba::new(115, 120, 130, 255)),
+            3,
         )
     {
         pseudos_out.insert((node_id, PseudoKind::Placeholder), style);
@@ -868,6 +904,7 @@ fn compute_pseudo_style<'r, 'a>(
     parent_style: Option<&ComputedValues>,
     root_vars: &VarScope,
     seed_color: Option<Rgba>,
+    pseudo_tag: u8,
 ) -> Option<ComputedValues> {
     bucket.collect_candidates(dom, node_id, ancestor_bloom, candidates);
     if candidates.is_empty() {
@@ -912,6 +949,9 @@ fn compute_pseudo_style<'r, 'a>(
     let local_vars: HashMap<String, PropertyValue> = HashMap::new();
     let ordered: Vec<&Declaration> = matched.iter().map(|m| m.decl).collect();
     apply_cascaded(&mut computed, &ordered, font_size, parent_style, &local_vars, root_vars);
+    if computed.animation.is_some() || computed.transition.is_some() {
+        run_animations((node_id.raw(), pseudo_tag), &mut computed, &ordered, font_size, parent_style, &local_vars, root_vars);
+    }
     Some(computed)
 }
 
@@ -1035,6 +1075,31 @@ fn apply_cascaded(
     {
         computed.text_fill_color = Some(first.color);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Samples the element's CSS animations and transitions on top of its cascaded values.
+#[allow(clippy::too_many_arguments)]
+fn run_animations(
+    target: crate::animation::AnimTarget,
+    computed: &mut ComputedValues,
+    ordered: &[&Declaration],
+    parent_font_size: f32,
+    parent_style: Option<&ComputedValues>,
+    local_vars: &HashMap<String, PropertyValue>,
+    root_vars: &VarScope,
+) {
+    let important: Vec<&str> = ordered.iter().filter(|d| d.important).map(|d| d.name.as_str()).collect();
+    let apply = |cv: &mut ComputedValues, d: &Declaration| {
+        let font = apply_decl_with_vars(cv, d, parent_font_size, parent_style, local_vars, root_vars, true);
+        cv.finalize_borders();
+        if font {
+            cv.refresh_font();
+        }
+    };
+    let is_important = |name: &str| important.iter().any(|n| *n == name);
+    let cascade = crate::animation::ElementCascade { apply: &apply, important: &is_important };
+    crate::animation::animate_element(target, computed, &cascade);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1170,6 +1235,9 @@ fn compute_single_element_style<'r, 'a>(
 
     apply_html_presentational_attrs(dom, node_id, &mut computed);
     resolve_svg_paints(dom, node_id, &mut computed, &local_vars, root_vars);
+    if computed.animation.is_some() || computed.transition.is_some() {
+        run_animations((node_id.raw(), 0), &mut computed, &ordered, parent_font_size, parent_style, &local_vars, root_vars);
+    }
     computed.svg_inner = dom.namespace(node_id) == Some(nirvana_dom::node::Namespace::Svg)
         && dom.parent(node_id).and_then(|p| dom.namespace(p)) == Some(nirvana_dom::node::Namespace::Svg);
 
@@ -1839,7 +1907,10 @@ fn apply_declaration(
         return apply_declaration(computed, &mapped, parent_font_size, parent_style);
     }
     // Generic W3C CSS-wide keywords (`inherit`, `initial`, `unset`, `revert`)
+    // (`animation-*` / `transition-*` handle them themselves, per list.)
     if let PropertyValue::Keyword(k) = &decl.value
+        && !decl.name.starts_with("animation")
+        && !decl.name.starts_with("transition")
         && let Some(dirty) = apply_css_wide_keyword(computed, &decl.name, k, parent_style)
     {
         return dirty;
@@ -2063,6 +2134,15 @@ fn apply_declaration(
                     }
                 }
             }
+        }
+        "animation" | "animation-name" | "animation-duration" | "animation-delay"
+        | "animation-timing-function" | "animation-iteration-count" | "animation-direction"
+        | "animation-fill-mode" | "animation-play-state" => {
+            crate::animation::apply_animation_decl(computed, parent_style, &decl.name, &crate::animation::decl_text(decl));
+        }
+        "transition" | "transition-property" | "transition-duration" | "transition-delay"
+        | "transition-timing-function" => {
+            crate::animation::apply_transition_decl(computed, parent_style, &decl.name, &crate::animation::decl_text(decl));
         }
         "transform" => {
             if let PropertyValue::Keyword(k) = &decl.value {

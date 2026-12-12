@@ -1557,7 +1557,8 @@
     dval('pictureInPictureEnabled', false);
     dval('pointerLockElement', null);
     dval('adoptedStyleSheets', []);
-    dval('timeline', { currentTime: 0 });
+    // The document timeline: its time is the page's clock (performance.now()).
+    dval('timeline', { get currentTime() { return typeof performance !== 'undefined' ? performance.now() : 0; } });
     dval('lastModified', new Date().toLocaleString());
     dval('doctype', makeDocType('html', '', ''));
     dval('implementation', {

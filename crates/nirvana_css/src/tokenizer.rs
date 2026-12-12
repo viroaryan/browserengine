@@ -516,6 +516,18 @@ impl<'a> CssTokenizer<'a> {
             if let Some(k) = deg {
                 return Token::Number(val * k);
             }
+            // Times (`animation-duration`, `transition-delay`, ...) have no length unit to
+            // carry them, so they become an identifier in milliseconds (`1.5s` -> `1500ms`),
+            // which keeps them apart from the plain numbers next to them in a shorthand
+            // (`spin 2 1s`: two iterations of one second).
+            let ms = match lower.as_str() {
+                "s" => Some(1000.0),
+                "ms" => Some(1.0),
+                _ => None,
+            };
+            if let Some(k) = ms {
+                return Token::Ident(format!("{}ms", val * k));
+            }
             if lower == "n" || lower.starts_with("n-") {
                 self.pos = before_unit;
             }

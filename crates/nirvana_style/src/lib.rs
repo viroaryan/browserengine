@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod animation;
 pub mod background;
 pub mod compute;
 pub mod effects;
@@ -8,7 +9,7 @@ pub mod properties;
 pub mod user_agent;
 pub mod values;
 
-pub use compute::{compute_styles, StyleTree};
+pub use compute::{compute_styles, compute_styles_animated, StyleTree};
 pub use matcher::matches_selector;
 pub use user_agent::user_agent_stylesheet;
 pub use values::{

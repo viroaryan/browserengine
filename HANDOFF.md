@@ -136,15 +136,16 @@ Work happens on `browser/round-N` branches cut from `main`; each round is merged
 only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-fast` shows
 0 failures, then both `main` and the round branch are pushed.
 
-### Where it stands after round 35
-- Workspace tests: **1353 passed, 0 failed, 3 ignored**.
+### Where it stands after round 36
+- Workspace tests: **1390 passed, 0 failed, 3 ignored**.
 - WPT reftests (`crates/nirvana_android/examples/wpt_reftest.rs`, 800×600, pixel compare
-  against each test's reference), passes before round 17 work began → after round 35:
+  against each test's reference), passes before round 17 work began → after round 36:
   - CSS2/tables 56 → 206, css-tables 69 → 92, css-position 103 → 138
   - CSS2/margin-padding-clear 551 → 583, CSS2/floats 60 → 72, CSS2/floats-clear 116 → 129
   - CSS2/normal-flow 562 → 573, css-flexbox 529 → 563, css-backgrounds 241 → 442
   - css-overflow 220 → 364 (line-clamp 79 → 217 of 398), css-ui 852 → 867
-  - CSS2/positioning 415 → 417, css-transforms 407 → 596 (measured from round 34), css-images 202 (whole directory; `object-*` was 75 before round 17)
+  - CSS2/positioning 415 → 417, css-transforms 407 → 604 (measured from round 34), css-images 202 (whole directory; `object-*` was 75 before round 17)
+  - css-animations 8 → 23 of 37, css-transitions 6 of 6 (both measured from round 35)
 - Known losses vs round 18:
   `css-flexbox/flexbox-baseline-multi-line-vert-001` (216 px, vertical writing mode) and
   `css-tables/paint/col-paint-vrl-rtl` (vertical-rl tables are not supported), and since
@@ -152,10 +153,13 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   accident while inline-blocks next to an absolute box were stacked; sticky inside
   `display: table-row`/`table` boxes is the real gap). Round 35 lost four
   `css-transforms/animation/*-explicit-and-implicit-keyframes` tests that passed by
-  accident: their references use static `rotate`/`scale`, which now work, but CSS
-  `@keyframes` animations are not implemented yet.
+  accident: their references use static `rotate`/`scale`, which now work; round 36 got
+  them back with real `@keyframes` support. Round 36 lost three
+  `css-backgrounds/animations/*` tests that passed by accident (they drive the animation
+  through `getAnimations()` / `currentTime`, the Web Animations API, which CSS animations
+  do not expose yet).
 
-### What rounds 17–35 added
+### What rounds 17–36 added
 - Round 17: `position: sticky` inside scroll containers, relative offsets on inline boxes,
   no forced 20px minimum on floats, `object-position` and clipping of replaced content.
 - Round 18: auto-width tables shrink to their columns; cell widths include padding and
@@ -260,6 +264,22 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   Left: CSS animations and transitions, a synchronous style flush for scripts
   (`getComputedStyle` in an inline script sees the last render), percentages in the
   computed `transform`, 3D `preserve-3d`/`perspective`.
+- Round 36: CSS Animations and Transitions (`nirvana_style/src/animation.rs`). `@keyframes`
+  (also prefixed, inside `@media`), the `animation` and `transition` shorthands and
+  longhands (comma lists, `inherit`), easing (`cubic-bezier`, `steps`, `linear()`),
+  delay, fill mode, direction, iteration count, play state. The engine's clock
+  (`step_timers`) drives a timeline that remembers when each animation started, so
+  restyles keep them running; values are sampled after the cascade (below `!important`)
+  for opacity, transforms, colours, lengths and more, discrete otherwise (`display`
+  stays visible while animating to/from `none`). Transitions start when a covered
+  property changes and resume from the on-screen value when interrupted.
+  `animationstart`/`iteration`/`end` and `transitionstart`/`end` reach scripts;
+  `document.timeline.currentTime` follows the page clock. While animations run, the
+  style clock steps at least every 3× the last restyle+layout cost (16–250 ms), so a
+  heavy page with a spinner does not restyle every frame. The WPT harness now draws a
+  frame while an animation runs and runs one frame after `reftest-wait`, as the app
+  and the WPT runner do. Not done: the Web Animations API view of CSS animations
+  (`getAnimations()`), `::marker`/shadow-tree keyframe scoping.
 
 ### How to run WPT locally
 1. Clone WPT sparsely (`git clone --filter=blob:none --sparse https://github.com/web-platform-tests/wpt`,

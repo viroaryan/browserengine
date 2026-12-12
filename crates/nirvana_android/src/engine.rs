@@ -28,7 +28,7 @@ use nirvana_layout::layout::layout_document_with_context;
 use nirvana_layout::tree_builder::LayoutContext;
 use nirvana_net::loader::ResourceLoader;
 use nirvana_net::sandbox::{RequestKind, SandboxCounters, SecurityGate};
-use nirvana_style::compute::{compute_styles_with_viewport, StyleTree};
+use nirvana_style::compute::{compute_styles_animated, StyleTree};
 use nirvana_url::Url;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -76,6 +76,9 @@ struct StyleKey {
     font_gen: u64,
     viewport_bits: (u32, u32),
     focused: Option<NodeId>,
+    /// The animation clock while CSS animations or transitions run (0 otherwise), so
+    /// each frame of a running animation restyles.
+    anim_time_bits: u64,
 }
 
 /// Everything layout depends on beyond the style tree.
@@ -211,6 +214,16 @@ pub struct NirvanaEngine {
     /// `advance_animations` walks each one and swaps the current frame's `Arc` into
     /// `images`, so painting stays a plain lookup.
     animated: HashMap<String, AnimatedState>,
+    /// CSS animations and transitions: when each started.
+    css_timeline: nirvana_style::animation::Timeline,
+    /// The animation clock (ms), advanced by `step_timers`.
+    anim_time_ms: f64,
+    /// The clock time styles were last sampled at. While animations run it moves in
+    /// steps no shorter than a few times the cost of a frame, so a heavy page with an
+    /// endless spinner does not spend every frame restyling.
+    anim_sample_ms: f64,
+    /// What the last restyle and relayout cost (ms).
+    anim_frame_cost_ms: f32,
     cached_discovered_images: Vec<(NodeId, String)>,
     images_cache_dirty: bool,
     failed_bg_urls: HashSet<String>,
@@ -366,6 +379,10 @@ impl NirvanaEngine {
             page_title: None,
             images: ImageMap::new(),
             animated: HashMap::new(),
+            css_timeline: nirvana_style::animation::Timeline::new(),
+            anim_time_ms: 0.0,
+            anim_sample_ms: 0.0,
+            anim_frame_cost_ms: 0.0,
             cached_discovered_images: Vec::new(),
             images_cache_dirty: true,
             failed_bg_urls: HashSet::new(),
@@ -1158,6 +1175,7 @@ impl NirvanaEngine {
     pub fn clear_image_cache(&mut self) {
         self.images.clear();
         self.animated.clear();
+        self.css_timeline.reset();
         self.images.shrink_to_fit();
     }
 
@@ -1253,6 +1271,7 @@ impl NirvanaEngine {
         self.page_title = discover_title(&dom);
         self.images.clear();
         self.animated.clear();
+        self.css_timeline.reset();
         self.failed_bg_urls.clear();
         self.images_cache_dirty = true;
         self.fetch_and_decode_images(&dom, None);
@@ -1430,6 +1449,7 @@ impl NirvanaEngine {
 
         self.images.clear();
         self.animated.clear();
+        self.css_timeline.reset();
         self.failed_bg_urls.clear();
         self.images_cache_dirty = true;
         for (src, canonical, arc_img) in nav.decoded_images {
@@ -1758,20 +1778,35 @@ impl NirvanaEngine {
 
         let style_start = std::time::Instant::now();
         let (logical_w, logical_h) = self.css_viewport();
+        let anim_running = self.css_timeline.is_running();
+        if anim_running {
+            let interval = (f64::from(self.anim_frame_cost_ms) * 3.0).clamp(16.0, 250.0);
+            if self.anim_time_ms - self.anim_sample_ms >= interval - 0.5 {
+                self.anim_sample_ms = self.anim_time_ms;
+            }
+        } else {
+            self.anim_sample_ms = self.anim_time_ms;
+        }
         let style_key = StyleKey {
             dom_version: dom.version(),
             sheets_gen: self.sheets_gen,
             font_gen: nirvana_font::font_generation(),
             viewport_bits: (logical_w.to_bits(), logical_h.to_bits()),
             focused: self.focused_element,
+            anim_time_bits: if anim_running { self.anim_sample_ms.to_bits() } else { 0 },
         };
         let style_reused = self.style_key == Some(style_key) && self.style_tree.is_some();
         let style_tree_arc = match self.style_tree.take() {
             Some(tree) if style_reused => tree,
             _ => {
                 let sheets: Vec<&StyleSheet> = self.stylesheets.iter().collect();
-                std::sync::Arc::new(compute_styles_with_viewport(
-                    &dom, &sheets, logical_w, logical_h,
+                std::sync::Arc::new(compute_styles_animated(
+                    &dom,
+                    &sheets,
+                    logical_w,
+                    logical_h,
+                    Some(&self.css_timeline),
+                    self.anim_sample_ms,
                 ))
             }
         };
@@ -1891,6 +1926,11 @@ impl NirvanaEngine {
 
         self.last_metrics.style_time_ms = style_time_ms;
         self.last_metrics.layout_time_ms = layout_time_ms;
+        // Only frames that an animation restyled count: the first frame of a page also
+        // loads fonts and would make animations step slowly from the start.
+        if !style_reused && anim_running {
+            self.anim_frame_cost_ms = style_time_ms + layout_time_ms;
+        }
         self.last_metrics.raster_time_ms = raster_time_ms;
         self.last_metrics.total_frame_time_ms = total_frame_time_ms;
 
@@ -3788,9 +3828,11 @@ impl NirvanaEngine {
     /// A frame timer budget bounds the whole tick, so a page whose `setInterval` callback
     /// loops forever still yields control back to the UI.
     pub fn step_timers(&mut self, delta_ms: u64) -> usize {
+        self.anim_time_ms += delta_ms as f64;
         let mut executed = 0;
         let mut mutated = self.flush_scroll_work();
         let limits = *self.budget.limits();
+        let anim_events = self.css_timeline.take_events();
         if let Some(mut js) = self.js_runtime.take() {
             let mut timer_budget = ScriptBudget::new(
                 limits.frame_script_deadline_ms,
@@ -3798,6 +3840,12 @@ impl NirvanaEngine {
                 limits.frame_scripts,
             );
             executed = js.step_timers_with_budget(delta_ms, &mut timer_budget);
+            // `animationstart` / `animationend` / `transitionend` from the last style pass.
+            // They go out after this frame's timers, so an animation frame callback a
+            // listener asks for runs on the next frame, as in browsers.
+            for ev in anim_events {
+                let _ = js.dispatch_event(NodeId::from_raw(ev.target.0), ev.kind);
+            }
             if js.has_mutated() {
                 mutated = true;
                 if let Some(s_dom) = self.shared_dom.clone() {
@@ -4021,13 +4069,13 @@ impl NirvanaEngine {
         for (key, frame) in swaps {
             self.images.insert(key, frame);
         }
-        changed
+        changed || self.css_timeline.is_running()
     }
 
     /// Whether the page has an animation with frames left to show, so the caller can
     /// keep its loop fast.
     pub fn has_active_animations(&self) -> bool {
-        self.animated.values().any(|st| !st.finished)
+        self.animated.values().any(|st| !st.finished) || self.css_timeline.is_running()
     }
 
     /// Returns a mutable reference to the active JS runtime, if available.

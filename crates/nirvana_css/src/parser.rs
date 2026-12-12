@@ -2,7 +2,7 @@
 
 use crate::ast::{
     ShadowLayer,
-    AttrOp, Combinator, Declaration, FontFaceRule, GridPlacement, GridTrackDef, PropertyValue,
+    AttrOp, Combinator, Declaration, FontFaceRule, Keyframe, KeyframesRule, GridPlacement, GridTrackDef, PropertyValue,
     RelativeSelector, RuleSet, Selector, SelectorSegment, SimpleSelector, StyleSheet,
 };
 use crate::token::{DimensionUnit, Token};
@@ -51,6 +51,7 @@ struct CssParser {
     layer_stack: Vec<String>,
     layer_order: Vec<String>,
     anon_layer_seq: usize,
+    keyframes: Vec<KeyframesRule>,
 }
 
 impl CssParser {
@@ -71,6 +72,7 @@ impl CssParser {
             layer_stack: Vec::new(),
             layer_order: Vec::new(),
             anon_layer_seq: 0,
+            keyframes: Vec::new(),
         }
     }
 
@@ -131,6 +133,7 @@ impl CssParser {
         StyleSheet {
             rules,
             font_faces,
+            keyframes: std::mem::take(&mut self.keyframes),
             layer_order: std::mem::take(&mut self.layer_order),
         }
     }
@@ -190,6 +193,23 @@ impl CssParser {
         }
         self.advance(); // consume '{'
 
+        if matches!(kw_lower.as_str(), "keyframes" | "-webkit-keyframes" | "-moz-keyframes" | "-o-keyframes") {
+            let name = match header_tokens.as_slice() {
+                [Token::Ident(n)] | [Token::String(n)] => Some(n.clone()),
+                _ => None,
+            };
+            let keyframes = self.parse_keyframe_blocks();
+            // CSS Animations 1 §3: the name is a custom identifier (not `none` and not a
+            // CSS-wide keyword) or a string.
+            if let Some(name) = name.filter(|n| !n.is_empty()).filter(|n| {
+                !matches!(n.to_ascii_lowercase().as_str(), "none" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer" | "revert-rule")
+                    || matches!(header_tokens.as_slice(), [Token::String(_)])
+            }) {
+                self.keyframes.push(KeyframesRule { name, keyframes });
+            }
+            return;
+        }
+
         if kw_lower == "font-face" {
             let decls = self.parse_declarations();
             if let Some(ff) = extract_font_face(&decls) {
@@ -245,6 +265,57 @@ impl CssParser {
         } else {
             self.skip_until_block_end();
         }
+    }
+
+    /// The body of an `@keyframes` rule, after its `{`: keyframe selectors (`from`, `to`,
+    /// percentages, comma lists) each followed by a declaration block. A block whose
+    /// selector is invalid is dropped. Consumes the closing `}`.
+    fn parse_keyframe_blocks(&mut self) -> Vec<Keyframe> {
+        let mut out = Vec::new();
+        loop {
+            match self.peek() {
+                Token::Eof => break,
+                Token::CloseBrace => {
+                    self.advance();
+                    break;
+                }
+                Token::Semicolon => {
+                    self.advance();
+                    continue;
+                }
+                _ => {}
+            }
+            let mut sel = Vec::new();
+            while !matches!(self.peek(), Token::OpenBrace | Token::CloseBrace | Token::Eof) {
+                sel.push(self.advance());
+            }
+            if self.peek() != &Token::OpenBrace {
+                continue;
+            }
+            self.advance();
+            let decls = self.parse_declarations();
+            let mut offsets = Vec::new();
+            let mut valid = true;
+            for part in sel.split(|t| matches!(t, Token::Comma)) {
+                match part {
+                    [Token::Ident(k)] if k.eq_ignore_ascii_case("from") => offsets.push(0.0),
+                    [Token::Ident(k)] if k.eq_ignore_ascii_case("to") => offsets.push(1.0),
+                    [Token::Dimension(v, DimensionUnit::Percent)] if (0.0..=100.0).contains(v) => {
+                        offsets.push(*v / 100.0)
+                    }
+                    _ => valid = false,
+                }
+            }
+            if !valid || offsets.is_empty() {
+                continue;
+            }
+            // `!important` declarations in a keyframe are ignored (CSS Animations 1 §3).
+            let decls: Vec<Declaration> = decls.into_iter().filter(|d| !d.important).collect();
+            for offset in offsets {
+                out.push(Keyframe { offset, declarations: decls.clone() });
+            }
+        }
+        out
     }
 
     fn parse_ruleset_into(
@@ -1501,6 +1572,38 @@ impl CssParser {
                 | "-webkit-align-self"
                 | "-webkit-align-content"
                 | "-webkit-justify-content"
+                | "animation"
+                | "-webkit-animation"
+                | "animation-name"
+                | "-webkit-animation-name"
+                | "animation-duration"
+                | "-webkit-animation-duration"
+                | "animation-timing-function"
+                | "-webkit-animation-timing-function"
+                | "animation-delay"
+                | "-webkit-animation-delay"
+                | "animation-iteration-count"
+                | "-webkit-animation-iteration-count"
+                | "animation-direction"
+                | "-webkit-animation-direction"
+                | "animation-fill-mode"
+                | "-webkit-animation-fill-mode"
+                | "animation-play-state"
+                | "-webkit-animation-play-state"
+                | "animation-composition"
+                | "-webkit-animation-composition"
+                | "transition"
+                | "-webkit-transition"
+                | "transition-property"
+                | "-webkit-transition-property"
+                | "transition-duration"
+                | "-webkit-transition-duration"
+                | "transition-timing-function"
+                | "-webkit-transition-timing-function"
+                | "transition-delay"
+                | "-webkit-transition-delay"
+                | "transition-behavior"
+                | "-webkit-transition-behavior"
         ) {
             let norm = prop_lower.strip_prefix("-webkit-").unwrap_or(&prop_lower);
             let formatted = format_tokens(clean_tokens);

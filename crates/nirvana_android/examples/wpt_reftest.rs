@@ -58,10 +58,17 @@ fn shot(url: &str, out: &str) -> i32 {
     let mut frames = 0;
     while frames < 180 && waiting(&mut engine) {
         engine.step_timers(16);
-        engine.advance_animations();
+        // As the app does: a frame with a running animation is drawn.
+        if engine.advance_animations() {
+            engine.render();
+        }
         frames += 1;
     }
     if frames > 0 {
+        // Like the WPT runner, which waits for the next animation frame and paint after
+        // `reftest-wait` goes away: run one more frame.
+        engine.step_timers(16);
+        engine.advance_animations();
         engine.render();
     }
     // WPT_DEBUG=<js expression>: print it, the frames run and the console, for triage.

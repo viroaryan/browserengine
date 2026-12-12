@@ -525,11 +525,29 @@ impl FontFaceRule {
     }
 }
 
+/// One keyframe of an `@keyframes` rule: its offset (0 = `from`, 1 = `to`) and the
+/// declarations it sets. A selector list like `0%, 100%` gives one keyframe per offset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keyframe {
+    pub offset: f32,
+    pub declarations: Vec<Declaration>,
+}
+
+/// A parsed `@keyframes name { ... }` rule (CSS Animations 1 §3). Keyframes are kept in
+/// source order; several with the same offset each contribute their properties.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyframesRule {
+    pub name: String,
+    pub keyframes: Vec<Keyframe>,
+}
+
 /// A complete parsed CSS stylesheet.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StyleSheet {
     pub rules: Vec<RuleSet>,
     pub font_faces: Vec<FontFaceRule>,
+    /// `@keyframes` rules in source order (a later rule with the same name wins).
+    pub keyframes: Vec<KeyframesRule>,
     /// Ordered cascade layer names in declaration order (earlier = lower normal priority,
     /// higher `!important` priority per CSS Cascade Level 5).
     pub layer_order: Vec<String>,
