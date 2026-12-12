@@ -180,6 +180,8 @@ fn proto_from_new_target(vm: &mut Vm, nt: ObjRef, default: ObjRef) -> Result<Obj
     }
 }
 
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 fn object_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     // §20.1.1.1 step 1: a subclass (or Reflect.construct with another newTarget) gets an
     // ordinary object whose prototype comes from newTarget.
@@ -695,6 +697,8 @@ fn install_function(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "toString", 0, function_to_string);
 }
 
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 pub(crate) fn function_call(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
     vm.call_v(&this, arg(args, 0), rest)
@@ -723,6 +727,8 @@ pub(crate) fn list_from_array_like(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val
     }
 }
 
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 pub(crate) fn function_apply(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !vm.is_callable_v(&this) {
         return Err(vm.type_error_v("Function.prototype.apply was called on a non-function"));
@@ -953,11 +959,15 @@ fn callback(vm: &mut Vm, args: &[Val]) -> Result<Val, Val> {
 }
 
 /// The `get [Symbol.species]` accessor shared by the built-in constructors: returns `this`.
+/// Never inlined, so that every use of it as a function pointer has the one address that
+/// `is_species_identity` compares against (small functions otherwise get a copy per
+/// codegen unit).
+#[inline(never)]
 pub(crate) fn species_identity(_vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(this)
 }
 
-fn is_species_identity(vm: &Vm, f: ObjRef) -> bool {
+pub(crate) fn is_species_identity(vm: &Vm, f: ObjRef) -> bool {
     matches!(vm.heap.get(f).kind, ObjectKind::Native { f, .. } if f as usize == species_identity as NativeFn as usize)
 }
 
@@ -968,7 +978,7 @@ fn array_species_create(vm: &mut Vm, o: ObjRef, len: f64) -> Result<Option<ObjRe
     if !vm.is_array_v(&Val::Object(o))? {
         return Ok(None);
     }
-    let mut c = vm.get_v(&Val::Object(o), "constructor")?;
+    let mut c = match vm.inherited_data(&Val::Object(o), "constructor", 0) { Some(c) => c, None => vm.get_v(&Val::Object(o), "constructor")? };
     // Step 4: an %Array% from another realm counts as undefined, so the result is an
     // array of the current realm.
     if let Val::Object(co) = c
@@ -2450,6 +2460,8 @@ pub(crate) fn is_builtin_next(vm: &Vm, next: &Val, generator: bool) -> bool {
     }
 }
 
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 fn array_iterator_next(vm: &mut Vm, this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let ok = matches!(
         &this,
@@ -2461,6 +2473,8 @@ fn array_iterator_next(vm: &mut Vm, this: Val, args: &[Val], nt: Option<ObjRef>)
     iterator_next(vm, this, args, nt)
 }
 
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 pub(crate) fn iterator_next(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let next = vm.iter_next_v(&this)?;
     let r = new_plain(vm);
@@ -3093,6 +3107,8 @@ pub(crate) use function_ctor::is_has_instance_native;
 pub(crate) use array_from_async::{FaStep, FromAsyncSt, resume as from_async_resume};
 use promise_builtins::install_promise;
 
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 fn generator_next(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Some(g) = this.as_object() else {
         return Err(vm.type_error_v("Generator.prototype.next called on non-object"));
@@ -3677,6 +3693,8 @@ fn eval_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) ->
 }
 
 /// `AggregateError(errors, message, options)` (§20.5.7.1.1).
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 fn aggregate_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let p = vm.realm.aggregate_error_proto;
     let o = construct_error(vm, &[arg(args, 1), arg(args, 2)], nt, p)?;
@@ -3689,6 +3707,8 @@ fn aggregate_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef
 }
 
 /// `SuppressedError(error, suppressed, message)` (Explicit Resource Management).
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 fn suppressed_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let p = vm.realm.suppressed_error_proto;
     let o = construct_error(vm, &[arg(args, 2)], nt, p)?;

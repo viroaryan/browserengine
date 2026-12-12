@@ -234,7 +234,7 @@ fn install_map(vm: &mut Vm, realm: crate::vm::Realm) {
 /// `get [Symbol.species]() { return this; }` on a constructor.
 fn species_getter(vm: &mut Vm, c: ObjRef) {
     let species = vm.realm.sym_species;
-    let sp = make_native(vm, "get [Symbol.species]", 0, |_, this, _, _| Ok(this), false);
+    let sp = make_native(vm, "get [Symbol.species]", 0, crate::builtins::species_identity, false);
     vm.define_sym_accessor(c, species, Some(sp), None, false);
 }
 
@@ -260,7 +260,7 @@ fn map_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
         return Err(vm.type_error_v("Constructor Map requires 'new'"));
     }
     let proto = proto_from(vm, nt, vm.realm.map_proto)?;
-    let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Map(OrderedMap::default())));
+    let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Map(Box::default())));
     let init = arg(args, 0);
     if !init.is_nullish() {
         add_entries_from_iterable(vm, o, &init)?;
@@ -500,7 +500,7 @@ fn map_group_by(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R
     if !vm.is_callable_v(&cb) {
         return Err(vm.type_error_v("Map.groupBy callback is not a function"));
     }
-    let m = vm.heap.alloc(Object::new(Some(vm.realm.map_proto), ObjectKind::Map(OrderedMap::default())));
+    let m = vm.heap.alloc(Object::new(Some(vm.realm.map_proto), ObjectKind::Map(Box::default())));
     for (i, item) in items.into_iter().enumerate() {
         let key = normalize_zero(vm.call_v(&cb, Val::Undefined, &[item.clone(), Val::Number(i as f64)])?);
         let existing = match &vm.heap.get(m).kind {
@@ -569,7 +569,7 @@ fn set_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
         return Err(vm.type_error_v("Constructor Set requires 'new'"));
     }
     let proto = proto_from(vm, nt, vm.realm.set_proto)?;
-    let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Set(OrderedSet::default())));
+    let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Set(Box::default())));
     let init = arg(args, 0);
     if init.is_nullish() {
         return Ok(Val::Object(o));

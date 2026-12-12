@@ -237,7 +237,7 @@ fn install_array_buffer(vm: &mut Vm) {
     method(vm, c, "isView", 1, ab_is_view);
     let species = vm.realm.sym_species;
     if vm.heap.get(c).get_sym(species).is_none() {
-        let sp = make_native(vm, "get [Symbol.species]", 0, |_, this, _, _| Ok(this), false);
+        let sp = make_native(vm, "get [Symbol.species]", 0, crate::builtins::species_identity, false);
         vm.define_sym_accessor(c, species, Some(sp), None, false);
     }
     getter(vm, p, "byteLength", ab_byte_length);

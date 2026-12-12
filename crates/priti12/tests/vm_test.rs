@@ -2191,3 +2191,40 @@ try { var base = null; base[{ toString() { throw 1; } }] += 1; } catch (e) { t =
 "#;
     assert_eq!(val(src), "5 7 2,4,6 true");
 }
+
+#[test]
+fn promise_species_and_then_lookups_see_changes() {
+    // SpeciesConstructor and the resolve-time `then` lookup read inherited properties through
+    // a shape cache; own properties, patched prototypes and replaced @@species must still win.
+    let src = r#"var log=[];
+class P2 extends Promise {}
+var a = P2.resolve(1).then(x=>x); log.push(a instanceof P2);
+var p = Promise.resolve(1); p.constructor = P2; log.push(p.then(x=>x) instanceof P2);
+var q = Promise.resolve(1); log.push(q.then(x=>x) instanceof P2);
+Promise.prototype.constructor = P2; log.push(Promise.resolve(2).then(x=>x) instanceof P2);
+Promise.prototype.constructor = Promise;
+Object.defineProperty(Promise.prototype, "constructor", {get(){ log.push("getter"); return Promise; }, configurable:true});
+Promise.resolve(3).then(x=>x);
+Object.defineProperty(Promise.prototype, "constructor", {value: Promise, writable:true, configurable:true});
+var saved = Object.getOwnPropertyDescriptor(Promise, Symbol.species);
+Object.defineProperty(Promise, Symbol.species, {get(){ log.push("species"); return P2; }, configurable:true});
+log.push(Promise.resolve(4).then(x=>x) instanceof P2);
+Object.defineProperty(Promise, Symbol.species, saved);
+log.push(Promise.resolve(5).then(x=>x) instanceof P2);
+var arr=[1,2,3]; log.push(arr.map(x=>x).constructor===Array);
+log.join(" ");
+"#;
+    assert_eq!(val(src), "true true false true getter species true false true");
+    let src = r#"var log=[];
+var p = Promise.resolve(1);
+Object.defineProperty(p, "then", {value: function(r){ log.push("own then"); r(5); }});
+Promise.resolve().then(()=>p).then(v=>log.push("v"+v));
+var q = Promise.resolve(2);
+var saved = Promise.prototype.then;
+Promise.prototype.then = function(a,b){ log.push("patched"); return saved.call(this,a,b); };
+Promise.resolve().then(()=>q).then(v=>log.push("w"+v));
+Promise.resolve().then(()=>{Promise.prototype.then = saved;});
+Promise.resolve().then(()=>0).then(()=>0).then(()=>0).then(()=>0).then(()=>0).then(()=>0).then(()=>0).then(()=>{ console.log(log.join(" ")); });
+"#;
+    assert_eq!(out(src), "patched patched patched patched patched patched patched patched patched patched patched own then patched v5 w2");
+}

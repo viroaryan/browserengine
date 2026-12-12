@@ -27,7 +27,7 @@ pub(super) fn install_promise(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, c, "allSettledKeyed", 1, promise_static_all_settled_keyed);
     method(vm, c, "withResolvers", 0, promise_static_with_resolvers);
     method(vm, c, "try", 1, promise_static_try);
-    let sp = make_native(vm, "get [Symbol.species]", 0, |_, this, _, _| Ok(this), false);
+    let sp = make_native(vm, "get [Symbol.species]", 0, crate::builtins::species_identity, false);
     vm.define_sym_accessor(c, realm.sym_species, Some(sp), None, false);
     let tag = realm.sym_to_string_tag;
     vm.heap.get_mut(p).insert_sym(tag, Property { slot: Slot::Data(Val::str("Promise")), enumerable: false, writable: false, configurable: true });
@@ -95,7 +95,10 @@ fn promise_proto_then(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>)
 
 /// `Invoke(v, "then", args)`.
 fn invoke_then(vm: &mut Vm, v: &Val, args: &[Val]) -> R {
-    let then = vm.get_v(v, "then")?;
+    let then = match vm.inherited_data(v, "then", 1) {
+        Some(t) => t,
+        None => vm.get_v(v, "then")?,
+    };
     if !vm.is_callable_v(&then) {
         return Err(vm.type_error_v("then is not a function"));
     }
@@ -172,7 +175,7 @@ fn promise_static_try(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>)
             if let Val::Object(o) = v
                 && matches!(vm.heap.get(o).kind, ObjectKind::Promise(_))
             {
-                let vc = vm.get_v(&v, "constructor")?;
+                let vc = match vm.inherited_data(&v, "constructor", 0) { Some(c) => c, None => vm.get_v(&v, "constructor")? };
                 if val_same_value(&vc, &this) {
                     return Ok(v);
                 }
@@ -215,7 +218,7 @@ fn reject_with(vm: &mut Vm, cap: &Capability, e: Val) -> R {
 fn fn_capability(vm: &mut Vm, c: &Val) -> Result<Capability, Val> {
     let cap = vm.new_promise_capability(c)?;
     let (promise, resolve, reject) = vm.capability_fns(&cap);
-    Ok(Capability::Custom { promise, resolve, reject })
+    Ok(Capability::custom(promise, resolve, reject))
 }
 
 /// GetPromiseResolve(C) (§27.2.4.1.1).
