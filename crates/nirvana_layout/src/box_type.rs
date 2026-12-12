@@ -91,6 +91,9 @@ pub struct LayoutBox {
     /// Set by block layout when this box starts its own block formatting context
     /// (`overflow` other than visible, `display: flow-root`, a float, and so on).
     pub independent_fc: bool,
+    /// For an absolutely positioned box: its static position (`content.origin.x` before
+    /// positioning) marks its right edge, as in a right-to-left container.
+    pub static_from_right: bool,
 }
 
 impl LayoutBox {
@@ -124,6 +127,7 @@ impl LayoutBox {
             forced_height: None,
             percent_base_height: None,
             independent_fc: false,
+            static_from_right: false,
         }
     }
 

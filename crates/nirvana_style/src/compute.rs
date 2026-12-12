@@ -1159,6 +1159,9 @@ fn compute_single_element_style<'r, 'a>(
     apply_html_presentational_attrs(dom, node_id, &mut computed);
     resolve_svg_paints(dom, node_id, &mut computed, &local_vars, root_vars);
 
+    if computed.transform_offscreen && computed.position == Position::Fixed {
+        computed.offscreen_hidden = true;
+    }
     // Hide CSS visually-hidden / .sr-only / 1px skip-link elements cleanly
     if let (Length::Px(w), Length::Px(h)) = (computed.width, computed.height)
         && w <= 2.0
@@ -2031,19 +2034,22 @@ fn apply_declaration(
         "transform" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 let low = k.to_ascii_lowercase();
+                computed.transform_offscreen = false;
                 if low == "none" {
                     computed.offscreen_hidden = false;
                     computed.transform = Transform2d::default();
-                } else if low.contains("-100%")
-                    || low.contains("-999")
-                    || low.contains("-100vw")
-                    || low.contains("translatex(100%")
-                    || low.contains("translatex(100vw")
-                    || low.contains("translate3d(100%")
-                    || low.contains("translate(100%")
-                {
-                    computed.offscreen_hidden = true;
+                    computed.transform_ops.clear();
                 } else {
+                    // Off-canvas drawers (`position: fixed` slid out by a whole width) are
+                    // left out once the cascade is done; everything else is drawn moved
+                    // (`left: 100%; transform: translateX(-100%)` right-aligns a tooltip).
+                    computed.transform_offscreen = low.contains("-100%")
+                        || low.contains("-999")
+                        || low.contains("-100vw")
+                        || low.contains("translatex(100%")
+                        || low.contains("translatex(100vw")
+                        || low.contains("translate3d(100%")
+                        || low.contains("translate(100%");
                     let len = |t: &str| parse_css_len_str(t, elem_fs);
                     let ops = crate::effects::parse_transform(&low, &len);
                     if !ops.is_empty() && ops.iter().all(|o| o.is_translate()) && !low.contains('%') {

@@ -463,12 +463,16 @@ impl LayoutBox {
                         .node_id()
                         .and_then(|id| style_tree.get_style(id))
                         .is_some_and(|s| s.inline_before_blockify);
+                    let rtl = style.direction == nirvana_style::values::Direction::Rtl;
+                    let start_x = if rtl { cursor.right0 } else { cursor.left0 };
                     let at = if inline_origin || child.is_inline_level() {
                         Point::new(cursor.cursor_x, cursor.cursor_y)
                     } else if cursor.cursor_x > cursor.origin_x + 0.01 {
-                        Point::new(cursor.left0, cursor.cursor_y + cursor.line_height)
+                        child.static_from_right = rtl;
+                        Point::new(start_x, cursor.cursor_y + cursor.line_height)
                     } else {
-                        Point::new(cursor.left0, cursor.cursor_y)
+                        child.static_from_right = rtl;
+                        Point::new(start_x, cursor.cursor_y)
                     };
                     child.dimensions.content.origin = at;
                     continue;
@@ -499,9 +503,36 @@ impl LayoutBox {
         // the next sibling's top margin.
         let mut pending: Option<f32> = None;
 
+        let rtl = style.direction == nirvana_style::values::Direction::Rtl;
         for child in &mut self.children {
             if child.is_out_of_flow() {
-                child.dimensions.content.origin = Point::new(origin_x, cursor_y);
+                // CSS 2.1 §10.3.7 / §10.6.4 static position. A box that was block-level
+                // starts at the container's start edge; one that was inline sits where an
+                // empty line would put it: beside the floats there, moved by `text-align`.
+                let inline_origin = child
+                    .node_id()
+                    .and_then(|id| style_tree.get_style(id))
+                    .is_some_and(|s| s.inline_before_blockify);
+                let y = cursor_y;
+                let x = if inline_origin {
+                    let line_h = crate::block_flow_text::used_line_height(style).max(1.0);
+                    let (l, r) = crate::float_ctx::band(y, line_h, origin_x, right_x);
+                    let align = match style.text_align {
+                        nirvana_style::values::TextAlign::Left if rtl => nirvana_style::values::TextAlign::Right,
+                        a => a,
+                    };
+                    match align {
+                        nirvana_style::values::TextAlign::Left => l,
+                        nirvana_style::values::TextAlign::Center => (l + r) * 0.5,
+                        nirvana_style::values::TextAlign::Right => r,
+                    }
+                } else if rtl {
+                    right_x
+                } else {
+                    origin_x
+                };
+                child.static_from_right = rtl;
+                child.dimensions.content.origin = Point::new(x, y);
                 continue;
             }
             let child_style = child

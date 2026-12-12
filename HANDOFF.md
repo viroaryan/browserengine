@@ -136,15 +136,15 @@ Work happens on `browser/round-N` branches cut from `main`; each round is merged
 only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-fast` shows
 0 failures, then both `main` and the round branch are pushed.
 
-### Where it stands after round 33
-- Workspace tests: **1298 passed, 0 failed, 3 ignored**.
+### Where it stands after round 34
+- Workspace tests: **1306 passed, 0 failed, 3 ignored**.
 - WPT reftests (`crates/nirvana_android/examples/wpt_reftest.rs`, 800×600, pixel compare
-  against each test's reference), passes before round 17 work began → after round 33:
-  - CSS2/tables 56 → 206, css-tables 69 → 92, css-position 103 → 127
+  against each test's reference), passes before round 17 work began → after round 34:
+  - CSS2/tables 56 → 206, css-tables 69 → 92, css-position 103 → 138
   - CSS2/margin-padding-clear 551 → 583, CSS2/floats 60 → 72, CSS2/floats-clear 116 → 129
   - CSS2/normal-flow 562 → 573, css-flexbox 529 → 553, css-backgrounds 241 → 442
   - css-overflow 220 → 364 (line-clamp 79 → 217 of 398), css-ui 852 → 867
-  - CSS2/positioning 415 → 416, css-images 202 (whole directory; `object-*` was 75 before round 17)
+  - CSS2/positioning 415 → 417, css-transforms 408 (measured from round 34: 407 before it), css-images 202 (whole directory; `object-*` was 75 before round 17)
 - Known losses vs round 18:
   `css-flexbox/flexbox-baseline-multi-line-vert-001` (216 px, vertical writing mode) and
   `css-tables/paint/col-paint-vrl-rtl` (vertical-rl tables are not supported), and since
@@ -152,7 +152,7 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   accident while inline-blocks next to an absolute box were stacked; sticky inside
   `display: table-row`/`table` boxes is the real gap).
 
-### What rounds 17–33 added
+### What rounds 17–34 added
 - Round 17: `position: sticky` inside scroll containers, relative offsets on inline boxes,
   no forced 20px minimum on floats, `object-position` and clipping of replaced content.
 - Round 18: auto-width tables shrink to their columns; cell widths include padding and
@@ -227,6 +227,16 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   line when it was inline before blockifying, else below the line
   (`ComputedValues.inline_before_blockify`) (line_clamp_test.rs). Left: `block-ellipsis`
   strings, `line-clamp` in multicol, `fieldset` as its own context, empty `pre` lines.
+- Round 34: static position of absolutely positioned boxes (CSS 2.1 §10.3.7). In a block
+  container, a box that was inline before blockifying sits where an empty line would put
+  it: beside floats (`float_ctx::band`) and moved by `text-align`; in right-to-left
+  containers the static position is the right edge (`LayoutBox.static_from_right`, used
+  in position.rs). `transform` no longer deletes boxes slid by -100% / 100% / -999…:
+  only `position: fixed` drawers are left out (`ComputedValues.transform_offscreen`),
+  everything else is drawn moved (it removed right-aligned tooltips such as
+  `left: 100%; transform: translateX(-100%)`) (abspos_static_position_test.rs). Left:
+  absolute boxes inside inline containers split over lines (position-absolute-in-inline
+  005–012), explicit `text-align: left` in RTL (there is no `start` value yet).
 
 ### How to run WPT locally
 1. Clone WPT sparsely (`git clone --filter=blob:none --sparse https://github.com/web-platform-tests/wpt`,

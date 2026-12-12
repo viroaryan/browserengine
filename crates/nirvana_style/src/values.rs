@@ -743,6 +743,9 @@ pub struct ComputedValues {
     /// The box was inline-level before `position: absolute | fixed` blockified it: its
     /// static position is where it would sit on the line, not below it.
     pub inline_before_blockify: bool,
+    /// `transform` slides the box a whole box-width (or far) away, as drawers do. Only a
+    /// `position: fixed` box with it is treated as hidden; any other box is drawn moved.
+    pub transform_offscreen: bool,
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
     pub object_fit: ObjectFit,
@@ -1089,6 +1092,7 @@ impl Default for ComputedValues {
             webkit_box: 0,
             webkit_box_vertical: false,
             inline_before_blockify: false,
+            transform_offscreen: false,
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             object_fit: ObjectFit::Fill,

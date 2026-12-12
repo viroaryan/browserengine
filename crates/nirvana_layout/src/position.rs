@@ -354,7 +354,10 @@ fn apply_positioned_offsets_inner(
                 (Some(l), _) => l,
                 (None, Some(r)) => cb_w - box_w - r,
                 (None, None) => static_origin
-                    .map(|p| p.x - containing_block.content.x())
+                    .map(|p| {
+                        let x = p.x - containing_block.content.x();
+                        if lbox.static_from_right { x - box_w } else { x }
+                    })
                     .unwrap_or(0.0),
             };
             let dy = match (top_opt, bottom_opt) {
