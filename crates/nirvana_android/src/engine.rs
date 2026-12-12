@@ -68,9 +68,8 @@ pub struct FrameMetrics {
     pub layout_reused: bool,
 }
 
-/// Everything computed styles depend on. Two renders with equal keys produce equal style trees.
 /// The inputs of the style pass a script can ask for (see `connect_animation_host`).
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct StyleFlush {
     sheets: std::rc::Rc<Vec<StyleSheet>>,
     viewport: (f32, f32),
@@ -78,6 +77,7 @@ struct StyleFlush {
     styled: Option<(u64, usize)>,
 }
 
+/// Everything computed styles depend on. Two renders with equal keys produce equal style trees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StyleKey {
     dom_version: u64,
