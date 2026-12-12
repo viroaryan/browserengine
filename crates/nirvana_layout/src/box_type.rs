@@ -88,6 +88,9 @@ pub struct LayoutBox {
     /// size a flex container decided): what its children's percentage heights and
     /// relative insets resolve against. `None` when it depends on the content.
     pub percent_base_height: Option<f32>,
+    /// Set by block layout when this box starts its own block formatting context
+    /// (`overflow` other than visible, `display: flow-root`, a float, and so on).
+    pub independent_fc: bool,
 }
 
 impl LayoutBox {
@@ -120,6 +123,7 @@ impl LayoutBox {
             forced_width: None,
             forced_height: None,
             percent_base_height: None,
+            independent_fc: false,
         }
     }
 
@@ -162,6 +166,21 @@ impl LayoutBox {
     }
 
     /// Returns `true` if this is an inline-level box (`InlineNode`).
+    /// True when this box's in-flow children are all inline-level, so they lay out as one
+    /// inline formatting context. Absolutely positioned and fixed children take no part
+    /// in the flow (CSS 2.1 §9.2.1.1), so they never force block layout of the text.
+    pub fn children_flow_inline(&self) -> bool {
+        let mut any_inline = false;
+        for c in &self.children {
+            if c.is_inline_level() {
+                any_inline = true;
+            } else if !c.is_out_of_flow() {
+                return false;
+            }
+        }
+        any_inline
+    }
+
     pub fn is_inline_level(&self) -> bool {
         match self.box_type {
             BoxType::InlineNode(_) => true,

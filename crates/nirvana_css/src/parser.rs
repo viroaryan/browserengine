@@ -1588,6 +1588,7 @@ impl CssParser {
                         v,
                         PropertyValue::Px(_)
                             | PropertyValue::Em(_)
+                            | PropertyValue::Lh(_)
                             | PropertyValue::Rem(_)
                             | PropertyValue::Pt(_)
                             | PropertyValue::Vw(_)
@@ -2001,6 +2002,7 @@ fn format_tokens(tokens: &[Token]) -> String {
                     DimensionUnit::Vw => "vw",
                     DimensionUnit::Vh => "vh",
                     DimensionUnit::Fr => "fr",
+                    DimensionUnit::Lh => "lh",
                 };
                 out.push_str(&format!("{n}{unit}"));
             }
@@ -2477,6 +2479,7 @@ fn parse_box_shadow_layers(tokens: &[Token]) -> Option<Vec<ShadowLayer>> {
             v,
             PropertyValue::Px(_)
                 | PropertyValue::Em(_)
+                | PropertyValue::Lh(_)
                 | PropertyValue::Rem(_)
                 | PropertyValue::Pt(_)
                 | PropertyValue::Vw(_)
@@ -2908,6 +2911,7 @@ fn token_to_property_value(tok: &Token) -> Option<PropertyValue> {
         Token::Dimension(val, DimensionUnit::Px) => Some(PropertyValue::Px(*val)),
         Token::Dimension(val, DimensionUnit::Percent) => Some(PropertyValue::Percent(*val)),
         Token::Dimension(val, DimensionUnit::Em) => Some(PropertyValue::Em(*val)),
+        Token::Dimension(val, DimensionUnit::Lh) => Some(PropertyValue::Lh(*val)),
         Token::Dimension(val, DimensionUnit::Rem) => Some(PropertyValue::Rem(*val)),
         Token::Dimension(val, DimensionUnit::Pt) => Some(PropertyValue::Pt(*val)),
         Token::Dimension(val, DimensionUnit::Vw) => Some(PropertyValue::Vw(*val)),
@@ -2940,6 +2944,7 @@ fn is_valid_length_or_auto(val: &PropertyValue) -> bool {
         PropertyValue::Px(_)
         | PropertyValue::Percent(_)
         | PropertyValue::Em(_)
+        | PropertyValue::Lh(_)
         | PropertyValue::Rem(_)
         | PropertyValue::Pt(_)
         | PropertyValue::Vw(_)
@@ -4005,6 +4010,7 @@ fn gradient_len(tok: &Token) -> Option<crate::ast::GradLen> {
             DimensionUnit::Px => GradLen::Px(*v),
             DimensionUnit::Percent => GradLen::Percent(*v),
             DimensionUnit::Em => GradLen::Em(*v),
+            DimensionUnit::Lh => GradLen::Em(*v * 1.2),
             DimensionUnit::Rem => GradLen::Rem(*v),
             DimensionUnit::Pt => GradLen::Px(*v * (4.0 / 3.0)),
             DimensionUnit::Vw => GradLen::Vw(*v),

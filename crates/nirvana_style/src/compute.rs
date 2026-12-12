@@ -32,6 +32,8 @@ thread_local! {
     static ACTIVE_VH_PX: Cell<f32> = const { Cell::new(ASSUMED_VH_PX) };
     /// Computed font-size of the root element: what `rem` resolves against.
     static ACTIVE_REM_PX: Cell<f32> = const { Cell::new(ROOT_FONT_SIZE_PX) };
+    /// Computed line height of the element being styled: what `lh` resolves against.
+    static ACTIVE_LH_PX: Cell<f32> = const { Cell::new(ROOT_FONT_SIZE_PX * 1.2) };
 }
 
 /// Per-thread unit context for one style pass (viewport units and `rem`).
@@ -958,7 +960,16 @@ fn apply_cascaded(
             .is_some_and(|f| f.trim().eq_ignore_ascii_case("monospace"));
         computed.font_size = if mono { base * 13.0 / 16.0 } else { base };
     }
-    for decl in ordered.iter().filter(|d| !first_pass(&d.name)) {
+    // `lh` means this element's own line height, so settle `line-height` before the
+    // lengths that may use it (`max-height: 3lh`). Inside `line-height` itself, `lh`
+    // is the parent's line height.
+    let parent_lh = parent_style.map_or(ROOT_FONT_SIZE_PX * 1.2, used_line_height_px);
+    ACTIVE_LH_PX.with(|c| c.set(parent_lh));
+    if let Some(decl) = ordered.iter().rev().find(|d| d.name == "line-height") {
+        font_dirty |= apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
+    }
+    ACTIVE_LH_PX.with(|c| c.set(used_line_height_px(computed)));
+    for decl in ordered.iter().filter(|d| !first_pass(&d.name) && d.name != "line-height") {
         font_dirty |= apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
     }
     computed.finalize_borders();
@@ -968,6 +979,22 @@ fn apply_cascaded(
     if font_dirty {
         computed.refresh_font();
     }
+    // A vertical legacy WebKit box stacks its children like a block, and it is the one
+    // place where `-webkit-line-clamp` works (CSS Overflow 4 §5.2: only with
+    // `display: -webkit-box` and `-webkit-box-orient: vertical`).
+    if computed.webkit_box != 0 && computed.webkit_box_vertical {
+        computed.display = if computed.webkit_box == 2 { Display::InlineBlock } else { Display::Block };
+        computed.flow_root = true;
+        // There the prefixed property wins over `line-clamp`.
+        if computed.webkit_line_clamp > 0 {
+            computed.line_clamp = computed.webkit_line_clamp;
+            computed.line_clamp_auto = false;
+        }
+    }
+    computed.inline_before_blockify = matches!(
+        computed.display,
+        Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
+    );
     // CSS 2.1 §9.7: absolute/fixed positioning blockifies display (unless display: none/contents).
     if matches!(computed.position, Position::Absolute | Position::Fixed) {
         computed.display = match computed.display {
@@ -1577,6 +1604,7 @@ fn value_to_css(v: &PropertyValue) -> Option<String> {
         PropertyValue::Percent(n) => dim(*n, "%"),
         PropertyValue::Em(n) => dim(*n, "em"),
         PropertyValue::Rem(n) => dim(*n, "rem"),
+        PropertyValue::Lh(n) => dim(*n, "lh"),
         PropertyValue::Pt(n) => dim(*n, "pt"),
         PropertyValue::Vw(n) => dim(*n, "vw"),
         PropertyValue::Vh(n) => dim(*n, "vh"),
@@ -1876,7 +1904,30 @@ fn apply_declaration(
                         _ => 0,
                     };
                 }
+                let known = matches!(
+                    lk.as_str(),
+                    "inline-table" | "flow-root" | "block" | "list-item" | "inline" | "inline-block"
+                        | "inline-flex" | "flex" | "grid" | "inline-grid" | "table" | "table-row-group"
+                        | "table-header-group" | "table-footer-group" | "table-row" | "table-cell"
+                        | "contents" | "none" | "-webkit-box" | "-webkit-inline-box"
+                );
+                if known {
+                    computed.webkit_box = 0;
+                }
                 match lk.as_str() {
+                    // The legacy WebKit box: a flex row, or (with `-webkit-box-orient:
+                    // vertical`, settled once all declarations are in) a block of lines.
+                    "-webkit-box" => {
+                        computed.display = Display::Flex;
+                        computed.is_grid = false;
+                        computed.flow_root = false;
+                        computed.webkit_box = 1;
+                    }
+                    "-webkit-inline-box" => {
+                        computed.display = Display::InlineFlex;
+                        computed.is_grid = false;
+                        computed.webkit_box = 2;
+                    }
                     "inline-table" => {
                         computed.display = Display::InlineBlock;
                         computed.is_grid = false;
@@ -2621,11 +2672,40 @@ fn apply_declaration(
                 };
             }
         }
-        "line-clamp" | "-webkit-line-clamp" => {
+        "line-clamp" => {
+            computed.line_clamp_auto = false;
             if let Some(n) = unitless_number(&decl.value) {
                 computed.line_clamp = if n >= 1.0 { n.round().min(1000.0) as u32 } else { 0 };
-            } else if matches!(&decl.value, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none")) {
+            } else if let PropertyValue::Keyword(k) = &decl.value {
+                // `line-clamp: none | auto | <integer> [block-ellipsis]`: the shorthand's
+                // other parts (`continue`, `block-ellipsis`) only change how it is drawn.
+                let mut lines = 0u32;
+                let mut auto = false;
+                for t in k.split_whitespace() {
+                    if t.eq_ignore_ascii_case("auto") {
+                        auto = true;
+                    } else if let Ok(n) = t.parse::<f32>() {
+                        lines = if n >= 1.0 { n.round().min(1000.0) as u32 } else { 0 };
+                    }
+                }
+                computed.line_clamp = lines;
+                computed.line_clamp_auto = auto && lines == 0;
+            } else if matches!(decl.value, PropertyValue::Auto) {
                 computed.line_clamp = 0;
+                computed.line_clamp_auto = true;
+            }
+        }
+        "-webkit-line-clamp" => {
+            if let Some(n) = unitless_number(&decl.value) {
+                computed.webkit_line_clamp = if n >= 1.0 { n.round().min(1000.0) as u32 } else { 0 };
+            } else if matches!(&decl.value, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none")) {
+                computed.webkit_line_clamp = 0;
+            }
+        }
+        "-webkit-box-orient" | "box-orient" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.webkit_box_vertical =
+                    k.eq_ignore_ascii_case("vertical") || k.eq_ignore_ascii_case("block-axis");
             }
         }
         "text-overflow" => {
@@ -3516,12 +3596,22 @@ fn is_normal_keyword(val: &PropertyValue) -> bool {
     matches!(val, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("normal"))
 }
 
+/// The line height that `lh` refers to: `normal` counts as 1.2 times the font size.
+fn used_line_height_px(cs: &ComputedValues) -> f32 {
+    match cs.line_height_factor {
+        Some(f) => f * cs.font_size,
+        None if cs.line_height > 0.0 => cs.line_height,
+        None => cs.font_size * 1.2,
+    }
+}
+
 fn resolve_px(val: &PropertyValue, ref_font_size: f32) -> Option<f32> {
     let raw = match val {
         PropertyValue::Px(p) => Some(*p),
         PropertyValue::Number(n) if *n == 0.0 => Some(0.0),
         PropertyValue::Em(e) => Some(*e * ref_font_size),
         PropertyValue::Rem(r) => Some(*r * rem_px()),
+        PropertyValue::Lh(l) => Some(*l * ACTIVE_LH_PX.with(Cell::get)),
         PropertyValue::Pt(pt) => Some(*pt * (4.0 / 3.0)),
         PropertyValue::Vw(vw) => Some(*vw * ACTIVE_VW_PX.with(Cell::get)),
         PropertyValue::Vh(vh) => Some(*vh * ACTIVE_VH_PX.with(Cell::get)),

@@ -69,6 +69,7 @@ impl LayoutBox {
         let bfc = item_of_non_block
             || !crate::float_ctx::is_open()
             || establishes_bfc_from_style(self, style);
+        self.independent_fc = establishes_bfc_from_style(self, style);
         if bfc {
             crate::float_ctx::push();
         }
@@ -170,7 +171,7 @@ impl LayoutBox {
     fn apply_line_relative_offsets(&mut self, style: &ComputedValues, style_tree: &StyleTree) {
         let flow_inline = !matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
             && !self.children.is_empty()
-            && self.children.iter().all(|c| c.is_inline_level());
+            && self.children_flow_inline();
         if flow_inline {
             let dims = self.dimensions;
             crate::inline::apply_inline_relative_offsets(&mut self.children, &dims, style_tree);
@@ -438,7 +439,7 @@ impl LayoutBox {
             return;
         }
 
-        let all_inline = self.children.iter().all(|c| c.is_inline_level());
+        let all_inline = self.children_flow_inline();
         if all_inline {
             let raw_w = self.dimensions.content.width();
             let max_w = if raw_w > 1.0 { raw_w.max(12.0) } else { 40.0 };
@@ -455,7 +456,21 @@ impl LayoutBox {
             let mut children = std::mem::take(&mut self.children);
             for child in &mut children {
                 if child.is_out_of_flow() {
-                    child.dimensions.content.origin = Point::new(cursor.cursor_x, cursor.cursor_y);
+                    // CSS 2.1 §10.3.7 static position: an originally inline box sits where it
+                    // would on the line; a block-level one starts a line of its own, below
+                    // any content already on the current line.
+                    let inline_origin = child
+                        .node_id()
+                        .and_then(|id| style_tree.get_style(id))
+                        .is_some_and(|s| s.inline_before_blockify);
+                    let at = if inline_origin || child.is_inline_level() {
+                        Point::new(cursor.cursor_x, cursor.cursor_y)
+                    } else if cursor.cursor_x > cursor.origin_x + 0.01 {
+                        Point::new(cursor.left0, cursor.cursor_y + cursor.line_height)
+                    } else {
+                        Point::new(cursor.left0, cursor.cursor_y)
+                    };
+                    child.dimensions.content.origin = at;
                     continue;
                 }
                 flow_inline_box(child, &mut cursor, style, style_tree);
@@ -832,9 +847,16 @@ impl LayoutBox {
         });
         let origin_y = self.dimensions.content.y();
         // `line-clamp`: cut the text after N lines; the block ends at the last kept line.
-        let clamp_bottom = if style.line_clamp > 0 {
+        let clamp_bottom = if style.line_clamp > 0 || style.line_clamp_auto {
             let right = self.dimensions.content.x() + self.dimensions.content.width();
-            crate::line_clamp::apply_line_clamp(self, style.line_clamp, right)
+            let limit = if style.line_clamp > 0 {
+                crate::line_clamp::ClampLimit::Lines(style.line_clamp)
+            } else if let Some(h) = max_h {
+                crate::line_clamp::ClampLimit::Bottom(origin_y + h)
+            } else {
+                crate::line_clamp::ClampLimit::Lines(0)
+            };
+            crate::line_clamp::apply_line_clamp(self, limit, right)
         } else {
             None
         };
@@ -989,6 +1011,7 @@ pub(crate) fn establishes_bfc_from_style(b: &LayoutBox, style: &ComputedValues) 
         || style.flow_root
         // A line-clamp container is an independent formatting context (CSS Overflow 4).
         || style.line_clamp > 0
+        || style.line_clamp_auto
         || scrolls(style.overflow_x)
         || scrolls(style.overflow_y)
         || b.is_replaced()

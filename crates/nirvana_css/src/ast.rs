@@ -440,6 +440,8 @@ pub enum PropertyValue {
     Em(f32),
     /// Relative `rem` root font-size dimension.
     Rem(f32),
+    /// `lh`: multiples of the element's own computed line height.
+    Lh(f32),
     /// Typographic point dimension (`1pt = 4/3 px`).
     Pt(f32),
     /// Viewport width percentage (`vw`).

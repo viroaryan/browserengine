@@ -136,20 +136,23 @@ Work happens on `browser/round-N` branches cut from `main`; each round is merged
 only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-fast` shows
 0 failures, then both `main` and the round branch are pushed.
 
-### Where it stands after round 32
-- Workspace tests: **1288 passed, 0 failed, 3 ignored**.
+### Where it stands after round 33
+- Workspace tests: **1298 passed, 0 failed, 3 ignored**.
 - WPT reftests (`crates/nirvana_android/examples/wpt_reftest.rs`, 800×600, pixel compare
-  against each test's reference), passes before round 17 work began → after round 32:
-  - CSS2/tables 56 → 206, css-tables 69 → 92, css-position 103 → 128
+  against each test's reference), passes before round 17 work began → after round 33:
+  - CSS2/tables 56 → 206, css-tables 69 → 92, css-position 103 → 127
   - CSS2/margin-padding-clear 551 → 583, CSS2/floats 60 → 72, CSS2/floats-clear 116 → 129
-  - CSS2/normal-flow 562 → 573, css-flexbox 529 → 552, css-backgrounds 241 → 442
-  - css-overflow 220 → 226, css-ui 852 → 867
-  - CSS2/positioning 415, css-images 202 (whole directory; `object-*` was 75 before round 17)
+  - CSS2/normal-flow 562 → 573, css-flexbox 529 → 553, css-backgrounds 241 → 442
+  - css-overflow 220 → 364 (line-clamp 79 → 217 of 398), css-ui 852 → 867
+  - CSS2/positioning 415 → 416, css-images 202 (whole directory; `object-*` was 75 before round 17)
 - Known losses vs round 18:
   `css-flexbox/flexbox-baseline-multi-line-vert-001` (216 px, vertical writing mode) and
-  `css-tables/paint/col-paint-vrl-rtl` (vertical-rl tables are not supported).
+  `css-tables/paint/col-paint-vrl-rtl` (vertical-rl tables are not supported), and since
+  round 33 `css-position/sticky/position-sticky-contained-by-display-table` (it passed by
+  accident while inline-blocks next to an absolute box were stacked; sticky inside
+  `display: table-row`/`table` boxes is the real gap).
 
-### What rounds 17–32 added
+### What rounds 17–33 added
 - Round 17: `position: sticky` inside scroll containers, relative offsets on inline boxes,
   no forced 20px minimum on floats, `object-position` and clipping of replaced content.
 - Round 18: auto-width tables shrink to their columns; cell widths include padding and
@@ -209,6 +212,21 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   `__createStyleProxy`) and `style.cssText` reads and replaces the whole inline style
   (it wrote a junk `css-text` rule); inline declarations split past `;` inside
   `url(…)` and quotes (`split_declarations`) (page_background_test.rs).
+- Round 33: line-clamp. `-webkit-line-clamp` works only on `display: -webkit-box` /
+  `-webkit-inline-box` with `-webkit-box-orient: vertical` (and then wins over
+  `line-clamp`); a horizontal `-webkit-box` is a flex row (`webkit_box`,
+  `webkit_box_vertical`, `webkit_line_clamp` in ComputedValues). `line_clamp.rs` counts
+  lines through nested blocks but not inside boxes that start their own formatting
+  context (`LayoutBox.independent_fc`), hides everything after the clamp point (boxes
+  are removed, nested blocks end there) and never grows the block to hold floats;
+  `line-clamp: auto` clamps at `max-height` (`ClampLimit::Bottom`). The `lh` unit is the
+  element's own line height (`PropertyValue::Lh`, `ACTIVE_LH_PX`; `line-height` is now
+  settled before other lengths). Text beside an absolutely positioned child stays one
+  inline flow (`LayoutBox::children_flow_inline`; it was laid out as loose blocks in the
+  default font with its line breaks lost), and that child's static position is on the
+  line when it was inline before blockifying, else below the line
+  (`ComputedValues.inline_before_blockify`) (line_clamp_test.rs). Left: `block-ellipsis`
+  strings, `line-clamp` in multicol, `fieldset` as its own context, empty `pre` lines.
 
 ### How to run WPT locally
 1. Clone WPT sparsely (`git clone --filter=blob:none --sparse https://github.com/web-platform-tests/wpt`,

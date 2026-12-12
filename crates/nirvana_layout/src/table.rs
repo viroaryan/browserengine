@@ -731,7 +731,7 @@ pub(crate) fn measure_subtree_intrinsic(
 
     let is_flex_row = matches!(lbox.display_mode, Display::Flex | Display::InlineFlex)
         && style.is_none_or(|s| !s.flex_direction_column && !s.is_grid);
-    let all_inline = lbox.children.iter().all(|c| c.is_inline_level());
+    let all_inline = lbox.children_flow_inline();
 
     if is_flex_row || all_inline {
         let mut min_w = 0.0f32;

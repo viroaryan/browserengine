@@ -409,7 +409,7 @@ pub(crate) fn flow_inline_box(
             }
             if lbox.display_mode == Display::InlineBlock
                 && style.text_align != TextAlign::Left
-                && lbox.children.iter().all(|c| c.is_inline_level())
+                && lbox.children_flow_inline()
             {
                 let final_w = lbox.dimensions.content.size.width;
                 align_inline_children(&mut lbox.children, 0.0, final_w, style.text_align, style_tree, &[]);

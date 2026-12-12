@@ -285,7 +285,12 @@ pub fn apply_css_wide_keyword(
         "text-align" => computed.text_align = src.text_align,
         "text-indent" => computed.text_indent = src.text_indent,
         "text-overflow" => computed.text_overflow = src.text_overflow,
-        "line-clamp" | "-webkit-line-clamp" => computed.line_clamp = src.line_clamp,
+        "line-clamp" => {
+            computed.line_clamp = src.line_clamp;
+            computed.line_clamp_auto = src.line_clamp_auto;
+        }
+        "-webkit-line-clamp" => computed.webkit_line_clamp = src.webkit_line_clamp,
+        "-webkit-box-orient" | "box-orient" => computed.webkit_box_vertical = src.webkit_box_vertical,
         "overflow-wrap" | "word-wrap" => computed.overflow_wrap = src.overflow_wrap,
         "word-break" => computed.word_break = src.word_break,
         "direction" => computed.direction = src.direction,

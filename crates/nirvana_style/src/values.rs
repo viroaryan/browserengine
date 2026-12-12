@@ -731,6 +731,18 @@ pub struct ComputedValues {
     pub text_overflow: TextOverflow,
     /// `line-clamp` / `-webkit-line-clamp`: maximum lines shown before an ellipsis (0 = none).
     pub line_clamp: u32,
+    /// `line-clamp: auto`: keep the lines that fit inside the box's `max-height`.
+    pub line_clamp_auto: bool,
+    /// `-webkit-line-clamp` as written. It takes effect (through `line_clamp`) only on a
+    /// `display: -webkit-box` / `-webkit-inline-box` with `-webkit-box-orient: vertical`.
+    pub webkit_line_clamp: u32,
+    /// `display: -webkit-box` (1) or `-webkit-inline-box` (2); 0 for any other display.
+    pub webkit_box: u8,
+    /// `-webkit-box-orient: vertical` (or `block-axis`).
+    pub webkit_box_vertical: bool,
+    /// The box was inline-level before `position: absolute | fixed` blockified it: its
+    /// static position is where it would sit on the line, not below it.
+    pub inline_before_blockify: bool,
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
     pub object_fit: ObjectFit,
@@ -1072,6 +1084,11 @@ impl Default for ComputedValues {
             vertical_align: VerticalAlign::Baseline,
             text_overflow: TextOverflow::Clip,
             line_clamp: 0,
+            line_clamp_auto: false,
+            webkit_line_clamp: 0,
+            webkit_box: 0,
+            webkit_box_vertical: false,
+            inline_before_blockify: false,
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             object_fit: ObjectFit::Fill,

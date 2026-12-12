@@ -1304,7 +1304,7 @@ pub(crate) fn estimate_flex_item_natural_width(
         return (sum + h_chrome).min(max_w);
     }
 
-    let all_inline = lbox.children.iter().all(|c| c.is_inline_level());
+    let all_inline = lbox.children_flow_inline();
     let inner_w = if all_inline {
         // Collapsible spaces at the start and end of a line, and runs of them, take no
         // room (CSS Text §4.1.2), so `<span> <b>x</b> </span>` is only as wide as `x`.
@@ -1315,7 +1315,7 @@ pub(crate) fn estimate_flex_item_natural_width(
         let mut max_line = 0.0f32;
         let mut pending_space = 0.0f32;
         let mut line_started = false;
-        for c in &lbox.children {
+        for c in lbox.children.iter().filter(|c| !c.is_out_of_flow()) {
             if c.is_line_break {
                 max_line = max_line.max(line_sum);
                 line_sum = 0.0;

@@ -318,6 +318,8 @@ impl Parser<'_> {
                     DimensionUnit::Percent => t.pct = v,
                     DimensionUnit::Vw => t.vw = v,
                     DimensionUnit::Vh => t.vh = v,
+                    // Inside a math function `lh` is taken as the usual 1.2em.
+                    DimensionUnit::Lh => t.em = v * 1.2,
                     DimensionUnit::Fr => return None,
                 }
                 Some(CalcNode::Leaf(t))
