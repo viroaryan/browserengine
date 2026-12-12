@@ -2,7 +2,7 @@
 <title>Desktop harness score, run by run</title>
 <rect x="0.5" y="0.5" width="919" height="379" rx="12" fill="#ffffff" stroke="#e6e6e6"/>
 <text x="32" y="44" font-size="20" font-weight="650" fill="#000000">Desktop harness score, run by run</text>
-<text x="32" y="68" font-size="13" fill="#4d4d4d">Mean per-site match with headless Chrome at 412×915 over 49 recorded runs (harness/out/history.csv).</text>
+<text x="32" y="68" font-size="13" fill="#4d4d4d">Mean per-site match with headless Chrome at 412×915 over 50 recorded runs (harness/out/history.csv).</text>
 <line x1="64" y1="304.0" x2="872" y2="304.0" stroke="#bdbdbd"/>
 <text x="54" y="308.0" font-size="11.5" text-anchor="end" fill="#4d4d4d">0</text>
 <line x1="64" y1="270.7" x2="872" y2="270.7" stroke="#eeeeee"/>
@@ -18,62 +18,63 @@
 <line x1="64" y1="104.0" x2="872" y2="104.0" stroke="#eeeeee"/>
 <text x="54" y="108.0" font-size="11.5" text-anchor="end" fill="#4d4d4d">60</text>
 <text x="64.0" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 1</text>
-<text x="215.5" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 10</text>
-<text x="383.8" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 20</text>
-<text x="552.2" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 30</text>
-<text x="720.5" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 40</text>
-<text x="872.0" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 49</text>
-<path d="M64.0,213.8 L80.8,205.1 L97.7,195.1 L114.5,185.4 L131.3,182.2 L148.2,182.9 L165.0,182.2 L181.8,195.0 L198.7,175.8 L215.5,171.6 L232.3,167.7 L249.2,179.1 L266.0,182.8 L282.8,173.7 L299.7,166.0 L316.5,164.9 L333.3,157.4 L350.2,169.4 L367.0,169.0 L383.8,166.5 L400.7,161.1 L417.5,165.0 L434.3,157.9 L451.2,158.1 L468.0,161.8 L484.8,151.0 L501.7,156.1 L518.5,154.7 L535.3,153.1 L552.2,148.8 L569.0,146.7 L585.8,153.7 L602.7,147.1 L619.5,152.0 L636.3,149.0 L653.2,148.9 L670.0,152.3 L686.8,153.3 L703.7,144.0 L720.5,141.7 L737.3,144.1 L754.2,140.7 L771.0,129.5 L787.8,130.3 L804.7,137.4 L821.5,133.6 L838.3,132.7 L855.2,126.6 L872.0,125.2" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round"/>
+<text x="212.4" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 10</text>
+<text x="377.3" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 20</text>
+<text x="542.2" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 30</text>
+<text x="707.1" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 40</text>
+<text x="872.0" y="324" font-size="11.5" text-anchor="middle" fill="#4d4d4d">run 50</text>
+<path d="M64.0,213.8 L80.5,205.1 L97.0,195.1 L113.5,185.4 L130.0,182.2 L146.4,182.9 L162.9,182.2 L179.4,195.0 L195.9,175.8 L212.4,171.6 L228.9,167.7 L245.4,179.1 L261.9,182.8 L278.4,173.7 L294.9,166.0 L311.3,164.9 L327.8,157.4 L344.3,169.4 L360.8,169.0 L377.3,166.5 L393.8,161.1 L410.3,165.0 L426.8,157.9 L443.3,158.1 L459.8,161.8 L476.2,151.0 L492.7,156.1 L509.2,154.7 L525.7,153.1 L542.2,148.8 L558.7,146.7 L575.2,153.7 L591.7,147.1 L608.2,152.0 L624.7,149.0 L641.1,148.9 L657.6,152.3 L674.1,153.3 L690.6,144.0 L707.1,141.7 L723.6,144.1 L740.1,140.7 L756.6,129.5 L773.1,130.3 L789.6,137.4 L806.0,133.6 L822.5,132.7 L839.0,126.6 L855.5,125.2 L872.0,126.4" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round"/>
 <circle cx="64.0" cy="213.8" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 1 · old parser: 27.1</title></circle>
-<circle cx="80.8" cy="205.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 2 · WHATWG parser: 29.7</title></circle>
-<circle cx="97.7" cy="195.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 3 · css-fixes+cdp-ref: 32.7</title></circle>
-<circle cx="114.5" cy="185.4" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 4 · ua-spec+viewport+pre: 35.6</title></circle>
-<circle cx="131.3" cy="182.2" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 5 · margin-collapse: 36.5</title></circle>
-<circle cx="148.2" cy="182.9" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 6 · svg-fonts-calc: 36.3</title></circle>
-<circle cx="165.0" cy="182.2" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 7 · lazy-img+nowrap+clamp+flexmin: 36.5</title></circle>
-<circle cx="181.8" cy="195.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 8 · js-bridge: 32.7</title></circle>
-<circle cx="198.7" cy="175.8" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 9 · js-bridge-fixed: 38.5</title></circle>
-<circle cx="215.5" cy="171.6" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 10 · handoff-batch1: 39.7</title></circle>
-<circle cx="232.3" cy="167.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 11 · handoff-batch2: 40.9</title></circle>
-<circle cx="249.2" cy="179.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 12 · prod-js-youtube: 37.5</title></circle>
-<circle cx="266.0" cy="182.8" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 13 · canvas-colormix: 36.4</title></circle>
-<circle cx="282.8" cy="173.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 14 · perf-fixes-mdbook: 39.1</title></circle>
-<circle cx="299.7" cy="166.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 15 · youtube-clip-fonts: 41.4</title></circle>
-<circle cx="316.5" cy="164.9" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 16 · line-metrics: 41.7</title></circle>
-<circle cx="333.3" cy="157.4" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 17 · font-metrics: 44.0</title></circle>
-<circle cx="350.2" cy="169.4" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 18 · priti12-port: 40.4</title></circle>
-<circle cx="367.0" cy="169.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 19 · priti12-prelude: 40.5</title></circle>
-<circle cx="383.8" cy="166.5" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 20 · priti12-v3: 41.3</title></circle>
-<circle cx="400.7" cy="161.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 21 · priti12-final: 42.9</title></circle>
-<circle cx="417.5" cy="165.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 22 · priti12-parallel: 41.7</title></circle>
-<circle cx="434.3" cy="157.9" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 23 · priti12-parallel: 43.8</title></circle>
-<circle cx="451.2" cy="158.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 24 · hydrate-flex: 43.8</title></circle>
-<circle cx="468.0" cy="161.8" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 25 · scoped-shadow: 42.6</title></circle>
-<circle cx="484.8" cy="151.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 26 · pseudo: 45.9</title></circle>
-<circle cx="501.7" cy="156.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 27 · url-mask-fix: 44.4</title></circle>
-<circle cx="518.5" cy="154.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 28 · unicode-range: 44.8</title></circle>
-<circle cx="535.3" cy="153.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 29 · phase2-step3: 45.3</title></circle>
-<circle cx="552.2" cy="148.8" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 30 · phase2: 46.6</title></circle>
-<circle cx="569.0" cy="146.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 31 · phase3: 47.2</title></circle>
-<circle cx="585.8" cy="153.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 32 · codec-own: 45.1</title></circle>
-<circle cx="602.7" cy="147.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 33 · own-http2: 47.1</title></circle>
-<circle cx="619.5" cy="152.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 34 · own-http2-final: 45.6</title></circle>
-<circle cx="636.3" cy="149.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 35 · net-codecs-gpu: 46.5</title></circle>
-<circle cx="653.2" cy="148.9" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 36 · gpu-surface-logo-fixes: 46.5</title></circle>
-<circle cx="670.0" cy="152.3" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 37 · fonts-grid-table-svg-json: 45.5</title></circle>
-<circle cx="686.8" cy="153.3" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 38 · js-lit-iter-template-svgfill: 45.2</title></circle>
-<circle cx="703.7" cy="144.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 39 · baseline-e36c8b1: 48.0</title></circle>
-<circle cx="720.5" cy="141.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 40 · flex-spec-algorithm: 48.7</title></circle>
-<circle cx="737.3" cy="144.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 41 · flex-spec-fonts-floats: 48.0</title></circle>
-<circle cx="754.2" cy="140.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 42 · fx-fonts: 49.0</title></circle>
-<circle cx="771.0" cy="129.5" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 43 · run: 52.4</title></circle>
-<circle cx="787.8" cy="130.3" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 44 · priti12-v4-dom-css-fixes: 52.1</title></circle>
-<circle cx="804.7" cy="137.4" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 45 · v5-gpu-layers-perf-webapi: 50.0</title></circle>
-<circle cx="821.5" cy="133.6" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 46 · v6-progress: 51.1</title></circle>
-<circle cx="838.3" cy="132.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 47 · v6-video-priti12-fidelity: 51.4</title></circle>
-<circle cx="855.2" cy="126.6" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 48 · v7-svg-vars-priti12-hof: 53.2</title></circle>
-<circle cx="872.0" cy="125.2" r="5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 49 · v8-dark-mq-cjk: 53.6</title></circle>
+<circle cx="80.5" cy="205.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 2 · WHATWG parser: 29.7</title></circle>
+<circle cx="97.0" cy="195.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 3 · css-fixes+cdp-ref: 32.7</title></circle>
+<circle cx="113.5" cy="185.4" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 4 · ua-spec+viewport+pre: 35.6</title></circle>
+<circle cx="130.0" cy="182.2" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 5 · margin-collapse: 36.5</title></circle>
+<circle cx="146.4" cy="182.9" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 6 · svg-fonts-calc: 36.3</title></circle>
+<circle cx="162.9" cy="182.2" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 7 · lazy-img+nowrap+clamp+flexmin: 36.5</title></circle>
+<circle cx="179.4" cy="195.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 8 · js-bridge: 32.7</title></circle>
+<circle cx="195.9" cy="175.8" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 9 · js-bridge-fixed: 38.5</title></circle>
+<circle cx="212.4" cy="171.6" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 10 · handoff-batch1: 39.7</title></circle>
+<circle cx="228.9" cy="167.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 11 · handoff-batch2: 40.9</title></circle>
+<circle cx="245.4" cy="179.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 12 · prod-js-youtube: 37.5</title></circle>
+<circle cx="261.9" cy="182.8" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 13 · canvas-colormix: 36.4</title></circle>
+<circle cx="278.4" cy="173.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 14 · perf-fixes-mdbook: 39.1</title></circle>
+<circle cx="294.9" cy="166.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 15 · youtube-clip-fonts: 41.4</title></circle>
+<circle cx="311.3" cy="164.9" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 16 · line-metrics: 41.7</title></circle>
+<circle cx="327.8" cy="157.4" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 17 · font-metrics: 44.0</title></circle>
+<circle cx="344.3" cy="169.4" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 18 · priti12-port: 40.4</title></circle>
+<circle cx="360.8" cy="169.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 19 · priti12-prelude: 40.5</title></circle>
+<circle cx="377.3" cy="166.5" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 20 · priti12-v3: 41.3</title></circle>
+<circle cx="393.8" cy="161.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 21 · priti12-final: 42.9</title></circle>
+<circle cx="410.3" cy="165.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 22 · priti12-parallel: 41.7</title></circle>
+<circle cx="426.8" cy="157.9" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 23 · priti12-parallel: 43.8</title></circle>
+<circle cx="443.3" cy="158.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 24 · hydrate-flex: 43.8</title></circle>
+<circle cx="459.8" cy="161.8" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 25 · scoped-shadow: 42.6</title></circle>
+<circle cx="476.2" cy="151.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 26 · pseudo: 45.9</title></circle>
+<circle cx="492.7" cy="156.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 27 · url-mask-fix: 44.4</title></circle>
+<circle cx="509.2" cy="154.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 28 · unicode-range: 44.8</title></circle>
+<circle cx="525.7" cy="153.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 29 · phase2-step3: 45.3</title></circle>
+<circle cx="542.2" cy="148.8" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 30 · phase2: 46.6</title></circle>
+<circle cx="558.7" cy="146.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 31 · phase3: 47.2</title></circle>
+<circle cx="575.2" cy="153.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 32 · codec-own: 45.1</title></circle>
+<circle cx="591.7" cy="147.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 33 · own-http2: 47.1</title></circle>
+<circle cx="608.2" cy="152.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 34 · own-http2-final: 45.6</title></circle>
+<circle cx="624.7" cy="149.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 35 · net-codecs-gpu: 46.5</title></circle>
+<circle cx="641.1" cy="148.9" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 36 · gpu-surface-logo-fixes: 46.5</title></circle>
+<circle cx="657.6" cy="152.3" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 37 · fonts-grid-table-svg-json: 45.5</title></circle>
+<circle cx="674.1" cy="153.3" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 38 · js-lit-iter-template-svgfill: 45.2</title></circle>
+<circle cx="690.6" cy="144.0" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 39 · baseline-e36c8b1: 48.0</title></circle>
+<circle cx="707.1" cy="141.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 40 · flex-spec-algorithm: 48.7</title></circle>
+<circle cx="723.6" cy="144.1" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 41 · flex-spec-fonts-floats: 48.0</title></circle>
+<circle cx="740.1" cy="140.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 42 · fx-fonts: 49.0</title></circle>
+<circle cx="756.6" cy="129.5" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 43 · run: 52.4</title></circle>
+<circle cx="773.1" cy="130.3" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 44 · priti12-v4-dom-css-fixes: 52.1</title></circle>
+<circle cx="789.6" cy="137.4" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 45 · v5-gpu-layers-perf-webapi: 50.0</title></circle>
+<circle cx="806.0" cy="133.6" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 46 · v6-progress: 51.1</title></circle>
+<circle cx="822.5" cy="132.7" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 47 · v6-video-priti12-fidelity: 51.4</title></circle>
+<circle cx="839.0" cy="126.6" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 48 · v7-svg-vars-priti12-hof: 53.2</title></circle>
+<circle cx="855.5" cy="125.2" r="3.5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 49 · v8-dark-mq-cjk: 53.6</title></circle>
+<circle cx="872.0" cy="126.4" r="5" fill="#257de0" stroke="#fff" stroke-width="1.5"><title>run 50 · v9-merged-rounds-37: 53.3</title></circle>
 <text x="74.0" y="235.8" font-size="12" fill="#000000"><tspan font-weight="600">27.1</tspan> old parser</text>
-<text x="872.0" y="111.2" font-size="12" text-anchor="end" fill="#000000">v8-dark-mq-cjk <tspan font-weight="600">53.6</tspan></text>
+<text x="872.0" y="112.4" font-size="12" text-anchor="end" fill="#000000">v9-merged-rounds-37 <tspan font-weight="600">53.3</tspan></text>
 <text x="32" y="360" font-size="11.5" fill="#4d4d4d">Runs 1–2 used desktop Chrome as reference; later runs use mobile 412×915 Chrome. Site count varies 26–28 with live WAF answers.</text>
 </svg>

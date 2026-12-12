@@ -6,7 +6,7 @@
 
 [![Tests](https://img.shields.io/badge/tests-1%2C396_passing_·_2_failing-000000?style=flat-square)](#testing)
 [![Phone vs Chrome](https://img.shields.io/badge/phone_match_vs_Chrome-49.0%2F100_(20_sites)-257de0?style=flat-square)](#on-a-real-phone-today)
-[![Desktop vs Chrome](https://img.shields.io/badge/desktop_harness-53.6%2F100_(27_sites)-257de0?style=flat-square)](#desktop-harness)
+[![Desktop vs Chrome](https://img.shields.io/badge/desktop_harness-53.3%2F100_(27_sites)-257de0?style=flat-square)](#desktop-harness)
 [![test262](https://img.shields.io/badge/test262-language_96.6%25_·_built--ins_99.0%25-000000?style=flat-square)](#priti12-the-javascript-engine)
 [![html5lib](https://img.shields.io/badge/html5lib-8%2C701%2F8%2C701-000000?style=flat-square)](#testing)
 [![Download APK](https://img.shields.io/badge/Android_APK-arm64--v8a-000000?style=flat-square&logo=android&logoColor=white)](https://github.com/viroaryan/browserengine/releases/latest)
@@ -99,11 +99,11 @@ Left: Chrome. Right: Nirvana. Same phone, same minute, cropped to the page.
 The harness ([`crates/nirvana_harness`](crates/nirvana_harness)) runs the same comparison on a
 computer: Nirvana against headless Chrome at a 412×915 phone viewport, with fresh Chrome
 screenshots on every run. It is quicker than the phone, so it runs after every change.
-The charts below were measured on 12 December before rounds 1–37 were merged in; a fresh run follows.
+On the merged code (rounds 1–37) the mean is 53.3, against 53.6 just before the merge.
 
-<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart: desktop harness, 27 live sites against headless Chrome, mean 53.6 (blocks 73.5%, pixels 90.5%)." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-fidelity.svg" alt="Bar chart: desktop harness, 27 live sites against headless Chrome, mean 53.3 (blocks 73.2%, pixels 89.5%)." width="100%"/></p>
 
-<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart: desktop harness mean over 49 recorded runs, from 27.1 with the old parser to 53.6 today." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-progress.svg" alt="Line chart: desktop harness mean over 50 recorded runs, from 27.1 with the old parser to 53.3 today." width="100%"/></p>
 
 Three sites (Ars Technica, Amazon.in and Stack Overflow) refuse requests that do not come from
 a known browser and are not scored; the engine does not disguise itself to get past them.
@@ -190,7 +190,7 @@ and 8,932 in the Kotlin app, not counting tests.
 | html5lib tokenizer / tree construction | 7,028 / 7,028 and 1,673 / 1,673 |
 | test262 language / built-ins | 96.6% / 99.0% (see above) |
 | Phone survey, 20 live sites | mean 49.0, median load 4.0 s (see above) |
-| Desktop harness, 27 live sites | mean 53.6 |
+| Desktop harness, 27 live sites | mean 53.3 |
 
 ## Building
 
