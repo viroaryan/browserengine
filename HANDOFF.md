@@ -136,20 +136,20 @@ Work happens on `browser/round-N` branches cut from `main`; each round is merged
 only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-fast` shows
 0 failures, then both `main` and the round branch are pushed.
 
-### Where it stands after round 27
-- Workspace tests: **1266 passed, 0 failed, 3 ignored**.
+### Where it stands after round 28
+- Workspace tests: **1270 passed, 0 failed, 3 ignored**.
 - WPT reftests (`crates/nirvana_android/examples/wpt_reftest.rs`, 800×600, pixel compare
-  against each test's reference), passes before round 17 work began → after round 27:
+  against each test's reference), passes before round 17 work began → after round 28:
   - CSS2/tables 56 → 206, css-tables 69 → 92, css-position 103 → 127
   - CSS2/margin-padding-clear 551 → 583, CSS2/floats 60 → 72, CSS2/floats-clear 116 → 129
-  - CSS2/normal-flow 562 → 573, css-flexbox 529 → 539, css-backgrounds 241 → 245
+  - CSS2/normal-flow 562 → 573, css-flexbox 529 → 541, css-backgrounds 241 → 245
   - css-overflow 220 → 225, css-ui 852 → 867
   - CSS2/positioning 415, css-images `object-*` 75 (steady)
 - Known losses vs round 18:
   `css-flexbox/flexbox-baseline-multi-line-vert-001` (216 px, vertical writing mode) and
   `css-tables/paint/col-paint-vrl-rtl` (vertical-rl tables are not supported).
 
-### What rounds 17–27 added
+### What rounds 17–28 added
 - Round 17: `position: sticky` inside scroll containers, relative offsets on inline boxes,
   no forced 20px minimum on floats, `object-position` and clipping of replaced content.
 - Round 18: auto-width tables shrink to their columns; cell widths include padding and
@@ -178,6 +178,10 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   background; replaced elements honour `box-sizing: border-box` and CSS 2.1 §10.4
   min/max rules (`clamp_keeping_ratio` in inline.rs). Left: images with no natural ratio
   under min/max (box-sizing-012/013/022/023).
+- Round 28: `column-gap` no longer leaks into `row-gap` (and the other way) in flex,
+  grid and tables; percentage gaps (`row_gap_pct`/`column_gap_pct`); wrapped column flex
+  lines now follow `justify-content`, auto margins and `align-content` (lines stretch by
+  default, `align_content_start` for `flex-start`) (`wrap_column_lines`, flex_gap_test.rs).
 
 ### How to run WPT locally
 1. Clone WPT sparsely (`git clone --filter=blob:none --sparse https://github.com/web-platform-tests/wpt`,

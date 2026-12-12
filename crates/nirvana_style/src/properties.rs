@@ -328,9 +328,17 @@ pub fn apply_css_wide_keyword(
             computed.gap = src.gap;
             computed.row_gap = src.row_gap;
             computed.column_gap = src.column_gap;
+            computed.row_gap_pct = src.row_gap_pct;
+            computed.column_gap_pct = src.column_gap_pct;
         }
-        "row-gap" => computed.row_gap = src.row_gap,
-        "column-gap" => computed.column_gap = src.column_gap,
+        "row-gap" => {
+            computed.row_gap = src.row_gap;
+            computed.row_gap_pct = src.row_gap_pct;
+        }
+        "column-gap" => {
+            computed.column_gap = src.column_gap;
+            computed.column_gap_pct = src.column_gap_pct;
+        }
         "align-self" => computed.align_self = src.align_self,
         "justify-self" => computed.justify_self = src.justify_self,
         "place-self" => {

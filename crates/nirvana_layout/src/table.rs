@@ -737,7 +737,7 @@ pub(crate) fn measure_subtree_intrinsic(
         let mut min_w = 0.0f32;
         let mut max_w = 0.0f32;
         let gap = if is_flex_row {
-            style.map_or(0.0, |s| if s.column_gap > 0.0 { s.column_gap } else { s.gap })
+            style.map_or(0.0, |s| s.column_gap)
         } else {
             0.0
         };

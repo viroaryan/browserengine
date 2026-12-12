@@ -678,6 +678,9 @@ pub struct ComputedValues {
     pub gap: f32,
     pub row_gap: f32,
     pub column_gap: f32,
+    /// Percentage `row-gap` / `column-gap` (of the container's content box), resolved at layout.
+    pub row_gap_pct: Option<f32>,
+    pub column_gap_pct: Option<f32>,
     pub box_sizing_border_box: bool,
     pub flex_grow: f32,
     pub flex_shrink: f32,
@@ -701,6 +704,8 @@ pub struct ComputedValues {
     /// `align-content`: how a multi-line flex container (or grid) spreads its lines/tracks.
     pub align_content_center: bool,
     pub align_content_end: bool,
+    /// `align-content: flex-start`/`start` (lines packed at the start, not stretched).
+    pub align_content_start: bool,
     pub align_content_space_between: bool,
     pub align_content_space_around: bool,
     /// `justify-items` (grid only; flexbox ignores it).
@@ -1017,6 +1022,8 @@ impl Default for ComputedValues {
             gap: 0.0,
             row_gap: 0.0,
             column_gap: 0.0,
+            row_gap_pct: None,
+            column_gap_pct: None,
             box_sizing_border_box: false,
             flex_grow: 0.0,
             flex_shrink: 1.0,
@@ -1036,6 +1043,7 @@ impl Default for ComputedValues {
             align_center: false,
             align_content_center: false,
             align_content_end: false,
+            align_content_start: false,
             align_content_space_between: false,
             align_content_space_around: false,
             justify_items_center: false,

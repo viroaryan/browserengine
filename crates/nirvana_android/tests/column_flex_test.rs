@@ -131,6 +131,15 @@ fn a_wrapping_column_starts_a_new_line_beside_the_first() {
     };
     assert_eq!(rect(&mut e, "a"), (0.0, 60.0));
     assert_eq!(rect(&mut e, "b"), (0.0, 60.0));
+    // `align-content: normal` stretches both lines across the 800px row (each line grows
+    // by (800 - 70) / 2), so the second line starts at 30 + 365 + 10.
+    assert_eq!(left(&mut e, "b"), 405.0);
+    let mut e = load(
+        r#"<div style="display:flex; flex-direction:column; flex-wrap:wrap; height:100px; column-gap:10px; align-content:flex-start">
+             <div id="a" style="height:60px; width:30px"></div>
+             <div id="b" style="height:60px; width:30px"></div>
+           </div>"#,
+    );
     assert_eq!(left(&mut e, "b"), 40.0);
 }
 

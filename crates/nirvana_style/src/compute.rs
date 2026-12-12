@@ -3074,29 +3074,49 @@ fn apply_declaration(
             }
         }
         "gap" => {
-            if let Some(px) = resolve_px(&decl.value, elem_fs) {
+            if let PropertyValue::Percent(p) = &decl.value {
+                computed.gap = 0.0;
+                computed.row_gap = 0.0;
+                computed.column_gap = 0.0;
+                computed.row_gap_pct = Some(p.max(0.0));
+                computed.column_gap_pct = Some(p.max(0.0));
+            } else if let Some(px) = resolve_px(&decl.value, elem_fs) {
                 let g = px.max(0.0);
                 computed.gap = g;
                 computed.row_gap = g;
                 computed.column_gap = g;
+                computed.row_gap_pct = None;
+                computed.column_gap_pct = None;
+            } else if is_normal_keyword(&decl.value) {
+                computed.gap = 0.0;
+                computed.row_gap = 0.0;
+                computed.column_gap = 0.0;
+                computed.row_gap_pct = None;
+                computed.column_gap_pct = None;
             }
         }
         "column-gap" => {
-            if let Some(px) = resolve_px(&decl.value, elem_fs) {
-                let g = px.max(0.0);
-                computed.column_gap = g;
-                if computed.gap == 0.0 {
-                    computed.gap = g;
-                }
+            if let PropertyValue::Percent(p) = &decl.value {
+                computed.column_gap = 0.0;
+                computed.column_gap_pct = Some(p.max(0.0));
+            } else if let Some(px) = resolve_px(&decl.value, elem_fs) {
+                computed.column_gap = px.max(0.0);
+                computed.column_gap_pct = None;
+            } else if is_normal_keyword(&decl.value) {
+                computed.column_gap = 0.0;
+                computed.column_gap_pct = None;
             }
         }
         "row-gap" => {
-            if let Some(px) = resolve_px(&decl.value, elem_fs) {
-                let g = px.max(0.0);
-                computed.row_gap = g;
-                if computed.gap == 0.0 {
-                    computed.gap = g;
-                }
+            if let PropertyValue::Percent(p) = &decl.value {
+                computed.row_gap = 0.0;
+                computed.row_gap_pct = Some(p.max(0.0));
+            } else if let Some(px) = resolve_px(&decl.value, elem_fs) {
+                computed.row_gap = px.max(0.0);
+                computed.row_gap_pct = None;
+            } else if is_normal_keyword(&decl.value) {
+                computed.row_gap = 0.0;
+                computed.row_gap_pct = None;
             }
         }
         "box-sizing" => {
@@ -3482,6 +3502,10 @@ fn unitless_number(val: &PropertyValue) -> Option<f32> {
         PropertyValue::Px(p) if *p == 0.0 => Some(0.0),
         _ => None,
     }
+}
+
+fn is_normal_keyword(val: &PropertyValue) -> bool {
+    matches!(val, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("normal"))
 }
 
 fn resolve_px(val: &PropertyValue, ref_font_size: f32) -> Option<f32> {
@@ -3982,6 +4006,8 @@ fn parse_align_self(k: &str) -> AlignSelf {
 fn set_align_content(computed: &mut ComputedValues, low: &str) {
     computed.align_content_center = low == "center" || low.ends_with(" center");
     computed.align_content_end = low == "flex-end" || low == "end";
+    computed.align_content_start =
+        low == "flex-start" || low == "start" || low.ends_with("baseline");
     computed.align_content_space_between = low == "space-between";
     computed.align_content_space_around = low == "space-around" || low == "space-evenly";
 }

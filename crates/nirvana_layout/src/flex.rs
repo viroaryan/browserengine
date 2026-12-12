@@ -26,8 +26,9 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
     let container_w = lbox.dimensions.content.width().max(20.0);
     let origin_x = lbox.dimensions.content.x();
     let origin_y = lbox.dimensions.content.y();
-    let row_gap = if style.row_gap > 0.0 { style.row_gap } else { style.gap };
-    let col_gap = if style.column_gap > 0.0 { style.column_gap } else { style.gap };
+    let col_gap = style
+        .column_gap_pct
+        .map_or(style.column_gap, |p| p / 100.0 * lbox.dimensions.content.width());
 
     let forced_inner_h = lbox.forced_height.map(|bh| {
         (bh - lbox.dimensions.padding.top
@@ -55,6 +56,8 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             _ => 0.0,
         },
     } };
+    // A percentage row-gap needs a definite height; otherwise it is zero.
+    let row_gap = style.row_gap_pct.map_or(style.row_gap, |p| p / 100.0 * explicit_container_h);
 
     let is_ws_only_text = |c: &LayoutBox| -> bool {
         c.children.is_empty()
@@ -206,7 +209,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             && used > avail + 0.5
         {
             if style.flex_wrap {
-                wrap_column_lines(lbox, &ordered_indices, avail, row_gap, col_gap, style.flex_wrap_balance, style_tree);
+                wrap_column_lines(lbox, &ordered_indices, avail, row_gap, col_gap, style, style_tree);
                 return;
             }
             if resolve_column_flex(lbox, &ordered_indices, avail, row_gap, container_w, style_tree) {
@@ -732,11 +735,30 @@ fn wrap_column_lines(
     avail: f32,
     row_gap: f32,
     col_gap: f32,
-    balance: bool,
+    style: &ComputedValues,
     style_tree: &StyleTree,
 ) {
+    let balance = style.flex_wrap_balance;
     let container_w = lbox.dimensions.content.width();
-    let heights: Vec<f32> = ordered.iter().map(|&i| lbox.children[i].dimensions.margin_box().height()).collect();
+    // Outer size of each item by its own non-auto margins (auto margins take free space
+    // later; block layout may already have resolved them to something large).
+    let outer: Vec<(f32, f32, f32, f32, f32, f32)> = ordered
+        .iter()
+        .map(|&i| {
+            let c = &lbox.children[i];
+            let bb = c.dimensions.border_box();
+            let m = |l: &Length| match l {
+                Length::Auto => 0.0,
+                l => length_to_px_or_pct(l, container_w),
+            };
+            let (mt, mb, ml, mr) = c.effective_style(style_tree).map_or(
+                (c.dimensions.margin.top, c.dimensions.margin.bottom, c.dimensions.margin.left, c.dimensions.margin.right),
+                |cs| (m(&cs.margin_top), m(&cs.margin_bottom), m(&cs.margin_left), m(&cs.margin_right).max(0.0)),
+            );
+            (bb.width(), bb.height(), mt, mb, ml, mr)
+        })
+        .collect();
+    let heights: Vec<f32> = outer.iter().map(|o| o.1 + o.2 + o.3).collect();
     let greedy = |limit: f32| -> Vec<std::ops::Range<usize>> {
         let mut lines = Vec::new();
         let (mut start, mut acc) = (0usize, 0.0f32);
@@ -768,27 +790,98 @@ fn wrap_column_lines(
     }
     let origin_x = lbox.dimensions.content.x();
     let origin_y = lbox.dimensions.content.y();
-    let mut x = origin_x;
-    for line in lines {
-        let mut y = origin_y;
-        let mut line_w = 0.0f32;
-        for k in line {
+    // Cross size of each line: the widest item by its own margins.
+    let line_widths: Vec<f32> = lines
+        .iter()
+        .map(|line| line.clone().map(|k| outer[k].0 + outer[k].4 + outer[k].5).fold(0.0f32, f32::max))
+        .collect();
+    // align-content across the lines (CSS Flexbox §9.4 step 15 / §8.4): `normal` and
+    // `stretch` grow every line equally.
+    let n_lines = lines.len();
+    let used_cross: f32 = line_widths.iter().sum::<f32>() + col_gap * n_lines.saturating_sub(1) as f32;
+    let free_cross = (container_w - used_cross).max(0.0);
+    let nl = n_lines as f32;
+    let (cross_start, cross_between, cross_grow) = if free_cross <= 0.5 || n_lines == 0 {
+        (0.0, 0.0, 0.0)
+    } else if style.align_content_center {
+        (free_cross * 0.5, 0.0, 0.0)
+    } else if style.align_content_end {
+        (free_cross, 0.0, 0.0)
+    } else if style.align_content_space_between {
+        (0.0, if n_lines > 1 { free_cross / (nl - 1.0) } else { 0.0 }, 0.0)
+    } else if style.align_content_space_around {
+        (free_cross / nl * 0.5, free_cross / nl, 0.0)
+    } else if style.align_content_start {
+        (0.0, 0.0, 0.0)
+    } else {
+        (0.0, 0.0, free_cross / nl)
+    };
+    let mut x = origin_x + cross_start;
+    for (li, line) in lines.into_iter().enumerate() {
+        // Main axis: auto margins first, then justify-content.
+        let used_main: f32 = line.clone().map(|k| heights[k]).sum::<f32>()
+            + row_gap * line.len().saturating_sub(1) as f32;
+        let free_main = (avail - used_main).max(0.0);
+        let autos: Vec<(bool, bool)> = line
+            .clone()
+            .map(|k| {
+                lbox.children[ordered[k]]
+                    .effective_style(style_tree)
+                    .map_or((false, false), |cs| {
+                        (cs.margin_top == Length::Auto, cs.margin_bottom == Length::Auto)
+                    })
+            })
+            .collect();
+        let autos_x: Vec<bool> = line
+            .clone()
+            .map(|k| {
+                lbox.children[ordered[k]]
+                    .effective_style(style_tree)
+                    .is_some_and(|cs| cs.margin_left == Length::Auto && cs.margin_right != Length::Auto)
+            })
+            .collect();
+        let auto_slots: usize = autos.iter().map(|&(t, b)| t as usize + b as usize).sum();
+        let n = line.len();
+        let (main_start, main_between) = if auto_slots > 0 || free_main <= 0.0 {
+            (0.0, 0.0)
+        } else if style.justify_center {
+            (free_main * 0.5, 0.0)
+        } else if style.justify_end {
+            (free_main, 0.0)
+        } else if style.justify_space_between && n > 1 {
+            (0.0, free_main / (n - 1) as f32)
+        } else if style.justify_space_around {
+            let slot = free_main / n as f32;
+            (slot * 0.5, slot)
+        } else if style.justify_space_evenly {
+            let slot = free_main / (n + 1) as f32;
+            (slot, slot)
+        } else {
+            (0.0, 0.0)
+        };
+        let unit = if auto_slots > 0 { free_main / auto_slots as f32 } else { 0.0 };
+        let mut y = origin_y + main_start;
+        for (pos, k) in line.enumerate() {
+            let (auto_t, auto_b) = autos[pos];
+            if auto_t {
+                y += unit;
+            }
+            let (bw, bh, mt, mbot, ml, mr) = outer[k];
+            let auto_l = autos_x[pos];
             let child = &mut lbox.children[ordered[k]];
-            let mb = child.dimensions.margin_box();
-            // Its outer width by its own margins: block layout widens an over-constrained
-            // box's right margin to fill the container.
-            let mr = child
-                .effective_style(style_tree)
-                .map(|cs| length_to_px_or_pct(&cs.margin_right, container_w).max(0.0))
-                .unwrap_or(child.dimensions.margin.right);
-            line_w = line_w.max(child.dimensions.border_box().right() + mr - mb.x());
-            let (dx, dy) = (x - origin_x, y - mb.y());
+            let bb = child.dimensions.border_box();
+            // Cross-axis auto margin (left) pushes the item to the line's end.
+            let cross_off = if auto_l { (line_widths[li] + cross_grow - bw - mr).max(ml) } else { ml };
+            let (dx, dy) = (x + cross_off - bb.x(), y + mt - bb.y());
             if dx.abs() > 0.05 || dy.abs() > 0.05 {
                 translate_layout_box(child, dx, dy);
             }
-            y += mb.height() + row_gap;
+            y += mt + bh + mbot + row_gap + main_between;
+            if auto_b {
+                y += unit;
+            }
         }
-        x += line_w + col_gap;
+        x += line_widths[li] + cross_grow + col_gap + cross_between;
     }
 }
 
@@ -1133,7 +1226,7 @@ pub(crate) fn estimate_flex_item_natural_width(
             sum += estimate_flex_item_natural_width(c, style, style_tree, inner_max);
             count += 1;
         }
-        let cg = if style.column_gap > 0.0 { style.column_gap } else { style.gap };
+        let cg = style.column_gap;
         let track_count = if is_horizontal_grid {
             count.max(style.grid_tracks.len())
         } else {
