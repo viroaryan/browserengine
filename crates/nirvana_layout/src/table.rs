@@ -322,9 +322,54 @@ pub(crate) fn layout_table_row(
             .size
             .height
             .max((max_row_h - overhead).max(0.0));
+        align_cell_contents(cell, style_tree);
     }
 
     row.dimensions.content.size.height = max_row_h;
+}
+
+/// Moves a cell's content down inside its (stretched) content box for
+/// `vertical-align: middle` and `bottom` (CSS 2.1 §17.5.3). Absolutely positioned
+/// children move with it only when their static position decides where they go
+/// (`top` and `bottom` both `auto`); the others keep their offsets from the cell.
+fn align_cell_contents(cell: &mut LayoutBox, style_tree: &StyleTree) {
+    use nirvana_style::values::VerticalAlign;
+    let Some(style) = cell.node_id().and_then(|id| style_tree.get_style(id)) else { return };
+    let middle = match style.vertical_align {
+        VerticalAlign::Middle => true,
+        VerticalAlign::Bottom => false,
+        _ => return,
+    };
+    let top = cell.dimensions.content.y();
+    let mut bottom = top;
+    for run in &cell.text_runs {
+        bottom = bottom.max(run.rect.bottom());
+    }
+    for child in &cell.children {
+        if child.is_out_of_flow() {
+            continue;
+        }
+        bottom = bottom.max(child.dimensions.margin_box().bottom());
+    }
+    let free = cell.dimensions.content.height() - (bottom - top);
+    if free <= 0.5 {
+        return;
+    }
+    let dy = if middle { free / 2.0 } else { free };
+    for run in &mut cell.text_runs {
+        run.rect.origin.y += dy;
+    }
+    for child in &mut cell.children {
+        if child.is_out_of_flow() {
+            let static_decides = child
+                .effective_style(style_tree)
+                .is_none_or(|s| matches!(s.top, Length::Auto) && matches!(s.bottom, Length::Auto));
+            if !static_decides {
+                continue;
+            }
+        }
+        child.shift_by(0.0, dy);
+    }
 }
 
 /// Solves table column widths using CSS 2.1 §17.5.2.2 auto table layout:

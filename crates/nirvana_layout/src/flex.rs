@@ -116,7 +116,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             let stretched = match item_align {
                 AlignSelf::Stretch => true,
                 AlignSelf::Center | AlignSelf::Start | AlignSelf::End => false,
-                AlignSelf::Auto => !(style.align_center || style.align_end),
+                AlignSelf::Auto => !(style.align_center || style.align_end || style.align_start),
             };
             let mut item_w = container_w;
             if !stretched
@@ -442,6 +442,8 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             .sum::<f32>()
             + col_gap * (line.len().saturating_sub(1) as f32);
         let free = container_w - used;
+        // `justify-content: safe …` never pushes overflowing items past the start edge.
+        let free = if style.justify_content_safe { free.max(0.0) } else { free };
         let n = line.len();
         let auto_slots: usize = line.iter().map(|&k| items[k].auto_ml as usize + items[k].auto_mr as usize).sum();
         let mut shift = 0.0f32;
@@ -488,6 +490,8 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                         AlignSelf::Center
                     } else if style.align_end {
                         AlignSelf::End
+                    } else if style.align_start {
+                        AlignSelf::Start
                     } else {
                         AlignSelf::Stretch
                     }
@@ -501,6 +505,11 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             let outer_h = lbox.children[idx].dimensions.margin_box().height();
             let mut dy = 0.0f32;
             let room = line_cross - outer_h;
+            let safe = match cs.as_ref().map(|s| s.align_self) {
+                Some(AlignSelf::Auto) | None => style.align_items_safe,
+                _ => cs.as_ref().is_some_and(|s| s.align_self_safe),
+            };
+            let room = if safe { room.max(0.0) } else { room };
             if mt_auto || mb_auto {
                 if mt_auto && mb_auto {
                     dy += (room * 0.5).max(0.0);

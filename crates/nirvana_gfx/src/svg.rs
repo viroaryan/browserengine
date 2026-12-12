@@ -13,9 +13,13 @@ use nirvana_dom::{DomTree, NodeId, NodeType};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use nirvana_style::effects::{self as fx, TransformOp};
+use nirvana_style::values::Length;
+use std::cell::Cell;
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
-    PathBuilder, Pixmap, Point as TsPoint, RadialGradient, Shader, SpreadMode, Stroke, Transform,
+    Color, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint,
+    Path, PathBuilder, Pixmap, Point as TsPoint, RadialGradient, Shader, SpreadMode,
+    Stroke, Transform,
 };
 
 /// Returns `true` if `bytes` looks like an SVG XML document.
@@ -269,6 +273,24 @@ pub fn rasterize_svg_dom(
 /// Per-element SVG paint from the CSS cascade: `(fill, stroke, stop-color)` as SVG paint strings.
 pub type SvgPaintLookup<'a> = &'a dyn Fn(NodeId) -> (Option<String>, Option<String>, Option<String>);
 
+/// The page cascade's properties for one SVG element, beyond fill and stroke.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SvgCssProps {
+    /// `Some` when CSS sets `transform` (or `translate` / `rotate` / `scale`): it replaces
+    /// the element's `transform` attribute.
+    pub ops: Option<Vec<TransformOp>>,
+    /// `transform-origin` when the author set it (SVG elements default to `0 0`).
+    pub origin: Option<(Length, Length)>,
+    /// `transform-box` (0 = initial, 1 content-box, 2 border-box, 3 fill-box,
+    /// 4 stroke-box, 5 view-box).
+    pub transform_box: u8,
+    /// Other SVG presentation properties set by CSS (`stroke-width`, `opacity`, ...).
+    pub decls: Vec<(String, String)>,
+}
+
+/// Per-element transform properties from the page's CSS cascade.
+pub type SvgTransformLookup<'a> = &'a dyn Fn(NodeId) -> SvgCssProps;
+
 /// Like [`rasterize_svg_dom`], with `fill` / `stroke` set by CSS rules. CSS beats the
 /// element's own presentation attributes, so `.logo path { fill: #fff }` recolours
 /// a logo drawn with `fill="#000"`.
@@ -280,19 +302,34 @@ pub fn rasterize_svg_dom_styled(
     current_color: Rgba,
     paint: SvgPaintLookup<'_>,
 ) -> Option<DecodedImage> {
+    rasterize_svg_dom_css(dom, svg_id, target_w, target_h, current_color, paint, &|_| SvgCssProps::default())
+}
+
+/// Like [`rasterize_svg_dom_styled`], with the page's `transform`, `transform-origin`
+/// and `transform-box` applied to the elements inside the `<svg>` (a CSS-rotated
+/// chevron, a spinner turned about its centre with `transform-box: fill-box`).
+pub fn rasterize_svg_dom_css(
+    dom: &DomTree,
+    svg_id: NodeId,
+    target_w: f32,
+    target_h: f32,
+    current_color: Rgba,
+    paint: SvgPaintLookup<'_>,
+    xform: SvgTransformLookup<'_>,
+) -> Option<DecodedImage> {
     if target_w <= 0.5 || target_h <= 0.5 {
         return None;
     }
     let scale_factor = 2.0f32;
     let pw = ((target_w * scale_factor).round() as u32).clamp(1, 1024);
     let ph = ((target_h * scale_factor).round() as u32).clamp(1, 1024);
-    let mut root = xml_from_dom(dom, svg_id, 0, paint)?;
+    let mut root = xml_from_dom(dom, svg_id, 0, paint, xform)?;
     if root.attr("viewBox").is_none() {
         // Without a viewBox, user units are CSS pixels of the laid-out box.
         root.attrs.push(("viewBox".to_string(), format!("0 0 {target_w} {target_h}")));
     }
     let mut pixmap = Pixmap::new(pw, ph)?;
-    let externals = collect_external_svg_defs(dom, svg_id, &root, paint);
+    let externals = collect_external_svg_defs(dom, svg_id, &root, paint, xform);
     render_root_with_externals(&root, &externals, pw, ph, current_color, &mut pixmap);
     Some(pixmap_to_decoded_image(&pixmap))
 }
@@ -339,7 +376,13 @@ fn collect_refs_in_xml(node: &XmlNode, defined: &mut HashSet<String>, referenced
 
 /// Resolves document-wide `<symbol>`/`<defs>`/`<g>`/`<linearGradient>` `#id` targets defined
 /// in sibling SVG sprites (e.g. YouTube's icon sprite sheet) when missing inside `svg_id`.
-fn collect_external_svg_defs(dom: &DomTree, svg_id: NodeId, root: &XmlNode, paint: SvgPaintLookup<'_>) -> Vec<XmlNode> {
+fn collect_external_svg_defs(
+    dom: &DomTree,
+    svg_id: NodeId,
+    root: &XmlNode,
+    paint: SvgPaintLookup<'_>,
+    xform: SvgTransformLookup<'_>,
+) -> Vec<XmlNode> {
     let mut defined = HashSet::new();
     let mut referenced = Vec::new();
     collect_refs_in_xml(root, &mut defined, &mut referenced);
@@ -371,7 +414,7 @@ fn collect_external_svg_defs(dom: &DomTree, svg_id: NodeId, root: &XmlNode, pain
             if dom.node_type(nid) == Some(NodeType::Element)
                 && let Some(id_attr) = dom.get_attribute(nid, "id")
                 && missing.contains(id_attr)
-                && let Some(xml) = xml_from_dom(dom, nid, 0, paint)
+                && let Some(xml) = xml_from_dom(dom, nid, 0, paint, xform)
             {
                 collect_refs_in_xml(&xml, &mut defined, &mut referenced);
                 externals.push(xml);
@@ -406,14 +449,7 @@ fn render_root_with_externals(
 ) {
     let root_tx = match root.attr("viewBox").and_then(parse_view_box) {
         Some((vx, vy, vw, vh)) => {
-            let stretch = root
-                .attr("preserveAspectRatio")
-                .is_some_and(|p| p.trim().starts_with("none"));
-            if stretch {
-                Transform::from_scale(pw as f32 / vw, ph as f32 / vh).pre_translate(-vx, -vy)
-            } else {
-                view_box_transform(vx, vy, vw, vh, pw as f32, ph as f32)
-            }
+            view_box_transform_par(vx, vy, vw, vh, pw as f32, ph as f32, root.attr("preserveAspectRatio"))
         }
         None => Transform::identity(),
     };
@@ -421,6 +457,9 @@ fn render_root_with_externals(
     let mut state = SvgPaintState::root(current_color, root_tx);
     state.fill = Some(SvgPaint::Color(current_color));
     state.apply_element(root, &doc);
+    if let Some(t) = root.attr("transform").and_then(parse_svg_transform) {
+        state.transform = state.transform.pre_concat(t);
+    }
     if state.hidden {
         return;
     }
@@ -481,6 +520,10 @@ struct SvgPaintState {
     current_color: Rgba,
     hidden: bool,
     clip: Option<Rc<Mask>>,
+    /// `stroke-dasharray` (empty = solid) and `stroke-dashoffset`.
+    dash: Vec<f32>,
+    dash_offset: f32,
+    miter_limit: f32,
 }
 
 impl SvgPaintState {
@@ -499,6 +542,9 @@ impl SvgPaintState {
             current_color,
             hidden: false,
             clip: None,
+            dash: Vec::new(),
+            dash_offset: 0.0,
+            miter_limit: 4.0,
         }
     }
 
@@ -529,6 +575,37 @@ impl SvgPaintState {
                 }
             }
             "fill-rule" => self.even_odd = val.eq_ignore_ascii_case("evenodd"),
+            "stroke-dasharray" => {
+                if val.eq_ignore_ascii_case("none") {
+                    self.dash.clear();
+                } else {
+                    let parts: Vec<Option<f32>> = val
+                        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                        .filter(|t| !t.is_empty())
+                        .map(|t| parse_svg_len(t).filter(|v| *v >= 0.0))
+                        .collect();
+                    // Any bad or negative entry makes the whole list invalid.
+                    if !parts.is_empty() && parts.iter().all(Option::is_some) {
+                        let mut d: Vec<f32> = parts.into_iter().flatten().collect();
+                        if d.len() % 2 == 1 {
+                            d.extend_from_within(..);
+                        }
+                        self.dash = if d.iter().sum::<f32>() > 0.0 { d } else { Vec::new() };
+                    }
+                }
+            }
+            "stroke-dashoffset" => {
+                if let Some(v) = parse_svg_len(val) {
+                    self.dash_offset = v;
+                }
+            }
+            "stroke-miterlimit" => {
+                if let Ok(v) = val.parse::<f32>()
+                    && v >= 1.0
+                {
+                    self.miter_limit = v;
+                }
+            }
             "stroke-linecap" => {
                 self.line_cap = match val {
                     "round" => LineCap::Round,
@@ -559,14 +636,11 @@ impl SvgPaintState {
     }
 
     /// Applies an element's styling in cascade order: presentation attributes, then
-    /// matching `<style>` rules, then the `style` attribute. `transform` is an attribute.
+    /// matching `<style>` rules, then the `style` attribute. The element's own
+    /// transform is applied separately ([`element_transform`]).
     fn apply_element(&mut self, node: &XmlNode, doc: &SvgDoc) {
         for (k, v) in &node.attrs {
-            if k == "transform" {
-                if let Some(t) = parse_svg_transform(v) {
-                    self.transform = self.transform.pre_concat(t);
-                }
-            } else if k != "style" {
+            if k != "style" && k != "transform" {
                 self.apply_property(k, v);
             }
         }
@@ -775,6 +849,10 @@ fn render_node(
     if state.hidden {
         return;
     }
+    let stroke_half = if state.stroke.is_some() { state.stroke_width * 0.5 } else { 0.0 };
+    if let Some(t) = element_transform(node, doc, vp_w, vp_h, stroke_half, depth) {
+        state.transform = state.transform.pre_concat(t);
+    }
     if let Some(reference) = node.attr("clip-path")
         && let Some(clip_node) = doc.lookup(reference)
     {
@@ -799,7 +877,8 @@ fn render_node(
             let nw = node.attr("width").and_then(|s| parse_svg_len_pct(s, vp_w));
             let nh = node.attr("height").and_then(|s| parse_svg_len_pct(s, vp_h));
             if let (Some((vx, vy, vw, vh)), Some(w), Some(h)) = (nested_vb, nw, nh) {
-                state.transform = state.transform.pre_concat(view_box_transform(vx, vy, vw, vh, w, h));
+                let par = node.attr("preserveAspectRatio");
+                state.transform = state.transform.pre_concat(view_box_transform_par(vx, vy, vw, vh, w, h, par));
             }
             let child_vw = nested_vb.map(|(_, _, vw, _)| vw.max(1.0)).or(nw).unwrap_or(vp_w);
             let child_vh = nested_vb.map(|(_, _, _, vh)| vh.max(1.0)).or(nh).unwrap_or(vp_h);
@@ -822,7 +901,8 @@ fn render_node(
                 if let Some((vx, vy, vw, vh)) = target.attr("viewBox").and_then(parse_view_box) {
                     let w = node.attr("width").and_then(|s| parse_svg_len_pct(s, vp_w)).unwrap_or(vw);
                     let h = node.attr("height").and_then(|s| parse_svg_len_pct(s, vp_h)).unwrap_or(vh);
-                    inner.transform = inner.transform.pre_concat(view_box_transform(vx, vy, vw, vh, w, h));
+                    let par = target.attr("preserveAspectRatio");
+                    inner.transform = inner.transform.pre_concat(view_box_transform_par(vx, vy, vw, vh, w, h, par));
                     sym_vw = vw.max(1.0);
                     sym_vh = vh.max(1.0);
                 }
@@ -841,15 +921,207 @@ fn render_node(
     }
 }
 
-/// Maps a viewBox onto a `w`×`h` viewport (`preserveAspectRatio="xMidYMid meet"`).
-fn view_box_transform(vx: f32, vy: f32, vw: f32, vh: f32, w: f32, h: f32) -> Transform {
+/// Maps a viewBox onto a `w`×`h` viewport as `preserveAspectRatio` says: `none`
+/// stretches, otherwise `x{Min,Mid,Max}Y{Min,Mid,Max}` aligns with `meet` (fit inside,
+/// the default) or `slice` (cover).
+fn view_box_transform_par(vx: f32, vy: f32, vw: f32, vh: f32, w: f32, h: f32, par: Option<&str>) -> Transform {
     if vw <= 0.0 || vh <= 0.0 {
         return Transform::identity();
     }
-    let s = (w / vw).min(h / vh);
-    let tx = (w - vw * s) / 2.0;
-    let ty = (h - vh * s) / 2.0;
+    let mut words = par.unwrap_or("").split_whitespace().filter(|w| *w != "defer");
+    let align = words.next().unwrap_or("xMidYMid");
+    let slice = words.next() == Some("slice");
+    if align == "none" {
+        return Transform::from_scale(w / vw, h / vh).pre_translate(-vx, -vy);
+    }
+    let frac = |part: &str| match part {
+        "Min" => 0.0,
+        "Max" => 1.0,
+        _ => 0.5,
+    };
+    let (ax, ay) = if align.len() == 8 && align.starts_with('x') && align.as_bytes()[4] == b'Y' {
+        (frac(&align[1..4]), frac(&align[5..8]))
+    } else {
+        (0.5, 0.5)
+    };
+    let s = if slice { (w / vw).max(h / vh) } else { (w / vw).min(h / vh) };
+    let tx = (w - vw * s) * ax;
+    let ty = (h - vh * s) * ay;
     Transform::from_translate(tx, ty).pre_scale(s, s).pre_translate(-vx, -vy)
+}
+
+/// An element's own transform about its `transform-origin`: the page's CSS transform,
+/// else a `transform` declaration in the SVG's own style sheet or `style` attribute,
+/// else the `transform` attribute. `None` when there is none.
+fn element_transform(node: &XmlNode, doc: &SvgDoc, vp_w: f32, vp_h: f32, stroke_half: f32, depth: usize) -> Option<Transform> {
+    let mut css_tf: Option<String> = None;
+    let mut css_origin: Option<String> = None;
+    let mut css_box: Option<String> = None;
+    {
+        let mut take = |k: &str, v: &str| {
+            let v = v.trim().trim_end_matches("!important").trim().to_ascii_lowercase();
+            match k {
+                "transform" => css_tf = Some(v),
+                "transform-origin" => css_origin = Some(v),
+                "transform-box" => css_box = Some(v),
+                _ => {}
+            }
+        };
+        for (k, v) in doc.matching_declarations(node) {
+            take(k, v);
+        }
+        if let Some(style) = node.attr("style") {
+            for (k, v) in parse_declarations(style) {
+                take(&k, &v);
+            }
+        }
+    }
+    let page = node.css.as_deref();
+    let len = |t: &str| parse_svg_len(t);
+    enum Source {
+        Ops(Vec<TransformOp>),
+        Matrix(Transform),
+    }
+    let css_ops = css_tf.map(|t| if t == "none" { Some(Vec::new()) } else { Some(fx::parse_transform(&t, &len)).filter(|o| !o.is_empty()) });
+    let source = match (page.and_then(|c| c.ops.clone()), css_ops) {
+        (Some(ops), _) => Source::Ops(ops),
+        (None, Some(Some(ops))) => Source::Ops(ops),
+        _ => Source::Matrix(node.attr("transform").and_then(parse_svg_transform)?),
+    };
+    if let Source::Ops(ops) = &source
+        && ops.is_empty()
+    {
+        return None;
+    }
+    let origin = page
+        .and_then(|c| c.origin)
+        .or_else(|| css_origin.as_deref().filter(|o| valid_origin(o)).map(|o| fx::parse_origin(o, &len)))
+        .or_else(|| {
+            let o = node.attr("transform-origin")?.to_ascii_lowercase();
+            valid_origin(&o).then(|| fx::parse_origin(&o, &len))
+        })
+        .unwrap_or((Length::Px(0.0), Length::Px(0.0)));
+    let tbox = match page.map(|c| c.transform_box).filter(|b| *b != 0) {
+        Some(b) => b,
+        None => match css_box.as_deref().or_else(|| node.attr("transform-box")).map(str::trim) {
+            Some("content-box") => 1,
+            Some("border-box") => 2,
+            Some("fill-box") => 3,
+            Some("stroke-box") => 4,
+            _ => 5,
+        },
+    };
+    // The reference box: the object's bounding box (fill-box; content-box maps to it),
+    // with half the stroke around it (stroke-box; border-box maps to it), or the
+    // nearest viewport (view-box), placed at the user-space origin.
+    let rbox = match tbox {
+        1..=4 => {
+            let b = object_bbox(node, doc, vp_w, vp_h, depth + 1).unwrap_or((0.0, 0.0, 0.0, 0.0));
+            if tbox == 2 || tbox == 4 {
+                (b.0 - stroke_half, b.1 - stroke_half, b.2 + stroke_half * 2.0, b.3 + stroke_half * 2.0)
+            } else {
+                b
+            }
+        }
+        _ => (0.0, 0.0, vp_w, vp_h),
+    };
+    let m = match source {
+        Source::Matrix(t) => t,
+        Source::Ops(ops) => {
+            let f = fx::flatten(&fx::compose(&ops, rbox.2, rbox.3));
+            Transform::from_row(f[0], f[3], f[1], f[4], f[2], f[5])
+        }
+    };
+    let ox = rbox.0 + fx::resolve(&origin.0, rbox.2);
+    let oy = rbox.1 + fx::resolve(&origin.1, rbox.3);
+    Some(Transform::from_translate(ox, oy).pre_concat(m).pre_translate(-ox, -oy))
+}
+
+/// Whether a `transform-origin` value is valid CSS: one to three parts, keywords on the
+/// right axis (`top left` may swap, `top 10px` may not), an optional z length last.
+fn valid_origin(v: &str) -> bool {
+    let toks: Vec<&str> = v.split_whitespace().collect();
+    // SVG presentation attributes take unitless numbers as user units.
+    let is_len = |t: &str| match t.strip_suffix('%') {
+        Some(p) => p.parse::<f32>().is_ok(),
+        None => parse_svg_len(t).is_some(),
+    };
+    let horiz = |t: &str| matches!(t, "left" | "right");
+    let vert = |t: &str| matches!(t, "top" | "bottom");
+    let kw = |t: &str| horiz(t) || vert(t) || t == "center";
+    let pair_ok = |a: &str, b: &str| -> bool {
+        if kw(a) && kw(b) {
+            !(horiz(a) && horiz(b)) && !(vert(a) && vert(b))
+        } else {
+            (horiz(a) || a == "center" || is_len(a)) && (vert(b) || b == "center" || is_len(b))
+        }
+    };
+    match toks.as_slice() {
+        [a] => kw(a) || is_len(a),
+        [a, b] => pair_ok(a, b),
+        [a, b, z] => pair_ok(a, b) && is_len(z) && !z.ends_with('%'),
+        _ => false,
+    }
+}
+
+/// The object bounding box `(x, y, w, h)` of an element in its own user space: a
+/// shape's geometry, or the union of a group's children (each through its transform).
+fn object_bbox(node: &XmlNode, doc: &SvgDoc, vp_w: f32, vp_h: f32, depth: usize) -> Option<(f32, f32, f32, f32)> {
+    let tag = local_name(&node.tag);
+    if depth > MAX_SVG_DEPTH || is_non_rendering(&tag) {
+        return None;
+    }
+    match tag.as_str() {
+        "g" | "a" | "switch" | "svg" => {
+            let mut acc: Option<(f32, f32, f32, f32)> = None;
+            for child in &node.children {
+                let Some(b) = object_bbox(child, doc, vp_w, vp_h, depth + 1) else { continue };
+                let b = match element_transform(child, doc, vp_w, vp_h, 0.0, depth + 1) {
+                    Some(t) => map_rect(b, t),
+                    None => b,
+                };
+                acc = Some(match acc {
+                    None => b,
+                    Some(a) => {
+                        let (l, t) = (a.0.min(b.0), a.1.min(b.1));
+                        let (r, bt) = ((a.0 + a.2).max(b.0 + b.2), (a.1 + a.3).max(b.1 + b.3));
+                        (l, t, r - l, bt - t)
+                    }
+                });
+            }
+            acc
+        }
+        "use" => {
+            let target = node.attr("href").or_else(|| node.attr("xlink:href")).and_then(|h| doc.lookup(h))?;
+            let b = object_bbox(target, doc, vp_w, vp_h, depth + 1)?;
+            let x = node.attr("x").and_then(|s| parse_svg_len_pct(s, vp_w)).unwrap_or(0.0);
+            let y = node.attr("y").and_then(|s| parse_svg_len_pct(s, vp_h)).unwrap_or(0.0);
+            Some((b.0 + x, b.1 + y, b.2, b.3))
+        }
+        _ => {
+            let r = shape_path(node, &tag, vp_w, vp_h)?.bounds();
+            Some((r.left(), r.top(), r.width(), r.height()))
+        }
+    }
+}
+
+/// The axis-aligned bounds of a rectangle mapped through `t`.
+fn map_rect(r: (f32, f32, f32, f32), t: Transform) -> (f32, f32, f32, f32) {
+    let mut pts = [
+        TsPoint::from_xy(r.0, r.1),
+        TsPoint::from_xy(r.0 + r.2, r.1),
+        TsPoint::from_xy(r.0, r.1 + r.3),
+        TsPoint::from_xy(r.0 + r.2, r.1 + r.3),
+    ];
+    t.map_points(&mut pts);
+    let (mut l, mut tp, mut rr, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in pts {
+        l = l.min(p.x);
+        tp = tp.min(p.y);
+        rr = rr.max(p.x);
+        b = b.max(p.y);
+    }
+    (l, tp, rr - l, b - tp)
 }
 
 fn shape_path(node: &XmlNode, tag: &str, vp_w: f32, vp_h: f32) -> Option<Path> {
@@ -921,26 +1193,137 @@ fn build_clip_mask(clip: &XmlNode, state: &SvgPaintState, doc: &SvgDoc, vp_w: f3
 
 fn paint_svg_path(path: &Path, state: &SvgPaintState, pixmap: &mut Pixmap, doc: &SvgDoc) {
     let mask = state.clip.as_deref();
-    if let Some(fill) = &state.fill
-        && let Some(mut paint) = make_paint(fill, state.opacity * state.fill_opacity, path, doc)
-    {
-        paint.anti_alias = true;
+    if let Some(fill) = &state.fill {
         let rule = if state.even_odd { FillRule::EvenOdd } else { FillRule::Winding };
-        pixmap.fill_path(path, &paint, rule, state.transform, mask);
+        with_paint(fill, state.opacity * state.fill_opacity, path, state, doc, |paint| {
+            pixmap.fill_path(path, &paint, rule, state.transform, mask);
+        });
     }
     if let Some(stroke) = &state.stroke
         && state.stroke_width > 0.0
-        && let Some(mut paint) = make_paint(stroke, state.opacity * state.stroke_opacity, path, doc)
     {
-        paint.anti_alias = true;
         let stroke_style = Stroke {
             width: state.stroke_width,
             line_cap: state.line_cap,
             line_join: state.line_join,
-            ..Stroke::default()
+            miter_limit: state.miter_limit,
+            dash: if state.dash.is_empty() {
+                None
+            } else {
+                tiny_skia::StrokeDash::new(state.dash.clone(), state.dash_offset)
+            },
         };
-        pixmap.stroke_path(path, &paint, &stroke_style, state.transform, mask);
+        with_paint(stroke, state.opacity * state.stroke_opacity, path, state, doc, |paint| {
+            pixmap.stroke_path(path, &paint, &stroke_style, state.transform, mask);
+        });
     }
+}
+
+/// Builds the paint for a fill or stroke and hands it to `draw`: a colour, a gradient,
+/// or a `<pattern>` tile repeated across the shape.
+fn with_paint(spec: &SvgPaint, opacity: f32, path: &Path, state: &SvgPaintState, doc: &SvgDoc, draw: impl FnOnce(Paint<'_>)) {
+    if let SvgPaint::Url(id, fallback) = spec
+        && let Some(node) = doc.lookup(id)
+        && local_name(&node.tag) == "pattern"
+    {
+        match pattern_tile(node, path, state, doc) {
+            Some(PatternTile::Tile(tile, ts)) => {
+                let shader =
+                    tiny_skia::Pattern::new(tile.as_ref(), SpreadMode::Repeat, FilterQuality::Bilinear, opacity.clamp(0.0, 1.0), ts);
+                draw(Paint { shader, anti_alias: true, ..Paint::default() });
+            }
+            Some(PatternTile::Empty) => {}
+            None => {
+                if let Some(mut p) = fallback.and_then(|c| make_paint(&SvgPaint::Color(c), opacity, path, doc)) {
+                    p.anti_alias = true;
+                    draw(p);
+                }
+            }
+        }
+        return;
+    }
+    if let Some(mut p) = make_paint(spec, opacity, path, doc) {
+        p.anti_alias = true;
+        draw(p);
+    }
+}
+
+enum PatternTile {
+    /// The tile and the map from its pixels to the shape's user space.
+    Tile(Pixmap, Transform),
+    /// A zero-sized tile: the shape is not painted.
+    Empty,
+}
+
+thread_local! {
+    static PATTERN_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Renders one tile of a `<pattern>` (following `href` templates) for `path`.
+fn pattern_tile(pat: &XmlNode, path: &Path, state: &SvgPaintState, doc: &SvgDoc) -> Option<PatternTile> {
+    if PATTERN_DEPTH.with(|d| d.get()) >= 3 {
+        return None;
+    }
+    let attr = |name: &str| gradient_attr(pat, name, doc);
+    let bbox = path.bounds();
+    let obb_units = attr("patternUnits").map(str::trim) != Some("userSpaceOnUse");
+    let coord = |name: &str, basis: f32, offset: f32| -> f32 {
+        let Some(v) = attr(name).map(str::trim) else { return 0.0 };
+        if obb_units {
+            let f = match v.strip_suffix('%') {
+                Some(p) => p.trim().parse::<f32>().ok().map(|n| n / 100.0),
+                None => v.parse::<f32>().ok(),
+            };
+            offset + f.unwrap_or(0.0) * basis
+        } else {
+            parse_svg_len_pct(v, doc.width as f32).unwrap_or(0.0)
+        }
+    };
+    let x = coord("x", bbox.width(), bbox.left());
+    let y = coord("y", bbox.height(), bbox.top());
+    let w = coord("width", bbox.width(), 0.0);
+    let h = coord("height", bbox.height(), 0.0);
+    if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+        return Some(PatternTile::Empty);
+    }
+    let pattern_ts = attr("patternTransform").and_then(parse_svg_transform).unwrap_or_default();
+    // Draw the tile at the resolution it lands on the screen.
+    let total = state.transform.pre_concat(pattern_ts);
+    let sx = (total.sx * total.sx + total.ky * total.ky).sqrt().max(0.01);
+    let sy = (total.kx * total.kx + total.sy * total.sy).sqrt().max(0.01);
+    let pw = (w * sx).ceil().clamp(1.0, 2048.0);
+    let ph = (h * sy).ceil().clamp(1.0, 2048.0);
+    let (px_x, px_y) = (pw / w, ph / h);
+    let mut tile = Pixmap::new(pw as u32, ph as u32)?;
+    let mut content = Transform::from_scale(px_x, px_y);
+    let (mut vp_w, mut vp_h) = (w, h);
+    if let Some((vx, vy, vw, vh)) = attr("viewBox").and_then(parse_view_box) {
+        content = content.pre_concat(view_box_transform_par(vx, vy, vw, vh, w, h, attr("preserveAspectRatio")));
+        vp_w = vw;
+        vp_h = vh;
+    } else if attr("patternContentUnits").map(str::trim) == Some("objectBoundingBox") {
+        content = content.pre_scale(bbox.width(), bbox.height());
+    }
+    // The children of the first pattern in the template chain that has any.
+    let mut source = pat;
+    for _ in 0..8 {
+        if source.children.iter().any(|c| !is_non_rendering(&local_name(&c.tag))) {
+            break;
+        }
+        match source.attr("href").or_else(|| source.attr("xlink:href")).and_then(|h| doc.lookup(h)) {
+            Some(next) => source = next,
+            None => break,
+        }
+    }
+    let mut st = SvgPaintState::root(state.current_color, content);
+    st.apply_element(pat, doc);
+    PATTERN_DEPTH.with(|d| d.set(d.get() + 1));
+    for child in &source.children {
+        render_node(child, &st, &mut tile, doc, vp_w, vp_h, 1);
+    }
+    PATTERN_DEPTH.with(|d| d.set(d.get() - 1));
+    let ts = pattern_ts.pre_translate(x, y).pre_scale(1.0 / px_x, 1.0 / px_y);
+    Some(PatternTile::Tile(tile, ts))
 }
 
 fn make_paint(paint: &SvgPaint, opacity: f32, path: &Path, doc: &SvgDoc) -> Option<Paint<'static>> {
@@ -1073,7 +1456,13 @@ fn gradient_shader(g: &XmlNode, opacity: f32, path: &Path, doc: &SvgDoc) -> Opti
 
 /// Builds an [`XmlNode`] tree from an inline `<svg>` DOM subtree, so inline and
 /// standalone SVG share one renderer.
-fn xml_from_dom(dom: &DomTree, id: NodeId, depth: usize, paint: SvgPaintLookup<'_>) -> Option<XmlNode> {
+fn xml_from_dom(
+    dom: &DomTree,
+    id: NodeId,
+    depth: usize,
+    paint: SvgPaintLookup<'_>,
+    xform: SvgTransformLookup<'_>,
+) -> Option<XmlNode> {
     if depth > MAX_SVG_DEPTH || dom.node_type(id) != Some(NodeType::Element) {
         return None;
     }
@@ -1084,7 +1473,19 @@ fn xml_from_dom(dom: &DomTree, id: NodeId, depth: usize, paint: SvgPaintLookup<'
         attrs: el.attributes.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         children: Vec::new(),
         text: String::new(),
+        css: None,
     };
+    if depth > 0 {
+        // The outer <svg> is a CSS box: its own transform is painted by the page.
+        let mut css = xform(id);
+        for (name, v) in std::mem::take(&mut css.decls) {
+            out.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case(&name));
+            out.attrs.push((name, v));
+        }
+        if css != SvgCssProps::default() {
+            out.css = Some(Box::new(css));
+        }
+    }
     let (fill, stroke, stop_color) = paint(id);
     for (name, v) in [("fill", fill), ("stroke", stroke), ("stop-color", stop_color)] {
         if let Some(v) = v {
@@ -1096,7 +1497,7 @@ fn xml_from_dom(dom: &DomTree, id: NodeId, depth: usize, paint: SvgPaintLookup<'
         match dom.get_node(child).map(|n| &n.data) {
             Some(nirvana_dom::node::NodeData::Text(t)) => out.text.push_str(t),
             _ => {
-                if let Some(c) = xml_from_dom(dom, child, depth + 1, paint) {
+                if let Some(c) = xml_from_dom(dom, child, depth + 1, paint, xform) {
                     out.children.push(c);
                 }
             }
@@ -1529,6 +1930,8 @@ struct XmlNode {
     children: Vec<XmlNode>,
     /// Character data directly inside the element (used for `<style>`).
     text: String,
+    /// The page cascade's transform properties (inline SVG only).
+    css: Option<Box<SvgCssProps>>,
 }
 
 impl XmlNode {
@@ -1615,6 +2018,7 @@ fn parse_svg_xml(input: &str) -> Vec<XmlNode> {
             attrs,
             children: Vec::new(),
             text: String::new(),
+            css: None,
         };
         if self_closing {
             if let Some(parent) = stack.last_mut() {
@@ -1715,50 +2119,104 @@ fn parse_number_list(s: &str) -> Vec<f32> {
         .collect()
 }
 
+/// Parses an SVG `transform` attribute (SVG syntax: plain numbers, no units, functions
+/// separated by whitespace and/or one comma). Any error makes the whole list invalid,
+/// so `None` (no transform), as browsers do.
 fn parse_svg_transform(s: &str) -> Option<Transform> {
     let mut tx = Transform::identity();
-    let mut matched = false;
-    let mut rest = s.trim();
+    let mut any = false;
+    let mut rest = s.trim_start_matches(|c: char| c.is_ascii_whitespace());
     while !rest.is_empty() {
-        let Some(open) = rest.find('(') else { break };
-        let Some(close) = rest[open..].find(')') else {
-            break;
-        };
-        let name = rest[..open].trim().to_ascii_lowercase();
-        let args = parse_number_list(&rest[open + 1..open + close]);
-        match name.as_str() {
-            "translate" if !args.is_empty() => {
-                let x = args[0];
-                let y = args.get(1).copied().unwrap_or(0.0);
-                tx = tx.pre_translate(x, y);
-                matched = true;
-            }
-            "scale" if !args.is_empty() => {
-                let sx = args[0];
-                let sy = args.get(1).copied().unwrap_or(sx);
-                tx = tx.pre_scale(sx, sy);
-                matched = true;
-            }
-            "rotate" if !args.is_empty() => {
-                let deg = args[0];
-                if args.len() >= 3 {
-                    tx = tx.pre_rotate_at(deg, args[1], args[2]);
-                } else {
-                    tx = tx.pre_rotate(deg);
-                }
-                matched = true;
-            }
-            "matrix" if args.len() >= 6 => {
-                tx = tx.pre_concat(Transform::from_row(
-                    args[0], args[1], args[2], args[3], args[4], args[5],
-                ));
-                matched = true;
-            }
-            _ => {}
+        let open = rest.find('(')?;
+        let name = rest[..open].trim_end_matches(|c: char| c.is_ascii_whitespace());
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return None;
         }
-        rest = rest[open + close + 1..].trim();
+        let close = open + rest[open..].find(')')?;
+        let a = parse_svg_number_args(&rest[open + 1..close])?;
+        let t = match (name, a.len()) {
+            ("translate", 1) => Transform::from_translate(a[0], 0.0),
+            ("translate", 2) => Transform::from_translate(a[0], a[1]),
+            ("scale", 1) => Transform::from_scale(a[0], a[0]),
+            ("scale", 2) => Transform::from_scale(a[0], a[1]),
+            ("rotate", 1) => Transform::from_rotate(a[0]),
+            ("rotate", 3) => Transform::from_rotate_at(a[0], a[1], a[2]),
+            ("skewX", 1) => Transform::from_row(1.0, 0.0, a[0].to_radians().tan(), 1.0, 0.0, 0.0),
+            ("skewY", 1) => Transform::from_row(1.0, a[0].to_radians().tan(), 0.0, 1.0, 0.0, 0.0),
+            ("matrix", 6) => Transform::from_row(a[0], a[1], a[2], a[3], a[4], a[5]),
+            _ => return None,
+        };
+        tx = tx.pre_concat(t);
+        any = true;
+        rest = rest[close + 1..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if let Some(r) = rest.strip_prefix(',') {
+            rest = r.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            if rest.is_empty() {
+                return None;
+            }
+        }
     }
-    if matched { Some(tx) } else { None }
+    (any && tx.is_finite()).then_some(tx)
+}
+
+/// The numbers inside an SVG transform function: separated by whitespace and/or one
+/// comma (`1-2` is two numbers). `None` on a unit, a stray comma or anything else.
+fn parse_svg_number_args(s: &str) -> Option<Vec<f32>> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut out = Vec::new();
+    let skip_ws = |i: &mut usize| {
+        while *i < b.len() && b[*i].is_ascii_whitespace() {
+            *i += 1;
+        }
+    };
+    skip_ws(&mut i);
+    while i < b.len() {
+        let start = i;
+        if b[i] == b'+' || b[i] == b'-' {
+            i += 1;
+        }
+        let mut digits = 0;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+            digits += 1;
+        }
+        if i < b.len() && b[i] == b'.' {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+                digits += 1;
+            }
+        }
+        if digits == 0 {
+            return None;
+        }
+        if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+            let mut j = i + 1;
+            if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+                j += 1;
+            }
+            if j < b.len() && b[j].is_ascii_digit() {
+                while j < b.len() && b[j].is_ascii_digit() {
+                    j += 1;
+                }
+                i = j;
+            }
+        }
+        let v: f32 = s[start..i].parse().ok().filter(|v: &f32| v.is_finite())?;
+        out.push(v);
+        skip_ws(&mut i);
+        if i < b.len() && b[i] == b',' {
+            i += 1;
+            skip_ws(&mut i);
+            if i >= b.len() {
+                return None;
+            }
+        } else if i < b.len() && !(b[i] == b'+' || b[i] == b'-' || b[i] == b'.' || b[i].is_ascii_digit()) {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// Resolves an SVG length against `basis` when specified as a percentage (`100%` -> `basis`).

@@ -991,6 +991,18 @@ fn apply_cascaded(
             computed.line_clamp_auto = false;
         }
     }
+    // The legacy WebKit box aligns its children only by `-webkit-box-align`: an item's own
+    // `align-self` has no effect there (Chrome and WebKit ignore it).
+    // Its items grow and shrink only by `-webkit-box-flex` (0 by default), never by the
+    // modern `flex-*` properties.
+    if parent_style.is_some_and(|p| p.webkit_box != 0) {
+        computed.align_self = AlignSelf::Auto;
+        computed.align_self_safe = false;
+        computed.flex_grow = computed.webkit_box_flex;
+        computed.flex_shrink = computed.webkit_box_flex;
+        computed.flex_shrink_zero = computed.webkit_box_flex <= 0.001;
+        computed.flex_basis = Length::Auto;
+    }
     computed.inline_before_blockify = matches!(
         computed.display,
         Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
@@ -1158,10 +1170,13 @@ fn compute_single_element_style<'r, 'a>(
 
     apply_html_presentational_attrs(dom, node_id, &mut computed);
     resolve_svg_paints(dom, node_id, &mut computed, &local_vars, root_vars);
+    computed.svg_inner = dom.namespace(node_id) == Some(nirvana_dom::node::Namespace::Svg)
+        && dom.parent(node_id).and_then(|p| dom.namespace(p)) == Some(nirvana_dom::node::Namespace::Svg);
 
     if computed.transform_offscreen && computed.position == Position::Fixed {
         computed.offscreen_hidden = true;
     }
+    fold_individual_transforms(&mut computed);
     // Hide CSS visually-hidden / .sr-only / 1px skip-link elements cleanly
     if let (Length::Px(w), Length::Px(h)) = (computed.width, computed.height)
         && w <= 2.0
@@ -1845,6 +1860,13 @@ fn apply_declaration(
         return apply_declaration(computed, &resolved, parent_font_size, parent_style);
     }
 
+    if SVG_PRESENTATION_PROPS.contains(&decl.name.as_str())
+        && let Some(text) = svg_decl_text(&decl.value)
+    {
+        computed.svg_decls.retain(|(k, _)| k != &decl.name);
+        computed.svg_decls.push((decl.name.clone(), text));
+    }
+
     let elem_fs = computed.font_size;
     let mut font_dirty = false;
     match decl.name.as_str() {
@@ -2010,27 +2032,38 @@ fn apply_declaration(
                 }
             }
         }
-        "translate" => match &decl.value {
-            PropertyValue::Percent(pct) if *pct <= -95.0 || *pct >= 95.0 => {
-                computed.offscreen_hidden = true;
-            }
-            PropertyValue::Px(px) if *px <= -500.0 || *px >= 500.0 => {
-                computed.offscreen_hidden = true;
-            }
-            PropertyValue::Keyword(k) => {
-                let low = k.to_ascii_lowercase();
-                if low == "none" {
-                    computed.offscreen_hidden = false;
-                } else if low.starts_with("-100%")
-                    || low.starts_with("100%")
-                    || low.starts_with("-100vw")
-                    || low.starts_with("100vw")
-                {
-                    computed.offscreen_hidden = true;
+        "translate" | "rotate" | "scale" => {
+            let text = match &decl.value {
+                PropertyValue::Keyword(k) => Some(k.to_ascii_lowercase()),
+                PropertyValue::Px(p) => Some(format!("{p}px")),
+                PropertyValue::Percent(p) => Some(format!("{p}%")),
+                PropertyValue::Number(n) => Some(format!("{n}")),
+                _ => None,
+            };
+            if let Some(low) = text {
+                let len = |t: &str| parse_css_len_str(t, elem_fs);
+                let parsed = match decl.name.as_str() {
+                    "translate" => crate::effects::parse_translate_prop(&low, &len),
+                    "rotate" => crate::effects::parse_rotate_prop(&low),
+                    _ => crate::effects::parse_scale_prop(&low),
+                };
+                if let Some(ops) = parsed {
+                    match decl.name.as_str() {
+                        "translate" => {
+                            // A whole box-width slide (`translate: -100%`) is how drawers hide;
+                            // only a `position: fixed` one is left out (see `transform_offscreen`).
+                            computed.transform_offscreen = low.starts_with("-100%")
+                                || low.starts_with("100%")
+                                || low.starts_with("-100vw")
+                                || low.starts_with("100vw");
+                            computed.indiv_translate = ops;
+                        }
+                        "rotate" => computed.indiv_rotate = ops,
+                        _ => computed.indiv_scale = ops,
+                    }
                 }
             }
-            _ => {}
-        },
+        }
         "transform" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 let low = k.to_ascii_lowercase();
@@ -2086,6 +2119,19 @@ fn apply_declaration(
             if let PropertyValue::Keyword(k) = &decl.value {
                 let len = |t: &str| parse_css_len_str(t, elem_fs);
                 computed.transform_origin = crate::effects::parse_origin(&k.to_ascii_lowercase(), &len);
+                computed.transform_origin_set = true;
+            }
+        }
+        "transform-box" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.transform_box = match k.to_ascii_lowercase().trim() {
+                    "content-box" => 1,
+                    "border-box" => 2,
+                    "fill-box" => 3,
+                    "stroke-box" => 4,
+                    "view-box" => 5,
+                    _ => computed.transform_box,
+                };
             }
         }
         "perspective" => match &decl.value {
@@ -3248,7 +3294,8 @@ fn apply_declaration(
         }
         "justify-content" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
+                computed.justify_content_safe = is_safe_alignment(k);
+                let low = align_keyword(&k.to_ascii_lowercase());
                 computed.justify_center = low == "center" || low.ends_with(" center");
                 computed.justify_space_between = low == "space-between";
                 computed.justify_space_around = low == "space-around";
@@ -3260,32 +3307,69 @@ fn apply_declaration(
         // `align-content: center` on a single-line flex row must not centre its items.
         "align-items" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
+                computed.align_items_safe = is_safe_alignment(k);
+                let low = align_keyword(&k.to_ascii_lowercase());
                 computed.align_center = low == "center" || low.ends_with(" center");
                 computed.align_end = low == "flex-end" || low == "end" || low.ends_with(" end");
+                computed.align_start = is_align_start_keyword(&low);
+            }
+        }
+        // The legacy WebKit box (`display: -webkit-box`, still on many mobile sites):
+        // `-webkit-box-align`, `-webkit-box-pack`, `-webkit-box-flex`,
+        // `-webkit-box-ordinal-group` and `-webkit-box-direction` map onto flexbox.
+        "-webkit-box-align" | "box-align" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let low = k.to_ascii_lowercase();
+                computed.align_center = low == "center";
+                computed.align_end = low == "end";
+                computed.align_start = low == "start" || low == "baseline";
+            }
+        }
+        "-webkit-box-pack" | "box-pack" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let low = k.to_ascii_lowercase();
+                computed.justify_center = low == "center";
+                computed.justify_end = low == "end";
+                computed.justify_space_between = low == "justify";
+                computed.justify_space_around = false;
+                computed.justify_space_evenly = false;
+            }
+        }
+        "-webkit-box-flex" | "box-flex" => {
+            if let Some(n) = unitless_number(&decl.value) {
+                computed.webkit_box_flex = n.max(0.0);
+            }
+        }
+        "-webkit-box-ordinal-group" | "box-ordinal-group" => {
+            if let Some(n) = unitless_number(&decl.value) {
+                computed.flex_order = n.round() as i32;
+            }
+        }
+        "-webkit-box-direction" | "box-direction" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.flex_reverse = k.eq_ignore_ascii_case("reverse");
             }
         }
         "align-content" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                set_align_content(computed, &k.to_ascii_lowercase());
+                set_align_content(computed, &align_keyword(&k.to_ascii_lowercase()));
             }
         }
         "justify-items" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
+                let low = align_keyword(&k.to_ascii_lowercase());
                 computed.justify_items_center = low == "center" || low.ends_with(" center");
                 computed.justify_items_end = low == "end" || low == "flex-end" || low == "right";
             }
         }
         "place-items" | "place-content" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
-                let mut parts = low.split_whitespace();
-                let first = parts.next().unwrap_or("");
-                let second = parts.next().unwrap_or(first);
+                let (first, second) = split_place_value(&k.to_ascii_lowercase());
+                let (first, second) = (first.as_str(), second.as_str());
                 if decl.name == "place-items" {
                     computed.align_center = first == "center";
                     computed.align_end = first == "end" || first == "flex-end";
+                    computed.align_start = is_align_start_keyword(first);
                     computed.justify_items_center = second == "center";
                     computed.justify_items_end = second == "end" || second == "flex-end";
                 } else {
@@ -3300,20 +3384,19 @@ fn apply_declaration(
         }
         "align-self" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.align_self = parse_align_self(&k.to_ascii_lowercase());
+                computed.align_self = parse_align_self(&align_keyword(&k.to_ascii_lowercase()));
+                computed.align_self_safe = is_safe_alignment(k);
             }
         }
         "justify-self" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.justify_self = parse_align_self(&k.to_ascii_lowercase());
+                computed.justify_self = parse_align_self(&align_keyword(&k.to_ascii_lowercase()));
             }
         }
         "place-self" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
-                let mut parts = low.split_whitespace();
-                let first = parts.next().unwrap_or("");
-                let second = parts.next().unwrap_or(first);
+                let (first, second) = split_place_value(&k.to_ascii_lowercase());
+                let (first, second) = (first.as_str(), second.as_str());
                 computed.align_self = parse_align_self(first);
                 computed.justify_self = parse_align_self(second);
             }
@@ -3496,6 +3579,59 @@ struct NamedGridPlacement {
     start_name: Option<String>,
     end_name: Option<String>,
     span: Option<usize>,
+}
+
+/// SVG presentation properties the SVG renderer reads from the page's CSS.
+const SVG_PRESENTATION_PROPS: [&str; 15] = [
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-opacity",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-miterlimit",
+    "fill-opacity",
+    "fill-rule",
+    "clip-rule",
+    "stop-opacity",
+    "opacity",
+    "visibility",
+    "display",
+    "paint-order",
+];
+
+/// A declared value as SVG attribute text.
+fn svg_decl_text(v: &PropertyValue) -> Option<String> {
+    Some(match v {
+        PropertyValue::Keyword(k) => k.trim().to_string(),
+        PropertyValue::Px(p) => format!("{p}"),
+        PropertyValue::Number(n) => format!("{n}"),
+        PropertyValue::Percent(p) => format!("{p}%"),
+        PropertyValue::Color(c) => format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a as f32 / 255.0),
+        _ => return None,
+    })
+}
+
+/// Puts the `translate`, `rotate` and `scale` properties in front of the `transform`
+/// list (CSS Transforms 2: translate, rotate, scale, then transform).
+fn fold_individual_transforms(computed: &mut ComputedValues) {
+    if computed.indiv_translate.is_empty() && computed.indiv_rotate.is_empty() && computed.indiv_scale.is_empty() {
+        return;
+    }
+    let mut ops = Vec::new();
+    ops.extend(computed.indiv_translate.iter().cloned());
+    ops.extend(computed.indiv_rotate.iter().cloned());
+    ops.extend(computed.indiv_scale.iter().cloned());
+    let t = computed.transform;
+    if !t.is_identity() {
+        ops.push(crate::effects::TransformOp::Translate(Length::Px(t.tx), Length::Px(t.ty), 0.0));
+        if (t.scale_x - 1.0).abs() > 1e-4 || (t.scale_y - 1.0).abs() > 1e-4 {
+            ops.push(crate::effects::TransformOp::Scale(t.scale_x, t.scale_y, 1.0));
+        }
+        computed.transform = Transform2d::default();
+    }
+    ops.append(&mut computed.transform_ops);
+    computed.transform_ops = ops;
 }
 
 /// Parses `grid-column` / `grid-row` text that names lines (CSS Grid §8.3). A single
@@ -4097,14 +4233,53 @@ fn parse_transform_2d(low: &str, elem_fs: f32) -> Transform2d {
     t
 }
 
+/// Normalises one alignment value: drops the `safe` / `unsafe` overflow keyword (the
+/// engine aligns the same either way) and reads `first baseline` / `last baseline` as
+/// `baseline`.
+fn is_safe_alignment(k: &str) -> bool {
+    k.trim_start().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("safe "))
+}
+
+fn align_keyword(low: &str) -> String {
+    let t = low.trim();
+    let t = t.strip_prefix("unsafe ").or_else(|| t.strip_prefix("safe ")).unwrap_or(t).trim();
+    if t.ends_with("baseline") { "baseline".to_string() } else { t.to_string() }
+}
+
+/// Splits a `place-*` value into its two longhand values, keeping two-word values
+/// (`safe center`, `last baseline`) together; one value sets both.
+fn split_place_value(low: &str) -> (String, String) {
+    let mut parts: Vec<String> = Vec::new();
+    let mut pending = String::new();
+    for tok in low.split_whitespace() {
+        if matches!(tok, "safe" | "unsafe" | "first" | "last") {
+            pending = format!("{tok} ");
+            continue;
+        }
+        parts.push(align_keyword(&format!("{pending}{tok}")));
+        pending.clear();
+    }
+    let first = parts.first().cloned().unwrap_or_default();
+    let second = parts.get(1).cloned().unwrap_or_else(|| first.clone());
+    (first, second)
+}
+
 fn parse_align_self(k: &str) -> AlignSelf {
     match k {
+        "baseline" => AlignSelf::Start,
         "center" => AlignSelf::Center,
         "flex-end" | "end" | "right" | "self-end" => AlignSelf::End,
         "flex-start" | "start" | "left" | "self-start" => AlignSelf::Start,
         "stretch" => AlignSelf::Stretch,
         _ => AlignSelf::Auto,
     }
+}
+
+/// `align-items` values that place items at the cross start without stretching them
+/// (`baseline` is treated as start: single-line items share a first baseline at the top).
+fn is_align_start_keyword(low: &str) -> bool {
+    matches!(low.rsplit(' ').next().unwrap_or(""), "flex-start" | "start" | "self-start")
+        || low.ends_with("baseline")
 }
 
 fn set_align_content(computed: &mut ComputedValues, low: &str) {

@@ -581,6 +581,21 @@ pub struct ComputedValues {
     /// matrix, 3D); painted through a compositing layer.
     pub transform_ops: Vec<crate::effects::TransformOp>,
     pub transform_origin: (Length, Length),
+    /// `transform-origin` was set by the author (SVG elements default to `0 0` otherwise).
+    pub transform_origin_set: bool,
+    /// `transform-box`: 0 = initial, 1 content-box, 2 border-box, 3 fill-box,
+    /// 4 stroke-box, 5 view-box.
+    pub transform_box: u8,
+    /// An element inside an `<svg>` (not the outer `<svg>` box itself).
+    pub svg_inner: bool,
+    /// SVG presentation properties set by the page's CSS (`stroke-width: 2`, ...), last
+    /// declaration wins, as text for the SVG renderer (CSS beats the attributes).
+    pub svg_decls: Vec<(String, String)>,
+    /// The `translate`, `rotate` and `scale` properties, applied in that order before
+    /// `transform` (folded into `transform_ops` once the cascade is done).
+    pub indiv_translate: Vec<crate::effects::TransformOp>,
+    pub indiv_rotate: Vec<crate::effects::TransformOp>,
+    pub indiv_scale: Vec<crate::effects::TransformOp>,
     /// `perspective` of this element (applies to its children); 0 = none.
     pub perspective: f32,
     /// The parent's `perspective` (what this element is seen through); 0 = none.
@@ -703,6 +718,17 @@ pub struct ComputedValues {
     /// `align-items: center` (cross-axis alignment of every item).
     pub align_center: bool,
     pub align_end: bool,
+    /// `align-items: flex-start | start | self-start | baseline`: items keep their own
+    /// cross size instead of stretching to the line.
+    pub align_start: bool,
+    /// The `safe` overflow keyword on `align-items`, `align-self` and `justify-content`:
+    /// a box that would overflow its container is aligned to the start instead.
+    pub align_items_safe: bool,
+    pub align_self_safe: bool,
+    pub justify_content_safe: bool,
+    /// `-webkit-box-flex`: in a legacy `display: -webkit-box` both how much an item grows
+    /// and how much it shrinks.
+    pub webkit_box_flex: f32,
     /// `align-content`: how a multi-line flex container (or grid) spreads its lines/tracks.
     pub align_content_center: bool,
     pub align_content_end: bool,
@@ -981,6 +1007,13 @@ impl Default for ComputedValues {
             blur_radius: 0.0,
             transform_ops: Vec::new(),
             transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),
+            transform_origin_set: false,
+            transform_box: 0,
+            svg_inner: false,
+            svg_decls: Vec::new(),
+            indiv_translate: Vec::new(),
+            indiv_rotate: Vec::new(),
+            indiv_scale: Vec::new(),
             perspective: 0.0,
             parent_perspective: 0.0,
             backface_hidden: false,
@@ -1070,6 +1103,11 @@ impl Default for ComputedValues {
             justify_items_center: false,
             justify_items_end: false,
             align_end: false,
+            align_start: false,
+            align_items_safe: false,
+            align_self_safe: false,
+            justify_content_safe: false,
+            webkit_box_flex: 0.0,
             align_self: AlignSelf::Auto,
             justify_self: AlignSelf::Auto,
             top: Length::Auto,

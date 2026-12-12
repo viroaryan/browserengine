@@ -489,6 +489,8 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                     AlignSelf::Center
                 } else if style.align_end {
                     AlignSelf::End
+                } else if style.align_start {
+                    AlignSelf::Start
                 } else {
                     AlignSelf::Stretch
                 }

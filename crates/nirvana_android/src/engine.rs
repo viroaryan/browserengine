@@ -5851,9 +5851,115 @@ fn lookup_computed_style_prop(
         "gap" => format!("{}px", s.gap),
         "row-gap" => format!("{}px", s.row_gap),
         "column-gap" => format!("{}px", s.column_gap),
+        "transform" => format_css_transform(s),
+        "transform-origin" if s.svg_inner && !s.transform_origin_set => "0px 0px".to_string(),
+        "transform-origin" => format!("{} {}", format_css_len(&s.transform_origin.0), format_css_len(&s.transform_origin.1)),
+        "transform-box" => match s.transform_box {
+            1 => "content-box",
+            3 => "fill-box",
+            4 => "stroke-box",
+            // SVG elements other than <svg> start at view-box.
+            0 if s.svg_inner => "view-box",
+            5 => "view-box",
+            _ => "border-box",
+        }
+        .to_string(),
+        "translate" => format_individual_transform(&s.indiv_translate),
+        "rotate" => format_individual_transform(&s.indiv_rotate),
+        "scale" => format_individual_transform(&s.indiv_scale),
         _ => return None,
     };
     Some(val)
+}
+
+/// The computed `transform` as browsers serialise it: `none`, `matrix(a, b, c, d, e, f)`
+/// or `matrix3d(...)`. Percentages need the box size, which the style alone lacks, so
+/// they count as 0 here.
+fn format_css_transform(s: &nirvana_style::values::ComputedValues) -> String {
+    use nirvana_style::effects as fx;
+    let ops: Vec<fx::TransformOp> = if !s.transform_ops.is_empty() {
+        s.transform_ops.clone()
+    } else if !s.transform.is_identity() {
+        let t = s.transform;
+        vec![
+            fx::TransformOp::Translate(nirvana_style::values::Length::Px(t.tx), nirvana_style::values::Length::Px(t.ty), 0.0),
+            fx::TransformOp::Scale(t.scale_x, t.scale_y, 1.0),
+        ]
+    } else {
+        return "none".to_string();
+    };
+    let m = fx::compose(&ops, 0.0, 0.0);
+    let n = |v: f32| {
+        let r = (v * 1e6).round() / 1e6;
+        if r == 0.0 { "0".to_string() } else { format!("{r}") }
+    };
+    let is_2d = m[2].abs() < 1e-7
+        && m[6].abs() < 1e-7
+        && m[8].abs() < 1e-7
+        && m[9].abs() < 1e-7
+        && (m[10] - 1.0).abs() < 1e-7
+        && m[11].abs() < 1e-7
+        && m[12].abs() < 1e-7
+        && m[13].abs() < 1e-7
+        && m[14].abs() < 1e-7
+        && (m[15] - 1.0).abs() < 1e-7;
+    if is_2d {
+        format!("matrix({}, {}, {}, {}, {}, {})", n(m[0]), n(m[4]), n(m[1]), n(m[5]), n(m[3]), n(m[7]))
+    } else {
+        // Column-major, as CSS lists matrix3d.
+        let mut parts = Vec::with_capacity(16);
+        for col in 0..4 {
+            for row in 0..4 {
+                parts.push(n(m[row * 4 + col]));
+            }
+        }
+        format!("matrix3d({})", parts.join(", "))
+    }
+}
+
+/// Serialises a `translate`, `rotate` or `scale` value (`none` when unset).
+fn format_individual_transform(ops: &[nirvana_style::effects::TransformOp]) -> String {
+    use nirvana_style::effects::TransformOp;
+    let n = |v: f32| {
+        let r = (v * 1e4).round() / 1e4;
+        format!("{r}")
+    };
+    match ops.first() {
+        Some(TransformOp::Translate(x, y, z)) => {
+            let mut out = format_css_len(x);
+            let y_zero = matches!(y, nirvana_style::values::Length::Px(v) if *v == 0.0);
+            if !y_zero || *z != 0.0 {
+                out.push(' ');
+                out.push_str(&format_css_len(y));
+            }
+            if *z != 0.0 {
+                out.push_str(&format!(" {}px", n(*z)));
+            }
+            out
+        }
+        Some(TransformOp::Rotate(x, y, z, a)) => {
+            let deg = n(a.to_degrees());
+            if *x == 0.0 && *y == 0.0 {
+                format!("{deg}deg")
+            } else if *y == 0.0 && *z == 0.0 {
+                format!("x {deg}deg")
+            } else if *x == 0.0 && *z == 0.0 {
+                format!("y {deg}deg")
+            } else {
+                format!("{} {} {} {deg}deg", n(*x), n(*y), n(*z))
+            }
+        }
+        Some(TransformOp::Scale(x, y, z)) => {
+            if *z != 1.0 {
+                format!("{} {} {}", n(*x), n(*y), n(*z))
+            } else if x == y {
+                n(*x)
+            } else {
+                format!("{} {}", n(*x), n(*y))
+            }
+        }
+        _ => "none".to_string(),
+    }
 }
 
 impl Drop for NirvanaEngine {

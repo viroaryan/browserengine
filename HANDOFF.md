@@ -136,23 +136,26 @@ Work happens on `browser/round-N` branches cut from `main`; each round is merged
 only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-fast` shows
 0 failures, then both `main` and the round branch are pushed.
 
-### Where it stands after round 34
-- Workspace tests: **1306 passed, 0 failed, 3 ignored**.
+### Where it stands after round 35
+- Workspace tests: **1353 passed, 0 failed, 3 ignored**.
 - WPT reftests (`crates/nirvana_android/examples/wpt_reftest.rs`, 800×600, pixel compare
-  against each test's reference), passes before round 17 work began → after round 34:
+  against each test's reference), passes before round 17 work began → after round 35:
   - CSS2/tables 56 → 206, css-tables 69 → 92, css-position 103 → 138
   - CSS2/margin-padding-clear 551 → 583, CSS2/floats 60 → 72, CSS2/floats-clear 116 → 129
-  - CSS2/normal-flow 562 → 573, css-flexbox 529 → 553, css-backgrounds 241 → 442
+  - CSS2/normal-flow 562 → 573, css-flexbox 529 → 563, css-backgrounds 241 → 442
   - css-overflow 220 → 364 (line-clamp 79 → 217 of 398), css-ui 852 → 867
-  - CSS2/positioning 415 → 417, css-transforms 408 (measured from round 34: 407 before it), css-images 202 (whole directory; `object-*` was 75 before round 17)
+  - CSS2/positioning 415 → 417, css-transforms 407 → 596 (measured from round 34), css-images 202 (whole directory; `object-*` was 75 before round 17)
 - Known losses vs round 18:
   `css-flexbox/flexbox-baseline-multi-line-vert-001` (216 px, vertical writing mode) and
   `css-tables/paint/col-paint-vrl-rtl` (vertical-rl tables are not supported), and since
   round 33 `css-position/sticky/position-sticky-contained-by-display-table` (it passed by
   accident while inline-blocks next to an absolute box were stacked; sticky inside
-  `display: table-row`/`table` boxes is the real gap).
+  `display: table-row`/`table` boxes is the real gap). Round 35 lost four
+  `css-transforms/animation/*-explicit-and-implicit-keyframes` tests that passed by
+  accident: their references use static `rotate`/`scale`, which now work, but CSS
+  `@keyframes` animations are not implemented yet.
 
-### What rounds 17–34 added
+### What rounds 17–35 added
 - Round 17: `position: sticky` inside scroll containers, relative offsets on inline boxes,
   no forced 20px minimum on floats, `object-position` and clipping of replaced content.
 - Round 18: auto-width tables shrink to their columns; cell widths include padding and
@@ -237,6 +240,26 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   `left: 100%; transform: translateX(-100%)`) (abspos_static_position_test.rs). Left:
   absolute boxes inside inline containers split over lines (position-absolute-in-inline
   005–012), explicit `text-align: left` in RTL (there is no `start` value yet).
+- Round 35: CSS Transforms 2 `translate` / `rotate` / `scale` properties (applied before
+  `transform`, folded in `fold_individual_transforms`; Tailwind v4 uses them), and the
+  page's CSS on inline `<svg>` content: `transform`, `transform-origin`, `transform-box`
+  (fill/stroke/view/content box, `object_bbox` in svg.rs) and presentation properties
+  such as `stroke-width` (`ComputedValues.svg_decls`, `SvgCssProps`). SVG itself: a strict
+  `transform` attribute parser (bad lists are ignored whole), `<style>` transforms beat
+  the attribute, `preserveAspectRatio`, `<pattern>` fills (`pattern_tile`), dashed strokes
+  (`stroke-dasharray`, `-dashoffset`, `-miterlimit`). `getComputedStyle` reports
+  `transform` as `matrix(…)`, plus `transform-origin`, `transform-box`, `translate`,
+  `rotate`, `scale`. Also: table cells honour `vertical-align: middle | bottom`
+  (`align_cell_contents` in table.rs; static-position absolute boxes move with the
+  content); `align-items: flex-start | start | baseline` no longer stretches items
+  (`ComputedValues.align_start`); alignment values of two words (`safe center`,
+  `place-content: center end`) are read whole and `safe` keeps overflowing boxes at the
+  start; the legacy `-webkit-box-align/-pack/-flex/-ordinal-group/-direction` work, and
+  `-webkit-box` children ignore `align-self` and the modern `flex-*`
+  (individual_transform_test.rs, svg_transform_test.rs, cell_align_flex_start_test.rs).
+  Left: CSS animations and transitions, a synchronous style flush for scripts
+  (`getComputedStyle` in an inline script sees the last render), percentages in the
+  computed `transform`, 3D `preserve-3d`/`perspective`.
 
 ### How to run WPT locally
 1. Clone WPT sparsely (`git clone --filter=blob:none --sparse https://github.com/web-platform-tests/wpt`,

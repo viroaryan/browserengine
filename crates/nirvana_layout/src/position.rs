@@ -201,6 +201,15 @@ pub(crate) fn layout_out_of_flow_child(
         let ph = parent_rect.height().max(0.0);
         let box_w = child.dimensions.margin_box().width();
         let box_h = child.dimensions.margin_box().height();
+        // `safe` alignment keeps a box that is bigger than the container at the start.
+        let cross_safe = if child_style.align_self == AlignSelf::Auto {
+            p_style.align_items_safe
+        } else {
+            child_style.align_self_safe
+        };
+        let main_safe = p_style.justify_content_safe;
+        let cross_room = |r: f32| if cross_safe { r.max(0.0) } else { r };
+        let main_room = |r: f32| if main_safe { r.max(0.0) } else { r };
         let align_c = match child_style.align_self {
             AlignSelf::Center => (true, false),
             AlignSelf::End => (false, true),
@@ -209,32 +218,32 @@ pub(crate) fn layout_out_of_flow_child(
         };
         let (sx, sy) = if p_style.flex_direction_column {
             let x = if align_c.0 {
-                parent_rect.x() + (pw - box_w) * 0.5
+                parent_rect.x() + cross_room(pw - box_w) * 0.5
             } else if align_c.1 {
-                parent_rect.x() + (pw - box_w)
+                parent_rect.x() + cross_room(pw - box_w)
             } else {
                 parent_rect.x()
             };
             let y = if p_style.justify_center {
-                parent_rect.y() + (ph - box_h) * 0.5
+                parent_rect.y() + main_room(ph - box_h) * 0.5
             } else if p_style.justify_end {
-                parent_rect.y() + (ph - box_h)
+                parent_rect.y() + main_room(ph - box_h)
             } else {
                 parent_rect.y()
             };
             (x, y)
         } else {
             let x = if p_style.justify_center {
-                parent_rect.x() + (pw - box_w) * 0.5
+                parent_rect.x() + main_room(pw - box_w) * 0.5
             } else if p_style.justify_end {
-                parent_rect.x() + (pw - box_w)
+                parent_rect.x() + main_room(pw - box_w)
             } else {
                 parent_rect.x()
             };
             let y = if align_c.0 {
-                parent_rect.y() + (ph - box_h) * 0.5
+                parent_rect.y() + cross_room(ph - box_h) * 0.5
             } else if align_c.1 {
-                parent_rect.y() + (ph - box_h)
+                parent_rect.y() + cross_room(ph - box_h)
             } else {
                 parent_rect.y()
             };

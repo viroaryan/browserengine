@@ -758,9 +758,12 @@ fn compositing_layer(
     let matrix = if s.transform_ops.is_empty() && s.parent_perspective <= 0.0 {
         None
     } else {
-        let ox = bb.x() + fx::resolve(&s.transform_origin.0, w);
-        let oy = bb.y() + fx::resolve(&s.transform_origin.1, h);
-        let local = fx::compose(&s.transform_ops, w, h);
+        // `transform-box: content-box` measures the origin and percentages on the content
+        // box; every other value means the border box for a CSS box.
+        let rb = if s.transform_box == 1 { b.dimensions.content } else { bb };
+        let ox = rb.x() + fx::resolve(&s.transform_origin.0, rb.width());
+        let oy = rb.y() + fx::resolve(&s.transform_origin.1, rb.height());
+        let local = fx::compose(&s.transform_ops, rb.width(), rb.height());
         let mut m = fx::mat_mul(&fx::translate3d(ox, oy, 0.0), &fx::mat_mul(&local, &fx::translate3d(-ox, -oy, 0.0)));
         if s.parent_perspective > 0.0 && !s.transform_ops.is_empty() {
             // Seen through the parent's perspective, from the centre of this box.
@@ -1400,7 +1403,33 @@ fn paint_box_self(
                 .map(|s| (s.svg_fill.clone(), s.svg_stroke.clone(), s.svg_stop_color.clone()))
                 .unwrap_or((None, None, None))
         };
-        if let Some(img) = crate::svg::rasterize_svg_dom_styled(dom, id, rect.width(), rect.height(), current_color, &paint) {
+        let xform = |nid: NodeId| {
+            let Some(s) = style_tree.get_style(nid) else { return crate::svg::SvgCssProps::default() };
+            let ops = if !s.transform_ops.is_empty() {
+                Some(s.transform_ops.clone())
+            } else if !s.transform.is_identity() {
+                let t = s.transform;
+                Some(vec![
+                    nirvana_style::effects::TransformOp::Translate(
+                        nirvana_style::values::Length::Px(t.tx),
+                        nirvana_style::values::Length::Px(t.ty),
+                        0.0,
+                    ),
+                    nirvana_style::effects::TransformOp::Scale(t.scale_x, t.scale_y, 1.0),
+                ])
+            } else {
+                None
+            };
+            crate::svg::SvgCssProps {
+                ops,
+                origin: s.transform_origin_set.then_some(s.transform_origin),
+                transform_box: s.transform_box,
+                decls: s.svg_decls.clone(),
+            }
+        };
+        if let Some(img) =
+            crate::svg::rasterize_svg_dom_css(dom, id, rect.width(), rect.height(), current_color, &paint, &xform)
+        {
             let opacity = style.map(|s| s.opacity).unwrap_or(1.0);
             list.push(DisplayCommand::DrawImage {
                 rect,

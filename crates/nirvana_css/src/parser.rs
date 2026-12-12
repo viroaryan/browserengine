@@ -1488,6 +1488,19 @@ impl CssParser {
                 | "mask-repeat"
                 | "-webkit-mask-repeat"
                 | "object-position"
+                | "align-items"
+                | "align-self"
+                | "align-content"
+                | "justify-content"
+                | "justify-items"
+                | "justify-self"
+                | "place-items"
+                | "place-content"
+                | "place-self"
+                | "-webkit-align-items"
+                | "-webkit-align-self"
+                | "-webkit-align-content"
+                | "-webkit-justify-content"
         ) {
             let norm = prop_lower.strip_prefix("-webkit-").unwrap_or(&prop_lower);
             let formatted = format_tokens(clean_tokens);
@@ -1507,6 +1520,10 @@ impl CssParser {
                 | "transform-origin"
                 | "-webkit-transform-origin"
                 | "perspective-origin"
+                | "transform-box"
+                | "translate"
+                | "rotate"
+                | "scale"
         ) {
             let name = match prop_lower.as_str() {
                 "-webkit-transform" | "-webkit-filter" | "-webkit-transform-origin" => &prop_lower[8..],
