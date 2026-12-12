@@ -10,6 +10,7 @@ use crate::host::{arg, arg_num, arg_str, array, eval_cached_prelude, global_get,
 const DOM_PRELUDE: &str = include_str!("dom_prelude.js");
 const CANVAS_PRELUDE: &str = include_str!("canvas_prelude.js");
 const MEDIA_PRELUDE: &str = include_str!("media_prelude.js");
+const ANIMATIONS_PRELUDE: &str = include_str!("animations_prelude.js");
 
 fn event_target_of(vm: &mut Vm, value: &Value) -> Option<EventTargetId> {
     let o = value.as_object()?;
@@ -174,6 +175,9 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     }
     if let Err(e) = eval_cached_prelude!(vm, MEDIA_PRELUDE, "nirvana:media_prelude") {
         eprintln!("nirvana_js: media prelude failed: {e}");
+    }
+    if let Err(e) = eval_cached_prelude!(vm, ANIMATIONS_PRELUDE, "nirvana:animations_prelude") {
+        eprintln!("nirvana_js: animations prelude failed: {e}");
     }
     if std::env::var("NIRVANA_NO_CANVAS").is_err()
         && let Err(e) = eval_cached_prelude!(vm, CANVAS_PRELUDE, "nirvana:canvas_prelude")

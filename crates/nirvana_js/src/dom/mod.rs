@@ -33,6 +33,10 @@ pub enum ScrollIntent {
 /// Live computed-style property resolver backed by the engine's `StyleTree`.
 pub type ComputedStyleLookup = Rc<dyn Fn(NodeId, &str) -> Option<String>>;
 
+/// The engine's animation timeline, for the Web Animations API: an operation name and
+/// string arguments in, a string (JSON or an id) out. See `nirvana_style::web_animations`.
+pub type AnimationHost = Rc<dyn Fn(&str, &[String]) -> String>;
+
 #[derive(Clone)]
 pub struct DomHandle {
     pub dom: SharedDom,
@@ -70,6 +74,8 @@ pub struct DomHandle {
     pub element_scroll_dirty: Rc<Cell<bool>>,
     /// Optional live `StyleTree`-backed computed style lookup for `window.getComputedStyle(el)`.
     pub computed_style_lookup: Rc<RefCell<Option<ComputedStyleLookup>>>,
+    /// The engine's animation timeline, once the engine installs it.
+    pub animation_host: Rc<RefCell<Option<AnimationHost>>>,
     /// Backing `DocumentFragment` nodes for `<template>.content`, cloned deeply by `cloneNode(true)`.
     pub template_contents: Rc<RefCell<HashMap<NodeId, NodeId>>>,
     /// Names the WindowProperties object currently exposes (`window.someId`).
@@ -110,6 +116,7 @@ impl DomHandle {
             image_natural: Rc::new(RefCell::new(HashMap::new())),
             element_scroll_dirty: Rc::new(Cell::new(false)),
             computed_style_lookup: Rc::new(RefCell::new(None)),
+            animation_host: Rc::new(RefCell::new(None)),
             template_contents: Rc::new(RefCell::new(HashMap::new())),
             named: Rc::new(named::NamedProps::default()),
         }

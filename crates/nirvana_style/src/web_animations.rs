@@ -1,0 +1,569 @@
+//! The script side of the animation timeline (Web Animations 1): what
+//! `document.getAnimations()`, `element.animate()` and an `Animation` object's
+//! `currentTime`, `pause()`, `play()`, `finish()`, `cancel()`, `playbackRate` and
+//! `effect.updateTiming()` read and change.
+//!
+//! The JS engine talks to the timeline through one host call with string arguments
+//! ([`Timeline::script_call`]), so the two crates share no types. Animations are named
+//! by a stable id: `c<node>.<pseudo>.<index>.<name>` for a CSS animation,
+//! `t<node>.<pseudo>.<property>` for a CSS transition, `s<n>` for a script animation.
+
+use crate::animation::{
+    end_time, finished_at, AnimTarget, AnimationDirection, AnimationSpec, Control, Easing, FillMode, ScriptAnimation,
+    StepPosition, Timeline, TimelineState, TimingOverride,
+};
+use nirvana_css::ast::{Keyframe, KeyframesRule};
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+impl Easing {
+    /// The easing as CSS text, for `effect.getTiming().easing`.
+    pub fn css_text(&self) -> String {
+        match self {
+            Easing::Linear => "linear".into(),
+            Easing::CubicBezier(a, b, c, d) => match (*a, *b, *c, *d) {
+                (0.25, 0.1, 0.25, 1.0) => "ease".into(),
+                (0.42, 0.0, 1.0, 1.0) => "ease-in".into(),
+                (0.0, 0.0, 0.58, 1.0) => "ease-out".into(),
+                (0.42, 0.0, 0.58, 1.0) => "ease-in-out".into(),
+                _ => format!("cubic-bezier({a}, {b}, {c}, {d})"),
+            },
+            Easing::Steps(n, pos) => {
+                let p = match pos {
+                    StepPosition::JumpStart => "jump-start",
+                    StepPosition::JumpEnd => return format!("steps({n})"),
+                    StepPosition::JumpNone => "jump-none",
+                    StepPosition::JumpBoth => "jump-both",
+                };
+                format!("steps({n}, {p})")
+            }
+            Easing::Points(points) => {
+                let parts: Vec<String> = points.iter().map(|(x, y)| format!("{y} {}%", x * 100.0)).collect();
+                format!("linear({})", parts.join(", "))
+            }
+        }
+    }
+}
+
+fn json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// A number as JSON (`null` for NaN; infinities as a large finite stand-in the script
+/// side turns back into `Infinity`).
+fn json_num(out: &mut String, v: f64) {
+    if v.is_nan() {
+        out.push_str("null");
+    } else if v.is_infinite() {
+        out.push_str(if v > 0.0 { "1e308" } else { "-1e308" });
+    } else {
+        let _ = write!(out, "{v}");
+    }
+}
+
+fn fill_text(f: FillMode) -> &'static str {
+    match f {
+        FillMode::None => "none",
+        FillMode::Forwards => "forwards",
+        FillMode::Backwards => "backwards",
+        FillMode::Both => "both",
+    }
+}
+
+fn direction_text(d: AnimationDirection) -> &'static str {
+    match d {
+        AnimationDirection::Normal => "normal",
+        AnimationDirection::Reverse => "reverse",
+        AnimationDirection::Alternate => "alternate",
+        AnimationDirection::AlternateReverse => "alternate-reverse",
+    }
+}
+
+fn parse_num(v: &str) -> Option<f64> {
+    match v.trim() {
+        "Infinity" | "infinite" => Some(f64::INFINITY),
+        t => t.parse::<f64>().ok().filter(|n| !n.is_nan()),
+    }
+}
+
+/// `duration=1000;delay=0;iterations=Infinity;fill=both;direction=alternate;easing=ease-in`
+fn parse_timing(text: &str) -> TimingOverride {
+    let mut t = TimingOverride::default();
+    for part in text.split(';') {
+        let Some((k, v)) = part.split_once('=') else { continue };
+        let v = v.trim();
+        match k.trim() {
+            "duration" => t.duration_ms = parse_num(v).filter(|n| *n >= 0.0).or(if v == "auto" { Some(0.0) } else { None }),
+            "delay" => t.delay_ms = parse_num(v).filter(|n| n.is_finite()),
+            "endDelay" => t.end_delay_ms = parse_num(v).filter(|n| n.is_finite()),
+            "iterations" => t.iterations = parse_num(v).filter(|n| *n >= 0.0),
+            "fill" => {
+                t.fill = match v {
+                    "none" | "auto" => Some(FillMode::None),
+                    "forwards" => Some(FillMode::Forwards),
+                    "backwards" => Some(FillMode::Backwards),
+                    "both" => Some(FillMode::Both),
+                    _ => None,
+                }
+            }
+            "direction" => {
+                t.direction = match v {
+                    "normal" => Some(AnimationDirection::Normal),
+                    "reverse" => Some(AnimationDirection::Reverse),
+                    "alternate" => Some(AnimationDirection::Alternate),
+                    "alternate-reverse" => Some(AnimationDirection::AlternateReverse),
+                    _ => None,
+                }
+            }
+            "easing" => t.easing = Easing::parse(v),
+            _ => {}
+        }
+    }
+    t
+}
+
+fn merge_timing(into: &mut TimingOverride, from: TimingOverride) {
+    if from.duration_ms.is_some() { into.duration_ms = from.duration_ms; }
+    if from.delay_ms.is_some() { into.delay_ms = from.delay_ms; }
+    if from.end_delay_ms.is_some() { into.end_delay_ms = from.end_delay_ms; }
+    if from.iterations.is_some() { into.iterations = from.iterations; }
+    if from.direction.is_some() { into.direction = from.direction; }
+    if from.fill.is_some() { into.fill = from.fill; }
+    if from.easing.is_some() { into.easing = from.easing; }
+}
+
+/// One animation of the timeline, found by its id.
+enum Found<'a> {
+    Css(&'a mut Control, AnimationSpec),
+    Transition(&'a mut Control, AnimationSpec),
+    Script(&'a mut ScriptAnimation),
+}
+
+fn find<'a>(s: &'a mut TimelineState, id: &str) -> Option<Found<'a>> {
+    let (kind, rest) = id.split_at(id.char_indices().nth(1).map_or(id.len(), |(i, _)| i));
+    match kind {
+        "c" => {
+            let mut it = rest.splitn(4, '.');
+            let node: u32 = it.next()?.parse().ok()?;
+            let pseudo: u8 = it.next()?.parse().ok()?;
+            let index: usize = it.next()?.parse().ok()?;
+            let name = it.next()?.to_string();
+            let rec = s.animations.get_mut(&((node, pseudo), index, name))?;
+            let spec = rec.spec.clone();
+            Some(Found::Css(&mut rec.ctl, spec))
+        }
+        "t" => {
+            let mut it = rest.splitn(3, '.');
+            let node: u32 = it.next()?.parse().ok()?;
+            let pseudo: u8 = it.next()?.parse().ok()?;
+            let prop = it.next()?;
+            let el = s.transitions.get_mut(&(node, pseudo))?;
+            let rec = el.running.iter_mut().find(|(p, _)| **p == prop).map(|(_, r)| r)?;
+            let spec = transition_spec(prop, rec.duration_ms, rec.delay_ms, &rec.easing);
+            Some(Found::Transition(&mut rec.ctl, spec))
+        }
+        "s" => {
+            let n: u64 = rest.parse().ok()?;
+            s.script.iter_mut().find(|a| a.id == n).map(Found::Script)
+        }
+        _ => None,
+    }
+}
+
+fn transition_spec(prop: &str, duration: f64, delay: f64, easing: &Easing) -> AnimationSpec {
+    AnimationSpec {
+        name: prop.to_string(),
+        duration_ms: duration,
+        delay_ms: delay,
+        easing: easing.clone(),
+        iterations: 1.0,
+        direction: AnimationDirection::Normal,
+        fill: FillMode::Backwards,
+        paused: false,
+        end_delay_ms: 0.0,
+    }
+}
+
+fn play_state(ctl: &Control, spec: &AnimationSpec, now: f64) -> &'static str {
+    if ctl.cancelled {
+        return "idle";
+    }
+    if ctl.clock.held {
+        return "paused";
+    }
+    let end = end_time(spec);
+    if finished_at(&ctl.clock, ctl.clock.local_clamped(now, end), end) { "finished" } else { "running" }
+}
+
+/// Whether the animation is "relevant" (Web Animations 1 §4.5.4): not cancelled, and
+/// either not finished yet or still filling its value.
+fn relevant(ctl: &Control, spec: &AnimationSpec, now: f64) -> bool {
+    if ctl.cancelled {
+        return false;
+    }
+    let end = end_time(spec);
+    let local = ctl.clock.local_clamped(now, end);
+    if !finished_at(&ctl.clock, local, end) || ctl.clock.held {
+        return true;
+    }
+    matches!(spec.fill, FillMode::Forwards | FillMode::Both)
+}
+
+fn describe(out: &mut String, ctl: &Control, spec: &AnimationSpec, now: f64) {
+    let end = end_time(spec);
+    let state = play_state(ctl, spec, now);
+    out.push_str("{\"exists\":true,\"playState\":\"");
+    out.push_str(state);
+    out.push_str("\",\"currentTime\":");
+    let local = ctl.clock.local_clamped(now, end);
+    if state == "idle" { out.push_str("null") } else { json_num(out, local) }
+    out.push_str(",\"startTime\":");
+    match ctl.clock.start_time() {
+        Some(t) if state != "idle" => json_num(out, t),
+        _ => out.push_str("null"),
+    }
+    out.push_str(",\"rate\":");
+    json_num(out, ctl.clock.rate);
+    out.push_str(",\"duration\":");
+    json_num(out, spec.duration_ms);
+    out.push_str(",\"delay\":");
+    json_num(out, spec.delay_ms);
+    out.push_str(",\"iterations\":");
+    json_num(out, spec.iterations);
+    out.push_str(",\"endTime\":");
+    json_num(out, end);
+    let _ = write!(out, ",\"fill\":\"{}\",\"direction\":\"{}\",\"easing\":", fill_text(spec.fill), direction_text(spec.direction));
+    json_str(out, &spec.easing.css_text());
+    // The computed timing at this time (Web Animations 1 §4.8).
+    out.push_str(",\"progress\":");
+    let sampled = if state == "idle" { None } else { crate::animation::sample(spec, local) };
+    match sampled {
+        Some(smp) => json_num(out, smp.progress),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"currentIteration\":");
+    if sampled.is_some() && spec.duration_ms > 0.0 {
+        let t = (local - spec.delay_ms).max(0.0);
+        let it = (t / spec.duration_ms).floor().min((spec.iterations - 1.0).max(0.0));
+        json_num(out, it);
+    } else if sampled.is_some() {
+        out.push('0');
+    } else {
+        out.push_str("null");
+    }
+    out.push('}');
+}
+
+fn control_op(ctl: &mut Control, spec: &AnimationSpec, now: f64, field: &str, value: &str) {
+    let end = end_time(spec);
+    match field {
+        "currentTime" => {
+            if let Some(t) = parse_num(value).filter(|t| t.is_finite()) {
+                if ctl.cancelled {
+                    // Seeking an idle animation gives it a hold time: it shows, paused.
+                    ctl.cancelled = false;
+                    ctl.clock.held = true;
+                }
+                ctl.clock.seek(now, t);
+                ctl.finish_sent = finished_at(&ctl.clock, t, end) && ctl.finish_sent;
+            }
+        }
+        "startTime" => {
+            if let Some(t) = parse_num(value).filter(|t| t.is_finite()) {
+                ctl.cancelled = false;
+                ctl.play_override = Some(false);
+                ctl.clock.set_start_time(now, t);
+                ctl.finish_sent = false;
+            }
+        }
+        "rate" => {
+            if let Some(r) = parse_num(value).filter(|r| r.is_finite()) {
+                ctl.clock.set_rate(now, r);
+                ctl.finish_sent = false;
+            }
+        }
+        "pause" => {
+            ctl.play_override = Some(true);
+            if ctl.cancelled {
+                ctl.cancelled = false;
+                ctl.clock.seek(now, if ctl.clock.rate < 0.0 && end.is_finite() { end } else { 0.0 });
+            }
+            if !ctl.clock.held {
+                ctl.clock.hold(now);
+            }
+        }
+        "play" => {
+            ctl.play_override = Some(false);
+            let local = ctl.clock.local_clamped(now, end);
+            let rate = ctl.clock.rate;
+            if ctl.cancelled {
+                ctl.cancelled = false;
+                ctl.clock.held = false;
+                ctl.clock.seek(now, if rate < 0.0 && end.is_finite() { end } else { 0.0 });
+            } else if rate > 0.0 && (local >= end || local < 0.0) {
+                ctl.clock.seek(now, 0.0);
+            } else if rate < 0.0 && (local <= 0.0 || local > end) && end.is_finite() {
+                ctl.clock.seek(now, end);
+            }
+            if ctl.clock.held {
+                ctl.clock.resume(now);
+            }
+            ctl.finish_sent = false;
+        }
+        "finish" => {
+            let rate = ctl.clock.rate;
+            if rate == 0.0 || (rate > 0.0 && !end.is_finite()) {
+                return;
+            }
+            ctl.cancelled = false;
+            ctl.play_override = Some(false);
+            ctl.clock.held = false;
+            ctl.clock.seek(now, if rate > 0.0 { end } else { 0.0 });
+        }
+        "reverse" => {
+            let local = ctl.clock.local_clamped(now, end);
+            ctl.clock.set_rate(now, -ctl.clock.rate);
+            ctl.clock.seek(now, local);
+            control_op(ctl, spec, now, "play", "");
+        }
+        "cancel" => {
+            ctl.cancelled = true;
+            ctl.finish_sent = false;
+        }
+        "timing" => merge_timing(&mut ctl.timing, parse_timing(value)),
+        _ => {}
+    }
+}
+
+impl Timeline {
+    /// One script request (see the module docs). Returns JSON, an id or nothing.
+    ///
+    /// - `clock` → the timeline's current time.
+    /// - `list [node]` → the relevant animations (of one element and its pseudos, or all)
+    ///   as `[{id, kind, name, target, pseudo}]`, in composite order.
+    /// - `get id` → the animation's state and timing, or `{"exists":false}`.
+    /// - `set id field value` → changes it (`currentTime`, `startTime`, `rate`, `pause`,
+    ///   `play`, `finish`, `reverse`, `cancel`, `timing`).
+    /// - `create node pseudo frames timing` → a new script animation's id. `frames` is
+    ///   keyframes separated by U+0001, each `offset U+0002 declarations`.
+    pub fn script_call(&self, op: &str, args: &[String]) -> String {
+        let Ok(mut s) = self.state.lock() else { return String::new() };
+        let now = s.clock_ms;
+        let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+        match op {
+            "clock" => {
+                let mut out = String::new();
+                json_num(&mut out, now);
+                out
+            }
+            "list" => {
+                let only: Option<u32> = arg(0).parse().ok();
+                list(&s, only, now)
+            }
+            "get" => {
+                let mut out = String::new();
+                match find(&mut s, arg(0)) {
+                    Some(Found::Css(ctl, spec)) | Some(Found::Transition(ctl, spec)) => describe(&mut out, ctl, &spec, now),
+                    Some(Found::Script(a)) => {
+                        let spec = a.spec.clone();
+                        describe(&mut out, &a.ctl, &spec, now)
+                    }
+                    None => out.push_str("{\"exists\":false}"),
+                }
+                out
+            }
+            "set" => {
+                let (field, value) = (arg(1), arg(2));
+                let changed = match find(&mut s, arg(0)) {
+                    Some(Found::Css(ctl, spec)) => {
+                        control_op(ctl, &spec, now, field, value);
+                        true
+                    }
+                    Some(Found::Transition(ctl, spec)) => {
+                        if field != "timing" {
+                            control_op(ctl, &spec, now, field, value);
+                        }
+                        true
+                    }
+                    Some(Found::Script(a)) => {
+                        if field == "timing" {
+                            parse_timing(value).apply(&mut a.spec);
+                            a.ctl.finish_sent = false;
+                        } else {
+                            let spec = a.spec.clone();
+                            control_op(&mut a.ctl, &spec, now, field, value);
+                        }
+                        true
+                    }
+                    None => false,
+                };
+                if changed {
+                    s.dirty = true;
+                    "ok".into()
+                } else {
+                    String::new()
+                }
+            }
+            "create" => {
+                let Ok(node) = arg(0).parse::<u32>() else { return String::new() };
+                let pseudo: u8 = arg(1).parse().unwrap_or(0);
+                let rule = parse_frames(arg(2));
+                let mut spec = AnimationSpec {
+                    name: String::new(),
+                    duration_ms: 0.0,
+                    delay_ms: 0.0,
+                    easing: Easing::Linear,
+                    iterations: 1.0,
+                    direction: AnimationDirection::Normal,
+                    fill: FillMode::None,
+                    paused: false,
+                    end_delay_ms: 0.0,
+                };
+                parse_timing(arg(3)).apply(&mut spec);
+                s.next_id += 1;
+                let id = s.next_id;
+                spec.name = format!("s{id}");
+                let mut ctl = Control::new(now);
+                if arg(4) == "paused" {
+                    ctl.clock.held = true;
+                }
+                s.script.push(ScriptAnimation { id, target: (node, pseudo), rule: Arc::new(rule), spec, ctl });
+                s.dirty = true;
+                format!("s{id}")
+            }
+            _ => String::new(),
+        }
+    }
+}
+
+fn parse_frames(text: &str) -> KeyframesRule {
+    let mut keyframes = Vec::new();
+    for frame in text.split('\u{1}') {
+        let Some((offset, css)) = frame.split_once('\u{2}') else { continue };
+        let Some(offset) = parse_num(offset).filter(|o| o.is_finite()) else { continue };
+        let declarations = nirvana_css::parser::parse_inline_declarations(css);
+        keyframes.push(Keyframe { offset: offset.clamp(0.0, 1.0) as f32, declarations });
+    }
+    KeyframesRule { name: String::new(), keyframes }
+}
+
+fn list(s: &TimelineState, only: Option<u32>, now: f64) -> String {
+    struct Item<'a> {
+        id: String,
+        kind: &'static str,
+        name: &'a str,
+        target: AnimTarget,
+        order: (u8, u64, u32, u8, usize),
+    }
+    let wanted = |t: AnimTarget| only.is_none_or(|n| n == t.0);
+    let mut items: Vec<Item<'_>> = Vec::new();
+    for (target, el) in &s.transitions {
+        if !wanted(*target) {
+            continue;
+        }
+        for (prop, rec) in &el.running {
+            if rec.ctl.cancelled {
+                continue;
+            }
+            let spec = transition_spec(prop, rec.duration_ms, rec.delay_ms, &rec.easing);
+            if !relevant(&rec.ctl, &spec, now) {
+                continue;
+            }
+            items.push(Item {
+                id: format!("t{}.{}.{}", target.0, target.1, prop),
+                kind: "transition",
+                name: prop,
+                target: *target,
+                order: (0, rec.seq, target.0, target.1, 0),
+            });
+        }
+    }
+    for ((target, index, name), rec) in &s.animations {
+        if !wanted(*target) || !relevant(&rec.ctl, &rec.spec, now) {
+            continue;
+        }
+        items.push(Item {
+            id: crate::animation::css_id(*target, *index, name),
+            kind: "css",
+            name,
+            target: *target,
+            order: (1, 0, target.0, target.1, *index),
+        });
+    }
+    for a in &s.script {
+        if !wanted(a.target) || !relevant(&a.ctl, &a.spec, now) {
+            continue;
+        }
+        items.push(Item { id: format!("s{}", a.id), kind: "script", name: "", target: a.target, order: (2, a.id, 0, 0, 0) });
+    }
+    items.sort_by(|a, b| a.order.cmp(&b.order));
+    let mut out = String::from("[");
+    for (i, it) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        json_str(&mut out, &it.id);
+        let _ = write!(out, ",\"kind\":\"{}\",\"name\":", it.kind);
+        json_str(&mut out, it.name);
+        let _ = write!(out, ",\"target\":{},\"pseudo\":{}}}", it.target.0, it.target.1);
+    }
+    out.push(']');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_controls() {
+        let t = Timeline::new();
+        t.set_clock(100.0);
+        let id = t.script_call(
+            "create",
+            &["5".into(), "0".into(), "0\u{2}opacity: 0\u{1}1\u{2}opacity: 1".into(), "duration=1000".into()],
+        );
+        assert_eq!(id, "s1");
+        t.set_clock(600.0);
+        let st = t.script_call("get", &[id.clone()]);
+        assert!(st.contains("\"currentTime\":500"), "{st}");
+        assert!(st.contains("\"playState\":\"running\""), "{st}");
+        t.script_call("set", &[id.clone(), "pause".into(), String::new()]);
+        t.set_clock(900.0);
+        assert!(t.script_call("get", &[id.clone()]).contains("\"currentTime\":500"));
+        t.script_call("set", &[id.clone(), "currentTime".into(), "250".into()]);
+        let st = t.script_call("get", &[id.clone()]);
+        assert!(st.contains("\"currentTime\":250") && st.contains("\"paused\""), "{st}");
+        t.script_call("set", &[id.clone(), "play".into(), String::new()]);
+        t.set_clock(2000.0);
+        let st = t.script_call("get", &[id.clone()]);
+        assert!(st.contains("\"finished\"") && st.contains("\"currentTime\":1000"), "{st}");
+        assert_eq!(t.script_call("list", &[String::new()]), "[]", "a finished animation without fill is not listed");
+        t.script_call("set", &[id.clone(), "timing".into(), "fill=forwards".into()]);
+        assert!(t.script_call("list", &["5".into()]).contains("\"s1\""));
+        assert_eq!(t.script_call("list", &["6".into()]), "[]");
+    }
+
+    #[test]
+    fn timing_text() {
+        let tm = parse_timing("duration=250;iterations=Infinity;fill=both;easing=steps(2, jump-none);direction=alternate");
+        assert_eq!(tm.duration_ms, Some(250.0));
+        assert_eq!(tm.iterations, Some(f64::INFINITY));
+        assert_eq!(tm.fill, Some(FillMode::Both));
+        assert_eq!(tm.easing.as_ref().map(Easing::css_text).as_deref(), Some("steps(2, jump-none)"));
+        assert_eq!(Easing::ease().css_text(), "ease");
+    }
+}

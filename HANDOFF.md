@@ -281,6 +281,37 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   and the WPT runner do. Not done: the Web Animations API view of CSS animations
   (`getAnimations()`), `::marker`/shadow-tree keyframe scoping.
 
+### Round 37 (unfinished, on branch `wip/round-37`, not merged to main)
+
+Stopped partway when Aryan asked to stop. Main is still round 36. Round 37 adds the
+Web Animations API on top of the engine's CSS animation timeline:
+
+- `nirvana_style/src/web_animations.rs` (new): `Timeline::script_call(op, args)`, the
+  string protocol the JS side uses (`clock`, `list`, `get`, `set`, `create`).
+- `nirvana_style/src/animation.rs`: a `Clock` per animation (seek, pause, rate,
+  start time), `Control` (script overrides, cancel, `updateTiming`), script animations
+  from `element.animate()`, `endDelay`, the stacking-context side effect of current
+  opacity/transform animations, and `__finish` events for `Animation.finished`.
+- `nirvana_js/src/dom/animations_prelude.js` (new): `Animation`, `KeyframeEffect`,
+  `CSSAnimation`, `CSSTransition`, `DocumentTimeline`, `element.animate()`,
+  `getAnimations()`. Wired in through `__nirvanaAnim` / `__nirvanaNodeById`
+  (document.rs) and `JsRuntime::set_animation_host`.
+- `nirvana_android/src/engine.rs`: connects the host, restyles when a script changes
+  an animation (`anim_epoch`), dispatches finish notifications.
+
+Measured with the build before the last edit (r37c): css-animations 23 to 25,
+web-animations 10 to 14 of 18, css-backgrounds 461 to 464, css-transitions 6 of 6.
+The other 12 suites and the full workspace tests were not run for this round.
+
+Left to do:
+1. The last edit (a style flush so `getAnimations()` sees animations before the first
+   frame, `StyleFlush` in engine.rs) does not compile yet: `StyleFlush` needs
+   `#[derive(Default, Debug)]`. Fix that first.
+2. Then the 3 web-animations `*-delayed-important` tests should pass (they call
+   `getAnimations()` before the first frame).
+3. Run the full workspace tests and all 17 WPT suites (web-animations is new), add a
+   `css_animation_test.rs`-style test file for the Web Animations API, then merge.
+
 ### How to run WPT locally
 1. Clone WPT sparsely (`git clone --filter=blob:none --sparse https://github.com/web-platform-tests/wpt`,
    then `git sparse-checkout add css/CSS2 css/css-tables css/css-flexbox ...`).
