@@ -194,12 +194,24 @@ table {
     border-spacing: 2px;
 }
 
+table[rules] {
+    border-collapse: collapse;
+}
+
 caption {
     text-align: center;
 }
 
-tbody, thead, tfoot {
+tbody {
     display: table-row-group;
+}
+
+thead {
+    display: table-header-group;
+}
+
+tfoot {
+    display: table-footer-group;
 }
 
 tr {

@@ -5,6 +5,49 @@ use nirvana_css::ast::Gradient;
 use nirvana_font::ResolvedFont;
 
 /// White-space collapsing / wrapping mode.
+/// `medium`, the initial `border-*-width`.
+pub const BORDER_MEDIUM_PX: f32 = 3.0;
+
+/// `border-*-style`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BorderStyle {
+    #[default]
+    None,
+    Hidden,
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
+}
+
+impl BorderStyle {
+    /// Parses a `border-style` keyword.
+    pub fn parse(k: &str) -> Option<Self> {
+        Some(match k.trim().to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "hidden" => Self::Hidden,
+            "solid" => Self::Solid,
+            "dashed" => Self::Dashed,
+            "dotted" => Self::Dotted,
+            "double" => Self::Double,
+            "groove" => Self::Groove,
+            "ridge" => Self::Ridge,
+            "inset" => Self::Inset,
+            "outset" => Self::Outset,
+            _ => return None,
+        })
+    }
+
+    /// Whether the side paints and takes up its width.
+    pub fn is_visible(self) -> bool {
+        !matches!(self, Self::None | Self::Hidden)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WhiteSpace {
     /// Collapse runs of whitespace and wrap lines.
@@ -172,6 +215,36 @@ pub enum VerticalAlign {
     Px(f32),
 }
 
+/// One axis of CSS `overflow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overflow {
+    #[default]
+    Visible,
+    Hidden,
+    Clip,
+    Scroll,
+    Auto,
+}
+
+impl Overflow {
+    pub fn parse(k: &str) -> Option<Self> {
+        Some(match k.trim().to_ascii_lowercase().as_str() {
+            "visible" => Overflow::Visible,
+            "hidden" => Overflow::Hidden,
+            "clip" => Overflow::Clip,
+            "scroll" => Overflow::Scroll,
+            // `overlay` is a legacy alias of `auto`.
+            "auto" | "overlay" => Overflow::Auto,
+            _ => return None,
+        })
+    }
+
+    /// The user can scroll this axis (scrollbars, touch, wheel).
+    pub fn user_scrollable(self) -> bool {
+        matches!(self, Overflow::Scroll | Overflow::Auto)
+    }
+}
+
 /// CSS `text-overflow` handling mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TextOverflow {
@@ -310,16 +383,27 @@ pub enum BackgroundSize {
 pub struct PosCoord {
     pub pct: f32,
     pub px: f32,
+    /// A `min()` / `max()` / `clamp()` position, whose value depends on the sign and size
+    /// of `box - item` and so can't fold into `pct` and `px`. When set, it replaces them.
+    pub math: Option<CalcLength>,
 }
 
 impl PosCoord {
-    pub const ZERO: Self = Self { pct: 0.0, px: 0.0 };
-    pub const CENTER: Self = Self { pct: 0.5, px: 0.0 };
-    pub const END: Self = Self { pct: 1.0, px: 0.0 };
+    pub const ZERO: Self = Self { pct: 0.0, px: 0.0, math: None };
+    pub const CENTER: Self = Self { pct: 0.5, px: 0.0, math: None };
+    pub const END: Self = Self { pct: 1.0, px: 0.0, math: None };
+
+    /// `pct` (a fraction, 0.5 = 50%) of the free space plus `px`.
+    pub const fn linear(pct: f32, px: f32) -> Self {
+        Self { pct, px, math: None }
+    }
 
     #[inline]
     pub fn resolve(self, box_dim: f32, item_dim: f32) -> f32 {
-        (box_dim - item_dim) * self.pct + self.px
+        match self.math {
+            Some(m) => m.resolve(box_dim - item_dim),
+            None => (box_dim - item_dim) * self.pct + self.px,
+        }
     }
 }
 
@@ -420,6 +504,18 @@ impl CalcLength {
     }
 }
 
+/// One computed `box-shadow` layer, lengths in CSS px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoxShadowLayer {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    /// `None` means `currentcolor` (the element's `color`).
+    pub color: Option<Rgba>,
+    pub inset: bool,
+}
+
 /// Fully computed and resolved style properties for a DOM element.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComputedValues {
@@ -440,7 +536,12 @@ pub struct ComputedValues {
     pub border_right_width: f32,
     pub border_bottom_width: f32,
     pub border_left_width: f32,
-    pub border_color: Option<Rgba>,
+    /// Per-side colours, top/right/bottom/left; `None` is `currentcolor`.
+    pub border_colors: [Option<Rgba>; 4],
+    /// Per-side `border-*-style`, top/right/bottom/left.
+    pub border_styles: [BorderStyle; 4],
+    /// Per-side specified widths (before `border-style: none` zeroes the used width).
+    pub border_spec_widths: [f32; 4],
     pub border_radius: f32,
     pub border_radius_pct: f32,
     pub aspect_ratio: f32,
@@ -480,6 +581,21 @@ pub struct ComputedValues {
     /// matrix, 3D); painted through a compositing layer.
     pub transform_ops: Vec<crate::effects::TransformOp>,
     pub transform_origin: (Length, Length),
+    /// `transform-origin` was set by the author (SVG elements default to `0 0` otherwise).
+    pub transform_origin_set: bool,
+    /// `transform-box`: 0 = initial, 1 content-box, 2 border-box, 3 fill-box,
+    /// 4 stroke-box, 5 view-box.
+    pub transform_box: u8,
+    /// An element inside an `<svg>` (not the outer `<svg>` box itself).
+    pub svg_inner: bool,
+    /// SVG presentation properties set by the page's CSS (`stroke-width: 2`, ...), last
+    /// declaration wins, as text for the SVG renderer (CSS beats the attributes).
+    pub svg_decls: Vec<(String, String)>,
+    /// The `translate`, `rotate` and `scale` properties, applied in that order before
+    /// `transform` (folded into `transform_ops` once the cascade is done).
+    pub indiv_translate: Vec<crate::effects::TransformOp>,
+    pub indiv_rotate: Vec<crate::effects::TransformOp>,
+    pub indiv_scale: Vec<crate::effects::TransformOp>,
     /// `perspective` of this element (applies to its children); 0 = none.
     pub perspective: f32,
     /// The parent's `perspective` (what this element is seen through); 0 = none.
@@ -500,6 +616,9 @@ pub struct ComputedValues {
     pub background_image: Option<Gradient>,
     /// Unresolved background image URL, if any.
     pub background_image_url: Option<String>,
+    /// Per-layer background lists (`None` = every property at its initial value and the
+    /// single image in `background_image` / `background_image_url`).
+    pub bg: Option<std::sync::Arc<crate::background::BgLists>>,
     /// `-webkit-text-fill-color` override when set (`None` uses `color`).
     pub text_fill_color: Option<Rgba>,
     /// `background-clip: text` / `-webkit-background-clip: text`: paints text without a box background fill.
@@ -514,8 +633,10 @@ pub struct ComputedValues {
     pub mask_repeat: BackgroundRepeat,
     /// Inherited CSS `color-scheme: dark` flag used to resolve `light-dark(l, d)`.
     pub color_scheme_dark: bool,
-    /// `box-shadow`: (x, y, blur, colour).
+    /// First outer `box-shadow` layer as (x, y, blur, colour), kept for older callers.
     pub box_shadow: Option<(f32, f32, f32, Rgba)>,
+    /// Every `box-shadow` layer, first on top.
+    pub box_shadows: Option<std::sync::Arc<[BoxShadowLayer]>>,
     /// Resolved generated `content` (for `::before` / `::after`).
     pub content: ContentKind,
     pub text_decoration_underline: bool,
@@ -528,7 +649,13 @@ pub struct ComputedValues {
     pub flex_direction_column: bool,
     pub flex_reverse: bool,
     pub flex_wrap: bool,
+    /// `flex-wrap: balance`: as many lines as `wrap`, with the items spread evenly.
+    pub flex_wrap_balance: bool,
+    /// `flex-wrap: wrap-reverse`: lines stack from the cross-end side.
+    pub flex_wrap_reverse: bool,
     pub is_grid: bool,
+    /// `display: flow-root`: a block box that starts a new block formatting context.
+    pub flow_root: bool,
     pub grid_auto_flow_column: bool,
     pub grid_auto_flow_dense: bool,
     pub grid_cols: usize,
@@ -556,16 +683,31 @@ pub struct ComputedValues {
     pub grid_row_end_name: Option<String>,
     pub overflow_hidden: bool,
     pub overflow_x_scroll: bool,
+    /// `overflow-x` / `overflow-y` as specified (CSS Overflow 3).
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
+    /// `pointer-events: none`: the box is never the target of a tap or click.
+    pub pointer_events_none: bool,
     /// `appearance: none` / `-webkit-appearance: none` suppresses UA widget decorations.
     pub appearance_none: bool,
     pub gap: f32,
     pub row_gap: f32,
     pub column_gap: f32,
+    /// Percentage `row-gap` / `column-gap` (of the container's content box), resolved at layout.
+    pub row_gap_pct: Option<f32>,
+    pub column_gap_pct: Option<f32>,
     pub box_sizing_border_box: bool,
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_shrink_zero: bool,
     pub min_width_fit_content: bool,
+    /// `min-height: min-content | max-content | fit-content`: the box's content height.
+    pub min_height_content: bool,
+    /// `max-height: min-content | max-content | fit-content` (the content height caps it).
+    pub max_height_content: bool,
+    /// `writing-mode: vertical-*` / `sideways-*` (inherited). Layout is horizontal-only, so
+    /// main-axis flexing of a column is skipped in vertical text.
+    pub vertical_writing_mode: bool,
     pub flex_basis: Length,
     pub flex_order: i32,
     pub justify_center: bool,
@@ -576,9 +718,26 @@ pub struct ComputedValues {
     /// `align-items: center` (cross-axis alignment of every item).
     pub align_center: bool,
     pub align_end: bool,
+    /// `align-items: flex-start | start | self-start | baseline`: items keep their own
+    /// cross size instead of stretching to the line.
+    pub align_start: bool,
+    /// The `safe` overflow keyword on `align-items`, `align-self` and `justify-content`:
+    /// a box that would overflow its container is aligned to the start instead.
+    pub align_items_safe: bool,
+    pub align_self_safe: bool,
+    pub justify_content_safe: bool,
+    /// `-webkit-box-flex`: in a legacy `display: -webkit-box` both how much an item grows
+    /// and how much it shrinks.
+    pub webkit_box_flex: f32,
+    /// `animation-*` (CSS Animations 1); not inherited.
+    pub animation: Option<std::sync::Arc<crate::animation::AnimationList>>,
+    /// `transition-*` (CSS Transitions 1); not inherited.
+    pub transition: Option<std::sync::Arc<crate::animation::TransitionList>>,
     /// `align-content`: how a multi-line flex container (or grid) spreads its lines/tracks.
     pub align_content_center: bool,
     pub align_content_end: bool,
+    /// `align-content: flex-start`/`start` (lines packed at the start, not stretched).
+    pub align_content_start: bool,
     pub align_content_space_between: bool,
     pub align_content_space_around: bool,
     /// `justify-items` (grid only; flexbox ignores it).
@@ -602,13 +761,61 @@ pub struct ComputedValues {
     pub text_overflow: TextOverflow,
     /// `line-clamp` / `-webkit-line-clamp`: maximum lines shown before an ellipsis (0 = none).
     pub line_clamp: u32,
+    /// `line-clamp: auto`: keep the lines that fit inside the box's `max-height`.
+    pub line_clamp_auto: bool,
+    /// `-webkit-line-clamp` as written. It takes effect (through `line_clamp`) only on a
+    /// `display: -webkit-box` / `-webkit-inline-box` with `-webkit-box-orient: vertical`.
+    pub webkit_line_clamp: u32,
+    /// `display: -webkit-box` (1) or `-webkit-inline-box` (2); 0 for any other display.
+    pub webkit_box: u8,
+    /// `-webkit-box-orient: vertical` (or `block-axis`).
+    pub webkit_box_vertical: bool,
+    /// The box was inline-level before `position: absolute | fixed` blockified it: its
+    /// static position is where it would sit on the line, not below it.
+    pub inline_before_blockify: bool,
+    /// `transform` slides the box a whole box-width (or far) away, as drawers do. Only a
+    /// `position: fixed` box with it is treated as hidden; any other box is drawn moved.
+    pub transform_offscreen: bool,
     pub overflow_wrap: OverflowWrap,
     pub word_break: WordBreak,
     pub object_fit: ObjectFit,
+    /// The page set `overflow: visible` itself. Replaced content (`<img>`) is clipped to
+    /// its box unless this is set (the UA sheet's `overflow: clip` for replaced elements).
+    pub overflow_visible_declared: bool,
+    /// `contain: paint` (or `strict` / `content`). A root or body with it keeps its
+    /// background to itself instead of giving it to the canvas (CSS Contain 2 §3.3).
+    pub contain_paint: bool,
+    /// `display: inline-table`: laid out as an inline-level box holding a table that
+    /// fills it (CSS 2.1 §17.2).
+    pub inline_table: bool,
+    /// Which kind of row group this is: 0 for a body group or none, 1 for
+    /// `table-header-group`, 2 for `table-footer-group` (CSS 2.1 §17.2).
+    pub table_group: u8,
+    /// `border-spacing` between table cells, horizontal and vertical (inherited).
+    pub border_spacing_h: f32,
+    pub border_spacing_v: f32,
+    /// `border-collapse: collapse` (inherited): cells share borders and have no spacing.
+    pub border_collapse: bool,
+    /// `table-layout: fixed`: column widths come from the table's width, its columns and
+    /// its first row, not from the cells' content (CSS 2.1 §17.5.2.1).
+    pub table_layout_fixed: bool,
+    /// `object-position`: where a replaced element's image sits in its box (default centered).
+    pub object_position: BackgroundPosition,
     pub direction: Direction,
     pub text_indent: Length,
     pub text_shadow: Option<(f32, f32, f32, Rgba)>,
     pub outline_width: f32,
+    /// `outline-style` (`auto` paints as `solid`); `none` and `hidden` paint nothing.
+    pub outline_style: BorderStyle,
+    /// `outline-style: auto` (painted as a solid focus-ring style outline).
+    pub outline_auto: bool,
+    /// `outline-color: auto` (the initial value): with an `auto` style the outline takes
+    /// `accent-color`, otherwise `currentcolor`.
+    pub outline_color_auto: bool,
+    /// `outline-offset: inset`: the outline is drawn inside the border box.
+    pub outline_offset_inset: bool,
+    /// `accent-color` (inherited); `None` is `auto`.
+    pub accent_color: Option<Rgba>,
     pub outline_color: Option<Rgba>,
     pub outline_offset: f32,
     pub mix_blend_mode: MixBlendMode,
@@ -623,6 +830,55 @@ pub struct ComputedValues {
 }
 
 impl ComputedValues {
+    /// Turns the specified border widths and styles into used widths: a side whose style
+    /// is `none` or `hidden` has no width (CSS Backgrounds 3 §4.3).
+    pub fn finalize_borders(&mut self) {
+        let mut used = [0.0f32; 4];
+        for (i, slot) in used.iter_mut().enumerate() {
+            if self.border_styles[i].is_visible() {
+                let w = self.border_spec_widths[i];
+                *slot = if w.is_finite() { w.max(0.0) } else { 0.0 };
+            }
+        }
+        self.border_top_width = used[0];
+        self.border_right_width = used[1];
+        self.border_bottom_width = used[2];
+        self.border_left_width = used[3];
+        self.border_width = used[0].max(used[1]).max(used[2]).max(used[3]);
+    }
+
+    /// The colour of one side (0 top, 1 right, 2 bottom, 3 left), with `currentcolor` resolved.
+    /// The background layers to paint, top layer first, and the box that clips
+    /// `background-color` (the bottom layer's `background-clip`).
+    pub fn background_layers(&self) -> (Vec<crate::background::BgLayer>, crate::background::BoxArea) {
+        use crate::background::{BgImage, BgLists};
+        let images: Vec<BgImage> = match &self.bg {
+            Some(lists) if !lists.images.is_empty() => lists.images.clone(),
+            _ => match (&self.background_image, &self.background_image_url) {
+                (Some(g), _) => vec![BgImage::Gradient(g.clone())],
+                (None, Some(u)) => vec![BgImage::Url(u.clone())],
+                (None, None) => Vec::new(),
+            },
+        };
+        let n = images.len();
+        match &self.bg {
+            Some(lists) => (lists.layers(images), lists.color_clip(n)),
+            None => {
+                let defaults = BgLists::default();
+                (defaults.layers(images), defaults.color_clip(n))
+            }
+        }
+    }
+
+    /// Mutable access to the per-layer lists, creating them at their initial values.
+    pub fn bg_mut(&mut self) -> &mut crate::background::BgLists {
+        std::sync::Arc::make_mut(self.bg.get_or_insert_with(Default::default))
+    }
+
+    pub fn border_side_color(&self, side: usize) -> Rgba {
+        self.border_colors[side.min(3)].unwrap_or(self.color)
+    }
+
     /// Re-resolves the concrete font face after any font-affecting property changed.
     pub fn refresh_font(&mut self) {
         self.font = nirvana_font::resolve_font(
@@ -658,6 +914,30 @@ impl ComputedValues {
     }
 
     /// True when this element establishes a CSS Stacking Context (CSS 2.1 Appendix E / Positioned 3).
+    /// A scroll container: `overflow` other than `visible` / `clip` on either axis.
+    /// It clips its contents to the padding box and can be scrolled by script; it can be
+    /// scrolled by the user only along an axis that is `auto` or `scroll`.
+    pub fn is_scroll_container(&self) -> bool {
+        let sc = |o: Overflow| matches!(o, Overflow::Hidden | Overflow::Scroll | Overflow::Auto);
+        sc(self.overflow_x) || sc(self.overflow_y)
+    }
+
+    /// `overflow-x` / `overflow-y` as used: next to a scrolling axis, `visible` becomes
+    /// `auto` and `clip` becomes `hidden` (CSS Overflow 3 §3.1).
+    pub fn used_overflow(&self) -> (Overflow, Overflow) {
+        let (x, y) = (self.overflow_x, self.overflow_y);
+        let plain = |o: Overflow| matches!(o, Overflow::Visible | Overflow::Clip);
+        if plain(x) == plain(y) {
+            return (x, y);
+        }
+        let fix = |o: Overflow| match o {
+            Overflow::Visible => Overflow::Auto,
+            Overflow::Clip => Overflow::Hidden,
+            o => o,
+        };
+        (fix(x), fix(y))
+    }
+
     pub fn creates_stacking_context(&self) -> bool {
         (self.position != Position::Static && self.z_index.is_some())
             || matches!(self.position, Position::Fixed | Position::Sticky)
@@ -704,7 +984,9 @@ impl Default for ComputedValues {
             border_right_width: 0.0,
             border_bottom_width: 0.0,
             border_left_width: 0.0,
-            border_color: None,
+            border_colors: [None; 4],
+            border_styles: [BorderStyle::None; 4],
+            border_spec_widths: [BORDER_MEDIUM_PX; 4],
             border_radius: 0.0,
             border_radius_pct: 0.0,
             aspect_ratio: 0.0,
@@ -729,6 +1011,13 @@ impl Default for ComputedValues {
             blur_radius: 0.0,
             transform_ops: Vec::new(),
             transform_origin: (Length::Percent(50.0), Length::Percent(50.0)),
+            transform_origin_set: false,
+            transform_box: 0,
+            svg_inner: false,
+            svg_decls: Vec::new(),
+            indiv_translate: Vec::new(),
+            indiv_rotate: Vec::new(),
+            indiv_scale: Vec::new(),
             perspective: 0.0,
             parent_perspective: 0.0,
             backface_hidden: false,
@@ -740,6 +1029,7 @@ impl Default for ComputedValues {
             background_repeat: BackgroundRepeat::Repeat,
             background_image: None,
             background_image_url: None,
+            bg: None,
             text_fill_color: None,
             background_clip_text: false,
             mask_image_url: None,
@@ -748,6 +1038,7 @@ impl Default for ComputedValues {
             mask_repeat: BackgroundRepeat::Repeat,
             color_scheme_dark: false,
             box_shadow: None,
+            box_shadows: None,
             content: ContentKind::None,
             text_decoration_underline: false,
             text_align: TextAlign::Left,
@@ -757,6 +1048,7 @@ impl Default for ComputedValues {
             flex_reverse: false,
             flex_wrap: false,
             is_grid: false,
+            flow_root: false,
             grid_auto_flow_column: false,
             grid_auto_flow_dense: false,
             grid_cols: 1,
@@ -780,15 +1072,25 @@ impl Default for ComputedValues {
             grid_row_end_name: None,
             overflow_hidden: false,
             overflow_x_scroll: false,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
+            pointer_events_none: false,
             appearance_none: false,
             gap: 0.0,
             row_gap: 0.0,
             column_gap: 0.0,
+            row_gap_pct: None,
+            column_gap_pct: None,
             box_sizing_border_box: false,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_shrink_zero: false,
             min_width_fit_content: false,
+            min_height_content: false,
+            max_height_content: false,
+            flex_wrap_balance: false,
+            flex_wrap_reverse: false,
+            vertical_writing_mode: false,
             flex_basis: Length::Auto,
             flex_order: 0,
             justify_center: false,
@@ -799,11 +1101,19 @@ impl Default for ComputedValues {
             align_center: false,
             align_content_center: false,
             align_content_end: false,
+            align_content_start: false,
             align_content_space_between: false,
             align_content_space_around: false,
             justify_items_center: false,
             justify_items_end: false,
             align_end: false,
+            align_start: false,
+            align_items_safe: false,
+            align_self_safe: false,
+            justify_content_safe: false,
+            webkit_box_flex: 0.0,
+            animation: None,
+            transition: None,
             align_self: AlignSelf::Auto,
             justify_self: AlignSelf::Auto,
             top: Length::Auto,
@@ -821,13 +1131,33 @@ impl Default for ComputedValues {
             vertical_align: VerticalAlign::Baseline,
             text_overflow: TextOverflow::Clip,
             line_clamp: 0,
+            line_clamp_auto: false,
+            webkit_line_clamp: 0,
+            webkit_box: 0,
+            webkit_box_vertical: false,
+            inline_before_blockify: false,
+            transform_offscreen: false,
             overflow_wrap: OverflowWrap::Normal,
             word_break: WordBreak::Normal,
             object_fit: ObjectFit::Fill,
+            overflow_visible_declared: false,
+            contain_paint: false,
+            inline_table: false,
+            table_group: 0,
+            border_spacing_h: 0.0,
+            border_spacing_v: 0.0,
+            border_collapse: false,
+            table_layout_fixed: false,
+            object_position: BackgroundPosition { x: PosCoord::linear(0.5, 0.0), y: PosCoord::linear(0.5, 0.0) },
             direction: Direction::Ltr,
             text_indent: Length::Px(0.0),
             text_shadow: None,
-            outline_width: 0.0,
+            outline_width: 3.0,
+            outline_style: BorderStyle::None,
+            outline_auto: false,
+            outline_color_auto: true,
+            outline_offset_inset: false,
+            accent_color: None,
             outline_color: None,
             outline_offset: 0.0,
             mix_blend_mode: MixBlendMode::Normal,

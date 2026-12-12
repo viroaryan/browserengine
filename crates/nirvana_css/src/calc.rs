@@ -21,14 +21,16 @@ pub struct CalcTerms {
 
 impl CalcTerms {
     fn scaled(self, k: f32) -> Self {
+        // An absent unit stays absent: `0 * infinity` must not turn into NaN.
+        let m = |v: f32| if v == 0.0 { 0.0 } else { v * k };
         Self {
-            px: self.px * k,
-            em: self.em * k,
-            rem: self.rem * k,
-            pct: self.pct * k,
-            vw: self.vw * k,
-            vh: self.vh * k,
-            number: self.number * k,
+            px: m(self.px),
+            em: m(self.em),
+            rem: m(self.rem),
+            pct: m(self.pct),
+            vw: m(self.vw),
+            vh: m(self.vh),
+            number: m(self.number),
         }
     }
 
@@ -316,6 +318,8 @@ impl Parser<'_> {
                     DimensionUnit::Percent => t.pct = v,
                     DimensionUnit::Vw => t.vw = v,
                     DimensionUnit::Vh => t.vh = v,
+                    // Inside a math function `lh` is taken as the usual 1.2em.
+                    DimensionUnit::Lh => t.em = v * 1.2,
                     DimensionUnit::Fr => return None,
                 }
                 Some(CalcNode::Leaf(t))
@@ -333,6 +337,16 @@ impl Parser<'_> {
             }
             Token::Ident(s) if s.eq_ignore_ascii_case("pi") => {
                 Some(CalcNode::Leaf(CalcTerms { number: std::f32::consts::PI, ..Default::default() }))
+            }
+            // CSS Values 4 numeric constants; layout clamps the infinities later.
+            Token::Ident(s) if s.eq_ignore_ascii_case("infinity") => {
+                Some(CalcNode::Leaf(CalcTerms { number: f32::INFINITY, ..Default::default() }))
+            }
+            Token::Ident(s) if s.eq_ignore_ascii_case("-infinity") => {
+                Some(CalcNode::Leaf(CalcTerms { number: f32::NEG_INFINITY, ..Default::default() }))
+            }
+            Token::Ident(s) if s.eq_ignore_ascii_case("nan") => {
+                Some(CalcNode::Leaf(CalcTerms { number: 0.0, ..Default::default() }))
             }
             Token::Ident(s) if s.eq_ignore_ascii_case("e") => {
                 Some(CalcNode::Leaf(CalcTerms { number: std::f32::consts::E, ..Default::default() }))

@@ -90,21 +90,6 @@
   // ---- Array --------------------------------------------------------------------------
   var AP = Array.prototype;
   defAll(AP, {
-    copyWithin: function copyWithin(target, start, end) {
-      var o = toObj(this), len = toLen(o.length);
-      var to = relIndex(target, len, 0), from = relIndex(start, len, 0), fin = relIndex(end, len, len);
-      var count = Math.min(fin - from, len - to);
-      if (from < to && to < from + count) {
-        for (var i = count - 1; i >= 0; i--) {
-          if (from + i in o) o[to + i] = o[from + i]; else delete o[to + i];
-        }
-      } else {
-        for (var j = 0; j < count; j++) {
-          if (from + j in o) o[to + j] = o[from + j]; else delete o[to + j];
-        }
-      }
-      return o;
-    },
     toReversed: function toReversed() {
       var o = toObj(this), len = toLen(o.length), out = new Array(len);
       for (var i = 0; i < len; i++) out[i] = o[len - 1 - i];
@@ -129,73 +114,28 @@
       return out;
     }
   });
-  def(Array, 'fromAsync', async function fromAsync(items, mapFn, thisArg) {
-    var out = [], i = 0;
-    if (items != null && (items[Symbol.asyncIterator] || items[Symbol.iterator])) {
-      for await (var v of items) out.push(mapFn ? await mapFn.call(thisArg, v, i++) : v);
-    } else {
-      var o = toObj(items), len = toLen(o.length);
-      for (; i < len; i++) { var x = await o[i]; out.push(mapFn ? await mapFn.call(thisArg, x, i) : x); }
-    }
-    return out;
-  });
 
   // ---- String -------------------------------------------------------------------------
   var SP = String.prototype;
-  def(String, 'raw', function raw(strings) {
-    var r = toObj(toObj(strings).raw), len = toLen(r.length), out = '';
-    for (var i = 0; i < len; i++) {
-      out += String(r[i]);
-      if (i + 1 < len && i + 1 < arguments.length) out += String(arguments[i + 1]);
+  defAll(SP, { trimLeft: SP.trimStart, trimRight: SP.trimEnd });
+  // B.2.2.2 CreateHTML: the string first, then the attribute value; each method has its
+  // own name, and length 1 with an attribute and 0 without.
+  function html(name, tag, attr) {
+    function open(self) {
+      if (self == null) throw new TypeError('String.prototype.' + name + ' called on null or undefined');
+      return String(self);
     }
-    return out;
-  });
-  defAll(SP, {
-    trimLeft: SP.trimStart,
-    trimRight: SP.trimEnd,
-    // Unicode normalization tables are not built in yet: strings are returned unchanged,
-    // which is already correct for text that is in NFC (nearly all web text).
-    normalize: function normalize(form) {
-      var f = form === undefined ? 'NFC' : String(form);
-      if (['NFC', 'NFD', 'NFKC', 'NFKD'].indexOf(f) < 0) throw new RangeError('The normalization form should be one of NFC, NFD, NFKC, NFKD.');
-      return String(this);
-    },
-    isWellFormed: function isWellFormed() {
-      var s = String(this);
-      for (var i = 0; i < s.length; i++) {
-        var c = s.charCodeAt(i);
-        if (c >= 0xD800 && c <= 0xDBFF) {
-          var n = s.charCodeAt(i + 1);
-          if (!(n >= 0xDC00 && n <= 0xDFFF)) return false;
-          i++;
-        } else if (c >= 0xDC00 && c <= 0xDFFF) return false;
-      }
-      return true;
-    },
-    toWellFormed: function toWellFormed() {
-      var s = String(this), out = '';
-      for (var i = 0; i < s.length; i++) {
-        var c = s.charCodeAt(i);
-        if (c >= 0xD800 && c <= 0xDBFF) {
-          var n = s.charCodeAt(i + 1);
-          if (n >= 0xDC00 && n <= 0xDFFF) { out += s[i] + s[i + 1]; i++; } else out += '�';
-        } else if (c >= 0xDC00 && c <= 0xDFFF) out += '�';
-        else out += s[i];
-      }
-      return out;
-    }
-  });
-  function html(tag, attr) {
-    return function (v) {
-      var a = attr ? ' ' + attr + '="' + String(v).replace(/"/g, '&quot;') + '"' : '';
-      return '<' + tag + a + '>' + String(this) + '</' + tag + '>';
-    };
+    var f = attr
+      ? function (v) { var s = open(this); return '<' + tag + ' ' + attr + '="' + String(v).replace(/"/g, '&quot;') + '">' + s + '</' + tag + '>'; }
+      : function () { var s = open(this); return '<' + tag + '>' + s + '</' + tag + '>'; };
+    Object.defineProperty(f, 'name', { value: name });
+    return f;
   }
   defAll(SP, {
-    anchor: html('a', 'name'), big: html('big'), blink: html('blink'), bold: html('b'),
-    fixed: html('tt'), fontcolor: html('font', 'color'), fontsize: html('font', 'size'),
-    italics: html('i'), link: html('a', 'href'), small: html('small'), strike: html('strike'),
-    sub: html('sub'), sup: html('sup')
+    anchor: html('anchor', 'a', 'name'), big: html('big', 'big'), blink: html('blink', 'blink'), bold: html('bold', 'b'),
+    fixed: html('fixed', 'tt'), fontcolor: html('fontcolor', 'font', 'color'), fontsize: html('fontsize', 'font', 'size'),
+    italics: html('italics', 'i'), link: html('link', 'a', 'href'), small: html('small', 'small'), strike: html('strike', 'strike'),
+    sub: html('sub', 'sub'), sup: html('sup', 'sup')
   });
 
   // ---- Number formatting (en-US) ------------------------------------------------------
@@ -239,129 +179,9 @@
     writable: true, configurable: true
   });
 
-  // ---- Date (the engine has no time-zone database: local time is UTC) -----------------
-  var DP = Date.prototype;
-  var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  var LONG_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-  var LONG_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  function p2(n) { return (n < 10 ? '0' : '') + n; }
-  function valid(d) { return !isNaN(DP.getTime.call(d)); }
-  function yearStr(y) { return y < 0 ? '-' + String(-y).padStart(6, '0') : String(y).padStart(4, '0'); }
-  function dateString(d) { return DAYS[d.getUTCDay()] + ' ' + MONTHS[d.getUTCMonth()] + ' ' + p2(d.getUTCDate()) + ' ' + yearStr(d.getUTCFullYear()); }
-  function timeString(d) { return p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds()) + ' GMT+0000 (Coordinated Universal Time)'; }
-  function localeDate(d) { return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '/' + d.getUTCFullYear(); }
-  function localeTime(d) {
-    var h = d.getUTCHours();
-    return ((h % 12) || 12) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds()) + ' ' + (h < 12 ? 'AM' : 'PM');
-  }
-  function replaceMethod(target, name, fn) { defProp(target, name, { value: fn, writable: true, configurable: true }); }
-  replaceMethod(DP, 'toString', function toString() { return valid(this) ? dateString(this) + ' ' + timeString(this) : 'Invalid Date'; });
-  replaceMethod(DP, 'toDateString', function toDateString() { return valid(this) ? dateString(this) : 'Invalid Date'; });
-  replaceMethod(DP, 'toTimeString', function toTimeString() { return valid(this) ? timeString(this) : 'Invalid Date'; });
-  replaceMethod(DP, 'toLocaleDateString', function toLocaleDateString(l, o) { return valid(this) ? (o ? formatDate(this, o) : localeDate(this)) : 'Invalid Date'; });
-  replaceMethod(DP, 'toLocaleTimeString', function toLocaleTimeString() { return valid(this) ? localeTime(this) : 'Invalid Date'; });
-  replaceMethod(DP, 'toLocaleString', function toLocaleString(l, o) { return valid(this) ? (o ? formatDate(this, o) : localeDate(this) + ', ' + localeTime(this)) : 'Invalid Date'; });
-  def(DP, 'toGMTString', DP.toUTCString);
-  def(DP, 'getYear', function getYear() { return this.getFullYear() - 1900; });
-  def(DP, 'setYear', function setYear(y) {
-    y = Number(y);
-    if (y >= 0 && y <= 99) y += 1900;
-    return this.setFullYear(y);
-  });
-  function formatDate(d, o) {
-    var parts = [];
-    var datePart = [];
-    if (o.weekday) datePart.push(o.weekday === 'long' ? LONG_DAYS[d.getUTCDay()] : DAYS[d.getUTCDay()]);
-    var m = d.getUTCMonth(), day = d.getUTCDate(), y = d.getUTCFullYear();
-    if (o.month === 'long' || o.month === 'short') {
-      var mn = o.month === 'long' ? LONG_MONTHS[m] : MONTHS[m];
-      var md = mn + (o.day ? ' ' + day : '');
-      datePart.push(o.year ? md + ', ' + (o.year === '2-digit' ? p2(y % 100) : y) : md);
-    } else if (o.month || o.day || o.year) {
-      var bits = [];
-      if (o.month) bits.push(o.month === '2-digit' ? p2(m + 1) : m + 1);
-      if (o.day) bits.push(o.day === '2-digit' ? p2(day) : day);
-      if (o.year) bits.push(o.year === '2-digit' ? p2(y % 100) : y);
-      datePart.push(bits.join('/'));
-    }
-    if (datePart.length) parts.push(datePart.join(', '));
-    if (o.hour || o.minute || o.second) {
-      var h = d.getUTCHours(), h12 = o.hour12 !== false && o.hourCycle !== 'h23';
-      var t = [];
-      if (o.hour) t.push(h12 ? String((h % 12) || 12) : (o.hour === '2-digit' ? p2(h) : String(h)));
-      if (o.minute) t.push(p2(d.getUTCMinutes()));
-      if (o.second) t.push(p2(d.getUTCSeconds()));
-      parts.push(t.join(':') + (h12 && o.hour ? ' ' + (h < 12 ? 'AM' : 'PM') : ''));
-    }
-    return parts.length ? parts.join(', ') : localeDate(d);
-  }
-
   // ---- RegExp -------------------------------------------------------------------------
-  def(RegExp.prototype, 'compile', function compile() { return this; });
-
-  // ---- Set methods (ES2025) -----------------------------------------------------------
-  function setLike(o) {
-    if (o == null || typeof o.has !== 'function' || typeof o.keys !== 'function') throw new TypeError('The argument must be set-like');
-    return o;
-  }
-  function keysOf(o) { var out = []; var it = o.keys(); for (var r = it.next(); !r.done; r = it.next()) out.push(r.value); return out; }
-  var SetP = Set.prototype;
-  defAll(SetP, {
-    union: function union(other) { var s = new Set(this); keysOf(setLike(other)).forEach(function (v) { s.add(v); }); return s; },
-    intersection: function intersection(other) { setLike(other); var s = new Set(); this.forEach(function (v) { if (other.has(v)) s.add(v); }); return s; },
-    difference: function difference(other) { setLike(other); var s = new Set(); this.forEach(function (v) { if (!other.has(v)) s.add(v); }); return s; },
-    symmetricDifference: function symmetricDifference(other) {
-      var self = this, s = new Set(this);
-      keysOf(setLike(other)).forEach(function (v) { if (self.has(v)) s.delete(v); else s.add(v); });
-      return s;
-    },
-    isSubsetOf: function isSubsetOf(other) { setLike(other); var ok = true; this.forEach(function (v) { if (!other.has(v)) ok = false; }); return ok; },
-    isSupersetOf: function isSupersetOf(other) { var self = this; return keysOf(setLike(other)).every(function (v) { return self.has(v); }); },
-    isDisjointFrom: function isDisjointFrom(other) { setLike(other); var ok = true; this.forEach(function (v) { if (other.has(v)) ok = false; }); return ok; }
-  });
-
-  // ---- Typed arrays --------------------------------------------------------------------
-  var TAP = O.getPrototypeOf(Uint8Array.prototype);
-  defAll(TAP, {
-    with: function (index, value) {
-      var len = this.length, i = Math.trunc(Number(index)) || 0;
-      if (i < 0) i += len;
-      if (i < 0 || i >= len) throw new RangeError('Invalid typed array index');
-      var out = this.slice();
-      out[i] = value;
-      return out;
-    },
-    toReversed: function toReversed() { return this.slice().reverse(); },
-    toSorted: function toSorted(cmp) { return this.slice().sort(cmp); }
-  });
 
   // ---- Errors ---------------------------------------------------------------------------
-  if (typeof g.AggregateError !== 'function') {
-    var AggregateError = function AggregateError(errors, message) {
-      if (!(this instanceof AggregateError)) return new AggregateError(errors, message);
-      if (message !== undefined) defProp(this, 'message', { value: String(message), writable: true, configurable: true });
-      defProp(this, 'errors', { value: Array.from(errors), writable: true, configurable: true });
-    };
-    AggregateError.prototype = O.create(Error.prototype, {
-      constructor: { value: AggregateError, writable: true, configurable: true },
-      name: { value: 'AggregateError', writable: true, configurable: true },
-      message: { value: '', writable: true, configurable: true }
-    });
-    def(g, 'AggregateError', AggregateError);
-  }
-  if (typeof g.EvalError !== 'function') {
-    var EvalError = function EvalError(message) {
-      if (!(this instanceof EvalError)) return new EvalError(message);
-      if (message !== undefined) defProp(this, 'message', { value: String(message), writable: true, configurable: true });
-    };
-    EvalError.prototype = O.create(Error.prototype, {
-      constructor: { value: EvalError, writable: true, configurable: true },
-      name: { value: 'EvalError', writable: true, configurable: true },
-      message: { value: '', writable: true, configurable: true }
-    });
-    def(g, 'EvalError', EvalError);
-  }
   def(Error, 'captureStackTrace', function captureStackTrace(target) {
     if (target !== null && typeof target === 'object') {
       // Drop the first frame: it is this function.
@@ -373,105 +193,42 @@
   if (!('stackTraceLimit' in Error)) Error.stackTraceLimit = 10;
 
   // ---- escape / unescape (Annex B) ------------------------------------------------------
+  // Plain loops (no RegExp use, so the legacy RegExp.lastMatch statics stay untouched).
+  // A template literal is ToString, which throws for a Symbol.
   def(g, 'escape', function escape(s) {
-    s = String(s);
+    s = `${s}`;
     var out = '';
     for (var i = 0; i < s.length; i++) {
       var c = s.charCodeAt(i);
-      if (/[A-Za-z0-9@*_+\-./]/.test(s[i])) out += s[i];
+      if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+          c === 64 || c === 42 || c === 95 || c === 43 || c === 45 || c === 46 || c === 47) out += s[i];
       else if (c < 256) out += '%' + (c < 16 ? '0' : '') + c.toString(16).toUpperCase();
       else out += '%u' + ('000' + c.toString(16).toUpperCase()).slice(-4);
     }
     return out;
   });
+  function hexv(c) {
+    return c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c >= 97 && c <= 102 ? c - 87 : -1;
+  }
   def(g, 'unescape', function unescape(s) {
-    return String(s).replace(/%u([0-9a-fA-F]{4})|%([0-9a-fA-F]{2})/g, function (m, u, b) {
-      return String.fromCharCode(parseInt(u || b, 16));
-    });
-  });
-
-  // ---- WeakRef / FinalizationRegistry ---------------------------------------------------
-  // A WeakRef here holds its target strongly and cleanup callbacks never run; the spec
-  // allows both (collection is never guaranteed to be observable).
-  if (typeof g.WeakRef !== 'function') {
-    class WeakRef {
-      #target;
-      constructor(target) {
-        if (target === null || (typeof target !== 'object' && typeof target !== 'function' && typeof target !== 'symbol')) throw new TypeError('WeakRef: target must be an object');
-        this.#target = target;
+    s = `${s}`;
+    var out = '', n = s.length;
+    for (var i = 0; i < n; i++) {
+      var ch = s[i];
+      if (ch === '%') {
+        if (i + 5 < n && s[i + 1] === 'u') {
+          var a = hexv(s.charCodeAt(i + 2)), b = hexv(s.charCodeAt(i + 3)), c = hexv(s.charCodeAt(i + 4)), d = hexv(s.charCodeAt(i + 5));
+          if ((a | b | c | d) >= 0) { out += String.fromCharCode((a << 12) | (b << 8) | (c << 4) | d); i += 5; continue; }
+        }
+        if (i + 2 < n) {
+          var h = hexv(s.charCodeAt(i + 1)), l = hexv(s.charCodeAt(i + 2));
+          if ((h | l) >= 0) { out += String.fromCharCode((h << 4) | l); i += 2; continue; }
+        }
       }
-      deref() { return this.#target; }
-      get [Symbol.toStringTag]() { return 'WeakRef'; }
+      out += ch;
     }
-    def(g, 'WeakRef', WeakRef);
-  }
-  if (typeof g.FinalizationRegistry !== 'function') {
-    class FinalizationRegistry {
-      constructor(cb) { if (typeof cb !== 'function') throw new TypeError('FinalizationRegistry: cleanup must be callable'); }
-      register() {}
-      unregister() { return false; }
-      get [Symbol.toStringTag]() { return 'FinalizationRegistry'; }
-    }
-    def(g, 'FinalizationRegistry', FinalizationRegistry);
-  }
-
-  // ---- Iterator helpers (ES2025) ---------------------------------------------------------
-  var IterProto = O.getPrototypeOf(O.getPrototypeOf([][Symbol.iterator]()));
-  if (typeof g.Iterator !== 'function') {
-    var Iterator = function Iterator() {
-      if (new.target === undefined || new.target === Iterator) throw new TypeError('Iterator is an abstract class');
-    };
-    Iterator.prototype = IterProto;
-    defProp(IterProto, 'constructor', { value: Iterator, writable: true, configurable: true });
-    def(g, 'Iterator', Iterator);
-    function wrap(nextFn, base) {
-      var it = O.create(IterProto);
-      def(it, 'next', nextFn);
-      def(it, 'return', function () { if (base && typeof base.return === 'function') base.return(); return { value: undefined, done: true }; });
-      return it;
-    }
-    def(Iterator, 'from', function from(o) {
-      var it = typeof o === 'string' || (o && o[Symbol.iterator]) ? o[Symbol.iterator]() : o;
-      if (IterProto.isPrototypeOf(it)) return it;
-      return wrap(function () { return it.next(); }, it);
-    });
-    defAll(IterProto, {
-      map: function map(fn) { var it = this, i = 0; return wrap(function () { var r = it.next(); return r.done ? r : { value: fn(r.value, i++), done: false }; }, it); },
-      filter: function filter(fn) { var it = this, i = 0; return wrap(function () { for (;;) { var r = it.next(); if (r.done || fn(r.value, i++)) return r; } }, it); },
-      take: function take(n) {
-        var it = this, left = Number(n);
-        if (left !== left || left < 0) throw new RangeError('take: limit must be a non-negative number');
-        return wrap(function () { if (left <= 0) { if (typeof it.return === 'function') it.return(); return { value: undefined, done: true }; } left--; return it.next(); }, it);
-      },
-      drop: function drop(n) {
-        var it = this, skip = Number(n);
-        if (skip !== skip || skip < 0) throw new RangeError('drop: limit must be a non-negative number');
-        return wrap(function () { while (skip > 0) { skip--; var s = it.next(); if (s.done) return s; } return it.next(); }, it);
-      },
-      flatMap: function flatMap(fn) {
-        var it = this, inner = null, i = 0;
-        return wrap(function () {
-          for (;;) {
-            if (inner) { var r = inner.next(); if (!r.done) return r; inner = null; }
-            var o = it.next();
-            if (o.done) return o;
-            inner = Iterator.from(fn(o.value, i++));
-          }
-        }, it);
-      },
-      toArray: function toArray() { var out = []; for (var r = this.next(); !r.done; r = this.next()) out.push(r.value); return out; },
-      forEach: function forEach(fn) { var i = 0; for (var r = this.next(); !r.done; r = this.next()) fn(r.value, i++); },
-      reduce: function reduce(fn, init) {
-        var i = 0, acc = init, r;
-        if (arguments.length < 2) { r = this.next(); if (r.done) throw new TypeError('Reduce of empty iterator with no initial value'); acc = r.value; i = 1; }
-        for (r = this.next(); !r.done; r = this.next()) acc = fn(acc, r.value, i++);
-        return acc;
-      },
-      some: function some(fn) { var i = 0; for (var r = this.next(); !r.done; r = this.next()) if (fn(r.value, i++)) { if (this.return) this.return(); return true; } return false; },
-      every: function every(fn) { var i = 0; for (var r = this.next(); !r.done; r = this.next()) if (!fn(r.value, i++)) { if (this.return) this.return(); return false; } return true; },
-      find: function find(fn) { var i = 0; for (var r = this.next(); !r.done; r = this.next()) if (fn(r.value, i++)) { if (this.return) this.return(); return r.value; } return undefined; }
-    });
-  }
+    return out;
+  });
 
   // ---- Intl (en-US only) -----------------------------------------------------------------
   // A small, English-only Intl so pages that format numbers and dates keep working.
@@ -507,23 +264,14 @@
     }, {
       format: function (d) {
         var date = d === undefined ? new Date() : new Date(typeof d === 'number' ? d : +d);
-        if (!valid(date)) throw new RangeError('Invalid time value');
-        var o = this._o;
-        if (o.dateStyle || o.timeStyle) {
-          var ds = o.dateStyle, out = [];
-          if (ds === 'full') out.push(formatDate(date, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }));
-          else if (ds === 'long') out.push(formatDate(date, { month: 'long', day: 'numeric', year: 'numeric' }));
-          else if (ds === 'medium') out.push(formatDate(date, { month: 'short', day: 'numeric', year: 'numeric' }));
-          else if (ds === 'short') out.push(formatDate(date, { month: 'numeric', day: 'numeric', year: '2-digit' }));
-          if (o.timeStyle) out.push(formatDate(date, { hour: 'numeric', minute: '2-digit', second: o.timeStyle === 'short' ? undefined : '2-digit' }));
-          return out.join(', ');
-        }
-        var hasAny = o.weekday || o.year || o.month || o.day || o.hour || o.minute || o.second;
-        return formatDate(date, hasAny ? o : { month: 'numeric', day: 'numeric', year: 'numeric' });
+        if (isNaN(date.getTime())) throw new RangeError('Invalid time value');
+        var o = this._o, any = false;
+        for (var k in { weekday: 1, year: 1, month: 1, day: 1, hour: 1, minute: 1, second: 1, dateStyle: 1, timeStyle: 1, fractionalSecondDigits: 1 }) if (o[k] !== undefined) any = true;
+        return any ? date.toLocaleString(this._locale, o) : date.toLocaleDateString(this._locale, o);
       },
       formatToParts: function (d) { return [{ type: 'literal', value: this.format(d) }]; },
       formatRange: function (a, b) { return this.format(a) + ' – ' + this.format(b); },
-      resolvedOptions: function () { return O.assign({ locale: this._locale, calendar: 'gregory', numberingSystem: 'latn', timeZone: 'UTC' }, this._o); }
+      resolvedOptions: function () { return O.assign({ locale: this._locale, calendar: 'gregory', numberingSystem: 'latn', timeZone: Temporal.Now.timeZoneId() }, this._o); }
     });
     var Collator = defIntl(function Collator(locales, opts) {
       if (!(this instanceof Collator)) return new Collator(locales, opts);
@@ -623,10 +371,6 @@
       set: settle,
       configurable: true,
       enumerable: false
-    });
-    replaceMethod(SP, 'localeCompare', function localeCompare(that) {
-      var a = String(this), b = String(that);
-      return a < b ? -1 : a > b ? 1 : 0;
     });
   }
 })();

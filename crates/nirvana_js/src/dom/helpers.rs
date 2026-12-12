@@ -263,10 +263,61 @@ fn clone_and_append_subtree(
     }
 }
 
+/// Splits a declaration block on the `;` that end declarations, not those inside
+/// quotes or brackets (`url(data:image/png;base64,…)`).
+fn split_declarations(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut quote, mut start) = (0i32, None::<char>, 0usize);
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            (_, '\\') => escaped = true,
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth = (depth - 1).max(0),
+            (None, ';') if depth == 0 => {
+                out.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
+/// The inline style as `cssText` gives it: `name: value;` declarations, one space apart.
+fn style_css_text(dom: &DomTree, node_id: NodeId) -> String {
+    let current = dom.get_attribute(node_id, "style").unwrap_or("");
+    let mut out = String::new();
+    for decl in split_declarations(current) {
+        if let Some((k, v)) = decl.split_once(':') {
+            let (k, v) = (k.trim(), v.trim());
+            if k.is_empty() || v.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&format!("{}: {};", k.to_ascii_lowercase(), v));
+        }
+    }
+    out
+}
+
 pub fn get_style_property(dom: &DomTree, node_id: NodeId, prop: &str) -> String {
+    if prop == "cssText" {
+        return style_css_text(dom, node_id);
+    }
     let prop_kebab = camel_to_kebab(prop);
     let current_style = dom.get_attribute(node_id, "style").unwrap_or("");
-    for decl in current_style.split(';') {
+    for decl in split_declarations(current_style) {
         let decl = decl.trim();
         if let Some((k, v)) = decl.split_once(':')
             && k.trim().eq_ignore_ascii_case(&prop_kebab)
@@ -278,10 +329,20 @@ pub fn get_style_property(dom: &DomTree, node_id: NodeId, prop: &str) -> String 
 }
 
 pub fn set_style_property(dom: &mut DomTree, node_id: NodeId, prop: &str, val: &str) {
+    if prop == "cssText" {
+        // Replaces the whole inline style.
+        let text = val.trim();
+        if text.is_empty() {
+            let _ = dom.remove_attribute(node_id, "style");
+        } else {
+            let _ = dom.set_attribute(node_id, "style", text);
+        }
+        return;
+    }
     let prop_kebab = camel_to_kebab(prop);
     let current_style = dom.get_attribute(node_id, "style").unwrap_or("").to_string();
     let mut props: Vec<(String, String)> = Vec::new();
-    for decl in current_style.split(';') {
+    for decl in split_declarations(&current_style) {
         let decl = decl.trim();
         if decl.is_empty() {
             continue;
@@ -310,6 +371,15 @@ pub fn set_style_property(dom: &mut DomTree, node_id: NodeId, prop: &str, val: &
 }
 
 pub fn camel_to_kebab(s: &str) -> String {
+    // CSSOM: `cssFloat` is the `float` property; `webkitFoo` is `-webkit-foo`.
+    if s == "cssFloat" {
+        return "float".to_string();
+    }
+    if let Some(rest) = s.strip_prefix("webkit")
+        && rest.starts_with(|c: char| c.is_ascii_uppercase())
+    {
+        return format!("-webkit{}", camel_to_kebab(rest));
+    }
     let mut out = String::new();
     for c in s.chars() {
         if c.is_ascii_uppercase() {

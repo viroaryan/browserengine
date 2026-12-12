@@ -20,6 +20,9 @@ pub struct FormState {
     pub focused_node: Option<NodeId>,
     /// NodeId -> (current_text, caret_char_index, Option<selection_range>)
     pub inputs: HashMap<NodeId, InputBuffer>,
+    /// Scroll offset `(x, y)` of each scrolled scroll container (`overflow: auto`,
+    /// `scroll` or `hidden`), in CSS px. Containers not listed are at `(0, 0)`.
+    pub scroll_offsets: HashMap<NodeId, (f32, f32)>,
 }
 
 /// Builds a `DisplayList` by traversing the layout tree in CSS 2.1 Appendix E painting order.
@@ -47,8 +50,10 @@ fn paint_css_image(
     if bw <= 0.5 || bh <= 0.5 {
         return;
     }
-    let iw = image.width.max(1) as f32;
-    let ih = image.height.max(1) as f32;
+    let (iw, ih) = image.natural_size();
+    // Not clamped to 1px: an SVG with an extreme ratio (8 x 0.0000001) must keep it,
+    // so `contain` shrinks it to nothing instead of a 1px stripe.
+    let (iw, ih) = (iw.max(1e-6), ih.max(1e-6));
     let (dw, dh) = match size {
         BackgroundSize::Contain => {
             let scale = (bw / iw).min(bh / ih);
@@ -81,6 +86,10 @@ fn paint_css_image(
         }
     };
 
+    if !(dw >= 0.5 && dh >= 0.5) || !dw.is_finite() || !dh.is_finite() {
+        // Less than half a pixel on a side: nothing would be drawn.
+        return;
+    }
     let ox = bbox.x() + pos.x.resolve(bw, dw);
     let oy = bbox.y() + pos.y.resolve(bh, dh);
     let needs_clip = ox < bbox.x() - 0.5
@@ -163,6 +172,15 @@ pub fn build_display_list_with_images(
 struct ClipSpec {
     rect: Rect,
     radius: f32,
+    /// Scroll offset of the scroll container that set this clip: its contents move by
+    /// `-scroll` inside the clip.
+    scroll: (f32, f32),
+}
+
+impl ClipSpec {
+    fn scrolled(&self) -> bool {
+        self.scroll.0 != 0.0 || self.scroll.1 != 0.0
+    }
 }
 
 struct PendingContext<'a> {
@@ -171,6 +189,9 @@ struct PendingContext<'a> {
     z_index: i32,
     tree_order: usize,
     clips: Vec<ClipSpec>,
+    /// A positioned box with `z-index: auto`, already painted (with its clips) into this
+    /// list; its descendant stacking contexts were collected into the parent's lists.
+    prepainted: Option<DisplayList>,
 }
 
 #[derive(Default)]
@@ -178,6 +199,10 @@ struct StackingCollector<'a> {
     neg: Vec<PendingContext<'a>>,
     zero: Vec<PendingContext<'a>>,
     pos: Vec<PendingContext<'a>>,
+    /// Non-positioned floats, painted whole after the block backgrounds of the in-flow
+    /// content (CSS 2.1 Appendix E step 5), so a block that runs under a float does not
+    /// cover it.
+    floats: Vec<DisplayList>,
     next_order: usize,
 }
 
@@ -197,6 +222,7 @@ impl<'a> StackingCollector<'a> {
             z_index,
             tree_order,
             clips,
+            prepainted: None,
         };
         if z_index < 0 {
             self.neg.push(item);
@@ -206,6 +232,19 @@ impl<'a> StackingCollector<'a> {
             self.zero.push(item);
         }
     }
+
+    /// Takes the next tree-order slot for a box whose entry is pushed later.
+    fn reserve(&mut self) -> usize {
+        let order = self.next_order;
+        self.next_order += 1;
+        order
+    }
+}
+
+thread_local! {
+    /// How many of the active clips belong to boxes at or above the nearest positioned
+    /// ancestor: only those clip (and scroll) an absolutely positioned descendant.
+    static ABS_CLIP_MARK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// `true` when `overflow: hidden` leaves the box no area to show its children in.
@@ -226,6 +265,55 @@ fn push_clip_spec(list: &mut DisplayList, clip: ClipSpec) {
     } else {
         list.push(DisplayCommand::PushClip { rect: clip.rect });
     }
+    if clip.scrolled() {
+        list.push(DisplayCommand::PushTransform {
+            tx: -clip.scroll.0,
+            ty: -clip.scroll.1,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            origin: Point::new(0.0, 0.0),
+        });
+    }
+}
+
+fn pop_clip_spec(list: &mut DisplayList, clip: ClipSpec) {
+    if clip.scrolled() {
+        list.push(DisplayCommand::PopTransform);
+    }
+    list.push(DisplayCommand::PopClip);
+}
+
+/// The clip an element sets on its contents: `overflow` other than `visible` clips to
+/// the padding box (CSS Overflow 3 §3), and a scroll container also shifts its contents
+/// by its scroll offset.
+fn overflow_clip(
+    layout_box: &LayoutBox,
+    style: Option<&nirvana_style::values::ComputedValues>,
+    form_state: &FormState,
+) -> Option<ClipSpec> {
+    let s = style?;
+    let bbox = layout_box.dimensions.border_box();
+    if !(s.overflow_hidden || s.overflow_x_scroll)
+        || layout_box.children.is_empty()
+        || bbox.width() <= 0.0
+        || bbox.height() <= 0.0
+    {
+        return None;
+    }
+    let rect = layout_box.dimensions.padding_box();
+    let b = layout_box.dimensions.border;
+    let outer = s.resolved_border_radius(bbox.width(), bbox.height());
+    let radius = (outer - b.top.max(b.right).max(b.bottom).max(b.left)).max(0.0);
+    let scroll = if s.is_scroll_container() {
+        layout_box
+            .node_id()
+            .and_then(|id| form_state.scroll_offsets.get(&id).copied())
+            .filter(|(x, y)| x.is_finite() && y.is_finite())
+            .unwrap_or((0.0, 0.0))
+    } else {
+        (0.0, 0.0)
+    };
+    Some(ClipSpec { rect, radius, scroll })
 }
 
 /// Builds a `DisplayList` including decoded images and interactive form control state,
@@ -237,8 +325,153 @@ pub fn build_display_list_full(
     images: &ImageMap,
     form_state: &FormState,
 ) -> DisplayList {
+    let vp = nirvana_layout::layout::last_layout_viewport();
+    build_display_list_full_with_viewport(layout_root, style_tree, dom, images, form_state, vp)
+}
+
+thread_local! {
+    /// The viewport for the display list being built (for `background-attachment: fixed`).
+    static PAINT_VIEWPORT: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`build_display_list_full`] with the viewport size given by the caller.
+pub fn build_display_list_full_with_viewport(
+    layout_root: &LayoutBox,
+    style_tree: &StyleTree,
+    dom: &DomTree,
+    images: &ImageMap,
+    form_state: &FormState,
+    viewport: nirvana_core::geometry::Size,
+) -> DisplayList {
+    let vp = (viewport.width > 0.0 && viewport.height > 0.0)
+        .then(|| Rect::new(0.0, 0.0, viewport.width, viewport.height));
+    let prev = PAINT_VIEWPORT.with(|c| c.replace(vp));
+    let list = build_display_list_inner(layout_root, style_tree, dom, images, form_state);
+    PAINT_VIEWPORT.with(|c| c.set(prev));
+    list
+}
+
+thread_local! {
+    /// How many transformed stacking contexts enclose the box being painted.
+    static TRANSFORM_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Offsets of sticky boxes that stick inside an element scroller, by box address.
+    static ELEMENT_STICKY: std::cell::RefCell<HashMap<usize, (f32, f32)>> = std::cell::RefCell::new(HashMap::new());
+    /// The element whose background is painted on the canvas instead of its own box.
+    static CANVAS_BG_NODE: std::cell::Cell<Option<nirvana_dom::NodeId>> = const { std::cell::Cell::new(None) };
+}
+
+struct TransformScope;
+
+impl TransformScope {
+    fn enter() -> Self {
+        TRANSFORM_DEPTH.with(|d| d.set(d.get() + 1));
+        TransformScope
+    }
+}
+
+impl Drop for TransformScope {
+    fn drop(&mut self) {
+        TRANSFORM_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+fn has_background(s: &nirvana_style::values::ComputedValues) -> bool {
+    s.background_color.a > 0
+        || s.background_image.is_some()
+        || s.background_image_url.is_some()
+        || s.bg.as_ref().is_some_and(|b| b.images.iter().any(|i| !matches!(i, nirvana_style::background::BgImage::None)))
+}
+
+fn find_layout_box(b: &LayoutBox, id: nirvana_dom::NodeId, depth: usize) -> Option<&LayoutBox> {
+    if b.node_id() == Some(id) {
+        return Some(b);
+    }
+    if depth == 0 {
+        return None;
+    }
+    b.children.iter().find_map(|c| find_layout_box(c, id, depth - 1))
+}
+
+/// Right and bottom edge of everything laid out (the scrollable canvas).
+fn content_extent(b: &LayoutBox, ext: &mut (f32, f32)) {
+    let m = b.dimensions.margin_box();
+    if m.width() > 0.0 || m.height() > 0.0 {
+        ext.0 = ext.0.max(m.right());
+        ext.1 = ext.1.max(m.bottom());
+    }
+    for c in &b.children {
+        content_extent(c, ext);
+    }
+}
+
+/// CSS Backgrounds 3 §2.11.2: the root element's background (or the body's, when the
+/// root has none) covers the whole canvas, positioned against the root element's box.
+/// Paints it and returns the element whose own box must then skip its background.
+fn paint_canvas_background(
+    layout_root: &LayoutBox,
+    style_tree: &StyleTree,
+    dom: &DomTree,
+    images: &ImageMap,
+    list: &mut DisplayList,
+) -> Option<nirvana_dom::NodeId> {
+    let is_tag = |id: nirvana_dom::NodeId, t: &str| dom.tag_name(id).is_some_and(|n| n.eq_ignore_ascii_case(t));
+    let html = dom.children(dom.root_id()).into_iter().find(|&c| is_tag(c, "html"))?;
+    let html_style = style_tree.get_style(html)?;
+    if html_style.display == nirvana_style::values::Display::None {
+        return None;
+    }
+    let source = if has_background(html_style) {
+        html
+    } else {
+        // The body gives its background to the canvas only when it makes a box and
+        // neither it nor the root has paint containment (CSS Backgrounds 3 §2.11.2,
+        // CSS Contain 2 §3.3); otherwise it paints its own background.
+        if html_style.contain_paint {
+            return None;
+        }
+        let body = dom.children(html).into_iter().find(|&c| is_tag(c, "body"))?;
+        let st = style_tree.get_style(body)?;
+        if !has_background(st)
+            || st.contain_paint
+            || matches!(st.display, nirvana_style::values::Display::None | nirvana_style::values::Display::Contents)
+        {
+            return None;
+        }
+        body
+    };
+    let s = style_tree.get_style(source)?;
+    if s.visibility_hidden || s.background_clip_text {
+        return None;
+    }
+    let root_box = find_layout_box(layout_root, html, 3)?;
+    let mut ext = (0.0f32, 0.0f32);
+    content_extent(layout_root, &mut ext);
+    let vp = PAINT_VIEWPORT.with(|c| c.get());
+    let (vw, vh) = vp.map(|r| (r.width(), r.height())).unwrap_or((0.0, 0.0));
+    let canvas = Rect::new(0.0, 0.0, ext.0.max(vw).max(1.0), ext.1.max(vh).max(1.0));
+    // Positioned against the root element's own boxes, painted over the whole canvas.
+    let d = &root_box.dimensions;
+    let mut geo = box_geometry_from_border(d.border_box(), 0.0, d.border, d.padding);
+    geo.canvas = Some(canvas);
+    let (layers, _) = s.background_layers();
+    let color = (s.background_color.a > 0).then(|| s.fade(s.background_color));
+    paint_background(list, s, &geo, &layers, nirvana_style::background::BoxArea::BorderBox, color, images);
+    Some(source)
+}
+
+fn build_display_list_inner(
+    layout_root: &LayoutBox,
+    style_tree: &StyleTree,
+    dom: &DomTree,
+    images: &ImageMap,
+    form_state: &FormState,
+) -> DisplayList {
     let mut list = DisplayList::new();
+    let canvas_node = paint_canvas_background(layout_root, style_tree, dom, images, &mut list);
+    let prev_canvas = CANVAS_BG_NODE.with(|c| c.replace(canvas_node));
     let root_bottom = layout_root.dimensions.border_box().bottom();
+    let sticky = crate::sticky::element_sticky_offsets(layout_root, style_tree, form_state);
+    let prev_sticky = ELEMENT_STICKY.with(|c| c.replace(sticky));
     render_stacking_context(
         layout_root,
         style_tree,
@@ -248,6 +481,8 @@ pub fn build_display_list_full(
         root_bottom,
         &mut list,
     );
+    CANVAS_BG_NODE.with(|c| c.set(prev_canvas));
+    ELEMENT_STICKY.with(|c| c.replace(prev_sticky));
     if let Ok(needle) = std::env::var("NIRVANA_DEBUG_TEXT") {
         debug_dump_text(&list, &needle);
     }
@@ -304,8 +539,13 @@ fn render_stacking_context(
     let style = sc_root.node_id().and_then(|id| style_tree.get_style(id));
 
     let is_fixed = style.is_some_and(|s| s.position == nirvana_style::values::Position::Fixed);
+    // Sticky inside an element scroller: resolved now, painted as a translation.
+    let element_sticky = style
+        .filter(|s| s.position == nirvana_style::values::Position::Sticky)
+        .and_then(|_| ELEMENT_STICKY.with(|m| m.borrow().get(&crate::sticky::box_key(sc_root)).copied()));
     let sticky_params = style.and_then(|s| {
-        if s.position == nirvana_style::values::Position::Sticky
+        if element_sticky.is_none()
+            && s.position == nirvana_style::values::Position::Sticky
             && let nirvana_style::values::Length::Px(sticky_top) = s.top
         {
             let bb = sc_root.dimensions.border_box();
@@ -318,6 +558,10 @@ fn render_stacking_context(
     });
 
     let has_transform = style.is_some_and(|s| !s.transform.is_identity());
+    // CSS Transforms 1 §6: under a transform, `background-attachment: fixed` acts as
+    // `scroll`.
+    let transformed = has_transform || style.is_some_and(|s| !s.transform_ops.is_empty());
+    let _transform_scope = transformed.then(TransformScope::enter);
     if is_fixed {
         list.push(DisplayCommand::FixedBegin);
     } else if let Some((natural_y, sticky_top, max_y)) = sticky_params {
@@ -326,6 +570,8 @@ fn render_stacking_context(
             sticky_top,
             max_y,
         });
+    } else if let Some((dx, dy)) = element_sticky {
+        list.push(DisplayCommand::PushTransform { tx: dx, ty: dy, scale_x: 1.0, scale_y: 1.0, origin: Point::new(0.0, 0.0) });
     }
     if let Some(s) = style
         && has_transform
@@ -350,6 +596,8 @@ fn render_stacking_context(
             list.push(DisplayCommand::FixedEnd);
         } else if sticky_params.is_some() {
             list.push(DisplayCommand::StickyEnd);
+        } else if element_sticky.is_some() {
+            list.push(DisplayCommand::PopTransform);
         }
         return;
     }
@@ -362,16 +610,9 @@ fn render_stacking_context(
     if paint_box_self(sc_root, style_tree, dom, images, form_state, list) {
         paint_list_marker(sc_root, style, dom, list);
 
-        let clip_overflow = style.is_some_and(|s| s.overflow_hidden || s.overflow_x_scroll)
-            && !sc_root.children.is_empty()
-            && sc_root.dimensions.border_box().width() > 0.0
-            && sc_root.dimensions.border_box().height() > 0.0;
-        if clip_overflow {
-            let bbox = sc_root.dimensions.border_box();
-            let rad = style
-                .map(|s| s.resolved_border_radius(bbox.width(), bbox.height()))
-                .unwrap_or(0.0);
-            push_clip_spec(list, ClipSpec { rect: bbox, radius: rad });
+        let own_clip = overflow_clip(sc_root, style, form_state);
+        if let Some(clip) = own_clip {
+            push_clip_spec(list, clip);
         }
 
         let mut collector = StackingCollector::default();
@@ -382,6 +623,7 @@ fn render_stacking_context(
         // (collapsed accordions, hidden video players).
         let fully_clipped = clips_to_nothing(sc_root, style);
 
+        let saved_mark = ABS_CLIP_MARK.with(|m| m.replace(0));
         for child in sc_root.children.iter().filter(|_| !fully_clipped) {
             walk_in_stacking_context(
                 child,
@@ -395,6 +637,7 @@ fn render_stacking_context(
                 &mut normal_list,
             );
         }
+        ABS_CLIP_MARK.with(|m| m.set(saved_mark));
 
         // CSS 2.1 Appendix E painting order inside this stacking context:
         // 1. Negative z-index descendant stacking contexts (ascending z, then tree order)
@@ -415,17 +658,26 @@ fn render_stacking_context(
                     item.parent_bottom,
                     list,
                 );
-                for _ in 0..item.clips.len() {
-                    list.push(DisplayCommand::PopClip);
+                for &clip in item.clips.iter().rev() {
+                    pop_clip_spec(list, clip);
                 }
             }
         }
 
         // 2. Non-stacking in-flow & normal descendants in tree order
         list.commands.extend(normal_list.commands);
+        // 2b. Floats, each painted as if it were a stacking context.
+        for pre in collector.floats.drain(..) {
+            list.commands.extend(pre.commands);
+        }
 
         // 3. z-index: 0 / auto-positioned stacking contexts (opacity, transform, sticky, fixed, z:0) in tree order
+        collector.zero.sort_by_key(|item| item.tree_order);
         for item in collector.zero {
+            if let Some(pre) = item.prepainted {
+                list.commands.extend(pre.commands);
+                continue;
+            }
             for &clip in &item.clips {
                 push_clip_spec(list, clip);
             }
@@ -438,8 +690,8 @@ fn render_stacking_context(
                 item.parent_bottom,
                 list,
             );
-            for _ in 0..item.clips.len() {
-                list.push(DisplayCommand::PopClip);
+            for &clip in item.clips.iter().rev() {
+                pop_clip_spec(list, clip);
             }
         }
 
@@ -461,14 +713,14 @@ fn render_stacking_context(
                     item.parent_bottom,
                     list,
                 );
-                for _ in 0..item.clips.len() {
-                    list.push(DisplayCommand::PopClip);
+                for &clip in item.clips.iter().rev() {
+                    pop_clip_spec(list, clip);
                 }
             }
         }
 
-        if clip_overflow {
-            list.push(DisplayCommand::PopClip);
+        if let Some(clip) = own_clip {
+            pop_clip_spec(list, clip);
         }
     }
 
@@ -482,6 +734,8 @@ fn render_stacking_context(
         list.push(DisplayCommand::FixedEnd);
     } else if sticky_params.is_some() {
         list.push(DisplayCommand::StickyEnd);
+    } else if element_sticky.is_some() {
+        list.push(DisplayCommand::PopTransform);
     }
 }
 
@@ -504,9 +758,12 @@ fn compositing_layer(
     let matrix = if s.transform_ops.is_empty() && s.parent_perspective <= 0.0 {
         None
     } else {
-        let ox = bb.x() + fx::resolve(&s.transform_origin.0, w);
-        let oy = bb.y() + fx::resolve(&s.transform_origin.1, h);
-        let local = fx::compose(&s.transform_ops, w, h);
+        // `transform-box: content-box` measures the origin and percentages on the content
+        // box; every other value means the border box for a CSS box.
+        let rb = if s.transform_box == 1 { b.dimensions.content } else { bb };
+        let ox = rb.x() + fx::resolve(&s.transform_origin.0, rb.width());
+        let oy = rb.y() + fx::resolve(&s.transform_origin.1, rb.height());
+        let local = fx::compose(&s.transform_ops, rb.width(), rb.height());
         let mut m = fx::mat_mul(&fx::translate3d(ox, oy, 0.0), &fx::mat_mul(&local, &fx::translate3d(-ox, -oy, 0.0)));
         if s.parent_perspective > 0.0 && !s.transform_ops.is_empty() {
             // Seen through the parent's perspective, from the centre of this box.
@@ -569,38 +826,114 @@ fn walk_in_stacking_context<'a>(
     collector: &mut StackingCollector<'a>,
     normal_list: &mut DisplayList,
 ) {
+    use nirvana_style::values::Position;
     let style = layout_box.node_id().and_then(|id| style_tree.get_style(id));
+    // Stacking contexts, and positioned boxes with `z-index: auto` too: CSS 2.1 Appendix E
+    // step 8 paints those after the in-flow content of the stacking context, in tree
+    // order, as if they were stacking contexts (so a dropdown sits above later content).
+    // Only the clips of boxes at or above an absolutely positioned box's containing block
+    // (its nearest positioned ancestor) clip and scroll it (CSS Overflow 3 §3).
+    let clips_for = |pos: Position, active: &[ClipSpec]| -> Vec<ClipSpec> {
+        match pos {
+            Position::Fixed => Vec::new(),
+            Position::Absolute => active[..ABS_CLIP_MARK.with(|m| m.get()).min(active.len())].to_vec(),
+            _ => active.to_vec(),
+        }
+    };
     if let Some(s) = style
         && s.creates_stacking_context()
     {
-        let clips = if s.position == nirvana_style::values::Position::Fixed {
-            Vec::new()
-        } else {
-            active_clips.clone()
-        };
+        let clips = clips_for(s.position, active_clips);
         collector.push(layout_box, parent_bottom, s.z_index.unwrap_or(0), clips);
         return;
     }
+    // A positioned box with `z-index: auto` paints after the in-flow content of its
+    // stacking context, in tree order with the z-index 0 layers, as if it were one (CSS 2.1
+    // Appendix E step 8), but stacking contexts inside it still belong to the parent's.
+    if let Some(s) = style
+        && matches!(s.position, Position::Relative | Position::Absolute)
+    {
+        let order = collector.reserve();
+        let clips = clips_for(s.position, active_clips);
+        let mut pre = DisplayList::new();
+        for &clip in &clips {
+            push_clip_spec(&mut pre, clip);
+        }
+        let mut my_clips = clips.clone();
+        // Floats inside this box paint within its layer, after its in-flow content.
+        let outer_floats = std::mem::take(&mut collector.floats);
+        walk_box_contents(
+            layout_box, style, true, style_tree, dom, images, form_state, &mut my_clips, collector, &mut pre,
+        );
+        for &clip in clips.iter().rev() {
+            pop_clip_spec(&mut pre, clip);
+        }
+        for inner in std::mem::replace(&mut collector.floats, outer_floats) {
+            pre.commands.extend(inner.commands);
+        }
+        collector.zero.push(PendingContext {
+            layout_box,
+            parent_bottom,
+            z_index: 0,
+            tree_order: order,
+            clips: Vec::new(),
+            prepainted: Some(pre),
+        });
+        return;
+    }
+    if let Some(s) = style
+        && s.float_mode != nirvana_style::values::FloatMode::None
+        && s.position == Position::Static
+    {
+        let mut pre = DisplayList::new();
+        for &clip in active_clips.iter() {
+            push_clip_spec(&mut pre, clip);
+        }
+        let mut my_clips = active_clips.clone();
+        // Floats nested in this one land in the collector before it; keep tree order.
+        let slot = collector.floats.len();
+        collector.floats.push(DisplayList::new());
+        walk_box_contents(
+            layout_box, style, false, style_tree, dom, images, form_state, &mut my_clips, collector, &mut pre,
+        );
+        for &clip in active_clips.iter().rev() {
+            pop_clip_spec(&mut pre, clip);
+        }
+        collector.floats[slot] = pre;
+        return;
+    }
+    walk_box_contents(
+        layout_box, style, false, style_tree, dom, images, form_state, active_clips, collector, normal_list,
+    );
+}
 
+/// Paints a box that is not a stacking context and walks its children. A positioned box
+/// moves the absolute-positioning clip mark to below its own clip.
+#[allow(clippy::too_many_arguments)]
+fn walk_box_contents<'a>(
+    layout_box: &'a LayoutBox,
+    style: Option<&nirvana_style::values::ComputedValues>,
+    positioned: bool,
+    style_tree: &StyleTree,
+    dom: &DomTree,
+    images: &ImageMap,
+    form_state: &FormState,
+    active_clips: &mut Vec<ClipSpec>,
+    collector: &mut StackingCollector<'a>,
+    normal_list: &mut DisplayList,
+) {
     if !paint_box_self(layout_box, style_tree, dom, images, form_state, normal_list) {
         return;
     }
 
     paint_list_marker(layout_box, style, dom, normal_list);
 
-    let clip_overflow = style.is_some_and(|s| s.overflow_hidden || s.overflow_x_scroll)
-        && !layout_box.children.is_empty()
-        && layout_box.dimensions.border_box().width() > 0.0
-        && layout_box.dimensions.border_box().height() > 0.0;
-    if clip_overflow {
-        let bbox = layout_box.dimensions.border_box();
-        let rad = style
-            .map(|s| s.resolved_border_radius(bbox.width(), bbox.height()))
-            .unwrap_or(0.0);
-        let clip = ClipSpec { rect: bbox, radius: rad };
+    let own_clip = overflow_clip(layout_box, style, form_state);
+    if let Some(clip) = own_clip {
         push_clip_spec(normal_list, clip);
         active_clips.push(clip);
     }
+    let saved_mark = positioned.then(|| ABS_CLIP_MARK.with(|m| m.replace(active_clips.len())));
 
     let my_bottom = layout_box.dimensions.border_box().bottom();
     let fully_clipped = clips_to_nothing(layout_box, style);
@@ -618,9 +951,12 @@ fn walk_in_stacking_context<'a>(
         );
     }
 
-    if clip_overflow {
+    if let Some(mark) = saved_mark {
+        ABS_CLIP_MARK.with(|m| m.set(mark));
+    }
+    if let Some(clip) = own_clip {
         active_clips.pop();
-        normal_list.push(DisplayCommand::PopClip);
+        pop_clip_spec(normal_list, clip);
     }
 }
 
@@ -642,6 +978,8 @@ fn with_opacity(
         width: img.width,
         height: img.height,
         rgba_pixels: pixels,
+        natural: img.natural,
+        vector: None,
     })
 }
 
@@ -746,6 +1084,111 @@ fn inline_line_fragments(
     Some(fragments)
 }
 
+/// The display command for a box's border: the plain solid kinds when every painted
+/// side is solid in one colour, a [`DisplayCommand::StyledBorder`] otherwise.
+fn border_command(
+    s: &nirvana_style::values::ComputedValues,
+    rect: Rect,
+    radius: f32,
+    widths: EdgeSizes,
+) -> Option<DisplayCommand> {
+    let colors: [Rgba; 4] = std::array::from_fn(|i| s.fade(s.border_side_color(i)));
+    styled_edges_command(rect, radius, widths, s.border_styles, colors)
+}
+
+/// `rect` grown to cover the border boxes of `layout_box`'s descendants, `depth` levels
+/// down (boxes with no area are skipped).
+fn descendant_bounds(layout_box: &LayoutBox, rect: Rect, depth: u32) -> Rect {
+    if depth == 0 {
+        return rect;
+    }
+    layout_box.children.iter().fold(rect, |acc, c| {
+        if c.is_out_of_flow() || c.text_content.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return acc;
+        }
+        let b = c.dimensions.border_box();
+        let acc = if b.width() > 0.0 && b.height() > 0.0 { acc.union(&b) } else { acc };
+        descendant_bounds(c, acc, depth - 1)
+    })
+}
+
+/// A border-like ring (a border or an outline) with a style and colour per side.
+fn styled_edges_command(
+    rect: Rect,
+    radius: f32,
+    widths: EdgeSizes,
+    styles: [nirvana_style::values::BorderStyle; 4],
+    colors: [Rgba; 4],
+) -> Option<DisplayCommand> {
+    use crate::border::{inset_color, BorderLine, BorderSide};
+    use nirvana_style::values::BorderStyle;
+    let w = [widths.top, widths.right, widths.bottom, widths.left];
+    if w.iter().all(|v| *v <= 0.0) {
+        return None;
+    }
+    let sides: [BorderSide; 4] = std::array::from_fn(|i| {
+        let c = colors[i];
+        let (color, line) = match styles[i] {
+            BorderStyle::Dashed => (c, BorderLine::Dashed),
+            BorderStyle::Dotted => (c, BorderLine::Dotted),
+            BorderStyle::Double => (c, BorderLine::Double),
+            BorderStyle::Groove => (c, BorderLine::Groove),
+            BorderStyle::Ridge => (c, BorderLine::Ridge),
+            BorderStyle::Inset => (inset_color(c, i, true), BorderLine::Solid),
+            BorderStyle::Outset => (inset_color(c, i, false), BorderLine::Solid),
+            _ => (c, BorderLine::Solid),
+        };
+        BorderSide { color, line }
+    });
+    let mut painted = (0..4).filter(|&i| w[i] > 0.0);
+    let first = painted.next()?;
+    let uniform = sides[first].line == BorderLine::Solid
+        && painted.all(|i| sides[i] == sides[first]);
+    if uniform {
+        let color = sides[first].color;
+        if color.a == 0 {
+            return None;
+        }
+        return Some(if radius > 0.5 {
+            DisplayCommand::RoundedBorder { rect, radius, widths, color }
+        } else {
+            DisplayCommand::Border { rect, widths, color }
+        });
+    }
+    if (0..4).all(|i| w[i] <= 0.0 || sides[i].color.a == 0) {
+        return None;
+    }
+    Some(DisplayCommand::StyledBorder { rect, radius, widths, sides })
+}
+
+/// Records where `layout_box` takes taps: its text runs for a box of text, otherwise its
+/// border box. Nothing for `pointer-events: none` (a text box follows its element).
+fn push_hit_boxes(
+    layout_box: &LayoutBox,
+    style: Option<&nirvana_style::values::ComputedValues>,
+    style_tree: &StyleTree,
+    dom: &DomTree,
+    list: &mut DisplayList,
+) {
+    let Some(node) = layout_box.node_id() else { return };
+    let style = style.or_else(|| dom.parent(node).and_then(|p| style_tree.get_style(p)));
+    if style.is_some_and(|s| s.pointer_events_none || s.visibility_hidden) {
+        return;
+    }
+    if !layout_box.text_runs.is_empty() {
+        for run in &layout_box.text_runs {
+            if run.rect.width() > 0.0 && run.rect.height() > 0.0 {
+                list.push(DisplayCommand::HitBox { rect: run.rect, node });
+            }
+        }
+        return;
+    }
+    let rect = layout_box.dimensions.border_box();
+    if rect.width() > 0.0 && rect.height() > 0.0 {
+        list.push(DisplayCommand::HitBox { rect, node });
+    }
+}
+
 fn paint_box_self(
     layout_box: &LayoutBox,
     style_tree: &StyleTree,
@@ -758,51 +1201,39 @@ fn paint_box_self(
         .pseudo_style()
         .or_else(|| layout_box.node_id().and_then(|id| style_tree.get_style(id)));
 
-    if style.is_some_and(|s| s.visibility_hidden || s.opacity <= 0.001) {
+    if style.is_some_and(|s| s.opacity <= 0.001) {
         return false;
     }
-    if style.is_some_and(|s| s.position == nirvana_style::values::Position::Fixed)
-        && layout_box.dimensions.border_box().width() > 220.0
-        && layout_box.dimensions.border_box().height() > 280.0
-    {
-        return false;
+    // `visibility: hidden` hides this box only: a descendant that sets
+    // `visibility: visible` still paints and takes taps (CSS 2 §11.2).
+    if style.is_some_and(|s| s.visibility_hidden) {
+        return true;
     }
+    push_hit_boxes(layout_box, style, style_tree, dom, list);
 
     // 1. Paint box-shadow BEHIND background, then background, gradient, and borders (CSS Backgrounds 3)
     if let Some(s) = style {
         let bbox = layout_box.dimensions.border_box();
         let eff_radius = s.resolved_border_radius(bbox.width(), bbox.height());
 
-        if let Some((sx, sy, blur, color)) = s.box_shadow {
-            // An outer shadow is clipped to outside the border box (CSS Backgrounds 3
-            // §7.1.1). An opaque background hides the part underneath; a box without one
-            // gets the shadow drawn only as bands around it, so it does not show through.
-            let opaque_bg = s.background_color.a == 255 || s.background_image.is_some();
-            let layers = 4;
-            for i in (0..layers).rev() {
-                let frac = (i as f32 + 1.0) / layers as f32;
-                let spread = blur * frac * 0.85;
-                let alpha = ((color.a as f32) * (1.0 - frac * 0.65) / layers as f32).round() as u8;
-                if alpha == 0 { continue; }
-                let shade = Rgba::new(color.r, color.g, color.b, alpha);
-                let outer = Rect::new(bbox.x() + sx - spread, bbox.y() + sy - spread, bbox.width() + spread * 2.0, bbox.height() + spread * 2.0);
-                if opaque_bg {
-                    list.push(DisplayCommand::RoundedRect { rect: outer, radius: eff_radius + spread, color: shade });
+        // Outer shadows paint behind the background, the last layer first (the first
+        // layer is on top). CSS Backgrounds 3 §7.1.
+        if let Some(layers) = &s.box_shadows {
+            for l in layers.iter().rev().filter(|l| !l.inset) {
+                let color = s.fade(l.color.unwrap_or(s.color));
+                if color.a == 0 {
                     continue;
                 }
-                let (ox0, oy0, ox1, oy1) = (outer.x(), outer.y(), outer.x() + outer.width(), outer.y() + outer.height());
-                let (ix0, iy0, ix1, iy1) = (bbox.x(), bbox.y(), bbox.x() + bbox.width(), bbox.y() + bbox.height());
-                let bands = [
-                    (ox0, oy0, ox1, iy0.max(oy0).min(oy1)),
-                    (ox0, iy1.max(oy0).min(oy1), ox1, oy1),
-                    (ox0, iy0.max(oy0), ix0.max(ox0).min(ox1), iy1.min(oy1)),
-                    (ix1.max(ox0).min(ox1), iy0.max(oy0), ox1, iy1.min(oy1)),
-                ];
-                for (x0, y0, x1, y1) in bands {
-                    if x1 - x0 > 0.01 && y1 - y0 > 0.01 {
-                        list.push(DisplayCommand::SolidColor { rect: Rect::new(x0, y0, x1 - x0, y1 - y0), color: shade });
-                    }
-                }
+                list.push(DisplayCommand::BoxShadow {
+                    rect: bbox,
+                    radius: eff_radius,
+                    offset_x: l.offset_x,
+                    offset_y: l.offset_y,
+                    blur: l.blur,
+                    spread: l.spread,
+                    color,
+                    inset: false,
+                });
             }
         }
 
@@ -814,57 +1245,31 @@ fn paint_box_self(
             });
         }
 
-        if let Some(fragments) = inline_line_fragments(layout_box, s) {
-            let paint_bg = !s.background_clip_text;
+        // Only a box that paints a background or a border needs its line fragments, which
+        // walk its whole subtree: skipping the rest keeps deep inline nesting linear.
+        let brd = layout_box.dimensions.border;
+        let on_canvas = layout_box.pseudo_style().is_none()
+            && layout_box.node_id().is_some()
+            && CANVAS_BG_NODE.with(|c| c.get()) == layout_box.node_id();
+        let paints_box = (!on_canvas && has_background(s))
+            || brd.top > 0.0
+            || brd.right > 0.0
+            || brd.bottom > 0.0
+            || brd.left > 0.0;
+        if !paints_box {
+        } else if let Some(fragments) = inline_line_fragments(layout_box, s) {
+            let paint_bg = !s.background_clip_text && !on_canvas;
+            let (layers, color_clip) = s.background_layers();
             let bg = (paint_bg && s.background_color.a > 0).then(|| s.fade(s.background_color));
-            let b_color = s.fade(s.border_color.unwrap_or(s.color));
-            let gradient_opt = paint_bg.then_some(s.background_image.as_ref()).flatten().map(|gradient| {
-                let mut painted = gradient.clone();
-                if s.opacity < 1.0 {
-                    for stop in &mut painted.stops {
-                        stop.color = s.fade(stop.color);
-                    }
-                }
-                painted
-            });
+            let pad = layout_box.dimensions.padding;
             for (frag_rect, frag_b) in fragments {
                 let frag_radius = s.resolved_border_radius(frag_rect.width(), frag_rect.height());
-                if let Some(bg_col) = bg {
-                    if frag_radius > 0.5 {
-                        list.push(DisplayCommand::RoundedRect {
-                            rect: frag_rect,
-                            radius: frag_radius,
-                            color: bg_col,
-                        });
-                    } else {
-                        list.push(DisplayCommand::SolidColor {
-                            rect: frag_rect,
-                            color: bg_col,
-                        });
-                    }
+                let geo = box_geometry_from_border(frag_rect, frag_radius, frag_b, pad);
+                if paint_bg {
+                    paint_background(list, s, &geo, &layers, color_clip, bg, images);
                 }
-                if let Some(ref painted) = gradient_opt {
-                    list.push(DisplayCommand::Gradient {
-                        rect: frag_rect,
-                        gradient: painted.clone(),
-                    });
-                }
-                if frag_b.top > 0.0 || frag_b.right > 0.0 || frag_b.bottom > 0.0 || frag_b.left > 0.0
-                {
-                    if frag_radius > 0.5 {
-                        list.push(DisplayCommand::RoundedBorder {
-                            rect: frag_rect,
-                            radius: frag_radius,
-                            widths: frag_b,
-                            color: b_color,
-                        });
-                    } else {
-                        list.push(DisplayCommand::Border {
-                            rect: frag_rect,
-                            widths: frag_b,
-                            color: b_color,
-                        });
-                    }
+                if let Some(cmd) = border_command(s, frag_rect, frag_radius, frag_b) {
+                    list.push(cmd);
                 }
             }
         } else {
@@ -880,6 +1285,8 @@ fn paint_box_self(
                         width: mask_img.width,
                         height: mask_img.height,
                         rgba_pixels: tinted,
+                        natural: mask_img.natural,
+                        vector: None,
                     });
                     paint_css_image(
                         list,
@@ -891,88 +1298,94 @@ fn paint_box_self(
                     );
                 }
                 // Do not paint an unmasked solid background rectangle when `mask-image` is active.
-            } else if !s.background_clip_text && s.background_color.a > 0 {
-                let bg = s.fade(s.background_color);
-                if eff_radius > 0.5 {
-                    list.push(DisplayCommand::RoundedRect { rect: bbox, radius: eff_radius, color: bg });
-                } else {
-                    list.push(DisplayCommand::SolidColor { rect: bbox, color: bg });
-                }
-            }
-
-            if !s.background_clip_text
-                && let Some(url) = &s.background_image_url
-                && let Some(img) = images.get(url)
-            {
-                paint_css_image(
-                    list,
+            } else if !s.background_clip_text && !on_canvas {
+                let (layers, color_clip) = s.background_layers();
+                let bg = (s.background_color.a > 0).then(|| s.fade(s.background_color));
+                let geo = box_geometry_from_border(
                     bbox,
-                    with_opacity(img, s.opacity),
-                    s.background_size,
-                    s.background_position,
-                    s.background_repeat,
+                    eff_radius,
+                    layout_box.dimensions.border,
+                    layout_box.dimensions.padding,
                 );
+                paint_background(list, s, &geo, &layers, color_clip, bg, images);
             }
-
-            if !s.background_clip_text
-                && let Some(gradient) = &s.background_image
-            {
-                let mut painted = gradient.clone();
-                if s.opacity < 1.0 {
-                    for stop in &mut painted.stops { stop.color = s.fade(stop.color); }
-                }
-                if let nirvana_style::values::BackgroundSize::Explicit(tw, th) = s.background_size
-                    && tw >= 2.0
-                    && th >= 2.0
-                    && s.background_repeat != nirvana_style::values::BackgroundRepeat::NoRepeat
-                {
-                    list.push(DisplayCommand::TiledGradient {
-                        rect: bbox,
-                        tile_w: tw,
-                        tile_h: th,
-                        gradient: painted,
-                    });
-                } else {
-                    list.push(DisplayCommand::Gradient { rect: bbox, gradient: painted });
-                }
+            if s.mask_image_url.is_some() && !s.background_clip_text {
+                // A masked element still shows its image layers above the tinted mask.
+                let (layers, _) = s.background_layers();
+                let geo = box_geometry_from_border(
+                    bbox,
+                    eff_radius,
+                    layout_box.dimensions.border,
+                    layout_box.dimensions.padding,
+                );
+                paint_background(list, s, &geo, &layers, nirvana_style::background::BoxArea::BorderBox, None, images);
             }
 
             let b = layout_box.dimensions.border;
-            if b.top > 0.0 || b.right > 0.0 || b.bottom > 0.0 || b.left > 0.0 {
-                let b_color = s.fade(s.border_color.unwrap_or(s.color));
-                if eff_radius > 0.5 {
-                    list.push(DisplayCommand::RoundedBorder { rect: bbox, radius: eff_radius, widths: b, color: b_color });
-                } else {
-                    list.push(DisplayCommand::Border { rect: bbox, widths: b, color: b_color });
+            if let Some(cmd) = border_command(s, bbox, eff_radius, b) {
+                list.push(cmd);
+            }
+        }
+
+        // Inset shadows paint above the background, inside the padding box.
+        if let Some(layers) = &s.box_shadows
+            && layers.iter().any(|l| l.inset)
+        {
+            let pbox = layout_box.dimensions.padding_box();
+            let b = layout_box.dimensions.border;
+            let inner_radius = (eff_radius - b.top.max(b.right).max(b.bottom).max(b.left)).max(0.0);
+            for l in layers.iter().rev().filter(|l| l.inset) {
+                let color = s.fade(l.color.unwrap_or(s.color));
+                if color.a == 0 {
+                    continue;
                 }
+                list.push(DisplayCommand::BoxShadow {
+                    rect: pbox,
+                    radius: inner_radius,
+                    offset_x: l.offset_x,
+                    offset_y: l.offset_y,
+                    blur: l.blur,
+                    spread: l.spread,
+                    color,
+                    inset: true,
+                });
             }
         }
 
         // CSS UI `outline` painted outside the border box without affecting layout geometry
-        if s.outline_width > 0.05 {
+        if s.outline_width > 0.05
+            && !matches!(
+                s.outline_style,
+                nirvana_style::values::BorderStyle::None | nirvana_style::values::BorderStyle::Hidden
+            )
+        {
             let ow = s.outline_width;
-            let expand = ow + s.outline_offset;
+            // `outline-offset: inset` draws the outline just inside the border box.
+            let expand = if s.outline_offset_inset { 0.0 } else { ow + s.outline_offset };
+            // An `auto` (focus-ring) outline goes round the content that overflows the
+            // box too, as browsers draw it.
+            let bbox = if s.outline_auto && !s.is_scroll_container() && !s.outline_offset_inset {
+                descendant_bounds(layout_box, bbox, 3)
+            } else {
+                bbox
+            };
             let orect = Rect::new(
                 bbox.x() - expand,
                 bbox.y() - expand,
                 (bbox.width() + expand * 2.0).max(0.0),
                 (bbox.height() + expand * 2.0).max(0.0),
             );
-            let o_color = s.fade(s.outline_color.unwrap_or(s.color));
+            let o_color = s.fade(match s.outline_color {
+                Some(c) => c,
+                None if s.outline_auto && s.outline_color_auto => s.accent_color.unwrap_or(s.color),
+                None => s.color,
+            });
             let ow_edges = EdgeSizes::new(ow, ow, ow, ow);
-            if eff_radius > 0.5 {
-                list.push(DisplayCommand::RoundedBorder {
-                    rect: orect,
-                    radius: eff_radius + expand.max(0.0),
-                    widths: ow_edges,
-                    color: o_color,
-                });
-            } else {
-                list.push(DisplayCommand::Border {
-                    rect: orect,
-                    widths: ow_edges,
-                    color: o_color,
-                });
+            let radius = if eff_radius > 0.5 { eff_radius + expand.max(0.0) } else { 0.0 };
+            if let Some(cmd) =
+                styled_edges_command(orect, radius, ow_edges, [s.outline_style; 4], [o_color; 4])
+            {
+                list.push(cmd);
             }
         }
     }
@@ -990,7 +1403,33 @@ fn paint_box_self(
                 .map(|s| (s.svg_fill.clone(), s.svg_stroke.clone(), s.svg_stop_color.clone()))
                 .unwrap_or((None, None, None))
         };
-        if let Some(img) = crate::svg::rasterize_svg_dom_styled(dom, id, rect.width(), rect.height(), current_color, &paint) {
+        let xform = |nid: NodeId| {
+            let Some(s) = style_tree.get_style(nid) else { return crate::svg::SvgCssProps::default() };
+            let ops = if !s.transform_ops.is_empty() {
+                Some(s.transform_ops.clone())
+            } else if !s.transform.is_identity() {
+                let t = s.transform;
+                Some(vec![
+                    nirvana_style::effects::TransformOp::Translate(
+                        nirvana_style::values::Length::Px(t.tx),
+                        nirvana_style::values::Length::Px(t.ty),
+                        0.0,
+                    ),
+                    nirvana_style::effects::TransformOp::Scale(t.scale_x, t.scale_y, 1.0),
+                ])
+            } else {
+                None
+            };
+            crate::svg::SvgCssProps {
+                ops,
+                origin: s.transform_origin_set.then_some(s.transform_origin),
+                transform_box: s.transform_box,
+                decls: s.svg_decls.clone(),
+            }
+        };
+        if let Some(img) =
+            crate::svg::rasterize_svg_dom_css(dom, id, rect.width(), rect.height(), current_color, &paint, &xform)
+        {
             let opacity = style.map(|s| s.opacity).unwrap_or(1.0);
             list.push(DisplayCommand::DrawImage {
                 rect,
@@ -1052,65 +1491,41 @@ fn paint_box_self(
             let fit = style
                 .map(|s| s.object_fit)
                 .unwrap_or(nirvana_style::values::ObjectFit::Fill);
-            let iw = img.width.max(1) as f32;
-            let ih = img.height.max(1) as f32;
             let bw = box_rect.width().max(1.0);
             let bh = box_rect.height().max(1.0);
 
-            let (draw_rect, needs_clip) = match fit {
-                nirvana_style::values::ObjectFit::Fill => (box_rect, false),
-                nirvana_style::values::ObjectFit::Contain => {
-                    let scale = (bw / iw).min(bh / ih);
-                    let dw = iw * scale;
-                    let dh = ih * scale;
-                    (
-                        Rect::new(
-                            box_rect.x() + (bw - dw) * 0.5,
-                            box_rect.y() + (bh - dh) * 0.5,
-                            dw,
-                            dh,
-                        ),
-                        false,
-                    )
-                }
-                nirvana_style::values::ObjectFit::Cover => {
-                    let scale = (bw / iw).max(bh / ih);
-                    let dw = iw * scale;
-                    let dh = ih * scale;
-                    (
-                        Rect::new(
-                            box_rect.x() + (bw - dw) * 0.5,
-                            box_rect.y() + (bh - dh) * 0.5,
-                            dw,
-                            dh,
-                        ),
-                        true,
-                    )
-                }
-                nirvana_style::values::ObjectFit::None => (
-                    Rect::new(
-                        box_rect.x() + (bw - iw) * 0.5,
-                        box_rect.y() + (bh - ih) * 0.5,
-                        iw,
-                        ih,
-                    ),
-                    iw > bw + 0.5 || ih > bh + 0.5,
-                ),
+            // Size of the drawn image for each `object-fit`, then placed by `object-position`
+            // (CSS Images 3 §5.5–5.6). An SVG may lack a natural width, height or ratio;
+            // the default sizing algorithm against the content box fills those in.
+            use nirvana_style::background::{BgSize, SizeAxis};
+            let nat = crate::background::Natural::of(img);
+            let sized = |size| crate::background::tile_size_natural(size, bw, bh, nat);
+            let (dw, dh) = match fit {
+                nirvana_style::values::ObjectFit::Fill => (bw, bh),
+                nirvana_style::values::ObjectFit::Contain => sized(BgSize::Contain),
+                nirvana_style::values::ObjectFit::Cover => sized(BgSize::Cover),
+                nirvana_style::values::ObjectFit::None => sized(BgSize::Axes(SizeAxis::Auto, SizeAxis::Auto)),
                 nirvana_style::values::ObjectFit::ScaleDown => {
-                    let scale = (bw / iw).min(bh / ih).min(1.0);
-                    let dw = iw * scale;
-                    let dh = ih * scale;
-                    (
-                        Rect::new(
-                            box_rect.x() + (bw - dw) * 0.5,
-                            box_rect.y() + (bh - dh) * 0.5,
-                            dw,
-                            dh,
-                        ),
-                        false,
-                    )
+                    let (nw, nh) = sized(BgSize::Axes(SizeAxis::Auto, SizeAxis::Auto));
+                    let (cw, ch) = sized(BgSize::Contain);
+                    if cw * ch < nw * nh { (cw, ch) } else { (nw, nh) }
                 }
             };
+            let pos = style.map(|s| s.object_position).unwrap_or_default();
+            let draw_rect = Rect::new(
+                box_rect.x() + pos.x.resolve(bw, dw),
+                box_rect.y() + pos.y.resolve(bh, dh),
+                dw,
+                dh,
+            );
+            let spills = draw_rect.x() < box_rect.x() - 0.5
+                || draw_rect.y() < box_rect.y() - 0.5
+                || draw_rect.right() > box_rect.right() + 0.5
+                || draw_rect.bottom() > box_rect.bottom() + 0.5;
+            // Replaced content is clipped to the content box (`overflow: clip` in the UA
+            // sheet) unless the page sets `overflow: visible` on the element.
+            let visible = style.is_some_and(|s| s.overflow_visible_declared);
+            let needs_clip = spills && !visible;
 
             // A replaced element's content is always clipped to its own rounded border
             // box (`img { border-radius: 50% }` avatars), with or without `overflow`.
@@ -1128,7 +1543,11 @@ fn paint_box_self(
             }
             list.push(DisplayCommand::DrawImage {
                 rect: draw_rect,
-                image: with_opacity(img, style.map(|s| s.opacity).unwrap_or(1.0)),
+                // An SVG is drawn again at the shown size, so it stays sharp.
+                image: with_opacity(
+                    &crate::svg::vector_raster(img, draw_rect.width(), draw_rect.height()),
+                    style.map(|s| s.opacity).unwrap_or(1.0),
+                ),
             });
             if needs_clip {
                 list.push(DisplayCommand::PopClip);
@@ -1186,6 +1605,77 @@ fn paint_box_self(
                 rect: Rect::new(bx, by, badge_d, badge_d),
                 image: play_badge_image(),
             });
+        }
+    }
+
+    // 3b'. Paint a video embed (`<iframe>` of YouTube, Vimeo, Spotify ...) as a player card:
+    // the frame's own page doesn't run here, so without this the embed was an empty hole.
+    // A tap opens the video (see the Android hit test).
+    if let Some(id) = layout_box.node_id()
+        && dom.node_type(id) == Some(NodeType::Element)
+        && dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("iframe"))
+        && let Some(embed) = ["src", "data-src", "data-lazy-src"]
+            .iter()
+            .filter_map(|a| dom.get_attribute(id, a))
+            .find_map(nirvana_core::media_embed::media_embed)
+    {
+        let rect = layout_box.dimensions.content;
+        if rect.width() > 8.0 && rect.height() > 8.0 {
+            let surface = if embed.audio { Rgba::new(24, 24, 27, 255) } else { Rgba::new(15, 15, 15, 255) };
+            list.push(DisplayCommand::SolidColor { rect, color: surface });
+            if let Some(img) = embed.thumbnail_url.as_deref().and_then(|u| images.get(u)) {
+                // object-fit: cover, which also crops the letterbox bars of 4:3 thumbnails.
+                let (iw, ih) = (img.width as f32, img.height as f32);
+                if iw > 0.0 && ih > 0.0 {
+                    let scale = (rect.width() / iw).max(rect.height() / ih);
+                    let (w, h) = (iw * scale, ih * scale);
+                    list.push(DisplayCommand::PushClip { rect });
+                    list.push(DisplayCommand::DrawImage {
+                        rect: Rect::new(rect.x() + (rect.width() - w) * 0.5, rect.y() + (rect.height() - h) * 0.5, w, h),
+                        image: img.clone(),
+                    });
+                    list.push(DisplayCommand::PopClip);
+                }
+            }
+            let badge_d = rect.width().min(rect.height()).clamp(28.0, 64.0);
+            list.push(DisplayCommand::DrawImage {
+                rect: Rect::new(
+                    rect.x() + (rect.width() - badge_d) * 0.5,
+                    rect.y() + (rect.height() - badge_d) * 0.5,
+                    badge_d,
+                    badge_d,
+                ),
+                image: play_badge_image(),
+            });
+            // The site's name in the corner, on a dark pill so it reads over any thumbnail.
+            let label = dom
+                .get_attribute(id, "title")
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && t.chars().count() <= 80)
+                .map(|t| format!("{} · {t}", embed.provider))
+                .unwrap_or_else(|| embed.provider.to_string());
+            let font = nirvana_font::default_resolved();
+            let font_size = 13.0;
+            let max_w = (rect.width() - 24.0).max(0.0);
+            let mut text = label;
+            while !text.is_empty() && nirvana_font::measure_run(&font, &text, font_size, 0.0) > max_w {
+                text.pop();
+            }
+            if max_w > 30.0 && rect.height() > 60.0 && !text.is_empty() {
+                let tw = nirvana_font::measure_run(&font, &text, font_size, 0.0);
+                let pill = Rect::new(rect.x() + 8.0, rect.y() + rect.height() - 30.0, tw + 16.0, 22.0);
+                list.push(DisplayCommand::RoundedRect { rect: pill, radius: 11.0, color: Rgba::new(0, 0, 0, 170) });
+                list.push(DisplayCommand::Text {
+                    text,
+                    origin: nirvana_core::geometry::Point::new(pill.x() + 8.0, pill.y() + 3.0),
+                    color: Rgba::new(255, 255, 255, 255),
+                    font_size,
+                    font,
+                    letter_spacing: 0.0,
+                    underline: false,
+                    rtl: false,
+                });
+            }
         }
     }
 
@@ -1526,6 +2016,9 @@ fn paint_list_marker(
         return;
     }
     let Some(style) = style else { return };
+    if style.visibility_hidden {
+        return;
+    }
     // Only `display: list-item` boxes get a marker (CSS Lists §3); an `<li>` restyled as
     // `inline-block`, `flex` or `block` has none.
     if style.display != nirvana_style::values::Display::ListItem || style.list_style_none {
@@ -1635,7 +2128,73 @@ fn play_badge_image() -> std::sync::Arc<crate::image::DecodedImage> {
                 width: N,
                 height: N,
                 rgba_pixels: px,
+                natural: None,
+                vector: None,
             })
         })
         .clone()
+}
+
+/// The border, padding and content boxes of a box from its border box and edges.
+fn box_geometry_from_border(
+    border_box: Rect,
+    radius: f32,
+    b: EdgeSizes,
+    p: EdgeSizes,
+) -> crate::background::BoxGeometry {
+    let shrink = |r: Rect, e: [f32; 4]| {
+        Rect::new(
+            r.x() + e[3],
+            r.y() + e[0],
+            (r.width() - e[1] - e[3]).max(0.0),
+            (r.height() - e[0] - e[2]).max(0.0),
+        )
+    };
+    let borders = [b.top, b.right, b.bottom, b.left];
+    let paddings = [p.top, p.right, p.bottom, p.left];
+    let padding = shrink(border_box, borders);
+    let content = shrink(padding, paddings);
+    crate::background::BoxGeometry { border: border_box, padding, content, radius, borders, paddings, canvas: None }
+}
+
+/// Paints `background-color` in the bottom layer's clip box, then every image layer.
+fn paint_background(
+    list: &mut DisplayList,
+    s: &nirvana_style::values::ComputedValues,
+    geo: &crate::background::BoxGeometry,
+    layers: &[nirvana_style::background::BgLayer],
+    color_clip: nirvana_style::background::BoxArea,
+    color: Option<Rgba>,
+    images: &ImageMap,
+) {
+    if let Some(color) = color {
+        let rect = geo.clip_rect(color_clip);
+        let radius = geo.clip_radius(color_clip);
+        if rect.width() > 0.0 && rect.height() > 0.0 {
+            if radius > 0.5 {
+                list.push(DisplayCommand::RoundedRect { rect, radius, color });
+            } else {
+                list.push(DisplayCommand::SolidColor { rect, color });
+            }
+        }
+    }
+    if layers.is_empty() {
+        return;
+    }
+    let gradient_for = |g: &nirvana_css::ast::Gradient| {
+        let mut painted = g.clone();
+        for stop in &mut painted.stops {
+            if stop.current_color {
+                stop.color = s.color;
+                stop.current_color = false;
+            }
+            if s.opacity < 1.0 {
+                stop.color = s.fade(stop.color);
+            }
+        }
+        painted
+    };
+    let image_for = |u: &str| images.get(u).map(|img| with_opacity(img, s.opacity));
+    let viewport = PAINT_VIEWPORT.with(|c| c.get()).filter(|_| TRANSFORM_DEPTH.with(|d| d.get()) == 0);
+    crate::background::paint_layers(list, layers, geo, viewport, &gradient_for, &image_for);
 }

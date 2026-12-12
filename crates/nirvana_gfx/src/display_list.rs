@@ -46,6 +46,15 @@ pub enum DisplayCommand {
         widths: EdgeSizes,
         color: Rgba,
     },
+    /// Borders whose sides differ in colour or line style (CSS triangles and arrows,
+    /// dashed, dotted, double, groove, ridge, inset and outset borders).
+    StyledBorder {
+        rect: Rect,
+        radius: f32,
+        widths: EdgeSizes,
+        /// Top, right, bottom, left.
+        sides: [crate::border::BorderSide; 4],
+    },
     /// Draws a decoded image scaled to fit inside the specified rectangle.
     DrawImage {
         rect: Rect,
@@ -83,6 +92,19 @@ pub enum DisplayCommand {
         radius: f32,
         blur_px: f32,
     },
+    /// One CSS `box-shadow` layer (CSS Backgrounds 3 §7.1): a Gaussian-blurred copy of
+    /// the box. Outer shadows use the border box as `rect` and paint only outside it;
+    /// inset shadows use the padding box and paint only inside it. Lengths in CSS px.
+    BoxShadow {
+        rect: Rect,
+        radius: f32,
+        offset_x: f32,
+        offset_y: f32,
+        blur: f32,
+        spread: f32,
+        color: Rgba,
+        inset: bool,
+    },
     /// Renders a CSS gradient tiled across `rect` at explicit `tile_w x tile_h` cell size.
     TiledGradient {
         rect: Rect,
@@ -115,6 +137,13 @@ pub enum DisplayCommand {
     /// Starts an offscreen compositing layer: everything up to the matching `PopLayer` is
     /// painted into it, then filtered, clipped, transformed and blended onto the page.
     PushLayer(Box<Layer>),
+    /// Paints nothing: the area of `node` that takes taps and clicks, in paint order, so
+    /// hit testing sees exactly what is painted on top (z-order, clips, scrolling,
+    /// fixed and sticky boxes). See [`crate::hit::hit_test`].
+    HitBox {
+        rect: Rect,
+        node: nirvana_dom::NodeId,
+    },
     /// Ends the innermost compositing layer and composites it.
     PopLayer,
 }

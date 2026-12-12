@@ -388,6 +388,116 @@ pub fn parse_transform(value: &str, len: &dyn Fn(&str) -> Option<f32>) -> Vec<Tr
     ops
 }
 
+/// Parses the `translate` property (`none` | x [y [z]]): `Some(vec![])` for `none`,
+/// `None` when invalid.
+pub fn parse_translate_prop(value: &str, len: &dyn Fn(&str) -> Option<f32>) -> Option<Vec<TransformOp>> {
+    let v = value.trim();
+    if v.eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
+    }
+    let toks = top_level_tokens(v);
+    if toks.is_empty() || toks.len() > 3 {
+        return None;
+    }
+    let length = |t: &str| -> Option<Length> {
+        if let Some(p) = t.strip_suffix('%') {
+            return p.trim().parse::<f32>().ok().map(Length::Percent);
+        }
+        if t == "0" {
+            return Some(Length::Px(0.0));
+        }
+        len(t).map(Length::Px)
+    };
+    let x = length(&toks[0])?;
+    let y = match toks.get(1) {
+        Some(t) => length(t)?,
+        None => Length::Px(0.0),
+    };
+    let z = match toks.get(2) {
+        Some(t) => len(t)?,
+        None => 0.0,
+    };
+    Some(vec![TransformOp::Translate(x, y, z)])
+}
+
+/// Parses the `rotate` property: `none`, an angle, an axis keyword (`x`/`y`/`z`) with an
+/// angle in either order, or `x y z angle`.
+pub fn parse_rotate_prop(value: &str) -> Option<Vec<TransformOp>> {
+    let v = value.trim().to_ascii_lowercase();
+    if v == "none" {
+        return Some(Vec::new());
+    }
+    let toks = top_level_tokens(&v);
+    let axis = |t: &str| match t {
+        "x" => Some((1.0, 0.0, 0.0)),
+        "y" => Some((0.0, 1.0, 0.0)),
+        "z" => Some((0.0, 0.0, 1.0)),
+        _ => None,
+    };
+    let op = match toks.as_slice() {
+        [a] => TransformOp::Rotate(0.0, 0.0, 1.0, parse_angle(a)?),
+        [a, b] => match (axis(a), axis(b)) {
+            (Some((x, y, z)), None) => TransformOp::Rotate(x, y, z, parse_angle(b)?),
+            (None, Some((x, y, z))) => TransformOp::Rotate(x, y, z, parse_angle(a)?),
+            _ => return None,
+        },
+        [x, y, z, a] => TransformOp::Rotate(x.parse().ok()?, y.parse().ok()?, z.parse().ok()?, parse_angle(a)?),
+        _ => return None,
+    };
+    Some(vec![op])
+}
+
+/// Parses the `scale` property (`none` | x [y [z]], numbers or percentages).
+pub fn parse_scale_prop(value: &str) -> Option<Vec<TransformOp>> {
+    let v = value.trim();
+    if v.eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
+    }
+    let toks = top_level_tokens(v);
+    if toks.is_empty() || toks.len() > 3 {
+        return None;
+    }
+    let x = number_or_pct(&toks[0])?;
+    let y = match toks.get(1) {
+        Some(t) => number_or_pct(t)?,
+        None => x,
+    };
+    let z = match toks.get(2) {
+        Some(t) => number_or_pct(t)?,
+        None => 1.0,
+    };
+    Some(vec![TransformOp::Scale(x, y, z)])
+}
+
+/// Splits on whitespace outside parentheses (so `calc(1px + 2px)` stays whole).
+fn top_level_tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                cur.push(c);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(c);
+            }
+            c if (c.is_whitespace() || c == ',') && depth == 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
 /// Parses `transform-origin` / `perspective-origin` (keywords, lengths, percentages).
 pub fn parse_origin(value: &str, len: &dyn Fn(&str) -> Option<f32>) -> (Length, Length) {
     let mut x = Length::Percent(50.0);

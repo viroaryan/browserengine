@@ -37,12 +37,14 @@ impl LayoutBox {
     }
 
     pub(crate) fn layout_block(&mut self, containing_block: &Dimensions, style_tree: &StyleTree) {
-        let default_style = ComputedValues::default();
+        static DEFAULT_STYLE: std::sync::LazyLock<ComputedValues> =
+            std::sync::LazyLock::new(ComputedValues::default);
+        let default_style: &ComputedValues = &DEFAULT_STYLE;
         let pseudo = self.pseudo_style.take();
         let style = pseudo
-            .as_ref()
+            .as_deref()
             .or_else(|| self.node_id().and_then(|id| style_tree.get_style(id)))
-            .unwrap_or(&default_style);
+            .unwrap_or(default_style);
 
         // 1. Resolve width, margins, padding, borders
         self.calculate_block_width(containing_block, style, style_tree);
@@ -50,19 +52,43 @@ impl LayoutBox {
             self.apply_forced_width(bw, containing_block.content.width(), style);
         } else if self.shrink_to_fit && !self.is_replaced() && resolve_optional_length(&style.width, containing_block.content.width()).is_none() {
             self.shrink_width_to_content(containing_block, style, style_tree);
+        } else if self.display_mode == Display::Table
+            && resolve_optional_length(&style.width, containing_block.content.width()).is_none()
+        {
+            self.shrink_table_to_content(containing_block, style, style_tree);
         }
 
         // 2. Resolve top-left content origin
         self.calculate_block_position(containing_block);
+        self.percent_base_height = self.definite_content_height(containing_block.content.height(), style);
 
         // 3. Pass 1: Lay out all in-flow descendants via the appropriate formatting context
+        // A flex, grid or table item, and any box that starts a new block formatting
+        // context, keeps the floats inside it to itself.
+        let item_of_non_block = IN_NON_BLOCK_FC.with(|c| c.replace(false));
+        let bfc = item_of_non_block
+            || !crate::float_ctx::is_open()
+            || establishes_bfc_from_style(self, style);
+        self.independent_fc = establishes_bfc_from_style(self, style);
+        if bfc {
+            crate::float_ctx::push();
+        }
+        let set_items = |on: bool| IN_NON_BLOCK_FC.with(|c| c.set(on));
         match self.display_mode {
-            Display::Table => crate::table::layout_table(self, style_tree),
-            Display::TableRow => crate::table::layout_standalone_table_row(self, style_tree),
+            Display::Table => {
+                set_items(true);
+                crate::table::layout_table(self, style_tree);
+            }
+            Display::TableRow => {
+                set_items(true);
+                crate::table::layout_standalone_table_row(self, style_tree);
+            }
             Display::Grid | Display::InlineGrid => {
+                set_items(true);
                 crate::grid::layout_grid(self, style, style_tree);
             }
             Display::Flex | Display::InlineFlex => {
+                set_items(true);
                 if style.is_grid {
                     crate::grid::layout_grid(self, style, style_tree);
                 } else {
@@ -71,9 +97,16 @@ impl LayoutBox {
             }
             _ => self.layout_block_or_inline_children(style, style_tree),
         }
+        set_items(item_of_non_block);
+        // A formatting context root grows to hold its floats (CSS 2.1 §10.6.7).
+        self.float_bottom = if bfc { crate::float_ctx::max_bottom() } else { None };
+        if bfc {
+            crate::float_ctx::pop();
+        }
 
         // 4. Final height resolution (must precede Pass 2 so `padding_box()` has final height!)
         self.calculate_block_height_with_cb(containing_block.content.height(), style);
+        self.apply_line_relative_offsets(style, style_tree);
 
         // 5. Out-of-flow (`absolute` / `fixed`) descendants are laid out in the document-level
         // CSS 2.1 §10.1 containing-block pass (`position::layout_all_out_of_flow`).
@@ -108,9 +141,41 @@ impl LayoutBox {
         anon_style.text_overflow = parent_style.text_overflow;
         anon_style.overflow_hidden = parent_style.overflow_hidden;
         self.calculate_block_width(containing_block, &anon_style, style_tree);
+        if self.display_mode == Display::Table {
+            // An anonymous table around table parts that had no table of their own.
+            if !self.fills_container {
+                self.shrink_table_to_content(containing_block, &anon_style, style_tree);
+                // An anonymous box has no margins of its own; leave the free space empty
+                // so a shrink-to-fit parent sees only the table.
+                self.dimensions.margin.left = 0.0;
+                self.dimensions.margin.right = 0.0;
+            }
+            self.calculate_block_position(containing_block);
+            let outer = IN_NON_BLOCK_FC.with(|c| c.replace(true));
+            crate::table::layout_table(self, style_tree);
+            IN_NON_BLOCK_FC.with(|c| c.set(outer));
+            self.calculate_block_height(&anon_style);
+            return;
+        }
         self.calculate_block_position(containing_block);
+        // Percentages inside an anonymous block resolve against the real parent's height.
+        let base = containing_block.content.height();
+        self.percent_base_height = (base > 0.0).then_some(base);
         self.layout_block_or_inline_children(&anon_style, style_tree);
         self.calculate_block_height(&anon_style);
+        self.apply_line_relative_offsets(&anon_style, style_tree);
+    }
+
+    /// Moves relatively positioned boxes inside this block's lines, after the block's
+    /// height is known (the moved boxes take no extra room).
+    fn apply_line_relative_offsets(&mut self, style: &ComputedValues, style_tree: &StyleTree) {
+        let flow_inline = !matches!(style.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+            && !self.children.is_empty()
+            && self.children_flow_inline();
+        if flow_inline {
+            let dims = self.dimensions;
+            crate::inline::apply_inline_relative_offsets(&mut self.children, &dims, style_tree);
+        }
     }
 
     fn apply_box_edges(&mut self, style: &ComputedValues, container_w: f32) {
@@ -145,12 +210,12 @@ impl LayoutBox {
                 + self.dimensions.padding.right
                 + self.dimensions.border.left
                 + self.dimensions.border.right;
-            let fit_border = crate::flex::estimate_flex_item_natural_width(
-                self,
-                style,
-                style_tree,
-                container_width,
-            );
+            // A table is never narrower than its columns' minimum (CSS 2.1 §17.5.2.2).
+            let fit_border = if self.display_mode == Display::Table {
+                crate::table::table_intrinsic_width(self, container_width, style_tree).min_content + chrome
+            } else {
+                crate::flex::estimate_flex_item_natural_width(self, style, style_tree, container_width)
+            };
             let fit_content = (fit_border - chrome).max(0.0);
             min_w = min_w.max(fit_content);
         }
@@ -265,6 +330,31 @@ impl LayoutBox {
         }
     }
 
+    /// An `auto`-width table is as wide as its columns want, but no wider than the space it
+    /// has and never narrower than its columns' minimum (CSS 2.1 §17.5.2.2).
+    fn shrink_table_to_content(&mut self, containing_block: &Dimensions, style: &ComputedValues, style_tree: &StyleTree) {
+        let avail = self.dimensions.content.width();
+        if avail <= 0.0 {
+            return;
+        }
+        let intr = if self.children.is_empty() {
+            crate::table::IntrinsicWidth::default()
+        } else {
+            crate::table::table_intrinsic_width(self, avail, style_tree)
+        };
+        let used = intr.max_content.min(avail).max(intr.min_content.min(avail));
+        if used + 0.5 >= avail {
+            return;
+        }
+        let container_width = containing_block.content.width();
+        let min_w = resolve_optional_length(&style.min_width, container_width).unwrap_or(0.0);
+        let max_w = resolve_optional_length(&style.max_width, container_width).unwrap_or(f32::INFINITY);
+        let w = css_clamp_size(used, min_w, max_w).min(avail);
+        let (mt, mb) = (self.dimensions.margin.top, self.dimensions.margin.bottom);
+        self.solve_horizontal_margins(w, mt, mb, container_width, style);
+        self.dimensions.content.size.width = w;
+    }
+
     fn solve_horizontal_margins(
         &mut self,
         w: f32,
@@ -279,6 +369,23 @@ impl LayoutBox {
             + self.dimensions.border.left
             + self.dimensions.border.right;
         let underflow = container_width - total_fixed;
+
+        // CSS 2.1 §10.3.5: a float's margins are used as specified (`auto` is 0). Solving
+        // them against the line would make a `width:20px; margin-right:10px` float's
+        // margin negative and pack the next float on top of it.
+        if style.float_mode != nirvana_style::values::FloatMode::None {
+            let side = |l: &Length| match l {
+                Length::Auto => 0.0,
+                other => length_to_px_or_pct(other, container_width),
+            };
+            self.dimensions.margin = EdgeSizes::new(
+                m_top,
+                side(&style.margin_right),
+                m_bottom,
+                side(&style.margin_left),
+            );
+            return;
+        }
 
         match (style.margin_left, style.margin_right) {
             (Length::Auto, Length::Auto) => {
@@ -332,18 +439,42 @@ impl LayoutBox {
             return;
         }
 
-        let all_inline = self.children.iter().all(|c| c.is_inline_level());
+        let all_inline = self.children_flow_inline();
         if all_inline {
             let raw_w = self.dimensions.content.width();
             let max_w = if raw_w > 1.0 { raw_w.max(12.0) } else { 40.0 };
             let origin_x = self.dimensions.content.x();
             let start_y = self.dimensions.content.y();
             let mut cursor = InlineFlowCursor::new(origin_x, start_y, max_w, style.text_align);
+            cursor.set_line_hint(crate::block_flow_text::used_line_height(style));
+            cursor.ellipsis = style.overflow_hidden
+                && style.text_overflow == nirvana_style::values::TextOverflow::Ellipsis;
+            if cursor.ellipsis {
+                cursor.ellipsis_font = Some((style.font.clone(), style.font_size, style.letter_spacing));
+            }
 
             let mut children = std::mem::take(&mut self.children);
             for child in &mut children {
                 if child.is_out_of_flow() {
-                    child.dimensions.content.origin = Point::new(cursor.cursor_x, cursor.cursor_y);
+                    // CSS 2.1 §10.3.7 static position: an originally inline box sits where it
+                    // would on the line; a block-level one starts a line of its own, below
+                    // any content already on the current line.
+                    let inline_origin = child
+                        .node_id()
+                        .and_then(|id| style_tree.get_style(id))
+                        .is_some_and(|s| s.inline_before_blockify);
+                    let rtl = style.direction == nirvana_style::values::Direction::Rtl;
+                    let start_x = if rtl { cursor.right0 } else { cursor.left0 };
+                    let at = if inline_origin || child.is_inline_level() {
+                        Point::new(cursor.cursor_x, cursor.cursor_y)
+                    } else if cursor.cursor_x > cursor.origin_x + 0.01 {
+                        child.static_from_right = rtl;
+                        Point::new(start_x, cursor.cursor_y + cursor.line_height)
+                    } else {
+                        child.static_from_right = rtl;
+                        Point::new(start_x, cursor.cursor_y)
+                    };
+                    child.dimensions.content.origin = at;
                     continue;
                 }
                 flow_inline_box(child, &mut cursor, style, style_tree);
@@ -356,40 +487,52 @@ impl LayoutBox {
             } else {
                 style.text_align
             };
-            align_inline_children(&mut children, origin_x, max_w, eff_align, style_tree);
+            align_inline_children(&mut children, origin_x, max_w, eff_align, style_tree, &cursor.bands);
             self.children = children;
             return;
         }
 
-        // CSS 2.1 §9.5 Real Float Exclusion Context + `clear: left | right | both`
+        // CSS 2.1 §9.5: floats live in the block formatting context (`float_ctx`). Floats
+        // stack beside earlier ones, line boxes anywhere in the context get shorter next to
+        // them, boxes that start a new context avoid them, and `clear` moves below them.
         let origin_x = self.dimensions.content.x();
         let parent_w = self.dimensions.content.width();
+        let right_x = origin_x + parent_w;
         let mut cursor_y = self.dimensions.content.y();
         // Bottom margin of the previous in-flow block sibling, not yet resolved against
         // the next sibling's top margin.
         let mut pending: Option<f32> = None;
-        let mut left_floats: Vec<(f32, f32)> = Vec::new();  // (right_x, bottom_y)
-        let mut right_floats: Vec<(f32, f32)> = Vec::new(); // (left_x, bottom_y)
 
-        let active_band = |y: f32, lf: &[(f32, f32)], rf: &[(f32, f32)]| -> (f32, f32) {
-            let mut l = origin_x;
-            for &(rx, by) in lf {
-                if by > y + 0.5 {
-                    l = l.max(rx);
-                }
-            }
-            let mut r = origin_x + parent_w;
-            for &(lx, by) in rf {
-                if by > y + 0.5 {
-                    r = r.min(lx);
-                }
-            }
-            (l, (r - l).max(0.0))
-        };
-
+        let rtl = style.direction == nirvana_style::values::Direction::Rtl;
         for child in &mut self.children {
             if child.is_out_of_flow() {
-                child.dimensions.content.origin = Point::new(origin_x, cursor_y);
+                // CSS 2.1 §10.3.7 / §10.6.4 static position. A box that was block-level
+                // starts at the container's start edge; one that was inline sits where an
+                // empty line would put it: beside the floats there, moved by `text-align`.
+                let inline_origin = child
+                    .node_id()
+                    .and_then(|id| style_tree.get_style(id))
+                    .is_some_and(|s| s.inline_before_blockify);
+                let y = cursor_y;
+                let x = if inline_origin {
+                    let line_h = crate::block_flow_text::used_line_height(style).max(1.0);
+                    let (l, r) = crate::float_ctx::band(y, line_h, origin_x, right_x);
+                    let align = match style.text_align {
+                        nirvana_style::values::TextAlign::Left if rtl => nirvana_style::values::TextAlign::Right,
+                        a => a,
+                    };
+                    match align {
+                        nirvana_style::values::TextAlign::Left => l,
+                        nirvana_style::values::TextAlign::Center => (l + r) * 0.5,
+                        nirvana_style::values::TextAlign::Right => r,
+                    }
+                } else if rtl {
+                    right_x
+                } else {
+                    origin_x
+                };
+                child.static_from_right = rtl;
+                child.dimensions.content.origin = Point::new(x, y);
                 continue;
             }
             let child_style = child
@@ -398,31 +541,26 @@ impl LayoutBox {
                 .unwrap_or_default();
 
             // Apply `clear: left | right | both` before placing this child
-            let before_clear = cursor_y;
-            match child_style.clear {
-                nirvana_style::values::ClearMode::Left => {
-                    for &(_, by) in &left_floats {
-                        cursor_y = cursor_y.max(by);
-                    }
+            let (clear_l, clear_r) = clear_sides(child_style.clear);
+            let is_float = child_style.float_mode != nirvana_style::values::FloatMode::None;
+            // On a float, `clear` only moves the float itself (below).
+            if (clear_l || clear_r) && !is_float {
+                // Clearance puts the border edge below the floats; it separates this box's
+                // margin from the one above it.
+                // CSS 2.1 §9.5.2: clearance is needed only when the border edge, placed as if
+                // `clear` were not set (own top margin collapsed in), is above the floats;
+                // it then puts that edge exactly at the floats' bottom.
+                let mt = length_to_px_or_pct(&child_style.margin_top, parent_w);
+                let hypothetical = cursor_y + pending.map_or(mt, |p| collapse_margins(p, mt));
+                let cleared = crate::float_ctx::clear_y(clear_l, clear_r, f32::NEG_INFINITY);
+                if cleared > hypothetical + 0.01 {
+                    cursor_y = cleared - mt;
+                    pending = None;
                 }
-                nirvana_style::values::ClearMode::Right => {
-                    for &(_, by) in &right_floats {
-                        cursor_y = cursor_y.max(by);
-                    }
-                }
-                nirvana_style::values::ClearMode::Both => {
-                    for &(_, by) in left_floats.iter().chain(right_floats.iter()) {
-                        cursor_y = cursor_y.max(by);
-                    }
-                }
-                nirvana_style::values::ClearMode::None => {}
-            }
-            if cursor_y > before_clear + 0.01 {
-                // Clearance separates this box's margin from the one above it.
-                pending = None;
             }
 
-            if child_style.float_mode != nirvana_style::values::FloatMode::None {
+            if is_float {
+                let left = child_style.float_mode == nirvana_style::values::FloatMode::Left;
                 // Lay out floated box in its shrink-to-fit or explicit width
                 let explicit_w =
                     resolve_optional_length(&child_style.width, parent_w).filter(|&w| w > 0.5);
@@ -430,80 +568,119 @@ impl LayoutBox {
                     crate::flex::estimate_flex_item_natural_width(
                         child, style, style_tree, parent_w,
                     )
-                    .max(20.0)
+                    .max(0.0)
                     .min(parent_w)
                 });
+                // A float's top is not above the previous block's bottom margin.
                 let mut float_y = cursor_y + pending.unwrap_or(0.0).max(0.0);
-                let (mut band_l, mut band_w) = active_band(float_y, &left_floats, &right_floats);
-                if band_w < float_avail_w - 0.5
-                    && (!left_floats.is_empty() || !right_floats.is_empty())
-                {
-                    let next_y = left_floats
-                        .iter()
-                        .chain(right_floats.iter())
-                        .filter(|&&(_, by)| by > float_y + 0.5)
-                        .map(|&(_, by)| by)
-                        .fold(f32::INFINITY, f32::min);
-                    if next_y.is_finite() {
-                        float_y = next_y;
-                        (band_l, band_w) = active_band(float_y, &left_floats, &right_floats);
-                    }
+                if clear_l || clear_r {
+                    float_y = crate::float_ctx::clear_y(clear_l, clear_r, float_y);
                 }
                 let place_w = float_avail_w.min(parent_w.max(20.0));
-                let place_x = match child_style.float_mode {
-                    nirvana_style::values::FloatMode::Left => band_l,
-                    nirvana_style::values::FloatMode::Right => {
-                        (band_l + band_w - place_w).max(origin_x)
-                    }
-                    nirvana_style::values::FloatMode::None => band_l,
-                };
                 let float_cb = Dimensions {
-                    content: Rect::new(place_x, float_y, place_w, 0.0),
+                    content: Rect::new(origin_x, float_y, place_w, 0.0),
                     ..Default::default()
                 };
+                let mark = crate::float_ctx::mark();
                 child.layout_block(&float_cb, style_tree);
-                let mb = child.dimensions.margin_box();
-                let target_x = match child_style.float_mode {
-                    nirvana_style::values::FloatMode::Left => band_l,
-                    nirvana_style::values::FloatMode::Right => {
-                        (band_l + band_w - mb.width()).max(origin_x)
-                    }
-                    nirvana_style::values::FloatMode::None => band_l,
-                };
-                let dx = target_x - mb.x();
-                if dx.abs() > 0.25 {
-                    crate::length::translate_layout_box(child, dx, 0.0);
+                // A relative offset moves the float's painting, not its place among floats.
+                let (rel_dx, rel_dy) = crate::position::relative_offset(&child_style, &float_cb);
+                let mut mb = child.dimensions.margin_box();
+                mb.origin.x -= rel_dx;
+                mb.origin.y -= rel_dy;
+                let (fx, fy) =
+                    crate::float_ctx::place(left, mb.width(), mb.height(), float_y, origin_x, right_x);
+                let (dx, dy) = (fx - mb.x(), fy - mb.y());
+                if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                    crate::length::translate_layout_box(child, dx, dy);
+                    crate::float_ctx::shift_since(mark, dx, dy);
                 }
-                let final_mb = child.dimensions.margin_box();
-                match child_style.float_mode {
-                    nirvana_style::values::FloatMode::Left => {
-                        left_floats.push((final_mb.right(), final_mb.bottom()));
-                    }
-                    nirvana_style::values::FloatMode::Right => {
-                        right_floats.push((final_mb.x(), final_mb.bottom()));
-                    }
-                    nirvana_style::values::FloatMode::None => {}
-                }
+                crate::float_ctx::add(
+                    left,
+                    Rect::new(fx, fy, mb.width(), mb.height()),
+                    child.node_id().map(|id| id.raw() as u64),
+                );
                 continue;
             }
 
-            let (band_l, band_w) = active_band(cursor_y, &left_floats, &right_floats);
-            let (child_x, child_w) = if band_w >= 48.0 && band_w < parent_w - 1.0 {
-                (band_l, band_w)
-            } else if band_w < 48.0 && (!left_floats.is_empty() || !right_floats.is_empty()) {
-                for &(_, by) in left_floats.iter().chain(right_floats.iter()) {
-                    cursor_y = cursor_y.max(by);
+            let is_anon = child.box_type == BoxType::AnonymousBlock;
+            // Where the border edge lands once margins collapse, if this box's own top
+            // margin does not merge with its first child's.
+            let mt_style = if is_anon {
+                0.0
+            } else {
+                length_to_px_or_pct(&child_style.margin_top, parent_w)
+            };
+            let gap_guess = match pending {
+                Some(prev) => collapse_margins(prev, mt_style),
+                None => mt_style,
+            };
+            let border_y = cursor_y + gap_guess;
+
+            // A box that starts a new formatting context goes beside the floats, or below
+            // them when it does not fit (CSS 2.1 §9.5); any other box spans the whole
+            // width and only its line boxes get shorter.
+            let (child_x, child_w) = if !is_anon
+                && crate::float_ctx::any()
+                && establishes_bfc_from_style(child, &child_style)
+            {
+                let ml = length_to_px_or_pct(&child_style.margin_left, parent_w);
+                let mr = length_to_px_or_pct(&child_style.margin_right, parent_w);
+                // Its border box must fit beside the floats; margins may run under them.
+                let need = resolve_optional_length(&child_style.width, parent_w)
+                    .map(|w| {
+                        let chrome = if child_style.box_sizing_border_box {
+                            0.0
+                        } else {
+                            resolve_px_nonneg(&child_style.padding_left, parent_w)
+                                + resolve_px_nonneg(&child_style.padding_right, parent_w)
+                                + child_style.border_left_width
+                                + child_style.border_right_width
+                        };
+                        w + chrome
+                    })
+                    // Auto width: it fits where its min-content width fits (Blink, Gecko).
+                    .unwrap_or_else(|| {
+                        crate::table::measure_subtree_intrinsic(child, style_tree, 0)
+                            .min_content
+                            .min(parent_w)
+                    });
+                let (mut y, mut l, mut r) = crate::float_ctx::find_fit(border_y, 1.0, need, origin_x, right_x);
+                // Negative margins widen an auto-width box (CSS 2.1 §10.3.3); once they
+                // are wider than the space beside the floats, the box goes below them
+                // (what Blink and Gecko do; see floats-wrap-bfc-with-margin-*).
+                let neg = -(ml.min(0.0) + mr.min(0.0));
+                if matches!(child_style.width, Length::Auto) && neg > (r - l) + 0.5 && (r - l) < parent_w - 0.5 {
+                    (y, l, r) = crate::float_ctx::find_fit(border_y, 1.0, parent_w + neg, origin_x, right_x);
                 }
-                (origin_x, parent_w)
+                if y > border_y + 0.01 {
+                    // Moved below floats: clearance-like, the margin above no longer adjoins.
+                    cursor_y = y - mt_style;
+                    pending = None;
+                }
+                // Margins measure from the container's edges and may run under the floats:
+                // the border box starts at the container edge plus the margin or at the
+                // float's edge, whichever is further in.
+                let x0 = (l - ml.max(0.0)).max(origin_x);
+                let x1 = (r + mr.max(0.0)).min(right_x);
+                if (x1 - x0) < parent_w - 0.5 { (x0, (x1 - x0).max(0.0)) } else { (origin_x, parent_w) }
             } else {
                 (origin_x, parent_w)
             };
 
+            // Height 0 stands for "indefinite": percentages then behave as `auto`.
+            let lay_y = if is_anon { cursor_y + pending.map_or(0.0, |p| collapse_margins(p, 0.0)) } else {
+                match pending {
+                    Some(prev) => cursor_y + collapse_margins(prev, mt_style) - mt_style,
+                    None => cursor_y,
+                }
+            };
             let child_cb = Dimensions {
-                content: Rect::new(child_x, cursor_y, child_w, 0.0),
+                content: Rect::new(child_x, lay_y, child_w, self.percent_base_height.unwrap_or(0.0)),
                 ..Default::default()
             };
-            if child.box_type == BoxType::AnonymousBlock {
+            let mark = crate::float_ctx::mark();
+            if is_anon {
                 child.layout_anonymous_block(&child_cb, style, style_tree);
             } else {
                 child.layout(&child_cb, style_tree);
@@ -520,17 +697,37 @@ impl LayoutBox {
                 Some(prev) => collapse_margins(prev, mt),
                 None => mt,
             };
-            let border_top = child.dimensions.border_box().y();
+            // The flow places the box where it would be without its relative offset, keeps
+            // that offset on top, and continues below the unmoved box.
+            let rel_dy = if is_anon {
+                0.0
+            } else {
+                crate::position::relative_offset(&child_style, &child_cb).1
+            };
+            let border_top = child.dimensions.border_box().y() - rel_dy;
             let dy = cursor_y + gap - border_top;
             if dy.abs() > 0.01 {
                 crate::length::translate_layout_box(child, 0.0, dy);
+                crate::float_ctx::shift_since(mark, 0.0, dy);
             }
             if child.collapses_through() {
                 // An empty block lets the margins above and below it meet.
                 pending = Some(collapse_margins(gap, mb));
             } else {
-                cursor_y = child.dimensions.border_box().bottom();
+                cursor_y = child.dimensions.border_box().bottom() - rel_dy;
                 pending = Some(mb);
+            }
+            // `<br style="clear:both">` / `<br clear="all">` in a run of inline content:
+            // what follows starts below the floats it clears.
+            if is_anon {
+                let (l, r) = inline_break_clearance(child, style_tree);
+                if l || r {
+                    let cleared = crate::float_ctx::clear_y(l, r, cursor_y);
+                    if cleared > cursor_y + 0.01 {
+                        cursor_y = cleared;
+                        pending = None;
+                    }
+                }
             }
         }
     }
@@ -563,7 +760,12 @@ impl LayoutBox {
             let content_top = self.dimensions.content.y();
             if let Some(first) = self.children.iter_mut().find(|c| in_flow(c)) {
                 let m = first.dimensions.margin.top;
-                let sits_at_top = (first.dimensions.border_box().y() - (content_top + m)).abs() < 0.5;
+                let rel_dy = first
+                    .node_id()
+                    .and_then(|id| style_tree.get_style(id))
+                    .map_or(0.0, |s| crate::position::relative_offset(s, &self.dimensions).1);
+                let sits_at_top =
+                    (first.dimensions.border_box().y() - rel_dy - (content_top + m)).abs() < 0.5;
                 if m != 0.0 && sits_at_top {
                     let old = self.dimensions.margin.top;
                     let merged = collapse_margins(old, m);
@@ -621,6 +823,35 @@ impl LayoutBox {
         self.calculate_block_height_with_cb(0.0, style);
     }
 
+    /// The content height this box will have regardless of its content, when its
+    /// `height` is definite: fixed, a percentage of a definite `cb_h`, or decided by a
+    /// flex container. Clamped by `min-height` / `max-height` like the final height.
+    pub(crate) fn definite_content_height(&self, cb_h: f32, style: &ComputedValues) -> Option<f32> {
+        if self.display_mode == Display::TableCell {
+            return None;
+        }
+        let v_chrome = self.dimensions.padding.top
+            + self.dimensions.padding.bottom
+            + self.dimensions.border.top
+            + self.dimensions.border.bottom;
+        if let Some(bh) = self.forced_height {
+            return Some((bh - v_chrome).max(0.0));
+        }
+        let resolve = |len: &Length| -> Option<f32> {
+            match len {
+                Length::Px(h) => Some(*h),
+                Length::Percent(_) | Length::Calc(_) if cb_h > 0.0 => resolve_optional_length(len, cb_h),
+                _ => None,
+            }
+        };
+        let to_content = |h: f32| if style.box_sizing_border_box { (h - v_chrome).max(0.0) } else { h.max(0.0) };
+        let h = to_content(resolve(&style.height)?);
+        let min_h = resolve(&style.min_height).map_or(0.0, to_content);
+        let max_h = resolve(&style.max_height).map_or(f32::INFINITY, to_content);
+        let h = h.min(max_h).max(min_h);
+        h.is_finite().then_some(h)
+    }
+
     pub(crate) fn calculate_block_height_with_cb(&mut self, cb_h: f32, style: &ComputedValues) {
         let cb_h = cb_h.max(0.0);
         let resolve_h = |len: &Length| -> Option<f32> {
@@ -646,20 +877,36 @@ impl LayoutBox {
         });
         let origin_y = self.dimensions.content.y();
         // `line-clamp`: cut the text after N lines; the block ends at the last kept line.
-        let clamp_bottom = if style.line_clamp > 0 {
+        let clamp_bottom = if style.line_clamp > 0 || style.line_clamp_auto {
             let right = self.dimensions.content.x() + self.dimensions.content.width();
-            crate::line_clamp::apply_line_clamp(self, style.line_clamp, right)
+            let limit = if style.line_clamp > 0 {
+                crate::line_clamp::ClampLimit::Lines(style.line_clamp)
+            } else if let Some(h) = max_h {
+                crate::line_clamp::ClampLimit::Bottom(origin_y + h)
+            } else {
+                crate::line_clamp::ClampLimit::Lines(0)
+            };
+            crate::line_clamp::apply_line_clamp(self, limit, right)
         } else {
             None
         };
+        // Floats count only toward a formatting context root's height (`float_bottom`);
+        // a plain block lets them hang out below it. (In a flex or grid container,
+        // `float` does nothing and the child is an ordinary item.)
+        let block_flow = matches!(
+            self.display_mode,
+            Display::Block | Display::ListItem | Display::InlineBlock | Display::TableCell
+        ) || self.box_type == BoxType::AnonymousBlock;
         let children_h = self
             .children
             .iter()
-            .filter(|c| !c.is_out_of_flow())
+            .filter(|c| !c.is_out_of_flow() && !(c.is_float && block_flow))
             .map(|c| {
                 let mb = c.dimensions.margin_box();
                 mb.y() + mb.height()
             })
+            .chain(self.float_bottom)
+            .chain(self.table_bottom)
             .fold(origin_y, f32::max)
             - origin_y;
 
@@ -733,4 +980,89 @@ impl LayoutBox {
         );
         flow_inline_box(self, &mut cursor, &style, style_tree);
     }
+}
+
+/// Whether an anonymous block's inline content holds a line break that clears left and/or
+/// right floats (`br { clear: ... }`).
+fn inline_break_clearance(anon: &LayoutBox, style_tree: &StyleTree) -> (bool, bool) {
+    use nirvana_style::values::ClearMode;
+    let (mut l, mut r) = (false, false);
+    for c in &anon.children {
+        if c.is_out_of_flow() || c.is_block_level() {
+            continue;
+        }
+        if let Some(s) = c.node_id().and_then(|id| style_tree.get_style(id)) {
+            match s.clear {
+                ClearMode::Left => l = true,
+                ClearMode::Right => r = true,
+                ClearMode::Both => {
+                    l = true;
+                    r = true;
+                }
+                ClearMode::None => {}
+            }
+        }
+        let (cl, cr) = inline_break_clearance(c, style_tree);
+        l |= cl;
+        r |= cr;
+    }
+    (l, r)
+}
+
+pub(crate) fn clear_sides(c: nirvana_style::values::ClearMode) -> (bool, bool) {
+    use nirvana_style::values::ClearMode;
+    match c {
+        ClearMode::Left => (true, false),
+        ClearMode::Right => (false, true),
+        ClearMode::Both => (true, true),
+        ClearMode::None => (false, false),
+    }
+}
+
+/// Whether a box starts a new block formatting context (CSS 2.1 §9.4.1, CSS Display 3):
+/// its content keeps its own floats, and it avoids the floats around it.
+pub(crate) fn establishes_bfc_from_style(b: &LayoutBox, style: &ComputedValues) -> bool {
+    use nirvana_style::values::{FloatMode, Overflow, Position};
+    let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
+    style.float_mode != FloatMode::None
+        || matches!(style.position, Position::Absolute | Position::Fixed)
+        || matches!(
+            b.display_mode,
+            Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid
+                | Display::Flex
+                | Display::Grid
+                | Display::Table
+                | Display::TableCell
+                | Display::TableRow
+                | Display::TableRowGroup
+        )
+        || style.flow_root
+        // A line-clamp container is an independent formatting context (CSS Overflow 4).
+        || style.line_clamp > 0
+        || style.line_clamp_auto
+        || scrolls(style.overflow_x)
+        || scrolls(style.overflow_y)
+        || b.is_replaced()
+}
+
+/// Runs `f` as the layout of a box that starts its own formatting context (an atomic
+/// inline): its floats stay inside it. `items_fc` marks a flex or grid container, whose
+/// children each start their own context too. Returns `f`'s result and the bottom of the
+/// lowest float inside, which the box grows to hold (CSS 2.1 §10.6.7).
+pub(crate) fn in_new_formatting_context<R>(items_fc: bool, f: impl FnOnce() -> R) -> (R, Option<f32>) {
+    let prev = IN_NON_BLOCK_FC.with(|c| c.replace(items_fc));
+    crate::float_ctx::push();
+    let r = f();
+    let bottom = crate::float_ctx::max_bottom();
+    crate::float_ctx::pop();
+    IN_NON_BLOCK_FC.with(|c| c.set(prev));
+    (r, bottom)
+}
+
+thread_local! {
+    /// Set while a flex, grid or table container lays out its children: each of them
+    /// starts its own block formatting context.
+    static IN_NON_BLOCK_FC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

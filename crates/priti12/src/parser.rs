@@ -77,6 +77,8 @@ struct Ctx {
     allow_super_call: bool,
     allow_super_prop: bool,
     allow_new_target: bool,
+    /// Inside a class static block (arrows included, functions not): `await` is reserved.
+    in_static_block: bool,
 }
 
 #[derive(Clone)]
@@ -98,6 +100,14 @@ pub struct Parser<'a> {
     /// A primary expression already parsed by the arrow cover grammar, consumed by
     /// the next call to `lhs_expression`.
     pending_primary: Option<Expr>,
+    /// Bounds recursion so hostile nesting is a SyntaxError, not a process abort.
+    stack: crate::stack::StackGuard,
+    /// Set just before parsing the body of an `if`, loop or `with`, where a labelled
+    /// function is an early error; `statement` takes it on entry.
+    sub_stmt: bool,
+    /// Start offsets of array literals with a comma after a spread element (`[...x,]`),
+    /// which cannot become a destructuring pattern.
+    spread_trailing_comma: Vec<u32>,
 }
 
 struct Checkpoint {
@@ -125,6 +135,7 @@ impl<'a> Parser<'a> {
                 allow_super_call: false,
                 allow_super_prop: false,
                 allow_new_target: false,
+                in_static_block: false,
             },
             labels: Labels {
                 names: Vec::new(),
@@ -133,6 +144,9 @@ impl<'a> Parser<'a> {
             },
             peeked: None,
             pending_primary: None,
+            sub_stmt: false,
+            spread_trailing_comma: Vec::new(),
+            stack: crate::stack::StackGuard::new(),
         })
     }
 
@@ -223,6 +237,15 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Fails once nesting has used up this parse's stack budget.
+    #[inline]
+    fn guard(&self) -> PResult<()> {
+        if self.stack.exceeded() {
+            return Err(self.err(self.tok.span, crate::stack::STACK_EXCEEDED));
+        }
+        Ok(())
+    }
+
     fn err(&self, span: Span, msg: impl Into<String>) -> ParseError {
         ParseError {
             message: msg.into(),
@@ -279,7 +302,7 @@ impl<'a> Parser<'a> {
         RESERVED.contains(&name)
             || (self.ctx.strict && STRICT_RESERVED.contains(&name))
             || (name == "yield" && self.ctx.yield_kw)
-            || (name == "await" && (self.ctx.await_kw || self.module))
+            || (name == "await" && (self.ctx.await_kw || self.module || self.ctx.in_static_block))
     }
 
     /// Whether the current token can start an identifier reference or binding.
@@ -334,6 +357,19 @@ impl<'a> Parser<'a> {
             body.push(self.statement_list_item()?);
         }
         self.check_top_level_decls(&body, &[], start)?;
+        if let Some(Stmt::Var(d)) = body.iter().find(|s| is_using_decl(s)) {
+            if !self.module {
+                return Err(self.err(d.span, "'using' declarations are not allowed at the top level of a script"));
+            }
+            if body.iter().any(|s| matches!(s, Stmt::Export(_))) {
+                body = lower_using_module(body);
+            } else {
+                // Imports stay at the top; everything else becomes the disposal scope.
+                let (imports, rest): (Vec<Stmt>, Vec<Stmt>) = body.into_iter().partition(|s| matches!(s, Stmt::Import(_)));
+                body = imports;
+                body.extend(lower_using_scope(rest));
+            }
+        }
         Ok(Program {
             body,
             module: self.module,
@@ -347,8 +383,9 @@ impl<'a> Parser<'a> {
     fn directive_prologue(&mut self, body: &mut Vec<Stmt>) -> PResult<bool> {
         let mut use_strict = false;
         let mut octal_before: Option<Span> = None;
-        while let TokenKind::Str { legacy_octal, .. } = &self.tok.kind {
+        while let TokenKind::Str { legacy_octal, value } = &self.tok.kind {
             let legacy_octal = *legacy_octal;
+            let cooked = value.to_string();
             let tok_span = self.tok.span;
             let raw = &self.lexer.source()[tok_span.start as usize + 1..tok_span.end as usize - 1];
             let raw = raw.to_string();
@@ -380,7 +417,7 @@ impl<'a> Parser<'a> {
             } else if legacy_octal && self.ctx.strict {
                 return Err(self.err(tok_span, "octal escapes are not allowed in strict mode"));
             }
-            body.push(Stmt::Directive(raw, self.span_from(tok_span)));
+            body.push(Stmt::Directive(raw, cooked, self.span_from(tok_span)));
         }
         Ok(use_strict)
     }
@@ -389,6 +426,7 @@ impl<'a> Parser<'a> {
     // Statements
 
     fn statement_list_item(&mut self) -> PResult<Stmt> {
+        self.guard()?;
         if self.is_word("function") {
             return Ok(Stmt::Function(Box::new(self.function(false, true, false)?)));
         }
@@ -417,6 +455,14 @@ impl<'a> Parser<'a> {
         }
         if self.at_using_declaration()? {
             let d = self.var_decl(VarKind::Using, false)?;
+            self.semicolon()?;
+            return Ok(Stmt::Var(d));
+        }
+        if self.at_await_using_declaration(false)? {
+            let start = self.tok.span;
+            self.advance()?;
+            let mut d = self.var_decl(VarKind::AwaitUsing, false)?;
+            d.span = self.span_from(start);
             self.semicolon()?;
             return Ok(Stmt::Var(d));
         }
@@ -461,7 +507,43 @@ impl<'a> Parser<'a> {
             && matches!(&next.kind, TokenKind::Ident { name, .. } if name != "in" && name != "of" && name != "instanceof"))
     }
 
+    /// `await using x` ahead: `await` in a context where it is a keyword, then `using`
+    /// and a binding name, with no line break between the three.
+    fn at_await_using_declaration(&mut self, in_for_head: bool) -> PResult<bool> {
+        if !self.is_word("await") || !self.ctx.await_kw || self.tok_has_escape() {
+            return Ok(false);
+        }
+        let next = self.peek()?;
+        if !next.is_word("using") || next.newline_before || matches!(next.kind, TokenKind::Ident { escaped: true, .. }) {
+            return Ok(false);
+        }
+        let cp = self.checkpoint();
+        self.advance()?;
+        self.advance()?;
+        let third = self.tok.clone();
+        self.rewind(cp);
+        Ok(!third.newline_before
+            && matches!(&third.kind, TokenKind::Ident { name, .. }
+                if name != "in" && name != "instanceof" && (!in_for_head || name != "of" || self.ctx.await_kw)))
+    }
+
+    /// `using of =` ahead, with no line break after `using`.
+    fn at_using_of_initializer(&mut self) -> PResult<bool> {
+        let next = self.peek()?;
+        if !next.is_word("of") || next.newline_before {
+            return Ok(false);
+        }
+        let cp = self.checkpoint();
+        self.advance()?;
+        self.advance()?;
+        let third = self.tok.is_punct(Punct::Eq);
+        self.rewind(cp);
+        Ok(third)
+    }
+
     fn statement(&mut self) -> PResult<Stmt> {
+        self.guard()?;
+        let sub = std::mem::take(&mut self.sub_stmt);
         let start = self.tok.span;
         match &self.tok.kind {
             TokenKind::Punct(Punct::LBrace) => {
@@ -535,6 +617,7 @@ impl<'a> Parser<'a> {
                         self.expect(Punct::LParen)?;
                         let object = self.expression(false)?;
                         self.expect(Punct::RParen)?;
+                        self.sub_stmt = true;
                         let body = self.statement()?;
                         Ok(Stmt::With {
                             object: Box::new(object),
@@ -564,10 +647,10 @@ impl<'a> Parser<'a> {
                         Err(self.err(start, "function declarations are not allowed here"))
                     }
                     "class" => Err(self.err(start, "class declarations are not allowed here")),
-                    _ => self.expression_or_labeled(),
+                    _ => self.expression_or_labeled(sub),
                 }
             }
-            _ => self.expression_or_labeled(),
+            _ => self.expression_or_labeled(sub),
         }
     }
 
@@ -582,11 +665,12 @@ impl<'a> Parser<'a> {
         }
         self.advance()?;
         self.check_block_decls(&body)?;
-        Ok(body)
+        Ok(lower_using_scope(body))
     }
 
     fn loop_body(&mut self) -> PResult<Stmt> {
         self.labels.iteration_depth += 1;
+        self.sub_stmt = true;
         let r = self.statement();
         self.labels.iteration_depth -= 1;
         r
@@ -615,8 +699,12 @@ impl<'a> Parser<'a> {
     /// Annex B: `if (x) function f() {}` in sloppy code.
     fn if_body(&mut self) -> PResult<Stmt> {
         if !self.ctx.strict && self.is_word("function") {
+            if self.peek()?.is_punct(Punct::Star) {
+                return Err(self.err(self.tok.span, "generator declarations are not allowed here"));
+            }
             return Ok(Stmt::Function(Box::new(self.function(false, true, false)?)));
         }
+        self.sub_stmt = true;
         self.statement()
     }
 
@@ -694,6 +782,9 @@ impl<'a> Parser<'a> {
             });
         }
         self.labels.switch_depth -= 1;
+        if let Some(Stmt::Var(d)) = cases.iter().flat_map(|c| c.body.iter()).find(|s| is_using_decl(s)) {
+            return Err(self.err(d.span, "'using' declarations are not allowed directly in a case clause"));
+        }
         let all_case_stmts: Vec<&Stmt> = cases.iter().flat_map(|c| c.body.iter()).collect();
         self.check_block_decls_refs(&all_case_stmts)?;
         Ok(Stmt::Switch {
@@ -718,6 +809,31 @@ impl<'a> Parser<'a> {
                 None
             };
             let body = self.block()?;
+            if let Some(p) = &param {
+                let mut names = Vec::new();
+                collect_pattern_names(p, &mut names);
+                for (i, (n, sp)) in names.iter().enumerate() {
+                    if names[..i].iter().any(|(m, _)| m == n) {
+                        return Err(self.err(*sp, format!("Identifier '{n}' has already been declared")));
+                    }
+                }
+                for st in &body {
+                    let mut lex = Vec::new();
+                    match st {
+                        Stmt::Var(vd) if !matches!(vd.kind, VarKind::Var) => {
+                            for d in &vd.decls {
+                                collect_pattern_names(&d.target, &mut lex);
+                            }
+                        }
+                        Stmt::Class(c) => lex.extend(c.name.clone().map(|n| (n, c.span))),
+                        Stmt::Function(f) => lex.extend(f.name.clone().map(|n| (n, f.span))),
+                        _ => {}
+                    }
+                    if let Some((n, sp)) = lex.iter().find(|(n, _)| names.iter().any(|(m, _)| m == n)) {
+                        return Err(self.err(*sp, format!("Identifier '{n}' has already been declared")));
+                    }
+                }
+            }
             Some(CatchClause {
                 param,
                 body,
@@ -764,13 +880,23 @@ impl<'a> Parser<'a> {
                 Some(VarKind::Const)
             } else if self.at_let_declaration()? {
                 Some(VarKind::Let)
-            } else if self.at_using_declaration()? && !self.peek()?.is_word("of") {
+            } else if self.at_using_declaration()? {
                 Some(VarKind::Using)
+            } else if self.is_word("using") && self.at_using_of_initializer()? {
+                // `for (using of = r;;)`: only for-of forbids a `using` binding named `of`.
+                Some(VarKind::Using)
+            } else if self.at_await_using_declaration(true)? {
+                self.advance()?;
+                Some(VarKind::AwaitUsing)
             } else {
                 None
             };
             if let Some(kind) = decl_kind {
+                let is_using = matches!(kind, VarKind::Using | VarKind::AwaitUsing);
                 let decl = self.var_decl(kind, true)?;
+                if is_using && self.is_word("in") {
+                    return Err(self.err(decl.span, "'using' declarations are not allowed in for-in loops"));
+                }
                 if (self.is_word("of") || self.is_word("in")) && decl.decls.len() == 1 {
                     let is_of = self.is_word("of");
                     let d = &decl.decls[0];
@@ -786,7 +912,7 @@ impl<'a> Parser<'a> {
                     return self.for_in_of_rest(start, ForHead::Var(kind, target), is_of, is_await);
                 }
                 for d in &decl.decls {
-                    if d.init.is_none() && (kind == VarKind::Const || !matches!(d.target, Pattern::Ident(..))) {
+                    if d.init.is_none() && (kind == VarKind::Const || is_using || !matches!(d.target, Pattern::Ident(..))) {
                         return Err(self.err(d.span, "missing initializer in declaration"));
                     }
                 }
@@ -828,12 +954,27 @@ impl<'a> Parser<'a> {
         };
         self.expect(Punct::RParen)?;
         let body = self.loop_body()?;
+        let span = self.span_from(start);
+        if let Some(ForInit::Var(d)) = &init
+            && d.kind != VarKind::Var
+        {
+            let pats: Vec<&Pattern> = d.decls.iter().map(|x| &x.target).collect();
+            self.check_for_head_names(&pats, &body)?;
+        }
+        if let Some(ForInit::Var(d)) = &init
+            && matches!(d.kind, VarKind::Using | VarKind::AwaitUsing)
+        {
+            // `for (using x = r; ...)`: the resources live as long as the whole loop.
+            let Some(ForInit::Var(d)) = init else { unreachable!() };
+            let looped = Stmt::For { init: None, test, update, body: Box::new(body), span };
+            return Ok(Stmt::Block(lower_using_scope(vec![Stmt::Var(d), looped]), span));
+        }
         Ok(Stmt::For {
             init,
             test,
             update,
             body: Box::new(body),
-            span: self.span_from(start),
+            span,
         })
     }
 
@@ -851,6 +992,28 @@ impl<'a> Parser<'a> {
         Ok(first)
     }
 
+    /// Early errors of a lexical for head (§14.7.4.1, §14.7.5.1): its bound names must be
+    /// distinct and none may also be a var-declared name of the body.
+    fn check_for_head_names(&self, pats: &[&Pattern], body: &Stmt) -> PResult<()> {
+        let mut names = Vec::new();
+        for p in pats {
+            collect_pattern_names(p, &mut names);
+        }
+        for (i, (n, sp)) in names.iter().enumerate() {
+            if names[..i].iter().any(|(m, _)| m == n) {
+                return Err(self.err(*sp, format!("Identifier '{n}' has already been declared")));
+            }
+        }
+        let mut vars = Vec::new();
+        collect_stmt_var_names(body, &mut vars);
+        for (v, sp) in vars {
+            if names.iter().any(|(n, _)| *n == v) {
+                return Err(self.err(sp, format!("Identifier '{v}' has already been declared")));
+            }
+        }
+        Ok(())
+    }
+
     fn for_in_of_rest(&mut self, start: Span, left: ForHead, is_of: bool, is_await: bool) -> PResult<Stmt> {
         self.advance()?;
         let right = if is_of {
@@ -859,8 +1022,22 @@ impl<'a> Parser<'a> {
             self.expression(false)?
         };
         self.expect(Punct::RParen)?;
-        let body = self.loop_body()?;
+        let mut body = self.loop_body()?;
         let span = self.span_from(start);
+        if let ForHead::Var(kind, p) = &left
+            && *kind != VarKind::Var
+        {
+            self.check_for_head_names(&[p], &body)?;
+        }
+        let mut left = left;
+        if let ForHead::Var(kind @ (VarKind::Using | VarKind::AwaitUsing), Pattern::Ident(name, nspan)) = &left {
+            // `for (using x of xs) body`: each iteration's value is disposed when that
+            // iteration ends.
+            let is_async = *kind == VarKind::AwaitUsing;
+            let add = add_resource_stmt(is_async, name, *nspan);
+            body = Stmt::Block(wrap_dispose(vec![add, body], is_async, span), span);
+            left = ForHead::Var(VarKind::Const, Pattern::Ident(name.clone(), *nspan));
+        }
         Ok(if is_of {
             Stmt::ForOf {
                 left,
@@ -879,7 +1056,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn expression_or_labeled(&mut self) -> PResult<Stmt> {
+    fn expression_or_labeled(&mut self, sub: bool) -> PResult<Stmt> {
         let start = self.tok.span;
         // `label: statement`
         let label_name = self.tok.ident_name().map(str::to_string);
@@ -894,12 +1071,16 @@ impl<'a> Parser<'a> {
             }
             let is_loop = self.is_word("for") || self.is_word("while") || self.is_word("do");
             self.labels.names.push((label.clone(), is_loop));
-            let body = if !self.ctx.strict && self.is_word("function") {
-                match self.function(false, true, false) {
-                    Ok(f) => Ok(Stmt::Function(Box::new(f))),
-                    Err(e) => Err(e),
+            let body = if self.is_word("function") {
+                // Annex B: a labelled plain function in sloppy code, except as the body
+                // of an `if`, a loop or `with`.
+                if self.ctx.strict || sub || self.peek()?.is_punct(Punct::Star) {
+                    Err(self.err(self.tok.span, "function declarations are not allowed here"))
+                } else {
+                    self.function(false, true, false).map(|f| Stmt::Function(Box::new(f)))
                 }
             } else {
+                self.sub_stmt = sub;
                 self.statement()
             };
             self.labels.names.pop();
@@ -912,6 +1093,12 @@ impl<'a> Parser<'a> {
         if self.is_word("let") && self.peek()?.is_punct(Punct::LBracket) {
             return Err(self.err(start, "an expression statement cannot start with 'let ['"));
         }
+        if self.is_word("async") && !self.tok_has_escape() {
+            let next = self.peek()?;
+            if next.is_word("function") && !next.newline_before {
+                return Err(self.err(start, "async function declarations are not allowed here"));
+            }
+        }
         let expr = self.expression(false)?;
         self.semicolon()?;
         Ok(Stmt::Expr(Box::new(expr), self.span_from(start)))
@@ -923,7 +1110,7 @@ impl<'a> Parser<'a> {
         let mut decls = Vec::new();
         loop {
             let dstart = self.tok.span;
-            let target = if kind == VarKind::Using {
+            let target = if kind == VarKind::Using || kind == VarKind::AwaitUsing {
                 let (n, s) = self.binding_identifier()?;
                 Pattern::Ident(n, s)
             } else {
@@ -941,8 +1128,11 @@ impl<'a> Parser<'a> {
                 None
             };
             if !in_for && init.is_none() {
-                if kind == VarKind::Const || kind == VarKind::Using {
+                if kind == VarKind::Const {
                     return Err(self.err(dstart, "missing initializer in const declaration"));
+                }
+                if kind == VarKind::Using || kind == VarKind::AwaitUsing {
+                    return Err(self.err(dstart, "missing initializer in 'using' declaration"));
                 }
                 if !matches!(target, Pattern::Ident(..)) {
                     return Err(self.err(dstart, "missing initializer in destructuring declaration"));
@@ -968,6 +1158,7 @@ impl<'a> Parser<'a> {
     // Binding patterns
 
     fn binding_target(&mut self) -> PResult<Pattern> {
+        self.guard()?;
         let start = self.tok.span;
         if self.is(Punct::LBracket) {
             self.advance()?;
@@ -1076,6 +1267,7 @@ impl<'a> Parser<'a> {
                 let inner = Ctx {
                     yield_kw: is_generator,
                     await_kw: is_async || self.module,
+                    in_static_block: false,
                     ..self.ctx
                 };
                 self.with_ctx(inner, |p| p.check_binding_name(&name, span))?;
@@ -1086,6 +1278,9 @@ impl<'a> Parser<'a> {
             Some(name)
         };
         let mut f = self.function_rest(start, is_async, is_generator, false)?;
+        if f.strict && matches!(name.as_deref(), Some("eval" | "arguments")) {
+            return Err(self.err(start, "a strict function cannot be named 'eval' or 'arguments'"));
+        }
         f.name = name;
         Ok(f)
     }
@@ -1107,6 +1302,7 @@ impl<'a> Parser<'a> {
             allow_super_call: self.ctx.allow_super_call && is_method,
             allow_super_prop: is_method,
             allow_new_target: true,
+            in_static_block: false,
         };
         let ctx = Ctx {
             allow_super_call: if is_method { self.ctx.allow_super_call } else { false },
@@ -1122,6 +1318,11 @@ impl<'a> Parser<'a> {
         );
         let r = self.with_ctx(ctx, |p| {
             let params = p.formal_params()?;
+            if (is_generator || is_async) && params_contain_yield_or_await(&params, is_generator, is_async) {
+                // Early errors (§15.5.1, §15.8.1, §15.6.1): FormalParameters Contains
+                // YieldExpression / AwaitExpression.
+                return Err(p.err(start, "yield and await expressions are not allowed in formal parameters"));
+            }
             let simple = params.iter().all(|x| x.default.is_none() && !x.rest && matches!(x.pattern, Pattern::Ident(..)));
             p.expect(Punct::LBrace)?;
             let mut body = Vec::new();
@@ -1150,7 +1351,7 @@ impl<'a> Parser<'a> {
             Ok(Function {
                 name: None,
                 params,
-                body: FunctionBody::Block(body),
+                body: FunctionBody::Block(lower_using_body(body)),
                 is_async,
                 is_generator,
                 is_arrow: false,
@@ -1302,6 +1503,7 @@ impl<'a> Parser<'a> {
                     allow_super_call: false,
                     allow_super_prop: true,
                     allow_new_target: true,
+                    in_static_block: true,
                     ..self.ctx
                 };
                 let saved = std::mem::replace(&mut self.labels, Labels { names: vec![], iteration_depth: 0, switch_depth: 0 });
@@ -1315,6 +1517,8 @@ impl<'a> Parser<'a> {
                 return Ok(ClassMember::StaticBlock(body?, self.span_from(start)));
             }
         }
+        // A method's source text (Function.prototype.toString) starts after `static`.
+        let method_start = self.tok.span;
         if self.is_word("accessor") && modifier_follows(self)? && !self.peek()?.newline_before {
             self.advance()?;
             is_accessor = true;
@@ -1350,7 +1554,7 @@ impl<'a> Parser<'a> {
             }
             let saved = self.ctx.allow_super_call;
             self.ctx.allow_super_call = kind == MethodKind::Constructor && derived;
-            let func = self.function_rest(start, is_async, is_generator, true);
+            let func = self.function_rest(method_start, is_async, is_generator, true);
             self.ctx.allow_super_call = saved;
             let func = func?;
             check_accessor_params(kind, &func).map_err(|m| self.err(key_span, m))?;
@@ -1367,7 +1571,7 @@ impl<'a> Parser<'a> {
             return Err(self.unexpected("expected '('"));
         }
         // A field.
-        if is_ctor_name || matches!(&key, PropKey::Private(n) if n == "constructor") {
+        if matches!(&key, PropKey::Ident(n) | PropKey::Str(n) | PropKey::Private(n) if n == "constructor") {
             return Err(self.err(key_span, "a class field cannot be named 'constructor'"));
         }
         if is_static && matches!(&key, PropKey::Ident(n) | PropKey::Str(n) if n == "prototype") {
@@ -1382,6 +1586,7 @@ impl<'a> Parser<'a> {
                 allow_super_call: false,
                 allow_super_prop: true,
                 allow_new_target: true,
+                in_static_block: false,
                 ..self.ctx
             };
             Some(Box::new(self.with_ctx(ctx, |p| p.assignment(false))?))
@@ -1679,6 +1884,7 @@ impl<'a> Parser<'a> {
 
     /// AssignmentExpression.
     fn assignment(&mut self, no_in: bool) -> PResult<Expr> {
+        self.guard()?;
         let start = self.tok.span;
 
         // `yield`
@@ -1860,8 +2066,9 @@ impl<'a> Parser<'a> {
                         }
                         Param { pattern: self.expr_to_pattern(e, true)?, default: None, rest: true }
                     }
-                    ArrayElem::Expr(Expr::Assign { op: AssignOp::Assign, target, value, .. }) => {
-                        Param { pattern: *target, default: Some(value), rest: false }
+                    ArrayElem::Expr(e @ Expr::Assign { op: AssignOp::Assign, .. }) => {
+                        let el = self.expr_to_elem(e, true)?;
+                        Param { pattern: el.target, default: el.default, rest: false }
                     }
                     ArrayElem::Expr(e) => Param { pattern: self.expr_to_pattern(e, true)?, default: None, rest: false },
                 };
@@ -1933,6 +2140,7 @@ impl<'a> Parser<'a> {
             yield_kw: false,
             await_kw: is_async,
             in_class_field: self.ctx.in_class_field && !is_async,
+            in_static_block: false,
             ..self.ctx
         };
         let saved_labels = std::mem::replace(&mut self.labels, Labels { names: vec![], iteration_depth: 0, switch_depth: 0 });
@@ -1954,7 +2162,7 @@ impl<'a> Parser<'a> {
                     body.push(p.statement_list_item()?);
                 }
                 p.advance()?;
-                Ok((FunctionBody::Block(body), p.ctx.strict))
+                Ok((FunctionBody::Block(lower_using_body(body)), p.ctx.strict))
             } else {
                 if p.ctx.strict {
                     p.recheck_params_strict(&params)?;
@@ -2095,6 +2303,7 @@ impl<'a> Parser<'a> {
     }
 
     fn unary(&mut self) -> PResult<Expr> {
+        self.guard()?;
         if self.pending_primary.is_some() {
             return self.postfix();
         }
@@ -2353,6 +2562,7 @@ impl<'a> Parser<'a> {
     }
 
     fn primary(&mut self) -> PResult<Expr> {
+        self.guard()?;
         let start = self.tok.span;
         let tok = self.tok.clone();
         match tok.kind {
@@ -2383,6 +2593,10 @@ impl<'a> Parser<'a> {
                 let TokenKind::RegExp { pattern, flags } = self.tok.kind.clone() else {
                     return Err(self.err(start, "expected regular expression"));
                 };
+                // Early error (ES 13.2.7.2): the body and flags must form a valid pattern.
+                if let Err(msg) = crate::regexp::CompiledRegExp::compile(&pattern, &flags) {
+                    return Err(self.err(start, &format!("Invalid regular expression: /{pattern}/{flags}: {msg}")));
+                }
                 self.advance()?;
                 Ok(Expr::RegExp { pattern, flags, span: self.span_from(start) })
             }
@@ -2477,7 +2691,8 @@ impl<'a> Parser<'a> {
                 elems.push(None);
                 continue;
             }
-            let e = if self.eat(Punct::Ellipsis)? {
+            let spread = self.eat(Punct::Ellipsis)?;
+            let e = if spread {
                 ArrayElem::Spread(self.assignment(false)?)
             } else {
                 ArrayElem::Expr(self.assignment(false)?)
@@ -2485,6 +2700,9 @@ impl<'a> Parser<'a> {
             elems.push(Some(e));
             if !self.is(Punct::RBracket) {
                 self.expect(Punct::Comma)?;
+                if spread && self.is(Punct::RBracket) {
+                    self.spread_trailing_comma.push(start.start);
+                }
             }
         }
         Ok(Expr::Array(elems, self.span_from(start)))
@@ -2579,9 +2797,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expr_to_pattern(&self, e: Expr, binding: bool) -> PResult<Pattern> {
-        match e {
+    fn expr_to_pattern(&self, mut e: Expr, binding: bool) -> PResult<Pattern> {
+        match &mut e {
             Expr::Ident(n, s) => {
+                let (n, s) = (std::mem::take(n), *s);
                 if self.ctx.strict && (n == "eval" || n == "arguments") {
                     return Err(self.err(s, format!("cannot assign to '{n}' in strict mode")));
                 }
@@ -2589,11 +2808,12 @@ impl<'a> Parser<'a> {
             }
             Expr::Member { optional: false, .. } if !binding => Ok(Pattern::Expr(Box::new(e))),
             Expr::Call { optional: false, .. } if !binding && !self.ctx.strict => Ok(Pattern::Expr(Box::new(e))),
-            Expr::Paren(inner, s) => match *inner {
-                Expr::Object(..) | Expr::Array(..) => Err(self.err(s, "invalid destructuring target")),
-                other => self.expr_to_pattern(other, binding),
+            Expr::Paren(inner, s) => match &**inner {
+                Expr::Object(..) | Expr::Array(..) => Err(self.err(*s, "invalid destructuring target")),
+                _ => self.expr_to_pattern(inner.take(), binding),
             },
             Expr::Array(elems, span) => {
+                let (elems, span) = (std::mem::take(elems), *span);
                 let mut out = Vec::new();
                 let mut rest = None;
                 let n = elems.len();
@@ -2601,7 +2821,7 @@ impl<'a> Parser<'a> {
                     match el {
                         None => out.push(None),
                         Some(ArrayElem::Spread(e)) => {
-                            if i + 1 != n {
+                            if i + 1 != n || self.spread_trailing_comma.contains(&span.start) {
                                 return Err(self.err(span, "rest element must be last"));
                             }
                             if matches!(e, Expr::Assign { .. }) {
@@ -2615,6 +2835,7 @@ impl<'a> Parser<'a> {
                 Ok(Pattern::Array { elems: out, rest, span })
             }
             Expr::Object(props, span) => {
+                let (props, span) = (std::mem::take(props), *span);
                 let mut out = Vec::new();
                 let mut rest = None;
                 let n = props.len();
@@ -2655,9 +2876,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expr_to_elem(&self, e: Expr, binding: bool) -> PResult<PatternElem> {
-        if let Expr::Assign { op: AssignOp::Assign, target, value, .. } = e {
-            return Ok(PatternElem { target: *target, default: Some(value) });
+    fn expr_to_elem(&self, mut e: Expr, binding: bool) -> PResult<PatternElem> {
+        if let Expr::Assign { op: AssignOp::Assign, target, value, span } = &mut e {
+            let target = std::mem::replace(&mut **target, Pattern::Ident(String::new(), *span));
+            let value = std::mem::replace(value, Box::new(Expr::Null(*span)));
+            return Ok(PatternElem { target, default: Some(value) });
         }
         Ok(PatternElem { target: self.expr_to_pattern(e, binding)?, default: None })
     }
@@ -2698,6 +2921,7 @@ impl<'a> Parser<'a> {
         use std::collections::HashSet;
         let mut lex_all = HashSet::new();
         let mut lex_strict = HashSet::new();
+        let mut plain_fns: HashSet<String> = HashSet::new();
         let mut lex_tmp = Vec::new();
         for stmt in body {
             match stmt {
@@ -2723,8 +2947,17 @@ impl<'a> Parser<'a> {
                 }
                 Stmt::Function(f) => {
                     if let Some(ref name) = f.name {
+                        let plain = !f.is_async && !f.is_generator;
                         if !lex_all.insert(name.clone()) {
-                            return Err(self.err(f.span, format!("Identifier '{name}' has already been declared")));
+                            // B.3.2.4: sloppy blocks may repeat plain function declarations.
+                            if !(plain && !self.ctx.strict && plain_fns.contains(name)) {
+                                return Err(self.err(f.span, format!("Identifier '{name}' has already been declared")));
+                            }
+                        }
+                        if plain {
+                            plain_fns.insert(name.clone());
+                        } else {
+                            plain_fns.remove(name);
                         }
                         lex_strict.insert(name.clone());
                     }
@@ -2955,7 +3188,16 @@ fn params_contain_yield_or_await(params: &[Param], yield_kw: bool, await_kw: boo
             Expr::Yield { .. } => y,
             Expr::Await(..) => a,
             Expr::Paren(i, _) | Expr::Unary { arg: i, .. } | Expr::Update { arg: i, .. } => expr_has(i, y, a),
-            Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => expr_has(left, y, a) || expr_has(right, y, a),
+            Expr::Binary { .. } | Expr::Logical { .. } => {
+                let mut cur = e;
+                while let Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } = cur {
+                    if expr_has(right, y, a) {
+                        return true;
+                    }
+                    cur = left;
+                }
+                expr_has(cur, y, a)
+            }
             Expr::Assign { value, .. } => expr_has(value, y, a),
             Expr::Conditional { test, cons, alt, .. } => expr_has(test, y, a) || expr_has(cons, y, a) || expr_has(alt, y, a),
             Expr::Sequence(list, _) => list.iter().any(|x| expr_has(x, y, a)),
@@ -2981,4 +3223,166 @@ fn pattern_has_expr_target(p: &Pattern) -> bool {
             elems.iter().flatten().any(|x| pattern_has_expr_target(&x.target)) || rest.as_deref().is_some_and(pattern_has_expr_target)
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Lowering of `using` / `await using` (Explicit Resource Management)
+//
+// A statement list that declares `using` bindings becomes
+//
+//     const %ds = %DisposeNew();
+//     try {
+//         const x = init; if (%DisposeAddSync(%ds, x)) {}      // per binding, in order
+//         ...the rest of the list...
+//     } catch (%e) { if (%DisposeSetError(%ds, %e)) {} }
+//     finally { if (%DisposeAllSync(%ds)) {} }
+//
+// and, when any binding is `await using`, a finally that awaits between resources:
+//
+//     finally {
+//         while (%DisposeStep(%ds)) {
+//             try { if (await %DisposeTakePending(%ds)) {} } catch (%e) { if (%DisposeSetError(%ds, %e)) {} }
+//         }
+//         if (%DisposeFinish(%ds)) {}
+//     }
+//
+// `%` names cannot be written in source, so the lowering never collides with user code.
+// Wrapping hidden calls in `if` keeps them out of the statement-list completion value.
+
+const DISPOSE_CAP: &str = "%ds";
+const DISPOSE_ERR: &str = "%e";
+
+fn is_using_decl(s: &Stmt) -> bool {
+    matches!(s, Stmt::Var(d) if matches!(d.kind, VarKind::Using | VarKind::AwaitUsing))
+}
+
+fn hidden_call(name: &str, args: Vec<Expr>, span: Span) -> Expr {
+    Expr::Call {
+        callee: Box::new(Expr::Ident(name.to_string(), span)),
+        args: args.into_iter().map(ArrayElem::Expr).collect(),
+        optional: false,
+        span,
+    }
+}
+
+fn ident(name: &str, span: Span) -> Expr {
+    Expr::Ident(name.to_string(), span)
+}
+
+/// `if (e) {}`: evaluates `e` for its effects without touching the completion value.
+fn effect_stmt(e: Expr, span: Span) -> Stmt {
+    Stmt::If { test: Box::new(e), cons: Box::new(Stmt::Empty(span)), alt: None, span }
+}
+
+fn add_resource_stmt(is_async: bool, name: &str, span: Span) -> Stmt {
+    let f = if is_async { "%DisposeAddAsync" } else { "%DisposeAddSync" };
+    effect_stmt(hidden_call(f, vec![ident(DISPOSE_CAP, span), ident(name, span)], span), span)
+}
+
+fn set_error_handler(span: Span) -> CatchClause {
+    CatchClause {
+        param: Some(Pattern::Ident(DISPOSE_ERR.to_string(), span)),
+        body: vec![effect_stmt(hidden_call("%DisposeSetError", vec![ident(DISPOSE_CAP, span), ident(DISPOSE_ERR, span)], span), span)],
+        span,
+    }
+}
+
+/// The statements that dispose the scope's resources: the `finally` of the lowering.
+fn dispose_finalizer(is_async: bool, span: Span) -> Vec<Stmt> {
+    let cap = || ident(DISPOSE_CAP, span);
+    if !is_async {
+        return vec![effect_stmt(hidden_call("%DisposeAllSync", vec![cap()], span), span)];
+    }
+    let awaited = Expr::Await(Box::new(hidden_call("%DisposeTakePending", vec![cap()], span)), span);
+    let step = Stmt::Try {
+        block: vec![effect_stmt(awaited, span)],
+        handler: Some(set_error_handler(span)),
+        finalizer: None,
+        span,
+    };
+    vec![
+        Stmt::While { test: Box::new(hidden_call("%DisposeStep", vec![cap()], span)), body: Box::new(Stmt::Block(vec![step], span)), span },
+        effect_stmt(hidden_call("%DisposeFinish", vec![cap()], span), span),
+    ]
+}
+
+/// `const %ds = %DisposeNew();`
+fn cap_decl(span: Span) -> Stmt {
+    Stmt::Var(VarDecl {
+        kind: VarKind::Const,
+        decls: vec![VarDeclarator {
+            target: Pattern::Ident(DISPOSE_CAP.to_string(), span),
+            init: Some(Box::new(hidden_call("%DisposeNew", Vec::new(), span))),
+            span,
+        }],
+        span,
+    })
+}
+
+/// Wraps `body` in the try statement that disposes the scope's resources.
+fn wrap_dispose(body: Vec<Stmt>, is_async: bool, span: Span) -> Vec<Stmt> {
+    let finalizer = dispose_finalizer(is_async, span);
+    vec![
+        cap_decl(span),
+        Stmt::Try { block: body, handler: Some(set_error_handler(span)), finalizer: Some(finalizer), span },
+    ]
+}
+
+/// Replaces each `using` declaration with `const` bindings, each followed by the call
+/// that adds it to the scope's resources. Returns the span of the first one and whether
+/// any is `await using`.
+fn expand_using_decls(stmts: Vec<Stmt>) -> (Vec<Stmt>, Option<Span>, bool) {
+    let mut first = None;
+    let mut is_async = false;
+    let mut body = Vec::with_capacity(stmts.len() + 4);
+    for s in stmts {
+        match s {
+            Stmt::Var(d) if matches!(d.kind, VarKind::Using | VarKind::AwaitUsing) => {
+                let decl_async = d.kind == VarKind::AwaitUsing;
+                is_async |= decl_async;
+                first.get_or_insert(d.span);
+                for decl in d.decls {
+                    let Pattern::Ident(name, nspan) = &decl.target else { unreachable!("using binds identifiers only") };
+                    let add = add_resource_stmt(decl_async, name, *nspan);
+                    body.push(Stmt::Var(VarDecl { kind: VarKind::Const, decls: vec![decl], span: d.span }));
+                    body.push(add);
+                }
+            }
+            other => body.push(other),
+        }
+    }
+    (body, first, is_async)
+}
+
+/// A module that exports bindings keeps its declarations at the top level: its `using`
+/// resources are disposed when evaluation reaches the end of the module.
+fn lower_using_module(stmts: Vec<Stmt>) -> Vec<Stmt> {
+    let (body, first, is_async) = expand_using_decls(stmts);
+    let Some(span) = first else { return body };
+    let (imports, rest): (Vec<Stmt>, Vec<Stmt>) = body.into_iter().partition(|s| matches!(s, Stmt::Import(_)));
+    let mut out = imports;
+    out.push(cap_decl(span));
+    out.extend(rest);
+    out.extend(dispose_finalizer(is_async, span));
+    out
+}
+
+/// Lowers a block's statement list when it declares `using` bindings (see above).
+fn lower_using_scope(stmts: Vec<Stmt>) -> Vec<Stmt> {
+    if !stmts.iter().any(is_using_decl) {
+        return stmts;
+    }
+    let (body, first, is_async) = expand_using_decls(stmts);
+    wrap_dispose(body, is_async, first.unwrap_or_default())
+}
+
+/// Lowers a function body, keeping its directive prologue in front.
+fn lower_using_body(mut stmts: Vec<Stmt>) -> Vec<Stmt> {
+    if !stmts.iter().any(is_using_decl) {
+        return stmts;
+    }
+    let n = stmts.iter().take_while(|s| matches!(s, Stmt::Directive(..))).count();
+    let rest = stmts.split_off(n);
+    stmts.extend(lower_using_scope(rest));
+    stmts
 }

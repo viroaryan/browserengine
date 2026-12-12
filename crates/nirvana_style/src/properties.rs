@@ -34,16 +34,22 @@ pub fn is_inherited_property(prop: &str) -> bool {
             | "text-shadow"
             | "direction"
             | "writing-mode"
+            | "accent-color"
             | "overflow-wrap"
             | "word-wrap"
             | "word-break"
             | "hyphens"
             | "visibility"
+            | "pointer-events"
             | "list-style"
             | "list-style-type"
             | "cursor"
             | "quotes"
             | "color-scheme"
+            | "border-spacing"
+            | "-nirvana-border-spacing-h"
+            | "-nirvana-border-spacing-v"
+            | "border-collapse"
     )
 }
 
@@ -60,6 +66,9 @@ pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValue
     computed.font_family = parent.font_family.clone();
     computed.font = parent.font.clone();
     computed.letter_spacing = parent.letter_spacing;
+    computed.border_spacing_h = parent.border_spacing_h;
+    computed.border_spacing_v = parent.border_spacing_v;
+    computed.border_collapse = parent.border_collapse;
     computed.word_spacing = parent.word_spacing;
     computed.line_height = parent.line_height;
     computed.line_height_factor = parent.line_height_factor;
@@ -70,9 +79,12 @@ pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValue
     computed.text_indent = parent.text_indent;
     computed.text_shadow = parent.text_shadow;
     computed.direction = parent.direction;
+    computed.vertical_writing_mode = parent.vertical_writing_mode;
+    computed.accent_color = parent.accent_color;
     computed.overflow_wrap = parent.overflow_wrap;
     computed.word_break = parent.word_break;
     computed.visibility_hidden = parent.visibility_hidden;
+    computed.pointer_events_none = parent.pointer_events_none;
     computed.list_style_none = parent.list_style_none;
 }
 
@@ -106,6 +118,9 @@ pub fn apply_css_wide_keyword(
         "display" => {
             computed.display = src.display;
             computed.is_grid = src.display.is_grid();
+            computed.flow_root = src.flow_root;
+            computed.inline_table = src.inline_table;
+            computed.table_group = src.table_group;
         }
         "grid-template-columns" => {
             computed.grid_tracks = src.grid_tracks.clone();
@@ -143,14 +158,34 @@ pub fn apply_css_wide_keyword(
         "background-color" => computed.background_color = src.background_color,
         "background-clip" | "-webkit-background-clip" => {
             computed.background_clip_text = src.background_clip_text;
+            let v = src.bg.as_ref().map(|b| b.clips.clone()).unwrap_or_else(|| crate::background::BgLists::default().clips);
+            computed.bg_mut().clips = v;
         }
         "background-image" => {
             computed.background_image = src.background_image.clone();
             computed.background_image_url = src.background_image_url.clone();
+            let v = src.bg.as_ref().map(|b| b.images.clone()).unwrap_or_default();
+            computed.bg_mut().images = v;
         }
-        "background-size" => computed.background_size = src.background_size,
-        "background-position" => computed.background_position = src.background_position,
-        "background-repeat" => computed.background_repeat = src.background_repeat,
+        "background-size" => {
+            computed.background_size = src.background_size;
+            let v = src.bg.as_ref().map(|b| b.sizes.clone()).unwrap_or_else(|| crate::background::BgLists::default().sizes);
+            computed.bg_mut().sizes = v;
+        }
+        "background-position" => {
+            computed.background_position = src.background_position;
+            let v = src.bg.as_ref().map(|b| b.positions.clone()).unwrap_or_else(|| crate::background::BgLists::default().positions);
+            computed.bg_mut().positions = v;
+        }
+        "background-repeat" => {
+            computed.background_repeat = src.background_repeat;
+            let v = src.bg.as_ref().map(|b| b.repeats.clone()).unwrap_or_else(|| crate::background::BgLists::default().repeats);
+            computed.bg_mut().repeats = v;
+        }
+        "background-origin" => {
+            let v = src.bg.as_ref().map(|b| b.origins.clone()).unwrap_or_else(|| crate::background::BgLists::default().origins);
+            computed.bg_mut().origins = v;
+        }
         "mask-image" | "-webkit-mask-image" | "mask" | "-webkit-mask" => {
             computed.mask_image_url = src.mask_image_url.clone();
         }
@@ -158,7 +193,10 @@ pub fn apply_css_wide_keyword(
         "mask-position" | "-webkit-mask-position" => computed.mask_position = src.mask_position,
         "mask-repeat" | "-webkit-mask-repeat" => computed.mask_repeat = src.mask_repeat,
         "box-sizing" => computed.box_sizing_border_box = src.box_sizing_border_box,
-        "box-shadow" => computed.box_shadow = src.box_shadow,
+        "box-shadow" => {
+            computed.box_shadow = src.box_shadow;
+            computed.box_shadows = src.box_shadows.clone();
+        }
         "text-shadow" => computed.text_shadow = src.text_shadow,
         "width" => computed.width = src.width,
         "height" => computed.height = src.height,
@@ -178,25 +216,39 @@ pub fn apply_css_wide_keyword(
         "right" => computed.right = src.right,
         "bottom" => computed.bottom = src.bottom,
         "left" => computed.left = src.left,
-        "border" | "border-width" => {
-            computed.border_width = src.border_width;
-            computed.border_top_width = src.border_top_width;
-            computed.border_right_width = src.border_right_width;
-            computed.border_bottom_width = src.border_bottom_width;
-            computed.border_left_width = src.border_left_width;
-        }
-        "border-top-width" => computed.border_top_width = src.border_top_width,
-        "border-right-width" => computed.border_right_width = src.border_right_width,
-        "border-bottom-width" => computed.border_bottom_width = src.border_bottom_width,
-        "border-left-width" => computed.border_left_width = src.border_left_width,
-        "border-color" => computed.border_color = src.border_color,
+        "border" | "border-width" => computed.border_spec_widths = src.border_spec_widths,
+        "border-top-width" => computed.border_spec_widths[0] = src.border_spec_widths[0],
+        "border-right-width" => computed.border_spec_widths[1] = src.border_spec_widths[1],
+        "border-bottom-width" => computed.border_spec_widths[2] = src.border_spec_widths[2],
+        "border-left-width" => computed.border_spec_widths[3] = src.border_spec_widths[3],
+        "border-color" => computed.border_colors = src.border_colors,
+        "border-top-color" => computed.border_colors[0] = src.border_colors[0],
+        "border-right-color" => computed.border_colors[1] = src.border_colors[1],
+        "border-bottom-color" => computed.border_colors[2] = src.border_colors[2],
+        "border-left-color" => computed.border_colors[3] = src.border_colors[3],
+        "border-style" => computed.border_styles = src.border_styles,
+        "border-top-style" => computed.border_styles[0] = src.border_styles[0],
+        "border-right-style" => computed.border_styles[1] = src.border_styles[1],
+        "border-bottom-style" => computed.border_styles[2] = src.border_styles[2],
+        "border-left-style" => computed.border_styles[3] = src.border_styles[3],
         "border-radius" => {
             computed.border_radius = src.border_radius;
             computed.border_radius_pct = src.border_radius_pct;
         }
         "outline-width" => computed.outline_width = src.outline_width,
-        "outline-color" => computed.outline_color = src.outline_color,
-        "outline-offset" => computed.outline_offset = src.outline_offset,
+        "outline-style" => {
+            computed.outline_style = src.outline_style;
+            computed.outline_auto = src.outline_auto;
+        }
+        "accent-color" => computed.accent_color = src.accent_color,
+        "outline-color" => {
+            computed.outline_color = src.outline_color;
+            computed.outline_color_auto = src.outline_color_auto;
+        }
+        "outline-offset" => {
+            computed.outline_offset = src.outline_offset;
+            computed.outline_offset_inset = src.outline_offset_inset;
+        }
         "font-size" => {
             computed.font_size = src.font_size;
             computed.keyword_font_size = src.keyword_font_size;
@@ -214,6 +266,12 @@ pub fn apply_css_wide_keyword(
             font_dirty = true;
         }
         "letter-spacing" => computed.letter_spacing = src.letter_spacing,
+        "border-spacing" | "-nirvana-border-spacing-h" | "-nirvana-border-spacing-v" => {
+            computed.border_spacing_h = src.border_spacing_h;
+            computed.border_spacing_v = src.border_spacing_v;
+        }
+        "border-collapse" => computed.border_collapse = src.border_collapse,
+        "table-layout" => computed.table_layout_fixed = src.table_layout_fixed,
         "word-spacing" => computed.word_spacing = src.word_spacing,
         "line-height" => {
             computed.line_height = src.line_height;
@@ -227,12 +285,18 @@ pub fn apply_css_wide_keyword(
         "text-align" => computed.text_align = src.text_align,
         "text-indent" => computed.text_indent = src.text_indent,
         "text-overflow" => computed.text_overflow = src.text_overflow,
-        "line-clamp" | "-webkit-line-clamp" => computed.line_clamp = src.line_clamp,
+        "line-clamp" => {
+            computed.line_clamp = src.line_clamp;
+            computed.line_clamp_auto = src.line_clamp_auto;
+        }
+        "-webkit-line-clamp" => computed.webkit_line_clamp = src.webkit_line_clamp,
+        "-webkit-box-orient" | "box-orient" => computed.webkit_box_vertical = src.webkit_box_vertical,
         "overflow-wrap" | "word-wrap" => computed.overflow_wrap = src.overflow_wrap,
         "word-break" => computed.word_break = src.word_break,
         "direction" => computed.direction = src.direction,
         "vertical-align" => computed.vertical_align = src.vertical_align,
         "object-fit" => computed.object_fit = src.object_fit,
+        "object-position" => computed.object_position = src.object_position,
         "float" => {
             computed.float_mode = src.float_mode;
             computed.float_active = src.float_mode != FloatMode::None;
@@ -241,10 +305,15 @@ pub fn apply_css_wide_keyword(
         "opacity" => computed.opacity = src.opacity,
         "z-index" => computed.z_index = src.z_index,
         "visibility" => computed.visibility_hidden = src.visibility_hidden,
+        "pointer-events" => computed.pointer_events_none = src.pointer_events_none,
         "overflow" | "overflow-x" | "overflow-y" => {
             computed.overflow_hidden = src.overflow_hidden;
             computed.overflow_x_scroll = src.overflow_x_scroll;
+            computed.overflow_x = src.overflow_x;
+            computed.overflow_y = src.overflow_y;
+            computed.overflow_visible_declared = src.overflow_visible_declared;
         }
+        "contain" => computed.contain_paint = src.contain_paint,
         "appearance" | "-webkit-appearance" | "-moz-appearance" => {
             computed.appearance_none = src.appearance_none;
         }
@@ -253,6 +322,14 @@ pub fn apply_css_wide_keyword(
             computed.transform_ops = src.transform_ops.clone();
             computed.offscreen_hidden = false;
         }
+        "transform-origin" => {
+            computed.transform_origin = src.transform_origin;
+            computed.transform_origin_set = src.transform_origin_set;
+        }
+        "transform-box" => computed.transform_box = src.transform_box,
+        "translate" => computed.indiv_translate = src.indiv_translate.clone(),
+        "rotate" => computed.indiv_rotate = src.indiv_rotate.clone(),
+        "scale" => computed.indiv_scale = src.indiv_scale.clone(),
         "mix-blend-mode" => computed.mix_blend_mode = src.mix_blend_mode,
         "list-style" | "list-style-type" => computed.list_style_none = src.list_style_none,
         "flex-grow" => computed.flex_grow = src.flex_grow,
@@ -265,9 +342,17 @@ pub fn apply_css_wide_keyword(
             computed.gap = src.gap;
             computed.row_gap = src.row_gap;
             computed.column_gap = src.column_gap;
+            computed.row_gap_pct = src.row_gap_pct;
+            computed.column_gap_pct = src.column_gap_pct;
         }
-        "row-gap" => computed.row_gap = src.row_gap,
-        "column-gap" => computed.column_gap = src.column_gap,
+        "row-gap" => {
+            computed.row_gap = src.row_gap;
+            computed.row_gap_pct = src.row_gap_pct;
+        }
+        "column-gap" => {
+            computed.column_gap = src.column_gap;
+            computed.column_gap_pct = src.column_gap_pct;
+        }
         "align-self" => computed.align_self = src.align_self,
         "justify-self" => computed.justify_self = src.justify_self,
         "place-self" => {

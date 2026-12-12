@@ -1,14 +1,14 @@
 //! The interpreter: runs bytecode, owns the heap and implements the language's
 //! object model, conversions and operators.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::Instant;
 
 use crate::bigint::BigInt;
 use crate::bytecode::{
-    FunctionCode, Op, PROP_IC_CAP, PROP_IC_OWN_READONLY, PROP_IC_OWN_WRITABLE, PROP_IC_PROTO, PROP_IC_TRANSITION,
+    FunctionCode, Op, PROP_IC_ABSENT, PROP_IC_CAP, PROP_IC_OWN_READONLY, PROP_IC_OWN_WRITABLE, PROP_IC_PROTO, PROP_IC_TRANSITION,
     PropIcEntry,
 };
 use crate::heap::*;
@@ -20,7 +20,11 @@ const PRELUDE: &str = include_str!("prelude.js");
 const MAX_FRAMES: usize = 10_000;
 /// Cap re-entrant Rust-stack VM entries (`native_depth`) so adversarial or cyclic
 /// getters/proxies/callbacks throw `RangeError` cleanly instead of overflowing the OS stack.
-const MAX_NATIVE_DEPTH: u32 = 256;
+const MAX_NATIVE_DEPTH: u32 = 10_000;
+/// Proxies a single property lookup may pass through: a proxy without a `get` trap
+/// forwards to its target, so a target whose prototype chain contains the proxy would
+/// otherwise be looked up forever (V8 reports such cycles as a RangeError too).
+const MAX_PROXY_HOPS: u32 = 100_000;
 /// Rust stack that nested native re-entries (getters, callbacks, module loads) may use.
 /// Each re-entry runs the interpreter loop again on the Rust stack, so a getter cycle can
 /// exhaust a 1 MiB thread (the Windows main-thread default) well before MAX_NATIVE_DEPTH;
@@ -39,6 +43,18 @@ fn stack_marker() -> usize {
 struct GlobalLex {
     value: Val,
     is_const: bool,
+}
+
+/// The state of a realm that is not the current one. The current realm's state lives
+/// in the `Vm` fields themselves; switching realms swaps the two.
+struct RealmStash {
+    realm: Realm,
+    global: ObjRef,
+    global_lex: Vec<GlobalLex>,
+    global_lex_index: HashMap<Rc<str>, u32>,
+    template_cache: HashMap<u32, ObjRef>,
+    module_cache: HashMap<Rc<str>, ObjRef>,
+    module_meta_cache: HashMap<Rc<str>, ObjRef>,
 }
 
 enum StepOutcome {
@@ -66,6 +82,9 @@ pub enum GenResume {
 #[derive(Clone, Debug)]
 pub(crate) enum Job {
     PromiseReaction { reaction: PromiseReaction, fulfilled: bool, value: Val },
+    /// NewPromiseResolveThenableJob (§27.2.2.2): calls `then` on a thenable that a
+    /// promise was resolved with.
+    ResolveThenable { promise: ObjRef, thenable: Val, then: Val },
     Callback { func: Val, this: Val, args: Vec<Val> },
 }
 
@@ -147,6 +166,8 @@ struct Frame {
     generator: Option<ObjRef>,
     /// Returning from this frame ends the current `run` (a call from Rust).
     stop: bool,
+    /// The realm that was current before this frame was pushed; restored when it pops.
+    saved_realm: u16,
 }
 
 /// Prototypes and constructors every realm needs.
@@ -166,21 +187,65 @@ pub struct Realm {
     pub reference_error_proto: ObjRef,
     pub syntax_error_proto: ObjRef,
     pub uri_error_proto: ObjRef,
+    pub eval_error_proto: ObjRef,
+    pub aggregate_error_proto: ObjRef,
+    pub suppressed_error_proto: ObjRef,
     pub regexp_proto: ObjRef,
     pub promise_proto: ObjRef,
     pub map_proto: ObjRef,
     pub set_proto: ObjRef,
     pub weak_map_proto: ObjRef,
     pub weak_set_proto: ObjRef,
+    pub weak_ref_proto: ObjRef,
+    pub finalization_registry_proto: ObjRef,
     pub date_proto: ObjRef,
     pub array_buffer_proto: ObjRef,
     pub data_view_proto: ObjRef,
     pub typed_array_proto: ObjRef,
     pub typed_array_protos: [ObjRef; TypedArrayKind::COUNT],
+    /// Prototypes of the Temporal classes, indexed by `temporal::Class`.
+    pub temporal_protos: [ObjRef; crate::temporal::CLASS_COUNT],
     pub iterator_proto: ObjRef,
     /// Shared prototype of the built-in iterators (%ArrayIteratorPrototype% and friends):
     /// holds `next`, inherits from %IteratorPrototype%.
     pub builtin_iterator_proto: ObjRef,
+    /// %RegExpStringIteratorPrototype% (results of `RegExp.prototype[Symbol.matchAll]`).
+    pub regexp_string_iterator_proto: ObjRef,
+    /// %IteratorHelperPrototype% and %WrapForValidIteratorPrototype%.
+    pub iterator_helper_proto: ObjRef,
+    pub wrap_for_valid_iter_proto: ObjRef,
+    /// %DisposableStack.prototype% and %AsyncDisposableStack.prototype%.
+    pub disposable_stack_proto: ObjRef,
+    pub async_disposable_stack_proto: ObjRef,
+    pub shared_array_buffer_proto: ObjRef,
+    /// %ShadowRealm.prototype%.
+    pub shadow_realm_proto: ObjRef,
+    pub array_iterator_proto: ObjRef,
+    /// %MapIteratorPrototype% and %SetIteratorPrototype%.
+    pub map_iterator_proto: ObjRef,
+    pub set_iterator_proto: ObjRef,
+    /// The original `%ArrayIteratorPrototype%.next` and `%TypedArray%.prototype.values`,
+    /// for the fast iteration paths' "not modified by script" checks.
+    pub array_iterator_next: ObjRef,
+    pub typed_array_values: ObjRef,
+    pub typed_array_ctors: [ObjRef; TypedArrayKind::COUNT],
+    /// The intrinsic %Iterator% constructor.
+    pub iterator_ctor: ObjRef,
+    pub array_buffer_ctor: ObjRef,
+    pub shared_array_buffer_ctor: ObjRef,
+    /// The intrinsic %RegExp% constructor (set when the built-ins are installed).
+    pub regexp_ctor: ObjRef,
+    /// The intrinsic %Array% constructor.
+    pub array_ctor: ObjRef,
+    /// The intrinsic %Promise% constructor.
+    pub promise_ctor: ObjRef,
+    /// The intrinsic %AggregateError% constructor.
+    pub aggregate_error_ctor: ObjRef,
+    /// %Array.prototype.values%, also `Array.prototype[Symbol.iterator]` and the
+    /// `Symbol.iterator` of arguments objects.
+    pub array_values: ObjRef,
+    /// %ThrowTypeError% (the `callee` accessor of strict arguments objects).
+    pub throw_type_error: ObjRef,
     pub generator_proto: ObjRef,
     pub async_generator_proto: ObjRef,
     pub async_function_proto: ObjRef,
@@ -203,6 +268,9 @@ pub struct Realm {
     pub sym_replace: SymId,
     pub sym_search: SymId,
     pub sym_split: SymId,
+    pub sym_is_concat_spreadable: SymId,
+    pub sym_dispose: SymId,
+    pub sym_async_dispose: SymId,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -212,12 +280,30 @@ pub enum Hint {
     String,
 }
 
+/// Longest arguments object whose shape `Vm::args_shapes` remembers.
+const ARGS_SHAPE_MAX: usize = 16;
+
 pub struct Vm {
     pub heap: Heap,
     stack: Vec<Val>,
     frames: Vec<Frame>,
     /// Recycled `Frame::args` vectors to avoid per-call heap allocations on hot recursion.
     args_pool: Vec<Vec<Val>>,
+    /// Final shape of an unmodified arguments object, by kind (0 strict, 1 sloppy with
+    /// `callee`, 2 sloppy without) and length (`0` = not seen yet). Shapes never move or
+    /// die, so `CreateArguments` can build later ones in one step, and `apply` can read an
+    /// unmodified one's elements straight from its slots.
+    args_shapes: [[u32; ARGS_SHAPE_MAX]; 3],
+    /// Shape of a fresh built-in function object (`length`, then `name`, both read-only,
+    /// configurable), or `0` before the first one is made.
+    builtin_fn_shape: u32,
+    /// The last `constructor` (index 0) and `then` (index 1) lookups by the promise and
+    /// species machinery that missed the receiver and hit its prototype: (receiver shape,
+    /// prototype, prototype shape, slot). Shapes fix both the miss and the slot, so a
+    /// match reads the prototype's slot directly.
+    inherited_lookup: [(u32, u32, u32, u32); 2],
+    /// The shared empty string, for anonymous built-in function names.
+    empty_str: Rc<str>,
     /// Single-character ASCII strings cached for `String.fromCharCode` fast path.
     pub(crate) ascii_chars: [Rc<str>; 128],
     pub global: ObjRef,
@@ -226,27 +312,53 @@ pub struct Vm {
     /// Bumped whenever a global lexical is declared: it may shadow a cached global property.
     lex_epoch: u64,
     pub realm: Realm,
+    /// Every realm but the current one, by id (the current realm's entry is `None`).
+    realms: Vec<Option<RealmStash>>,
     /// Lines written with `console.log` and friends.
     pub console: Vec<String>,
+    /// `console.count` counters and `console.time` start times, by label.
+    pub(crate) console_counts: std::collections::HashMap<String, u64>,
+    pub(crate) console_timers: std::collections::HashMap<String, std::time::Instant>,
     /// Loop iterations plus calls left before the script is terminated (`u64::MAX`: unlimited).
     pub budget: u64,
     /// Calls to [`Vm::native_tick`] since the budget was last checked.
     native_ticks: u32,
+    /// The local time zone `Date` uses; the host's (`TZ` or `/etc/localtime`) until
+    /// set with [`Vm::set_time_zone`].
+    pub(crate) date_tz: Option<Rc<crate::temporal::tz::TimeZone>>,
     /// Maximum live heap objects allowed after GC before terminating with `RangeError`.
     pub max_live_objects: usize,
     /// The last string a regex searched, encoded (see `builtins::rx`).
     pub(crate) regex_input: Option<(Rc<str>, Rc<crate::regexp::Encoded>)>,
+    /// The legacy static match properties of `RegExp` (`RegExp.lastMatch`, `$1`...).
+    pub(crate) legacy_regexp: crate::builtins::regexp_builtins::LegacyRegExp,
+    /// Set while the job queue is drained from a top level where every live value is in
+    /// a GC root, so the drain may collect between jobs.
+    jobs_gc_safe: bool,
+    /// Compiled patterns by `(source, flags)`, so a literal or `new RegExp` in a loop
+    /// compiles once. Bounded; cleared when full.
+    pub(crate) regexp_cache: HashMap<(Rc<str>, Rc<str>), Rc<crate::regexp::CompiledRegExp>>,
     /// The last string split into UTF-16 units for regex results.
     pub(crate) utf16_units: Option<(Rc<str>, Rc<[u16]>)>,
+    /// Small direct-mapped cache of UTF-16 facts about long strings, so `s.length`,
+    /// `s[i]` and `s.charCodeAt(i)` in loops stay O(1) instead of rescanning the string.
+    str_info: [Option<(Rc<str>, StrInfo)>; STR_INFO_SLOTS],
     /// Wall-clock time after which the script is terminated.
     pub deadline: Option<Instant>,
-    terminating: bool,
+    pub(crate) terminating: bool,
     ticks: u64,
     next_brand: u64,
     /// FIFO microtask queue (Promise reactions, `async`/`await` resumptions, `queueMicrotask`).
     pub(crate) jobs: VecDeque<Job>,
+    /// [[KeptAlive]] (§9.10): WeakRef targets read during the current job, held strongly
+    /// until the job queue drains (ClearKeptObjects).
+    pub(crate) kept_objects: Vec<ObjRef>,
     /// Promises rejected with no handler yet; reported when the job queue drains.
     pub(crate) pending_rejections: Vec<ObjRef>,
+    /// Whether `Atomics.wait` may block this agent (false on a browser main thread).
+    pub(crate) can_block: bool,
+    /// `Atomics.waitAsync` waiters that no `Atomics.notify` has woken yet.
+    pub(crate) async_waiters: Vec<crate::atomics::AsyncWaiter>,
     /// Tagged-template strings objects by call-site id (see `Op::TemplateObject`).
     pub(crate) template_cache: HashMap<u32, ObjRef>,
     /// Reasons of rejections nobody handled, for the embedder's console ("Uncaught (in promise)").
@@ -259,8 +371,20 @@ pub struct Vm {
     host_roots: Vec<ObjRef>,
     /// Nesting depth of Rust native `call`/`construct` frames; auto-GC defers while > 0.
     native_depth: u32,
+    /// Set while a generator resumes by `return(value)` until its GenReturnCheck runs.
+    gen_return_pending: bool,
+    /// Set by `YieldRaw`: the sync generator hands the yielded object to its caller as
+    /// the iterator result itself (`yield*`'s GeneratorYield(innerResult)).
+    pub(crate) yield_raw: bool,
+    /// How a generator suspended at a `YieldStarResume` was resumed: 0 next, 1 throw,
+    /// 2 return (`yield*` forwards each to the inner iterator).
+    pub(crate) yield_star_kind: u8,
     /// Stack address at the outermost native re-entry; see `native_stack_exhausted`.
     native_stack_base: usize,
+    /// Stack address where the outermost interpreter entry started, so recursion that
+    /// never re-enters the interpreter (a proxy forwarding to an object whose prototype
+    /// chain leads back to the proxy) can still be stopped with a RangeError.
+    outer_stack_base: usize,
     /// Bytes of Rust stack nested native re-entries may use before a RangeError.
     native_stack_limit: usize,
     /// Registered ES module source texts keyed by normalized specifier/URL.
@@ -281,10 +405,17 @@ pub struct Vm {
     pub last_error_stack: Option<String>,
     /// Call frames captured when an Error was created or thrown, formatted into its
     /// `stack` string only when a script reads it (capturing is cheap, formatting is not).
-    error_traces: HashMap<ObjRef, Box<[ErrorFrame]>>,
+    error_traces: HashMap<ObjRef, ErrorTrace>,
 }
 
 type ErrorFrame = (Rc<FunctionCode>, u32);
+
+/// The stack trace of an Error object: the frames captured when it was created or
+/// thrown, formatted into its `stack` string on first read.
+enum ErrorTrace {
+    Frames(Box<[ErrorFrame]>),
+    Text(Rc<str>),
+}
 
 /// Pushes every object the embedder holds into the given list, so the collector keeps it.
 pub type RootProvider = Rc<dyn Fn(&mut Vec<ObjRef>)>;
@@ -297,15 +428,127 @@ pub trait ModuleHost {
     fn fetch(&self, url: &str) -> Result<String, String>;
 }
 
-impl Default for Vm {
-    fn default() -> Self {
-        Self::new()
+/// The parts of a realm that every realm shares: well-known symbols and hidden classes.
+#[derive(Clone, Copy)]
+struct RealmShared {
+    iter_result_shape: ShapeId,
+    match_array_shape: ShapeId,
+    regexp_shape: ShapeId,
+    closure_shape: ShapeId,
+    sym_iterator: SymId,
+    sym_async_iterator: SymId,
+    sym_to_primitive: SymId,
+    sym_has_instance: SymId,
+    sym_to_string_tag: SymId,
+    sym_species: SymId,
+    sym_unscopables: SymId,
+    sym_match: SymId,
+    sym_match_all: SymId,
+    sym_replace: SymId,
+    sym_search: SymId,
+    sym_split: SymId,
+    sym_is_concat_spreadable: SymId,
+    sym_dispose: SymId,
+    sym_async_dispose: SymId,
+}
+
+impl Realm {
+    /// Every intrinsic object of the realm, in a fixed order: the GC marks them, and
+    /// the same index names the same intrinsic in every realm.
+    pub(crate) fn objects(&self) -> Vec<ObjRef> {
+        let mut v = vec![
+            self.object_proto,
+            self.function_proto,
+            self.array_proto,
+            self.string_proto,
+            self.number_proto,
+            self.bigint_proto,
+            self.boolean_proto,
+            self.symbol_proto,
+            self.error_proto,
+            self.type_error_proto,
+            self.range_error_proto,
+            self.reference_error_proto,
+            self.syntax_error_proto,
+            self.uri_error_proto,
+            self.eval_error_proto,
+            self.aggregate_error_proto,
+            self.suppressed_error_proto,
+            self.regexp_proto,
+            self.promise_proto,
+            self.map_proto,
+            self.set_proto,
+            self.weak_map_proto,
+            self.weak_set_proto,
+            self.weak_ref_proto,
+            self.finalization_registry_proto,
+            self.date_proto,
+            self.array_buffer_proto,
+            self.data_view_proto,
+            self.typed_array_proto,
+            self.iterator_proto,
+            self.builtin_iterator_proto,
+            self.regexp_string_iterator_proto,
+            self.iterator_helper_proto,
+            self.wrap_for_valid_iter_proto,
+            self.disposable_stack_proto,
+            self.async_disposable_stack_proto,
+            self.shared_array_buffer_proto,
+            self.array_iterator_proto,
+            self.map_iterator_proto,
+            self.set_iterator_proto,
+            self.array_iterator_next,
+            self.typed_array_values,
+            self.iterator_ctor,
+            self.array_buffer_ctor,
+            self.shared_array_buffer_ctor,
+            self.regexp_ctor,
+            self.array_ctor,
+            self.promise_ctor,
+            self.aggregate_error_ctor,
+            self.array_values,
+            self.throw_type_error,
+            self.generator_proto,
+            self.async_generator_proto,
+            self.async_function_proto,
+            self.generator_function_proto,
+            self.async_generator_function_proto,
+            self.eval_fn,
+        ];
+        v.extend(self.typed_array_protos);
+        v.extend(self.temporal_protos);
+        v.extend(self.typed_array_ctors);
+        v
+    }
+
+    fn shared(&self) -> RealmShared {
+        RealmShared {
+            iter_result_shape: self.iter_result_shape,
+            match_array_shape: self.match_array_shape,
+            regexp_shape: self.regexp_shape,
+            closure_shape: self.closure_shape,
+            sym_iterator: self.sym_iterator,
+            sym_async_iterator: self.sym_async_iterator,
+            sym_to_primitive: self.sym_to_primitive,
+            sym_has_instance: self.sym_has_instance,
+            sym_to_string_tag: self.sym_to_string_tag,
+            sym_species: self.sym_species,
+            sym_unscopables: self.sym_unscopables,
+            sym_match: self.sym_match,
+            sym_match_all: self.sym_match_all,
+            sym_replace: self.sym_replace,
+            sym_search: self.sym_search,
+            sym_split: self.sym_split,
+            sym_is_concat_spreadable: self.sym_is_concat_spreadable,
+            sym_dispose: self.sym_dispose,
+            sym_async_dispose: self.sym_async_dispose,
+        }
     }
 }
 
-impl Vm {
-    pub fn new() -> Self {
-        let mut heap = Heap::default();
+/// Allocates the intrinsic objects of a new realm (unpopulated: `builtins::install` fills
+/// them in) and its global object.
+fn alloc_realm(heap: &mut Heap, sh: RealmShared) -> (Realm, ObjRef) {
         let object_proto = heap.alloc(Object::new(None, ObjectKind::Ordinary));
         let mut proto = |kind| heap.alloc(Object::new(Some(object_proto), kind));
         let function_proto = proto(ObjectKind::Native { f: |_, _, _, _| Ok(Val::Undefined), ctor: false });
@@ -322,6 +565,8 @@ impl Vm {
         let set_proto = proto(ObjectKind::Ordinary);
         let weak_map_proto = proto(ObjectKind::Ordinary);
         let weak_set_proto = proto(ObjectKind::Ordinary);
+        let weak_ref_proto = proto(ObjectKind::Ordinary);
+        let finalization_registry_proto = proto(ObjectKind::Ordinary);
         let date_proto = proto(ObjectKind::Ordinary);
         let array_buffer_proto = proto(ObjectKind::Ordinary);
         let data_view_proto = proto(ObjectKind::Ordinary);
@@ -341,10 +586,22 @@ impl Vm {
             sub(typed_array_proto),
             sub(typed_array_proto),
             sub(typed_array_proto),
+            sub(typed_array_proto),
         ];
+        let temporal_protos = std::array::from_fn(|_| sub(object_proto));
         let async_iterator_proto = sub(object_proto);
         let generator_proto = sub(iterator_proto);
         let builtin_iterator_proto = sub(iterator_proto);
+        let regexp_string_iterator_proto = sub(iterator_proto);
+        let iterator_helper_proto = sub(iterator_proto);
+        let wrap_for_valid_iter_proto = sub(iterator_proto);
+        let disposable_stack_proto = sub(object_proto);
+        let async_disposable_stack_proto = sub(object_proto);
+        let shared_array_buffer_proto = sub(object_proto);
+        let shadow_realm_proto = sub(object_proto);
+        let array_iterator_proto = sub(iterator_proto);
+        let map_iterator_proto = sub(iterator_proto);
+        let set_iterator_proto = sub(iterator_proto);
         let async_generator_proto = sub(async_iterator_proto);
         let async_function_proto = sub(function_proto);
         let generator_function_proto = sub(function_proto);
@@ -355,6 +612,103 @@ impl Vm {
         let reference_error_proto = sub(error_proto);
         let syntax_error_proto = sub(error_proto);
         let uri_error_proto = sub(error_proto);
+        let eval_error_proto = sub(error_proto);
+        let aggregate_error_proto = sub(error_proto);
+        let suppressed_error_proto = sub(error_proto);
+        let realm = Realm {
+            object_proto,
+            function_proto,
+            array_proto,
+            string_proto,
+            number_proto,
+            bigint_proto,
+            boolean_proto,
+            symbol_proto,
+            error_proto,
+            type_error_proto,
+            range_error_proto,
+            reference_error_proto,
+            syntax_error_proto,
+            uri_error_proto,
+            eval_error_proto,
+            aggregate_error_proto,
+            suppressed_error_proto,
+            regexp_proto,
+            promise_proto,
+            map_proto,
+            set_proto,
+            weak_map_proto,
+            weak_set_proto,
+            weak_ref_proto,
+            finalization_registry_proto,
+            date_proto,
+            array_buffer_proto,
+            data_view_proto,
+            typed_array_proto,
+            typed_array_protos,
+            temporal_protos,
+            iterator_proto,
+            builtin_iterator_proto,
+            regexp_string_iterator_proto,
+            iterator_helper_proto,
+            wrap_for_valid_iter_proto,
+            disposable_stack_proto,
+            async_disposable_stack_proto,
+            shared_array_buffer_proto,
+            shadow_realm_proto,
+            array_iterator_proto,
+            map_iterator_proto,
+            set_iterator_proto,
+            array_iterator_next: function_proto,
+            typed_array_values: function_proto,
+            typed_array_ctors: [function_proto; TypedArrayKind::COUNT],
+            iterator_ctor: function_proto,
+            array_buffer_ctor: function_proto,
+            shared_array_buffer_ctor: function_proto,
+            regexp_ctor: regexp_proto,
+            array_values: array_proto,
+            array_ctor: array_proto,
+            promise_ctor: function_proto,
+            aggregate_error_ctor: function_proto,
+            throw_type_error: function_proto,
+            generator_proto,
+            async_generator_proto,
+            async_function_proto,
+            generator_function_proto,
+            async_generator_function_proto,
+            eval_fn,
+            iter_result_shape: sh.iter_result_shape,
+            match_array_shape: sh.match_array_shape,
+            regexp_shape: sh.regexp_shape,
+            closure_shape: sh.closure_shape,
+            sym_iterator: sh.sym_iterator,
+            sym_async_iterator: sh.sym_async_iterator,
+            sym_to_primitive: sh.sym_to_primitive,
+            sym_has_instance: sh.sym_has_instance,
+            sym_to_string_tag: sh.sym_to_string_tag,
+            sym_species: sh.sym_species,
+            sym_unscopables: sh.sym_unscopables,
+            sym_match: sh.sym_match,
+            sym_match_all: sh.sym_match_all,
+            sym_replace: sh.sym_replace,
+            sym_search: sh.sym_search,
+            sym_split: sh.sym_split,
+            sym_is_concat_spreadable: sh.sym_is_concat_spreadable,
+            sym_dispose: sh.sym_dispose,
+            sym_async_dispose: sh.sym_async_dispose,
+        };
+        (realm, global)
+}
+
+impl Default for Vm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Vm {
+    pub fn new() -> Self {
+        let mut heap = Heap::default();
         let mut symbols: Vec<Option<Rc<str>>> = Vec::new();
         let mut wk = |desc: &str| {
             let id = SymId(symbols.len() as u32);
@@ -373,6 +727,9 @@ impl Vm {
         let sym_replace = wk("Symbol.replace");
         let sym_search = wk("Symbol.search");
         let sym_split = wk("Symbol.split");
+        let sym_is_concat_spreadable = wk("Symbol.isConcatSpreadable");
+        let sym_dispose = wk("Symbol.dispose");
+        let sym_async_dispose = wk("Symbol.asyncDispose");
         let iter_val_shape = heap.transition_shape(ROOT_SHAPE, Rc::from("value"), PropAttrs::data());
         let iter_result_shape = heap.transition_shape(iter_val_shape, Rc::from("done"), PropAttrs::data());
         let m_idx_shape = heap.transition_shape(ROOT_SHAPE, Rc::from("index"), PropAttrs::data());
@@ -393,40 +750,7 @@ impl Vm {
             Rc::from("name"),
             PropAttrs { enumerable: false, writable: false, configurable: true, is_accessor: false },
         );
-        let realm = Realm {
-            object_proto,
-            function_proto,
-            array_proto,
-            string_proto,
-            number_proto,
-            bigint_proto,
-            boolean_proto,
-            symbol_proto,
-            error_proto,
-            type_error_proto,
-            range_error_proto,
-            reference_error_proto,
-            syntax_error_proto,
-            uri_error_proto,
-            regexp_proto,
-            promise_proto,
-            map_proto,
-            set_proto,
-            weak_map_proto,
-            weak_set_proto,
-            date_proto,
-            array_buffer_proto,
-            data_view_proto,
-            typed_array_proto,
-            typed_array_protos,
-            iterator_proto,
-            builtin_iterator_proto,
-            generator_proto,
-            async_generator_proto,
-            async_function_proto,
-            generator_function_proto,
-            async_generator_function_proto,
-            eval_fn,
+        let sh = RealmShared {
             iter_result_shape,
             match_array_shape,
             regexp_shape,
@@ -443,30 +767,49 @@ impl Vm {
             sym_replace,
             sym_search,
             sym_split,
+            sym_is_concat_spreadable,
+            sym_dispose,
+            sym_async_dispose,
         };
+        let (realm, global) = alloc_realm(&mut heap, sh);
         let mut vm = Vm {
             heap,
             stack: Vec::with_capacity(1024),
             frames: Vec::new(),
             args_pool: Vec::with_capacity(32),
+            args_shapes: [[0; ARGS_SHAPE_MAX]; 3],
+            builtin_fn_shape: 0,
+            inherited_lookup: [(0, 0, 0, 0); 2],
+            empty_str: Rc::from(""),
             ascii_chars: std::array::from_fn(|i| Rc::from(std::str::from_utf8(&[i as u8]).expect("ascii"))),
             global,
             global_lex: Vec::new(),
             global_lex_index: HashMap::new(),
             lex_epoch: 0,
             realm,
+            realms: vec![None],
             console: Vec::new(),
+            console_counts: std::collections::HashMap::new(),
+            console_timers: std::collections::HashMap::new(),
             budget: u64::MAX,
             native_ticks: 0,
+            date_tz: None,
             max_live_objects: 2_000_000,
             regex_input: None,
+            legacy_regexp: Default::default(),
+            jobs_gc_safe: false,
+            regexp_cache: HashMap::new(),
             utf16_units: None,
+            str_info: Default::default(),
             deadline: None,
             terminating: false,
             ticks: 0,
             next_brand: 1,
             jobs: VecDeque::new(),
+            kept_objects: Vec::new(),
             pending_rejections: Vec::new(),
+            can_block: false,
+            async_waiters: Vec::new(),
             template_cache: HashMap::new(),
             unhandled_rejections: Vec::new(),
             symbols,
@@ -474,7 +817,11 @@ impl Vm {
             host_roots: Vec::new(),
             native_depth: 0,
             native_stack_base: 0,
+            outer_stack_base: 0,
             native_stack_limit: DEFAULT_NATIVE_STACK_LIMIT,
+            gen_return_pending: false,
+            yield_raw: false,
+            yield_star_kind: 0,
             module_sources: HashMap::new(),
             module_cache: HashMap::new(),
             module_meta_cache: HashMap::new(),
@@ -500,7 +847,11 @@ impl Vm {
         thread_local! {
             static COMPILED: Result<Rc<FunctionCode>, String> = crate::parser::parse_script(PRELUDE)
                 .map_err(|e| e.to_string())
-                .and_then(|p| crate::compiler::compile_script(&p).map_err(|e| e.to_string()));
+                .and_then(|p| crate::compiler::compile_script(&p).map_err(|e| e.to_string()))
+                .map(|mut c| {
+                    mark_prelude_methods(&mut c);
+                    c
+                });
         }
         let code = COMPILED.with(|c| c.as_ref().map(|c| c.fresh_copy()).map_err(Clone::clone))?;
         let global = Val::Object(self.global);
@@ -513,7 +864,7 @@ impl Vm {
     /// Parses and compiles `src` into cacheable bytecode (use `.fresh_copy()` per realm).
     pub fn precompile_script(src: &str, name: Option<&str>) -> Result<Rc<FunctionCode>, String> {
         let program = crate::parser::parse_script(src).map_err(|e| e.to_string())?;
-        crate::compiler::compile_script_from(&program, name).map_err(|e| format!("SyntaxError: {e}"))
+        crate::compiler::compile_script_with_source(&program, name, Rc::from(src)).map_err(|e| format!("SyntaxError: {e}"))
     }
 
     pub(crate) fn eval_v(&mut self, src: &str) -> Result<Val, String> {
@@ -529,7 +880,14 @@ impl Vm {
         self.push_frame(code, None, global, Vec::new(), None, None, None, None, None, true).map_err(|e| self.describe_error_v(&e))?;
         match self.run() {
             Ok(v) => {
-                if let Err(e) = self.run_jobs_v() {
+                // The completion value lives only in this Rust local: root it while the jobs
+                // run, as they may collect.
+                let rooted = if let Val::Object(o) = v { self.host_roots.push(o); true } else { false };
+                let r = self.run_jobs_gc_safe();
+                if rooted {
+                    self.host_roots.pop();
+                }
+                if let Err(e) = r {
                     self.terminating = false;
                     self.last_error_stack = self.error_stack_v(&e);
                     return Err(self.describe_error_v(&e));
@@ -561,13 +919,47 @@ impl Vm {
             Ok(p) => p,
             Err(e) => return Err(self.syntax_error_v(&e.to_string())),
         };
-        let code = match crate::compiler::compile_script(&program) {
+        let code = match crate::compiler::compile_script_with_source(&program, None, Rc::from(src)) {
             Ok(c) => c,
             Err(e) => return Err(self.syntax_error_v(&e.to_string())),
         };
         let global = Val::Object(self.global);
         self.push_frame(code, None, global, Vec::new(), None, None, None, None, None, true)?;
         self.run()
+    }
+
+    /// Indirect `eval(src)` (PerformEval with direct = false): global eval code, whose
+    /// `var`s and functions are configurable globals and whose `let`/`const` stay local.
+    pub(crate) fn indirect_eval_v(&mut self, src: &str) -> Result<Val, Val> {
+        let program = match crate::parser::parse_eval(src, false, false, false) {
+            Ok(p) => p,
+            Err(e) => return Err(self.syntax_error_v(&e.to_string())),
+        };
+        let code = match crate::compiler::compile_eval_with_source(&program, &[], false, Rc::from(src)) {
+            Ok(c) => c,
+            Err(e) => return Err(self.syntax_error_v(&e.message)),
+        };
+        let global = Val::Object(self.global);
+        self.push_frame(code, None, global, Vec::new(), None, None, None, None, None, true)?;
+        self.run()
+    }
+
+    /// Runs compiled script code as global code of the current realm.
+    pub(crate) fn run_global_code_v(&mut self, code: Rc<FunctionCode>) -> Result<Val, Val> {
+        let global = Val::Object(self.global);
+        self.push_frame(code, None, global, Vec::new(), None, None, None, None, None, true)?;
+        self.run()
+    }
+
+    /// Keeps `o` alive across a GC until [`Vm::host_roots_pop`].
+    pub(crate) fn host_roots_push(&mut self, o: ObjRef) {
+        self.host_roots.push(o);
+    }
+
+    pub(crate) fn host_roots_pop(&mut self, o: ObjRef) {
+        if let Some(i) = self.host_roots.iter().rposition(|&r| r == o) {
+            self.host_roots.remove(i);
+        }
     }
 
     /// Registers an ES module's source code under `specifier` (e.g. `"./math.js"` or `"https://..."`).
@@ -583,7 +975,10 @@ impl Vm {
         self.terminating = false;
         match self.load_resolved_module(Rc::clone(&key), &key) {
             Ok(ns) => {
-                if let Err(e) = self.run_jobs_v() {
+                self.host_roots.push(ns);
+                let r = self.run_jobs_gc_safe();
+                self.host_roots.pop();
+                if let Err(e) = r {
                     self.terminating = false;
                     self.last_error_stack = self.error_stack_v(&e);
                     return Err(self.describe_error_v(&e));
@@ -639,7 +1034,7 @@ impl Vm {
             Ok(p) => p,
             Err(e) => return Err(self.syntax_error_v(&e.to_string())),
         };
-        let code = match crate::compiler::compile_module(&program, &resolved) {
+        let code = match crate::compiler::compile_module_with_source(&program, &resolved, Rc::clone(&src)) {
             Ok(c) => c,
             Err(e) => return Err(self.syntax_error_v(&e.to_string())),
         };
@@ -715,31 +1110,40 @@ impl Vm {
             return;
         }
         let frames = self.capture_frames().into_boxed_slice();
-        self.error_traces.insert(o, frames);
+        self.error_traces.insert(o, ErrorTrace::Frames(frames));
     }
 
-    /// Formats (once) the captured stack of an Error object: `Name: message` plus its
-    /// frames. The result is stored on the object as an own `stack` data property.
+    /// The stack string of an Error object (what `Error.prototype.stack` returns):
+    /// `Name: message` plus the frames captured at creation or throw. It is formatted
+    /// once, on first read, and kept; it is never an own property of the error.
     pub(crate) fn materialize_stack(&mut self, o: ObjRef) -> Option<Val> {
-        let frames = self.error_traces.remove(&o)?;
+        if !matches!(self.heap.get(o).kind, ObjectKind::Error) {
+            return None;
+        }
+        if let Some(ErrorTrace::Text(t)) = self.error_traces.get(&o) {
+            return Some(Val::String(Rc::clone(t)));
+        }
+        let frames = match self.error_traces.remove(&o) {
+            Some(ErrorTrace::Frames(f)) => f,
+            _ => Box::default(),
+        };
         let header = self.describe_error_v(&Val::Object(o));
-        let v = Val::String(Rc::from(header + &format_frames(&frames)));
-        self.heap.insert_prop(o, Rc::from("stack"), Property::hidden(v.clone()));
-        Some(v)
+        let text: Rc<str> = Rc::from(header + &format_frames(&frames));
+        self.error_traces.insert(o, ErrorTrace::Text(Rc::clone(&text)));
+        Some(Val::String(text))
     }
 
-    /// The `stack` string of an error value, if it is an object that has one.
+    /// The `stack` string of an error value, if it is an object that has one: an own
+    /// `stack` data property a script set, else the captured trace.
     pub(crate) fn error_stack_v(&mut self, e: &Val) -> Option<String> {
         let Val::Object(o) = e else { return None };
-        if let Some(v) = self.materialize_stack(*o)
-            && let Some(s) = v.flatten_str()
-        {
-            return Some(s.to_string());
+        if let Some(p) = self.heap.get_prop(*o, "stack") {
+            return match &p.slot {
+                Slot::Data(v) => v.flatten_str().map(|s| s.to_string()),
+                _ => None,
+            };
         }
-        match &self.heap.get_prop(*o, "stack")?.slot {
-            Slot::Data(v) => v.flatten_str().map(|s| s.to_string()),
-            _ => None,
-        }
+        self.materialize_stack(*o).and_then(|v| v.flatten_str().map(|s| s.to_string()))
     }
 
     pub(crate) fn make_error_v(&mut self, proto: ObjRef, msg: &str) -> Val {
@@ -748,6 +1152,7 @@ impl Vm {
         Val::Object(o)
     }
 
+    #[inline(never)]
     pub(crate) fn type_error_v(&mut self, msg: &str) -> Val {
         let p = self.realm.type_error_proto;
         self.make_error_v(p, msg)
@@ -786,6 +1191,16 @@ impl Vm {
     }
 
     fn check_budget_v(&mut self) -> Result<(), Val> {
+        self.check_budget_at(false)
+    }
+
+    /// Budget/deadline/memory check. Only an interpreter safe point (`gc_safe`, a loop
+    /// backedge with the frame's ip saved) may run the emergency collection: elsewhere —
+    /// a native loop, or `push_frame` before the new frame exists — live values sit in
+    /// Rust locals the collector cannot see, so the check only fails once the heap is far
+    /// past the limit and leaves the collection to the next safe point.
+    #[inline(never)]
+    fn check_budget_at(&mut self, gc_safe: bool) -> Result<(), Val> {
         self.budget = self.budget.saturating_sub(256);
         let out_of_time = self.deadline.is_some_and(|d| Instant::now() >= d);
         if self.budget == 0 || out_of_time {
@@ -797,10 +1212,11 @@ impl Vm {
             return Err(self.range_error_v("script terminated: it ran too long"));
         }
         if self.heap.live_objects > self.max_live_objects {
-            if self.native_depth == 0 {
+            if gc_safe && self.native_depth == 0 {
                 self.collect_garbage();
             }
-            if self.heap.live_objects > self.max_live_objects {
+            let hard_cap = if gc_safe && self.native_depth == 0 { self.max_live_objects } else { self.max_live_objects.saturating_mul(2) };
+            if self.heap.live_objects > hard_cap {
                 self.terminating = true;
                 return Err(self.range_error_v("Memory limit exceeded"));
             }
@@ -834,6 +1250,13 @@ impl Vm {
         }
         let base = self.stack.len();
         self.stack.resize(base + code.nlocals as usize, Val::Undefined);
+        let saved_realm = self.heap.cur_realm;
+        if let Some(f) = callee {
+            let r = self.heap.get(f).realm;
+            if r != saved_realm {
+                self.enter_realm(r);
+            }
+        }
         self.frames.push(Frame {
             code,
             ip: 0,
@@ -848,8 +1271,122 @@ impl Vm {
             construct,
             generator,
             stop,
+            saved_realm,
         });
         Ok(())
+    }
+
+    /// Makes realm `id` the current realm: its intrinsics, global object and global
+    /// lexical bindings become the ones `self` uses.
+    pub(crate) fn enter_realm(&mut self, id: u16) {
+        let cur = self.heap.cur_realm;
+        if id == cur {
+            return;
+        }
+        let Some(mut st) = self.realms.get_mut(id as usize).and_then(Option::take) else {
+            debug_assert!(false, "enter_realm: unknown realm {id}");
+            return;
+        };
+        std::mem::swap(&mut self.realm, &mut st.realm);
+        std::mem::swap(&mut self.global, &mut st.global);
+        std::mem::swap(&mut self.global_lex, &mut st.global_lex);
+        std::mem::swap(&mut self.global_lex_index, &mut st.global_lex_index);
+        std::mem::swap(&mut self.template_cache, &mut st.template_cache);
+        std::mem::swap(&mut self.module_cache, &mut st.module_cache);
+        std::mem::swap(&mut self.module_meta_cache, &mut st.module_meta_cache);
+        self.realms[cur as usize] = Some(st);
+        self.heap.cur_realm = id;
+        // Cached global property positions belong to the other realm's global object.
+        self.lex_epoch += 1;
+    }
+
+    #[inline]
+    fn restore_realm(&mut self, id: u16) {
+        if id != self.heap.cur_realm {
+            self.enter_realm(id);
+        }
+    }
+
+    /// The id of the current realm.
+    pub fn current_realm(&self) -> u16 {
+        self.heap.cur_realm
+    }
+
+    /// The number of realms created so far (realm ids are `0..realm_count()`).
+    pub fn realm_count(&self) -> usize {
+        self.realms.len()
+    }
+
+    /// CreateRealm + SetDefaultGlobalBindings (§9.3): a new realm with its own intrinsics
+    /// and global object, fully populated. The current realm stays current.
+    pub fn create_realm(&mut self) -> Result<u16, String> {
+        if self.realms.len() >= u16::MAX as usize {
+            return Err("RangeError: too many realms".into());
+        }
+        let id = self.realms.len() as u16;
+        let sh = self.realm.shared();
+        let (realm, global) = alloc_realm(&mut self.heap, sh);
+        // Fix the new objects' realm stamps: `alloc_realm` ran in the current realm.
+        for o in realm.objects().into_iter().chain([global]) {
+            self.heap.get_mut(o).realm = id;
+        }
+        self.realms.push(Some(RealmStash {
+            realm,
+            global,
+            global_lex: Vec::new(),
+            global_lex_index: HashMap::new(),
+            template_cache: HashMap::new(),
+            module_cache: HashMap::new(),
+            module_meta_cache: HashMap::new(),
+        }));
+        let prev = self.heap.cur_realm;
+        self.enter_realm(id);
+        crate::builtins::install(self);
+        let r = self.run_prelude();
+        self.enter_realm(prev);
+        r.map(|_| id)
+    }
+
+    /// Runs `f` with realm `id` current, then switches back.
+    pub fn with_realm<T>(&mut self, id: u16, f: impl FnOnce(&mut Self) -> T) -> T {
+        let prev = self.heap.cur_realm;
+        self.enter_realm(id);
+        let r = f(self);
+        self.enter_realm(prev);
+        r
+    }
+
+    /// The global object of realm `id`.
+    pub fn realm_global(&self, id: u16) -> Option<ObjRef> {
+        if id == self.heap.cur_realm {
+            return Some(self.global);
+        }
+        self.realms.get(id as usize)?.as_ref().map(|st| st.global)
+    }
+
+    /// The intrinsics of realm `id`.
+    pub(crate) fn realm_record(&self, id: u16) -> Option<&Realm> {
+        if id == self.heap.cur_realm {
+            return Some(&self.realm);
+        }
+        self.realms.get(id as usize)?.as_ref().map(|st| &st.realm)
+    }
+
+    /// The intrinsic in the realm of `f` that corresponds to `intrinsic` of the current
+    /// realm (GetPrototypeFromConstructor's fallback, §10.1.14 step 4).
+    pub(crate) fn intrinsic_in_realm_of(&mut self, f: ObjRef, intrinsic: ObjRef) -> Result<ObjRef, Val> {
+        if let ObjectKind::Proxy(pd) = &self.heap.get(f).kind
+            && pd.revoked.get()
+        {
+            return Err(self.type_error_v("Cannot perform operation on a revoked proxy"));
+        }
+        let r = self.heap.function_realm(f);
+        if r == self.heap.cur_realm {
+            return Ok(intrinsic);
+        }
+        let Some(other) = self.realm_record(r) else { return Ok(intrinsic) };
+        let Some(i) = self.realm.objects().iter().position(|&o| o == intrinsic) else { return Ok(intrinsic) };
+        Ok(other.objects()[i])
     }
 
     /// Calls a host embedder closure using a fixed stack buffer for up to 8 arguments.
@@ -883,6 +1420,41 @@ impl Vm {
     }
 
     /// Sets up a call. Script functions get a frame (returns None); natives run now.
+    /// Follows a chain of bound functions to its final target: returns that target,
+    /// the innermost bound `this`, and the bound arguments of every layer (innermost
+    /// first) followed by `args`.
+    fn unwrap_bound_chain(&self, f: ObjRef, args: Vec<Val>) -> (ObjRef, Val, Vec<Val>) {
+        let mut layers: Vec<&[Val]> = Vec::new();
+        let mut this = Val::Undefined;
+        let mut cur = f;
+        while let ObjectKind::Bound { target, this: t, args: a } = &self.heap.get(cur).kind {
+            layers.push(a);
+            this = t.clone();
+            cur = *target;
+        }
+        let extra: usize = layers.iter().map(|l| l.len()).sum();
+        let mut all = Vec::with_capacity(extra + args.len());
+        for l in layers.iter().rev() {
+            all.extend_from_slice(l);
+        }
+        all.extend(args);
+        (cur, this, all)
+    }
+
+    /// `true` if `x` is `f` or any bound function `f` (transitively) wraps.
+    fn bound_chain_contains(&self, f: ObjRef, x: ObjRef) -> bool {
+        let mut cur = f;
+        loop {
+            if cur == x {
+                return true;
+            }
+            match &self.heap.get(cur).kind {
+                ObjectKind::Bound { target, .. } => cur = *target,
+                _ => return false,
+            }
+        }
+    }
+
     fn prepare_call(&mut self, callee: Val, this: Val, args: Vec<Val>, stop: bool) -> Result<Option<Val>, Val> {
         let Val::Object(f) = callee else {
             let s = self.display_v(&callee);
@@ -892,21 +1464,38 @@ impl Vm {
             ObjectKind::Closure { code, ctx, this: lexical_this, home, .. } => {
                 if code.is_class_constructor {
                     let name = code.name.clone();
-                    return Err(self.type_error_v(&format!("Class constructor {name} cannot be invoked without 'new'")));
+                    let msg = format!("Class constructor {name} cannot be invoked without 'new'");
+                    let realm = self.heap.get(f).realm;
+                    return Err(self.with_realm(realm, |vm| vm.type_error_v(&msg)));
                 }
                 let code = code.clone();
                 let ctx = *ctx;
                 let home = *home;
                 let this = match lexical_this {
                     Some(t) => t.clone(),
-                    None if !code.strict && this.is_nullish() => Val::Object(self.global),
+                    None if !code.strict && !matches!(this, Val::Object(_)) => self.sloppy_this(f, this)?,
                     None => this,
                 };
+                if !code.jit.rejected()
+                    && !code.is_async
+                    && !code.is_generator
+                    && crate::jit::enabled()
+                    && let Some(v) = self.try_jit(&code, &args)?
+                {
+                    self.recycle_args(args);
+                    return Ok(Some(v));
+                }
+                if code.elem_leaf
+                    && let Some(v) = self.try_elem_leaf(&code, &this, &args)
+                {
+                    self.recycle_args(args);
+                    return Ok(Some(v));
+                }
                 if code.is_async && !code.is_generator {
                     let p = self.new_promise(None);
                     let g = self.heap.alloc(Object::new(
                         Some(self.realm.generator_proto),
-                        ObjectKind::Generator(GeneratorData {
+                        ObjectKind::Generator(Box::new(GeneratorData {
                             state: GenState::Executing,
                             frame: None,
                             stack_buf: Vec::new(),
@@ -914,7 +1503,7 @@ impl Vm {
                             is_async_gen: false,
                             active_promise: None,
                             async_queue: VecDeque::new(),
-                        }),
+                        })),
                     ));
                     self.push_frame(code, ctx, this, args, Some(f), home, None, None, Some(g), true)?;
                     let res = self.run()?;
@@ -925,7 +1514,25 @@ impl Vm {
             }
             ObjectKind::Native { f: native, .. } => {
                 let native = *native;
+                // `f.call(...)`, `f.apply(...)` and `Reflect.apply(f, ...)` call `f` from this
+                // same interpreter loop instead of re-entering it from a native frame, so
+                // recursion through them goes as deep as plain recursion.
+                let addr = native as usize;
+                if addr == crate::builtins::function_call as NativeFn as usize
+                    || addr == crate::builtins::function_apply as NativeFn as usize
+                    || addr == crate::proxy::reflect_apply as NativeFn as usize
+                {
+                    return self.redirect_call(f, addr, this, args, stop);
+                }
+                let realm = self.heap.get(f).realm;
+                let prev = self.heap.cur_realm;
+                if realm != prev {
+                    self.enter_realm(realm);
+                }
                 let res = native(self, this, &args, None);
+                if realm != prev {
+                    self.enter_realm(prev);
+                }
                 self.recycle_args(args);
                 if self.terminating {
                     return Err(self.range_error_v("script terminated: it ran too long"));
@@ -934,13 +1541,22 @@ impl Vm {
             }
             ObjectKind::HostFn { f: host_fn, .. } => {
                 let host_fn = host_fn.0.clone();
-                Ok(Some(self.invoke_host_fn(host_fn, this, args, None)?))
+                let realm = self.heap.get(f).realm;
+                let prev = self.heap.cur_realm;
+                self.restore_realm(realm);
+                let res = self.invoke_host_fn(host_fn, this, args, None);
+                self.restore_realm(prev);
+                Ok(Some(res?))
             }
-            ObjectKind::Bound { target, this: bound_this, args: bound_args } => {
-                let target = *target;
-                let this = bound_this.clone();
-                let mut all = bound_args.clone();
-                all.extend(args);
+            ObjectKind::WrappedFunction(_) => {
+                let r = crate::shadow_realm::call_wrapped(self, f, this, &args);
+                self.recycle_args(args);
+                Ok(Some(r?))
+            }
+            ObjectKind::Bound { .. } => {
+                // Unwrap the whole bound chain in a loop: `f.bind().bind()...` nested
+                // 10^5 deep must not recurse natively.
+                let (target, this, all) = self.unwrap_bound_chain(f, args);
                 self.prepare_call(Val::Object(target), this, all, stop)
             }
             ObjectKind::PromiseResolver { promise, reject, settled } => {
@@ -981,6 +1597,81 @@ impl Vm {
                 Err(self.type_error_v(&format!("{s} is not a function")))
             }
         }
+    }
+
+    /// The calling half of `Function.prototype.call` / `apply` and `Reflect.apply`, run by
+    /// `prepare_call` so that the target gets a frame in the caller's interpreter loop.
+    #[inline(never)]
+    fn redirect_call(&mut self, native: ObjRef, which: usize, this: Val, args: Vec<Val>, stop: bool) -> Result<Option<Val>, Val> {
+        // The argument checks run in the realm of `call` / `apply` itself, so their
+        // errors come from that realm.
+        let realm = self.heap.get(native).realm;
+        let prev = self.heap.cur_realm;
+        self.restore_realm(realm);
+        let r = self.redirect_args(which, this, args);
+        self.restore_realm(prev);
+        let (func, this_arg, list) = r?;
+        self.prepare_call(func, this_arg, list, stop)
+    }
+
+    fn redirect_args(&mut self, which: usize, this: Val, mut args: Vec<Val>) -> Result<(Val, Val, Vec<Val>), Val> {
+        let arg = |args: &[Val], i: usize| args.get(i).cloned().unwrap_or(Val::Undefined);
+        let (func, this_arg, list) = if which == crate::builtins::function_call as NativeFn as usize {
+            if !self.is_callable_v(&this) {
+                let s = self.display_v(&this);
+                return Err(self.type_error_v(&format!("Function.prototype.call called on {s}, which is not a function")));
+            }
+            let this_arg = if args.is_empty() { Val::Undefined } else { args.remove(0) };
+            (this, this_arg, args)
+        } else if which == crate::builtins::function_apply as NativeFn as usize {
+            if !self.is_callable_v(&this) {
+                let s = self.display_v(&this);
+                return Err(self.type_error_v(&format!("Function.prototype.apply called on {s}, which is not a function")));
+            }
+            let list = crate::builtins::list_from_array_like(self, &arg(&args, 1))?;
+            (this, arg(&args, 0), list)
+        } else {
+            let target = arg(&args, 0);
+            if !self.is_callable_v(&target) {
+                return Err(self.type_error_v("Reflect.apply target is not callable"));
+            }
+            let list = crate::proxy::array_like_args(self, &arg(&args, 2))?;
+            (target, arg(&args, 1), list)
+        };
+        Ok((func, this_arg, list))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn not_callable_error(&mut self, fi: usize, ip: usize, callee: &Val) -> Val {
+        let shown = self.display_v(callee);
+        let msg = match self.frames[fi].code.call_name(ip - 1) {
+            Some(name) => format!("{name} is not a function (it is {shown})"),
+            None => format!("{shown} is not a function"),
+        };
+        self.type_error_v(&msg)
+    }
+
+    /// `return` from a generator or async function body: completes the generator and
+    /// settles its promise. Kept out of the interpreter loop to keep its frame small.
+    #[inline(never)]
+    fn op_generator_return(&mut self, gen_obj: ObjRef, result: Val) -> Result<Val, Val> {
+        let (async_p, active_p, is_async_gen) = self.complete_generator(gen_obj);
+        Ok(if is_async_gen {
+            let iter_res = self.make_iter_result_v(result, true);
+            if let Some(p) = active_p {
+                self.resolve_promise_v(p, iter_res)?;
+                self.async_gen_drain_done(gen_obj);
+                Val::Object(p)
+            } else {
+                iter_res
+            }
+        } else if let Some(async_p) = async_p {
+            self.resolve_promise_v(async_p, result)?;
+            Val::Object(async_p)
+        } else {
+            self.make_iter_result_v(result, true)
+        })
     }
 
     /// `true` once nested native re-entries have used more than `native_stack_limit`
@@ -1049,6 +1740,19 @@ impl Vm {
         }
     }
 
+    /// OrdinaryCallBindThis for a non-strict function (§10.2.1.2): `undefined` and `null`
+    /// become the function's global object, other primitives are boxed in its realm.
+    fn sloppy_this(&mut self, f: ObjRef, this: Val) -> Result<Val, Val> {
+        let realm = self.heap.get(f).realm;
+        if this.is_nullish() {
+            return Ok(Val::Object(self.realm_global(realm).unwrap_or(self.global)));
+        }
+        if realm == self.heap.cur_realm {
+            return self.to_object_v(&this).map(Val::Object);
+        }
+        self.with_realm(realm, |vm| vm.to_object_v(&this).map(Val::Object))
+    }
+
     pub(crate) fn closure_parts(
         &self,
         f: &Val,
@@ -1063,7 +1767,13 @@ impl Vm {
         }
         let eff_this = match lexical_this {
             Some(t) => t.clone(),
-            None if !code.strict && this_arg.is_nullish() => Val::Object(self.global),
+            None if !code.strict && !matches!(this_arg, Val::Object(_)) => {
+                // Primitives need boxing and other realms their own global: slow path.
+                if !this_arg.is_nullish() || self.heap.get(f_obj).realm != self.heap.cur_realm {
+                    return None;
+                }
+                Val::Object(self.global)
+            }
             None => this_arg.clone(),
         };
         Some((f_obj, Rc::clone(code), *ctx, eff_this))
@@ -1086,10 +1796,115 @@ impl Vm {
         eff_this: Val,
         args: Vec<Val>,
     ) -> Result<Val, Val> {
+        if !code.jit.rejected()
+            && !code.is_async
+            && !code.is_generator
+            && crate::jit::enabled()
+            && let Some(v) = self.try_jit(&code, &args)?
+        {
+            self.recycle_args(args);
+            return Ok(v);
+        }
         self.with_native_depth(|vm| {
             vm.push_frame(code, ctx, eff_this, args, Some(f_obj), None, None, None, None, true)
                 .map(|()| None)
         })
+    }
+
+    /// Runs `code` as native code from the baseline JIT when it is compiled (or can be)
+    /// and `args` suit it; `Ok(None)` means the interpreter must run it.
+    fn try_jit(&mut self, code: &FunctionCode, args: &[Val]) -> Result<Option<Val>, Val> {
+        let Some(c) = crate::jit::get(code) else { return Ok(None) };
+        if !crate::jit::accepts(&c, args) {
+            return Ok(None);
+        }
+        // The same accounting as `push_frame` and the interpreter's loop back-edges.
+        self.ticks += 1;
+        if self.ticks & 255 == 0 {
+            self.check_budget_v()?;
+        }
+        let mut resume = 0;
+        loop {
+            match crate::jit::run(&c, args, resume) {
+                crate::jit::Exit::Done(v) => return Ok(Some(v)),
+                crate::jit::Exit::Budget(r) => {
+                    self.ticks += crate::jit::BUDGET_STEP;
+                    self.check_budget_v()?;
+                    resume = r;
+                }
+            }
+        }
+    }
+
+    /// Runs an `elem_leaf` body (see `compute_elem_leaf`) without a frame. Returns `None`,
+    /// having done nothing visible, when an element read is anything but an in-range,
+    /// non-hole read of a plain array with a non-negative integer index; the caller then
+    /// makes the ordinary call, which handles getters, proxies, strings and so on.
+    #[inline(never)]
+    #[cold]
+    fn try_elem_leaf(&mut self, code: &FunctionCode, this: &Val, args: &[Val]) -> Option<Val> {
+        fn read(heap: &crate::heap::Heap, o: &Val, k: &Val) -> Option<Val> {
+            let (Val::Object(obj), Val::Number(n)) = (o, k) else { return None };
+            if !(*n >= 0.0 && n.fract() == 0.0) {
+                return None;
+            }
+            match &heap.get(*obj).kind {
+                ObjectKind::Array(el) => match el.get(*n as usize) {
+                    Some(Val::Empty) | None => None,
+                    Some(v) => Some(v.clone()),
+                },
+                _ => None,
+            }
+        }
+        let mut locals = [const { Val::Undefined }; 4];
+        let mut st = [const { Val::Undefined }; 8];
+        let mut sp = 0usize;
+        for op in code.code.iter() {
+            match *op {
+                Op::ArgToLocal { arg, slot } => {
+                    locals[slot as usize] = args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                }
+                Op::LoadArg(i) => {
+                    st[sp] = args.get(i as usize).cloned().unwrap_or(Val::Undefined);
+                    sp += 1;
+                }
+                Op::LoadLocal(i) => {
+                    st[sp] = locals[i as usize].clone();
+                    sp += 1;
+                }
+                Op::This => {
+                    if matches!(this, Val::Empty) {
+                        return None;
+                    }
+                    st[sp] = this.clone();
+                    sp += 1;
+                }
+                Op::Const(i) => {
+                    st[sp] = code.consts[i as usize].clone();
+                    sp += 1;
+                }
+                Op::GetElem => {
+                    let v = read(&self.heap, &st[sp - 2], &st[sp - 1])?;
+                    sp -= 1;
+                    st[sp - 1] = v;
+                }
+                Op::GetElemLocal { arr, idx } => {
+                    st[sp] = read(&self.heap, &locals[arr as usize], &locals[idx as usize])?;
+                    sp += 1;
+                }
+                Op::Return => {
+                    self.ticks += 1;
+                    if self.ticks & 255 == 0 && self.check_budget_v().is_err() {
+                        // Let the ordinary call path raise the budget error from a real frame.
+                        self.ticks -= 1;
+                        return None;
+                    }
+                    return Some(std::mem::replace(&mut st[sp - 1], Val::Undefined));
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Executes an acyclic `pure_leaf` function body directly on fixed stack arrays without
@@ -1205,6 +2020,22 @@ impl Vm {
                             st[sp] = args.get(i as usize).cloned().unwrap_or(Val::Undefined);
                             sp += 1;
                         }
+                        Op::ArgToLocal { arg, slot } => {
+                            locals[slot as usize] = args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                        }
+                        Op::StrictEqNull | Op::StrictNotEqNull => {
+                            if sp > 0 {
+                                let is_null = matches!(st[sp - 1], Val::Null);
+                                st[sp - 1] = Val::Bool(is_null == matches!(op, Op::StrictEqNull));
+                            }
+                        }
+                        Op::EqNull | Op::NotEqNull => {
+                            if sp > 0 {
+                                let a = std::mem::replace(&mut st[sp - 1], Val::Undefined);
+                                let eq = self.loose_equals_v(&a, &Val::Null)?;
+                                st[sp - 1] = Val::Bool(if matches!(op, Op::EqNull) { eq } else { !eq });
+                            }
+                        }
                         Op::LoadLocal(i) => {
                             st[sp] = locals[i as usize].clone();
                             sp += 1;
@@ -1216,6 +2047,7 @@ impl Vm {
                         Op::StorePopLocal(i) => {
                             locals[i as usize] = leaf_pop!();
                         }
+                        Op::ReturnUndefined => return Ok(Val::Undefined),
                         Op::Return => {
                             return Ok(if sp > 0 {
                                 std::mem::replace(&mut st[sp - 1], Val::Undefined)
@@ -1422,6 +2254,16 @@ impl Vm {
                                 ip = t as usize;
                             }
                         }
+                        Op::JumpIfNotNullishPop(t) => {
+                            if !leaf_pop!().is_nullish() {
+                                ip = t as usize;
+                            }
+                        }
+                        Op::JumpIfNullishPop(t) => {
+                            if leaf_pop!().is_nullish() {
+                                ip = t as usize;
+                            }
+                        }
                         Op::JumpIfNotUndefinedKeep(t) => {
                             if sp > 0 && !st[sp - 1].is_undefined() {
                                 ip = t as usize;
@@ -1513,6 +2355,9 @@ impl Vm {
                     is_bool &= !(1 << sp);
                     sp += 1;
                 }
+                Op::ArgToLocal { arg, slot } => {
+                    locals[slot as usize] = if arg == 0 { a0 } else if arg == 1 { a1 } else { return None };
+                }
                 Op::LoadLocal(i) => {
                     st[sp] = locals[i as usize];
                     is_bool &= !(1 << sp);
@@ -1531,6 +2376,7 @@ impl Vm {
                 Op::Pop => {
                     sp = sp.saturating_sub(1);
                 }
+                Op::ReturnUndefined => return Some(Val::Undefined),
                 Op::Return => {
                     if sp == 0 { return Some(Val::Undefined); }
                     let idx = sp - 1;
@@ -1657,7 +2503,7 @@ impl Vm {
     /// Runs a pure numeric/boolean leaf callback without borrowing `&mut self` (only `&code`,
     /// `&consts`, and scalar args). Returns `Some(val)` on success or `None` if a slow/general
     /// coercion path is needed so the caller can fall back cleanly to `eval_pure_leaf`.
-    #[inline]
+    #[inline(never)]
     pub(crate) fn eval_pure_leaf_stateless(code: &FunctionCode, args: &[Val]) -> Option<Val> {
         if code.nlocals > 4 || code.leaf_max_stack > 8 {
             return None;
@@ -1716,6 +2562,33 @@ impl Vm {
                     };
                     sp += 1;
                 }
+                Op::ArgToLocal { arg, slot } => {
+                    locals[slot as usize] = match args.get(arg as usize) {
+                        Some(Val::Number(n)) => Val::Number(*n),
+                        Some(Val::Bool(b)) => Val::Bool(*b),
+                        Some(Val::Undefined) | None => Val::Undefined,
+                        Some(Val::Null) => Val::Null,
+                        _ => return None,
+                    };
+                }
+                Op::StrictEqNull | Op::StrictNotEqNull => {
+                    if sp == 0 {
+                        return None;
+                    }
+                    let is_null = matches!(st[sp - 1], Val::Null);
+                    st[sp - 1] = Val::Bool(is_null == matches!(op, Op::StrictEqNull));
+                }
+                Op::EqNull | Op::NotEqNull => {
+                    if sp == 0 {
+                        return None;
+                    }
+                    let eq = match st[sp - 1] {
+                        Val::Undefined | Val::Null => true,
+                        Val::Number(_) | Val::Bool(_) => false,
+                        _ => return None,
+                    };
+                    st[sp - 1] = Val::Bool(if matches!(op, Op::EqNull) { eq } else { !eq });
+                }
                 Op::LoadLocal(i) => {
                     st[sp] = match locals[i as usize] {
                         Val::Number(n) => Val::Number(n),
@@ -1743,6 +2616,7 @@ impl Vm {
                         locals[i as usize] = std::mem::replace(&mut st[sp], Val::Undefined);
                     }
                 }
+                Op::ReturnUndefined => return Some(Val::Undefined),
                 Op::Return => {
                     return Some(if sp > 0 {
                         std::mem::replace(&mut st[sp - 1], Val::Undefined)
@@ -1914,10 +2788,16 @@ impl Vm {
                 } else {
                     let proto = match self.heap.get_prop_slot(new_target, "prototype") {
                         Some((_, a, Slot::Data(Val::Object(p)))) if !a.is_accessor => *p,
-                        Some((_, a, Slot::Data(_))) if !a.is_accessor => self.realm.object_proto,
+                        Some((_, a, Slot::Data(_))) if !a.is_accessor => {
+                            let op = self.realm.object_proto;
+                            self.intrinsic_in_realm_of(new_target, op)?
+                        }
                         _ => match self.get_v(&Val::Object(new_target), "prototype")? {
                             Val::Object(p) => p,
-                            _ => self.realm.object_proto,
+                            _ => {
+                                let op = self.realm.object_proto;
+                                self.intrinsic_in_realm_of(new_target, op)?
+                            }
                         },
                     };
                     let this = self.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary));
@@ -1930,19 +2810,31 @@ impl Vm {
             }
             ObjectKind::Native { f: native, ctor: true } => {
                 let native = *native;
+                let realm = self.heap.get(f).realm;
+                let prev = self.heap.cur_realm;
+                if realm != prev {
+                    self.enter_realm(realm);
+                }
                 let res = native(self, Val::Undefined, &args, Some(new_target));
+                if realm != prev {
+                    self.enter_realm(prev);
+                }
                 self.recycle_args(args);
                 Ok(Some(res?))
             }
             ObjectKind::HostFn { f: host_fn, ctor: true } => {
                 let host_fn = host_fn.0.clone();
-                Ok(Some(self.invoke_host_fn(host_fn, Val::Undefined, args, Some(new_target))?))
+                let realm = self.heap.get(f).realm;
+                let prev = self.heap.cur_realm;
+                self.restore_realm(realm);
+                let res = self.invoke_host_fn(host_fn, Val::Undefined, args, Some(new_target));
+                self.restore_realm(prev);
+                Ok(Some(res?))
             }
-            ObjectKind::Bound { target, args: bound_args, .. } => {
-                let target = *target;
-                let mut all = bound_args.clone();
-                all.extend(args);
-                let nt = if new_target == f { target } else { new_target };
+            ObjectKind::Bound { .. } => {
+                let (target, _, all) = self.unwrap_bound_chain(f, args);
+                // new.target pointing at any function of the chain becomes the final target.
+                let nt = if self.bound_chain_contains(f, new_target) { target } else { new_target };
                 self.prepare_construct(Val::Object(target), all, nt, stop)
             }
             ObjectKind::Proxy(_) => {
@@ -2030,6 +2922,9 @@ impl Vm {
     }
 
     fn run_inner(&mut self, mut pending_err: Option<Val>) -> Result<Val, Val> {
+        if self.native_depth == 0 {
+            self.outer_stack_base = stack_marker();
+        }
         loop {
             let err = match pending_err.take() {
                 Some(e) => e,
@@ -2058,6 +2953,7 @@ impl Vm {
                     break;
                 }
                 let mut f = self.frames.pop().expect("frame");
+                self.restore_realm(f.saved_realm);
                 self.stack.truncate(f.base);
                 if f.args.capacity() > 0 && self.args_pool.len() < 64 {
                     f.args.clear();
@@ -2130,6 +3026,9 @@ impl Vm {
                         }
                         return Ok(Val::Undefined);
                     }
+                    if std::mem::take(&mut self.yield_raw) {
+                        return Ok(val);
+                    }
                     return Ok(self.make_iter_result_v(val, false));
                 }
                 StepOutcome::Await(val) => {
@@ -2153,6 +3052,7 @@ impl Vm {
 
     fn suspend_current_frame(&mut self) -> (Option<ObjRef>, Option<ObjRef>, Option<ObjRef>, bool) {
         let frame = self.frames.pop().expect("frame");
+        self.restore_realm(frame.saved_realm);
         let handlers = frame
             .handlers
             .into_iter()
@@ -2198,6 +3098,7 @@ impl Vm {
         (gen_obj, async_promise, active_promise, is_async_gen)
     }
 
+    #[inline(never)]
     fn complete_generator(&mut self, gen_obj: ObjRef) -> (Option<ObjRef>, Option<ObjRef>, bool) {
         if let ObjectKind::Generator(gd) = &mut self.heap.get_mut(gen_obj).kind {
             gd.state = GenState::Completed;
@@ -2227,7 +3128,8 @@ impl Vm {
         p
     }
 
-    fn async_gen_drain_done(&mut self, gen_obj: ObjRef) {
+    #[inline(never)]
+    pub(crate) fn async_gen_drain_done(&mut self, gen_obj: ObjRef) {
         let queued: Vec<AsyncGenRequest> = match &mut self.heap.get_mut(gen_obj).kind {
             ObjectKind::Generator(gd) => gd.async_queue.drain(..).collect(),
             _ => return,
@@ -2247,7 +3149,7 @@ impl Vm {
         }
     }
 
-    fn async_gen_pump(&mut self, gen_obj: ObjRef) {
+    pub(crate) fn async_gen_pump(&mut self, gen_obj: ObjRef) {
         loop {
             let (req, state) = match &mut self.heap.get_mut(gen_obj).kind {
                 ObjectKind::Generator(gd) => {
@@ -2275,7 +3177,7 @@ impl Vm {
                                 PromiseReaction {
                                     on_fulfilled: Some(Val::Object(wrap)),
                                     on_rejected: None,
-                                    next: Some(req.promise),
+                                    next: Some(Capability::Native(req.promise)),
                                     async_resume: None,
                                 },
                             );
@@ -2287,6 +3189,21 @@ impl Vm {
                     }
                 }
                 continue;
+            }
+            if req.kind == 2
+                && state == GenState::SuspendedYield
+                && let ObjectKind::Generator(gd) = &self.heap.get(gen_obj).kind
+                && gd.frame.as_ref().is_some_and(|f| {
+                    matches!(f.code.code.get(f.ip), Some(Op::GenReturnCheck(_) | Op::YieldStarResume { .. }))
+                })
+            {
+                // A `finally` (or a delegated iterator) is in the way: await the value,
+                // then resume the body with the return completion.
+                if let ObjectKind::Generator(gd) = &mut self.heap.get_mut(gen_obj).kind {
+                    gd.active_promise = Some(req.promise);
+                }
+                self.async_gen_return_at_yield(gen_obj, req.arg);
+                return;
             }
             if req.kind == 2 {
                 self.complete_generator(gen_obj);
@@ -2300,7 +3217,7 @@ impl Vm {
                         PromiseReaction {
                             on_fulfilled: Some(Val::Object(wrap)),
                             on_rejected: None,
-                            next: Some(req.promise),
+                            next: Some(Capability::Native(req.promise)),
                             async_resume: None,
                         },
                     );
@@ -2336,6 +3253,18 @@ impl Vm {
     }
 
     pub(crate) fn resume_generator_v(&mut self, gen_obj: ObjRef, kind: GenResume, arg: Val) -> Result<Val, Val> {
+        // Resuming re-enters the interpreter on the Rust stack (`yield*` delegation nests
+        // one level per generator), so it shares the native re-entry budget.
+        if self.native_depth >= MAX_NATIVE_DEPTH || self.native_stack_exhausted() {
+            return Err(self.range_error_v("Maximum call stack size exceeded"));
+        }
+        self.native_depth += 1;
+        let res = self.resume_generator_inner(gen_obj, kind, arg);
+        self.native_depth -= 1;
+        res
+    }
+
+    fn resume_generator_inner(&mut self, gen_obj: ObjRef, kind: GenResume, arg: Val) -> Result<Val, Val> {
         let (state, saved_frame, async_promise) = match &mut self.heap.get_mut(gen_obj).kind {
             ObjectKind::Generator(gd) => {
                 let s = gd.state;
@@ -2359,7 +3288,13 @@ impl Vm {
                         GenResume::Next => unreachable!(),
                     };
                 }
-                if s == GenState::SuspendedYield && kind == GenResume::Return {
+                if s == GenState::SuspendedYield
+                    && kind == GenResume::Return
+                    && !gd.frame.as_ref().is_some_and(|f| {
+                        matches!(f.code.code.get(f.ip), Some(Op::GenReturnCheck(_) | Op::YieldStarResume { .. }))
+                    })
+                {
+                    // Not inside a try statement: nothing runs before completing.
                     gd.state = GenState::Completed;
                     gd.frame = None;
                     return Ok(self.make_iter_result_v(arg, true));
@@ -2383,6 +3318,11 @@ impl Vm {
             .into_iter()
             .map(|h| Handler { target: h.target, stack_len: base + h.stack_offset, ctx: h.ctx })
             .collect();
+        let saved_realm = self.heap.cur_realm;
+        let own_realm = self.heap.get(sf.callee.unwrap_or(gen_obj)).realm;
+        if own_realm != saved_realm {
+            self.enter_realm(own_realm);
+        }
         self.frames.push(Frame {
             code: sf.code,
             ip: sf.ip,
@@ -2397,7 +3337,22 @@ impl Vm {
             construct: None,
             generator: Some(gen_obj),
             stop: true,
+            saved_realm,
         });
+        if state == GenState::SuspendedYield
+            && let Some(f) = self.frames.last()
+            && matches!(f.code.code.get(f.ip), Some(Op::YieldStarResume { .. }))
+        {
+            // Suspended inside `yield*`: every resumption, throw and return included,
+            // is handed to the delegation loop, which forwards it to the inner iterator.
+            self.yield_star_kind = match kind {
+                GenResume::Next => 0,
+                GenResume::Throw => 1,
+                GenResume::Return => 2,
+            };
+            self.stack.push(arg);
+            return self.run();
+        }
         match kind {
             GenResume::Next => {
                 if state == GenState::SuspendedYield {
@@ -2406,7 +3361,12 @@ impl Vm {
                 self.run()
             }
             GenResume::Throw => self.run_with_throw(arg),
-            GenResume::Return => unreachable!(),
+            GenResume::Return => {
+                // Resume at the yield's GenReturnCheck, which takes the return path.
+                self.gen_return_pending = true;
+                self.stack.push(arg);
+                self.run()
+            }
         }
     }
 
@@ -2426,19 +3386,36 @@ impl Vm {
         ))
     }
 
+    /// Allocates an anonymous built-in function object (`length` = `len`, `name` = "").
+    pub(crate) fn alloc_builtin_fn(&mut self, kind: ObjectKind, len: u32) -> ObjRef {
+        let name = Val::String(Rc::clone(&self.empty_str));
+        if self.builtin_fn_shape != 0 {
+            let mut obj = Object::new(Some(self.realm.function_proto), kind);
+            obj.shape = crate::heap::ShapeId(self.builtin_fn_shape);
+            obj.slots = vec![Slot::Data(Val::Number(f64::from(len))), Slot::Data(name)];
+            return self.heap.alloc(obj);
+        }
+        let o = self.heap.alloc(Object::new(Some(self.realm.function_proto), kind));
+        let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
+        self.heap.insert_prop(o, Rc::from("length"), ro(Val::Number(f64::from(len))));
+        self.heap.insert_prop(o, Rc::from("name"), ro(name));
+        let shape = self.heap.get(o).shape;
+        if shape != crate::heap::DICT_SHAPE && self.heap.get(o).slots.len() == 2 {
+            self.builtin_fn_shape = shape.0;
+        }
+        o
+    }
+
+    /// CreateResolvingFunctions (§27.2.1.3).
     pub(crate) fn make_promise_resolvers(&mut self, promise: ObjRef) -> (Val, Val) {
         let settled = Rc::new(Cell::new(false));
-        let res = self.heap.alloc(Object::new(
-            Some(self.realm.function_proto),
-            ObjectKind::PromiseResolver { promise, reject: false, settled: Rc::clone(&settled) },
-        ));
-        let rej = self.heap.alloc(Object::new(
-            Some(self.realm.function_proto),
-            ObjectKind::PromiseResolver { promise, reject: true, settled },
-        ));
+        let res = self.alloc_builtin_fn(ObjectKind::PromiseResolver { promise, reject: false, settled: Rc::clone(&settled) }, 1);
+        let rej = self.alloc_builtin_fn(ObjectKind::PromiseResolver { promise, reject: true, settled }, 1);
         (Val::Object(res), Val::Object(rej))
     }
 
+    /// The promise resolve functions' steps after the already-resolved check (§27.2.1.3.2).
+    #[inline(never)]
     pub(crate) fn resolve_promise_v(&mut self, promise: ObjRef, val: Val) -> Result<(), Val> {
         if let Val::Object(o) = val {
             if o == promise {
@@ -2446,49 +3423,46 @@ impl Vm {
                 self.reject_promise_v(promise, e);
                 return Ok(());
             }
-            if matches!(self.heap.get(o).kind, ObjectKind::Promise(_)) {
-                let (res, rej) = self.make_promise_resolvers(promise);
-                self.attach_promise_reaction(
-                    o,
-                    PromiseReaction {
-                        on_fulfilled: Some(res),
-                        on_rejected: Some(rej),
-                        next: None,
-                        async_resume: None,
-                    },
-                );
-                return Ok(());
-            }
-            // Thenable check: look up `.then`
-            match self.get_v(&Val::Object(o), "then") {
+            let thenable = Val::Object(o);
+            let then = match self.inherited_data(&thenable, "then", 1) {
+                Some(t) => Ok(t),
+                None => self.get_v(&thenable, "then"),
+            };
+            match then {
                 Ok(then) if self.is_callable_v(&then) => {
-                    let (res, rej) = self.make_promise_resolvers(promise);
-                    if let Err(e) = self.call_v(&then, Val::Object(o), &[res, rej]) {
-                        self.reject_promise_v(promise, e);
-                    }
+                    self.jobs.push_back(Job::ResolveThenable { promise, thenable, then });
                     return Ok(());
                 }
                 Err(e) => {
+                    if self.terminating {
+                        return Err(e);
+                    }
                     self.reject_promise_v(promise, e);
                     return Ok(());
                 }
                 _ => {}
             }
         }
+        self.fulfill_promise_v(promise, val);
+        Ok(())
+    }
+
+    /// FulfillPromise (§27.2.1.4).
+    fn fulfill_promise_v(&mut self, promise: ObjRef, val: Val) {
         let reactions = match &mut self.heap.get_mut(promise).kind {
             ObjectKind::Promise(pd) if pd.state == PromiseState::Pending => {
                 pd.state = PromiseState::Fulfilled;
                 pd.value = val.clone();
                 std::mem::take(&mut pd.reactions)
             }
-            _ => return Ok(()),
+            _ => return,
         };
         for r in reactions {
             self.jobs.push_back(Job::PromiseReaction { reaction: r, fulfilled: true, value: val.clone() });
         }
-        Ok(())
     }
 
+    /// RejectPromise (§27.2.1.7).
     pub(crate) fn reject_promise_v(&mut self, promise: ObjRef, err: Val) {
         let reactions = match &mut self.heap.get_mut(promise).kind {
             ObjectKind::Promise(pd) if pd.state == PromiseState::Pending => {
@@ -2524,31 +3498,173 @@ impl Vm {
         self.jobs.push_back(Job::PromiseReaction { reaction, fulfilled: settled.0, value: settled.1 });
     }
 
+    /// PromiseResolve(%Promise%, x) (§27.2.4.7.1).
     pub(crate) fn promise_resolve_value(&mut self, val: Val) -> Result<ObjRef, Val> {
         if let Val::Object(o) = val
             && matches!(self.heap.get(o).kind, ObjectKind::Promise(_))
         {
-            return Ok(o);
+            let c = match self.inherited_data(&val, "constructor", 0) {
+                Some(c) => c,
+                None => self.get_v(&val, "constructor")?,
+            };
+            if matches!(c, Val::Object(co) if co == self.realm.promise_ctor) {
+                return Ok(o);
+            }
         }
         let p = self.new_promise(None);
         self.resolve_promise_v(p, val)?;
         Ok(p)
     }
 
-    pub(crate) fn promise_then(&mut self, promise: ObjRef, on_fulfilled: Option<Val>, on_rejected: Option<Val>) -> ObjRef {
-        let next = self.new_promise(None);
-        self.attach_promise_reaction(
-            promise,
-            PromiseReaction { on_fulfilled, on_rejected, next: Some(next), async_resume: None },
-        );
-        next
+    /// PromiseResolve(C, x) (§27.2.4.7.1) for any constructor `C`.
+    pub(crate) fn promise_resolve_with(&mut self, c: &Val, x: Val) -> Result<Val, Val> {
+        if let Val::Object(o) = x
+            && matches!(self.heap.get(o).kind, ObjectKind::Promise(_))
+        {
+            let xc = match self.inherited_data(&x, "constructor", 0) {
+                Some(c) => c,
+                None => self.get_v(&x, "constructor")?,
+            };
+            if val_same_value(&xc, c) {
+                return Ok(x);
+            }
+        }
+        let cap = self.new_promise_capability(c)?;
+        self.cap_resolve(&cap, x)?;
+        Ok(cap.promise_val())
+    }
+
+    /// PerformPromiseThen (§27.2.5.4.1).
+    pub(crate) fn perform_promise_then(&mut self, promise: ObjRef, on_fulfilled: Option<Val>, on_rejected: Option<Val>, cap: Option<Capability>) {
+        self.attach_promise_reaction(promise, PromiseReaction { on_fulfilled, on_rejected, next: cap, async_resume: None });
+    }
+
+    /// `o[key]` without a generic lookup, when `o` is a promise, array, regexp or ordinary object
+    /// without its own `key` and its prototype holds `key` as a data property. `which`
+    /// picks the cache entry, one per key.
+    pub(crate) fn inherited_data(&mut self, o: &Val, key: &str, which: usize) -> Option<Val> {
+        let Val::Object(r) = *o else { return None };
+        let obj = self.heap.get(r);
+        if obj.shape == DICT_SHAPE || !matches!(obj.kind, ObjectKind::Promise(_) | ObjectKind::Ordinary | ObjectKind::Array(_) | ObjectKind::RegExp(_)) {
+            return None;
+        }
+        let proto = obj.proto?;
+        let own = obj.shape.0;
+        let p = self.heap.get(proto);
+        let pshape = p.shape.0;
+        let (cs, cp, cps, slot) = self.inherited_lookup[which];
+        if cs == own && cp == proto.0 && cps == pshape {
+            return match &p.slots[slot as usize] {
+                Slot::Data(v) => Some(v.clone()),
+                Slot::Accessor { .. } => None,
+            };
+        }
+        if pshape == DICT_SHAPE.0 || !matches!(p.kind, ObjectKind::Ordinary) {
+            return None;
+        }
+        if self.heap.shapes[own as usize].lookup(key).is_some() {
+            return None;
+        }
+        let (i, _) = self.heap.shapes[pshape as usize].lookup(key)?;
+        let Slot::Data(v) = &p.slots[i as usize] else { return None };
+        let v = v.clone();
+        self.inherited_lookup[which] = (own, proto.0, pshape, i);
+        Some(v)
+    }
+
+    /// SpeciesConstructor(o, default) (§7.3.22).
+    pub(crate) fn species_constructor_v(&mut self, o: &Val, default: Val) -> Result<Val, Val> {
+        let c = match self.inherited_data(o, "constructor", 0) {
+            Some(c) => c,
+            None => self.get_v(o, "constructor")?,
+        };
+        if c.is_undefined() {
+            return Ok(default);
+        }
+        let Val::Object(co) = c else {
+            return Err(self.type_error_v("object.constructor is not an object"));
+        };
+        // A built-in constructor whose @@species is still the original `return this` getter.
+        let sp = if let Some(Property { slot: Slot::Accessor { get: Some(g), .. }, .. }) =
+            self.heap.get(co).get_sym(self.realm.sym_species)
+            && crate::builtins::is_species_identity(self, *g)
+        {
+            c
+        } else {
+            self.get_sym_v(&c, self.realm.sym_species)?
+        };
+        if sp.is_nullish() {
+            return Ok(default);
+        }
+        if self.is_constructor_v(&sp) {
+            return Ok(sp);
+        }
+        Err(self.type_error_v("object.constructor[Symbol.species] is not a constructor"))
+    }
+
+    /// NewPromiseCapability(C) (§27.2.1.5).
+    pub(crate) fn new_promise_capability(&mut self, c: &Val) -> Result<Capability, Val> {
+        if matches!(c, Val::Object(o) if *o == self.realm.promise_ctor) {
+            return Ok(Capability::Native(self.new_promise(None)));
+        }
+        if !self.is_constructor_v(c) {
+            return Err(self.type_error_v("Promise capability constructor is not a constructor"));
+        }
+        let slot = Rc::new(RefCell::new((Val::Undefined, Val::Undefined)));
+        let executor = self.alloc_builtin_fn(ObjectKind::PromiseHelper(PromiseHelperKind::CapabilityExecutor(Rc::clone(&slot))), 2);
+        let promise = self.construct_v(c, &[Val::Object(executor)])?;
+        let (resolve, reject) = slot.borrow().clone();
+        if !self.is_callable_v(&resolve) {
+            return Err(self.type_error_v("Promise resolve function is not callable"));
+        }
+        if !self.is_callable_v(&reject) {
+            return Err(self.type_error_v("Promise reject function is not callable"));
+        }
+        Ok(Capability::custom(promise, resolve, reject))
+    }
+
+    /// `(promise, resolve, reject)` of a capability, creating resolving functions for a
+    /// native one.
+    pub(crate) fn capability_fns(&mut self, cap: &Capability) -> (Val, Val, Val) {
+        match cap {
+            Capability::Native(p) => {
+                let (res, rej) = self.make_promise_resolvers(*p);
+                (Val::Object(*p), res, rej)
+            }
+            Capability::Custom(c) => (c.promise.clone(), c.resolve.clone(), c.reject.clone()),
+        }
+    }
+
+    /// `Call(capability.[[Resolve]], undefined, « v »)`.
+    pub(crate) fn cap_resolve(&mut self, cap: &Capability, v: Val) -> Result<(), Val> {
+        match cap {
+            Capability::Native(p) => self.resolve_promise_v(*p, v),
+            Capability::Custom(c) => {
+                let f = c.resolve.clone();
+                self.call_v(&f, Val::Undefined, &[v]).map(|_| ())
+            }
+        }
+    }
+
+    /// `Call(capability.[[Reject]], undefined, « e »)`.
+    pub(crate) fn cap_reject(&mut self, cap: &Capability, e: Val) -> Result<(), Val> {
+        match cap {
+            Capability::Native(p) => {
+                self.reject_promise_v(*p, e);
+                Ok(())
+            }
+            Capability::Custom(c) => {
+                let f = c.reject.clone();
+                self.call_v(&f, Val::Undefined, &[e]).map(|_| ())
+            }
+        }
     }
 
     /// Drains all queued microtasks (Promise reactions, `async`/`await`, `queueMicrotask`).
     /// Drains the job queue from the embedder's top level. A job that runs out of budget
     /// ends the drain, and the VM is left ready for the next script.
     pub fn run_jobs_toplevel(&mut self) -> Result<(), Value> {
-        let r = self.run_jobs_v().map_err(Val::into_value);
+        let r = self.run_jobs_gc_safe().map_err(Val::into_value);
         self.terminating = false;
         if self.jobs.is_empty() {
             self.flush_unhandled_rejections();
@@ -2570,8 +3686,32 @@ impl Vm {
         }
     }
 
+    /// [`Vm::run_jobs_v`] from a top level with no unrooted values: promise-driven code
+    /// (callbacks with no loops) can then reclaim memory between jobs, as a browser's
+    /// event loop does.
+    fn run_jobs_gc_safe(&mut self) -> Result<(), Val> {
+        let saved = std::mem::replace(&mut self.jobs_gc_safe, self.native_depth == 0);
+        let r = self.run_jobs_v();
+        self.jobs_gc_safe = saved;
+        r
+    }
+
     pub(crate) fn run_jobs_v(&mut self) -> Result<(), Val> {
-        while let Some(job) = self.jobs.pop_front() {
+        let r = self.drain_jobs_v();
+        if self.jobs.is_empty() {
+            // ClearKeptObjects (§9.11): the synchronous run and its jobs are over.
+            self.kept_objects.clear();
+        }
+        r
+    }
+
+    fn drain_jobs_v(&mut self) -> Result<(), Val> {
+        loop {
+            // Between jobs every live value is in the queue or another root.
+            if self.jobs_gc_safe && self.native_depth == 0 && self.heap.should_gc() {
+                self.collect_garbage();
+            }
+            let Some(job) = self.jobs.pop_front() else { break };
             self.ticks += 1;
             if self.ticks & 255 == 0 {
                 self.check_budget_v()?;
@@ -2580,6 +3720,15 @@ impl Vm {
                 Job::Callback { func, this, args } => {
                     let _ = self.call_v(&func, this, &args);
                 }
+                Job::ResolveThenable { promise, thenable, then } => {
+                    let (res, rej) = self.make_promise_resolvers(promise);
+                    if let Err(e) = self.call_v(&then, thenable, &[res, rej.clone()]) {
+                        if self.terminating {
+                            return Err(e);
+                        }
+                        let _ = self.call_v(&rej, Val::Undefined, &[e]);
+                    }
+                }
                 Job::PromiseReaction { reaction, fulfilled, value } => {
                     if let Some(gen_obj) = reaction.async_resume {
                         let resume_kind = if fulfilled { GenResume::Next } else { GenResume::Throw };
@@ -2587,30 +3736,25 @@ impl Vm {
                         continue;
                     }
                     let handler = if fulfilled { reaction.on_fulfilled } else { reaction.on_rejected };
-                    if let Some(h) = handler
-                        && self.is_callable_v(&h)
+                    let outcome = match handler {
+                        Some(h) if self.is_callable_v(&h) => self.call_v(&h, Val::Undefined, &[value]),
+                        _ if fulfilled => Ok(value),
+                        _ => Err(value),
+                    };
+                    if let Err(e) = &outcome
+                        && self.terminating
                     {
-                        match self.call_v(&h, Val::Undefined, &[value]) {
-                            Ok(res) => {
-                                if let Some(next) = reaction.next {
-                                    self.resolve_promise_v(next, res)?;
-                                }
-                            }
-                            Err(err) => {
-                                if self.terminating {
-                                    return Err(err);
-                                }
-                                if let Some(next) = reaction.next {
-                                    self.reject_promise_v(next, err);
-                                }
-                            }
-                        }
-                    } else if let Some(next) = reaction.next {
-                        if fulfilled {
-                            self.resolve_promise_v(next, value)?;
-                        } else {
-                            self.reject_promise_v(next, value);
-                        }
+                        return Err(e.clone());
+                    }
+                    let Some(cap) = reaction.next else { continue };
+                    let r = match outcome {
+                        Ok(v) => self.cap_resolve(&cap, v),
+                        Err(e) => self.cap_reject(&cap, e),
+                    };
+                    if let Err(e) = r
+                        && self.terminating
+                    {
+                        return Err(e);
                     }
                 }
             }
@@ -2621,40 +3765,43 @@ impl Vm {
     fn run_promise_helper(&mut self, kind: PromiseHelperKind, args: &[Val]) -> Result<Val, Val> {
         let v = args.first().cloned().unwrap_or(Val::Undefined);
         match kind {
-            PromiseHelperKind::Finally { on_finally, is_reject } => {
+            PromiseHelperKind::Finally { on_finally, ctor, is_reject } => {
                 let res = self.call_v(&on_finally, Val::Undefined, &[])?;
-                let p = self.promise_resolve_value(res)?;
-                let cont_kind = if is_reject {
-                    PromiseHelperKind::ThrowValue(v)
-                } else {
-                    PromiseHelperKind::ReturnValue(v)
-                };
-                let cont = self.heap.alloc(Object::new(
-                    Some(self.realm.function_proto),
-                    ObjectKind::PromiseHelper(cont_kind),
-                ));
-                let next = self.promise_then(p, Some(Val::Object(cont)), None);
-                Ok(Val::Object(next))
+                let p = self.promise_resolve_with(&ctor, res)?;
+                let cont_kind = if is_reject { PromiseHelperKind::ThrowValue(v) } else { PromiseHelperKind::ReturnValue(v) };
+                let cont = self.alloc_builtin_fn(ObjectKind::PromiseHelper(cont_kind), 0);
+                let then = self.get_v(&p, "then")?;
+                self.call_v(&then, p, &[Val::Object(cont)])
             }
             PromiseHelperKind::ReturnValue(val) => Ok(val),
             PromiseHelperKind::ThrowValue(err) => Err(err),
-            PromiseHelperKind::AllElement { index, results, remaining, promise, settled } => {
-                if !settled.get() {
-                    if let ObjectKind::Array(el) = &mut self.heap.get_mut(results).kind
-                        && index < el.len()
-                    {
-                        el[index] = v;
-                    }
-                    let rem = remaining.get().saturating_sub(1);
-                    remaining.set(rem);
-                    if rem == 0 {
-                        settled.set(true);
-                        self.resolve_promise_v(promise, Val::Object(results))?;
+            PromiseHelperKind::CapabilityExecutor(slot) => {
+                let resolve = v;
+                let reject = args.get(1).cloned().unwrap_or(Val::Undefined);
+                {
+                    let cur = slot.borrow();
+                    if !cur.0.is_undefined() || !cur.1.is_undefined() {
+                        drop(cur);
+                        return Err(self.type_error_v("Promise executor has already been invoked with non-undefined arguments"));
                     }
                 }
+                *slot.borrow_mut() = (resolve, reject);
                 Ok(Val::Undefined)
             }
-            PromiseHelperKind::AllSettledElement { index, results, remaining, promise, is_reject } => {
+            PromiseHelperKind::AllElement { index, values, remaining, cap, called, keys } => {
+                if called.get() {
+                    return Ok(Val::Undefined);
+                }
+                called.set(true);
+                self.promise_list_set(values, index, v);
+                self.combinator_element_done(&remaining, values, keys, &cap)?;
+                Ok(Val::Undefined)
+            }
+            PromiseHelperKind::AllSettledElement { index, values, remaining, cap, called, is_reject, keys } => {
+                if called.get() {
+                    return Ok(Val::Undefined);
+                }
+                called.set(true);
                 let entry = self.heap.alloc(Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary));
                 if is_reject {
                     self.define_v(entry, Rc::from("status"), Val::str("rejected"));
@@ -2663,41 +3810,110 @@ impl Vm {
                     self.define_v(entry, Rc::from("status"), Val::str("fulfilled"));
                     self.define_v(entry, Rc::from("value"), v);
                 }
-                if let ObjectKind::Array(el) = &mut self.heap.get_mut(results).kind
-                    && index < el.len()
-                {
-                    el[index] = Val::Object(entry);
+                self.promise_list_set(values, index, Val::Object(entry));
+                self.combinator_element_done(&remaining, values, keys, &cap)?;
+                Ok(Val::Undefined)
+            }
+            PromiseHelperKind::AnyReject { index, errors, remaining, cap, called } => {
+                if called.get() {
+                    return Ok(Val::Undefined);
                 }
+                called.set(true);
+                self.promise_list_set(errors, index, v);
                 let rem = remaining.get().saturating_sub(1);
                 remaining.set(rem);
                 if rem == 0 {
-                    self.resolve_promise_v(promise, Val::Object(results))?;
-                }
-                Ok(Val::Undefined)
-            }
-            PromiseHelperKind::AnyReject { index, errors, remaining, promise, settled } => {
-                if !settled.get() {
-                    if let ObjectKind::Array(el) = &mut self.heap.get_mut(errors).kind
-                        && index < el.len()
-                    {
-                        el[index] = v;
-                    }
-                    let rem = remaining.get().saturating_sub(1);
-                    remaining.set(rem);
-                    if rem == 0 {
-                        settled.set(true);
-                        let err = self.make_error_v(self.realm.error_proto, "All promises were rejected");
-                        if let Val::Object(eo) = err {
-                            self.define_hidden_v(eo, "name", Val::str("AggregateError"));
-                            self.define_v(eo, Rc::from("errors"), Val::Object(errors));
-                        }
-                        self.reject_promise_v(promise, err);
-                    }
+                    let err = self.make_aggregate_error_v(errors)?;
+                    self.cap_reject(&cap, err)?;
                 }
                 Ok(Val::Undefined)
             }
             PromiseHelperKind::WrapIterResult(done) => Ok(self.make_iter_result_v(v, done)),
+            PromiseHelperKind::AsyncDisposeStep { cap, rejected } => {
+                crate::disposal::async_step_settled(self, cap, rejected, v);
+                Ok(Val::Undefined)
+            }
+            PromiseHelperKind::CloseSyncIterator(iter) => {
+                self.iter_close_on_throw_v(&iter);
+                Err(v)
+            }
+            PromiseHelperKind::AsyncGenReturn { generator, rejected } => {
+                self.async_gen_resume_settled(generator, rejected, v);
+                Ok(Val::Undefined)
+            }
+            PromiseHelperKind::FromAsync { st, step, rejected } => {
+                crate::builtins::from_async_resume(self, st, step, rejected, v);
+                Ok(Val::Undefined)
+            }
         }
+    }
+
+    /// Stores `v` at `index` of an internal promise-combinator list.
+    pub(crate) fn promise_list_set(&mut self, list: ObjRef, index: usize, v: Val) {
+        if let ObjectKind::Array(el) = &mut self.heap.get_mut(list).kind {
+            if index >= el.len() {
+                el.resize(index + 1, Val::Undefined);
+            }
+            el[index] = v;
+        }
+    }
+
+    /// Appends `v` to an internal promise-combinator list.
+    pub(crate) fn promise_list_push(&mut self, list: ObjRef, v: Val) {
+        if let ObjectKind::Array(el) = &mut self.heap.get_mut(list).kind {
+            el.push(v);
+        }
+    }
+
+    /// Decrements a combinator's remaining-elements count and resolves its capability
+    /// with the results once it reaches zero.
+    pub(crate) fn combinator_element_done(&mut self, remaining: &Rc<Cell<usize>>, values: ObjRef, keys: Option<ObjRef>, cap: &Capability) -> Result<(), Val> {
+        let rem = remaining.get().saturating_sub(1);
+        remaining.set(rem);
+        if rem == 0 {
+            let result = self.combinator_result_v(values, keys)?;
+            self.cap_resolve(cap, result)?;
+        }
+        Ok(())
+    }
+
+    /// CreateArrayFromList(values), or CreateKeyedPromiseCombinatorResultObject(keys, values).
+    pub(crate) fn combinator_result_v(&mut self, values: ObjRef, keys: Option<ObjRef>) -> Result<Val, Val> {
+        let vals = match &self.heap.get(values).kind {
+            ObjectKind::Array(el) => el.clone(),
+            _ => Vec::new(),
+        };
+        let Some(keys) = keys else { return Ok(self.new_array_v(vals)) };
+        let ks = match &self.heap.get(keys).kind {
+            ObjectKind::Array(el) => el.clone(),
+            _ => Vec::new(),
+        };
+        let obj = self.heap.alloc(Object::new(None, ObjectKind::Ordinary));
+        for (k, v) in ks.into_iter().zip(vals) {
+            let desc = self.heap.alloc(Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary));
+            self.define_v(desc, Rc::from("value"), v);
+            self.define_v(desc, Rc::from("writable"), Val::Bool(true));
+            self.define_v(desc, Rc::from("enumerable"), Val::Bool(true));
+            self.define_v(desc, Rc::from("configurable"), Val::Bool(true));
+            if !self.define_own_property_v(obj, &k, &Val::Object(desc))? {
+                return Err(self.type_error_v("Cannot define property on the keyed result"));
+            }
+        }
+        Ok(Val::Object(obj))
+    }
+
+    /// A new AggregateError whose `errors` is a copy of the internal list `errors`.
+    pub(crate) fn make_aggregate_error_v(&mut self, errors: ObjRef) -> Result<Val, Val> {
+        let list = match &self.heap.get(errors).kind {
+            ObjectKind::Array(el) => el.clone(),
+            _ => Vec::new(),
+        };
+        let arr = self.new_array_v(list);
+        let err = self.heap.alloc(Object::new(Some(self.realm.aggregate_error_proto), ObjectKind::Error));
+        self.define_hidden_v(err, "message", Val::str("All promises were rejected"));
+        self.define_hidden_v(err, "errors", arr);
+        self.attach_stack(err);
+        Ok(Val::Object(err))
     }
 
     /// Hot interpreter loop for a single activation frame.
@@ -2734,9 +3950,9 @@ impl Vm {
                 if ($t as usize) < ip {
                     self.ticks += 1;
                     if self.ticks & 255 == 0 {
-                        tri!(self.check_budget_v());
+                        self.frames[fi].ip = ip;
+                        tri!(self.check_budget_at(true));
                         if self.native_depth == 0 && self.heap.should_gc() {
-                            self.frames[fi].ip = ip;
                             self.collect_garbage();
                         }
                     }
@@ -2791,6 +4007,8 @@ impl Vm {
         loop {
             let op = ops[ip];
             ip += 1;
+            #[cfg(feature = "op-stats")]
+            crate::op_stats::count(&op);
             match op {
                 Op::Const(i) => self.stack.push(consts[i as usize].clone()),
                 Op::Undefined => self.stack.push(Val::Undefined),
@@ -2894,35 +4112,10 @@ impl Vm {
                     let o = self.stack[base + slot as usize].clone();
                     let ic_idx = code.prop_ic_map[ip - 1] as usize;
                     if let Val::Object(r) = o
-                        && let Some(ic) = code.prop_ic.get(ic_idx)
+                        && let Some(v) = self.prop_ic_get(r, code, ic_idx)
                     {
-                        let obj = self.heap.get(r);
-                        let shape = obj.shape.0;
-                        if shape != 0 {
-                            let mut hit = None;
-                            for k in 0..PROP_IC_CAP {
-                                if ic.shapes[k].get() == shape {
-                                    let e = ic.entries[k].get();
-                                    if e.kind == PROP_IC_OWN_WRITABLE || e.kind == PROP_IC_OWN_READONLY {
-                                        if let Slot::Data(ref v) = obj.slots[e.slot as usize] {
-                                            hit = Some(v.clone());
-                                            break;
-                                        }
-                                    } else if e.kind == PROP_IC_PROTO
-                                        && e.epoch == self.heap.proto_epoch
-                                        && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
-                                        && let Slot::Data(ref v) = self.heap.get(ObjRef(e.aux)).slots[e.slot as usize]
-                                    {
-                                        hit = Some(v.clone());
-                                        break;
-                                    }
-                                }
-                            }
-                            if let Some(v) = hit {
-                                self.stack.push(v);
-                                continue;
-                            }
-                        }
+                        self.stack.push(v);
+                        continue;
                     }
                     let v = tri!(self.get_const_prop_ic(&o, code, ic_idx, name));
                     self.stack.push(v);
@@ -2935,6 +4128,41 @@ impl Vm {
                     let c = self.ctx_at(self.frames[fi].ctx, d);
                     let v = self.stack.last().cloned().unwrap_or(Val::Undefined);
                     self.heap.ctx_mut(c).slots[i as usize] = v;
+                }
+                Op::InitCtxUndefined(i) => {
+                    let c = self.ctx_at(self.frames[fi].ctx, 0);
+                    self.heap.ctx_mut(c).slots[i as usize] = Val::Undefined;
+                }
+                Op::ArgToCtx { arg, slot } => {
+                    let v = self.frames[fi].args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                    let c = self.ctx_at(self.frames[fi].ctx, 0);
+                    self.heap.ctx_mut(c).slots[slot as usize] = v;
+                }
+                Op::LoadCtxGetProp { depth, slot, name } => {
+                    let c = self.ctx_at(self.frames[fi].ctx, depth);
+                    let o = self.heap.ctx(c).slots[slot as usize].clone();
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    if let Val::Object(r) = o
+                        && let Some(v) = self.prop_ic_get(r, code, ic_idx)
+                    {
+                        self.stack.push(v);
+                        continue;
+                    }
+                    let v = tri!(self.get_const_prop_ic(&o, code, ic_idx, name));
+                    self.stack.push(v);
+                }
+                Op::StorePopCtx(d, i) => {
+                    let c = self.ctx_at(self.frames[fi].ctx, d);
+                    let v = pop!();
+                    self.heap.ctx_mut(c).slots[i as usize] = v;
+                }
+                Op::StrictEqNull | Op::StrictNotEqNull => {
+                    let is_null = matches!(self.stack.last(), Some(Val::Null));
+                    let r = Val::Bool(is_null == matches!(op, Op::StrictEqNull));
+                    match self.stack.last_mut() {
+                        Some(top) => *top = r,
+                        None => self.stack.push(r),
+                    }
                 }
                 Op::LoadGlobal(n) => {
                     if let Some(v) = self.global_ic_load(code, n) {
@@ -2968,38 +4196,94 @@ impl Vm {
                     let o = pop!();
                     let ic_idx = code.prop_ic_map[ip - 1] as usize;
                     if let Val::Object(r) = o
-                        && let Some(ic) = code.prop_ic.get(ic_idx)
+                        && let Some(v) = self.prop_ic_get(r, code, ic_idx)
                     {
-                        let obj = self.heap.get(r);
-                        let shape = obj.shape.0;
-                        if shape != 0 {
-                            let mut hit = None;
-                            for k in 0..PROP_IC_CAP {
-                                if ic.shapes[k].get() == shape {
-                                    let e = ic.entries[k].get();
-                                    if e.kind == PROP_IC_OWN_WRITABLE || e.kind == PROP_IC_OWN_READONLY {
-                                        if let Slot::Data(ref v) = obj.slots[e.slot as usize] {
-                                            hit = Some(v.clone());
-                                            break;
-                                        }
-                                    } else if e.kind == PROP_IC_PROTO
-                                        && e.epoch == self.heap.proto_epoch
-                                        && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
-                                        && let Slot::Data(ref v) = self.heap.get(ObjRef(e.aux)).slots[e.slot as usize]
-                                    {
-                                        hit = Some(v.clone());
-                                        break;
-                                    }
-                                }
-                            }
-                            if let Some(v) = hit {
-                                self.stack.push(v);
-                                continue;
-                            }
-                        }
+                        self.stack.push(v);
+                        continue;
                     }
                     let v = tri!(self.get_const_prop_ic(&o, code, ic_idx, n));
                     self.stack.push(v);
+                }
+                Op::ThisGetProp(n) => {
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    if let Val::Object(r) = self.frames[fi].this
+                        && let Some(v) = self.prop_ic_get(r, code, ic_idx)
+                    {
+                        self.stack.push(v);
+                        continue;
+                    }
+                    let t = self.frames[fi].this.clone();
+                    if matches!(t, Val::Empty) {
+                        tri!(self.op_uninit_this_error());
+                    }
+                    let v = tri!(self.get_const_prop_ic(&t, code, ic_idx, n));
+                    self.stack.push(v);
+                }
+                Op::GetMethod(n) => {
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    let o = match self.stack.last() {
+                        Some(v) => v.clone(),
+                        None => Val::Undefined,
+                    };
+                    let f = match o {
+                        Val::Object(r) => match self.prop_ic_get(r, code, ic_idx) {
+                            Some(v) => v,
+                            None => tri!(self.get_const_prop_ic(&o, code, ic_idx, n)),
+                        },
+                        _ => tri!(self.get_const_prop_ic(&o, code, ic_idx, n)),
+                    };
+                    // `obj -> f obj`: the receiver stays where it was, under the callee.
+                    match self.stack.last_mut() {
+                        Some(top) => {
+                            let recv = std::mem::replace(top, f);
+                            self.stack.push(recv);
+                        }
+                        None => {
+                            self.stack.push(f);
+                            self.stack.push(o);
+                        }
+                    }
+                }
+                Op::ThisGetMethod(n) => {
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    let t = self.frames[fi].this.clone();
+                    let f = match t {
+                        Val::Object(r) => match self.prop_ic_get(r, code, ic_idx) {
+                            Some(v) => v,
+                            None => tri!(self.get_const_prop_ic(&t, code, ic_idx, n)),
+                        },
+                        Val::Empty => {
+                            tri!(self.op_uninit_this_error());
+                            Val::Undefined
+                        }
+                        _ => tri!(self.get_const_prop_ic(&t, code, ic_idx, n)),
+                    };
+                    self.stack.push(f);
+                    self.stack.push(t);
+                }
+                Op::ArgToLocal { arg, slot } => {
+                    let v = self.frames[fi].args.get(arg as usize).cloned().unwrap_or(Val::Undefined);
+                    self.stack[base + slot as usize] = v;
+                }
+                Op::EqNull | Op::NotEqNull => {
+                    let top = self.stack.last_mut();
+                    let eq = match top {
+                        Some(Val::Undefined | Val::Null) | None => Some(true),
+                        Some(Val::Number(_) | Val::Bool(_) | Val::String(_) | Val::Symbol(_)) => Some(false),
+                        _ => None,
+                    };
+                    let eq = match eq {
+                        Some(e) => e,
+                        None => {
+                            let a = self.stack.last().cloned().unwrap_or(Val::Undefined);
+                            tri!(self.loose_equals_v(&a, &Val::Null))
+                        }
+                    };
+                    let r = Val::Bool(if matches!(op, Op::EqNull) { eq } else { !eq });
+                    match self.stack.last_mut() {
+                        Some(top) => *top = r,
+                        None => self.stack.push(r),
+                    }
                 }
                 Op::SetProp(n) => {
                     let v = pop!();
@@ -3047,39 +4331,25 @@ impl Vm {
                     let o = pop!();
                     let ic_idx = code.prop_ic_map[ip - 1] as usize;
                     if let Val::Object(r) = o
-                        && let Some(ic) = code.prop_ic.get(ic_idx)
+                        && self.prop_ic_set(r, code, ic_idx, &mut v)
                     {
-                        let epoch = self.heap.proto_epoch;
-                        let obj = self.heap.get_mut(r);
-                        let shape = obj.shape.0;
-                        if shape != 0 {
-                            let mut handled = false;
-                            for k in 0..PROP_IC_CAP {
-                                if ic.shapes[k].get() == shape {
-                                    let e = ic.entries[k].get();
-                                    if e.kind == PROP_IC_OWN_WRITABLE {
-                                        obj.slots[e.slot as usize] = Slot::Data(v.take().unwrap());
-                                        handled = true;
-                                        break;
-                                    } else if e.kind == PROP_IC_TRANSITION
-                                        && e.epoch == epoch
-                                        && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
-                                        && obj.extensible
-                                        && !obj.is_proto
-                                    {
-                                        obj.shape = ShapeId(e.aux);
-                                        obj.slots.push(Slot::Data(v.take().unwrap()));
-                                        handled = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            if handled {
-                                continue;
-                            }
-                        }
+                        continue;
                     }
                     tri!(self.set_const_prop_ic(&o, code, ic_idx, n, v.take().unwrap(), code.strict));
+                }
+                Op::ThisSetPropLocal { slot, name } => {
+                    let mut v = Some(self.stack[base + slot as usize].clone());
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    if let Val::Object(r) = self.frames[fi].this
+                        && self.prop_ic_set(r, code, ic_idx, &mut v)
+                    {
+                        continue;
+                    }
+                    let t = self.frames[fi].this.clone();
+                    if matches!(t, Val::Empty) {
+                        tri!(self.op_uninit_this_error());
+                    }
+                    tri!(self.set_const_prop_ic(&t, code, ic_idx, name, v.take().unwrap(), code.strict));
                 }
                 Op::DefineField(n) => {
                     let v = pop!();
@@ -3193,7 +4463,7 @@ impl Vm {
                                 length: Some(len),
                             } if i < len => {
                                 if let Val::Number(num) = *v_ref
-                                    && let ObjectKind::ArrayBuffer { data, detached: false, .. } =
+                                    && let ObjectKind::ArrayBuffer { data, detached: false, immutable: false, .. } =
                                         &mut self.heap.get_mut(buffer).kind
                                 {
                                     let bpe = kind.bytes_per_element();
@@ -3249,7 +4519,7 @@ impl Vm {
                                 length: Some(len),
                             } if i < len => {
                                 if let Val::Number(num) = self.stack[val_slot]
-                                    && let ObjectKind::ArrayBuffer { data, detached: false, .. } =
+                                    && let ObjectKind::ArrayBuffer { data, detached: false, immutable: false, .. } =
                                         &mut self.heap.get_mut(buffer).kind
                                 {
                                     let bpe = kind.bytes_per_element();
@@ -3307,7 +4577,7 @@ impl Vm {
                                 length: Some(len),
                             } if idx < len => {
                                 if let Val::Number(num) = v
-                                    && let ObjectKind::ArrayBuffer { data, detached: false, .. } =
+                                    && let ObjectKind::ArrayBuffer { data, detached: false, immutable: false, .. } =
                                         &mut self.heap.get_mut(buffer).kind
                                 {
                                     let bpe = kind.bytes_per_element();
@@ -3396,12 +4666,7 @@ impl Vm {
                     let callee = pop!();
                     self.frames[fi].ip = ip;
                     if !self.is_callable_v(&callee) {
-                        let shown = self.display_v(&callee);
-                        let msg = match self.frames[fi].code.call_name(ip - 1) {
-                            Some(name) => format!("{name} is not a function (it is {shown})"),
-                            None => format!("{shown} is not a function"),
-                        };
-                        let e = self.type_error_v(&msg);
+                        let e = self.not_callable_error(fi, ip, &callee);
                         tri!(Err(e));
                     }
                     match tri!(self.prepare_call(callee, this, args, false)) {
@@ -3409,33 +4674,25 @@ impl Vm {
                         None => return Ok(StepOutcome::SwitchFrame),
                     }
                 }
-                Op::Return => {
-                    let result = pop!();
-                    let frame = self.frames.pop().expect("frame");
-                    self.stack.truncate(frame.base);
+                Op::Return | Op::ReturnUndefined => {
+                    let result = if let Op::Return = op { pop!() } else { Val::Undefined };
+                    debug_assert_eq!(fi + 1, self.frames.len());
+                    // Read what the caller needs, then drop the frame in place (no move).
+                    let frame = &mut self.frames[fi];
+                    let saved_realm = frame.saved_realm;
+                    let frame_base = frame.base;
                     let stop = frame.stop;
                     let construct = frame.construct;
                     let generator = frame.generator;
                     let is_derived = frame.code.is_derived_constructor;
-                    let this_val = frame.this;
-                    self.recycle_args(frame.args);
+                    let this_val = if is_derived { std::mem::replace(&mut frame.this, Val::Undefined) } else { Val::Undefined };
+                    let args = std::mem::take(&mut frame.args);
+                    self.frames.truncate(fi);
+                    self.restore_realm(saved_realm);
+                    self.stack.truncate(frame_base);
+                    self.recycle_args(args);
                     let result = if let Some(gen_obj) = generator {
-                        let (async_p, active_p, is_async_gen) = self.complete_generator(gen_obj);
-                        if is_async_gen {
-                            let iter_res = self.make_iter_result_v(result, true);
-                            if let Some(p) = active_p {
-                                self.resolve_promise_v(p, iter_res)?;
-                                self.async_gen_drain_done(gen_obj);
-                                Val::Object(p)
-                            } else {
-                                iter_res
-                            }
-                        } else if let Some(async_p) = async_p {
-                            self.resolve_promise_v(async_p, result)?;
-                            Val::Object(async_p)
-                        } else {
-                            self.make_iter_result_v(result, true)
-                        }
+                        self.op_generator_return(gen_obj, result)?
                     } else if is_derived {
                         self.op_derived_return(result, this_val)?
                     } else {
@@ -3556,8 +4813,16 @@ impl Vm {
                         *a = Val::Bool(!val_strict_equals(a, &b));
                     }
                 }
-                Op::Eq => tri!(self.op_eq_stack(false)),
-                Op::NotEq => tri!(self.op_eq_stack(true)),
+                Op::Eq | Op::NotEq => {
+                    let n = self.stack.len();
+                    match (n >= 2).then(|| loose_eq_fast(&self.stack[n - 2], &self.stack[n - 1])).flatten() {
+                        Some(eq) => {
+                            self.stack.pop();
+                            self.stack[n - 2] = Val::Bool(eq == matches!(op, Op::Eq));
+                        }
+                        None => tri!(self.op_eq_stack(matches!(op, Op::NotEq))),
+                    }
+                }
                 Op::Lt => match self.stack.pop() {
                     Some(Val::Number(y)) => {
                         if let Some(top) = self.stack.last_mut() {
@@ -3774,6 +5039,16 @@ impl Vm {
                         ip = t as usize;
                     }
                 }
+                Op::JumpIfNotNullishPop(t) => {
+                    if !pop!().is_nullish() {
+                        ip = t as usize;
+                    }
+                }
+                Op::JumpIfNullishPop(t) => {
+                    if pop!().is_nullish() {
+                        ip = t as usize;
+                    }
+                }
                 Op::JumpIfNotUndefinedKeep(t) => {
                     if !self.stack.last().is_none_or(Val::is_undefined) {
                         ip = t as usize;
@@ -3784,6 +5059,51 @@ impl Vm {
                 Op::JumpIfEmpty(t) => {
                     if matches!(self.stack.last(), Some(Val::Empty)) {
                         ip = t as usize;
+                    }
+                }
+                Op::GetPrivate(n) => {
+                    // `obj brand -> value`: a private data field read without leaving the loop.
+                    let len = self.stack.len();
+                    if len >= 2
+                        && let (Val::Object(o), Val::Number(b)) = (&self.stack[len - 2], &self.stack[len - 1])
+                        && let Val::String(key) = &code.consts[n as usize]
+                        && let Some(Slot::Data(v)) = self.heap.get(*o).private.as_ref().and_then(|m| m.get(*b as u64, key))
+                    {
+                        let v = v.clone();
+                        self.stack.truncate(len - 2);
+                        self.stack.push(v);
+                        continue;
+                    }
+                    match tri!(self.exec_cold_op(fi, base, &mut ip, code, Op::GetPrivate(n))) {
+                        ColdAction::Continue => {}
+                        ColdAction::SwitchFrame => return Ok(StepOutcome::SwitchFrame),
+                        ColdAction::Return(v) => return Ok(StepOutcome::Return(v)),
+                        ColdAction::Yield(v) => return Ok(StepOutcome::Yield(v)),
+                        ColdAction::Await(v) => return Ok(StepOutcome::Await(v)),
+                    }
+                }
+                Op::SetPrivate(n) => {
+                    // `obj brand value -> value`: a write to an existing private data field.
+                    let len = self.stack.len();
+                    if len >= 3
+                        && let (Val::Object(o), Val::Number(b)) = (&self.stack[len - 3], &self.stack[len - 2])
+                        && let Val::String(key) = &code.consts[n as usize]
+                    {
+                        let (o, b) = (*o, *b as u64);
+                        if let Some(Slot::Data(d)) = self.heap.get_mut(o).private.as_mut().and_then(|m| m.get_mut(b, key)) {
+                            let v = self.stack[len - 1].clone();
+                            *d = v.clone();
+                            self.stack.truncate(len - 3);
+                            self.stack.push(v);
+                            continue;
+                        }
+                    }
+                    match tri!(self.exec_cold_op(fi, base, &mut ip, code, Op::SetPrivate(n))) {
+                        ColdAction::Continue => {}
+                        ColdAction::SwitchFrame => return Ok(StepOutcome::SwitchFrame),
+                        ColdAction::Return(v) => return Ok(StepOutcome::Return(v)),
+                        ColdAction::Yield(v) => return Ok(StepOutcome::Yield(v)),
+                        ColdAction::Await(v) => return Ok(StepOutcome::Await(v)),
                     }
                 }
                 cold => match tri!(self.exec_cold_op(fi, base, &mut ip, code, cold)) {
@@ -3797,12 +5117,252 @@ impl Vm {
         }
     }
 
+    /// Builds the `arguments` object for frame `fi` (§10.4.4): indices, `length`, then
+    /// `callee` (strict frames get the throwing accessor). Objects of one kind and length
+    /// share a cached shape, so later ones are built without per-property transitions.
+    #[inline(never)]
+    /// The arguments object in `ctx` for a mapped parameter, with the index that still
+    /// aliases the parameter's slot.
+    fn mapped_param_link(&self, ctx: CtxRef, packed: u32) -> Option<(ObjRef, usize)> {
+        let (slot, args_slot) = (packed & 0xFFFF, packed >> 16);
+        let Val::Object(o) = self.heap.ctx(ctx).slots.get(args_slot as usize)? else {
+            return None;
+        };
+        let m = self.heap.get(*o).arg_map.as_ref()?;
+        if m.ctx != ctx {
+            return None;
+        }
+        Some((*o, m.index_of(slot)?))
+    }
+
+    fn mapped_param_get(&self, ctx: CtxRef, packed: u32) -> Val {
+        if let Some((o, i)) = self.mapped_param_link(ctx, packed) {
+            let obj = self.heap.get(o);
+            if obj.arg_map.as_ref().is_some_and(|m| m.shape == obj.shape.0)
+                && let Some(Slot::Data(v)) = obj.slots.get(i)
+            {
+                return v.clone();
+            }
+            if let Some(Property { slot: Slot::Data(v), .. }) = self.heap.get_prop(o, &i.to_string()) {
+                return v;
+            }
+        }
+        self.heap.ctx(ctx).slots[(packed & 0xFFFF) as usize].clone()
+    }
+
+    fn mapped_param_set(&mut self, ctx: CtxRef, packed: u32, v: Val) {
+        self.heap.ctx_mut(ctx).slots[(packed & 0xFFFF) as usize] = v.clone();
+        if let Some((o, i)) = self.mapped_param_link(ctx, packed) {
+            let obj = self.heap.get_mut(o);
+            if obj.arg_map.as_ref().is_some_and(|m| m.shape == obj.shape.0)
+                && let Some(slot @ Slot::Data(_)) = obj.slots.get_mut(i)
+            {
+                *slot = Slot::Data(v);
+                return;
+            }
+            let key: Rc<str> = Rc::from(i.to_string());
+            if let Some(p) = self.heap.get_prop(o, &key)
+                && matches!(p.slot, Slot::Data(_))
+            {
+                self.heap.insert_prop(o, key, Property { slot: Slot::Data(v), ..p });
+            }
+        }
+    }
+
+    /// Before a define, delete or freeze on a mapped arguments object: each mapped
+    /// parameter takes the current value of its index.
+    pub(crate) fn args_map_pull(&mut self, o: ObjRef) {
+        let Some(m) = self.heap.get(o).arg_map.as_deref().cloned() else { return };
+        for (i, &s) in m.slots.iter().enumerate() {
+            if s != u32::MAX
+                && let Some(Property { slot: Slot::Data(v), .. }) = self.heap.get_prop(o, &i.to_string())
+            {
+                self.heap.ctx_mut(m.ctx).slots[s as usize] = v;
+            }
+        }
+    }
+
+    /// After such a change (§10.4.4.2, §10.4.4.5): an index whose property is gone, an
+    /// accessor or read-only stops aliasing; a data value is copied to the parameter.
+    pub(crate) fn args_map_push(&mut self, o: ObjRef) {
+        let Some(m) = self.heap.get(o).arg_map.as_deref().cloned() else { return };
+        let mut slots = m.slots.clone();
+        for (i, s) in slots.iter_mut().enumerate() {
+            if *s == u32::MAX {
+                continue;
+            }
+            match self.heap.get_prop(o, &i.to_string()) {
+                Some(Property { slot: Slot::Data(v), writable, .. }) => {
+                    self.heap.ctx_mut(m.ctx).slots[*s as usize] = v;
+                    if !writable {
+                        *s = u32::MAX;
+                    }
+                }
+                _ => *s = u32::MAX,
+            }
+        }
+        if let Some(am) = self.heap.get_mut(o).arg_map.as_mut() {
+            am.slots = slots;
+        }
+    }
+
+    pub(crate) fn make_arguments_object(&mut self, fi: usize) -> ObjRef {
+        let strict = self.frames[fi].code.strict;
+        let callee = self.frames[fi].callee;
+        let kind = if strict { 0 } else if callee.is_some() { 1 } else { 2 };
+        let len = self.frames[fi].args.len();
+        let cached = if len < ARGS_SHAPE_MAX { self.args_shapes[kind][len] } else { 0 };
+        if cached != 0 {
+            let mut slots = Vec::with_capacity(len + 2);
+            slots.extend(self.frames[fi].args.iter().cloned().map(Slot::Data));
+            slots.push(Slot::Data(Val::Number(len as f64)));
+            if strict {
+                let t = self.realm.throw_type_error;
+                slots.push(Slot::Accessor { get: Some(t), set: Some(t) });
+            } else if let Some(c) = callee {
+                slots.push(Slot::Data(Val::Object(c)));
+            }
+            let mut obj = Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary);
+            obj.is_arguments = true;
+            obj.shape = crate::heap::ShapeId(cached);
+            obj.slots = slots;
+            obj.insert_sym(self.realm.sym_iterator, Property::hidden(Val::Object(self.realm.array_values)));
+            return self.heap.alloc(obj);
+        }
+        let args = self.frames[fi].args.clone();
+        let mut obj = Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary);
+        obj.is_arguments = true;
+        let o = self.heap.alloc(obj);
+        for (i, a) in args.into_iter().enumerate() {
+            self.heap.insert_prop(o, Rc::from(i.to_string()), Property::data(a));
+        }
+        self.heap.insert_prop(o, Rc::from("length"), Property::hidden(Val::Number(len as f64)));
+        let values = self.realm.array_values;
+        let sym_it = self.realm.sym_iterator;
+        self.define_sym_hidden_v(o, sym_it, Val::Object(values));
+        if strict {
+            let t = self.realm.throw_type_error;
+            let slot = Slot::Accessor { get: Some(t), set: Some(t) };
+            self.heap.insert_prop(o, Rc::from("callee"), Property { slot, enumerable: false, writable: false, configurable: false });
+        } else if let Some(callee) = callee {
+            self.define_hidden_v(o, "callee", Val::Object(callee));
+        }
+        let shape = self.heap.get(o).shape;
+        if len < ARGS_SHAPE_MAX && shape != crate::heap::DICT_SHAPE {
+            self.args_shapes[kind][len] = shape.0;
+        }
+        o
+    }
+
+    /// The elements of `o` when it is an arguments object nobody has reshaped (no property
+    /// added, deleted or redefined) and its `length` still covers exactly its own indices:
+    /// `CreateListFromArrayLike` then reads the same values as the generic path.
+    pub(crate) fn arguments_fast_list(&self, o: ObjRef) -> Option<Vec<Val>> {
+        let obj = self.heap.get(o);
+        if !obj.is_arguments || obj.shape == crate::heap::DICT_SHAPE {
+            return None;
+        }
+        let shape = obj.shape.0;
+        let n = self.args_shapes.iter().find_map(|row| row.iter().position(|&s| s == shape))?;
+        match obj.slots.get(n) {
+            Some(Slot::Data(Val::Number(l))) if *l == n as f64 => {}
+            _ => return None,
+        }
+        obj.slots[..n]
+            .iter()
+            .map(|s| match s {
+                Slot::Data(v) => Some(v.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Inline-cache hit for a named property write on `r`: an own writable data slot, or an
+    /// add-property transition whose prototype chain is unchanged. Takes the value out of `v`
+    /// and returns `true` on a hit; on a miss `v` is left for the generic path.
+    #[inline(always)]
+    fn prop_ic_set(&mut self, r: ObjRef, code: &FunctionCode, ic_idx: usize, v: &mut Option<Val>) -> bool {
+        let Some(ic) = code.prop_ic.get(ic_idx) else { return false };
+        let epoch = self.heap.proto_epoch;
+        let obj = self.heap.get_mut(r);
+        let shape = obj.shape.0;
+        if shape == 0 {
+            return false;
+        }
+        for k in 0..PROP_IC_CAP {
+            if ic.shapes[k].get() == shape {
+                let e = ic.entries[k].get();
+                if e.kind == PROP_IC_OWN_WRITABLE {
+                    obj.slots[e.slot as usize] = Slot::Data(v.take().unwrap());
+                    return true;
+                } else if e.kind == PROP_IC_TRANSITION
+                    && e.epoch == epoch
+                    && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
+                    && obj.extensible
+                    && !obj.is_proto
+                {
+                    obj.shape = ShapeId(e.aux);
+                    obj.slots.push(Slot::Data(v.take().unwrap()));
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Inline-cache hit for a named property read on `r`: own or prototype data slot whose
+    /// shape (and, for prototype hits, prototype epoch) still matches. `None` means the caller
+    /// takes the generic path, which also refills the cache.
+    #[inline(always)]
+    fn prop_ic_get(&self, r: ObjRef, code: &FunctionCode, ic_idx: usize) -> Option<Val> {
+        let ic = code.prop_ic.get(ic_idx)?;
+        let obj = self.heap.get(r);
+        let shape = obj.shape.0;
+        if shape == 0 {
+            return None;
+        }
+        for k in 0..PROP_IC_CAP {
+            if ic.shapes[k].get() == shape {
+                let e = ic.entries[k].get();
+                if e.kind == PROP_IC_OWN_WRITABLE || e.kind == PROP_IC_OWN_READONLY {
+                    if let Slot::Data(ref v) = obj.slots[e.slot as usize] {
+                        return Some(v.clone());
+                    }
+                } else if e.kind == PROP_IC_PROTO
+                    && e.epoch == self.heap.proto_epoch
+                    && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
+                    && let Slot::Data(ref v) = self.heap.get(ObjRef(e.aux)).slots[e.slot as usize]
+                {
+                    return Some(v.clone());
+                } else if e.kind == PROP_IC_ABSENT
+                    && e.epoch == self.heap.proto_epoch
+                    && obj.proto.map_or(u32::MAX, |p| p.0) == e.proto
+                    // Shapes alone do not tell a proxy or other exotic object from a plain one.
+                    && matches!(obj.kind, ObjectKind::Ordinary | ObjectKind::Array(_) | ObjectKind::Closure { .. })
+                {
+                    return Some(Val::Undefined);
+                }
+            }
+        }
+        None
+    }
+
     #[inline(never)]
     fn get_const_prop_ic(&mut self, obj: &Val, code: &FunctionCode, ic_idx: usize, idx: u32) -> Result<Val, Val> {
         let key: &str = match &code.consts[idx as usize] {
             Val::String(s) => s,
             _ => "",
         };
+        if let Val::Number(_) = obj {
+            if let Some(v) = self.num_prop_ic_get(code, ic_idx) {
+                return Ok(v);
+            }
+            let val = self.get_v(obj, key)?;
+            if key != "length" && array_index(key).is_none() {
+                self.cache_number_prop(code, ic_idx, key, &val);
+            }
+            return Ok(val);
+        }
         let val = self.get_v(obj, key)?;
         // Populate monomorphic IC for non-special keys on shape-backed objects.
         if let Val::Object(r) = *obj
@@ -3854,10 +5414,117 @@ impl Vm {
                         }
                         cur = self.heap.get(h).proto;
                     }
+                    if matches!(val, Val::Undefined) && self.absent_on_chain(r, key) {
+                        if let Some(ic) = code.prop_ic.get(ic_idx) {
+                            ic.insert(
+                                recv_shape.0,
+                                PropIcEntry {
+                                    proto: recv_proto,
+                                    aux: 0,
+                                    epoch: self.heap.proto_epoch,
+                                    slot: 0,
+                                    kind: PROP_IC_ABSENT,
+                                },
+                            );
+                        }
+                    }
                 }
             }
         }
         Ok(val)
+    }
+
+    /// Cached read of a named property on a number primitive, which looks it up from the
+    /// realm's `Number.prototype`: a data property found on that chain, or a known absence.
+    fn num_prop_ic_get(&self, code: &FunctionCode, ic_idx: usize) -> Option<Val> {
+        let ic = code.prop_ic.get(ic_idx)?;
+        let np = self.realm.number_proto.0;
+        for k in 0..PROP_IC_CAP {
+            if ic.shapes[k].get() == NUM_PSEUDO_SHAPE {
+                let e = ic.entries[k].get();
+                if e.epoch != self.heap.proto_epoch || e.proto != np {
+                    continue;
+                }
+                if e.kind == PROP_IC_ABSENT {
+                    return Some(Val::Undefined);
+                }
+                if e.kind == PROP_IC_PROTO
+                    && let Slot::Data(ref v) = self.heap.get(ObjRef(e.aux)).slots[e.slot as usize]
+                {
+                    return Some(v.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Records in the IC where a number's property `key` (not `length` or an index) was found,
+    /// valid while `Number.prototype` stays the realm's and `heap.proto_epoch` holds.
+    fn cache_number_prop(&mut self, code: &FunctionCode, ic_idx: usize, key: &str, val: &Val) {
+        let np = self.realm.number_proto;
+        // Changes to `Number.prototype` must move the epoch like any other prototype's.
+        self.heap.get_mut(np).is_proto = true;
+        let epoch = self.heap.proto_epoch;
+        let mut cur = Some(np);
+        let mut depth = 0;
+        while let Some(h) = cur {
+            depth += 1;
+            if depth > 32 || (h != np && !self.heap.get(h).is_proto) {
+                return;
+            }
+            if self.heap.get(h).shape != DICT_SHAPE
+                && let Some((slot_idx, _, Slot::Data(_))) = self.heap.get_prop_slot(h, key)
+                && slot_idx <= u16::MAX as u32
+            {
+                if let Some(ic) = code.prop_ic.get(ic_idx) {
+                    ic.insert(
+                        NUM_PSEUDO_SHAPE,
+                        PropIcEntry { proto: np.0, aux: h.0, epoch, slot: slot_idx as u16, kind: PROP_IC_PROTO },
+                    );
+                }
+                return;
+            }
+            if self.own_slot(h, key).is_some() {
+                return;
+            }
+            cur = self.heap.get(h).proto;
+        }
+        if matches!(val, Val::Undefined)
+            && self.absent_on_chain(np, key)
+            && let Some(ic) = code.prop_ic.get(ic_idx)
+        {
+            ic.insert(NUM_PSEUDO_SHAPE, PropIcEntry { proto: np.0, aux: 0, epoch, slot: 0, kind: PROP_IC_ABSENT });
+        }
+    }
+
+    /// Whether `key` (not `length`, `prototype` or an index) is missing from `r` and its whole
+    /// prototype chain, with every object on it a plain object, array or function, so that
+    /// the answer stays true while `r`'s shape and prototype and `heap.proto_epoch` hold.
+    fn absent_on_chain(&mut self, r: ObjRef, key: &str) -> bool {
+        let mut cur = Some(r);
+        let mut depth = 0;
+        while let Some(o) = cur {
+            depth += 1;
+            if depth > 32 {
+                return false;
+            }
+            let obj = self.heap.get(o);
+            if !matches!(
+                obj.kind,
+                ObjectKind::Ordinary | ObjectKind::Array(_) | ObjectKind::Closure { .. } | ObjectKind::NumberBox(_)
+            ) {
+                return false;
+            }
+            // Every object after the receiver must be a prototype, so changes to it move the epoch.
+            if o != r && !obj.is_proto {
+                return false;
+            }
+            if self.own_slot(o, key).is_some() {
+                return false;
+            }
+            cur = self.heap.get(o).proto;
+        }
+        true
     }
 
     #[inline(never)]
@@ -4393,7 +6060,7 @@ impl Vm {
                 Ok(p) => p,
                 Err(e) => return Err(self.syntax_error_v(&e.to_string())),
             };
-            let eval_code = match crate::compiler::compile_eval(&prog, &outer, code.strict) {
+            let eval_code = match crate::compiler::compile_eval_with_source(&prog, &outer, code.strict, Rc::from(&*src)) {
                 Ok(c) => c,
                 Err(e) => return Err(self.syntax_error_v(&e.to_string())),
             };
@@ -4442,6 +6109,7 @@ impl Vm {
         Ok(None)
     }
 
+    #[inline(never)]
     fn op_store_global_slow(&mut self, code: &FunctionCode, n: u32) -> Result<(), Val> {
         let v = self.stack.last().cloned().unwrap_or(Val::Undefined);
         let key = match &code.consts[n as usize] {
@@ -4692,7 +6360,8 @@ impl Vm {
                 let key = const_name(n);
                 if self.heap.get_prop_slot(self.global, &key).is_none() {
                     let g = self.global;
-                    self.heap.insert_prop(g, key, Property::data(Val::Undefined));
+                    // CreateGlobalVarBinding / CreateGlobalFunctionBinding: not deletable.
+                    self.heap.insert_prop(g, key, Property { slot: Slot::Data(Val::Undefined), enumerable: true, writable: true, configurable: false });
                 }
             }
             Op::DeclareLex(n, is_const) => {
@@ -4710,6 +6379,9 @@ impl Vm {
                     self.global_lex[i as usize].value = v;
                 }
             }
+            Op::ThrowInvalidAssignTarget => {
+                return Err(self.reference_error_v("Invalid left-hand side in assignment"));
+            }
             Op::ThrowConstAssign(n) => {
                 return Err(self.type_error_v(&format!("Assignment to constant variable '{}'.", const_name(n))));
             }
@@ -4719,31 +6391,57 @@ impl Vm {
                 self.stack.push(a);
             }
             Op::CreateArguments => {
-                let args = self.frames[fi].args.clone();
-                let o = self.heap.alloc(Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary));
-                let len = args.len();
-                for (i, a) in args.into_iter().enumerate() {
-                    self.heap.insert_prop(o, Rc::from(i.to_string()), Property::data(a));
-                }
-                self.heap.insert_prop(o, Rc::from("length"), Property::hidden(Val::Number(len as f64)));
+                let o = self.make_arguments_object(fi);
                 self.stack.push(Val::Object(o));
             }
+            Op::LoadMappedParam(d, packed) => {
+                let c = self.ctx_at(self.frames[fi].ctx, d);
+                let v = self.mapped_param_get(c, packed);
+                self.stack.push(v);
+            }
+            Op::StoreMappedParam(d, packed) => {
+                let c = self.ctx_at(self.frames[fi].ctx, d);
+                let v = self.stack.last().cloned().unwrap_or(Val::Undefined);
+                self.mapped_param_set(c, packed, v);
+            }
+            Op::ToElemKey => {
+                if matches!(self.stack.last(), Some(Val::Object(_))) {
+                    let len = self.stack.len();
+                    if len >= 2 && self.stack[len - 2].is_nullish() {
+                        let s = self.display_v(&self.stack[len - 2].clone());
+                        return Err(self.type_error_v(&format!("Cannot read properties of {s}")));
+                    }
+                    let v = pop(&mut self.stack);
+                    let k = crate::builtins::to_property_key_val(self, &v)?;
+                    self.stack.push(k);
+                }
+            }
+            Op::MapArgParam(index, slot) => {
+                if (index as usize) < self.frames[fi].args.len()
+                    && let Some(Val::Object(o)) = self.stack.last()
+                {
+                    let o = *o;
+                    let ctx = self.ctx_at(self.frames[fi].ctx, 0);
+                    let sh = self.heap.get(o).shape;
+                    let shape = if sh == crate::heap::DICT_SHAPE { u32::MAX } else { sh.0 };
+                    let m = self.heap.get_mut(o).arg_map.get_or_insert_with(|| Box::new(crate::heap::ArgMap { ctx, slots: Vec::new(), shape }));
+                    if m.slots.len() <= index as usize {
+                        m.slots.resize(index as usize + 1, u32::MAX);
+                    }
+                    m.slots[index as usize] = slot;
+                }
+            }
+
             Op::DeleteProp(n) => {
                 let o = pop(&mut self.stack);
                 let key = Val::String(const_name(n));
-                let r = match o {
-                    Val::Object(r) => self.delete_key_v(r, &key)?,
-                    _ => true,
-                };
+                let r = self.delete_op(o, &key, code.strict)?;
                 self.stack.push(Val::Bool(r));
             }
             Op::DeleteElem => {
                 let k = pop(&mut self.stack);
                 let o = pop(&mut self.stack);
-                let r = match o {
-                    Val::Object(r) => self.delete_key_v(r, &k)?,
-                    _ => true,
-                };
+                let r = self.delete_op(o, &k, code.strict)?;
                 self.stack.push(Val::Bool(r));
             }
             Op::RequireObjectCoercible => {
@@ -4760,9 +6458,11 @@ impl Vm {
                     self.stack.push(Val::Object(cached));
                 } else {
                     if let (Val::Object(o), Val::Object(r)) = (&cooked, &raw) {
+                        self.freeze_array_elements(*r);
                         self.heap.freeze_props(*r);
                         // `raw` is non-enumerable, non-writable, non-configurable.
                         self.define_hidden_v(*o, "raw", raw.clone());
+                        self.freeze_array_elements(*o);
                         self.heap.freeze_props(*o);
                         if self.template_cache.len() < 1 << 16 {
                             self.template_cache.insert(site, *o);
@@ -4782,7 +6482,7 @@ impl Vm {
                 let src = pop(&mut self.stack);
                 if let (Some(&Val::Object(dst)), Val::Object(so)) = (self.stack.last(), &src)
                     && dst != *so
-                    && matches!(self.heap.get(*so).kind, ObjectKind::Array(_))
+                    && self.array_iteration_intact(*so)
                 {
                     let len = match &self.heap.get(*so).kind {
                         ObjectKind::Array(el) => el.len(),
@@ -4866,7 +6566,7 @@ impl Vm {
                 let mut keys = Vec::with_capacity(n as usize);
                 for _ in 0..n {
                     let k = pop(&mut self.stack);
-                    keys.push(self.to_property_key_v(&k)?);
+                    keys.push(self.to_property_key_val_v(&k)?);
                 }
                 let src = pop(&mut self.stack);
                 let o = self.new_object_v();
@@ -5012,6 +6712,58 @@ impl Vm {
                     self.set_closure_home(fo, home);
                 }
             }
+            Op::SetFnName(prefix) => {
+                let n = self.stack.len();
+                if n >= 2
+                    && let Val::Object(fo) = self.stack[n - 1].clone()
+                {
+                    let key = self.stack[n - 2].clone();
+                    self.set_function_name_v(fo, &key, prefix);
+                }
+            }
+            Op::SetHomeObjectUnder => {
+                let n = self.stack.len();
+                if n >= 3
+                    && let (Val::Object(home), Val::Object(fo)) = (&self.stack[n - 3], &self.stack[n - 1])
+                {
+                    let (home, fo) = (*home, *fo);
+                    self.set_closure_home(fo, home);
+                }
+            }
+            Op::CallApplyArgs => {
+                let this_arg = pop(&mut self.stack);
+                let func = pop(&mut self.stack);
+                let apply_fn = pop(&mut self.stack);
+                self.frames[fi].ip = *ip;
+                let intrinsic_apply = match &apply_fn {
+                    Val::Object(a) => matches!(
+                        self.heap.get(*a).kind,
+                        ObjectKind::Native { f, .. } if f as usize == crate::builtins::function_apply as NativeFn as usize
+                    ),
+                    _ => false,
+                };
+                let (callee, this, args) = if intrinsic_apply && self.is_callable_v(&func) {
+                    let n = self.frames[fi].args.len();
+                    let mut args = self.args_pool.pop().unwrap_or_else(|| Vec::with_capacity(n));
+                    args.extend(self.frames[fi].args.iter().cloned());
+                    (func, this_arg, args)
+                } else {
+                    // Not the intrinsic `apply` (or a non-callable receiver, whose TypeError
+                    // `apply` itself reports): run the call exactly as written.
+                    if !self.is_callable_v(&apply_fn) {
+                        return Err(self.not_callable_error(fi, *ip, &apply_fn));
+                    }
+                    let o = self.make_arguments_object(fi);
+                    let mut args = self.args_pool.pop().unwrap_or_default();
+                    args.push(this_arg);
+                    args.push(Val::Object(o));
+                    (apply_fn, func, args)
+                };
+                match self.prepare_call(callee, this, args, false)? {
+                    Some(v) => self.stack.push(v),
+                    None => return Ok(ColdAction::SwitchFrame),
+                }
+            }
             Op::SuperCall(_) | Op::SuperCallSpread => {
                 let args = match op {
                     Op::SuperCall(argc) => self.take_call_args(argc as usize),
@@ -5089,11 +6841,24 @@ impl Vm {
                 let Some(Val::Object(o)) = self.stack.last().cloned() else {
                     return Err(self.type_error_v("Cannot define private field on non-object"));
                 };
-                let map = self.heap.get_mut(o).private.get_or_insert_with(HashMap::new);
-                if map.contains_key(&(brand, Rc::clone(&key))) {
+                let map = self.heap.get_mut(o).private.get_or_insert_with(Box::default);
+                if map.contains(brand, &key) {
                     return Err(self.type_error_v(&format!("Cannot initialize private field #{key} twice on the same object")));
                 }
-                map.insert((brand, key), Slot::Data(val));
+                map.insert(brand, key, Slot::Data(val));
+            }
+            Op::DefinePrivateMethod(n) => {
+                let f = pop(&mut self.stack);
+                let brand = Self::brand_id(&pop(&mut self.stack));
+                let key = const_name(n);
+                let Some(Val::Object(o)) = self.stack.last().cloned() else {
+                    return Err(self.type_error_v("Cannot define private method on non-object"));
+                };
+                let map = self.heap.get_mut(o).private.get_or_insert_with(Box::default);
+                if map.contains(brand, &key) {
+                    return Err(self.type_error_v(&format!("Cannot initialize #{key} twice on the same object")));
+                }
+                map.insert_method(brand, key, Slot::Data(f));
             }
             Op::DefinePrivateAccessor { name, is_get } => {
                 let f = pop(&mut self.stack).as_object();
@@ -5102,14 +6867,15 @@ impl Vm {
                 let Some(Val::Object(o)) = self.stack.last().cloned() else {
                     return Err(self.type_error_v("Cannot define private accessor on non-object"));
                 };
-                let map = self.heap.get_mut(o).private.get_or_insert_with(HashMap::new);
+                let map = self.heap.get_mut(o).private.get_or_insert_with(Box::default);
                 let (mut g, mut s) = (None, None);
-                if let Some(Slot::Accessor { get, set }) = map.get(&(brand, Rc::clone(&key))) {
+                if let Some(Slot::Accessor { get, set }) = map.get(brand, &key) {
                     g = *get;
                     s = *set;
                 }
                 map.insert(
-                    (brand, key),
+                    brand,
+                    key,
                     Slot::Accessor {
                         get: if is_get { f.or(g) } else { g },
                         set: if !is_get { f.or(s) } else { s },
@@ -5123,7 +6889,7 @@ impl Vm {
                 let Val::Object(o) = obj else {
                     return Err(self.type_error_v(&format!("Cannot read private member #{key} from an object whose class did not declare it")));
                 };
-                let slot = self.heap.get(o).private.as_ref().and_then(|m| m.get(&(brand, Rc::clone(&key)))).cloned();
+                let slot = self.heap.get(o).private.as_ref().and_then(|m| m.get(brand, &key)).cloned();
                 match slot {
                     Some(Slot::Data(v)) => self.stack.push(v),
                     Some(Slot::Accessor { get: Some(g), .. }) => {
@@ -5146,11 +6912,14 @@ impl Vm {
                 let Val::Object(o) = obj else {
                     return Err(self.type_error_v(&format!("Cannot write private member #{key} to an object whose class did not declare it")));
                 };
-                let slot = self.heap.get(o).private.as_ref().and_then(|m| m.get(&(brand, Rc::clone(&key)))).cloned();
+                let slot = self.heap.get(o).private.as_ref().and_then(|m| m.get(brand, &key)).cloned();
                 match slot {
+                    Some(Slot::Data(_)) if self.heap.get(o).private.as_ref().is_some_and(|m| m.is_method(brand, &key)) => {
+                        return Err(self.type_error_v(&format!("Private method #{key} is not writable")));
+                    }
                     Some(Slot::Data(_)) => {
-                        if let Some(map) = &mut self.heap.get_mut(o).private {
-                            map.insert((brand, key), Slot::Data(val.clone()));
+                        if let Some(Slot::Data(d)) = self.heap.get_mut(o).private.as_mut().and_then(|m| m.get_mut(brand, &key)) {
+                            *d = val.clone();
                         }
                         self.stack.push(val);
                     }
@@ -5173,7 +6942,7 @@ impl Vm {
                 let Val::Object(o) = obj else {
                     return Err(self.type_error_v("Cannot use 'in' operator to search for private field in non-object"));
                 };
-                let has = self.heap.get(o).private.as_ref().is_some_and(|m| m.contains_key(&(brand, key)));
+                let has = self.heap.get(o).private.as_ref().is_some_and(|m| m.contains(brand, &key));
                 self.stack.push(Val::Bool(has));
             }
             Op::DirectEval(argc) => {
@@ -5276,18 +7045,85 @@ impl Vm {
                     None => *ip = t as usize,
                 }
             }
+            Op::IterNextGuarded(t) => {
+                let it = peek(&self.stack);
+                match self.iter_next_v(&it) {
+                    Ok(Some(v)) => self.stack.push(v),
+                    Ok(None) => *ip = t as usize,
+                    Err(e) => {
+                        self.frames[fi].handlers.pop();
+                        return Err(e);
+                    }
+                }
+            }
+            Op::IterClose => {
+                let it = pop(&mut self.stack);
+                self.iter_close_normal_v(&it)?;
+            }
+            Op::IterCloseThrow => {
+                let e = pop(&mut self.stack);
+                let it = pop(&mut self.stack);
+                self.iter_close_on_throw_v(&it);
+                return Err(e);
+            }
+            Op::IterCloseThrowIfNotDone(slot) => {
+                let e = pop(&mut self.stack);
+                let it = pop(&mut self.stack);
+                if !self.stack[base + slot as usize].truthy() {
+                    self.iter_close_on_throw_v(&it);
+                }
+                return Err(e);
+            }
+            Op::AsyncIterReturnCall(t) => {
+                let it = pop(&mut self.stack);
+                match self.async_iter_return_call_v(&it)? {
+                    Some(r) => self.stack.push(r),
+                    None => *ip = t as usize,
+                }
+            }
+            Op::IterCloseLocalIfNotDone { iter, done } => {
+                if !self.stack[base + done as usize].truthy() {
+                    // Mark it done first so a close that runs again (a `finally` around
+                    // it) does not call `return` twice.
+                    self.stack[base + done as usize] = Val::Bool(true);
+                    let it = self.stack[base + iter as usize].clone();
+                    self.iter_close_normal_v(&it)?;
+                }
+            }
+            Op::ToPropertyKey => {
+                if matches!(self.stack.last(), Some(Val::Object(_))) {
+                    let v = pop(&mut self.stack);
+                    let k = crate::builtins::to_property_key_val(self, &v)?;
+                    self.stack.push(k);
+                }
+            }
+            Op::CheckIterResultObject => {
+                let r = pop(&mut self.stack);
+                if !matches!(r, Val::Object(_)) {
+                    return Err(self.type_error_v("Iterator result is not an object"));
+                }
+            }
             Op::IterStep => {
                 let it = peek(&self.stack);
                 let v = self.iter_next_v(&it)?.unwrap_or(Val::Undefined);
                 self.stack.push(v);
             }
             Op::IterStepTracked(slot) => {
-                let it = peek(&self.stack);
-                let v = match self.iter_next_v(&it)? {
-                    Some(v) => v,
-                    None => {
-                        self.stack[base + slot as usize] = Val::Bool(true);
-                        Val::Undefined
+                let v = if self.stack[base + slot as usize].truthy() {
+                    Val::Undefined
+                } else {
+                    let it = peek(&self.stack);
+                    match self.iter_next_v(&it) {
+                        Ok(Some(v)) => v,
+                        Ok(None) => {
+                            self.stack[base + slot as usize] = Val::Bool(true);
+                            Val::Undefined
+                        }
+                        Err(e) => {
+                            // An abrupt IteratorStepValue also sets [[Done]].
+                            self.stack[base + slot as usize] = Val::Bool(true);
+                            return Err(e);
+                        }
                     }
                 };
                 self.stack.push(v);
@@ -5304,50 +7140,7 @@ impl Vm {
             Op::IterCloseIfNotDone(slot) => {
                 if !self.stack[base + slot as usize].truthy() {
                     let it = peek(&self.stack);
-                    if let Val::Object(io) = it {
-                        let skip = if matches!(self.heap.get(io).kind, ObjectKind::Iterator(_)) {
-                            let mut cur = Some(io);
-                            let mut depth = 0usize;
-                            let mut found = false;
-                            while let Some(id) = cur {
-                                if depth > 8 {
-                                    found = true;
-                                    break;
-                                }
-                                let o = self.heap.get(id);
-                                if o.shape == DICT_SHAPE {
-                                    if o.dict.as_ref().is_some_and(|d| d.get("return").is_some()) {
-                                        found = true;
-                                        break;
-                                    }
-                                } else if self.heap.shape(o.shape).lookup("return").is_some() {
-                                    found = true;
-                                    break;
-                                }
-                                if matches!(o.kind, ObjectKind::Proxy(_)) {
-                                    found = true;
-                                    break;
-                                }
-                                cur = o.proto;
-                                depth += 1;
-                            }
-                            !found
-                        } else {
-                            false
-                        };
-                        if !skip {
-                            let ret_fn = self.get_v(&it, "return")?;
-                            if !ret_fn.is_nullish() {
-                                if !self.is_callable_v(&ret_fn) {
-                                    return Err(self.type_error_v("Iterator return method is not callable"));
-                                }
-                                let res = self.call_v(&ret_fn, it, &[])?;
-                                if !matches!(res, Val::Object(_)) {
-                                    return Err(self.type_error_v("Iterator result is not an object"));
-                                }
-                            }
-                        }
-                    }
+                    self.iter_close_normal_v(&it)?;
                 }
             }
             Op::GenInit => {
@@ -5366,6 +7159,7 @@ impl Vm {
                     None => default_proto,
                 };
                 let frame = self.frames.pop().expect("frame");
+                self.restore_realm(frame.saved_realm);
                 let stop = frame.stop;
                 let saved_stack: Vec<Val> = self.stack.drain(frame.base..).collect();
                 let handlers = frame
@@ -5391,7 +7185,7 @@ impl Vm {
                 };
                 let g = self.heap.alloc(Object::new(
                     Some(gen_proto),
-                    ObjectKind::Generator(GeneratorData {
+                    ObjectKind::Generator(Box::new(GeneratorData {
                         state: GenState::SuspendedStart,
                         frame: Some(saved),
                         stack_buf: Vec::new(),
@@ -5399,7 +7193,7 @@ impl Vm {
                         is_async_gen: is_async,
                         active_promise: None,
                         async_queue: VecDeque::new(),
-                    }),
+                    })),
                 ));
                 if stop {
                     return Ok(ColdAction::Return(Val::Object(g)));
@@ -5411,6 +7205,68 @@ impl Vm {
                 let v = pop(&mut self.stack);
                 self.frames[fi].ip = *ip;
                 return Ok(ColdAction::Yield(v));
+            }
+            Op::YieldRaw => {
+                let v = pop(&mut self.stack);
+                self.frames[fi].ip = *ip;
+                self.yield_raw = true;
+                return Ok(ColdAction::Yield(v));
+            }
+            Op::YieldStarInit => {
+                let v = pop(&mut self.stack);
+                let is_async = self.frames[fi].code.is_async;
+                let (it, next) = self.yield_star_init(&v, is_async)?;
+                self.stack.push(it);
+                self.stack.push(next);
+            }
+            Op::YieldStarCall { ret, close } => {
+                let kind = pop(&mut self.stack);
+                let val = pop(&mut self.stack);
+                let next = pop(&mut self.stack);
+                let it = pop(&mut self.stack);
+                let is_async = self.frames[fi].code.is_async;
+                let k = if let Val::Number(n) = kind { n as u8 } else { 0 };
+                match self.yield_star_call(&it, &next, val, k, is_async)? {
+                    crate::yield_star::Step::Result(r) => self.stack.push(r),
+                    crate::yield_star::Step::Return(v) => {
+                        self.stack.push(v);
+                        *ip = ret as usize;
+                    }
+                    crate::yield_star::Step::Close(r) => {
+                        self.stack.push(r);
+                        *ip = close as usize;
+                    }
+                }
+            }
+            Op::YieldStarCheck { done, ret } => {
+                let kind = pop(&mut self.stack);
+                let res = pop(&mut self.stack);
+                let is_async = self.frames[fi].code.is_async;
+                let k = if let Val::Number(n) = kind { n as u8 } else { 0 };
+                match self.yield_star_check(&res, k, is_async)? {
+                    crate::yield_star::Check::Continue(v) => self.stack.push(v),
+                    crate::yield_star::Check::Done(v) => {
+                        self.stack.push(v);
+                        *ip = done as usize;
+                    }
+                    crate::yield_star::Check::Return(v) => {
+                        self.stack.push(v);
+                        *ip = ret as usize;
+                    }
+                }
+            }
+            Op::YieldStarResume { val, kind } => {
+                let v = pop(&mut self.stack);
+                let k = std::mem::take(&mut self.yield_star_kind);
+                self.stack[base + val as usize] = v;
+                self.stack[base + kind as usize] = Val::Number(k as f64);
+            }
+            Op::YieldStarNoThrow => {
+                let r = pop(&mut self.stack);
+                if !matches!(r, Val::Object(_)) {
+                    return Err(self.type_error_v("Iterator result is not an object"));
+                }
+                return Err(self.type_error_v("The iterator does not provide a 'throw' method"));
             }
             Op::Await => {
                 let v = pop(&mut self.stack);
@@ -5480,6 +7336,17 @@ impl Vm {
                 }
             }
             Op::Debugger => {}
+            Op::GenReturnCheck(target) => {
+                if !std::mem::take(&mut self.gen_return_pending) {
+                    *ip = target as usize;
+                }
+            }
+            Op::Intrinsic(id, argc) => {
+                let at = self.stack.len() - argc as usize;
+                let args: Vec<Val> = self.stack.drain(at..).collect();
+                let r = crate::disposal::call_intrinsic(self, id, &args)?;
+                self.stack.push(r);
+            }
             _ => unreachable!("hot op dispatched to exec_cold_op"),
         }
         Ok(ColdAction::Continue)
@@ -5496,13 +7363,28 @@ impl Vm {
         Val::Object(self.heap.alloc(Object::new(Some(self.realm.array_proto), ObjectKind::Array(items))))
     }
 
-    pub(crate) fn new_regexp_v(&mut self, pattern: &str, flags: &str, proto: Option<ObjRef>) -> Result<ObjRef, Val> {
+    /// Compiles `pattern`/`flags`, reusing an earlier compilation of the same pair.
+    pub(crate) fn compile_regexp_cached(&mut self, pattern: &str, flags: &str) -> Result<Rc<crate::regexp::CompiledRegExp>, Val> {
+        const MAX_CACHED: usize = 512;
+        let key: (Rc<str>, Rc<str>) = (Rc::from(pattern), Rc::from(flags));
+        if let Some(c) = self.regexp_cache.get(&key) {
+            return Ok(c.clone());
+        }
         let compiled = match crate::regexp::CompiledRegExp::compile(pattern, flags) {
-            Ok(c) => c,
+            Ok(c) => Rc::new(c),
             Err(msg) => return Err(self.syntax_error_v(&msg)),
         };
+        if self.regexp_cache.len() >= MAX_CACHED {
+            self.regexp_cache.clear();
+        }
+        self.regexp_cache.insert(key, compiled.clone());
+        Ok(compiled)
+    }
+
+    pub(crate) fn new_regexp_v(&mut self, pattern: &str, flags: &str, proto: Option<ObjRef>) -> Result<ObjRef, Val> {
+        let compiled = self.compile_regexp_cached(pattern, flags)?;
         let p = proto.unwrap_or(self.realm.regexp_proto);
-        let mut obj = Object::new(Some(p), ObjectKind::RegExp(Rc::new(compiled)));
+        let mut obj = Object::new(Some(p), ObjectKind::RegExp(compiled));
         obj.shape = self.realm.regexp_shape;
         obj.slots = vec![Slot::Data(Val::Number(0.0))];
         Ok(self.heap.alloc(obj))
@@ -5537,10 +7419,14 @@ impl Vm {
             _ => None,
         };
         if let Some((is_gen, is_async)) = info {
+            // The prototype object belongs to the function's realm, whichever realm
+            // happens to touch it first.
+            let fr = self.heap.get(f).realm;
+            let realm = self.realm_record(fr).copied().unwrap_or(self.realm);
             let proto = if is_gen {
-                if is_async { self.realm.async_generator_proto } else { self.realm.generator_proto }
+                if is_async { realm.async_generator_proto } else { realm.generator_proto }
             } else {
-                self.realm.object_proto
+                realm.object_proto
             };
             let p = self.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary));
             if !is_gen {
@@ -5633,15 +7519,87 @@ impl Vm {
         self.heap.insert_prop(o, key, Property { slot, enumerable: true, writable: true, configurable: true });
     }
 
-    fn copy_data_props(&mut self, target: ObjRef, src: &Val, exclude: &[Rc<str>]) -> Result<(), Val> {
+    /// ToPropertyKey (§7.1.19) keeping symbols: a Symbol, or a String key.
+    pub(crate) fn to_property_key_val_v(&mut self, v: &Val) -> Result<Val, Val> {
+        match v {
+            Val::Symbol(_) => Ok(v.clone()),
+            Val::Object(_) => {
+                let p = self.to_primitive_v(v, Hint::String)?;
+                if matches!(p, Val::Symbol(_)) { Ok(p) } else { Ok(Val::String(self.to_property_key_v(&p)?)) }
+            }
+            _ => Ok(Val::String(self.to_property_key_v(v)?)),
+        }
+    }
+
+    /// SetFunctionName (§10.2.9) for a function made from an anonymous definition whose
+    /// name is only known at run time. A class that defined its own `name` keeps it.
+    pub(crate) fn set_function_name_v(&mut self, f: ObjRef, key: &Val, prefix: u8) {
+        let base: Rc<str> = match key {
+            Val::Symbol(sym) => match self.symbol_description(*sym) {
+                Some(d) => Rc::from(format!("[{d}]")),
+                None => Rc::from(""),
+            },
+            Val::String(s) => Rc::clone(s),
+            other => match self.to_string_v(other) {
+                Ok(s) => s,
+                Err(_) => return,
+            },
+        };
+        let name: Rc<str> = match prefix {
+            1 => Rc::from(format!("get {base}")),
+            2 => Rc::from(format!("set {base}")),
+            _ => base,
+        };
+        match self.get_own_property(f, "name") {
+            Some(p) if !matches!(&p.slot, Slot::Data(Val::String(s)) if s.is_empty()) => {}
+            Some(p) => {
+                self.heap.insert_prop(f, Rc::from("name"), Property { slot: Slot::Data(Val::String(name)), ..p });
+            }
+            None => {
+                self.heap.insert_prop(
+                    f,
+                    Rc::from("name"),
+                    Property { slot: Slot::Data(Val::String(name)), enumerable: false, writable: false, configurable: true },
+                );
+            }
+        }
+    }
+
+    /// CopyDataProperties (§7.3.25): own enumerable string and symbol keyed properties of
+    /// `src`, except `exclude`, become data properties of `target`.
+    fn copy_data_props(&mut self, target: ObjRef, src: &Val, exclude: &[Val]) -> Result<(), Val> {
+        let excluded = |k: &Val| exclude.iter().any(|e| match (e, k) {
+            (Val::String(a), Val::String(b)) => a == b,
+            (Val::Symbol(a), Val::Symbol(b)) => a == b,
+            _ => false,
+        });
         let Val::Object(s) = src else {
             if let Some(st) = src.flatten_str() {
                 for (i, c) in st.chars().enumerate() {
-                    self.define_v(target, Rc::from(i.to_string()), Val::String(Rc::from(c.to_string())));
+                    let k: Rc<str> = Rc::from(i.to_string());
+                    if excluded(&Val::String(Rc::clone(&k))) {
+                        continue;
+                    }
+                    self.define_v(target, k, Val::String(Rc::from(c.to_string())));
                 }
             }
             return Ok(());
         };
+        if matches!(self.heap.get(*s).kind, ObjectKind::Proxy(_)) {
+            // Through the traps: ownKeys, then getOwnPropertyDescriptor and get per key.
+            for k in self.own_all_keys_v(*s)? {
+                if excluded(&k) {
+                    continue;
+                }
+                let d = self.get_own_property_descriptor_v(*s, &k)?;
+                if d.is_undefined() || !self.get_v(&d, "enumerable")?.truthy() {
+                    continue;
+                }
+                let v = self.get_elem_v(src, &k)?;
+                self.define_key_data_v(target, &k, v);
+            }
+            return Ok(());
+        }
         let shape_id = {
             let obj = self.heap.get(*s);
             if matches!(obj.kind, ObjectKind::Ordinary) && obj.shape != DICT_SHAPE {
@@ -5656,14 +7614,16 @@ impl Vm {
         };
         if let Some((saved_shape, len)) = shape_id {
             for idx in 0..len {
-                let (k, attrs) = {
+                let k = {
                     let e = &self.heap.shape(saved_shape).entries[idx];
-                    if !e.1.enumerable || exclude.iter().any(|ex| **ex == *e.0) {
+                    if !e.1.enumerable {
                         continue;
                     }
-                    (Rc::clone(&e.0), e.1)
+                    Rc::clone(&e.0)
                 };
-                let _ = attrs;
+                if !exclude.is_empty() && excluded(&Val::String(Rc::clone(&k))) {
+                    continue;
+                }
                 if self.heap.get(*s).shape != saved_shape {
                     let v = self.get_v(src, &k)?;
                     self.heap.insert_prop(target, k, Property::data(v));
@@ -5673,16 +7633,35 @@ impl Vm {
                     self.heap.insert_prop(target, k, Property::data(val.clone()));
                 }
             }
-            return Ok(());
+        } else {
+            for key in self.own_keys(*s, true) {
+                if !exclude.is_empty() && excluded(&Val::String(Rc::clone(&key))) {
+                    continue;
+                }
+                let v = self.get_v(src, &key)?;
+                self.define_v(target, key, v);
+            }
         }
-        for key in self.own_keys(*s, true) {
-            if exclude.contains(&key) {
+        // Symbol keys follow the string keys; each one's enumerability is read when it
+        // is reached, since a getter may have changed it.
+        for sym in self.heap.get(*s).sym_keys() {
+            let k = Val::Symbol(sym);
+            if excluded(&k) || !self.heap.get(*s).get_sym(sym).is_some_and(|p| p.enumerable) {
                 continue;
             }
-            let v = self.get_v(src, &key)?;
-            self.define_v(target, key, v);
+            let v = self.get_elem_v(src, &k)?;
+            self.define_key_data_v(target, &k, v);
         }
         Ok(())
+    }
+
+    /// CreateDataProperty(o, key, v) on an ordinary object, for a String or Symbol key.
+    fn define_key_data_v(&mut self, o: ObjRef, key: &Val, v: Val) {
+        match key {
+            Val::Symbol(sym) => self.heap.get_mut(o).insert_sym(*sym, Property::data(v)),
+            Val::String(k) => self.define_v(o, Rc::clone(k), v),
+            _ => {}
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -5711,14 +7690,9 @@ impl Vm {
                 }
             }
             ObjectKind::TypedArray { kind, buffer, byte_offset, length } => {
-                if let Some(i) = array_index(key) {
-                    if let Some(len) = self.typed_array_len(*kind, *buffer, *byte_offset, *length)
-                        && i < len
-                    {
-                        let v = crate::typed_array::read_typed_element(self, *kind, *buffer, *byte_offset, i);
-                        return Some(Slot::Data(v));
-                    }
-                    return None;
+                if let Some(n) = canonical_numeric_index(key) {
+                    let i = self.ta_valid_index(*kind, *buffer, *byte_offset, *length, n)?;
+                    return Some(Slot::Data(crate::typed_array::read_typed_element(self, *kind, *buffer, *byte_offset, i)));
                 }
             }
             _ => {}
@@ -5745,8 +7719,9 @@ impl Vm {
             let is_len = key == "length";
             return Some(Property { slot, enumerable: !is_len, writable: false, configurable: false });
         }
-        if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. }) && array_index(key).is_some() {
-            return Some(Property { slot, enumerable: true, writable: true, configurable: false });
+        if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. }) && canonical_numeric_index(key).is_some() {
+            let mutable = !self.ta_is_immutable(o);
+            return Some(Property { slot, enumerable: true, writable: mutable, configurable: mutable });
         }
         let length_like = key == "length";
         Some(Property { slot, enumerable: !length_like, writable: true, configurable: !length_like })
@@ -5757,13 +7732,20 @@ impl Vm {
             if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
                 let (target, handler, trap) = self.proxy_trap_v(o, "has")?;
                 if let Some(trap_fn) = trap {
-                    let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), Val::str(key)])?;
-                    return Ok(res.truthy());
+                    let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), Val::str(key)])?.truthy();
+                    if !res {
+                        let td = crate::proxy_invariants::target_own_str(self, target, key)?;
+                        crate::proxy_invariants::check_has_false(self, target, td)?;
+                    }
+                    return Ok(res);
                 }
                 return self.has_property_v(target, key);
             }
             if key == "prototype" {
                 self.ensure_prototype(o);
+            }
+            if let Some(valid) = self.ta_numeric_key(o, key) {
+                return Ok(valid.is_some());
             }
             if self.own_slot(o, key).is_some() {
                 return Ok(true);
@@ -5780,8 +7762,12 @@ impl Vm {
             if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
                 let (target, handler, trap) = self.proxy_trap_v(o, "has")?;
                 if let Some(trap_fn) = trap {
-                    let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), Val::Symbol(sym)])?;
-                    return Ok(res.truthy());
+                    let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), Val::Symbol(sym)])?.truthy();
+                    if !res {
+                        let td = crate::proxy_invariants::target_own(self, target, &Val::Symbol(sym))?;
+                        crate::proxy_invariants::check_has_false(self, target, td)?;
+                    }
+                    return Ok(res);
                 }
                 return self.has_sym_trapped_v(target, sym);
             }
@@ -5872,15 +7858,24 @@ impl Vm {
 
     pub(crate) fn get_sym_v(&mut self, base: &Val, sym: SymId) -> Result<Val, Val> {
         let mut o = self.proto_for_primitive(base, "Symbol")?;
+        let mut hops = 0u32;
         loop {
             if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
                 let (target, handler, trap) = self.proxy_trap_v(o, "get")?;
                 if let Some(trap_fn) = trap {
-                    return self.call_v(
+                    let r = self.call_v(
                         &trap_fn,
                         Val::Object(handler),
                         &[Val::Object(target), Val::Symbol(sym), base.clone()],
-                    );
+                    )?;
+                    let td = crate::proxy_invariants::target_own(self, target, &Val::Symbol(sym))?;
+                    crate::proxy_invariants::check_get(self, td, &r)?;
+                    return Ok(r);
+                }
+                // A proxy whose target's prototype chain leads back to it loops forever.
+                hops += 1;
+                if hops > MAX_PROXY_HOPS {
+                    return Err(self.range_error_v("Maximum call stack size exceeded"));
                 }
                 o = target;
                 continue;
@@ -5918,9 +7913,13 @@ impl Vm {
                     .call_v(
                         &trap_fn,
                         Val::Object(handler),
-                        &[Val::Object(target), Val::Symbol(sym), v, base.clone()],
+                        &[Val::Object(target), Val::Symbol(sym), v.clone(), base.clone()],
                     )?
                     .truthy();
+                if ok {
+                    let td = crate::proxy_invariants::target_own(self, target, &Val::Symbol(sym))?;
+                    crate::proxy_invariants::check_set(self, td, &v)?;
+                }
                 if !ok && strict {
                     return Err(self.type_error_v("'set' on proxy: trap returned falsish"));
                 }
@@ -5970,16 +7969,113 @@ impl Vm {
         Ok(())
     }
 
+    /// UTF-16 length of `s`, cached for long strings.
+    pub(crate) fn str_len16(&mut self, s: &Rc<str>) -> usize {
+        if s.len() < STR_INFO_MIN_LEN {
+            return utf16_len(s);
+        }
+        self.str_info_of(s).len16
+    }
+
+    /// Whether `s` is all ASCII, using the per-string cache for long strings.
+    pub(crate) fn str_is_ascii(&mut self, s: &Rc<str>) -> bool {
+        if s.len() < STR_INFO_MIN_LEN {
+            return s.is_ascii();
+        }
+        self.str_info_of(s).units.is_none()
+    }
+
+    /// The UTF-16 code unit of `s` at `i`, with cached indexing for long strings.
+    pub(crate) fn str_unit_at(&mut self, s: &Rc<str>, i: usize) -> Option<u16> {
+        if s.len() < STR_INFO_MIN_LEN {
+            return utf16_at(s, i);
+        }
+        let info = self.str_info_of(s);
+        match &info.units {
+            None => s.as_bytes().get(i).map(|b| *b as u16),
+            Some(u) => u.get(i).copied(),
+        }
+    }
+
+    /// `s` restricted to UTF-16 offsets `start..end` (clamped), using the cached index.
+    pub(crate) fn str_slice16(&mut self, s: &Rc<str>, start: usize, end: usize) -> Rc<str> {
+        if s.len() < STR_INFO_MIN_LEN {
+            return Rc::from(crate::value::utf16_slice(s, start, end));
+        }
+        let info = self.str_info_of(s);
+        let end = end.min(info.len16);
+        let start = start.min(end);
+        if start == 0 && end == info.len16 {
+            return s.clone();
+        }
+        let (out, units, known) = match &info.units {
+            None => (Rc::<str>::from(&s[start..end]), None, true),
+            Some(u) => {
+                let part = &u[start..end];
+                let out = Rc::<str>::from(String::from_utf16_lossy(part));
+                if part.iter().all(|&c| c < 0x80) {
+                    (out, None, true)
+                } else if part.iter().any(|c| (0xD800..0xE000).contains(c)) {
+                    // Surrogates may have turned into U+FFFD, so the units would not match.
+                    (out, None, false)
+                } else {
+                    let units = (out.len() >= STR_INFO_MIN_LEN).then(|| Rc::<[u16]>::from(part));
+                    (out, units, true)
+                }
+            }
+        };
+        // A lexer that keeps cutting the front off a long string (`str = str.slice(n)`) would
+        // otherwise rescan every new piece; the slice already knows its length and units.
+        if known && out.len() >= STR_INFO_MIN_LEN {
+            let addr = Rc::as_ptr(&out) as *const u8 as usize;
+            let slot = (addr >> 4) % STR_INFO_SLOTS;
+            self.str_info[slot] = Some((out.clone(), StrInfo { len16: end - start, units }));
+        }
+        out
+    }
+
+    /// The UTF-16 code units of a long non-ASCII string (cached); `None` for ASCII text,
+    /// whose bytes are its code units.
+    pub(crate) fn str_units(&mut self, s: &Rc<str>) -> Option<Rc<[u16]>> {
+        if s.len() < STR_INFO_MIN_LEN {
+            return if s.is_ascii() { None } else { Some(s.encode_utf16().collect()) };
+        }
+        self.str_info_of(s).units.clone()
+    }
+
+    /// A one-code-unit string, shared for ASCII.
+    pub(crate) fn unit_string(&self, u: u16) -> Val {
+        if u < 128 {
+            Val::String(Rc::clone(&self.ascii_chars[u as usize]))
+        } else {
+            Val::String(Rc::from(String::from_utf16_lossy(&[u])))
+        }
+    }
+
+    fn str_info_of(&mut self, s: &Rc<str>) -> &StrInfo {
+        let addr = Rc::as_ptr(s) as *const u8 as usize;
+        let slot = (addr >> 4) % STR_INFO_SLOTS;
+        let hit = matches!(&self.str_info[slot], Some((k, _)) if Rc::ptr_eq(k, s));
+        if !hit {
+            let info = if s.is_ascii() {
+                StrInfo { len16: s.len(), units: None }
+            } else {
+                let u: Rc<[u16]> = s.encode_utf16().collect();
+                StrInfo { len16: u.len(), units: Some(u) }
+            };
+            self.str_info[slot] = Some((s.clone(), info));
+        }
+        &self.str_info[slot].as_ref().expect("just filled").1
+    }
+
     pub(crate) fn get_v(&mut self, base: &Val, key: &str) -> Result<Val, Val> {
         match base {
             Val::String(s) => {
                 if key == "length" {
-                    return Ok(Val::Number(utf16_len(s) as f64));
+                    return Ok(Val::Number(self.str_len16(s) as f64));
                 }
                 if let Some(i) = array_index(key) {
-                    return Ok(utf16_at(s, i)
-                        .map(|u| Val::String(Rc::from(String::from_utf16_lossy(&[u]))))
-                        .unwrap_or(Val::Undefined));
+                    return Ok(self.str_unit_at(s, i).map(|u| self.unit_string(u)).unwrap_or(Val::Undefined));
                 }
             }
             Val::Rope(r) => {
@@ -5988,9 +8084,7 @@ impl Vm {
                 }
                 if let Some(i) = array_index(key) {
                     let flat = r.flatten();
-                    return Ok(utf16_at(&flat, i)
-                        .map(|u| Val::String(Rc::from(String::from_utf16_lossy(&[u]))))
-                        .unwrap_or(Val::Undefined));
+                    return Ok(self.str_unit_at(&flat, i).map(|u| self.unit_string(u)).unwrap_or(Val::Undefined));
                 }
             }
             _ => {}
@@ -6000,15 +8094,24 @@ impl Vm {
     }
 
     fn get_from(&mut self, mut o: ObjRef, key: &str, receiver: &Val) -> Result<Val, Val> {
+        let mut hops = 0u32;
         loop {
             if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
                 let (target, handler, trap) = self.proxy_trap_v(o, "get")?;
                 if let Some(trap_fn) = trap {
-                    return self.call_v(
+                    let r = self.call_v(
                         &trap_fn,
                         Val::Object(handler),
                         &[Val::Object(target), Val::str(key), receiver.clone()],
-                    );
+                    )?;
+                    let td = crate::proxy_invariants::target_own_str(self, target, key)?;
+                    crate::proxy_invariants::check_get(self, td, &r)?;
+                    return Ok(r);
+                }
+                // A proxy whose target's prototype chain leads back to it loops forever.
+                hops += 1;
+                if hops > MAX_PROXY_HOPS {
+                    return Err(self.range_error_v("Maximum call stack size exceeded"));
                 }
                 o = target;
                 continue;
@@ -6024,6 +8127,8 @@ impl Vm {
                         None => Ok(Val::Undefined),
                     };
                 }
+                // A typed array answers every numeric key itself: no prototype lookup.
+                None if self.ta_numeric_key(o, key).is_some() => return Ok(Val::Undefined),
                 None => {}
             }
             match self.heap.get(o).proto {
@@ -6033,7 +8138,7 @@ impl Vm {
         }
     }
 
-    #[inline]
+    #[inline(never)]
     pub(crate) fn get_elem_v(&mut self, base: &Val, key: &Val) -> Result<Val, Val> {
         if let (Val::Object(o), Val::Number(n)) = (base, key) {
             if *n >= 0.0 && n.fract() == 0.0 {
@@ -6073,21 +8178,31 @@ impl Vm {
         self.get_v(base, &k)
     }
 
-    #[inline]
+    #[inline(never)]
     pub(crate) fn set_elem_v(&mut self, base: &Val, key: &Val, v: Val, strict: bool) -> Result<(), Val> {
         if let Val::Symbol(sym) = key {
             return self.set_sym_v(base, *sym, v, strict);
         }
         if let (Val::Object(o), Val::Number(n)) = (base, key) {
             if let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(*o).kind {
+                if self.buffer_is_immutable(buffer) {
+                    // Every number is a canonical numeric key; an immutable buffer refuses
+                    // the write before the value is converted.
+                    let k = crate::numconv::number_to_string(*n);
+                    return self.readonly(strict, &k);
+                }
                 if let Some(len) = self.typed_array_len(kind, buffer, byte_offset, length)
                     && *n >= 0.0
                     && n.fract() == 0.0
                     && (*n as usize) < len
                 {
                     crate::typed_array::write_typed_element(self, kind, buffer, byte_offset, *n as usize, &v)?;
+                    return Ok(());
                 }
-                return Ok(());
+                // Every number is a canonical numeric key ("-0" becomes "0"): convert the
+                // value, store it only if the index is valid.
+                let idx = if *n == 0.0 { 0.0 } else { *n };
+                return crate::typed_array_proto::ta_set(self, *o, idx, &v);
             }
             if *n >= 0.0
                 && n.fract() == 0.0
@@ -6116,7 +8231,7 @@ impl Vm {
                 let s = self.display_v(base);
                 return Err(self.type_error_v(&format!("Cannot set properties of {s} (setting '{key}')")));
             }
-            _ => return Ok(()),
+            _ => return self.set_on_primitive(base, key, v, strict),
         };
         if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
             let (target, handler, trap) = self.proxy_trap_v(o, "set")?;
@@ -6125,26 +8240,40 @@ impl Vm {
                     .call_v(
                         &trap_fn,
                         Val::Object(handler),
-                        &[Val::Object(target), Val::String(key.clone()), v, base.clone()],
+                        &[Val::Object(target), Val::String(key.clone()), v.clone(), base.clone()],
                     )?
                     .truthy();
+                if ok {
+                    let td = crate::proxy_invariants::target_own_str(self, target, &key)?;
+                    crate::proxy_invariants::check_set(self, td, &v)?;
+                }
                 if !ok && strict {
                     return Err(self.type_error_v(&format!("'set' on proxy: trap returned falsish for property '{key}'")));
                 }
                 return Ok(());
             }
-            return self.set_v(&Val::Object(target), key, v, strict);
-        }
-        // TypedArrays: canonical numeric indices write into backing ArrayBuffer.
-        if let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(o).kind
-            && let Some(i) = array_index(&key)
-        {
-            if let Some(len) = self.typed_array_len(kind, buffer, byte_offset, length)
-                && i < len
-            {
-                crate::typed_array::write_typed_element(self, kind, buffer, byte_offset, i, &v)?;
+            // No trap: target.[[Set]](key, v, receiver = the proxy), so defining the
+            // property on the receiver goes through the proxy's own traps.
+            let ok = self.set_key_with_receiver_v(target, &Val::String(Rc::clone(&key)), v, base)?;
+            if !ok && strict {
+                return Err(self.type_error_v(&format!("Cannot assign to property '{key}' of object")));
             }
             return Ok(());
+        }
+        // TypedArrays: canonical numeric indices write into backing ArrayBuffer.
+        if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. })
+            && let Some(n) = canonical_numeric_index(&key)
+        {
+            if self.ta_is_immutable(o) {
+                return self.readonly(strict, &key);
+            }
+            return crate::typed_array_proto::ta_set(self, o, n, &v);
+        }
+        // String exotic objects: `length` and the in-range indices are read-only.
+        if let ObjectKind::StringBox(s) = &self.heap.get(o).kind
+            && (&*key == "length" || array_index(&key).is_some_and(|i| i < utf16_len(s)))
+        {
+            return self.readonly(strict, &key);
         }
         // Arrays: indices and length (respecting custom overrides, writability, extensibility, and proto setters).
         if matches!(self.heap.get(o).kind, ObjectKind::Array(_)) {
@@ -6172,6 +8301,19 @@ impl Vm {
                 // Hole or append: check inherited setters / read-only properties before storing dense element.
                 let mut p = self.heap.get(o).proto;
                 while let Some(pr) = p {
+                    if matches!(self.heap.get(pr).kind, ObjectKind::Proxy(_)) {
+                        return self.set_via_proxy_parent(pr, key, v, base, strict);
+                    }
+                    // A typed array on the chain owns every numeric key (§10.4.5.5).
+                    if let Some(valid) = self.ta_numeric_key(pr, &key) {
+                        if self.ta_is_immutable(pr) {
+                            return self.readonly(strict, &key);
+                        }
+                        if valid.is_none() {
+                            return Ok(());
+                        }
+                        break;
+                    }
                     if let Some((_, attrs, slot)) = self.heap.get_prop_slot(pr, &key).map(|(si, a, s)| (si, a, s.clone())) {
                         match slot {
                             Slot::Accessor { set, .. } => return self.call_setter(set, base, v, strict, &key),
@@ -6193,17 +8335,26 @@ impl Vm {
                 return Ok(());
             }
             if &*key == "length" {
-                let (cur_len, len_writable) = match (&self.heap.get(o).kind, self.heap.get_prop(o, "length")) {
-                    (ObjectKind::Array(el), hp) => (el.len(), hp.is_none_or(|p| p.writable)),
-                    _ => unreachable!(),
-                };
+                // ToUint32(v) then ToNumber(v): two observable coercions (§10.4.2.4).
                 let n = match &v {
                     Val::Number(n) => *n,
-                    _ => self.to_number_v(&v)?,
+                    _ => {
+                        let first = self.to_number_v(&v)?;
+                        let second = self.to_number_v(&v)?;
+                        if crate::numconv::to_uint32(first) as f64 != second {
+                            return Err(self.range_error_v("Invalid array length"));
+                        }
+                        second
+                    }
                 };
                 if n.is_nan() || n.is_infinite() || n < 0.0 || n.fract() != 0.0 || n > 4_294_967_295.0 {
                     return Err(self.range_error_v("Invalid array length"));
                 }
+                // Read only now: the coercions above may have changed `length`.
+                let (cur_len, len_writable) = match (&self.heap.get(o).kind, self.heap.get_prop(o, "length")) {
+                    (ObjectKind::Array(el), hp) => (el.len(), hp.is_none_or(|p| p.writable)),
+                    _ => return self.set_v(&Val::Object(o), key, v, strict),
+                };
                 if !len_writable {
                     return self.readonly(strict, "length");
                 }
@@ -6264,6 +8415,22 @@ impl Vm {
         // Inherited setters and read-only properties.
         let mut p = self.heap.get(o).proto;
         while let Some(pr) = p {
+            // OrdinarySetWithOwnDescriptor step 2.b: a proxy on the chain gets the rest of
+            // the assignment through its [[Set]], with the original receiver.
+            if matches!(self.heap.get(pr).kind, ObjectKind::Proxy(_)) {
+                return self.set_via_proxy_parent(pr, key, v, base, strict);
+            }
+            // A typed array on the chain owns every numeric key: an invalid index ignores
+            // the write, a valid one is a writable data property (so the receiver gets it).
+            if let Some(valid) = self.ta_numeric_key(pr, &key) {
+                if self.ta_is_immutable(pr) {
+                    return self.readonly(strict, &key);
+                }
+                if valid.is_none() {
+                    return Ok(());
+                }
+                break;
+            }
             if let Some((_, attrs, slot)) = self.heap.get_prop_slot(pr, &key).map(|(i, a, s)| (i, a, s.clone())) {
                 match slot {
                     Slot::Accessor { set, .. } => {
@@ -6282,6 +8449,53 @@ impl Vm {
         Ok(())
     }
 
+    fn set_via_proxy_parent(&mut self, proxy: ObjRef, key: Rc<str>, v: Val, receiver: &Val, strict: bool) -> Result<(), Val> {
+        let ok = self.set_key_with_receiver_v(proxy, &Val::String(Rc::clone(&key)), v, receiver)?;
+        if !ok && strict {
+            return Err(self.type_error_v(&format!("Cannot assign to property '{key}' of object")));
+        }
+        Ok(())
+    }
+
+    /// PutValue with a primitive base (§6.2.5.6 step 3.e): OrdinarySet on the wrapper's
+    /// prototype chain with the primitive itself as the receiver. A setter or a proxy
+    /// `set` trap runs; anything that would create or change a data property fails,
+    /// which throws in strict code.
+    fn set_on_primitive(&mut self, base: &Val, key: Rc<str>, v: Val, strict: bool) -> Result<(), Val> {
+        let s = match base {
+            Val::String(s) => Some(Rc::clone(s)),
+            Val::Rope(r) => Some(r.flatten()),
+            _ => None,
+        };
+        if let Some(s) = s
+            && (&*key == "length" || array_index(&key).is_some_and(|i| i < utf16_len(&s)))
+        {
+            return self.readonly(strict, &key);
+        }
+        let mut p = Some(self.proto_for_primitive(base, &key)?);
+        while let Some(pr) = p {
+            if matches!(self.heap.get(pr).kind, ObjectKind::Proxy(_)) {
+                return self.set_via_proxy_parent(pr, key, v, base, strict);
+            }
+            if let Some((_, attrs, slot)) = self.heap.get_prop_slot(pr, &key).map(|(si, a, s)| (si, a, s.clone())) {
+                return match slot {
+                    Slot::Accessor { set, .. } => self.call_setter(set, base, v, strict, &key),
+                    Slot::Data(_) if !attrs.writable => self.readonly(strict, &key),
+                    Slot::Data(_) => self.primitive_receiver(strict, &key),
+                };
+            }
+            p = self.heap.get(pr).proto;
+        }
+        self.primitive_receiver(strict, &key)
+    }
+
+    fn primitive_receiver(&mut self, strict: bool, key: &str) -> Result<(), Val> {
+        if strict {
+            return Err(self.type_error_v(&format!("Cannot create property '{key}' on a primitive value")));
+        }
+        Ok(())
+    }
+
     fn readonly(&mut self, strict: bool, key: &str) -> Result<(), Val> {
         if strict {
             return Err(self.type_error_v(&format!("Cannot assign to read only property '{key}' of object")));
@@ -6297,20 +8511,49 @@ impl Vm {
         }
     }
 
+    /// Object.freeze on an Array: present elements live in `el` as plain writable data, so
+    /// move each one into the property map as a frozen data property (leaving a hole), and
+    /// make `length` non-writable. Reads of a hole already fall back to the property map.
+    pub(crate) fn freeze_array_elements(&mut self, o: ObjRef) {
+        let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind else { return };
+        let len = el.len();
+        let moved: Vec<(usize, Val)> =
+            el.iter_mut().enumerate().filter(|(_, v)| !matches!(v, Val::Empty)).map(|(i, v)| (i, std::mem::replace(v, Val::Empty))).collect();
+        for (i, v) in moved {
+            self.heap.insert_prop(o, Rc::from(i.to_string()), Property { slot: Slot::Data(v), enumerable: true, writable: false, configurable: false });
+        }
+        self.heap.insert_prop(
+            o,
+            Rc::from("length"),
+            Property { slot: Slot::Data(Val::Number(len as f64)), enumerable: false, writable: false, configurable: false },
+        );
+    }
+
     pub fn delete_property(&mut self, o: ObjRef, key: &str) -> bool {
-        if let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(o).kind
-            && let Some(i) = array_index(key)
-        {
-            let len = self.typed_array_len(kind, buffer, byte_offset, length).unwrap_or(0);
-            return i >= len;
+        if key == "prototype" {
+            // A function's `prototype` is created lazily; it must exist to be seen as
+            // non-configurable.
+            self.ensure_prototype(o);
+        }
+        match &self.heap.get(o).kind {
+            // String exotic objects: `length` and the index properties are non-configurable.
+            ObjectKind::StringBox(s) if key == "length" || array_index(key).is_some_and(|i| i < utf16_len(s)) => return false,
+            ObjectKind::Array(_) if key == "length" => return false,
+            _ => {}
+        }
+        if let Some(valid) = self.ta_numeric_key(o, key) {
+            return valid.is_none();
         }
         if let ObjectKind::Array(el) = &mut self.heap.get_mut(o).kind
             && let Some(i) = array_index(key)
         {
-            if i < el.len() {
+            // A present element is always a plain writable/enumerable/configurable data
+            // property. Accessor or non-default elements live in the property map with a
+            // hole in `el`, so those go through the ordinary path below.
+            if i < el.len() && !matches!(el[i], Val::Empty) {
                 el[i] = Val::Empty;
+                return true;
             }
-            return true;
         }
         match self.heap.get_prop_slot(o, key) {
             Some((_, attrs, _)) if !attrs.configurable => false,
@@ -6330,6 +8573,12 @@ impl Vm {
         if revoked {
             return Err(self.type_error_v(&format!("Cannot perform '{trap}' on a proxy that has been revoked")));
         }
+        // A proxy without a trap forwards to its target, and the target's prototype chain
+        // may lead back to the proxy (`Object.setPrototypeOf(globalThis, new
+        // Proxy(globalThis, {}))`): that loop runs entirely in Rust, so bound it by stack.
+        if self.outer_stack_base != 0 && self.outer_stack_base.saturating_sub(stack_marker()) > self.native_stack_limit {
+            return Err(self.range_error_v("Maximum call stack size exceeded"));
+        }
         let f = self.get_v(&Val::Object(handler), trap)?;
         if f.is_nullish() {
             Ok((target, handler, None))
@@ -6345,7 +8594,10 @@ impl Vm {
             if matches!(self.heap.get(target).kind, ObjectKind::Proxy(_)) {
                 let (t, handler, trap) = self.proxy_trap_v(target, "get")?;
                 if let Some(trap_fn) = trap {
-                    return self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(t), Val::Symbol(*sym), receiver.clone()]);
+                    let r = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(t), Val::Symbol(*sym), receiver.clone()])?;
+                    let td = crate::proxy_invariants::target_own(self, t, key)?;
+                    crate::proxy_invariants::check_get(self, td, &r)?;
+                    return Ok(r);
                 }
                 return self.get_key_with_receiver_v(t, key, receiver);
             }
@@ -6380,9 +8632,14 @@ impl Vm {
                 } else {
                     Val::String(self.to_property_key_v(key)?)
                 };
-                return Ok(self
-                    .call_v(&trap_fn, Val::Object(handler), &[Val::Object(t), key_v, val, receiver.clone()])?
-                    .truthy());
+                let ok = self
+                    .call_v(&trap_fn, Val::Object(handler), &[Val::Object(t), key_v.clone(), val.clone(), receiver.clone()])?
+                    .truthy();
+                if ok {
+                    let td = crate::proxy_invariants::target_own(self, t, &key_v)?;
+                    crate::proxy_invariants::check_set(self, td, &val)?;
+                }
+                return Ok(ok);
             }
             return self.set_key_with_receiver_v(t, key, val, receiver);
         }
@@ -6424,6 +8681,22 @@ impl Vm {
         // Check setter / writable along target prototype chain, then write to receiver.
         let mut cur = Some(target);
         while let Some(c) = cur {
+            if let Some(n) = canonical_numeric_index(&k)
+                && matches!(self.heap.get(c).kind, ObjectKind::TypedArray { .. })
+            {
+                // TypedArray [[Set]] (§10.4.5.5).
+                if self.ta_is_immutable(c) {
+                    return Ok(false);
+                }
+                if receiver.as_object() == Some(c) {
+                    crate::typed_array_proto::ta_set(self, c, n, &val)?;
+                    return Ok(true);
+                }
+                if self.ta_numeric_key(c, &k).flatten().is_none() {
+                    return Ok(true);
+                }
+                break;
+            }
             if let Some((_, attrs, slot)) = self.heap.get_prop_slot(c, &k).map(|(i, a, s)| (i, a, s.clone())) {
                 match slot {
                     Slot::Accessor { set: Some(s), .. } => {
@@ -6458,13 +8731,53 @@ impl Vm {
             }
             return self.define_own_property_v(recv, &key_v, &Val::Object(desc));
         }
+        // A typed-array receiver: OrdinarySet ends in its [[DefineOwnProperty]], which
+        // refuses a numeric key that names no element or an element of an immutable buffer.
+        if let Some(valid) = self.ta_numeric_key(recv, &k) {
+            let Some(i) = valid else { return Ok(false) };
+            if self.ta_is_immutable(recv) {
+                return Ok(false);
+            }
+            crate::typed_array_proto::ta_set(self, recv, i as f64, &val)?;
+            return Ok(true);
+        }
         if !self.heap.get(recv).extensible && self.heap.get_prop_slot(recv, &k).is_none() {
             return Ok(false);
         }
         self.set_v(&Val::Object(recv), k, val, true).map(|_| true).or(Ok(false))
     }
 
+    /// The `delete` operator on a property reference (§13.5.1.2): ToObject on the base,
+    /// ToPropertyKey on the key, [[Delete]], and a TypeError in strict code when the
+    /// property could not be deleted.
+    fn delete_op(&mut self, base: Val, key: &Val, strict: bool) -> Result<bool, Val> {
+        let o = match base {
+            Val::Object(o) => o,
+            Val::Undefined | Val::Null => {
+                let s = self.display_v(&base);
+                return Err(self.type_error_v(&format!("Cannot convert {s} to object")));
+            }
+            _ => self.to_object_v(&base)?,
+        };
+        let ok = self.delete_key_v(o, key)?;
+        if !ok && strict {
+            let k = if let Val::Symbol(_) = key { self.display_v(key) } else { self.to_property_key_v(key)?.to_string() };
+            return Err(self.type_error_v(&format!("Cannot delete property '{k}' of object")));
+        }
+        Ok(ok)
+    }
+
     pub(crate) fn delete_key_v(&mut self, o: ObjRef, key: &Val) -> Result<bool, Val> {
+        if self.heap.get(o).arg_map.is_some() {
+            self.args_map_pull(o);
+            let r = self.delete_key_plain_v(o, key);
+            self.args_map_push(o);
+            return r;
+        }
+        self.delete_key_plain_v(o, key)
+    }
+
+    fn delete_key_plain_v(&mut self, o: ObjRef, key: &Val) -> Result<bool, Val> {
         if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
             let (target, handler, trap) = self.proxy_trap_v(o, "deleteProperty")?;
             if let Some(trap_fn) = trap {
@@ -6473,7 +8786,12 @@ impl Vm {
                 } else {
                     Val::String(self.to_property_key_v(key)?)
                 };
-                return Ok(self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v])?.truthy());
+                let ok = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v.clone()])?.truthy();
+                if ok {
+                    let td = crate::proxy_invariants::target_own(self, target, &key_v)?;
+                    crate::proxy_invariants::check_delete_true(self, target, td)?;
+                }
+                return Ok(ok);
             }
             return self.delete_key_v(target, key);
         }
@@ -6580,11 +8898,8 @@ impl Vm {
                 } else {
                     Val::String(self.to_property_key_v(key)?)
                 };
-                let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v])?;
-                if !res.is_undefined() && !matches!(res, Val::Object(_)) {
-                    return Err(self.type_error_v("'getOwnPropertyDescriptor' on proxy: trap returned neither object nor undefined"));
-                }
-                return Ok(res);
+                let res = self.call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v.clone()])?;
+                return crate::proxy_invariants::get_own_property_result(self, target, &key_v, res);
             }
             return self.get_own_property_descriptor_v(target, key);
         }
@@ -6612,7 +8927,18 @@ impl Vm {
     }
 
     pub(crate) fn define_own_property_v(&mut self, o: ObjRef, key: &Val, desc: &Val) -> Result<bool, Val> {
+        if self.heap.get(o).arg_map.is_some() {
+            self.args_map_pull(o);
+            let r = self.define_own_property_plain_v(o, key, desc);
+            self.args_map_push(o);
+            return r;
+        }
+        self.define_own_property_plain_v(o, key, desc)
+    }
+
+    fn define_own_property_plain_v(&mut self, o: ObjRef, key: &Val, desc: &Val) -> Result<bool, Val> {
         if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
+            let pd = crate::proxy_invariants::to_prop_desc(self, desc)?;
             let (target, handler, trap) = self.proxy_trap_v(o, "defineProperty")?;
             if let Some(trap_fn) = trap {
                 let key_v = if matches!(key, Val::Symbol(_)) {
@@ -6620,9 +8946,14 @@ impl Vm {
                 } else {
                     Val::String(self.to_property_key_v(key)?)
                 };
-                return Ok(self
-                    .call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v, desc.clone()])?
-                    .truthy());
+                let desc_obj = crate::proxy_invariants::from_prop_desc(self, &pd);
+                let ok = self
+                    .call_v(&trap_fn, Val::Object(handler), &[Val::Object(target), key_v.clone(), desc_obj])?
+                    .truthy();
+                if ok {
+                    crate::proxy_invariants::check_define_true(self, target, &key_v, &pd)?;
+                }
+                return Ok(ok);
             }
             return self.define_own_property_v(target, key, desc);
         }
@@ -6661,6 +8992,32 @@ impl Vm {
             _ => None,
         };
         let str_key = if sym_key.is_none() { Some(self.to_property_key_v(key)?) } else { None };
+        // ArraySetLength (§10.4.2.4) steps 3-5: the new length is coerced (ToUint32, then
+        // ToNumber) and range-checked before the current `length` descriptor is read, so
+        // user code in valueOf may still change it, and a bad value is a RangeError even
+        // when the descriptor would be rejected anyway.
+        let mut value = value;
+        if let (Some(v), Some(k)) = (&value, &str_key)
+            && &**k == "length"
+            && matches!(self.heap.get(o).kind, ObjectKind::Array(_))
+            && !matches!(v, Val::Number(_))
+        {
+            let v = v.clone();
+            let n1 = self.to_number_v(&v)?;
+            let new_len = crate::numconv::to_uint32(n1);
+            let n2 = self.to_number_v(&v)?;
+            if new_len as f64 != n2 {
+                return Err(self.range_error_v("Invalid array length"));
+            }
+            value = Some(Val::Number(new_len as f64));
+        }
+        if let (Some(Val::Number(n)), Some(k)) = (&value, &str_key)
+            && &**k == "length"
+            && matches!(self.heap.get(o).kind, ObjectKind::Array(_))
+            && crate::numconv::to_uint32(*n) as f64 != *n
+        {
+            return Err(self.range_error_v("Invalid array length"));
+        }
         let existing = match (sym_key, &str_key) {
             (Some(sym), _) => self.heap.get(o).get_sym(sym).cloned(),
             (None, Some(k)) => self.get_own_property(o, k),
@@ -6770,16 +9127,28 @@ impl Vm {
         }
         let k = str_key.expect("string key");
         if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. })
-            && let Some(i) = array_index(&k)
+            && let Some(valid) = self.ta_numeric_key(o, &k)
         {
-            let (kind, buffer, byte_offset, raw_len) = match self.heap.get(o).kind {
-                ObjectKind::TypedArray { kind, buffer, byte_offset, length } => (kind, buffer, byte_offset, length),
+            let (kind, buffer, byte_offset) = match self.heap.get(o).kind {
+                ObjectKind::TypedArray { kind, buffer, byte_offset, .. } => (kind, buffer, byte_offset),
                 _ => unreachable!(),
             };
-            let Some(len) = self.typed_array_len(kind, buffer, byte_offset, raw_len) else {
-                return Ok(false);
-            };
-            if i >= len || is_acc_desc || configurable == Some(true) || enumerable == Some(false) || writable == Some(false) {
+            let Some(i) = valid else { return Ok(false) };
+            if self.buffer_is_immutable(buffer) {
+                // Elements of an immutable buffer are frozen data properties: a define
+                // succeeds only when it changes nothing.
+                if is_acc_desc || configurable == Some(true) || enumerable == Some(false) || writable == Some(true) {
+                    return Ok(false);
+                }
+                if let Slot::Data(v) = &prop.slot
+                    && has_value
+                {
+                    let cur = crate::typed_array::read_typed_element(self, kind, buffer, byte_offset, i);
+                    return Ok(crate::value::val_same_value(&cur, v));
+                }
+                return Ok(true);
+            }
+            if is_acc_desc || configurable == Some(false) || enumerable == Some(false) || writable == Some(false) {
                 return Ok(false);
             }
             if let Slot::Data(v) = &prop.slot
@@ -6915,12 +9284,14 @@ impl Vm {
                 let mut out = Vec::with_capacity(n.min(CAPACITY_HINT_MAX));
                 for i in 0..n {
                     self.native_tick()?;
-                    let elem = self.get_v(&Val::Object(lo), &i.to_string())?;
-                    if !matches!(elem, Val::String(_) | Val::Symbol(_)) {
-                        return Err(self.type_error_v("'ownKeys' on proxy: trap result element is neither string nor symbol"));
-                    }
+                    let elem = match self.get_v(&Val::Object(lo), &i.to_string())? {
+                        e @ (Val::String(_) | Val::Symbol(_)) => e,
+                        e @ Val::Rope(_) => Val::String(self.to_property_key_v(&e)?),
+                        _ => return Err(self.type_error_v("'ownKeys' on proxy: trap result element is neither string nor symbol")),
+                    };
                     out.push(elem);
                 }
+                crate::proxy_invariants::check_own_keys(self, target, &out)?;
                 return Ok(out);
             }
             return self.own_all_keys_v(target);
@@ -6980,6 +9351,9 @@ impl Vm {
             ObjectKind::StringBox(s) => {
                 for i in 0..utf16_len(s) {
                     out.push(Rc::from(i.to_string()));
+                }
+                if !only_enumerable {
+                    out.push(Rc::from("length"));
                 }
             }
             ObjectKind::TypedArray { kind, buffer, byte_offset, length } => {
@@ -7135,13 +9509,8 @@ impl Vm {
             }
             return Ok(res);
         }
-        // Date objects default to String hint per ES spec.
-        let eff_hint = if hint == Hint::Default && matches!(self.heap.get(*o).kind, ObjectKind::Date(_)) {
-            Hint::String
-        } else {
-            hint
-        };
-        let order = if eff_hint == Hint::String { ["toString", "valueOf"] } else { ["valueOf", "toString"] };
+        let _ = o;
+        let order = if hint == Hint::String { ["toString", "valueOf"] } else { ["valueOf", "toString"] };
         for m in order {
             let f = self.get_v(v, m)?;
             if self.is_callable_v(&f) {
@@ -7261,6 +9630,7 @@ impl Vm {
     }
 
     /// A short human-readable rendering (error messages, console).
+    #[inline(never)]
     pub(crate) fn display_v(&mut self, v: &Val) -> String {
         match v {
             Val::String(s) => s.to_string(),
@@ -7288,9 +9658,18 @@ impl Vm {
                         self.describe_error_v(&e)
                     }
                     _ => {
+                        // Like Node: `Foo { ... }` for instances of a named class (data
+                        // properties only, so no user code runs).
+                        let class_prefix = self.heap.get(o).proto.and_then(|p| match self.heap.get_prop_slot(p, "constructor") {
+                            Some((_, _, Slot::Data(Val::Object(c)))) => match &self.heap.get(*c).kind {
+                                ObjectKind::Closure { code, .. } if !code.name.is_empty() && &*code.name != "Object" => Some(format!("{} ", code.name)),
+                                _ => None,
+                            },
+                            _ => None,
+                        }).unwrap_or_default();
                         let keys = self.own_keys(o, true);
                         if keys.is_empty() {
-                            return "{}".into();
+                            return format!("{class_prefix}{{}}");
                         }
                         let mut parts = Vec::new();
                         for k in keys.iter().take(8) {
@@ -7306,7 +9685,7 @@ impl Vm {
                             };
                             parts.push(format!("{k}: {s}"));
                         }
-                        format!("{{ {} }}", parts.join(", "))
+                        format!("{class_prefix}{{ {} }}", parts.join(", "))
                     }
                 }
             }
@@ -7475,45 +9854,71 @@ impl Vm {
         Ok(Val::Bool(self.has_property_v(*o, &key)?))
     }
 
+    /// InstanceofOperator (§13.10.2).
     fn op_instance_of(&mut self, a: &Val, b: &Val) -> Result<Val, Val> {
-        if let Val::Object(_) = b {
-            let sym = self.realm.sym_has_instance;
-            let checker = self.get_sym_v(b, sym)?;
-            if !checker.is_nullish() {
-                let res = self.call_v(&checker, b.clone(), std::slice::from_ref(a))?;
-                return Ok(Val::Bool(res.truthy()));
+        let Val::Object(bo) = b else {
+            return Err(self.type_error_v("Right-hand side of 'instanceof' is not an object"));
+        };
+        let sym = self.realm.sym_has_instance;
+        let checker = self.get_sym_v(b, sym)?;
+        if !checker.is_nullish() {
+            // The built-in Function.prototype[@@hasInstance] is OrdinaryHasInstance:
+            // skip the call.
+            let builtin = matches!(&checker, Val::Object(c)
+                if matches!(self.heap.get(*c).kind, ObjectKind::Native { f, .. } if crate::builtins::is_has_instance_native(f)));
+            if builtin {
+                return Ok(Val::Bool(self.ordinary_has_instance_v(b, a)?));
             }
+            let res = self.call_v(&checker, b.clone(), std::slice::from_ref(a))?;
+            return Ok(Val::Bool(res.truthy()));
         }
+        let _ = bo;
         if !self.is_callable_v(b) {
             return Err(self.type_error_v("Right-hand side of 'instanceof' is not callable"));
         }
-        let mut target = b.as_object().expect("callable");
-        while let ObjectKind::Bound { target: t, .. } = &self.heap.get(target).kind {
-            target = *t;
+        Ok(Val::Bool(self.ordinary_has_instance_v(b, a)?))
+    }
+
+    /// OrdinaryHasInstance (§7.3.21).
+    pub(crate) fn ordinary_has_instance_v(&mut self, c: &Val, o: &Val) -> Result<bool, Val> {
+        if !self.is_callable_v(c) {
+            return Ok(false);
         }
-        let Val::Object(mut o) = a.clone() else { return Ok(Val::Bool(false)) };
-        let Val::Object(proto) = self.get_v(&Val::Object(target), "prototype")? else {
+        let co = c.as_object().expect("callable");
+        if let ObjectKind::Bound { target, .. } = &self.heap.get(co).kind {
+            let t = Val::Object(*target);
+            return Ok(self.op_instance_of(o, &t)?.truthy());
+        }
+        let Val::Object(mut o) = o.clone() else { return Ok(false) };
+        let Val::Object(proto) = self.get_v(c, "prototype")? else {
             return Err(self.type_error_v("Function has non-object prototype in instanceof check"));
         };
-        let mut depth = 0usize;
-        while let Some(p) = self.get_proto_of_v(o)? {
-            if p == proto {
-                return Ok(Val::Bool(true));
+        loop {
+            self.native_tick()?;
+            match self.get_proto_of_v(o)? {
+                Some(p) if p == proto => return Ok(true),
+                Some(p) => o = p,
+                None => return Ok(false),
             }
-            depth += 1;
-            if depth > 10_000 {
-                break;
-            }
-            o = p;
         }
-        Ok(Val::Bool(false))
     }
 
     // -----------------------------------------------------------------------
     // Iteration
 
     pub(crate) fn new_iterator_v(&mut self, state: IterState) -> Val {
-        Val::Object(self.heap.alloc(Object::new(Some(self.realm.builtin_iterator_proto), ObjectKind::Iterator(state))))
+        let proto = match state {
+            IterState::Array { .. } | IterState::Indexed { .. } => self.realm.array_iterator_proto,
+            IterState::Collection { target, .. } => {
+                if matches!(self.heap.get(target).kind, ObjectKind::Map(_)) {
+                    self.realm.map_iterator_proto
+                } else {
+                    self.realm.set_iterator_proto
+                }
+            }
+            _ => self.realm.builtin_iterator_proto,
+        };
+        Val::Object(self.heap.alloc(Object::new(Some(proto), ObjectKind::Iterator(state))))
     }
 
     pub(crate) fn get_iterator_v(&mut self, v: &Val) -> Result<Val, Val> {
@@ -7524,20 +9929,11 @@ impl Vm {
                 let o = *o;
                 // Fast path for built-in unmodified Arrays (unless own `[Symbol.iterator]` overrides it).
                 let sym_it = self.realm.sym_iterator;
-                if matches!(self.heap.get(o).kind, ObjectKind::Array(_))
-                    && self.heap.get(o).get_sym(sym_it).is_none()
-                {
+                if self.array_iteration_intact(o) {
                     return Ok(self.new_iterator_v(IterState::Array { target: o, index: 0 }));
                 }
-                if matches!(self.heap.get(o).kind, ObjectKind::TypedArray { .. })
-                    && self.heap.get(o).get_sym(sym_it).is_none()
-                {
-                    return Ok(self.new_iterator_v(IterState::TypedArray { target: o, index: 0 }));
-                }
-                if matches!(self.heap.get(o).kind, ObjectKind::Iterator(_) | ObjectKind::Generator(_))
-                    && self.heap.get(o).get_sym(sym_it).is_none()
-                {
-                    return Ok(v.clone());
+                if self.typed_array_iteration_intact(o) {
+                    return Ok(self.new_iterator_v(IterState::Indexed { target: o, index: 0, mode: IndexedMode::Values }));
                 }
                 // ECMAScript standard iterator protocol: check `v[Symbol.iterator]()`.
                 let iter_fn = self.get_sym_v(v, sym_it)?;
@@ -7547,22 +9943,30 @@ impl Vm {
                     }
                     let iter = self.call_v(&iter_fn, v.clone(), &[])?;
                     if let Val::Object(io) = iter {
-                        if matches!(self.heap.get(io).kind, ObjectKind::Iterator(_) | ObjectKind::Generator(_)) {
+                        // GetIteratorFromMethod reads `next` once and does not check it;
+                        // calling a non-callable one fails at the first step.
+                        let next = self.get_v(&iter, "next")?;
+                        // A built-in iterator is stepped internally only while its `next`
+                        // is still the engine's own (a script may have replaced it).
+                        let internal = match self.heap.get(io).kind {
+                            ObjectKind::Iterator(_) => crate::builtins::is_builtin_next(self, &next, false),
+                            ObjectKind::Generator(_) => crate::builtins::is_builtin_next(self, &next, true),
+                            _ => false,
+                        };
+                        if internal {
                             return Ok(iter);
                         }
-                        let next = self.get_v(&iter, "next")?;
-                        if self.is_callable_v(&next) {
-                            return Ok(self.new_iterator_v(IterState::Script { iterator: iter, next }));
-                        }
+                        return Ok(self.new_iterator_v(IterState::Script { iterator: iter, next }));
                     }
                     return Err(self.type_error_v("Result of the Symbol.iterator method is not an object"));
                 }
-                let next = self.get_v(v, "next")?;
-                if self.is_callable_v(&next) {
-                    return Ok(self.new_iterator_v(IterState::Script { iterator: v.clone(), next }));
-                }
-                // Array-likes such as `arguments`.
-                if self.has_property_v(o, "length")? && !self.is_callable_v(v) {
+                // Web compatibility for host collections that predate `@@iterator`: a plain
+                // object with a `length` iterates as an array-like. Objects whose kind the
+                // spec defines (arrays, iterators, typed arrays, functions...) never do.
+                if matches!(self.heap.get(o).kind, ObjectKind::Ordinary)
+                    && !self.is_callable_v(v)
+                    && self.has_property_v(o, "length")?
+                {
                     let len = self.get_v(v, "length")?;
                     let n = self.to_number_v(&len)? as usize;
                     let mut items = Vec::with_capacity(n.min(CAPACITY_HINT_MAX));
@@ -7614,6 +10018,107 @@ impl Vm {
         Ok(self.new_iterator_v(IterState::AsyncFromSync(sync_o)))
     }
 
+    /// IteratorClose(iteratorRecord, throwCompletion) (§7.4.11): calls the iterator's
+    /// `return` and ignores what it does, so the original error stands. Looks through the
+    /// engine's wrapper around script iterators.
+    /// IteratorClose(iteratorRecord, normalCompletion) (§7.4.11): GetMethod(return), call
+    /// it and require an object result; every error propagates. Looks through the
+    /// engine's wrapper around script iterators, and skips the lookup for built-in
+    /// iterators whose prototype chain has no `return`.
+    pub(crate) fn iter_close_normal_v(&mut self, iter: &Val) -> Result<(), Val> {
+        let Val::Object(io) = iter else { return Ok(()) };
+        let target = match &self.heap.get(*io).kind {
+            ObjectKind::Iterator(IterState::Script { iterator, .. }) => iterator.clone(),
+            ObjectKind::Iterator(_) => {
+                if !self.chain_may_have_return(*io) {
+                    return Ok(());
+                }
+                iter.clone()
+            }
+            _ => iter.clone(),
+        };
+        let ret_fn = self.get_v(&target, "return")?;
+        if ret_fn.is_nullish() {
+            return Ok(());
+        }
+        if !self.is_callable_v(&ret_fn) {
+            return Err(self.type_error_v("Iterator return method is not callable"));
+        }
+        let res = self.call_v(&ret_fn, target, &[])?;
+        if !matches!(res, Val::Object(_)) {
+            return Err(self.type_error_v("Iterator result is not an object"));
+        }
+        Ok(())
+    }
+
+    /// Whether a `return` property may be found on `o` or its prototypes (any proxy on
+    /// the way, or a chain deeper than a few links, counts as maybe).
+    fn chain_may_have_return(&self, o: ObjRef) -> bool {
+        let mut cur = Some(o);
+        let mut depth = 0usize;
+        while let Some(id) = cur {
+            if depth > 8 {
+                return true;
+            }
+            let ob = self.heap.get(id);
+            if ob.shape == DICT_SHAPE {
+                if ob.dict.as_ref().is_some_and(|d| d.get("return").is_some()) {
+                    return true;
+                }
+            } else if self.heap.shape(ob.shape).lookup("return").is_some() {
+                return true;
+            }
+            if matches!(ob.kind, ObjectKind::Proxy(_)) {
+                return true;
+            }
+            cur = ob.proto;
+            depth += 1;
+        }
+        false
+    }
+
+    /// The call half of AsyncIteratorClose: GetMethod(iterator, "return") and its result,
+    /// or None when there is no such method. A sync iterator adapted for for-await is
+    /// closed through its own `return`.
+    pub(crate) fn async_iter_return_call_v(&mut self, iter: &Val) -> Result<Option<Val>, Val> {
+        let target = match iter {
+            Val::Object(io) => match &self.heap.get(*io).kind {
+                ObjectKind::Iterator(IterState::AsyncFromSync(sync_o)) => {
+                    // %AsyncFromSyncIteratorPrototype%.return (§27.1.6.2.2).
+                    let sync_o = *sync_o;
+                    return Ok(Some(self.async_from_sync_step(sync_o, 2, None)));
+                }
+                ObjectKind::Iterator(IterState::Script { iterator, .. }) => iterator.clone(),
+                _ => iter.clone(),
+            },
+            _ => return Ok(None),
+        };
+        let ret = self.get_v(&target, "return")?;
+        if ret.is_nullish() {
+            return Ok(None);
+        }
+        if !self.is_callable_v(&ret) {
+            return Err(self.type_error_v("Iterator return method is not callable"));
+        }
+        Ok(Some(self.call_v(&ret, target, &[])?))
+    }
+
+    pub(crate) fn iter_close_on_throw_v(&mut self, iter: &Val) {
+        let target = match iter {
+            Val::Object(o) => match &self.heap.get(*o).kind {
+                ObjectKind::Iterator(IterState::Script { iterator, .. }) => iterator.clone(),
+                ObjectKind::Iterator(_) => return,
+                _ => iter.clone(),
+            },
+            _ => return,
+        };
+        if let Ok(ret) = self.get_v(&target, "return")
+            && self.is_callable_v(&ret)
+        {
+            let _ = self.call_v(&ret, target, &[]);
+        }
+    }
+
     pub(crate) fn async_iter_next_v(&mut self, it: &Val) -> Result<Val, Val> {
         if let Val::Object(io) = it {
             let io = *io;
@@ -7624,26 +10129,52 @@ impl Vm {
                 return Ok(Val::Object(p));
             }
             if let ObjectKind::Iterator(IterState::AsyncFromSync(sync_o)) = self.heap.get(io).kind {
-                return match self.iter_next_v(&Val::Object(sync_o))? {
-                    None => {
-                        let done = self.make_iter_result_v(Val::Undefined, true);
-                        Ok(Val::Object(self.promise_resolve_value(done)?))
-                    }
-                    Some(val) => {
-                        let resolved = self.promise_resolve_value(val)?;
-                        let wrap = self.heap.alloc(Object::new(
-                            Some(self.realm.function_proto),
-                            ObjectKind::PromiseHelper(PromiseHelperKind::WrapIterResult(false)),
-                        ));
-                        let next_p = self.promise_then(resolved, Some(Val::Object(wrap)), None);
-                        Ok(Val::Object(next_p))
-                    }
-                };
+                // %AsyncFromSyncIteratorPrototype%.next (§27.1.6.2.1).
+                return Ok(self.async_from_sync_step(sync_o, 0, None));
             }
         }
+        // The caller Awaits the raw result (§14.7.5.7 step 6.b), which performs the one
+        // PromiseResolve the spec asks for.
         let next_fn = self.get_v(it, "next")?;
-        let res = self.call_v(&next_fn, it.clone(), &[])?;
-        Ok(Val::Object(self.promise_resolve_value(res)?))
+        self.call_v(&next_fn, it.clone(), &[])
+    }
+
+    /// The `for-in` keys of `o` when nothing on its prototype chain can add one: no proxy
+    /// anywhere and no enumerable string key on any prototype. Then the keys are just the
+    /// enumerable own keys of `o`, which are already unique, so no set of seen keys is built.
+    /// `None` sends the caller to the general walk.
+    fn for_in_own_only_keys(&mut self, o: ObjRef) -> Option<Vec<Rc<str>>> {
+        if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
+            return None;
+        }
+        let mut cur = self.heap.get(o).proto;
+        let mut depth = 0;
+        while let Some(p) = cur {
+            depth += 1;
+            if depth > 64 || matches!(self.heap.get(p).kind, ObjectKind::Proxy(_)) || !self.own_keys(p, true).is_empty() {
+                return None;
+            }
+            cur = self.heap.get(p).proto;
+        }
+        if matches!(self.heap.get(o).kind, ObjectKind::Ordinary) {
+            // The shape (or dictionary) already knows which own keys are enumerable.
+            return Some(self.own_keys(o, true));
+        }
+        let mut keys = Vec::new();
+        for k in self.own_keys(o, false) {
+            let enumerable = match &self.heap.get(o).kind {
+                ObjectKind::Array(_) | ObjectKind::StringBox(_) | ObjectKind::TypedArray { .. }
+                    if &*k != "length" && array_index(&k).is_some() =>
+                {
+                    true
+                }
+                _ => self.heap.get_prop_slot(o, &k).is_some_and(|(_, a, _)| a.enumerable),
+            };
+            if enumerable {
+                keys.push(k);
+            }
+        }
+        Some(keys)
     }
 
     fn for_in_iterator(&mut self, v: &Val) -> Result<Val, Val> {
@@ -7651,9 +10182,12 @@ impl Vm {
             return Ok(self.new_iterator_v(IterState::Keys { obj: None, keys: Vec::new(), index: 0 }));
         }
         let o = self.to_object_v(v)?;
+        if let Some(keys) = self.for_in_own_only_keys(o) {
+            return Ok(self.new_iterator_v(IterState::Keys { obj: Some(o), keys, index: 0 }));
+        }
         let mut keys: Vec<Rc<str>> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut seen_protos = std::collections::HashSet::new();
+        let mut seen: std::collections::HashSet<Rc<str>, FxBuildHasher> = std::collections::HashSet::default();
+        let mut seen_protos: std::collections::HashSet<ObjRef, FxBuildHasher> = std::collections::HashSet::default();
         let mut saw_proxy = false;
         let mut cur = Some(o);
         while let Some(c) = cur {
@@ -7731,36 +10265,16 @@ impl Vm {
                 ObjectKind::Array(el) => el.get(idx).map(|v| if matches!(v, Val::Empty) { Val::Undefined } else { v.clone() }),
                 _ => None,
             };
-            if item.is_some()
-                && let ObjectKind::Iterator(IterState::Array { index, .. }) = &mut self.heap.get_mut(io).kind
-            {
-                *index += 1;
+            if let ObjectKind::Iterator(IterState::Array { index, .. }) = &mut self.heap.get_mut(io).kind {
+                // An exhausted array iterator stays exhausted even if the array grows.
+                *index = if item.is_some() { *index + 1 } else { usize::MAX };
             }
             return Ok(item);
         }
         let ObjectKind::Iterator(state) = &self.heap.get(io).kind else { return Ok(None) };
         match state.clone() {
             IterState::Array { .. } => unreachable!(),
-            IterState::TypedArray { target, index } => {
-                let item = match self.heap.get(target).kind {
-                    ObjectKind::TypedArray { kind, buffer, byte_offset, length } => {
-                        if let Some(len) = self.typed_array_len(kind, buffer, byte_offset, length)
-                            && index < len
-                        {
-                            Some(crate::typed_array::read_typed_element(self, kind, buffer, byte_offset, index))
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-                if item.is_some()
-                    && let ObjectKind::Iterator(IterState::TypedArray { index, .. }) = &mut self.heap.get_mut(io).kind
-                {
-                    *index += 1;
-                }
-                Ok(item)
-            }
+            IterState::Indexed { target, index, mode } => self.indexed_iter_next(io, target, index, mode),
             IterState::String { s, pos } => {
                 let Some(c) = s[pos..].chars().next() else { return Ok(None) };
                 if let ObjectKind::Iterator(IterState::String { pos, .. }) = &mut self.heap.get_mut(io).kind {
@@ -7802,12 +10316,101 @@ impl Vm {
                 Ok(Some(self.get_v(&r, "value")?))
             }
             IterState::AsyncFromSync(sync_o) => self.iter_next_v(&Val::Object(sync_o)),
+            IterState::RegExpString { .. } => crate::builtins::regexp_string_iter_step(self, &Val::Object(io)),
+            IterState::Collection { target, seq, hint, mode } => {
+                Ok(crate::collections::collection_iter_step(self, io, target, seq, hint, mode))
+            }
         }
+    }
+
+    /// Whether iterating the array `o` is unobservable, so its elements can be read
+    /// directly: it is an Array whose `[Symbol.iterator]` is still the original
+    /// `Array.prototype.values`, found on `Array.prototype` itself.
+    /// %ArrayIteratorPrototype%.next for an [`IterState::Indexed`] iterator (§23.1.5.1).
+    fn indexed_iter_next(&mut self, io: ObjRef, target: ObjRef, index: usize, mode: IndexedMode) -> Result<Option<Val>, Val> {
+        if mode == IndexedMode::Done {
+            return Ok(None);
+        }
+        let len = if let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(target).kind {
+            match self.typed_array_len(kind, buffer, byte_offset, length) {
+                Some(l) => l,
+                None => return Err(self.type_error_v("Cannot iterate a detached or out-of-bounds TypedArray")),
+            }
+        } else {
+            let l = self.get_v(&Val::Object(target), "length")?;
+            let n = crate::numconv::to_integer_or_infinity(self.to_number_v(&l)?);
+            n.clamp(0.0, 9_007_199_254_740_991.0) as usize
+        };
+        if index >= len {
+            if let ObjectKind::Iterator(IterState::Indexed { mode, .. }) = &mut self.heap.get_mut(io).kind {
+                *mode = IndexedMode::Done;
+            }
+            return Ok(None);
+        }
+        if let ObjectKind::Iterator(IterState::Indexed { index: i, .. }) = &mut self.heap.get_mut(io).kind {
+            *i = index + 1;
+        }
+        let value = |vm: &mut Vm| -> Result<Val, Val> {
+            if let ObjectKind::TypedArray { kind, buffer, byte_offset, .. } = vm.heap.get(target).kind {
+                Ok(crate::typed_array::read_typed_element(vm, kind, buffer, byte_offset, index))
+            } else {
+                vm.get_v(&Val::Object(target), &index.to_string())
+            }
+        };
+        Ok(Some(match mode {
+            IndexedMode::Keys => Val::Number(index as f64),
+            IndexedMode::Values => value(self)?,
+            IndexedMode::Entries => {
+                let v = value(self)?;
+                self.new_array_v(vec![Val::Number(index as f64), v])
+            }
+            IndexedMode::Done => unreachable!(),
+        }))
+    }
+
+    pub(crate) fn array_iteration_intact(&self, o: ObjRef) -> bool {
+        let ob = self.heap.get(o);
+        if !matches!(ob.kind, ObjectKind::Array(_)) {
+            return false;
+        }
+        let sym_it = self.realm.sym_iterator;
+        if ob.get_sym(sym_it).is_some() || ob.proto != Some(self.realm.array_proto) {
+            return false;
+        }
+        matches!(
+            self.heap.get(self.realm.array_proto).get_sym(sym_it),
+            Some(Property { slot: Slot::Data(Val::Object(f)), .. }) if *f == self.realm.array_values
+        ) && self.array_iterator_next_intact()
+    }
+
+    /// `%ArrayIteratorPrototype%.next` is still the built-in one.
+    fn array_iterator_next_intact(&self) -> bool {
+        matches!(
+            self.heap.get_prop(self.realm.array_iterator_proto, "next"),
+            Some(Property { slot: Slot::Data(Val::Object(f)), .. }) if f == self.realm.array_iterator_next
+        )
+    }
+
+    /// A typed array whose iteration script has not changed: its prototype is the
+    /// intrinsic one, neither defines its own `@@iterator`, `%TypedArray%.prototype`'s is
+    /// the built-in `values`, and `%ArrayIteratorPrototype%.next` is the built-in one.
+    pub(crate) fn typed_array_iteration_intact(&self, o: ObjRef) -> bool {
+        let ob = self.heap.get(o);
+        let ObjectKind::TypedArray { kind, .. } = ob.kind else { return false };
+        let sym_it = self.realm.sym_iterator;
+        let proto = self.realm.typed_array_protos[kind as usize];
+        if ob.get_sym(sym_it).is_some() || ob.proto != Some(proto) || self.heap.get(proto).get_sym(sym_it).is_some() {
+            return false;
+        }
+        matches!(
+            self.heap.get(self.realm.typed_array_proto).get_sym(sym_it),
+            Some(Property { slot: Slot::Data(Val::Object(f)), .. }) if *f == self.realm.typed_array_values
+        ) && self.array_iterator_next_intact()
     }
 
     pub(crate) fn iterate_to_vec_v(&mut self, v: &Val) -> Result<Vec<Val>, Val> {
         if let Val::Object(o) = v
-            && matches!(self.heap.get(*o).kind, ObjectKind::Array(_))
+            && self.array_iteration_intact(*o)
         {
             return Ok(self.array_values_v(v));
         }
@@ -7856,6 +10459,8 @@ impl Vm {
         let mut ctx_work: Vec<CtxRef> = Vec::with_capacity(64);
         let mut weak_maps: Vec<ObjRef> = Vec::new();
         let mut weak_sets: Vec<ObjRef> = Vec::new();
+        let mut weak_refs: Vec<ObjRef> = Vec::new();
+        let mut fin_regs: Vec<ObjRef> = Vec::new();
 
         let mark_obj = |o: ObjRef, marks: &mut [bool], work: &mut Vec<ObjRef>| {
             let idx = o.0 as usize;
@@ -7890,45 +10495,20 @@ impl Vm {
 
         // 1. Mark all roots.
         mark_obj(self.global, &mut obj_marks, &mut obj_work);
-        let r = self.realm;
-        for root in [
-            r.object_proto,
-            r.function_proto,
-            r.array_proto,
-            r.string_proto,
-            r.number_proto,
-            r.bigint_proto,
-            r.boolean_proto,
-            r.symbol_proto,
-            r.error_proto,
-            r.type_error_proto,
-            r.range_error_proto,
-            r.reference_error_proto,
-            r.syntax_error_proto,
-            r.uri_error_proto,
-            r.regexp_proto,
-            r.promise_proto,
-            r.map_proto,
-            r.set_proto,
-            r.weak_map_proto,
-            r.weak_set_proto,
-            r.date_proto,
-            r.array_buffer_proto,
-            r.data_view_proto,
-            r.typed_array_proto,
-            r.iterator_proto,
-            r.builtin_iterator_proto,
-            r.generator_proto,
-            r.async_generator_proto,
-            r.async_function_proto,
-            r.generator_function_proto,
-            r.async_generator_function_proto,
-            r.eval_fn,
-        ] {
+        for root in self.realm.objects() {
             mark_obj(root, &mut obj_marks, &mut obj_work);
         }
-        for root in r.typed_array_protos {
-            mark_obj(root, &mut obj_marks, &mut obj_work);
+        for st in self.realms.iter().flatten() {
+            mark_obj(st.global, &mut obj_marks, &mut obj_work);
+            for root in st.realm.objects() {
+                mark_obj(root, &mut obj_marks, &mut obj_work);
+            }
+            for gl in &st.global_lex {
+                mark_val(&gl.value, &mut obj_marks, &mut obj_work);
+            }
+            for &t in st.template_cache.values().chain(st.module_cache.values()).chain(st.module_meta_cache.values()) {
+                mark_obj(t, &mut obj_marks, &mut obj_work);
+            }
         }
         for &ns in self.module_cache.values() {
             mark_obj(ns, &mut obj_marks, &mut obj_work);
@@ -7936,11 +10516,15 @@ impl Vm {
         for &meta in self.module_meta_cache.values() {
             mark_obj(meta, &mut obj_marks, &mut obj_work);
         }
-        for &hr in &self.host_roots {
+        for &hr in self.host_roots.iter().chain(&self.kept_objects) {
             mark_obj(hr, &mut obj_marks, &mut obj_work);
         }
         for &pr in &self.pending_rejections {
             mark_obj(pr, &mut obj_marks, &mut obj_work);
+        }
+        for w in &self.async_waiters {
+            mark_obj(w.buffer, &mut obj_marks, &mut obj_work);
+            mark_obj(w.promise, &mut obj_marks, &mut obj_work);
         }
         for &t in self.template_cache.values() {
             mark_obj(t, &mut obj_marks, &mut obj_work);
@@ -7996,6 +10580,11 @@ impl Vm {
                         mark_val(a, &mut obj_marks, &mut obj_work);
                     }
                 }
+                Job::ResolveThenable { promise, thenable, then } => {
+                    mark_obj(*promise, &mut obj_marks, &mut obj_work);
+                    mark_val(thenable, &mut obj_marks, &mut obj_work);
+                    mark_val(then, &mut obj_marks, &mut obj_work);
+                }
                 Job::PromiseReaction { reaction, value, .. } => {
                     mark_val(value, &mut obj_marks, &mut obj_work);
                     if let Some(v) = &reaction.on_fulfilled {
@@ -8004,8 +10593,8 @@ impl Vm {
                     if let Some(v) = &reaction.on_rejected {
                         mark_val(v, &mut obj_marks, &mut obj_work);
                     }
-                    if let Some(o) = reaction.next {
-                        mark_obj(o, &mut obj_marks, &mut obj_work);
+                    if let Some(n) = &reaction.next {
+                        n.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
                     }
                     if let Some(o) = reaction.async_resume {
                         mark_obj(o, &mut obj_marks, &mut obj_work);
@@ -8046,7 +10635,7 @@ impl Vm {
                         }
                     }
                     if let Some(syms) = &obj.symbols {
-                        for (_, prop) in syms {
+                        for (_, prop) in syms.iter() {
                             mark_slot(&prop.slot, &mut obj_marks, &mut obj_work);
                         }
                     }
@@ -8054,6 +10643,9 @@ impl Vm {
                         for slot in privs.values() {
                             mark_slot(slot, &mut obj_marks, &mut obj_work);
                         }
+                    }
+                    if let Some(m) = &obj.arg_map {
+                        mark_ctx(m.ctx, &mut ctx_marks, &mut ctx_work);
                     }
                     match &obj.kind {
                         ObjectKind::Array(el) => {
@@ -8075,6 +10667,8 @@ impl Vm {
                                 mark_obj(*fi, &mut obj_marks, &mut obj_work);
                             }
                         }
+                        ObjectKind::WrappedFunction(target) => mark_obj(*target, &mut obj_marks, &mut obj_work),
+                        ObjectKind::ShadowRealm(_) | ObjectKind::RawJson => {}
                         ObjectKind::Bound { target, this, args } => {
                             mark_obj(*target, &mut obj_marks, &mut obj_work);
                             mark_val(this, &mut obj_marks, &mut obj_work);
@@ -8095,9 +10689,18 @@ impl Vm {
                         }
                         ObjectKind::WeakMap(_) => weak_maps.push(o),
                         ObjectKind::WeakSet(_) => weak_sets.push(o),
+                        ObjectKind::WeakRef(_) => weak_refs.push(o),
+                        ObjectKind::FinalizationRegistry(reg) => {
+                            mark_val(&reg.cleanup, &mut obj_marks, &mut obj_work);
+                            for cell in &reg.cells {
+                                mark_val(&cell.held, &mut obj_marks, &mut obj_work);
+                            }
+                            fin_regs.push(o);
+                        }
                         ObjectKind::Iterator(st) => match st {
                             IterState::Array { target, .. }
-                            | IterState::TypedArray { target, .. }
+                            | IterState::Indexed { target, .. }
+                            | IterState::Collection { target, .. }
                             | IterState::AsyncFromSync(target) => {
                                 mark_obj(*target, &mut obj_marks, &mut obj_work)
                             }
@@ -8106,8 +10709,26 @@ impl Vm {
                                 mark_val(iterator, &mut obj_marks, &mut obj_work);
                                 mark_val(next, &mut obj_marks, &mut obj_work);
                             }
+                            IterState::RegExpString { matcher, .. } => mark_val(matcher, &mut obj_marks, &mut obj_work),
                             _ => {}
                         },
+                        ObjectKind::IterHelper { data: Some(d), .. } => {
+                            d.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
+                        }
+                        ObjectKind::IterHelper { data: None, .. } => {}
+                        ObjectKind::DisposeCapability(c) => {
+                            c.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
+                        }
+                        ObjectKind::DisposableStack { resources, .. } => {
+                            for r in resources {
+                                mark_val(&r.value, &mut obj_marks, &mut obj_work);
+                                mark_val(&r.method, &mut obj_marks, &mut obj_work);
+                            }
+                        }
+                        ObjectKind::WrapForValidIter(r) => {
+                            mark_val(&r.iter, &mut obj_marks, &mut obj_work);
+                            mark_val(&r.next, &mut obj_marks, &mut obj_work);
+                        }
                         ObjectKind::Promise(pd) => {
                             mark_val(&pd.value, &mut obj_marks, &mut obj_work);
                             for rx in &pd.reactions {
@@ -8117,8 +10738,8 @@ impl Vm {
                                 if let Some(v) = &rx.on_rejected {
                                     mark_val(v, &mut obj_marks, &mut obj_work);
                                 }
-                                if let Some(n) = rx.next {
-                                    mark_obj(n, &mut obj_marks, &mut obj_work);
+                                if let Some(n) = &rx.next {
+                                    n.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
                                 }
                                 if let Some(a) = rx.async_resume {
                                     mark_obj(a, &mut obj_marks, &mut obj_work);
@@ -8129,20 +10750,35 @@ impl Vm {
                             mark_obj(*promise, &mut obj_marks, &mut obj_work);
                         }
                         ObjectKind::PromiseHelper(kind) => match kind {
-                            PromiseHelperKind::Finally { on_finally, .. } => mark_val(on_finally, &mut obj_marks, &mut obj_work),
+                            PromiseHelperKind::Finally { on_finally, ctor, .. } => {
+                                mark_val(on_finally, &mut obj_marks, &mut obj_work);
+                                mark_val(ctor, &mut obj_marks, &mut obj_work);
+                            }
                             PromiseHelperKind::ReturnValue(v) | PromiseHelperKind::ThrowValue(v) => {
                                 mark_val(v, &mut obj_marks, &mut obj_work);
                             }
-                            PromiseHelperKind::AllElement { results, promise, .. }
-                            | PromiseHelperKind::AllSettledElement { results, promise, .. } => {
-                                mark_obj(*results, &mut obj_marks, &mut obj_work);
-                                mark_obj(*promise, &mut obj_marks, &mut obj_work);
+                            PromiseHelperKind::CapabilityExecutor(slot) => {
+                                let s = slot.borrow();
+                                mark_val(&s.0, &mut obj_marks, &mut obj_work);
+                                mark_val(&s.1, &mut obj_marks, &mut obj_work);
                             }
-                            PromiseHelperKind::AnyReject { errors, promise, .. } => {
+                            PromiseHelperKind::AllElement { values, cap, keys, .. }
+                            | PromiseHelperKind::AllSettledElement { values, cap, keys, .. } => {
+                                mark_obj(*values, &mut obj_marks, &mut obj_work);
+                                if let Some(k) = keys {
+                                    mark_obj(*k, &mut obj_marks, &mut obj_work);
+                                }
+                                cap.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
+                            }
+                            PromiseHelperKind::AnyReject { errors, cap, .. } => {
                                 mark_obj(*errors, &mut obj_marks, &mut obj_work);
-                                mark_obj(*promise, &mut obj_marks, &mut obj_work);
+                                cap.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
                             }
                             PromiseHelperKind::WrapIterResult(_) => {}
+                            PromiseHelperKind::AsyncDisposeStep { cap, .. } => mark_obj(*cap, &mut obj_marks, &mut obj_work),
+                            PromiseHelperKind::CloseSyncIterator(it) => mark_val(it, &mut obj_marks, &mut obj_work),
+                            PromiseHelperKind::AsyncGenReturn { generator, .. } => mark_obj(*generator, &mut obj_marks, &mut obj_work),
+                            PromiseHelperKind::FromAsync { st, .. } => st.borrow().for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work)),
                         },
                         ObjectKind::Generator(gd) => {
                             if let Some(p) = gd.async_promise {
@@ -8206,6 +10842,7 @@ impl Vm {
                         | ObjectKind::ArrayBuffer { .. }
                         | ObjectKind::ProxyRevoker(_)
                         | ObjectKind::Host(_)
+                        | ObjectKind::Temporal(_)
                         | ObjectKind::Free => {}
                     }
                 }
@@ -8215,7 +10852,11 @@ impl Vm {
             for &wm in &weak_maps {
                 if let ObjectKind::WeakMap(map) = &self.heap.objects[wm.0 as usize].kind {
                     for (&k, v) in map {
-                        if obj_marks.get(k.0 as usize).copied().unwrap_or(false)
+                        let key_live = match k {
+                            WeakKey::Obj(k) => obj_marks.get(k.0 as usize).copied().unwrap_or(false),
+                            WeakKey::Sym(_) => true,
+                        };
+                        if key_live
                             && let Val::Object(vo) = v
                             && !obj_marks.get(vo.0 as usize).copied().unwrap_or(true)
                         {
@@ -8234,12 +10875,52 @@ impl Vm {
         self.error_traces.retain(|k, _| obj_marks.get(k.0 as usize).copied().unwrap_or(false));
         for wm in weak_maps {
             if let ObjectKind::WeakMap(map) = &mut self.heap.objects[wm.0 as usize].kind {
-                map.retain(|k, _| obj_marks.get(k.0 as usize).copied().unwrap_or(false));
+                map.retain(|k, _| match k {
+                    WeakKey::Obj(k) => obj_marks.get(k.0 as usize).copied().unwrap_or(false),
+                    WeakKey::Sym(_) => true,
+                });
+            }
+        }
+        let alive = |k: &WeakKey| match k {
+            WeakKey::Obj(k) => obj_marks.get(k.0 as usize).copied().unwrap_or(false),
+            WeakKey::Sym(_) => true,
+        };
+        for wr in weak_refs {
+            if let ObjectKind::WeakRef(target) = &mut self.heap.objects[wr.0 as usize].kind
+                && target.is_some_and(|t| !alive(&t))
+            {
+                *target = None;
+            }
+        }
+        // FinalizationRegistry: cells whose target died are removed and their cleanup
+        // callback is queued as a job (HostEnqueueFinalizationRegistryCleanupJob). The
+        // held values and callbacks are already marked, so they survive this sweep.
+        for fr in fin_regs {
+            if let ObjectKind::FinalizationRegistry(reg) = &mut self.heap.objects[fr.0 as usize].kind {
+                let cleanup = reg.cleanup.clone();
+                let mut dead = Vec::new();
+                reg.cells.retain_mut(|cell| {
+                    if cell.token.is_some_and(|t| !alive(&t)) {
+                        cell.token = None;
+                    }
+                    if alive(&cell.target) {
+                        true
+                    } else {
+                        dead.push(std::mem::replace(&mut cell.held, Val::Undefined));
+                        false
+                    }
+                });
+                for held in dead {
+                    self.jobs.push_back(Job::Callback { func: cleanup.clone(), this: Val::Undefined, args: vec![held] });
+                }
             }
         }
         for ws in weak_sets {
             if let ObjectKind::WeakSet(set) = &mut self.heap.objects[ws.0 as usize].kind {
-                set.retain(|k| obj_marks.get(k.0 as usize).copied().unwrap_or(false));
+                set.retain(|k| match k {
+                    WeakKey::Obj(k) => obj_marks.get(k.0 as usize).copied().unwrap_or(false),
+                    WeakKey::Sym(_) => true,
+                });
             }
         }
 
@@ -8264,6 +10945,7 @@ impl Vm {
                 obj.extensible = false;
                 obj.is_proto = false;
                 obj.private = None;
+                obj.arg_map = None;
                 self.heap.free_objects.push(i as u32);
                 freed += 1;
             }
@@ -8448,6 +11130,50 @@ impl Vm {
         }
     }
 
+    /// IsValidIntegerIndex (§10.4.5.14): `n` as an index of the typed array's elements
+    /// right now, or None when it is not an integer, is -0, or is out of range (or the
+    /// buffer is detached or the view out of bounds).
+    #[inline]
+    pub(crate) fn ta_valid_index(
+        &self,
+        kind: TypedArrayKind,
+        buffer: ObjRef,
+        byte_offset: usize,
+        length: Option<usize>,
+        n: f64,
+    ) -> Option<usize> {
+        if !(n >= 0.0) || n.fract() != 0.0 || (n == 0.0 && n.is_sign_negative()) {
+            return None;
+        }
+        let len = self.typed_array_len(kind, buffer, byte_offset, length)?;
+        (n < len as f64).then_some(n as usize)
+    }
+
+    /// True for an ArrayBuffer made by transferToImmutable or sliceToImmutable.
+    #[inline]
+    pub(crate) fn buffer_is_immutable(&self, buffer: ObjRef) -> bool {
+        matches!(self.heap.get(buffer).kind, ObjectKind::ArrayBuffer { immutable: true, .. })
+    }
+
+    /// True for a typed array or DataView whose buffer is immutable.
+    #[inline]
+    pub(crate) fn ta_is_immutable(&self, o: ObjRef) -> bool {
+        match self.heap.get(o).kind {
+            ObjectKind::TypedArray { buffer, .. } | ObjectKind::DataView { buffer, .. } => self.buffer_is_immutable(buffer),
+            _ => false,
+        }
+    }
+
+    /// For a typed array `o` and a canonical numeric key: `Some(Some(i))` for a valid
+    /// index, `Some(None)` for a numeric key that names no element. None when `o` is not a
+    /// typed array or `key` is not numeric (an ordinary property lookup applies).
+    #[inline]
+    pub(crate) fn ta_numeric_key(&self, o: ObjRef, key: &str) -> Option<Option<usize>> {
+        let ObjectKind::TypedArray { kind, buffer, byte_offset, length } = self.heap.get(o).kind else { return None };
+        let n = canonical_numeric_index(key)?;
+        Some(self.ta_valid_index(kind, buffer, byte_offset, length, n))
+    }
+
     pub(crate) fn data_view_len(
         &self,
         buffer: ObjRef,
@@ -8473,11 +11199,17 @@ impl Vm {
         let Value::Object(o) = v else {
             return Err(self.type_error("Argument is not an ArrayBuffer"));
         };
-        if let ObjectKind::ArrayBuffer { data, detached, max_byte_length } = &mut self.heap.get_mut(*o).kind {
+        if matches!(self.heap.get(*o).kind, ObjectKind::ArrayBuffer { shared: true, .. }) {
+            return Err(self.type_error("Cannot detach a SharedArrayBuffer"));
+        }
+        if matches!(self.heap.get(*o).kind, ObjectKind::ArrayBuffer { immutable: true, .. }) {
+            return Err(self.type_error("Cannot detach an immutable ArrayBuffer"));
+        }
+        // A detached resizable buffer stays resizable: it keeps [[ArrayBufferMaxByteLength]].
+        if let ObjectKind::ArrayBuffer { data, detached, .. } = &mut self.heap.get_mut(*o).kind {
             if !*detached {
                 data.clear();
                 *detached = true;
-                *max_byte_length = None;
             }
             Ok(())
         } else {
@@ -8493,6 +11225,19 @@ pub(crate) const MAX_DENSE_ELEMENTS: usize = 1 << 24;
 /// Upper bound for `Vec::with_capacity` hints taken from script-controlled lengths;
 /// the vector still grows past it as elements actually arrive.
 pub(crate) const CAPACITY_HINT_MAX: usize = 1 << 16;
+
+const STR_INFO_SLOTS: usize = 16;
+/// Strings shorter than this are cheap to scan, so they bypass the cache.
+pub(crate) const STR_INFO_MIN_LEN: usize = 48;
+/// IC key for property reads on number primitives (no real shape id gets this large).
+const NUM_PSEUDO_SHAPE: u32 = u32::MAX - 1;
+
+#[derive(Clone, Debug)]
+pub(crate) struct StrInfo {
+    len16: usize,
+    /// UTF-16 code units for non-ASCII strings (ASCII strings index their bytes).
+    units: Option<Rc<[u16]>>,
+}
 
 fn format_frames(frames: &[(Rc<FunctionCode>, u32)]) -> String {
     let mut out = String::new();
@@ -8528,7 +11273,7 @@ pub(crate) fn primitive_to_string_v(v: &Val) -> String {
 
 /// `%` on numbers: integer fast path avoids libm `fmod` for common loop arithmetic.
 #[inline]
-fn js_rem(x: f64, y: f64) -> f64 {
+pub(crate) fn js_rem(x: f64, y: f64) -> f64 {
     if x > 0.0
         && y > 0.0
         && x < 4_503_599_627_370_496.0
@@ -8616,4 +11361,35 @@ pub fn resolve_module_specifier(referrer: Option<&str>, spec: &str) -> Rc<str> {
     } else {
         Rc::from(joined)
     }
+}
+
+/// Built-in methods are not constructors (ECMA-262 §18: "Built-in function objects that are
+/// not identified as constructors do not implement [[Construct]]"). The prelude writes them
+/// as plain `function` expressions, so after compiling it every function whose name does not
+/// start with an upper-case letter (constructors such as `Iterator`, `AggregateError`) loses
+/// [[Construct]] and therefore never gets a `prototype` property either.
+fn mark_prelude_methods(code: &mut Rc<FunctionCode>) {
+    let Some(c) = Rc::get_mut(code) else { return };
+    for f in &mut c.functions {
+        if let Some(inner) = Rc::get_mut(f)
+            && !inner.is_class_constructor
+            && !inner.name.starts_with(|ch: char| ch.is_ascii_uppercase())
+        {
+            inner.is_constructor = false;
+        }
+        mark_prelude_methods(f);
+    }
+}
+
+/// IsLooselyEqual without conversions, for the cases that need none: two values of the
+/// same type compare as with `===`, and null or undefined equal only each other (there
+/// is no [[IsHTMLDDA]] object). None means the full algorithm must run.
+#[inline]
+fn loose_eq_fast(a: &Val, b: &Val) -> Option<bool> {
+    if std::mem::discriminant(a) == std::mem::discriminant(b) {
+        return Some(val_strict_equals(a, b));
+    }
+    let an = matches!(a, Val::Undefined | Val::Null);
+    let bn = matches!(b, Val::Undefined | Val::Null);
+    (an || bn).then_some(an && bn)
 }

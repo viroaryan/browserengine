@@ -45,6 +45,7 @@ fn test_cookie_domain_and_path_matching() {
         same_site: SameSite::Lax,
         max_age: None,
         host_only: false,
+        expires: None,
     };
 
     assert!(c1.domain_matches("example.com"));
@@ -63,6 +64,7 @@ fn test_cookie_domain_and_path_matching() {
         same_site: SameSite::Lax,
         max_age: None,
         host_only: true,
+        expires: None,
     };
     assert!(c_host_only.domain_matches("example.com"));
     assert!(!c_host_only.domain_matches("sub.example.com"));

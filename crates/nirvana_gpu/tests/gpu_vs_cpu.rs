@@ -86,16 +86,16 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
 }
 
 fn grad(kind: GradientKind, angle: f32) -> Gradient {
-    Gradient {
-        kind,
-        angle_deg: angle,
-        stops: vec![
-            GradientStop { color: rgba(255, 80, 0, 255), position: 0.0 },
-            GradientStop { color: rgba(20, 120, 255, 200), position: 0.6 },
-            GradientStop { color: rgba(0, 200, 90, 255), position: 1.0 },
+    let mut g = Gradient::linear(
+        angle,
+        vec![
+            GradientStop::at(rgba(255, 80, 0, 255), 0.0),
+            GradientStop::at(rgba(20, 120, 255, 200), 0.6),
+            GradientStop::at(rgba(0, 200, 90, 255), 1.0),
         ],
-        fallback: rgba(255, 80, 0, 255),
-    }
+    );
+    g.kind = kind;
+    g
 }
 
 #[test]
@@ -114,6 +114,38 @@ fn rects_borders_and_rounded_shapes() {
     compare("shapes_scaled", &l, 1040, 560, (3.5, -7.25), 2.125, rgba(250, 248, 240, 255), 0);
     compare("shapes_transparent", &l, 480, 260, (0.0, 0.0), 1.0, rgba(0, 0, 0, 0), 0);
     compare("shapes_translucent_bg", &l, 480, 260, (0.0, 0.0), 1.0, rgba(40, 40, 90, 100), 0);
+}
+
+#[test]
+fn styled_borders_match_cpu() {
+    use nirvana_gfx::border::{BorderLine, BorderSide};
+    let side = |c: Rgba, line: BorderLine| BorderSide { color: c, line };
+    let mut l = DisplayList::new();
+    // A CSS triangle and an arrow.
+    l.push(C::StyledBorder {
+        rect: Rect::new(10.0, 10.0, 80.0, 80.0),
+        radius: 0.0,
+        widths: EdgeSizes::new(40.0, 40.0, 40.0, 40.0),
+        sides: [
+            side(rgba(255, 0, 0, 255), BorderLine::Solid),
+            side(rgba(0, 0, 0, 0), BorderLine::Solid),
+            side(rgba(0, 0, 0, 0), BorderLine::Solid),
+            side(rgba(0, 0, 255, 255), BorderLine::Solid),
+        ],
+    });
+    l.push(C::StyledBorder {
+        rect: Rect::new(110.5, 10.25, 150.0, 70.0),
+        radius: 14.0,
+        widths: EdgeSizes::new(3.0, 6.0, 9.0, 4.0),
+        sides: [
+            side(rgba(0, 0, 0, 255), BorderLine::Dashed),
+            side(rgba(20, 160, 40, 255), BorderLine::Dotted),
+            side(rgba(200, 30, 30, 200), BorderLine::Double),
+            side(rgba(90, 90, 200, 255), BorderLine::Groove),
+        ],
+    });
+    compare("styled_borders", &l, 280, 100, (0.0, 0.0), 1.0, rgba(255, 255, 255, 255), 40);
+    compare("styled_borders_scaled", &l, 780, 280, (0.0, 0.0), 2.75, rgba(255, 255, 255, 255), 120);
 }
 
 #[test]

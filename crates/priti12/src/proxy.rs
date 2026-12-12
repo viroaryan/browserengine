@@ -63,16 +63,6 @@ fn alloc_proxy(vm: &mut Vm, target_val: Val, handler_val: Val) -> Result<(ObjRef
     let (Val::Object(target), Val::Object(handler)) = (target_val, handler_val) else {
         return Err(vm.type_error_v("Cannot create proxy with a non-object as target or handler"));
     };
-    if let ObjectKind::Proxy(pd) = &vm.heap.get(target).kind
-        && pd.revoked.get()
-    {
-        return Err(vm.type_error_v("Cannot create proxy with a revoked proxy as target"));
-    }
-    if let ObjectKind::Proxy(pd) = &vm.heap.get(handler).kind
-        && pd.revoked.get()
-    {
-        return Err(vm.type_error_v("Cannot create proxy with a revoked proxy as handler"));
-    }
     let callable = vm.heap.get(target).is_callable();
     let revoked = Rc::new(Cell::new(false));
     let mut obj = Object::new(
@@ -115,7 +105,7 @@ fn require_obj(vm: &mut Vm, v: &Val, fn_name: &str) -> Result<ObjRef, Val> {
     }
 }
 
-fn array_like_args(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
+pub(crate) fn array_like_args(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
     let Val::Object(o) = v else {
         return Err(vm.type_error_v("CreateListFromArrayLike called on non-object"));
     };
@@ -129,7 +119,9 @@ fn array_like_args(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
     Ok(out)
 }
 
-fn reflect_apply(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
+pub(crate) fn reflect_apply(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = arg(args, 0);
     if !vm.is_callable_v(&target) {
         return Err(vm.type_error_v("Reflect.apply target is not callable"));

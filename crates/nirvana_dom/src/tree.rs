@@ -50,6 +50,30 @@ pub struct DomTree {
     /// Shadow hosts created via declarative `<template shadowrootmode="open|closed">`:
     /// `true` for `"open"`, `false` for `"closed"`.
     declarative_shadow_open: HashMap<NodeId, bool>,
+    /// Changes on every mutation. Values come from one process-wide counter, so two trees
+    /// share a version only when one is an unchanged clone of the other.
+    version: u64,
+    /// User-interaction state read by `:focus`, `:hover`, `:active` and `:target`.
+    element_state: ElementState,
+}
+
+/// Which elements the user is interacting with. Not part of the document's content, but
+/// selectors such as `:focus` and `:hover` depend on it, so changing it changes `version`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ElementState {
+    /// The element with keyboard focus (`:focus`, `:focus-within`, `:focus-visible`).
+    pub focused: Option<NodeId>,
+    /// The element under the pointer, or the last one tapped on a touch screen (`:hover`).
+    pub hovered: Option<NodeId>,
+    /// The element being pressed (`:active`).
+    pub active: Option<NodeId>,
+    /// The element named by the URL fragment (`:target`).
+    pub target: Option<NodeId>,
+}
+
+fn next_dom_version() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Default for DomTree {
@@ -70,11 +94,57 @@ impl DomTree {
             shadow_hosts: HashSet::new(),
             shadow_nodes: HashSet::new(),
             declarative_shadow_open: HashMap::new(),
+            version: next_dom_version(),
+            element_state: ElementState::default(),
         }
+    }
+
+    /// Identifies this tree's content: any mutation through `&mut self` changes it, and a
+    /// clone keeps it until either copy is changed.
+    #[inline]
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The interaction state that dynamic pseudo-classes match against.
+    #[inline]
+    pub fn element_state(&self) -> ElementState {
+        self.element_state
+    }
+
+    /// Replaces the interaction state; changes `version` only when the state differs.
+    pub fn set_element_state(&mut self, state: ElementState) {
+        if self.element_state != state {
+            self.element_state = state;
+            self.touch();
+        }
+    }
+
+    /// True when `ancestor` is `node` or one of its ancestors (flat-tree parents).
+    pub fn is_inclusive_ancestor(&self, ancestor: NodeId, node: NodeId) -> bool {
+        let mut cur = Some(node);
+        let mut guard = 0usize;
+        while let Some(id) = cur {
+            if id == ancestor {
+                return true;
+            }
+            guard += 1;
+            if guard > 100_000 {
+                return false;
+            }
+            cur = self.parent(id);
+        }
+        false
+    }
+
+    #[inline]
+    fn touch(&mut self) {
+        self.version = next_dom_version();
     }
 
     /// Registers an autonomous custom element tag name as defined (`:defined` pseudo-class).
     pub fn define_custom_element(&mut self, tag: &str) {
+        self.touch();
         let lower = tag.trim().to_ascii_lowercase();
         if lower.contains('-') {
             self.defined_custom_elements.insert(lower);
@@ -101,6 +171,7 @@ impl DomTree {
 
     /// Marks `id` as a shadow root host (`:host` pseudo-class).
     pub fn mark_shadow_host(&mut self, id: NodeId) {
+        self.touch();
         self.shadow_hosts.insert(id);
     }
 
@@ -112,11 +183,13 @@ impl DomTree {
 
     /// Marks `id`, a child of a shadow host, as part of the host's shadow tree.
     pub fn mark_shadow_node(&mut self, id: NodeId) {
+        self.touch();
         self.shadow_nodes.insert(id);
     }
 
     /// Forgets that `id` belongs to a shadow tree (it was removed from it).
     pub fn unmark_shadow_node(&mut self, id: NodeId) {
+        self.touch();
         self.shadow_nodes.remove(&id);
     }
 
@@ -150,6 +223,7 @@ impl DomTree {
     /// `<template>` and marking them as shadow nodes hides the `<template>` element while allowing
     /// Lit/custom elements to hydrate onto `host.shadowRoot` and slots to distribute light DOM.
     pub fn promote_declarative_shadow_roots(&mut self) {
+        self.touch();
         let templates: Vec<(NodeId, bool)> = self
             .nodes()
             .filter_map(|id| {
@@ -242,11 +316,13 @@ impl DomTree {
     }
 
     pub fn set_quirks_mode(&mut self, mode: QuirksMode) {
+        self.touch();
         self.quirks_mode = mode;
     }
 
     /// Creates an element in the given namespace.
     pub fn create_element_ns(&mut self, tag: &str, namespace: Namespace) -> NodeId {
+        self.touch();
         self.arena
             .alloc(Node::new(NodeData::Element(ElementData::new_ns(tag, namespace))))
     }
@@ -276,16 +352,19 @@ impl DomTree {
     }
 
     pub fn create_element(&mut self, tag: &str) -> NodeId {
+        self.touch();
         self.arena
             .alloc(Node::new(NodeData::Element(ElementData::new(tag))))
     }
 
     pub fn create_text(&mut self, text: &str) -> NodeId {
+        self.touch();
         self.arena
             .alloc(Node::new(NodeData::Text(text.to_string())))
     }
 
     pub fn create_comment(&mut self, comment: &str) -> NodeId {
+        self.touch();
         self.arena
             .alloc(Node::new(NodeData::Comment(comment.to_string())))
     }
@@ -295,10 +374,12 @@ impl DomTree {
     }
 
     pub fn get_node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.touch();
         self.arena.get_mut(id)
     }
 
     pub fn remove_attribute(&mut self, id: NodeId, name: &str) -> Result<bool, DomError> {
+        self.touch();
         let node = self.arena.get_mut(id).ok_or(DomError::NodeNotFound)?;
         match &mut node.data {
             NodeData::Element(data) => Ok(data.remove_attribute(name)),
@@ -330,6 +411,7 @@ impl DomTree {
     }
 
     pub fn set_attribute(&mut self, id: NodeId, name: &str, value: &str) -> Result<(), DomError> {
+        self.touch();
         let node = self.arena.get_mut(id).ok_or(DomError::NodeNotFound)?;
         match &mut node.data {
             NodeData::Element(data) => {
@@ -359,6 +441,7 @@ impl DomTree {
     /// Appends `child` as the last child of `parent`.
     /// Performs cycle prevention checks and updates doubly-linked sibling pointers.
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError> {
+        self.touch();
         if parent == child {
             return Err(DomError::CycleDetected);
         }
@@ -438,6 +521,7 @@ impl DomTree {
         new_child: NodeId,
         ref_child: Option<NodeId>,
     ) -> Result<(), DomError> {
+        self.touch();
         let Some(ref_id) = ref_child else {
             return self.append_child(parent, new_child);
         };
@@ -497,6 +581,7 @@ impl DomTree {
 
     /// Removes a child node from its parent.
     pub fn remove_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError> {
+        self.touch();
         let parent_of_child = self.arena.get(child).and_then(|n| n.parent);
         if parent_of_child != Some(parent) {
             return Err(DomError::NodeNotFound);
@@ -506,6 +591,7 @@ impl DomTree {
 
     /// Detaches a node from its current parent and sibling links.
     pub fn detach_node(&mut self, node_id: NodeId) -> Result<(), DomError> {
+        self.touch();
         let (parent, prev, next) = match self.arena.get(node_id) {
             Some(n) => (n.parent, n.prev_sibling, n.next_sibling),
             None => return Err(DomError::NodeNotFound),

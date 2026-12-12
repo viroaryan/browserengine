@@ -45,7 +45,8 @@ fn find_box(b: &LayoutBox, target: NodeId) -> Option<&LayoutBox> {
 fn wpt_css_cascade_generic_keywords_and_unclamped_hero_font_size() {
     let html = r#"<html><body>
         <div id="p" style="color: #0ea5e9; direction: rtl; font-size: 140px; border: 2px solid #000;">
-            <span id="inh" style="border-width: inherit; color: unset;">A</span>
+            <span id="inh" style="border-width: inherit; border-style: solid; color: unset;">A</span>
+            <span id="nostyle" style="border-width: inherit;">C</span>
             <span id="ini" style="color: initial; direction: initial;">B</span>
         </div>
     </body></html>"#;
@@ -59,6 +60,9 @@ fn wpt_css_cascade_generic_keywords_and_unclamped_hero_font_size() {
     let inh = styles.get_style(find_by_id(&dom, "inh")).unwrap();
     assert_eq!(inh.color, Rgba::new(0x0e, 0xa5, 0xe9, 255), "color: unset must inherit");
     assert_eq!(inh.border_width, 2.0, "border-width: inherit must copy parent's 2px");
+    // border-style does not inherit: with no style the used width is 0, as in every browser.
+    let nostyle = styles.get_style(find_by_id(&dom, "nostyle")).unwrap();
+    assert_eq!(nostyle.border_width, 0.0, "no border-style means no border");
 
     let ini = styles.get_style(find_by_id(&dom, "ini")).unwrap();
     assert_eq!(ini.color, Rgba::new(0, 0, 0, 255), "color: initial must reset to black");
@@ -161,7 +165,18 @@ fn wpt_css21_floats_and_clear_both() {
 
     assert!((fl.x() - 0.0).abs() <= 1.5, "left float x={}", fl.x());
     assert!((fr.x() - 200.0).abs() <= 2.0, "right float x={}", fr.x());
-    assert!(mid.x() >= fl.right() - 1.0, "middle block must sit beside left float: mid_x={} fl_right={}", mid.x(), fl.right());
+    // CSS 2.1 §9.5: a block that is not a new formatting context runs under the floats
+    // (its box keeps the full width); only its line boxes get shorter beside them.
+    assert!(mid.x().abs() <= 1.0 && (mid.width() - 300.0).abs() <= 1.0, "middle block spans the container: x={} w={}", mid.x(), mid.width());
+    let mid_box = find_box(root, find_by_id(dom, "mid")).unwrap();
+    let mut xs = Vec::new();
+    fn text_xs(b: &LayoutBox, out: &mut Vec<f32>) {
+        out.extend(b.text_runs.iter().map(|r| r.rect.x()));
+        for c in &b.children { text_xs(c, out); }
+    }
+    text_xs(mid_box, &mut xs);
+    assert!(!xs.is_empty(), "middle block has laid-out text");
+    assert!(xs.iter().all(|&x| x >= fl.right() - 1.0), "text of the middle block must sit beside the left float: {:?}", xs);
     assert!(clr.y() >= fl.bottom() - 1.0, "clear:both must drop below tallest float: clr_y={} fl_bottom={}", clr.y(), fl.bottom());
 }
 
@@ -272,6 +287,9 @@ fn wpt_platform_web_apis_observers_custom_elements_and_match_media() {
     let mut engine = NirvanaEngine::new(392, 844);
     engine.load_html(html, None);
     engine.render();
+    // IntersectionObserver delivers its first entries on the frame after layout, as in
+    // browsers (before layout nothing is known to be visible).
+    engine.step_timers(0);
 
     let dom = engine.dom().unwrap();
     let out_id = find_by_id(dom, "out");

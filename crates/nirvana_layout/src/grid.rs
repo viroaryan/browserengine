@@ -73,8 +73,17 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
             child.dimensions.content.origin = Point::new(origin_x, origin_y);
         }
     }
-    let col_gap = if style.column_gap > 0.0 { style.column_gap } else { style.gap }.max(0.0);
-    let row_gap = if style.row_gap > 0.0 { style.row_gap } else { style.gap }.max(0.0);
+    let col_gap = style
+        .column_gap_pct
+        .map_or(style.column_gap, |p| p / 100.0 * lbox.dimensions.content.width())
+        .max(0.0);
+    let row_gap = style
+        .row_gap_pct
+        .map_or(style.row_gap, |p| match style.height {
+            Length::Px(h) => p / 100.0 * h,
+            _ => 0.0,
+        })
+        .max(0.0);
 
     // Order in-flow items stably respecting CSS `order`.
     let mut in_flow: Vec<(i32, usize)> = lbox
@@ -480,6 +489,8 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                     AlignSelf::Center
                 } else if style.align_end {
                     AlignSelf::End
+                } else if style.align_start {
+                    AlignSelf::Start
                 } else {
                     AlignSelf::Stretch
                 }
@@ -493,8 +504,15 @@ pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
         };
         let target_y = area_y + item_align_dy;
 
-        let dx = target_x - bb.x();
-        let dy = target_y - bb.y();
+        // The item's own layout already applied its relative offset; place the box it
+        // would be without one, so the offset survives.
+        let area = Dimensions {
+            content: Rect::new(area_x, area_y, area_w, area_h),
+            ..Default::default()
+        };
+        let (rel_dx, rel_dy) = crate::position::relative_offset(&p.cs, &area);
+        let dx = target_x - (bb.x() - rel_dx);
+        let dy = target_y - (bb.y() - rel_dy);
         if dx.abs() > 0.1 || dy.abs() > 0.1 {
             translate_layout_box(&mut lbox.children[idx], dx, dy);
         }

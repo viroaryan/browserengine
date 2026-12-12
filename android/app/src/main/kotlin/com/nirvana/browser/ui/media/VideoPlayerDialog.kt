@@ -81,6 +81,14 @@ object VideoPlayerDialog {
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+    /**
+     * How many full players are open. Inline players on the page pause meanwhile, so only
+     * one player drives the page's clock and the decoders stay free.
+     */
+    @Volatile
+    var openPlayers = 0
+        private set
+
     /** Where a stream last stopped, by address (`mse:<id>` or the URL): close → reopen resumes there. */
     private val lastPositions = ConcurrentHashMap<String, Double>()
 
@@ -582,6 +590,7 @@ object VideoPlayerDialog {
                 }
             }
             dialog.setOnDismissListener {
+                openPlayers = (openPlayers - 1).coerceAtLeast(0)
                 stopTicker()
                 if (rotatedForVideo) {
                     activity.requestedOrientation = previousOrientation
@@ -590,6 +599,7 @@ object VideoPlayerDialog {
                 player?.release()
                 player = null
             }
+            openPlayers += 1
             dialog.show()
         }
 

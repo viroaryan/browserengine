@@ -174,3 +174,22 @@ fn rasterize_svg_dom_styled_applies_resolved_stop_color() {
     .expect("styled gradient SVG should rasterize");
     assert!(near(px(&img, img.width / 2, img.height / 2), [0, 128, 255, 255]));
 }
+
+#[test]
+fn svg_image_paints_root_background() {
+    // `<img src="x.svg">` shows the root element's CSS background, as browsers do.
+    let svg = br##"<svg style="background: green" xmlns="http://www.w3.org/2000/svg" width="100" height="100"></svg>"##;
+    let img = decode_image(svg).unwrap();
+    assert_eq!((img.width, img.height), (100, 100));
+    assert!(near(px(&img, 50, 50), [0, 128, 0, 255]));
+}
+
+#[test]
+fn svg_image_with_one_side_and_no_viewbox_uses_default_object_size() {
+    let w_only = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100"></svg>"##;
+    let img = decode_image(w_only).unwrap();
+    assert_eq!((img.width, img.height), (100, 150));
+    let h_only = br##"<svg xmlns="http://www.w3.org/2000/svg" height="100"></svg>"##;
+    let img = decode_image(h_only).unwrap();
+    assert_eq!((img.width, img.height), (300, 100));
+}

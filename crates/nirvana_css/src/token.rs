@@ -11,6 +11,8 @@ pub enum DimensionUnit {
     Vh,
     Percent,
     Fr,
+    /// `lh`: the element's own computed line height.
+    Lh,
 }
 
 /// Token produced by the CSS tokenizer.

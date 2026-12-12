@@ -129,7 +129,37 @@ pub(crate) fn layout_out_of_flow_child(
         content: Rect::new(cb_rect.x(), cb_rect.y(), avail_w, cb_h),
         ..Default::default()
     };
+    // CSS 2.1 §10.6.4: with `height: auto` and both `top` and `bottom` set, the height is
+    // what the insets leave, and it is definite, so percentage heights inside resolve
+    // against it (app shells: `position:absolute; inset:0; display:flex`).
+    let inset_height = (child_style.height == Length::Auto
+        && cb_h > 0.0
+        && child.forced_height.is_none()
+        && !child.is_replaced())
+    .then_some(())
+    .and(top_opt.zip(bottom_opt))
+    .map(|(t, b)| {
+        let m = |l: &Length| match l {
+            Length::Auto => 0.0,
+            l => resolve_optional_length(l, cb_w).unwrap_or(0.0),
+        };
+        let mut h = (cb_h - t - b - m(&child_style.margin_top) - m(&child_style.margin_bottom)).max(0.0);
+        if let Some(mx) = resolve_optional_length(&child_style.max_height, cb_h) {
+            h = h.min(mx);
+        }
+        if let Some(mn) = resolve_optional_length(&child_style.min_height, cb_h) {
+            h = h.max(mn);
+        }
+        h
+    });
+    if let Some(h) = inset_height {
+        child.forced_height = Some(h);
+    }
     child.layout_block(&child_cb, style_tree);
+    if inset_height.is_some() {
+        child.forced_height = None;
+    }
+    zero_unresolved_auto_margins(child, &child_style, left_opt, right_opt, top_opt, bottom_opt);
 
     // An absolutely positioned box always has a definite containing block, so a
     // percentage height resolves against it, even when that height is 0.
@@ -171,6 +201,15 @@ pub(crate) fn layout_out_of_flow_child(
         let ph = parent_rect.height().max(0.0);
         let box_w = child.dimensions.margin_box().width();
         let box_h = child.dimensions.margin_box().height();
+        // `safe` alignment keeps a box that is bigger than the container at the start.
+        let cross_safe = if child_style.align_self == AlignSelf::Auto {
+            p_style.align_items_safe
+        } else {
+            child_style.align_self_safe
+        };
+        let main_safe = p_style.justify_content_safe;
+        let cross_room = |r: f32| if cross_safe { r.max(0.0) } else { r };
+        let main_room = |r: f32| if main_safe { r.max(0.0) } else { r };
         let align_c = match child_style.align_self {
             AlignSelf::Center => (true, false),
             AlignSelf::End => (false, true),
@@ -179,32 +218,32 @@ pub(crate) fn layout_out_of_flow_child(
         };
         let (sx, sy) = if p_style.flex_direction_column {
             let x = if align_c.0 {
-                parent_rect.x() + (pw - box_w) * 0.5
+                parent_rect.x() + cross_room(pw - box_w) * 0.5
             } else if align_c.1 {
-                parent_rect.x() + (pw - box_w)
+                parent_rect.x() + cross_room(pw - box_w)
             } else {
                 parent_rect.x()
             };
             let y = if p_style.justify_center {
-                parent_rect.y() + (ph - box_h) * 0.5
+                parent_rect.y() + main_room(ph - box_h) * 0.5
             } else if p_style.justify_end {
-                parent_rect.y() + (ph - box_h)
+                parent_rect.y() + main_room(ph - box_h)
             } else {
                 parent_rect.y()
             };
             (x, y)
         } else {
             let x = if p_style.justify_center {
-                parent_rect.x() + (pw - box_w) * 0.5
+                parent_rect.x() + main_room(pw - box_w) * 0.5
             } else if p_style.justify_end {
-                parent_rect.x() + (pw - box_w)
+                parent_rect.x() + main_room(pw - box_w)
             } else {
                 parent_rect.x()
             };
             let y = if align_c.0 {
-                parent_rect.y() + (ph - box_h) * 0.5
+                parent_rect.y() + cross_room(ph - box_h) * 0.5
             } else if align_c.1 {
-                parent_rect.y() + (ph - box_h)
+                parent_rect.y() + cross_room(ph - box_h)
             } else {
                 parent_rect.y()
             };
@@ -213,6 +252,45 @@ pub(crate) fn layout_out_of_flow_child(
         effective_static = Point::new(sx, sy);
     }
     apply_positioned_offsets_inner(child, containing_block, &child_style, Some(effective_static));
+}
+
+/// CSS 2.1 §10.3.7 / §10.6.4: unless both opposite insets are set, an absolutely positioned
+/// box's `auto` margins are 0. Block layout gave them the leftover width (pushing a
+/// `margin-left: auto` box to the far right), so take that back here.
+fn zero_unresolved_auto_margins(
+    child: &mut LayoutBox,
+    style: &ComputedValues,
+    left: Option<f32>,
+    right: Option<f32>,
+    top: Option<f32>,
+    bottom: Option<f32>,
+) {
+    if left.is_none() || right.is_none() {
+        let mut dx = 0.0;
+        if style.margin_left == Length::Auto {
+            dx = -child.dimensions.margin.left;
+            child.dimensions.margin.left = 0.0;
+        }
+        if style.margin_right == Length::Auto {
+            child.dimensions.margin.right = 0.0;
+        }
+        if dx.abs() > 0.01 {
+            translate_layout_box(child, dx, 0.0);
+        }
+    }
+    if top.is_none() || bottom.is_none() {
+        let mut dy = 0.0;
+        if style.margin_top == Length::Auto {
+            dy = -child.dimensions.margin.top;
+            child.dimensions.margin.top = 0.0;
+        }
+        if style.margin_bottom == Length::Auto {
+            child.dimensions.margin.bottom = 0.0;
+        }
+        if dy.abs() > 0.01 {
+            translate_layout_box(child, 0.0, dy);
+        }
+    }
 }
 
 /// Applies `top`/`right`/`bottom`/`left` offsets after box geometry is computed.
@@ -224,6 +302,36 @@ pub(crate) fn apply_positioned_offsets(
     apply_positioned_offsets_inner(lbox, containing_block, style, None);
 }
 
+/// How far `position: relative` moves a box from its place in the flow (CSS 2.1 §9.4.3):
+/// `left` wins over `right`, `top` over `bottom`. `(0, 0)` for any other position. The flow
+/// itself is laid out as if the box had not moved, so siblings must not see this offset.
+pub(crate) fn relative_offset(style: &ComputedValues, containing_block: &Dimensions) -> (f32, f32) {
+    if style.position != Position::Relative {
+        return (0.0, 0.0);
+    }
+    let cb_w = containing_block.content.width();
+    let cb_h = containing_block.content.height();
+    let dx = resolve_optional_length(&style.left, cb_w)
+        .or_else(|| resolve_optional_length(&style.right, cb_w).map(|r| -r))
+        .unwrap_or(0.0);
+    // Against an indefinite height (`cb_h` 0) a percentage inset is `auto` (CSS Position 3).
+    let vertical = |len: &Length| -> Option<f32> {
+        let has_pct = match len {
+            Length::Percent(_) => true,
+            Length::Calc(c) => c.args.iter().any(|&(_, pct)| pct != 0.0),
+            _ => false,
+        };
+        if has_pct && cb_h <= 0.0 {
+            return None;
+        }
+        resolve_optional_length(len, cb_h)
+    };
+    let dy = vertical(&style.top)
+        .or_else(|| vertical(&style.bottom).map(|b| -b))
+        .unwrap_or(0.0);
+    (dx, dy)
+}
+
 fn apply_positioned_offsets_inner(
     lbox: &mut LayoutBox,
     containing_block: &Dimensions,
@@ -233,15 +341,7 @@ fn apply_positioned_offsets_inner(
     let cb_w = containing_block.content.width();
     let cb_h = containing_block.content.height();
     let (dx, dy) = match style.position {
-        Position::Relative => {
-            let dx = resolve_optional_length(&style.left, cb_w)
-                .or_else(|| resolve_optional_length(&style.right, cb_w).map(|r| -r))
-                .unwrap_or(0.0);
-            let dy = resolve_optional_length(&style.top, cb_h)
-                .or_else(|| resolve_optional_length(&style.bottom, cb_h).map(|b| -b))
-                .unwrap_or(0.0);
-            (dx, dy)
-        }
+        Position::Relative => relative_offset(style, containing_block),
         Position::Absolute | Position::Fixed => {
             let box_w = lbox.dimensions.margin_box().width();
             let box_h = lbox.dimensions.margin_box().height();
@@ -263,7 +363,10 @@ fn apply_positioned_offsets_inner(
                 (Some(l), _) => l,
                 (None, Some(r)) => cb_w - box_w - r,
                 (None, None) => static_origin
-                    .map(|p| p.x - containing_block.content.x())
+                    .map(|p| {
+                        let x = p.x - containing_block.content.x();
+                        if lbox.static_from_right { x - box_w } else { x }
+                    })
                     .unwrap_or(0.0),
             };
             let dy = match (top_opt, bottom_opt) {

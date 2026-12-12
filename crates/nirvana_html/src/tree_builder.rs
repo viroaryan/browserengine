@@ -175,6 +175,8 @@ pub struct TreeBuilder {
     max_nodes: usize,
     nodes_created: usize,
     truncated: bool,
+    /// Whether plain text runs are inserted in one step (see `take_text_run`).
+    text_runs: bool,
 }
 
 impl TreeBuilder {
@@ -202,11 +204,21 @@ impl TreeBuilder {
             max_nodes: options.max_nodes.max(1),
             nodes_created: 0,
             truncated: false,
+            text_runs: true,
         }
     }
 
     /// Parses the document and returns the tree plus whether the node budget truncated it.
     pub fn build(mut self) -> (DomTree, bool) {
+        self.run();
+        (self.dom, self.truncated)
+    }
+
+    /// Like [`TreeBuilder::build`], but feeds every character through the token path
+    /// one at a time. Only for tests that compare it against the text-run fast path.
+    #[doc(hidden)]
+    pub fn build_char_by_char(mut self) -> (DomTree, bool) {
+        self.text_runs = false;
         self.run();
         (self.dom, self.truncated)
     }
@@ -258,6 +270,9 @@ impl TreeBuilder {
 
     fn run(&mut self) {
         while !self.stopped {
+            if self.take_text_run() {
+                continue;
+            }
             let token = self.tok.next_token();
             let eof = token == Token::Eof;
             self.dispatch(token);
@@ -728,6 +743,79 @@ impl TreeBuilder {
         let mut buf = [0u8; 4];
         let text = self.dom.create_text(c.encode_utf8(&mut buf));
         self.count_node();
+        match before {
+            None => {
+                let _ = self.dom.append_child(parent, text);
+            }
+            Some(r) => {
+                let _ = self.dom.insert_before(parent, text, Some(r));
+            }
+        }
+    }
+
+    /// Handles a whole run of plain text in one step where the tokenizer would otherwise
+    /// hand it over one `Character` token at a time. Only in "in body" and "text" with an
+    /// HTML current node and no foster parenting, where every one of those characters would
+    /// be inserted into the same text node; any other case goes through the token path.
+    fn take_text_run(&mut self) -> bool {
+        if !self.text_runs || self.ignore_lf || self.foster {
+            return false;
+        }
+        let in_body = match self.mode {
+            Mode::InBody => true,
+            Mode::Text => false,
+            _ => return false,
+        };
+        match self.adjusted_current_node() {
+            Some(n) if self.ns(n) == Namespace::Html => {}
+            _ => return false,
+        }
+        let Some(range) = self.tok.take_text_run() else {
+            return false;
+        };
+        if in_body {
+            // Reconstructing once covers the whole run: after it every active formatting
+            // element is open, and inserting text changes neither list.
+            self.reconstruct_formatting();
+            if self.tok.input_slice(range.clone()).chars().any(|c| !is_ws(c)) {
+                self.frameset_ok = false;
+            }
+        }
+        self.insert_text_range(range);
+        true
+    }
+
+    /// `insert_char` for a run of input text, appended to the adjacent text node if any.
+    fn insert_text_range(&mut self, range: std::ops::Range<usize>) {
+        let loc = self.appropriate_place(None);
+        let (parent, before) = match loc {
+            InsertLoc::Append(p) => (p, None),
+            InsertLoc::Before(p, r) => (p, Some(r)),
+        };
+        if parent == self.dom.root_id() {
+            return;
+        }
+        let prev = match before {
+            None => self.dom.get_node(parent).and_then(|n| n.last_child),
+            Some(r) => self.dom.get_node(r).and_then(|n| n.prev_sibling),
+        };
+        if let Some(prev) = prev
+            && let Some(node) = self.dom.get_node_mut(prev)
+            && let NodeData::Text(text) = &mut node.data
+        {
+            text.push_str(self.tok.input_slice(range));
+            return;
+        }
+        self.count_node();
+        // As in the one-character path: the text node that goes over the node budget is
+        // the last thing inserted, holding only the character that created it.
+        let run = self.tok.input_slice(range);
+        let run = if self.stopped {
+            run.chars().next().map_or("", |c| &run[..c.len_utf8()])
+        } else {
+            run
+        };
+        let text = self.dom.create_text(run);
         match before {
             None => {
                 let _ = self.dom.append_child(parent, text);

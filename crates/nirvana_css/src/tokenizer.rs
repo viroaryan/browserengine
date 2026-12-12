@@ -470,6 +470,7 @@ impl<'a> CssTokenizer<'a> {
                 "px" => Some(DimensionUnit::Px),
                 "em" => Some(DimensionUnit::Em),
                 "rem" => Some(DimensionUnit::Rem),
+                "lh" => Some(DimensionUnit::Lh),
                 "pt" => Some(DimensionUnit::Pt),
                 "vw" | "dvw" | "svw" | "lvw" | "vmin" | "cqw" | "cqi" | "cqmin" => {
                     Some(DimensionUnit::Vw)
@@ -498,7 +499,6 @@ impl<'a> CssTokenizer<'a> {
             // Font-relative units that need no font metrics beyond an em estimate.
             let em_rel = match lower.as_str() {
                 "ch" | "ex" | "cap" | "ic" => Some((DimensionUnit::Em, 0.5)),
-                "lh" => Some((DimensionUnit::Em, 1.2)),
                 "rlh" => Some((DimensionUnit::Rem, 1.2)),
                 _ => None,
             };
@@ -515,6 +515,18 @@ impl<'a> CssTokenizer<'a> {
             };
             if let Some(k) = deg {
                 return Token::Number(val * k);
+            }
+            // Times (`animation-duration`, `transition-delay`, ...) have no length unit to
+            // carry them, so they become an identifier in milliseconds (`1.5s` -> `1500ms`),
+            // which keeps them apart from the plain numbers next to them in a shorthand
+            // (`spin 2 1s`: two iterations of one second).
+            let ms = match lower.as_str() {
+                "s" => Some(1000.0),
+                "ms" => Some(1.0),
+                _ => None,
+            };
+            if let Some(k) = ms {
+                return Token::Ident(format!("{}ms", val * k));
             }
             if lower == "n" || lower.starts_with("n-") {
                 self.pos = before_unit;

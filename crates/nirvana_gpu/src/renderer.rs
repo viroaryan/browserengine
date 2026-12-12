@@ -36,9 +36,14 @@ const TILE: u32 = 7;
 const BLUR_H: u32 = 8;
 const BLUR_V: u32 = 9;
 const LAYER: u32 = 10;
+const SHADOW: u32 = 11;
+const CONIC: u32 = 12;
+const STYLED_BORDER: u32 = 13;
 
 const INSTANCE_SIZE: usize = 96;
 const RAMP_ROWS: u32 = 256;
+/// Gradient colour table width: `nirvana_gfx::gradient::LUT_SIZE`.
+const RAMP_WIDTH: u32 = nirvana_gfx::gradient::LUT_SIZE as u32;
 #[cfg(target_os = "android")]
 const ATLAS_SIZE: u32 = 2048;
 #[cfg(not(target_os = "android"))]
@@ -342,7 +347,7 @@ impl Renderer {
 
             let atlas_size = ATLAS_SIZE.min(gpu.max_image_dimension);
             let atlas_image = gpu.image(atlas_size, atlas_size, vk::FORMAT_R8_UNORM, vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST)?;
-            let ramps = gpu.image(256, RAMP_ROWS, vk::FORMAT_R8G8B8A8_UNORM, vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST)?;
+            let ramps = gpu.image(RAMP_WIDTH, RAMP_ROWS, vk::FORMAT_R8G8B8A8_UNORM, vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST)?;
             let dummy_image = gpu.image(1, 1, vk::FORMAT_R8G8B8A8_UNORM, vk::IMAGE_USAGE_SAMPLED | vk::IMAGE_USAGE_TRANSFER_DST)?;
 
             let mut r = Renderer {
@@ -1760,6 +1765,24 @@ impl Builder<'_> {
         }
     }
 
+    /// `Canvas::draw_box_shadow`: the same blurred-rounded-rect formula per fragment.
+    #[allow(clippy::too_many_arguments)]
+    fn box_shadow(&mut self, rect: Rect, radius: f32, ox: f32, oy: f32, blur: f32, spread: f32, color: Rgba, inset: bool) {
+        if color.a == 0 {
+            return;
+        }
+        let Some(g) = nirvana_gfx::shadow::shadow_geometry(rect, radius, ox, oy, blur, spread, inset) else { return };
+        let (bx0, by0, bx1, by1) = g.bounds;
+        let Some(q) = self.snap(bx0, by0, bx1, by1) else { return };
+        let sh = g.shape;
+        let n = if g.solid { 0 } else { sh.slices() };
+        let flags = inset as u32 | (g.solid as u32) << 1;
+        self.push(q, col(color), SHADOW, [sh.x0, sh.y0, sh.x1, sh.y1], [sh.radius, sh.sigma, g.clip.4, n as f32], flags, None);
+        if let Some(i) = self.f.instances.last_mut() {
+            i.p2 = [g.clip.0, g.clip.1, g.clip.2, g.clip.3];
+        }
+    }
+
     fn backdrop_blur(&mut self, rect: Rect, radius: f32, blur_px: f32) {
         let rad = (blur_px.round() as i32).clamp(1, 24);
         let (w, h) = (self.clips.w as i64, self.clips.h as i64);
@@ -1867,22 +1890,46 @@ impl Builder<'_> {
         self.push(q, col(color), ROUNDED_BORDER, p0, [r, stroke, 0.0, 0.0], sides, None);
     }
 
-    fn gradient_params(rect: Rect, g: &nirvana_css::ast::Gradient) -> ([f32; 4], [f32; 3]) {
-        let cx = rect.x() + rect.width() / 2.0;
-        let cy = rect.y() + rect.height() / 2.0;
-        let rad = g.angle_deg.to_radians();
-        let (dir_x, dir_y) = (rad.sin(), -rad.cos());
-        let half_w = (rect.width() / 2.0).abs().max(0.001);
-        let half_h = (rect.height() / 2.0).abs().max(0.001);
-        let extent = (dir_x.abs() * half_w + dir_y.abs() * half_h).max(0.001);
-        let inv_2extent = 1.0 / (extent * 2.0);
-        let inv_max_radius = 1.0 / (half_w * half_w + half_h * half_h).sqrt().max(0.001);
-        ([cx, cy, dir_x, dir_y], [extent, inv_2extent, inv_max_radius])
+    /// `Canvas::draw_styled_border`: one instance per piece, evaluated by the same
+    /// sample function as `nirvana_gfx::border`.
+    fn draw_styled_border(&mut self, rect: Rect, radius: f32, widths: EdgeSizes, sides: &[nirvana_gfx::border::BorderSide; 4]) {
+        use nirvana_gfx::border::{self, Pattern};
+        let g = border::Geometry::new(
+            rect.x(),
+            rect.y(),
+            rect.width(),
+            rect.height(),
+            [widths.top, widths.right, widths.bottom, widths.left],
+            radius,
+        );
+        // Depth bands are thirds or halves; the shader gets them as codes.
+        let code = |d: f32| -> u32 {
+            match d {
+                d if d <= 0.0 => 0,
+                d if (d - 1.0 / 3.0).abs() < 1e-6 => 1,
+                d if (d - 0.5).abs() < 1e-6 => 2,
+                d if (d - 2.0 / 3.0).abs() < 1e-6 => 3,
+                _ => 4,
+            }
+        };
+        for piece in border::pieces(&g, sides) {
+            let (bx0, by0, bx1, by1) = border::side_bounds(&g, piece.side);
+            let Some(q) = self.snap(bx0, by0, bx1, by1) else { continue };
+            let (kind, dash, period) = match piece.pattern {
+                Pattern::None => (0u32, 0.0, 0.0),
+                Pattern::Dash { dash, period } => (1, dash, period),
+                Pattern::Dot { period } => (2, 0.0, period),
+            };
+            let flags = piece.side as u32 | kind << 2 | code(piece.d0) << 4 | code(piece.d1) << 8;
+            self.push(q, col(piece.color), STYLED_BORDER, [g.x0, g.y0, g.x1, g.y1], g.w, flags, None);
+            if let Some(i) = self.f.instances.last_mut() {
+                i.p2 = [g.radius, dash, period, 0.0];
+            }
+        }
     }
 
-    fn ramp_row(&mut self, g: &nirvana_css::ast::Gradient) -> Result<u32, BuildError> {
-        let lut = nirvana_gfx::canvas::gradient_lut(&g.stops);
-        let mut key = Vec::with_capacity(1024);
+    fn ramp_row(&mut self, lut: &[Rgba]) -> Result<u32, BuildError> {
+        let mut key = Vec::with_capacity(RAMP_WIDTH as usize * 4);
         for c in lut {
             key.extend_from_slice(&[c.r, c.g, c.b, c.a]);
         }
@@ -1898,18 +1945,20 @@ impl Builder<'_> {
         Ok(row)
     }
 
-    fn fill_gradient(&mut self, rect: Rect, g: &nirvana_css::ast::Gradient) -> Result<(), BuildError> {
-        if g.stops.is_empty() || !rect.width().is_finite() || !rect.height().is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+    /// `Canvas::fill_gradient_scaled`, with the same geometry from `nirvana_gfx::gradient`.
+    fn fill_gradient(&mut self, rect: Rect, g: &nirvana_css::ast::Gradient, scale: f32) -> Result<(), BuildError> {
+        let Some(res) = nirvana_gfx::gradient::resolve(g, (rect.x(), rect.y(), rect.width(), rect.height()), scale) else {
             return Ok(());
-        }
-        let Some(q) = self.snap(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()) else { return Ok(()) };
-        let row = self.ramp_row(g)?;
-        let (p0, [extent, inv2, inv_r]) = Self::gradient_params(rect, g);
-        let kind = match g.kind {
-            nirvana_css::ast::GradientKind::Linear => LINEAR,
-            nirvana_css::ast::GradientKind::Radial => RADIAL,
         };
-        self.push(q, [0.0; 4], kind, p0, [extent, inv2, inv_r, row as f32], 0, None);
+        let Some(q) = self.snap(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()) else { return Ok(()) };
+        let row = self.ramp_row(&res.lut)? as f32;
+        use nirvana_gfx::gradient::Geometry;
+        let (kind, p0) = match res.geometry {
+            Geometry::Linear { cx, cy, dx, dy } => (LINEAR, [cx, cy, dx, dy]),
+            Geometry::Radial { cx, cy, irx, iry } => (RADIAL, [cx, cy, irx, iry]),
+            Geometry::Conic { cx, cy, from } => (CONIC, [cx, cy, from, 0.0]),
+        };
+        self.push(q, [0.0; 4], kind, p0, [res.t_off, res.inv, 0.0, row], res.repeating as u32, None);
         Ok(())
     }
 
@@ -1933,18 +1982,13 @@ impl Builder<'_> {
         Ok(Texture { image, set, keep: None, last_used: self.r.frame, bytes: w as usize * h as usize * 4 })
     }
 
-    fn fill_tiled_gradient(&mut self, rect: Rect, tile_w: f32, tile_h: f32, g: &nirvana_css::ast::Gradient) -> Result<(), BuildError> {
+    fn fill_tiled_gradient(&mut self, rect: Rect, tile_w: f32, tile_h: f32, g: &nirvana_css::ast::Gradient, scale: f32) -> Result<(), BuildError> {
         let tw = (tile_w.round() as usize).clamp(2, 256);
         let th = (tile_h.round() as usize).clamp(2, 256);
         let Some(q) = self.snap(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()) else { return Ok(()) };
         let mut tile = Vec::with_capacity(tw * th * 4);
-        for ty in 0..th {
-            let v = (ty as f32 + 0.5) / th as f32;
-            for tx in 0..tw {
-                let u = (tx as f32 + 0.5) / tw as f32;
-                let c = nirvana_gfx::effects::sample_gradient(g, u, v);
-                tile.extend_from_slice(&[c.r, c.g, c.b, c.a]);
-            }
+        for c in nirvana_gfx::gradient::tile(g, tw, th, scale) {
+            tile.extend_from_slice(&[c.r, c.g, c.b, c.a]);
         }
         let tex = self.new_texture(tw as u32, th as u32, &tile)?;
         let set = tex.set;
@@ -2267,6 +2311,7 @@ impl Builder<'_> {
             };
             let (ox, oy) = (raw_ox + tx_acc, raw_oy + ty_acc);
             match cmd {
+                DisplayCommand::HitBox { .. } => {}
                 DisplayCommand::FixedBegin => fixed_depth += 1,
                 DisplayCommand::FixedEnd => fixed_depth = fixed_depth.saturating_sub(1),
                 DisplayCommand::StickyBegin { natural_y, sticky_top, max_y } => sticky.push((*natural_y, *sticky_top, *max_y)),
@@ -2288,6 +2333,11 @@ impl Builder<'_> {
                         self.fill_rounded_rect(sr(rect, ox, oy), *radius * s, *color);
                     }
                 }
+                DisplayCommand::StyledBorder { rect, radius, widths, sides } => {
+                    if visible(rect, ox, oy, moved_layers > 0) {
+                        self.draw_styled_border(sr(rect, ox, oy), *radius * s, sw(widths), sides);
+                    }
+                }
                 DisplayCommand::RoundedBorder { rect, radius, widths, color } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
                         self.draw_rounded_borders(sr(rect, ox, oy), *radius * s, sw(widths), *color);
@@ -2302,12 +2352,12 @@ impl Builder<'_> {
                 }
                 DisplayCommand::Gradient { rect, gradient } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
-                        self.fill_gradient(sr(rect, ox, oy), gradient)?;
+                        self.fill_gradient(sr(rect, ox, oy), gradient, s)?;
                     }
                 }
                 DisplayCommand::TiledGradient { rect, tile_w, tile_h, gradient } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
-                        self.fill_tiled_gradient(sr(rect, ox, oy), *tile_w * s, *tile_h * s, gradient)?;
+                        self.fill_tiled_gradient(sr(rect, ox, oy), *tile_w * s, *tile_h * s, gradient, s)?;
                     }
                 }
                 DisplayCommand::DrawImage { rect, image } => {
@@ -2321,6 +2371,18 @@ impl Builder<'_> {
                 DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
                     if visible(rect, ox, oy, moved_layers > 0) {
                         self.backdrop_blur(sr(rect, ox, oy), *radius * s, *blur_px * s);
+                    }
+                }
+                DisplayCommand::BoxShadow { rect, radius, offset_x, offset_y, blur, spread, color, inset } => {
+                    let reach = if *inset { 0.0 } else { spread.max(0.0) + blur * 2.0 + 1.0 };
+                    let area = Rect::new(
+                        rect.x() + offset_x.min(0.0) - reach,
+                        rect.y() + offset_y.min(0.0) - reach,
+                        rect.width() + offset_x.abs() + 2.0 * reach,
+                        rect.height() + offset_y.abs() + 2.0 * reach,
+                    );
+                    if visible(&area, ox, oy, moved_layers > 0) {
+                        self.box_shadow(sr(rect, ox, oy), *radius * s, *offset_x * s, *offset_y * s, *blur * s, *spread * s, *color, *inset);
                     }
                 }
                 DisplayCommand::PushTransform { tx, ty, .. } => {
@@ -2386,7 +2448,7 @@ impl Builder<'_> {
         if !self.ramp_data.is_empty() {
             align4(&mut self.f.staging);
             let offset = self.f.staging.len() as u64;
-            let rows = (self.ramp_data.len() / 1024) as u32;
+            let rows = (self.ramp_data.len() / (RAMP_WIDTH as usize * 4)) as u32;
             self.f.staging.extend_from_slice(&self.ramp_data);
             self.f.uploads.push(Upload {
                 image: self.r.ramps.handle,
@@ -2394,7 +2456,7 @@ impl Builder<'_> {
                 regions: vec![vk::BufferImageCopy {
                     buffer_offset: offset,
                     image_subresource: vk::ImageSubresourceLayers::color(),
-                    image_extent: vk::Extent3D { width: 256, height: rows, depth: 1 },
+                    image_extent: vk::Extent3D { width: RAMP_WIDTH, height: rows, depth: 1 },
                     ..Default::default()
                 }],
             });

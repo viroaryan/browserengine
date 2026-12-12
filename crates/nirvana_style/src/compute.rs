@@ -4,6 +4,7 @@ use crate::matcher::matches_selector;
 use crate::properties::{apply_css_wide_keyword, inherit_from_parent};
 use crate::user_agent::user_agent_stylesheet;
 use crate::values::{
+    BORDER_MEDIUM_PX, BorderStyle, BoxShadowLayer,
     AlignSelf, BackgroundPosition, BackgroundRepeat, BackgroundSize, CalcLength, CalcOp, ClearMode,
     ComputedValues, ContentKind, Direction, Display, FloatMode, GridTrack, Length, MixBlendMode,
     ObjectFit, OverflowWrap, PosCoord, Position, TextAlign, TextOverflow, TextTransform,
@@ -12,7 +13,7 @@ use crate::values::{
 use nirvana_core::arena::Id;
 use nirvana_core::color::Rgba;
 use nirvana_css::ast::{
-    Combinator, Declaration, GridTrackDef, PropertyValue, Selector, SimpleSelector, Specificity,
+    AttrOp, Combinator, Declaration, GridTrackDef, PropertyValue, Selector, SimpleSelector, Specificity,
     StyleSheet,
 };
 use nirvana_dom::node::{Node, NodeData};
@@ -31,6 +32,8 @@ thread_local! {
     static ACTIVE_VH_PX: Cell<f32> = const { Cell::new(ASSUMED_VH_PX) };
     /// Computed font-size of the root element: what `rem` resolves against.
     static ACTIVE_REM_PX: Cell<f32> = const { Cell::new(ROOT_FONT_SIZE_PX) };
+    /// Computed line height of the element being styled: what `lh` resolves against.
+    static ACTIVE_LH_PX: Cell<f32> = const { Cell::new(ROOT_FONT_SIZE_PX * 1.2) };
 }
 
 /// Per-thread unit context for one style pass (viewport units and `rem`).
@@ -126,6 +129,7 @@ impl StyleTree {
                     .clone()
                     .into_iter()
                     .chain(s.mask_image_url.clone())
+                    .chain(layer_urls(s))
             })
             .collect();
         urls.extend(self.pseudo.values().flat_map(|s| {
@@ -133,6 +137,7 @@ impl StyleTree {
                 .clone()
                 .into_iter()
                 .chain(s.mask_image_url.clone())
+                .chain(layer_urls(s))
         }));
         urls.sort();
         urls.dedup();
@@ -180,49 +185,125 @@ struct IndexedSelector<'a> {
     layer_rank: u32,
     source_order: usize,
     specificity: Specificity,
-    ancestor_bloom: u64,
+    ancestor_bloom: Bloom,
     selector: &'a Selector,
     declarations: &'a [Declaration],
 }
 
+/// Ancestor bloom filter: 256 bits, two bits per item.
+///
+/// It records the tag, id, classes, attribute names and short `name=value` pairs of every
+/// ancestor of an element. A rule whose descendant/child compounds need bits that are not
+/// set cannot match, so it is skipped before any real selector matching. 256 bits keep the
+/// filter useful on deep real-world pages, where a 64-bit filter fills up and passes all.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Bloom([u64; 4]);
+
+impl Bloom {
+    pub(crate) const EMPTY: Bloom = Bloom([0; 4]);
+
+    #[inline]
+    fn from_hash(h: u64) -> Bloom {
+        let mut b = Bloom::EMPTY;
+        let b1 = (h & 255) as usize;
+        let b2 = ((h >> 17) & 255) as usize;
+        b.0[b1 >> 6] |= 1u64 << (b1 & 63);
+        b.0[b2 >> 6] |= 1u64 << (b2 & 63);
+        b
+    }
+
+    /// True when every bit of `need` is also set here.
+    #[inline]
+    pub(crate) fn contains(&self, need: &Bloom) -> bool {
+        (self.0[0] & need.0[0]) == need.0[0]
+            && (self.0[1] & need.0[1]) == need.0[1]
+            && (self.0[2] & need.0[2]) == need.0[2]
+            && (self.0[3] & need.0[3]) == need.0[3]
+    }
+}
+
+impl std::ops::BitOrAssign for Bloom {
+    #[inline]
+    fn bitor_assign(&mut self, o: Bloom) {
+        self.0[0] |= o.0[0];
+        self.0[1] |= o.0[1];
+        self.0[2] |= o.0[2];
+        self.0[3] |= o.0[3];
+    }
+}
+
+/// Attribute values longer than this are not put in the filter (only the name is), so huge
+/// `style`/`href`/`data-*` values cost nothing to hash. The selector side uses the same cap.
+const BLOOM_ATTR_VALUE_MAX: usize = 64;
+
 #[inline]
-fn bloom_hash_bytes(salt: u64, bytes: impl Iterator<Item = u8>) -> u64 {
+fn bloom_hash_bytes(salt: u64, bytes: impl Iterator<Item = u8>) -> Bloom {
     let mut h = 0xcbf29ce484222325u64 ^ salt;
     for b in bytes {
         h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
-    let b1 = (h & 63) as u32;
-    let b2 = ((h >> 17) & 63) as u32;
-    (1u64 << b1) | (1u64 << b2)
+    // Final mix so the two bit positions are well spread over 256 bits.
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+    h ^= h >> 32;
+    Bloom::from_hash(h)
 }
 
 #[inline]
-fn bloom_tag(tag: &str) -> u64 {
+fn bloom_tag(tag: &str) -> Bloom {
     bloom_hash_bytes(1, tag.bytes().map(|b| b.to_ascii_lowercase()))
 }
 
 #[inline]
-fn bloom_id(id: &str) -> u64 {
+fn bloom_id(id: &str) -> Bloom {
     bloom_hash_bytes(2, id.bytes())
 }
 
 #[inline]
-fn bloom_class(cls: &str) -> u64 {
+fn bloom_class(cls: &str) -> Bloom {
     bloom_hash_bytes(3, cls.bytes())
 }
 
-fn selector_ancestor_bloom(selector: &Selector) -> u64 {
-    let mut mask = 0u64;
+/// Attribute names match case-insensitively, so the name is lowercased.
+#[inline]
+fn bloom_attr_name(name: &str) -> Bloom {
+    bloom_hash_bytes(4, name.bytes().map(|b| b.to_ascii_lowercase()))
+}
+
+/// `[name="value"]` matches the value exactly, so only the name is lowercased.
+#[inline]
+fn bloom_attr_value(name: &str, value: &str) -> Bloom {
+    bloom_hash_bytes(
+        5,
+        name.bytes()
+            .map(|b| b.to_ascii_lowercase())
+            .chain(std::iter::once(b'='))
+            .chain(value.bytes()),
+    )
+}
+
+pub(crate) fn selector_ancestor_bloom(selector: &Selector) -> Bloom {
+    let mut mask = Bloom::EMPTY;
     for seg in &selector.ancestors {
         if !matches!(seg.combinator, Combinator::Descendant | Combinator::Child) {
             continue;
         }
         for s in &seg.simple_selectors {
             match s {
-                SimpleSelector::Tag(t) => mask |= bloom_tag(t),
+                SimpleSelector::Tag(t) if t != "*" => mask |= bloom_tag(t),
                 SimpleSelector::Id(id) => mask |= bloom_id(id),
                 SimpleSelector::Class(c) => mask |= bloom_class(c),
+                SimpleSelector::Attribute { name, op, value } => {
+                    // Every attribute selector needs the attribute to exist.
+                    mask |= bloom_attr_name(name);
+                    if *op == AttrOp::Exact
+                        && let Some(v) = value
+                        && v.len() <= BLOOM_ATTR_VALUE_MAX
+                    {
+                        mask |= bloom_attr_value(name, v);
+                    }
+                }
                 _ => {}
             }
         }
@@ -230,15 +311,19 @@ fn selector_ancestor_bloom(selector: &Selector) -> u64 {
     mask
 }
 
-fn element_bloom_bits(dom: &DomTree, node_id: Id<Node>) -> u64 {
+pub(crate) fn element_bloom_bits(dom: &DomTree, node_id: Id<Node>) -> Bloom {
     let Some(node) = dom.get_node(node_id) else {
-        return 0;
+        return Bloom::EMPTY;
     };
     let NodeData::Element(ref elem) = node.data else {
-        return 0;
+        return Bloom::EMPTY;
     };
     let mut mask = bloom_tag(&elem.tag_name);
     for (k, v) in &elem.attributes {
+        mask |= bloom_attr_name(k);
+        if v.len() <= BLOOM_ATTR_VALUE_MAX {
+            mask |= bloom_attr_value(k, v);
+        }
         if k.eq_ignore_ascii_case("id") {
             if !v.is_empty() {
                 mask |= bloom_id(v);
@@ -297,17 +382,23 @@ impl<'a> RuleBucket<'a> {
         self.universal.push(entry);
     }
 
-    fn collect_candidates(
-        &self,
+    /// Rules whose subject could match `node_id`, by reference (a candidate list can run
+    /// to thousands of rules on big design-system sheets; copying each rule per element
+    /// was the single biggest cost of styling). Rules whose ancestor bloom mask cannot be
+    /// satisfied by `ancestor_bloom` are skipped here already.
+    fn collect_candidates<'r>(
+        &'r self,
         dom: &DomTree,
         node_id: Id<Node>,
-        out: &mut Vec<IndexedSelector<'a>>,
+        ancestor_bloom: Bloom,
+        out: &mut Vec<&'r IndexedSelector<'a>>,
     ) {
         out.clear();
         if self.total == 0 {
             return;
         }
-        out.extend_from_slice(&self.universal);
+        let passes = |e: &&IndexedSelector<'a>| ancestor_bloom.contains(&e.ancestor_bloom);
+        out.extend(self.universal.iter().filter(passes));
 
         let Some(node) = dom.get_node(node_id) else {
             return;
@@ -316,19 +407,19 @@ impl<'a> RuleBucket<'a> {
             return;
         };
         if let Some(entries) = self.by_tag.get(elem.tag_name.as_str()) {
-            out.extend_from_slice(entries);
+            out.extend(entries.iter().filter(passes));
         }
         let check_attrs = !self.by_attr.is_empty();
         for (k, v) in &elem.attributes {
             if check_attrs {
                 let kl = k.to_ascii_lowercase();
                 if let Some(entries) = self.by_attr.get(kl.as_str()) {
-                    out.extend_from_slice(entries);
+                    out.extend(entries.iter().filter(passes));
                 }
             }
             if k.eq_ignore_ascii_case("id") {
                 if let Some(entries) = self.by_id.get(v.as_str()) {
-                    out.extend_from_slice(entries);
+                    out.extend(entries.iter().filter(passes));
                 }
             } else if k.eq_ignore_ascii_case("class") {
                 let mut seen_cls: Vec<&str> = Vec::new();
@@ -336,7 +427,7 @@ impl<'a> RuleBucket<'a> {
                     if !seen_cls.contains(&cls) {
                         seen_cls.push(cls);
                         if let Some(entries) = self.by_class.get(cls) {
-                            out.extend_from_slice(entries);
+                            out.extend(entries.iter().filter(passes));
                         }
                     }
                 }
@@ -485,6 +576,38 @@ pub fn compute_styles_with_viewport(
     viewport_w: f32,
     viewport_h: f32,
 ) -> StyleTree {
+    compute_styles_animated(dom, stylesheets, viewport_w, viewport_h, None, 0.0)
+}
+
+/// Like [`compute_styles_with_viewport`], sampling CSS animations and transitions at
+/// `now_ms` on `timeline` (which remembers when each one started). Without a timeline
+/// every animation is sampled at its start.
+pub fn compute_styles_animated(
+    dom: &DomTree,
+    stylesheets: &[&StyleSheet],
+    viewport_w: f32,
+    viewport_h: f32,
+    timeline: Option<&crate::animation::Timeline>,
+    now_ms: f64,
+) -> StyleTree {
+    let has_keyframes = stylesheets.iter().any(|s| !s.keyframes.is_empty());
+    let frame = (has_keyframes || timeline.is_some())
+        .then(|| crate::animation::AnimationFrame::new(stylesheets, now_ms, timeline));
+    let _anim_guard = crate::animation::FrameGuard::enter(frame.clone());
+    let tree = compute_styles_inner(dom, stylesheets, viewport_w, viewport_h, frame.as_ref());
+    if let Some(f) = &frame {
+        f.finish();
+    }
+    tree
+}
+
+fn compute_styles_inner(
+    dom: &DomTree,
+    stylesheets: &[&StyleSheet],
+    viewport_w: f32,
+    viewport_h: f32,
+    frame: Option<&crate::animation::AnimationFrame>,
+) -> StyleTree {
     let _vp_guard = ViewportUnitGuard::enter(viewport_w, viewport_h, ROOT_FONT_SIZE_PX);
     let mut style_tree = StyleTree::default();
     let ua_sheet = user_agent_stylesheet();
@@ -492,14 +615,14 @@ pub fn compute_styles_with_viewport(
 
     let root = dom.root_id();
     let empty_vars: Arc<VarScope> = Arc::new(VarScope::default());
-    let mut parallel_tasks: Vec<(Id<Node>, Option<Arc<ComputedValues>>, u64, Arc<VarScope>)> =
+    let mut parallel_tasks: Vec<(Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>)> =
         Vec::new();
     let use_parallel = dom.node_count() >= 256;
 
     // Walk shallow top levels (Document -> html -> body -> top-level blocks) sequentially,
     // then fan out independent top-level subtrees across CPU cores via `rayon`.
-    let mut stack: Vec<(Id<Node>, Option<Arc<ComputedValues>>, u64, Arc<VarScope>, usize)> =
-        vec![(root, None, 0u64, empty_vars, 0usize)];
+    let mut stack: Vec<(Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>, usize)> =
+        vec![(root, None, Bloom::EMPTY, empty_vars, 0usize)];
     let mut candidates = Vec::with_capacity(64);
     let mut matched_buf: Vec<MatchedDecl> = Vec::with_capacity(64);
 
@@ -597,6 +720,7 @@ pub fn compute_styles_with_viewport(
             .par_iter()
             .map(|(root_child, parent_arc, bloom, vars)| {
                 let _guard = ViewportUnitGuard::enter(viewport_w, viewport_h, root_rem);
+                let _anim = crate::animation::FrameGuard::enter(frame.cloned());
                 style_subtree_local(dom, *root_child, parent_arc.clone(), *bloom, vars.clone(), &index)
             })
             .collect();
@@ -616,12 +740,12 @@ pub fn compute_styles_with_viewport(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compute_pseudos_into<'a>(
+fn compute_pseudos_into<'r, 'a>(
     dom: &DomTree,
     node_id: Id<Node>,
-    ancestor_bloom: u64,
-    index: &RuleIndex<'a>,
-    candidates: &mut Vec<IndexedSelector<'a>>,
+    ancestor_bloom: Bloom,
+    index: &'r RuleIndex<'a>,
+    candidates: &mut Vec<&'r IndexedSelector<'a>>,
     matched_buf: &mut Vec<MatchedDecl<'a>>,
     elem_arc: &Arc<ComputedValues>,
     next_vars: &VarScope,
@@ -638,6 +762,7 @@ fn compute_pseudos_into<'a>(
             Some(elem_arc.as_ref()),
             next_vars,
             None,
+            1,
         )
         && style.content != ContentKind::None
     {
@@ -654,6 +779,7 @@ fn compute_pseudos_into<'a>(
             Some(elem_arc.as_ref()),
             next_vars,
             None,
+            2,
         )
         && style.content != ContentKind::None
     {
@@ -676,6 +802,7 @@ fn compute_pseudos_into<'a>(
             Some(elem_arc.as_ref()),
             next_vars,
             Some(Rgba::new(115, 120, 130, 255)),
+            3,
         )
     {
         pseudos_out.insert((node_id, PseudoKind::Placeholder), style);
@@ -687,7 +814,7 @@ fn style_subtree_local<'a>(
     dom: &DomTree,
     start_node: Id<Node>,
     start_parent: Option<Arc<ComputedValues>>,
-    start_bloom: u64,
+    start_bloom: Bloom,
     start_vars: Arc<VarScope>,
     index: &RuleIndex<'a>,
 ) -> (
@@ -698,7 +825,7 @@ fn style_subtree_local<'a>(
     let mut local_pseudos: HashMap<(Id<Node>, PseudoKind), ComputedValues> = HashMap::new();
     let mut candidates = Vec::with_capacity(64);
     let mut matched_buf: Vec<MatchedDecl> = Vec::with_capacity(64);
-    let mut stack: Vec<(Id<Node>, Option<Arc<ComputedValues>>, u64, Arc<VarScope>)> =
+    let mut stack: Vec<(Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>)> =
         vec![(start_node, start_parent, start_bloom, start_vars)];
 
     while let Some((node_id, parent_arc, ancestor_bloom, inherited_vars)) = stack.pop() {
@@ -767,24 +894,25 @@ fn style_subtree_local<'a>(
 
 /// Computes the generated-content style of `::before` / `::after` for one element.
 #[allow(clippy::too_many_arguments)]
-fn compute_pseudo_style<'a>(
+fn compute_pseudo_style<'r, 'a>(
     dom: &DomTree,
     node_id: Id<Node>,
-    ancestor_bloom: u64,
-    bucket: &RuleBucket<'a>,
-    candidates: &mut Vec<IndexedSelector<'a>>,
+    ancestor_bloom: Bloom,
+    bucket: &'r RuleBucket<'a>,
+    candidates: &mut Vec<&'r IndexedSelector<'a>>,
     matched: &mut Vec<MatchedDecl<'a>>,
     parent_style: Option<&ComputedValues>,
     root_vars: &VarScope,
     seed_color: Option<Rgba>,
+    pseudo_tag: u8,
 ) -> Option<ComputedValues> {
-    bucket.collect_candidates(dom, node_id, candidates);
+    bucket.collect_candidates(dom, node_id, ancestor_bloom, candidates);
     if candidates.is_empty() {
         return None;
     }
     matched.clear();
     for entry in candidates.iter() {
-        if (ancestor_bloom & entry.ancestor_bloom) != entry.ancestor_bloom {
+        if !ancestor_bloom.contains(&entry.ancestor_bloom) {
             continue;
         }
         if !crate::matcher::matches_selector_ignoring_pseudo_elements(node_id, entry.selector, dom) {
@@ -821,6 +949,9 @@ fn compute_pseudo_style<'a>(
     let local_vars: HashMap<String, PropertyValue> = HashMap::new();
     let ordered: Vec<&Declaration> = matched.iter().map(|m| m.decl).collect();
     apply_cascaded(&mut computed, &ordered, font_size, parent_style, &local_vars, root_vars);
+    if computed.animation.is_some() || computed.transition.is_some() {
+        run_animations((node_id.raw(), pseudo_tag), &mut computed, &ordered, font_size, parent_style, &local_vars, root_vars);
+    }
     Some(computed)
 }
 
@@ -829,6 +960,21 @@ fn compute_pseudo_style<'a>(
 /// `font-size` is resolved first: every other `em`-relative value, and a unitless
 /// `line-height`, depends on the element's final font size, whatever order the
 /// winning declarations appear in.
+/// Which sides (0 top, 1 right, 2 bottom, 3 left) a border property names.
+fn border_sides(name: &str) -> &'static [usize] {
+    if name.starts_with("border-top") {
+        &[0]
+    } else if name.starts_with("border-right") {
+        &[1]
+    } else if name.starts_with("border-bottom") {
+        &[2]
+    } else if name.starts_with("border-left") {
+        &[3]
+    } else {
+        &[0, 1, 2, 3]
+    }
+}
+
 fn apply_cascaded(
     computed: &mut ComputedValues,
     ordered: &[&Declaration],
@@ -839,7 +985,9 @@ fn apply_cascaded(
 ) {
     let mut font_dirty = false;
     let first_pass = |name: &str| {
-        name == "font-size" || name == "font-family" || name == "color-scheme"
+        // `color` goes first too: `currentColor` in any other property means its value.
+        // `direction` too: logical inline sides map to physical ones through it.
+        name == "font-size" || name == "font-family" || name == "color-scheme" || name == "color" || name == "direction"
     };
     for decl in ordered.iter().filter(|d| first_pass(&d.name)) {
         font_dirty |= apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
@@ -852,15 +1000,53 @@ fn apply_cascaded(
             .is_some_and(|f| f.trim().eq_ignore_ascii_case("monospace"));
         computed.font_size = if mono { base * 13.0 / 16.0 } else { base };
     }
-    for decl in ordered.iter().filter(|d| !first_pass(&d.name)) {
+    // `lh` means this element's own line height, so settle `line-height` before the
+    // lengths that may use it (`max-height: 3lh`). Inside `line-height` itself, `lh`
+    // is the parent's line height.
+    let parent_lh = parent_style.map_or(ROOT_FONT_SIZE_PX * 1.2, used_line_height_px);
+    ACTIVE_LH_PX.with(|c| c.set(parent_lh));
+    if let Some(decl) = ordered.iter().rev().find(|d| d.name == "line-height") {
         font_dirty |= apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
     }
+    ACTIVE_LH_PX.with(|c| c.set(used_line_height_px(computed)));
+    for decl in ordered.iter().filter(|d| !first_pass(&d.name) && d.name != "line-height") {
+        font_dirty |= apply_decl_with_vars(computed, decl, parent_font_size, parent_style, local_vars, root_vars, true);
+    }
+    computed.finalize_borders();
     if let Some(factor) = computed.line_height_factor {
         computed.line_height = factor * computed.font_size;
     }
     if font_dirty {
         computed.refresh_font();
     }
+    // A vertical legacy WebKit box stacks its children like a block, and it is the one
+    // place where `-webkit-line-clamp` works (CSS Overflow 4 §5.2: only with
+    // `display: -webkit-box` and `-webkit-box-orient: vertical`).
+    if computed.webkit_box != 0 && computed.webkit_box_vertical {
+        computed.display = if computed.webkit_box == 2 { Display::InlineBlock } else { Display::Block };
+        computed.flow_root = true;
+        // There the prefixed property wins over `line-clamp`.
+        if computed.webkit_line_clamp > 0 {
+            computed.line_clamp = computed.webkit_line_clamp;
+            computed.line_clamp_auto = false;
+        }
+    }
+    // The legacy WebKit box aligns its children only by `-webkit-box-align`: an item's own
+    // `align-self` has no effect there (Chrome and WebKit ignore it).
+    // Its items grow and shrink only by `-webkit-box-flex` (0 by default), never by the
+    // modern `flex-*` properties.
+    if parent_style.is_some_and(|p| p.webkit_box != 0) {
+        computed.align_self = AlignSelf::Auto;
+        computed.align_self_safe = false;
+        computed.flex_grow = computed.webkit_box_flex;
+        computed.flex_shrink = computed.webkit_box_flex;
+        computed.flex_shrink_zero = computed.webkit_box_flex <= 0.001;
+        computed.flex_basis = Length::Auto;
+    }
+    computed.inline_before_blockify = matches!(
+        computed.display,
+        Display::Inline | Display::InlineBlock | Display::InlineFlex | Display::InlineGrid
+    );
     // CSS 2.1 §9.7: absolute/fixed positioning blockifies display (unless display: none/contents).
     if matches!(computed.position, Position::Absolute | Position::Fixed) {
         computed.display = match computed.display {
@@ -873,7 +1059,8 @@ fn apply_cascaded(
         };
     } else if computed.float_mode != FloatMode::None {
         computed.display = match computed.display {
-            Display::Inline => Display::Block,
+            // CSS 2.1 §9.7: a float is a block box (a floated inline-table is a table).
+            Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
             Display::InlineGrid => Display::Grid,
             other => other,
@@ -891,13 +1078,38 @@ fn apply_cascaded(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compute_single_element_style<'a>(
+/// Samples the element's CSS animations and transitions on top of its cascaded values.
+#[allow(clippy::too_many_arguments)]
+fn run_animations(
+    target: crate::animation::AnimTarget,
+    computed: &mut ComputedValues,
+    ordered: &[&Declaration],
+    parent_font_size: f32,
+    parent_style: Option<&ComputedValues>,
+    local_vars: &HashMap<String, PropertyValue>,
+    root_vars: &VarScope,
+) {
+    let important: Vec<&str> = ordered.iter().filter(|d| d.important).map(|d| d.name.as_str()).collect();
+    let apply = |cv: &mut ComputedValues, d: &Declaration| {
+        let font = apply_decl_with_vars(cv, d, parent_font_size, parent_style, local_vars, root_vars, true);
+        cv.finalize_borders();
+        if font {
+            cv.refresh_font();
+        }
+    };
+    let is_important = |name: &str| important.iter().any(|n| *n == name);
+    let cascade = crate::animation::ElementCascade { apply: &apply, important: &is_important };
+    crate::animation::animate_element(target, computed, &cascade);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_single_element_style<'r, 'a>(
     dom: &DomTree,
     node_id: Id<Node>,
     parent_style: Option<&ComputedValues>,
-    ancestor_bloom: u64,
-    bucket: &RuleBucket<'a>,
-    candidates: &mut Vec<IndexedSelector<'a>>,
+    ancestor_bloom: Bloom,
+    bucket: &'r RuleBucket<'a>,
+    candidates: &mut Vec<&'r IndexedSelector<'a>>,
     matched: &mut Vec<MatchedDecl<'a>>,
     inherited_vars: &Arc<VarScope>,
 ) -> (ComputedValues, Arc<VarScope>) {
@@ -910,11 +1122,11 @@ fn compute_single_element_style<'a>(
         ROOT_FONT_SIZE_PX
     };
 
-    bucket.collect_candidates(dom, node_id, candidates);
+    bucket.collect_candidates(dom, node_id, ancestor_bloom, candidates);
     matched.clear();
 
     for entry in candidates.iter() {
-        if (ancestor_bloom & entry.ancestor_bloom) != entry.ancestor_bloom {
+        if !ancestor_bloom.contains(&entry.ancestor_bloom) {
             continue;
         }
         if matches_selector(node_id, entry.selector, dom) {
@@ -976,18 +1188,63 @@ fn compute_single_element_style<'a>(
     let root_vars: &VarScope = inherited_vars.as_ref();
 
     // Pass 2: Apply declarations in cascade order, resolving var(--x) against local & root vars
-    let ordered: Vec<&Declaration> = normal
+    let mut ordered: Vec<&Declaration> = normal
         .iter()
         .map(|m| m.decl)
         .chain(inline_normal.iter())
         .chain(important.iter().map(|m| m.decl))
         .chain(inline_important.iter())
         .collect();
+    // `sibling-index()` / `sibling-count()`: substitute this element's numbers and re-parse.
+    let counted: Vec<(usize, Vec<Declaration>)>;
+    if ordered.iter().any(|d| uses_tree_counting(&d.value))
+        || local_vars.values().any(uses_tree_counting)
+    {
+        let (index, count) = sibling_position(dom, node_id);
+        for v in local_vars.values_mut() {
+            if let PropertyValue::Keyword(k) = v
+                && let Some(text) = substitute_tree_counting(k, index, count)
+            {
+                *k = text;
+            }
+        }
+        counted = ordered
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                let PropertyValue::Keyword(k) = &d.value else { return None };
+                let text = substitute_tree_counting(k, index, count)?;
+                let css = format!("{}: {}{}", d.name, text, if d.important { " !important" } else { "" });
+                Some((i, nirvana_css::parse_inline_declarations(&css)))
+            })
+            .collect();
+        let mut rebuilt: Vec<&Declaration> = Vec::with_capacity(ordered.len());
+        let mut next = counted.iter().peekable();
+        for (i, d) in ordered.iter().enumerate() {
+            match next.peek() {
+                Some((j, repl)) if *j == i => {
+                    rebuilt.extend(repl.iter());
+                    next.next();
+                }
+                _ => rebuilt.push(d),
+            }
+        }
+        ordered = rebuilt;
+    }
     apply_cascaded(&mut computed, &ordered, parent_font_size, parent_style, &local_vars, root_vars);
 
     apply_html_presentational_attrs(dom, node_id, &mut computed);
     resolve_svg_paints(dom, node_id, &mut computed, &local_vars, root_vars);
+    if computed.animation.is_some() || computed.transition.is_some() {
+        run_animations((node_id.raw(), 0), &mut computed, &ordered, parent_font_size, parent_style, &local_vars, root_vars);
+    }
+    computed.svg_inner = dom.namespace(node_id) == Some(nirvana_dom::node::Namespace::Svg)
+        && dom.parent(node_id).and_then(|p| dom.namespace(p)) == Some(nirvana_dom::node::Namespace::Svg);
 
+    if computed.transform_offscreen && computed.position == Position::Fixed {
+        computed.offscreen_hidden = true;
+    }
+    fold_individual_transforms(&mut computed);
     // Hide CSS visually-hidden / .sr-only / 1px skip-link elements cleanly
     if let (Length::Px(w), Length::Px(h)) = (computed.width, computed.height)
         && w <= 2.0
@@ -1047,7 +1304,10 @@ fn apply_html_presentational_attrs(
     if dom.get_attribute(node_id, "hidden").is_some() {
         computed.display = Display::None;
     }
-    if let Some(align) = dom.get_attribute(node_id, "align") {
+    // `<table align>` places the table itself (handled below), not its text.
+    if let Some(align) = dom.get_attribute(node_id, "align")
+        && !dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("table"))
+    {
         match align.to_ascii_lowercase().as_str() {
             "center" => computed.text_align = TextAlign::Center,
             "right" => computed.text_align = TextAlign::Right,
@@ -1085,6 +1345,140 @@ fn apply_html_presentational_attrs(
         {
             computed.height = Length::Percent(p);
         }
+    }
+    // Table presentational hints (HTML §15.3.9): `width` / `height` on tables and cells,
+    // `align` on tables, and `cellpadding` on a table for its cells. Author CSS wins: a hint
+    // only fills a value that is still at its default.
+    let tag_lc = dom.tag_name(node_id).map(|t| t.to_ascii_lowercase());
+    if let Some(tag) = tag_lc.as_deref()
+        && matches!(tag, "table" | "td" | "th" | "col" | "colgroup" | "tr")
+    {
+        let dim = |name: &str| -> Option<Length> {
+            let v = dom.get_attribute(node_id, name)?;
+            let v = v.trim();
+            if let Some(p) = v.strip_suffix('%') {
+                return p.trim().parse::<f32>().ok().filter(|p| p.is_finite() && *p > 0.0).map(Length::Percent);
+            }
+            let digits: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            digits.parse::<f32>().ok().filter(|p| p.is_finite() && *p > 0.0).map(Length::Px)
+        };
+        if tag != "tr" && matches!(computed.width, Length::Auto)
+            && let Some(w) = dim("width")
+        {
+            computed.width = w;
+        }
+        if tag != "col" && tag != "colgroup" && matches!(computed.height, Length::Auto)
+            && let Some(h) = dim("height")
+        {
+            computed.height = h;
+        }
+        if tag == "table"
+            && let Some(a) = dom.get_attribute(node_id, "align")
+        {
+            match a.trim().to_ascii_lowercase().as_str() {
+                "center" => {
+                    computed.margin_left = Length::Auto;
+                    computed.margin_right = Length::Auto;
+                }
+                "right" if computed.float_mode == FloatMode::None => computed.float_mode = FloatMode::Right,
+                "left" if computed.float_mode == FloatMode::None => computed.float_mode = FloatMode::Left,
+                _ => {}
+            }
+        }
+        // HTML §15.3.8: `<table border=N>` draws an N px grey outset border, and each cell of
+        // such a table a 1px grey inset one, unless author rules styled those borders.
+        let border_attr = |table: Id<Node>| -> Option<f32> {
+            let v = dom.get_attribute(table, "border")?;
+            let v = v.trim();
+            if v.is_empty() {
+                return Some(1.0);
+            }
+            let digits: String = v.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<f32>().ok().filter(|n| n.is_finite())
+        };
+        let no_author_border = computed.border_styles.iter().all(|s| *s == BorderStyle::None);
+        let grey = Some(Rgba::new(128, 128, 128, 255));
+        if tag == "table"
+            && no_author_border
+            && let Some(n) = border_attr(node_id).filter(|n| *n > 0.0)
+        {
+            computed.border_styles = [BorderStyle::Outset; 4];
+            computed.border_spec_widths = [n.min(1000.0); 4];
+            computed.border_colors = [grey; 4];
+            computed.finalize_borders();
+        }
+        if matches!(tag, "td" | "th")
+            && no_author_border
+            && let Some(table) = {
+                let mut cur = dom.parent(node_id);
+                let mut found = None;
+                while let Some(id) = cur {
+                    if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("table")) {
+                        found = Some(id);
+                        break;
+                    }
+                    cur = dom.parent(id);
+                }
+                found
+            }
+            && border_attr(table).is_some_and(|n| n > 0.0)
+        {
+            computed.border_styles = [BorderStyle::Inset; 4];
+            computed.border_spec_widths = [1.0; 4];
+            computed.border_colors = [grey; 4];
+            computed.finalize_borders();
+        }
+        // `cellspacing` maps to `border-spacing` unless an author rule changed the 2px default.
+        if tag == "table"
+            && computed.border_spacing_h == 2.0
+            && computed.border_spacing_v == 2.0
+            && let Some(cs) = dom.get_attribute(node_id, "cellspacing")
+            && let Ok(px) = cs.trim().trim_end_matches("px").parse::<f32>()
+            && px.is_finite()
+            && px >= 0.0
+        {
+            computed.border_spacing_h = px;
+            computed.border_spacing_v = px;
+        }
+        if matches!(tag, "td" | "th")
+            && let Some(table) = {
+                let mut cur = dom.parent(node_id);
+                let mut found = None;
+                while let Some(id) = cur {
+                    if dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("table")) {
+                        found = Some(id);
+                        break;
+                    }
+                    cur = dom.parent(id);
+                }
+                found
+            }
+            && let Some(cp) = dom.get_attribute(table, "cellpadding")
+            && let Ok(px) = cp.trim().trim_end_matches("px").parse::<f32>()
+            && px.is_finite()
+            && px >= 0.0
+            && computed.padding_top == Length::Px(1.0)
+            && computed.padding_right == Length::Px(1.0)
+            && computed.padding_bottom == Length::Px(1.0)
+            && computed.padding_left == Length::Px(1.0)
+        {
+            computed.padding_top = Length::Px(px);
+            computed.padding_right = Length::Px(px);
+            computed.padding_bottom = Length::Px(px);
+            computed.padding_left = Length::Px(px);
+        }
+    }
+    // `<br clear="all">` (HTML §15.3.4): the line after the break starts below floats.
+    if computed.clear == ClearMode::None
+        && dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("br"))
+        && let Some(v) = dom.get_attribute(node_id, "clear")
+    {
+        computed.clear = match v.trim().to_ascii_lowercase().as_str() {
+            "all" | "both" => ClearMode::Both,
+            "left" => ClearMode::Left,
+            "right" => ClearMode::Right,
+            _ => ClearMode::None,
+        };
     }
     if computed.background_color.a == 0
         && let Some(bg) = dom.get_attribute(node_id, "bgcolor")
@@ -1205,6 +1599,31 @@ fn resolve_var_value(
     Some(cur)
 }
 
+/// `color-mix()` text with each `currentColor` replaced by `current`, or `None` when the text
+/// is not a mix that names `currentColor`.
+fn substitute_current_color_in_mix(text: &str, current: Rgba) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("color-mix(") || !lower.contains("currentcolor") {
+        return None;
+    }
+    let rgba = format!(
+        "rgba({}, {}, {}, {})",
+        current.r,
+        current.g,
+        current.b,
+        f32::from(current.a) / 255.0
+    );
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut i = 0;
+    while let Some(pos) = lower[i..].find("currentcolor") {
+        out.push_str(&text[i..i + pos]);
+        out.push_str(&rgba);
+        i += pos + "currentcolor".len();
+    }
+    out.push_str(&text[i..]);
+    Some(out)
+}
+
 /// Replaces every `var(--x[, fallback])` in `expr` with the variable's value as CSS text.
 fn expand_vars_to_css(
     prop_name: &str,
@@ -1254,15 +1673,27 @@ fn expand_vars_to_css(
 
 /// CSS text for a numeric value, for re-parsing after `var()` substitution.
 fn value_to_css(v: &PropertyValue) -> Option<String> {
+    // `inf` is not CSS: an infinite value is written back as `calc(infinity * 1unit)`.
+    let dim = |n: f32, unit: &str| -> String {
+        if n.is_nan() {
+            format!("0{unit}")
+        } else if n.is_infinite() {
+            let sign = if n < 0.0 { "-" } else { "" };
+            if unit.is_empty() { format!("calc({sign}infinity)") } else { format!("calc({sign}infinity * 1{unit})") }
+        } else {
+            format!("{n}{unit}")
+        }
+    };
     Some(match v {
-        PropertyValue::Number(n) => format!("{n}"),
-        PropertyValue::Px(n) => format!("{n}px"),
-        PropertyValue::Percent(n) => format!("{n}%"),
-        PropertyValue::Em(n) => format!("{n}em"),
-        PropertyValue::Rem(n) => format!("{n}rem"),
-        PropertyValue::Pt(n) => format!("{n}pt"),
-        PropertyValue::Vw(n) => format!("{n}vw"),
-        PropertyValue::Vh(n) => format!("{n}vh"),
+        PropertyValue::Number(n) => dim(*n, ""),
+        PropertyValue::Px(n) => dim(*n, "px"),
+        PropertyValue::Percent(n) => dim(*n, "%"),
+        PropertyValue::Em(n) => dim(*n, "em"),
+        PropertyValue::Rem(n) => dim(*n, "rem"),
+        PropertyValue::Lh(n) => dim(*n, "lh"),
+        PropertyValue::Pt(n) => dim(*n, "pt"),
+        PropertyValue::Vw(n) => dim(*n, "vw"),
+        PropertyValue::Vh(n) => dim(*n, "vh"),
         PropertyValue::Calc(node) => node.to_css(),
         PropertyValue::Keyword(k) => k.clone(),
         PropertyValue::FontFamily(list) => list.join(", "),
@@ -1335,6 +1766,34 @@ fn apply_decl_with_vars_inner(
             allow_var_bg,
             depth + 1,
         );
+    }
+    if let PropertyValue::Keyword(ref k) = decl.value
+        && !k.contains("var(")
+        && let Some(text) = substitute_current_color_in_mix(
+            k,
+            if decl.name == "color" {
+                parent_style.map(|p| p.color).unwrap_or(Rgba::new(0, 0, 0, 255))
+            } else {
+                computed.color
+            },
+        )
+    {
+        let css = format!("{}: {}", decl.name, text);
+        let mut any = false;
+        for d in nirvana_css::parse_inline_declarations(&css) {
+            let d = Declaration { important: decl.important, ..d };
+            any |= apply_decl_with_vars_inner(
+                computed,
+                &d,
+                parent_font_size,
+                parent_style,
+                local_vars,
+                root_vars,
+                allow_var_bg,
+                depth + 1,
+            );
+        }
+        return any;
     }
     if let PropertyValue::Keyword(ref k) = decl.value
         && k.contains("var(")
@@ -1440,8 +1899,17 @@ fn apply_declaration(
     parent_font_size: f32,
     parent_style: Option<&ComputedValues>,
 ) -> bool {
+    // CSS Logical 1: inline-start/end sides are left/right, or right/left when the
+    // element's `direction` is rtl.
+    if let Some(physical) = logical_inline_side(&decl.name, computed.direction) {
+        let mapped = Declaration { name: physical.to_string(), value: decl.value.clone(), important: decl.important };
+        return apply_declaration(computed, &mapped, parent_font_size, parent_style);
+    }
     // Generic W3C CSS-wide keywords (`inherit`, `initial`, `unset`, `revert`)
+    // (`animation-*` / `transition-*` handle them themselves, per list.)
     if let PropertyValue::Keyword(k) = &decl.value
+        && !decl.name.starts_with("animation")
+        && !decl.name.starts_with("transition")
         && let Some(dirty) = apply_css_wide_keyword(computed, &decl.name, k, parent_style)
     {
         return dirty;
@@ -1462,6 +1930,13 @@ fn apply_declaration(
         return apply_declaration(computed, &resolved, parent_font_size, parent_style);
     }
 
+    if SVG_PRESENTATION_PROPS.contains(&decl.name.as_str())
+        && let Some(text) = svg_decl_text(&decl.value)
+    {
+        computed.svg_decls.retain(|(k, _)| k != &decl.name);
+        computed.svg_decls.push((decl.name.clone(), text));
+    }
+
     let elem_fs = computed.font_size;
     let mut font_dirty = false;
     match decl.name.as_str() {
@@ -1472,12 +1947,15 @@ fn apply_declaration(
                     computed.background_color = Rgba::new(0, 0, 0, 0);
                     computed.background_image = None;
                     computed.background_image_url = None;
+                    computed.bg = None;
                     computed.border_width = 0.0;
                     computed.border_top_width = 0.0;
                     computed.border_right_width = 0.0;
                     computed.border_bottom_width = 0.0;
                     computed.border_left_width = 0.0;
-                    computed.border_color = None;
+                    computed.border_colors = [None; 4];
+                    computed.border_styles = [BorderStyle::None; 4];
+                    computed.border_spec_widths = [BORDER_MEDIUM_PX; 4];
                     computed.border_radius = 0.0;
                     computed.border_radius_pct = 0.0;
                     computed.padding_top = Length::Px(0.0);
@@ -1489,6 +1967,7 @@ fn apply_declaration(
                     computed.margin_bottom = Length::Px(0.0);
                     computed.margin_left = Length::Px(0.0);
                     computed.box_shadow = None;
+                    computed.box_shadows = None;
                     computed.text_decoration_underline = false;
                     if low == "unset" {
                         if let Some(p) = parent_style {
@@ -1511,8 +1990,50 @@ fn apply_declaration(
         }
         "display" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                match k.to_ascii_lowercase().as_str() {
+                let lk = k.to_ascii_lowercase();
+                if lk != "none" && lk != "contents" {
+                    computed.inline_table = lk == "inline-table";
+                    computed.table_group = match lk.as_str() {
+                        "table-header-group" => 1,
+                        "table-footer-group" => 2,
+                        _ => 0,
+                    };
+                }
+                let known = matches!(
+                    lk.as_str(),
+                    "inline-table" | "flow-root" | "block" | "list-item" | "inline" | "inline-block"
+                        | "inline-flex" | "flex" | "grid" | "inline-grid" | "table" | "table-row-group"
+                        | "table-header-group" | "table-footer-group" | "table-row" | "table-cell"
+                        | "contents" | "none" | "-webkit-box" | "-webkit-inline-box"
+                );
+                if known {
+                    computed.webkit_box = 0;
+                }
+                match lk.as_str() {
+                    // The legacy WebKit box: a flex row, or (with `-webkit-box-orient:
+                    // vertical`, settled once all declarations are in) a block of lines.
+                    "-webkit-box" => {
+                        computed.display = Display::Flex;
+                        computed.is_grid = false;
+                        computed.flow_root = false;
+                        computed.webkit_box = 1;
+                    }
+                    "-webkit-inline-box" => {
+                        computed.display = Display::InlineFlex;
+                        computed.is_grid = false;
+                        computed.webkit_box = 2;
+                    }
+                    "inline-table" => {
+                        computed.display = Display::InlineBlock;
+                        computed.is_grid = false;
+                    }
+                    "flow-root" => {
+                        computed.display = Display::Block;
+                        computed.is_grid = false;
+                        computed.flow_root = true;
+                    }
                     "block" | "list-item" => {
+                        computed.flow_root = false;
                         computed.display = if k.eq_ignore_ascii_case("list-item") {
                             Display::ListItem
                         } else {
@@ -1581,43 +2102,66 @@ fn apply_declaration(
                 }
             }
         }
-        "translate" => match &decl.value {
-            PropertyValue::Percent(pct) if *pct <= -95.0 || *pct >= 95.0 => {
-                computed.offscreen_hidden = true;
-            }
-            PropertyValue::Px(px) if *px <= -500.0 || *px >= 500.0 => {
-                computed.offscreen_hidden = true;
-            }
-            PropertyValue::Keyword(k) => {
-                let low = k.to_ascii_lowercase();
-                if low == "none" {
-                    computed.offscreen_hidden = false;
-                } else if low.starts_with("-100%")
-                    || low.starts_with("100%")
-                    || low.starts_with("-100vw")
-                    || low.starts_with("100vw")
-                {
-                    computed.offscreen_hidden = true;
+        "translate" | "rotate" | "scale" => {
+            let text = match &decl.value {
+                PropertyValue::Keyword(k) => Some(k.to_ascii_lowercase()),
+                PropertyValue::Px(p) => Some(format!("{p}px")),
+                PropertyValue::Percent(p) => Some(format!("{p}%")),
+                PropertyValue::Number(n) => Some(format!("{n}")),
+                _ => None,
+            };
+            if let Some(low) = text {
+                let len = |t: &str| parse_css_len_str(t, elem_fs);
+                let parsed = match decl.name.as_str() {
+                    "translate" => crate::effects::parse_translate_prop(&low, &len),
+                    "rotate" => crate::effects::parse_rotate_prop(&low),
+                    _ => crate::effects::parse_scale_prop(&low),
+                };
+                if let Some(ops) = parsed {
+                    match decl.name.as_str() {
+                        "translate" => {
+                            // A whole box-width slide (`translate: -100%`) is how drawers hide;
+                            // only a `position: fixed` one is left out (see `transform_offscreen`).
+                            computed.transform_offscreen = low.starts_with("-100%")
+                                || low.starts_with("100%")
+                                || low.starts_with("-100vw")
+                                || low.starts_with("100vw");
+                            computed.indiv_translate = ops;
+                        }
+                        "rotate" => computed.indiv_rotate = ops,
+                        _ => computed.indiv_scale = ops,
+                    }
                 }
             }
-            _ => {}
-        },
+        }
+        "animation" | "animation-name" | "animation-duration" | "animation-delay"
+        | "animation-timing-function" | "animation-iteration-count" | "animation-direction"
+        | "animation-fill-mode" | "animation-play-state" => {
+            crate::animation::apply_animation_decl(computed, parent_style, &decl.name, &crate::animation::decl_text(decl));
+        }
+        "transition" | "transition-property" | "transition-duration" | "transition-delay"
+        | "transition-timing-function" => {
+            crate::animation::apply_transition_decl(computed, parent_style, &decl.name, &crate::animation::decl_text(decl));
+        }
         "transform" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 let low = k.to_ascii_lowercase();
+                computed.transform_offscreen = false;
                 if low == "none" {
                     computed.offscreen_hidden = false;
                     computed.transform = Transform2d::default();
-                } else if low.contains("-100%")
-                    || low.contains("-999")
-                    || low.contains("-100vw")
-                    || low.contains("translatex(100%")
-                    || low.contains("translatex(100vw")
-                    || low.contains("translate3d(100%")
-                    || low.contains("translate(100%")
-                {
-                    computed.offscreen_hidden = true;
+                    computed.transform_ops.clear();
                 } else {
+                    // Off-canvas drawers (`position: fixed` slid out by a whole width) are
+                    // left out once the cascade is done; everything else is drawn moved
+                    // (`left: 100%; transform: translateX(-100%)` right-aligns a tooltip).
+                    computed.transform_offscreen = low.contains("-100%")
+                        || low.contains("-999")
+                        || low.contains("-100vw")
+                        || low.contains("translatex(100%")
+                        || low.contains("translatex(100vw")
+                        || low.contains("translate3d(100%")
+                        || low.contains("translate(100%");
                     let len = |t: &str| parse_css_len_str(t, elem_fs);
                     let ops = crate::effects::parse_transform(&low, &len);
                     if !ops.is_empty() && ops.iter().all(|o| o.is_translate()) && !low.contains('%') {
@@ -1654,6 +2198,19 @@ fn apply_declaration(
             if let PropertyValue::Keyword(k) = &decl.value {
                 let len = |t: &str| parse_css_len_str(t, elem_fs);
                 computed.transform_origin = crate::effects::parse_origin(&k.to_ascii_lowercase(), &len);
+                computed.transform_origin_set = true;
+            }
+        }
+        "transform-box" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.transform_box = match k.to_ascii_lowercase().trim() {
+                    "content-box" => 1,
+                    "border-box" => 2,
+                    "fill-box" => 3,
+                    "stroke-box" => 4,
+                    "view-box" => 5,
+                    _ => computed.transform_box,
+                };
             }
         }
         "perspective" => match &decl.value {
@@ -1675,17 +2232,47 @@ fn apply_declaration(
         }
         "background-size" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.background_size = parse_background_size(&k.to_ascii_lowercase(), elem_fs);
+                let low = k.to_ascii_lowercase();
+                let len = |t: &str| parse_css_len_str(t, elem_fs);
+                if let Some(list) = crate::background::parse_list(&low, |e| crate::background::parse_size(e, &len)) {
+                    computed.bg_mut().sizes = list;
+                }
+                computed.background_size = parse_background_size(&low, elem_fs);
             }
         }
         "background-position" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.background_position = parse_background_position(&k.to_ascii_lowercase(), elem_fs);
+                let low = k.to_ascii_lowercase();
+                // An invalid entry anywhere drops the whole declaration, as in browsers.
+                if let Some(list) = crate::background::parse_list(&low, |p| parse_bg_position(p, elem_fs))
+                    && let Some(first) = list.first()
+                {
+                    computed.background_position = *first;
+                    computed.bg_mut().positions = list;
+                }
             }
         }
         "background-repeat" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.background_repeat = parse_background_repeat(&k.to_ascii_lowercase());
+                let low = k.to_ascii_lowercase();
+                if let Some(list) = crate::background::parse_list(&low, crate::background::parse_repeat) {
+                    computed.bg_mut().repeats = list;
+                }
+                computed.background_repeat = parse_background_repeat(&low);
+            }
+        }
+        "background-attachment" => {
+            if let PropertyValue::Keyword(k) = &decl.value
+                && let Some(list) = crate::background::parse_list(k, crate::background::parse_attachment)
+            {
+                computed.bg_mut().attachments = list;
+            }
+        }
+        "background-origin" => {
+            if let PropertyValue::Keyword(k) = &decl.value
+                && let Some(list) = crate::background::parse_list(k, crate::background::parse_box)
+            {
+                computed.bg_mut().origins = list;
             }
         }
         "mask-size" | "-webkit-mask-size" => {
@@ -1725,14 +2312,40 @@ fn apply_declaration(
                 }
             }
         }
+        "contain" => {
+            computed.contain_paint = matches!(&decl.value, PropertyValue::Keyword(k)
+                if k.split_whitespace().any(|t| ["paint", "strict", "content"].iter().any(|w| t.eq_ignore_ascii_case(w))));
+        }
         "overflow" | "overflow-x" | "overflow-y" => {
             let kw = match &decl.value {
                 PropertyValue::Keyword(k) => Some(k.as_str()),
                 PropertyValue::Auto => Some("auto"),
                 _ => None,
             };
+            computed.overflow_visible_declared =
+                kw.is_some_and(|k| k.split_whitespace().all(|t| t.eq_ignore_ascii_case("visible")));
             if let Some(k) = kw {
                 let low = k.to_ascii_lowercase();
+                // `overflow: <x> <y>`; one value sets both. A visible axis next to a
+                // scrolling one computes to auto (CSS Overflow 3 §3.1).
+                let parts: Vec<Option<crate::values::Overflow>> =
+                    low.split_whitespace().map(crate::values::Overflow::parse).collect();
+                let axes = match (decl.name.as_str(), parts.as_slice()) {
+                    ("overflow", [Some(a)]) => Some((Some(*a), Some(*a))),
+                    ("overflow", [Some(a), Some(b)]) => Some((Some(*a), Some(*b))),
+                    ("overflow-x", [Some(a)]) => Some((Some(*a), None)),
+                    ("overflow-y", [Some(a)]) => Some((None, Some(*a))),
+                    _ => None,
+                };
+                if let Some((x, y)) = axes {
+                    if let Some(x) = x {
+                        computed.overflow_x = x;
+                    }
+                    if let Some(y) = y {
+                        computed.overflow_y = y;
+                    }
+                }
+                let low = low.split_whitespace().next().unwrap_or("").to_string();
                 let is_clip = matches!(low.as_str(), "hidden" | "clip" | "auto" | "scroll" | "overlay");
                 if decl.name == "overflow" {
                     computed.overflow_hidden = is_clip;
@@ -1838,32 +2451,56 @@ fn apply_declaration(
             _ => {}
         },
         "box-shadow" => match &decl.value {
-            PropertyValue::Shadow {
-                x,
-                y,
-                blur,
-                color,
-            } => computed.box_shadow = Some((*x, *y, *blur, *color)),
-            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
-                computed.box_shadow = None
-            }
-            PropertyValue::Keyword(k) => {
-                let first_layer = k.split(',').next().unwrap_or(k);
-                let nums: Vec<f32> = first_layer
-                    .split_whitespace()
-                    .filter_map(|t| parse_css_len_str(t, elem_fs))
+            PropertyValue::BoxShadows(layers) => {
+                let resolved: Option<Vec<BoxShadowLayer>> = layers
+                    .iter()
+                    .map(|l| {
+                        Some(BoxShadowLayer {
+                            offset_x: resolve_px(&l.offset_x, elem_fs)?,
+                            offset_y: resolve_px(&l.offset_y, elem_fs)?,
+                            blur: resolve_px(&l.blur, elem_fs)?.max(0.0),
+                            spread: resolve_px(&l.spread, elem_fs)?,
+                            color: l.color,
+                            inset: l.inset,
+                        })
+                    })
                     .collect();
-                if nums.len() >= 2 && computed.color.a > 0 {
-                    computed.box_shadow = Some((
-                        nums[0],
-                        nums[1],
-                        nums.get(2).copied().unwrap_or(0.0).max(0.0),
-                        computed.color,
-                    ));
+                if let Some(resolved) = resolved {
+                    computed.box_shadow = resolved
+                        .iter()
+                        .find(|l| !l.inset)
+                        .map(|l| (l.offset_x, l.offset_y, l.blur, l.color.unwrap_or(computed.color)));
+                    computed.box_shadows = Some(resolved.into());
+                }
+            }
+            PropertyValue::Shadow { x, y, blur, color } => {
+                computed.box_shadow = Some((*x, *y, *blur, *color));
+                computed.box_shadows = Some(
+                    vec![BoxShadowLayer {
+                        offset_x: *x,
+                        offset_y: *y,
+                        blur: *blur,
+                        spread: 0.0,
+                        color: Some(*color),
+                        inset: false,
+                    }]
+                    .into(),
+                );
+            }
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
+                computed.box_shadow = None;
+                computed.box_shadows = None;
+            }
+            PropertyValue::Keyword(k) if !k.contains("var(") => {
+                // A value only known after var() substitution: parse it as a declaration.
+                for d in nirvana_css::parse_inline_declarations(&format!("box-shadow: {k}")) {
+                    if matches!(d.value, PropertyValue::BoxShadows(_)) {
+                        apply_declaration(computed, &d, parent_font_size, parent_style);
+                    }
                 }
             }
             _ => {}
-        }
+        },
         "color-scheme" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 let mut has_dark = false;
@@ -1889,15 +2526,62 @@ fn apply_declaration(
             _ => {}
         },
         "background-image" => match &decl.value {
+            PropertyValue::ImageLayers(layers) => {
+                use crate::background::BgImage;
+                let mut images = Vec::with_capacity(layers.len());
+                for layer in layers {
+                    images.push(match layer {
+                        PropertyValue::Gradient(g) => {
+                            let mut g = g.clone();
+                            g.resolve_lengths(
+                                elem_fs,
+                                rem_px(),
+                                ACTIVE_VW_PX.with(Cell::get),
+                                ACTIVE_VH_PX.with(Cell::get),
+                            );
+                            BgImage::Gradient(g)
+                        }
+                        PropertyValue::ImageUrl(u) => BgImage::Url(u.clone()),
+                        _ => BgImage::None,
+                    });
+                }
+                // The single-image fields keep the top visible layer for code that only
+                // looks at one image (background-clip: text, image preloading).
+                computed.background_image = images.iter().find_map(|i| match i {
+                    BgImage::Gradient(g) if !g.is_fully_transparent() => Some(g.clone()),
+                    _ => None,
+                });
+                computed.background_image_url = images.iter().find_map(|i| match i {
+                    BgImage::Url(u) => Some(u.clone()),
+                    _ => None,
+                });
+                computed.bg_mut().images = images;
+            }
             PropertyValue::Gradient(gradient) => {
-                computed.background_image = Some(gradient.clone());
+                if let Some(bg) = computed.bg.as_mut() {
+                    std::sync::Arc::make_mut(bg).images.clear();
+                }
+                let mut gradient = gradient.clone();
+                gradient.resolve_lengths(
+                    elem_fs,
+                    rem_px(),
+                    ACTIVE_VW_PX.with(Cell::get),
+                    ACTIVE_VH_PX.with(Cell::get),
+                );
+                computed.background_image = Some(gradient);
                 computed.background_image_url = None;
             }
             PropertyValue::ImageUrl(url) => {
+                if let Some(bg) = computed.bg.as_mut() {
+                    std::sync::Arc::make_mut(bg).images.clear();
+                }
                 computed.background_image_url = Some(url.clone());
                 computed.background_image = None;
             }
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none") => {
+                if let Some(bg) = computed.bg.as_mut() {
+                    std::sync::Arc::make_mut(bg).images.clear();
+                }
                 computed.background_image = None;
                 computed.background_image_url = None;
             }
@@ -1907,6 +2591,17 @@ fn apply_declaration(
             if let PropertyValue::Keyword(k) = &decl.value {
                 computed.background_clip_text = k.split(',')
                     .any(|part| part.trim().eq_ignore_ascii_case("text"));
+                // `text` clips to the glyphs; for box painting it reads as border-box.
+                let entry = |e: &str| {
+                    if e.trim().eq_ignore_ascii_case("text") {
+                        Some(crate::background::BoxArea::BorderBox)
+                    } else {
+                        crate::background::parse_box(e)
+                    }
+                };
+                if let Some(list) = crate::background::parse_list(k, entry) {
+                    computed.bg_mut().clips = list;
+                }
             }
         }
         "-webkit-text-fill-color" => match &decl.value {
@@ -1916,13 +2611,26 @@ fn apply_declaration(
             }
             _ => {}
         },
-        "border-color" => match &decl.value {
-            PropertyValue::Color(c) => computed.border_color = Some(*c),
-            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") => {
-                computed.border_color = Some(computed.color)
+        "border-color" | "border-top-color" | "border-right-color" | "border-bottom-color"
+        | "border-left-color" => {
+            let color = match &decl.value {
+                PropertyValue::Color(c) => Some(Some(*c)),
+                PropertyValue::Keyword(k)
+                    if matches!(
+                        k.trim().to_ascii_lowercase().as_str(),
+                        "currentcolor" | "initial" | "unset" | "revert"
+                    ) =>
+                {
+                    Some(None)
+                }
+                _ => None,
+            };
+            if let Some(c) = color {
+                for &i in border_sides(&decl.name) {
+                    computed.border_colors[i] = c;
+                }
             }
-            _ => {}
-        },
+        }
         "margin-top" => apply_length(&mut computed.margin_top, &decl.value, elem_fs),
         "margin-right" => apply_length(&mut computed.margin_right, &decl.value, elem_fs),
         "margin-bottom" => apply_length(&mut computed.margin_bottom, &decl.value, elem_fs),
@@ -1930,81 +2638,37 @@ fn apply_declaration(
         "padding-right" => apply_padding(&mut computed.padding_right, &decl.value, elem_fs),
         "padding-bottom" => apply_padding(&mut computed.padding_bottom, &decl.value, elem_fs),
         "padding-left" => apply_padding(&mut computed.padding_left, &decl.value, elem_fs),
-        "border" | "border-width" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
-                let p = p.max(0.0);
-                computed.border_width = p;
-                computed.border_top_width = p;
-                computed.border_right_width = p;
-                computed.border_bottom_width = p;
-                computed.border_left_width = p;
+        "border" | "border-width" | "border-top-width" | "border-right-width"
+        | "border-bottom-width" | "border-left-width" => {
+            let px = match &decl.value {
+                PropertyValue::Keyword(k) => match k.trim().to_ascii_lowercase().as_str() {
+                    "thin" => Some(1.0),
+                    "medium" | "initial" | "unset" | "revert" => Some(BORDER_MEDIUM_PX),
+                    "thick" => Some(5.0),
+                    _ => resolve_px(&decl.value, elem_fs),
+                },
+                other => resolve_px(other, elem_fs),
+            };
+            if let Some(p) = px.filter(|p| p.is_finite()) {
+                for &i in border_sides(&decl.name) {
+                    computed.border_spec_widths[i] = p.max(0.0);
+                }
             }
         }
-        "border-top-width" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
-                let p = p.max(0.0);
-                computed.border_top_width = p;
-                computed.border_width = computed.border_width.max(p);
-            }
-        }
-        "border-right-width" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
-                let p = p.max(0.0);
-                computed.border_right_width = p;
-                computed.border_width = computed.border_width.max(p);
-            }
-        }
-        "border-bottom-width" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
-                let p = p.max(0.0);
-                computed.border_bottom_width = p;
-                computed.border_width = computed.border_width.max(p);
-            }
-        }
-        "border-left-width" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
-                let p = p.max(0.0);
-                computed.border_left_width = p;
-                computed.border_width = computed.border_width.max(p);
-            }
-        }
-        "border-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
-            {
-                computed.border_width = 0.0;
-                computed.border_top_width = 0.0;
-                computed.border_right_width = 0.0;
-                computed.border_bottom_width = 0.0;
-                computed.border_left_width = 0.0;
-            }
-        }
-        "border-top-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
-            {
-                computed.border_top_width = 0.0;
-            }
-        }
-        "border-right-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
-            {
-                computed.border_right_width = 0.0;
-            }
-        }
-        "border-bottom-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
-            {
-                computed.border_bottom_width = 0.0;
-            }
-        }
-        "border-left-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
-            {
-                computed.border_left_width = 0.0;
+        "border-style" | "border-top-style" | "border-right-style" | "border-bottom-style"
+        | "border-left-style" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let low = k.trim().to_ascii_lowercase();
+                let style = if matches!(low.as_str(), "initial" | "unset" | "revert") {
+                    Some(BorderStyle::None)
+                } else {
+                    BorderStyle::parse(&low)
+                };
+                if let Some(st) = style {
+                    for &i in border_sides(&decl.name) {
+                        computed.border_styles[i] = st;
+                    }
+                }
             }
         }
         "border-radius" => match &decl.value {
@@ -2041,8 +2705,22 @@ fn apply_declaration(
             apply_length(&mut computed.min_width, &decl.value, elem_fs);
         }
         "max-width" => apply_length(&mut computed.max_width, &decl.value, elem_fs),
-        "min-height" => apply_length(&mut computed.min_height, &decl.value, elem_fs),
-        "max-height" => apply_length(&mut computed.max_height, &decl.value, elem_fs),
+        "min-height" => {
+            computed.min_height_content = matches!(&decl.value, PropertyValue::Keyword(k)
+                if matches!(k.to_ascii_lowercase().as_str(), "min-content" | "max-content" | "fit-content"));
+            apply_length(&mut computed.min_height, &decl.value, elem_fs);
+        }
+        "writing-mode" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let k = k.to_ascii_lowercase();
+                computed.vertical_writing_mode = k.starts_with("vertical") || k.starts_with("sideways") || k == "tb" || k.starts_with("tb-");
+            }
+        }
+        "max-height" => {
+            computed.max_height_content = matches!(&decl.value, PropertyValue::Keyword(k)
+                if matches!(k.to_ascii_lowercase().as_str(), "min-content" | "max-content" | "fit-content"));
+            apply_length(&mut computed.max_height, &decl.value, elem_fs);
+        }
         "text-indent" => apply_length(&mut computed.text_indent, &decl.value, elem_fs),
         "outline-width" => {
             if let Some(p) = resolve_px(&decl.value, elem_fs) {
@@ -2050,22 +2728,56 @@ fn apply_declaration(
             }
         }
         "outline-offset" => {
-            if let Some(p) = resolve_px(&decl.value, elem_fs) {
+            if let PropertyValue::Keyword(k) = &decl.value
+                && k.eq_ignore_ascii_case("inset")
+            {
+                computed.outline_offset_inset = true;
+                computed.outline_offset = 0.0;
+            } else if let Some(p) = resolve_px(&decl.value, elem_fs) {
                 computed.outline_offset = p;
+                computed.outline_offset_inset = false;
             }
         }
-        "outline-color" => match &decl.value {
-            PropertyValue::Color(c) => computed.outline_color = Some(*c),
+        "accent-color" => match &decl.value {
+            PropertyValue::Color(c) => computed.accent_color = Some(*c),
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("auto") => computed.accent_color = None,
+            PropertyValue::Auto => computed.accent_color = None,
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") => {
-                computed.outline_color = Some(computed.color);
+                computed.accent_color = Some(computed.color);
+            }
+            _ => {}
+        },
+        "outline-color" => match &decl.value {
+            PropertyValue::Color(c) => {
+                computed.outline_color = Some(*c);
+                computed.outline_color_auto = false;
+            }
+            PropertyValue::Auto => {
+                computed.outline_color = None;
+                computed.outline_color_auto = true;
+            }
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("auto") => {
+                computed.outline_color = None;
+                computed.outline_color_auto = true;
+            }
+            // `None` paints in the element's own (used) `color`.
+            PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") || k.eq_ignore_ascii_case("invert") => {
+                computed.outline_color = None;
+                computed.outline_color_auto = false;
             }
             _ => {}
         },
         "outline-style" => {
-            if let PropertyValue::Keyword(k) = &decl.value
-                && (k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden"))
+            let auto = matches!(&decl.value, PropertyValue::Auto)
+                || matches!(&decl.value, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("auto"));
+            if auto {
+                computed.outline_style = BorderStyle::Solid;
+                computed.outline_auto = true;
+            } else if let PropertyValue::Keyword(k) = &decl.value
+                && let Some(st) = BorderStyle::parse(k)
             {
-                computed.outline_width = 0.0;
+                computed.outline_style = st;
+                computed.outline_auto = false;
             }
         }
         "text-shadow" => match &decl.value {
@@ -2106,11 +2818,40 @@ fn apply_declaration(
                 };
             }
         }
-        "line-clamp" | "-webkit-line-clamp" => {
+        "line-clamp" => {
+            computed.line_clamp_auto = false;
             if let Some(n) = unitless_number(&decl.value) {
                 computed.line_clamp = if n >= 1.0 { n.round().min(1000.0) as u32 } else { 0 };
-            } else if matches!(&decl.value, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none")) {
+            } else if let PropertyValue::Keyword(k) = &decl.value {
+                // `line-clamp: none | auto | <integer> [block-ellipsis]`: the shorthand's
+                // other parts (`continue`, `block-ellipsis`) only change how it is drawn.
+                let mut lines = 0u32;
+                let mut auto = false;
+                for t in k.split_whitespace() {
+                    if t.eq_ignore_ascii_case("auto") {
+                        auto = true;
+                    } else if let Ok(n) = t.parse::<f32>() {
+                        lines = if n >= 1.0 { n.round().min(1000.0) as u32 } else { 0 };
+                    }
+                }
+                computed.line_clamp = lines;
+                computed.line_clamp_auto = auto && lines == 0;
+            } else if matches!(decl.value, PropertyValue::Auto) {
                 computed.line_clamp = 0;
+                computed.line_clamp_auto = true;
+            }
+        }
+        "-webkit-line-clamp" => {
+            if let Some(n) = unitless_number(&decl.value) {
+                computed.webkit_line_clamp = if n >= 1.0 { n.round().min(1000.0) as u32 } else { 0 };
+            } else if matches!(&decl.value, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none")) {
+                computed.webkit_line_clamp = 0;
+            }
+        }
+        "-webkit-box-orient" | "box-orient" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.webkit_box_vertical =
+                    k.eq_ignore_ascii_case("vertical") || k.eq_ignore_ascii_case("block-axis");
             }
         }
         "text-overflow" => {
@@ -2142,6 +2883,11 @@ fn apply_declaration(
                     }
                     _ => WordBreak::Normal,
                 };
+            }
+        }
+        "object-position" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.object_position = parse_background_position(&k.to_ascii_lowercase(), elem_fs);
             }
         }
         "object-fit" => {
@@ -2323,24 +3069,33 @@ fn apply_declaration(
         "flex-wrap" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 computed.flex_wrap = !k.eq_ignore_ascii_case("nowrap");
+                computed.flex_wrap_balance = k.eq_ignore_ascii_case("balance");
+                computed.flex_wrap_reverse = k.trim().eq_ignore_ascii_case("wrap-reverse");
             }
         }
         "flex-flow" => {
             if let PropertyValue::Keyword(k) = &decl.value {
+                // `flex-flow: <direction> || <wrap>`; a part left out goes back to its
+                // initial value (`row`, `nowrap`).
                 let low = k.to_ascii_lowercase();
-                if low.contains("column") {
-                    computed.flex_direction_column = true;
-                } else if low.contains("row") {
-                    computed.flex_direction_column = false;
+                let (mut col, mut rev, mut wrap, mut wrap_rev) = (false, false, false, false);
+                for t in low.split_whitespace() {
+                    match t {
+                        "row" => (col, rev) = (false, false),
+                        "row-reverse" => (col, rev) = (false, true),
+                        "column" => (col, rev) = (true, false),
+                        "column-reverse" => (col, rev) = (true, true),
+                        "nowrap" => (wrap, wrap_rev) = (false, false),
+                        "wrap" => (wrap, wrap_rev) = (true, false),
+                        "wrap-reverse" => (wrap, wrap_rev) = (true, true),
+                        _ => {}
+                    }
                 }
-                if low.contains("reverse") {
-                    computed.flex_reverse = true;
-                }
-                if low.contains("wrap") && !low.contains("nowrap") {
-                    computed.flex_wrap = true;
-                } else if low.contains("nowrap") {
-                    computed.flex_wrap = false;
-                }
+                computed.flex_direction_column = col;
+                computed.flex_reverse = rev;
+                computed.flex_wrap = wrap;
+                computed.flex_wrap_reverse = wrap_rev;
+                computed.flex_wrap_balance = false;
             }
         }
         "grid-template-columns" => match &decl.value {
@@ -2553,29 +3308,49 @@ fn apply_declaration(
             }
         }
         "gap" => {
-            if let Some(px) = resolve_px(&decl.value, elem_fs) {
+            if let PropertyValue::Percent(p) = &decl.value {
+                computed.gap = 0.0;
+                computed.row_gap = 0.0;
+                computed.column_gap = 0.0;
+                computed.row_gap_pct = Some(p.max(0.0));
+                computed.column_gap_pct = Some(p.max(0.0));
+            } else if let Some(px) = resolve_px(&decl.value, elem_fs) {
                 let g = px.max(0.0);
                 computed.gap = g;
                 computed.row_gap = g;
                 computed.column_gap = g;
+                computed.row_gap_pct = None;
+                computed.column_gap_pct = None;
+            } else if is_normal_keyword(&decl.value) {
+                computed.gap = 0.0;
+                computed.row_gap = 0.0;
+                computed.column_gap = 0.0;
+                computed.row_gap_pct = None;
+                computed.column_gap_pct = None;
             }
         }
         "column-gap" => {
-            if let Some(px) = resolve_px(&decl.value, elem_fs) {
-                let g = px.max(0.0);
-                computed.column_gap = g;
-                if computed.gap == 0.0 {
-                    computed.gap = g;
-                }
+            if let PropertyValue::Percent(p) = &decl.value {
+                computed.column_gap = 0.0;
+                computed.column_gap_pct = Some(p.max(0.0));
+            } else if let Some(px) = resolve_px(&decl.value, elem_fs) {
+                computed.column_gap = px.max(0.0);
+                computed.column_gap_pct = None;
+            } else if is_normal_keyword(&decl.value) {
+                computed.column_gap = 0.0;
+                computed.column_gap_pct = None;
             }
         }
         "row-gap" => {
-            if let Some(px) = resolve_px(&decl.value, elem_fs) {
-                let g = px.max(0.0);
-                computed.row_gap = g;
-                if computed.gap == 0.0 {
-                    computed.gap = g;
-                }
+            if let PropertyValue::Percent(p) = &decl.value {
+                computed.row_gap = 0.0;
+                computed.row_gap_pct = Some(p.max(0.0));
+            } else if let Some(px) = resolve_px(&decl.value, elem_fs) {
+                computed.row_gap = px.max(0.0);
+                computed.row_gap_pct = None;
+            } else if is_normal_keyword(&decl.value) {
+                computed.row_gap = 0.0;
+                computed.row_gap_pct = None;
             }
         }
         "box-sizing" => {
@@ -2613,7 +3388,8 @@ fn apply_declaration(
         }
         "justify-content" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
+                computed.justify_content_safe = is_safe_alignment(k);
+                let low = align_keyword(&k.to_ascii_lowercase());
                 computed.justify_center = low == "center" || low.ends_with(" center");
                 computed.justify_space_between = low == "space-between";
                 computed.justify_space_around = low == "space-around";
@@ -2625,32 +3401,69 @@ fn apply_declaration(
         // `align-content: center` on a single-line flex row must not centre its items.
         "align-items" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
+                computed.align_items_safe = is_safe_alignment(k);
+                let low = align_keyword(&k.to_ascii_lowercase());
                 computed.align_center = low == "center" || low.ends_with(" center");
                 computed.align_end = low == "flex-end" || low == "end" || low.ends_with(" end");
+                computed.align_start = is_align_start_keyword(&low);
+            }
+        }
+        // The legacy WebKit box (`display: -webkit-box`, still on many mobile sites):
+        // `-webkit-box-align`, `-webkit-box-pack`, `-webkit-box-flex`,
+        // `-webkit-box-ordinal-group` and `-webkit-box-direction` map onto flexbox.
+        "-webkit-box-align" | "box-align" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let low = k.to_ascii_lowercase();
+                computed.align_center = low == "center";
+                computed.align_end = low == "end";
+                computed.align_start = low == "start" || low == "baseline";
+            }
+        }
+        "-webkit-box-pack" | "box-pack" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                let low = k.to_ascii_lowercase();
+                computed.justify_center = low == "center";
+                computed.justify_end = low == "end";
+                computed.justify_space_between = low == "justify";
+                computed.justify_space_around = false;
+                computed.justify_space_evenly = false;
+            }
+        }
+        "-webkit-box-flex" | "box-flex" => {
+            if let Some(n) = unitless_number(&decl.value) {
+                computed.webkit_box_flex = n.max(0.0);
+            }
+        }
+        "-webkit-box-ordinal-group" | "box-ordinal-group" => {
+            if let Some(n) = unitless_number(&decl.value) {
+                computed.flex_order = n.round() as i32;
+            }
+        }
+        "-webkit-box-direction" | "box-direction" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.flex_reverse = k.eq_ignore_ascii_case("reverse");
             }
         }
         "align-content" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                set_align_content(computed, &k.to_ascii_lowercase());
+                set_align_content(computed, &align_keyword(&k.to_ascii_lowercase()));
             }
         }
         "justify-items" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
+                let low = align_keyword(&k.to_ascii_lowercase());
                 computed.justify_items_center = low == "center" || low.ends_with(" center");
                 computed.justify_items_end = low == "end" || low == "flex-end" || low == "right";
             }
         }
         "place-items" | "place-content" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
-                let mut parts = low.split_whitespace();
-                let first = parts.next().unwrap_or("");
-                let second = parts.next().unwrap_or(first);
+                let (first, second) = split_place_value(&k.to_ascii_lowercase());
+                let (first, second) = (first.as_str(), second.as_str());
                 if decl.name == "place-items" {
                     computed.align_center = first == "center";
                     computed.align_end = first == "end" || first == "flex-end";
+                    computed.align_start = is_align_start_keyword(first);
                     computed.justify_items_center = second == "center";
                     computed.justify_items_end = second == "end" || second == "flex-end";
                 } else {
@@ -2665,22 +3478,26 @@ fn apply_declaration(
         }
         "align-self" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.align_self = parse_align_self(&k.to_ascii_lowercase());
+                computed.align_self = parse_align_self(&align_keyword(&k.to_ascii_lowercase()));
+                computed.align_self_safe = is_safe_alignment(k);
             }
         }
         "justify-self" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                computed.justify_self = parse_align_self(&k.to_ascii_lowercase());
+                computed.justify_self = parse_align_self(&align_keyword(&k.to_ascii_lowercase()));
             }
         }
         "place-self" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
-                let mut parts = low.split_whitespace();
-                let first = parts.next().unwrap_or("");
-                let second = parts.next().unwrap_or(first);
+                let (first, second) = split_place_value(&k.to_ascii_lowercase());
+                let (first, second) = (first.as_str(), second.as_str());
                 computed.align_self = parse_align_self(first);
                 computed.justify_self = parse_align_self(second);
+            }
+        }
+        "pointer-events" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                computed.pointer_events_none = k.trim().eq_ignore_ascii_case("none");
             }
         }
         "visibility" => {
@@ -2724,6 +3541,40 @@ fn apply_declaration(
             }
             _ => {}
         },
+        "-nirvana-border-spacing-h" => {
+            if let Some(px) = resolve_px(&decl.value, elem_fs) {
+                computed.border_spacing_h = px.max(0.0);
+            }
+        }
+        "-nirvana-border-spacing-v" => {
+            if let Some(px) = resolve_px(&decl.value, elem_fs) {
+                computed.border_spacing_v = px.max(0.0);
+            }
+        }
+        "border-spacing" => {
+            if let Some(px) = resolve_px(&decl.value, elem_fs) {
+                computed.border_spacing_h = px.max(0.0);
+                computed.border_spacing_v = px.max(0.0);
+            }
+        }
+        "table-layout" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                match k.to_ascii_lowercase().as_str() {
+                    "fixed" => computed.table_layout_fixed = true,
+                    "auto" => computed.table_layout_fixed = false,
+                    _ => {}
+                }
+            }
+        }
+        "border-collapse" => {
+            if let PropertyValue::Keyword(k) = &decl.value {
+                match k.to_ascii_lowercase().as_str() {
+                    "collapse" => computed.border_collapse = true,
+                    "separate" => computed.border_collapse = false,
+                    _ => {}
+                }
+            }
+        }
         "letter-spacing" => match &decl.value {
             PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("normal") => {
                 computed.letter_spacing = 0.0
@@ -2822,6 +3673,59 @@ struct NamedGridPlacement {
     start_name: Option<String>,
     end_name: Option<String>,
     span: Option<usize>,
+}
+
+/// SVG presentation properties the SVG renderer reads from the page's CSS.
+const SVG_PRESENTATION_PROPS: [&str; 15] = [
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-opacity",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-miterlimit",
+    "fill-opacity",
+    "fill-rule",
+    "clip-rule",
+    "stop-opacity",
+    "opacity",
+    "visibility",
+    "display",
+    "paint-order",
+];
+
+/// A declared value as SVG attribute text.
+fn svg_decl_text(v: &PropertyValue) -> Option<String> {
+    Some(match v {
+        PropertyValue::Keyword(k) => k.trim().to_string(),
+        PropertyValue::Px(p) => format!("{p}"),
+        PropertyValue::Number(n) => format!("{n}"),
+        PropertyValue::Percent(p) => format!("{p}%"),
+        PropertyValue::Color(c) => format!("rgba({},{},{},{})", c.r, c.g, c.b, c.a as f32 / 255.0),
+        _ => return None,
+    })
+}
+
+/// Puts the `translate`, `rotate` and `scale` properties in front of the `transform`
+/// list (CSS Transforms 2: translate, rotate, scale, then transform).
+fn fold_individual_transforms(computed: &mut ComputedValues) {
+    if computed.indiv_translate.is_empty() && computed.indiv_rotate.is_empty() && computed.indiv_scale.is_empty() {
+        return;
+    }
+    let mut ops = Vec::new();
+    ops.extend(computed.indiv_translate.iter().cloned());
+    ops.extend(computed.indiv_rotate.iter().cloned());
+    ops.extend(computed.indiv_scale.iter().cloned());
+    let t = computed.transform;
+    if !t.is_identity() {
+        ops.push(crate::effects::TransformOp::Translate(Length::Px(t.tx), Length::Px(t.ty), 0.0));
+        if (t.scale_x - 1.0).abs() > 1e-4 || (t.scale_y - 1.0).abs() > 1e-4 {
+            ops.push(crate::effects::TransformOp::Scale(t.scale_x, t.scale_y, 1.0));
+        }
+        computed.transform = Transform2d::default();
+    }
+    ops.append(&mut computed.transform_ops);
+    computed.transform_ops = ops;
 }
 
 /// Parses `grid-column` / `grid-row` text that names lines (CSS Grid §8.3). A single
@@ -2924,12 +3828,26 @@ fn unitless_number(val: &PropertyValue) -> Option<f32> {
     }
 }
 
+fn is_normal_keyword(val: &PropertyValue) -> bool {
+    matches!(val, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("normal"))
+}
+
+/// The line height that `lh` refers to: `normal` counts as 1.2 times the font size.
+fn used_line_height_px(cs: &ComputedValues) -> f32 {
+    match cs.line_height_factor {
+        Some(f) => f * cs.font_size,
+        None if cs.line_height > 0.0 => cs.line_height,
+        None => cs.font_size * 1.2,
+    }
+}
+
 fn resolve_px(val: &PropertyValue, ref_font_size: f32) -> Option<f32> {
     let raw = match val {
         PropertyValue::Px(p) => Some(*p),
         PropertyValue::Number(n) if *n == 0.0 => Some(0.0),
         PropertyValue::Em(e) => Some(*e * ref_font_size),
         PropertyValue::Rem(r) => Some(*r * rem_px()),
+        PropertyValue::Lh(l) => Some(*l * ACTIVE_LH_PX.with(Cell::get)),
         PropertyValue::Pt(pt) => Some(*pt * (4.0 / 3.0)),
         PropertyValue::Vw(vw) => Some(*vw * ACTIVE_VW_PX.with(Cell::get)),
         PropertyValue::Vh(vh) => Some(*vh * ACTIVE_VH_PX.with(Cell::get)),
@@ -3097,80 +4015,215 @@ fn parse_background_repeat(low: &str) -> BackgroundRepeat {
     }
 }
 
-fn parse_pos_token(tok: &str, elem_fs: f32) -> Option<PosCoord> {
-    match tok {
-        "left" | "top" => Some(PosCoord::ZERO),
-        "center" => Some(PosCoord::CENTER),
-        "right" | "bottom" => Some(PosCoord::END),
-        _ => {
-            if let Some(p) = tok.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()) {
-                Some(PosCoord { pct: p / 100.0, px: 0.0 })
-            } else {
-                parse_css_len_str(tok, elem_fs)
-                    .or_else(|| (tok == "0").then_some(0.0))
-                    .map(|px| PosCoord { pct: 0.0, px })
+/// Splits a value at top-level whitespace, keeping `calc(a + b)` and the like whole.
+fn split_top_level_ws(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start: Option<usize> = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => {
+                depth += 1;
+                start.get_or_insert(i);
             }
+            ')' => depth -= 1,
+            c if c.is_whitespace() && depth <= 0 => {
+                if let Some(st) = start.take() {
+                    out.push(&text[st..i]);
+                }
+                continue;
+            }
+            _ => {
+                start.get_or_insert(i);
+            }
+        }
+    }
+    if let Some(st) = start {
+        out.push(&text[st..]);
+    }
+    out
+}
+
+/// A `<length-percentage>` position offset: `25%`, `10px`, `0`, `calc(50% - 4px)`,
+/// `min(0%, 100%)`.
+fn parse_pos_offset(tok: &str, elem_fs: f32) -> Option<PosCoord> {
+    if let Some(p) = tok.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()) {
+        return Some(PosCoord::linear(p / 100.0, 0.0));
+    }
+    if tok == "0" {
+        return Some(PosCoord::ZERO);
+    }
+    if let Some(open) = tok.find('(')
+        && tok.ends_with(')')
+    {
+        let name = &tok[..open];
+        if !matches!(name, "calc" | "min" | "max" | "clamp" | "-webkit-calc") {
+            return None;
+        }
+        let name = if name == "-webkit-calc" { "calc" } else { name };
+        let mut toks = nirvana_css::tokenizer::CssTokenizer::new(&tok[open + 1..tok.len() - 1]).tokenize_all();
+        toks.pop();
+        let node = nirvana_css::calc::parse_math_function(name, &toks)?;
+        if !node.has_percent() {
+            let px = node.eval(&calc_context(elem_fs, 0.0));
+            return px.is_finite().then_some(PosCoord::linear(0.0, px));
+        }
+        let c = reduce_calc(&node, elem_fs)?;
+        return Some(if c.op == CalcOp::Linear {
+            PosCoord::linear(c.args[0].1 / 100.0, c.args[0].0)
+        } else {
+            PosCoord { pct: 0.0, px: 0.0, math: Some(c) }
+        });
+    }
+    parse_css_len_str(tok, elem_fs).map(|px| PosCoord::linear(0.0, px))
+}
+
+/// `100% - offset`: an offset measured from the right or bottom edge.
+fn from_far_edge(off: PosCoord) -> PosCoord {
+    match off.math {
+        None => PosCoord::linear(1.0 - off.pct, -off.px),
+        Some(m) => {
+            let mut out = m;
+            let n = (m.len as usize).clamp(1, 3);
+            for k in 0..n {
+                out.args[k] = (-m.args[k].0, 100.0 - m.args[k].1);
+            }
+            out.op = match m.op {
+                CalcOp::Min => CalcOp::Max,
+                CalcOp::Max => CalcOp::Min,
+                CalcOp::Linear => CalcOp::Linear,
+                // -clamp(a, b, c) = clamp(-c, -b, -a)
+                CalcOp::Clamp => {
+                    out.args.swap(0, 2);
+                    CalcOp::Clamp
+                }
+            };
+            PosCoord { pct: 0.0, px: 0.0, math: Some(out) }
         }
     }
 }
 
-fn parse_background_position(low: &str, elem_fs: f32) -> BackgroundPosition {
-    let tokens: Vec<&str> = low.split_whitespace().collect();
-    if tokens.is_empty() {
-        return BackgroundPosition::default();
+#[derive(Clone, Copy, PartialEq)]
+enum PosKw {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+}
+
+fn pos_keyword(tok: &str) -> Option<PosKw> {
+    Some(match tok {
+        "left" => PosKw::Left,
+        "right" => PosKw::Right,
+        "top" => PosKw::Top,
+        "bottom" => PosKw::Bottom,
+        "center" => PosKw::Center,
+        _ => return None,
+    })
+}
+
+fn keyword_coord(kw: PosKw) -> PosCoord {
+    match kw {
+        PosKw::Left | PosKw::Top => PosCoord::ZERO,
+        PosKw::Center => PosCoord::CENTER,
+        PosKw::Right | PosKw::Bottom => PosCoord::END,
     }
-    if tokens.len() == 1 {
-        let t = tokens[0];
-        if t == "top" || t == "bottom" {
-            return BackgroundPosition {
-                x: PosCoord::CENTER,
-                y: parse_pos_token(t, elem_fs).unwrap_or(PosCoord::ZERO),
-            };
+}
+
+/// Parses one `<bg-position>` (CSS Backgrounds 3 §3.6): one to four values, with edge
+/// keywords that may carry an offset (`right 25% bottom 10px`). Returns `None` when the
+/// value is invalid.
+fn parse_bg_position(low: &str, elem_fs: f32) -> Option<BackgroundPosition> {
+    let tokens = split_top_level_ws(low.trim());
+    let is_x = |k: PosKw| matches!(k, PosKw::Left | PosKw::Right);
+    let is_y = |k: PosKw| matches!(k, PosKw::Top | PosKw::Bottom);
+    match tokens.as_slice() {
+        [] => None,
+        [t] => {
+            if let Some(k) = pos_keyword(t) {
+                return Some(if is_y(k) {
+                    BackgroundPosition { x: PosCoord::CENTER, y: keyword_coord(k) }
+                } else {
+                    BackgroundPosition { x: keyword_coord(k), y: PosCoord::CENTER }
+                });
+            }
+            Some(BackgroundPosition { x: parse_pos_offset(t, elem_fs)?, y: PosCoord::CENTER })
         }
-        return BackgroundPosition {
-            x: parse_pos_token(t, elem_fs).unwrap_or(PosCoord::CENTER),
-            y: PosCoord::CENTER,
-        };
-    }
-    // Check edge + offset pairs (`right 12px`, `bottom 4px`) when 3 or 4 tokens appear.
-    let mut x = PosCoord::ZERO;
-    let mut y = PosCoord::ZERO;
-    if tokens.len() >= 3 {
-        let mut i = 0;
-        let mut assigned_x = false;
-        while i < tokens.len() {
-            let t = tokens[i];
-            let is_x_edge = matches!(t, "left" | "right");
-            let is_y_edge = matches!(t, "top" | "bottom");
-            let mut coord = parse_pos_token(t, elem_fs).unwrap_or(PosCoord::CENTER);
-            if (is_x_edge || is_y_edge)
-                && i + 1 < tokens.len()
-                && !matches!(tokens[i + 1], "left" | "right" | "top" | "bottom" | "center")
-                && let Some(off) = parse_css_len_str(tokens[i + 1], elem_fs)
-            {
-                coord.px = if t == "right" || t == "bottom" { -off } else { off };
+        [a, b] => {
+            let (ka, kb) = (pos_keyword(a), pos_keyword(b));
+            match (ka, kb) {
+                (Some(ka), Some(kb)) => {
+                    // Two keywords: either order, but not both on one axis.
+                    if is_x(ka) && is_x(kb) || is_y(ka) && is_y(kb) {
+                        return None;
+                    }
+                    if is_y(ka) || is_x(kb) {
+                        Some(BackgroundPosition { x: keyword_coord(kb), y: keyword_coord(ka) })
+                    } else {
+                        Some(BackgroundPosition { x: keyword_coord(ka), y: keyword_coord(kb) })
+                    }
+                }
+                // A length-percentage fixes the order: first is horizontal.
+                (Some(ka), None) => {
+                    if is_y(ka) {
+                        return None;
+                    }
+                    Some(BackgroundPosition { x: keyword_coord(ka), y: parse_pos_offset(b, elem_fs)? })
+                }
+                (None, Some(kb)) => {
+                    if is_x(kb) {
+                        return None;
+                    }
+                    Some(BackgroundPosition { x: parse_pos_offset(a, elem_fs)?, y: keyword_coord(kb) })
+                }
+                (None, None) => Some(BackgroundPosition {
+                    x: parse_pos_offset(a, elem_fs)?,
+                    y: parse_pos_offset(b, elem_fs)?,
+                }),
+            }
+        }
+        _ if tokens.len() <= 4 => {
+            // Groups of a keyword optionally followed by an offset.
+            let mut groups: Vec<(PosKw, Option<PosCoord>)> = Vec::new();
+            let mut i = 0;
+            while i < tokens.len() {
+                let k = pos_keyword(tokens[i])?;
+                let off = match tokens.get(i + 1) {
+                    Some(t) if pos_keyword(t).is_none() => {
+                        if k == PosKw::Center {
+                            return None;
+                        }
+                        i += 1;
+                        Some(parse_pos_offset(t, elem_fs)?)
+                    }
+                    _ => None,
+                };
+                groups.push((k, off));
                 i += 1;
             }
-            if is_y_edge || (!is_x_edge && assigned_x) {
-                y = coord;
-            } else {
-                x = coord;
-                assigned_x = true;
+            if groups.len() != 2 {
+                return None;
             }
-            i += 1;
+            let (g0, g1) = (groups[0], groups[1]);
+            // Put the horizontal group first; `center` takes whichever axis is left.
+            let (gx, gy) = if is_y(g0.0) || is_x(g1.0) { (g1, g0) } else { (g0, g1) };
+            if is_y(gx.0) || is_x(gy.0) {
+                return None;
+            }
+            let coord = |(k, off): (PosKw, Option<PosCoord>)| match off {
+                None => keyword_coord(k),
+                Some(o) if matches!(k, PosKw::Right | PosKw::Bottom) => from_far_edge(o),
+                Some(o) => o,
+            };
+            Some(BackgroundPosition { x: coord(gx), y: coord(gy) })
         }
-        return BackgroundPosition { x, y };
+        _ => None,
     }
-    // 2 tokens: handle swapped keywords (`top left` / `center left`).
-    let (a, b) = (tokens[0], tokens[1]);
-    if matches!(a, "top" | "bottom") || matches!(b, "left" | "right") {
-        x = parse_pos_token(b, elem_fs).unwrap_or(PosCoord::ZERO);
-        y = parse_pos_token(a, elem_fs).unwrap_or(PosCoord::ZERO);
-    } else {
-        x = parse_pos_token(a, elem_fs).unwrap_or(PosCoord::ZERO);
-        y = parse_pos_token(b, elem_fs).unwrap_or(PosCoord::ZERO);
-    }
-    BackgroundPosition { x, y }
+}
+
+fn parse_background_position(low: &str, elem_fs: f32) -> BackgroundPosition {
+    parse_bg_position(low, elem_fs).unwrap_or_default()
 }
 
 fn parse_background_size(low: &str, elem_fs: f32) -> BackgroundSize {
@@ -3274,8 +4327,40 @@ fn parse_transform_2d(low: &str, elem_fs: f32) -> Transform2d {
     t
 }
 
+/// Normalises one alignment value: drops the `safe` / `unsafe` overflow keyword (the
+/// engine aligns the same either way) and reads `first baseline` / `last baseline` as
+/// `baseline`.
+fn is_safe_alignment(k: &str) -> bool {
+    k.trim_start().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("safe "))
+}
+
+fn align_keyword(low: &str) -> String {
+    let t = low.trim();
+    let t = t.strip_prefix("unsafe ").or_else(|| t.strip_prefix("safe ")).unwrap_or(t).trim();
+    if t.ends_with("baseline") { "baseline".to_string() } else { t.to_string() }
+}
+
+/// Splits a `place-*` value into its two longhand values, keeping two-word values
+/// (`safe center`, `last baseline`) together; one value sets both.
+fn split_place_value(low: &str) -> (String, String) {
+    let mut parts: Vec<String> = Vec::new();
+    let mut pending = String::new();
+    for tok in low.split_whitespace() {
+        if matches!(tok, "safe" | "unsafe" | "first" | "last") {
+            pending = format!("{tok} ");
+            continue;
+        }
+        parts.push(align_keyword(&format!("{pending}{tok}")));
+        pending.clear();
+    }
+    let first = parts.first().cloned().unwrap_or_default();
+    let second = parts.get(1).cloned().unwrap_or_else(|| first.clone());
+    (first, second)
+}
+
 fn parse_align_self(k: &str) -> AlignSelf {
     match k {
+        "baseline" => AlignSelf::Start,
         "center" => AlignSelf::Center,
         "flex-end" | "end" | "right" | "self-end" => AlignSelf::End,
         "flex-start" | "start" | "left" | "self-start" => AlignSelf::Start,
@@ -3284,9 +4369,18 @@ fn parse_align_self(k: &str) -> AlignSelf {
     }
 }
 
+/// `align-items` values that place items at the cross start without stretching them
+/// (`baseline` is treated as start: single-line items share a first baseline at the top).
+fn is_align_start_keyword(low: &str) -> bool {
+    matches!(low.rsplit(' ').next().unwrap_or(""), "flex-start" | "start" | "self-start")
+        || low.ends_with("baseline")
+}
+
 fn set_align_content(computed: &mut ComputedValues, low: &str) {
     computed.align_content_center = low == "center" || low.ends_with(" center");
     computed.align_content_end = low == "flex-end" || low == "end";
+    computed.align_content_start =
+        low == "flex-start" || low == "start" || low.ends_with("baseline");
     computed.align_content_space_between = low == "space-between";
     computed.align_content_space_around = low == "space-around" || low == "space-evenly";
 }
@@ -3298,4 +4392,104 @@ fn parse_color_text(t: &str) -> Option<nirvana_core::color::Rgba> {
         Some(PropertyValue::Color(c)) => Some(*c),
         _ => None,
     }
+}
+
+/// True when a kept-as-text value uses `sibling-index()` or `sibling-count()`.
+fn uses_tree_counting(v: &PropertyValue) -> bool {
+    match v {
+        PropertyValue::Keyword(k) => {
+            let low = k.to_ascii_lowercase();
+            low.contains("sibling-index(") || low.contains("sibling-count(")
+        }
+        _ => false,
+    }
+}
+
+/// 1-based position of the element among its parent's element children, and how many
+/// element children the parent has (CSS Values 5 tree-counting functions).
+fn sibling_position(dom: &DomTree, node_id: Id<Node>) -> (usize, usize) {
+    let mut before = 0usize;
+    let mut cursor = dom.get_node(node_id).and_then(|n| n.prev_sibling);
+    while let Some(sib) = cursor {
+        if dom.node_type(sib) == Some(NodeType::Element) {
+            before += 1;
+        }
+        cursor = dom.get_node(sib).and_then(|n| n.prev_sibling);
+    }
+    let mut after = 0usize;
+    let mut cursor = dom.get_node(node_id).and_then(|n| n.next_sibling);
+    while let Some(sib) = cursor {
+        if dom.node_type(sib) == Some(NodeType::Element) {
+            after += 1;
+        }
+        cursor = dom.get_node(sib).and_then(|n| n.next_sibling);
+    }
+    (before + 1, before + after + 1)
+}
+
+/// Replaces `sibling-index()` and `sibling-count()` (any case, optional inner spaces)
+/// with the numbers. Returns None when the text uses neither.
+fn substitute_tree_counting(text: &str, index: usize, count: usize) -> Option<String> {
+    let low = text.to_ascii_lowercase();
+    if !low.contains("sibling-index(") && !low.contains("sibling-count(") {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let bytes = text.as_bytes();
+    while i < text.len() {
+        let rest = &low[i..];
+        let hit = if rest.starts_with("sibling-index(") {
+            Some(("sibling-index(".len(), index))
+        } else if rest.starts_with("sibling-count(") {
+            Some(("sibling-count(".len(), count))
+        } else {
+            None
+        };
+        if let Some((len, n)) = hit {
+            let mut j = i + len;
+            while j < text.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < text.len() && bytes[j] == b')' {
+                out.push_str(&n.to_string());
+                i = j + 1;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Some(out)
+}
+
+/// Image URLs of every background layer beyond the first.
+fn layer_urls(s: &ComputedValues) -> Vec<String> {
+    match &s.bg {
+        Some(lists) => lists
+            .images
+            .iter()
+            .filter_map(|i| match i {
+                crate::background::BgImage::Url(u) => Some(u.clone()),
+                _ => None,
+            })
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The physical property for a logical inline-side one (`margin-inline-start` …).
+fn logical_inline_side(name: &str, dir: Direction) -> Option<&'static str> {
+    let rtl = dir == Direction::Rtl;
+    let (start, end) = match name {
+        "margin-inline-start" => ("margin-left", "margin-right"),
+        "padding-inline-start" => ("padding-left", "padding-right"),
+        "inset-inline-start" => ("left", "right"),
+        "margin-inline-end" => ("margin-right", "margin-left"),
+        "padding-inline-end" => ("padding-right", "padding-left"),
+        "inset-inline-end" => ("right", "left"),
+        _ => return None,
+    };
+    Some(if rtl { end } else { start })
 }

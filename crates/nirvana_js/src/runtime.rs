@@ -42,6 +42,11 @@ const MICROTASK_DRAIN_MS: u64 = 500;
 const HOST_CALL_MS: u64 = 1000;
 /// Live-object ceiling for one realm (the engine collects garbage before refusing).
 const MAX_LIVE_OBJECTS: usize = 4_000_000;
+/// Rust stack page scripts may use for re-entrant calls (callbacks, getters, `yield*`).
+/// The Android app runs the engine on its 8 MiB `NirvanaRender` thread (4 MiB for
+/// `NirvanaNet`); 3 MiB leaves room for the caller plus the 1 MiB parse/compile budget,
+/// and lets callback recursion (`tree.map(render)`) go several hundred levels deep.
+const NATIVE_STACK_LIMIT: usize = 3 * 1024 * 1024;
 
 /// True for the error priti12 raises when a script runs out of budget or time.
 fn is_budget_abort(err: &str) -> bool {
@@ -88,6 +93,19 @@ impl Drop for TempRoots {
     }
 }
 
+/// Where a pointer, mouse or touch event happened.
+#[derive(Debug, Clone, Copy)]
+struct PointerInfo {
+    client: (f32, f32),
+    page: (f32, f32),
+}
+
+/// Origin for `Event.timeStamp`.
+fn event_epoch() -> Instant {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
 pub struct JsRuntime {
     vm: Vm,
     log_store: LogStore,
@@ -105,6 +123,7 @@ pub struct JsRuntime {
     net: crate::net::NetBridge,
     module_loader: Rc<crate::module_loader::NirvanaModuleLoader>,
     inline_modules: Cell<u32>,
+    permission_host: Rc<RefCell<crate::permissions::PermissionHost>>,
 }
 
 impl Default for JsRuntime {
@@ -147,6 +166,7 @@ impl JsRuntime {
         };
 
         let mut vm = Vm::new();
+        vm.set_native_stack_limit(NATIVE_STACK_LIMIT);
         vm.max_live_objects = MAX_LIVE_OBJECTS;
         vm.budget = DEFAULT_TICKS;
         let provider_roots = roots.clone();
@@ -156,6 +176,8 @@ impl JsRuntime {
         init_console(&mut vm, log_store.clone());
         init_timers(&mut vm, timer_queue.clone());
         init_storage(&mut vm, storage_backend.clone(), current_origin.clone());
+        let permission_host = Rc::new(RefCell::new(crate::permissions::PermissionHost::default()));
+        crate::permissions::install(&mut vm, permission_host.clone(), current_origin.clone(), current_url.clone());
         crate::webapi::install_web_apis(&mut vm);
         crate::net::install_net(&mut vm, net.clone());
         {
@@ -186,7 +208,20 @@ impl JsRuntime {
             net,
             module_loader,
             inline_modules: Cell::new(0),
+            permission_host,
         }
+    }
+
+    /// Connects this realm to a profile's permission decisions and a tab's outbox of
+    /// prompts and notifications. Call before the page's scripts run.
+    pub fn set_permission_stores(
+        &mut self,
+        store: Rc<RefCell<crate::permissions::SitePermissions>>,
+        outbox: Rc<RefCell<crate::permissions::PageRequests>>,
+    ) {
+        let mut host = self.permission_host.borrow_mut();
+        host.store = store;
+        host.outbox = outbox;
     }
 
     pub fn realm_id(&self) -> u64 {
@@ -227,11 +262,54 @@ impl JsRuntime {
         }
     }
 
+    /// Publishes the natural size of each loaded `<img>` (for `naturalWidth`/`naturalHeight`
+    /// and `complete`).
+    pub fn set_image_natural_sizes(&self, sizes: std::collections::HashMap<NodeId, (f32, f32)>) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.image_natural.borrow_mut() = sizes;
+        }
+    }
+
     /// Updates the viewport scroll offset seen by `getBoundingClientRect()`.
     pub fn set_scroll_offset(&self, x: f32, y: f32) {
         if let Some(ref handle) = self.dom_handle {
             *handle.scroll_offset.borrow_mut() = (x, y);
         }
+    }
+
+    /// Publishes `[client_width, client_height, scroll_width, scroll_height, clips]` per element,
+    /// for `clientWidth`, `scrollHeight` and clamping `scrollTop`.
+    pub fn set_scroll_metrics(&self, metrics: std::collections::HashMap<NodeId, [f32; 5]>) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.scroll_metrics.borrow_mut() = metrics;
+        }
+    }
+
+    /// Sets the layout viewport size scripts see as `innerWidth` / `innerHeight`. Returns
+    /// whether it changed (the page then gets a `resize` event from the engine).
+    pub fn set_viewport(&self, width: f32, height: f32) -> bool {
+        let Some(ref handle) = self.dom_handle else { return false };
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return false;
+        }
+        handle.viewport.replace((width, height)) != (width, height)
+    }
+
+    /// Sets the element scroll offsets scripts see (after the user scrolled a box).
+    pub fn set_element_scroll(&self, offsets: std::collections::HashMap<NodeId, (f32, f32)>) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.element_scroll.borrow_mut() = offsets;
+        }
+    }
+
+    /// The element scroll offsets, if a script changed one (`el.scrollTop = ...`,
+    /// `el.scrollTo(...)`) since the last call.
+    pub fn take_element_scroll_changes(&self) -> Option<std::collections::HashMap<NodeId, (f32, f32)>> {
+        let handle = self.dom_handle.as_ref()?;
+        if !handle.element_scroll_dirty.replace(false) {
+            return None;
+        }
+        Some(handle.element_scroll.borrow().clone())
     }
 
     /// Installs a live `StyleTree`-backed computed property lookup for `window.getComputedStyle(el)`.
@@ -338,6 +416,11 @@ impl JsRuntime {
     fn arm(&mut self, ticks: u64, deadline: Option<Instant>) {
         self.vm.budget = ticks.max(1);
         self.vm.deadline = deadline;
+        // Every entry into page script passes here, so `window.someId` always reflects
+        // the DOM the script is about to see.
+        if let Some(handle) = self.dom_handle.clone() {
+            crate::dom::named::sync(&mut self.vm, &handle);
+        }
     }
 
     fn disarm(&mut self) {
@@ -563,7 +646,24 @@ impl JsRuntime {
         let listeners = handle.events.take_phase_listeners(target, event_type, None);
         let Ok(target_val) = self.target_value(&handle, target) else { return };
         let handler_prop = format!("on{event_type}");
-        let on_handler = get(&mut self.vm, &target_val, &handler_prop);
+        let mut on_handler = get(&mut self.vm, &target_val, &handler_prop);
+        // HTML: `<body onload>` (and the other window-reflecting handlers on `<body>` or
+        // `<frameset>`) is the window's `onload` handler unless script replaced it.
+        if !self.vm.is_callable(&on_handler)
+            && target == EventTargetId::Window
+            && BODY_WINDOW_HANDLERS.contains(&event_type)
+            && let Some(code) = body_window_handler_code(&handle.dom.borrow(), &handler_prop)
+        {
+            let wrapped = format!("(function(event){{ {code} \n}})");
+            self.arm(DEFAULT_TICKS, None);
+            let compiled = self.vm.eval(&wrapped);
+            self.disarm();
+            if let Ok(f) = compiled
+                && self.vm.is_callable(&f)
+            {
+                on_handler = f;
+            }
+        }
         let has_on_handler = self.vm.is_callable(&on_handler);
         if listeners.is_empty() && !has_on_handler {
             return;
@@ -755,15 +855,36 @@ impl JsRuntime {
     ///
     /// Returns `Ok(true)` if the default action is allowed, `Ok(false)` if `preventDefault()` was called.
     pub fn dispatch_event(&mut self, target_node: NodeId, event_type: &str) -> Result<bool, String> {
-        self.dispatch_event_impl(target_node, event_type, true)
+        self.dispatch_event_impl(target_node, event_type, true, None)
+    }
+
+    /// Dispatches a bubbling pointer, mouse or touch event carrying the tap position.
+    /// `client` is the position in the viewport and `page` in the document, both in CSS px.
+    /// Touch events (`touchstart`, `touchend`, ...) also get `touches`, `targetTouches` and
+    /// `changedTouches` lists holding one touch point. Returns `false` when a listener called
+    /// `preventDefault()`.
+    pub fn dispatch_pointer_event(
+        &mut self,
+        target_node: NodeId,
+        event_type: &str,
+        client: (f32, f32),
+        page: (f32, f32),
+    ) -> Result<bool, String> {
+        self.dispatch_event_impl(target_node, event_type, true, Some(PointerInfo { client, page }))
     }
 
     /// Dispatches a non-bubbling DOM event (e.g. `<script>` / `<link>` `load` or `error`) directly on `target_node`.
     pub fn dispatch_event_non_bubbling(&mut self, target_node: NodeId, event_type: &str) -> Result<bool, String> {
-        self.dispatch_event_impl(target_node, event_type, false)
+        self.dispatch_event_impl(target_node, event_type, false, None)
     }
 
-    fn dispatch_event_impl(&mut self, target_node: NodeId, event_type: &str, bubbles: bool) -> Result<bool, String> {
+    fn dispatch_event_impl(
+        &mut self,
+        target_node: NodeId,
+        event_type: &str,
+        bubbles: bool,
+        pointer: Option<PointerInfo>,
+    ) -> Result<bool, String> {
         let Some(handle) = self.dom_handle.clone() else {
             return Ok(true);
         };
@@ -786,18 +907,90 @@ impl JsRuntime {
         let stopped_now = Rc::new(Cell::new(false));
         let prevented = Rc::new(Cell::new(false));
 
-        let event = plain_object(
-            &mut self.vm,
-            &[
-                ("type", js_str(event_type)),
-                ("target", target_val.clone()),
-                ("currentTarget", target_val.clone()),
-                ("bubbles", Value::Bool(bubbles)),
-                ("cancelable", Value::Bool(true)),
-                ("defaultPrevented", Value::Bool(false)),
-                ("eventPhase", Value::Number(0.0)),
-            ],
-        );
+        let mut props: Vec<(&str, Value)> = vec![
+            ("type", js_str(event_type)),
+            ("target", target_val.clone()),
+            ("currentTarget", target_val.clone()),
+            ("bubbles", Value::Bool(bubbles)),
+            ("cancelable", Value::Bool(true)),
+            ("defaultPrevented", Value::Bool(false)),
+            ("eventPhase", Value::Number(0.0)),
+            ("isTrusted", Value::Bool(true)),
+            ("timeStamp", Value::Number(event_epoch().elapsed().as_secs_f64() * 1000.0)),
+        ];
+        if let Some(p) = pointer {
+            let (cx, cy) = (f64::from(p.client.0), f64::from(p.client.1));
+            let (px, py) = (f64::from(p.page.0), f64::from(p.page.1));
+            let pressed = matches!(
+                event_type,
+                "pointerdown" | "mousedown" | "touchstart" | "pointermove" | "touchmove"
+            );
+            props.extend([
+                ("clientX", Value::Number(cx)),
+                ("clientY", Value::Number(cy)),
+                ("x", Value::Number(cx)),
+                ("y", Value::Number(cy)),
+                ("pageX", Value::Number(px)),
+                ("pageY", Value::Number(py)),
+                ("screenX", Value::Number(cx)),
+                ("screenY", Value::Number(cy)),
+                ("offsetX", Value::Number(0.0)),
+                ("offsetY", Value::Number(0.0)),
+                ("button", Value::Number(0.0)),
+                ("buttons", Value::Number(if pressed { 1.0 } else { 0.0 })),
+                ("detail", Value::Number(1.0)),
+                ("altKey", Value::Bool(false)),
+                ("ctrlKey", Value::Bool(false)),
+                ("metaKey", Value::Bool(false)),
+                ("shiftKey", Value::Bool(false)),
+                ("relatedTarget", Value::Null),
+            ]);
+            if event_type.starts_with("pointer") {
+                props.extend([
+                    ("pointerId", Value::Number(1.0)),
+                    ("pointerType", js_str("touch")),
+                    ("isPrimary", Value::Bool(true)),
+                    ("width", Value::Number(1.0)),
+                    ("height", Value::Number(1.0)),
+                    ("pressure", Value::Number(if pressed { 0.5 } else { 0.0 })),
+                ]);
+            }
+            if event_type.starts_with("touch") {
+                let touch = plain_object(
+                    &mut self.vm,
+                    &[
+                        ("identifier", Value::Number(0.0)),
+                        ("target", target_val.clone()),
+                        ("clientX", Value::Number(cx)),
+                        ("clientY", Value::Number(cy)),
+                        ("pageX", Value::Number(px)),
+                        ("pageY", Value::Number(py)),
+                        ("screenX", Value::Number(cx)),
+                        ("screenY", Value::Number(cy)),
+                        ("radiusX", Value::Number(1.0)),
+                        ("radiusY", Value::Number(1.0)),
+                        ("force", Value::Number(1.0)),
+                    ],
+                );
+                let _pin_touch = self.roots.pin(touch.as_object());
+                // A lifted finger is no longer in `touches`.
+                let lifted = matches!(event_type, "touchend" | "touchcancel");
+                let active = if lifted { Vec::new() } else { vec![touch.clone()] };
+                let touches = self.vm.new_array(active.clone());
+                let _pin_a = self.roots.pin(touches.as_object());
+                let target_touches = self.vm.new_array(active);
+                let _pin_b = self.roots.pin(target_touches.as_object());
+                let changed = self.vm.new_array(vec![touch]);
+                let _pin_c = self.roots.pin(changed.as_object());
+                props.extend([
+                    ("touches", touches),
+                    ("targetTouches", target_touches),
+                    ("changedTouches", changed),
+                ]);
+            }
+        }
+        let _pin_props = self.roots.pin(props.iter().filter_map(|(_, v)| v.as_object()));
+        let event = plain_object(&mut self.vm, &props);
         let Value::Object(ev) = event else { return Ok(true) };
         {
             let s = stopped.clone();
@@ -998,4 +1191,26 @@ fn init_storage(vm: &mut Vm, backend: Rc<RefCell<StorageBackend>>, origin: Rc<Re
     let g = vm.global;
     vm.define(g, "localStorage".into(), local);
     vm.define(g, "sessionStorage".into(), session);
+}
+
+/// Event types whose `on<type>` content attribute on `<body>` or `<frameset>` sets the
+/// window's handler (HTML "Window-reflecting body element event handler set").
+const BODY_WINDOW_HANDLERS: &[&str] = &[
+    "load", "blur", "error", "focus", "resize", "scroll", "afterprint", "beforeprint", "beforeunload",
+    "hashchange", "languagechange", "message", "offline", "online", "pagehide", "pageshow", "popstate",
+    "rejectionhandled", "storage", "unhandledrejection", "unload",
+];
+
+/// The source of the `<body>` (or `<frameset>`) handler attribute `attr`, if set.
+fn body_window_handler_code(dom: &nirvana_dom::DomTree, attr: &str) -> Option<String> {
+    let html = dom
+        .children(dom.root_id())
+        .into_iter()
+        .find(|&c| dom.tag_name(c).is_some_and(|t| t.eq_ignore_ascii_case("html")))?;
+    let body = dom
+        .children(html)
+        .into_iter()
+        .find(|&c| dom.tag_name(c).is_some_and(|t| t.eq_ignore_ascii_case("body") || t.eq_ignore_ascii_case("frameset")))?;
+    let code = dom.get_attribute(body, attr)?.trim();
+    (!code.is_empty()).then(|| code.to_string())
 }

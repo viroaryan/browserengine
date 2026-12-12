@@ -1,17 +1,24 @@
 #![forbid(unsafe_code)]
 
+pub mod background;
+pub mod border;
 pub mod builder;
 pub mod canvas;
 pub mod canvas2d;
 pub mod codec;
 pub mod display_list;
 pub mod effects;
+pub mod gradient;
+pub mod hit;
 pub mod image;
 pub mod layer;
+pub mod shadow;
+mod sticky;
 pub mod svg;
 
 pub use builder::{
-    build_display_list, build_display_list_full, build_display_list_with_images, FormState,
+    build_display_list, build_display_list_full, build_display_list_full_with_viewport, build_display_list_with_images,
+    FormState,
     InputBuffer,
 };
 pub use canvas::Canvas;

@@ -349,6 +349,21 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeScrol
     });
 }
 
+/// Starts a touch gesture at screen point (x, y): the scrolls that follow move the scroll
+/// container under that point (a carousel, a chat pane, a list in a popup) or the page.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeBeginScrollGesture(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    x: jfloat,
+    y: jfloat,
+) {
+    let _ = catch_unwind(|| {
+        let _ = with_engine_mut(engine_ptr, |engine| engine.begin_scroll_gesture(x, y));
+    });
+}
+
 /// Sets the absolute scroll offset of the engine to (x, y).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeScrollTo(
@@ -482,7 +497,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeNavig
         let Some(engine) = tab.engine.as_mut() else {
             return 0;
         };
-        match engine.navigate(&url_str) {
+let committed = match engine.navigate(&url_str) {
             Ok(()) => {
                 log_android(&format!("nativeNavigate SUCCESS for: {url_str}"));
                 tab.commit_navigation();
@@ -497,7 +512,12 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeNavig
                 log_android(&format!("nativeNavigate ERROR for {url_str}: {e}"));
                 0
             }
+        };
+        if committed == 1 {
+            // Saves a sign-in the page just made, even if the app is killed later.
+            let _ = guard.flush_profile();
         }
+        committed
     }));
     match result {
         Ok(code) => code,
@@ -780,6 +800,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeClear
 ) {
     let _ = catch_unwind(|| {
         let _ = with_engine_mut(engine_ptr, NirvanaEngine::clear_cookies);
+        let _ = manager().flush_profile();
     });
 }
 
@@ -792,6 +813,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeClear
 ) {
     let _ = catch_unwind(|| {
         let _ = with_engine_mut(engine_ptr, NirvanaEngine::clear_storage);
+        let _ = manager().flush_profile();
     });
 }
 
@@ -1083,7 +1105,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCommi
         let Some(engine) = tab.engine.as_mut() else {
             return 0;
         };
-        match *boxed {
+let committed = match *boxed {
             Ok(prepared) => {
                 engine.apply_prepared_navigation(prepared);
                 tab.commit_navigation();
@@ -1098,9 +1120,179 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCommi
                 engine.last_nav_error = Some(e);
                 0
             }
+        };
+        if committed == 1 {
+            let _ = guard.flush_profile();
+        }
+        committed
+    })
+    .unwrap_or(0)
+}
+
+// --- Browsing profile on disk (see `ProfileStore.kt`) ---
+
+/// Points the session at the app's profile directory and loads the cookies and
+/// `localStorage` saved there. Returns how many cookies and entries were loaded, or `-1`
+/// when the directory cannot be used.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_ProfileStore_nativeSetProfileDir(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jint {
+    let Ok(path) = env.get_string(&path).map(String::from) else {
+        return -1;
+    };
+    catch_unwind(|| match manager().set_profile_dir(std::path::Path::new(&path)) {
+        Ok(load) => (load.cookies + load.storage_entries).min(jint::MAX as usize) as jint,
+        Err(e) => {
+            log_android(&format!("profile dir unusable: {e}"));
+            -1
+        }
+    })
+    .unwrap_or(-1)
+}
+
+/// Writes changed cookies and `localStorage` to the profile directory. Returns true when
+/// something was written.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_ProfileStore_nativeFlushProfile(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    catch_unwind(|| match manager().flush_profile() {
+        Ok(wrote) => wrote as jboolean,
+        Err(e) => {
+            log_android(&format!("profile save failed: {e}"));
+            0
         }
     })
     .unwrap_or(0)
+}
+
+// --- Site permissions and web notifications (see `SitePermissionsBridge.kt`) ---
+
+/// Takes what a tab's page is waiting on the app for (permission prompts, notifications to
+/// show, notifications it closed) as JSON, or null when nothing is waiting.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SitePermissionsBridge_nativeTakeSiteRequests(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let json = catch_unwind(|| with_engine_mut(engine_ptr, NirvanaEngine::take_site_requests_json).flatten())
+        .ok()
+        .flatten();
+    match json {
+        Some(json) => env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Records the user's answer to a permission prompt: `1` allow, `0` block, anything else
+/// dismissed. Saves the decision to the profile.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SitePermissionsBridge_nativeAnswerPermission(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    origin: JString,
+    kind: JString,
+    answer: jint,
+) -> jboolean {
+    let (Ok(origin), Ok(kind)) = (
+        env.get_string(&origin).map(String::from),
+        env.get_string(&kind).map(String::from),
+    ) else {
+        return 0;
+    };
+    let granted = match answer {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    };
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let told = with_engine_mut(engine_ptr, |engine| engine.answer_permission(&origin, &kind, granted))
+            .unwrap_or(false);
+        let _ = manager().flush_profile();
+        told as jboolean
+    }))
+    .unwrap_or(0)
+}
+
+/// Reports a click (`"click"`) or dismissal (`"close"`) of a page's notification.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SitePermissionsBridge_nativeNotificationEvent(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    id: jlong,
+    event: JString,
+) -> jboolean {
+    let Ok(event) = env.get_string(&event).map(String::from) else {
+        return 0;
+    };
+    if id <= 0 {
+        return 0;
+    }
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| engine.notification_event(id as u64, &event)).unwrap_or(false)
+            as jboolean
+    }))
+    .unwrap_or(0)
+}
+
+/// Lists saved site permissions as JSON `[{"origin","kind","allowed"}]` for settings.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SitePermissionsBridge_nativeListSitePermissions(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let json = catch_unwind(|| {
+        let list = manager().shared_permissions().borrow().list();
+        let items: Vec<String> = list
+            .iter()
+            .map(|(origin, kind, allowed)| {
+                format!(
+                    "{{\"origin\":\"{}\",\"kind\":\"{}\",\"allowed\":{}}}",
+                    crate::sandbox::json_escape(origin),
+                    crate::sandbox::json_escape(kind),
+                    allowed
+                )
+            })
+            .collect();
+        format!("[{}]", items.join(","))
+    })
+    .unwrap_or_else(|_| "[]".to_string());
+    env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Forgets a saved site permission so the site may ask again (`allowed`: -1), or sets it
+/// (`1` allow, `0` block), from the settings screen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_SitePermissionsBridge_nativeSetSitePermission(
+    mut env: JNIEnv,
+    _class: JClass,
+    origin: JString,
+    kind: JString,
+    allowed: jint,
+) {
+    let (Ok(origin), Ok(kind)) = (
+        env.get_string(&origin).map(String::from),
+        env.get_string(&kind).map(String::from),
+    ) else {
+        return;
+    };
+    let granted = match allowed {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    };
+    let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = manager();
+        guard.shared_permissions().borrow_mut().set(&origin, &kind, granted);
+        let _ = guard.flush_profile();
+    }));
 }
 
 // --- Sandbox profile, crash surface, and read-only telemetry (see `SandboxBridge.kt`) ---
@@ -1394,4 +1586,19 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeAdvan
     engine_ptr: jlong,
 ) -> jboolean {
     with_engine_mut(engine_ptr, |engine| engine.advance_animations()).map_or(0, |v| if v { 1 } else { 0 })
+}
+
+/// The page's on-screen `<video>` elements for inline playback; see
+/// `NirvanaEngine::video_layers_json`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeVideoLayers(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let json = catch_unwind(|| with_engine_mut(engine_ptr, NirvanaEngine::video_layers_json)).ok().flatten();
+    match json {
+        Some(json) => env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
 }

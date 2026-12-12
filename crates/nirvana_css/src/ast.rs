@@ -178,22 +178,98 @@ impl Selector {
     }
 }
 
-/// Direction family of a parsed gradient.
+/// Geometry family of a parsed gradient.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GradientKind {
-    /// `linear-gradient(...)`, drawn at [`Gradient::angle_deg`].
+    /// `linear-gradient(...)`, drawn at [`Gradient::angle_deg`] (or towards [`Gradient::corner`]).
     Linear,
-    /// `radial-gradient(...)`, drawn as an ellipse centred on the box.
+    /// `radial-gradient(...)`: [`Gradient::shape`] and [`Gradient::size`] around [`Gradient::position`].
     Radial,
+    /// `conic-gradient(...)`: colours turn around [`Gradient::position`], starting at
+    /// [`Gradient::angle_deg`] (0 = up, clockwise).
+    Conic,
 }
 
-/// A single colour stop in a gradient.
+/// A length or position inside a gradient.
+///
+/// Font- and viewport-relative units are turned into px when the element's style is
+/// computed (see [`Gradient::resolve_lengths`]); percentages stay relative to the gradient
+/// line (stops) or the box (positions and radii) until paint time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GradLen {
+    Px(f32),
+    Percent(f32),
+    Em(f32),
+    Rem(f32),
+    Vw(f32),
+    Vh(f32),
+    /// Conic stop positions are angles (degrees).
+    Deg(f32),
+    /// `percent% + px`, from offsets such as `right 10px` (= 100% - 10px).
+    PercentPlusPx(f32, f32),
+}
+
+impl GradLen {
+    /// Length in px against `basis` (what 100% means). Angles count as fractions of a turn.
+    pub fn to_px(self, basis: f32) -> f32 {
+        // Huge and infinite lengths clamp to the largest layout length, as in Blink.
+        const MAX: f32 = 33_554_428.0;
+        let v = match self {
+            GradLen::Px(v) => v,
+            GradLen::Percent(p) => p / 100.0 * basis,
+            GradLen::Deg(d) => d / 360.0 * basis,
+            GradLen::PercentPlusPx(p, px) => p / 100.0 * basis + px,
+            // Not resolved at style time: assume the usual 16px font and a 0 viewport.
+            GradLen::Em(v) | GradLen::Rem(v) => v * 16.0,
+            GradLen::Vw(_) | GradLen::Vh(_) => 0.0,
+        };
+        if v.is_nan() { 0.0 } else { v.clamp(-MAX, MAX) }
+    }
+}
+
+/// `radial-gradient` ending shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadialShape {
+    Circle,
+    Ellipse,
+}
+
+/// `radial-gradient` size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RadialSize {
+    ClosestSide,
+    FarthestSide,
+    ClosestCorner,
+    FarthestCorner,
+    /// Explicit radii (horizontal, vertical); a circle uses the first for both.
+    Explicit(GradLen, GradLen),
+}
+
+/// A single colour stop (or colour hint) in a gradient.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradientStop {
-    /// Stop colour (alpha honoured).
+    /// Stop colour (alpha honoured). Unused for a hint.
     pub color: Rgba,
-    /// Position along the gradient line in the 0.0..=1.0 range.
-    pub position: f32,
+    /// Where the stop sits on the gradient line; `None` spreads it evenly between its
+    /// positioned neighbours (CSS colour-stop fix-up).
+    pub position: Option<GradLen>,
+    /// `currentcolor`: the paint step uses the element's `color` instead of [`Self::color`].
+    pub current_color: bool,
+    /// A colour hint (`red, 30%, blue`): moves the midpoint of the transition between its
+    /// neighbours.
+    pub hint: bool,
+}
+
+impl GradientStop {
+    /// A colour stop at a fraction (0..=1) of the gradient line.
+    pub fn at(color: Rgba, fraction: f32) -> Self {
+        GradientStop { color, position: Some(GradLen::Percent(fraction * 100.0)), current_color: false, hint: false }
+    }
+
+    /// A colour stop without a position.
+    pub fn auto(color: Rgba) -> Self {
+        GradientStop { color, position: None, current_color: false, hint: false }
+    }
 }
 
 /// Parsed CSS gradient ready for rasterization.
@@ -201,12 +277,81 @@ pub struct GradientStop {
 pub struct Gradient {
     /// Gradient geometry family.
     pub kind: GradientKind,
-    /// Angle in degrees clockwise from "to top" (0 = bottom-to-top).
+    /// `repeating-*-gradient`: the stops repeat along the line.
+    pub repeating: bool,
+    /// Linear: angle in degrees clockwise from "to top" (180 = top-to-bottom).
+    /// Conic: the `from` angle.
     pub angle_deg: f32,
-    /// Ordered stops, always at least two.
+    /// Linear `to <corner>`: (horizontal, vertical) signs, e.g. `(1, -1)` = `to top right`.
+    /// The angle then depends on the box's shape, so it is worked out at paint time.
+    pub corner: Option<(i8, i8)>,
+    /// Radial ending shape.
+    pub shape: RadialShape,
+    /// Radial size.
+    pub size: RadialSize,
+    /// Centre of a radial or conic gradient, from the box's top-left corner.
+    pub position: (GradLen, GradLen),
+    /// Colour stops and hints in declaration order, at least two colour stops.
     pub stops: Vec<GradientStop>,
     /// First declared colour of `background` / `background-image` shorthand, if any.
     pub fallback: Rgba,
+    /// Colour space the stops blend in: `in oklab`, `in hsl longer hue`. Without `in`,
+    /// sRGB when every stop is a legacy colour (hex, named, rgb(), hsl(), hwb()) and
+    /// OKLab otherwise (CSS Images 4 §3.1, CSS Color 4 §12.1).
+    pub interpolation: nirvana_core::colorspace::ColorInterp,
+}
+
+impl Gradient {
+    /// A plain linear gradient at `angle_deg` with the given stops.
+    pub fn linear(angle_deg: f32, stops: Vec<GradientStop>) -> Self {
+        let fallback = stops.first().map(|s| s.color).unwrap_or(Rgba::new(0, 0, 0, 0));
+        Gradient {
+            kind: GradientKind::Linear,
+            repeating: false,
+            angle_deg,
+            corner: None,
+            shape: RadialShape::Ellipse,
+            size: RadialSize::FarthestCorner,
+            position: (GradLen::Percent(50.0), GradLen::Percent(50.0)),
+            stops,
+            fallback,
+            interpolation: nirvana_core::colorspace::ColorInterp::SRGB,
+        }
+    }
+
+    /// A centred `radial-gradient(<shape> farthest-corner, ...)`.
+    pub fn radial(shape: RadialShape, stops: Vec<GradientStop>) -> Self {
+        Gradient { kind: GradientKind::Radial, shape, ..Gradient::linear(180.0, stops) }
+    }
+
+    /// Turns em/rem/vw/vh lengths into px with the given sizes (in px).
+    pub fn resolve_lengths(&mut self, em: f32, rem: f32, vw: f32, vh: f32) {
+        let fix = |l: &mut GradLen| {
+            *l = match *l {
+                GradLen::Em(v) => GradLen::Px(v * em),
+                GradLen::Rem(v) => GradLen::Px(v * rem),
+                GradLen::Vw(v) => GradLen::Px(v * vw),
+                GradLen::Vh(v) => GradLen::Px(v * vh),
+                other => other,
+            }
+        };
+        fix(&mut self.position.0);
+        fix(&mut self.position.1);
+        if let RadialSize::Explicit(a, b) = &mut self.size {
+            fix(a);
+            fix(b);
+        }
+        for s in &mut self.stops {
+            if let Some(p) = &mut s.position {
+                fix(p);
+            }
+        }
+    }
+
+    /// True when no stop shows any colour.
+    pub fn is_fully_transparent(&self) -> bool {
+        self.stops.iter().filter(|s| !s.hint).all(|s| s.color.a == 0 && !s.current_color)
+    }
 }
 
 /// Typed CSS Grid track definition in the CSS AST (replaces stringly-typed encoding).
@@ -231,6 +376,19 @@ pub struct GridPlacement {
     pub span: Option<u16>,
 }
 
+/// One layer of a `box-shadow` list (CSS Backgrounds 3 §7.1). Lengths stay as parsed
+/// (`Px`, `Em`, `Calc`, ...) so they resolve against the element's own font size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShadowLayer {
+    pub offset_x: PropertyValue,
+    pub offset_y: PropertyValue,
+    pub blur: PropertyValue,
+    pub spread: PropertyValue,
+    /// `None` means `currentcolor`.
+    pub color: Option<Rgba>,
+    pub inset: bool,
+}
+
 /// Resolved property value representation in the CSS AST.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertyValue {
@@ -252,6 +410,9 @@ pub enum PropertyValue {
     Gradient(Gradient),
     /// Unresolved `url(...)` reference for background images.
     ImageUrl(String),
+    /// Every layer of a multi-layer `background-image`, first layer on top. Each entry is
+    /// a [`PropertyValue::Gradient`], a [`PropertyValue::ImageUrl`] or `none`.
+    ImageLayers(Vec<PropertyValue>),
     /// Parsed `box-shadow` (offset x/y, blur radius, colour).
     Shadow {
         /// Horizontal offset in CSS pixels.
@@ -263,6 +424,8 @@ pub enum PropertyValue {
         /// Shadow colour including alpha.
         color: Rgba,
     },
+    /// Every layer of a `box-shadow` list, first layer on top.
+    BoxShadows(Vec<ShadowLayer>),
     /// RGBA Color value.
     Color(Rgba),
     /// CSS Color 5 `light-dark(<light>, <dark>)` resolved against inherited `color-scheme`.
@@ -277,6 +440,8 @@ pub enum PropertyValue {
     Em(f32),
     /// Relative `rem` root font-size dimension.
     Rem(f32),
+    /// `lh`: multiples of the element's own computed line height.
+    Lh(f32),
     /// Typographic point dimension (`1pt = 4/3 px`).
     Pt(f32),
     /// Viewport width percentage (`vw`).
@@ -360,11 +525,29 @@ impl FontFaceRule {
     }
 }
 
+/// One keyframe of an `@keyframes` rule: its offset (0 = `from`, 1 = `to`) and the
+/// declarations it sets. A selector list like `0%, 100%` gives one keyframe per offset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keyframe {
+    pub offset: f32,
+    pub declarations: Vec<Declaration>,
+}
+
+/// A parsed `@keyframes name { ... }` rule (CSS Animations 1 §3). Keyframes are kept in
+/// source order; several with the same offset each contribute their properties.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyframesRule {
+    pub name: String,
+    pub keyframes: Vec<Keyframe>,
+}
+
 /// A complete parsed CSS stylesheet.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StyleSheet {
     pub rules: Vec<RuleSet>,
     pub font_faces: Vec<FontFaceRule>,
+    /// `@keyframes` rules in source order (a later rule with the same name wins).
+    pub keyframes: Vec<KeyframesRule>,
     /// Ordered cascade layer names in declaration order (earlier = lower normal priority,
     /// higher `!important` priority per CSS Cascade Level 5).
     pub layer_order: Vec<String>,

@@ -4,7 +4,7 @@ use crate::length::length_to_px_or_pct;
 use crate::tree_builder::split_overlong_word;
 use nirvana_core::geometry::Rect;
 use nirvana_font::ResolvedFont;
-use nirvana_style::values::{ComputedValues, Direction, OverflowWrap, TextOverflow, WordBreak};
+use nirvana_style::values::{ComputedValues, Direction, OverflowWrap, WordBreak};
 
 /// Measures a run with the face, letter spacing, and writing direction of a computed style.
 pub(crate) fn measure_styled(
@@ -16,6 +16,11 @@ pub(crate) fn measure_styled(
 ) -> f32 {
     nirvana_font::measure_run_directed(font, text, font_size, letter_spacing, rtl)
 }
+
+/// How far a run may pass the line's end and still fit: sums of separately measured runs
+/// differ from one measurement in the last bits, and a shrink-to-fit box is exactly as wide
+/// as its line (browsers lay out on a 1/64px grid for the same reason).
+pub(crate) const FIT_EPSILON: f32 = 0.02;
 
 /// Truncates `text` cleanly with an ellipsis (`…`) to fit within `max_w` CSS pixels.
 pub(crate) fn truncate_with_ellipsis(
@@ -32,16 +37,76 @@ pub(crate) fn truncate_with_ellipsis(
         return ell.to_string();
     }
     let budget = max_w - ell_w;
-    let mut out = String::new();
-    for ch in text.chars() {
-        out.push(ch);
-        if measure_styled(font, &out, font_size, letter_spacing, rtl) > budget {
-            out.pop();
-            break;
+    // Binary search over character boundaries for the longest prefix that fits, so a long
+    // paragraph costs O(n log n) measuring instead of one measure per character.
+    let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).chain(std::iter::once(text.len())).collect();
+    let (mut lo, mut hi) = (0usize, bounds.len());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let prefix = &text[..bounds[mid - 1]];
+        if measure_styled(font, prefix, font_size, letter_spacing, rtl) <= budget {
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
     }
+    let mut out = if lo == 0 { String::new() } else { text[..bounds[lo - 1]].to_string() };
     out.push('\u{2026}');
     out
+}
+
+/// Lays `text` out from `(sx, sy)` cut to `avail` px with a trailing "…" (CSS Overflow 3
+/// §3.2): whole characters are hidden until the ellipsis fits, and the ellipsis is drawn in
+/// the clipping block's font. Returns the width used.
+#[allow(clippy::too_many_arguments)]
+fn push_ellipsized(
+    lbox: &mut LayoutBox,
+    text: &str,
+    sx: f32,
+    sy: f32,
+    line_h: f32,
+    font: &ResolvedFont,
+    font_size: f32,
+    letter_spacing: f32,
+    rtl: bool,
+    avail: f32,
+    ell: &(ResolvedFont, f32, f32),
+) -> f32 {
+    let (ef, es, els) = ell;
+    let ell_w = measure_styled(ef, "\u{2026}", *es, *els, rtl);
+    let budget = (avail - ell_w).max(0.0);
+    let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).chain(std::iter::once(text.len())).collect();
+    let (mut lo, mut hi) = (0usize, bounds.len());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if measure_styled(font, &text[..bounds[mid - 1]], font_size, letter_spacing, rtl) <= budget + FIT_EPSILON {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let prefix = if lo == 0 { "" } else { text[..bounds[lo - 1]].trim_end() };
+    let prefix_w = if prefix.is_empty() { 0.0 } else { measure_styled(font, prefix, font_size, letter_spacing, rtl) };
+    // The ellipsis sits at the line's end edge: the right in left-to-right text, the left
+    // in right-to-left text.
+    let (text_x, ell_x) = if rtl { (sx + ell_w, sx) } else { (sx, sx + prefix_w) };
+    if !prefix.is_empty() {
+        lbox.text_runs.push(TextRun {
+            text: prefix.to_string(),
+            rect: Rect::new(text_x, sy, prefix_w, line_h),
+            font_size,
+            font: font.clone(),
+            letter_spacing,
+        });
+    }
+    lbox.text_runs.push(TextRun {
+        text: "\u{2026}".to_string(),
+        rect: Rect::new(ell_x, sy, ell_w, line_h),
+        font_size: *es,
+        font: ef.clone(),
+        letter_spacing: *els,
+    });
+    prefix_w + ell_w
 }
 
 /// Splits a segment into UAX #14 breakable chunks when CJK/punctuation or `word-break: break-all`
@@ -137,34 +202,42 @@ pub(crate) fn flow_text_node(
         || style.word_break == WordBreak::BreakAll;
     let last_segment = segments.len() - 1;
 
-    // CSS UI `text-overflow: ellipsis` on single-line clipped containers
-    if !can_wrap
-        && style.text_overflow == TextOverflow::Ellipsis
-        && style.overflow_hidden
-        && cursor.max_width > 8.0
-    {
+    // CSS Overflow 3 §3.2: `text-overflow: ellipsis` on a clipping block cuts the text at
+    // the line's end, also inside nested inline boxes (`<div class=truncate><a>…`).
+    // The block sets this on the cursor; a flex or grid container's text gets none.
+    let ellipsis = cursor.ellipsis;
+    if !can_wrap && ellipsis && cursor.ellipsis_line == Some(cursor.cursor_y) {
+        // The line already ends in "…": the rest of it is clipped away.
+        lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, 0.0, line_h);
+        return;
+    }
+    if !can_wrap && ellipsis && cursor.max_width > 8.0 {
         let full = if preserve {
             segments[0].clone()
         } else {
             segments[0].split_whitespace().collect::<Vec<_>>().join(" ")
         };
-        let avail = (cursor.max_right - cursor.cursor_x).max(8.0);
+        let avail = (cursor.max_right - cursor.cursor_x).max(0.0);
         let full_w = measure_styled(font, &full, font_size, letter_spacing, rtl);
-        let final_text = if full_w > avail + 0.5 {
-            truncate_with_ellipsis(&full, font, font_size, letter_spacing, rtl, avail)
-        } else {
-            full
-        };
-        let w = measure_styled(font, &final_text, font_size, letter_spacing, rtl);
         let sx = cursor.cursor_x;
         let sy = cursor.cursor_y;
-        lbox.text_runs.push(TextRun {
-            text: final_text,
-            rect: Rect::new(sx, sy, w, line_h),
-            font_size,
-            font: font.clone(),
-            letter_spacing,
-        });
+        let w = if full_w > avail + 0.5 {
+            cursor.ellipsis_line = Some(cursor.cursor_y);
+            let ell = cursor
+                .ellipsis_font
+                .clone()
+                .unwrap_or_else(|| (font.clone(), font_size, letter_spacing));
+            push_ellipsized(lbox, &full, sx, sy, line_h, font, font_size, letter_spacing, rtl, avail, &ell)
+        } else {
+            lbox.text_runs.push(TextRun {
+                text: full,
+                rect: Rect::new(sx, sy, full_w, line_h),
+                font_size,
+                font: font.clone(),
+                letter_spacing,
+            });
+            full_w
+        };
         cursor.cursor_x += w;
         cursor.line_height = cursor.line_height.max(line_h);
         lbox.dimensions.content = Rect::new(sx, sy, w, line_h);
@@ -208,7 +281,7 @@ pub(crate) fn flow_text_node(
                 letter_spacing,
                 rtl,
             );
-            if cursor.cursor_x + seg_w > cursor.max_right {
+            if cursor.cursor_x + seg_w > cursor.max_right + FIT_EPSILON {
                 cursor.new_line(line_h);
                 line_start_x = cursor.cursor_x;
                 line_start_y = cursor.cursor_y;
@@ -237,7 +310,7 @@ pub(crate) fn flow_text_node(
 
             if can_wrap
                 && cursor.cursor_x > cursor.origin_x
-                && cursor.cursor_x + token_w > cursor.max_right
+                && cursor.cursor_x + token_w > cursor.max_right + FIT_EPSILON
             {
                 if let Some(run) = flush_run(
                     &mut line_buf,
@@ -257,12 +330,47 @@ pub(crate) fn flow_text_node(
                 token_str = word.clone();
                 token_w = measure_styled(font, &token_str, font_size, letter_spacing, rtl);
             }
+            // A word that does not fit beside the floats on an empty line moves the line
+            // down past them.
+            if can_wrap && line_buf.is_empty() && cursor.cursor_x + token_w > cursor.max_right + FIT_EPSILON {
+                let (bx, by) = (cursor.cursor_x, cursor.cursor_y);
+                cursor.fit_first(token_w, line_h);
+                if cursor.cursor_x != bx || cursor.cursor_y != by {
+                    line_start_x = cursor.cursor_x;
+                    line_start_y = cursor.cursor_y;
+                }
+            }
+
+            // A word too wide for a whole line overflows it; in a clipping block with
+            // `text-overflow: ellipsis` it is cut with "…" at the line's end instead.
+            if can_wrap
+                && ellipsis
+                && !allow_word_split
+                && line_buf.is_empty()
+                && cursor.cursor_x + token_w > cursor.max_right + FIT_EPSILON
+            {
+                let avail = (cursor.max_right - cursor.cursor_x).max(0.0);
+                let ell = cursor
+                    .ellipsis_font
+                    .clone()
+                    .unwrap_or_else(|| (font.clone(), font_size, letter_spacing));
+                let word_only = token_str.trim_start().to_string();
+                let w = push_ellipsized(
+                    lbox, &word_only, cursor.cursor_x, cursor.cursor_y, line_h, font, font_size, letter_spacing, rtl,
+                    avail, &ell,
+                );
+                cursor.cursor_x += w;
+                cursor.line_height = cursor.line_height.max(line_h);
+                line_start_x = cursor.cursor_x;
+                emitted_word = true;
+                continue;
+            }
 
             let trimmed_word = token_str.trim_start();
             let should_split_overlong = can_wrap
                 && token_w > cursor.max_width
                 && cursor.max_width >= 24.0
-                && (allow_word_split || (cursor.max_width >= 48.0 && trimmed_word.chars().count() >= 18));
+                && allow_word_split;
 
             if should_split_overlong {
                 let parts =

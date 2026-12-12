@@ -53,19 +53,47 @@ pub struct LayoutBox {
     pub text_runs: Vec<TextRun>,
     /// True when this box represents a forced line break (`<br>`).
     pub is_line_break: bool,
+    /// A floated box (`float: left | right`), taken out of its parent's flow height.
+    pub is_float: bool,
+    /// Lowest float bottom in the formatting context this box starts, if it starts one.
+    pub float_bottom: Option<f32>,
+    /// A table's content bottom including the `border-spacing` below its last row.
+    pub table_bottom: Option<f32>,
+    /// Widths from a table's `<col>` / `<colgroup>` elements, one per column.
+    pub column_widths: Vec<nirvana_style::values::Length>,
     /// Table cell `colspan` (defaults to 1).
     pub colspan: usize,
-    /// Computed style for generated `::before` / `::after` boxes.
-    pub pseudo_style: Option<nirvana_style::values::ComputedValues>,
+    /// Computed style for generated `::before` / `::after` boxes. Boxed: the style is
+    /// ~1.7 KB and only generated boxes carry one, so keeping it inline made every
+    /// layout box that large.
+    pub pseudo_style: Option<Box<nirvana_style::values::ComputedValues>>,
     /// Block-level boxes that still size to their content when `width: auto`
     /// (HTML §15.5.2: a `<button>` laid out as a block or flex container).
     pub shrink_to_fit: bool,
+    /// An anonymous table that is the whole content of an `inline-table` box: it takes the
+    /// box's full width instead of shrinking to its columns.
+    pub fills_container: bool,
+    /// 1 for a `table-header-group`, 2 for a `table-footer-group`, 0 otherwise.
+    pub table_group: u8,
+    /// A replaced box with no natural width (an `<svg>` without `width` or `viewBox`): it
+    /// is 300px wide by default but adds nothing to a min-content size.
+    pub no_natural_width: bool,
     /// Border-box width a flex container decided for this item (its used main or cross
     /// size); block layout takes it instead of resolving `width` again.
     pub forced_width: Option<f32>,
     /// Border-box height decided by a flex container (column main size, or a stretched
     /// row item's cross size).
     pub forced_height: Option<f32>,
+    /// This box's content height when it is definite (a fixed or resolvable `height`, or a
+    /// size a flex container decided): what its children's percentage heights and
+    /// relative insets resolve against. `None` when it depends on the content.
+    pub percent_base_height: Option<f32>,
+    /// Set by block layout when this box starts its own block formatting context
+    /// (`overflow` other than visible, `display: flow-root`, a float, and so on).
+    pub independent_fc: bool,
+    /// For an absolutely positioned box: its static position (`content.origin.x` before
+    /// positioning) marks its right edge, as in a right-to-left container.
+    pub static_from_right: bool,
 }
 
 impl LayoutBox {
@@ -85,11 +113,21 @@ impl LayoutBox {
             text_content: None,
             text_runs: Vec::new(),
             is_line_break: false,
+            is_float: false,
+            float_bottom: None,
+            table_bottom: None,
+            column_widths: Vec::new(),
             colspan: 1,
             pseudo_style: None,
             shrink_to_fit: false,
+            fills_container: false,
+            table_group: 0,
+            no_natural_width: false,
             forced_width: None,
             forced_height: None,
+            percent_base_height: None,
+            independent_fc: false,
+            static_from_right: false,
         }
     }
 
@@ -132,6 +170,21 @@ impl LayoutBox {
     }
 
     /// Returns `true` if this is an inline-level box (`InlineNode`).
+    /// True when this box's in-flow children are all inline-level, so they lay out as one
+    /// inline formatting context. Absolutely positioned and fixed children take no part
+    /// in the flow (CSS 2.1 §9.2.1.1), so they never force block layout of the text.
+    pub fn children_flow_inline(&self) -> bool {
+        let mut any_inline = false;
+        for c in &self.children {
+            if c.is_inline_level() {
+                any_inline = true;
+            } else if !c.is_out_of_flow() {
+                return false;
+            }
+        }
+        any_inline
+    }
+
     pub fn is_inline_level(&self) -> bool {
         match self.box_type {
             BoxType::InlineNode(_) => true,
@@ -142,7 +195,7 @@ impl LayoutBox {
 
     /// Returns the generated-content style when this is a pseudo-element box.
     pub fn pseudo_style(&self) -> Option<&nirvana_style::values::ComputedValues> {
-        self.pseudo_style.as_ref()
+        self.pseudo_style.as_deref()
     }
 
     /// Returns this box's own pseudo-element style, or looks up its DOM node style.

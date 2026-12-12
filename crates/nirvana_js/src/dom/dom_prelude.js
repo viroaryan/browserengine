@@ -599,9 +599,38 @@
   def(EP, 'insertAdjacentElement', function (pos, el) { return insertAdjacent(this, pos, el); });
   def(EP, 'insertAdjacentText', function (pos, text) { insertAdjacent(this, pos, doc.createTextNode(String(text))); });
   def(EP, 'getClientRects', function () { var r = this.getBoundingClientRect(); return r && (r.width || r.height) ? [r] : []; });
-  def(EP, 'scroll', function () {});
-  def(EP, 'scrollTo', function () {});
-  def(EP, 'scrollBy', function () {});
+  // Element scrolling. `<html>` scrolls the page; other elements scroll when they are
+  // scroll containers (`overflow: auto | scroll | hidden`) with overflowing content.
+  function scrollArgs(a, b, base) {
+    var x = NaN, y = NaN;
+    if (a !== null && typeof a === 'object') {
+      if (a.left !== undefined) x = +a.left;
+      if (a.top !== undefined) y = +a.top;
+    } else {
+      if (a !== undefined) x = +a;
+      if (b !== undefined) y = +b;
+    }
+    if (base) { x = isNaN(x) ? NaN : base[0] + x; y = isNaN(y) ? NaN : base[1] + y; }
+    return [x, y];
+  }
+  function elScrollInfo(el) {
+    try { return typeof __nirvanaElScroll === 'function' ? __nirvanaElScroll(el) : null; } catch (e) { return null; }
+  }
+  function isPageScroller(el) { return el === doc.documentElement || el === doc.scrollingElement; }
+  function scrollElementTo(el, x, y) {
+    if (isPageScroller(el)) {
+      g.scrollTo(isNaN(x) ? g.scrollX : x, isNaN(y) ? g.scrollY : y);
+      return;
+    }
+    try { if (typeof __nirvanaSetElScroll === 'function') __nirvanaSetElScroll(el, x, y); } catch (e) {}
+  }
+  def(EP, 'scrollTo', function (a, b) { var p = scrollArgs(a, b); scrollElementTo(this, p[0], p[1]); });
+  def(EP, 'scroll', function (a, b) { var p = scrollArgs(a, b); scrollElementTo(this, p[0], p[1]); });
+  def(EP, 'scrollBy', function (a, b) {
+    var i = isPageScroller(this) ? [g.scrollX, g.scrollY] : (elScrollInfo(this) || [0, 0]);
+    var p = scrollArgs(a, b, [i[0], i[1]]);
+    scrollElementTo(this, p[0], p[1]);
+  });
   def(EP, 'setPointerCapture', function () {});
   def(EP, 'releasePointerCapture', function () {});
   def(EP, 'hasPointerCapture', function () { return false; });
@@ -1058,14 +1087,24 @@
 
   function num(v, d) { var n = parseFloat(v); return isNaN(n) ? d : n; }
   function rect(el) { try { return el.getBoundingClientRect() || {}; } catch (e) { return {}; } }
-  getter(EP, 'clientWidth', function () { return Math.round(num(rect(this).width, 0)); });
-  getter(EP, 'clientHeight', function () { return Math.round(num(rect(this).height, 0)); });
+  // [scrollLeft, scrollTop, clientWidth, clientHeight, scrollWidth, scrollHeight] from
+  // layout; the border box when the element has no box metrics yet.
+  function metric(el, i) {
+    var m = elScrollInfo(el);
+    if (m && (m[2] || m[3] || m[4] || m[5])) return m[i];
+    var r = rect(el);
+    return i === 2 || i === 4 ? num(r.width, 0) : i === 3 || i === 5 ? num(r.height, 0) : 0;
+  }
+  getter(EP, 'clientWidth', function () { return Math.round(metric(this, 2)); });
+  getter(EP, 'clientHeight', function () { return Math.round(metric(this, 3)); });
   getter(EP, 'clientTop', function () { return 0; });
   getter(EP, 'clientLeft', function () { return 0; });
-  getter(EP, 'scrollWidth', function () { return Math.round(num(rect(this).width, 0)); });
-  getter(EP, 'scrollHeight', function () { return Math.round(num(rect(this).height, 0)); });
-  getter(EP, 'scrollTop', function () { return this.__scrollTop || 0; }, function (v) { this.__scrollTop = +v || 0; });
-  getter(EP, 'scrollLeft', function () { return this.__scrollLeft || 0; }, function (v) { this.__scrollLeft = +v || 0; });
+  getter(EP, 'scrollWidth', function () { return Math.round(metric(this, 4)); });
+  getter(EP, 'scrollHeight', function () { return Math.round(metric(this, 5)); });
+  getter(EP, 'scrollTop', function () { return isPageScroller(this) ? g.scrollY : metric(this, 1); },
+    function (v) { scrollElementTo(this, NaN, +v || 0); });
+  getter(EP, 'scrollLeft', function () { return isPageScroller(this) ? g.scrollX : metric(this, 0); },
+    function (v) { scrollElementTo(this, +v || 0, NaN); });
   getter(HP, 'offsetWidth', function () { return Math.round(num(rect(this).width, 0)); });
   getter(HP, 'offsetHeight', function () { return Math.round(num(rect(this).height, 0)); });
   getter(HP, 'offsetTop', function () { return Math.round(num(rect(this).top, 0) + (g.scrollY || 0)); });
@@ -1256,8 +1295,17 @@
   // Images.
   var IP = g.HTMLImageElement.prototype;
   getter(IP, 'complete', function () { return true; });
-  getter(IP, 'naturalWidth', function () { return parseInt(this.getAttribute('width'), 10) || 0; });
-  getter(IP, 'naturalHeight', function () { return parseInt(this.getAttribute('height'), 10) || 0; });
+  function imgNatural(el) {
+    try { return typeof __nirvanaImgNatural === 'function' ? __nirvanaImgNatural(el) : null; } catch (e) { return null; }
+  }
+  getter(IP, 'naturalWidth', function () {
+    var n = imgNatural(this);
+    return n ? Math.round(n[0]) : (parseInt(this.getAttribute('width'), 10) || 0);
+  });
+  getter(IP, 'naturalHeight', function () {
+    var n = imgNatural(this);
+    return n ? Math.round(n[1]) : (parseInt(this.getAttribute('height'), 10) || 0);
+  });
   getter(IP, 'currentSrc', function () { return this.src || ''; });
   def(IP, 'decode', function () { return Promise.resolve(); });
   // Canvas: the 2D context lives in canvas_prelude.js.
@@ -1402,7 +1450,8 @@
         ownerNode: el,
         cssRules: rules,
         rules: rules,
-        disabled: false,
+        get disabled() { return el.disabled; },
+        set disabled(v) { el.disabled = v; },
         type: 'text/css',
         insertRule: function (rule, idx) {
           var i = (idx === undefined || idx === null) ? 0 : idx | 0;
@@ -1427,6 +1476,11 @@
     }
     return el.__sheet;
   });
+  // `style.disabled` (and its sheet's `disabled`) takes the sheet out of the cascade
+  // (CSSOM §6.1); theme switchers and print previews toggle it. The engine reads the
+  // internal marker attribute when it gathers the page's style sheets.
+  getter(g.HTMLStyleElement.prototype, 'disabled', function () { return this.hasAttribute('nirvana-sheet-disabled'); },
+    function (v) { if (v) this.setAttribute('nirvana-sheet-disabled', ''); else this.removeAttribute('nirvana-sheet-disabled'); });
   getter(g.HTMLLinkElement.prototype, 'sheet', function () { return null; });
   function makeRelList(el, supported) {
     var list = {
@@ -1503,7 +1557,8 @@
     dval('pictureInPictureEnabled', false);
     dval('pointerLockElement', null);
     dval('adoptedStyleSheets', []);
-    dval('timeline', { currentTime: 0 });
+    // The document timeline: its time is the page's clock (performance.now()).
+    dval('timeline', { get currentTime() { return typeof performance !== 'undefined' ? performance.now() : 0; } });
     dval('lastModified', new Date().toLocaleString());
     dval('doctype', makeDocType('html', '', ''));
     dval('implementation', {
@@ -1781,7 +1836,15 @@
   // ---- Window extras --------------------------------------------------------------------
   if (typeof g.dispatchEvent !== 'function') g.dispatchEvent = function (e) { return dispatch(g, e); };
   function wval(name, v) { if (typeof g[name] === 'undefined') g[name] = v; }
-  wval('scrollX', 0); wval('scrollY', 0); wval('pageXOffset', 0); wval('pageYOffset', 0);
+  // The page scroll offset, live from the engine.
+  function pageScroll(i) {
+    try { return typeof __nirvanaPageScroll === 'function' ? __nirvanaPageScroll()[i] : 0; } catch (e) { return 0; }
+  }
+  [['scrollX', 0], ['pageXOffset', 0], ['scrollY', 1], ['pageYOffset', 1]].forEach(function (p) {
+    try {
+      Object.defineProperty(g, p[0], { get: function () { return pageScroll(p[1]); }, set: function () {}, configurable: true, enumerable: true });
+    } catch (e) { wval(p[0], 0); }
+  });
   wval('outerWidth', g.innerWidth || 392); wval('outerHeight', g.innerHeight || 844);
   wval('screenX', 0); wval('screenY', 0); wval('screenLeft', 0); wval('screenTop', 0);
   wval('opener', null); wval('frameElement', null); wval('name', '');
@@ -2019,9 +2082,17 @@
     });
     try { Object.setPrototypeOf(doc.implementation, g.DOMImplementation.prototype); } catch (_) {}
   }
-  ['toggle', 'contains', 'add', 'remove', 'replace', 'supports', 'item', 'forEach', 'entries', 'keys', 'values'].forEach(function (m) {
-    def(g.DOMTokenList.prototype, m, function () {});
-  });
+  (function (TP) {
+    function tokens(list) { var a = []; for (var i = 0; i < list.length; i++) a.push(list.item(i)); return a; }
+    def(TP, 'values', function () { return tokens(this)[Symbol.iterator](); });
+    def(TP, 'keys', function () { return tokens(this).map(function (_, i) { return i; })[Symbol.iterator](); });
+    def(TP, 'entries', function () { return tokens(this).map(function (t, i) { return [i, t]; })[Symbol.iterator](); });
+    def(TP, Symbol.iterator, TP.values);
+    def(TP, 'supports', function () { throw new TypeError('DOMTokenList has no supported tokens'); });
+    ['toggle', 'contains', 'add', 'remove', 'replace', 'item', 'forEach'].forEach(function (m) {
+      def(TP, m, function () {});
+    });
+  })(g.DOMTokenList.prototype);
   if (typeof g.PerformanceEntry !== 'function') {
     g.PerformanceEntry = class PerformanceEntry {
       constructor(name, entryType, startTime, duration) {
@@ -2337,12 +2408,163 @@
     } catch (_) {}
   }
   if (typeof g.visualViewport === 'undefined') {
-    g.visualViewport = { width: g.innerWidth, height: g.innerHeight, scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, addEventListener: function () {}, removeEventListener: function () {} };
+    g.visualViewport = { scale: 1, offsetLeft: 0, offsetTop: 0, addEventListener: function () {}, removeEventListener: function () {} };
+    try {
+      Object.defineProperty(g.visualViewport, 'width', { get: function () { return g.innerWidth; }, enumerable: true });
+      Object.defineProperty(g.visualViewport, 'height', { get: function () { return g.innerHeight; }, enumerable: true });
+      Object.defineProperty(g.visualViewport, 'pageLeft', { get: function () { return g.scrollX || 0; }, enumerable: true });
+      Object.defineProperty(g.visualViewport, 'pageTop', { get: function () { return g.scrollY || 0; }, enumerable: true });
+    } catch (_) {}
   }
   if (typeof g.speechSynthesis === 'undefined') {
     g.speechSynthesis = { speak: function () {}, cancel: function () {}, getVoices: function () { return []; }, addEventListener: function () {} };
   }
-  if (typeof g.Notification === 'undefined') {
+  if (typeof g.__nirvanaPermState === 'function') {
+    // Web notifications and site permissions, backed by the browser's per-site decisions.
+    var _permPending = {};
+    var _permStatuses = {};
+    var _liveNotes = {};
+    var _permState = function (kind) { try { return g.__nirvanaPermState(kind); } catch (e) { return 'denied'; } };
+    var _apiState = function (s) { return s === 'default' ? 'prompt' : s; };
+    var _fire = function (target, type, ev) {
+      ev = ev || { type: type, target: target, currentTarget: target, defaultPrevented: false, preventDefault: function () { ev.defaultPrevented = true; } };
+      var handler = target['on' + type];
+      try { if (typeof handler === 'function') handler.call(target, ev); } catch (err) { if (g.console) g.console.error(err); }
+      var list = (target.__listeners && target.__listeners[type]) ? target.__listeners[type].slice() : [];
+      for (var i = 0; i < list.length; i++) {
+        try { if (typeof list[i] === 'function') list[i].call(target, ev); else if (list[i] && typeof list[i].handleEvent === 'function') list[i].handleEvent(ev); } catch (err2) { if (g.console) g.console.error(err2); }
+      }
+      return ev;
+    };
+    var _listen = function (proto) {
+      proto.addEventListener = function (type, fn) {
+        if (!fn) return;
+        if (!this.__listeners) Object.defineProperty(this, '__listeners', { value: {}, enumerable: false });
+        var l = this.__listeners[type] || (this.__listeners[type] = []);
+        if (l.indexOf(fn) < 0) l.push(fn);
+      };
+      proto.removeEventListener = function (type, fn) {
+        var l = this.__listeners && this.__listeners[type];
+        if (!l) return;
+        var i = l.indexOf(fn);
+        if (i >= 0) l.splice(i, 1);
+      };
+      proto.dispatchEvent = function (ev) { _fire(this, ev.type, ev); return !ev.defaultPrevented; };
+    };
+    var Notification = function Notification(title, options) {
+      if (!(this instanceof Notification)) throw new TypeError("Failed to construct 'Notification': Please use the 'new' operator.");
+      if (arguments.length < 1) throw new TypeError("Failed to construct 'Notification': 1 argument required, but only 0 present.");
+      options = options || {};
+      this.title = String(title);
+      this.body = options.body == null ? '' : String(options.body);
+      this.icon = options.icon == null ? '' : String(options.icon);
+      this.badge = options.badge == null ? '' : String(options.badge);
+      this.image = options.image == null ? '' : String(options.image);
+      this.tag = options.tag == null ? '' : String(options.tag);
+      this.lang = options.lang == null ? '' : String(options.lang);
+      this.dir = options.dir || 'auto';
+      this.data = options.data === undefined ? null : options.data;
+      this.silent = options.silent === true ? true : (options.silent === false ? false : null);
+      this.renotify = !!options.renotify;
+      this.requireInteraction = !!options.requireInteraction;
+      this.timestamp = typeof options.timestamp === 'number' ? options.timestamp : Date.now();
+      this.vibrate = Array.isArray(options.vibrate) ? options.vibrate.slice() : [];
+      this.actions = [];
+      this.onclick = null; this.onshow = null; this.onclose = null; this.onerror = null;
+      var id = 0;
+      try { id = g.__nirvanaNotify(this.title, this.body, this.icon, this.tag, this.silent === true); } catch (e) { id = 0; }
+      Object.defineProperty(this, '__id', { value: id, enumerable: false });
+      var self = this;
+      if (id) {
+        if (this.tag) {
+          for (var k in _liveNotes) {
+            if (_liveNotes[k] !== self && _liveNotes[k].tag === this.tag) { var old = _liveNotes[k]; delete _liveNotes[k]; setTimeout(function () { _fire(old, 'close'); }, 0); }
+          }
+        }
+        _liveNotes[id] = this;
+        setTimeout(function () { _fire(self, 'show'); }, 0);
+      } else {
+        setTimeout(function () { _fire(self, 'error'); }, 0);
+      }
+    };
+    _listen(Notification.prototype);
+    Notification.prototype.close = function () {
+      var id = this.__id;
+      if (!id || !_liveNotes[id]) return;
+      delete _liveNotes[id];
+      try { g.__nirvanaNotifyClose(id); } catch (e) {}
+      var self = this;
+      setTimeout(function () { _fire(self, 'close'); }, 0);
+    };
+    Object.defineProperty(Notification, 'permission', { get: function () { return _permState('notifications'); }, enumerable: true, configurable: true });
+    Notification.maxActions = 2;
+    Notification.requestPermission = function (callback) {
+      var state = 'denied';
+      try { state = g.__nirvanaPermRequest('notifications'); } catch (e) {}
+      var p = state !== 'default'
+        ? Promise.resolve(state)
+        : new Promise(function (resolve) { (_permPending.notifications || (_permPending.notifications = [])).push(resolve); });
+      if (typeof callback === 'function') p.then(function (s) { callback(s); });
+      return p;
+    };
+    g.Notification = Notification;
+
+    var PermissionStatus = function PermissionStatus(name) {
+      this.name = name;
+      this.onchange = null;
+      Object.defineProperty(this, '__last', { value: { s: null }, enumerable: false });
+    };
+    _listen(PermissionStatus.prototype);
+    Object.defineProperty(PermissionStatus.prototype, 'state', {
+      get: function () {
+        if (this.name === 'notifications' || this.name === 'push') return _apiState(_permState('notifications'));
+        return 'denied';
+      },
+      enumerable: true, configurable: true
+    });
+    g.PermissionStatus = PermissionStatus;
+    var _permissions = {
+      query: function (desc) {
+        if (!desc || typeof desc.name !== 'string') return Promise.reject(new TypeError("Failed to execute 'query' on 'Permissions': required member name is undefined."));
+        var known = ['notifications', 'push', 'geolocation', 'camera', 'microphone', 'clipboard-read', 'clipboard-write', 'persistent-storage', 'midi', 'background-sync', 'accelerometer', 'gyroscope', 'magnetometer', 'screen-wake-lock', 'storage-access', 'local-fonts', 'window-management'];
+        if (known.indexOf(desc.name) < 0) return Promise.reject(new TypeError("Failed to execute 'query' on 'Permissions': The provided value '" + desc.name + "' is not a valid enum value of type PermissionName."));
+        var st = new PermissionStatus(desc.name);
+        if (desc.name === 'clipboard-write' || desc.name === 'background-sync') {
+          Object.defineProperty(st, 'state', { value: 'granted', enumerable: true });
+        }
+        (_permStatuses[desc.name] || (_permStatuses[desc.name] = [])).push(st);
+        st.__last.s = st.state;
+        return Promise.resolve(st);
+      }
+    };
+    g.__nirvanaPermissionsApi = _permissions;
+    g.__nirvanaPermissionAnswered = function (kind) {
+      var state = _permState(kind);
+      var pending = _permPending[kind] || [];
+      _permPending[kind] = [];
+      for (var i = 0; i < pending.length; i++) { try { pending[i](state); } catch (e) {} }
+      var names = kind === 'notifications' ? ['notifications', 'push'] : [kind];
+      for (var n = 0; n < names.length; n++) {
+        var list = _permStatuses[names[n]] || [];
+        for (var j = 0; j < list.length; j++) {
+          var s = list[j].state;
+          if (s !== list[j].__last.s) { list[j].__last.s = s; _fire(list[j], 'change'); }
+        }
+      }
+      return pending.length;
+    };
+    g.__nirvanaNotificationEvent = function (id, type) {
+      var note = _liveNotes[id];
+      if (!note) return false;
+      if (type === 'click') {
+        _fire(note, 'click');
+      } else if (type === 'close') {
+        delete _liveNotes[id];
+        _fire(note, 'close');
+      }
+      return true;
+    };
+  } else if (typeof g.Notification === 'undefined') {
     g.Notification = function Notification() {};
     g.Notification.permission = 'denied';
     g.Notification.requestPermission = function () { return Promise.resolve('denied'); };
@@ -2367,7 +2589,7 @@
     nval('share', function () { return Promise.reject(new g.DOMException('Share is not available', 'NotAllowedError')); });
     nval('canShare', function () { return false; });
     nval('clipboard', { writeText: function () { return Promise.resolve(); }, readText: function () { return Promise.resolve(''); } });
-    nval('permissions', { query: function () { return Promise.resolve({ state: 'prompt', onchange: null, addEventListener: function () {} }); } });
+    nval('permissions', g.__nirvanaPermissionsApi || { query: function () { return Promise.resolve({ state: 'prompt', onchange: null, addEventListener: function () {} }); } });
     nval('serviceWorker', { register: function () { return Promise.reject(new Error('Service workers are not supported')); }, getRegistrations: function () { return Promise.resolve([]); }, getRegistration: function () { return Promise.resolve(undefined); }, ready: new Promise(function () {}), controller: null, addEventListener: function () {} });
     nval('storage', { estimate: function () { return Promise.resolve({ quota: 0, usage: 0 }); }, persist: function () { return Promise.resolve(false); }, persisted: function () { return Promise.resolve(false); } });
     nval('connection', { effectiveType: '4g', downlink: 10, rtt: 50, saveData: false, addEventListener: function () {} });
@@ -2376,4 +2598,33 @@
     nval('userActivation', { isActive: false, hasBeenActive: false });
     nval('scheduling', { isInputPending: function () { return false; } });
   }
+})();
+
+// Named access on Window (`<div id="menu">` is the global `menu`). The names live on a
+// plain object between the global object and Object.prototype, as the spec's
+// WindowProperties object does, so the page's own globals shadow them. The engine
+// fills it through __nirvanaNamedApply(removedNames, [name, element, ...]).
+(function () {
+  var g = globalThis;
+  if (typeof g.__nirvanaNamedApply === 'function') return;
+  var holder = Object.create(Object.getPrototypeOf(g));
+  try {
+    Object.setPrototypeOf(g, holder);
+  } catch (e) {
+    return;
+  }
+  if (Object.getPrototypeOf(g) !== holder) return;
+  var hasOwn = Object.prototype.hasOwnProperty;
+  var defineProperty = Object.defineProperty;
+  Object.defineProperty(g, '__nirvanaNamedApply', {
+    value: function (removes, adds) {
+      for (var i = 0; i < removes.length; i++) {
+        if (hasOwn.call(holder, removes[i])) delete holder[removes[i]];
+      }
+      for (var j = 0; j + 1 < adds.length; j += 2) {
+        defineProperty(holder, adds[j], { value: adds[j + 1], writable: true, configurable: true, enumerable: false });
+      }
+    },
+    writable: false, configurable: false, enumerable: false
+  });
 })();

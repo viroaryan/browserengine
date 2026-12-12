@@ -57,11 +57,48 @@ pub enum Op {
     SetElemPop,
     /// Push `local[slot].prop(name)`.
     LoadLocalGetProp { slot: u16, name: u32 },
+    /// Push `this.prop(name)` (`This` + `GetProp`).
+    ThisGetProp(u32),
+    /// `obj -> obj.prop(name) obj`: a method call's callee and receiver (`Dup` + `GetProp` + `Swap`).
+    GetMethod(u32),
+    /// `-> this.prop(name) this` (`This` + `GetMethod`).
+    ThisGetMethod(u32),
+    /// `apply_fn func this_arg -> result`: `func.apply(this_arg, arguments)` in a function whose
+    /// only uses of `arguments` are such calls. When `apply_fn` is the intrinsic
+    /// `Function.prototype.apply`, `func` is called with the frame's own arguments and no
+    /// arguments object is made; otherwise one is made and `apply_fn` is called as written.
+    CallApplyArgs,
+    /// `return undefined` (`Undefined` + `Return`): explicit `return;` and a body's implicit end.
+    ReturnUndefined,
+    /// `this.prop(name) = local[slot]` as a statement (`This` + `LoadLocal` + `SetPropPop`).
+    ThisSetPropLocal { slot: u16, name: u32 },
+    /// `local[slot] = arguments[arg]` (or `undefined`): a plain parameter's prologue copy.
+    ArgToLocal { arg: u16, slot: u16 },
+    /// Pops `x`; jumps when `x` is not `null` or `undefined` (`if (x == null)`'s false branch).
+    JumpIfNotNullishPop(u32),
+    /// Pops `x`; jumps when `x` is `null` or `undefined` (`if (x != null)`'s false branch).
+    JumpIfNullishPop(u32),
+    /// `x -> (x === null)`.
+    StrictEqNull,
+    /// `x -> (x !== null)`.
+    StrictNotEqNull,
+    /// `x -> (x == null)`.
+    EqNull,
+    /// `x -> (x != null)`.
+    NotEqNull,
     /// Load, throwing ReferenceError (name = const index) in the temporal dead zone.
     LoadLocalChecked(u32, u32),
     StoreLocalChecked(u32, u32),
     LoadCtx(u16, u32),
     StoreCtx(u16, u32),
+    /// `StoreCtx` then `Pop`.
+    StorePopCtx(u16, u32),
+    /// `context(0).slots[i] = undefined` (a `var` binding that lives in a fresh context).
+    InitCtxUndefined(u32),
+    /// `context(0).slots[slot] = arguments[arg]` (or `undefined`): a captured parameter.
+    ArgToCtx { arg: u16, slot: u16 },
+    /// Push `context(depth).slots[slot].prop(name)`.
+    LoadCtxGetProp { depth: u16, slot: u16, name: u32 },
     LoadCtxChecked(u16, u16, u32),
     StoreCtxChecked(u16, u16, u32),
     PushContext(u32),
@@ -81,11 +118,21 @@ pub enum Op {
     DeclareLex(u32, bool),
     InitGlobalLex(u32),
     ThrowConstAssign(u32),
+    /// Throws ReferenceError for a function call used as an assignment target.
+    ThrowInvalidAssignTarget,
 
     // Function environment
     LoadArg(u32),
     RestArgs(u32),
     CreateArguments,
+    /// `args -> args`: argument `index` of a mapped arguments object aliases the
+    /// parameter in context slot `slot` of the current context.
+    MapArgParam(u16, u32),
+    /// A parameter that a mapped arguments object may alias: `(depth, slot | args_slot << 16)`,
+    /// where `args_slot` holds the arguments object in the same context.
+    LoadMappedParam(u16, u32),
+    /// Like `LoadMappedParam`, storing the top of the stack (left in place).
+    StoreMappedParam(u16, u32),
     Callee,
     This,
     NewTarget,
@@ -119,6 +166,11 @@ pub enum Op {
     DefineClassAccessorComputed(bool),
     /// `[home, fn]` -> `[home, fn]` (sets `fn.home = Some(home)`)
     SetHomeObject,
+    /// Like `SetHomeObject`, with the home object one slot lower: `[home, key, fn]`.
+    SetHomeObjectUnder,
+    /// SetFunctionName (§10.2.9) with stack `[key, fn]`: names an anonymous function
+    /// from a computed key; the operand is the prefix (0 none, 1 `get`, 2 `set`).
+    SetFnName(u8),
     /// `a0..an-1` -> constructed super instance
     SuperCall(u32),
     /// `argsArray` -> constructed super instance
@@ -129,6 +181,8 @@ pub enum Op {
     NewPrivateBrand,
     /// `[obj, brand, val]` -> `[obj]`
     DefinePrivateField(u32),
+    /// `obj brand fn -> obj`: adds a private method (read-only) to `obj`.
+    DefinePrivateMethod(u32),
     /// `[obj, brand, fn]` -> `[obj]`
     DefinePrivateAccessor { name: u32, is_get: bool },
     /// `[obj, brand]` -> `val`
@@ -297,6 +351,58 @@ pub enum Op {
     ExportStar,
 
     Debugger,
+    /// Calls engine intrinsic `.0` (see `disposal::intrinsic_id`) with the top `.1` stack
+    /// values as arguments and pushes its result.
+    Intrinsic(u16, u8),
+    /// Right after a `Yield` inside a try statement: falls through when the generator was
+    /// resumed by `return(value)` (so the return runs the enclosing finally blocks), else
+    /// jumps to `.0`.
+    GenReturnCheck(u32),
+    /// IteratorStepValue for a sync for-of loop: like IterNext, but when `next()` fails it
+    /// first leaves the loop's own handler, whose job is closing the iterator.
+    IterNextGuarded(u32),
+    /// IteratorClose(normal) on the popped iterator.
+    IterClose,
+    /// [iterator, exception] -> IteratorClose(throw): call `return`, ignore what it does,
+    /// rethrow the exception.
+    IterCloseThrow,
+    /// [iterator, exception] -> like IterCloseThrow, but only closes if local `slot`
+    /// ([[Done]]) is false.
+    IterCloseThrowIfNotDone(u32),
+    /// Pops an async iterator and calls its `return` method, pushing the result; jumps to
+    /// the target without pushing when there is no such method.
+    AsyncIterReturnCall(u32),
+    /// Pops a value; TypeError unless it is an object (an iterator `return` result).
+    CheckIterResultObject,
+    /// Like `Yield`, but a sync generator returns the popped object to its caller as the
+    /// iterator result itself, unwrapped (`yield*` re-yields the inner result object).
+    YieldRaw,
+    /// `[iterable]` -> `[iterator, next]`: GetIterator (sync or async by the function's
+    /// kind) for `yield*`, with `next` read once. `next` is undefined when the engine
+    /// steps the iterator itself (built-in iterators, async-from-sync wrappers).
+    YieldStarInit,
+    /// `[iterator, next, received, kind]` -> forwards the received completion (0 normal,
+    /// 1 throw, 2 return) to the inner iterator and pushes the call's result. Jumps to
+    /// `ret` with the value when a return has no inner `return` method, and to `close`
+    /// with `return()`'s result when an async inner iterator lacks `throw`.
+    YieldStarCall { ret: u32, close: u32 },
+    /// `[innerResult, kind]` -> TypeError unless an object; when done, pushes its value
+    /// and jumps to `done` (or to `ret` for a forwarded return); else pushes what to
+    /// yield (the result itself for sync, its value for async).
+    YieldStarCheck { done: u32, ret: u32 },
+    /// After a `yield*`'s yield: stores the resumption value and kind in the locals.
+    YieldStarResume { val: u32, kind: u32 },
+    /// `[returnResult]` -> TypeError: the inner async iterator has no `throw` method
+    /// (after it was closed and `return()`'s awaited result checked).
+    YieldStarNoThrow,
+    /// IteratorClose(normal) of the iterator in local `iter` unless local `done` is true
+    /// (leaving an array destructuring early, as a generator's `return()` does).
+    IterCloseLocalIfNotDone { iter: u32, done: u32 },
+    /// ToPropertyKey on the top of the stack (only objects can change).
+    ToPropertyKey,
+    /// `base key -> base key'`: ToPropertyKey on an object key of an element access that
+    /// is read and then written, after a TypeError for a null or undefined base.
+    ToElemKey,
 }
 
 /// One entry in a 4-way polymorphic inline cache for property access.
@@ -306,11 +412,12 @@ pub struct PropIcEntry {
     pub proto: u32,
     /// For `PROP_IC_PROTO`: holder `ObjRef.0`. For `PROP_IC_TRANSITION`: target `ShapeId.0`.
     pub aux: u32,
-    /// For `PROP_IC_PROTO` / `PROP_IC_TRANSITION`: expected `heap.proto_epoch`.
+    /// For `PROP_IC_PROTO` / `PROP_IC_TRANSITION` / `PROP_IC_ABSENT`: expected `heap.proto_epoch`.
     pub epoch: u32,
     /// Slot offset in `obj.slots` or `holder.slots`.
     pub slot: u16,
-    /// 0 = empty, 1 = own data (writable), 2 = own data (read-only), 3 = proto data hit, 4 = shape transition add.
+    /// 0 = empty, 1 = own data (writable), 2 = own data (read-only), 3 = proto data hit, 4 = shape transition add,
+    /// 5 = absent everywhere on the chain.
     pub kind: u8,
 }
 
@@ -330,7 +437,7 @@ impl PropIc {
         if shape == 0 {
             return;
         }
-        let check_proto = entry.kind == PROP_IC_PROTO || entry.kind == PROP_IC_TRANSITION;
+        let check_proto = entry.kind == PROP_IC_PROTO || entry.kind == PROP_IC_TRANSITION || entry.kind == PROP_IC_ABSENT;
         for i in 0..PROP_IC_CAP {
             let s = self.shapes[i].get();
             if s == 0 {
@@ -354,6 +461,9 @@ pub const PROP_IC_OWN_WRITABLE: u8 = 1;
 pub const PROP_IC_OWN_READONLY: u8 = 2;
 pub const PROP_IC_PROTO: u8 = 3;
 pub const PROP_IC_TRANSITION: u8 = 4;
+/// A read that finds nothing: the receiver's shape lacks the key and so does every object on
+/// its prototype chain, as of `epoch`. Only plain objects, arrays and functions qualify.
+pub const PROP_IC_ABSENT: u8 = 5;
 /// Sentinel in `FunctionCode::prop_ic_map` for instructions without a property inline cache.
 pub const NO_PROP_IC: u32 = u32::MAX;
 
@@ -365,7 +475,16 @@ pub fn build_prop_ic_map(code: &[Op]) -> (Rc<[u32]>, usize) {
     for op in code {
         if matches!(
             op,
-            Op::LoadLocalGetProp { .. } | Op::GetProp(_) | Op::SetProp(_) | Op::SetPropPop(_) | Op::DefineField(_)
+            Op::LoadLocalGetProp { .. }
+                | Op::GetProp(_)
+                | Op::SetProp(_)
+                | Op::SetPropPop(_)
+                | Op::DefineField(_)
+                | Op::ThisGetProp(_)
+                | Op::GetMethod(_)
+                | Op::ThisGetMethod(_)
+                | Op::LoadCtxGetProp { .. }
+                | Op::ThisSetPropLocal { .. }
         ) {
             if let Ok(slot) = u32::try_from(count) {
                 map.push(slot);
@@ -426,6 +545,10 @@ pub struct FunctionCode {
     pub leaf_max_arg: u8,
     /// Peak operand stack pushes for a `pure_leaf` function.
     pub leaf_max_stack: u8,
+    /// True for tiny straight-line readers such as `get(r, c) { return this[r][c]; }`: only
+    /// argument, local, `this` and constant loads plus element reads, then `Return`. Calls run
+    /// them without a frame when every element read hits a dense array (see `Vm::try_elem_leaf`).
+    pub elem_leaf: bool,
     /// Resolved module URL when compiled inside an ES module (used by `import()`, `import.meta`).
     pub module_url: Option<Rc<str>>,
     /// Source line of each instruction, for error messages.
@@ -441,11 +564,35 @@ pub struct FunctionCode {
     /// Source text of each call's callee (`obj.method`), by instruction offset, for
     /// "x is not a function" messages. Sorted by offset.
     pub call_names: Rc<[(u32, Rc<str>)]>,
+    /// The function's source text for `Function.prototype.toString` (§20.2.3.5): the
+    /// whole script it came from and the byte range of this function in it. `None` for
+    /// the built-in prelude, whose functions read as native code.
+    pub source_text: Option<(Rc<str>, u32, u32)>,
     /// Optional eval scope metadata referenced by `Op::SetCtxMeta`. Empty for non-eval functions.
     pub(crate) ctx_metas: Vec<Rc<crate::heap::EvalScopeMeta>>,
+    /// Native code from the baseline JIT, made on the first call.
+    pub jit: crate::jit::JitSlot,
 }
 
 impl FunctionCode {
+    /// Recognises the idiomatic numeric comparators `(a, b) => a - b` (returns `Some(1)`) and
+    /// `(a, b) => b - a` (returns `Some(-1)`), whatever parameter prologue the compiler emitted,
+    /// so `Array.prototype.sort` can order plain numbers without calling back into the VM.
+    pub fn numeric_comparator_sign(&self) -> Option<i8> {
+        let ops = self.code.as_slice();
+        let body = match ops {
+            [Op::LoadArg(0), Op::StoreLocal(0), Op::Pop, Op::LoadArg(1), Op::StoreLocal(1), Op::Pop, rest @ ..]
+            | [Op::LoadArg(0), Op::StorePopLocal(0), Op::LoadArg(1), Op::StorePopLocal(1), rest @ ..]
+            | [Op::ArgToLocal { arg: 0, slot: 0 }, Op::ArgToLocal { arg: 1, slot: 1 }, rest @ ..] => rest,
+            other => other,
+        };
+        match body {
+            [Op::LoadLocal(0), Op::SubLocal(1), Op::Return, ..] | [Op::LoadLocal(0), Op::LoadLocal(1), Op::Sub, Op::Return, ..] => Some(1),
+            [Op::LoadLocal(1), Op::SubLocal(0), Op::Return, ..] | [Op::LoadLocal(1), Op::LoadLocal(0), Op::Sub, Op::Return, ..] => Some(-1),
+            _ => None,
+        }
+    }
+
     /// A copy of this code and every nested function with empty inline caches, so one
     /// compilation can be run in another realm (caches hold heap-specific shape ids).
     pub fn fresh_copy(&self) -> Rc<FunctionCode> {
@@ -467,6 +614,7 @@ impl FunctionCode {
             pure_leaf: self.pure_leaf,
             leaf_max_arg: self.leaf_max_arg,
             leaf_max_stack: self.leaf_max_stack,
+            elem_leaf: self.elem_leaf,
             module_url: self.module_url.clone(),
             lines: self.lines.clone(),
             cols: self.cols.clone(),
@@ -475,7 +623,15 @@ impl FunctionCode {
             prop_ic: vec![PropIc::default(); self.prop_ic.len()],
             call_names: self.call_names.clone(),
             ctx_metas: self.ctx_metas.clone(),
+            jit: crate::jit::JitSlot::default(),
+            source_text: self.source_text.clone(),
         })
+    }
+
+    /// The source text of this function (`Function.prototype.toString`), if it has one.
+    pub fn source_slice(&self) -> Option<&str> {
+        let (text, start, end) = self.source_text.as_ref()?;
+        text.get(*start as usize..*end as usize)
     }
 
     /// The callee text of the call instruction at `ip`, if it was a plain name or member.
@@ -506,6 +662,13 @@ pub fn compute_pure_leaf_meta(
                 pushes += 1;
                 max_arg = max_arg.max(i + 1);
             }
+            Op::ArgToLocal { arg, slot } => {
+                if u32::from(slot) >= nlocals {
+                    return (false, u8::MAX, u8::MAX);
+                }
+                max_arg = max_arg.max(u32::from(arg) + 1);
+            }
+            Op::EqNull | Op::NotEqNull | Op::StrictEqNull | Op::StrictNotEqNull => {}
             Op::Const(_) | Op::Undefined | Op::Null | Op::True | Op::False | Op::Dup | Op::LoadLocal(_) => {
                 pushes += 1;
             }
@@ -516,9 +679,10 @@ pub fn compute_pure_leaf_meta(
             | Op::AddConst(_) | Op::SubConst(_) | Op::MulConst(_) | Op::ModConst(_) | Op::BitAndConst(_)
             | Op::AddLocal(_) | Op::SubLocal(_) | Op::MulLocal(_) | Op::StrictEq
             | Op::StrictNotEq | Op::Eq | Op::NotEq | Op::Lt | Op::LtEq | Op::Gt | Op::GtEq
-            | Op::Return => {}
+            | Op::Return | Op::ReturnUndefined => {}
             Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::JumpIfFalseKeep(t)
             | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotNullish(t)
+            | Op::JumpIfNotNullishPop(t) | Op::JumpIfNullishPop(t)
             | Op::JumpIfNotUndefinedKeep(t) | Op::JumpIfLocalNotLtConst { target: t, .. }
             | Op::JumpIfLocalNotLtLocal { target: t, .. }
             | Op::JumpIfLocalNotLtEqConst { target: t, .. }
@@ -536,6 +700,66 @@ pub fn compute_pure_leaf_meta(
     (true, max_arg.min(255) as u8, pushes as u8)
 }
 
+/// Whether `ops` is an "element reader" body that `Vm::try_elem_leaf` can run without a
+/// frame: straight-line code over at most 4 locals and 8 stack slots, built only from
+/// argument, local, `this` and constant loads, element reads, and one final `Return`. Every
+/// local read must follow a write of that slot by `ArgToLocal`, so no read can see a
+/// temporal-dead-zone hole. Element reads are the only ops that could have effects, and the
+/// runner gives up before doing anything when one of them is not a plain dense-array read.
+pub fn compute_elem_leaf(ops: &[Op], nlocals: u32, is_derived: bool, is_gen: bool, is_async: bool) -> bool {
+    if is_derived || is_gen || is_async || nlocals > 4 || ops.len() > 24 {
+        return false;
+    }
+    let mut written = [false; 4];
+    let mut depth: i32 = 0;
+    let mut reads = 0;
+    for op in ops.iter() {
+        match *op {
+            Op::ArgToLocal { arg, slot } => {
+                if slot >= 4 || arg >= 8 {
+                    return false;
+                }
+                written[slot as usize] = true;
+            }
+            Op::LoadArg(i) => {
+                if i >= 8 {
+                    return false;
+                }
+                depth += 1;
+            }
+            Op::LoadLocal(s) => {
+                if s >= 4 || !written[s as usize] {
+                    return false;
+                }
+                depth += 1;
+            }
+            Op::This | Op::Const(_) => depth += 1,
+            Op::GetElem => {
+                if depth < 2 {
+                    return false;
+                }
+                depth -= 1;
+                reads += 1;
+            }
+            Op::GetElemLocal { arr, idx } => {
+                if arr >= 4 || idx >= 4 || !written[arr as usize] || !written[idx as usize] {
+                    return false;
+                }
+                depth += 1;
+                reads += 1;
+            }
+            // Straight-line code: whatever follows the first `Return` (the compiler's
+            // implicit `ReturnUndefined`) can never run.
+            Op::Return => return depth >= 1 && reads > 0,
+            _ => return false,
+        }
+        if depth > 8 {
+            return false;
+        }
+    }
+    false
+}
+
 pub fn compute_pure_leaf(
     ops: &[Op],
     nlocals: u32,
@@ -544,4 +768,15 @@ pub fn compute_pure_leaf(
     is_async: bool,
 ) -> bool {
     compute_pure_leaf_meta(ops, nlocals, is_derived, is_gen, is_async).0
+}
+
+#[cfg(test)]
+mod size_tests {
+    /// The interpreter copies an `Op` per instruction and moves `Val`s on every stack
+    /// operation; growing either slows every script down.
+    #[test]
+    fn hot_types_stay_small() {
+        assert!(std::mem::size_of::<super::Op>() <= 12);
+        assert!(std::mem::size_of::<crate::value::Val>() <= 24);
+    }
 }

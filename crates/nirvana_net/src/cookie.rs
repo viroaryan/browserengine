@@ -24,7 +24,102 @@ pub struct Cookie {
     pub same_site: SameSite,
     pub max_age: Option<i64>,
     pub host_only: bool,
+    /// When the cookie expires, in Unix seconds. `None` is a session cookie that lives
+    /// until the browser closes. Set from `Max-Age` (which wins) or `Expires`.
+    pub expires: Option<i64>,
 }
+
+/// Current time in Unix seconds.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The default cookie path for a request path (RFC 6265 §5.1.4): the directory part,
+/// so a cookie set by `/account/login` applies to all of `/account`.
+pub fn default_cookie_path(request_path: &str) -> &str {
+    if !request_path.starts_with('/') {
+        return "/";
+    }
+    match request_path.rfind('/') {
+        Some(0) | None => "/",
+        Some(i) => &request_path[..i],
+    }
+}
+
+/// Parses a cookie date (`Expires=`) with the lenient algorithm of RFC 6265 §5.1.1, which
+/// accepts every date format servers actually send. Returns Unix seconds.
+pub fn parse_cookie_date(input: &str) -> Option<i64> {
+    let is_delim = |c: char| {
+        c == '\t' || (' '..='/').contains(&c) || (';'..='@').contains(&c) || ('['..='`').contains(&c)
+            || ('{'..='~').contains(&c)
+    };
+    let (mut time, mut day, mut month, mut year) = (None, None, None, None);
+    for token in input.split(is_delim).filter(|t| !t.is_empty()) {
+        if time.is_none() {
+            let parts: Vec<&str> = token.split(':').collect();
+            if parts.len() == 3 {
+                let digits = |p: &str| {
+                    let d: String = p.chars().take_while(char::is_ascii_digit).collect();
+                    (!d.is_empty() && d.len() <= 2).then(|| d.parse::<u32>().ok()).flatten()
+                };
+                if let (Some(h), Some(m), Some(sec)) = (digits(parts[0]), digits(parts[1]), digits(parts[2])) {
+                    time = Some((h, m, sec));
+                    continue;
+                }
+            }
+        }
+        let lead: String = token.chars().take_while(char::is_ascii_digit).collect();
+        if day.is_none() && (1..=2).contains(&lead.len()) && token.len() == lead.len() {
+            day = lead.parse::<u32>().ok();
+            continue;
+        }
+        if month.is_none() && token.len() >= 3 {
+            const MONTHS: [&str; 12] =
+                ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+            let head = token[..3].to_ascii_lowercase();
+            if let Some(i) = MONTHS.iter().position(|m| *m == head) {
+                month = Some(i as u32 + 1);
+                continue;
+            }
+        }
+        if year.is_none() && (2..=4).contains(&lead.len()) {
+            year = lead.parse::<i64>().ok();
+            continue;
+        }
+    }
+    let (h, mi, sec) = time?;
+    let (day, month, mut year) = (day?, month?, year?);
+    if (70..=99).contains(&year) {
+        year += 1900;
+    } else if (0..=69).contains(&year) {
+        year += 2000;
+    }
+    if !(1..=31).contains(&day) || year < 1601 || h > 23 || mi > 59 || sec > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + i64::from(h) * 3600 + i64::from(mi) * 60 + i64::from(sec))
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date.
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (i64::from(m) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Most cookies kept for one domain; the oldest are dropped past this (browsers use ~180).
+const MAX_COOKIES_PER_DOMAIN: usize = 180;
+/// Most cookies kept in one jar.
+const MAX_COOKIES_TOTAL: usize = 4000;
+/// Largest `name=value` accepted, in bytes (RFC 6265 §6.1 minimum is 4096).
+const MAX_COOKIE_BYTES: usize = 4096;
 
 impl Cookie {
     /// Determines whether this cookie matches the specified domain.
@@ -79,6 +174,16 @@ impl Cookie {
 
 /// Parses a `Set-Cookie` header value into a `Cookie`.
 pub fn parse_set_cookie(header: &str, default_domain: &str, default_path: &str) -> Option<Cookie> {
+    parse_set_cookie_at(header, default_domain, default_path, unix_now())
+}
+
+/// [`parse_set_cookie`] with an explicit clock, for `Max-Age` and tests.
+pub fn parse_set_cookie_at(
+    header: &str,
+    default_domain: &str,
+    default_path: &str,
+    now: i64,
+) -> Option<Cookie> {
     let mut parts = header.split(';');
     let name_value = parts.next()?.trim();
     let (name, value) = name_value.split_once('=')?;
@@ -100,6 +205,7 @@ pub fn parse_set_cookie(header: &str, default_domain: &str, default_path: &str) 
     let mut http_only = false;
     let mut same_site = SameSite::Lax;
     let mut max_age = None;
+    let mut expires_attr: Option<i64> = None;
 
     for part in parts {
         let trimmed = part.trim();
@@ -124,8 +230,19 @@ pub fn parse_set_cookie(header: &str, default_domain: &str, default_path: &str) 
                     }
                 }
                 "max-age" => {
-                    if let Ok(secs) = val.parse::<i64>() {
-                        max_age = Some(secs);
+                    // RFC 6265 §5.2.2: an optional '-' then digits; anything else is ignored.
+                    let body = val.strip_prefix('-').unwrap_or(val);
+                    if !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) {
+                        max_age = Some(val.parse::<i64>().unwrap_or(if val.starts_with('-') {
+                            i64::MIN / 4
+                        } else {
+                            i64::MAX / 4
+                        }));
+                    }
+                }
+                "expires" => {
+                    if let Some(t) = parse_cookie_date(val) {
+                        expires_attr = Some(t);
                     }
                 }
                 "samesite" => {
@@ -147,6 +264,12 @@ pub fn parse_set_cookie(header: &str, default_domain: &str, default_path: &str) 
         }
     }
 
+    let expires = match max_age {
+        Some(secs) if secs <= 0 => Some(i64::MIN / 4),
+        Some(secs) => Some(now.saturating_add(secs)),
+        None => expires_attr,
+    };
+
     Some(Cookie {
         name,
         value,
@@ -157,6 +280,7 @@ pub fn parse_set_cookie(header: &str, default_domain: &str, default_path: &str) 
         same_site,
         max_age,
         host_only,
+        expires,
     })
 }
 
@@ -172,6 +296,8 @@ pub struct CookieJar {
     cookies: Vec<Cookie>,
     partition: Option<String>,
     counters: SandboxCounters,
+    /// Bumped on every change, so a caller can tell whether the jar needs saving.
+    version: u64,
 }
 
 impl CookieJar {
@@ -181,6 +307,52 @@ impl CookieJar {
             cookies: Vec::new(),
             partition: None,
             counters: SandboxCounters::default(),
+            version: 0,
+        }
+    }
+
+    /// Changes whenever a cookie is added, replaced or removed.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Inserts, replaces or (for an expired cookie) deletes `cookie`, enforcing size limits.
+    /// `replace_ok` decides whether an existing cookie with the same key may be replaced.
+    fn put(&mut self, cookie: Cookie, now: i64, replace_ok: impl Fn(&Cookie) -> bool) {
+        let same_key = |c: &Cookie| {
+            c.name == cookie.name && c.domain.eq_ignore_ascii_case(&cookie.domain) && c.path == cookie.path
+        };
+        if cookie.expires.is_some_and(|t| t <= now) {
+            let before = self.cookies.len();
+            self.cookies.retain(|c| !(same_key(c) && replace_ok(c)));
+            if self.cookies.len() != before {
+                self.version += 1;
+            }
+            return;
+        }
+        if cookie.name.len() + cookie.value.len() > MAX_COOKIE_BYTES {
+            return;
+        }
+        if let Some(i) = self.cookies.iter().position(same_key) {
+            if !replace_ok(&self.cookies[i]) {
+                return;
+            }
+            // Re-inserted at the end: the list stays ordered oldest first.
+            self.cookies.remove(i);
+        }
+        let domain = cookie.domain.to_ascii_lowercase();
+        self.cookies.push(cookie);
+        self.version += 1;
+        self.cookies.retain(|c| c.expires.is_none_or(|t| t > now));
+        let per_domain = self.cookies.iter().filter(|c| c.domain.eq_ignore_ascii_case(&domain)).count();
+        if per_domain > MAX_COOKIES_PER_DOMAIN {
+            if let Some(i) = self.cookies.iter().position(|c| c.domain.eq_ignore_ascii_case(&domain)) {
+                self.cookies.remove(i);
+            }
+        }
+        if self.cookies.len() > MAX_COOKIES_TOTAL {
+            let excess = self.cookies.len() - MAX_COOKIES_TOTAL;
+            self.cookies.drain(..excess);
         }
     }
 
@@ -212,27 +384,13 @@ impl CookieJar {
     /// Adds a cookie directly into the jar.
     /// Overwrites existing cookie with the same `(name, domain, path)`.
     /// Evicts matching cookie if `max_age <= 0`.
-    pub fn add_cookie(&mut self, cookie: Cookie) {
-        if let Some(max_age) = cookie.max_age
-            && max_age <= 0
+    pub fn add_cookie(&mut self, mut cookie: Cookie) {
+        if cookie.expires.is_none()
+            && let Some(secs) = cookie.max_age
         {
-            self.cookies.retain(|c| {
-                !(c.name.eq_ignore_ascii_case(&cookie.name)
-                    && c.domain.eq_ignore_ascii_case(&cookie.domain)
-                    && c.path == cookie.path)
-            });
-            return;
+            cookie.expires = Some(if secs <= 0 { i64::MIN / 4 } else { unix_now().saturating_add(secs) });
         }
-
-        if let Some(existing) = self.cookies.iter_mut().find(|c| {
-            c.name.eq_ignore_ascii_case(&cookie.name)
-                && c.domain.eq_ignore_ascii_case(&cookie.domain)
-                && c.path == cookie.path
-        }) {
-            *existing = cookie;
-        } else {
-            self.cookies.push(cookie);
-        }
+        self.put(cookie, unix_now(), |_| true);
     }
 
     /// Stores a parsed cookie in the jar under default HTTP context.
@@ -271,31 +429,27 @@ impl CookieJar {
             return;
         }
 
-        // RFC 6265 §5.2.2: Evict matching cookie on Max-Age <= 0
-        if let Some(max_age) = cookie.max_age
-            && max_age <= 0
+        let secure_origin = origin.scheme().eq_ignore_ascii_case("https")
+            || matches!(origin_host_lower.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+        // RFC 6265bis §5.6: only a secure page may set a `Secure` cookie.
+        if cookie.secure && !secure_origin {
+            return;
+        }
+        // Cookie name prefixes (RFC 6265bis §4.1.3).
+        if cookie.name.starts_with("__Secure-") && !(cookie.secure && secure_origin) {
+            return;
+        }
+        if cookie.name.starts_with("__Host-")
+            && !(cookie.secure && secure_origin && cookie.host_only && cookie.path == "/")
         {
-            self.cookies.retain(|c| {
-                !(c.name.eq_ignore_ascii_case(&cookie.name)
-                    && c.domain.eq_ignore_ascii_case(&cookie.domain)
-                    && c.path == cookie.path)
-            });
+            return;
+        }
+        // `SameSite=None` without `Secure` is rejected by current browsers.
+        if cookie.same_site == SameSite::None && !cookie.secure {
             return;
         }
 
-        if let Some(existing) = self.cookies.iter_mut().find(|c| {
-            c.name.eq_ignore_ascii_case(&cookie.name)
-                && c.domain.eq_ignore_ascii_case(&cookie.domain)
-                && c.path == cookie.path
-        }) {
-            // RFC 6265 §5.3 Step 11: Non-HTTP APIs cannot overwrite HttpOnly cookies
-            if !is_http && existing.http_only {
-                return;
-            }
-            *existing = cookie;
-        } else {
-            self.cookies.push(cookie);
-        }
+        self.put(cookie, unix_now(), |existing| is_http || !existing.http_only);
     }
 
     /// Returns references to all cookies that match the target URL and access context.
@@ -323,9 +477,14 @@ impl CookieJar {
         let target_path = url.path();
         let is_secure_conn = url.scheme().eq_ignore_ascii_case("https");
 
-        self.cookies
+        let now = unix_now();
+        let mut out: Vec<&Cookie> = self
+            .cookies
             .iter()
             .filter(|c| {
+                if c.expires.is_some_and(|t| t <= now) {
+                    return false;
+                }
                 if !is_http && c.http_only {
                     return false;
                 }
@@ -351,7 +510,10 @@ impl CookieJar {
                 }
                 true
             })
-            .collect()
+            .collect();
+        // RFC 6265 §5.4: longer paths first; equal paths keep creation order (stable sort).
+        out.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+        out
     }
 
     /// Generates the standard `Cookie: ...` header value string for network requests.
@@ -395,6 +557,138 @@ impl CookieJar {
 
     /// Clears all cookies from the jar.
     pub fn clear(&mut self) {
-        self.cookies.clear();
+        if !self.cookies.is_empty() {
+            self.cookies.clear();
+            self.version += 1;
+        }
     }
+
+    /// Removes every cookie whose domain belongs to `host`'s site (for "clear site data").
+    pub fn clear_site(&mut self, host: &str) {
+        let site = site_key_of_host(host);
+        let before = self.cookies.len();
+        self.cookies.retain(|c| site_key_of_host(&c.domain) != site);
+        if self.cookies.len() != before {
+            self.version += 1;
+        }
+    }
+
+    /// Serialises the cookies that outlive the browser session (those with an expiry still
+    /// in the future). Session cookies are left out, as in every browser.
+    pub fn to_persistent_string(&self, now: i64) -> String {
+        let mut out = String::from("NIRVANA-COOKIES 1\n");
+        for c in &self.cookies {
+            let Some(exp) = c.expires else { continue };
+            if exp <= now {
+                continue;
+            }
+            let flags = format!(
+                "{}{}{}",
+                if c.secure { 's' } else { '-' },
+                if c.http_only { 'h' } else { '-' },
+                if c.host_only { 'o' } else { '-' },
+            );
+            let ss = match c.same_site {
+                SameSite::Strict => "strict",
+                SameSite::Lax => "lax",
+                SameSite::None => "none",
+            };
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                escape_field(&c.name),
+                escape_field(&c.value),
+                escape_field(&c.domain),
+                escape_field(&c.path),
+                flags,
+                ss,
+                exp
+            ));
+        }
+        out
+    }
+
+    /// Loads cookies written by [`Self::to_persistent_string`], skipping expired or malformed
+    /// lines. A loaded cookie replaces one with the same name, domain and path. Returns how
+    /// many cookies were loaded.
+    pub fn load_persistent_str(&mut self, data: &str, now: i64) -> usize {
+        let mut lines = data.lines();
+        if lines.next() != Some("NIRVANA-COOKIES 1") {
+            return 0;
+        }
+        let mut loaded = 0;
+        for line in lines {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() != 7 {
+                continue;
+            }
+            let (Some(name), Some(value), Some(domain), Some(path)) =
+                (unescape_field(f[0]), unescape_field(f[1]), unescape_field(f[2]), unescape_field(f[3]))
+            else {
+                continue;
+            };
+            let Ok(exp) = f[6].parse::<i64>() else { continue };
+            if exp <= now || name.is_empty() || domain.is_empty() || !path.starts_with('/') {
+                continue;
+            }
+            let flags = f[4].as_bytes();
+            if flags.len() != 3 {
+                continue;
+            }
+            let same_site = match f[5] {
+                "strict" => SameSite::Strict,
+                "none" => SameSite::None,
+                _ => SameSite::Lax,
+            };
+            self.put(
+                Cookie {
+                    name,
+                    value,
+                    domain,
+                    path,
+                    secure: flags[0] == b's',
+                    http_only: flags[1] == b'h',
+                    host_only: flags[2] == b'o',
+                    same_site,
+                    max_age: None,
+                    expires: Some(exp),
+                },
+                now,
+                |_| true,
+            );
+            loaded += 1;
+        }
+        loaded
+    }
+}
+
+/// Escapes `%`, tab, CR and LF so a field fits on one tab-separated line.
+fn escape_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '\t' => out.push_str("%09"),
+            '\n' => out.push_str("%0A"),
+            '\r' => out.push_str("%0D"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_field(s: &str) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.char_indices();
+    while let Some((i, c)) = it.next() {
+        if c == '%' {
+            let hex = s.get(i + 1..i + 3)?;
+            let byte = u8::from_str_radix(hex, 16).ok()?;
+            out.push(char::from(byte));
+            it.next();
+            it.next();
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
 }

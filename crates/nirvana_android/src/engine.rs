@@ -17,7 +17,7 @@ use nirvana_css::ast::StyleSheet;
 use nirvana_css::parser::{parse_css, parse_css_for_viewport};
 use nirvana_dom::node::NodeData;
 use nirvana_dom::{DomTree, NodeId, NodeType};
-use nirvana_gfx::builder::{build_display_list_full, FormState, InputBuffer};
+use nirvana_gfx::builder::{build_display_list_full_with_viewport, FormState, InputBuffer};
 use nirvana_gfx::canvas::Canvas;
 use nirvana_gfx::display_list::DisplayList;
 use nirvana_gfx::image::{decode_image_with_animation, AnimatedImage, ImageMap};
@@ -28,12 +28,14 @@ use nirvana_layout::layout::layout_document_with_context;
 use nirvana_layout::tree_builder::LayoutContext;
 use nirvana_net::loader::ResourceLoader;
 use nirvana_net::sandbox::{RequestKind, SandboxCounters, SecurityGate};
-use nirvana_style::compute::{compute_styles_with_viewport, StyleTree};
+use nirvana_style::compute::{compute_styles_animated, StyleTree};
 use nirvana_url::Url;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 
+/// Upper bound on concurrent image fetch+decode threads for one page.
+const IMAGE_FETCH_WORKERS: usize = 8;
 const MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const DARK_MODE_CSS: &str = r#"
@@ -60,6 +62,45 @@ pub struct FrameMetrics {
     pub layout_time_ms: f32,
     pub raster_time_ms: f32,
     pub total_frame_time_ms: f32,
+    /// The last render reused the previous style tree because nothing it depends on changed.
+    pub style_reused: bool,
+    /// The last render reused the previous layout tree as well.
+    pub layout_reused: bool,
+}
+
+/// Everything computed styles depend on. Two renders with equal keys produce equal style trees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StyleKey {
+    dom_version: u64,
+    sheets_gen: u64,
+    font_gen: u64,
+    viewport_bits: (u32, u32),
+    focused: Option<NodeId>,
+    /// The animation clock while CSS animations or transitions run (0 otherwise), so
+    /// each frame of a running animation restyles.
+    anim_time_bits: u64,
+}
+
+/// Everything layout depends on beyond the style tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutKey {
+    style: StyleKey,
+    image_dims: u64,
+    max_boxes: usize,
+}
+
+/// Order-independent fingerprint of the intrinsic image sizes handed to layout.
+fn image_dims_fingerprint(dims: &HashMap<NodeId, (f32, f32)>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut acc = dims.len() as u64;
+    for (id, (w, h)) in dims {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut hasher);
+        w.to_bits().hash(&mut hasher);
+        h.to_bits().hash(&mut hasher);
+        acc = acc.wrapping_add(hasher.finish());
+    }
+    acc
 }
 
 /// One animated image's playback state. The frames are shared `Arc`s; only the index
@@ -98,6 +139,15 @@ impl AnimatedState {
 
 /// Orchestrates HTML parsing, CSS style computation, layout geometry,
 /// and pixel rasterization into a 32-bit RGBA framebuffer.
+/// Which box a touch scroll gesture moves. It is decided by the gesture's first movement
+/// and kept until the next gesture starts, as touch browsers do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GestureTarget {
+    Undecided,
+    Page,
+    Element(NodeId),
+}
+
 #[derive(Debug)]
 pub struct NirvanaEngine {
     width: u32,
@@ -117,12 +167,41 @@ pub struct NirvanaEngine {
     last_media_viewport: (f32, f32),
     style_tree: Option<std::sync::Arc<StyleTree>>,
     layout_root: Option<LayoutBox>,
+    /// `<video>` boxes of the current layout (node, content rect in document px), built on
+    /// first use after each layout.
+    video_boxes: Option<Vec<(NodeId, Rect)>>,
+    /// Inputs the current `style_tree` was computed from; a render whose inputs match
+    /// reuses the tree instead of restyling every element.
+    style_key: Option<StyleKey>,
+    /// Inputs the current `layout_root` was computed from.
+    layout_key: Option<LayoutKey>,
+    /// Bumped whenever `stylesheets` is replaced or cleared.
+    sheets_gen: u64,
+    /// Number of times `render` has run; lets callers tell whether a frame was painted.
+    render_count: u64,
+    /// Element under the pointer, or the one tapped last (`:hover`).
+    hovered_element: Option<NodeId>,
+    /// Element named by the URL fragment (`:target`).
+    target_element: Option<NodeId>,
     display_list: Option<DisplayList>,
     cached_doc_extent: (f32, f32),
     display_list_has_overlays: bool,
     last_blit_scroll_px: Option<(i64, i64)>,
     scroll_x: f32,
     scroll_y: f32,
+    /// Scroll offsets of element scroll containers (`overflow: auto | scroll | hidden`).
+    element_scroll: HashMap<NodeId, (f32, f32)>,
+    /// Where the current touch gesture started (screen px), and what it scrolls.
+    gesture_anchor: Option<(f32, f32)>,
+    gesture_target: GestureTarget,
+    /// Scroll events owed to the page: the viewport, and element scroll containers.
+    page_scrolled: bool,
+    scrolled_elements: Vec<NodeId>,
+    /// Layout changed since observers last looked: `IntersectionObserver` and
+    /// `ResizeObserver` targets may have moved or resized.
+    observers_due: bool,
+    /// The CSS viewport changed size since scripts last heard: fire `resize`.
+    resize_due: bool,
     canvas: Canvas,
     canvas_bg: nirvana_core::color::Rgba,
     framebuffer_dirty: bool,
@@ -135,10 +214,20 @@ pub struct NirvanaEngine {
     /// `advance_animations` walks each one and swaps the current frame's `Arc` into
     /// `images`, so painting stays a plain lookup.
     animated: HashMap<String, AnimatedState>,
+    /// CSS animations and transitions: when each started.
+    css_timeline: nirvana_style::animation::Timeline,
+    /// The animation clock (ms), advanced by `step_timers`.
+    anim_time_ms: f64,
+    /// The clock time styles were last sampled at. While animations run it moves in
+    /// steps no shorter than a few times the cost of a frame, so a heavy page with an
+    /// endless spinner does not spend every frame restyling.
+    anim_sample_ms: f64,
+    /// What the last restyle and relayout cost (ms).
+    anim_frame_cost_ms: f32,
     cached_discovered_images: Vec<(NodeId, String)>,
     images_cache_dirty: bool,
     failed_bg_urls: HashSet<String>,
-    failed_dom_image_urls: HashSet<String>,
+    failed_dom_image_urls: HashSet<String, nirvana_gfx::image::UrlKeyState>,
     loaded_image_nodes: HashSet<(NodeId, String)>,
     executed_scripts: HashSet<NodeId>,
     focused_element: Option<NodeId>,
@@ -147,6 +236,8 @@ pub struct NirvanaEngine {
     js_runtime: Option<nirvana_js::JsRuntime>,
     cookie_jar: std::rc::Rc<std::cell::RefCell<nirvana_net::cookie::CookieJar>>,
     storage_backend: std::rc::Rc<std::cell::RefCell<nirvana_js::storage::StorageBackend>>,
+    site_permissions: std::rc::Rc<std::cell::RefCell<nirvana_js::SitePermissions>>,
+    page_requests: std::rc::Rc<std::cell::RefCell<nirvana_js::PageRequests>>,
     csp_policy: Option<nirvana_net::security::CspPolicy>,
     last_metrics: FrameMetrics,
     last_http_status: u16,
@@ -167,6 +258,8 @@ pub struct NirvanaEngine {
     page_zoom: f32,
     /// True while the document came from `load_html` rather than a network navigation.
     content_is_app_html: bool,
+    /// See [`NirvanaEngine::set_device_width_layout`].
+    device_width_layout: bool,
     pub desktop_mode: bool,
     pub https_only: bool,
     pub do_not_track: bool,
@@ -257,12 +350,26 @@ impl NirvanaEngine {
             last_media_viewport: (width as f32, height as f32),
             style_tree: None,
             layout_root: None,
+            style_key: None,
+            layout_key: None,
+            video_boxes: None,
+            sheets_gen: 0,
+            render_count: 0,
+            hovered_element: None,
+            target_element: None,
             display_list: None,
             cached_doc_extent: (width as f32, height as f32),
             display_list_has_overlays: false,
             last_blit_scroll_px: None,
             scroll_x: 0.0,
             scroll_y: 0.0,
+            element_scroll: HashMap::new(),
+            gesture_anchor: None,
+            gesture_target: GestureTarget::Undecided,
+            page_scrolled: false,
+            scrolled_elements: Vec::new(),
+            observers_due: false,
+            resize_due: false,
             canvas: Canvas::new(width, height),
             canvas_bg: nirvana_core::color::Rgba::WHITE,
             framebuffer_dirty: false,
@@ -272,10 +379,14 @@ impl NirvanaEngine {
             page_title: None,
             images: ImageMap::new(),
             animated: HashMap::new(),
+            css_timeline: nirvana_style::animation::Timeline::new(),
+            anim_time_ms: 0.0,
+            anim_sample_ms: 0.0,
+            anim_frame_cost_ms: 0.0,
             cached_discovered_images: Vec::new(),
             images_cache_dirty: true,
             failed_bg_urls: HashSet::new(),
-            failed_dom_image_urls: HashSet::new(),
+            failed_dom_image_urls: HashSet::default(),
             loaded_image_nodes: HashSet::new(),
             executed_scripts: HashSet::new(),
             focused_element: None,
@@ -284,6 +395,8 @@ impl NirvanaEngine {
             js_runtime: None,
             cookie_jar: std::rc::Rc::new(std::cell::RefCell::new(nirvana_net::cookie::CookieJar::new())),
             storage_backend: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::storage::StorageBackend::new())),
+            site_permissions: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::SitePermissions::new())),
+            page_requests: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::PageRequests::new())),
             csp_policy: None,
             last_metrics: FrameMetrics::default(),
             last_http_status: 0,
@@ -300,6 +413,7 @@ impl NirvanaEngine {
             scale_factor: 1.0,
             page_zoom: 1.0,
             content_is_app_html: true,
+            device_width_layout: false,
             desktop_mode: false,
             https_only: false,
             do_not_track: true,
@@ -369,7 +483,7 @@ impl NirvanaEngine {
         let layout_w = if self.desktop_mode && !self.content_is_app_html {
             DEFAULT_LAYOUT_VIEWPORT_WIDTH
         } else {
-            let default_w = if self.content_is_app_html {
+            let default_w = if self.content_is_app_html || self.device_width_layout {
                 device_w
             } else {
                 DEFAULT_LAYOUT_VIEWPORT_WIDTH
@@ -407,6 +521,13 @@ impl NirvanaEngine {
         if let Some(dom) = self.dom.clone() {
             self.rebuild_stylesheets(&dom);
         }
+    }
+
+    /// Lays out pages without a `<meta name="viewport">` at the device width (zoom 1), as
+    /// desktop browsers and the Web Platform Tests runner do, instead of the 980px mobile
+    /// default zoomed out to fit.
+    pub fn set_device_width_layout(&mut self, on: bool) {
+        self.device_width_layout = on;
     }
 
     /// Toggles Desktop User-Agent mode.
@@ -904,6 +1025,124 @@ impl NirvanaEngine {
         self.cookie_jar = jar;
     }
 
+    /// Uses the profile's shared site-permission decisions (private tabs keep a store that
+    /// blocks everything).
+    pub fn set_site_permissions(
+        &mut self,
+        store: std::rc::Rc<std::cell::RefCell<nirvana_js::SitePermissions>>,
+    ) {
+        self.site_permissions = store.clone();
+        if let Some(js) = self.js_runtime.as_mut() {
+            js.set_permission_stores(store, self.page_requests.clone());
+        }
+    }
+
+    /// The site-permission decisions this tab uses.
+    pub fn site_permissions(&self) -> std::rc::Rc<std::cell::RefCell<nirvana_js::SitePermissions>> {
+        self.site_permissions.clone()
+    }
+
+    /// Takes what the page is waiting on the app for, as JSON, or `None` when nothing is
+    /// waiting:
+    /// `{"prompts":[{"origin","kind"}],"notifications":[{"id","origin","title","body","icon","tag","silent"}],"closed":[id]}`.
+    ///
+    /// Show each prompt and report the answer with [`NirvanaEngine::answer_permission`];
+    /// show each notification and report clicks with [`NirvanaEngine::notification_event`].
+    pub fn take_site_requests_json(&mut self) -> Option<String> {
+        let mut out = self.page_requests.borrow_mut();
+        if out.is_empty() {
+            return None;
+        }
+        let prompts = out.take_prompts();
+        let notes = out.take_notifications();
+        let closed = out.take_closed();
+        drop(out);
+        let mut json = String::from("{\"prompts\":[");
+        for (i, (origin, kind)) in prompts.iter().enumerate() {
+            if i > 0 {
+                json.push(',');
+            }
+            json.push_str(&format!(
+                "{{\"origin\":\"{}\",\"kind\":\"{}\"}}",
+                crate::sandbox::json_escape(origin),
+                crate::sandbox::json_escape(kind)
+            ));
+        }
+        json.push_str("],\"notifications\":[");
+        for (i, n) in notes.iter().enumerate() {
+            if i > 0 {
+                json.push(',');
+            }
+            json.push_str(&format!(
+                "{{\"id\":{},\"origin\":\"{}\",\"title\":\"{}\",\"body\":\"{}\",\"icon\":\"{}\",\"tag\":\"{}\",\"silent\":{}}}",
+                n.id,
+                crate::sandbox::json_escape(&n.origin),
+                crate::sandbox::json_escape(&n.title),
+                crate::sandbox::json_escape(&n.body),
+                crate::sandbox::json_escape(&n.icon),
+                crate::sandbox::json_escape(&n.tag),
+                n.silent
+            ));
+        }
+        json.push_str("],\"closed\":[");
+        json.push_str(&closed.iter().map(u64::to_string).collect::<Vec<_>>().join(","));
+        json.push_str("]}");
+        Some(json)
+    }
+
+    /// Records the user's answer to a permission prompt (`None` = dismissed without
+    /// choosing, so the site may ask again on a later visit) and resolves the page's
+    /// pending `requestPermission()` promises. Returns true when the page is still on that
+    /// origin and was told.
+    pub fn answer_permission(&mut self, origin: &str, kind: &str, granted: Option<bool>) -> bool {
+        if !nirvana_js::permissions::KNOWN_PERMISSIONS.contains(&kind) {
+            return false;
+        }
+        self.site_permissions.borrow_mut().set(origin, kind, granted);
+        let page_origin = self
+            .current_url
+            .as_deref()
+            .and_then(|u| Url::parse(u).ok())
+            .map(|u| nirvana_net::security::Origin::from_url(&u).storage_key());
+        if page_origin.as_deref() != Some(origin) {
+            return false;
+        }
+        let script = format!(
+            "typeof __nirvanaPermissionAnswered === 'function' && __nirvanaPermissionAnswered('{kind}')"
+        );
+        self.evaluate_js(&script).is_ok()
+    }
+
+    /// Tells the page that the user clicked (`"click"`) or dismissed (`"close"`) one of its
+    /// notifications. Returns true when the page still knew the notification.
+    pub fn notification_event(&mut self, id: u64, event: &str) -> bool {
+        let event = if event == "click" { "click" } else { "close" };
+        let script = format!(
+            "typeof __nirvanaNotificationEvent === 'function' && __nirvanaNotificationEvent({id}, '{event}')"
+        );
+        self.evaluate_js(&script).as_deref() == Ok("true")
+    }
+
+    /// Replaces the whole Web Storage backend, e.g. to give a rebuilt tab back the
+    /// `sessionStorage` it had before it was frozen.
+    pub fn set_storage_backend(
+        &mut self,
+        backend: std::rc::Rc<std::cell::RefCell<nirvana_js::storage::StorageBackend>>,
+    ) {
+        self.storage_backend = backend;
+    }
+
+    /// Makes this tab's `localStorage` the shared `store` (every non-private tab of a
+    /// profile uses one store, so values are shared across tabs and survive a tab being
+    /// frozen). This tab keeps its own `sessionStorage`, which starts empty.
+    pub fn set_local_store(
+        &mut self,
+        store: std::rc::Rc<std::cell::RefCell<nirvana_js::LocalStore>>,
+    ) {
+        let backend = nirvana_js::storage::StorageBackend::with_local_store(store);
+        self.storage_backend = std::rc::Rc::new(std::cell::RefCell::new(backend));
+    }
+
     /// Clears the in-memory decoded image cache, freeing bitmap buffers.
     /// Returns `(stylesheet_count, rules, background_declarations)` for diagnostics.
     pub fn stylesheet_stats(&self) -> (usize, usize, usize) {
@@ -942,6 +1181,7 @@ impl NirvanaEngine {
     pub fn clear_image_cache(&mut self) {
         self.images.clear();
         self.animated.clear();
+        self.css_timeline.reset();
         self.images.shrink_to_fit();
     }
 
@@ -1037,16 +1277,20 @@ impl NirvanaEngine {
         self.page_title = discover_title(&dom);
         self.images.clear();
         self.animated.clear();
+        self.css_timeline.reset();
         self.failed_bg_urls.clear();
         self.images_cache_dirty = true;
         self.fetch_and_decode_images(&dom, None);
         self.stylesheets.clear();
+        self.sheets_gen += 1;
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
         self.display_list = None;
         self.last_blit_scroll_px = None;
         self.csp_policy = None;
         self.focused_element = None;
+        self.hovered_element = None;
+        self.target_element = None;
         self.input_buffers.clear();
 
         self.content_is_app_html = true;
@@ -1086,7 +1330,11 @@ impl NirvanaEngine {
             &url_str,
         );
         js.set_counters(self.counters.clone());
+        let (vw, vh) = self.css_viewport();
+        js.set_viewport(vw, vh);
         self.install_js_request_filter(&mut js);
+        self.page_requests.borrow_mut().new_page();
+        js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
 
         let base_url = self.current_url.clone();
         if self.js_enabled {
@@ -1195,7 +1443,11 @@ impl NirvanaEngine {
             for (cookie_url, raw_val) in &nav.raw_set_cookies {
                 let dom_host = cookie_url.host().unwrap_or("");
                 let dom_path = cookie_url.path();
-                if let Some(cookie) = nirvana_net::cookie::parse_set_cookie(raw_val, dom_host, dom_path) {
+                if let Some(cookie) = nirvana_net::cookie::parse_set_cookie(
+                    raw_val,
+                    dom_host,
+                    nirvana_net::cookie::default_cookie_path(dom_path),
+                ) {
                     jar.store(cookie, cookie_url);
                 }
             }
@@ -1203,6 +1455,7 @@ impl NirvanaEngine {
 
         self.images.clear();
         self.animated.clear();
+        self.css_timeline.reset();
         self.failed_bg_urls.clear();
         self.images_cache_dirty = true;
         for (src, canonical, arc_img) in nav.decoded_images {
@@ -1270,6 +1523,8 @@ impl NirvanaEngine {
         let origin_str = doc_origin.storage_key();
         self.current_url = Some(final_url_str.clone());
         self.focused_element = None;
+        self.hovered_element = None;
+        self.target_element = None;
         self.input_buffers.clear();
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
@@ -1290,7 +1545,11 @@ impl NirvanaEngine {
         );
         if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE js setup at {} ms", apply_started.elapsed().as_millis()); }
         js.set_counters(self.counters.clone());
+        let (vw, vh) = self.css_viewport();
+        js.set_viewport(vw, vh);
         self.install_js_request_filter(&mut js);
+        self.page_requests.borrow_mut().new_page();
+        js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
 
         if self.js_enabled {
             let limits = *self.budget.limits();
@@ -1476,6 +1735,18 @@ impl NirvanaEngine {
     }
 
     pub fn render(&mut self) {
+        // Offsets a script set since the last frame go into this layout; publishing the
+        // engine's own map below would otherwise overwrite them.
+        self.absorb_js_element_scroll();
+        self.render_frame();
+        // A scroll that script asked for before this layout existed (an inline
+        // `scrollTo` during parsing) lands now, against the real page size, as in browsers.
+        if self.layout_root.is_some() {
+            self.apply_js_scroll_intent();
+        }
+    }
+
+    fn render_frame(&mut self) {
         let total_start = std::time::Instant::now();
 
         self.rasterize_canvases();
@@ -1500,17 +1771,58 @@ impl NirvanaEngine {
 
         // Zero-clone DOM access during render: temporarily take ownership of the DomTree
         // instead of deep-cloning thousands of nodes on every frame.
-        let Some(dom) = self.dom.take() else {
+        let Some(mut dom) = self.dom.take() else {
             return;
         };
+        self.render_count += 1;
+        dom.set_element_state(nirvana_dom::ElementState {
+            focused: self.focused_element,
+            hovered: self.hovered_element,
+            active: None,
+            target: self.target_element,
+        });
 
         let style_start = std::time::Instant::now();
         let (logical_w, logical_h) = self.css_viewport();
-        let sheets: Vec<&StyleSheet> = self.stylesheets.iter().collect();
-        let style_tree = compute_styles_with_viewport(&dom, &sheets, logical_w, logical_h);
+        let anim_running = self.css_timeline.is_running();
+        if anim_running {
+            let interval = (f64::from(self.anim_frame_cost_ms) * 3.0).clamp(16.0, 250.0);
+            if self.anim_time_ms - self.anim_sample_ms >= interval - 0.5 {
+                self.anim_sample_ms = self.anim_time_ms;
+            }
+        } else {
+            self.anim_sample_ms = self.anim_time_ms;
+        }
+        let style_key = StyleKey {
+            dom_version: dom.version(),
+            sheets_gen: self.sheets_gen,
+            font_gen: nirvana_font::font_generation(),
+            viewport_bits: (logical_w.to_bits(), logical_h.to_bits()),
+            focused: self.focused_element,
+            anim_time_bits: if anim_running { self.anim_sample_ms.to_bits() } else { 0 },
+        };
+        let style_reused = self.style_key == Some(style_key) && self.style_tree.is_some();
+        let style_tree_arc = match self.style_tree.take() {
+            Some(tree) if style_reused => tree,
+            _ => {
+                let sheets: Vec<&StyleSheet> = self.stylesheets.iter().collect();
+                std::sync::Arc::new(compute_styles_animated(
+                    &dom,
+                    &sheets,
+                    logical_w,
+                    logical_h,
+                    Some(&self.css_timeline),
+                    self.anim_sample_ms,
+                ))
+            }
+        };
+        self.style_key = Some(style_key);
+        let style_tree: &StyleTree = &style_tree_arc;
         let style_time_ms = style_start.elapsed().as_secs_f32() * 1000.0;
 
-        self.ensure_background_images(&style_tree);
+        // Runs on reused styles too: it fetches at most a batch per call, so later renders
+        // pick up the rest.
+        self.ensure_background_images(style_tree);
 
         let layout_start = std::time::Instant::now();
         let mut layout_ctx = LayoutContext::default();
@@ -1528,44 +1840,62 @@ impl NirvanaEngine {
             if let Some(img) = self.images.get(src) {
                 layout_ctx
                     .image_dimensions
-                    .insert(*node_id, (img.width as f32, img.height as f32));
+                    .insert(*node_id, img.natural_size());
             }
         }
 
+        let layout_ctx_image_dims = layout_ctx.image_dimensions.clone();
         let viewport = Size::new(logical_w, logical_h);
-        let mut layout_root = layout_document_with_context(&dom, &style_tree, viewport, &layout_ctx);
-        let layout_time_ms = layout_start.elapsed().as_secs_f32() * 1000.0;
-
-        // Layout box cap: cut the surplus boxes away and keep painting the rest.
         let max_boxes = self.budget.limits().max_layout_boxes;
-        if let Some(ref mut root) = layout_root
-            && count_layout_boxes(root) > max_boxes
-        {
-            let dropped = prune_layout_tree(root, max_boxes);
-            self.budget.record_layout_truncation(dropped);
-            self.counters.add_budget_truncations(1);
-            self.last_budget_report = Some("layout_boxes".to_string());
-        }
+        let layout_key = LayoutKey {
+            style: style_key,
+            image_dims: image_dims_fingerprint(&layout_ctx.image_dimensions),
+            max_boxes,
+        };
+        let layout_reused =
+            style_reused && self.layout_key == Some(layout_key) && self.layout_root.is_some();
+        let layout_root = if layout_reused {
+            self.layout_root.take()
+        } else {
+            let mut fresh = layout_document_with_context(&dom, style_tree, viewport, &layout_ctx);
+            // Layout box cap: cut the surplus boxes away and keep painting the rest.
+            if let Some(ref mut root) = fresh
+                && count_layout_boxes(root) > max_boxes
+            {
+                let dropped = prune_layout_tree(root, max_boxes);
+                self.budget.record_layout_truncation(dropped);
+                self.counters.add_budget_truncations(1);
+                self.last_budget_report = Some("layout_boxes".to_string());
+            }
+            fresh
+        };
+        self.layout_key = Some(layout_key);
+        let layout_time_ms = layout_start.elapsed().as_secs_f32() * 1000.0;
+        self.last_metrics.style_reused = style_reused;
+        self.last_metrics.layout_reused = layout_reused;
 
         let raster_start = std::time::Instant::now();
         let form_state = FormState {
             focused_node: self.focused_element,
             inputs: self.input_buffers.clone(),
+            scroll_offsets: self.element_scroll.clone(),
         };
 
         // Reuse existing framebuffer when dimensions match to avoid multi-MB allocations per render
-        let base_color = Self::canvas_base_color(&dom, &style_tree);
+        let base_color = Self::canvas_base_color(&dom, style_tree);
         self.canvas_bg = base_color;
         if self.canvas.width != self.width || self.canvas.height != self.height {
             self.canvas = Canvas::new(self.width, self.height);
         }
         let display_list = if let Some(ref root) = layout_root {
-            let list = build_display_list_full(
+            let (vw, vh) = self.css_viewport();
+            let list = build_display_list_full_with_viewport(
                 root,
-                &style_tree,
+                style_tree,
                 &dom,
                 &self.images,
                 &form_state,
+                nirvana_core::geometry::Size::new(vw, vh),
             );
             self.display_list_has_overlays = list.commands.iter().any(|c| {
                 matches!(
@@ -1602,26 +1932,68 @@ impl NirvanaEngine {
 
         self.last_metrics.style_time_ms = style_time_ms;
         self.last_metrics.layout_time_ms = layout_time_ms;
+        // Only frames that an animation restyled count: the first frame of a page also
+        // loads fonts and would make animations step slowly from the start.
+        if !style_reused && anim_running {
+            self.anim_frame_cost_ms = style_time_ms + layout_time_ms;
+        }
         self.last_metrics.raster_time_ms = raster_time_ms;
         self.last_metrics.total_frame_time_ms = total_frame_time_ms;
 
-        let style_tree_arc = std::sync::Arc::new(style_tree);
-        if let Some(ref js) = self.js_runtime {
-            let mut rects: HashMap<NodeId, [f32; 5]> = HashMap::new();
-            if let Some(ref root) = layout_root {
-                collect_js_layout_rects(root, &mut rects);
+        if !layout_reused && let Some(ref root) = layout_root {
+            // Content may have shrunk: keep element scroll offsets in range.
+            let st = style_tree;
+            let mut gone = Vec::new();
+            for (&id, off) in self.element_scroll.iter_mut() {
+                let clamped = nirvana_layout::scroll::find_box(root, id)
+                    .filter(|_| st.get_style(id).is_some_and(|s| s.is_scroll_container()))
+                    .map(|b| scroll_geometry_for(b, st).clamp(*off));
+                match clamped {
+                    Some(c) => *off = c,
+                    None => gone.push(id),
+                }
             }
-            js.set_layout_rects(rects);
+            for id in gone {
+                self.element_scroll.remove(&id);
+            }
+        }
+        if let Some(ref js) = self.js_runtime {
+            if !layout_reused {
+                let mut rects: HashMap<NodeId, [f32; 5]> = HashMap::new();
+                let mut metrics: HashMap<NodeId, [f32; 5]> = HashMap::new();
+                if let Some(ref root) = layout_root {
+                    collect_js_layout_rects(root, &mut rects);
+                    collect_js_scroll_metrics(root, style_tree, &mut metrics);
+                    // `<html>` reports the viewport and the whole page.
+                    if let Some(html) = document_element_of(&dom) {
+                        let (dw, dh) = calculate_content_extent(root);
+                        metrics.insert(html, [logical_w, logical_h, dw.max(logical_w), dh.max(logical_h), 0.0]);
+                    }
+                }
+                js.set_layout_rects(rects);
+                js.set_scroll_metrics(metrics);
+                js.set_image_natural_sizes(layout_ctx_image_dims.clone());
+                if js.set_viewport(logical_w, logical_h) {
+                    self.resize_due = true;
+                }
+                self.observers_due = true;
+                js.set_element_scroll(self.element_scroll.clone());
+            }
             js.set_scroll_offset(self.scroll_x, self.scroll_y);
-            let st_for_js = style_tree_arc.clone();
-            js.set_computed_style_lookup(std::rc::Rc::new(move |nid, prop| {
-                lookup_computed_style_prop(&st_for_js, nid, prop)
-            }));
+            if !style_reused {
+                let st_for_js = style_tree_arc.clone();
+                js.set_computed_style_lookup(std::rc::Rc::new(move |nid, prop| {
+                    lookup_computed_style_prop(&st_for_js, nid, prop)
+                }));
+            }
         }
 
-        self.cached_doc_extent = layout_root
-            .as_ref()
-            .map_or((self.width as f32, self.height as f32), calculate_content_extent);
+        if !layout_reused {
+            self.video_boxes = None;
+            self.cached_doc_extent = layout_root
+                .as_ref()
+                .map_or((self.width as f32, self.height as f32), calculate_content_extent);
+        }
         self.style_tree = Some(style_tree_arc);
         self.layout_root = layout_root;
         self.display_list = display_list;
@@ -1633,13 +2005,28 @@ impl NirvanaEngine {
         dom: &DomTree,
         style_tree: &nirvana_style::compute::StyleTree,
     ) -> nirvana_core::color::Rgba {
-        for tag in ["html", "body"] {
-            if let Some(id) = find_first_tag(dom, tag)
-                && let Some(style) = style_tree.get_style(id)
-                && style.background_color.a > 0
-            {
-                return style.background_color;
-            }
+        // The same rules as the painted canvas: no root box paints nothing, and the
+        // body's colour reaches the canvas only when it makes a box and neither it nor
+        // the root has paint containment (CSS Backgrounds 3 §2.11.2).
+        use nirvana_style::values::Display;
+        let Some(html) = find_first_tag(dom, "html") else { return nirvana_core::color::Rgba::WHITE };
+        let Some(hs) = style_tree.get_style(html) else { return nirvana_core::color::Rgba::WHITE };
+        if hs.display == Display::None {
+            return nirvana_core::color::Rgba::WHITE;
+        }
+        if hs.background_color.a > 0 {
+            return hs.background_color;
+        }
+        let html_has_image = hs.background_layers().0.iter().any(|l| !matches!(l.image, nirvana_style::background::BgImage::None));
+        if !html_has_image
+            && !hs.contain_paint
+            && let Some(body) = find_first_tag(dom, "body")
+            && let Some(bs) = style_tree.get_style(body)
+            && !bs.contain_paint
+            && !matches!(bs.display, Display::None | Display::Contents)
+            && bs.background_color.a > 0
+        {
+            return bs.background_color;
         }
         // A root in the dark colour scheme gets the dark Canvas colour, as in Chrome.
         if let Some(id) = find_first_tag(dom, "html")
@@ -1783,7 +2170,9 @@ impl NirvanaEngine {
     fn fetch_and_decode_images(&mut self, dom: &DomTree, base_url: Option<&Url>) {
         let discovered = discover_images(dom);
         let mut jobs: Vec<(String, Url, Option<String>)> = Vec::new();
-        let mut seen = HashSet::new();
+        // Image sources can be multi-megabyte data: URLs; the sampled hasher keeps the
+        // duplicate check from hashing every byte of them.
+        let mut seen: HashSet<String, nirvana_gfx::image::UrlKeyState> = HashSet::default();
 
         let gate = base_url.as_ref().map(|base| {
             SecurityGate::new(base, self.csp_policy.clone(), self.counters.clone())
@@ -1824,8 +2213,8 @@ impl NirvanaEngine {
             }
 
             let canonical = img_url.as_str();
-            if let Some(existing) = self.images.get(&canonical) {
-                self.images.insert(src.clone(), existing.clone());
+            if let Some(existing) = self.images.get(&canonical).cloned() {
+                self.images.insert(src.clone(), existing);
                 continue;
             }
 
@@ -1869,41 +2258,51 @@ impl NirvanaEngine {
                 _ => Vec::new(),
             }
         } else {
+            // Bounded worker pool: a page with hundreds of <img> tags must not spawn
+            // hundreds of OS threads (each with its own stack and decode buffers).
+            let workers = jobs.len().min(IMAGE_FETCH_WORKERS);
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<(String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>)>>> =
+                (0..jobs.len()).map(|_| std::sync::Mutex::new(None)).collect();
             std::thread::scope(|s| {
-                let handles: Vec<_> = jobs
-                    .iter()
-                    .map(|(src, img_url, cookie)| {
-                        let loader_ref = &loader;
-                        s.spawn(move || {
-                            let mut headers = Vec::new();
-                            headers.push(("User-Agent", ua));
-                            if dnt {
-                                headers.push(("DNT", "1"));
+                for _ in 0..workers {
+                    let loader_ref = &loader;
+                    let jobs_ref = &jobs;
+                    let next_ref = &next;
+                    let slots_ref = &slots;
+                    s.spawn(move || loop {
+                        let i = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((src, img_url, cookie)) = jobs_ref.get(i) else { break };
+                        let mut headers = Vec::new();
+                        headers.push(("User-Agent", ua));
+                        if dnt {
+                            headers.push(("DNT", "1"));
+                        }
+                        if let Some(c) = cookie.as_deref() {
+                            headers.push(("Cookie", c));
+                        }
+                        let out = match loader_ref.fetch_with_headers(img_url, &headers) {
+                            Ok(resp)
+                                if resp.status >= 200
+                                    && resp.status < 300
+                                    && resp.body.len() <= max_image_bytes =>
+                            {
+                                decode_image_with_animation(&resp.body)
+                                    .ok()
+                                    .map(|(dec, anim)| (src.clone(), img_url.as_str(), Arc::new(dec), anim))
                             }
-                            if let Some(c) = cookie.as_deref() {
-                                headers.push(("Cookie", c));
-                            }
-                            match loader_ref.fetch_with_headers(img_url, &headers) {
-                                Ok(resp)
-                                    if resp.status >= 200
-                                        && resp.status < 300
-                                        && resp.body.len() <= max_image_bytes =>
-                                {
-                                    decode_image_with_animation(&resp.body)
-                                        .ok()
-                                        .map(|(dec, anim)| (src.clone(), img_url.as_str(), Arc::new(dec), anim))
-                                }
-                                _ => None,
-                            }
-                        })
-                    })
-                    .collect();
-
-                handles
-                    .into_iter()
-                    .filter_map(|h| h.join().ok().flatten())
-                    .collect()
-            })
+                            _ => None,
+                        };
+                        if let Ok(mut slot) = slots_ref[i].lock() {
+                            *slot = out;
+                        }
+                    });
+                }
+            });
+            slots
+                .into_iter()
+                .filter_map(|m| m.into_inner().ok().flatten())
+                .collect()
         };
 
         let mut succeeded_srcs = HashSet::new();
@@ -1985,6 +2384,7 @@ impl NirvanaEngine {
 
         self.scroll_x = target_x;
         self.scroll_y = target_y;
+        self.page_scrolled = true;
         if let Some(ref js) = self.js_runtime {
             js.set_scroll_offset(self.scroll_x, self.scroll_y);
         }
@@ -2039,6 +2439,20 @@ impl NirvanaEngine {
 
     /// Scrolls the viewport by the given logical delta `(dx, dy)`, clamped to document bounds.
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return;
+        }
+        if self.gesture_target == GestureTarget::Undecided && (dx.abs() > 0.01 || dy.abs() > 0.01) {
+            self.gesture_target = match self.gesture_anchor {
+                Some(a) => self.pick_scroll_target(a, dx, dy),
+                None => GestureTarget::Page,
+            };
+        }
+        if let GestureTarget::Element(id) = self.gesture_target {
+            let (x, y) = self.element_scroll_offset(id);
+            self.scroll_element_to(id, x + dx, y + dy);
+            return;
+        }
         self.scroll_to(self.scroll_x + dx, self.scroll_y + dy);
     }
 
@@ -2069,12 +2483,222 @@ impl NirvanaEngine {
     }
 
     /// Performs hit-testing at physical screen coordinates `(screen_x, screen_y)`.
+    /// The page's `<video>` elements that are on screen, for the app to play inline:
+    /// `{"layers":[{"node","x","y","w","h","src","poster","autoplay","muted","loop",
+    /// "controls","want","t","vis"}]}` with the box in surface pixels. `want` is whether the
+    /// page wants it playing (an untouched `autoplay muted` video does); `vis` is the share of
+    /// the box on screen. `src` is absolute, or `mse:<id>` / `blob:` for script-fed media.
+    pub fn video_layers_json(&mut self) -> String {
+        let Some(dom) = self.dom.as_ref() else { return r#"{"layers":[]}"#.to_string() };
+        if self.video_boxes.is_none() {
+            let mut boxes = Vec::new();
+            if let Some(root) = self.layout_root.as_ref() {
+                let mut stack = vec![root];
+                while let Some(b) = stack.pop() {
+                    if let Some(id) = b.node_id()
+                        && dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("video"))
+                    {
+                        let c = b.dimensions.content;
+                        if c.width() >= 2.0 && c.height() >= 2.0 {
+                            boxes.push((id, c));
+                        }
+                    }
+                    stack.extend(b.children.iter());
+                }
+            }
+            self.video_boxes = Some(boxes);
+        }
+        let scale = self.render_scale();
+        let (vw, vh) = (self.width as f32, self.height as f32);
+        let mut on_screen = Vec::new();
+        for &(id, r) in self.video_boxes.as_deref().unwrap_or(&[]) {
+            let (x, y) = ((r.x() - self.scroll_x) * scale, (r.y() - self.scroll_y) * scale);
+            let (w, h) = (r.width() * scale, r.height() * scale);
+            let ix = (x + w).min(vw) - x.max(0.0);
+            let iy = (y + h).min(vh) - y.max(0.0);
+            if ix > 0.0 && iy > 0.0 {
+                on_screen.push((id, r, x, y, w, h, (ix * iy) / (w * h)));
+            }
+        }
+        if on_screen.is_empty() {
+            return r#"{"layers":[]}"#.to_string();
+        }
+        // The page's own view of each element: playing or not, muted, its clock.
+        let states = self
+            .evaluate_js("typeof __nirvanaVideoStates==='function'?__nirvanaVideoStates():''")
+            .unwrap_or_default();
+        let mut by_node: HashMap<usize, (bool, bool, f64, bool)> = HashMap::new();
+        for rec in states.split(';') {
+            let f: Vec<&str> = rec.split(',').collect();
+            if f.len() == 5
+                && let Ok(n) = f[0].parse::<usize>()
+            {
+                by_node.insert(n, (f[1] == "1", f[2] == "1", f[3].parse().unwrap_or(0.0), f[4] == "1"));
+            }
+        }
+        let Some(dom) = self.dom.as_ref() else { return r#"{"layers":[]}"#.to_string() };
+        let base = self.current_url.as_deref().and_then(|u| Url::parse(u).ok());
+        let resolve = |raw: &str| -> Option<String> {
+            if raw.starts_with("mse:") || raw.starts_with("blob:") {
+                return Some(raw.to_string());
+            }
+            let u = match &base {
+                Some(b) => b.join(raw).ok()?,
+                None => Url::parse(raw).ok()?,
+            };
+            matches!(u.scheme(), "http" | "https").then(|| u.to_string())
+        };
+        // Positions also go out in document pixels with the scroll they were taken at, so the
+        // app can keep its players on the page while it scrolls between two of these lists.
+        let mut out = format!(
+            r#"{{"scale":{scale:.4},"sx":{:.2},"sy":{:.2},"layers":["#,
+            self.scroll_x, self.scroll_y
+        );
+        for (i, (id, doc, x, y, w, h, vis)) in on_screen.into_iter().enumerate() {
+            let attr = |n: &str| dom.get_attribute(id, n).is_some();
+            let src = crate::hit_test::media_source_of(dom, id).and_then(|s| resolve(&s));
+            let poster = dom.get_attribute(id, "poster").map(str::trim).filter(|p| !p.is_empty()).and_then(resolve);
+            let (want, muted, t, looped) = by_node
+                .get(&(id.raw() as usize))
+                .copied()
+                .unwrap_or((attr("autoplay") && attr("muted"), attr("muted"), 0.0, attr("loop")));
+            // Script-fed media: playable once the page has appended video for it.
+            let mut ready = true;
+            let mut vtrack = String::new();
+            if let Some(mse_id) = src.as_deref().and_then(|s| s.strip_prefix("mse:")).and_then(|n| n.parse::<u64>().ok()) {
+                let video = nirvana_core::media_source::info(mse_id).and_then(|info| {
+                    info.tracks
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (mime, ranges))| mime.starts_with("video/") && !ranges.is_empty())
+                        .map(|(i, (mime, _))| (i, mime.clone()))
+                });
+                ready = video.is_some();
+                if let Some((i, mime)) = video {
+                    vtrack = format!(r#","vtrack":{i},"vmime":"{}""#, crate::sandbox::json_escape(&mime));
+                }
+            }
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                r#"{{"node":{},"x":{x:.1},"y":{y:.1},"w":{w:.1},"h":{h:.1},"dx":{:.2},"dy":{:.2},"src":{},"poster":{},"autoplay":{},"muted":{muted},"loop":{looped},"controls":{},"want":{want},"t":{t:.3},"vis":{vis:.3},"ready":{ready}{vtrack}}}"#,
+                id.raw(),
+                doc.x(),
+                doc.y(),
+                src.map_or("null".to_string(), |s| format!("\"{}\"", crate::sandbox::json_escape(&s))),
+                poster.map_or("null".to_string(), |s| format!("\"{}\"", crate::sandbox::json_escape(&s))),
+                attr("autoplay"),
+                attr("controls"),
+            ));
+        }
+        out.push_str("]}");
+        out
+    }
+
     pub fn hit_test(&self, screen_x: f32, screen_y: f32) -> Option<HitTestResult> {
-        let (root, dom) = (self.layout_root.as_ref()?, self.dom.as_ref()?);
-        let doc_x = (screen_x / self.render_scale()) + self.scroll_x;
-        let doc_y = (screen_y / self.render_scale()) + self.scroll_y;
-        let hit_node_id = root.hit_test(Point::new(doc_x, doc_y))?;
+        let dom = self.dom.as_ref()?;
+        let hit_node_id = self.hit_node(screen_x, screen_y)?;
         Some(resolve_hit_target(dom, hit_node_id))
+    }
+
+    /// The node painted on top at physical screen point `(screen_x, screen_y)`. It is read
+    /// from the display list, so z-order, `overflow` clips, scrolled boxes, fixed and
+    /// sticky boxes, transforms and `pointer-events: none` all count. A point that no box
+    /// covers lands on the root element, as in browsers.
+    fn hit_node(&self, screen_x: f32, screen_y: f32) -> Option<NodeId> {
+        let s = self.render_scale();
+        let (vx, vy) = (screen_x / s, screen_y / s);
+        if !(vx.is_finite() && vy.is_finite()) {
+            return None;
+        }
+        match self.display_list {
+            Some(ref list) => nirvana_gfx::hit::hit_test(list, vx, vy, self.scroll_x, self.scroll_y)
+                .or_else(|| self.dom.as_ref().and_then(document_element_of)),
+            None => self
+                .layout_root
+                .as_ref()?
+                .hit_test(Point::new(vx + self.scroll_x, vy + self.scroll_y)),
+        }
+    }
+
+    /// Scroll geometry of `id`'s box, when it has one.
+    fn element_scroll_geometry(&self, id: NodeId) -> Option<nirvana_layout::scroll::ScrollGeometry> {
+        let root = self.layout_root.as_ref()?;
+        let st = self.style_tree.as_ref()?;
+        let b = nirvana_layout::scroll::find_box(root, id)?;
+        Some(scroll_geometry_for(b, st))
+    }
+
+    /// Scroll offset `(left, top)` of element `id` (0, 0 when it is not scrolled).
+    pub fn element_scroll_offset(&self, id: NodeId) -> (f32, f32) {
+        self.element_scroll.get(&id).copied().unwrap_or((0.0, 0.0))
+    }
+
+    /// Scrolls element scroll container `id` to `(x, y)`, clamped to its content. Returns
+    /// whether it moved. The page sees a `scroll` event on the element at the next tick.
+    pub fn scroll_element_to(&mut self, id: NodeId, x: f32, y: f32) -> bool {
+        let Some(geo) = self.element_scroll_geometry(id) else { return false };
+        let cur = self.element_scroll_offset(id);
+        let next = geo.clamp((x, y));
+        if (next.0 - cur.0).abs() < 0.01 && (next.1 - cur.1).abs() < 0.01 {
+            return false;
+        }
+        self.element_scroll.insert(id, next);
+        if !self.scrolled_elements.contains(&id) {
+            self.scrolled_elements.push(id);
+        }
+        if let Some(ref js) = self.js_runtime {
+            js.set_element_scroll(self.element_scroll.clone());
+        }
+        self.render_guarded();
+        true
+    }
+
+    /// Starts a touch gesture at physical screen point `(screen_x, screen_y)`: the scrolls
+    /// that follow move the scroll container under that point, or the page.
+    pub fn begin_scroll_gesture(&mut self, screen_x: f32, screen_y: f32) {
+        self.gesture_anchor = Some((screen_x, screen_y));
+        self.gesture_target = GestureTarget::Undecided;
+    }
+
+    /// The innermost scroll container under the gesture's start point that can move in the
+    /// direction of `(dx, dy)`, or the page.
+    fn pick_scroll_target(&self, (sx, sy): (f32, f32), dx: f32, dy: f32) -> GestureTarget {
+        let (Some(dom), Some(st)) = (self.dom.as_ref(), self.style_tree.as_ref()) else {
+            return GestureTarget::Page;
+        };
+        let html = document_element_of(dom);
+        let vertical = dy.abs() >= dx.abs();
+        let mut cur = self.hit_node(sx, sy);
+        while let Some(id) = cur {
+            cur = dom.parent(id);
+            if dom.node_type(id) != Some(NodeType::Element)
+                || Some(id) == html
+                || dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("body"))
+            {
+                continue;
+            }
+            let Some(s) = st.get_style(id) else { continue };
+            if s.is_scroll_container() {
+                let (ox, oy) = s.used_overflow();
+                if let Some(geo) = self.element_scroll_geometry(id) {
+                    let (mx, my) = geo.max_scroll();
+                    let (cx, cy) = self.element_scroll_offset(id);
+                    let can = |o: nirvana_style::values::Overflow, d: f32, c: f32, m: f32| {
+                        o.user_scrollable() && m > 0.5 && ((d > 0.0 && c < m - 0.5) || (d < 0.0 && c > 0.5))
+                    };
+                    let moves = if vertical { can(oy, dy, cy, my) } else { can(ox, dx, cx, mx) };
+                    if moves {
+                        return GestureTarget::Element(id);
+                    }
+                }
+            }
+            if s.position == nirvana_style::values::Position::Fixed {
+                break;
+            }
+        }
+        GestureTarget::Page
     }
 
     /// Handles a click/touch tap at physical screen coordinates `(screen_x, screen_y)`.
@@ -2083,12 +2707,40 @@ impl NirvanaEngine {
         let mut default_prevented = false;
         let mut js_nav_url: Option<String> = None;
         let mut js_scroll: Option<nirvana_js::ScrollIntent> = None;
+        let renders_before = self.render_count;
+        // A tap leaves the tapped element hovered, as touch browsers do, so `:hover`
+        // menus open on tap and close when something else is tapped.
+        let new_hover = hit.as_ref().map(|h| h.node_id);
+        let hover_changed = self.hovered_element != new_hover;
+        let target_before = self.target_element;
+        self.hovered_element = new_hover;
 
         if let Some(ref result) = hit {
             let mut dom_mutated = false;
+            let scale = self.render_scale();
+            let client = (screen_x / scale, screen_y / scale);
+            let page = (client.0 + self.scroll_x, client.1 + self.scroll_y);
             if let Some(ref mut js) = self.js_runtime {
-                if let Ok(allowed) = js.dispatch_event(result.node_id, "click") {
-                    default_prevented = !allowed;
+                let target = result.node_id;
+                // The event sequence a touch screen tap produces. Cancelling `touchstart`
+                // or `touchend` suppresses the compatibility mouse events and the click.
+                let mut touch_cancelled = false;
+                for ev in ["pointerover", "pointerdown", "touchstart", "pointerup", "pointerout", "touchend"] {
+                    if let Ok(false) = js.dispatch_pointer_event(target, ev, client, page)
+                        && ev.starts_with("touch")
+                    {
+                        touch_cancelled = true;
+                    }
+                }
+                if touch_cancelled {
+                    default_prevented = true;
+                } else {
+                    for ev in ["mouseover", "mousemove", "mousedown", "mouseup"] {
+                        let _ = js.dispatch_pointer_event(target, ev, client, page);
+                    }
+                    if let Ok(allowed) = js.dispatch_pointer_event(target, "click", client, page) {
+                        default_prevented = !allowed;
+                    }
                 }
                 js_nav_url = js.take_pending_navigation();
                 js_scroll = js.take_pending_scroll();
@@ -2142,8 +2794,14 @@ impl NirvanaEngine {
                         trimmed,
                         self.current_url.as_deref(),
                     ) {
-                        let target_y_opt = self.dom.as_ref().and_then(|dom| {
-                            let target_nid = crate::interaction::find_fragment_target(dom, &fragment)?;
+                        let frag_target = self
+                            .dom
+                            .as_ref()
+                            .and_then(|dom| crate::interaction::find_fragment_target(dom, &fragment));
+                        if frag_target.is_some() {
+                            self.target_element = frag_target;
+                        }
+                        let target_y_opt = frag_target.and_then(|target_nid| {
                             let root = self.layout_root.as_ref()?;
                             let clearance = crate::interaction::estimate_top_header_clearance(root);
                             crate::interaction::compute_scroll_y_for_node(root, target_nid, clearance)
@@ -2297,8 +2955,14 @@ impl NirvanaEngine {
                         &nav_raw,
                         self.current_url.as_deref(),
                     ) {
-                        let target_y_opt = self.dom.as_ref().and_then(|dom| {
-                            let target_nid = crate::interaction::find_fragment_target(dom, &frag)?;
+                        let frag_target = self
+                            .dom
+                            .as_ref()
+                            .and_then(|dom| crate::interaction::find_fragment_target(dom, &frag));
+                        if frag_target.is_some() {
+                            self.target_element = frag_target;
+                        }
+                        let target_y_opt = frag_target.and_then(|target_nid| {
                             let root = self.layout_root.as_ref()?;
                             let clearance = crate::interaction::estimate_top_header_clearance(root);
                             crate::interaction::compute_scroll_y_for_node(root, target_nid, clearance)
@@ -2321,6 +2985,12 @@ impl NirvanaEngine {
             }
         } else {
             self.blur();
+        }
+
+        // Nothing above repainted, but `:hover` or `:target` styles may differ now.
+        let state_changed = hover_changed || self.target_element != target_before;
+        if state_changed && self.render_count == renders_before && self.dom.is_some() {
+            self.render_guarded();
         }
 
         hit
@@ -2578,6 +3248,7 @@ impl NirvanaEngine {
             sheets.push(parse_css(DARK_MODE_CSS));
         }
         self.stylesheets = sheets;
+        self.sheets_gen += 1;
         self.register_inline_data_fonts(gate.as_ref());
     }
 
@@ -3173,9 +3844,11 @@ impl NirvanaEngine {
     /// A frame timer budget bounds the whole tick, so a page whose `setInterval` callback
     /// loops forever still yields control back to the UI.
     pub fn step_timers(&mut self, delta_ms: u64) -> usize {
+        self.anim_time_ms += delta_ms as f64;
         let mut executed = 0;
-        let mut mutated = false;
+        let mut mutated = self.flush_scroll_work();
         let limits = *self.budget.limits();
+        let anim_events = self.css_timeline.take_events();
         if let Some(mut js) = self.js_runtime.take() {
             let mut timer_budget = ScriptBudget::new(
                 limits.frame_script_deadline_ms,
@@ -3183,6 +3856,12 @@ impl NirvanaEngine {
                 limits.frame_scripts,
             );
             executed = js.step_timers_with_budget(delta_ms, &mut timer_budget);
+            // `animationstart` / `animationend` / `transitionend` from the last style pass.
+            // They go out after this frame's timers, so an animation frame callback a
+            // listener asks for runs on the next frame, as in browsers.
+            for ev in anim_events {
+                let _ = js.dispatch_event(NodeId::from_raw(ev.target.0), ev.kind);
+            }
             if js.has_mutated() {
                 mutated = true;
                 if let Some(s_dom) = self.shared_dom.clone() {
@@ -3206,6 +3885,101 @@ impl NirvanaEngine {
         }
         // At least 1 when the page changed, so the caller knows to present a new frame.
         executed.max(mutated as usize)
+    }
+
+    /// Once per frame: applies scrolls that scripts asked for (`window.scrollTo`,
+    /// `el.scrollTop = ...`), then delivers the `scroll` events owed since the last frame
+    /// and updates `IntersectionObserver`s, so lazy-loaded images and infinite lists load
+    /// as the user scrolls. Returns whether the frame changed.
+    /// Applies a page scroll that script asked for (`scrollTo`, `scrollBy`, `scrollIntoView`)
+    /// against the current layout. Returns whether the page moved.
+    /// Takes element scroll offsets a script set (`el.scrollTop = ...`) into the engine's
+    /// map, queueing a `scroll` event for each element that moved. Returns whether any did.
+    fn absorb_js_element_scroll(&mut self) -> bool {
+        let Some(map) = self.js_runtime.as_ref().and_then(|js| js.take_element_scroll_changes()) else {
+            return false;
+        };
+        for (id, off) in &map {
+            if self.element_scroll.get(id) != Some(off) && !self.scrolled_elements.contains(id) {
+                self.scrolled_elements.push(*id);
+            }
+        }
+        self.element_scroll = map;
+        true
+    }
+
+    fn apply_js_scroll_intent(&mut self) -> bool {
+        let Some(intent) = self.js_runtime.as_ref().and_then(|js| js.take_pending_scroll()) else {
+            return false;
+        };
+        let before = (self.scroll_x, self.scroll_y);
+        match intent {
+            nirvana_js::ScrollIntent::Coords(x, y) => self.scroll_to(x, y),
+            nirvana_js::ScrollIntent::Element(nid) => {
+                if let Some(ref root) = self.layout_root {
+                    let clearance = crate::interaction::estimate_top_header_clearance(root);
+                    if let Some(ty) = crate::interaction::compute_scroll_y_for_node(root, nid, clearance) {
+                        self.scroll_to(self.scroll_x, ty);
+                    }
+                }
+            }
+        }
+        // The page may have read an unclamped value: tell it where it really is.
+        if let Some(ref js) = self.js_runtime {
+            js.set_scroll_offset(self.scroll_x, self.scroll_y);
+        }
+        before != (self.scroll_x, self.scroll_y)
+    }
+
+    fn flush_scroll_work(&mut self) -> bool {
+        let mut changed = false;
+        if self.absorb_js_element_scroll() {
+            self.render_guarded();
+            changed = true;
+        }
+        changed |= self.apply_js_scroll_intent();
+        let page = std::mem::take(&mut self.page_scrolled);
+        let elements = std::mem::take(&mut self.scrolled_elements);
+        let observers = std::mem::take(&mut self.observers_due);
+        let resized = std::mem::take(&mut self.resize_due);
+        if !self.js_enabled || (!page && elements.is_empty() && !observers && !resized) {
+            return changed;
+        }
+        let mut mutated = false;
+        if let Some(ref mut js) = self.js_runtime {
+            if resized {
+                let _ = js.eval("(function(){try{window.dispatchEvent(new Event('resize'));}catch(e){}})();");
+            }
+            for id in elements {
+                let _ = js.dispatch_event_non_bubbling(id, "scroll");
+            }
+            if page {
+                let _ = js.eval(
+                    "(function(){try{document.dispatchEvent(new Event('scroll',{bubbles:true}));}catch(e){}})();",
+                );
+            }
+            let _ = js.eval("typeof __nirvanaNotifyObservers === 'function' && __nirvanaNotifyObservers();");
+            js.flush_microtasks();
+            mutated = js.has_mutated();
+        }
+        if mutated {
+            if let Some(s_dom) = self.shared_dom.clone()
+                && let Some(mut js) = self.js_runtime.take()
+            {
+                let limits = *self.budget.limits();
+                let mut budget = ScriptBudget::new(
+                    limits.frame_script_deadline_ms,
+                    limits.frame_script_iterations,
+                    limits.frame_scripts,
+                );
+                let cur_url = self.current_url.clone();
+                self.drain_dynamic_scripts_and_styles(&s_dom, cur_url.as_deref(), &mut js, &mut budget);
+                self.js_runtime = Some(js);
+            }
+            self.render_guarded();
+            changed = true;
+        }
+        changed
     }
 
     /// True when page scripts have in-flight `fetch()` or `XMLHttpRequest` requests.
@@ -3311,13 +4085,13 @@ impl NirvanaEngine {
         for (key, frame) in swaps {
             self.images.insert(key, frame);
         }
-        changed
+        changed || self.css_timeline.is_running()
     }
 
     /// Whether the page has an animation with frames left to show, so the caller can
     /// keep its loop fast.
     pub fn has_active_animations(&self) -> bool {
-        self.animated.values().any(|st| !st.finished)
+        self.animated.values().any(|st| !st.finished) || self.css_timeline.is_running()
     }
 
     /// Returns a mutable reference to the active JS runtime, if available.
@@ -3366,6 +4140,53 @@ fn find_box_for_node(layout_box: &LayoutBox, target_id: NodeId) -> Option<&Layou
         }
     }
     None
+}
+
+/// Scroll geometry of box `b`, counting nested boxes that clip their own overflow only up
+/// to their border box.
+fn scroll_geometry_for(b: &LayoutBox, st: &StyleTree) -> nirvana_layout::scroll::ScrollGeometry {
+    nirvana_layout::scroll::scroll_geometry_with(
+        b,
+        &|n| {
+            st.get_style(n).is_some_and(|s| {
+                s.overflow_x != nirvana_style::values::Overflow::Visible
+                    || s.overflow_y != nirvana_style::values::Overflow::Visible
+            })
+        },
+        &|n| st.get_style(n).map_or((0.0, 0.0), |s| (s.transform.tx, s.transform.ty)),
+    )
+}
+
+/// The `<html>` element.
+fn document_element_of(dom: &DomTree) -> Option<NodeId> {
+    dom.children(dom.root_id())
+        .into_iter()
+        .find(|&c| dom.node_type(c) == Some(NodeType::Element))
+}
+
+/// `[client_width, client_height, scroll_width, scroll_height, clips]` for every element
+/// box. Only scroll containers measure their content; other boxes report their padding
+/// box. `clips` is 1 for a box that clips its overflow.
+fn collect_js_scroll_metrics(b: &LayoutBox, st: &StyleTree, out: &mut HashMap<NodeId, [f32; 5]>) {
+    let mut stack = vec![b];
+    while let Some(b) = stack.pop() {
+        if !matches!(b.box_type, nirvana_layout::box_type::BoxType::PseudoElement { .. })
+            && let Some(id) = b.node_id()
+            && let Some(s) = st.get_style(id)
+        {
+            let pb = b.dimensions.padding_box();
+            let clips = s.overflow_x != nirvana_style::values::Overflow::Visible
+                || s.overflow_y != nirvana_style::values::Overflow::Visible;
+            let m = if s.is_scroll_container() {
+                let g = scroll_geometry_for(b, st);
+                [g.client.width(), g.client.height(), g.scroll_width, g.scroll_height, 1.0]
+            } else {
+                [pb.width(), pb.height(), pb.width(), pb.height(), if clips { 1.0 } else { 0.0 }]
+            };
+            out.entry(id).or_insert(m);
+        }
+        stack.extend(b.children.iter());
+    }
 }
 
 fn calculate_content_extent(layout_box: &LayoutBox) -> (f32, f32) {
@@ -3683,6 +4504,15 @@ fn find_first_tag(dom: &DomTree, tag: &str) -> Option<nirvana_dom::NodeId> {
     None
 }
 
+/// The video player embedded by an `<iframe>`, from its `src` (or the `data-src` lazy
+/// loaders use).
+pub fn iframe_embed(dom: &DomTree, node_id: NodeId) -> Option<nirvana_core::media_embed::MediaEmbed> {
+    ["src", "data-src", "data-lazy-src"]
+        .iter()
+        .filter_map(|a| dom.get_attribute(node_id, a))
+        .find_map(nirvana_core::media_embed::media_embed)
+}
+
 fn discover_images(dom: &DomTree) -> Vec<(NodeId, String)> {
     let mut images = Vec::new();
     let mut stack = vec![dom.root_id()];
@@ -3696,6 +4526,15 @@ fn discover_images(dom: &DomTree) -> Vec<(NodeId, String)> {
             && let Some(poster) = dom.get_attribute(node_id, "poster").map(|s| s.trim()).filter(|s| !s.is_empty())
         {
             images.push((node_id, poster.to_string()));
+        }
+        // A video embed (YouTube, Dailymotion) is painted as a card with the video's
+        // thumbnail, which the site serves at a fixed address.
+        if dom.node_type(node_id) == Some(NodeType::Element)
+            && let Some(tag) = dom.tag_name(node_id)
+            && tag.eq_ignore_ascii_case("iframe")
+            && let Some(thumb) = iframe_embed(dom, node_id).and_then(|e| e.thumbnail_url)
+        {
+            images.push((node_id, thumb));
         }
         if dom.node_type(node_id) == Some(NodeType::Element)
             && let Some(tag) = dom.tag_name(node_id)
@@ -3775,6 +4614,8 @@ fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>)> {
         if dom.node_type(node_id) == Some(NodeType::Element)
             && let Some(tag) = dom.tag_name(node_id)
             && tag.eq_ignore_ascii_case("style")
+            // `styleElement.disabled = true` from script (CSSOM §6.1).
+            && dom.get_attribute(node_id, "nirvana-sheet-disabled").is_none()
         {
             let mut css_text = String::new();
             for child in dom.children(node_id) {
@@ -4150,7 +4991,9 @@ pub fn fetch_navigation_offline_safe(
                 resp.status, url
             )
         } else {
-            return Err(format!("Empty response body from {}", url));
+            // A successful empty response is a blank page in every browser (204s, empty
+            // files, placeholder endpoints), not a load failure.
+            String::new()
         }
     } else {
         decoded
@@ -4166,6 +5009,9 @@ pub fn fetch_navigation_offline_safe(
     );
     if dom_truncated {
         let _ = prune_dom_tree(&mut dom, snap.limits.max_dom_nodes);
+    }
+    if nirvana_html::is_xhtml(resp.headers.get("content-type").map(String::as_str), hop_url.path()) {
+        nirvana_html::unwrap_cdata_sections(&mut dom);
     }
     // Swap lazy-load placeholders for the real image addresses before images are fetched.
     nirvana_html::hydrate_lazy_media(&mut dom);
@@ -4937,7 +5783,11 @@ fn lookup_computed_style_prop(
             Display::Grid => "grid",
             Display::InlineGrid => "inline-grid",
             Display::Table => "table",
-            Display::TableRowGroup => "table-row-group",
+            Display::TableRowGroup => match s.table_group {
+                1 => "table-header-group",
+                2 => "table-footer-group",
+                _ => "table-row-group",
+            },
             Display::TableRow => "table-row",
             Display::TableCell => "table-cell",
             Display::Contents => "contents",
@@ -4977,12 +5827,21 @@ fn lookup_computed_style_prop(
         }
         .to_string(),
         "overflow" | "overflow-x" | "overflow-y" => {
-            if s.overflow_x_scroll && prop != "overflow-y" {
-                "auto".to_string()
-            } else if s.overflow_hidden {
-                "hidden".to_string()
-            } else {
-                "visible".to_string()
+            use nirvana_style::values::Overflow;
+            let name = |o: Overflow| match o {
+                Overflow::Visible => "visible",
+                Overflow::Hidden => "hidden",
+                Overflow::Clip => "clip",
+                Overflow::Scroll => "scroll",
+                Overflow::Auto => "auto",
+            };
+            // Computed values, with the visible/clip fix-up next to a scrolling axis.
+            let (x, y) = s.used_overflow();
+            match prop {
+                "overflow-x" => name(x).to_string(),
+                "overflow-y" => name(y).to_string(),
+                _ if x == y => name(x).to_string(),
+                _ => format!("{} {}", name(x), name(y)),
             }
         }
         "text-overflow" => match s.text_overflow {
@@ -5032,9 +5891,115 @@ fn lookup_computed_style_prop(
         "gap" => format!("{}px", s.gap),
         "row-gap" => format!("{}px", s.row_gap),
         "column-gap" => format!("{}px", s.column_gap),
+        "transform" => format_css_transform(s),
+        "transform-origin" if s.svg_inner && !s.transform_origin_set => "0px 0px".to_string(),
+        "transform-origin" => format!("{} {}", format_css_len(&s.transform_origin.0), format_css_len(&s.transform_origin.1)),
+        "transform-box" => match s.transform_box {
+            1 => "content-box",
+            3 => "fill-box",
+            4 => "stroke-box",
+            // SVG elements other than <svg> start at view-box.
+            0 if s.svg_inner => "view-box",
+            5 => "view-box",
+            _ => "border-box",
+        }
+        .to_string(),
+        "translate" => format_individual_transform(&s.indiv_translate),
+        "rotate" => format_individual_transform(&s.indiv_rotate),
+        "scale" => format_individual_transform(&s.indiv_scale),
         _ => return None,
     };
     Some(val)
+}
+
+/// The computed `transform` as browsers serialise it: `none`, `matrix(a, b, c, d, e, f)`
+/// or `matrix3d(...)`. Percentages need the box size, which the style alone lacks, so
+/// they count as 0 here.
+fn format_css_transform(s: &nirvana_style::values::ComputedValues) -> String {
+    use nirvana_style::effects as fx;
+    let ops: Vec<fx::TransformOp> = if !s.transform_ops.is_empty() {
+        s.transform_ops.clone()
+    } else if !s.transform.is_identity() {
+        let t = s.transform;
+        vec![
+            fx::TransformOp::Translate(nirvana_style::values::Length::Px(t.tx), nirvana_style::values::Length::Px(t.ty), 0.0),
+            fx::TransformOp::Scale(t.scale_x, t.scale_y, 1.0),
+        ]
+    } else {
+        return "none".to_string();
+    };
+    let m = fx::compose(&ops, 0.0, 0.0);
+    let n = |v: f32| {
+        let r = (v * 1e6).round() / 1e6;
+        if r == 0.0 { "0".to_string() } else { format!("{r}") }
+    };
+    let is_2d = m[2].abs() < 1e-7
+        && m[6].abs() < 1e-7
+        && m[8].abs() < 1e-7
+        && m[9].abs() < 1e-7
+        && (m[10] - 1.0).abs() < 1e-7
+        && m[11].abs() < 1e-7
+        && m[12].abs() < 1e-7
+        && m[13].abs() < 1e-7
+        && m[14].abs() < 1e-7
+        && (m[15] - 1.0).abs() < 1e-7;
+    if is_2d {
+        format!("matrix({}, {}, {}, {}, {}, {})", n(m[0]), n(m[4]), n(m[1]), n(m[5]), n(m[3]), n(m[7]))
+    } else {
+        // Column-major, as CSS lists matrix3d.
+        let mut parts = Vec::with_capacity(16);
+        for col in 0..4 {
+            for row in 0..4 {
+                parts.push(n(m[row * 4 + col]));
+            }
+        }
+        format!("matrix3d({})", parts.join(", "))
+    }
+}
+
+/// Serialises a `translate`, `rotate` or `scale` value (`none` when unset).
+fn format_individual_transform(ops: &[nirvana_style::effects::TransformOp]) -> String {
+    use nirvana_style::effects::TransformOp;
+    let n = |v: f32| {
+        let r = (v * 1e4).round() / 1e4;
+        format!("{r}")
+    };
+    match ops.first() {
+        Some(TransformOp::Translate(x, y, z)) => {
+            let mut out = format_css_len(x);
+            let y_zero = matches!(y, nirvana_style::values::Length::Px(v) if *v == 0.0);
+            if !y_zero || *z != 0.0 {
+                out.push(' ');
+                out.push_str(&format_css_len(y));
+            }
+            if *z != 0.0 {
+                out.push_str(&format!(" {}px", n(*z)));
+            }
+            out
+        }
+        Some(TransformOp::Rotate(x, y, z, a)) => {
+            let deg = n(a.to_degrees());
+            if *x == 0.0 && *y == 0.0 {
+                format!("{deg}deg")
+            } else if *y == 0.0 && *z == 0.0 {
+                format!("x {deg}deg")
+            } else if *x == 0.0 && *z == 0.0 {
+                format!("y {deg}deg")
+            } else {
+                format!("{} {} {} {deg}deg", n(*x), n(*y), n(*z))
+            }
+        }
+        Some(TransformOp::Scale(x, y, z)) => {
+            if *z != 1.0 {
+                format!("{} {} {}", n(*x), n(*y), n(*z))
+            } else if x == y {
+                n(*x)
+            } else {
+                format!("{} {}", n(*x), n(*y))
+            }
+        }
+        _ => "none".to_string(),
+    }
 }
 
 impl Drop for NirvanaEngine {

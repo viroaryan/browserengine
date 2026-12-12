@@ -80,8 +80,8 @@ const PROXY_HELPERS: &str = r#"
         ['cssText', 'cssFloat', 'length', 'parentRule'].forEach(function (k) { set[k] = true; });
         return set;
     })();
-    globalThis.__createStyleProxy = function(target) {
-        return new Proxy(target, {
+    globalThis.__createStyleProxy = function(target, el) {
+        var proxy = new Proxy(target, {
             has(t, p) {
                 return (typeof p === 'string' && __cssProps[p] === true) || (p in t);
             },
@@ -100,6 +100,16 @@ const PROXY_HELPERS: &str = r#"
                 return true;
             }
         });
+        // `el.style = "color: red"` sets the whole inline style, as `cssText` does.
+        if (el) {
+            Object.defineProperty(el, 'style', {
+                get: function () { return proxy; },
+                set: function (v) { proxy.cssText = v === null || v === undefined ? '' : String(v); },
+                enumerable: true,
+                configurable: true
+            });
+        }
+        return proxy;
     };
     globalThis.__createDatasetProxy = function(el) {
         function toDataAttr(prop) {
@@ -205,12 +215,92 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
             (arg_num(vm, args, 0, 0.0) as f32, arg_num(vm, args, 1, 0.0) as f32)
         };
         if x.is_finite() && y.is_finite() {
-            *h.pending_scroll.borrow_mut() = Some(ScrollIntent::Coords(x.max(0.0), y.max(0.0)));
+            let target = clamp_page_scroll(&h, x, y);
+            *h.pending_scroll.borrow_mut() = Some(ScrollIntent::Coords(target.0, target.1));
+            // Scripts read `scrollY` right after `scrollTo`, before the engine scrolls.
+            *h.scroll_offset.borrow_mut() = target;
         }
         Ok(Value::Undefined)
     });
     global_set(vm, "scrollTo", Value::Object(scroll));
     global_set(vm, "scroll", Value::Object(scroll));
+    let h = handle.clone();
+    let scroll_by = host_fn(vm, "scrollBy", 2, move |vm, _this, args, _| {
+        let a0 = arg(args, 0);
+        let (dx, dy) = if a0.as_object().is_some() {
+            let num = |v: Value| if let Value::Number(n) = v { n } else { 0.0 };
+            let left = get(vm, &a0, "left");
+            let top = get(vm, &a0, "top");
+            (num(left) as f32, num(top) as f32)
+        } else {
+            (arg_num(vm, args, 0, 0.0) as f32, arg_num(vm, args, 1, 0.0) as f32)
+        };
+        if dx.is_finite() && dy.is_finite() {
+            let (sx, sy) = *h.scroll_offset.borrow();
+            let target = clamp_page_scroll(&h, sx + dx, sy + dy);
+            *h.pending_scroll.borrow_mut() = Some(ScrollIntent::Coords(target.0, target.1));
+            *h.scroll_offset.borrow_mut() = target;
+        }
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "scrollBy", Value::Object(scroll_by));
+    let h = handle.clone();
+    let page_scroll = host_fn(vm, "__nirvanaPageScroll", 0, move |vm, _this, _args, _| {
+        let (x, y) = *h.scroll_offset.borrow();
+        Ok(crate::host::array(vm, vec![Value::Number(f64::from(x)), Value::Number(f64::from(y))]))
+    });
+    global_set(vm, "__nirvanaPageScroll", Value::Object(page_scroll));
+    let h = handle.clone();
+    let viewport = host_fn(vm, "__nirvanaViewport", 0, move |vm, _this, _args, _| {
+        let (w, hgt) = h.viewport.get();
+        Ok(crate::host::array(vm, vec![Value::Number(f64::from(w)), Value::Number(f64::from(hgt))]))
+    });
+    global_set(vm, "__nirvanaViewport", Value::Object(viewport));
+
+    // Element scrolling: `[scrollLeft, scrollTop, clientWidth, clientHeight, scrollWidth,
+    // scrollHeight, clips]` of an element, and setting its scroll offset (clamped like browsers).
+    let h = handle.clone();
+    let el_scroll = host_fn(vm, "__nirvanaElScroll", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Null) };
+        // `null` when the element has no box (not laid out yet, or `display: none`).
+        let Some([cw, ch, sw, sh, clips]) = h.scroll_metrics.borrow().get(&id).copied() else {
+            return Ok(Value::Null);
+        };
+        let (sl, st) = h.element_scroll.borrow().get(&id).copied().unwrap_or((0.0, 0.0));
+        let items = [sl, st, cw, ch, sw, sh, clips].iter().map(|v| Value::Number(f64::from(*v))).collect();
+        Ok(crate::host::array(vm, items))
+    });
+    global_set(vm, "__nirvanaElScroll", Value::Object(el_scroll));
+    // `[naturalWidth, naturalHeight]` of a loaded `<img>`, or `null` before it has loaded.
+    let h = handle.clone();
+    let img_natural = host_fn(vm, "__nirvanaImgNatural", 1, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Null) };
+        let Some((w, hh)) = h.image_natural.borrow().get(&id).copied() else {
+            return Ok(Value::Null);
+        };
+        Ok(crate::host::array(vm, vec![Value::Number(f64::from(w)), Value::Number(f64::from(hh))]))
+    });
+    global_set(vm, "__nirvanaImgNatural", Value::Object(img_natural));
+    let h = handle.clone();
+    let set_el_scroll = host_fn(vm, "__nirvanaSetElScroll", 3, move |vm, _this, args, _| {
+        let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Bool(false)) };
+        let cur = h.element_scroll.borrow().get(&id).copied().unwrap_or((0.0, 0.0));
+        // Before the element has a box, keep the offset as asked: the engine clamps it
+        // against the first layout, as a browser's forced layout would.
+        let [cw, ch, sw, sh, _] = h.scroll_metrics.borrow().get(&id).copied().unwrap_or([0.0, 0.0, f32::INFINITY, f32::INFINITY, 0.0]);
+        let (ax, ay) = (arg_num(vm, args, 1, f64::NAN), arg_num(vm, args, 2, f64::NAN));
+        let pick = |v: f64, keep: f32, max: f32| {
+            let v = if v.is_finite() { v as f32 } else { keep };
+            v.clamp(0.0, max.max(0.0))
+        };
+        let next = (pick(ax, cur.0, sw - cw), pick(ay, cur.1, sh - ch));
+        if next != cur {
+            h.element_scroll.borrow_mut().insert(id, next);
+            h.element_scroll_dirty.set(true);
+        }
+        Ok(Value::Bool(next != cur))
+    });
+    global_set(vm, "__nirvanaSetElScroll", Value::Object(set_el_scroll));
 
     let location = build_location_object(vm, &handle);
     global_set(vm, "location", Value::Object(location));
@@ -303,11 +393,21 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
         |_vm, h| {
             let dom = h.dom.borrow();
             let title = find_descendant(&dom, dom.root_id(), |n| is_tag(&dom, n, "title"));
-            Ok(js_str(&title.map(|n| collect_text_content(&dom, n)).unwrap_or_default()))
+            // HTML: strip and collapse ASCII whitespace.
+            let raw = title.map(|n| collect_text_content(&dom, n)).unwrap_or_default();
+            Ok(js_str(&raw.split_ascii_whitespace().collect::<Vec<_>>().join(" ")))
         },
         Some(Box::new(|vm, h, args| {
             let text = arg_str(vm, args, 0)?;
             let title = first_element(h, |dom, n| is_tag(dom, n, "title"));
+            let title = title.or_else(|| {
+                // No `<title>` yet: one is added to `<head>` (HTML "document.title" setter).
+                let head = first_element(h, |dom, n| is_tag(dom, n, "head"))?;
+                let mut dom = h.dom.borrow_mut();
+                let t = dom.create_element("title");
+                dom.append_child(head, t).ok()?;
+                Some(t)
+            });
             if let Some(n) = title {
                 set_text_content(&mut h.dom.borrow_mut(), n, &text);
                 *h.mutated.borrow_mut() = true;
@@ -345,7 +445,11 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
             if let Ok(url) = nirvana_url::Url::parse(&url_str) {
                 let domain = url.host().unwrap_or("");
                 let path = url.path();
-                if let Some(mut cookie) = nirvana_net::cookie::parse_set_cookie(&header, domain, path) {
+                if let Some(mut cookie) = nirvana_net::cookie::parse_set_cookie(
+                    &header,
+                    domain,
+                    nirvana_net::cookie::default_cookie_path(path),
+                ) {
                     cookie.http_only = false;
                     h.cookie_jar.borrow_mut().store_with_context(cookie, &url, false);
                 }
@@ -446,4 +550,27 @@ fn build_location_object(vm: &mut Vm, handle: &DomHandle) -> ObjRef {
     method(vm, l, handle, "toString", 0, move |_vm, h, _args| Ok(js_str(&url_of(h))));
     vm.add_host_root(l);
     l
+}
+
+/// The `<html>` element, whose scroll metrics describe the viewport and the page.
+fn document_element(dom: &nirvana_dom::DomTree) -> Option<NodeId> {
+    let root = dom.root_id();
+    dom.children(root)
+        .iter()
+        .copied()
+        .find(|&c| dom.node_type(c) == Some(NodeType::Element))
+}
+
+/// Clamps a page scroll target to `0..=page extent - viewport`, when the page has been laid out.
+fn clamp_page_scroll(h: &DomHandle, x: f32, y: f32) -> (f32, f32) {
+    let metrics = {
+        let dom = h.dom.borrow();
+        document_element(&dom).and_then(|html| h.scroll_metrics.borrow().get(&html).copied())
+    };
+    match metrics {
+        Some([cw, ch, sw, sh, _]) if sw > 0.0 && sh > 0.0 => {
+            (x.clamp(0.0, (sw - cw).max(0.0)), y.clamp(0.0, (sh - ch).max(0.0)))
+        }
+        _ => (x.max(0.0), y.max(0.0)),
+    }
 }

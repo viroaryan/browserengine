@@ -1,8 +1,8 @@
 //! Unified AdBlock engine orchestrating network filtering, cosmetic element hiding, and telemetry.
 
 use crate::cosmetic::generate_cosmetic_stylesheet;
-use crate::filter::{ContentType, CosmeticRule, FilterAction, FilterRule, NetworkRule};
-use crate::matcher::rule_matches;
+use crate::filter::{ContentType, CosmeticRule, FilterAction, FilterRule};
+use crate::matcher::{Request, RuleIndex};
 use crate::parser::{parse_filter_list, parse_line};
 use crate::rulesets::BUILTIN_RULESET;
 use crate::scriptlets::generate_defuser_script;
@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug)]
 pub struct AdBlockEngine {
-    network_rules: Vec<NetworkRule>,
-    whitelist_rules: Vec<NetworkRule>,
+    network_rules: RuleIndex,
+    whitelist_rules: RuleIndex,
     cosmetic_rules: Vec<CosmeticRule>,
     blocked_count: AtomicU64,
     enabled: bool,
@@ -29,8 +29,8 @@ impl AdBlockEngine {
     /// Creates an empty `AdBlockEngine` with no pre-loaded rules.
     pub fn empty() -> Self {
         Self {
-            network_rules: Vec::new(),
-            whitelist_rules: Vec::new(),
+            network_rules: RuleIndex::default(),
+            whitelist_rules: RuleIndex::default(),
             cosmetic_rules: Vec::new(),
             blocked_count: AtomicU64::new(0),
             enabled: true,
@@ -79,21 +79,19 @@ impl AdBlockEngine {
             return false;
         }
 
-        // 1. Whitelist rules take precedence
-        for rule in &self.whitelist_rules {
-            if rule_matches(rule, request_url, doc_origin, content_type) {
-                return false;
-            }
+        // Only http(s)/ws(s) requests are filtered: data:, blob: and the like never reach a
+        // server, and preparing a multi-megabyte data: URL would cost more than the page.
+        let Some(req) = Request::new(request_url, doc_origin, content_type) else {
+            return false;
+        };
+        // Exception rules take precedence.
+        if self.whitelist_rules.find(&req).is_some() {
+            return false;
         }
-
-        // 2. Block rules check
-        for rule in &self.network_rules {
-            if rule_matches(rule, request_url, doc_origin, content_type) {
-                self.blocked_count.fetch_add(1, Ordering::Relaxed);
-                return true;
-            }
+        if self.network_rules.find(&req).is_some() {
+            self.blocked_count.fetch_add(1, Ordering::Relaxed);
+            return true;
         }
-
         false
     }
 

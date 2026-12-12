@@ -1,5 +1,6 @@
 //! 2D software pixel framebuffer with Porter-Duff alpha blending and rasterization.
 
+use crate::layer::round_u8;
 use crate::display_list::{DisplayCommand, DisplayList};
 use nirvana_core::color::Rgba;
 use nirvana_core::geometry::Rect;
@@ -11,8 +12,14 @@ struct LayerFrame {
     clips: Vec<(u32, u32, u32, u32)>,
     rounded: Vec<Option<crate::effects::RoundedClip>>,
     layer: crate::display_list::Layer,
-    /// Page-to-canvas CSS offset when the layer started.
+    /// Page-to-canvas CSS offset when the layer started (parent buffer coordinates).
     off: (f32, f32),
+    /// Parent buffer size, restored when the layer is finished.
+    parent_size: (u32, u32),
+    /// This layer's buffer: its size and where its top-left pixel sits in the parent.
+    geom: crate::layer::SrcGeom,
+    /// The CSS shift of the parent buffer, restored when the layer is finished.
+    parent_shift: (f32, f32),
 }
 
 /// 32-bit RGBA software canvas/framebuffer.
@@ -167,6 +174,18 @@ impl Canvas {
         tile_h: f32,
         gradient: &nirvana_css::ast::Gradient,
     ) {
+        self.fill_tiled_gradient_scaled(rect, tile_w, tile_h, gradient, 1.0);
+    }
+
+    /// [`Self::fill_tiled_gradient`] with CSS px lengths in the gradient scaled by `scale`.
+    pub fn fill_tiled_gradient_scaled(
+        &mut self,
+        rect: Rect,
+        tile_w: f32,
+        tile_h: f32,
+        gradient: &nirvana_css::ast::Gradient,
+        scale: f32,
+    ) {
         let tw = (tile_w.round() as usize).clamp(2, 256);
         let th = (tile_h.round() as usize).clamp(2, 256);
         let (cx0, cy0, cx1, cy1) = self.active_clip();
@@ -177,14 +196,7 @@ impl Canvas {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let mut tile = Vec::with_capacity(tw * th);
-        for ty in 0..th {
-            let v = (ty as f32 + 0.5) / th as f32;
-            for tx in 0..tw {
-                let u = (tx as f32 + 0.5) / tw as f32;
-                tile.push(crate::effects::sample_gradient(gradient, u, v));
-            }
-        }
+        let tile = crate::gradient::tile(gradient, tw, th, scale);
         let ox = rect.x().floor() as i64;
         let oy = rect.y().floor() as i64;
         for py in y0..y1 {
@@ -267,14 +279,14 @@ impl Canvas {
             let dst_g = self.pixels[idx + 1] as f32 * dst_a;
             let dst_b = self.pixels[idx + 2] as f32 * dst_a;
 
-            let out_r = ((src_r + dst_r * inv_src_a) / out_a).round() as u8;
-            let out_g = ((src_g + dst_g * inv_src_a) / out_a).round() as u8;
-            let out_b = ((src_b + dst_b * inv_src_a) / out_a).round() as u8;
+            let out_r = round_u8((src_r + dst_r * inv_src_a) / out_a);
+            let out_g = round_u8((src_g + dst_g * inv_src_a) / out_a);
+            let out_b = round_u8((src_b + dst_b * inv_src_a) / out_a);
 
             self.pixels[idx] = out_r;
             self.pixels[idx + 1] = out_g;
             self.pixels[idx + 2] = out_b;
-            self.pixels[idx + 3] = (out_a * 255.0).round() as u8;
+            self.pixels[idx + 3] = round_u8(out_a * 255.0);
         }
     }
 
@@ -338,10 +350,31 @@ impl Canvas {
                 let dist = (dx * dx + dy_sq).sqrt();
                 let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
                 if cov <= 0.0 { continue; }
-                let eff_a = ((color.a as f32) * cov).round() as u8;
+                let eff_a = round_u8((color.a as f32) * cov);
                 if eff_a > 0 { self.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a)); }
             }
         }
+    }
+
+    /// Paints one CSS `box-shadow` layer (all values in device pixels): a Gaussian blur
+    /// of the box, cut away outside `rect` for outer shadows, kept inside it for inset ones.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_box_shadow(&mut self, rect: Rect, radius: f32, ox: f32, oy: f32, blur: f32, spread: f32, color: Rgba, inset: bool) {
+        if color.a == 0 {
+            return;
+        }
+        let Some(g) = crate::shadow::shadow_geometry(rect, radius, ox, oy, blur, spread, inset) else { return };
+        let (cx0, cy0, cx1, cy1) = self.active_clip();
+        if cx0 >= cx1 || cy0 >= cy1 {
+            return;
+        }
+        let ca = color.a as f32;
+        crate::shadow::paint_rows(&g, cx0 as i32, cy0 as i32, cx1 as i32, cy1 as i32, |x, y, a| {
+            let eff = round_u8(ca * a);
+            if eff > 0 {
+                self.put_pixel(x as u32, y as u32, Rgba::new(color.r, color.g, color.b, eff));
+            }
+        });
     }
 
     /// Draws rounded borders around a rectangle (falls back to square borders for small radii).
@@ -435,7 +468,7 @@ impl Canvas {
                     let inner_cov = (sdf + stroke + 0.5).clamp(0.0, 1.0);
                     let cov = outer_cov.min(inner_cov);
                     if cov > 0.0 {
-                        let eff_a = (alpha_f * cov).round() as u8;
+                        let eff_a = round_u8(alpha_f * cov);
                         if eff_a > 0 {
                             self.put_pixel(x, y, Rgba::new(color.r, color.g, color.b, eff_a));
                         }
@@ -511,10 +544,10 @@ impl Canvas {
                         let out_a = src_a + dst_a * (1.0 - src_a);
                         if out_a > 0.0 {
                             let inv = 1.0 - src_a;
-                            chunk[0] = ((color.r as f32 * src_a + chunk[0] as f32 * dst_a * inv) / out_a).round() as u8;
-                            chunk[1] = ((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a).round() as u8;
-                            chunk[2] = ((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a).round() as u8;
-                            chunk[3] = (out_a * 255.0).round() as u8;
+                            chunk[0] = round_u8((color.r as f32 * src_a + chunk[0] as f32 * dst_a * inv) / out_a);
+                            chunk[1] = round_u8((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a);
+                            chunk[2] = round_u8((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a);
+                            chunk[3] = round_u8(out_a * 255.0);
                         }
                     }
                 }
@@ -525,6 +558,48 @@ impl Canvas {
         for y in y0..y1 {
             for x in x0..x1 {
                 self.put_pixel(x, y, color);
+            }
+        }
+    }
+
+    /// Paints a border whose sides differ (see [`crate::border`]).
+    pub fn draw_styled_border(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        widths: EdgeSizes,
+        sides: &[crate::border::BorderSide; 4],
+    ) {
+        use crate::border;
+        let g = border::Geometry::new(
+            rect.x(),
+            rect.y(),
+            rect.width(),
+            rect.height(),
+            [widths.top, widths.right, widths.bottom, widths.left],
+            radius,
+        );
+        let (cx0, cy0, cx1, cy1) = self.active_clip();
+        for piece in border::pieces(&g, sides) {
+            let (bx0, by0, bx1, by1) = border::side_bounds(&g, piece.side);
+            let x0 = (bx0.floor() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+            let y0 = (by0.floor() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+            let x1 = (bx1.ceil() as i64).clamp(cx0 as i64, cx1 as i64) as u32;
+            let y1 = (by1.ceil() as i64).clamp(cy0 as i64, cy1 as i64) as u32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (px, py) = (x as f32, y as f32);
+                    let cov = if border::full_pixel(&g, &piece, px, py) {
+                        1.0
+                    } else {
+                        border::coverage(&g, &piece, px, py)
+                    };
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let a = (piece.color.a as f32 * cov).round() as u8;
+                    self.put_pixel(x, y, Rgba::new(piece.color.r, piece.color.g, piece.color.b, a));
+                }
             }
         }
     }
@@ -753,14 +828,16 @@ impl Canvas {
 
     /// Fills a rectangle with a parsed CSS gradient (linear or radial).
     pub fn fill_gradient(&mut self, rect: Rect, gradient: &nirvana_css::ast::Gradient) {
-        if gradient.stops.is_empty()
-            || !rect.width().is_finite()
-            || !rect.height().is_finite()
-            || rect.width() <= 0.0
-            || rect.height() <= 0.0
-        {
+        self.fill_gradient_scaled(rect, gradient, 1.0);
+    }
+
+    /// Fills `rect` (device px) with a CSS gradient; `scale` turns the gradient's CSS px
+    /// lengths (stop positions, radii, centre offsets) into device px.
+    pub fn fill_gradient_scaled(&mut self, rect: Rect, gradient: &nirvana_css::ast::Gradient, scale: f32) {
+        let Some(res) = crate::gradient::resolve(gradient, (rect.x(), rect.y(), rect.width(), rect.height()), scale)
+        else {
             return;
-        }
+        };
         let (clip_x0, clip_y0, clip_x1, clip_y1) = self.active_clip();
         let x0 = (rect.x().floor() as i64).clamp(clip_x0 as i64, clip_x1 as i64) as u32;
         let y0 = (rect.y().floor() as i64).clamp(clip_y0 as i64, clip_y1 as i64) as u32;
@@ -769,98 +846,74 @@ impl Canvas {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-
-        let lut = gradient_lut(&gradient.stops);
-
-        let cx = rect.x() + rect.width() / 2.0;
-        let cy = rect.y() + rect.height() / 2.0;
-        let rad = gradient.angle_deg.to_radians();
-        let (dir_x, dir_y) = (rad.sin(), -rad.cos());
-        let half_w = (rect.width() / 2.0).abs().max(0.001);
-        let half_h = (rect.height() / 2.0).abs().max(0.001);
-        let extent = (dir_x.abs() * half_w + dir_y.abs() * half_h).max(0.001);
-        let inv_2extent = 1.0 / (extent * 2.0);
-        let inv_max_radius = 1.0 / (half_w * half_w + half_h * half_h).sqrt().max(0.001);
-        let fast_unclipped = !self.has_active_rounded_clip();
-        let stride = self.width as usize * 4;
-
-        match gradient.kind {
-            nirvana_css::ast::GradientKind::Linear => {
-                let dt_dx = dir_x * inv_2extent;
-                for y in y0..y1 {
-                    let py = y as f32 + 0.5;
-                    let mut t = (((x0 as f32 + 0.5 - cx) * dir_x + (py - cy) * dir_y) + extent) * inv_2extent;
-                    if fast_unclipped {
-                        let base = (y as usize) * stride + (x0 as usize) * 4;
-                        let row = &mut self.pixels[base..base + ((x1 - x0) as usize) * 4];
-                        for chunk in row.as_chunks_mut::<4>().0 {
-                            let idx = (t.clamp(0.0, 1.0) * 255.0) as usize;
-                            let color = lut[idx];
-                            if color.a == 255 {
-                                chunk[0] = color.r;
-                                chunk[1] = color.g;
-                                chunk[2] = color.b;
-                                chunk[3] = 255;
-                            } else if color.a > 0 && chunk[3] == 255 {
-                                let a = color.a as u32;
-                                let inv_a = 255 - a;
-                                let r = color.r as u32 * a + chunk[0] as u32 * inv_a + 128;
-                                let g = color.g as u32 * a + chunk[1] as u32 * inv_a + 128;
-                                let b = color.b as u32 * a + chunk[2] as u32 * inv_a + 128;
-                                chunk[0] = ((r + (r >> 8)) >> 8) as u8;
-                                chunk[1] = ((g + (g >> 8)) >> 8) as u8;
-                                chunk[2] = ((b + (b >> 8)) >> 8) as u8;
-                            }
-                            t += dt_dx;
-                        }
-                    } else {
-                        for x in x0..x1 {
-                            let color = lut[(t.clamp(0.0, 1.0) * 255.0) as usize];
-                            if color.a > 0 {
-                                self.put_pixel(x, y, color);
-                            }
-                            t += dt_dx;
-                        }
+        let lut = res.lut.clone();
+        if self.has_active_rounded_clip() {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let color = lut[res.index(res.t_at(x as f32 + 0.5, y as f32 + 0.5))];
+                    if color.a > 0 {
+                        self.put_pixel(x, y, color);
                     }
                 }
             }
-            nirvana_css::ast::GradientKind::Radial => {
-                for y in y0..y1 {
-                    let dy = (y as f32 + 0.5) - cy;
-                    let dy_sq = dy * dy;
-                    if fast_unclipped {
+            return;
+        }
+        let stride = self.width as usize * 4;
+        let w = (x1 - x0) as usize;
+        let mut idx = vec![0u16; w];
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let px0 = x0 as f32 + 0.5;
+            match res.geometry {
+                crate::gradient::Geometry::Linear { dx, .. } => {
+                    // t moves by the same step at every pixel of a row.
+                    let t0 = res.t_at(px0, py);
+                    let (ia, ib) = (res.index(t0), res.index(t0 + dx * (w - 1) as f32));
+                    let no_wrap = !res.repeating || {
+                        let (ua, ub) = ((t0 + res.t_off) * res.inv, (t0 + dx * (w - 1) as f32 + res.t_off) * res.inv);
+                        ua.floor() == ub.floor()
+                    };
+                    if no_wrap && ia == ib && lut[ia].a == 255 {
+                        let c = lut[ia];
                         let base = (y as usize) * stride + (x0 as usize) * 4;
-                        let row = &mut self.pixels[base..base + ((x1 - x0) as usize) * 4];
-                        for (i, chunk) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                            let dx = (x0 as f32 + i as f32 + 0.5) - cx;
-                            let t = ((dx * dx + dy_sq).sqrt() * inv_max_radius).clamp(0.0, 1.0);
-                            let color = lut[(t * 255.0) as usize];
-                            if color.a == 255 {
-                                chunk[0] = color.r;
-                                chunk[1] = color.g;
-                                chunk[2] = color.b;
-                                chunk[3] = 255;
-                            } else if color.a > 0 && chunk[3] == 255 {
-                                let a = color.a as u32;
-                                let inv_a = 255 - a;
-                                let r = color.r as u32 * a + chunk[0] as u32 * inv_a + 128;
-                                let g = color.g as u32 * a + chunk[1] as u32 * inv_a + 128;
-                                let b = color.b as u32 * a + chunk[2] as u32 * inv_a + 128;
-                                chunk[0] = ((r + (r >> 8)) >> 8) as u8;
-                                chunk[1] = ((g + (g >> 8)) >> 8) as u8;
-                                chunk[2] = ((b + (b >> 8)) >> 8) as u8;
-                            }
+                        let px = [c.r, c.g, c.b, 255];
+                        for chunk in self.pixels[base..base + w * 4].as_chunks_mut::<4>().0 {
+                            *chunk = px;
                         }
-                    } else {
-                        for x in x0..x1 {
-                            let dx = (x as f32 + 0.5) - cx;
-                            let t = ((dx * dx + dy_sq).sqrt() * inv_max_radius).clamp(0.0, 1.0);
-                            let color = lut[(t * 255.0) as usize];
-                            if color.a > 0 {
-                                self.put_pixel(x, y, color);
-                            }
-                        }
+                        continue;
                     }
+                    for (i, slot) in idx.iter_mut().enumerate() {
+                        *slot = res.index(t0 + dx * i as f32) as u16;
+                    }
+                }
+                _ => {
+                    for (i, slot) in idx.iter_mut().enumerate() {
+                        *slot = res.index(res.t_at(px0 + i as f32, py)) as u16;
+                    }
+                }
+            }
+            let base = (y as usize) * stride + (x0 as usize) * 4;
+            let row = &mut self.pixels[base..base + w * 4];
+            for (chunk, &i) in row.as_chunks_mut::<4>().0.iter_mut().zip(&idx) {
+                let color = lut[i as usize];
+                if color.a == 255 {
+                    chunk[0] = color.r;
+                    chunk[1] = color.g;
+                    chunk[2] = color.b;
+                    chunk[3] = 255;
+                } else if color.a > 0 && chunk[3] == 255 {
+                    let a = color.a as u32;
+                    let inv_a = 255 - a;
+                    let r = color.r as u32 * a + chunk[0] as u32 * inv_a + 128;
+                    let g = color.g as u32 * a + chunk[1] as u32 * inv_a + 128;
+                    let b = color.b as u32 * a + chunk[2] as u32 * inv_a + 128;
+                    chunk[0] = ((r + (r >> 8)) >> 8) as u8;
+                    chunk[1] = ((g + (g >> 8)) >> 8) as u8;
+                    chunk[2] = ((b + (b >> 8)) >> 8) as u8;
+                } else if color.a > 0 {
+                    // Translucent stop over a translucent backdrop (inside an
+                    // opacity/transform/filter layer): straight-alpha source-over.
+                    over_straight(chunk, color);
                 }
             }
         }
@@ -981,8 +1034,7 @@ impl Canvas {
     }
 
     /// Renders all display commands with given scroll offsets and scaling factor.
-    /// Uses multi-threaded tiled parallel rasterization (`rayon`) on large frames
-    /// without cross-tile `BackdropBlur` filters.
+    /// Uses multi-threaded tiled parallel rasterization (`rayon`) on large frames.
     pub fn render_display_list_with_scale(
         &mut self,
         list: &DisplayList,
@@ -990,21 +1042,38 @@ impl Canvas {
         base_y: f32,
         scale: f32,
     ) {
-        // Backdrop blur and compositing layers read or move pixels across tile edges.
-        let has_backdrop_blur = list
+        // Backdrop blur reads the pixels already painted under it, which may belong to a
+        // neighbouring tile, so each tile then paints a margin of extra rows above and
+        // below itself (and keeps only its own rows). Compositing layers need no margin:
+        // a layer buffer reaches past its tile as far as its blur, shadow or transform needs.
+        let s = scale.max(0.1);
+        let backdrop_reach = list
             .commands
             .iter()
-            .any(|c| matches!(c, DisplayCommand::BackdropBlur { .. } | DisplayCommand::PushLayer(_)));
+            .filter_map(|c| match c {
+                DisplayCommand::BackdropBlur { blur_px, .. } => {
+                    Some(crate::effects::backdrop_blur_reach(*blur_px * s))
+                }
+                _ => None,
+            })
+            .max();
         let tiles = rayon::current_num_threads().clamp(2, 8);
-        if !has_backdrop_blur && self.height >= 400 && list.commands.len() >= 80 && tiles >= 2 {
-            self.render_display_list_tiled_parallel(list, base_x, base_y, scale, tiles);
+        // Two reaches, so a backdrop blur sitting on top of another one near a tile
+        // edge still sees correct pixels.
+        let margin = backdrop_reach.map_or(0, |r| (2 * r + 2).min(512));
+        let rows_per_tile = (self.height as usize).div_ceil(tiles);
+        let worth_tiling = margin == 0 || rows_per_tile >= 2 * margin as usize;
+        if worth_tiling && self.height >= 400 && list.commands.len() >= 80 && tiles >= 2 {
+            self.render_display_list_tiled_parallel(list, base_x, base_y, scale, tiles, margin);
         } else {
             self.render_display_list_band_with_scale(list, base_x, base_y, scale, 0, self.height);
         }
     }
 
     /// Splits the framebuffer into horizontal tile bands and rasterizes each tile in
-    /// parallel via `rayon` (100% safe Rust, zero data races).
+    /// parallel via `rayon` (100% safe Rust, zero data races). With `margin > 0` each
+    /// tile also paints that many rows above and below itself, for effects that read
+    /// pixels painted earlier (backdrop blur).
     fn render_display_list_tiled_parallel(
         &mut self,
         list: &DisplayList,
@@ -1012,6 +1081,7 @@ impl Canvas {
         base_y: f32,
         scale: f32,
         tiles: usize,
+        margin: u32,
     ) {
         use rayon::prelude::*;
         let width = self.width;
@@ -1025,6 +1095,8 @@ impl Canvas {
         if band_bytes == 0 {
             return;
         }
+        // The background under the margins comes from the frame as it was before painting.
+        let before = if margin > 0 { Some(self.pixels.clone()) } else { None };
 
         self.pixels
             .par_chunks_mut(band_bytes)
@@ -1035,10 +1107,16 @@ impl Canvas {
                 if tile_h == 0 {
                     return;
                 }
+                let ext_y0 = tile_y0.saturating_sub(margin);
+                let ext_y1 = (tile_y0 + tile_h + margin).min(height);
+                let pixels = match &before {
+                    Some(src) => src[ext_y0 as usize * row_bytes..ext_y1 as usize * row_bytes].to_vec(),
+                    None => band_slice.to_vec(),
+                };
                 let mut tile_canvas = Canvas {
                     width,
-                    height: tile_h,
-                    pixels: band_slice.to_vec(),
+                    height: ext_y1 - ext_y0,
+                    pixels,
                     clip_stack: Vec::new(),
                     rounded_clip_stack: Vec::new(),
                 };
@@ -1048,10 +1126,11 @@ impl Canvas {
                     base_y,
                     scale,
                     0,
-                    tile_h,
-                    tile_y0 as f32,
+                    ext_y1 - ext_y0,
+                    ext_y0 as f32,
                 );
-                band_slice.copy_from_slice(&tile_canvas.pixels);
+                let skip = (tile_y0 - ext_y0) as usize * row_bytes;
+                band_slice.copy_from_slice(&tile_canvas.pixels[skip..skip + band_slice.len()]);
             });
     }
 
@@ -1103,20 +1182,32 @@ impl Canvas {
         let cy0_f = band_y0 as f32;
         let cy1_f = band_y1 as f32;
         let mut layers: Vec<LayerFrame> = Vec::new();
-        let mut moved_layers = 0usize;
-        let rect_visible = |r: &Rect, ox: f32, oy: f32, moved: bool| -> bool {
-            if moved {
-                // Inside a transformed layer anything may end up on screen.
-                return r.width() > 0.0 && r.height() > 0.0;
-            }
+        // Per open layer: the device-px area it has painted so far (filters, clip-path and
+        // compositing only touch that area), and the area of its buffer that can still
+        // reach the visible band (`None` = unknown, paint everything).
+        let mut dirty: Vec<crate::layer::PxRect> = Vec::new();
+        let mut vis: Vec<Option<(f32, f32, f32, f32)>> = Vec::new();
+        // Zeroed full-size buffers reused across layers instead of allocating per layer.
+        let mut pool: Vec<Vec<u8>> = Vec::new();
+        let root_region = Some((0.0f32, cy0_f, cw, cy1_f));
+        let rect_visible = |r: &Rect, ox: f32, oy: f32, region: Option<(f32, f32, f32, f32)>| -> bool {
             let x = (r.x() + ox) * s;
             let y = (r.y() + oy) * s;
             let w = r.width() * s;
             let h = r.height() * s;
-            w > 0.0 && h > 0.0 && x + w >= 0.0 && y + h >= cy0_f && x < cw && y < cy1_f
+            if !(w > 0.0 && h > 0.0) {
+                return false;
+            }
+            match region {
+                None => true,
+                Some((rx0, ry0, rx1, ry1)) => x + w >= rx0 && y + h >= ry0 && x < rx1 && y < ry1,
+            }
         };
         let mut tx_stack: Vec<(f32, f32)> = Vec::new();
         let (mut tx_acc, mut ty_acc) = (0.0f32, 0.0f32);
+        // CSS offset of the current buffer's top-left corner from the canvas origin
+        // (non-zero while painting into a layer buffer that reaches past the canvas).
+        let mut shift = (0.0f32, 0.0f32);
         let tile_y_origin_css = tile_y_origin_px / s;
         for cmd in &list.commands {
             let (raw_ox, raw_oy) = if fixed_depth > 0 {
@@ -1128,8 +1219,32 @@ impl Canvas {
             } else {
                 (base_x, base_y - tile_y_origin_css)
             };
-            let (off_x, off_y) = (raw_ox + tx_acc, raw_oy + ty_acc);
+            let (off_x, off_y) = (raw_ox + tx_acc - shift.0, raw_oy + ty_acc - shift.1);
+            let cur_region = match vis.last() {
+                Some(r) => *r,
+                None => root_region,
+            };
+            if !dirty.is_empty()
+                && let Some(r) = cmd_device_rect(cmd, off_x, off_y, s)
+            {
+                let clip = self.clip_stack.last().map(|&(x0, y0, x1, y1)| crate::layer::PxRect {
+                    x0: x0 as i32,
+                    y0: y0 as i32,
+                    x1: x1 as i32,
+                    y1: y1 as i32,
+                });
+                let mut r = r.intersect(&crate::layer::PxRect::full(self.width, self.height));
+                if let Some(c) = clip {
+                    r = r.intersect(&c);
+                }
+                if !r.is_empty()
+                    && let Some(d) = dirty.last_mut()
+                {
+                    *d = d.union(&r);
+                }
+            }
             match cmd {
+                DisplayCommand::HitBox { .. } => continue,
                 DisplayCommand::FixedBegin => { fixed_depth += 1; continue; }
                 DisplayCommand::FixedEnd => { fixed_depth = fixed_depth.saturating_sub(1); continue; }
                 DisplayCommand::StickyBegin { natural_y, sticky_top, max_y } => {
@@ -1138,7 +1253,7 @@ impl Canvas {
                 }
                 DisplayCommand::StickyEnd => { sticky_stack.pop(); continue; }
                 DisplayCommand::SolidColor { rect, color } => {
-                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1154,7 +1269,7 @@ impl Canvas {
                     widths,
                     color,
                 } => {
-                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1176,7 +1291,7 @@ impl Canvas {
                     radius,
                     color,
                 } => {
-                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1187,13 +1302,36 @@ impl Canvas {
                     );
                     self.fill_rounded_rect(scaled_rect, *radius * s, *color);
                 }
+                DisplayCommand::StyledBorder {
+                    rect,
+                    radius,
+                    widths,
+                    sides,
+                } => {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
+                        continue;
+                    }
+                    let scaled_rect = Rect::new(
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
+                        rect.width() * s,
+                        rect.height() * s,
+                    );
+                    let scaled_widths = EdgeSizes::new(
+                        widths.top * s,
+                        widths.right * s,
+                        widths.bottom * s,
+                        widths.left * s,
+                    );
+                    self.draw_styled_border(scaled_rect, *radius * s, scaled_widths, sides);
+                }
                 DisplayCommand::RoundedBorder {
                     rect,
                     radius,
                     widths,
                     color,
                 } => {
-                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1223,8 +1361,12 @@ impl Canvas {
                     let ox = (origin.x + off_x) * s;
                     let oy = (origin.y + off_y) * s;
                     let fs = *font_size * s;
-                    if oy + fs * 1.6 < cy0_f || oy - fs * 0.4 >= cy1_f || ox >= cw {
-                        continue;
+                    if let Some((rx0, ry0, rx1, ry1)) = cur_region {
+                        let est_w = text_extent_estimate(text, fs, *letter_spacing * s);
+                        let (tx0, tx1) = if *rtl { (ox - est_w, ox + est_w) } else { (ox - fs, ox + est_w) };
+                        if oy + fs * 1.6 < ry0 || oy - fs * 0.4 >= ry1 || tx0 >= rx1 || tx1 < rx0 {
+                            continue;
+                        }
                     }
                     self.draw_text(
                         font,
@@ -1239,7 +1381,7 @@ impl Canvas {
                     );
                 }
                 DisplayCommand::Gradient { rect, gradient } => {
-                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1248,10 +1390,10 @@ impl Canvas {
                         rect.width() * s,
                         rect.height() * s,
                     );
-                    self.fill_gradient(scaled_rect, gradient);
+                    self.fill_gradient_scaled(scaled_rect, gradient, s);
                 }
                 DisplayCommand::DrawImage { rect, image } => {
-                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1263,7 +1405,7 @@ impl Canvas {
                     self.draw_image(scaled_rect, image);
                 }
                 DisplayCommand::Caret { rect, color } => {
-                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1275,7 +1417,7 @@ impl Canvas {
                     self.fill_rect(scaled_rect, *color);
                 }
                 DisplayCommand::TextSelection { rect, color } => {
-                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1308,7 +1450,7 @@ impl Canvas {
                     self.pop_clip();
                 }
                 DisplayCommand::BackdropBlur { rect, radius, blur_px } => {
-                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1326,8 +1468,15 @@ impl Canvas {
                         *blur_px * s,
                     );
                 }
-                DisplayCommand::TiledGradient { rect, tile_w, tile_h, gradient } => {
-                    if !rect_visible(rect, off_x, off_y, moved_layers > 0) {
+                DisplayCommand::BoxShadow { rect, radius, offset_x, offset_y, blur, spread, color, inset } => {
+                    let reach = if *inset { 0.0 } else { spread.max(0.0) + blur * 2.0 + 1.0 };
+                    let area = Rect::new(
+                        rect.x() + offset_x.min(0.0) - reach,
+                        rect.y() + offset_y.min(0.0) - reach,
+                        rect.width() + offset_x.abs() + 2.0 * reach,
+                        rect.height() + offset_y.abs() + 2.0 * reach,
+                    );
+                    if !rect_visible(&area, off_x, off_y, cur_region) {
                         continue;
                     }
                     let scaled_rect = Rect::new(
@@ -1336,7 +1485,28 @@ impl Canvas {
                         rect.width() * s,
                         rect.height() * s,
                     );
-                    self.fill_tiled_gradient(scaled_rect, *tile_w * s, *tile_h * s, gradient);
+                    self.draw_box_shadow(
+                        scaled_rect,
+                        *radius * s,
+                        *offset_x * s,
+                        *offset_y * s,
+                        *blur * s,
+                        *spread * s,
+                        *color,
+                        *inset,
+                    );
+                }
+                DisplayCommand::TiledGradient { rect, tile_w, tile_h, gradient } => {
+                    if !rect_visible(rect, off_x, off_y, cur_region) {
+                        continue;
+                    }
+                    let scaled_rect = Rect::new(
+                        (rect.x() + off_x) * s,
+                        (rect.y() + off_y) * s,
+                        rect.width() * s,
+                        rect.height() * s,
+                    );
+                    self.fill_tiled_gradient_scaled(scaled_rect, *tile_w * s, *tile_h * s, gradient, s);
                 }
                 DisplayCommand::PushTransform { tx, ty, .. } => {
                     tx_stack.push((*tx, *ty));
@@ -1350,64 +1520,142 @@ impl Canvas {
                     }
                 }
                 DisplayCommand::PushLayer(layer) => {
-                    if layer.matrix.is_some() {
-                        moved_layers += 1;
+                    let outset = crate::layer::filter_outset(&layer.filters, s) as f32;
+                    let fwd = layer.matrix.map(|m| layer_device_matrix(&m, (off_x, off_y), s));
+                    // Which part of the layer's own buffer can still end up on screen.
+                    let region = cur_region.and_then(|(x0, y0, x1, y1)| {
+                        let (x0, y0, x1, y1) = (x0 - outset, y0 - outset, x1 + outset, y1 + outset);
+                        match fwd {
+                            None => Some((x0, y0, x1, y1)),
+                            Some(m) => {
+                                let inv = crate::layer::invert3(&m)?;
+                                let pts: Vec<(f32, f32)> = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+                                    .iter()
+                                    .filter_map(|&(x, y)| crate::layer::apply3(&inv, x, y))
+                                    .collect();
+                                if pts.len() < 4 {
+                                    return None;
+                                }
+                                let fold = |f: fn(f32, f32) -> f32, init: f32, pick: fn(&(f32, f32)) -> f32| {
+                                    pts.iter().map(pick).fold(init, f)
+                                };
+                                Some((
+                                    fold(f32::min, f32::MAX, |p| p.0) - 1.0,
+                                    fold(f32::min, f32::MAX, |p| p.1) - 1.0,
+                                    fold(f32::max, f32::MIN, |p| p.0) + 1.0,
+                                    fold(f32::max, f32::MIN, |p| p.1) + 1.0,
+                                ))
+                            }
+                        }
+                    });
+                    let geom = layer_buffer_geom(region, &layer.bounds, (off_x, off_y), s, outset, self.width, self.height);
+                    let need = geom.w as usize * geom.h as usize * 4;
+                    // Pooled buffers are all zero; only their length needs fixing.
+                    let mut fresh = pool.pop().unwrap_or_default();
+                    if fresh.len() >= need {
+                        fresh.truncate(need);
+                    } else {
+                        fresh.resize(need, 0);
                     }
-                    let fresh = vec![0u8; self.pixels.len()];
+                    dirty.push(crate::layer::PxRect::EMPTY);
+                    vis.push(region.map(|(x0, y0, x1, y1)| {
+                        let (ox, oy) = (geom.ox as f32, geom.oy as f32);
+                        (x0 - ox, y0 - oy, x1 - ox, y1 - oy)
+                    }));
                     layers.push(LayerFrame {
                         parent_pixels: std::mem::replace(&mut self.pixels, fresh),
                         clips: std::mem::take(&mut self.clip_stack),
                         rounded: std::mem::take(&mut self.rounded_clip_stack),
                         layer: (**layer).clone(),
                         off: (off_x, off_y),
+                        parent_size: (self.width, self.height),
+                        geom,
+                        parent_shift: shift,
                     });
+                    self.width = geom.w;
+                    self.height = geom.h;
+                    shift = (shift.0 + geom.ox as f32 / s, shift.1 + geom.oy as f32 / s);
                 }
                 DisplayCommand::PopLayer => {
                     if let Some(frame) = layers.pop() {
-                        if frame.layer.matrix.is_some() {
-                            moved_layers = moved_layers.saturating_sub(1);
+                        let area = dirty.pop().unwrap_or(crate::layer::PxRect::full(self.width, self.height));
+                        vis.pop();
+                        shift = frame.parent_shift;
+                        let lw = frame.geom.w;
+                        let (buf, used, written) = self.finish_layer(frame, s, area);
+                        if let Some(d) = dirty.last_mut() {
+                            *d = d.union(&written);
                         }
-                        self.finish_layer(frame, s);
+                        recycle_layer_buffer(&mut pool, buf, used, lw);
                     }
                 }
             }
         }
         // Unbalanced layers (should not happen): composite what was painted.
         while let Some(frame) = layers.pop() {
-            self.finish_layer(frame, s);
+            let area = dirty.pop().unwrap_or(crate::layer::PxRect::full(self.width, self.height));
+            vis.pop();
+            let lw = frame.geom.w;
+            let (buf, used, written) = self.finish_layer(frame, s, area);
+            if let Some(d) = dirty.last_mut() {
+                *d = d.union(&written);
+            }
+            recycle_layer_buffer(&mut pool, buf, used, lw);
         }
         self.clip_stack.clear();
         self.rounded_clip_stack.clear();
     }
 
-    /// Filters, clips and composites a finished layer onto the pixels under it.
-    fn finish_layer(&mut self, frame: LayerFrame, s: f32) {
-        let LayerFrame { parent_pixels, clips, rounded, layer, off } = frame;
+    /// Filters, clips and composites a finished layer onto the pixels under it. `area` is
+    /// where the layer painted; returns the layer buffer (for reuse), the area of it that
+    /// may hold paint, and the area of the parent that was written.
+    fn finish_layer(
+        &mut self,
+        frame: LayerFrame,
+        s: f32,
+        area: crate::layer::PxRect,
+    ) -> (Vec<u8>, crate::layer::PxRect, crate::layer::PxRect) {
+        let LayerFrame { parent_pixels, clips, rounded, layer, off, parent_size, geom, .. } = frame;
         let mut src = std::mem::replace(&mut self.pixels, parent_pixels);
         self.clip_stack = clips;
         self.rounded_clip_stack = rounded;
+        (self.width, self.height) = parent_size;
         let (w, h) = (self.width, self.height);
-        let to_dev = |x: f32, y: f32| ((x + off.0) * s, (y + off.1) * s);
+        if area.is_empty() {
+            return (src, area, crate::layer::PxRect::EMPTY);
+        }
+        let mut area = area;
+        let (gx, gy) = (geom.ox as f32, geom.oy as f32);
+        // Page CSS px -> this layer's buffer pixels.
+        let to_dev = |x: f32, y: f32| ((x + off.0) * s - gx, (y + off.1) * s - gy);
         if !layer.filters.is_empty() {
-            crate::layer::apply_filters(&mut src, w, h, &layer.filters, s);
+            area = crate::layer::apply_filters_in(&mut src, geom.w, geom.h, &layer.filters, s, area);
         }
         if let Some(poly) = &layer.clip {
             let dev: Vec<(f32, f32)> = poly.iter().map(|&(x, y)| to_dev(x, y)).collect();
-            crate::layer::apply_clip_polygon(&mut src, w, h, &dev);
+            crate::layer::apply_clip_polygon_in(&mut src, geom.w, geom.h, &dev, area);
         }
-        // Device matrix D = S·T(off)·M·T(-off)·S⁻¹.
-        let fwd = layer.matrix.map(|m| {
-            let a = [s, 0.0, s * off.0, 0.0, s, s * off.1, 0.0, 0.0, 1.0];
-            let b = [1.0 / s, 0.0, -off.0, 0.0, 1.0 / s, -off.1, 0.0, 0.0, 1.0];
-            crate::layer::mul3(&a, &crate::layer::mul3(&m, &b))
-        });
+        let fwd = layer.matrix.map(|m| layer_device_matrix(&m, off, s));
         let allowed = match self.clip_stack.last() {
             Some(&(x0, y0, x1, y1)) => crate::layer::PxRect { x0: x0 as i32, y0: y0 as i32, x1: x1 as i32, y1: y1 as i32 },
             None => crate::layer::PxRect { x0: 0, y0: 0, x1: w as i32, y1: h as i32 },
         };
         let rounded = self.rounded_clip_stack.clone();
         let keep = |x: u32, y: u32| rounded.iter().flatten().all(|rc| rc.contains_pixel(x, y));
-        crate::layer::composite(&mut self.pixels, &src, w, h, fwd.as_ref(), layer.opacity, layer.blend, allowed, &keep);
+        let written = crate::layer::composite_in(
+            &mut self.pixels,
+            &src,
+            w,
+            h,
+            fwd.as_ref(),
+            layer.opacity,
+            layer.blend,
+            allowed,
+            &keep,
+            area,
+            geom,
+        );
+        (src, area, written)
     }
 
     /// Encodes canvas RGBA pixels into PNG format bytes.
@@ -1423,9 +1671,9 @@ impl Canvas {
         let mut premul = Vec::with_capacity(self.pixels.len());
         for chunk in self.pixels.as_chunks::<4>().0 {
             let a = chunk[3] as f32 / 255.0;
-            let r = (chunk[0] as f32 * a).round() as u8;
-            let g = (chunk[1] as f32 * a).round() as u8;
-            let b = (chunk[2] as f32 * a).round() as u8;
+            let r = round_u8(chunk[0] as f32 * a);
+            let g = round_u8(chunk[1] as f32 * a);
+            let b = round_u8(chunk[2] as f32 * a);
             premul.push(r);
             premul.push(g);
             premul.push(b);
@@ -1455,41 +1703,145 @@ impl Canvas {
 /// Samples a gradient stop list at normalised position `t` with straight-alpha lerp.
 /// The 256-entry colour lookup table the painter samples gradients from (index =
 /// `t * 255` truncated). Shared with the GPU renderer so both paint identical colours.
-pub fn gradient_lut(stops: &[nirvana_css::ast::GradientStop]) -> [Rgba; 256] {
-    let mut lut = [Rgba::TRANSPARENT; 256];
-    if stops.is_empty() {
-        return lut;
-    }
-    for (i, slot) in lut.iter_mut().enumerate() {
-        *slot = sample_stops(stops, i as f32 / 255.0);
-    }
-    lut
+/// Device matrix of a layer transform: D = S·T(off)·M·T(-off)·S⁻¹.
+fn layer_device_matrix(m: &[f32; 9], off: (f32, f32), s: f32) -> [f32; 9] {
+    let a = [s, 0.0, s * off.0, 0.0, s, s * off.1, 0.0, 0.0, 1.0];
+    let b = [1.0 / s, 0.0, -off.0, 0.0, 1.0 / s, -off.1, 0.0, 0.0, 1.0];
+    crate::layer::mul3(&a, &crate::layer::mul3(m, &b))
 }
 
-fn sample_stops(stops: &[nirvana_css::ast::GradientStop], t: f32) -> Rgba {
-    let first = stops[0];
-    let last = stops[stops.len() - 1];
-    if t <= first.position {
-        return first.color;
+/// Where a new layer's buffer goes, in the parent buffer's pixels. It covers the part
+/// of the layer that can still reach the screen (`region`, already grown by the filter
+/// outset and mapped back through the layer transform), so blur, drop-shadow and
+/// transforms near the canvas edge can use paint that lies just off screen. Overflow
+/// outside the element's own box is kept only where it is on the canvas, and the buffer
+/// is capped so a perspective transform near its vanishing point cannot ask for an
+/// enormous allocation.
+fn layer_buffer_geom(
+    region: Option<(f32, f32, f32, f32)>,
+    bounds: &Rect,
+    off: (f32, f32),
+    s: f32,
+    outset: f32,
+    cw: u32,
+    ch: u32,
+) -> crate::layer::SrcGeom {
+    let canvas = crate::layer::SrcGeom::same(cw, ch);
+    let Some((rx0, ry0, rx1, ry1)) = region else { return canvas };
+    let finite = |v: f32| v.is_finite() && v.abs() < 1.0e7;
+    let pad = outset + 2.0;
+    let bx0 = (bounds.x() + off.0) * s - pad;
+    let by0 = (bounds.y() + off.1) * s - pad;
+    let bx1 = (bounds.x() + bounds.width() + off.0) * s + pad;
+    let by1 = (bounds.y() + bounds.height() + off.1) * s + pad;
+    if ![rx0, ry0, rx1, ry1, bx0, by0, bx1, by1].into_iter().all(finite) {
+        return canvas;
     }
-    if t >= last.position {
-        return last.color;
+    // Paint can come from the canvas area or the element's own (filter-grown) box.
+    let ax0 = bx0.min(0.0);
+    let ay0 = by0.min(0.0);
+    let ax1 = bx1.max(cw as f32);
+    let ay1 = by1.max(ch as f32);
+    let x0 = rx0.max(ax0).floor();
+    let y0 = ry0.max(ay0).floor();
+    let x1 = rx1.min(ax1).ceil();
+    let y1 = ry1.min(ay1).ceil();
+    if !(x1 > x0 && y1 > y0) {
+        // Nothing of this layer can be seen; a tiny buffer keeps painting cheap.
+        return crate::layer::SrcGeom { w: 1, h: 1, ox: 0, oy: 0 };
     }
-    for pair in stops.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        if t >= a.position && t <= b.position {
-            let span = (b.position - a.position).max(0.0001);
-            let f = ((t - a.position) / span).clamp(0.0, 1.0);
-            let lerp = |x: u8, y: u8| -> u8 {
-                (x as f32 + (y as f32 - x as f32) * f).round().clamp(0.0, 255.0) as u8
-            };
-            return Rgba::new(
-                lerp(a.color.r, b.color.r),
-                lerp(a.color.g, b.color.g),
-                lerp(a.color.b, b.color.b),
-                lerp(a.color.a, b.color.a),
+    let (w, h) = ((x1 - x0) as u64, (y1 - y0) as u64);
+    let cap = (cw as u64 * ch as u64).max(1) * 2;
+    if w * h > cap || w > 4 * cw as u64 + 64 || h > 4 * ch as u64 + 64 {
+        return canvas;
+    }
+    crate::layer::SrcGeom { w: w as u32, h: h as u32, ox: x0 as i32, oy: y0 as i32 }
+}
+
+/// A generous width estimate for a text run (device px), used only for culling and for
+/// bounding what a layer painted, never for layout.
+fn text_extent_estimate(text: &str, fs: f32, letter_spacing: f32) -> f32 {
+    let n = text.chars().count() as f32;
+    n * (fs * 1.3 + letter_spacing.abs()) + fs * 2.0
+}
+
+/// The device-px area a drawing command can touch (anti-aliasing included), or `None`
+/// for commands that draw nothing themselves.
+fn cmd_device_rect(cmd: &DisplayCommand, ox: f32, oy: f32, s: f32) -> Option<crate::layer::PxRect> {
+    let from_rect = |r: &Rect, pad: f32| {
+        let x0 = ((r.x() + ox) * s - pad).floor();
+        let y0 = ((r.y() + oy) * s - pad).floor();
+        let x1 = ((r.x() + r.width() + ox) * s + pad).ceil();
+        let y1 = ((r.y() + r.height() + oy) * s + pad).ceil();
+        if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+            return crate::layer::PxRect { x0: i32::MIN / 4, y0: i32::MIN / 4, x1: i32::MAX / 4, y1: i32::MAX / 4 };
+        }
+        let c = |v: f32| v.clamp(i32::MIN as f32 / 4.0, i32::MAX as f32 / 4.0) as i32;
+        crate::layer::PxRect { x0: c(x0), y0: c(y0), x1: c(x1), y1: c(y1) }
+    };
+    match cmd {
+        DisplayCommand::SolidColor { rect, .. }
+        | DisplayCommand::Border { rect, .. }
+        | DisplayCommand::RoundedRect { rect, .. }
+        | DisplayCommand::RoundedBorder { rect, .. }
+        | DisplayCommand::StyledBorder { rect, .. }
+        | DisplayCommand::Gradient { rect, .. }
+        | DisplayCommand::DrawImage { rect, .. }
+        | DisplayCommand::Caret { rect, .. }
+        | DisplayCommand::TextSelection { rect, .. }
+        | DisplayCommand::BackdropBlur { rect, .. }
+        | DisplayCommand::TiledGradient { rect, .. } => Some(from_rect(rect, 2.0)),
+        DisplayCommand::BoxShadow { rect, offset_x, offset_y, blur, spread, inset, .. } => {
+            if *inset {
+                return Some(from_rect(rect, 2.0));
+            }
+            let reach = spread.max(0.0) + blur * 2.0 + 1.0;
+            let area = Rect::new(
+                rect.x() + offset_x.min(0.0) - reach,
+                rect.y() + offset_y.min(0.0) - reach,
+                rect.width() + offset_x.abs() + 2.0 * reach,
+                rect.height() + offset_y.abs() + 2.0 * reach,
             );
+            Some(from_rect(&area, 2.0))
+        }
+        DisplayCommand::Text { text, origin, font_size, letter_spacing, rtl, .. } => {
+            let fs = font_size * s;
+            let est = text_extent_estimate(text, fs, letter_spacing * s) / s;
+            let x0 = if *rtl { origin.x - est } else { origin.x - font_size };
+            let r = Rect::new(x0, origin.y - font_size * 0.5, est + (origin.x - x0), font_size * 2.2);
+            Some(from_rect(&r, 2.0))
+        }
+        _ => None,
+    }
+}
+
+/// Clears the painted part of a finished layer buffer and keeps it for the next layer.
+fn recycle_layer_buffer(pool: &mut Vec<Vec<u8>>, mut buf: Vec<u8>, used: crate::layer::PxRect, width: u32) {
+    let h = buf.len() / (width as usize * 4).max(1);
+    let used = used.intersect(&crate::layer::PxRect::full(width, h as u32));
+    let stride = width as usize;
+    if !used.is_empty() {
+        for y in used.y0 as usize..used.y1 as usize {
+            buf[(y * stride + used.x0 as usize) * 4..(y * stride + used.x1 as usize) * 4].fill(0);
         }
     }
-    last.color
+    if pool.len() < 8 {
+        pool.push(buf);
+    }
+}
+
+/// Straight-alpha source-over of `color` onto one RGBA pixel.
+#[inline]
+fn over_straight(chunk: &mut [u8; 4], color: Rgba) {
+    let src_a = color.a as f32 / 255.0;
+    let dst_a = chunk[3] as f32 / 255.0;
+    let out_a = src_a + dst_a * (1.0 - src_a);
+    if out_a <= 0.0 {
+        return;
+    }
+    let inv = 1.0 - src_a;
+    chunk[0] = round_u8((color.r as f32 * src_a + chunk[0] as f32 * dst_a * inv) / out_a);
+    chunk[1] = round_u8((color.g as f32 * src_a + chunk[1] as f32 * dst_a * inv) / out_a);
+    chunk[2] = round_u8((color.b as f32 * src_a + chunk[2] as f32 * dst_a * inv) / out_a);
+    chunk[3] = round_u8(out_a * 255.0);
 }

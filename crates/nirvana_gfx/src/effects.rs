@@ -3,7 +3,7 @@
 
 use nirvana_core::color::Rgba;
 use nirvana_core::geometry::{Point, Rect};
-use nirvana_css::ast::{Gradient, GradientKind};
+use nirvana_css::ast::Gradient;
 
 /// Rounded-rectangle clip region in physical framebuffer pixels.
 #[derive(Debug, Clone, Copy)]
@@ -93,6 +93,13 @@ impl TransformFrame {
 
 /// Fast O(W*H) separable 2-pass box blur applied in-place to `rect` on an RGBA8 framebuffer.
 /// Powers CSS `backdrop-filter: blur(...)` frosted-glass headers and panels.
+/// How many device pixels away a backdrop blur of `blur_px` (device px) reads from:
+/// two box-blur passes of the radius `apply_backdrop_blur` uses.
+pub fn backdrop_blur_reach(blur_px: f32) -> u32 {
+    let rad = if blur_px.is_finite() { (blur_px.round() as i32).clamp(1, 24) } else { 24 };
+    2 * rad as u32 + 1
+}
+
 pub fn apply_backdrop_blur(
     pixels: &mut [u8],
     fb_w: u32,
@@ -224,44 +231,11 @@ pub fn apply_backdrop_blur(
     }
 }
 
-/// Evaluates a CSS `Gradient` at normalized tile coordinates `(u, v)` in `0.0..=1.0`.
+/// Evaluates a CSS `Gradient` at normalized coordinates `(u, v)` in `0.0..=1.0` of a
+/// 100 x 100 px box. Painting code uses [`crate::gradient`] with the real box instead.
 pub fn sample_gradient(gradient: &Gradient, u: f32, v: f32) -> Rgba {
-    if gradient.stops.is_empty() {
-        return gradient.fallback;
+    match crate::gradient::resolve(gradient, (0.0, 0.0, 100.0, 100.0), 1.0) {
+        Some(r) => r.color_at(u * 100.0, v * 100.0),
+        None => gradient.fallback,
     }
-    let t = match gradient.kind {
-        GradientKind::Radial => {
-            let dx = (u - 0.5) * 2.0;
-            let dy = (v - 0.5) * 2.0;
-            (dx * dx + dy * dy).sqrt().clamp(0.0, 1.0)
-        }
-        GradientKind::Linear => {
-            let rad = (gradient.angle_deg - 90.0).to_radians();
-            let dir_x = rad.cos();
-            let dir_y = rad.sin();
-            (0.5 + (u - 0.5) * dir_x + (v - 0.5) * dir_y).clamp(0.0, 1.0)
-        }
-    };
-    let stops = &gradient.stops;
-    if t <= stops[0].position {
-        return stops[0].color;
-    }
-    for pair in stops.windows(2) {
-        let a = &pair[0];
-        let b = &pair[1];
-        if t <= b.position {
-            let span = (b.position - a.position).max(0.0001);
-            let f = ((t - a.position) / span).clamp(0.0, 1.0);
-            let lerp = |x: u8, y: u8| -> u8 {
-                (x as f32 + (y as f32 - x as f32) * f).round().clamp(0.0, 255.0) as u8
-            };
-            return Rgba::new(
-                lerp(a.color.r, b.color.r),
-                lerp(a.color.g, b.color.g),
-                lerp(a.color.b, b.color.b),
-                lerp(a.color.a, b.color.a),
-            );
-        }
-    }
-    stops.last().map(|s| s.color).unwrap_or(gradient.fallback)
 }

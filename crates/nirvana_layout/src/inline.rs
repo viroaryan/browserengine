@@ -2,7 +2,7 @@
 //! per-visual-line horizontal alignment, and visual bounding box collection.
 
 use crate::block_flow_text::flow_text_node;
-use crate::box_type::LayoutBox;
+use crate::box_type::{BoxType, LayoutBox};
 use crate::dimensions::{Dimensions, EdgeSizes};
 use crate::flex::estimate_flex_item_natural_width;
 use crate::length::{length_to_px_or_pct, resolve_optional_length, resolve_px_nonneg};
@@ -11,19 +11,37 @@ use nirvana_style::compute::StyleTree;
 use nirvana_style::values::{ComputedValues, Display, Length, TextAlign};
 
 pub(crate) struct InlineFlowCursor {
+    /// Start of the current line: the container's left edge, or further right beside a
+    /// left float.
     pub(crate) origin_x: f32,
     pub(crate) origin_y: f32,
+    /// The container's content width (percentages resolve against it).
     pub(crate) max_width: f32,
+    /// End of the current line: the container's right edge, or the edge of a right float.
     pub(crate) max_right: f32,
     pub(crate) cursor_x: f32,
     pub(crate) cursor_y: f32,
     pub(crate) line_height: f32,
     pub(crate) _text_align: TextAlign,
+    /// The container's own edges, before floats.
+    pub(crate) left0: f32,
+    pub(crate) right0: f32,
+    /// Expected height of a line, used to find the floats beside it.
+    pub(crate) line_hint: f32,
+    /// Lines that floats shortened: `(top, left, right)`, for `text-align`.
+    pub(crate) bands: Vec<(f32, f32, f32)>,
+    /// The block clips its content with `text-overflow: ellipsis` (CSS Overflow 3 §3.2):
+    /// text inside nested inline boxes is cut with "…" at the line's end too.
+    pub(crate) ellipsis: bool,
+    /// The line (by its top) that already ends in an ellipsis; later text on it is hidden.
+    pub(crate) ellipsis_line: Option<f32>,
+    /// Font, size and letter spacing of the clipping block: the "…" is drawn in them.
+    pub(crate) ellipsis_font: Option<(nirvana_font::ResolvedFont, f32, f32)>,
 }
 
 impl InlineFlowCursor {
     pub(crate) fn new(origin_x: f32, start_y: f32, max_width: f32, text_align: TextAlign) -> Self {
-        Self {
+        let mut c = Self {
             origin_x,
             origin_y: start_y,
             max_width,
@@ -32,6 +50,72 @@ impl InlineFlowCursor {
             cursor_y: start_y,
             line_height: 0.0,
             _text_align: text_align,
+            left0: origin_x,
+            right0: origin_x + max_width,
+            line_hint: 16.0,
+            bands: Vec::new(),
+            ellipsis: false,
+            ellipsis_line: None,
+            ellipsis_font: None,
+        };
+        c.refresh_band(0.0);
+        c
+    }
+
+    /// Sets the expected line height and re-reads the floats beside the first line.
+    pub(crate) fn set_line_hint(&mut self, h: f32) {
+        if h > 0.0 {
+            self.line_hint = h;
+        }
+        if self.cursor_x <= self.origin_x + 0.01 && self.line_height == 0.0 {
+            self.refresh_band(0.0);
+        }
+    }
+
+    /// Puts the start and end of a new, empty line beside the floats around it.
+    pub(crate) fn refresh_band(&mut self, min_h: f32) {
+        let floats = crate::float_ctx::any();
+        let (l, r) = if floats {
+            crate::float_ctx::band(self.cursor_y, self.line_hint.max(min_h), self.left0, self.right0)
+        } else {
+            (self.left0, self.right0)
+        };
+        self.origin_x = l;
+        self.max_right = r.max(l);
+        self.cursor_x = l;
+        if floats {
+            self.bands.push((self.cursor_y, l, r.max(l)));
+        }
+    }
+
+    /// Before the first item of a line goes in: when `w` does not fit beside the floats,
+    /// the line moves down past them (CSS 2.1 §9.5: "the line box is shifted downward
+    /// until it fits or there are no more floats"). `h` is the item's height.
+    pub(crate) fn fit_first(&mut self, w: f32, h: f32) {
+        if self.cursor_x > self.origin_x + 0.01 || !crate::float_ctx::any() {
+            return;
+        }
+        let line_h = self.line_hint.max(h);
+        for _ in 0..256 {
+            let (l, r) = crate::float_ctx::band(self.cursor_y, line_h, self.left0, self.right0);
+            if r - l >= w - 0.01 {
+                if (l - self.origin_x).abs() > 0.01 || (r - self.max_right).abs() > 0.01 {
+                    self.origin_x = l;
+                    self.max_right = r;
+                    self.cursor_x = l;
+                    self.bands.push((self.cursor_y, l, r));
+                }
+                return;
+            }
+            match crate::float_ctx::next_bottom(self.cursor_y, line_h, self.left0, self.right0) {
+                Some(b) => self.cursor_y = b,
+                None => {
+                    self.origin_x = l;
+                    self.max_right = r.max(l);
+                    self.cursor_x = l;
+                    return;
+                }
+            }
         }
     }
 
@@ -40,6 +124,7 @@ impl InlineFlowCursor {
         self.cursor_y += step;
         self.cursor_x = self.origin_x;
         self.line_height = 0.0;
+        self.refresh_band(0.0);
     }
 
     pub(crate) fn finish_line(&mut self) {
@@ -47,6 +132,7 @@ impl InlineFlowCursor {
             self.cursor_y += self.line_height;
             self.cursor_x = self.origin_x;
             self.line_height = 0.0;
+            self.refresh_band(0.0);
         }
     }
 }
@@ -64,8 +150,20 @@ pub(crate) fn flow_inline_box(
         .unwrap_or_else(|| parent_style.clone());
 
     if lbox.is_line_break {
-        lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, 0.0, 0.0);
-        cursor.new_line(crate::block_flow_text::used_line_height(&style));
+        // The break ends a line box at least one strut tall, so a line holding only a
+        // `<br>` (e.g. `<div><br></div>`) still gives its block a height.
+        let lh = crate::block_flow_text::used_line_height(&style);
+        lbox.dimensions.content = Rect::new(cursor.cursor_x, cursor.cursor_y, 0.0, lh.max(0.0));
+        cursor.new_line(lh);
+        // `<br clear>` / `br { clear: … }`: the next line starts below the floats.
+        let (cl, cr) = crate::block::clear_sides(style.clear);
+        if cl || cr {
+            let y = crate::float_ctx::clear_y(cl, cr, cursor.cursor_y);
+            if y > cursor.cursor_y {
+                cursor.cursor_y = y;
+                cursor.refresh_band(0.0);
+            }
+        }
         return;
     }
 
@@ -77,13 +175,13 @@ pub(crate) fn flow_inline_box(
     if lbox.is_block_level() {
         cursor.finish_line();
         let cb = Dimensions {
-            content: Rect::new(cursor.origin_x, cursor.cursor_y, cursor.max_width, 0.0),
+            content: Rect::new(cursor.left0, cursor.cursor_y, cursor.max_width, 0.0),
             ..Default::default()
         };
         lbox.layout_block(&cb, style_tree);
         cursor.cursor_y += lbox.dimensions.margin_box().height();
-        cursor.cursor_x = cursor.origin_x;
         cursor.line_height = 0.0;
+        cursor.refresh_band(0.0);
         return;
     }
 
@@ -124,41 +222,57 @@ pub(crate) fn flow_inline_box(
         } else {
             None
         };
-        let mut width = match resolve_optional_length(&style.width, cursor.max_width) {
-            Some(w) => w,
-            None => match resolve_optional_length(&style.height, cursor.max_width) {
-                Some(h) if eff_ratio.is_some() => h * eff_ratio.unwrap(),
-                _ => intrinsic.width,
-            },
-        };
-        let mut height = match resolve_optional_length(&style.height, cursor.max_width) {
-            Some(h) => h,
-            None => match resolve_optional_length(&style.width, cursor.max_width) {
-                Some(w) if eff_ratio.is_some() => w / eff_ratio.unwrap(),
-                _ if style.aspect_ratio > 0.0 && intrinsic.width > 0.0 => {
-                    intrinsic.width / style.aspect_ratio
+        // CSS 2.1 §10.3.2 / §10.6.2 with `box-sizing`: work in content-box units, then
+        // apply `min-*`/`max-*` (the §10.4 table keeps the ratio when both sides are auto).
+        let chrome_w = lbox.dimensions.padding.left
+            + lbox.dimensions.padding.right
+            + lbox.dimensions.border.left
+            + lbox.dimensions.border.right;
+        let chrome_h = lbox.dimensions.padding.top
+            + lbox.dimensions.padding.bottom
+            + lbox.dimensions.border.top
+            + lbox.dimensions.border.bottom;
+        let bb = style.box_sizing_border_box;
+        let inner_w = |v: f32| if bb { (v - chrome_w).max(0.0) } else { v.max(0.0) };
+        let inner_h = |v: f32| if bb { (v - chrome_h).max(0.0) } else { v.max(0.0) };
+        let spec_w = resolve_optional_length(&style.width, cursor.max_width).map(inner_w);
+        let spec_h = resolve_optional_length(&style.height, cursor.max_width).map(inner_h);
+        let min_w = resolve_optional_length(&style.min_width, cursor.max_width).map_or(0.0, inner_w);
+        let max_w = resolve_optional_length(&style.max_width, cursor.max_width)
+            .map_or(f32::INFINITY, inner_w)
+            .max(min_w);
+        let min_h = resolve_optional_length(&style.min_height, cursor.max_width).map_or(0.0, inner_h);
+        let max_h = resolve_optional_length(&style.max_height, cursor.max_width)
+            .map_or(f32::INFINITY, inner_h)
+            .max(min_h);
+        let (mut width, mut height) = match (spec_w, spec_h) {
+            (Some(w), Some(h)) => (w.clamp(min_w, max_w), h.clamp(min_h, max_h)),
+            (Some(w), None) => {
+                let w = w.clamp(min_w, max_w);
+                let h = match eff_ratio {
+                    Some(r) if r > 0.0 => w / r,
+                    _ => intrinsic.height,
+                };
+                (w, h.clamp(min_h, max_h))
+            }
+            (None, Some(h)) => {
+                let h = h.clamp(min_h, max_h);
+                let w = match eff_ratio {
+                    Some(r) => h * r,
+                    None => intrinsic.width,
+                };
+                (w.clamp(min_w, max_w), h)
+            }
+            (None, None) => {
+                let w = intrinsic.width;
+                let h = if style.aspect_ratio > 0.0 && w > 0.0 { w / style.aspect_ratio } else { intrinsic.height };
+                if eff_ratio.is_some() && w > 0.0 && h > 0.0 {
+                    clamp_keeping_ratio(w, h, min_w, max_w, min_h, max_h)
+                } else {
+                    (w.clamp(min_w, max_w), h.clamp(min_h, max_h))
                 }
-                _ => intrinsic.height,
-            },
+            }
         };
-
-        if let Some(max_w) = resolve_optional_length(&style.max_width, cursor.max_width)
-            && width > max_w
-            && max_w > 0.0
-        {
-            if style.height == Length::Auto && width > 0.0 {
-                height = (height * (max_w / width)).max(1.0);
-            }
-            width = max_w;
-        }
-        if let Some(min_w) = resolve_optional_length(&style.min_width, cursor.max_width)
-            && width < min_w
-        {
-            if style.height == Length::Auto && width > 0.0 {
-                height = (height * (min_w / width)).max(1.0);
-            }
-            width = min_w;
-        }
 
         if style.width == Length::Auto
             && style.height == Length::Auto
@@ -191,10 +305,11 @@ pub(crate) fn flow_inline_box(
         // No soft wrap opportunity around atomic inlines inside `white-space: nowrap|pre`.
         if parent_style.white_space.wraps()
             && cursor.cursor_x > cursor.origin_x
-            && cursor.cursor_x + total_w > cursor.max_right
+            && cursor.cursor_x + total_w > cursor.max_right + crate::block_flow_text::FIT_EPSILON
         {
             cursor.new_line(height);
         }
+        cursor.fit_first(total_w, total_h);
 
         let x = cursor.cursor_x
             + lbox.dimensions.margin.left
@@ -227,7 +342,23 @@ pub(crate) fn flow_inline_box(
                 w.max(0.0)
             }
         });
+        // CSS 2.1 §10.4: `max-width` then `min-width` limit the used content width.
+        let to_inner = |w: f32| {
+            if style.box_sizing_border_box {
+                (w - pad_border).max(0.0)
+            } else {
+                w.max(0.0)
+            }
+        };
+        let max_w_limit = resolve_optional_length(&style.max_width, cursor.max_width).map(to_inner);
+        let min_w_limit = resolve_optional_length(&style.min_width, cursor.max_width).map(to_inner);
+        let clamp_inner = |w: f32| {
+            let w = max_w_limit.map_or(w, |m| w.min(m));
+            min_w_limit.map_or(w, |m| w.max(m))
+        };
+        let explicit_w = explicit_w.map(clamp_inner);
         let max_inner = (cursor.max_width - pad_border).max(20.0);
+        let max_inner = max_w_limit.map_or(max_inner, |m| max_inner.min(m));
         let avail_inner = if let Some(ew) = explicit_w {
             ew
         } else if matches!(lbox.display_mode, Display::InlineFlex | Display::InlineGrid) {
@@ -242,32 +373,46 @@ pub(crate) fn flow_inline_box(
 
         lbox.dimensions.content.origin = Point::new(0.0, 0.0);
         lbox.dimensions.content.size.width = avail_inner;
-        if lbox.display_mode == Display::InlineGrid {
-            crate::grid::layout_grid(lbox, &style, style_tree);
-        } else if lbox.display_mode == Display::InlineFlex {
-            crate::flex::layout_flex(lbox, &style, style_tree);
-        } else if explicit_w.is_none() && style.text_align != TextAlign::Left {
-            // Shrink-to-fit inline-block: lay out left-aligned first so `text-align: center/right`
-            // does not inflate `intrinsic_child_w` with centering offsets against `avail_inner`.
-            let mut left_style = style.clone();
-            left_style.text_align = TextAlign::Left;
-            lbox.layout_block_or_inline_children(&left_style, style_tree);
-        } else {
-            lbox.layout_block_or_inline_children(&style, style_tree);
-        }
+        // An atomic inline starts its own formatting context: its floats stay inside it
+        // and do not shorten the lines around it.
+        let items_fc = matches!(lbox.display_mode, Display::InlineGrid | Display::InlineFlex);
+        let ((), float_bottom) = crate::block::in_new_formatting_context(items_fc, || {
+            if lbox.display_mode == Display::InlineGrid {
+                crate::grid::layout_grid(lbox, &style, style_tree);
+            } else if lbox.display_mode == Display::InlineFlex {
+                crate::flex::layout_flex(lbox, &style, style_tree);
+            } else if explicit_w.is_none() && style.text_align != TextAlign::Left {
+                // Shrink-to-fit inline-block: lay out left-aligned first so `text-align: center/right`
+                // does not inflate `intrinsic_child_w` with centering offsets against `avail_inner`.
+                let mut left_style = style.clone();
+                left_style.text_align = TextAlign::Left;
+                lbox.layout_block_or_inline_children(&left_style, style_tree);
+            } else {
+                lbox.layout_block_or_inline_children(&style, style_tree);
+            }
+        });
+        lbox.float_bottom = if items_fc { None } else { float_bottom };
         lbox.calculate_block_height(&style);
 
         if explicit_w.is_none() {
             let intrinsic_child_w = compute_children_max_right(&lbox.children, 0.0);
-            if intrinsic_child_w > 0.0 {
+            // A lone anonymous table can legitimately be 0px wide (empty cells), and then
+            // the inline-table shrinks to nothing as well.
+            let only_table = lbox.children.len() == 1
+                && lbox.children[0].box_type == BoxType::AnonymousBlock
+                && lbox.children[0].display_mode == Display::Table;
+            if intrinsic_child_w > 0.0 || only_table {
                 lbox.dimensions.content.size.width = intrinsic_child_w.min(avail_inner);
+            }
+            if let Some(m) = min_w_limit {
+                lbox.dimensions.content.size.width = lbox.dimensions.content.size.width.max(m);
             }
             if lbox.display_mode == Display::InlineBlock
                 && style.text_align != TextAlign::Left
-                && lbox.children.iter().all(|c| c.is_inline_level())
+                && lbox.children_flow_inline()
             {
                 let final_w = lbox.dimensions.content.size.width;
-                align_inline_children(&mut lbox.children, 0.0, final_w, style.text_align, style_tree);
+                align_inline_children(&mut lbox.children, 0.0, final_w, style.text_align, style_tree, &[]);
             }
         }
 
@@ -277,10 +422,11 @@ pub(crate) fn flow_inline_box(
         // so horizontally scrolling tab rows stay on one line.
         if parent_style.white_space.wraps()
             && cursor.cursor_x > cursor.origin_x
-            && cursor.cursor_x + total_w > cursor.max_right
+            && cursor.cursor_x + total_w > cursor.max_right + crate::block_flow_text::FIT_EPSILON
         {
             cursor.new_line(total_h);
         }
+        cursor.fit_first(total_w, total_h);
 
         let target_x = cursor.cursor_x
             + lbox.dimensions.margin.left
@@ -330,7 +476,7 @@ pub(crate) fn flow_inline_box(
     let mut max_y = f32::NEG_INFINITY;
 
     for child in &children {
-        collect_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
+        flowed_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
     }
 
     if min_x.is_finite() && min_y.is_finite() {
@@ -358,12 +504,41 @@ pub(crate) fn flow_inline_box(
 /// Aligns every visual line independently:
 /// - Horizontally for `text-align: center` / `right`
 /// - Vertically centers shorter inline items (icons, badges, text runs) within their visual line box.
+/// `position: relative` on boxes inside a line (CSS 2.1 §9.4.3): once the lines are laid
+/// out and aligned, each such box (with everything inside it) moves by its offsets. The
+/// line itself keeps the space the box had, so nothing else on it moves.
+pub(crate) fn apply_inline_relative_offsets(
+    children: &mut [LayoutBox],
+    containing_block: &crate::dimensions::Dimensions,
+    style_tree: &StyleTree,
+) {
+    for child in children.iter_mut() {
+        if child.is_out_of_flow() || child.is_block_level() {
+            continue;
+        }
+        let style = child.node_id().and_then(|id| style_tree.get_style(id));
+        if let Some(s) = style
+            && s.position == nirvana_style::values::Position::Relative
+        {
+            let (dx, dy) = crate::position::relative_offset(s, containing_block);
+            if dx != 0.0 || dy != 0.0 {
+                crate::length::translate_layout_box(child, dx, dy);
+            }
+        }
+        // Atomic inlines (inline-block, replaced) placed their own contents already.
+        if matches!(child.box_type, crate::box_type::BoxType::InlineNode(_)) && child.display_mode == Display::Inline {
+            apply_inline_relative_offsets(&mut child.children, containing_block, style_tree);
+        }
+    }
+}
+
 pub(crate) fn align_inline_children(
     children: &mut [LayoutBox],
     origin_x: f32,
     container_w: f32,
     align: TextAlign,
     style_tree: &StyleTree,
+    bands: &[(f32, f32, f32)],
 ) {
     if children.is_empty() {
         return;
@@ -384,30 +559,68 @@ pub(crate) fn align_inline_children(
             )
     }
 
-    fn add_atom(lines: &mut Vec<VisualLine>, top: f32, bottom: f32, left: f32, right: f32) {
-        if right <= left && bottom <= top {
-            return;
-        }
-        for line in lines.iter_mut() {
+    /// The visual lines found so far, plus running maxima of each line's top and bottom
+    /// edge so the first line an atom belongs to is found by binary search instead of a
+    /// scan over every earlier line (which made 80k-line `<pre>` blocks quadratic).
+    #[derive(Default)]
+    struct Lines {
+        v: Vec<VisualLine>,
+        /// `pb[i]` = max `y_bottom` over lines `0..=i`.
+        pb: Vec<f32>,
+        /// `pt[i]` = max `y_top` over lines `0..=i` (an upper bound after merges).
+        pt: Vec<f32>,
+    }
+
+    impl Lines {
+        fn matches(line: &VisualLine, top: f32, bottom: f32) -> bool {
             let overlaps = top < line.y_bottom - 1.0 && line.y_top < bottom - 1.0;
             let close_top = (top - line.y_top).abs() <= 4.0;
-            if overlaps || close_top {
+            overlaps || close_top
+        }
+
+        /// Index of the first line (in insertion order) that the atom `top..bottom` joins.
+        fn find_first(&self, top: f32, bottom: f32) -> Option<usize> {
+            // Lines before `start` neither overlap (their bottoms are all <= top + 1) nor
+            // sit within 4px of `top` (their tops are all < top - 4).
+            let a = self.pb.partition_point(|&b| b <= top + 1.0);
+            let b = self.pt.partition_point(|&t| t < top - 4.0);
+            let start = a.min(b);
+            (start..self.v.len()).find(|&i| Self::matches(&self.v[i], top, bottom))
+        }
+
+        fn add(&mut self, top: f32, bottom: f32, left: f32, right: f32) {
+            if right <= left && bottom <= top {
+                return;
+            }
+            if let Some(i) = self.find_first(top, bottom) {
+                let line = &mut self.v[i];
                 line.y_top = line.y_top.min(top);
                 line.y_bottom = line.y_bottom.max(bottom);
                 line.min_x = line.min_x.min(left);
                 line.max_x = line.max_x.max(right);
+                let nb = line.y_bottom;
+                // Keep the running bottom maxima exact (they only grow).
+                for j in i..self.pb.len() {
+                    if self.pb[j] >= nb {
+                        break;
+                    }
+                    self.pb[j] = nb;
+                }
                 return;
             }
+            let pb = self.pb.last().map_or(bottom, |&p| p.max(bottom));
+            let pt = self.pt.last().map_or(top, |&p| p.max(top));
+            self.v.push(VisualLine { y_top: top, y_bottom: bottom, min_x: left, max_x: right });
+            self.pb.push(pb);
+            self.pt.push(pt);
         }
-        lines.push(VisualLine {
-            y_top: top,
-            y_bottom: bottom,
-            min_x: left,
-            max_x: right,
-        });
     }
 
-    fn collect_lines(b: &LayoutBox, lines: &mut Vec<VisualLine>) {
+    fn add_atom(lines: &mut Lines, top: f32, bottom: f32, left: f32, right: f32) {
+        lines.add(top, bottom, left, right);
+    }
+
+    fn collect_lines(b: &LayoutBox, lines: &mut Lines) {
         if !b.text_runs.is_empty() {
             for run in &b.text_runs {
                 if run.rect.width() > 0.0 || run.rect.height() > 0.0 {
@@ -429,17 +642,16 @@ pub(crate) fn align_inline_children(
     }
 
     fn find_line_shifts(
-        lines: &[VisualLine],
+        lines: &Lines,
         dxs: &[f32],
         top: f32,
         bottom: f32,
         valign: nirvana_style::values::VerticalAlign,
     ) -> (f32, f32) {
         use nirvana_style::values::VerticalAlign;
-        for (idx, line) in lines.iter().enumerate() {
-            let overlaps = top < line.y_bottom - 1.0 && line.y_top < bottom - 1.0;
-            let close_top = (top - line.y_top).abs() <= 4.0;
-            if overlaps || close_top {
+        if let Some(idx) = lines.find_first(top, bottom) {
+            let line = &lines.v[idx];
+            {
                 let line_h = (line.y_bottom - line.y_top).max(0.0);
                 let item_h = (bottom - top).max(0.0);
                 let target_top = match valign {
@@ -470,7 +682,7 @@ pub(crate) fn align_inline_children(
 
     fn apply_line_shifts(
         b: &mut LayoutBox,
-        lines: &[VisualLine],
+        lines: &Lines,
         dxs: &[f32],
         style_tree: &StyleTree,
         inherited_valign: nirvana_style::values::VerticalAlign,
@@ -522,7 +734,7 @@ pub(crate) fn align_inline_children(
         let mut max_x = f32::NEG_INFINITY;
         let mut max_y = f32::NEG_INFINITY;
         for child in &b.children {
-            collect_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
+            flowed_visual_bounds(child, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
         }
         if min_x.is_finite() && min_y.is_finite() {
             b.dimensions.content =
@@ -530,17 +742,25 @@ pub(crate) fn align_inline_children(
         }
     }
 
-    let mut lines: Vec<VisualLine> = Vec::new();
+    let mut lines = Lines::default();
     for child in children.iter() {
         collect_lines(child, &mut lines);
     }
-    if lines.is_empty() {
+    if lines.v.is_empty() {
         return;
     }
 
     let dxs: Vec<f32> = lines
+        .v
         .iter()
         .map(|line| {
+            // A line beside floats is aligned within the space they leave.
+            let (origin_x, container_w) = bands
+                .iter()
+                .rev()
+                .find(|b| b.0 <= line.y_top + 0.5)
+                .filter(|b| line.min_x >= b.1 - 0.5 && line.max_x <= b.2 + 0.5)
+                .map_or((origin_x, container_w), |b| (b.1, b.2 - b.1));
             if align == TextAlign::Left || line.max_x <= origin_x {
                 return 0.0;
             }
@@ -565,6 +785,42 @@ pub(crate) fn align_inline_children(
             style_tree,
             nirvana_style::values::VerticalAlign::Baseline,
         );
+    }
+}
+
+/// [`collect_visual_bounds`] of a box that inline layout has just placed. A plain inline
+/// wrapper (`<span>`, `<b>`, an anonymous inline) has its content box set to exactly the
+/// visual bounds of its children by that layout, so it answers in O(1) instead of walking its
+/// subtree again at every nesting level (quadratic on deeply nested inline markup).
+fn flowed_visual_bounds(lbox: &LayoutBox, min_x: &mut f32, min_y: &mut f32, max_x: &mut f32, max_y: &mut f32) {
+    let plain_wrapper = lbox.text_runs.is_empty()
+        && !lbox.children.is_empty()
+        && !lbox.is_line_break
+        && !lbox.is_replaced()
+        && lbox.display_mode == Display::Inline;
+    if !plain_wrapper {
+        collect_visual_bounds(lbox, min_x, min_y, max_x, max_y);
+        return;
+    }
+    let c = lbox.dimensions.content;
+    #[cfg(debug_assertions)]
+    {
+        let (mut a, mut b, mut cc, mut d) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        collect_visual_bounds(lbox, &mut a, &mut b, &mut cc, &mut d);
+        if a.is_finite() {
+            debug_assert!(
+                (a - c.x()).abs() < 0.01 && (b - c.y()).abs() < 0.01 && (cc - c.right()).abs() < 0.01 && (d - c.bottom()).abs() < 0.01,
+                "inline wrapper content {c:?} differs from its children's bounds ({a}, {b}, {cc}, {d})"
+            );
+        } else {
+            debug_assert!(c.width() <= 0.0 && c.height() <= 0.0, "empty inline wrapper has content {c:?}");
+        }
+    }
+    if c.width() > 0.0 || c.height() > 0.0 {
+        *min_x = (*min_x).min(c.x());
+        *min_y = (*min_y).min(c.y());
+        *max_x = (*max_x).max(c.right());
+        *max_y = (*max_y).max(c.bottom());
     }
 }
 
@@ -607,4 +863,36 @@ pub(crate) fn compute_children_max_right(children: &[LayoutBox], origin_x: f32) 
         .filter(|c| !c.is_out_of_flow())
         .map(|c| (c.dimensions.margin_box().right() - origin_x).max(0.0))
         .fold(0.0, f32::max)
+}
+
+/// CSS 2.1 §10.4's table for a replaced box whose width and height are both `auto`: the
+/// `min-`/`max-` limits scale it while keeping its aspect ratio where they can.
+fn clamp_keeping_ratio(w: f32, h: f32, min_w: f32, max_w: f32, min_h: f32, max_h: f32) -> (f32, f32) {
+    if w > max_w && h > max_h {
+        if max_w / w <= max_h / h {
+            (max_w, (max_w * h / w).max(min_h))
+        } else {
+            ((max_h * w / h).max(min_w), max_h)
+        }
+    } else if w < min_w && h < min_h {
+        if min_w / w <= min_h / h {
+            ((min_h * w / h).min(max_w), min_h)
+        } else {
+            (min_w, (min_w * h / w).min(max_h))
+        }
+    } else if w < min_w && h > max_h {
+        (min_w, max_h)
+    } else if w > max_w && h < min_h {
+        (max_w, min_h)
+    } else if w > max_w {
+        (max_w, (max_w * h / w).max(min_h))
+    } else if w < min_w {
+        (min_w, (min_w * h / w).min(max_h))
+    } else if h > max_h {
+        ((max_h * w / h).max(min_w), max_h)
+    } else if h < min_h {
+        ((min_h * w / h).min(max_w), min_h)
+    } else {
+        (w, h)
+    }
 }

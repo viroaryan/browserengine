@@ -2,7 +2,7 @@
 //! addressed by index. This keeps the engine free of `unsafe` and lets the garbage
 //! collector (next stage) walk every reference precisely.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -119,12 +119,17 @@ impl Property {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ShapeId(pub u32);
 
-/// Dictionary-mode shape (used after `delete` or >128 own properties).
+/// Dictionary-mode shape (used after `delete` or too many own properties).
 pub const DICT_SHAPE: ShapeId = ShapeId(0);
 /// Empty root shape (0 own properties).
 pub const ROOT_SHAPE: ShapeId = ShapeId(1);
-/// Max properties before an object switches to dictionary mode (prevents shape explosion).
+/// Properties an object can always hold before it switches to dictionary mode.
 pub(crate) const MAX_SHAPE_PROPS: usize = 128;
+/// Upper limit for objects with many properties (big option bags, module namespaces).
+/// Shapes past `MAX_SHAPE_PROPS` copy their whole key table, so they are only made while
+/// the entries held by such shapes stay under `BIG_SHAPE_ENTRY_BUDGET`.
+pub(crate) const MAX_BIG_SHAPE_PROPS: usize = 256;
+const BIG_SHAPE_ENTRY_BUDGET: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PropAttrs {
@@ -156,6 +161,9 @@ pub struct Shape {
     pub entries: Vec<(Rc<str>, PropAttrs)>,
     pub index: FxHashMap<Rc<str>, u32>,
     pub transitions: FxHashMap<(Rc<str>, PropAttrs), ShapeId>,
+    /// Some key starts with a digit (an array-index-like key): cached so the array fast
+    /// paths can ask "does this prototype carry indexed properties?" in O(1).
+    pub has_index: bool,
 }
 
 impl Shape {
@@ -174,7 +182,66 @@ impl Shape {
     }
 }
 
-/// Dictionary-mode property map (fallback after `delete` or >128 properties).
+/// Private elements (`#x` fields, methods and accessors) of one object, keyed by the
+/// class brand and the private name. Objects carry a handful, so a flat list beats hashing.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PrivateMap {
+    entries: Vec<(u64, Rc<str>, Slot)>,
+    /// Indices into `entries` that hold private methods, which cannot be assigned.
+    methods: Vec<u32>,
+}
+
+impl PrivateMap {
+    #[inline]
+    fn find(&self, brand: u64, key: &str) -> Option<usize> {
+        self.entries.iter().position(|(b, k, _)| *b == brand && (Rc::as_ptr(k) as *const u8 == key.as_ptr() || &**k == key))
+    }
+
+    #[inline]
+    pub fn get(&self, brand: u64, key: &str) -> Option<&Slot> {
+        self.find(brand, key).map(|i| &self.entries[i].2)
+    }
+
+    /// The element for `brand` and `key` unless it is a private method.
+    #[inline]
+    pub fn get_mut(&mut self, brand: u64, key: &str) -> Option<&mut Slot> {
+        let i = self.find(brand, key)?;
+        if !self.methods.is_empty() && self.methods.contains(&(i as u32)) {
+            return None;
+        }
+        Some(&mut self.entries[i].2)
+    }
+
+    /// Whether the element for `brand` and `key` is a private method.
+    pub fn is_method(&self, brand: u64, key: &str) -> bool {
+        self.find(brand, key).is_some_and(|i| self.methods.contains(&(i as u32)))
+    }
+
+    /// Adds a private method (the caller has checked that the name is not present).
+    pub fn insert_method(&mut self, brand: u64, key: Rc<str>, f: Slot) {
+        self.methods.push(self.entries.len() as u32);
+        self.entries.push((brand, key, f));
+    }
+
+    #[inline]
+    pub fn contains(&self, brand: u64, key: &str) -> bool {
+        self.find(brand, key).is_some()
+    }
+
+    /// Adds or replaces the element for `brand` and `key`.
+    pub fn insert(&mut self, brand: u64, key: Rc<str>, slot: Slot) {
+        match self.find(brand, &key) {
+            Some(i) => self.entries[i].2 = slot,
+            None => self.entries.push((brand, key, slot)),
+        }
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Slot> {
+        self.entries.iter().map(|(_, _, s)| s)
+    }
+}
+
+/// Dictionary-mode property map (fallback after `delete` or too many properties).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PropertyMap {
     entries: Vec<(Rc<str>, Property)>,
@@ -242,13 +309,118 @@ impl PropertyMap {
 #[derive(Clone, Debug)]
 pub(crate) enum IterState {
     Array { target: ObjRef, index: usize },
-    TypedArray { target: ObjRef, index: usize },
+    /// %ArrayIteratorPrototype% over a typed array or a generic array-like (§23.1.5.1):
+    /// re-reads the length on every step, as the spec does.
+    Indexed { target: ObjRef, index: usize, mode: IndexedMode },
     String { s: Rc<str>, pos: usize },
     Keys { obj: Option<ObjRef>, keys: Vec<Rc<str>>, index: usize },
     /// A script iterator object with its `next` method.
     Script { iterator: Val, next: Val },
     /// Sync iterator adapted for `for await (... of ...)`.
     AsyncFromSync(ObjRef),
+    /// %RegExpStringIterator% from `matchAll`.
+    RegExpString { matcher: Val, s: Rc<str>, global: bool, unicode: bool, done: bool },
+    /// %MapIteratorPrototype% / %SetIteratorPrototype% (§24.1.5, §24.2.6): a live cursor
+    /// into the collection by sequence number (see [`OrderedMap::cursor`]).
+    Collection { target: ObjRef, seq: u64, hint: usize, mode: IndexedMode },
+}
+
+/// What an [`IterState::Indexed`] iterator yields; `Done` once it has finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IndexedMode {
+    Keys,
+    Values,
+    Entries,
+    Done,
+}
+
+/// An Iterator Record (§7.4.1): the iterator and the `next` method read from it once.
+#[derive(Clone, Debug)]
+pub(crate) struct IterRec {
+    pub iter: Val,
+    pub next: Val,
+}
+
+/// [[GeneratorState]] of an iterator helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HelperState {
+    SuspendedStart,
+    SuspendedYield,
+    Executing,
+    Completed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZipMode {
+    Shortest,
+    Longest,
+    Strict,
+}
+
+/// The closure state of one iterator helper (see `iterator_helpers.rs`).
+#[derive(Clone, Debug)]
+pub(crate) enum HelperKind {
+    Map { f: Val },
+    Filter { f: Val },
+    Take { remaining: f64 },
+    Drop { remaining: f64 },
+    FlatMap { f: Val, inner: Option<IterRec> },
+    Chunks { size: usize, buf: Vec<Val> },
+    Windows { size: usize, partial: bool, buf: std::collections::VecDeque<Val> },
+    Concat { items: Vec<(Val, Val)>, idx: usize, inner: Option<IterRec> },
+    Zip { iters: Vec<Option<IterRec>>, open: Vec<usize>, mode: ZipMode, padding: Vec<Val>, keys: Option<Vec<Val>> },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct HelperData {
+    pub underlying: Option<IterRec>,
+    pub counter: f64,
+    /// Set once the underlying iterator is exhausted and a last partial chunk or window
+    /// has been yielded: the next resumption completes without closing anything.
+    pub finishing: bool,
+    pub kind: HelperKind,
+}
+
+impl HelperData {
+    pub fn for_each_val(&self, mut f: impl FnMut(&Val)) {
+        let rec = |r: &IterRec, f: &mut dyn FnMut(&Val)| {
+            f(&r.iter);
+            f(&r.next);
+        };
+        if let Some(u) = &self.underlying {
+            rec(u, &mut f);
+        }
+        match &self.kind {
+            HelperKind::Map { f: g } | HelperKind::Filter { f: g } => f(g),
+            HelperKind::Take { .. } | HelperKind::Drop { .. } => {}
+            HelperKind::FlatMap { f: g, inner } => {
+                f(g);
+                if let Some(i) = inner {
+                    rec(i, &mut f);
+                }
+            }
+            HelperKind::Chunks { buf, .. } => buf.iter().for_each(&mut f),
+            HelperKind::Windows { buf, .. } => buf.iter().for_each(&mut f),
+            HelperKind::Concat { items, inner, .. } => {
+                for (m, it) in items {
+                    f(m);
+                    f(it);
+                }
+                if let Some(i) = inner {
+                    rec(i, &mut f);
+                }
+            }
+            HelperKind::Zip { iters, padding, keys, .. } => {
+                for r in iters.iter().flatten() {
+                    rec(r, &mut f);
+                }
+                padding.iter().for_each(&mut f);
+                if let Some(k) = keys {
+                    k.iter().for_each(&mut f);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,9 +434,50 @@ pub enum PromiseState {
 pub(crate) struct PromiseReaction {
     pub on_fulfilled: Option<Val>,
     pub on_rejected: Option<Val>,
-    pub next: Option<ObjRef>,
+    pub next: Option<Capability>,
     /// Suspended async function generator resumed when this promise settles.
     pub async_resume: Option<ObjRef>,
+}
+
+/// A PromiseCapability record (§27.2.1.1).
+#[derive(Clone, Debug)]
+pub(crate) enum Capability {
+    /// A promise made by the intrinsic %Promise%, settled directly.
+    Native(ObjRef),
+    /// A capability from `NewPromiseCapability(C)` for any other constructor.
+    Custom(Box<CustomCap>),
+}
+
+/// The three values of a non-intrinsic PromiseCapability, boxed to keep `Capability` small.
+#[derive(Clone, Debug)]
+pub(crate) struct CustomCap {
+    pub promise: Val,
+    pub resolve: Val,
+    pub reject: Val,
+}
+
+impl Capability {
+    pub fn custom(promise: Val, resolve: Val, reject: Val) -> Self {
+        Capability::Custom(Box::new(CustomCap { promise, resolve, reject }))
+    }
+
+    pub fn promise_val(&self) -> Val {
+        match self {
+            Capability::Native(p) => Val::Object(*p),
+            Capability::Custom(c) => c.promise.clone(),
+        }
+    }
+
+    pub fn for_each_val(&self, mut f: impl FnMut(&Val)) {
+        match self {
+            Capability::Native(p) => f(&Val::Object(*p)),
+            Capability::Custom(c) => {
+                f(&c.promise);
+                f(&c.resolve);
+                f(&c.reject);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -345,15 +558,16 @@ pub enum TypedArrayKind {
     Float64 = 8,
     BigInt64 = 9,
     BigUint64 = 10,
+    Float16 = 11,
 }
 
 impl TypedArrayKind {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
 
     pub const fn bytes_per_element(self) -> usize {
         match self {
             Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 1,
-            Self::Int16 | Self::Uint16 => 2,
+            Self::Int16 | Self::Uint16 | Self::Float16 => 2,
             Self::Int32 | Self::Uint32 | Self::Float32 => 4,
             Self::Float64 | Self::BigInt64 | Self::BigUint64 => 8,
         }
@@ -372,6 +586,7 @@ impl TypedArrayKind {
             Self::Float64 => "Float64Array",
             Self::BigInt64 => "BigInt64Array",
             Self::BigUint64 => "BigUint64Array",
+            Self::Float16 => "Float16Array",
         }
     }
 
@@ -404,15 +619,23 @@ pub(crate) enum ObjectKind {
     Bound { target: ObjRef, this: Val, args: Vec<Val> },
     Error,
     BooleanBox(bool),
+    /// An object made by `JSON.rawJSON` (it has [[IsRawJSON]]): `JSON.stringify` emits
+    /// its frozen `rawJSON` text as is.
+    RawJson,
     NumberBox(f64),
     BigIntBox(Rc<crate::bigint::BigInt>),
     StringBox(Rc<str>),
     SymbolBox(SymId),
     RegExp(Rc<crate::regexp::CompiledRegExp>),
-    Map(OrderedMap),
-    Set(OrderedSet),
-    WeakMap(HashMap<ObjRef, Val>),
-    WeakSet(HashSet<ObjRef>),
+    Map(Box<OrderedMap>),
+    Set(Box<OrderedSet>),
+    WeakMap(HashMap<WeakKey, Val>),
+    WeakSet(HashSet<WeakKey>),
+    /// A `WeakRef`: its target, or `None` once the target has been collected.
+    WeakRef(Option<WeakKey>),
+    FinalizationRegistry(Box<FinRegistry>),
+    /// A Temporal object (`Temporal.PlainDate` and friends): its internal slots.
+    Temporal(Box<crate::temporal::Slot>),
     Date(f64),
     Iterator(IterState),
     Promise(PromiseData),
@@ -420,12 +643,28 @@ pub(crate) enum ObjectKind {
     PromiseResolver { promise: ObjRef, reject: bool, settled: Rc<Cell<bool>> },
     /// Built-in callback used by `Promise.prototype.finally`, `Promise.all`, etc.
     PromiseHelper(PromiseHelperKind),
-    Generator(GeneratorData),
-    ArrayBuffer { data: Vec<u8>, detached: bool, max_byte_length: Option<usize> },
+    Generator(Box<GeneratorData>),
+    /// `immutable`: created by transferToImmutable or sliceToImmutable; its bytes never change.
+    ArrayBuffer { data: Vec<u8>, detached: bool, max_byte_length: Option<usize>, shared: bool, immutable: bool },
     DataView { buffer: ObjRef, byte_offset: usize, byte_length: Option<usize> },
     TypedArray { kind: TypedArrayKind, buffer: ObjRef, byte_offset: usize, length: Option<usize> },
     Proxy(ProxyData),
+    /// An object of %IteratorHelperPrototype%. `data` is `None` while a step runs and
+    /// once the helper has completed.
+    IterHelper { state: HelperState, data: Option<Box<HelperData>> },
+    /// An object of %WrapForValidIteratorPrototype% (from `Iterator.from`).
+    WrapForValidIter(IterRec),
+    /// A DisposeCapability (Explicit Resource Management): the resources of one `using`
+    /// scope, or of one `AsyncDisposableStack.prototype.disposeAsync` run.
+    DisposeCapability(Box<DisposeCap>),
+    /// A `DisposableStack` or `AsyncDisposableStack`.
+    DisposableStack { disposed: bool, is_async: bool, resources: Vec<DisposableResource> },
     ProxyRevoker(Rc<Cell<bool>>),
+    /// A `ShadowRealm` instance: the id of its realm.
+    ShadowRealm(u16),
+    /// A wrapped function exotic object (ShadowRealm boundary): calls `target` in its
+    /// realm, wrapping arguments in and the result out.
+    WrappedFunction(ObjRef),
     /// Host-owned object carrying an opaque host ID (e.g., Nirvana DOM NodeId).
     Host(u32),
     /// Swept free-list tombstone slot (never reachable from JS).
@@ -434,32 +673,98 @@ pub(crate) enum ObjectKind {
 
 #[derive(Clone, Debug)]
 pub(crate) enum PromiseHelperKind {
-    Finally { on_finally: Val, is_reject: bool },
+    /// thenFinally / catchFinally of `Promise.prototype.finally` (§27.2.5.3).
+    Finally { on_finally: Val, ctor: Val, is_reject: bool },
     ReturnValue(Val),
     ThrowValue(Val),
-    AllElement {
-        index: usize,
-        results: ObjRef,
-        remaining: Rc<Cell<usize>>,
-        promise: ObjRef,
-        settled: Rc<Cell<bool>>,
-    },
+    /// GetCapabilitiesExecutor (§27.2.1.5.1): records `resolve` and `reject`.
+    CapabilityExecutor(Rc<RefCell<(Val, Val)>>),
+    /// Promise.all resolve element (§27.2.4.1.3) and its keyed variant.
+    AllElement { index: usize, values: ObjRef, remaining: Rc<Cell<usize>>, cap: Capability, called: Rc<Cell<bool>>, keys: Option<ObjRef> },
+    /// Promise.allSettled resolve / reject element (§27.2.4.2.2-3) and its keyed variant.
     AllSettledElement {
         index: usize,
-        results: ObjRef,
+        values: ObjRef,
         remaining: Rc<Cell<usize>>,
-        promise: ObjRef,
+        cap: Capability,
+        called: Rc<Cell<bool>>,
         is_reject: bool,
+        keys: Option<ObjRef>,
     },
-    AnyReject {
-        index: usize,
-        errors: ObjRef,
-        remaining: Rc<Cell<usize>>,
-        promise: ObjRef,
-        settled: Rc<Cell<bool>>,
-    },
-    /// Maps a resolved value `v` to `{ value: v, done }`.
+    /// Promise.any reject element (§27.2.4.3.2).
+    AnyReject { index: usize, errors: ObjRef, remaining: Rc<Cell<usize>>, cap: Capability, called: Rc<Cell<bool>> },
     WrapIterResult(bool),
+    /// Settles one awaited disposal of an async DisposeCapability and runs the next step.
+    AsyncDisposeStep { cap: ObjRef, rejected: bool },
+    /// AsyncFromSyncIteratorContinuation's onRejected (§27.1.6.4 step 13): closes the
+    /// sync iterator, then rethrows the rejection reason.
+    CloseSyncIterator(Val),
+    /// AsyncGeneratorUnwrapYieldResumption (§27.6.3.7): the awaited value of a
+    /// `return(value)` request settled; resume the generator with it.
+    AsyncGenReturn { generator: ObjRef, rejected: bool },
+    /// Resumes an `Array.fromAsync` run at one of its `Await` points.
+    FromAsync { st: Rc<RefCell<crate::builtins::FromAsyncSt>>, step: crate::builtins::FaStep, rejected: bool },
+}
+
+/// How a disposable resource is released (DisposableResource Record, plus the closures
+/// that `adopt`, `defer` and `await using` of a sync disposable create).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisposeCall {
+    /// `method.call(value)`.
+    Method,
+    /// `await using` of an object with only `[Symbol.dispose]`: `method.call(value)`, result ignored.
+    SyncInAsync,
+    /// `stack.adopt(value, onDispose)`: `onDispose(value)`.
+    Adopt,
+    /// `stack.defer(onDispose)`: `onDispose()`.
+    Defer,
+    /// `await using x = null`: nothing to call, but disposal still awaits once.
+    Null,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DisposableResource {
+    pub value: Val,
+    pub method: Val,
+    pub call: DisposeCall,
+    /// The resource's hint is async-dispose.
+    pub is_async: bool,
+}
+
+/// The state of DisposeResources (§9.4.?) while it runs, possibly across awaits.
+#[derive(Clone, Debug)]
+pub(crate) struct DisposeCap {
+    pub resources: Vec<DisposableResource>,
+    /// The completion so far: `Some` once the scope body or a disposal threw.
+    pub error: Option<Val>,
+    pub needs_await: bool,
+    pub has_awaited: bool,
+    /// The value the next await is for.
+    pub pending: Val,
+    /// Settled when an `AsyncDisposableStack.prototype.disposeAsync` run finishes.
+    pub promise: Option<ObjRef>,
+}
+
+impl Default for DisposeCap {
+    fn default() -> Self {
+        Self { resources: Vec::new(), error: None, needs_await: false, has_awaited: false, pending: Val::Undefined, promise: None }
+    }
+}
+
+impl DisposeCap {
+    pub(crate) fn for_each_val(&self, mut f: impl FnMut(&Val)) {
+        for r in &self.resources {
+            f(&r.value);
+            f(&r.method);
+        }
+        if let Some(e) = &self.error {
+            f(e);
+        }
+        f(&self.pending);
+        if let Some(p) = self.promise {
+            f(&Val::Object(p));
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -472,14 +777,22 @@ pub(crate) struct Object {
     /// Dictionary-mode fallback (only allocated when `shape == DICT_SHAPE`).
     pub dict: Option<Box<PropertyMap>>,
     /// Lazily-allocated symbol-keyed properties.
-    pub symbols: Option<Vec<(SymId, Property)>>,
+    pub symbols: Option<Box<Vec<(SymId, Property)>>>,
     pub kind: ObjectKind,
     pub extensible: bool,
     /// True once this object has been used as another object's prototype.
     pub is_proto: bool,
+    /// An arguments exotic object (`Object.prototype.toString` reports `[object Arguments]`).
+    pub is_arguments: bool,
     /// Class private fields / methods / accessors keyed by `(class_brand_id, "#name")`.
     /// Stays `None` on all objects that never receive private elements (zero overhead).
-    pub private: Option<HashMap<(u64, Rc<str>), Slot>>,
+    pub private: Option<Box<PrivateMap>>,
+    /// A mapped arguments object (sloppy function, simple parameters): which indices
+    /// still alias a parameter, and where that parameter lives.
+    pub arg_map: Option<Box<ArgMap>>,
+    /// The realm that was current when the object was allocated. For a function this is
+    /// its [[Realm]]: calling it runs in that realm.
+    pub realm: u16,
 }
 
 impl Object {
@@ -493,7 +806,10 @@ impl Object {
             kind,
             extensible: true,
             is_proto: false,
+            is_arguments: false,
             private: None,
+            arg_map: None,
+            realm: 0,
         }
     }
 
@@ -505,7 +821,8 @@ impl Object {
             | ObjectKind::Bound { .. }
             | ObjectKind::PromiseResolver { .. }
             | ObjectKind::PromiseHelper(_)
-            | ObjectKind::ProxyRevoker(_) => true,
+            | ObjectKind::ProxyRevoker(_)
+            | ObjectKind::WrappedFunction(_) => true,
             ObjectKind::Proxy(pd) => pd.callable,
             _ => false,
         }
@@ -520,7 +837,7 @@ impl Object {
     }
 
     pub fn insert_sym(&mut self, sym: SymId, prop: Property) {
-        let vec = self.symbols.get_or_insert_with(Vec::new);
+        let vec = self.symbols.get_or_insert_with(Box::default);
         if let Some((_, p)) = vec.iter_mut().find(|(k, _)| *k == sym) {
             *p = prop;
             return;
@@ -551,6 +868,24 @@ pub(crate) struct EvalScopeMeta {
     pub has_implicit_arguments: bool,
 }
 
+/// Parameter aliasing of a mapped arguments object (§10.4.4). While index `i` is
+/// mapped, the parameter's value is the object's own data property `i`; the context
+/// slot `slots[i]` (`u32::MAX` once unmapped) takes it back when the link breaks.
+#[derive(Clone, Debug)]
+pub struct ArgMap {
+    pub ctx: CtxRef,
+    pub slots: Vec<u32>,
+    /// The object's shape when it was made, whose slot `i` is index `i` (`u32::MAX` for
+    /// none): while the shape is unchanged, element `i` is read and written in place.
+    pub shape: u32,
+}
+
+impl ArgMap {
+    pub fn index_of(&self, slot: u32) -> Option<usize> {
+        self.slots.iter().position(|&s| s == slot)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Context {
     pub slots: Vec<Val>,
@@ -578,6 +913,10 @@ pub struct Heap {
     pub(crate) shapes: Vec<Shape>,
     /// Bumped whenever any prototype object's shape or properties change (invalidates prototype ICs).
     pub(crate) proto_epoch: u32,
+    /// Key entries held by shapes past `MAX_SHAPE_PROPS` (bounded by `BIG_SHAPE_ENTRY_BUDGET`).
+    big_shape_entries: usize,
+    /// The id of the realm whose code is running; stamped on every new object.
+    pub(crate) cur_realm: u16,
 }
 
 impl Default for Heap {
@@ -595,6 +934,8 @@ impl Default for Heap {
             gc_freed_objects: 0,
             shapes: vec![Shape::default(), Shape::default()],
             proto_epoch: 1,
+            big_shape_entries: 0,
+            cur_realm: 0,
         }
     }
 }
@@ -613,7 +954,8 @@ impl Heap {
     }
 
     #[inline]
-    pub(crate) fn alloc(&mut self, obj: Object) -> ObjRef {
+    pub(crate) fn alloc(&mut self, mut obj: Object) -> ObjRef {
+        obj.realm = self.cur_realm;
         if let Some(p) = obj.proto {
             self.objects[p.0 as usize].is_proto = true;
         }
@@ -660,7 +1002,9 @@ impl Heap {
             slot.kind = ObjectKind::Ordinary;
             slot.extensible = true;
             slot.is_proto = false;
+            slot.is_arguments = false;
             slot.private = None;
+            slot.arg_map = None;
             slot.slots.clear();
             slot.slots.extend(stack.drain(start..).map(Slot::Data));
             return ObjRef(idx);
@@ -676,9 +1020,26 @@ impl Heap {
             kind: ObjectKind::Ordinary,
             extensible: true,
             is_proto: false,
+            is_arguments: false,
             private: None,
+            arg_map: None,
+            realm: self.cur_realm,
         });
         ObjRef(self.objects.len() as u32 - 1)
+    }
+
+    /// GetFunctionRealm (§7.3.24): the realm of a function, looking through bound
+    /// functions and proxies to their targets.
+    pub(crate) fn function_realm(&self, f: ObjRef) -> u16 {
+        let mut cur = f;
+        for _ in 0..100_000 {
+            match &self.get(cur).kind {
+                ObjectKind::Bound { target, .. } => cur = *target,
+                ObjectKind::Proxy(pd) if !pd.revoked.get() => cur = pd.target,
+                _ => return self.get(cur).realm,
+            }
+        }
+        self.get(cur).realm
     }
 
     #[inline]
@@ -729,7 +1090,9 @@ impl Heap {
             slot.kind = ObjectKind::Ordinary;
             slot.extensible = true;
             slot.is_proto = false;
+            slot.is_arguments = false;
             slot.private = None;
+            slot.arg_map = None;
             return ObjRef(idx);
         }
         let slots: Vec<Slot> = slot_stack.drain(base..).collect();
@@ -742,7 +1105,10 @@ impl Heap {
             kind: ObjectKind::Ordinary,
             extensible: true,
             is_proto: false,
+            is_arguments: false,
             private: None,
+            arg_map: None,
+            realm: self.cur_realm,
         });
         ObjRef(self.objects.len() as u32 - 1)
     }
@@ -757,7 +1123,7 @@ impl Heap {
         let attrs = PropAttrs::data();
         if from != DICT_SHAPE {
             let s = &self.shapes[from.0 as usize];
-            if s.entries.len() < MAX_SHAPE_PROPS
+            if s.entries.len() < MAX_BIG_SHAPE_PROPS
                 && let Some(&next) = s.transitions.get(&(Rc::clone(key), attrs))
             {
                 return next;
@@ -771,19 +1137,28 @@ impl Heap {
             return DICT_SHAPE;
         }
         let s = &self.shapes[from.0 as usize];
-        if s.entries.len() >= MAX_SHAPE_PROPS {
+        let n = s.entries.len();
+        if n >= MAX_BIG_SHAPE_PROPS {
             return DICT_SHAPE;
         }
         if let Some(&next) = s.transitions.get(&(key.clone(), attrs)) {
             return next;
         }
+        if n >= MAX_SHAPE_PROPS {
+            if self.big_shape_entries >= BIG_SHAPE_ENTRY_BUDGET {
+                return DICT_SHAPE;
+            }
+            self.big_shape_entries += n + 1;
+        }
+        let s = &self.shapes[from.0 as usize];
+        let has_index = s.has_index || key.as_bytes().first().is_some_and(|b| b.is_ascii_digit());
         let mut entries = s.entries.clone();
         let mut index = s.index.clone();
         let slot = entries.len() as u32;
         index.insert(key.clone(), slot);
         entries.push((key.clone(), attrs));
         let next = ShapeId(self.shapes.len() as u32);
-        self.shapes.push(Shape { entries, index, transitions: FxHashMap::default() });
+        self.shapes.push(Shape { entries, index, transitions: FxHashMap::default(), has_index });
         self.shapes[from.0 as usize].transitions.insert((key, attrs), next);
         next
     }
@@ -925,12 +1300,12 @@ impl Heap {
         if obj.shape == DICT_SHAPE {
             let (k, p) = obj.dict.as_ref()?.entry_at(i)?;
             return match &p.slot {
-                Slot::Data(v) if k == key => Some(v.clone()),
+                Slot::Data(v) if Rc::ptr_eq(k, key) || k == key => Some(v.clone()),
                 _ => None,
             };
         }
         let (k, attrs) = self.shapes[obj.shape.0 as usize].entries.get(i)?;
-        if k == key && !attrs.is_accessor
+        if (Rc::ptr_eq(k, key) || k == key) && !attrs.is_accessor
             && let Some(Slot::Data(v)) = obj.slots.get(i) {
                 return Some(v.clone());
             }
@@ -941,7 +1316,7 @@ impl Heap {
         let obj = &mut self.objects[o.0 as usize];
         if obj.shape == DICT_SHAPE {
             if let Some((k, p)) = obj.dict.as_mut().and_then(|d| d.entry_at_mut(i))
-                && k == key
+                && (Rc::ptr_eq(k, key) || k == key)
                 && p.writable
                 && matches!(p.slot, Slot::Data(_))
             {
@@ -952,7 +1327,7 @@ impl Heap {
         }
         let shape_id = obj.shape;
         if let Some((k, attrs)) = self.shapes[shape_id.0 as usize].entries.get(i)
-            && k == key
+            && (Rc::ptr_eq(k, key) || k == key)
             && attrs.writable
             && !attrs.is_accessor
             && i < obj.slots.len()
@@ -961,6 +1336,18 @@ impl Heap {
             return true;
         }
         false
+    }
+
+    /// Whether `o` has an own string-keyed property that is an array index. Arrays keep
+    /// accessor and non-default elements in their property map, so a dense-element fast
+    /// path is only safe when this is false.
+    pub fn has_index_props(&self, o: ObjRef) -> bool {
+        let is_idx = |k: &str| k.as_bytes().first().is_some_and(|b| b.is_ascii_digit());
+        let obj = &self.objects[o.0 as usize];
+        if obj.shape == DICT_SHAPE {
+            return obj.dict.as_ref().is_some_and(|d| d.iter().any(|(k, _)| is_idx(k)));
+        }
+        self.shapes[obj.shape.0 as usize].has_index
     }
 
     pub fn own_prop_keys(&self, o: ObjRef, enum_only: bool) -> Vec<Rc<str>> {
@@ -996,6 +1383,15 @@ impl Heap {
                 }
             }
         }
+        // Symbol-keyed properties are frozen too.
+        if let Some(syms) = &mut obj.symbols {
+            for (_, p) in syms.iter_mut() {
+                p.configurable = false;
+                if matches!(p.slot, Slot::Data(_)) {
+                    p.writable = false;
+                }
+            }
+        }
         if is_proto {
             self.proto_epoch = self.proto_epoch.wrapping_add(1);
         }
@@ -1004,6 +1400,13 @@ impl Heap {
     pub fn all_props_frozen(&self, o: ObjRef) -> bool {
         let obj = &self.objects[o.0 as usize];
         if obj.extensible {
+            return false;
+        }
+        if obj
+            .symbols
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|(_, p)| p.configurable || (p.writable && matches!(p.slot, Slot::Data(_)))))
+        {
             return false;
         }
         if obj.shape == DICT_SHAPE {
@@ -1128,10 +1531,18 @@ fn fx_val_hash(v: &Val) -> u64 {
 }
 
 /// Entries in insertion order with an open-addressing hash index (zero `Rc` cloning on lookup).
+///
+/// Every entry carries a sequence number, increasing in insertion order and never reused
+/// (not even after `clear`). Compaction moves entries but keeps their order, so a live
+/// iterator holds the sequence number of the next entry it wants, not a position: it
+/// sees entries added later, skips ones deleted, and survives compaction and `clear`
+/// exactly as the spec's index into [[MapData]] does.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OrderedMap {
     entries: Vec<Option<(Val, Val)>>,
     hashes: Vec<u64>,
+    seqs: Vec<u64>,
+    next_seq: u64,
     buckets: Vec<u32>,
     live: usize,
     occupied: usize,
@@ -1216,6 +1627,8 @@ impl OrderedMap {
                         self.buckets[target_b] = entry_idx;
                         self.entries.push(Some((k, v)));
                         self.hashes.push(hash);
+                        self.seqs.push(self.next_seq);
+                        self.next_seq += 1;
                         self.live += 1;
                         return;
                     }
@@ -1247,6 +1660,8 @@ impl OrderedMap {
         self.occupied += 1;
         self.entries.push(Some((k, v)));
         self.hashes.push(hash);
+        self.seqs.push(self.next_seq);
+        self.next_seq += 1;
         self.live += 1;
     }
 
@@ -1272,18 +1687,21 @@ impl OrderedMap {
                 if w != r {
                     self.entries[w] = self.entries[r].take();
                     self.hashes[w] = self.hashes[r];
+                    self.seqs[w] = self.seqs[r];
                 }
                 w += 1;
             }
         }
         self.entries.truncate(w);
         self.hashes.truncate(w);
+        self.seqs.truncate(w);
         self.rehash_buckets((self.live * 2).max(16));
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
         self.hashes.clear();
+        self.seqs.clear();
         self.buckets.clear();
         self.live = 0;
         self.occupied = 0;
@@ -1297,9 +1715,58 @@ impl OrderedMap {
         self.entries.iter().flatten()
     }
 
-    pub fn to_vec(&self) -> Vec<(Val, Val)> {
-        self.iter().cloned().collect()
+    /// The first live entry whose sequence number is at least `seq`: its position and
+    /// sequence number. `hint` is where the caller last saw that entry (checked, then
+    /// ignored if stale).
+    pub fn cursor(&self, seq: u64, hint: usize) -> Option<(usize, u64)> {
+        let mut i = if self.seqs.get(hint) == Some(&seq) { hint } else { self.seqs.partition_point(|s| *s < seq) };
+        while i < self.entries.len() {
+            if self.entries[i].is_some() {
+                return Some((i, self.seqs[i]));
+            }
+            i += 1;
+        }
+        None
     }
+
+    /// The live entry at position `i`.
+    pub fn entry_at(&self, i: usize) -> Option<&(Val, Val)> {
+        self.entries.get(i).and_then(Option::as_ref)
+    }
+}
+
+/// A key of a `WeakMap` / member of a `WeakSet`: anything for which CanBeHeldWeakly is true
+/// (an object, or a symbol that is not in the global registry). Symbols are never
+/// collected, so a symbol key keeps its entry alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum WeakKey {
+    Obj(ObjRef),
+    Sym(SymId),
+}
+
+impl WeakKey {
+    pub(crate) fn to_val(self) -> Val {
+        match self {
+            WeakKey::Obj(o) => Val::Object(o),
+            WeakKey::Sym(s) => Val::Symbol(s),
+        }
+    }
+}
+
+/// The state of a `FinalizationRegistry`: its cleanup callback and [[Cells]].
+#[derive(Clone, Debug)]
+pub(crate) struct FinRegistry {
+    pub cleanup: Val,
+    pub cells: Vec<FinCell>,
+}
+
+/// One registration: the target and unregister token are held weakly, the held value
+/// strongly.
+#[derive(Clone, Debug)]
+pub(crate) struct FinCell {
+    pub target: WeakKey,
+    pub held: Val,
+    pub token: Option<WeakKey>,
 }
 
 /// A `Set`: an [`OrderedMap`] whose values are unused.
@@ -1334,5 +1801,28 @@ impl OrderedSet {
 
     pub fn to_vec(&self) -> Vec<Val> {
         self.iter().cloned().collect()
+    }
+
+    /// See [`OrderedMap::cursor`].
+    pub fn cursor(&self, seq: u64, hint: usize) -> Option<(usize, u64)> {
+        self.0.cursor(seq, hint)
+    }
+
+    /// The live element at position `i`.
+    pub fn value_at(&self, i: usize) -> Option<&Val> {
+        self.0.entry_at(i).map(|(k, _)| k)
+    }
+}
+#[cfg(test)]
+mod size_guard {
+    use super::*;
+
+    /// Every allocation copies an `Object` into the heap and every property access walks
+    /// them, so the struct must stay small: box any big new `ObjectKind` payload.
+    #[test]
+    fn object_stays_small() {
+        assert!(std::mem::size_of::<ObjectKind>() <= 64, "ObjectKind is {} bytes", std::mem::size_of::<ObjectKind>());
+        assert!(std::mem::size_of::<Object>() <= 144, "Object is {} bytes", std::mem::size_of::<Object>());
+        assert!(std::mem::size_of::<Capability>() <= 16, "Capability is {} bytes", std::mem::size_of::<Capability>());
     }
 }

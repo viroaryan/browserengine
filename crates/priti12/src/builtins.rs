@@ -45,13 +45,12 @@ fn new_plain(vm: &mut Vm) -> ObjRef {
 }
 
 /// The prototype for `new X()`: `newTarget.prototype`, or the built-in default.
-fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Val> {
-    if let Some(n) = nt
-        && let Val::Object(p) = vm.get_v(&Val::Object(n), "prototype")?
-    {
-        return Ok(p);
+pub(crate) fn proto_from(vm: &mut Vm, nt: Option<ObjRef>, default: ObjRef) -> Result<ObjRef, Val> {
+    let Some(n) = nt else { return Ok(default) };
+    match vm.get_v(&Val::Object(n), "prototype")? {
+        Val::Object(p) => Ok(p),
+        _ => vm.intrinsic_in_realm_of(n, default),
     }
-    Ok(default)
 }
 
 pub fn install(vm: &mut Vm) {
@@ -69,7 +68,7 @@ pub fn install(vm: &mut Vm) {
     install_number(vm, realm);
     install_bigint(vm, realm);
     install_boolean(vm, realm);
-    install_regexp(vm, realm);
+    regexp_builtins::install_regexp(vm, realm);
     install_promise(vm, realm);
     install_errors(vm, realm);
     install_math(vm);
@@ -78,10 +77,26 @@ pub fn install(vm: &mut Vm) {
     install_globals(vm);
     crate::collections::install(vm);
     crate::typed_array::install(vm);
+    crate::temporal::install(vm);
+    crate::shadow_realm::install(vm);
     crate::proxy::install(vm);
+    crate::iterator_helpers::install(vm);
+    crate::disposal::install(vm);
+    crate::atomics::install(vm);
+    function_ctor::install(vm);
 
     let it = realm.builtin_iterator_proto;
     method(vm, it, "next", 0, iterator_next);
+    let ait = realm.array_iterator_proto;
+    method(vm, ait, "next", 0, array_iterator_next);
+    if let Some(Property { slot: Slot::Data(Val::Object(f)), .. }) = vm.heap.get_prop(ait, "next") {
+        vm.realm.array_iterator_next = f;
+    }
+    let tag = realm.sym_to_string_tag;
+    vm.heap.get_mut(ait).insert_sym(
+        tag,
+        Property { slot: Slot::Data(Val::str("Array Iterator")), enumerable: false, writable: false, configurable: true },
+    );
     let gp = realm.generator_proto;
     method(vm, gp, "next", 1, generator_next);
     method(vm, gp, "return", 1, generator_return);
@@ -139,6 +154,7 @@ fn install_object(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, c, "create", 2, object_create);
     method(vm, c, "getPrototypeOf", 1, object_get_proto);
     method(vm, c, "setPrototypeOf", 2, object_set_proto);
+    install_annex_b_object(vm, p);
     method(vm, c, "defineProperty", 3, object_define_property);
     method(vm, c, "defineProperties", 2, object_define_properties);
     method(vm, c, "getOwnPropertyNames", 1, object_own_names);
@@ -151,11 +167,30 @@ fn install_object(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "isPrototypeOf", 1, object_is_prototype_of);
     method(vm, p, "propertyIsEnumerable", 1, object_prop_is_enumerable);
     method(vm, p, "toString", 0, object_to_string);
-    method(vm, p, "toLocaleString", 0, object_to_string);
+    method(vm, p, "toLocaleString", 0, object_to_locale_string);
     method(vm, p, "valueOf", 0, object_value_of);
 }
 
-fn object_ctor(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+/// GetPrototypeFromConstructor (§10.1.14): `newTarget.prototype` if it is an object,
+/// else the intrinsic default.
+fn proto_from_new_target(vm: &mut Vm, nt: ObjRef, default: ObjRef) -> Result<ObjRef, Val> {
+    match vm.get_v(&Val::Object(nt), "prototype")? {
+        Val::Object(p) => Ok(p),
+        _ => vm.intrinsic_in_realm_of(nt, default),
+    }
+}
+
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
+fn object_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    // §20.1.1.1 step 1: a subclass (or Reflect.construct with another newTarget) gets an
+    // ordinary object whose prototype comes from newTarget.
+    if let Some(n) = nt
+        && !matches!(vm.heap.get(n).kind, ObjectKind::Native { f, .. } if std::ptr::fn_addr_eq(f, object_ctor as NativeFn))
+    {
+        let proto = proto_from_new_target(vm, n, vm.realm.object_proto)?;
+        return Ok(Val::Object(vm.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary))));
+    }
     let v = arg(args, 0);
     if v.is_nullish() {
         return Ok(Val::Object(new_plain(vm)));
@@ -195,9 +230,36 @@ fn object_assign(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
             continue;
         }
         let s = vm.to_object_v(src)?;
+        let from = Val::Object(s);
+        let to = Val::Object(target);
+        if matches!(vm.heap.get(s).kind, ObjectKind::Proxy(_)) {
+            // OwnPropertyKeys through the trap, then [[GetOwnProperty]] per key, in the
+            // trap's order (strings and symbols alike).
+            for k in vm.own_all_keys_v(s)? {
+                let d = vm.get_own_property_descriptor_v(s, &k)?;
+                if d.is_undefined() || !vm.get_v(&d, "enumerable")?.truthy() {
+                    continue;
+                }
+                let v = vm.get_elem_v(&from, &k)?;
+                vm.set_elem_v(&to, &k, v, true)?;
+            }
+            continue;
+        }
         for k in vm.own_string_keys_trapped_v(s, true)? {
-            let v = vm.get_v(&Val::Object(s), &k)?;
-            vm.set_v(&Val::Object(target), k, v, true)?;
+            let v = vm.get_v(&from, &k)?;
+            vm.set_v(&to, k, v, true)?;
+        }
+        // Symbol keys come after the string keys (OrdinaryOwnPropertyKeys); each one's
+        // enumerability is read when it is reached, since a getter may change it.
+        let syms = vm.heap.get(s).sym_keys();
+        for sym in syms {
+            let enumerable = vm.heap.get(s).get_sym(sym).is_some_and(|p| p.enumerable);
+            if !enumerable {
+                continue;
+            }
+            let k = Val::Symbol(sym);
+            let v = vm.get_elem_v(&from, &k)?;
+            vm.set_elem_v(&to, &k, v, true)?;
         }
     }
     Ok(Val::Object(target))
@@ -206,13 +268,51 @@ fn object_assign(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
 fn object_freeze(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let v = arg(args, 0);
     if let Val::Object(o) = v {
+        if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) {
+            // SetIntegrityLevel(O, frozen) through the proxy's traps (§7.3.15).
+            if !vm.prevent_extensions_obj_v(o)? {
+                return Err(vm.type_error_v("Cannot freeze object"));
+            }
+            let keys = vm.own_all_keys_v(o)?;
+            for k in keys {
+                let cur = vm.get_own_property_descriptor_v(o, &k)?;
+                let Val::Object(cd) = cur else { continue };
+                let is_accessor = vm.get_own_property(cd, "get").is_some() || vm.get_own_property(cd, "set").is_some();
+                let d = vm.new_object_v();
+                let Val::Object(dobj) = d else { unreachable!() };
+                vm.define_v(dobj, Rc::from("configurable"), Val::Bool(false));
+                if !is_accessor {
+                    vm.define_v(dobj, Rc::from("writable"), Val::Bool(false));
+                }
+                if !vm.define_own_property_v(o, &k, &d)? {
+                    return Err(vm.type_error_v("Cannot freeze object"));
+                }
+            }
+            return Ok(v);
+        }
+        if let ObjectKind::TypedArray { .. } = vm.heap.get(o).kind
+            && vm.get_own_property(o, "0").is_some()
+        {
+            return Err(vm.type_error_v("Cannot freeze array buffer views with elements"));
+        }
+        vm.args_map_pull(o);
+        vm.freeze_array_elements(o);
         vm.heap.freeze_props(o);
+        vm.args_map_push(o);
     }
     Ok(v)
 }
 
 fn object_is_frozen(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Val::Object(o) = arg(args, 0) else { return Ok(Val::Bool(true)) };
+    if let ObjectKind::Array(el) = &vm.heap.get(o).kind
+        && el.iter().any(|x| !matches!(x, Val::Empty))
+    {
+        return Ok(Val::Bool(false));
+    }
+    if matches!(vm.heap.get(o).kind, ObjectKind::Array(_)) && vm.heap.get_prop(o, "length").is_none_or(|p| p.writable) {
+        return Ok(Val::Bool(false));
+    }
     Ok(Val::Bool(vm.heap.all_props_frozen(o)))
 }
 
@@ -268,6 +368,109 @@ fn object_set_proto(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) 
     Ok(v)
 }
 
+/// Annex B.2.2: `Object.prototype.__proto__` and the legacy accessor helpers that
+/// older libraries (and transpiled code) still rely on.
+fn install_annex_b_object(vm: &mut Vm, proto: ObjRef) {
+    let get = make_native(vm, "get __proto__", 0, object_proto_getter, false);
+    let set = make_native(vm, "set __proto__", 1, object_proto_setter, false);
+    vm.heap.insert_prop(
+        proto,
+        Rc::from("__proto__"),
+        Property { slot: Slot::Accessor { get: Some(get), set: Some(set) }, enumerable: false, writable: true, configurable: true },
+    );
+    method(vm, proto, "__defineGetter__", 2, object_define_getter);
+    method(vm, proto, "__defineSetter__", 2, object_define_setter);
+    method(vm, proto, "__lookupGetter__", 1, object_lookup_getter);
+    method(vm, proto, "__lookupSetter__", 1, object_lookup_setter);
+}
+
+fn object_proto_getter(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    Ok(vm.get_proto_of_v(o)?.map(Val::Object).unwrap_or(Val::Null))
+}
+
+fn object_proto_setter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if this.is_nullish() {
+        return Err(vm.type_error_v("Object.prototype.__proto__ called on null or undefined"));
+    }
+    let proto = match arg(args, 0) {
+        Val::Object(p) => Some(p),
+        Val::Null => None,
+        _ => return Ok(Val::Undefined),
+    };
+    let Val::Object(o) = this else { return Ok(Val::Undefined) };
+    if !vm.set_proto_of_v(o, proto)? {
+        return Err(vm.type_error_v("Cyclic __proto__ value"));
+    }
+    Ok(Val::Undefined)
+}
+
+fn legacy_define_accessor(vm: &mut Vm, this: Val, args: &[Val], getter: bool) -> R {
+    let o = vm.to_object_v(&this)?;
+    let f = arg(args, 1);
+    if !vm.is_callable_v(&f) {
+        let which = if getter { "__defineGetter__" } else { "__defineSetter__" };
+        return Err(vm.type_error_v(&format!("Object.prototype.{which}: Expecting function")));
+    }
+    let key = to_property_key_val(vm, &arg(args, 0))?;
+    let desc = new_plain(vm);
+    let dv = Val::Object(desc);
+    vm.set_v(&dv, Rc::from(if getter { "get" } else { "set" }), f, true)?;
+    vm.set_v(&dv, Rc::from("enumerable"), Val::Bool(true), true)?;
+    vm.set_v(&dv, Rc::from("configurable"), Val::Bool(true), true)?;
+    if !vm.define_own_property_v(o, &key, &dv)? {
+        return Err(vm.type_error_v("Cannot redefine property"));
+    }
+    Ok(Val::Undefined)
+}
+
+fn object_define_getter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    legacy_define_accessor(vm, this, args, true)
+}
+
+fn object_define_setter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    legacy_define_accessor(vm, this, args, false)
+}
+
+fn legacy_lookup_accessor(vm: &mut Vm, this: Val, args: &[Val], getter: bool) -> R {
+    let mut o = vm.to_object_v(&this)?;
+    let key = to_property_key_val(vm, &arg(args, 0))?;
+    // Bounded walk: prototype chains are acyclic, but proxies may invent new ones forever.
+    for _ in 0..100_000 {
+        let d = vm.get_own_property_descriptor_v(o, &key)?;
+        if let Val::Object(_) = d {
+            let Val::Object(dobj) = d else { unreachable!() };
+            let has = vm.has_property_v(dobj, if getter { "get" } else { "set" })?;
+            if has {
+                return vm.get_v(&d, if getter { "get" } else { "set" });
+            }
+            return Ok(Val::Undefined);
+        }
+        match vm.get_proto_of_v(o)? {
+            Some(p) => o = p,
+            None => return Ok(Val::Undefined),
+        }
+    }
+    Err(vm.range_error_v(crate::stack::STACK_EXCEEDED))
+}
+
+fn object_lookup_getter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    legacy_lookup_accessor(vm, this, args, true)
+}
+
+fn object_lookup_setter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    legacy_lookup_accessor(vm, this, args, false)
+}
+
+/// ToPropertyKey, keeping symbols as symbols and turning everything else into a string.
+pub(crate) fn to_property_key_val(vm: &mut Vm, v: &Val) -> R {
+    let prim = vm.to_primitive_v(v, crate::vm::Hint::String)?;
+    if matches!(prim, Val::Symbol(_)) {
+        return Ok(prim);
+    }
+    Ok(Val::String(vm.to_string_v(&prim)?))
+}
+
 fn define_properties(vm: &mut Vm, o: ObjRef, props: &Val) -> Result<(), Val> {
     let p = vm.to_object_v(props)?;
     for k in vm.own_keys(p, true) {
@@ -316,17 +519,42 @@ fn object_is(_vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn object_from_entries(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    // §20.1.2.7 with AddEntriesFromIterable (§24.1.1.2): one entry is read fully before
+    // the next step, and any abrupt completion while reading an entry closes the iterator.
+    let iterable = arg(args, 0);
+    if matches!(iterable, Val::Undefined | Val::Null) {
+        return Err(vm.type_error_v("Object.fromEntries requires an iterable"));
+    }
     let o = new_plain(vm);
-    for entry in vm.iterate_to_vec_v(&arg(args, 0))? {
-        let k = vm.get_elem_v(&entry, &Val::Number(0.0))?;
-        let v = vm.get_elem_v(&entry, &Val::Number(1.0))?;
-        let key = vm.to_property_key_v(&k)?;
-        vm.define_v(o, key, v);
+    let it = vm.get_iterator_v(&iterable)?;
+    while let Some(entry) = vm.iter_next_v(&it)? {
+        let r = (|| -> Result<(), Val> {
+            if !matches!(entry, Val::Object(_)) {
+                return Err(vm.type_error_v("Iterator value is not an entry object"));
+            }
+            let k = vm.get_elem_v(&entry, &Val::Number(0.0))?;
+            let v = vm.get_elem_v(&entry, &Val::Number(1.0))?;
+            let key = property_key_val(vm, &k)?;
+            match key {
+                Val::Symbol(sym) => vm.heap.get_mut(o).insert_sym(sym, Property::data(v)),
+                Val::String(k) => vm.define_v(o, k, v),
+                _ => {}
+            }
+            Ok(())
+        })();
+        if let Err(e) = r {
+            vm.iter_close_on_throw_v(&it);
+            return Err(e);
+        }
     }
     Ok(Val::Object(o))
 }
 
 fn has_own(vm: &mut Vm, o: ObjRef, key: &Val) -> Result<bool, Val> {
+    if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) {
+        // HasOwnProperty goes through [[GetOwnProperty]], i.e. the proxy's trap.
+        return Ok(!vm.get_own_property_descriptor_v(o, key)?.is_undefined());
+    }
     if let Val::Symbol(sym) = key {
         return Ok(vm.heap.get(o).get_sym(*sym).is_some());
     }
@@ -334,20 +562,32 @@ fn has_own(vm: &mut Vm, o: ObjRef, key: &Val) -> Result<bool, Val> {
     Ok(vm.get_own_property(o, &key).is_some())
 }
 
+/// ToPropertyKey as a value: a symbol stays a symbol, anything else becomes a string.
+fn property_key_val(vm: &mut Vm, k: &Val) -> Result<Val, Val> {
+    let k = vm.to_primitive_v(k, crate::vm::Hint::String)?;
+    if matches!(k, Val::Symbol(_)) {
+        return Ok(k);
+    }
+    Ok(Val::String(vm.to_property_key_v(&k)?))
+}
+
 fn object_has_own(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    // §20.1.3.2: ToPropertyKey(V) comes before ToObject(this value).
+    let key = property_key_val(vm, &arg(args, 0))?;
     let o = vm.to_object_v(&this)?;
-    Ok(Val::Bool(has_own(vm, o, &arg(args, 0))?))
+    Ok(Val::Bool(has_own(vm, o, &key)?))
 }
 
 fn object_has_own_static(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&arg(args, 0))?;
-    Ok(Val::Bool(has_own(vm, o, &arg(args, 1))?))
+    let key = property_key_val(vm, &arg(args, 1))?;
+    Ok(Val::Bool(has_own(vm, o, &key)?))
 }
 
 fn object_is_prototype_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Val::Object(mut v) = arg(args, 0) else { return Ok(Val::Bool(false)) };
     let o = vm.to_object_v(&this)?;
-    while let Some(p) = vm.heap.get(v).proto {
+    while let Some(p) = vm.get_proto_of_v(v)? {
         if p == o {
             return Ok(Val::Bool(true));
         }
@@ -357,62 +597,83 @@ fn object_is_prototype_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjR
 }
 
 fn object_prop_is_enumerable(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    // §20.1.3.4: ToPropertyKey(V), ToObject(this), then [[GetOwnProperty]].
+    let key = property_key_val(vm, &arg(args, 0))?;
     let o = vm.to_object_v(&this)?;
-    if let Val::Symbol(sym) = arg(args, 0) {
+    if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) {
+        let d = vm.get_own_property_descriptor_v(o, &key)?;
+        if d.is_undefined() {
+            return Ok(Val::Bool(false));
+        }
+        return Ok(Val::Bool(vm.get_v(&d, "enumerable")?.truthy()));
+    }
+    if let Val::Symbol(sym) = key {
         return Ok(Val::Bool(vm.heap.get(o).get_sym(sym).is_some_and(|p| p.enumerable)));
     }
-    let key = vm.to_property_key_v(&arg(args, 0))?;
+    let key = vm.to_property_key_v(&key)?;
     Ok(Val::Bool(vm.get_own_property(o, &key).is_some_and(|p| p.enumerable)))
 }
 
 fn object_own_symbols(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&arg(args, 0))?;
-    let syms = vm.heap.get(o).sym_keys().into_iter().map(Val::Symbol).collect();
+    // GetOwnPropertyKeys(O, symbol): [[OwnPropertyKeys]] (a proxy's ownKeys trap) filtered.
+    let syms = vm.own_all_keys_v(o)?.into_iter().filter(|k| matches!(k, Val::Symbol(_))).collect();
     Ok(vm.new_array_v(syms))
 }
 
-fn object_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    if matches!(this, Val::Object(_)) {
-        let sym = vm.realm.sym_to_string_tag;
-        if let Ok(tag_val) = vm.get_sym_v(&this, sym)
-            && let Some(custom) = tag_val.flatten_str()
-        {
-            return Ok(Val::String(Rc::from(format!("[object {custom}]"))));
-        }
+/// `Object.prototype.toString` (§20.1.3.6).
+/// Object.prototype.toLocaleString (§20.1.3.5): `Invoke(this, "toString")`. The receiver
+/// stays as given (a primitive is not boxed), so `"x".toLocaleString()` gives "x".
+fn object_to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    if this.is_nullish() {
+        return Err(vm.type_error_v("Object.prototype.toLocaleString called on null or undefined"));
     }
-    let tag = match &this {
-        Val::Undefined => "Undefined",
-        Val::Null => "Null",
+    let f = vm.get_v(&this, "toString")?;
+    if !vm.is_callable_v(&f) {
+        return Err(vm.type_error_v("toString is not a function"));
+    }
+    vm.call_v(&f, this, &[])
+}
+
+fn object_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    let builtin = match &this {
+        Val::Undefined | Val::Empty => return Ok(Val::str("[object Undefined]")),
+        Val::Null => return Ok(Val::str("[object Null]")),
         Val::String(_) | Val::Rope(_) => "String",
         Val::Number(_) => "Number",
-        Val::SmallBigInt(_) | Val::BigInt(_) => "BigInt",
         Val::Bool(_) => "Boolean",
-        Val::Symbol(_) => "Symbol",
-        Val::Object(o) => match &vm.heap.get(*o).kind {
-            ObjectKind::Array(_) => "Array",
-            ObjectKind::Closure { .. }
-            | ObjectKind::Native { .. }
-            | ObjectKind::HostFn { .. }
-            | ObjectKind::Bound { .. } => "Function",
-            ObjectKind::Error => "Error",
-            ObjectKind::BooleanBox(_) => "Boolean",
-            ObjectKind::NumberBox(_) => "Number",
-            ObjectKind::BigIntBox(_) => "BigInt",
-            ObjectKind::StringBox(_) => "String",
-            ObjectKind::SymbolBox(_) => "Symbol",
-            ObjectKind::RegExp(_) => "RegExp",
-            ObjectKind::Date(_) => "Date",
-            ObjectKind::Map(_) => "Map",
-            ObjectKind::Set(_) => "Set",
-            ObjectKind::WeakMap(_) => "WeakMap",
-            ObjectKind::WeakSet(_) => "WeakSet",
-            ObjectKind::Promise(_) => "Promise",
-            ObjectKind::Generator(_) => "Generator",
-            ObjectKind::PromiseResolver { .. } | ObjectKind::PromiseHelper(_) => "Function",
-            _ => "Object",
-        },
-        Val::Empty => "Undefined",
+        Val::SmallBigInt(_) | Val::BigInt(_) | Val::Symbol(_) => "Object",
+        Val::Object(o) => {
+            let obj = vm.heap.get(*o);
+            let is_proxy = matches!(obj.kind, ObjectKind::Proxy(_));
+            let is_arguments = obj.is_arguments;
+            let kind_tag = match &obj.kind {
+                ObjectKind::Array(_) => "Array",
+                ObjectKind::Error => "Error",
+                ObjectKind::BooleanBox(_) => "Boolean",
+                ObjectKind::NumberBox(_) => "Number",
+                ObjectKind::StringBox(_) => "String",
+                ObjectKind::RegExp(_) => "RegExp",
+                ObjectKind::Date(_) => "Date",
+                _ => "Object",
+            };
+            if is_arguments {
+                "Arguments"
+            } else if is_proxy && vm.is_array_v(&this)? {
+                "Array"
+            } else if kind_tag == "Object" && vm.is_callable_v(&this) {
+                "Function"
+            } else {
+                kind_tag
+            }
+        }
     };
+    let sym = vm.realm.sym_to_string_tag;
+    let tag_val = vm.get_sym_v(&this, sym)?;
+    if let Some(custom) = tag_val.flatten_str() {
+        return Ok(Val::String(Rc::from(format!("[object {custom}]"))));
+    }
+    let tag = builtin;
     Ok(Val::String(Rc::from(format!("[object {tag}]"))))
 }
 
@@ -425,7 +686,7 @@ fn object_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -
 
 fn install_function(vm: &mut Vm, realm: crate::vm::Realm) {
     let p = realm.function_proto;
-    let c = make_native(vm, "Function", 1, function_ctor, true);
+    let c = make_native(vm, "Function", 1, function_ctor::function_ctor, true);
     vm.heap.insert_prop(c, Rc::from("prototype"), Property::frozen(Val::Object(p)));
     vm.define_hidden_v(p, "constructor", Val::Object(c));
     let g = vm.global;
@@ -436,45 +697,23 @@ fn install_function(vm: &mut Vm, realm: crate::vm::Realm) {
     method(vm, p, "toString", 0, function_to_string);
 }
 
-fn function_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
-    let mut params = String::new();
-    let body = if args.is_empty() {
-        String::new()
-    } else {
-        for (i, a) in args[..args.len() - 1].iter().enumerate() {
-            if i > 0 {
-                params.push(',');
-            }
-            params.push_str(&vm.to_string_v(a)?);
-        }
-        vm.to_string_v(&args[args.len() - 1])?.to_string()
-    };
-    // Validate parameter list independently so body syntax cannot leak out of parens.
-    let param_check = format!("(function({params}\n){{}})");
-    if let Err(e) = crate::parser::parse_script(&param_check) {
-        return Err(vm.syntax_error_v(&e.to_string()));
-    }
-    let src = format!("(function anonymous({params}\n) {{\n{body}\n}})");
-    let val = vm.eval_script_v(&src)?;
-    if let (Some(n), Val::Object(f)) = (nt, &val) {
-        let proto = proto_from(vm, Some(n), vm.realm.function_proto)?;
-        vm.heap.set_proto(*f, Some(proto));
-    }
-    Ok(val)
-}
-
-fn function_call(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
+pub(crate) fn function_call(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
     vm.call_v(&this, arg(args, 0), rest)
 }
 
 /// The elements of an array or array-like (`apply`, `Array.from`).
-fn list_from_array_like(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
+pub(crate) fn list_from_array_like(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
     match v {
         Val::Undefined | Val::Null => Ok(Vec::new()),
         Val::Object(o) => {
             if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)) {
                 return Ok(vm.array_values_v(v));
+            }
+            if let Some(list) = vm.arguments_fast_list(*o) {
+                return Ok(list);
             }
             let n = length_of(vm, *o)?;
             let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
@@ -488,7 +727,12 @@ fn list_from_array_like(vm: &mut Vm, v: &Val) -> Result<Vec<Val>, Val> {
     }
 }
 
-fn function_apply(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
+pub(crate) fn function_apply(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if !vm.is_callable_v(&this) {
+        return Err(vm.type_error_v("Function.prototype.apply was called on a non-function"));
+    }
     let list = list_from_array_like(vm, &arg(args, 1))?;
     vm.call_v(&this, arg(args, 0), &list)
 }
@@ -498,25 +742,70 @@ fn function_bind(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R
         return Err(vm.type_error_v("Bind must be called on a function"));
     };
     let bound_args: Vec<Val> = args.iter().skip(1).cloned().collect();
-    let target_len = match vm.get_v(&this, "length")? {
-        Val::Number(n) => n,
-        _ => 0.0,
+    // §20.2.3.2 steps 4-6: only an own `length` counts; ToIntegerOrInfinity of a Number.
+    let len_key = Val::str("length");
+    let has_len = has_own(vm, target, &len_key)?;
+    let target_len = if has_len {
+        match vm.get_v(&this, "length")? {
+            Val::Number(n) if n == f64::INFINITY => f64::INFINITY,
+            Val::Number(n) if n.is_nan() => 0.0,
+            Val::Number(n) => n.trunc(),
+            _ => 0.0,
+        }
+    } else {
+        0.0
     };
-    let name = vm.get_v(&this, "name")?.flatten_str().unwrap_or_else(|| Rc::from(""));
+    let name = vm.get_v(&this, "name")?;
+    let name = if name.str_byte_len().is_some() { name } else { Val::str("") };
+    // Keep the name as a rope: `f.bind().bind()...` must not copy an ever-growing string.
+    let name = crate::value::concat_str_vals(Val::str("bound "), name).unwrap_or_else(|| Val::str("bound "));
     let len = (target_len - bound_args.len() as f64).max(0.0);
     let kind = ObjectKind::Bound { target, this: arg(args, 0), args: bound_args };
     let f = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), kind));
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
     vm.heap.insert_prop(f, Rc::from("length"), ro(Val::Number(len)));
-    vm.heap.insert_prop(f, Rc::from("name"), ro(Val::String(Rc::from(format!("bound {name}")))));
+    vm.heap.insert_prop(f, Rc::from("name"), ro(name));
     Ok(Val::Object(f))
+}
+
+/// Whether `s` is an IdentifierName (the NativeFunction form only allows a
+/// PropertyName there).
+fn is_identifier_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c == '$' || c == '_' || c.is_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c == '$' || c == '_' || c.is_alphanumeric() || c == '\u{200c}' || c == '\u{200d}')
 }
 
 fn function_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     if !vm.is_callable_v(&this) {
         return Err(vm.type_error_v("Function.prototype.toString requires that 'this' be a Function"));
     }
-    let name = vm.get_v(&this, "name")?.flatten_str().unwrap_or_else(|| Rc::from(""));
+    // §20.2.3.5: the source text of a function written in ECMAScript code, and the
+    // NativeFunction form for everything else.
+    if let Val::Object(o) = &this
+        && let ObjectKind::Closure { code, .. } = &vm.heap.get(*o).kind
+        && let Some(text) = code.source_slice()
+    {
+        return Ok(Val::String(Rc::from(text)));
+    }
+    let name = match &this {
+        Val::Object(o) => match vm.heap.get_prop(*o, "name") {
+            Some(Property { slot: Slot::Data(v), .. }) => v.flatten_str().unwrap_or_else(|| Rc::from("")),
+            _ => Rc::from(""),
+        },
+        _ => Rc::from(""),
+    };
+    // NativeFunction: `get`/`set` then a PropertyName; keep only names that parse.
+    let valid = |n: &str| is_identifier_name(n) || (n.starts_with('[') && n.ends_with(']'));
+    let name: Rc<str> = match name.strip_prefix("get ").or_else(|| name.strip_prefix("set ")) {
+        Some(rest) if valid(rest) => name,
+        Some(_) => Rc::from(""),
+        None if valid(&name) => name,
+        None => Rc::from(""),
+    };
     Ok(Val::String(Rc::from(format!("function {name}() {{ [native code] }}"))))
 }
 
@@ -526,9 +815,13 @@ fn function_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>
 fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
     let p = realm.array_proto;
     let c = constructor(vm, "Array", 1, array_ctor, p);
+    vm.realm.array_ctor = c;
     method(vm, c, "isArray", 1, array_is_array);
     method(vm, c, "of", 0, array_of);
     method(vm, c, "from", 1, array_from);
+    method(vm, c, "fromAsync", 1, array_from_async::from_async);
+    let sp = make_native(vm, "get [Symbol.species]", 0, species_identity, false);
+    vm.define_sym_accessor(c, realm.sym_species, Some(sp), None, false);
     let methods: &[(&str, u32, NativeFn)] = &[
         ("push", 1, array_push),
         ("pop", 0, array_pop),
@@ -536,6 +829,7 @@ fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
         ("unshift", 1, array_unshift),
         ("join", 1, array_join),
         ("toString", 0, array_to_string),
+        ("toLocaleString", 0, array_to_locale_string),
         ("indexOf", 1, array_index_of),
         ("lastIndexOf", 1, array_last_index_of),
         ("includes", 1, array_includes),
@@ -556,6 +850,7 @@ fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
         ("reverse", 0, array_reverse),
         ("sort", 1, array_sort),
         ("fill", 1, array_fill),
+        ("copyWithin", 2, array_generic::copy_within),
         ("flat", 0, array_flat),
         ("flatMap", 1, array_flat_map),
         ("at", 1, array_at),
@@ -570,6 +865,20 @@ fn install_array(vm: &mut Vm, realm: crate::vm::Realm) {
     for (name, len, f) in methods {
         method(vm, p, name, *len, *f);
     }
+    // Array.prototype[@@unscopables] (§23.1.3.41): a null-prototype object naming the
+    // methods added after ES5, so `with (arr)` blocks keep resolving the outer bindings.
+    let un = vm.heap.alloc(Object::new(None, ObjectKind::Ordinary));
+    for name in [
+        "at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap",
+        "includes", "keys", "toReversed", "toSorted", "toSpliced", "values",
+    ] {
+        vm.heap.insert_prop(un, Rc::from(name), Property::data(Val::Bool(true)));
+    }
+    let sym = realm.sym_unscopables;
+    vm.heap.get_mut(p).insert_sym(
+        sym,
+        Property { slot: Slot::Data(Val::Object(un)), enumerable: false, writable: false, configurable: true },
+    );
 }
 
 #[inline]
@@ -586,85 +895,35 @@ fn length_of(vm: &mut Vm, o: ObjRef) -> Result<usize, Val> {
 #[inline]
 fn elem(vm: &mut Vm, o: ObjRef, i: usize) -> Result<Option<Val>, Val> {
     if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
-        return Ok(el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned());
+        // Present data element: the fast path. A hole (or an index past the current end,
+        // after a callback shrank the array) falls through to [[HasProperty]]/[[Get]], which
+        // sees accessor elements and indexed properties inherited from the prototype chain.
+        if let Some(v) = el.get(i).filter(|v| !matches!(v, Val::Empty)) {
+            return Ok(Some(v.clone()));
+        }
     }
     vm.native_tick()?;
     let k = i.to_string();
     if vm.has_property_v(o, &k)? { Ok(Some(vm.get_v(&Val::Object(o), &k)?)) } else { Ok(None) }
 }
 
-fn is_real_array(vm: &Vm, this: &Val) -> bool {
-    matches!(this, Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)))
+/// A plain array the in-place fast paths may mutate directly: `length` writable, and
+/// (when `grows`) extensible, and (when `no_holes`) no holes, since a hole may stand for
+/// an accessor, a non-writable element or an inherited index that the spec's
+/// Get/Set/DeletePropertyOrThrow steps must see.
+fn simple_array(vm: &Vm, this: &Val, grows: bool, no_holes: bool) -> bool {
+    let Val::Object(o) = this else { return false };
+    let obj = vm.heap.get(*o);
+    let ObjectKind::Array(el) = &obj.kind else { return false };
+    if grows && (!obj.extensible || !array_generic::protos_index_free(vm, *o)) {
+        return false;
+    }
+    if vm.heap.get_prop(*o, "length").is_some_and(|p| !p.writable) {
+        return false;
+    }
+    !no_holes || !el.iter().any(|v| matches!(v, Val::Empty))
 }
 
-/// Runs an array mutator on an array-like object (`{length, 0: ..}`, `arguments`, jQuery
-/// collections): copies its elements into a real array, applies `f`, and writes the
-/// elements and `length` back, as the generic algorithms in the spec do.
-fn generic_mutator(vm: &mut Vm, this: &Val, args: &[Val], f: fn(&mut Vm, Val, &[Val], Option<ObjRef>) -> R) -> R {
-    let o = vm.to_object_v(this)?;
-    let old_len = length_of(vm, o)?;
-    if old_len > 10_000_000 {
-        return Err(vm.range_error_v("Invalid array length"));
-    }
-    let mut items = Vec::with_capacity(old_len);
-    for i in 0..old_len {
-        items.push(elem(vm, o, i)?.unwrap_or(Val::Empty));
-    }
-    let tmp = vm.new_array_v(items);
-    let result = f(vm, tmp.clone(), args, None)?;
-    let Val::Object(t) = tmp else { unreachable!("new_array returns an object") };
-    let new_items = match &vm.heap.get(t).kind {
-        ObjectKind::Array(el) => el.clone(),
-        _ => Vec::new(),
-    };
-    let target = Val::Object(o);
-    for (i, v) in new_items.iter().enumerate() {
-        let key: Rc<str> = Rc::from(i.to_string());
-        if matches!(v, Val::Empty) {
-            vm.delete_property(o, &key);
-        } else {
-            vm.set_v(&target, key, v.clone(), true)?;
-        }
-    }
-    for i in new_items.len()..old_len {
-        vm.native_tick()?;
-        vm.delete_property(o, &i.to_string());
-    }
-    vm.set_v(&target, Rc::from("length"), Val::Number(new_items.len() as f64), true)?;
-    Ok(if result.as_object() == Some(t) { target } else { result })
-}
-
-/// `Array.prototype.push` on an array-like, per spec: O(arguments), no copy.
-fn generic_push(vm: &mut Vm, this: &Val, args: &[Val]) -> R {
-    let o = vm.to_object_v(this)?;
-    let len = length_of(vm, o)?;
-    if len + args.len() > 9_007_199_254_740_991 {
-        return Err(vm.type_error_v("Pushing too many elements onto an array-like"));
-    }
-    let target = Val::Object(o);
-    for (i, v) in args.iter().enumerate() {
-        vm.set_v(&target, Rc::from((len + i).to_string()), v.clone(), true)?;
-    }
-    let n = Val::Number((len + args.len()) as f64);
-    vm.set_v(&target, Rc::from("length"), n.clone(), true)?;
-    Ok(n)
-}
-
-/// `Array.prototype.pop` on an array-like, per spec.
-fn generic_pop(vm: &mut Vm, this: &Val) -> R {
-    let o = vm.to_object_v(this)?;
-    let len = length_of(vm, o)?;
-    let target = Val::Object(o);
-    if len == 0 {
-        vm.set_v(&target, Rc::from("length"), Val::Number(0.0), true)?;
-        return Ok(Val::Undefined);
-    }
-    let key = (len - 1).to_string();
-    let v = vm.get_v(&target, &key)?;
-    vm.delete_property(o, &key);
-    vm.set_v(&target, Rc::from("length"), Val::Number((len - 1) as f64), true)?;
-    Ok(v)
-}
 
 fn array_mut(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
     match this {
@@ -699,54 +958,258 @@ fn callback(vm: &mut Vm, args: &[Val]) -> Result<Val, Val> {
     Ok(f)
 }
 
-fn array_ctor(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if let [Val::Number(n)] = args {
+/// The `get [Symbol.species]` accessor shared by the built-in constructors: returns `this`.
+/// Never inlined, so that every use of it as a function pointer has the one address that
+/// `is_species_identity` compares against (small functions otherwise get a copy per
+/// codegen unit).
+#[inline(never)]
+pub(crate) fn species_identity(_vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(this)
+}
+
+pub(crate) fn is_species_identity(vm: &Vm, f: ObjRef) -> bool {
+    matches!(vm.heap.get(f).kind, ObjectKind::Native { f, .. } if f as usize == species_identity as NativeFn as usize)
+}
+
+/// ArraySpeciesCreate(o, len) (§10.4.2.3). `None` means the result is a plain %Array%,
+/// which the caller builds directly (the common case, and what the spec does too when
+/// `o` is not an array or its constructor is the intrinsic %Array%).
+fn array_species_create(vm: &mut Vm, o: ObjRef, len: f64) -> Result<Option<ObjRef>, Val> {
+    if !vm.is_array_v(&Val::Object(o))? {
+        return Ok(None);
+    }
+    let mut c = match vm.inherited_data(&Val::Object(o), "constructor", 0) { Some(c) => c, None => vm.get_v(&Val::Object(o), "constructor")? };
+    // Step 4: an %Array% from another realm counts as undefined, so the result is an
+    // array of the current realm.
+    if let Val::Object(co) = c
+        && vm.is_constructor_v(&c)
+    {
+        let r = vm.heap.function_realm(co);
+        if r != vm.current_realm() && vm.realm_record(r).is_some_and(|other| other.array_ctor == co) {
+            c = Val::Undefined;
+        }
+    }
+    if let Val::Object(co) = c {
+        let sym = vm.realm.sym_species;
+        // The intrinsic %Array% whose @@species is still the original native getter: the
+        // getter would return %Array% itself, so this is exactly ArrayCreate(len).
+        if co == vm.realm.array_ctor
+            && let Some(Property { slot: Slot::Accessor { get: Some(g), .. }, .. }) = vm.heap.get(co).get_sym(sym)
+            && is_species_identity(vm, *g)
+        {
+            return Ok(None);
+        }
+        c = vm.get_sym_v(&c, sym)?;
+        if matches!(c, Val::Null) {
+            c = Val::Undefined;
+        }
+    }
+    match c {
+        Val::Undefined => Ok(None),
+        Val::Object(co) if co == vm.realm.array_ctor => Ok(None),
+        _ if vm.is_constructor_v(&c) => match vm.construct_v(&c, &[Val::Number(len)])? {
+            Val::Object(a) => Ok(Some(a)),
+            _ => Err(vm.type_error_v("Array species constructor did not return an object")),
+        },
+        _ => Err(vm.type_error_v("object.constructor[Symbol.species] is not a constructor")),
+    }
+}
+
+/// ArrayCreate(len) for the plain case, with the spec's RangeError above 2^32 - 1.
+fn array_create_len(vm: &mut Vm, len: f64) -> Result<(), Val> {
+    if len > 4294967295.0 {
+        return Err(vm.range_error_v("Invalid array length"));
+    }
+    Ok(())
+}
+
+/// Set(o, "length", n, true).
+fn set_length(vm: &mut Vm, o: ObjRef, n: f64) -> Result<(), Val> {
+    vm.set_v(&Val::Object(o), Rc::from("length"), Val::Number(n), true)
+}
+
+fn array_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    // §23.1.1.1 step 2: the prototype comes from newTarget (subclasses, Reflect.construct).
+    let proto = match nt {
+        Some(n) if n != vm.realm.array_ctor => Some(proto_from_new_target(vm, n, vm.realm.array_proto)?),
+        _ => None,
+    };
+    let a = if let [Val::Number(n)] = args {
         if *n < 0.0 || n.fract() != 0.0 || *n > 4294967295.0 {
             return Err(vm.range_error_v("Invalid array length"));
         }
         vm.check_dense_len(*n as usize)?;
-        return Ok(vm.new_array_v(vec![Val::Empty; *n as usize]));
+        vm.new_array_v(vec![Val::Empty; *n as usize])
+    } else {
+        vm.new_array_v(args.to_vec())
+    };
+    if let (Some(p), Val::Object(o)) = (proto, &a)
+        && p != vm.realm.array_proto
+    {
+        vm.heap.set_proto(*o, Some(p));
     }
-    Ok(vm.new_array_v(args.to_vec()))
+    Ok(a)
 }
 
 fn array_is_array(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(Val::Bool(vm.is_array_v(&arg(args, 0))?))
 }
 
-fn array_of(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    Ok(vm.new_array_v(args.to_vec()))
+/// CreateDataPropertyOrThrow(o, key, v) (§7.3.7).
+fn create_data_property_or_throw(vm: &mut Vm, o: ObjRef, key: &str, v: Val) -> Result<(), Val> {
+    // Fast path: overwrite a present plain element, or append at the end of an extensible
+    // array whose length is writable. Holes may hide an accessor or a non-writable element
+    // in the property map, so they take [[DefineOwnProperty]].
+    let fast = match (&vm.heap.get(o).kind, crate::numconv::array_index(key)) {
+        (ObjectKind::Array(el), Some(i)) => {
+            (i < el.len() && !matches!(el[i], Val::Empty))
+                || (i == el.len() && vm.heap.get(o).extensible && vm.heap.get_prop(o, "length").is_none_or(|p| p.writable))
+        }
+        _ => false,
+    };
+    if fast && let Some(i) = crate::numconv::array_index(key) {
+        if let ObjectKind::Array(el) = &mut vm.heap.get_mut(o).kind {
+            if i == el.len() {
+                el.push(v);
+            } else {
+                el[i] = v;
+            }
+        }
+        return Ok(());
+    }
+    let desc = vm.new_object_v();
+    if let Val::Object(d) = &desc {
+        vm.define_v(*d, Rc::from("value"), v);
+        vm.define_v(*d, Rc::from("writable"), Val::Bool(true));
+        vm.define_v(*d, Rc::from("enumerable"), Val::Bool(true));
+        vm.define_v(*d, Rc::from("configurable"), Val::Bool(true));
+    }
+    if !vm.define_own_property_v(o, &Val::String(Rc::from(key)), &desc)? {
+        return Err(vm.type_error_v(&format!("Cannot define property {key}")));
+    }
+    Ok(())
 }
 
-fn array_from(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let src = arg(args, 0);
-    let items = match &src {
-        Val::Undefined | Val::Null => return Err(vm.type_error_v("Array.from requires an array-like or iterable object")),
-        Val::Object(o) if !matches!(vm.heap.get(*o).kind, ObjectKind::Array(_) | ObjectKind::Iterator(_)) => {
-            let next = vm.get_v(&src, "next")?;
-            if vm.is_callable_v(&next) { vm.iterate_to_vec_v(&src)? } else { list_from_array_like(vm, &src)? }
-        }
-        Val::Number(_) | Val::Bool(_) => Vec::new(),
-        _ => vm.iterate_to_vec_v(&src)?,
-    };
-    let map = arg(args, 1);
-    if map.is_undefined() {
-        return Ok(vm.new_array_v(items));
+/// Calls `iterator.return()` after an abrupt completion, ignoring what it does (§7.4.11).
+fn iterator_close_on_throw(vm: &mut Vm, iter: &Val) {
+    vm.iter_close_on_throw_v(iter);
+}
+
+fn is_intrinsic_array_ctor(vm: &Vm, c: &Val) -> bool {
+    matches!(c, Val::Object(o) if *o == vm.realm.array_ctor)
+}
+
+/// `Array.of` (§23.1.2.3).
+fn array_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if is_intrinsic_array_ctor(vm, &this) || !vm.is_constructor_v(&this) {
+        return Ok(vm.new_array_v(args.to_vec()));
     }
-    if !vm.is_callable_v(&map) {
+    let a = vm.construct_v(&this, &[Val::Number(args.len() as f64)])?;
+    let Val::Object(ao) = a else { return Err(vm.type_error_v("Array.of: constructor did not return an object")) };
+    for (k, v) in args.iter().enumerate() {
+        create_data_property_or_throw(vm, ao, &k.to_string(), v.clone())?;
+    }
+    vm.set_v(&a, Rc::from("length"), Val::Number(args.len() as f64), true)?;
+    Ok(a)
+}
+
+/// `Array.from` (§23.1.2.1).
+fn array_from(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let items = arg(args, 0);
+    let mapfn = arg(args, 1);
+    let this_arg = arg(args, 2);
+    let mapping = !mapfn.is_undefined();
+    if mapping && !vm.is_callable_v(&mapfn) {
         return Err(vm.type_error_v("Array.from: when provided, the second argument must be a function"));
     }
-    let this_arg = arg(args, 2);
-    let mut out = Vec::with_capacity(items.len());
-    for (i, v) in items.into_iter().enumerate() {
-        out.push(vm.call_v(&map, this_arg.clone(), &[v, Val::Number(i as f64)])?);
+    if items.is_nullish() {
+        return Err(vm.type_error_v("Array.from requires an array-like or iterable object"));
     }
-    Ok(vm.new_array_v(out))
+    let plain = is_intrinsic_array_ctor(vm, &this) || !vm.is_constructor_v(&this);
+    let sym_it = vm.realm.sym_iterator;
+    let using = vm.get_sym_v(&items, sym_it)?;
+    if !using.is_nullish() {
+        if !vm.is_callable_v(&using) {
+            return Err(vm.type_error_v("Array.from: @@iterator is not a function"));
+        }
+        // Fast path: built-in containers and iterators collected into a plain array.
+        let builtin_source = match &items {
+            Val::String(_) | Val::Rope(_) => true,
+            Val::Object(o) => {
+                let obj = vm.heap.get(*o);
+                matches!(obj.kind, ObjectKind::Array(_) | ObjectKind::Map(_) | ObjectKind::Set(_) | ObjectKind::Iterator(_))
+                    && obj.get_sym(sym_it).is_none()
+            }
+            _ => false,
+        };
+        if plain && builtin_source && !mapping {
+            let v = vm.iterate_to_vec_v(&items)?;
+            return Ok(vm.new_array_v(v));
+        }
+        let a = if plain { vm.new_array_v(Vec::new()) } else { vm.construct_v(&this, &[])? };
+        let Val::Object(ao) = a else { return Err(vm.type_error_v("Array.from: constructor did not return an object")) };
+        let iter = vm.call_v(&using, items.clone(), &[])?;
+        if !matches!(iter, Val::Object(_)) {
+            return Err(vm.type_error_v("Result of the Symbol.iterator method is not an object"));
+        }
+        let next = vm.get_v(&iter, "next")?;
+        let mut k = 0usize;
+        loop {
+            vm.native_tick()?;
+            let res = vm.call_v(&next, iter.clone(), &[])?;
+            if !matches!(res, Val::Object(_)) {
+                return Err(vm.type_error_v("Iterator result is not an object"));
+            }
+            if vm.get_v(&res, "done")?.truthy() {
+                vm.set_v(&a, Rc::from("length"), Val::Number(k as f64), true)?;
+                return Ok(a);
+            }
+            let value = vm.get_v(&res, "value")?;
+            let mapped = if mapping {
+                match vm.call_v(&mapfn, this_arg.clone(), &[value, Val::Number(k as f64)]) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        iterator_close_on_throw(vm, &iter);
+                        return Err(e);
+                    }
+                }
+            } else {
+                value
+            };
+            if let Err(e) = create_data_property_or_throw(vm, ao, &k.to_string(), mapped) {
+                iterator_close_on_throw(vm, &iter);
+                return Err(e);
+            }
+            k += 1;
+        }
+    }
+    // Array-like path.
+    let obj = vm.to_object_v(&items)?;
+    let len = length_of(vm, obj)?;
+    let a = if plain {
+        if len > u32::MAX as usize {
+            return Err(vm.range_error_v("Invalid array length"));
+        }
+        vm.new_array_v(Vec::with_capacity(len.min(crate::vm::CAPACITY_HINT_MAX)))
+    } else {
+        vm.construct_v(&this, &[Val::Number(len as f64)])?
+    };
+    let Val::Object(ao) = a else { return Err(vm.type_error_v("Array.from: constructor did not return an object")) };
+    let src = Val::Object(obj);
+    for k in 0..len {
+        vm.native_tick()?;
+        let key = k.to_string();
+        let v = vm.get_v(&src, &key)?;
+        let mapped = if mapping { vm.call_v(&mapfn, this_arg.clone(), &[v, Val::Number(k as f64)])? } else { v };
+        create_data_property_or_throw(vm, ao, &key, mapped)?;
+    }
+    vm.set_v(&a, Rc::from("length"), Val::Number(len as f64), true)?;
+    Ok(a)
 }
 
 fn array_push(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_push(vm, &this, args);
+    if !simple_array(vm, &this, true, false) {
+        return array_generic::push(vm, &this, args);
     }
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
@@ -755,8 +1218,9 @@ fn array_push(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_pop(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_pop(vm, &this);
+    let last_is_hole = matches!(&this, Val::Object(o) if matches!(&vm.heap.get(*o).kind, ObjectKind::Array(el) if matches!(el.last(), Some(Val::Empty))));
+    if last_is_hole || !simple_array(vm, &this, false, false) {
+        return array_generic::pop(vm, &this);
     }
     let o = array_mut(vm, &this)?;
     let v = elements(vm, o).pop().unwrap_or(Val::Undefined);
@@ -764,9 +1228,14 @@ fn array_pop(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_shift(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, _args, array_shift);
+    if !simple_array(vm, &this, false, true) {
+        return array_generic::shift(vm, &this);
     }
+    array_shift_fast(vm, this, _args, None)
+}
+
+/// The in-place body, for a plain array (or `generic_mutator`'s private copy).
+fn array_shift_fast(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
     if el.is_empty() {
@@ -777,18 +1246,21 @@ fn array_shift(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R 
 }
 
 fn array_unshift(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, args, array_unshift);
+    if !simple_array(vm, &this, true, true) {
+        return array_generic::unshift(vm, &this, args);
     }
+    array_unshift_fast(vm, this, args, None)
+}
+
+/// The in-place body, for a plain array (or `generic_mutator`'s private copy).
+fn array_unshift_fast(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = array_mut(vm, &this)?;
     let el = elements(vm, o);
     el.splice(0..0, args.iter().cloned());
     Ok(Val::Number(el.len() as f64))
 }
 
-fn join(vm: &mut Vm, this: &Val, sep: &str) -> Result<String, Val> {
-    let o = vm.to_object_v(this)?;
-    let n = length_of(vm, o)?;
+fn join(vm: &mut Vm, o: ObjRef, n: usize, sep: &str) -> Result<String, Val> {
     let est = n.min(4096).saturating_mul(sep.len() + 4);
     let mut out = String::with_capacity(est);
     let is_arr = matches!(vm.heap.get(o).kind, ObjectKind::Array(_));
@@ -799,7 +1271,10 @@ fn join(vm: &mut Vm, this: &Val, sep: &str) -> Result<String, Val> {
                 return Err(vm.range_error_v("Invalid string length"));
             }
         }
-        if is_arr && let ObjectKind::Array(el) = &vm.heap.get(o).kind {
+        if is_arr
+            && let ObjectKind::Array(el) = &vm.heap.get(o).kind
+            && el.get(i).is_some_and(|v| !matches!(v, Val::Empty))
+        {
             if let Some(v) = el.get(i) {
                 match v {
                     Val::Empty | Val::Undefined | Val::Null => {}
@@ -833,20 +1308,59 @@ fn join(vm: &mut Vm, this: &Val, sep: &str) -> Result<String, Val> {
 }
 
 fn array_join(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    // §23.1.3.18: ToObject, then LengthOfArrayLike, then ToString(separator).
+    let o = vm.to_object_v(&this)?;
+    let n = length_of(vm, o)?;
     let sep = match arg(args, 0) {
         Val::Undefined => Rc::from(","),
         v => vm.to_string_v(&v)?,
     };
-    Ok(Val::String(Rc::from(join(vm, &this, &sep)?)))
+    Ok(Val::String(Rc::from(join(vm, o, n, &sep)?)))
 }
 
+/// Array.prototype.toString (§23.1.3.36): calls the object's own `join` when it is
+/// callable, and falls back to Object.prototype.toString otherwise.
 fn array_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    Ok(Val::String(Rc::from(join(vm, &this, ",")?)))
+    let o = vm.to_object_v(&this)?;
+    let join_fn = vm.get_v(&Val::Object(o), "join")?;
+    if vm.is_callable_v(&join_fn) {
+        return vm.call_v(&join_fn, Val::Object(o), &[]);
+    }
+    object_to_string(vm, Val::Object(o), &[], None)
+}
+
+/// Array.prototype.toLocaleString (§23.1.3.32, with ECMA-402's locales and options
+/// passed on): each element that is not null or undefined has its own
+/// `toLocaleString` invoked; the results are joined with ",".
+fn array_to_locale_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let len = length_of(vm, o)?;
+    let pass = &args[..args.len().min(2)];
+    let mut out = String::new();
+    for k in 0..len {
+        if k > 0 {
+            out.push(',');
+        }
+        let v = vm.get_v(&Val::Object(o), &k.to_string())?;
+        if v.is_nullish() {
+            continue;
+        }
+        let f = vm.get_v(&v, "toLocaleString")?;
+        if !vm.is_callable_v(&f) {
+            return Err(vm.type_error_v("toLocaleString is not a function"));
+        }
+        let r = vm.call_v(&f, v, pass)?;
+        out.push_str(&vm.to_string_v(&r)?);
+    }
+    Ok(Val::String(Rc::from(out)))
 }
 
 fn array_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
+    if n == 0 {
+        return Ok(Val::Number(-1.0));
+    }
     let start = rel_index(vm, &arg(args, 1), n, 0)?;
     let target = arg(args, 0);
     for i in start..n {
@@ -887,10 +1401,20 @@ fn array_last_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>
 fn array_includes(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
+    if n == 0 {
+        return Ok(Val::Bool(false));
+    }
     let start = rel_index(vm, &arg(args, 1), n, 0)?;
     let target = arg(args, 0);
+    // includes uses [[Get]] for every index (holes read as undefined), never HasProperty.
     for i in start..n {
-        let v = elem(vm, o, i)?.unwrap_or(Val::Undefined);
+        let v = match &vm.heap.get(o).kind {
+            ObjectKind::Array(el) if el.get(i).is_some_and(|v| !matches!(v, Val::Empty)) => el[i].clone(),
+            _ => {
+                vm.native_tick()?;
+                vm.get_v(&Val::Object(o), &i.to_string())?
+            }
+        };
         if val_same_value_zero(&v, &target) {
             return Ok(Val::Bool(true));
         }
@@ -950,6 +1474,9 @@ fn eval_stateless_elem(code: &crate::bytecode::FunctionCode, item: &Val) -> Opti
     Vm::eval_pure_leaf_stateless(code, std::slice::from_ref(item))
 }
 
+// Kept out of line: its 64-entry result buffer would otherwise sit in the frame of every
+// array method on the callback-recursion path (e.g. `children.map(render)`).
+#[inline(never)]
 fn each_pure_dense(
     vm: &mut Vm,
     o: ObjRef,
@@ -975,8 +1502,10 @@ fn each_pure_dense(
                         chunk_len = avail_end - i;
                         for (off, item) in el[i..avail_end].iter().enumerate() {
                             if matches!(item, Val::Empty) {
-                                local_out[off] = None;
-                                continue;
+                                // A hole may be filled by an accessor or the prototype
+                                // chain: the per-element loop below does the full lookup.
+                                stateless_ok = false;
+                                break;
                             }
                             if let Some(res) = eval_stateless_elem(code, item) {
                                 local_out[off] = Some(res);
@@ -1000,11 +1529,7 @@ fn each_pure_dense(
                 i = chunk_end;
             }
             while i < end {
-                let opt_v = match &vm.heap.get(o).kind {
-                    ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
-                    _ => None,
-                };
-                if let Some(v) = opt_v {
+                if let Some(v) = elem(vm, o, i)? {
                     let r = call_pure_leaf_elem(vm, code, v, i, o)?;
                     if !visit(vm, i, Val::Undefined, r)? {
                         return Ok(());
@@ -1016,11 +1541,7 @@ fn each_pure_dense(
         return Ok(());
     }
     for i in 0..n {
-        let opt_v = match &vm.heap.get(o).kind {
-            ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
-            _ => None,
-        };
-        if let Some(v) = opt_v {
+        if let Some(v) = elem(vm, o, i)? {
             let kept = if need_elem { v.clone() } else { Val::Undefined };
             let r = call_pure_leaf_elem(vm, code, v, i, o)?;
             if !visit(vm, i, kept, r)? {
@@ -1034,15 +1555,13 @@ fn each_pure_dense(
 /// Runs `f(element, index, array)` over the present elements in order.
 fn each(
     vm: &mut Vm,
-    this: &Val,
-    args: &[Val],
+    o: ObjRef,
+    n: usize,
+    f: Val,
+    this_arg: Val,
     need_elem: bool,
     mut visit: impl FnMut(&mut Vm, usize, Val, Val) -> Result<bool, Val>,
 ) -> Result<(), Val> {
-    let o = vm.to_object_v(this)?;
-    let f = callback(vm, args)?;
-    let this_arg = arg(args, 1);
-    let n = length_of(vm, o)?;
     let closure = vm.closure_parts(&f, &this_arg);
     if let Some((_, ref code, _, _)) = closure
         && code.pure_leaf
@@ -1062,12 +1581,29 @@ fn each(
     Ok(())
 }
 
-fn array_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object_v(&this)?;
+/// ToObject(this), LengthOfArrayLike, then the IsCallable check: the order every
+/// callback-taking Array method observes (§23.1.3).
+fn obj_len_cb(vm: &mut Vm, this: &Val, args: &[Val]) -> Result<(ObjRef, usize, Val), Val> {
+    let o = vm.to_object_v(this)?;
     let n = length_of(vm, o)?;
+    let f = callback(vm, args)?;
+    Ok((o, n, f))
+}
+
+fn array_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
+    if let Some(a) = array_species_create(vm, o, n as f64)? {
+        each(vm, o, n, f, arg(args, 1), false, |vm, i, _, r| {
+            create_data_property_or_throw(vm, a, &i.to_string(), r)?;
+            Ok(true)
+        })?;
+        return Ok(Val::Object(a));
+    }
+    array_create_len(vm, n as f64)?;
     vm.check_dense_len(n)?;
     let mut out = vec![Val::Empty; n];
-    each(vm, &this, args, false, |_, i, _, r| {
+    each(vm, o, n, f, arg(args, 1), false, |_, i, _, r| {
         out[i] = r;
         Ok(true)
     })?;
@@ -1075,15 +1611,25 @@ fn array_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_for_each(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    each(vm, &this, args, false, |_, _, _, _| Ok(true))?;
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
+    each(vm, o, n, f, arg(args, 1), false, |_, _, _, _| Ok(true))?;
     Ok(Val::Undefined)
 }
 
 fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object_v(&this)?;
-    let f = callback(vm, args)?;
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
     let this_arg = arg(args, 1);
-    let n = length_of(vm, o)?;
+    if let Some(a) = array_species_create(vm, o, 0.0)? {
+        let mut to = 0usize;
+        each(vm, o, n, f, this_arg, true, |vm, _, v, r| {
+            if r.truthy() {
+                create_data_property_or_throw(vm, a, &to.to_string(), v)?;
+                to += 1;
+            }
+            Ok(true)
+        })?;
+        return Ok(Val::Object(a));
+    }
     let closure = vm.closure_parts(&f, &this_arg);
     if let Some((_, ref code, _, _)) = closure
         && code.pure_leaf
@@ -1098,7 +1644,11 @@ fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
                 let limit = n.min(el.len());
                 while i < limit {
                     let item = &el[i];
-                    if !matches!(item, Val::Empty) {
+                    // Holes go to the full lookup below (accessors, inherited indices).
+                    if matches!(item, Val::Empty) {
+                        break;
+                    }
+                    {
                         if let Some(res) = eval_stateless_elem(code, item) {
                             if res.truthy() {
                                 out.push(item.clone());
@@ -1113,10 +1663,7 @@ fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
                     break;
                 }
             }
-            let opt_v = match &vm.heap.get(o).kind {
-                ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
-                _ => None,
-            };
+            let opt_v = elem(vm, o, i)?;
             if let Some(v) = opt_v
                 && vm.eval_pure_leaf(code, std::slice::from_ref(&v))?.truthy()
             {
@@ -1127,7 +1674,7 @@ fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
         return Ok(vm.new_array_v(out));
     }
     let mut out = Vec::new();
-    each(vm, &this, args, true, |_, _, v, r| {
+    each(vm, o, n, f, this_arg, true, |_, _, v, r| {
         if r.truthy() {
             out.push(v);
         }
@@ -1138,7 +1685,8 @@ fn array_filter(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
 
 fn array_some(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut found = false;
-    each(vm, &this, args, false, |_, _, _, r| {
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
+    each(vm, o, n, f, arg(args, 1), false, |_, _, _, r| {
         found = r.truthy();
         Ok(!found)
     })?;
@@ -1147,7 +1695,8 @@ fn array_some(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 
 fn array_every(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let mut all = true;
-    each(vm, &this, args, false, |_, _, _, r| {
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
+    each(vm, o, n, f, arg(args, 1), false, |_, _, _, r| {
         all = r.truthy();
         Ok(all)
     })?;
@@ -1156,10 +1705,8 @@ fn array_every(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 
 /// `find` family: visits holes too, front to back or back to front.
 fn find(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> Result<Option<(usize, Val)>, Val> {
-    let o = vm.to_object_v(this)?;
-    let f = callback(vm, args)?;
+    let (o, n, f) = obj_len_cb(vm, this, args)?;
     let this_arg = arg(args, 1);
-    let n = length_of(vm, o)?;
     let closure = vm.closure_parts(&f, &this_arg);
     for k in 0..n {
         let i = if reverse { n - 1 - k } else { k };
@@ -1189,9 +1736,7 @@ fn array_find_last_index(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRe
 }
 
 fn reduce(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> R {
-    let o = vm.to_object_v(this)?;
-    let f = callback(vm, args)?;
-    let n = length_of(vm, o)?;
+    let (o, n, f) = obj_len_cb(vm, this, args)?;
     let mut k = 0usize;
     let mut acc = if args.len() >= 2 {
         args[1].clone()
@@ -1219,7 +1764,10 @@ fn reduce(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> R {
                 let limit = n.min(el.len());
                 while r < limit {
                     let item = &el[r];
-                    if !matches!(item, Val::Empty) {
+                    if matches!(item, Val::Empty) {
+                        break;
+                    }
+                    {
                         let fast = match (&acc, item) {
                             (Val::Number(a), Val::Number(b)) => Vm::eval_pure_leaf_num(code, *a, *b),
                             _ => None,
@@ -1243,10 +1791,7 @@ fn reduce(vm: &mut Vm, this: &Val, args: &[Val], reverse: bool) -> R {
         while r < n {
             let i = if reverse { n - 1 - r } else { r };
             r += 1;
-            let opt_v = match &vm.heap.get(o).kind {
-                ObjectKind::Array(el) => el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned(),
-                _ => None,
-            };
+            let opt_v = elem(vm, o, i)?;
             if let Some(v) = opt_v {
                 acc = match code.leaf_max_arg {
                     0 => vm.eval_pure_leaf(code, &[])?,
@@ -1283,21 +1828,34 @@ fn array_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
     let end = rel_index(vm, &arg(args, 1), n, n)?;
     let count = end.saturating_sub(start);
-    if count > 4294967295 {
-        return Err(vm.range_error_v("Invalid array length"));
+    if let Some(a) = array_species_create(vm, o, count as f64)? {
+        let mut sink = Sink::Obj(a);
+        let mut k = 0usize;
+        for i in start..end.max(start) {
+            if let Some(v) = elem(vm, o, i)? {
+                sink.put(vm, k, v)?;
+            }
+            k += 1;
+        }
+        return sink.finish(vm, k);
     }
+    array_create_len(vm, count as f64)?;
     vm.check_dense_len(count)?;
     if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
         let end_clamped = end.max(start);
         let avail_end = end_clamped.min(el.len());
-        let mut out = Vec::with_capacity(count.min(crate::vm::CAPACITY_HINT_MAX));
-        if start < avail_end {
-            out.extend_from_slice(&el[start..avail_end]);
+        if start >= avail_end || !el[start..avail_end].iter().any(|x| matches!(x, Val::Empty)) {
+            let mut out = Vec::with_capacity(count.min(crate::vm::CAPACITY_HINT_MAX));
+            if start < avail_end {
+                out.extend_from_slice(&el[start..avail_end]);
+            }
+            if out.len() < count {
+                out.resize(count, Val::Empty);
+            }
+            if avail_end == end_clamped {
+                return Ok(vm.new_array_v(out));
+            }
         }
-        if out.len() < count {
-            out.resize(count, Val::Empty);
-        }
-        return Ok(vm.new_array_v(out));
     }
     let mut out = Vec::with_capacity(count.min(crate::vm::CAPACITY_HINT_MAX));
     for i in start..end.max(start) {
@@ -1307,9 +1865,14 @@ fn array_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_splice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, args, array_splice);
+    if !simple_array(vm, &this, true, true) {
+        return array_generic::splice(vm, &this, args);
     }
+    array_splice_fast(vm, this, args, None)
+}
+
+/// The in-place body, for a plain array (or `generic_mutator`'s private copy).
+fn array_splice_fast(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = array_mut(vm, &this)?;
     let n = elements(vm, o).len();
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
@@ -1322,30 +1885,182 @@ fn array_splice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
         }
     };
     let items: Vec<Val> = args.iter().skip(2).cloned().collect();
+    let species = array_species_create(vm, o, count as f64)?;
+    // The species constructor ran user code: re-clamp against the current elements.
+    let cur = elements(vm, o).len();
+    let (start, count) = (start.min(cur), count.min(cur.saturating_sub(start.min(cur))));
     let removed: Vec<Val> = elements(vm, o).splice(start..start + count, items).collect();
+    if let Some(a) = species {
+        let mut sink = Sink::Obj(a);
+        for (k, v) in removed.into_iter().enumerate() {
+            if !matches!(v, Val::Empty) {
+                sink.put(vm, k, v)?;
+            }
+        }
+        return sink.finish(vm, count);
+    }
     Ok(vm.new_array_v(removed))
 }
 
-fn array_concat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let mut out = Vec::new();
-    let first = Val::Object(vm.to_object_v(&this)?);
-    for v in std::iter::once(&first).chain(args.iter()) {
-        match v {
-            Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Array(_)) => {
-                if let ObjectKind::Array(el) = &vm.heap.get(*o).kind {
-                    out.extend(el.iter().cloned());
-                }
+/// Where an Array method writes its result: a fresh plain array (built as a vector), or
+/// the object a species constructor returned (written with CreateDataPropertyOrThrow).
+enum Sink {
+    Vec(Vec<Val>),
+    Obj(ObjRef),
+}
+
+impl Sink {
+    fn new(vm: &mut Vm, o: ObjRef, len: f64) -> Result<Sink, Val> {
+        Ok(match array_species_create(vm, o, len)? {
+            Some(a) => Sink::Obj(a),
+            None => {
+                array_create_len(vm, len)?;
+                Sink::Vec(Vec::new())
             }
-            other => out.push(other.clone()),
+        })
+    }
+
+    /// Writes `v` at index `i` (always `>=` every index written before).
+    fn put(&mut self, vm: &mut Vm, i: usize, v: Val) -> Result<(), Val> {
+        match self {
+            Sink::Vec(out) => {
+                if i >= MAX_DENSE {
+                    return Err(vm.range_error_v("Invalid array length: too large for this engine"));
+                }
+                if out.len() < i {
+                    out.resize(i, Val::Empty);
+                }
+                out.push(v);
+                Ok(())
+            }
+            Sink::Obj(a) => create_data_property_or_throw(vm, *a, &i.to_string(), v),
         }
     }
-    Ok(vm.new_array_v(out))
+
+    /// Finishes with Set(A, "length", n, true).
+    fn finish(self, vm: &mut Vm, n: usize) -> R {
+        match self {
+            Sink::Vec(mut out) => {
+                vm.check_dense_len(n)?;
+                out.resize(n, Val::Empty);
+                Ok(vm.new_array_v(out))
+            }
+            Sink::Obj(a) => {
+                set_length(vm, a, n as f64)?;
+                Ok(Val::Object(a))
+            }
+        }
+    }
+}
+
+const MAX_DENSE: usize = crate::vm::MAX_DENSE_ELEMENTS;
+const MAX_SAFE_LEN: usize = 9007199254740991;
+
+/// IsConcatSpreadable(o) (§23.1.3.2.1).
+fn is_concat_spreadable(vm: &mut Vm, v: &Val) -> Result<bool, Val> {
+    if !matches!(v, Val::Object(_)) {
+        return Ok(false);
+    }
+    let sym = vm.realm.sym_is_concat_spreadable;
+    let s = vm.get_sym_v(v, sym)?;
+    if !s.is_undefined() {
+        return Ok(s.truthy());
+    }
+    vm.is_array_v(v)
+}
+
+/// `Array.prototype.concat` (§23.1.3.2).
+fn array_concat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let mut sink = Sink::new(vm, o, 0.0)?;
+    let mut n = 0usize;
+    let first = Val::Object(o);
+    for e in std::iter::once(&first).chain(args.iter()) {
+        if is_concat_spreadable(vm, e)? {
+            let Val::Object(eo) = *e else { unreachable!() };
+            let len = length_of(vm, eo)?;
+            if n + len > MAX_SAFE_LEN {
+                return Err(vm.type_error_v("Array.prototype.concat: result length exceeds 2^53 - 1"));
+            }
+            // Dense fast path: a plain array copied straight into a plain result.
+            if let (Sink::Vec(out), ObjectKind::Array(el)) = (&mut sink, &vm.heap.get(eo).kind)
+                && el.len() == len
+                && !el.iter().any(|x| matches!(x, Val::Empty))
+            {
+                if out.len() < n {
+                    out.resize(n, Val::Empty);
+                }
+                out.extend(el.iter().cloned());
+                n += len;
+                continue;
+            }
+            for k in 0..len {
+                if let Some(v) = elem(vm, eo, k)? {
+                    sink.put(vm, n, v)?;
+                }
+                n += 1;
+            }
+        } else {
+            if n >= MAX_SAFE_LEN {
+                return Err(vm.type_error_v("Array.prototype.concat: result length exceeds 2^53 - 1"));
+            }
+            sink.put(vm, n, e.clone())?;
+            n += 1;
+        }
+    }
+    sink.finish(vm, n)
+}
+
+/// DeletePropertyOrThrow(o, k) (§7.3.10).
+fn delete_or_throw(vm: &mut Vm, o: ObjRef, k: usize) -> Result<(), Val> {
+    if !vm.delete_key_v(o, &Val::String(Rc::from(k.to_string())))? {
+        return Err(vm.type_error_v(&format!("Cannot delete property '{k}'")));
+    }
+    Ok(())
+}
+
+/// `Array.prototype.reverse` on anything but a plain array (§23.1.3.26).
+fn generic_reverse(vm: &mut Vm, this: &Val) -> R {
+    let o = vm.to_object_v(this)?;
+    let len = length_of(vm, o)?;
+    let middle = len / 2;
+    let target = Val::Object(o);
+    for lower in 0..middle {
+        vm.native_tick()?;
+        let upper = len - lower - 1;
+        let (lk, uk) = (lower.to_string(), upper.to_string());
+        let lower_exists = vm.has_property_v(o, &lk)?;
+        let lower_val = if lower_exists { Some(vm.get_v(&target, &lk)?) } else { None };
+        let upper_exists = vm.has_property_v(o, &uk)?;
+        let upper_val = if upper_exists { Some(vm.get_v(&target, &uk)?) } else { None };
+        match (lower_val, upper_val) {
+            (Some(lv), Some(uv)) => {
+                vm.set_v(&target, Rc::from(lk), uv, true)?;
+                vm.set_v(&target, Rc::from(uk), lv, true)?;
+            }
+            (None, Some(uv)) => {
+                vm.set_v(&target, Rc::from(lk), uv, true)?;
+                delete_or_throw(vm, o, upper)?;
+            }
+            (Some(lv), None) => {
+                delete_or_throw(vm, o, lower)?;
+                vm.set_v(&target, Rc::from(uk), lv, true)?;
+            }
+            (None, None) => {}
+        }
+    }
+    Ok(target)
 }
 
 fn array_reverse(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, _args, array_reverse);
+    if !simple_array(vm, &this, false, true) {
+        return generic_reverse(vm, &this);
     }
+    array_reverse_fast(vm, this, _args, None)
+}
+
+/// The in-place body, for a plain array (or `generic_mutator`'s private copy).
+fn array_reverse_fast(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = array_mut(vm, &this)?;
     elements(vm, o).reverse();
     Ok(this)
@@ -1353,12 +2068,11 @@ fn array_reverse(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> 
 
 fn read_dense_elements(vm: &mut Vm, o: ObjRef, n: usize) -> Result<Vec<Val>, Val> {
     vm.check_dense_len(n)?;
-    if let ObjectKind::Array(el) = &vm.heap.get(o).kind {
-        let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
-        for i in 0..n {
-            out.push(el.get(i).filter(|v| !matches!(v, Val::Empty)).cloned().unwrap_or(Val::Undefined));
-        }
-        return Ok(out);
+    if let ObjectKind::Array(el) = &vm.heap.get(o).kind
+        && el.len() >= n
+        && !el[..n].iter().any(|v| matches!(v, Val::Empty))
+    {
+        return Ok(el[..n].to_vec());
     }
     let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
     for i in 0..n {
@@ -1370,8 +2084,23 @@ fn read_dense_elements(vm: &mut Vm, o: ObjRef, n: usize) -> Result<Vec<Val>, Val
 fn array_to_reversed(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&this)?;
     let n = length_of(vm, o)?;
-    let mut out = read_dense_elements(vm, o, n)?;
-    out.reverse();
+    if n as f64 > 4294967295.0 {
+        return Err(vm.range_error_v("Invalid array length"));
+    }
+    vm.check_dense_len(n)?;
+    // §23.1.3.33: element k of the result is Get(O, len - k - 1), read in that order.
+    let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
+    for k in 0..n {
+        let from = n - k - 1;
+        let v = match &vm.heap.get(o).kind {
+            ObjectKind::Array(el) if el.get(from).is_some_and(|v| !matches!(v, Val::Empty)) => el[from].clone(),
+            _ => {
+                vm.native_tick()?;
+                vm.get_v(&Val::Object(o), &from.to_string())?
+            }
+        };
+        out.push(v);
+    }
     Ok(vm.new_array_v(out))
 }
 
@@ -1417,6 +2146,10 @@ fn array_to_spliced(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -
     };
     let insert_len = args.len().saturating_sub(2);
     let new_len = n - skip + insert_len;
+    if new_len > MAX_SAFE_LEN {
+        return Err(vm.type_error_v("Array.prototype.toSpliced: result length exceeds 2^53 - 1"));
+    }
+    array_create_len(vm, new_len as f64)?;
     vm.check_dense_len(new_len)?;
     let mut out = Vec::with_capacity(new_len.min(crate::vm::CAPACITY_HINT_MAX));
     for i in 0..start {
@@ -1441,8 +2174,12 @@ fn array_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     }
     let idx = actual as usize;
     let val = arg(args, 1);
-    let mut out = read_dense_elements(vm, o, n)?;
-    out[idx] = val;
+    vm.check_dense_len(n)?;
+    // Every index but the replaced one is read with [[Get]] (§23.1.3.39).
+    let mut out = Vec::with_capacity(n.min(crate::vm::CAPACITY_HINT_MAX));
+    for i in 0..n {
+        out.push(if i == idx { val.clone() } else { elem(vm, o, i)?.unwrap_or(Val::Undefined) });
+    }
     Ok(vm.new_array_v(out))
 }
 
@@ -1456,7 +2193,7 @@ fn compare_utf16(a: &str, b: &str) -> Ordering {
 }
 
 /// Iterative bottom-up stable merge sort reusing two backing buffers.
-fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<Val>, Val> {
+pub(crate) fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<Val>, Val> {
     let n = src.len();
     if n <= 1 {
         return Ok(src);
@@ -1466,21 +2203,7 @@ fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<
     // over dense numeric arrays: avoids millions of VM callback invocations while preserving
     // ECMA-262 stability and exact NaN / signed-zero ordering.
     if let Some((_, ref code, _, _)) = closure {
-        use crate::bytecode::Op;
-        let ops = code.code.as_slice();
-        // Skip standard 2-param prologue (`LoadArg(0), Store[Pop]Local(0), [Pop], LoadArg(1), Store[Pop]Local(1), [Pop]`).
-        let body = match ops {
-            [Op::LoadArg(0), Op::StoreLocal(0), Op::Pop, Op::LoadArg(1), Op::StoreLocal(1), Op::Pop, rest @ ..]
-            | [Op::LoadArg(0), Op::StorePopLocal(0), Op::LoadArg(1), Op::StorePopLocal(1), rest @ ..] => rest,
-            other => other,
-        };
-        let dir = match body {
-            [Op::LoadLocal(0), Op::SubLocal(1), Op::Return, ..]
-            | [Op::LoadLocal(0), Op::LoadLocal(1), Op::Sub, Op::Return, ..] => Some(1i8),
-            [Op::LoadLocal(1), Op::SubLocal(0), Op::Return, ..]
-            | [Op::LoadLocal(1), Op::LoadLocal(0), Op::Sub, Op::Return, ..] => Some(-1i8),
-            _ => None,
-        };
+        let dir = code.numeric_comparator_sign();
         if let Some(sign) = dir
             && src.iter().all(|v| matches!(v, Val::Number(_)))
         {
@@ -1562,45 +2285,51 @@ fn merge_sort_with_cmp(vm: &mut Vm, mut src: Vec<Val>, cmp: &Val) -> Result<Vec<
 }
 
 fn array_sort(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, args, array_sort);
-    }
     let cmp = arg(args, 0);
     if !cmp.is_undefined() && !vm.is_callable_v(&cmp) {
         return Err(vm.type_error_v("The comparison function must be either a function or undefined"));
     }
+    // The fast path is only exact when holes cannot inherit values: an indexed property
+    // on a prototype would be read by SortIndexedProperties.
+    let fast = simple_array(vm, &this, false, false)
+        && matches!(&this, Val::Object(o) if !vm.heap.has_index_props(*o)
+            && (array_generic::protos_index_free(vm, *o) || simple_array(vm, &this, false, true)));
+    if !fast {
+        return array_generic::sort(vm, &this, &cmp);
+    }
     let o = array_mut(vm, &this)?;
-    let all = std::mem::take(elements(vm, o));
-    let mut holes = 0usize;
-    let mut undefs = 0usize;
-    let mut defined = Vec::with_capacity(all.len());
-    for v in all {
-        match v {
-            Val::Empty => holes += 1,
-            Val::Undefined => undefs += 1,
-            other => defined.push(other),
+    // SortIndexedProperties reads every element before the comparator runs, so the
+    // comparator sees (and may mutate) the array while the sorted list is private.
+    let all: Vec<Val> = elements(vm, o).clone();
+    let holes = all.iter().filter(|v| matches!(v, Val::Empty)).count();
+    let present: Vec<Val> = all.into_iter().filter(|v| !matches!(v, Val::Empty)).collect();
+    let mut sorted = array_generic::sort_values(vm, present, &cmp)?;
+    sorted.extend(std::iter::repeat_n(Val::Empty, holes));
+    let untouched = !vm.heap.has_index_props(o) && vm.heap.get(o).extensible;
+    if untouched
+        && let ObjectKind::Array(el) = &mut vm.heap.get_mut(o).kind
+        && el.len() == sorted.len()
+    {
+        *el = sorted;
+    } else {
+        // The comparator resized the array: write back with Set, delete the rest.
+        let len = length_of(vm, o)?;
+        let target = Val::Object(o);
+        let mut j = 0usize;
+        for v in sorted.into_iter().filter(|v| !matches!(v, Val::Empty)) {
+            vm.set_v(&target, Rc::from(j.to_string()), v, true)?;
+            j += 1;
+        }
+        for k in j..len.max(j) {
+            delete_or_throw(vm, o, k)?;
         }
     }
-    let mut sorted = if cmp.is_undefined() {
-        let mut keyed: Vec<(Rc<str>, Val)> = Vec::with_capacity(defined.len());
-        for v in defined {
-            let s = vm.to_string_v(&v)?;
-            keyed.push((s, v));
-        }
-        keyed.sort_by(|(a, _), (b, _)| compare_utf16(a, b));
-        keyed.into_iter().map(|(_, v)| v).collect()
-    } else {
-        merge_sort_with_cmp(vm, defined, &cmp)?
-    };
-    sorted.extend(std::iter::repeat_n(Val::Undefined, undefs));
-    sorted.extend(std::iter::repeat_n(Val::Empty, holes));
-    *elements(vm, o) = sorted;
     Ok(this)
 }
 
 fn array_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !is_real_array(vm, &this) {
-        return generic_mutator(vm, &this, args, array_fill);
+    if !simple_array(vm, &this, false, false) || matches!(&this, Val::Object(o) if vm.heap.has_index_props(*o)) {
+        return array_generic::fill(vm, &this, args);
     }
     let o = array_mut(vm, &this)?;
     let n = elements(vm, o).len();
@@ -1613,41 +2342,80 @@ fn array_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(this)
 }
 
-fn flatten_into(vm: &mut Vm, out: &mut Vec<Val>, items: Vec<Val>, depth: f64) {
-    for v in items {
-        if depth >= 1.0
-            && let Val::Object(o) = &v
-            && matches!(vm.heap.get(*o).kind, ObjectKind::Array(_))
-        {
-            let inner: Vec<Val> = match &vm.heap.get(*o).kind {
-                ObjectKind::Array(el) => el.iter().filter(|x| !matches!(x, Val::Empty)).cloned().collect(),
-                _ => Vec::new(),
-            };
-            flatten_into(vm, out, inner, depth - 1.0);
-        } else if !matches!(v, Val::Empty) {
-            out.push(v);
+/// FlattenIntoArray without native recursion: `flat(Infinity)` on a 10^5-deep (or
+/// self-referential) array must throw a RangeError, never overflow the stack.
+/// FlattenIntoArray (§23.1.3.13.1), with the recursion turned into an explicit stack so
+/// deeply nested input cannot overflow the native stack.
+fn flatten_into_array(
+    vm: &mut Vm,
+    sink: &mut Sink,
+    source: ObjRef,
+    source_len: usize,
+    depth: f64,
+    mapper: Option<(&Val, &Val)>,
+) -> Result<usize, Val> {
+    const MAX_FLAT_NESTING: usize = 100_000;
+    let mut target = 0usize;
+    // (source, its length, next index, depth for its elements, apply mapper)
+    let mut work: Vec<(ObjRef, usize, usize, f64, bool)> = vec![(source, source_len, 0, depth, mapper.is_some())];
+    while let Some(top) = work.last_mut() {
+        let (src, len, idx, d, map) = *top;
+        if idx >= len {
+            work.pop();
+            continue;
+        }
+        top.2 += 1;
+        vm.native_tick()?;
+        let Some(mut element) = elem(vm, src, idx)? else { continue };
+        if map && let Some((f, this_arg)) = mapper {
+            element = vm.call_v(f, this_arg.clone(), &[element, Val::Number(idx as f64), Val::Object(src)])?;
+        }
+        if d > 0.0 && vm.is_array_v(&element)? {
+            let Val::Object(eo) = element else { unreachable!() };
+            let elen = length_of(vm, eo)?;
+            if work.len() >= MAX_FLAT_NESTING {
+                return Err(vm.range_error_v(crate::stack::STACK_EXCEEDED));
+            }
+            let nd = if d == f64::INFINITY { d } else { d - 1.0 };
+            work.push((eo, elen, 0, nd, false));
+        } else {
+            if target >= MAX_SAFE_LEN {
+                return Err(vm.type_error_v("Array.prototype.flat: result length exceeds 2^53 - 1"));
+            }
+            sink.put(vm, target, element)?;
+            target += 1;
+        }
+    }
+    Ok(target)
+}
+
+fn array_flat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let o = vm.to_object_v(&this)?;
+    let n = length_of(vm, o)?;
+    let depth = match arg(args, 0) {
+        Val::Undefined => 1.0,
+        v => to_integer_or_infinity(vm.to_number_v(&v)?).max(0.0),
+    };
+    let mut sink = Sink::new(vm, o, 0.0)?;
+    let k = flatten_into_array(vm, &mut sink, o, n, depth, None)?;
+    match sink {
+        Sink::Vec(out) => Ok(vm.new_array_v(out)),
+        Sink::Obj(a) => {
+            let _ = k;
+            Ok(Val::Object(a))
         }
     }
 }
 
-fn array_flat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let depth = match arg(args, 0) {
-        Val::Undefined => 1.0,
-        v => to_integer_or_infinity(vm.to_number_v(&v)?),
-    };
-    let o = vm.to_object_v(&this)?;
-    let items = list_from_array_like(vm, &Val::Object(o))?;
-    let mut out = Vec::new();
-    flatten_into(vm, &mut out, items, depth);
-    Ok(vm.new_array_v(out))
-}
-
 fn array_flat_map(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let mapped = array_map(vm, this, args, None)?;
-    let items = vm.array_values_v(&mapped);
-    let mut out = Vec::new();
-    flatten_into(vm, &mut out, items, 1.0);
-    Ok(vm.new_array_v(out))
+    let (o, n, f) = obj_len_cb(vm, &this, args)?;
+    let this_arg = arg(args, 1);
+    let mut sink = Sink::new(vm, o, 0.0)?;
+    flatten_into_array(vm, &mut sink, o, n, 1.0, Some((&f, &this_arg)))?;
+    match sink {
+        Sink::Vec(out) => Ok(vm.new_array_v(out)),
+        Sink::Obj(a) => Ok(Val::Object(a)),
+    }
 }
 
 fn array_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -1662,39 +2430,52 @@ fn array_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn array_keys(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object_v(&this)?;
-    let n = length_of(vm, o)?;
-    vm.check_dense_len(n)?;
-    let keys = (0..n).map(|i| Val::Number(i as f64)).collect();
-    let a = vm.new_array_v(keys);
-    let target = a.as_object().expect("array");
-    Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }))
+    let target = vm.to_object_v(&this)?;
+    Ok(vm.new_iterator_v(IterState::Indexed { target, index: 0, mode: IndexedMode::Keys }))
 }
 
 fn array_values_iter(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let target = vm.to_object_v(&this)?;
     if !matches!(vm.heap.get(target).kind, ObjectKind::Array(_)) {
-        let items = list_from_array_like(vm, &this)?;
-        let a = vm.new_array_v(items);
-        let target = a.as_object().expect("array");
-        return Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }));
+        return Ok(vm.new_iterator_v(IterState::Indexed { target, index: 0, mode: IndexedMode::Values }));
     }
     Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }))
 }
 
 fn array_entries(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let o = vm.to_object_v(&this)?;
-    let items = list_from_array_like(vm, &Val::Object(o))?;
-    let mut pairs = Vec::with_capacity(items.len());
-    for (i, v) in items.into_iter().enumerate() {
-        pairs.push(vm.new_array_v(vec![Val::Number(i as f64), v]));
-    }
-    let a = vm.new_array_v(pairs);
-    let target = a.as_object().expect("array");
-    Ok(vm.new_iterator_v(IterState::Array { target, index: 0 }))
+    let target = vm.to_object_v(&this)?;
+    Ok(vm.new_iterator_v(IterState::Indexed { target, index: 0, mode: IndexedMode::Entries }))
 }
 
-fn iterator_next(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+/// `%ArrayIteratorPrototype%.next` (§23.1.5.2.1): only for array iterators.
+/// True when `next` is one of the engine's own `next` methods for an iterator of this
+/// kind (generator or built-in iterator), so the iterator can be stepped internally.
+pub(crate) fn is_builtin_next(vm: &Vm, next: &Val, generator: bool) -> bool {
+    let Val::Object(f) = next else { return false };
+    let ObjectKind::Native { f, .. } = vm.heap.get(*f).kind else { return false };
+    if generator {
+        std::ptr::fn_addr_eq(f, generator_next as NativeFn)
+    } else {
+        std::ptr::fn_addr_eq(f, iterator_next as NativeFn) || std::ptr::fn_addr_eq(f, array_iterator_next as NativeFn)
+    }
+}
+
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
+fn array_iterator_next(vm: &mut Vm, this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    let ok = matches!(
+        &this,
+        Val::Object(o) if matches!(vm.heap.get(*o).kind, ObjectKind::Iterator(IterState::Array { .. } | IterState::Indexed { .. }))
+    );
+    if !ok {
+        return Err(vm.type_error_v("%ArrayIteratorPrototype%.next called on an object that is not an Array Iterator"));
+    }
+    iterator_next(vm, this, args, nt)
+}
+
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
+pub(crate) fn iterator_next(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let next = vm.iter_next_v(&this)?;
     let r = new_plain(vm);
     let done = next.is_none();
@@ -1711,6 +2492,7 @@ fn install_string(vm: &mut Vm, realm: crate::vm::Realm) {
     let c = constructor(vm, "String", 1, string_ctor, p);
     method(vm, c, "fromCharCode", 1, string_from_char_code);
     method(vm, c, "fromCodePoint", 1, string_from_code_point);
+    method(vm, c, "raw", 1, string_raw);
     let methods: &[(&str, u32, NativeFn)] = &[
         ("charAt", 1, string_char_at),
         ("charCodeAt", 1, string_char_code_at),
@@ -1732,8 +2514,8 @@ fn install_string(vm: &mut Vm, realm: crate::vm::Realm) {
         ("trimEnd", 0, string_trim_end),
         ("split", 2, string_split),
         ("repeat", 1, string_repeat),
-        ("padStart", 2, string_pad_start),
-        ("padEnd", 2, string_pad_end),
+        ("padStart", 1, string_pad_start),
+        ("padEnd", 1, string_pad_end),
         ("concat", 1, string_concat),
         ("at", 1, string_at),
         ("replace", 2, string_replace),
@@ -1742,6 +2524,9 @@ fn install_string(vm: &mut Vm, realm: crate::vm::Realm) {
         ("matchAll", 1, string_match_all),
         ("search", 1, string_search),
         ("localeCompare", 1, string_locale_compare),
+        ("normalize", 0, string_normalize),
+        ("isWellFormed", 0, string_is_well_formed),
+        ("toWellFormed", 0, string_to_well_formed),
         ("toString", 0, string_value_of),
         ("valueOf", 0, string_value_of),
     ];
@@ -1840,7 +2625,7 @@ fn string_char_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
     if i < 0.0 {
         return Ok(Val::str(""));
     }
-    Ok(utf16_at(&s, i as usize).map(|u| from_units(&[u])).unwrap_or(Val::str("")))
+    Ok(vm.str_unit_at(&s, i as usize).map(|u| vm.unit_string(u)).unwrap_or(Val::str("")))
 }
 
 fn string_char_code_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -1849,20 +2634,19 @@ fn string_char_code_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>
     if i < 0.0 {
         return Ok(Val::Number(f64::NAN));
     }
-    Ok(Val::Number(utf16_at(&s, i as usize).map(|u| u as f64).unwrap_or(f64::NAN)))
+    Ok(Val::Number(vm.str_unit_at(&s, i as usize).map(|u| u as f64).unwrap_or(f64::NAN)))
 }
 
 fn string_code_point_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
     let i = pos_arg(vm, args, 0)?;
-    let u = units(&s);
-    if i < 0.0 || i as usize >= u.len() {
+    if i < 0.0 {
         return Ok(Val::Undefined);
     }
     let i = i as usize;
-    let first = u[i];
+    let Some(first) = vm.str_unit_at(&s, i) else { return Ok(Val::Undefined) };
     if (0xD800..0xDC00).contains(&first)
-        && let Some(&second) = u.get(i + 1)
+        && let Some(second) = vm.str_unit_at(&s, i + 1)
         && (0xDC00..0xE000).contains(&second)
     {
         let cp = 0x10000 + ((first as u32 - 0xD800) << 10) + (second as u32 - 0xDC00);
@@ -1874,13 +2658,17 @@ fn string_code_point_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef
 fn string_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let raw_s = this_str(vm, &this)?;
     let raw_needle = vm.to_string_v(&arg(args, 0))?;
-    if raw_s.is_ascii() && raw_needle.is_ascii() {
+    let s_units = vm.str_units(&raw_s);
+    if s_units.is_none() && raw_needle.is_ascii() {
         let from = pos_arg(vm, args, 1)?.clamp(0.0, raw_s.len() as f64) as usize;
         return Ok(Val::Number(
             raw_s[from..].find(&*raw_needle).map(|i| (from + i) as f64).unwrap_or(-1.0),
         ));
     }
-    let s = units(&raw_s);
+    let s: Rc<[u16]> = match s_units {
+        Some(u) => u,
+        None => raw_s.encode_utf16().collect(),
+    };
     let needle = units(&raw_needle);
     let from = pos_arg(vm, args, 1)?.clamp(0.0, s.len() as f64) as usize;
     Ok(Val::Number(find_units(&s, &needle, from).map(|i| i as f64).unwrap_or(-1.0)))
@@ -1913,13 +2701,30 @@ fn string_last_index_of(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef
     Ok(Val::Number(found.map(|i| i as f64).unwrap_or(-1.0)))
 }
 
+/// §22.1.3.{8,9,24}: `includes`/`startsWith`/`endsWith` reject RegExp-like search strings.
+fn reject_regexp_arg(vm: &mut Vm, this: &Val, args: &[Val], name: &str) -> Result<(), Val> {
+    if this.is_nullish() {
+        return Err(vm.type_error_v(&format!("String.prototype.{name} called on null or undefined")));
+    }
+    if regexp_builtins::is_regexp(vm, &arg(args, 0))? {
+        return Err(vm.type_error_v(&format!("First argument to String.prototype.{name} must not be a regular expression")));
+    }
+    Ok(())
+}
+
 fn string_includes(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if this.is_nullish() {
+        return Err(vm.type_error_v("String.prototype.includes called on null or undefined"));
+    }
+    let this = Val::String(vm.to_string_v(&this)?);
+    reject_regexp_arg(vm, &this, args, "includes")?;
     let r = string_index_of(vm, this, args, None)?;
     Ok(Val::Bool(!matches!(r, Val::Number(n) if n < 0.0)))
 }
 
 fn string_starts_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let raw_s = this_str(vm, &this)?;
+    reject_regexp_arg(vm, &this, args, "startsWith")?;
     let raw_needle = vm.to_string_v(&arg(args, 0))?;
     if raw_s.is_ascii() && raw_needle.is_ascii() {
         let from = pos_arg(vm, args, 1)?.clamp(0.0, raw_s.len() as f64) as usize;
@@ -1933,6 +2738,7 @@ fn string_starts_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>)
 
 fn string_ends_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let raw_s = this_str(vm, &this)?;
+    reject_regexp_arg(vm, &this, args, "endsWith")?;
     let raw_needle = vm.to_string_v(&arg(args, 0))?;
     if raw_s.is_ascii() && raw_needle.is_ascii() {
         let end = match arg(args, 1) {
@@ -1952,32 +2758,32 @@ fn string_ends_with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -
 
 fn string_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
-    let n = utf16_len(&s);
+    let n = vm.str_len16(&s);
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
     let end = rel_index(vm, &arg(args, 1), n, n)?;
-    Ok(Val::String(Rc::from(utf16_slice(&s, start, end.max(start)))))
+    Ok(Val::String(vm.str_slice16(&s, start, end.max(start))))
 }
 
 fn string_substring(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
-    let n = utf16_len(&s) as f64;
+    let n = vm.str_len16(&s) as f64;
     let a = pos_arg(vm, args, 0)?.clamp(0.0, n) as usize;
     let b = match arg(args, 1) {
         Val::Undefined => n as usize,
         v => to_integer_or_infinity(vm.to_number_v(&v)?).clamp(0.0, n) as usize,
     };
-    Ok(Val::String(Rc::from(utf16_slice(&s, a.min(b), a.max(b)))))
+    Ok(Val::String(vm.str_slice16(&s, a.min(b), a.max(b))))
 }
 
 fn string_substr(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
-    let n = utf16_len(&s);
+    let n = vm.str_len16(&s);
     let start = rel_index(vm, &arg(args, 0), n, 0)?;
     let len = match arg(args, 1) {
         Val::Undefined => n - start,
         v => to_integer_or_infinity(vm.to_number_v(&v)?).clamp(0.0, (n - start) as f64) as usize,
     };
-    Ok(Val::String(Rc::from(utf16_slice(&s, start, start + len))))
+    Ok(Val::String(vm.str_slice16(&s, start, start + len)))
 }
 
 fn string_to_upper(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -2019,10 +2825,10 @@ fn string_split(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
         return Err(vm.type_error_v("String.prototype.split called on null or undefined"));
     }
     let sep = arg(args, 0);
-    if !sep.is_nullish() {
+    if matches!(sep, Val::Object(_)) {
         let sym = vm.realm.sym_split;
         let splitter = vm.get_sym_v(&sep, sym)?;
-        if !splitter.is_undefined() {
+        if !splitter.is_nullish() {
             return vm.call_v(&splitter, sep, &[this, arg(args, 1)]);
         }
     }
@@ -2032,19 +2838,14 @@ fn string_split(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
         v => to_uint32(vm.to_number_v(&v)?) as usize,
     };
     let mut out = Vec::new();
+    // §22.1.3.23 step 6: ToString(separator) happens before the limit check.
+    let sep_s = vm.to_string_v(&sep)?;
     if limit == 0 {
         return Ok(vm.new_array_v(out));
     }
     if sep.is_undefined() {
         return Ok(vm.new_array_v(vec![Val::String(s)]));
     }
-    if let Val::Object(ro) = sep
-        && let ObjectKind::RegExp(re) = &vm.heap.get(ro).kind
-    {
-        let re = Rc::clone(re);
-        return string_split_regexp(vm, &s, &re, limit);
-    }
-    let sep_s = vm.to_string_v(&sep)?;
     if s.is_ascii() && sep_s.is_ascii() {
         if sep_s.is_empty() {
             for &b in s.as_bytes().iter().take(limit) {
@@ -2131,13 +2932,13 @@ fn string_concat(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R
 
 fn string_at(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let s = this_str(vm, &this)?;
-    let n = utf16_len(&s) as f64;
+    let n = vm.str_len16(&s) as f64;
     let k = pos_arg(vm, args, 0)?;
     let i = if k < 0.0 { n + k } else { k };
     if i < 0.0 || i >= n {
         return Ok(Val::Undefined);
     }
-    Ok(utf16_at(&s, i as usize).map(|u| from_units(&[u])).unwrap_or(Val::Undefined))
+    Ok(vm.str_unit_at(&s, i as usize).map(|u| vm.unit_string(u)).unwrap_or(Val::Undefined))
 }
 
 /// Expands `$&`, `$$`, `` $` `` and `$'` in a replacement string.
@@ -2178,23 +2979,20 @@ fn replace(vm: &mut Vm, this: Val, args: &[Val], all: bool) -> R {
     }
     let search = arg(args, 0);
     let replacement = arg(args, 1);
-    if !all && !search.is_nullish() {
+    if matches!(search, Val::Object(_)) {
+        if all {
+            regexp_builtins::require_global_flag(vm, &search, "replaceAll")?;
+        }
         let sym = vm.realm.sym_replace;
         let replacer = vm.get_sym_v(&search, sym)?;
-        if !replacer.is_undefined() {
+        if !replacer.is_nullish() {
+            if !vm.is_callable_v(&replacer) {
+                return Err(vm.type_error_v("Symbol.replace method of the argument is not callable"));
+            }
             return vm.call_v(&replacer, search, &[this, replacement]);
         }
     }
     let s = vm.to_string_v(&this)?;
-    if let Val::Object(ro) = search
-        && let ObjectKind::RegExp(re) = &vm.heap.get(ro).kind
-    {
-        let re = Rc::clone(re);
-        if all && !re.flags.global {
-            return Err(vm.type_error_v("String.prototype.replaceAll called with a non-global RegExp argument"));
-        }
-        return string_replace_regexp(vm, &s, ro, &re, &replacement);
-    }
     let pattern = vm.to_string_v(&search)?;
     let func = vm.is_callable_v(&replacement);
     let template = if func { Rc::from("") } else { vm.to_string_v(&replacement)? };
@@ -2256,1106 +3054,61 @@ fn string_replace_all(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>)
     replace(vm, this, args, true)
 }
 
-fn expand_regexp_replacement(
-    template: &str,
-    u: &[u16],
-    m: &crate::regexp::MatchResult,
-    named: &[(Rc<str>, usize)],
-) -> String {
-    // Most templates have no `$`: copy them as they are.
-    if !template.contains('$') {
-        return template.to_string();
-    }
-    let mut out = String::new();
-    let chars: Vec<char> = template.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] != '$' || i + 1 >= chars.len() {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        }
-        match chars[i + 1] {
-            '$' => {
-                out.push('$');
-                i += 2;
-            }
-            // Each piece is built only when the template uses it: `before`/`after` are
-            // as long as the input, and building them for every match was quadratic.
-            '&' => {
-                out.push_str(&String::from_utf16_lossy(&u[m.start..m.end]));
-                i += 2;
-            }
-            '`' => {
-                out.push_str(&String::from_utf16_lossy(&u[..m.start]));
-                i += 2;
-            }
-            '\'' => {
-                out.push_str(&String::from_utf16_lossy(&u[m.end..]));
-                i += 2;
-            }
-            '<' if !named.is_empty() => {
-                if let Some(close) = chars[i + 2..].iter().position(|&c| c == '>') {
-                    let gname: String = chars[i + 2..i + 2 + close].iter().collect();
-                    if let Some((_, gidx)) = named.iter().find(|(n, _)| **n == gname)
-                        && let Some((a, b)) = m.captures.get(*gidx).copied().flatten()
-                    {
-                        out.push_str(&String::from_utf16_lossy(&u[a..b]));
-                    }
-                    i += close + 3;
-                } else {
-                    out.push('$');
-                    i += 1;
-                }
-            }
-            d if d.is_ascii_digit() => {
-                let d1 = (d as u8 - b'0') as usize;
-                let (mut num, mut used) = (d1, 2);
-                if i + 2 < chars.len() && chars[i + 2].is_ascii_digit() {
-                    let two = d1 * 10 + (chars[i + 2] as u8 - b'0') as usize;
-                    if two >= 1 && two <= m.captures.len() {
-                        num = two;
-                        used = 3;
-                    }
-                }
-                if num >= 1 && num <= m.captures.len() {
-                    if let Some((a, b)) = m.captures[num - 1] {
-                        out.push_str(&String::from_utf16_lossy(&u[a..b]));
-                    }
-                    i += used;
-                } else {
-                    out.push('$');
-                    i += 1;
-                }
-            }
-            _ => {
-                out.push('$');
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
-fn string_replace_regexp(
-    vm: &mut Vm,
-    s: &Rc<str>,
-    ro: ObjRef,
-    re: &crate::regexp::CompiledRegExp,
-    replacement: &Val,
-) -> R {
-    let func = vm.is_callable_v(replacement);
-    let template = if func { Rc::from("") } else { vm.to_string_v(replacement)? };
-    let plain_lit = !func && !template.contains('$');
-    let global = re.flags.global;
-    let ascii = s.is_ascii();
-    let mut u: Option<Rc<[u16]>> = if ascii { None } else { Some(units_cached(vm, s)) };
-    let len16 = u.as_ref().map_or(s.len(), |x| x.len());
-    let mut matches = Vec::new();
-    if global {
-        vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
-        let mut pos = 0usize;
-        while pos <= len16 {
-            let Some(m) = rx(vm, re, s, pos)? else { break };
-            let next_pos = if m.end == m.start {
-                if ascii { m.end + 1 } else { re.advance_index(s, m.end) }
-            } else {
-                m.end
-            };
-            matches.push(m);
-            pos = next_pos;
-        }
-        vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
-    } else if let Some(m) = regexp_exec_raw(vm, ro, re, s)? {
-        matches.push(m);
-    }
-
-    let mut out = String::with_capacity(s.len());
-    let mut cursor = 0usize;
-    for m in &matches {
-        if m.start >= cursor {
-            if let Some(ref uv) = u {
-                out.push_str(&String::from_utf16_lossy(&uv[cursor..m.start]));
-            } else {
-                out.push_str(&s[cursor..m.start]);
-            }
-            if plain_lit {
-                out.push_str(&template);
-            } else if func {
-                let mut cb_args = Vec::with_capacity(m.captures.len() + 4);
-                let slice_val = |a: usize, b: usize| -> Val {
-                    if let Some(ref uv) = u {
-                        from_units(&uv[a..b])
-                    } else {
-                        Val::String(Rc::from(&s[a..b]))
-                    }
-                };
-                cb_args.push(slice_val(m.start, m.end));
-                for cap in &m.captures {
-                    cb_args.push(match cap {
-                        Some((a, b)) => slice_val(*a, *b),
-                        None => Val::Undefined,
-                    });
-                }
-                cb_args.push(Val::Number(m.start as f64));
-                cb_args.push(Val::String(Rc::clone(s)));
-                if !re.named_groups.is_empty() {
-                    let uv = u.get_or_insert_with(|| units_cached(vm, s));
-                    cb_args.push(build_groups_obj(vm, uv, m, &re.named_groups));
-                }
-                let r = vm.call_v(replacement, Val::Undefined, &cb_args)?;
-                out.push_str(&vm.to_string_v(&r)?);
-            } else {
-                let uv = u.get_or_insert_with(|| units_cached(vm, s));
-                out.push_str(&expand_regexp_replacement(&template, uv, m, &re.named_groups));
-            }
-            cursor = m.end;
-        }
-    }
-    if cursor <= len16 {
-        if let Some(ref uv) = u {
-            out.push_str(&String::from_utf16_lossy(&uv[cursor..]));
-        } else {
-            out.push_str(&s[cursor..]);
-        }
-    }
-    Ok(Val::String(Rc::from(out)))
-}
-
-fn string_split_regexp(vm: &mut Vm, s: &Rc<str>, re: &crate::regexp::CompiledRegExp, limit: usize) -> R {
-    let u = units_cached(vm, s);
-    if u.is_empty() {
-        if rx(vm, re, s, 0)?.is_some() {
-            return Ok(vm.new_array_v(Vec::new()));
-        }
-        return Ok(vm.new_array_v(vec![Val::String(Rc::clone(s))]));
-    }
-    let mut out = Vec::new();
-    let mut p = 0usize;
-    let mut q = 0usize;
-    while q < u.len() {
-        let Some(m) = rx(vm, re, s, q)? else { break };
-        if m.end == p {
-            q = re.advance_index(s, q);
-            continue;
-        }
-        out.push(from_units(&u[p..m.start]));
-        if out.len() >= limit {
-            return Ok(vm.new_array_v(out));
-        }
-        for cap in &m.captures {
-            out.push(match cap {
-                Some((a, b)) => from_units(&u[*a..*b]),
-                None => Val::Undefined,
-            });
-            if out.len() >= limit {
-                return Ok(vm.new_array_v(out));
-            }
-        }
-        p = m.end;
-        q = if m.end == m.start { re.advance_index(s, m.end) } else { m.end };
-    }
-    out.push(from_units(&u[p..]));
-    Ok(vm.new_array_v(out))
-}
-
-fn to_regexp_obj(vm: &mut Vm, v: &Val, default_flags: &str) -> Result<(ObjRef, Rc<crate::regexp::CompiledRegExp>), Val> {
-    if let Val::Object(o) = v
-        && let ObjectKind::RegExp(re) = &vm.heap.get(*o).kind
-    {
-        return Ok((*o, Rc::clone(re)));
-    }
-    let pat = if v.is_undefined() { Rc::from("") } else { vm.to_string_v(v)? };
-    let o = vm.new_regexp_v(&pat, default_flags, None)?;
-    let ObjectKind::RegExp(re) = &vm.heap.get(o).kind else { unreachable!() };
-    Ok((o, Rc::clone(re)))
-}
-
 fn string_match(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if this.is_nullish() {
-        return Err(vm.type_error_v("String.prototype.match called on null or undefined"));
-    }
-    let a0 = arg(args, 0);
-    if !a0.is_nullish() {
-        let sym = vm.realm.sym_match;
-        let matcher = vm.get_sym_v(&a0, sym)?;
-        if !matcher.is_undefined() {
-            return vm.call_v(&matcher, a0, &[this]);
-        }
-    }
-    let s = vm.to_string_v(&this)?;
-    let (ro, re) = to_regexp_obj(vm, &a0, "")?;
-    regexp_match_str(vm, ro, &re, &s)
-}
-
-fn regexp_match_str(vm: &mut Vm, ro: ObjRef, re: &crate::regexp::CompiledRegExp, s: &Rc<str>) -> R {
-    if !re.flags.global {
-        return regexp_exec_on(vm, ro, re, s);
-    }
-    vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
-    let ascii = s.is_ascii();
-    let u: Option<Rc<[u16]>> = if ascii { None } else { Some(units_cached(vm, s)) };
-    let len16 = u.as_ref().map_or(s.len(), |x| x.len());
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos <= len16 {
-        let Some(m) = rx(vm, re, s, pos)? else { break };
-        out.push(if let Some(ref uv) = u {
-            from_units(&uv[m.start..m.end])
-        } else {
-            Val::String(Rc::from(&s[m.start..m.end]))
-        });
-        pos = if m.end == m.start {
-            if ascii { m.end + 1 } else { re.advance_index(s, m.end) }
-        } else {
-            m.end
-        };
-    }
-    vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(0.0), false)?;
-    if out.is_empty() {
-        Ok(Val::Null)
-    } else {
-        Ok(vm.new_array_v(out))
-    }
+    string_regexp_method(vm, this, args, "match", vm.realm.sym_match, "")
 }
 
 fn string_match_all(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if this.is_nullish() {
-        return Err(vm.type_error_v("String.prototype.matchAll called on null or undefined"));
-    }
-    let a0 = arg(args, 0);
-    if !a0.is_nullish() {
-        if let Val::Object(o) = a0
-            && let ObjectKind::RegExp(re) = &vm.heap.get(o).kind
-            && !re.flags.global
-        {
-            return Err(vm.type_error_v("String.prototype.matchAll called with a non-global RegExp argument"));
-        }
-        let sym = vm.realm.sym_match_all;
-        let matcher = vm.get_sym_v(&a0, sym)?;
-        if !matcher.is_undefined() {
-            return vm.call_v(&matcher, a0, &[this]);
-        }
-    }
-    let s = vm.to_string_v(&this)?;
-    let (_, re) = to_regexp_obj(vm, &a0, "g")?;
-    regexp_match_all_str(vm, &re, &s)
-}
-
-fn regexp_match_all_str(vm: &mut Vm, re: &crate::regexp::CompiledRegExp, s: &Rc<str>) -> R {
-    let ascii = s.is_ascii();
-    let u: Option<Rc<[u16]>> = if ascii { None } else { Some(units_cached(vm, s)) };
-    let len16 = u.as_ref().map_or(s.len(), |x| x.len());
-    let mut results = Vec::new();
-    let mut pos = 0usize;
-    while pos <= len16 {
-        let Some(m) = rx(vm, re, s, pos)? else { break };
-        let next_pos = if m.end == m.start {
-            if ascii { m.end + 1 } else { re.advance_index(s, m.end) }
-        } else {
-            m.end
-        };
-        results.push(build_match_array(vm, s, u.as_deref(), &m, &re.named_groups));
-        pos = next_pos;
-    }
-    let Val::Object(arr) = vm.new_array_v(results) else { unreachable!() };
-    let it = vm.heap.alloc(Object::new(
-        Some(vm.realm.builtin_iterator_proto),
-        ObjectKind::Iterator(IterState::Array { target: arr, index: 0 }),
-    ));
-    Ok(Val::Object(it))
+    string_regexp_method(vm, this, args, "matchAll", vm.realm.sym_match_all, "g")
 }
 
 fn string_search(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    string_regexp_method(vm, this, args, "search", vm.realm.sym_search, "")
+}
+
+/// `String.prototype.match`/`matchAll`/`search` (§22.1.3.13, .14, .23): delegate to the
+/// argument's `Symbol.*` method, or wrap the argument in a new RegExp.
+fn string_regexp_method(vm: &mut Vm, this: Val, args: &[Val], name: &str, sym: SymId, flags: &str) -> R {
     if this.is_nullish() {
-        return Err(vm.type_error_v("String.prototype.search called on null or undefined"));
+        return Err(vm.type_error_v(&format!("String.prototype.{name} called on null or undefined")));
     }
     let a0 = arg(args, 0);
-    if !a0.is_nullish() {
-        let sym = vm.realm.sym_search;
-        let searcher = vm.get_sym_v(&a0, sym)?;
-        if !searcher.is_undefined() {
-            return vm.call_v(&searcher, a0, &[this]);
+    if matches!(a0, Val::Object(_)) {
+        if name == "matchAll" {
+            regexp_builtins::require_global_flag(vm, &a0, name)?;
+        }
+        let method = vm.get_sym_v(&a0, sym)?;
+        if !method.is_nullish() {
+            if !vm.is_callable_v(&method) {
+                return Err(vm.type_error_v(&format!("{name} method of the argument is not callable")));
+            }
+            return vm.call_v(&method, a0, &[this]);
         }
     }
     let s = vm.to_string_v(&this)?;
-    let (_, re) = to_regexp_obj(vm, &a0, "")?;
-    let idx = rx(vm, &re, &s, 0)?.map(|m| m.start as f64).unwrap_or(-1.0);
-    Ok(Val::Number(idx))
+    regexp_builtins::string_regexp_invoke(vm, s, &a0, flags, sym)
 }
 
 // ---------------------------------------------------------------------------
-// RegExp
+// RegExp (see builtins/regexp_builtins.rs)
 
-fn define_getter(vm: &mut Vm, target: ObjRef, name: &str, f: NativeFn) {
-    let g = make_native(vm, &format!("get {name}"), 0, f, false);
-    vm.heap.insert_prop(
-        target,
-        Rc::from(name),
-        Property { slot: Slot::Accessor { get: Some(g), set: None }, enumerable: false, writable: true, configurable: true },
-    );
-}
-
-fn install_regexp(vm: &mut Vm, realm: crate::vm::Realm) {
-    let p = realm.regexp_proto;
-    let c = constructor(vm, "RegExp", 2, regexp_ctor, p);
-    method(vm, c, "escape", 1, regexp_static_escape);
-    let sp = make_native(vm, "get [Symbol.species]", 0, |_, this, _, _| Ok(this), false);
-    vm.define_sym_accessor(c, realm.sym_species, Some(sp), None, false);
-    method(vm, p, "exec", 1, regexp_exec);
-    method(vm, p, "test", 1, regexp_test);
-    method(vm, p, "toString", 0, regexp_to_string);
-    define_getter(vm, p, "source", regexp_get_source);
-    define_getter(vm, p, "flags", regexp_get_flags);
-    define_getter(vm, p, "global", regexp_get_global);
-    define_getter(vm, p, "ignoreCase", regexp_get_ignore_case);
-    define_getter(vm, p, "multiline", regexp_get_multiline);
-    define_getter(vm, p, "dotAll", regexp_get_dot_all);
-    define_getter(vm, p, "unicode", regexp_get_unicode);
-    define_getter(vm, p, "sticky", regexp_get_sticky);
-    define_getter(vm, p, "hasIndices", regexp_get_has_indices);
-    define_getter(vm, p, "unicodeSets", regexp_get_unicode_sets);
-    for (sym, label, len, f) in [
-        (realm.sym_match, "[Symbol.match]", 1u32, regexp_sym_match as NativeFn),
-        (realm.sym_match_all, "[Symbol.matchAll]", 1, regexp_sym_match_all),
-        (realm.sym_replace, "[Symbol.replace]", 2, regexp_sym_replace),
-        (realm.sym_search, "[Symbol.search]", 1, regexp_sym_search),
-        (realm.sym_split, "[Symbol.split]", 2, regexp_sym_split),
-    ] {
-        let fn_obj = make_native(vm, label, len, f, false);
-        vm.define_sym_hidden_v(p, sym, Val::Object(fn_obj));
-    }
-}
-
-fn regexp_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
-    let pat_arg = arg(args, 0);
-    let flags_arg = arg(args, 1);
-    if nt.is_none()
-        && flags_arg.is_undefined()
-        && let Val::Object(o) = pat_arg
-        && matches!(vm.heap.get(o).kind, ObjectKind::RegExp(_))
-    {
-        return Ok(Val::Object(o));
-    }
-    let (pattern, flags) = if let Val::Object(o) = pat_arg
-        && let ObjectKind::RegExp(re) = &vm.heap.get(o).kind
-    {
-        let src = re.source.to_string();
-        let fl = if flags_arg.is_undefined() {
-            re.flags.to_canonical_string()
-        } else {
-            vm.to_string_v(&flags_arg)?.to_string()
-        };
-        (src, fl)
-    } else {
-        let src = if pat_arg.is_undefined() { String::new() } else { vm.to_string_v(&pat_arg)?.to_string() };
-        let fl = if flags_arg.is_undefined() { String::new() } else { vm.to_string_v(&flags_arg)?.to_string() };
-        (src, fl)
-    };
-    let proto = proto_from(vm, nt, vm.realm.regexp_proto)?;
-    let obj = vm.new_regexp_v(&pattern, &flags, Some(proto))?;
-    Ok(Val::Object(obj))
-}
-
-fn regexp_static_escape(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let s = match arg(args, 0) {
-        Val::String(s) => s,
-        Val::Rope(r) => r.flatten(),
-        _ => return Err(vm.type_error_v("RegExp.escape requires a string argument")),
-    };
-    let mut out = String::with_capacity(s.len());
-    for (idx, c) in s.chars().enumerate() {
-        if idx == 0 && c.is_ascii_alphanumeric() {
-            out.push_str(&format!("\\x{:02x}", c as u32));
-            continue;
-        }
-        match c {
-            '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '/' => {
-                out.push('\\');
-                out.push(c);
-            }
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{000B}' => out.push_str("\\v"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            ',' | '-' | '=' | '<' | '>' | '#' | '&' | '!' | '%' | ':' | ';' | '@' | '~' | '\'' | '`' | '"' => {
-                out.push_str(&format!("\\x{:02x}", c as u32));
-            }
-            c if c.is_whitespace() || ('\u{0000}'..='\u{001F}').contains(&c) || c == '\u{007F}' => {
-                let cp = c as u32;
-                if cp < 0x100 {
-                    out.push_str(&format!("\\x{:02x}", cp));
-                } else {
-                    out.push_str(&format!("\\u{:04x}", cp));
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    Ok(Val::String(Rc::from(out)))
-}
-
-fn this_regexp(vm: &mut Vm, this: &Val) -> Result<(ObjRef, Rc<crate::regexp::CompiledRegExp>), Val> {
-    if let Val::Object(o) = this
-        && let ObjectKind::RegExp(re) = &vm.heap.get(*o).kind
-    {
-        return Ok((*o, Rc::clone(re)));
-    }
-    Err(vm.type_error_v("Method RegExp.prototype called on incompatible receiver"))
-}
-
-#[inline]
-fn rx_encoded(vm: &mut Vm, s: &Rc<str>, unicode: bool) -> Rc<crate::regexp::Encoded> {
-    match &vm.regex_input {
-        Some((k, e)) if Rc::ptr_eq(k, s) && e.unicode == unicode => e.clone(),
-        _ => {
-            let e = Rc::new(crate::regexp::Encoded::new(s, unicode));
-            vm.regex_input = Some((s.clone(), e.clone()));
-            e
-        }
-    }
-}
-
-#[inline]
-fn get_regexp_last_index(vm: &mut Vm, ro: ObjRef) -> Result<Val, Val> {
-    let obj = vm.heap.get(ro);
-    if obj.shape == vm.realm.regexp_shape
-        && let Some(Slot::Data(v)) = obj.slots.first()
-    {
-        return Ok(v.clone());
-    }
-    vm.get_v(&Val::Object(ro), "lastIndex")
-}
-
-#[inline]
-fn set_regexp_last_index(vm: &mut Vm, ro: ObjRef, idx: usize) -> Result<(), Val> {
-    if vm.heap.get(ro).shape == vm.realm.regexp_shape
-        && let Some(Slot::Data(slot)) = vm.heap.get_mut(ro).slots.first_mut()
-    {
-        *slot = Val::Number(idx as f64);
-        return Ok(());
-    }
-    vm.set_v(&Val::Object(ro), Rc::from("lastIndex"), Val::Number(idx as f64), false)
-}
-
-fn regexp_exec_raw_with_meta(
-    vm: &mut Vm,
-    ro: ObjRef,
-    re: &crate::regexp::CompiledRegExp,
-    s: &Rc<str>,
-) -> Result<(Option<crate::regexp::MatchResult>, bool), Val> {
-    let stateful = re.flags.global || re.flags.sticky;
-    let last_index = if stateful {
-        let li_val = get_regexp_last_index(vm, ro)?;
-        if let Val::Number(n) = li_val
-            && n >= 0.0
-            && n < u32::MAX as f64
-        {
-            n as usize
-        } else {
-            let n = to_integer_or_infinity(vm.to_number_v(&li_val)?);
-            if n < 0.0 { 0usize } else { n.min(u32::MAX as f64) as usize }
-        }
-    } else {
-        0
-    };
-    let enc = rx_encoded(vm, s, re.is_unicode());
-    let ascii = enc.ascii;
-    if stateful && last_index > enc.len_utf16 {
-        set_regexp_last_index(vm, ro, 0)?;
-        return Ok((None, ascii));
-    }
-    let m = re
-        .exec_encoded(&enc, last_index)
-        .map_err(|_| vm.range_error_v("Maximum regular expression backtracking exceeded"))?;
-    match m {
-        Some(m) => {
-            if stateful {
-                set_regexp_last_index(vm, ro, m.end)?;
-            }
-            Ok((Some(m), ascii))
-        }
-        None => {
-            if stateful {
-                set_regexp_last_index(vm, ro, 0)?;
-            }
-            Ok((None, ascii))
-        }
-    }
-}
-
-fn regexp_exec_raw(
-    vm: &mut Vm,
-    ro: ObjRef,
-    re: &crate::regexp::CompiledRegExp,
-    s: &Rc<str>,
-) -> Result<Option<crate::regexp::MatchResult>, Val> {
-    Ok(regexp_exec_raw_with_meta(vm, ro, re, s)?.0)
-}
-
-fn build_groups_obj(vm: &mut Vm, u: &[u16], m: &crate::regexp::MatchResult, named: &[(Rc<str>, usize)]) -> Val {
-    let g = vm.heap.alloc(Object::new(None, ObjectKind::Ordinary));
-    for (name, idx) in named {
-        let val = match m.captures.get(*idx).copied().flatten() {
-            Some((a, b)) => from_units(&u[a..b]),
-            None => Val::Undefined,
-        };
-        vm.define_v(g, Rc::clone(name), val);
-    }
-    Val::Object(g)
-}
-
-fn build_match_array(
-    vm: &mut Vm,
-    s: &Rc<str>,
-    u: Option<&[u16]>,
-    m: &crate::regexp::MatchResult,
-    named: &[(Rc<str>, usize)],
-) -> Val {
-    let slice_val = |a: usize, b: usize| -> Val {
-        if let Some(uv) = u {
-            from_units(&uv[a..b])
-        } else {
-            Val::String(Rc::from(&s[a..b]))
-        }
-    };
-    let mut items = Vec::with_capacity(1 + m.captures.len());
-    items.push(slice_val(m.start, m.end));
-    for cap in &m.captures {
-        items.push(match cap {
-            Some((a, b)) => slice_val(*a, *b),
-            None => Val::Undefined,
-        });
-    }
-    let arr = vm.new_array_v(items);
-    if let Val::Object(ao) = arr {
-        let groups = if named.is_empty() {
-            Val::Undefined
-        } else if let Some(uv) = u {
-            build_groups_obj(vm, uv, m, named)
-        } else {
-            let uv = units_cached(vm, s);
-            build_groups_obj(vm, &uv, m, named)
-        };
-        let shape = vm.realm.match_array_shape;
-        let obj = vm.heap.get_mut(ao);
-        obj.shape = shape;
-        obj.slots = vec![
-            Slot::Data(Val::Number(m.start as f64)),
-            Slot::Data(Val::String(Rc::clone(s))),
-            Slot::Data(groups),
-        ];
-    }
-    arr
-}
-
-fn regexp_exec_on(vm: &mut Vm, ro: ObjRef, re: &crate::regexp::CompiledRegExp, s: &Rc<str>) -> R {
-    let (Some(m), ascii) = regexp_exec_raw_with_meta(vm, ro, re, s)? else {
-        return Ok(Val::Null);
-    };
-    if ascii && re.named_groups.is_empty() {
-        return Ok(build_match_array(vm, s, None, &m, &re.named_groups));
-    }
-    let u = units_cached(vm, s);
-    Ok(build_match_array(vm, s, Some(&u), &m, &re.named_groups))
-}
-
-fn regexp_exec(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ro, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    regexp_exec_on(vm, ro, &re, &s)
-}
-
-fn regexp_test(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ro, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    Ok(Val::Bool(regexp_exec_raw(vm, ro, &re, &s)?.is_some()))
-}
-
-fn regexp_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let src = vm.get_v(&this, "source")?;
-    let fl = vm.get_v(&this, "flags")?;
-    let s = vm.to_string_v(&src)?;
-    let f = vm.to_string_v(&fl)?;
-    Ok(Val::String(Rc::from(format!("/{s}/{f}"))))
-}
-
-fn regexp_get_source(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let Val::Object(o) = this else {
-        return Err(vm.type_error_v("RegExp.prototype.source getter called on non-object"));
-    };
-    if let ObjectKind::RegExp(re) = &vm.heap.get(o).kind {
-        return Ok(Val::String(Rc::clone(&re.source)));
-    }
-    if o == vm.realm.regexp_proto {
-        return Ok(Val::str("(?:)"));
-    }
-    Err(vm.type_error_v("Method get RegExp.prototype.source called on incompatible receiver"))
-}
-
-fn regexp_get_flags(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !matches!(this, Val::Object(_)) {
-        return Err(vm.type_error_v("RegExp.prototype.flags getter called on non-object"));
-    }
-    let mut out = String::with_capacity(8);
-    for (prop, ch) in [
-        ("hasIndices", 'd'),
-        ("global", 'g'),
-        ("ignoreCase", 'i'),
-        ("multiline", 'm'),
-        ("dotAll", 's'),
-        ("unicode", 'u'),
-        ("unicodeSets", 'v'),
-        ("sticky", 'y'),
-    ] {
-        if vm.get_v(&this, prop)?.truthy() {
-            out.push(ch);
-        }
-    }
-    Ok(Val::String(Rc::from(out)))
-}
-
-fn regexp_flag_getter(vm: &mut Vm, this: &Val, extract: impl FnOnce(&crate::regexp::RegExpFlags) -> bool) -> R {
-    let Val::Object(o) = *this else {
-        return Err(vm.type_error_v("RegExp.prototype getter called on non-object"));
-    };
-    if let ObjectKind::RegExp(re) = &vm.heap.get(o).kind {
-        return Ok(Val::Bool(extract(&re.flags)));
-    }
-    if o == vm.realm.regexp_proto {
-        return Ok(Val::Undefined);
-    }
-    Err(vm.type_error_v("Method RegExp.prototype called on incompatible receiver"))
-}
-
-fn regexp_get_global(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.global)
-}
-fn regexp_get_ignore_case(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.ignore_case)
-}
-fn regexp_get_multiline(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.multiline)
-}
-fn regexp_get_dot_all(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.dot_all)
-}
-fn regexp_get_unicode(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.unicode)
-}
-fn regexp_get_sticky(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.sticky)
-}
-fn regexp_get_has_indices(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.has_indices)
-}
-fn regexp_get_unicode_sets(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    regexp_flag_getter(vm, &this, |f| f.unicode_sets)
-}
-
-fn regexp_sym_match(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let Val::Object(ro) = this else {
-        return Err(vm.type_error_v("RegExp.prototype[Symbol.match] called on non-object"));
-    };
-    let s = vm.to_string_v(&arg(args, 0))?;
-    if let ObjectKind::RegExp(re) = &vm.heap.get(ro).kind {
-        let re = Rc::clone(re);
-        if vm.get_v(&this, "exec").is_ok_and(|f| vm.is_callable_v(&f)) {
-            return regexp_match_str(vm, ro, &re, &s);
-        }
-    }
-    let global = vm.get_v(&this, "global")?.truthy();
-    let exec_fn = vm.get_v(&this, "exec")?;
-    if !global {
-        return if vm.is_callable_v(&exec_fn) {
-            vm.call_v(&exec_fn, this, &[Val::String(s)])
-        } else {
-            let (r, re) = this_regexp(vm, &this)?;
-            regexp_exec_on(vm, r, &re, &s)
-        };
-    }
-    vm.set_v(&this, Rc::from("lastIndex"), Val::Number(0.0), true)?;
-    let mut out = Vec::new();
-    let full_u = vm.get_v(&this, "unicode")?.truthy() || vm.get_v(&this, "unicodeSets")?.truthy();
-    loop {
-        let res = if vm.is_callable_v(&exec_fn) {
-            vm.call_v(&exec_fn, this.clone(), &[Val::String(Rc::clone(&s))])?
-        } else {
-            let (r, re) = this_regexp(vm, &this)?;
-            regexp_exec_on(vm, r, &re, &s)?
-        };
-        if matches!(res, Val::Null) {
-            break;
-        }
-        let m_str = vm.get_v(&res, "0")?;
-        let s_str = vm.to_string_v(&m_str)?;
-        let empty = s_str.is_empty();
-        out.push(Val::String(s_str));
-        if empty {
-            let li_v = vm.get_v(&this, "lastIndex")?;
-            let li = to_integer_or_infinity(vm.to_number_v(&li_v)?).max(0.0) as usize;
-            let next_i = advance_string_index(&s, li, full_u);
-            vm.set_v(&this, Rc::from("lastIndex"), Val::Number(next_i as f64), true)?;
-        }
-    }
-    Ok(if out.is_empty() { Val::Null } else { vm.new_array_v(out) })
-}
-
-fn regexp_sym_match_all(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ro, re) = this_regexp(vm, &this)?;
-    let _ = ro;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    regexp_match_all_str(vm, &re, &s)
-}
-
-fn regexp_sym_replace(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ro, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    string_replace_regexp(vm, &s, ro, &re, &arg(args, 1))
-}
-
-fn regexp_sym_search(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ro, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    let prev = vm.get_v(&this, "lastIndex")?;
-    vm.set_v(&this, Rc::from("lastIndex"), Val::Number(0.0), true)?;
-    let res = regexp_exec_raw(vm, ro, &re, &s);
-    vm.set_v(&this, Rc::from("lastIndex"), prev, true)?;
-    Ok(Val::Number(res?.map(|m| m.start as f64).unwrap_or(-1.0)))
-}
-
-fn regexp_sym_split(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (_, re) = this_regexp(vm, &this)?;
-    let s = vm.to_string_v(&arg(args, 0))?;
-    let limit = match arg(args, 1) {
-        Val::Undefined => u32::MAX as usize,
-        v => to_uint32(vm.to_number_v(&v)?) as usize,
-    };
-    if limit == 0 {
-        return Ok(vm.new_array_v(Vec::new()));
-    }
-    string_split_regexp(vm, &s, &re, limit)
-}
-
-fn advance_string_index(s: &str, idx: usize, unicode: bool) -> usize {
-    let u = units(s);
-    if !unicode || idx + 1 >= u.len() {
-        return idx + 1;
-    }
-    let first = u[idx];
-    let second = u[idx + 1];
-    if (0xD800..=0xDBFF).contains(&first) && (0xDC00..=0xDFFF).contains(&second) {
-        idx + 2
-    } else {
-        idx + 1
-    }
-}
+pub(crate) mod regexp_builtins;
+pub(crate) use regexp_builtins::regexp_string_iter_step;
 
 // ---------------------------------------------------------------------------
 // Promise, queueMicrotask, and Generator.prototype
 
-fn install_promise(vm: &mut Vm, realm: crate::vm::Realm) {
-    let p = realm.promise_proto;
-    let c = constructor(vm, "Promise", 1, promise_ctor, p);
-    method(vm, p, "then", 2, promise_proto_then);
-    method(vm, p, "catch", 1, promise_proto_catch);
-    method(vm, p, "finally", 1, promise_proto_finally);
-    method(vm, c, "resolve", 1, promise_static_resolve);
-    method(vm, c, "reject", 1, promise_static_reject);
-    method(vm, c, "all", 1, promise_static_all);
-    method(vm, c, "allSettled", 1, promise_static_all_settled);
-    method(vm, c, "race", 1, promise_static_race);
-    method(vm, c, "any", 1, promise_static_any);
-    method(vm, c, "withResolvers", 0, promise_static_with_resolvers);
-    method(vm, c, "try", 1, promise_static_try);
-    let g = vm.global;
-    method(vm, g, "queueMicrotask", 1, global_queue_microtask);
-}
+mod array_from_async;
+mod array_generic;
+mod math_sum_precise;
+mod function_ctor;
+mod promise_builtins;
+pub(crate) use function_ctor::is_has_instance_native;
+pub(crate) use array_from_async::{FaStep, FromAsyncSt, resume as from_async_resume};
+use promise_builtins::install_promise;
 
-fn global_queue_microtask(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let f = arg(args, 0);
-    if !vm.is_callable_v(&f) {
-        return Err(vm.type_error_v("queueMicrotask argument is not a function"));
-    }
-    vm.jobs.push_back(crate::vm::Job::Callback { func: f, this: Val::Undefined, args: Vec::new() });
-    Ok(Val::Undefined)
-}
-
-fn promise_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
-    if nt.is_none() {
-        return Err(vm.type_error_v("Promise constructor cannot be invoked without 'new'"));
-    }
-    let executor = arg(args, 0);
-    if !vm.is_callable_v(&executor) {
-        return Err(vm.type_error_v("Promise resolver is not a function"));
-    }
-    let proto = proto_from(vm, nt, vm.realm.promise_proto)?;
-    let p = vm.new_promise(Some(proto));
-    let (res, rej) = vm.make_promise_resolvers(p);
-    if let Err(e) = vm.call_v(&executor, Val::Undefined, &[res, rej]) {
-        vm.reject_promise_v(p, e);
-    }
-    Ok(Val::Object(p))
-}
-
-fn this_promise(vm: &mut Vm, this: &Val) -> Result<ObjRef, Val> {
-    if let Val::Object(o) = this
-        && matches!(vm.heap.get(*o).kind, ObjectKind::Promise(_))
-    {
-        return Ok(*o);
-    }
-    Err(vm.type_error_v("Method Promise.prototype called on incompatible receiver"))
-}
-
-fn promise_proto_then(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let p = this_promise(vm, &this)?;
-    let f1 = arg(args, 0);
-    let f2 = arg(args, 1);
-    let on_ful = vm.is_callable_v(&f1).then_some(f1);
-    let on_rej = vm.is_callable_v(&f2).then_some(f2);
-    let next = vm.promise_then(p, on_ful, on_rej);
-    Ok(Val::Object(next))
-}
-
-fn promise_proto_catch(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let then = vm.get_v(&this, "then")?;
-    vm.call_v(&then, this, &[Val::Undefined, arg(args, 0)])
-}
-
-fn promise_proto_finally(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let p = this_promise(vm, &this)?;
-    let cb = arg(args, 0);
-    if !vm.is_callable_v(&cb) {
-        let next = vm.promise_then(p, None, None);
-        return Ok(Val::Object(next));
-    }
-    let f_ful = vm.heap.alloc(Object::new(
-        Some(vm.realm.function_proto),
-        ObjectKind::PromiseHelper(PromiseHelperKind::Finally { on_finally: cb.clone(), is_reject: false }),
-    ));
-    let f_rej = vm.heap.alloc(Object::new(
-        Some(vm.realm.function_proto),
-        ObjectKind::PromiseHelper(PromiseHelperKind::Finally { on_finally: cb, is_reject: true }),
-    ));
-    let next = vm.promise_then(p, Some(Val::Object(f_ful)), Some(Val::Object(f_rej)));
-    Ok(Val::Object(next))
-}
-
-fn promise_static_resolve(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let p = vm.promise_resolve_value(arg(args, 0))?;
-    Ok(Val::Object(p))
-}
-
-fn promise_static_reject(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let p = vm.new_promise(None);
-    vm.reject_promise_v(p, arg(args, 0));
-    Ok(Val::Object(p))
-}
-
-fn promise_static_with_resolvers(vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let p = vm.new_promise(None);
-    let (resolve, reject) = vm.make_promise_resolvers(p);
-    let obj = new_plain(vm);
-    vm.define_v(obj, Rc::from("promise"), Val::Object(p));
-    vm.define_v(obj, Rc::from("resolve"), resolve);
-    vm.define_v(obj, Rc::from("reject"), reject);
-    Ok(Val::Object(obj))
-}
-
-fn promise_static_try(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if !matches!(this, Val::Object(_)) {
-        return Err(vm.type_error_v("Promise.try called on non-object"));
-    }
-    let cb = arg(args, 0);
-    let out_p = vm.new_promise(None);
-    let call_args = if args.len() > 1 { &args[1..] } else { &[] };
-    match vm.call_v(&cb, Val::Undefined, call_args) {
-        Ok(v) => {
-            if let Err(e) = vm.resolve_promise_v(out_p, v) {
-                vm.reject_promise_v(out_p, e);
-            }
-        }
-        Err(e) => {
-            vm.reject_promise_v(out_p, e);
-        }
-    }
-    Ok(Val::Object(out_p))
-}
-
-fn promise_static_all(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
-        Ok(v) => v,
-        Err(e) => {
-            vm.reject_promise_v(out_p, e);
-            return Ok(Val::Object(out_p));
-        }
-    };
-    if items.is_empty() {
-        let arr = vm.new_array_v(Vec::new());
-        vm.resolve_promise_v(out_p, arr)?;
-        return Ok(Val::Object(out_p));
-    }
-    let Val::Object(results) = vm.new_array_v(vec![Val::Undefined; items.len()]) else { unreachable!() };
-    let remaining = Rc::new(Cell::new(items.len()));
-    let settled = Rc::new(Cell::new(false));
-    let rej_fn = vm.heap.alloc(Object::new(
-        Some(vm.realm.function_proto),
-        ObjectKind::PromiseResolver { promise: out_p, reject: true, settled: Rc::clone(&settled) },
-    ));
-    for (idx, item) in items.into_iter().enumerate() {
-        let p = vm.promise_resolve_value(item)?;
-        let on_ful = vm.heap.alloc(Object::new(
-            Some(vm.realm.function_proto),
-            ObjectKind::PromiseHelper(PromiseHelperKind::AllElement {
-                index: idx,
-                results,
-                remaining: Rc::clone(&remaining),
-                promise: out_p,
-                settled: Rc::clone(&settled),
-            }),
-        ));
-        vm.attach_promise_reaction(
-            p,
-            PromiseReaction {
-                on_fulfilled: Some(Val::Object(on_ful)),
-                on_rejected: Some(Val::Object(rej_fn)),
-                next: None,
-                async_resume: None,
-            },
-        );
-    }
-    Ok(Val::Object(out_p))
-}
-
-fn promise_static_all_settled(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
-        Ok(v) => v,
-        Err(e) => {
-            vm.reject_promise_v(out_p, e);
-            return Ok(Val::Object(out_p));
-        }
-    };
-    if items.is_empty() {
-        let arr = vm.new_array_v(Vec::new());
-        vm.resolve_promise_v(out_p, arr)?;
-        return Ok(Val::Object(out_p));
-    }
-    let Val::Object(results) = vm.new_array_v(vec![Val::Undefined; items.len()]) else { unreachable!() };
-    let remaining = Rc::new(Cell::new(items.len()));
-    for (idx, item) in items.into_iter().enumerate() {
-        let p = vm.promise_resolve_value(item)?;
-        let on_ful = vm.heap.alloc(Object::new(
-            Some(vm.realm.function_proto),
-            ObjectKind::PromiseHelper(PromiseHelperKind::AllSettledElement {
-                index: idx,
-                results,
-                remaining: Rc::clone(&remaining),
-                promise: out_p,
-                is_reject: false,
-            }),
-        ));
-        let on_rej = vm.heap.alloc(Object::new(
-            Some(vm.realm.function_proto),
-            ObjectKind::PromiseHelper(PromiseHelperKind::AllSettledElement {
-                index: idx,
-                results,
-                remaining: Rc::clone(&remaining),
-                promise: out_p,
-                is_reject: true,
-            }),
-        ));
-        vm.attach_promise_reaction(
-            p,
-            PromiseReaction {
-                on_fulfilled: Some(Val::Object(on_ful)),
-                on_rejected: Some(Val::Object(on_rej)),
-                next: None,
-                async_resume: None,
-            },
-        );
-    }
-    Ok(Val::Object(out_p))
-}
-
-fn promise_static_race(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
-        Ok(v) => v,
-        Err(e) => {
-            vm.reject_promise_v(out_p, e);
-            return Ok(Val::Object(out_p));
-        }
-    };
-    let (res, rej) = vm.make_promise_resolvers(out_p);
-    for item in items {
-        let p = vm.promise_resolve_value(item)?;
-        vm.attach_promise_reaction(
-            p,
-            PromiseReaction {
-                on_fulfilled: Some(res.clone()),
-                on_rejected: Some(rej.clone()),
-                next: None,
-                async_resume: None,
-            },
-        );
-    }
-    Ok(Val::Object(out_p))
-}
-
-fn promise_static_any(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let out_p = vm.new_promise(None);
-    let items = match vm.iterate_to_vec_v(&arg(args, 0)) {
-        Ok(v) => v,
-        Err(e) => {
-            vm.reject_promise_v(out_p, e);
-            return Ok(Val::Object(out_p));
-        }
-    };
-    if items.is_empty() {
-        let errs = vm.new_array_v(Vec::new());
-        let err = vm.make_error_v(vm.realm.error_proto, "All promises were rejected");
-        if let Val::Object(eo) = err {
-            vm.define_hidden_v(eo, "name", Val::str("AggregateError"));
-            vm.define_v(eo, Rc::from("errors"), errs);
-        }
-        vm.reject_promise_v(out_p, err);
-        return Ok(Val::Object(out_p));
-    }
-    let Val::Object(errors) = vm.new_array_v(vec![Val::Undefined; items.len()]) else { unreachable!() };
-    let remaining = Rc::new(Cell::new(items.len()));
-    let settled = Rc::new(Cell::new(false));
-    let res_fn = vm.heap.alloc(Object::new(
-        Some(vm.realm.function_proto),
-        ObjectKind::PromiseResolver { promise: out_p, reject: false, settled: Rc::clone(&settled) },
-    ));
-    for (idx, item) in items.into_iter().enumerate() {
-        let p = vm.promise_resolve_value(item)?;
-        let on_rej = vm.heap.alloc(Object::new(
-            Some(vm.realm.function_proto),
-            ObjectKind::PromiseHelper(PromiseHelperKind::AnyReject {
-                index: idx,
-                errors,
-                remaining: Rc::clone(&remaining),
-                promise: out_p,
-                settled: Rc::clone(&settled),
-            }),
-        ));
-        vm.attach_promise_reaction(
-            p,
-            PromiseReaction {
-                on_fulfilled: Some(Val::Object(res_fn)),
-                on_rejected: Some(Val::Object(on_rej)),
-                next: None,
-                async_resume: None,
-            },
-        );
-    }
-    Ok(Val::Object(out_p))
-}
-
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
 fn generator_next(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Some(g) = this.as_object() else {
         return Err(vm.type_error_v("Generator.prototype.next called on non-object"));
@@ -3401,11 +3154,66 @@ fn async_generator_throw(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRe
 fn string_locale_compare(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let a = this_str(vm, &this)?;
     let b = vm.to_string_v(&arg(args, 0))?;
-    Ok(Val::Number(match a.cmp(&b) {
+    // Canonically equivalent strings must compare as equal (§22.1.3.12).
+    let nfc = crate::normalize::Form::Nfc;
+    let (a, b) = (crate::normalize::normalize(&a, nfc), crate::normalize::normalize(&b, nfc));
+    let (ua, ub): (Vec<u16>, Vec<u16>) = (a.encode_utf16().collect(), b.encode_utf16().collect());
+    Ok(Val::Number(match ua.cmp(&ub) {
         Ordering::Less => -1.0,
         Ordering::Equal => 0.0,
         Ordering::Greater => 1.0,
     }))
+}
+
+/// `String.prototype.normalize` (§22.1.3.15).
+fn string_normalize(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let s = this_str(vm, &this)?;
+    let form = match arg(args, 0) {
+        Val::Undefined => crate::normalize::Form::Nfc,
+        v => {
+            let f = vm.to_string_v(&v)?;
+            crate::normalize::Form::parse(&f)
+                .ok_or_else(|| vm.range_error_v("The normalization form should be one of NFC, NFD, NFKC, NFKD."))?
+        }
+    };
+    let out = crate::normalize::normalize(&s, form);
+    Ok(if *out == *s { Val::String(s) } else { Val::String(Rc::from(out)) })
+}
+
+/// `String.prototype.isWellFormed` (§22.1.3.10). Strings are stored as UTF-8, so lone
+/// surrogates cannot occur in them and every string is well formed.
+fn string_is_well_formed(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    this_str(vm, &this)?;
+    Ok(Val::Bool(true))
+}
+
+/// `String.prototype.toWellFormed` (§22.1.3.32).
+fn string_to_well_formed(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::String(this_str(vm, &this)?))
+}
+
+/// `String.raw` (§22.1.2.4).
+fn string_raw(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let cooked = vm.to_object_v(&arg(args, 0))?;
+    let raw = vm.get_v(&Val::Object(cooked), "raw")?;
+    let literals = Val::Object(vm.to_object_v(&raw)?);
+    let len_v = vm.get_v(&literals, "length")?;
+    let len = to_integer_or_infinity(vm.to_number_v(&len_v)?).clamp(0.0, 9007199254740991.0);
+    let mut out = String::new();
+    let subs = args.len().saturating_sub(1);
+    let mut i = 0usize;
+    while (i as f64) < len {
+        let lit = vm.get_v(&literals, &i.to_string())?;
+        out.push_str(&vm.to_string_v(&lit)?);
+        if (i + 1) as f64 >= len {
+            break;
+        }
+        if i < subs {
+            out.push_str(&vm.to_string_v(&args[i + 1])?);
+        }
+        i += 1;
+    }
+    Ok(Val::String(Rc::from(out)))
 }
 
 fn string_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -3619,7 +3427,47 @@ fn number_to_fixed(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) ->
         return Ok(Val::String(Rc::from(number_to_string(x))));
     }
     let x = if x == 0.0 { 0.0 } else { x };
-    Ok(Val::String(Rc::from(format!("{:.*}", d as usize, x))))
+    let body = fixed_half_up(x.abs(), d as usize);
+    Ok(Val::String(Rc::from(if x < 0.0 { format!("-{body}") } else { body })))
+}
+
+/// `ax` (finite, non-negative, below 1e21) with `d` digits after the point, rounding an exact
+/// tie up as Number.prototype.toFixed requires; Rust's own formatting rounds ties to even.
+fn fixed_half_up(ax: f64, d: usize) -> String {
+    let near = format!("{:.*}", d, ax);
+    // Only a value whose next digit rounds to 5 can sit exactly halfway.
+    if !format!("{:.*}", d + 1, ax).ends_with('5') {
+        return near;
+    }
+    // A double's exact decimal expansion has at most 1074 digits after the point.
+    let exact = format!("{:.1074}", ax);
+    let (int_part, frac) = exact.split_once('.').unwrap_or((&exact, ""));
+    let next = frac.as_bytes().get(d).copied().unwrap_or(b'0');
+    if next < b'5' {
+        return near;
+    }
+    let mut digits: Vec<u8> = int_part.bytes().chain(frac.bytes().take(d)).collect();
+    let mut i = digits.len();
+    loop {
+        if i == 0 {
+            digits.insert(0, b'1');
+            break;
+        }
+        i -= 1;
+        if digits[i] == b'9' {
+            digits[i] = b'0';
+        } else {
+            digits[i] += 1;
+            break;
+        }
+    }
+    let split = digits.len() - d;
+    let mut out = String::from_utf8(digits[..split].to_vec()).unwrap_or_default();
+    if d > 0 {
+        out.push('.');
+        out.push_str(std::str::from_utf8(&digits[split..]).unwrap_or(""));
+    }
+    out
 }
 
 /// Rust's `{:e}` output (`1.5e3`, `2e-7`) in JavaScript's form (`1.5e+3`, `2e-7`).
@@ -3721,8 +3569,9 @@ fn boolean_value_of(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) 
 // Errors
 
 fn install_errors(vm: &mut Vm, realm: crate::vm::Realm) {
-    let list: [(&str, ObjRef, NativeFn); 6] = [
+    let list: [(&str, ObjRef, NativeFn); 7] = [
         ("Error", realm.error_proto, error_ctor),
+        ("EvalError", realm.eval_error_proto, eval_error_ctor),
         ("TypeError", realm.type_error_proto, type_error_ctor),
         ("RangeError", realm.range_error_proto, range_error_ctor),
         ("ReferenceError", realm.reference_error_proto, reference_error_ctor),
@@ -3741,6 +3590,19 @@ fn install_errors(vm: &mut Vm, realm: crate::vm::Realm) {
             }
             // Subclass constructors inherit from Error.
             Some(b) => vm.heap.get_mut(c).proto = Some(b),
+        }
+    }
+    let base = base.expect("Error is installed first");
+    for (name, proto, len, f) in [
+        ("AggregateError", realm.aggregate_error_proto, 2, aggregate_error_ctor as NativeFn),
+        ("SuppressedError", realm.suppressed_error_proto, 3, suppressed_error_ctor as NativeFn),
+    ] {
+        let c = constructor(vm, name, len, f, proto);
+        vm.define_hidden_v(proto, "name", Val::str(name));
+        vm.define_hidden_v(proto, "message", Val::str(""));
+        vm.heap.get_mut(c).proto = Some(base);
+        if name == "AggregateError" {
+            vm.realm.aggregate_error_ctor = c;
         }
     }
     method(vm, realm.error_proto, "toString", 0, error_to_string);
@@ -3764,14 +3626,40 @@ fn error_static_is_error(_vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<Obj
     Ok(Val::Bool(is_err))
 }
 
+/// get Error.prototype.stack (error stack accessor): a string for Error objects,
+/// undefined for other objects.
 fn error_stack_get(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let Val::Object(o) = this else { return Ok(Val::Undefined) };
+    let Val::Object(o) = this else {
+        return Err(vm.type_error_v("Error.prototype.stack getter called on a non-object"));
+    };
     Ok(vm.materialize_stack(o).unwrap_or(Val::Undefined))
 }
 
+/// set Error.prototype.stack: SetterThatIgnoresPrototypeProperties(this,
+/// %Error.prototype%, "stack", v) for a String `v`.
 fn error_stack_set(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    if let Val::Object(o) = this {
-        vm.define_hidden_v(o, "stack", arg(args, 0));
+    let Val::Object(o) = this else {
+        return Err(vm.type_error_v("Error.prototype.stack setter called on a non-object"));
+    };
+    let v = arg(args, 0);
+    if !matches!(v, Val::String(_) | Val::Rope(_)) {
+        return Err(vm.type_error_v("Error.prototype.stack must be set to a string"));
+    }
+    if o == vm.realm.error_proto {
+        return Err(vm.type_error_v("Cannot set stack on Error.prototype"));
+    }
+    let key = Val::str("stack");
+    let desc = vm.get_own_property_descriptor_v(o, &key)?;
+    if desc.is_undefined() {
+        let d = new_plain(vm);
+        for (k, val) in [("value", v), ("writable", Val::Bool(true)), ("enumerable", Val::Bool(true)), ("configurable", Val::Bool(true))] {
+            vm.define_v(d, Rc::from(k), val);
+        }
+        if !vm.define_own_property_v(o, &key, &Val::Object(d))? {
+            return Err(vm.type_error_v("Cannot define property stack"));
+        }
+    } else {
+        vm.set_v(&this, Rc::from("stack"), v, true)?;
     }
     Ok(Val::Undefined)
 }
@@ -3797,6 +3685,38 @@ fn construct_error(vm: &mut Vm, args: &[Val], nt: Option<ObjRef>, default: ObjRe
 fn error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     let p = vm.realm.error_proto;
     construct_error(vm, args, nt, p)
+}
+
+fn eval_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    let p = vm.realm.eval_error_proto;
+    construct_error(vm, args, nt, p)
+}
+
+/// `AggregateError(errors, message, options)` (§20.5.7.1.1).
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
+fn aggregate_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    let p = vm.realm.aggregate_error_proto;
+    let o = construct_error(vm, &[arg(args, 1), arg(args, 2)], nt, p)?;
+    let list = vm.iterate_to_vec_v(&arg(args, 0))?;
+    let arr = vm.new_array_v(list);
+    if let Val::Object(oo) = o {
+        vm.define_hidden_v(oo, "errors", arr);
+    }
+    Ok(o)
+}
+
+/// `SuppressedError(error, suppressed, message)` (Explicit Resource Management).
+// Compared by address (fast paths), so it must keep a single address.
+#[inline(never)]
+fn suppressed_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
+    let p = vm.realm.suppressed_error_proto;
+    let o = construct_error(vm, &[arg(args, 2)], nt, p)?;
+    if let Val::Object(oo) = o {
+        vm.define_hidden_v(oo, "error", arg(args, 0));
+        vm.define_hidden_v(oo, "suppressed", arg(args, 1));
+    }
+    Ok(o)
 }
 
 fn type_error_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
@@ -3850,6 +3770,11 @@ fn install_math(vm: &mut Vm) {
     let m = new_plain(vm);
     let g = vm.global;
     vm.define_hidden_v(g, "Math", Val::Object(m));
+    let tag_sym = vm.realm.sym_to_string_tag;
+    vm.heap.get_mut(m).insert_sym(
+        tag_sym,
+        Property { slot: Slot::Data(Val::str("Math")), enumerable: false, writable: false, configurable: true },
+    );
     let consts = [
         ("PI", std::f64::consts::PI),
         ("E", std::f64::consts::E),
@@ -3891,6 +3816,7 @@ fn install_math(vm: &mut Vm) {
         ("acosh", 1, |vm, _, a, _| unary(vm, a, f64::acosh)),
         ("atanh", 1, |vm, _, a, _| unary(vm, a, f64::atanh)),
         ("fround", 1, |vm, _, a, _| unary(vm, a, |x| x as f32 as f64)),
+        ("f16round", 1, |vm, _, a, _| unary(vm, a, crate::numconv::f16_round)),
         ("clz32", 1, |vm, _, a, _| unary(vm, a, |x| to_uint32(x).leading_zeros() as f64)),
         ("atan2", 2, |vm, _, a, _| binary(vm, a, f64::atan2)),
         ("pow", 2, |vm, _, a, _| binary(vm, a, js_pow)),
@@ -3898,6 +3824,7 @@ fn install_math(vm: &mut Vm) {
         ("max", 2, math_max),
         ("min", 2, math_min),
         ("hypot", 2, math_hypot),
+        ("sumPrecise", 1, math_sum_precise::sum_precise),
         ("random", 0, math_random),
     ];
     for (name, len, f) in fns {
@@ -3996,6 +3923,8 @@ fn install_json(vm: &mut Vm) {
     vm.define_hidden_v(g, "JSON", Val::Object(j));
     method(vm, j, "stringify", 3, json_stringify);
     method(vm, j, "parse", 2, json_parse);
+    method(vm, j, "rawJSON", 1, json_raw_json);
+    method(vm, j, "isRawJSON", 1, json_is_raw_json);
     let tag_sym = vm.realm.sym_to_string_tag;
     vm.heap.get_mut(j).insert_sym(
         tag_sym,
@@ -4082,6 +4011,8 @@ struct JsonWriter {
     props: Option<Vec<Rc<str>>>,
     /// True when Object.prototype and Array.prototype have no `toJSON` property at stringify start.
     clean_builtin_protos: bool,
+    /// Deeply nested structures throw a RangeError instead of overflowing the native stack.
+    guard: crate::stack::StackGuard,
 }
 
 impl JsonWriter {
@@ -4116,6 +4047,9 @@ impl JsonWriter {
 
     /// SerializeJSONProperty: `v` is `holder[key]`.
     fn write(&mut self, vm: &mut Vm, holder: &Val, key: &str, mut v: Val, indent: &str, out: &mut String) -> Result<bool, Val> {
+        if self.guard.exceeded() {
+            return Err(vm.range_error_v(crate::stack::STACK_EXCEEDED));
+        }
         let wants_to_json = match v {
             Val::Object(o) => has_custom_to_json(vm, o, self.clean_builtin_protos),
             Val::SmallBigInt(_) | Val::BigInt(_) => true,
@@ -4140,6 +4074,14 @@ impl JsonWriter {
                     _ => {}
                 }
             }
+        }
+        if let Val::Object(o2) = v
+            && matches!(vm.heap.get(o2).kind, ObjectKind::RawJson)
+        {
+            // A raw JSON object (§25.5.2.2 step 4): its text, verbatim.
+            let raw = vm.get_v(&v, "rawJSON")?;
+            out.push_str(&vm.to_string_v(&raw)?);
+            return Ok(true);
         }
         if let Some(res) = Self::write_primitive(vm, &v, out)? {
             return Ok(res);
@@ -4391,7 +4333,7 @@ fn json_stringify(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) ->
     };
     let clean_builtin_protos = !has_custom_to_json(vm, vm.realm.object_proto, false)
         && !has_custom_to_json(vm, vm.realm.array_proto, false);
-    let mut w = JsonWriter { gap, stack: Vec::new(), replacer, props, clean_builtin_protos };
+    let mut w = JsonWriter { gap, stack: Vec::new(), replacer, props, clean_builtin_protos, guard: crate::stack::StackGuard::new() };
     let mut out = String::with_capacity(1024);
     if w.write(vm, &holder, "", value, "", &mut out)? {
         Ok(Val::String(Rc::from(out)))
@@ -4401,21 +4343,144 @@ fn json_stringify(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) ->
 }
 
 /// InternalizeJSONProperty(holder, name, reviver).
-fn json_internalize(vm: &mut Vm, holder: &Val, name: Rc<str>, reviver: &Val, depth: usize) -> R {
-    if depth > 10_000 {
+/// A JSON Parse Record (JSON.parse source text access): the value a parse node produced,
+/// its source text when it is a primitive, and the records of its elements or entries.
+enum JsonRec {
+    Prim { val: Val, src: Rc<str> },
+    Arr { val: Val, elems: Vec<JsonRec> },
+    Obj { val: Val, entries: Vec<(Rc<str>, JsonRec)> },
+}
+
+impl JsonRec {
+    fn val(&self) -> &Val {
+        match self {
+            JsonRec::Prim { val, .. } | JsonRec::Arr { val, .. } | JsonRec::Obj { val, .. } => val,
+        }
+    }
+}
+
+/// Builds the parse records for already-validated JSON `text` whose parsed value is `val`.
+fn json_build_rec(vm: &mut Vm, text: &str, pos: &mut usize, val: Val, guard: &crate::stack::StackGuard) -> Result<JsonRec, Val> {
+    if guard.exceeded() {
+        return Err(vm.range_error_v(crate::stack::STACK_EXCEEDED));
+    }
+    let b = text.as_bytes();
+    let ws = |pos: &mut usize| {
+        while *pos < b.len() && matches!(b[*pos], b' ' | b'\t' | b'\n' | b'\r') {
+            *pos += 1;
+        }
+    };
+    let string_end = |mut i: usize| {
+        i += 1;
+        while i < b.len() && b[i] != b'"' {
+            i += if b[i] == b'\\' { 2 } else { 1 };
+        }
+        i + 1
+    };
+    ws(pos);
+    match b.get(*pos) {
+        Some(b'[') => {
+            *pos += 1;
+            let mut elems = Vec::new();
+            loop {
+                ws(pos);
+                match b.get(*pos) {
+                    Some(b']') | None => break,
+                    Some(b',') => *pos += 1,
+                    _ => {
+                        let child = vm.get_v(&val, &elems.len().to_string())?;
+                        elems.push(json_build_rec(vm, text, pos, child, guard)?);
+                    }
+                }
+            }
+            *pos += 1;
+            Ok(JsonRec::Arr { val, elems })
+        }
+        Some(b'{') => {
+            *pos += 1;
+            let mut entries: Vec<(Rc<str>, JsonRec)> = Vec::new();
+            loop {
+                ws(pos);
+                match b.get(*pos) {
+                    Some(b'}') | None => break,
+                    Some(b',') => *pos += 1,
+                    _ => {
+                        let end = string_end(*pos);
+                        let raw = &text[*pos..end];
+                        let key: Rc<str> = if raw.contains('\\') {
+                            let mut p = JsonParser {
+                                s: raw.as_bytes(),
+                                src: raw,
+                                i: 0,
+                                keys: FxHashMap::default(),
+                                key_stack: Vec::new(),
+                                slot_stack: Vec::new(),
+                                guard: crate::stack::StackGuard::new(),
+                            };
+                            let k = p.value(vm)?;
+                            vm.to_string_v(&k)?
+                        } else {
+                            Rc::from(&raw[1..raw.len() - 1])
+                        };
+                        *pos = end;
+                        ws(pos);
+                        *pos += 1; // ':'
+                        // Only the last of duplicate keys is in the object.
+                        let child = vm.get_v(&val, &key)?;
+                        let rec = json_build_rec(vm, text, pos, child, guard)?;
+                        entries.retain(|(k, _)| *k != key);
+                        entries.push((key, rec));
+                    }
+                }
+            }
+            *pos += 1;
+            Ok(JsonRec::Obj { val, entries })
+        }
+        Some(b'"') => {
+            let end = string_end(*pos);
+            let src = Rc::from(&text[*pos..end]);
+            *pos = end;
+            Ok(JsonRec::Prim { val, src })
+        }
+        _ => {
+            let start = *pos;
+            while *pos < b.len() && !matches!(b[*pos], b',' | b']' | b'}' | b' ' | b'\t' | b'\n' | b'\r') {
+                *pos += 1;
+            }
+            Ok(JsonRec::Prim { val, src: Rc::from(&text[start..*pos]) })
+        }
+    }
+}
+
+/// InternalizeJSONProperty (§25.5.1.1), with the source text access context.
+fn json_internalize(vm: &mut Vm, holder: &Val, name: Rc<str>, reviver: &Val, rec: Option<&JsonRec>, guard: &crate::stack::StackGuard) -> R {
+    if guard.exceeded() {
         return Err(vm.range_error_v("Maximum call stack size exceeded"));
     }
     let val = vm.get_v(holder, &name)?;
+    let context = new_plain(vm);
+    let rec = rec.filter(|r| val_same_value(r.val(), &val));
+    if let Some(JsonRec::Prim { src, .. }) = rec
+        && !matches!(val, Val::Object(_))
+    {
+        vm.define_v(context, Rc::from("source"), Val::String(Rc::clone(src)));
+    }
     if let Val::Object(o) = val {
-        let keys: Vec<Rc<str>> = if vm.is_array_v(&val)? {
+        let is_array = vm.is_array_v(&val)?;
+        let keys: Vec<Rc<str>> = if is_array {
             let len = length_of(vm, o)?;
             (0..len).map(|i| Rc::from(i.to_string())).collect()
         } else {
             vm.own_string_keys_trapped_v(o, true)?
         };
-        for k in keys {
+        for (i, k) in keys.into_iter().enumerate() {
             vm.native_tick()?;
-            let new_el = json_internalize(vm, &val, Rc::clone(&k), reviver, depth + 1)?;
+            let child = match rec {
+                Some(JsonRec::Arr { elems, .. }) if is_array => elems.get(i),
+                Some(JsonRec::Obj { entries, .. }) if !is_array => entries.iter().find(|(ek, _)| *ek == k).map(|(_, r)| r),
+                _ => None,
+            };
+            let new_el = json_internalize(vm, &val, Rc::clone(&k), reviver, child, guard)?;
             let key_v = Val::String(Rc::clone(&k));
             if new_el.is_undefined() {
                 vm.delete_key_v(o, &key_v)?;
@@ -4429,7 +4494,7 @@ fn json_internalize(vm: &mut Vm, holder: &Val, name: Rc<str>, reviver: &Val, dep
             }
         }
     }
-    vm.call_v(reviver, holder.clone(), &[Val::String(name), val])
+    vm.call_v(reviver, holder.clone(), &[Val::String(name), val, Val::Object(context)])
 }
 
 struct JsonParser<'a> {
@@ -4439,6 +4504,7 @@ struct JsonParser<'a> {
     keys: FxHashMap<&'a str, Rc<str>>,
     key_stack: Vec<Rc<str>>,
     slot_stack: Vec<Slot>,
+    guard: crate::stack::StackGuard,
 }
 
 impl<'a> JsonParser<'a> {
@@ -4457,6 +4523,9 @@ impl<'a> JsonParser<'a> {
     }
 
     fn value(&mut self, vm: &mut Vm) -> R {
+        if self.guard.exceeded() {
+            return Err(vm.range_error_v(crate::stack::STACK_EXCEEDED));
+        }
         self.ws();
         let Some(&c) = self.s.get(self.i) else { return Err(self.fail(vm)) };
         match c {
@@ -4762,6 +4831,7 @@ fn json_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         keys: FxHashMap::default(),
         key_stack: Vec::with_capacity(16),
         slot_stack: Vec::with_capacity(16),
+        guard: crate::stack::StackGuard::new(),
     };
     let v = p.value(vm)?;
     p.ws();
@@ -4772,9 +4842,50 @@ fn json_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !vm.is_callable_v(&reviver) {
         return Ok(v);
     }
+    let guard = crate::stack::StackGuard::new();
+    let mut pos = 0;
+    let rec = json_build_rec(vm, &text, &mut pos, v.clone(), &guard)?;
     let root = new_plain(vm);
     vm.define_v(root, Rc::from(""), v);
-    json_internalize(vm, &Val::Object(root), Rc::from(""), &reviver, 0)
+    json_internalize(vm, &Val::Object(root), Rc::from(""), &reviver, Some(&rec), &guard)
+}
+
+/// `JSON.rawJSON(text)`: a frozen, null-prototype object whose `rawJSON` is `text`, which
+/// must be one JSON primitive (no object or array, no surrounding whitespace).
+fn json_raw_json(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let text = vm.to_string_v(&arg(args, 0))?;
+    let bytes = text.as_bytes();
+    let edge_ws = |b: u8| matches!(b, b'\t' | b'\n' | b'\r' | b' ');
+    if bytes.is_empty() || edge_ws(bytes[0]) || edge_ws(bytes[bytes.len() - 1]) {
+        return Err(vm.syntax_error_v("JSON.rawJSON: the text must not be empty or start or end with whitespace"));
+    }
+    if matches!(bytes[0], b'{' | b'[') {
+        return Err(vm.syntax_error_v("JSON.rawJSON: the text must be a JSON primitive, not an object or array"));
+    }
+    let mut p = JsonParser {
+        s: bytes,
+        src: &text,
+        i: 0,
+        keys: FxHashMap::default(),
+        key_stack: Vec::new(),
+        slot_stack: Vec::new(),
+        guard: crate::stack::StackGuard::new(),
+    };
+    p.value(vm)?;
+    p.ws();
+    if p.i < p.s.len() {
+        return Err(p.fail(vm));
+    }
+    let o = vm.heap.alloc(Object::new(None, ObjectKind::RawJson));
+    vm.define_v(o, Rc::from("rawJSON"), Val::String(text));
+    vm.heap.get_mut(o).extensible = false;
+    vm.heap.freeze_props(o);
+    Ok(Val::Object(o))
+}
+
+/// `JSON.isRawJSON(O)`: whether `O` was made by `JSON.rawJSON`.
+fn json_is_raw_json(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Bool(matches!(arg(args, 0), Val::Object(o) if matches!(vm.heap.get(o).kind, ObjectKind::RawJson))))
 }
 
 // ---------------------------------------------------------------------------
@@ -4784,9 +4895,83 @@ fn install_console(vm: &mut Vm) {
     let c = new_plain(vm);
     let g = vm.global;
     vm.define_hidden_v(g, "console", Val::Object(c));
-    for name in ["log", "info", "warn", "error", "debug"] {
+    // The WHATWG Console namespace. Output goes to `vm.console`, one line per call.
+    for name in ["log", "info", "warn", "error", "debug", "dir", "dirxml", "table", "trace"] {
         method(vm, c, name, 0, console_log);
     }
+    method(vm, c, "assert", 0, console_assert);
+    method(vm, c, "group", 0, console_log);
+    method(vm, c, "groupCollapsed", 0, console_log);
+    method(vm, c, "groupEnd", 0, console_nothing);
+    method(vm, c, "clear", 0, console_nothing);
+    method(vm, c, "count", 0, console_count);
+    method(vm, c, "countReset", 0, console_count_reset);
+    method(vm, c, "time", 0, console_time);
+    method(vm, c, "timeLog", 0, console_time_log);
+    method(vm, c, "timeEnd", 0, console_time_end);
+}
+
+fn console_nothing(_vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+    Ok(Val::Undefined)
+}
+
+/// `console.assert(condition, ...data)`: logs "Assertion failed" and the data when the
+/// condition is falsy; it never throws.
+fn console_assert(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    if arg(args, 0).truthy() {
+        return Ok(Val::Undefined);
+    }
+    let rest: Vec<String> = args.iter().skip(1).map(|a| vm.display_v(a)).collect();
+    let line = if rest.is_empty() { "Assertion failed".to_string() } else { format!("Assertion failed: {}", rest.join(" ")) };
+    vm.console.push(line);
+    Ok(Val::Undefined)
+}
+
+fn console_label(vm: &mut Vm, args: &[Val]) -> Result<String, Val> {
+    match arg(args, 0) {
+        Val::Undefined => Ok("default".to_string()),
+        v => vm.to_string_v(&v).map(|s| s.to_string()),
+    }
+}
+
+fn console_count(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let label = console_label(vm, args)?;
+    let n = vm.console_counts.entry(label.clone()).or_insert(0);
+    *n += 1;
+    let line = format!("{label}: {n}");
+    vm.console.push(line);
+    Ok(Val::Undefined)
+}
+
+fn console_count_reset(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let label = console_label(vm, args)?;
+    vm.console_counts.insert(label, 0);
+    Ok(Val::Undefined)
+}
+
+fn console_time(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    let label = console_label(vm, args)?;
+    vm.console_timers.entry(label).or_insert_with(std::time::Instant::now);
+    Ok(Val::Undefined)
+}
+
+fn console_time_report(vm: &mut Vm, args: &[Val], end: bool) -> R {
+    let label = console_label(vm, args)?;
+    let start = if end { vm.console_timers.remove(&label) } else { vm.console_timers.get(&label).copied() };
+    let line = match start {
+        Some(t) => format!("{label}: {:.3} ms", t.elapsed().as_secs_f64() * 1000.0),
+        None => format!("Timer '{label}' does not exist"),
+    };
+    vm.console.push(line);
+    Ok(Val::Undefined)
+}
+
+fn console_time_log(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    console_time_report(vm, args, false)
+}
+
+fn console_time_end(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    console_time_report(vm, args, true)
 }
 
 fn console_log(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -4815,7 +5000,7 @@ fn global_eval(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R 
     let Some(s) = v.flatten_str() else {
         return Ok(v);
     };
-    vm.eval_script_v(&s)
+    vm.indirect_eval_v(&s)
 }
 
 fn is_uri_unescaped(b: u8, full_uri: bool) -> bool {
@@ -4950,15 +5135,25 @@ fn global_is_finite(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) 
     Ok(Val::Bool(vm.to_number_v(&arg(args, 0))?.is_finite()))
 }
 
-/// Runs a regex search, turning a blown backtracking budget into a catchable error.
-fn rx(
-    vm: &mut Vm,
-    re: &crate::regexp::CompiledRegExp,
-    s: &Rc<str>,
-    pos: usize,
-) -> Result<Option<crate::regexp::MatchResult>, Val> {
-    let enc = rx_encoded(vm, s, re.is_unicode());
-    re.exec_encoded(&enc, pos).map_err(|_| vm.range_error_v("Maximum regular expression backtracking exceeded"))
+/// The regex input encoding of `s`, cached for the last string matched.
+#[inline]
+fn rx_encoded(vm: &mut Vm, s: &Rc<str>, unicode: bool) -> Rc<crate::regexp::Encoded> {
+    match &vm.regex_input {
+        Some((k, e)) if Rc::ptr_eq(k, s) && e.unicode == unicode => e.clone(),
+        _ => {
+            // A long input's ASCII verdict is kept in the engine's per-string cache, which holds
+            // many strings at once, so a tokenizer that alternates between a big source and
+            // small token strings does not rescan the source on every `exec`.
+            let known_ascii = s.len() >= crate::vm::STR_INFO_MIN_LEN && vm.str_is_ascii(s);
+            let e = Rc::new(if known_ascii {
+                crate::regexp::Encoded::from_ascii_rc(s, unicode)
+            } else {
+                crate::regexp::Encoded::from_rc(s, unicode)
+            });
+            vm.regex_input = Some((s.clone(), e.clone()));
+            e
+        }
+    }
 }
 
 /// The UTF-16 units of `s`, cached for the last string asked for.

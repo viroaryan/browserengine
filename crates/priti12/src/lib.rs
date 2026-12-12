@@ -11,17 +11,37 @@ pub mod builtins;
 pub mod bytecode;
 pub mod collections;
 pub mod compiler;
+pub mod date;
 pub mod heap;
+pub mod iterator_helpers;
+pub mod jit;
+pub mod atomics;
+pub mod disposal;
 pub mod lexer;
 pub mod numconv;
+#[cfg(feature = "op-stats")]
+pub mod op_stats;
 pub mod parser;
 pub mod proxy;
 pub mod regexp;
+pub mod unicode_tables;
+pub mod normalize;
+#[rustfmt::skip]
+pub mod normalize_tables;
 pub mod span;
+pub mod stack;
 pub mod token;
 pub mod typed_array;
+pub mod typed_array_proto;
+pub mod set_methods;
+pub mod weak_refs;
+pub mod proxy_invariants;
+pub mod base64;
+pub mod shadow_realm;
+pub mod temporal;
 pub mod value;
 pub mod vm;
+pub mod yield_star;
 
 pub use lexer::{LexError, Lexer};
 pub use parser::{ParseError, Parser, parse_module, parse_script};

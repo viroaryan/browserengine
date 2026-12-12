@@ -17,7 +17,9 @@ pub struct Program {
 pub enum Stmt {
     Expr(Box<Expr>, Span),
     /// A directive prologue entry such as `"use strict"` (kept for its raw text).
-    Directive(String, Span),
+    /// A directive-prologue string: raw source text and its string value (the statement's
+    /// completion value in scripts and eval code).
+    Directive(String, String, Span),
     Block(Vec<Stmt>, Span),
     Empty(Span),
     Debugger(Span),
@@ -519,6 +521,123 @@ impl Expr {
             | ImportCall { span, .. } => *span,
             Function(f) | Arrow(f) => f.span,
             Class(c) => c.span,
+        }
+    }
+}
+
+impl Expr {
+    /// Moves this expression out, leaving a cheap `null` literal in its place.
+    pub fn take(&mut self) -> Expr {
+        let span = self.span();
+        std::mem::replace(self, Expr::Null(span))
+    }
+
+    /// Moves every directly nested expression into `out`, leaving cheap leaves
+    /// behind, so dropping a deep tree never recurses on the native stack.
+    fn detach_children(&mut self, out: &mut Vec<Expr>) {
+        fn bx(b: &mut Box<Expr>, out: &mut Vec<Expr>) {
+            if b.has_children() {
+                out.push(b.take());
+            }
+        }
+        fn elems(v: &mut Vec<ArrayElem>, out: &mut Vec<Expr>) {
+            for el in v.drain(..) {
+                match el {
+                    ArrayElem::Expr(e) | ArrayElem::Spread(e) => out.push(e),
+                }
+            }
+        }
+        match self {
+            Expr::Template { exprs, .. } => out.append(exprs),
+            Expr::TaggedTemplate { tag, exprs, .. } => {
+                bx(tag, out);
+                out.append(exprs);
+            }
+            Expr::Array(items, _) => {
+                for el in items.drain(..).flatten() {
+                    match el {
+                        ArrayElem::Expr(e) | ArrayElem::Spread(e) => out.push(e),
+                    }
+                }
+            }
+            Expr::Object(props, _) => {
+                for p in props.drain(..) {
+                    match p {
+                        ObjectProp::KeyValue(PropKey::Computed(k), v) => {
+                            out.push(*k);
+                            out.push(v);
+                        }
+                        ObjectProp::KeyValue(_, v) | ObjectProp::Spread(v) => out.push(v),
+                        ObjectProp::Shorthand(_, Some(init), _) => out.push(*init),
+                        _ => {}
+                    }
+                }
+            }
+            Expr::Unary { arg, .. } | Expr::Update { arg, .. } => bx(arg, out),
+            Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+                bx(left, out);
+                bx(right, out);
+            }
+            Expr::PrivateIn { right, .. } => bx(right, out),
+            Expr::Assign { value, .. } => bx(value, out),
+            Expr::Conditional { test, cons, alt, .. } => {
+                bx(test, out);
+                bx(cons, out);
+                bx(alt, out);
+            }
+            Expr::Member { object, prop, .. } => {
+                bx(object, out);
+                if let MemberProp::Computed(p) = prop {
+                    bx(p, out);
+                }
+            }
+            Expr::Call { callee, args, .. } | Expr::New { callee, args, .. } => {
+                bx(callee, out);
+                elems(args, out);
+            }
+            Expr::Sequence(items, _) => out.append(items),
+            Expr::Yield { arg: Some(a), .. } => bx(a, out),
+            Expr::OptionalChain(a, _) | Expr::Await(a, _) | Expr::Paren(a, _) => bx(a, out),
+            Expr::ImportCall { source, options, .. } => {
+                bx(source, out);
+                if let Some(o) = options {
+                    bx(o, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn has_children(&self) -> bool {
+        !matches!(
+            self,
+            Expr::Ident(..)
+                | Expr::This(_)
+                | Expr::Super(_)
+                | Expr::Null(_)
+                | Expr::Bool(..)
+                | Expr::Number(..)
+                | Expr::BigInt(..)
+                | Expr::Str(..)
+                | Expr::RegExp { .. }
+                | Expr::NewTarget(_)
+                | Expr::ImportMeta(_)
+        )
+    }
+}
+
+/// Deeply nested expressions (`1+1+...+1` with 10^5 terms, `((((x))))`) would
+/// otherwise be freed by native recursion and overflow the thread's stack.
+impl Drop for Expr {
+    fn drop(&mut self) {
+        if !self.has_children() {
+            return;
+        }
+        let mut pending = Vec::new();
+        self.detach_children(&mut pending);
+        while let Some(mut e) = pending.pop() {
+            e.detach_children(&mut pending);
+            // `e` now holds only leaves; its own `drop` returns after one shallow pass.
         }
     }
 }

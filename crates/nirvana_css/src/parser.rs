@@ -1,7 +1,8 @@
 //! CSS recursive-descent parser converting tokens into AST RuleSets and StyleSheets.
 
 use crate::ast::{
-    AttrOp, Combinator, Declaration, FontFaceRule, GridPlacement, GridTrackDef, PropertyValue,
+    ShadowLayer,
+    AttrOp, Combinator, Declaration, FontFaceRule, Keyframe, KeyframesRule, GridPlacement, GridTrackDef, PropertyValue,
     RelativeSelector, RuleSet, Selector, SelectorSegment, SimpleSelector, StyleSheet,
 };
 use crate::token::{DimensionUnit, Token};
@@ -50,6 +51,7 @@ struct CssParser {
     layer_stack: Vec<String>,
     layer_order: Vec<String>,
     anon_layer_seq: usize,
+    keyframes: Vec<KeyframesRule>,
 }
 
 impl CssParser {
@@ -70,6 +72,7 @@ impl CssParser {
             layer_stack: Vec::new(),
             layer_order: Vec::new(),
             anon_layer_seq: 0,
+            keyframes: Vec::new(),
         }
     }
 
@@ -130,6 +133,7 @@ impl CssParser {
         StyleSheet {
             rules,
             font_faces,
+            keyframes: std::mem::take(&mut self.keyframes),
             layer_order: std::mem::take(&mut self.layer_order),
         }
     }
@@ -189,6 +193,23 @@ impl CssParser {
         }
         self.advance(); // consume '{'
 
+        if matches!(kw_lower.as_str(), "keyframes" | "-webkit-keyframes" | "-moz-keyframes" | "-o-keyframes") {
+            let name = match header_tokens.as_slice() {
+                [Token::Ident(n)] | [Token::String(n)] => Some(n.clone()),
+                _ => None,
+            };
+            let keyframes = self.parse_keyframe_blocks();
+            // CSS Animations 1 §3: the name is a custom identifier (not `none` and not a
+            // CSS-wide keyword) or a string.
+            if let Some(name) = name.filter(|n| !n.is_empty()).filter(|n| {
+                !matches!(n.to_ascii_lowercase().as_str(), "none" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer" | "revert-rule")
+                    || matches!(header_tokens.as_slice(), [Token::String(_)])
+            }) {
+                self.keyframes.push(KeyframesRule { name, keyframes });
+            }
+            return;
+        }
+
         if kw_lower == "font-face" {
             let decls = self.parse_declarations();
             if let Some(ff) = extract_font_face(&decls) {
@@ -244,6 +265,57 @@ impl CssParser {
         } else {
             self.skip_until_block_end();
         }
+    }
+
+    /// The body of an `@keyframes` rule, after its `{`: keyframe selectors (`from`, `to`,
+    /// percentages, comma lists) each followed by a declaration block. A block whose
+    /// selector is invalid is dropped. Consumes the closing `}`.
+    fn parse_keyframe_blocks(&mut self) -> Vec<Keyframe> {
+        let mut out = Vec::new();
+        loop {
+            match self.peek() {
+                Token::Eof => break,
+                Token::CloseBrace => {
+                    self.advance();
+                    break;
+                }
+                Token::Semicolon => {
+                    self.advance();
+                    continue;
+                }
+                _ => {}
+            }
+            let mut sel = Vec::new();
+            while !matches!(self.peek(), Token::OpenBrace | Token::CloseBrace | Token::Eof) {
+                sel.push(self.advance());
+            }
+            if self.peek() != &Token::OpenBrace {
+                continue;
+            }
+            self.advance();
+            let decls = self.parse_declarations();
+            let mut offsets = Vec::new();
+            let mut valid = true;
+            for part in sel.split(|t| matches!(t, Token::Comma)) {
+                match part {
+                    [Token::Ident(k)] if k.eq_ignore_ascii_case("from") => offsets.push(0.0),
+                    [Token::Ident(k)] if k.eq_ignore_ascii_case("to") => offsets.push(1.0),
+                    [Token::Dimension(v, DimensionUnit::Percent)] if (0.0..=100.0).contains(v) => {
+                        offsets.push(*v / 100.0)
+                    }
+                    _ => valid = false,
+                }
+            }
+            if !valid || offsets.is_empty() {
+                continue;
+            }
+            // `!important` declarations in a keyframe are ignored (CSS Animations 1 §3).
+            let decls: Vec<Declaration> = decls.into_iter().filter(|d| !d.important).collect();
+            for offset in offsets {
+                out.push(Keyframe { offset, declarations: decls.clone() });
+            }
+        }
+        out
     }
 
     fn parse_ruleset_into(
@@ -781,6 +853,13 @@ impl CssParser {
             out.push(Declaration::with_importance(name, value, important));
         };
 
+        // CSS Values 5 `sibling-index()` / `sibling-count()` depend on the element, so the
+        // value is kept as text and re-parsed per element once the numbers are known.
+        if !prop.starts_with("--") && tokens_have_tree_counting(clean_tokens) {
+            push(&prop_lower, PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+            return;
+        }
+
         // Custom properties (--*) and @property initial-value: preserve multi-token / comma-separated
         // CSS text (e.g. shadows, RGB triples, borders, grid tracks) as well as font stacks.
         if prop.starts_with("--") || prop_lower == "initial-value" {
@@ -899,6 +978,13 @@ impl CssParser {
                 push(&prop_lower, PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
                 return;
             }
+            if prop_lower == "box-shadow" {
+                if let Some(layers) = parse_box_shadow_layers(clean_tokens) {
+                    push(&prop_lower, PropertyValue::BoxShadows(layers), decls);
+                }
+                // An invalid box-shadow declaration is dropped (CSS Syntax §5.4.4).
+                return;
+            }
             if let Some(shadow) = parse_shadow_layers(clean_tokens) {
                 push(&prop_lower, shadow, decls);
                 return;
@@ -910,6 +996,15 @@ impl CssParser {
             return;
         }
 
+        // `overflow: <x> <y>` keeps both axes as text; the style crate splits them.
+        if prop_lower == "overflow"
+            && values.len() == 2
+            && clean_tokens.iter().all(|t| matches!(t, Token::Ident(_)))
+        {
+            push("overflow", PropertyValue::Keyword(format_tokens(clean_tokens)), decls);
+            return;
+        }
+
         // 1.056. outline shorthand (`outline: none | 0 | 2px solid #2563eb | var(--o)`)
         if prop_lower == "outline" {
             if values.len() == 1
@@ -918,20 +1013,31 @@ impl CssParser {
                 push("outline", values[0].clone(), decls);
                 return;
             }
-            let is_none = values.iter().any(|v| {
-                matches!(
-                    v,
-                    PropertyValue::Keyword(k)
-                        if k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden")
-                )
-            });
-            if is_none {
-                push("outline-width", PropertyValue::Px(0.0), decls);
+            if let [PropertyValue::Keyword(k)] = values.as_slice()
+                && matches!(k.to_ascii_lowercase().as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer")
+            {
+                for long in ["outline-style", "outline-width", "outline-color"] {
+                    push(long, PropertyValue::Keyword(k.clone()), decls);
+                }
                 return;
             }
-            if let Some(w) = values.iter().find_map(border_width_value) {
-                push("outline-width", w, decls);
-            }
+            // Every longhand is set: one that is left out goes back to its initial value
+            // (`medium none currentcolor`), as for any shorthand.
+            const STYLES: [&str; 11] =
+                ["none", "hidden", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset", "auto"];
+            let style = values.iter().find_map(|v| match v {
+                PropertyValue::Auto => Some("auto".to_string()),
+                PropertyValue::Keyword(k) if STYLES.iter().any(|s| k.eq_ignore_ascii_case(s)) => {
+                    Some(k.to_ascii_lowercase())
+                }
+                _ => None,
+            });
+            push("outline-style", PropertyValue::Keyword(style.unwrap_or_else(|| "none".into())), decls);
+            push(
+                "outline-width",
+                values.iter().find_map(border_width_value).unwrap_or(PropertyValue::Px(3.0)),
+                decls,
+            );
             if let Some(PropertyValue::Color(c)) = values
                 .iter()
                 .find(|v| matches!(v, PropertyValue::Color(_)))
@@ -943,6 +1049,8 @@ impl CssParser {
                 .find(|v| matches!(v, PropertyValue::Keyword(s) if s.contains("var(") || s.eq_ignore_ascii_case("currentcolor")))
             {
                 push("outline-color", PropertyValue::Keyword(k.clone()), decls);
+            } else {
+                push("outline-color", PropertyValue::Keyword("auto".into()), decls);
             }
             return;
         }
@@ -1000,8 +1108,7 @@ impl CssParser {
             for v in &values {
                 match v {
                     PropertyValue::Gradient(g) => {
-                        let all_transparent =
-                            !g.stops.is_empty() && g.stops.iter().all(|s| s.color.a == 0);
+                        let all_transparent = g.is_fully_transparent();
                         if all_transparent {
                             if transparent_grad.is_none() {
                                 transparent_grad = Some(g.clone());
@@ -1025,7 +1132,21 @@ impl CssParser {
             let is_none_img = values.iter().any(|v| {
                 matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("none"))
             });
-            if let Some(img) = first_img {
+            // Several comma-separated layers: keep every one, top layer first.
+            let layer_toks = split_top_level_commas(clean_tokens);
+            let multi = layer_toks.len() >= 2 && !tokens_have_var(clean_tokens);
+            if multi {
+                let layers: Vec<PropertyValue> = layer_toks
+                    .iter()
+                    .map(|lt| {
+                        parse_value_list(lt)
+                            .into_iter()
+                            .find(|v| matches!(v, PropertyValue::Gradient(_) | PropertyValue::ImageUrl(_)))
+                            .unwrap_or_else(|| PropertyValue::Keyword("none".to_string()))
+                    })
+                    .collect();
+                push("background-image", PropertyValue::ImageLayers(layers), decls);
+            } else if let Some(img) = first_img {
                 match img {
                     FirstBgImage::Gradient(gradient) => {
                         push("background-image", PropertyValue::Gradient(gradient), decls);
@@ -1057,6 +1178,18 @@ impl CssParser {
                     _ => None,
                 }) {
                     push("background-color", PropertyValue::Color(color), decls);
+                } else if let Some(current) = values.iter().find_map(|v| match v {
+                    // `currentColor`, or a `color-mix()` that names it: resolved per element.
+                    PropertyValue::Keyword(k)
+                        if (k.eq_ignore_ascii_case("currentcolor")
+                            || k.to_ascii_lowercase().starts_with("color-mix("))
+                            && !k.contains("var(") =>
+                    {
+                        Some(k.clone())
+                    }
+                    _ => None,
+                }) {
+                    push("background-color", PropertyValue::Keyword(current), decls);
                 } else if let Some(var_kw) = values.iter().find_map(|v| match v {
                     PropertyValue::Keyword(k) if k.contains("var(") && !k.contains("gradient(") => Some(k.clone()),
                     _ => None,
@@ -1129,13 +1262,14 @@ impl CssParser {
             };
             if let (Some(a), Some(b)) = (first, second) {
                 match prop_lower.as_str() {
+                    // Inline sides stay logical: the style crate maps them with `direction`.
                     "padding-inline" => {
-                        push("padding-left", a.clone(), decls);
-                        push("padding-right", b.clone(), decls);
+                        push("padding-inline-start", a.clone(), decls);
+                        push("padding-inline-end", b.clone(), decls);
                     }
                     "margin-inline" => {
-                        push("margin-left", a.clone(), decls);
-                        push("margin-right", b.clone(), decls);
+                        push("margin-inline-start", a.clone(), decls);
+                        push("margin-inline-end", b.clone(), decls);
                     }
                     "padding-block" => {
                         push("padding-top", a.clone(), decls);
@@ -1163,10 +1297,10 @@ impl CssParser {
         ) {
             if let Some(v) = values.into_iter().find(is_valid_length_or_auto) {
                 let mapped = match prop_lower.as_str() {
-                    "padding-inline-start" => "padding-left",
-                    "padding-inline-end" => "padding-right",
-                    "margin-inline-start" => "margin-left",
-                    "margin-inline-end" => "margin-right",
+                    "padding-inline-start" => "padding-inline-start",
+                    "padding-inline-end" => "padding-inline-end",
+                    "margin-inline-start" => "margin-inline-start",
+                    "margin-inline-end" => "margin-inline-end",
                     "padding-block-start" => "padding-top",
                     "padding-block-end" => "padding-bottom",
                     "margin-block-start" => "margin-top",
@@ -1222,8 +1356,8 @@ impl CssParser {
                 _ => return,
             };
             if prop_lower == "inset-inline" {
-                push("left", a.clone(), decls);
-                push("right", b.clone(), decls);
+                push("inset-inline-start", a.clone(), decls);
+                push("inset-inline-end", b.clone(), decls);
             } else {
                 push("top", a.clone(), decls);
                 push("bottom", b.clone(), decls);
@@ -1231,8 +1365,8 @@ impl CssParser {
             return;
         }
         if let Some(mapped) = match prop_lower.as_str() {
-            "inset-inline-start" => Some("left"),
-            "inset-inline-end" => Some("right"),
+            "inset-inline-start" => Some("inset-inline-start"),
+            "inset-inline-end" => Some("inset-inline-end"),
             "inset-block-start" => Some("top"),
             "inset-block-end" => Some("bottom"),
             "inline-size" => Some("width"),
@@ -1260,49 +1394,10 @@ impl CssParser {
             return;
         }
 
-        // 3. Border shorthands (border, border-top, border-right, border-bottom, border-left)
-        if matches!(
-            prop_lower.as_str(),
-            "border" | "border-top" | "border-right" | "border-bottom" | "border-left"
-        ) {
-            if values.len() == 1
-                && matches!(&values[0], PropertyValue::Keyword(k) if k.trim_start().starts_with("var("))
-            {
-                push(&prop_lower, values[0].clone(), decls);
-                return;
-            }
-            let is_none = values.iter().any(|v| {
-                matches!(
-                    v,
-                    PropertyValue::Keyword(k)
-                        if k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("hidden")
-                )
-            });
-            let width_prop = if prop_lower == "border" {
-                "border-width".to_string()
-            } else {
-                format!("{prop_lower}-width")
-            };
-
-            if is_none {
-                push(&width_prop, PropertyValue::Px(0.0), decls);
-                return;
-            }
-            if let Some(w) = values.iter().find_map(border_width_value) {
-                push(&width_prop, w, decls);
-            }
-            if let Some(PropertyValue::Color(c)) = values
-                .iter()
-                .find(|v| matches!(v, PropertyValue::Color(_)))
-            {
-                push("border-color", PropertyValue::Color(*c), decls);
-            } else if let Some(PropertyValue::Keyword(k)) = values
-                .iter()
-                .rev()
-                .find(|v| matches!(v, PropertyValue::Keyword(s) if s.contains("var(") || s.eq_ignore_ascii_case("currentcolor")))
-            {
-                push("border-color", PropertyValue::Keyword(k.clone()), decls);
-            }
+        // 3. Border shorthands and longhands, physical and logical (CSS Backgrounds 3 §4).
+        if prop_lower.starts_with("border")
+            && expand_border_decl(&prop_lower, clean_tokens, &values, important, decls)
+        {
             return;
         }
 
@@ -1452,6 +1547,9 @@ impl CssParser {
             prop_lower.as_str(),
             "background-size"
                 | "background-position"
+                | "background-repeat"
+                | "background-attachment"
+                | "background-origin"
                 | "background-clip"
                 | "-webkit-background-clip"
                 | "mask-size"
@@ -1460,6 +1558,52 @@ impl CssParser {
                 | "-webkit-mask-position"
                 | "mask-repeat"
                 | "-webkit-mask-repeat"
+                | "object-position"
+                | "align-items"
+                | "align-self"
+                | "align-content"
+                | "justify-content"
+                | "justify-items"
+                | "justify-self"
+                | "place-items"
+                | "place-content"
+                | "place-self"
+                | "-webkit-align-items"
+                | "-webkit-align-self"
+                | "-webkit-align-content"
+                | "-webkit-justify-content"
+                | "animation"
+                | "-webkit-animation"
+                | "animation-name"
+                | "-webkit-animation-name"
+                | "animation-duration"
+                | "-webkit-animation-duration"
+                | "animation-timing-function"
+                | "-webkit-animation-timing-function"
+                | "animation-delay"
+                | "-webkit-animation-delay"
+                | "animation-iteration-count"
+                | "-webkit-animation-iteration-count"
+                | "animation-direction"
+                | "-webkit-animation-direction"
+                | "animation-fill-mode"
+                | "-webkit-animation-fill-mode"
+                | "animation-play-state"
+                | "-webkit-animation-play-state"
+                | "animation-composition"
+                | "-webkit-animation-composition"
+                | "transition"
+                | "-webkit-transition"
+                | "transition-property"
+                | "-webkit-transition-property"
+                | "transition-duration"
+                | "-webkit-transition-duration"
+                | "transition-timing-function"
+                | "-webkit-transition-timing-function"
+                | "transition-delay"
+                | "-webkit-transition-delay"
+                | "transition-behavior"
+                | "-webkit-transition-behavior"
         ) {
             let norm = prop_lower.strip_prefix("-webkit-").unwrap_or(&prop_lower);
             let formatted = format_tokens(clean_tokens);
@@ -1481,6 +1625,10 @@ impl CssParser {
                 | "perspective-origin"
                 // `color-scheme: light dark` is a list: keep every keyword.
                 | "color-scheme"
+                | "transform-box"
+                | "translate"
+                | "rotate"
+                | "scale"
         ) {
             let name = match prop_lower.as_str() {
                 "-webkit-transform" | "-webkit-filter" | "-webkit-transform-origin" => &prop_lower[8..],
@@ -1554,6 +1702,30 @@ impl CssParser {
             }
             return;
         }
+        if prop_lower == "border-spacing" {
+            let lens: Vec<&PropertyValue> = values
+                .iter()
+                .filter(|v| {
+                    matches!(
+                        v,
+                        PropertyValue::Px(_)
+                            | PropertyValue::Em(_)
+                            | PropertyValue::Lh(_)
+                            | PropertyValue::Rem(_)
+                            | PropertyValue::Pt(_)
+                            | PropertyValue::Vw(_)
+                            | PropertyValue::Vh(_)
+                            | PropertyValue::Calc(_)
+                    ) || matches!(v, PropertyValue::Number(n) if *n == 0.0)
+                })
+                .collect();
+            if let [h, rest @ ..] = lens.as_slice() {
+                let v = rest.first().copied().unwrap_or(h);
+                push("-nirvana-border-spacing-h", (*h).clone(), decls);
+                push("-nirvana-border-spacing-v", (*v).clone(), decls);
+                return;
+            }
+        }
         if prop_lower == "gap" {
             let lens: Vec<&PropertyValue> = values
                 .iter()
@@ -1566,18 +1738,19 @@ impl CssParser {
             }
         }
 
-        if matches!(
-            prop_lower.as_str(),
-            "border-width"
-                | "border-top-width"
-                | "border-right-width"
-                | "border-bottom-width"
-                | "border-left-width"
-                | "outline-width"
-        ) {
+        if prop_lower == "outline-width" {
             if let Some(v) = values.into_iter().find_map(|v| border_width_value(&v)) {
                 push(&prop_lower, v, decls);
             }
+            return;
+        }
+
+        // `outline-offset: inset` (CSS UI 4): the one keyword the length filter would drop.
+        if prop_lower == "outline-offset"
+            && let [PropertyValue::Keyword(k)] = values.as_slice()
+            && k.eq_ignore_ascii_case("inset")
+        {
+            push(&prop_lower, PropertyValue::Keyword("inset".into()), decls);
             return;
         }
 
@@ -1748,13 +1921,19 @@ fn parse_value_list(tokens: &[Token]) -> Vec<PropertyValue> {
                     && let Some(c) = parse_color_mix(&inner)
                 {
                     values.push(PropertyValue::Color(c));
+                } else if fn_lower == "color-mix"
+                    && inner.iter().any(|t| matches!(t, Token::Ident(i) if i.eq_ignore_ascii_case("currentcolor")))
+                {
+                    // `currentColor` is only known per element: style resolution substitutes the
+                    // element's colour and parses the mix again.
+                    values.push(PropertyValue::Keyword(format!("color-mix({})", format_tokens(&inner))));
                 } else if fn_lower.contains("gradient")
                     && let Some(gradient) = parse_gradient_function(&fn_lower, &inner)
                 {
                     values.push(PropertyValue::Gradient(gradient));
                 } else if matches!(fn_lower.as_str(), "image-set" | "-webkit-image-set") {
-                    if let Some(url) = pick_image_set(&inner) {
-                        values.push(PropertyValue::ImageUrl(url));
+                    if let Some(v) = pick_image_set(&inner) {
+                        values.push(v);
                     }
                 } else if fn_lower == "url" {
                     let target = inner
@@ -1824,32 +2003,82 @@ fn font_family_list(tokens: &[Token]) -> Vec<String> {
 }
 
 /// Chooses one image from `image-set()`: skips types the engine cannot decode (HEIC)
-/// and prefers the highest resolution up to 2x.
-fn pick_image_set(inner: &[Token]) -> Option<String> {
-    let mut best: Option<(f32, String)> = None;
-    for cand in inner.split(|t| matches!(t, Token::Comma)) {
-        let mut url: Option<String> = None;
+/// and prefers the highest resolution up to 2x. A candidate may be a URL, a string or a
+/// gradient (`image-set(linear-gradient(...) 1x)`).
+fn pick_image_set(inner: &[Token]) -> Option<PropertyValue> {
+    // Split on commas at nesting depth 0 only, so a gradient's own commas stay inside it.
+    let mut cands: Vec<&[Token]> = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, t) in inner.iter().enumerate() {
+        match t {
+            Token::Function(_) | Token::OpenParen => depth += 1,
+            Token::CloseParen => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                cands.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    cands.push(&inner[start..]);
+
+    let mut best: Option<(f32, PropertyValue)> = None;
+    for cand in cands {
+        let mut image: Option<PropertyValue> = None;
         let mut ty = String::new();
         let mut res = 1.0f32;
-        let mut it = cand.iter().peekable();
-        while let Some(t) = it.next() {
-            match t {
-                Token::String(s) if url.is_none() => url = Some(s.trim().to_string()),
-                Token::Function(f) if f.eq_ignore_ascii_case("url") => {
-                    if let Some(Token::String(s) | Token::Ident(s)) = it.peek() {
-                        url = Some(s.trim().to_string());
+        let mut i = 0usize;
+        while i < cand.len() {
+            match &cand[i] {
+                Token::String(s) if image.is_none() => {
+                    let s = s.trim();
+                    if !s.is_empty() {
+                        image = Some(PropertyValue::ImageUrl(s.to_string()));
                     }
                 }
-                Token::Function(f) if f.eq_ignore_ascii_case("type") => {
-                    if let Some(Token::String(s)) = it.peek() {
-                        ty = s.to_ascii_lowercase();
+                Token::Function(f) => {
+                    // Find the matching close paren of this function.
+                    let mut d = 1usize;
+                    let mut j = i + 1;
+                    while j < cand.len() {
+                        match cand[j] {
+                            Token::Function(_) | Token::OpenParen => d += 1,
+                            Token::CloseParen => {
+                                d -= 1;
+                                if d == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        j += 1;
                     }
+                    let body = &cand[i + 1..j.min(cand.len())];
+                    let fl = f.to_ascii_lowercase();
+                    if fl == "url" && image.is_none() {
+                        if let Some(Token::String(s) | Token::Ident(s)) = body.first() {
+                            let s = s.trim();
+                            if !s.is_empty() {
+                                image = Some(PropertyValue::ImageUrl(s.to_string()));
+                            }
+                        }
+                    } else if fl == "type" {
+                        if let Some(Token::String(s)) = body.first() {
+                            ty = s.to_ascii_lowercase();
+                        }
+                    } else if fl.contains("gradient") && image.is_none() {
+                        image = parse_gradient_function(&fl, body).map(PropertyValue::Gradient);
+                    }
+                    i = j;
                 }
                 Token::Number(n) if *n > 0.0 => res = *n,
+                Token::Dimension(n, _) if *n > 0.0 => res = *n,
                 _ => {}
             }
+            i += 1;
         }
-        let Some(url) = url.filter(|u| !u.is_empty()) else { continue };
+        let Some(image) = image else { continue };
         if ty.contains("heic") || ty.contains("heif") {
             continue;
         }
@@ -1858,10 +2087,10 @@ fn pick_image_set(inner: &[Token]) -> Option<String> {
             Some((r, _)) => (res <= 2.0 && (res > *r || *r > 2.0)) || (*r > 2.0 && res < *r),
         };
         if better {
-            best = Some((res, url));
+            best = Some((res, image));
         }
     }
-    best.map(|(_, u)| u)
+    best.map(|(_, v)| v)
 }
 
 fn format_tokens(tokens: &[Token]) -> String {
@@ -1895,6 +2124,7 @@ fn format_tokens(tokens: &[Token]) -> String {
                     DimensionUnit::Vw => "vw",
                     DimensionUnit::Vh => "vh",
                     DimensionUnit::Fr => "fr",
+                    DimensionUnit::Lh => "lh",
                 };
                 out.push_str(&format!("{n}{unit}"));
             }
@@ -1989,6 +2219,13 @@ fn parse_grid_line_placement(tokens: &[Token]) -> GridPlacement {
     placement
 }
 
+/// True when the value uses `sibling-index()` or `sibling-count()`.
+fn tokens_have_tree_counting(tokens: &[Token]) -> bool {
+    tokens.iter().any(|t| {
+        matches!(t, Token::Function(f) if f.eq_ignore_ascii_case("sibling-index") || f.eq_ignore_ascii_case("sibling-count"))
+    })
+}
+
 fn tokens_have_var(tokens: &[Token]) -> bool {
     tokens
         .iter()
@@ -2020,86 +2257,103 @@ fn extract_var_call(tokens: &[Token]) -> Option<String> {
     None
 }
 
-/// Extracts `repeat`, `position`, and `size` (after `/`) sub-properties from a
-/// `background` or `mask` shorthand token slice (`prefix` is `"background"` or `"mask"`).
+/// Extracts `repeat`, `position`, `size` (after `/`), `origin` and `clip` sub-properties
+/// from a `background` or `mask` shorthand token slice (`prefix` is `"background"` or
+/// `"mask"`), one comma-separated entry per layer.
 fn emit_image_layer_subprops(
     prefix: &str,
     tokens: &[Token],
     push: &mut impl FnMut(&str, PropertyValue),
 ) {
-    // Only inspect the first comma-separated layer.
-    let mut layer_end = tokens.len();
-    let mut depth = 0usize;
-    for (i, tok) in tokens.iter().enumerate() {
-        match tok {
-            Token::Function(_) | Token::OpenParen => depth += 1,
-            Token::CloseParen => depth = depth.saturating_sub(1),
-            Token::Comma if depth == 0 => {
-                layer_end = i;
-                break;
-            }
-            _ => {}
-        }
-    }
-    let layer = &tokens[..layer_end];
-    let (before_slash, after_slash) = match find_top_level_slash(layer) {
-        Some(idx) => (&layer[..idx], Some(&layer[idx + 1..])),
-        None => (layer, None),
-    };
+    let mut repeats: Vec<String> = Vec::new();
+    let mut positions: Vec<String> = Vec::new();
+    let mut sizes: Vec<String> = Vec::new();
+    let mut origins: Vec<String> = Vec::new();
+    let mut clips: Vec<String> = Vec::new();
+    let mut attachments: Vec<String> = Vec::new();
+    for layer in split_top_level_commas(tokens) {
+        let (before_slash, after_slash) = match find_top_level_slash(layer) {
+            Some(idx) => (&layer[..idx], Some(&layer[idx + 1..])),
+            None => (layer, None),
+        };
 
-    let mut repeat: Option<String> = None;
-    let mut pos_toks: Vec<Token> = Vec::new();
-    let mut i = 0usize;
-    while i < before_slash.len() {
-        match &before_slash[i] {
-            Token::Function(f) => {
-                let is_calc = f.eq_ignore_ascii_case("calc");
-                let start = i;
-                let mut d = 1usize;
-                i += 1;
-                while i < before_slash.len() && d > 0 {
-                    match before_slash[i] {
-                        Token::Function(_) | Token::OpenParen => d += 1,
-                        Token::CloseParen => d -= 1,
-                        _ => {}
-                    }
+        let mut repeat: Vec<String> = Vec::new();
+        let mut boxes: Vec<String> = Vec::new();
+        let mut attachment = "scroll";
+        let mut pos_toks: Vec<Token> = Vec::new();
+        let mut i = 0usize;
+        while i < before_slash.len() {
+            match &before_slash[i] {
+                Token::Function(f) => {
+                    let low = f.to_ascii_lowercase();
+                    let is_calc = matches!(low.as_str(), "calc" | "-webkit-calc" | "min" | "max" | "clamp");
+                    let start = i;
+                    let mut d = 1usize;
                     i += 1;
+                    while i < before_slash.len() && d > 0 {
+                        match before_slash[i] {
+                            Token::Function(_) | Token::OpenParen => d += 1,
+                            Token::CloseParen => d -= 1,
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                    if is_calc {
+                        pos_toks.extend_from_slice(&before_slash[start..i]);
+                    }
+                    continue;
                 }
-                if is_calc {
-                    pos_toks.extend_from_slice(&before_slash[start..i]);
+                Token::Ident(id) => {
+                    let low = id.to_ascii_lowercase();
+                    if matches!(low.as_str(), "no-repeat" | "repeat-x" | "repeat-y" | "repeat" | "space" | "round") {
+                        repeat.push(low);
+                    } else if matches!(low.as_str(), "left" | "center" | "right" | "top" | "bottom") {
+                        pos_toks.push(Token::Ident(low));
+                    } else if matches!(low.as_str(), "border-box" | "padding-box" | "content-box" | "text") {
+                        boxes.push(low);
+                    } else if low == "fixed" {
+                        attachment = "fixed";
+                    } else if low == "local" {
+                        attachment = "local";
+                    }
                 }
-                continue;
-            }
-            Token::Ident(id) => {
-                let low = id.to_ascii_lowercase();
-                if matches!(low.as_str(), "no-repeat" | "repeat-x" | "repeat-y" | "repeat") {
-                    repeat = Some(low);
-                } else if matches!(low.as_str(), "left" | "center" | "right" | "top" | "bottom") {
-                    pos_toks.push(Token::Ident(low));
+                Token::Dimension(_, _) | Token::Number(_) => {
+                    pos_toks.push(before_slash[i].clone());
                 }
+                _ => {}
             }
-            Token::Dimension(_, _) | Token::Number(_) => {
-                pos_toks.push(before_slash[i].clone());
-            }
-            _ => {}
+            i += 1;
         }
-        i += 1;
+
+        repeats.push(if repeat.is_empty() { "repeat".to_string() } else { repeat.join(" ") });
+        positions.push(if pos_toks.is_empty() { "0% 0%".to_string() } else { format_tokens(&pos_toks) });
+        sizes.push(
+            after_slash
+                .map(format_tokens)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "auto".to_string()),
+        );
+        // One box sets both origin and clip; two set origin then clip.
+        let origin = boxes.iter().find(|b| *b != "text").cloned().unwrap_or_else(|| "padding-box".to_string());
+        let clip = match boxes.as_slice() {
+            [] => "border-box".to_string(),
+            [one] => one.clone(),
+            [_, second, ..] => second.clone(),
+        };
+        origins.push(origin);
+        clips.push(clip);
+        attachments.push(attachment.to_string());
     }
 
-    let rep = repeat.unwrap_or_else(|| "repeat".to_string());
-    push(&format!("{prefix}-repeat"), PropertyValue::Keyword(rep));
-    let pos = if pos_toks.is_empty() {
-        "0% 0%".to_string()
-    } else {
-        format_tokens(&pos_toks)
-    };
-    push(&format!("{prefix}-position"), PropertyValue::Keyword(pos));
-    let size = after_slash
-        .map(format_tokens)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "auto".to_string());
-    push(&format!("{prefix}-size"), PropertyValue::Keyword(size));
+    push(&format!("{prefix}-repeat"), PropertyValue::Keyword(repeats.join(", ")));
+    push(&format!("{prefix}-position"), PropertyValue::Keyword(positions.join(", ")));
+    push(&format!("{prefix}-size"), PropertyValue::Keyword(sizes.join(", ")));
+    if prefix == "background" {
+        push("background-origin", PropertyValue::Keyword(origins.join(", ")));
+        push("background-clip", PropertyValue::Keyword(clips.join(", ")));
+        push("background-attachment", PropertyValue::Keyword(attachments.join(", ")));
+    }
 }
 
 fn find_top_level_slash(tokens: &[Token]) -> Option<usize> {
@@ -2115,6 +2369,194 @@ fn find_top_level_slash(tokens: &[Token]) -> Option<usize> {
     None
 }
 
+const BORDER_SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+
+/// Maps a logical border property (horizontal writing, left-to-right) to the physical
+/// sides it sets and the part it names (`""`, `"-width"`, `"-style"` or `"-color"`).
+/// `None` for a property that is not a border side property.
+fn border_property_sides(prop: &str) -> Option<(Vec<usize>, &str)> {
+    let rest = prop.strip_prefix("border")?;
+    let (sides, part): (Vec<usize>, &str) = if rest.is_empty() {
+        (vec![0, 1, 2, 3], "")
+    } else if let Some(part) = ["-width", "-style", "-color"].into_iter().find(|p| rest == *p) {
+        (vec![0, 1, 2, 3], part)
+    } else {
+        let (side, part) = match rest.find(['-']).and_then(|_| {
+            ["-width", "-style", "-color"]
+                .into_iter()
+                .find(|p| rest.ends_with(p) && rest.len() > p.len())
+                .map(|p| (&rest[..rest.len() - p.len()], p))
+        }) {
+            Some((side, part)) => (side, part),
+            None => (rest, ""),
+        };
+        let sides = match side {
+            "-top" | "-block-start" => vec![0],
+            "-right" | "-inline-end" => vec![1],
+            "-bottom" | "-block-end" => vec![2],
+            "-left" | "-inline-start" => vec![3],
+            "-block" => vec![0, 2],
+            "-inline" => vec![3, 1],
+            _ => return None,
+        };
+        (sides, part)
+    };
+    Some((sides, part))
+}
+
+fn is_border_style_keyword(v: &PropertyValue) -> bool {
+    matches!(v, PropertyValue::Keyword(k) if matches!(
+        k.trim().to_ascii_lowercase().as_str(),
+        "none" | "hidden" | "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset"
+    ))
+}
+
+fn is_border_color_value(v: &PropertyValue) -> bool {
+    matches!(v, PropertyValue::Color(_) | PropertyValue::LightDark(_, _))
+        || matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor"))
+}
+
+fn is_css_wide_keyword(v: &PropertyValue) -> bool {
+    matches!(v, PropertyValue::Keyword(k) if matches!(
+        k.trim().to_ascii_lowercase().as_str(),
+        "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+    ))
+}
+
+/// Expands `border`, `border-<side>`, `border-<side>-<part>`, `border-<part>` and the
+/// logical `border-block*` / `border-inline*` forms into per-side longhands. Returns
+/// false when `prop` is not one of them (e.g. `border-radius`), so the caller goes on.
+fn expand_border_decl(
+    prop: &str,
+    tokens: &[Token],
+    values: &[PropertyValue],
+    important: bool,
+    out: &mut Vec<Declaration>,
+) -> bool {
+    let Some((sides, part)) = border_property_sides(prop) else {
+        return false;
+    };
+    let push = |name: String, v: PropertyValue, out: &mut Vec<Declaration>| {
+        out.push(Declaration::with_importance(&name, v, important));
+    };
+    // A side set as a whole uses the all-sides name; one side uses its own.
+    let name_for = |side: Option<usize>, part: &str| match side {
+        None => format!("border{part}"),
+        Some(i) => format!("border-{}{part}", BORDER_SIDES[i]),
+    };
+    let all_sides = sides.len() == 4;
+
+    // `var()` is resolved per element; keep the whole value and re-parse it then.
+    if tokens_have_var(tokens) {
+        let text = PropertyValue::Keyword(format_tokens(tokens));
+        if all_sides {
+            push(name_for(None, part), text, out);
+        } else {
+            for &i in &sides {
+                push(name_for(Some(i), part), text.clone(), out);
+            }
+        }
+        return true;
+    }
+    if values.len() == 1 && is_css_wide_keyword(&values[0]) {
+        let parts: &[&str] = if part.is_empty() { &["-width", "-style", "-color"] } else { &[""] };
+        for p in parts {
+            let p = if p.is_empty() { part } else { p };
+            for &i in &sides {
+                push(name_for(Some(i), p), values[0].clone(), out);
+            }
+        }
+        return true;
+    }
+
+    if part.is_empty() {
+        // Shorthand: at most one width, one style and one colour; the rest reset.
+        let mut width = None;
+        let mut style = None;
+        let mut color = None;
+        for v in values {
+            if style.is_none() && is_border_style_keyword(v) {
+                style = Some(v.clone());
+            } else if color.is_none() && is_border_color_value(v) {
+                color = Some(v.clone());
+            } else if width.is_none()
+                && !matches!(v, PropertyValue::Auto)
+                && let Some(w) = border_width_value(v)
+            {
+                width = Some(w);
+            } else {
+                return true; // invalid: the whole declaration is dropped
+            }
+        }
+        let width = width.unwrap_or(PropertyValue::Px(3.0));
+        let style = style.unwrap_or_else(|| PropertyValue::Keyword("none".to_string()));
+        let color = color.unwrap_or_else(|| PropertyValue::Keyword("currentcolor".to_string()));
+        if all_sides {
+            push(name_for(None, "-width"), width, out);
+            push(name_for(None, "-style"), style, out);
+            push(name_for(None, "-color"), color, out);
+        } else {
+            for &i in &sides {
+                push(name_for(Some(i), "-width"), width.clone(), out);
+                push(name_for(Some(i), "-style"), style.clone(), out);
+                push(name_for(Some(i), "-color"), color.clone(), out);
+            }
+        }
+        return true;
+    }
+
+    let valid = |v: &PropertyValue| -> Option<PropertyValue> {
+        match part {
+            "-width" => (!matches!(v, PropertyValue::Auto)).then(|| border_width_value(v)).flatten(),
+            "-style" => is_border_style_keyword(v).then(|| v.clone()),
+            _ => is_border_color_value(v).then(|| v.clone()),
+        }
+    };
+    let mut parsed = Vec::with_capacity(values.len());
+    for v in values {
+        match valid(v) {
+            Some(p) => parsed.push(p),
+            None => return true,
+        }
+    }
+    let limit = match sides.len() {
+        4 => 4,
+        2 => 2,
+        _ => 1,
+    };
+    if parsed.is_empty() || parsed.len() > limit {
+        return true;
+    }
+    if all_sides {
+        if parsed.len() == 1 {
+            push(name_for(None, part), parsed[0].clone(), out);
+            return true;
+        }
+        // top, right, bottom, left with the usual 1-4 value repetition.
+        let pick = |i: usize| -> PropertyValue {
+            let idx = match (parsed.len(), i) {
+                (2, 0 | 2) => 0,
+                (2, _) => 1,
+                (3, 0) => 0,
+                (3, 2) => 2,
+                (3, _) => 1,
+                (_, i) => i,
+            };
+            parsed[idx].clone()
+        };
+        for i in 0..4 {
+            push(name_for(Some(i), part), pick(i), out);
+        }
+    } else {
+        // Logical pairs: start then end; one value sets both.
+        for (n, &i) in sides.iter().enumerate() {
+            let v = parsed.get(n).unwrap_or(&parsed[0]).clone();
+            push(name_for(Some(i), part), v, out);
+        }
+    }
+    true
+}
+
 fn border_width_value(val: &PropertyValue) -> Option<PropertyValue> {
     if is_valid_length_or_auto(val) {
         return Some(val.clone());
@@ -2128,6 +2570,99 @@ fn border_width_value(val: &PropertyValue) -> Option<PropertyValue> {
         };
     }
     None
+}
+
+/// Splits a comma-separated list at top-level commas.
+fn split_top_level_commas(tokens: &[Token]) -> Vec<&[Token]> {
+    let mut layers: Vec<&[Token]> = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (idx, tok) in tokens.iter().enumerate() {
+        match tok {
+            Token::Function(_) | Token::OpenParen => depth += 1,
+            Token::CloseParen => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                layers.push(&tokens[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    layers.push(&tokens[start..]);
+    layers
+}
+
+/// `box-shadow: <shadow>#` where `<shadow> = <color>? && [<length>{2} <length [0,inf]>?
+/// <length>?] && inset?` (CSS Backgrounds 3 §7.1). Any invalid layer makes the whole
+/// value invalid.
+fn parse_box_shadow_layers(tokens: &[Token]) -> Option<Vec<ShadowLayer>> {
+    let is_length = |v: &PropertyValue| {
+        matches!(
+            v,
+            PropertyValue::Px(_)
+                | PropertyValue::Em(_)
+                | PropertyValue::Lh(_)
+                | PropertyValue::Rem(_)
+                | PropertyValue::Pt(_)
+                | PropertyValue::Vw(_)
+                | PropertyValue::Vh(_)
+                | PropertyValue::Calc(_)
+        ) || matches!(v, PropertyValue::Number(n) if *n == 0.0)
+    };
+    let mut out = Vec::new();
+    for layer in split_top_level_commas(tokens) {
+        let parsed = parse_value_list(layer);
+        if parsed.is_empty() {
+            return None;
+        }
+        let mut lengths: Vec<PropertyValue> = Vec::new();
+        let mut color: Option<Option<Rgba>> = None;
+        let mut inset = false;
+        // Lengths must be one contiguous run.
+        let mut lengths_done = false;
+        for v in parsed {
+            if is_length(&v) {
+                if lengths_done || lengths.len() == 4 {
+                    return None;
+                }
+                lengths.push(v);
+                continue;
+            }
+            if !lengths.is_empty() {
+                lengths_done = true;
+            }
+            match v {
+                PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("inset") && !inset => inset = true,
+                PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") && color.is_none() => color = Some(None),
+                PropertyValue::Color(c) if color.is_none() => color = Some(Some(c)),
+                // `light-dark()` resolves at compute time elsewhere; a shadow keeps the light one.
+                PropertyValue::LightDark(light, _) if color.is_none() => match *light {
+                    PropertyValue::Color(c) => color = Some(Some(c)),
+                    _ => color = Some(None),
+                },
+                _ => return None,
+            }
+        }
+        if lengths.len() < 2 {
+            return None;
+        }
+        let zero = PropertyValue::Px(0.0);
+        let blur = lengths.get(2).cloned().unwrap_or_else(|| zero.clone());
+        if matches!(blur, PropertyValue::Px(b) | PropertyValue::Em(b) | PropertyValue::Rem(b) | PropertyValue::Pt(b) if b < 0.0) {
+            return None;
+        }
+        let spread = lengths.get(3).cloned().unwrap_or(zero);
+        let mut it = lengths.into_iter();
+        out.push(ShadowLayer {
+            offset_x: it.next()?,
+            offset_y: it.next()?,
+            blur,
+            spread,
+            color: color.unwrap_or(None),
+            inset,
+        });
+    }
+    Some(out)
 }
 
 fn parse_shadow_layers(tokens: &[Token]) -> Option<PropertyValue> {
@@ -2498,6 +3033,7 @@ fn token_to_property_value(tok: &Token) -> Option<PropertyValue> {
         Token::Dimension(val, DimensionUnit::Px) => Some(PropertyValue::Px(*val)),
         Token::Dimension(val, DimensionUnit::Percent) => Some(PropertyValue::Percent(*val)),
         Token::Dimension(val, DimensionUnit::Em) => Some(PropertyValue::Em(*val)),
+        Token::Dimension(val, DimensionUnit::Lh) => Some(PropertyValue::Lh(*val)),
         Token::Dimension(val, DimensionUnit::Rem) => Some(PropertyValue::Rem(*val)),
         Token::Dimension(val, DimensionUnit::Pt) => Some(PropertyValue::Pt(*val)),
         Token::Dimension(val, DimensionUnit::Vw) => Some(PropertyValue::Vw(*val)),
@@ -2530,6 +3066,7 @@ fn is_valid_length_or_auto(val: &PropertyValue) -> bool {
         PropertyValue::Px(_)
         | PropertyValue::Percent(_)
         | PropertyValue::Em(_)
+        | PropertyValue::Lh(_)
         | PropertyValue::Rem(_)
         | PropertyValue::Pt(_)
         | PropertyValue::Vw(_)
@@ -3433,6 +3970,8 @@ fn raw_component(tok: &Token) -> Option<f32> {
     match tok {
         Token::Number(v) => Some(*v),
         Token::Dimension(v, _) => Some(*v),
+        // CSS Color 4: a missing component (`none`) is zero when the colour is used.
+        Token::Ident(s) if s.eq_ignore_ascii_case("none") => Some(0.0),
         _ => None,
     }
 }
@@ -3462,13 +4001,19 @@ fn parse_color_mix(inner: &[Token]) -> Option<Rgba> {
     if parts.len() != 3 {
         return None;
     }
-    let space = parts[0]
+    // `in <space> [<hue-method> hue]?`, with every CSS Color 4 space and hue method.
+    let words: Vec<String> = parts[0]
         .iter()
         .filter_map(|t| match t {
-            Token::Ident(s) if !s.eq_ignore_ascii_case("in") => Some(s.to_ascii_lowercase()),
+            Token::Ident(s) => Some(s.to_ascii_lowercase()),
             _ => None,
         })
-        .next()?;
+        .collect();
+    if words.first().map(String::as_str) != Some("in") {
+        return None;
+    }
+    let word_refs: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let interp = nirvana_core::colorspace::ColorInterp::parse(&word_refs)?;
     let side = |toks: &[Token]| -> Option<(Rgba, Option<f32>)> {
         let mut pct = None;
         let mut rest = Vec::new();
@@ -3508,57 +4053,74 @@ fn parse_color_mix(inner: &[Token]) -> Option<Rgba> {
     }
     // Weights below 100% in total scale the result's alpha (CSS Color 5 §2.1).
     let alpha_scale = (sum / 100.0).min(1.0) as f64;
-    let (t1, t2) = ((w1 / sum) as f64, (w2 / sum) as f64);
+    let t2 = (w2 / sum) as f64;
 
-    let a1 = c1.a as f64 / 255.0;
-    let a2 = c2.a as f64 / 255.0;
-    let alpha = a1 * t1 + a2 * t2;
-    let to_space = |c: &Rgba| -> [f64; 3] {
-        let (r, g, b) = (c.r as f64 / 255.0, c.g as f64 / 255.0, c.b as f64 / 255.0);
-        match space.as_str() {
-            "srgb" | "hsl" | "hwb" => [r, g, b],
-            "srgb-linear" | "xyz" | "xyz-d65" | "xyz-d50" => {
-                [srgb_decode(r), srgb_decode(g), srgb_decode(b)]
-            }
-            _ => linear_to_oklab(srgb_decode(r), srgb_decode(g), srgb_decode(b)),
-        }
-    };
-    let v1 = to_space(&c1);
-    let v2 = to_space(&c2);
-    let mut mixed = [0.0f64; 3];
-    for i in 0..3 {
-        let pre = v1[i] * a1 * t1 + v2[i] * a2 * t2;
-        mixed[i] = if alpha > 0.0 { pre / alpha } else { 0.0 };
-    }
-    let out_alpha = (alpha * alpha_scale) as f32;
-    Some(match space.as_str() {
-        "srgb" | "hsl" | "hwb" => Rgba::new(
-            (mixed[0] * 255.0).round().clamp(0.0, 255.0) as u8,
-            (mixed[1] * 255.0).round().clamp(0.0, 255.0) as u8,
-            (mixed[2] * 255.0).round().clamp(0.0, 255.0) as u8,
-            (out_alpha * 255.0).round().clamp(0.0, 255.0) as u8,
-        ),
-        "srgb-linear" | "xyz" | "xyz-d65" | "xyz-d50" => {
-            linear_rgb_to_rgba(mixed[0], mixed[1], mixed[2], out_alpha)
-        }
-        _ => oklab_to_rgba(mixed[0] as f32, mixed[1] as f32, mixed[2] as f32, out_alpha),
-    })
-}
-
-/// Linear sRGB to Oklab `[L, a, b]`.
-fn linear_to_oklab(r: f64, g: f64, b: f64) -> [f64; 3] {
-    let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
-    let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
-    let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
-    [
-        0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s,
-        1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
-        0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
-    ]
+    let f = |c: &Rgba| [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0, c.a as f32 / 255.0];
+    let m = nirvana_core::colorspace::mix(interp, f(&c1), f(&c2), t2 as f32);
+    let ch = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    Some(Rgba::new(ch(m[0]), ch(m[1]), ch(m[2]), ch((m[3] as f64 * alpha_scale) as f32)))
 }
 
 /// Parses `rgb() hsl() hwb() lab() lch() oklab() oklch() color()` colour functions.
+/// Folds `calc()` / `min()` / `max()` / `clamp()` inside a colour function into a
+/// single number or percentage token, so `hsl(calc(50deg * 2) 100% 50%)` parses.
+/// Returns None when a math function does not reduce to one of those.
+fn fold_color_math(inner: &[Token]) -> Option<Vec<Token>> {
+    use crate::calc::{CalcContext, parse_math_function};
+    let mut out = Vec::with_capacity(inner.len());
+    let mut i = 0usize;
+    while i < inner.len() {
+        if let Token::Function(f) = &inner[i] {
+            let name = f.to_ascii_lowercase();
+            if matches!(name.as_str(), "calc" | "min" | "max" | "clamp") {
+                let mut depth = 1usize;
+                let mut j = i + 1;
+                while j < inner.len() {
+                    match inner[j] {
+                        Token::Function(_) | Token::OpenParen => depth += 1,
+                        Token::CloseParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                let node = parse_math_function(&name, &inner[i + 1..j.min(inner.len())])?;
+                let cx = |basis: f32| CalcContext {
+                    font_size: 0.0,
+                    root_font_size: 0.0,
+                    viewport_w: 0.0,
+                    viewport_h: 0.0,
+                    percent_basis: basis,
+                };
+                if node.is_number() {
+                    out.push(Token::Number(node.eval(&cx(0.0))));
+                } else if node.is_absolute() || !node.has_percent() || node.eval(&cx(0.0)) != 0.0 {
+                    return None;
+                } else {
+                    out.push(Token::Dimension(node.eval(&cx(100.0)), DimensionUnit::Percent));
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(inner[i].clone());
+        i += 1;
+    }
+    Some(out)
+}
+
 fn parse_color_function(name: &str, inner: &[Token]) -> Option<Rgba> {
+    let folded;
+    let inner = if inner.iter().any(|t| matches!(t, Token::Function(_))) {
+        folded = fold_color_math(inner)?;
+        folded.as_slice()
+    } else {
+        inner
+    };
     let lower = name.to_ascii_lowercase();
     // Components may be comma separated (legacy) or space separated (modern), with an
     // optional `/ alpha` after either form.
@@ -3670,18 +4232,320 @@ fn parse_color_function(name: &str, inner: &[Token]) -> Option<Rgba> {
     }
 }
 
-/// Parses `linear-gradient()` / `radial-gradient()` (and `repeating-*` aliases) into a gradient.
+/// A length token inside a gradient as a [`crate::ast::GradLen`].
+fn gradient_len(tok: &Token) -> Option<crate::ast::GradLen> {
+    use crate::ast::GradLen;
+    match tok {
+        Token::Dimension(v, unit) if !v.is_nan() => Some(match unit {
+            DimensionUnit::Px => GradLen::Px(*v),
+            DimensionUnit::Percent => GradLen::Percent(*v),
+            DimensionUnit::Em => GradLen::Em(*v),
+            DimensionUnit::Lh => GradLen::Em(*v * 1.2),
+            DimensionUnit::Rem => GradLen::Rem(*v),
+            DimensionUnit::Pt => GradLen::Px(*v * (4.0 / 3.0)),
+            DimensionUnit::Vw => GradLen::Vw(*v),
+            DimensionUnit::Vh => GradLen::Vh(*v),
+            DimensionUnit::Fr => return None,
+        }),
+        Token::Number(v) if *v == 0.0 => Some(GradLen::Px(0.0)),
+        _ => None,
+    }
+}
+
+/// A length from a parsed value: plain units, or a `calc()` of a percentage plus pixels.
+fn value_to_gradlen(v: &PropertyValue) -> Option<crate::ast::GradLen> {
+    use crate::ast::GradLen;
+    Some(match v {
+        PropertyValue::Px(v) => GradLen::Px(*v),
+        PropertyValue::Percent(v) => GradLen::Percent(*v),
+        PropertyValue::Em(v) => GradLen::Em(*v),
+        PropertyValue::Rem(v) => GradLen::Rem(*v),
+        PropertyValue::Pt(v) => GradLen::Px(*v * (4.0 / 3.0)),
+        PropertyValue::Vw(v) => GradLen::Vw(*v),
+        PropertyValue::Vh(v) => GradLen::Vh(*v),
+        PropertyValue::Number(n) if *n == 0.0 => GradLen::Px(0.0),
+        PropertyValue::Calc(node) => match node.as_ref() {
+            crate::calc::CalcNode::Leaf(t)
+                if t.em == 0.0 && t.rem == 0.0 && t.vw == 0.0 && t.vh == 0.0 && t.number == 0.0 =>
+            {
+                GradLen::PercentPlusPx(t.pct, t.px)
+            }
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// One item of a gradient's prelude: a length (a math function counts as one) or a
+/// lowercased keyword. `None` for anything else.
+fn gradient_items(tokens: &[Token]) -> Option<Vec<Result<crate::ast::GradLen, String>>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i] {
+            Token::Function(name)
+                if matches!(name.to_ascii_lowercase().as_str(), "calc" | "min" | "max" | "clamp") =>
+            {
+                let mut depth = 1usize;
+                let mut j = i + 1;
+                while j < tokens.len() {
+                    match tokens[j] {
+                        Token::Function(_) | Token::OpenParen => depth += 1,
+                        Token::CloseParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if j >= tokens.len() {
+                    return None;
+                }
+                let v = math_function_value(&name.to_ascii_lowercase(), &tokens[i + 1..j])?;
+                out.push(Ok(value_to_gradlen(&v)?));
+                i = j + 1;
+            }
+            Token::Ident(w) => {
+                out.push(Err(w.to_ascii_lowercase()));
+                i += 1;
+            }
+            other => {
+                out.push(Ok(gradient_len(other)?));
+                i += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Parses a CSS `<position>` (after `at`) into offsets from the box's top-left corner.
+fn parse_gradient_position(tokens: &[Token]) -> Option<(crate::ast::GradLen, crate::ast::GradLen)> {
+    use crate::ast::GradLen;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Item {
+        Kw(&'static str),
+        Len(GradLen),
+    }
+    let mut items = Vec::new();
+    for t in gradient_items(tokens)? {
+        let item = match t {
+            Err(w) => match w.as_str() {
+                "left" => Item::Kw("left"),
+                "right" => Item::Kw("right"),
+                "top" => Item::Kw("top"),
+                "bottom" => Item::Kw("bottom"),
+                "center" => Item::Kw("center"),
+                _ => return None,
+            },
+            Ok(len) => Item::Len(len),
+        };
+        items.push(item);
+    }
+    let kw_pct = |k: &str| match k {
+        "left" | "top" => 0.0,
+        "right" | "bottom" => 100.0,
+        _ => 50.0,
+    };
+    let is_x = |k: &str| k == "left" || k == "right";
+    let is_y = |k: &str| k == "top" || k == "bottom";
+    let center = GradLen::Percent(50.0);
+    match items.as_slice() {
+        [Item::Kw(k)] => Some(if is_y(k) { (center, GradLen::Percent(kw_pct(k))) } else { (GradLen::Percent(kw_pct(k)), center) }),
+        [Item::Len(l)] => Some((*l, center)),
+        [a, b] => {
+            // Vertical keyword first (`top left`) or horizontal second: swap.
+            let (a, b) = match (a, b) {
+                (Item::Kw(k), _) if is_y(k) => (*b, *a),
+                (_, Item::Kw(k)) if is_x(k) => (*b, *a),
+                _ => (*a, *b),
+            };
+            let x = match a {
+                Item::Kw(k) if is_y(k) => return None,
+                Item::Kw(k) => GradLen::Percent(kw_pct(k)),
+                Item::Len(l) => l,
+            };
+            let y = match b {
+                Item::Kw(k) if is_x(k) => return None,
+                Item::Kw(k) => GradLen::Percent(kw_pct(k)),
+                Item::Len(l) => l,
+            };
+            Some((x, y))
+        }
+        // Three or four values: keywords, each with an optional offset (`right 10px top`).
+        _ if items.len() <= 4 => {
+            let mut x = None;
+            let mut y = None;
+            let mut i = 0;
+            while i < items.len() {
+                let Item::Kw(k) = items[i] else { return None };
+                let off = match items.get(i + 1) {
+                    Some(Item::Len(l)) => {
+                        i += 1;
+                        Some(*l)
+                    }
+                    _ => None,
+                };
+                i += 1;
+                let value = match (k, off) {
+                    (_, None) => GradLen::Percent(kw_pct(k)),
+                    ("left" | "top", Some(l)) => l,
+                    ("right" | "bottom", Some(GradLen::Px(px))) => GradLen::PercentPlusPx(100.0, -px),
+                    ("right" | "bottom", Some(GradLen::Percent(p))) => GradLen::Percent(100.0 - p),
+                    _ => return None,
+                };
+                let slot = if is_x(k) { &mut x } else if is_y(k) { &mut y } else if x.is_none() { &mut x } else { &mut y };
+                if slot.is_some() {
+                    return None;
+                }
+                *slot = Some(value);
+            }
+            Some((x.unwrap_or(center), y.unwrap_or(center)))
+        }
+        _ => None,
+    }
+}
+
+/// Parses the stops part of a gradient (everything after the optional first part).
+fn parse_gradient_stops(parts: &[Vec<Token>], conic: bool) -> Option<Vec<crate::ast::GradientStop>> {
+    use crate::ast::{GradLen, GradientStop};
+    let mut stops: Vec<GradientStop> = Vec::new();
+    for part in parts {
+        let mut color: Option<Rgba> = None;
+        let mut current = false;
+        let mut positions: Vec<GradLen> = Vec::new();
+        for val in parse_value_list(part) {
+            let pos = match val {
+                PropertyValue::Color(c) => {
+                    color = Some(c);
+                    continue;
+                }
+                PropertyValue::LightDark(l, _) => {
+                    if let PropertyValue::Color(c) = *l {
+                        color = Some(c);
+                    }
+                    continue;
+                }
+                PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") => {
+                    current = true;
+                    color = Some(Rgba::new(0, 0, 0, 255));
+                    continue;
+                }
+                PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("transparent") => {
+                    color = Some(Rgba::new(0, 0, 0, 0));
+                    continue;
+                }
+                PropertyValue::Calc(_) if !conic => match value_to_gradlen(&val) {
+                    Some(l) => l,
+                    None => continue,
+                },
+                PropertyValue::Percent(v) => GradLen::Percent(v),
+                PropertyValue::Number(v) if conic => GradLen::Deg(v),
+                PropertyValue::Number(v) if v == 0.0 => GradLen::Px(0.0),
+                PropertyValue::Px(v) if !conic => GradLen::Px(v),
+                PropertyValue::Em(v) if !conic => GradLen::Em(v),
+                PropertyValue::Rem(v) if !conic => GradLen::Rem(v),
+                PropertyValue::Pt(v) if !conic => GradLen::Px(v * (4.0 / 3.0)),
+                PropertyValue::Vw(v) if !conic => GradLen::Vw(v),
+                PropertyValue::Vh(v) if !conic => GradLen::Vh(v),
+                _ => continue,
+            };
+            positions.push(pos);
+        }
+        match (color, positions.as_slice()) {
+            (Some(c), []) => stops.push(GradientStop { color: c, position: None, current_color: current, hint: false }),
+            (Some(c), ps) => {
+                // `red 10% 20%` is two stops of the same colour.
+                for p in ps.iter().take(2) {
+                    stops.push(GradientStop { color: c, position: Some(*p), current_color: current, hint: false });
+                }
+            }
+            (None, [p]) => stops.push(GradientStop { color: Rgba::new(0, 0, 0, 0), position: Some(*p), current_color: false, hint: true }),
+            (None, []) => {}
+            _ => return None,
+        }
+    }
+    // A hint needs a colour stop on each side, or the gradient is invalid.
+    for i in 0..stops.len() {
+        if stops[i].hint && (i == 0 || i + 1 == stops.len() || stops[i - 1].hint || stops[i + 1].hint) {
+            return None;
+        }
+    }
+    match stops.iter().filter(|s| !s.hint).count() {
+        0 => None,
+        // CSS Images 4: a single colour stop paints that colour everywhere.
+        1 => {
+            let mut only = stops[0];
+            only.position = None;
+            Some(vec![only, only])
+        }
+        _ => Some(stops),
+    }
+}
+
+/// Parses `linear-gradient()`, `radial-gradient()`, `conic-gradient()`, their `repeating-*`
+/// forms and the legacy `-webkit-`/`-moz-` prefixed forms into a gradient.
+/// True when the tokens hold a colour that CSS Color 4 does not call "legacy": `lab()`,
+/// `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()`, or relative colour syntax
+/// (`rgb(from ...)`). Gradients between such colours blend in OKLab by default.
+fn has_non_legacy_color(tokens: &[Token]) -> bool {
+    let mut prev_fn = false;
+    for t in tokens {
+        match t {
+            Token::Function(name) => {
+                let n = name.to_ascii_lowercase();
+                if matches!(n.as_str(), "lab" | "lch" | "oklab" | "oklch" | "color" | "color-mix") {
+                    return true;
+                }
+                prev_fn = matches!(n.as_str(), "rgb" | "rgba" | "hsl" | "hsla" | "hwb");
+            }
+            Token::Ident(w) if prev_fn && w.eq_ignore_ascii_case("from") => return true,
+            _ => prev_fn = false,
+        }
+    }
+    // A missing component (`rgb(none 255 0)`) only exists in modern syntax, which Blink
+    // and WebKit treat as non-legacy for interpolation.
+    let mut stack: Vec<bool> = Vec::new();
+    for t in tokens {
+        match t {
+            Token::Function(name) => stack.push(matches!(
+                name.to_ascii_lowercase().as_str(),
+                "rgb" | "rgba" | "hsl" | "hsla" | "hwb"
+            )),
+            Token::OpenParen => stack.push(false),
+            Token::CloseParen => {
+                stack.pop();
+            }
+            Token::Ident(w) if w.eq_ignore_ascii_case("none") && stack.last() == Some(&true) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gradient> {
+    use crate::ast::{GradLen, Gradient, GradientKind, RadialShape, RadialSize};
     if tokens_have_var(inner) {
         return None;
     }
     let lower = name.to_ascii_lowercase();
-    let kind = if lower.contains("radial") {
-        crate::ast::GradientKind::Radial
-    } else if lower.contains("linear") {
-        crate::ast::GradientKind::Linear
-    } else {
-        return None;
+    let mut base = lower.as_str();
+    let mut legacy = false;
+    for prefix in ["-webkit-", "-moz-", "-o-", "-ms-"] {
+        if let Some(rest) = base.strip_prefix(prefix) {
+            base = rest;
+            legacy = true;
+        }
+    }
+    let repeating = base.starts_with("repeating-");
+    let base = base.strip_prefix("repeating-").unwrap_or(base);
+    let kind = match base {
+        "linear-gradient" => GradientKind::Linear,
+        "radial-gradient" => GradientKind::Radial,
+        "conic-gradient" => GradientKind::Conic,
+        _ => return None,
     };
 
     let mut parts: Vec<Vec<Token>> = vec![Vec::new()];
@@ -3700,84 +4564,172 @@ fn parse_gradient_function(name: &str, inner: &[Token]) -> Option<crate::ast::Gr
             other => parts.last_mut()?.push(other.clone()),
         }
     }
-    if parts.len() < 2 {
+    if parts.is_empty() {
         return None;
     }
 
-    // Direction / shape part is optional; a first part without colours is a direction.
-    let mut angle = 180.0f32; // default: top-to-bottom
-    let mut start = 0usize;
-    let has_color = |part: &Vec<Token>| {
-        part.iter().any(|t| match t {
-            Token::Hash(_) => true,
-            Token::Ident(s) => parse_named_color(s).is_some() || s.eq_ignore_ascii_case("currentcolor"),
-            Token::Function(_) => true,
-            _ => false,
-        })
-    };
-    if !has_color(&parts[0]) {
-        let mut side = String::new();
-        for tok in &parts[0] {
-            match tok {
-                Token::Number(v) => angle = *v,
-                Token::Ident(word) => side.push_str(&word.to_ascii_lowercase()),
-                _ => {}
-            }
-        }
-        if side.contains("to") {
-            angle = match side.as_str() {
-                s if s.contains("left") && s.contains("top") => 315.0,
-                s if s.contains("right") && s.contains("top") => 45.0,
-                s if s.contains("left") && s.contains("bottom") => 225.0,
-                s if s.contains("right") && s.contains("bottom") => 135.0,
-                s if s.contains("left") => 270.0,
-                s if s.contains("right") => 90.0,
-                s if s.contains("top") => 0.0,
-                _ => 180.0,
-            };
-        }
-        start = 1;
+    let mut g = Gradient::linear(180.0, Vec::new());
+    g.kind = kind;
+    g.repeating = repeating;
+    if kind == GradientKind::Conic {
+        g.angle_deg = 0.0;
     }
 
-    let mut stops: Vec<crate::ast::GradientStop> = Vec::new();
-    let mut fallback = Rgba::new(0, 0, 0, 0);
-    for part in parts.iter().skip(start) {
-        let mut color: Option<Rgba> = None;
-        let mut position: Option<f32> = None;
-        for val in parse_value_list(part) {
-            match val {
-                PropertyValue::Color(c) => color = Some(c),
-                PropertyValue::Percent(v) => position = Some(v / 100.0),
-                PropertyValue::Number(v) if color.is_some() => position = Some(v),
-                _ => {}
+    let mut explicit_interpolation = false;
+    // The first part sets the geometry when it holds no colour.
+    let first_is_config = !parse_value_list(&parts[0]).iter().any(|v| {
+        matches!(v, PropertyValue::Color(_) | PropertyValue::LightDark(_, _))
+            || matches!(v, PropertyValue::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") || k.eq_ignore_ascii_case("transparent"))
+    });
+    if first_is_config {
+        let cfg = &parts[0];
+        // `in <colour-space> [<hue-method> hue]?` may come before or after the geometry.
+        let mut toks: Vec<Token> = Vec::with_capacity(cfg.len());
+        let mut in_words: Option<Vec<String>> = None;
+        let mut collecting = false;
+        for t in cfg {
+            match t {
+                Token::Ident(w) if w.eq_ignore_ascii_case("in") => {
+                    if in_words.is_some() {
+                        return None;
+                    }
+                    in_words = Some(Vec::new());
+                    collecting = true;
+                }
+                Token::Ident(w)
+                    if collecting
+                        && !w.eq_ignore_ascii_case("at")
+                        && !w.eq_ignore_ascii_case("from")
+                        && !w.eq_ignore_ascii_case("to") =>
+                {
+                    in_words.as_mut()?.push(w.clone());
+                }
+                other => {
+                    collecting = false;
+                    toks.push(other.clone());
+                }
             }
         }
-        if let Some(c) = color {
-            if stops.is_empty() {
-                fallback = c;
+        if let Some(words) = in_words {
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            g.interpolation = nirvana_core::colorspace::ColorInterp::parse(&words)?;
+            explicit_interpolation = true;
+        }
+        let at = toks.iter().position(|t| matches!(t, Token::Ident(w) if w.eq_ignore_ascii_case("at")));
+        let (head, pos) = match at {
+            Some(i) => (&toks[..i], Some(&toks[i + 1..])),
+            None => (&toks[..], None),
+        };
+        if let Some(pos) = pos {
+            if kind == GradientKind::Linear {
+                return None;
             }
-            stops.push(crate::ast::GradientStop {
-                color: c,
-                position: position.unwrap_or(if stops.is_empty() { 0.0 } else { 1.0 }),
-            });
+            g.position = parse_gradient_position(pos)?;
+        }
+        match kind {
+            GradientKind::Linear => {
+                let mut sides: Vec<String> = Vec::new();
+                let mut saw_to = false;
+                for t in head {
+                    match t {
+                        Token::Number(v) => {
+                            g.angle_deg = if legacy { 90.0 - *v } else { *v };
+                        }
+                        Token::Ident(w) if w.eq_ignore_ascii_case("to") => saw_to = true,
+                        Token::Ident(w) => sides.push(w.to_ascii_lowercase()),
+                        _ => return None,
+                    }
+                }
+                if !sides.is_empty() {
+                    let mut hx = 0i8;
+                    let mut vy = 0i8;
+                    for side in &sides {
+                        match side.as_str() {
+                            "left" => hx = -1,
+                            "right" => hx = 1,
+                            "top" => vy = -1,
+                            "bottom" => vy = 1,
+                            "center" => {}
+                            _ => return None,
+                        }
+                    }
+                    // Legacy syntax names the side the gradient starts from.
+                    if legacy && !saw_to {
+                        hx = -hx;
+                        vy = -vy;
+                    } else if !saw_to {
+                        return None;
+                    }
+                    match (hx, vy) {
+                        (0, 0) => {}
+                        (0, v) => g.angle_deg = if v < 0 { 0.0 } else { 180.0 },
+                        (h, 0) => g.angle_deg = if h > 0 { 90.0 } else { 270.0 },
+                        (h, v) => {
+                            g.corner = Some((h, v));
+                            g.angle_deg = match (h, v) {
+                                (1, -1) => 45.0,
+                                (1, 1) => 135.0,
+                                (-1, 1) => 225.0,
+                                _ => 315.0,
+                            };
+                        }
+                    }
+                }
+            }
+            GradientKind::Radial => {
+                let mut shape = None;
+                let mut size_kw = None;
+                let mut lens: Vec<GradLen> = Vec::new();
+                for t in gradient_items(head)? {
+                    match t {
+                        Err(w) => match w.as_str() {
+                            "circle" => shape = Some(RadialShape::Circle),
+                            "ellipse" => shape = Some(RadialShape::Ellipse),
+                            "closest-side" => size_kw = Some(RadialSize::ClosestSide),
+                            "farthest-side" => size_kw = Some(RadialSize::FarthestSide),
+                            "closest-corner" => size_kw = Some(RadialSize::ClosestCorner),
+                            "farthest-corner" | "cover" => size_kw = Some(RadialSize::FarthestCorner),
+                            "contain" => size_kw = Some(RadialSize::ClosestSide),
+                            // Legacy `-webkit-radial-gradient(center, ...)` positions.
+                            "center" | "top" | "bottom" | "left" | "right" if legacy => {}
+                            _ => return None,
+                        },
+                        Ok(len) => lens.push(len),
+                    }
+                }
+                let shape = shape.unwrap_or(if lens.len() == 1 { RadialShape::Circle } else { RadialShape::Ellipse });
+                g.shape = shape;
+                g.size = match (size_kw, lens.as_slice()) {
+                    (Some(_), [_, ..]) => return None,
+                    (Some(k), []) => k,
+                    (None, []) => RadialSize::FarthestCorner,
+                    (None, [r]) if shape == RadialShape::Circle && !matches!(r, GradLen::Percent(_)) => RadialSize::Explicit(*r, *r),
+                    (None, [rx, ry]) if shape == RadialShape::Ellipse => RadialSize::Explicit(*rx, *ry),
+                    _ => return None,
+                };
+            }
+            GradientKind::Conic => {
+                let mut i = 0;
+                while i < head.len() {
+                    match &head[i] {
+                        Token::Ident(w) if w.eq_ignore_ascii_case("from") => {
+                            let Some(Token::Number(a)) = head.get(i + 1) else { return None };
+                            g.angle_deg = *a;
+                            i += 2;
+                        }
+                        _ => return None,
+                    }
+                }
+            }
         }
     }
-    if stops.len() < 2 {
-        return None;
+    let stop_parts = if first_is_config { &parts[1..] } else { &parts[..] };
+    g.stops = parse_gradient_stops(stop_parts, kind == GradientKind::Conic)?;
+    g.fallback = g.stops.iter().find(|s| !s.hint).map(|s| s.color).unwrap_or(Rgba::new(0, 0, 0, 0));
+    if !explicit_interpolation && stop_parts.iter().any(|p| has_non_legacy_color(p)) {
+        g.interpolation = nirvana_core::colorspace::ColorInterp::OKLAB;
     }
-    let last = stops.len() - 1;
-    for (i, stop) in stops.iter_mut().enumerate() {
-        stop.position = stop.position.clamp(0.0, 1.0);
-        if i == 0 && stop.position > 0.0 || i == last && stop.position < 1.0 {
-            stop.position = if i == 0 { 0.0 } else { 1.0 };
-        }
-    }
-    Some(crate::ast::Gradient {
-        kind,
-        angle_deg: angle,
-        stops,
-        fallback,
-    })
+    Some(g)
 }
 
 fn extract_font_face(decls: &[Declaration]) -> Option<FontFaceRule> {

@@ -118,7 +118,11 @@ pub fn build_layout_tree(dom: &DomTree, style_tree: &StyleTree) -> Option<Layout
     build_layout_tree_with_context(dom, style_tree, &LayoutContext::default())
 }
 
-const MAX_LAYOUT_DEPTH: usize = 256;
+/// Boxes nest at most this deep, so every recursive layout and paint pass has a bounded
+/// stack. It sits above the HTML parser's own nesting limit (512), so any parsed page lays out
+/// as written; deeper trees that scripts build get their deeper content hoisted (see
+/// [`hoist_deep_content`]) rather than dropped.
+pub const MAX_LAYOUT_DEPTH: usize = 600;
 
 /// Builds the root of the layout tree using additional asset information (such as image dimensions).
 pub fn build_layout_tree_with_context(
@@ -154,6 +158,7 @@ fn build_box(
     let mut text_content = None;
     let mut is_line_break = false;
     let mut cell_colspan = 1usize;
+    let mut no_natural_width = false;
 
     let box_type = match node_type {
         NodeType::Element => {
@@ -271,8 +276,13 @@ fn build_box(
                             let s = (48.0 / vw.max(vh)).min(1.0);
                             (vw * s, vh * s)
                         }
-                        _ => (20.0, 20.0),
+                        // No viewBox: a missing side takes the default object size, 300×150
+                        // (CSS Images 3 §4.1; SVG 2 §8.2 `width`/`height` default to auto).
+                        (Some(w), None, None) => (w, 150.0),
+                        (None, Some(h), None) => (300.0, h),
+                        (None, None, None) => (300.0, 150.0),
                     };
+                    no_natural_width = attr_w.is_none() && vb.is_none();
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(w, h));
                 } else if tag.eq_ignore_ascii_case("input") {
                     let input_type = dom
@@ -385,6 +395,16 @@ fn build_box(
                         .and_then(parse_html_dim)
                         .unwrap_or(if context.viewport_width > 40.0 { (context.viewport_width - 16.0).min(360.0) } else { 300.0 });
                     intrinsic_size = Some(nirvana_core::geometry::Size::new(w, dom.get_attribute(node_id, "height").and_then(parse_html_dim).unwrap_or(40.0)));
+                } else if tag.eq_ignore_ascii_case("iframe")
+                    || tag.eq_ignore_ascii_case("embed")
+                    || tag.eq_ignore_ascii_case("object")
+                {
+                    // HTML §15.4.3: an iframe (and embed/object) is a replaced box sized by its
+                    // width/height attributes, 300x150 when they're missing. Without this a
+                    // video embed with no attributes collapsed to nothing.
+                    let w = dom.get_attribute(node_id, "width").and_then(parse_html_dim).unwrap_or(300.0);
+                    let h = dom.get_attribute(node_id, "height").and_then(parse_html_dim).unwrap_or(150.0);
+                    intrinsic_size = Some(nirvana_core::geometry::Size::new(w.max(0.0), h.max(0.0)));
                 } else if tag.eq_ignore_ascii_case("canvas") {
                     // The bitmap size comes from the width/height attributes (300x150 default).
                     let w = dom.get_attribute(node_id, "width").and_then(parse_html_dim).unwrap_or(300.0);
@@ -534,6 +554,8 @@ fn build_box(
                     depth + 1,
                     &mut raw_children,
                 );
+            } else if depth + 1 >= MAX_LAYOUT_DEPTH {
+                hoist_deep_content(child, dom, style_tree, context, &mut raw_children);
             } else if let Some(child_box) = build_box(child, dom, style_tree, context, depth + 1) {
                 raw_children.push(child_box);
             }
@@ -552,6 +574,28 @@ fn build_box(
                 raw_children.push(pseudo_box);
             } else {
                 raw_children.insert(0, pseudo_box);
+            }
+        }
+    }
+
+    // CSS 2.1 §17.2.1: table cells, rows and row groups outside a table get an anonymous
+    // table around each run of them (`display: table-cell` columns, nav bars and centring
+    // wrappers rely on this). Flex and grid items are blockified instead.
+    if !display_mode.is_flex()
+        && !display_mode.is_grid()
+        && !matches!(display_mode, Display::Table | Display::TableRowGroup | Display::TableRow)
+    {
+        raw_children = wrap_orphan_table_parts(raw_children);
+        // An `inline-table` is a table: the anonymous table inside fills it.
+        // With an auto width it shrinks to the table, so the table shrinks too.
+        if style_tree
+            .get_style(node_id)
+            .is_some_and(|s| s.inline_table && !matches!(s.width, nirvana_style::values::Length::Auto))
+        {
+            for c in raw_children.iter_mut() {
+                if c.box_type == BoxType::AnonymousBlock && c.display_mode == Display::Table {
+                    c.fills_container = true;
+                }
             }
         }
     }
@@ -641,7 +685,11 @@ fn build_box(
                 coalesced.push(child);
             } else if child.is_inline_level() {
                 inline_run.push(child);
-            } else if is_float(&child) && !inline_run.is_empty() && run_text_len(&inline_run) < 60 {
+            } else if is_float(&child)
+                && !inline_run.is_empty()
+                && run_text_len(&inline_run) < 60
+                && !inline_run.iter().any(|c| clears_floats(c, style_tree))
+            {
                 // A float met after a short run of inline content (one line, e.g. an icon
                 // or two) belongs on that same line (CSS 2.1 §9.5.1 rule 6). Placing it
                 // first and keeping the run whole lets the inline content before and after
@@ -676,7 +724,21 @@ fn build_box(
     layout_box.shrink_to_fit = shrink_button;
     layout_box.text_content = text_content;
     layout_box.is_line_break = is_line_break;
+    layout_box.is_float = position_mode != nirvana_style::values::Position::Absolute
+        && position_mode != nirvana_style::values::Position::Fixed
+        && style_tree
+            .get_style(node_id)
+            .is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None);
     layout_box.colspan = cell_colspan;
+    layout_box.no_natural_width = no_natural_width;
+    if display_mode == Display::TableRowGroup {
+        layout_box.table_group = style_tree.get_style(node_id).map_or(0, |s| s.table_group);
+    }
+    let mut final_children = final_children;
+    if display_mode == Display::Table {
+        layout_box.column_widths = collect_column_widths(dom, style_tree, node_id);
+        order_table_groups(&mut final_children);
+    }
     if let Some(size) = initial_size {
         layout_box.dimensions.content.size = size;
     }
@@ -710,7 +772,7 @@ fn build_pseudo_box(
     let mut pseudo_box = LayoutBox::new(BoxType::PseudoElement { host, after });
     pseudo_box.display_mode = pseudo_style.display;
     pseudo_box.position_mode = pseudo_style.position;
-    pseudo_box.pseudo_style = Some(pseudo_style.clone());
+    pseudo_box.pseudo_style = Some(Box::new(pseudo_style.clone()));
     if text.is_empty() {
         // An empty generated box has no text run; it is sized from its own style.
     } else if pseudo_box.is_block_level() {
@@ -722,7 +784,7 @@ fn build_pseudo_box(
         let mut text_box = LayoutBox::new(BoxType::PseudoElement { host, after });
         text_box.display_mode = Display::Inline;
         text_box.text_content = Some(text);
-        text_box.pseudo_style = Some(text_style);
+        text_box.pseudo_style = Some(Box::new(text_style));
         pseudo_box.children.push(text_box);
     } else {
         pseudo_box.text_content = Some(text);
@@ -782,6 +844,41 @@ fn collect_descendant_text(dom: &DomTree, node_id: Id<Node>) -> String {
     s
 }
 
+/// Content nested past [`MAX_LAYOUT_DEPTH`]: its text and childless elements (images,
+/// inputs, empty boxes) join the deepest allowed box as children, in document order, the way
+/// the HTML parser flattens past its own limit. The containers in between lose their own
+/// boxes, but nothing the page shows is dropped and the walk needs no recursion.
+fn hoist_deep_content(
+    top: Id<Node>,
+    dom: &DomTree,
+    style_tree: &StyleTree,
+    context: &LayoutContext,
+    out: &mut Vec<LayoutBox>,
+) {
+    const MAX_HOISTED: usize = 50_000;
+    let mut stack = vec![top];
+    let mut hoisted = 0usize;
+    while let Some(node) = stack.pop() {
+        if hoisted >= MAX_HOISTED {
+            break;
+        }
+        let is_element = dom.node_type(node) == Some(NodeType::Element);
+        if is_element && style_tree.get_style(node).is_none_or(|s| s.display == Display::None) {
+            continue;
+        }
+        let kids = dom.composed_children(node);
+        if is_element && !kids.is_empty() {
+            // Children are pushed last-first so they pop in document order.
+            stack.extend(kids.into_iter().rev());
+            continue;
+        }
+        if let Some(b) = build_box(node, dom, style_tree, context, MAX_LAYOUT_DEPTH - 1) {
+            out.push(b);
+            hoisted += 1;
+        }
+    }
+}
+
 fn append_display_contents_children(
     node_id: Id<Node>,
     dom: &DomTree,
@@ -799,6 +896,8 @@ fn append_display_contents_children(
             .is_some_and(|s| s.display == Display::Contents)
         {
             append_display_contents_children(child, dom, style_tree, context, depth + 1, out);
+        } else if depth + 1 >= MAX_LAYOUT_DEPTH {
+            hoist_deep_content(child, dom, style_tree, context, out);
         } else if let Some(child_box) = build_box(child, dom, style_tree, context, depth + 1) {
             out.push(child_box);
         }
@@ -899,4 +998,178 @@ fn run_text_len(run: &[LayoutBox]) -> usize {
         b.text_content.as_deref().map_or(0, |t| t.trim().len()) + b.children.iter().map(walk).sum::<usize>()
     }
     run.iter().map(walk).sum()
+}
+
+/// Whether an inline-level box is (or holds) a `<br>` that clears floats: content after it
+/// starts below them, so a following float must not be hoisted above it.
+fn clears_floats(b: &LayoutBox, style_tree: &StyleTree) -> bool {
+    (b.is_line_break
+        && b.node_id()
+            .and_then(|id| style_tree.get_style(id))
+            .is_some_and(|s| s.clear != nirvana_style::values::ClearMode::None))
+        || b.children.iter().any(|c| clears_floats(c, style_tree))
+}
+
+/// CSS 2.1 §17.2: the first `table-header-group` is drawn above every other row and
+/// the first `table-footer-group` below them, wherever they sit in the source (old
+/// pages put `<tfoot>` before `<tbody>`). Later header or footer groups stay where they
+/// are, as body groups.
+fn order_table_groups(children: &mut Vec<LayoutBox>) {
+    let is_group = |c: &LayoutBox, kind: u8| {
+        c.display_mode == Display::TableRowGroup && c.table_group == kind && !c.is_out_of_flow() && !c.is_float
+    };
+    if let Some(i) = children.iter().position(|c| is_group(c, 1)) {
+        // After any captions and column boxes at the start, before the first row.
+        let first_row = children
+            .iter()
+            .position(|c| matches!(c.display_mode, Display::TableRow | Display::TableRowGroup))
+            .unwrap_or(0);
+        if i > first_row {
+            let head = children.remove(i);
+            children.insert(first_row, head);
+        }
+    }
+    if let Some(i) = children.iter().position(|c| is_group(c, 2)) {
+        let last_row = children
+            .iter()
+            .rposition(|c| matches!(c.display_mode, Display::TableRow | Display::TableRowGroup))
+            .unwrap_or(i);
+        if i < last_row {
+            let foot = children.remove(i);
+            children.insert(last_row, foot);
+        }
+    }
+}
+
+fn is_orphan_table_part(c: &LayoutBox) -> bool {
+    matches!(c.display_mode, Display::TableCell | Display::TableRow | Display::TableRowGroup)
+        && !c.is_out_of_flow()
+        && !c.is_float
+}
+
+fn is_collapsible_whitespace(c: &LayoutBox) -> bool {
+    c.children.is_empty()
+        && !c.is_replaced()
+        && !matches!(c.box_type, BoxType::PseudoElement { .. })
+        && c.text_content.as_deref().is_some_and(|t| t.trim().is_empty())
+}
+
+/// Wraps each run of table cells, rows and row groups that sit outside a table in an
+/// anonymous table, with anonymous rows around runs of cells (CSS 2.1 §17.2.1). White
+/// space between the parts of one run belongs to no box.
+fn wrap_orphan_table_parts(children: Vec<LayoutBox>) -> Vec<LayoutBox> {
+    if !children.iter().any(is_orphan_table_part) {
+        return children;
+    }
+    fn make_table(run: Vec<LayoutBox>) -> LayoutBox {
+        let mut table = LayoutBox::new(BoxType::AnonymousBlock);
+        table.display_mode = Display::Table;
+        let mut cells = Vec::new();
+        for part in run {
+            if part.display_mode == Display::TableCell {
+                cells.push(part);
+                continue;
+            }
+            if !cells.is_empty() {
+                let mut row = LayoutBox::new(BoxType::AnonymousBlock);
+                row.display_mode = Display::TableRow;
+                row.children = std::mem::take(&mut cells);
+                table.children.push(row);
+            }
+            table.children.push(part);
+        }
+        if !cells.is_empty() {
+            let mut row = LayoutBox::new(BoxType::AnonymousBlock);
+            row.display_mode = Display::TableRow;
+            row.children = cells;
+            table.children.push(row);
+        }
+        order_table_groups(&mut table.children);
+        table
+    }
+    let mut out = Vec::with_capacity(children.len());
+    let mut run: Vec<LayoutBox> = Vec::new();
+    let mut held_space: Vec<LayoutBox> = Vec::new();
+    for child in children {
+        if is_orphan_table_part(&child) {
+            held_space.clear();
+            run.push(child);
+        } else if !run.is_empty() && is_collapsible_whitespace(&child) {
+            held_space.push(child);
+        } else {
+            if !run.is_empty() {
+                out.push(make_table(std::mem::take(&mut run)));
+                out.append(&mut held_space);
+            }
+            out.push(child);
+        }
+    }
+    if !run.is_empty() {
+        out.push(make_table(run));
+        out.append(&mut held_space);
+    }
+    out
+}
+
+/// Column widths a table's `<col>` and `<colgroup>` elements give, in column order
+/// (CSS 2.1 §17.3; HTML `span` repeats an element over several columns).
+fn collect_column_widths(dom: &DomTree, style_tree: &StyleTree, table: Id<Node>) -> Vec<nirvana_style::values::Length> {
+    use nirvana_style::values::Length;
+    const MAX_COLUMNS: usize = 1000;
+    let span_of = |id: Id<Node>| {
+        dom.get_attribute(id, "span")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .map_or(1, |n| n.clamp(1, MAX_COLUMNS))
+    };
+    // In an auto-width table a percentage column has nothing definite to resolve against
+    // (the table's width comes from its columns), so it sizes like an auto column.
+    let auto_table = style_tree.get_style(table).is_none_or(|s| matches!(s.width, Length::Auto));
+    let width_of = |id: Id<Node>| {
+        let Some(st) = style_tree.get_style(id) else {
+            return Length::Auto;
+        };
+        let px = |l: &Length| match l {
+            Length::Px(v) => Some(*v),
+            _ => None,
+        };
+        // `width`, limited by `max-width` and then raised to `min-width`, as for any box.
+        let mut w = px(&st.width);
+        if let (Some(v), Some(m)) = (w, px(&st.max_width)) {
+            w = Some(v.min(m));
+        }
+        if let Some(m) = px(&st.min_width).filter(|m| *m > 0.0) {
+            w = Some(w.map_or(m, |v| v.max(m)));
+        }
+        match (w, &st.width) {
+            (Some(v), _) => Length::Px(v),
+            (None, _) if auto_table => Length::Auto,
+            (None, other) => other.clone(),
+        }
+    };
+    let is_tag = |id: Id<Node>, t: &str| dom.tag_name(id).is_some_and(|n| n.eq_ignore_ascii_case(t));
+    let mut out = Vec::new();
+    for child in dom.children(table) {
+        if is_tag(child, "colgroup") {
+            let group_w = width_of(child);
+            let cols: Vec<_> = dom.children(child).into_iter().filter(|c| is_tag(*c, "col")).collect();
+            if cols.is_empty() {
+                out.extend(std::iter::repeat_n(group_w, span_of(child)));
+            } else {
+                for col in cols {
+                    let w = match width_of(col) {
+                        Length::Auto => group_w.clone(),
+                        w => w,
+                    };
+                    out.extend(std::iter::repeat_n(w, span_of(col)));
+                }
+            }
+        } else if is_tag(child, "col") {
+            out.extend(std::iter::repeat_n(width_of(child), span_of(child)));
+        }
+        if out.len() >= MAX_COLUMNS {
+            out.truncate(MAX_COLUMNS);
+            break;
+        }
+    }
+    out
 }

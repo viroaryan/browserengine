@@ -44,6 +44,16 @@ pub fn resolve_hit_target(dom: &DomTree, hit_node_id: Id<Node>) -> HitTestResult
                     text: Some(media_info(dom, curr_id, "video")),
                 };
             }
+            // A tap on a video embed (YouTube/Vimeo/Spotify iframe, or a `lite-youtube`
+            // facade) opens the video's own page, or the site's app.
+            if let Some(embed) = embed_of(dom, curr_id) {
+                return HitTestResult {
+                    node_id: curr_id,
+                    tag: "embed".to_string(),
+                    href: Some(embed.watch_url.clone()),
+                    text: Some(embed_info(dom, curr_id, &embed)),
+                };
+            }
             // A tap on an `<audio controls>` bar plays it the same way.
             if dom
                 .tag_name(curr_id)
@@ -326,5 +336,49 @@ pub fn media_info(dom: &DomTree, video: Id<Node>, tag: &str) -> String {
     out.push_str("],\"tracks\":[");
     out.push_str(&tracks.join(","));
     out.push_str("]}");
+    out
+}
+
+/// The video embed an element stands for: an `<iframe>` player of a known site, or a
+/// `<lite-youtube videoid>` / `<lite-vimeo videoid>` click-to-load facade.
+pub fn embed_of(dom: &DomTree, id: Id<Node>) -> Option<nirvana_core::media_embed::MediaEmbed> {
+    let tag = dom.tag_name(id)?.to_ascii_lowercase();
+    match tag.as_str() {
+        "iframe" => ["src", "data-src", "data-lazy-src"]
+            .iter()
+            .filter_map(|a| dom.get_attribute(id, a))
+            .find_map(nirvana_core::media_embed::media_embed),
+        "lite-youtube" | "lite-vimeo" => {
+            let vid = dom.get_attribute(id, "videoid")?.trim();
+            let src = if tag == "lite-youtube" {
+                let mut src = format!("https://www.youtube.com/embed/{vid}");
+                if let Some(p) = dom.get_attribute(id, "params") {
+                    src.push('?');
+                    src.push_str(p.trim());
+                }
+                src
+            } else {
+                format!("https://player.vimeo.com/video/{vid}")
+            };
+            nirvana_core::media_embed::media_embed(&src)
+        }
+        _ => None,
+    }
+}
+
+/// `{"tag":"embed","provider":..,"audio":..,"title":..,"thumbnail":..}`
+pub fn embed_info(dom: &DomTree, id: Id<Node>, embed: &nirvana_core::media_embed::MediaEmbed) -> String {
+    let mut out = String::from("{\"tag\":\"embed\",\"provider\":");
+    json_str(&mut out, embed.provider);
+    out.push_str(if embed.audio { ",\"audio\":true" } else { ",\"audio\":false" });
+    if let Some(t) = dom.get_attribute(id, "title").map(str::trim).filter(|t| !t.is_empty()) {
+        out.push_str(",\"title\":");
+        json_str(&mut out, t);
+    }
+    if let Some(t) = &embed.thumbnail_url {
+        out.push_str(",\"thumbnail\":");
+        json_str(&mut out, t);
+    }
+    out.push('}');
     out
 }

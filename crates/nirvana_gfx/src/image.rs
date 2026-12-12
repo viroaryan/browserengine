@@ -4,12 +4,32 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Decoded 32-bit RGBA image representation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
     /// Raw RGBA8 pixel bytes (width * height * 4).
     pub rgba_pixels: Vec<u8>,
+    /// The image's natural (CSS px) size when the pixels were made at another size: an
+    /// SVG rasterized sharper than its `width`/`height`, or a huge photo shrunk while
+    /// decoding. `None` means the pixel size is the natural size.
+    pub natural: Option<(f32, f32)>,
+    /// For an SVG: its source and natural sizing, so it can be drawn again, sharp, at
+    /// whatever size it is shown (`crate::svg::vector_raster`).
+    pub vector: Option<Arc<VectorSource>>,
+}
+
+/// An SVG image's source and natural sizing (CSS Images 3 §4.1, SVG 2 §8.2). A side
+/// given as a percentage or left out has no natural length.
+#[derive(Debug, PartialEq)]
+pub struct VectorSource {
+    /// Hash of `bytes`, used to cache rasters.
+    pub id: u64,
+    pub bytes: Vec<u8>,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    /// width / height.
+    pub ratio: Option<f32>,
 }
 
 impl DecodedImage {
@@ -29,7 +49,25 @@ impl DecodedImage {
             width,
             height,
             rgba_pixels,
+            natural: None,
+            vector: None,
         }
+    }
+
+    /// The same pixels, reporting `(w, h)` as the natural size.
+    pub fn with_natural(mut self, w: f32, h: f32) -> Self {
+        let same = w == self.width as f32 && h == self.height as f32;
+        if !same && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+            self.natural = Some((w, h));
+        }
+        self
+    }
+
+    /// The natural size in CSS px used for layout and background sizing.
+    #[inline]
+    pub fn natural_size(&self) -> (f32, f32) {
+        self.natural
+            .unwrap_or((self.width as f32, self.height as f32))
     }
 
     /// Returns intrinsic dimensions (width, height) in pixels.
@@ -77,14 +115,14 @@ pub const MAX_DECODED_LONG_SIDE: u32 = 2048;
 pub const MAX_IMAGE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
 /// One frame of a multi-frame image animation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AnimatedFrame {
     pub image: DecodedImage,
     pub duration_ms: u32,
 }
 
 /// Decoded animation sequence returned by [`decode_animated_image`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AnimatedImage {
     /// Number of loops (`0` = loop indefinitely).
     pub loop_count: u16,
@@ -95,6 +133,7 @@ fn finish_decoded(decoded: crate::codec::Rgba8Image) -> Result<DecodedImage, Ima
     // A phone never shows an image wider than ~2000 device pixels: shrink huge photos while
     // decoding so a page of camera-sized JPEGs stays within memory.
     let long = decoded.width.max(decoded.height);
+    let natural = (decoded.width, decoded.height);
     let decoded = if long > MAX_DECODED_LONG_SIDE {
         let scale = MAX_DECODED_LONG_SIDE as f32 / long as f32;
         let nw = ((decoded.width as f32 * scale).round() as u32).max(1);
@@ -108,7 +147,7 @@ fn finish_decoded(decoded: crate::codec::Rgba8Image) -> Result<DecodedImage, Ima
     if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
         return Err(ImageError::InvalidDimensions);
     }
-    Ok(DecodedImage::new(width, height, decoded.pixels))
+    Ok(DecodedImage::new(width, height, decoded.pixels).with_natural(natural.0 as f32, natural.1 as f32))
 }
 
 /// A decoder offered by the host platform for formats the engine has no codec for, such
@@ -189,7 +228,85 @@ pub fn decode_animated_image(bytes: &[u8]) -> Result<AnimatedImage, ImageError> 
 }
 
 /// Map associating resolved image URLs to decoded image assets.
-pub type ImageMap = HashMap<String, Arc<DecodedImage>>;
+///
+/// Keys can be multi-megabyte `data:` URLs, and the map is looked up for every image box on
+/// every paint, so its hasher reads a long key's length, ends and an even sample of its
+/// middle instead of every byte ([`UrlKeyState`]). Lookups still compare whole keys.
+#[derive(Debug, Clone, Default)]
+pub struct ImageMap(HashMap<String, Arc<DecodedImage>, UrlKeyState>);
+
+impl ImageMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl std::ops::Deref for ImageMap {
+    type Target = HashMap<String, Arc<DecodedImage>, UrlKeyState>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ImageMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Builds [`SampledHasher`]s: keyed per map like the standard hasher, so collisions can't be
+/// planned ahead, but cheap on very long keys.
+#[derive(Debug, Clone, Default)]
+pub struct UrlKeyState(std::hash::RandomState);
+
+impl std::hash::BuildHasher for UrlKeyState {
+    type Hasher = SampledHasher;
+    fn build_hasher(&self) -> SampledHasher {
+        SampledHasher(self.0.build_hasher())
+    }
+}
+
+/// Hashes writes of up to [`SampledHasher::FULL`] bytes whole; longer ones by their length,
+/// first and last [`SampledHasher::EDGE`] bytes and [`SampledHasher::SAMPLES`] evenly spaced
+/// 16-byte windows in between.
+pub struct SampledHasher(std::hash::DefaultHasher);
+
+impl SampledHasher {
+    pub const FULL: usize = 4096;
+    pub const EDGE: usize = 1024;
+    pub const SAMPLES: usize = 64;
+}
+
+impl std::hash::Hasher for SampledHasher {
+    fn finish(&self) -> u64 {
+        self.0.finish()
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let n = bytes.len();
+        if n <= Self::FULL {
+            self.0.write(bytes);
+            return;
+        }
+        self.0.write_usize(n);
+        self.0.write(&bytes[..Self::EDGE]);
+        self.0.write(&bytes[n - Self::EDGE..]);
+        let middle = &bytes[Self::EDGE..n - Self::EDGE];
+        let step = middle.len() / Self::SAMPLES;
+        for i in 0..Self::SAMPLES {
+            let at = i * step;
+            self.0.write(&middle[at..(at + 16).min(middle.len())]);
+        }
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.0.write_u8(i);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.0.write_usize(i);
+    }
+}
 
 /// Decodes an image and, when it has multiple frames, its full animation too.
 /// Animated bytes (GIF / APNG / animated WebP) decode once — frame 0 is the still —

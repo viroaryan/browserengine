@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use priti12::{Value, Vm};
-use nirvana_net::cache::{ResourceCache, is_public_cacheable};
+use nirvana_net::cache::{Lookup, ResourceCache, is_public_cacheable};
 use nirvana_net::cookie::CookieJar;
 use nirvana_net::security::Origin;
 use nirvana_net::HttpHandler;
@@ -134,17 +134,30 @@ impl NetBridge {
             .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
         let has_cookie = p.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie"));
         let cache_get = p.method == "GET" && !has_auth;
+        // A fresh stored copy answers at once. A stale one with a validator is revalidated
+        // (`If-None-Match` / `If-Modified-Since`), so an unchanged file costs a 304 instead of
+        // a second download. When the page sets its own validators, its 304 goes to it.
+        let mut validators: Vec<(String, String)> = Vec::new();
         if cache_get && let Some(ref c) = cache {
-            let hit = if has_cookie {
-                c.get_public(&p.url.as_str())
-            } else {
-                c.get(&p.url.as_str())
-            };
-            if let Some(resp) = hit {
-                if let Ok(mut q) = self.done.lock() {
-                    q.push(Finished { id: p.id, store_cookies: false, result: Ok(resp) });
+            let caller_validates = p.headers.iter().any(|(k, _)| {
+                k.eq_ignore_ascii_case("if-none-match") || k.eq_ignore_ascii_case("if-modified-since")
+            });
+            match c.lookup(&p.url.as_str()) {
+                Lookup::Fresh(resp) if !has_cookie || is_public_cacheable(&resp) => {
+                    if let Ok(mut q) = self.done.lock() {
+                        q.push(Finished { id: p.id, store_cookies: false, result: Ok(resp) });
+                    }
+                    return;
                 }
-                return;
+                Lookup::Stale { if_none_match, if_modified_since } if !caller_validates => {
+                    if let Some(etag) = if_none_match {
+                        validators.push(("If-None-Match".to_string(), etag));
+                    }
+                    if let Some(lm) = if_modified_since {
+                        validators.push(("If-Modified-Since".to_string(), lm));
+                    }
+                }
+                _ => {}
             }
         }
         let done = self.done.clone();
@@ -152,17 +165,42 @@ impl NetBridge {
         let spawned = std::thread::Builder::new()
             .name("nirvana-fetch".into())
             .spawn(move || {
-                let result = http
-                    .request(&p.method, &p.url, &p.headers, p.body, MAX_BODY_BYTES)
-                    .map_err(|e| e.to_string());
+                let url_key = p.url.as_str();
+                let mut result = if validators.is_empty() {
+                    http.request(&p.method, &p.url, &p.headers, p.body.clone(), MAX_BODY_BYTES)
+                } else {
+                    let mut with = p.headers.clone();
+                    with.extend(validators.iter().cloned());
+                    http.request(&p.method, &p.url, &with, p.body.clone(), MAX_BODY_BYTES)
+                }
+                .map_err(|e| e.to_string());
+                let mut from_cache = false;
+                if !validators.is_empty()
+                    && let Ok(ref resp) = result
+                    && resp.status == 304
+                {
+                    match cache.as_ref().and_then(|c| c.revalidated(&url_key, resp)) {
+                        Some(stored) => {
+                            result = Ok(stored);
+                            from_cache = true;
+                        }
+                        // The stored copy was evicted meanwhile: ask again, plainly.
+                        None => {
+                            result = http
+                                .request(&p.method, &p.url, &p.headers, p.body.clone(), MAX_BODY_BYTES)
+                                .map_err(|e| e.to_string());
+                        }
+                    }
+                }
                 if cache_get
+                    && !from_cache
                     && let Ok(ref resp) = result
                     && let Some(ref c) = cache
                     && resp.status >= 200
                     && resp.status < 300
                     && (!has_cookie || is_public_cacheable(resp))
                 {
-                    c.insert(p.url.as_str(), resp.clone());
+                    c.insert(url_key, resp.clone());
                 }
                 if let Ok(mut q) = done.lock() {
                     q.push(Finished { id: p.id, store_cookies: p.store_cookies, result });
@@ -233,7 +271,11 @@ impl NetBridge {
         let host = origin_url.host().unwrap_or("").to_string();
         for (k, v) in &resp.raw_headers {
             if k == "set-cookie"
-                && let Some(c) = nirvana_net::parse_set_cookie(v, &host, "/")
+                && let Some(c) = nirvana_net::parse_set_cookie(
+                    v,
+                    &host,
+                    nirvana_net::cookie::default_cookie_path(origin_url.path()),
+                )
             {
                 jar.store_with_context(c, &origin_url, true);
             }
