@@ -80,8 +80,8 @@ const PROXY_HELPERS: &str = r#"
         ['cssText', 'cssFloat', 'length', 'parentRule'].forEach(function (k) { set[k] = true; });
         return set;
     })();
-    globalThis.__createStyleProxy = function(target) {
-        return new Proxy(target, {
+    globalThis.__createStyleProxy = function(target, el) {
+        var proxy = new Proxy(target, {
             has(t, p) {
                 return (typeof p === 'string' && __cssProps[p] === true) || (p in t);
             },
@@ -100,6 +100,16 @@ const PROXY_HELPERS: &str = r#"
                 return true;
             }
         });
+        // `el.style = "color: red"` sets the whole inline style, as `cssText` does.
+        if (el) {
+            Object.defineProperty(el, 'style', {
+                get: function () { return proxy; },
+                set: function (v) { proxy.cssText = v === null || v === undefined ? '' : String(v); },
+                enumerable: true,
+                configurable: true
+            });
+        }
+        return proxy;
     };
     globalThis.__createDatasetProxy = function(el) {
         function toDataAttr(prop) {

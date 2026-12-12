@@ -308,6 +308,7 @@ pub fn apply_css_wide_keyword(
             computed.overflow_y = src.overflow_y;
             computed.overflow_visible_declared = src.overflow_visible_declared;
         }
+        "contain" => computed.contain_paint = src.contain_paint,
         "appearance" | "-webkit-appearance" | "-moz-appearance" => {
             computed.appearance_none = src.appearance_none;
         }

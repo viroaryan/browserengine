@@ -737,6 +737,9 @@ pub struct ComputedValues {
     /// The page set `overflow: visible` itself. Replaced content (`<img>`) is clipped to
     /// its box unless this is set (the UA sheet's `overflow: clip` for replaced elements).
     pub overflow_visible_declared: bool,
+    /// `contain: paint` (or `strict` / `content`). A root or body with it keeps its
+    /// background to itself instead of giving it to the canvas (CSS Contain 2 §3.3).
+    pub contain_paint: bool,
     /// `display: inline-table`: laid out as an inline-level box holding a table that
     /// fills it (CSS 2.1 §17.2).
     pub inline_table: bool,
@@ -1073,6 +1076,7 @@ impl Default for ComputedValues {
             word_break: WordBreak::Normal,
             object_fit: ObjectFit::Fill,
             overflow_visible_declared: false,
+            contain_paint: false,
             inline_table: false,
             table_group: 0,
             border_spacing_h: 0.0,

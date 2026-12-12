@@ -423,9 +423,18 @@ fn paint_canvas_background(
     let source = if has_background(html_style) {
         html
     } else {
+        // The body gives its background to the canvas only when it makes a box and
+        // neither it nor the root has paint containment (CSS Backgrounds 3 §2.11.2,
+        // CSS Contain 2 §3.3); otherwise it paints its own background.
+        if html_style.contain_paint {
+            return None;
+        }
         let body = dom.children(html).into_iter().find(|&c| is_tag(c, "body"))?;
         let st = style_tree.get_style(body)?;
-        if !has_background(st) {
+        if !has_background(st)
+            || st.contain_paint
+            || matches!(st.display, nirvana_style::values::Display::None | nirvana_style::values::Display::Contents)
+        {
             return None;
         }
         body

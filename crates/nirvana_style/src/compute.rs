@@ -2130,6 +2130,10 @@ fn apply_declaration(
                 }
             }
         }
+        "contain" => {
+            computed.contain_paint = matches!(&decl.value, PropertyValue::Keyword(k)
+                if k.split_whitespace().any(|t| ["paint", "strict", "content"].iter().any(|w| t.eq_ignore_ascii_case(w))));
+        }
         "overflow" | "overflow-x" | "overflow-y" => {
             let kw = match &decl.value {
                 PropertyValue::Keyword(k) => Some(k.as_str()),

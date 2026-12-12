@@ -136,20 +136,20 @@ Work happens on `browser/round-N` branches cut from `main`; each round is merged
 only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-fast` shows
 0 failures, then both `main` and the round branch are pushed.
 
-### Where it stands after round 31
-- Workspace tests: **1283 passed, 0 failed, 3 ignored**.
+### Where it stands after round 32
+- Workspace tests: **1288 passed, 0 failed, 3 ignored**.
 - WPT reftests (`crates/nirvana_android/examples/wpt_reftest.rs`, 800×600, pixel compare
-  against each test's reference), passes before round 17 work began → after round 31:
+  against each test's reference), passes before round 17 work began → after round 32:
   - CSS2/tables 56 → 206, css-tables 69 → 92, css-position 103 → 128
   - CSS2/margin-padding-clear 551 → 583, CSS2/floats 60 → 72, CSS2/floats-clear 116 → 129
-  - CSS2/normal-flow 562 → 573, css-flexbox 529 → 552, css-backgrounds 241 → 433
-  - css-overflow 220 → 225, css-ui 852 → 867
+  - CSS2/normal-flow 562 → 573, css-flexbox 529 → 552, css-backgrounds 241 → 442
+  - css-overflow 220 → 226, css-ui 852 → 867
   - CSS2/positioning 415, css-images 202 (whole directory; `object-*` was 75 before round 17)
 - Known losses vs round 18:
   `css-flexbox/flexbox-baseline-multi-line-vert-001` (216 px, vertical writing mode) and
   `css-tables/paint/col-paint-vrl-rtl` (vertical-rl tables are not supported).
 
-### What rounds 17–31 added
+### What rounds 17–32 added
 - Round 17: `position: sticky` inside scroll containers, relative offsets on inline boxes,
   no forced 20px minimum on floats, `object-position` and clipping of replaced content.
 - Round 18: auto-width tables shrink to their columns; cell widths include padding and
@@ -202,6 +202,13 @@ only after `NIRVANA_TOKENIZER_MIN=0 cargo test --release --workspace --no-fail-f
   backgrounds and `<img>`; backgrounds and `object-fit` size images with missing parts by
   the CSS default sizing algorithm (`background::Natural`, `tile_size_natural`); an SVG
   without a viewBox now scales its shapes with the image (it drew them at 1/3 size).
+- Round 32: the body's background reaches the canvas only when the body makes a box and
+  neither it nor the root has `contain: paint` (`ComputedValues.contain_paint`), in both
+  the painted canvas (builder.rs `paint_canvas_background`) and the base colour
+  (engine.rs `canvas_base_color`); `el.style = "…"` sets the inline style (accessor from
+  `__createStyleProxy`) and `style.cssText` reads and replaces the whole inline style
+  (it wrote a junk `css-text` rule); inline declarations split past `;` inside
+  `url(…)` and quotes (`split_declarations`) (page_background_test.rs).
 
 ### How to run WPT locally
 1. Clone WPT sparsely (`git clone --filter=blob:none --sparse https://github.com/web-platform-tests/wpt`,

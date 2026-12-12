@@ -121,8 +121,14 @@ pub fn create_element_object(vm: &mut Vm, handle: DomHandle, node_id: NodeId) ->
             vm.define_hidden(rs, name, Value::Object(*f));
         }
     }
-    let style = call_global(vm, "__createStyleProxy", &[raw_style]).and_then(Result::ok).unwrap_or(Value::Undefined);
-    vm.define(element, Rc::from("style"), style);
+    // The prelude installs `style` on the element as an accessor (so `el.style = "…"`
+    // sets the inline style); a plain property is the fallback.
+    let style = call_global(vm, "__createStyleProxy", &[raw_style, Value::Object(element)])
+        .and_then(Result::ok)
+        .unwrap_or(Value::Undefined);
+    if !matches!(style, Value::Object(_)) {
+        vm.define(element, Rc::from("style"), style);
+    }
 
     let class_list = vm.new_object();
     if let Value::Object(cl) = class_list {

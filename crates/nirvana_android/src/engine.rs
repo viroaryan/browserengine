@@ -1959,13 +1959,28 @@ impl NirvanaEngine {
         dom: &DomTree,
         style_tree: &nirvana_style::compute::StyleTree,
     ) -> nirvana_core::color::Rgba {
-        for tag in ["html", "body"] {
-            if let Some(id) = find_first_tag(dom, tag)
-                && let Some(style) = style_tree.get_style(id)
-                && style.background_color.a > 0
-            {
-                return style.background_color;
-            }
+        // The same rules as the painted canvas: no root box paints nothing, and the
+        // body's colour reaches the canvas only when it makes a box and neither it nor
+        // the root has paint containment (CSS Backgrounds 3 §2.11.2).
+        use nirvana_style::values::Display;
+        let Some(html) = find_first_tag(dom, "html") else { return nirvana_core::color::Rgba::WHITE };
+        let Some(hs) = style_tree.get_style(html) else { return nirvana_core::color::Rgba::WHITE };
+        if hs.display == Display::None {
+            return nirvana_core::color::Rgba::WHITE;
+        }
+        if hs.background_color.a > 0 {
+            return hs.background_color;
+        }
+        let html_has_image = hs.background_layers().0.iter().any(|l| !matches!(l.image, nirvana_style::background::BgImage::None));
+        if !html_has_image
+            && !hs.contain_paint
+            && let Some(body) = find_first_tag(dom, "body")
+            && let Some(bs) = style_tree.get_style(body)
+            && !bs.contain_paint
+            && !matches!(bs.display, Display::None | Display::Contents)
+            && bs.background_color.a > 0
+        {
+            return bs.background_color;
         }
         nirvana_core::color::Rgba::WHITE
     }
