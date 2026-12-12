@@ -187,7 +187,7 @@ and 8,932 in the Kotlin app, not counting tests.
 
 | Suite | Result |
 | :--- | :--- |
-| `cargo test --release --workspace --no-fail-fast` | **1,398 passed, 0 failed** (207 suites, 3 ignored). Parser/decoder fuzz targets live in [`fuzz/`](fuzz/). |
+| `cargo test --release --workspace --no-fail-fast` | **1,398 passed, 0 failed** (207 suites, 3 ignored). Runs on push via [`.github/workflows/ci.yml`](.github/workflows/ci.yml); parser/decoder fuzz targets live in [`fuzz/`](fuzz/). |
 | html5lib tokenizer / tree construction | 7,028 / 7,028 and 1,673 / 1,673 |
 | test262 language / built-ins | 96.6% / 99.0% (see above) |
 | Phone survey, 20 live sites | mean 49.0, median load 4.0 s (see above) |
