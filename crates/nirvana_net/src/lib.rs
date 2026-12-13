@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod client;
 pub mod cookie;
+pub mod doh;
 pub mod error;
 pub mod h1;
 pub mod h2;
@@ -10,10 +11,12 @@ pub mod handler;
 pub mod hpack;
 pub mod http;
 pub mod loader;
+pub mod quic_h3;
 pub mod response;
 pub mod sandbox;
 pub mod security;
 pub mod tls;
+pub mod web_security;
 pub mod ws;
 
 pub use cache::ResourceCache;

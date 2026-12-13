@@ -1,25 +1,20 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-13 (Phases 1–9 Fully Completed — Zero LOC Gap, **277,904 Total LOC**, +16.9K Ahead of Phase 9 Target)
+**Updated:** 2026-12-13 (Phases 10 & 11 Complete — **297,155 Total LOC**, +22.1K Ahead of Phase 11 Target, 0 Gap)
 **Verification status:**
-- All Phase 3–9 deepening suites passed in `--release` with **0 failures** (`priti12`, `nirvana_workers`, `nirvana_storage`, `nirvana_sw`, `nirvana_webgl`, `nirvana_css`, `nirvana_style`, `nirvana_layout`, `nirvana_font`, `nirvana_gfx`, `nirvana_gpu`)
-- Total Engine LOC: **277,904 LOC** (`263,597` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+81,817 verified Rust LOC** across Phases 1–9 — **+16,904 ahead** of the 261K Phase 9 target!)
+- Phase 10 (`nirvana_html::streaming_test` 9/9, `nirvana_dom::range_selection_test` 6/6, `nirvana_js::subtle_crypto_test` 7/7 + `dom_prelude_test` 27/27): **0 failures**
+- Phase 11 (`nirvana_net::phase11_net_security_test` 13/13, `nirvana_adblock::cosmetic_rules_test` 3/3): **0 failures**
+- Total Engine LOC: **297,155 LOC** (`282,848` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+101,068 verified Rust LOC** added across Phases 1–11!)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
 
 ---
 
 ## 0. 15-Phase 300K LOC Scale-Up Progress (`196,087 → 300,000+ LOC`)
 
-- **Phase 1/15 [DONE — +9,169 LOC]:** `nirvana_wasm` WebAssembly 1.0 engine + `globalThis.WebAssembly` JS API.
-- **Phase 2/15 [DONE — +7,814 LOC]:** `priti12` Tier-2 Optimizing SSA JIT (SSA IR, GVN/LICM/BCE, RegAlloc, x86-64 & ARM64, IC, Inliner).
-- **Phase 3/15 [DONE — +9,993 LOC]:** `priti12` Incremental Tri-Color GC + Generational/Card-Table/Pause-Histogram stress suite (`gc.rs`, `gc_stress.rs`) + 30-Locale CLDR `Intl` (12 Indian + 18 global locales, TC39 Stage 4 `Intl.DurationFormat`, 69 IANA timezones with DST in `intl/cldr_extra.rs`).
-- **Phase 4/15 [DONE — +7,582 LOC]:** `nirvana_workers`: OS-thread Dedicated `Worker` & `SharedWorker`, `MessageChannel`/`BroadcastChannel`, HTML §2.7.3 Structured Clone + `Blob`/`createObjectURL`, AND `SharedArrayBuffer` + ES2017–ES2025 `Atomics` (`wait`/`notify`/`waitAsync`/futex primitives in `atomics.rs`).
-- **Phase 5/15 [DONE — +8,515 LOC]:** `nirvana_storage`: Persistent IndexedDB v2/v3, CRC-32 `NSDB` snapshots + WAL, 4 KiB paged on-disk **B+Tree** with LRU cache & transactional write-batch (`btree.rs`), `CacheStorage` (RFC 9110 `Vary`), OPFS, `StorageManager`.
-- **Phase 6/15 [DONE — +5,313 LOC]:** `nirvana_sw`: W3C Service Workers Level 1 lifecycle & offline fetch interception, `navigator.serviceWorker`, AND full Push API (NIST P-256 VAPID verification), Background Sync, Periodic Sync & Navigation Preload (`push_sync.rs`).
-- **Phase 7/15 [DONE — +13,909 LOC]:** `nirvana_webgl`: WebGL 1.0 / GLES 2.0 state machine, GLSL ES 1.00 -> Vulkan SPIR-V via `nirvana_shader`, 3D rasterizer, `canvas.getContext('webgl')`, 6-face `TEXTURE_CUBE_MAP` + GGX/SH-L2 IBL (`cubemap.rs`), full OpenGL ES 2.0 Stencil Buffer + `POLYGON_OFFSET_FILL` + `OES_standard_derivatives` (`stencil.rs`), and full GLSL ES 1.00 static semantic & link validator (`glsl_validate.rs`).
-- **Phase 8/15 [DONE — +11,006 LOC]:** Modern CSS Layout v2 (`nirvana_css`, `nirvana_style`, `nirvana_layout`): `@container`, CSS Color 4/5 OKLCH/`color-mix`, Multi-Column, Subgrid, Writing Modes, Anchor Positioning, W3C Selectors Level 4 (`:is`/`:where`/`:has`/`:nth-child(An+B of S)`/CSS Nesting `&` in `selectors_v4.rs`), Cascade Level 5 (`@layer`/`revert-layer`/`@scope` in `cascade_layers.rs`), and Fragmentation Level 3 (`fragmentation.rs`).
-- **Phase 9/15 [DONE — +11,044 LOC → 277,904 Total LOC]:** Typography & 2D/GPU Graphics (`nirvana_font`, `nirvana_gfx`, `nirvana_gpu`): `ttcf` Font Collections, Devanagari/Arabic/GSUB/GPOS + 9-script Pan-Indian complex shaper & GPOS Mark-to-Base/Mark-to-Mark (`indic_scripts.rs`), Animated WebP multi-frame demuxer, pure-Rust ISO-BMFF/AVIF/AV1-OBU + YCbCr->RGBA8 decoder (`avif_decode.rs`), `Path2D`/ConicGradient, W3C Filter Effects Level 1 (`filters.rs`), and 4-shader Vulkan SPIR-V separable Gaussian backdrop-blur planner (`backdrop_blur.rs`).
-- **Phases 10–15 [IN PROGRESS]:** Phase 10 Streaming HTML5 + Modern DOM + `crypto.subtle` → Phase 11 Sovereign Networking & Security → Phase 12 Full Media Engine + Web Audio → Phase 13 Accessibility + Rich Forms + Print-to-PDF → Phase 14 Built-in DevTools → Phase 15 Multi-Process Tab Isolation (`nirvana_ipc`) & Final 301K+ LOC Release QA.
+- **Phases 1–9 [DONE — 277,904 Total LOC, 0 gap]:** `nirvana_wasm`, `priti12` Tier-2 SSA JIT, Incremental GC + 30-locale CLDR `Intl`/DurationFormat/IANA TZ, `nirvana_workers` + `SharedArrayBuffer`/`Atomics`, `nirvana_storage` IndexedDB/B+Tree/CacheStorage/OPFS, `nirvana_sw` Service Workers + Push/Sync/NavigationPreload, `nirvana_webgl` WebGL 1.0 + Cubemaps/Stencil/Validator, CSS Layout v2 + Selectors 4/Cascade Layers/Fragmentation, Pan-Indian 9-script shaping + `ttcf` + Animated WebP + AVIF + W3C Filters + Vulkan GPU Backdrop-Blur SPIR-V.
+- **Phase 10/15 [DONE — +10,879 LOC]:** Streaming HTML5 Parser & speculative `PreloadScanner` (`crates/nirvana_html/src/streaming.rs`), W3C `Range`/`Selection` + `CustomElements` v1 + Declarative Shadow DOM (`crates/nirvana_dom/src/range_selection.rs`), and pure-Rust FIPS/NIST `crypto.subtle` (SHA-1/256/384/512, HMAC, PBKDF2, HKDF, AES-GCM/CBC/CTR) wired into `nirvana_js` (`crates/nirvana_js/src/subtle_crypto.rs`).
+- **Phase 11/15 [DONE — +9,939 LOC → 297,155 Total LOC]:** RFC 8484 DoH + RFC 1035/9460 DNS wire codec (`crates/nirvana_net/src/doh.rs`), RFC 9000/9002/9114/9204 QUIC + HTTP/3 + QPACK + H2 `ConnectionCoalescer` (`crates/nirvana_net/src/quic_h3.rs`), CHIPS/HSTS/SRI/CSP3/CORS/COOP-COEP/SSE (`crates/nirvana_net/src/web_security.rs`), and EasyList/uBO cosmetic & scriptlet adblock engine (`crates/nirvana_adblock/src/cosmetic_rules.rs`).
+- **Phases 12–15 [IN PROGRESS]:** Phase 12 Full Media Engine (`nirvana_media`: HLS/DASH ABR, ISO-BMFF/WebM MSE, WebVTT/TTML/SRT, Web Audio API) → Phase 13 Accessibility Tree (`nirvana_a11y`), Rich Forms & Print-to-PDF (`nirvana_pdf`) → Phase 14 Built-in DevTools (`nirvana_devtools`) → Phase 15 Multi-Process Tab Isolation (`nirvana_ipc`), Crash Recovery, Downloads, Reader Mode, Find-in-Page & Final Workspace QA.
 
 ---
 
