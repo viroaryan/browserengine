@@ -17,6 +17,7 @@ pub mod net;
 pub mod permissions;
 pub mod runtime;
 pub mod storage;
+pub mod subtle_crypto;
 pub mod sw;
 pub mod timers;
 pub mod wasm;

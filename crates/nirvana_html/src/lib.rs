@@ -9,6 +9,7 @@ pub mod entities;
 pub mod entity_table;
 pub mod lazy_media;
 pub mod preload;
+pub mod streaming;
 pub mod token;
 pub mod tokenizer;
 pub mod tree_builder;
@@ -16,6 +17,12 @@ pub mod xhtml;
 
 pub use lazy_media::{best_srcset_candidate, hydrate_lazy_media};
 pub use preload::{PreloadHints, scan_preload_hints};
+pub use streaming::{
+    CharsetSource, CrossOriginMode, DomPatch, FetchPriority, IncrementalDecoder, PendingScript,
+    PreloadResource, PreloadScanner, ResourceKind, ScriptKind, SrcsetCandidate, StepResult,
+    StreamingHtmlParser, StreamingParserOptions, StreamingParserStats, StreamingTokenizer,
+    TextEncoding, apply_dom_patches, parse_srcset, prescan_meta_charset,
+};
 
 pub use token::{DoctypeData, TagData, Token};
 pub use tokenizer::Tokenizer;
