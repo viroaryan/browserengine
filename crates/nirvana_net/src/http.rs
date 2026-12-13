@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-const HTTP_TIMEOUT_SECS: u64 = 12;
-const SUBRESOURCE_TIMEOUT_SECS: u64 = 8;
+const HTTP_TIMEOUT_SECS: u64 = 10;
+const SUBRESOURCE_TIMEOUT_SECS: u64 = 4;
 
 const DEFAULT_MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
@@ -35,10 +35,14 @@ impl Default for HttpHandler {
 }
 
 fn options(family: IpFamily, fast: bool, body_limit: usize) -> Options {
-    let (connect, response, total) = if fast { (3, 6, SUBRESOURCE_TIMEOUT_SECS) } else { (4, 8, HTTP_TIMEOUT_SECS) };
+    let (resolve, connect, response, total) = if fast {
+        (2, 2, 3, SUBRESOURCE_TIMEOUT_SECS)
+    } else {
+        (3, 4, 7, HTTP_TIMEOUT_SECS)
+    };
     Options {
         family,
-        resolve_timeout: Duration::from_secs(3),
+        resolve_timeout: Duration::from_secs(resolve),
         connect_timeout: Duration::from_secs(connect),
         response_timeout: Duration::from_secs(response),
         total_timeout: Duration::from_secs(total),
@@ -60,11 +64,12 @@ fn to_response(reply: Reply) -> Response {
 }
 
 /// Whether to retry over the other address family. Requests that may already have reached
-/// the server are only retried when repeating them is harmless.
-fn should_retry_alt_ip(err: &ClientError, method: &str) -> bool {
+/// the server are only retried when repeating them is harmless. Fast subresource timeouts
+/// are not retried so a single dead tracker/CDN cannot double page load stalls.
+fn should_retry_alt_ip(err: &ClientError, method: &str, fast: bool) -> bool {
     err.is_connect_failure()
         || matches!(err, ClientError::Tls(_))
-        || (matches!(err, ClientError::Timeout | ClientError::Io(_)) && matches!(method, "GET" | "HEAD" | "OPTIONS"))
+        || (!fast && matches!(err, ClientError::Timeout | ClientError::Io(_)) && matches!(method, "GET" | "HEAD" | "OPTIONS"))
 }
 
 impl HttpHandler {
@@ -74,7 +79,7 @@ impl HttpHandler {
         let client = client::shared();
         match client.send(method, url, headers, body.clone(), &options(first, fast, limit)) {
             Ok(r) => Ok(to_response(r)),
-            Err(err) if should_retry_alt_ip(&err, method) => match client.send(method, url, headers, body, &options(second, fast, limit)) {
+            Err(err) if should_retry_alt_ip(&err, method, fast) => match client.send(method, url, headers, body, &options(second, fast, limit)) {
                 Ok(r) => {
                     self.prefer_any_ip.store(!use_any_first, Ordering::Relaxed);
                     Ok(to_response(r))

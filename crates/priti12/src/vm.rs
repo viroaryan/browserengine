@@ -1480,7 +1480,7 @@ impl Vm {
                     && !code.is_async
                     && !code.is_generator
                     && crate::jit::enabled()
-                    && let Some(v) = self.try_jit(&code, &args)?
+                    && let Some(v) = self.try_jit(&code, f, &args)?
                 {
                     self.recycle_args(args);
                     return Ok(Some(v));
@@ -1800,7 +1800,7 @@ impl Vm {
             && !code.is_async
             && !code.is_generator
             && crate::jit::enabled()
-            && let Some(v) = self.try_jit(&code, &args)?
+            && let Some(v) = self.try_jit(&code, f_obj, &args)?
         {
             self.recycle_args(args);
             return Ok(v);
@@ -1811,11 +1811,26 @@ impl Vm {
         })
     }
 
+    /// True when the global binding `name` resolves directly to `callee` without getters
+    /// or lexical shadowing (so a self-recursive JIT function can call itself directly).
+    fn is_self_global(&self, name: &Rc<str>, callee: ObjRef) -> bool {
+        if let Some(&i) = self.global_lex_index.get(name) {
+            return matches!(self.global_lex[i as usize].value, Val::Object(o) if o == callee);
+        }
+        matches!(
+            self.heap.get_prop_slot(self.global, name),
+            Some((_, _, Slot::Data(Val::Object(o)))) if *o == callee
+        )
+    }
+
     /// Runs `code` as native code from the baseline JIT when it is compiled (or can be)
     /// and `args` suit it; `Ok(None)` means the interpreter must run it.
-    fn try_jit(&mut self, code: &FunctionCode, args: &[Val]) -> Result<Option<Val>, Val> {
+    fn try_jit(&mut self, code: &FunctionCode, callee: ObjRef, args: &[Val]) -> Result<Option<Val>, Val> {
         let Some(c) = crate::jit::get(code) else { return Ok(None) };
         if !crate::jit::accepts(&c, args) {
+            return Ok(None);
+        }
+        if c.checks_self_global && !self.is_self_global(&code.name, callee) {
             return Ok(None);
         }
         // The same accounting as `push_frame` and the interpreter's loop back-edges.
@@ -1823,13 +1838,45 @@ impl Vm {
         if self.ticks & 255 == 0 {
             self.check_budget_v()?;
         }
+        let rec_cap = if self.deadline.is_some() { 500_000 } else { 50_000_000 };
+        let rec_budget = self.budget.saturating_sub(self.ticks).min(rec_cap);
         let mut resume = 0;
         loop {
-            match crate::jit::run(&c, args, resume) {
+            match crate::jit::run(&c, args, resume, rec_budget) {
                 crate::jit::Exit::Done(v) => return Ok(Some(v)),
                 crate::jit::Exit::Budget(r) => {
                     self.ticks += crate::jit::BUDGET_STEP;
                     self.check_budget_v()?;
+                    resume = r;
+                }
+                crate::jit::Exit::Deopt => return Ok(None),
+            }
+        }
+    }
+
+    #[inline(never)]
+    #[cold]
+    fn try_run_osr(&mut self, code: &FunctionCode, base: usize, loop_head: u32) -> Result<Option<usize>, Val> {
+        let nlocals = code.nlocals as usize;
+        if self.stack.len() != base + nlocals {
+            return Ok(None);
+        }
+        let Some(osr) = code.jit.osr.get_or_compile(code, loop_head, &self.stack[base..base + nlocals], &self.heap)
+        else {
+            return Ok(None);
+        };
+        if !crate::jit::osr::prepare_entry(&osr, &self.stack, base, &mut self.heap) {
+            return Ok(None);
+        }
+        let mut resume = 0;
+        loop {
+            match crate::jit::osr::step(&osr, &mut self.stack, base, resume) {
+                crate::jit::osr::OsrOutcome::Exit(target_ip) => return Ok(Some(target_ip as usize)),
+                crate::jit::osr::OsrOutcome::Deopt(deopt_ip) => return Ok(Some(deopt_ip as usize)),
+                crate::jit::osr::OsrOutcome::GuardFailed => return Ok(None),
+                crate::jit::osr::OsrOutcome::Budget(r) => {
+                    self.ticks += crate::jit::BUDGET_STEP;
+                    self.check_budget_at(true)?;
                     resume = r;
                 }
             }
@@ -3954,6 +4001,12 @@ impl Vm {
                         tri!(self.check_budget_at(true));
                         if self.native_depth == 0 && self.heap.should_gc() {
                             self.collect_garbage();
+                        }
+                        if crate::jit::enabled() {
+                            if let Some(next_ip) = tri!(self.try_run_osr(code, base, $t)) {
+                                ip = next_ip;
+                                continue;
+                            }
                         }
                     }
                 }

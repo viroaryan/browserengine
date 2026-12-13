@@ -460,8 +460,8 @@ impl LayoutBox {
                     // would on the line; a block-level one starts a line of its own, below
                     // any content already on the current line.
                     let inline_origin = child
-                        .node_id()
-                        .and_then(|id| style_tree.get_style(id))
+                        .pseudo_style()
+                        .or_else(|| child.node_id().and_then(|id| style_tree.get_style(id)))
                         .is_some_and(|s| s.inline_before_blockify);
                     let rtl = style.direction == nirvana_style::values::Direction::Rtl;
                     let start_x = if rtl { cursor.right0 } else { cursor.left0 };
@@ -510,8 +510,8 @@ impl LayoutBox {
                 // starts at the container's start edge; one that was inline sits where an
                 // empty line would put it: beside the floats there, moved by `text-align`.
                 let inline_origin = child
-                    .node_id()
-                    .and_then(|id| style_tree.get_style(id))
+                    .pseudo_style()
+                    .or_else(|| child.node_id().and_then(|id| style_tree.get_style(id)))
                     .is_some_and(|s| s.inline_before_blockify);
                 let y = cursor_y;
                 let x = if inline_origin {
@@ -536,8 +536,9 @@ impl LayoutBox {
                 continue;
             }
             let child_style = child
-                .node_id()
-                .and_then(|id| style_tree.get_style(id).cloned())
+                .pseudo_style()
+                .cloned()
+                .or_else(|| child.node_id().and_then(|id| style_tree.get_style(id).cloned()))
                 .unwrap_or_default();
 
             // Apply `clear: left | right | both` before placing this child
@@ -577,8 +578,12 @@ impl LayoutBox {
                     float_y = crate::float_ctx::clear_y(clear_l, clear_r, float_y);
                 }
                 let place_w = float_avail_w.min(parent_w.max(20.0));
+                // CSS 2.1 §10.3.5: when a float has an explicit width (e.g. `width: 38%`),
+                // its containing block width is the parent's content width so percentages
+                // resolve once instead of being squared against `place_w`.
+                let cb_w = if explicit_w.is_some() { parent_w } else { place_w };
                 let float_cb = Dimensions {
-                    content: Rect::new(origin_x, float_y, place_w, 0.0),
+                    content: Rect::new(origin_x, float_y, cb_w, 0.0),
                     ..Default::default()
                 };
                 let mark = crate::float_ctx::mark();
@@ -749,8 +754,8 @@ impl LayoutBox {
         let in_flow = |c: &LayoutBox| {
             !c.is_out_of_flow()
                 && c.is_block_level()
-                && c.node_id()
-                    .and_then(|id| style_tree.get_style(id))
+                && c.pseudo_style()
+                    .or_else(|| c.node_id().and_then(|id| style_tree.get_style(id)))
                     .is_none_or(|s| s.float_mode == nirvana_style::values::FloatMode::None)
         };
         let mut changed = false;

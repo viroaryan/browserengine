@@ -394,3 +394,112 @@ fn rejects_functions_outside_tier_1() {
         assert!(super::analyze::analyze(code).is_none(), "{src} must not be compiled");
     }
 }
+
+#[test]
+fn self_recursion_and_mod_const_match_interpreter() {
+    if !super::exec_mem::SUPPORTED {
+        return;
+    }
+    let cases = [
+        ("function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } fib(20)", true),
+        ("function sum(n) { return n <= 0 ? 0 : n + sum(n - 1); } sum(200)", true),
+        ("function fact(n) { return n <= 1 ? 1 : n * fact(n - 1); } fact(12)", true),
+        (
+            "var g = function self(n) { return n <= 1 ? 1 : n + self(n - 1); }; g(40)",
+            true,
+        ),
+        (
+            "function f(n) { return n <= 0 ? 0 : n + f(n - 1); } var a = f(10); var orig = f; f = function(x) { return x * 10; }; a + orig(5)",
+            false,
+        ),
+        (
+            "function m(x) { return (x % 1) + ',' + (x % 7) + ',' + (x % 1000003) + ',' + (x % 2147483647); }\nfunction k(x) { return x % 1000003; }\nfunction k1(x) { return x % 1; }\nfunction kmax(x) { return x % 2147483647; }\n[0, -0, 1, -1, 7, -7, 15, -15, 1.5, -1.5, 4294967295, 4294967296, 5000000000, 9007199254740991, NaN, Infinity, -Infinity].map(x => [Object.is(k(x), -0) ? '-0' : k(x), Object.is(k1(x), -0) ? '-0' : k1(x), Object.is(kmax(x), -0) ? '-0' : kmax(x)].join('/')).join('|')",
+            true,
+        ),
+    ];
+    for (src, must_compile) in cases {
+        let before = super::compiled_count();
+        let off = run_js(src, false);
+        let on = run_js(src, true);
+        assert_eq!(off, on, "JIT and interpreter differ on:\n{src}");
+        assert!(!off.starts_with("ERROR"), "{off}\n{src}");
+        if must_compile {
+            assert!(super::compiled_count() > before, "expected JIT compile for:\n{src}");
+        }
+    }
+
+    // Infinite recursion must still deopt and throw RangeError just like the interpreter.
+    let inf = "function inf(n) { return inf(n + 1); } try { inf(0); 'ok' } catch (e) { e.name }";
+    assert_eq!(run_js(inf, false), "RangeError");
+    assert_eq!(run_js(inf, true), "RangeError");
+}
+
+#[test]
+fn osr_typed_array_loops_match_interpreter() {
+    if !super::exec_mem::SUPPORTED {
+        return;
+    }
+    let cases = [
+        // Nested sieve over Uint8Array (both inner and outer loops compile via OSR).
+        r#"function sieve(n) {
+            const a = new Uint8Array(n + 1); let c = 0;
+            for (let i = 2; i <= n; i++) { if (a[i]) continue; c++; for (let j = i * 2; j <= n; j += i) a[j] = 1; }
+            return c;
+        } sieve(5000)"#,
+        // Float64Array init + nested dot product.
+        r#"function dot(n) {
+            const a = new Float64Array(n), b = new Float64Array(n);
+            for (let i = 0; i < n; i++) { a[i] = i * 0.5; b[i] = (n - i) * 0.25; }
+            let s = 0; for (let r = 0; r < 4; r++) for (let i = 0; i < n; i++) s += a[i] * b[i];
+            return Math.round(s);
+        } dot(2000)"#,
+        // Int32Array, Uint32Array, Float32Array + wrapping/overflow values (NaN, Inf, >2^31).
+        r#"function kinds() {
+            const i32 = new Int32Array(600), u32 = new Uint32Array(600), f32 = new Float32Array(600), u8 = new Uint8Array(600);
+            for (let i = 0; i < 600; i++) {
+                i32[i] = i * 10000000 - 3000000000;
+                u32[i] = i * 10000000;
+                f32[i] = i * 0.3333333;
+                u8[i] = i * 7 + (i === 500 ? NaN : i === 501 ? Infinity : 0);
+            }
+            let s = 0;
+            for (let i = 0; i < 600; i++) s += i32[i] + u32[i] + f32[i] + u8[i];
+            return Math.round(s);
+        } kinds()"#,
+        // Out-of-bounds read/write and negative/fractional index must deopt cleanly with exact JS semantics.
+        r#"function oob() {
+            const a = new Uint8Array(400);
+            for (let i = 0; i < 400; i++) a[i] = i;
+            let hits = 0, undefs = 0;
+            for (let i = -2; i < 405; i++) {
+                a[i] = (i * 3) & 255;
+                if (a[i] === undefined) undefs++; else hits += a[i];
+            }
+            return hits + ':' + undefs;
+        } oob()"#,
+        // Aliased views onto the same ArrayBuffer.
+        r#"function alias() {
+            const buf = new ArrayBuffer(2048);
+            const a = new Uint8Array(buf, 0, 1024);
+            const b = new Uint8Array(buf, 16, 1000);
+            for (let i = 0; i < 1000; i++) { a[i] = i & 255; b[i] = (a[i] + 5) & 255; }
+            let s = 0; for (let i = 0; i < 1000; i++) s += a[i] + b[i];
+            return s;
+        } alias()"#,
+        // Early return inside OSR loop.
+        r#"function find() {
+            const a = new Int32Array(1000);
+            for (let i = 0; i < 1000; i++) a[i] = i * i;
+            for (let i = 0; i < 1000; i++) { if (a[i] === 490000) return i; }
+            return -1;
+        } find()"#,
+    ];
+    for src in cases {
+        let before = super::compiled_count();
+        let off = run_js(src, false);
+        let on = run_js(src, true);
+        assert_eq!(off, on, "OSR JIT and interpreter differ on:\n{src}");
+        assert!(!off.starts_with("ERROR"), "{off}\n{src}");
+        assert!(super::compiled_count() > before, "expected OSR compile for:\n{src}");
+    }
+}

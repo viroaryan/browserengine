@@ -172,6 +172,64 @@ pub(crate) fn flow_inline_box(
         return;
     }
 
+    if style.float_mode != nirvana_style::values::FloatMode::None {
+        let left = style.float_mode == nirvana_style::values::FloatMode::Left;
+        let (clear_l, clear_r) = crate::block::clear_sides(style.clear);
+        let parent_w = cursor.max_width;
+        let explicit_w =
+            resolve_optional_length(&style.width, parent_w).filter(|&w| w > 0.5);
+        let float_avail_w = explicit_w.unwrap_or_else(|| {
+            crate::flex::estimate_flex_item_natural_width(
+                lbox, parent_style, style_tree, parent_w,
+            )
+            .max(0.0)
+            .min(parent_w)
+        });
+        let place_w = float_avail_w.min(parent_w.max(20.0));
+        let cb_w = if explicit_w.is_some() { parent_w } else { place_w };
+        let mut float_y = cursor.cursor_y;
+        if clear_l || clear_r {
+            float_y = crate::float_ctx::clear_y(clear_l, clear_r, float_y);
+        }
+        let float_cb = Dimensions {
+            content: Rect::new(cursor.left0, float_y, cb_w, 0.0),
+            ..Default::default()
+        };
+        let mark = crate::float_ctx::mark();
+        lbox.layout_block(&float_cb, style_tree);
+        let (rel_dx, rel_dy) = crate::position::relative_offset(&style, &float_cb);
+        let mut mb = lbox.dimensions.margin_box();
+        mb.origin.x -= rel_dx;
+        mb.origin.y -= rel_dy;
+        if cursor.cursor_x > cursor.origin_x + 0.01
+            && mb.width() > (cursor.max_right - cursor.cursor_x) + 0.5
+        {
+            float_y = float_y.max(cursor.cursor_y + cursor.line_height);
+        }
+        let (fx, fy) = crate::float_ctx::place(
+            left,
+            mb.width(),
+            mb.height(),
+            float_y,
+            cursor.left0,
+            cursor.right0,
+        );
+        let (dx, dy) = (fx - mb.x(), fy - mb.y());
+        if dx.abs() > 0.01 || dy.abs() > 0.01 {
+            crate::length::translate_layout_box(lbox, dx, dy);
+            crate::float_ctx::shift_since(mark, dx, dy);
+        }
+        crate::float_ctx::add(
+            left,
+            Rect::new(fx, fy, mb.width(), mb.height()),
+            lbox.node_id().map(|id| id.raw() as u64),
+        );
+        if cursor.cursor_x <= cursor.origin_x + 0.01 {
+            cursor.refresh_band(0.0);
+        }
+        return;
+    }
+
     if lbox.is_block_level() {
         cursor.finish_line();
         let cb = Dimensions {
@@ -620,7 +678,16 @@ pub(crate) fn align_inline_children(
         lines.add(top, bottom, left, right);
     }
 
-    fn collect_lines(b: &LayoutBox, lines: &mut Lines) {
+    fn is_floated(b: &LayoutBox, style_tree: &StyleTree) -> bool {
+        b.pseudo_style()
+            .or_else(|| b.node_id().and_then(|id| style_tree.get_style(id)))
+            .is_some_and(|s| s.float_mode != nirvana_style::values::FloatMode::None)
+    }
+
+    fn collect_lines(b: &LayoutBox, lines: &mut Lines, style_tree: &StyleTree) {
+        if b.is_out_of_flow() || is_floated(b, style_tree) {
+            return;
+        }
         if !b.text_runs.is_empty() {
             for run in &b.text_runs {
                 if run.rect.width() > 0.0 || run.rect.height() > 0.0 {
@@ -637,7 +704,7 @@ pub(crate) fn align_inline_children(
             return;
         }
         for child in &b.children {
-            collect_lines(child, lines);
+            collect_lines(child, lines, style_tree);
         }
     }
 
@@ -687,6 +754,32 @@ pub(crate) fn align_inline_children(
         style_tree: &StyleTree,
         inherited_valign: nirvana_style::values::VerticalAlign,
     ) {
+        if b.is_out_of_flow() {
+            // Out-of-flow boxes are not laid out yet (0x0 before abspos pass), so never
+            // vertically center them inside a sibling's tall line box; only mirror
+            // horizontal `text-align` shift for originally inline static positions.
+            let inline_origin = b
+                .pseudo_style()
+                .or_else(|| b.node_id().and_then(|id| style_tree.get_style(id)))
+                .is_some_and(|s| s.inline_before_blockify);
+            if inline_origin {
+                let mb = b.dimensions.margin_box();
+                let (dx, _) = find_line_shifts(
+                    lines,
+                    dxs,
+                    mb.y(),
+                    mb.bottom(),
+                    nirvana_style::values::VerticalAlign::Top,
+                );
+                if dx.abs() > 0.25 {
+                    b.shift_by(dx, 0.0);
+                }
+            }
+            return;
+        }
+        if is_floated(b, style_tree) {
+            return;
+        }
         let valign = b
             .node_id()
             .and_then(|id| style_tree.get_style(id))
@@ -744,7 +837,7 @@ pub(crate) fn align_inline_children(
 
     let mut lines = Lines::default();
     for child in children.iter() {
-        collect_lines(child, &mut lines);
+        collect_lines(child, &mut lines, style_tree);
     }
     if lines.v.is_empty() {
         return;

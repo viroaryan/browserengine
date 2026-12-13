@@ -16,6 +16,7 @@ pub mod codegen;
 pub mod exec_mem;
 pub mod helpers;
 pub mod masm;
+pub mod osr;
 pub mod x64;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -23,17 +24,23 @@ use std::rc::Rc;
 
 use crate::bytecode::FunctionCode;
 use crate::value::Val;
-use codegen::{BUDGET, Layout, STATUS_BOOL, STATUS_BUDGET, STATUS_NUM, STATUS_UNDEF};
+use codegen::{BUDGET, DEPTH, Layout, STATUS_BOOL, STATUS_BUDGET, STATUS_DEOPT, STATUS_NUM, STATUS_UNDEF};
 use exec_mem::ExecMem;
 
 /// Loop iterations between two returns to the VM's budget check.
-pub const BUDGET_STEP: u64 = 256;
+pub const BUDGET_STEP: u64 = 16384;
+
+/// Maximum recursive call depth handled directly inside self-recursive JIT code; deeper
+/// calls deopt cleanly to the interpreter (which enforces JS stack limits and RangeError).
+const MAX_REC_DEPTH: usize = 128;
 
 /// Native code for one function.
 pub struct Compiled {
     mem: ExecMem,
     nargs: u32,
     first_arg: u32,
+    uses_self_call: bool,
+    pub(crate) checks_self_global: bool,
     frame: RefCell<Vec<f64>>,
 }
 
@@ -47,6 +54,7 @@ impl Compiled {
 #[derive(Default)]
 pub struct JitSlot {
     compiled: OnceCell<Option<Rc<Compiled>>>,
+    pub(crate) osr: osr::OsrCache,
 }
 
 impl std::fmt::Debug for JitSlot {
@@ -116,7 +124,7 @@ pub fn compile_native(code: &FunctionCode) -> Option<(Vec<u8>, Layout, analyze::
 }
 
 thread_local! {
-    static COMPILED: Cell<u64> = const { Cell::new(0) };
+    pub(super) static COMPILED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// How many functions this thread has compiled.
@@ -126,13 +134,20 @@ pub fn compiled_count() -> u64 {
 
 fn compile(code: &FunctionCode) -> Option<Rc<Compiled>> {
     let (bytes, lay, plan) = compile_native(code)?;
-    let mem = ExecMem::new(&bytes, lay.frame_len as usize)?;
+    let total_slots = if plan.uses_self_call {
+        (lay.frame_len as usize).checked_mul(MAX_REC_DEPTH)?
+    } else {
+        lay.frame_len as usize
+    };
+    let mem = ExecMem::new(&bytes, total_slots)?;
     COMPILED.with(|c| c.set(c.get() + 1));
     Some(Rc::new(Compiled {
         mem,
         nargs: plan.nargs,
         first_arg: lay.first_arg,
-        frame: RefCell::new(vec![0.0; lay.frame_len as usize]),
+        uses_self_call: plan.uses_self_call,
+        checks_self_global: plan.checks_self_global,
+        frame: RefCell::new(vec![0.0; total_slots]),
     }))
 }
 
@@ -155,7 +170,7 @@ pub fn get(code: &FunctionCode) -> Option<Rc<Compiled>> {
         .clone()
 }
 
-fn log_enabled() -> bool {
+pub(super) fn log_enabled() -> bool {
     static LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *LOG.get_or_init(|| std::env::var_os("PRITI12_JIT_LOG").is_some())
 }
@@ -166,6 +181,8 @@ pub(crate) enum Exit {
     /// The loop budget ran out; call [`run`] again with this resume point after the VM
     /// has counted [`BUDGET_STEP`] ticks.
     Budget(u32),
+    /// Self-recursive code hit its depth or budget cap; fall back to the interpreter.
+    Deopt,
 }
 
 /// Whether `args` can be passed to the compiled code: it reads arguments as numbers.
@@ -174,25 +191,31 @@ pub(crate) fn accepts(c: &Compiled, args: &[Val]) -> bool {
 }
 
 /// Starts (`resume == 0`, with `args`) or resumes a run.
-pub(crate) fn run(c: &Compiled, args: &[Val], resume: u32) -> Exit {
+pub(crate) fn run(c: &Compiled, args: &[Val], resume: u32, rec_budget: u64) -> Exit {
     let Ok(mut frame) = c.frame.try_borrow_mut() else {
-        unreachable!("compiled code never re-enters itself")
+        return Exit::Deopt;
     };
     if resume == 0 {
-        frame.fill(0.0);
+        if c.uses_self_call {
+            frame[DEPTH as usize] = (MAX_REC_DEPTH - 1) as f64;
+        } else {
+            frame.fill(0.0);
+        }
         for i in 0..c.nargs as usize {
             if let Val::Number(n) = args[i] {
                 frame[c.first_arg as usize + i] = n;
             }
         }
     }
-    frame[BUDGET as usize] = f64::from_bits(BUDGET_STEP);
+    let step = if c.uses_self_call { rec_budget.max(1) } else { BUDGET_STEP };
+    frame[BUDGET as usize] = f64::from_bits(step);
     let status = c.mem.call(&mut frame, resume);
     match status & 0xff {
         STATUS_NUM => Exit::Done(Val::Number(frame[codegen::RET as usize])),
         STATUS_BOOL => Exit::Done(Val::Bool(frame[codegen::RET as usize] != 0.0)),
         STATUS_UNDEF => Exit::Done(Val::Undefined),
         STATUS_BUDGET => Exit::Budget(status >> 8),
+        STATUS_DEOPT => Exit::Deopt,
         s => unreachable!("bad JIT status {s}"),
     }
 }

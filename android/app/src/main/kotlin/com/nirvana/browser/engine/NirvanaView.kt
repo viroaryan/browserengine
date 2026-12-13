@@ -28,7 +28,7 @@ class NirvanaView @JvmOverloads constructor(
     }
 
     companion object {
-        private const val RENDER_SCALE = 0.75f
+        private const val RENDER_SCALE = 1.0f
         /** Room for a fling in each direction, in view px; the engine stops at the ends. */
         private const val FLING_RANGE = 1_000_000
         private const val EMPTY_LAYERS = "{\"layers\":[]}"
@@ -231,6 +231,8 @@ class NirvanaView @JvmOverloads constructor(
     }
     @Volatile
     private var pageVisible = true
+    @Volatile
+    private var lastScrollActivityNs = 0L
     private var lastLoopNs = 0L
     private var idleTicks = 0
 
@@ -242,7 +244,13 @@ class NirvanaView @JvmOverloads constructor(
     }
 
     private fun loopTick() {
+        // Yield engineLock completely during active finger scroll or fling inertia so
+        // touch frames never stall behind JS timer ticks.
         val now = System.nanoTime()
+        if (scrollRenderQueued.get() || (now - lastScrollActivityNs) < 120_000_000L) {
+            scheduleLoop(50L)
+            return
+        }
         val dt = if (lastLoopNs == 0L) 33L else ((now - lastLoopNs) / 1_000_000L).coerceIn(1L, 1000L)
         lastLoopNs = now
         var changed = 0
@@ -367,6 +375,9 @@ class NirvanaView @JvmOverloads constructor(
     private var hasPendingAbsScroll: Boolean = false
     private var pendingAbsScrollX: Float = 0f
     private var pendingAbsScrollY: Float = 0f
+    private var hasPendingBeginGesture: Boolean = false
+    private var pendingBeginGestureX: Float = 0f
+    private var pendingBeginGestureY: Float = 0f
     @Volatile
     private var cachedScrollX: Float = 0f
     @Volatile
@@ -386,7 +397,14 @@ class NirvanaView @JvmOverloads constructor(
                 var absMode: Boolean
                 var tx: Float
                 var ty: Float
+                var beginGesture: Boolean
+                var bx: Float
+                var by: Float
                 synchronized(scrollTargetLock) {
+                    beginGesture = hasPendingBeginGesture
+                    bx = pendingBeginGestureX
+                    by = pendingBeginGestureY
+                    hasPendingBeginGesture = false
                     absMode = hasPendingAbsScroll
                     if (absMode) {
                         tx = pendingAbsScrollX
@@ -401,19 +419,26 @@ class NirvanaView @JvmOverloads constructor(
                         pendingScrollDeltaY = 0f
                     }
                 }
-                if (absMode || kotlin.math.abs(tx) > 0.01f || kotlin.math.abs(ty) > 0.01f) {
+                if (beginGesture || absMode || kotlin.math.abs(tx) > 0.01f || kotlin.math.abs(ty) > 0.01f) {
                     synchronized(engineLock) {
                         val eng = _engine
                         if (eng != null && surfaceReady) {
+                            if (beginGesture) {
+                                eng.beginScrollGesture(bx, by)
+                            }
                             if (absMode) {
                                 eng.scrollTo(tx, ty)
-                            } else {
+                                cachedScrollX = eng.scrollX
+                                cachedScrollY = eng.scrollY
+                                cachedMaxScrollY = eng.maxScrollY
+                                drawFrameLocked(eng)
+                            } else if (kotlin.math.abs(tx) > 0.01f || kotlin.math.abs(ty) > 0.01f) {
                                 eng.scrollBy(tx, ty)
+                                cachedScrollX = eng.scrollX
+                                cachedScrollY = eng.scrollY
+                                cachedMaxScrollY = eng.maxScrollY
+                                drawFrameLocked(eng)
                             }
-                            cachedScrollX = eng.scrollX
-                            cachedScrollY = eng.scrollY
-                            cachedMaxScrollY = eng.maxScrollY
-                            drawFrameLocked(eng)
                         }
                     }
                 }
@@ -443,6 +468,7 @@ class NirvanaView @JvmOverloads constructor(
                     pendingScrollDeltaX += dxPx / s
                     pendingScrollDeltaY += dyPx / s
                 }
+                lastScrollActivityNs = System.nanoTime()
                 scheduleScrollRender()
                 postOnAnimation(this)
             }
@@ -460,10 +486,12 @@ class NirvanaView @JvmOverloads constructor(
                     scroller.abortAnimation()
                     removeCallbacks(flingRunnable)
                 }
-                // The engine picks what this gesture scrolls (a scroll box under the
-                // finger, or the page) from where it starts.
-                synchronized(engineLock) {
-                    _engine?.beginScrollGesture(e.x * RENDER_SCALE, e.y * RENDER_SCALE)
+                // Queue scroll-target hit-testing onto the render thread so touch-down never
+                // blocks the Android UI thread if a JS timer currently holds engineLock.
+                synchronized(scrollTargetLock) {
+                    hasPendingBeginGesture = true
+                    pendingBeginGestureX = e.x * RENDER_SCALE
+                    pendingBeginGestureY = e.y * RENDER_SCALE
                 }
                 return true
             }
@@ -478,6 +506,7 @@ class NirvanaView @JvmOverloads constructor(
                 val dx = distanceX / s
                 val dy = distanceY / s
                 if (kotlin.math.abs(dx) < 0.25f && kotlin.math.abs(dy) < 0.25f) return true
+                lastScrollActivityNs = System.nanoTime()
                 synchronized(scrollTargetLock) {
                     hasPendingAbsScroll = false
                     pendingScrollDeltaX += dx

@@ -4,7 +4,7 @@
 
 <br/>
 
-[![Tests](https://img.shields.io/badge/tests-1%2C398_passing-000000?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-1%2C400_passing-000000?style=flat-square)](#testing)
 [![Phone vs Chrome](https://img.shields.io/badge/phone_match_vs_Chrome-49.0%2F100_(20_sites)-257de0?style=flat-square)](#on-a-real-phone-today)
 [![Desktop vs Chrome](https://img.shields.io/badge/desktop_harness-53.3%2F100_(27_sites)-257de0?style=flat-square)](#desktop-harness)
 [![test262](https://img.shields.io/badge/test262-language_96.6%25_·_built--ins_99.0%25-000000?style=flat-square)](#priti12-the-javascript-engine)
@@ -138,28 +138,32 @@ every entry point is wrapped in `catch_unwind`), and the JIT executable-memory a
 
 ## priti12, the JavaScript engine
 
-[`crates/priti12`](crates/priti12) is a JavaScript engine written for Nirvana in safe Rust:
-parser, bytecode compiler, a stack VM with hidden-class shapes and inline caches, a
-mark-and-sweep garbage collector, and the standard library. Every page script runs on it.
+[`crates/priti12`](crates/priti12) is a JavaScript engine written for Nirvana in Rust:
+parser, bytecode compiler, a stack VM with hidden-class shapes and inline caches, a native
+x86-64 / ARM64 baseline + Hot-Loop OSR JIT compiler (with self-recursion, Lemire magic-multiplier
+modulo, and direct TypedArray loops), a mark-and-sweep garbage collector, and the standard library.
+Every page script runs on it.
 
-<p align="center"><img src="docs/assets/chart-js-engine.svg" alt="Bar chart: priti12 against Boa on 21 workloads, geometric mean 4.29 times faster." width="100%"/></p>
+<p align="center"><img src="docs/assets/chart-js-engine.svg" alt="Bar chart: priti12 against Boa on 21 workloads, geometric mean 6.79 times faster." width="100%"/></p>
 
 The same 22 workloads also run on V8 (Node 26) with and without its JIT, and all 22 give the
 same answer on priti12 and V8. Geometric mean over the 21 workloads Boa can run: priti12 is
-**4.29× faster than Boa**, V8's interpreter alone (`--jitless`) is **2.2× faster than
-priti12**, and full V8 with its JIT is **6.9× faster**. priti12 beats full V8 on one of them,
-`16_try_catch`, and V8's interpreter on `05_string_build` and `10_sort`.
+**6.79× faster than Boa**, **0.64×** V8's interpreter (`--jitless`), and **0.21×** full V8 with
+its JIT (4.8× gap overall). priti12 beats full V8 (JIT) on **`01_fib` (18.7 ms vs 202.4 ms)**,
+**`10_sort` (85.4 ms vs 98.3 ms)**, and **`16_try_catch` (60.1 ms vs 72.1 ms)**, is neck-and-neck
+on **`13_typed_array` (6.7 ms vs 5.8 ms)** and **`05_string_build` (32.8 ms vs 29.4 ms)**, and
+beats V8 `--jitless` on 7 of 22 workloads.
 
 | Workload | Boa | **priti12** | V8 `--jitless` | V8 (JIT) |
 | :--- | ---: | ---: | ---: | ---: |
-| `05_string_build` | 1,265.6 ms | **32.8 ms** | 35.1 ms | 27.9 ms |
-| `10_sort` | 2,785.0 ms | **238.1 ms** | 356.2 ms | 227.9 ms |
-| `16_try_catch` | fails (stack limit) | **86.7 ms** | 89.5 ms | 126.4 ms |
-| `04_array_hof` | 902.6 ms | **108.2 ms** | 63.6 ms | 32.5 ms |
-| `08_json` | 1,134.1 ms | **86.3 ms** | 18.3 ms | 20.6 ms |
-| `09_regex` | 659.9 ms | **66.9 ms** | 26.3 ms | 15.1 ms |
-| `01_fib` | 190.5 ms | **97.7 ms** | 58.5 ms | 51.7 ms |
-| `20_sieve` | 1,187.4 ms | **195.8 ms** | 164.5 ms | 12.8 ms |
+| `01_fib` | 768.7 ms | **18.7 ms** | 273.1 ms | 202.4 ms |
+| `13_typed_array` | 277.0 ms | **6.7 ms** | 35.1 ms | 5.8 ms |
+| `05_string_build` | 1,103.9 ms | **32.8 ms** | 33.0 ms | 29.4 ms |
+| `10_sort` | 1,009.2 ms | **85.4 ms** | 144.6 ms | 98.3 ms |
+| `16_try_catch` | fails (stack limit) | **60.1 ms** | 79.7 ms | 72.1 ms |
+| `20_sieve` | 1,249.1 ms | **50.2 ms** | 139.6 ms | 12.8 ms |
+| `04_array_hof` | 2,087.1 ms | **102.4 ms** | 62.0 ms | 25.4 ms |
+| `09_regex` | 412.9 ms | **30.1 ms** | 10.1 ms | 5.2 ms |
 
 Best of 3, release builds, one Windows laptop. Full table: [`bench/RESULTS.md`](bench/RESULTS.md)
 (`cargo run --release -p nirvana_js --example bench_engines`).
@@ -187,7 +191,7 @@ and 8,932 in the Kotlin app, not counting tests.
 
 | Suite | Result |
 | :--- | :--- |
-| `cargo test --release --workspace --no-fail-fast` | **1,398 passed, 0 failed** (207 suites, 3 ignored). Runs on push via [`.github/workflows/ci.yml`](.github/workflows/ci.yml); parser/decoder fuzz targets live in [`fuzz/`](fuzz/). |
+| `cargo test --release --workspace --no-fail-fast` | **1,400 passed, 0 failed** (207 suites, 3 ignored). Runs on push via [`.github/workflows/ci.yml`](.github/workflows/ci.yml); parser/decoder fuzz targets live in [`fuzz/`](fuzz/). |
 | html5lib tokenizer / tree construction | 7,028 / 7,028 and 1,673 / 1,673 |
 | test262 language / built-ins | 96.6% / 99.0% (see above) |
 | Phone survey, 20 live sites | mean 49.0, median load 4.0 s (see above) |

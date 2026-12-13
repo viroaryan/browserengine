@@ -13,6 +13,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -237,11 +238,22 @@ class InlineVideoLayer(
     }
 
     private fun newPlayer(src: String): ExoPlayer {
+        val page = pageUrl()
+        val origin = page?.let {
+            runCatching {
+                val u = Uri.parse(it)
+                if (!u.scheme.isNullOrBlank() && !u.authority.isNullOrBlank()) "${u.scheme}://${u.authority}" else null
+            }.getOrNull()
+        }
         val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(VIDEO_UA)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(12_000)
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(
                 buildMap {
-                    pageUrl()?.let { put("Referer", it) }
+                    page?.let { put("Referer", it) }
+                    origin?.let { put("Origin", it) }
                     if (src.startsWith("http")) {
                         cookieHeader(src)?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
                     }
@@ -249,7 +261,10 @@ class InlineVideoLayer(
             )
         val factory = DefaultMediaSourceFactory(context)
             .setDataSourceFactory(MseOrHttpDataSource.Factory(DefaultDataSource.Factory(context, http)))
-        return ExoPlayer.Builder(context).setMediaSourceFactory(factory).build()
+        val renderers = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+        return ExoPlayer.Builder(context, renderers).setMediaSourceFactory(factory).build()
     }
 
     /** Points the slot's player at its source, from [startSec], and starts it. */
@@ -377,6 +392,8 @@ class InlineVideoLayer(
     }
 
     companion object {
+        private const val VIDEO_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         /** Decoders are limited on phones; more videos on screen keep their posters. */
         private const val MAX_PLAYERS = 3
         private const val MIN_VISIBLE = 0.25

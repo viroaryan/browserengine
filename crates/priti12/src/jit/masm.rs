@@ -44,6 +44,16 @@ pub enum IOp {
     Shr,
 }
 
+/// TypedArray element kinds supported directly in JIT code.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum TaKind {
+    Uint8,
+    Int32,
+    Uint32,
+    Float32,
+    Float64,
+}
+
 /// A position in the code, bound once and jumped to any number of times.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Label(pub u32);
@@ -86,6 +96,29 @@ pub trait Masm {
     fn i0_to_f0(&mut self, signed: bool);
     /// Counts one loop iteration; when the budget runs out, returns `status`.
     fn budget_tick(&mut self, status: u32);
+    /// Fast exact `F0 = F0 % divisor` for positive finite integer `divisor` (`1 <= divisor <= i32::MAX`),
+    /// falling back to `slow` (`extern "sysv64"/"C" fn(f64, f64) -> f64`) for `<= 0`, non-integers, or NaN/Inf.
+    fn frem_pos_int(&mut self, divisor: i64, slow: usize);
+    /// Inner callable body prologue/epilogue for self-recursive JIT functions.
+    fn inner_prologue(&mut self);
+    fn inner_ret(&mut self, status: u32);
+    fn inner_ret_reg(&mut self);
+    /// Outer epilogue returning the status already held in the return register (`eax`/`w0`).
+    fn exit_status_reg(&mut self);
+    /// Direct native `call`/`bl` to an internal label.
+    fn call_label(&mut self, l: Label);
+    /// Adjusts the frame pointer register by `delta_bytes` (signed).
+    fn shift_frame(&mut self, delta_bytes: i32);
+    /// Branches to `l` when the return status register (`eax`/`w0`) is non-zero.
+    fn br_status_ne_zero(&mut self, l: Label);
+    /// Decrements the budget counter and jumps to `l` when it hits zero.
+    fn br_budget_exhausted(&mut self, l: Label);
+    /// Bounds-checked TypedArray read: index in `F0`, result in `F0`; jumps to `bail` on
+    /// negative, fractional, NaN/Inf, or out-of-bounds index.
+    fn ta_load(&mut self, kind: TaKind, ptr_slot: u32, len_slot: u32, bail: Label);
+    /// Bounds-checked TypedArray write: value in `F0`, index in `F1`; jumps to `bail` on
+    /// negative, fractional, NaN/Inf, or out-of-bounds index without modifying memory.
+    fn ta_store(&mut self, kind: TaKind, ptr_slot: u32, len_slot: u32, spill_slot: u32, bail: Label, to_i32_slow: usize);
     /// Resolves jumps and returns the machine code.
     fn finish(self) -> Vec<u8>;
 }

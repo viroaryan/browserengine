@@ -5118,17 +5118,25 @@ pub fn fetch_navigation_offline_safe(
 
     enum SubJob {
         Css(usize, Url),
+        PreloadFont(Url),
         Image(String, String, Url),
         Script(usize, Url),
         ModulePreload(Url),
     }
 
+    // Speculative preload hints (`<link rel="preload" as="style|font">`) discovered from raw HTML
+    // join Wave 1 so critical fonts warm the HTTP cache in parallel with CSS/scripts instead of
+    // waiting behind the subresource barrier.
+    let preload_hints = nirvana_html::scan_preload_hints(&html);
     let mut jobs: Vec<SubJob> = Vec::new();
     let mut seen_css = HashSet::new();
     let mut css_count = 0usize;
     let mut css_refused = 0usize;
     let mut css_requested: Vec<String> = Vec::new();
-    for href in discover_linked_stylesheets(&dom) {
+    for href in discover_linked_stylesheets(&dom)
+        .into_iter()
+        .chain(preload_hints.stylesheets.into_iter())
+    {
         let Ok(css_url) = url.join(&href) else { continue };
         let canonical = css_url.as_str();
         if !seen_css.insert(canonical) {
@@ -5154,6 +5162,26 @@ pub fn fetch_navigation_offline_safe(
     }
     if css_refused > 0 {
         budget_truncations.push("stylesheets");
+    }
+
+    let mut seen_pre_font = HashSet::new();
+    for href in preload_hints.fonts.into_iter().take(8) {
+        let Ok(font_url) = url.join(&href) else { continue };
+        let canonical = font_url.as_str();
+        if !seen_pre_font.insert(canonical) {
+            continue;
+        }
+        if gate.check(RequestKind::Font, &font_url).is_err() {
+            continue;
+        }
+        if local_adblock.should_block(
+            &font_url,
+            Some(&doc_url_str),
+            nirvana_adblock::ContentType(nirvana_adblock::ContentType::FONT),
+        ) {
+            continue;
+        }
+        jobs.push(SubJob::PreloadFont(font_url));
     }
 
     let mut seen_img = HashSet::new();
@@ -5282,12 +5310,17 @@ pub fn fetch_navigation_offline_safe(
                         headers.push(("DNT", "1"));
                     }
                     loop {
-                        if budget_start.elapsed().as_secs_f32() > 3.5 {
+                        if budget_start.elapsed().as_secs_f32() > 2.5 {
                             break;
                         }
                         let i = next_idx.fetch_add(1, Ordering::Relaxed);
                         let Some(job) = jobs.get(i) else { break };
                         match job {
+                            SubJob::PreloadFont(font_url) => {
+                                // Warms the shared HTTP ResourceCache so `fetch_web_fonts_from_sheets`
+                                // hits memory in 0 ms once stylesheets finish parsing.
+                                let _ = loader_ref.fetch_fast_with_headers(font_url, &headers);
+                            }
                             SubJob::Css(order_idx, css_url) => {
                                 let t_css = std::time::Instant::now();
                                 match loader_ref.fetch_fast_with_headers(css_url, &headers) {

@@ -3,7 +3,7 @@
 **Updated:** 2026-12-12 (post-commit `955aae3`, 254 commits)
 **Verification status:**
 - `cargo clippy --workspace --all-targets`: **exit `0`**
-- `cargo test --release --workspace --no-fail-fast`: **`1,398 passed, 0 failed, 3 ignored`** across **207 test suites** (`exit 0`)
+- `cargo test --release --workspace --no-fail-fast`: **`1,400 passed, 0 failed, 3 ignored`** across **207 test suites** (`exit 0`)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
 
 ---
@@ -16,10 +16,10 @@
 | Rust LOC (all `.rs` / `src/` only) | **190,853** total / **160,295** `src/` | direct `crates/` scan |
 | Non-test `src/` panic points | **326** (`nirvana_android`: **0**, `nirvana_style`: **0**, `nirvana_net`: **0**, `nirvana_html`: **0**, `nirvana_layout`: **0**, `nirvana_css`: **1**; remaining: `priti12`: 239, `nirvana_shader`: 57, `nirvana_gpu`: 15, `nirvana_gfx`: 5, `nirvana_font`: 4, `nirvana_js`: 2, `nirvana_harness`: 2, `nirvana_core`: 1) | direct `src/` AST/regex scan (excluding `#[cfg(test)]`) |
 | `unsafe_code` policy | **14 / 17** crates `#![forbid(unsafe_code)]`; **3** isolated exceptions: `nirvana_android` (JNI + `catch_unwind`), `nirvana_gpu` (Vulkan FFI), `priti12::jit::exec_mem` (`unsafe_code = "deny"` on rest of `priti12`) | `Cargo.toml` + `crates/*/src/` |
-| Automated tests | **1,398 passed, 0 failed, 3 ignored** (207 suites) + Android unit tests pass | `cargo test --release --workspace` + Gradle |
+| Automated tests | **1,400 passed, 0 failed, 3 ignored** (207 suites) + Android unit tests pass | `cargo test --release --workspace` + Gradle |
 | html5lib conformance | **7,028 / 7,028** tokenizer + **1,673 / 1,673** tree construction (**100%**) | `README.md` |
 | test262 conformance (`priti12`) | **96.6%** language (`23,011 / 23,832`), **99.0%** built-ins (`23,665 / 23,897`), **100%** `Temporal` (`4,626 / 4,626`), **0** crashes | `README.md` |
-| `priti12` speed (21 workloads) | **4.29×** Boa, **0.44×** V8 `--jitless`, Tier-1 x64/AArch64 JIT (`crates/priti12/src/jit/`) | `README.md` / `bench/RESULTS.md` |
+| `priti12` speed (21 workloads) | **6.79×** Boa, **0.64×** V8 `--jitless`, **0.21×** full V8 JIT (beats full V8 JIT on `01_fib`, `10_sort`, `16_try_catch`; matches V8 on `13_typed_array` 6.7 ms vs 5.8 ms; x86-64 Windows/Linux + ARM64 baseline & Hot-Loop OSR TypedArray JIT) | `README.md` / `bench/RESULTS.md` |
 | Phone survey (20 live sites, `I2217`) | Mean **49.0 / 100** (`66.8%` blocks, `83.0%` pixels), median load **4.0 s** (`scripts/phone_survey.py`) | `README.md` |
 | Desktop harness (27 live sites) | Mean **53.3 / 100** (`73.2%` blocks, `89.5%` pixels) | `README.md` |
 | CI & Fuzzing | `.github/workflows/ci.yml` (Rust clippy + release tests + Android Kotlin/unit tests) + 5 `cargo-fuzz` targets under `fuzz/` (`html_parse`, `css_parse`, `url_parse`, `js_eval`, `image_decode`) | `.github/workflows/ci.yml`, `fuzz/` |
@@ -46,10 +46,26 @@
 
 ---
 
-## 3. Priority Next Steps (Verified Order)
+## 3. P1 Production Upgrades Landed (12 December 2026)
 
-1. **P1 — Wire Speculative Preload Scanner (`nirvana_html::scan_preload_hints` is currently unused in `engine.rs`!) + Pipeline Streaming:** Start fetching `<link rel="stylesheet">`, `<script>`, and hero `<img>` while HTML streams/parses to drive median load time from `4.0 s` toward `< 2.0 s`.
-2. **P1 — Fix the 5 Layout Regressions from the Merged Rounds:** `sqlite.org` (`68.9 → 32.2`), `hi.wikipedia.org` (`58.8 → 39.6`), `bbc.com` (`46.6 → 27.0`), `w3schools.com` (`46.9 → 33.6`), `Bing` (`28.3 → 0.1`).
-3. **P1 — SPA & Platform Unblockers:** Web Workers (thread-backed `priti12::Vm`), IndexedDB (SQLite-backed), Android `AccessibilityNodeProvider` (TalkBack), and tab crash recovery UI.
-4. **P2 — Performance & Conformance:** `priti12` Tier-2 JIT (property ICs, calls, strings) + incremental GC + multi-locale `Intl` (Indian locales priority), WebAssembly MVP, WebGL 1 subset over `nirvana_gpu`, CHIPS/HSTS/SRI enforcement, and public WPT dashboard.
-5. **P3 — Multi-Process Isolation & Release Engineering:** `android:isolatedProcess="true"` renderer services, Widevine L3 `MediaDrm`/EME, DevTools v0, and OEM QA matrix.
+1. **`priti12` Native JIT + Hot-Loop OSR TypedArray Engine (x86-64 Windows/Linux + ARM64 Android):**
+   - Enabled Windows x86-64 JIT (`VirtualAlloc`/`VirtualProtect` + `extern "sysv64"` ABI bridge).
+   - Added direct self-recursive native calls (`01_fib` `97.7 ms → 18.7 ms` in `bench_engines`, `2.9 ms` standalone; beats full V8 JIT), exact Lemire 64-bit magic-multiplier modulo (`ModConst`), and Hot-Loop OSR (`crates/priti12/src/jit/osr.rs`) with direct bounds-checked `Uint8Array`/`Int32Array`/`Uint32Array`/`Float32Array`/`Float64Array` loads/stores & liveness-aware exact deopt (`13_typed_array` `161.7 ms → 6.7 ms`, `20_sieve` `195.8 ms → 50.2 ms`).
+   - Overall geometric mean jumped **`4.29× → 6.79×` Boa**, **`0.44× → 0.64×` V8 `--jitless`**, **`0.14× → 0.21×` full V8 JIT**; 2 new JIT test suites (`self_recursion_and_mod_const_match_interpreter`, `osr_typed_array_loops_match_interpreter`), `1200/1200` random programs passing.
+2. **Android 1:1 Native Sharpness, Non-Blocking Scroll & Video Playback:**
+   - `NirvanaView.kt`: fixed `RENDER_SCALE` `0.75f → 1.0f` (eliminating 1.33× bilinear blur and aligning 1:1 with Vulkan swapchain), moved `beginScrollGesture` off the UI main thread, and deferred `loopTick` `stepTimers` during active touch scroll/fling to eliminate scroll jank.
+   - `InlineVideoLayer.kt`: added Chrome Mobile `User-Agent`, `Origin` header, 8s/12s HTTP timeouts, and `DefaultRenderersFactory.setEnableDecoderFallback(true)` matching `VideoPlayerDialog.kt`.
+3. **Network Preload Scanner & Subresource Hang Elimination:**
+   - `nirvana_net/src/http.rs`: lowered fast subresource timeout `8s → 4s` and stopped retrying timed-out `fast` subresources across alt-IP (eliminating 16-second dead-tracker stalls).
+   - `nirvana_android/src/engine.rs`: wired `nirvana_html::scan_preload_hints` into Wave-1 parallel preloading and tightened Wave-1 cap `3.5s → 2.5s`.
+4. **Spec-Exact Layout & SPA Unblockers (Fixed `sqlite.org`, `hi.wikipedia.org`, `bbc.com/news`, `bing.com`):**
+   - `nirvana_layout/src/block.rs` & `inline.rs`: fixed squared `%` float containing-block width (`hi.wikipedia.org`), `pseudo_style` lookup for `::before`/`::after` `clear: both` clearfixes + floats nested inside inline elements (`sqlite.org` `32.2 → 68.2` content / `85.8` block), and out-of-flow `align_inline_children` vertical shift (`bbc.com/news`).
+   - `nirvana_js`: fixed React 18 / Next.js hydration scheduler starvation (`RUNAWAY_TIMER_MS = 1200`, only blacklist forcibly aborted callbacks → BBC hero & thumbnail photos render live), added HTML5 `GlobalEventHandlers`/`WindowEventHandlers` on `window` (`bing.com` homepage wallpaper + search `0.1 → 66.5` content / `99.1` block!), and fixed HTML5 §13.3 rawtext `innerHTML` serialization for `<script>`/`<style>`.
+
+---
+
+## 4. Remaining Priority Next Steps
+
+1. **P1 — Platform & SPA Completeness:** Web Workers (thread-backed `priti12::Vm`), IndexedDB (SQLite-backed), Android `AccessibilityNodeProvider` (TalkBack), and tab crash recovery UI.
+2. **P2 — Performance & Conformance:** `priti12` Tier-2 JIT (property ICs, polymorphic calls, object/string ops) + incremental GC + multi-locale `Intl` (Indian locales priority), WebAssembly MVP, WebGL 1 subset over `nirvana_gpu`, CHIPS/HSTS/SRI enforcement, and public WPT dashboard.
+3. **P3 — Multi-Process Isolation & Release Engineering:** `android:isolatedProcess="true"` renderer services, Widevine L3 `MediaDrm`/EME, DevTools v0, and OEM QA matrix.

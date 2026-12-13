@@ -5,7 +5,7 @@
 //! and `rax` doubles as the scratch for immediates and call targets. Memory operands
 //! are always `[rbx + disp32]`.
 
-use super::masm::{Cond, F, FOp, IOp, Label, Masm, slot_off};
+use super::masm::{Cond, F, FOp, IOp, Label, Masm, TaKind, slot_off};
 
 pub struct X64 {
     buf: Vec<u8>,
@@ -73,6 +73,7 @@ const JB: u8 = 0x82;
 const JBE: u8 = 0x86;
 const JE: u8 = 0x84;
 const JNE: u8 = 0x85;
+const JS: u8 = 0x88;
 const JP: u8 = 0x8A;
 
 impl Masm for X64 {
@@ -238,6 +239,177 @@ impl Masm for X64 {
         self.b(&[0x49, 0xFF, 0xCC]); // dec r12
         self.b(&[0x75, 0x0D]); // jnz over the 13-byte exit sequence
         self.exit_seq(status);
+    }
+
+    fn frem_pos_int(&mut self, divisor: i64, slow: usize) {
+        let slow_l = self.new_label();
+        let done_l = self.new_label();
+        self.b(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+        self.b(&[0x48, 0x85, 0xC0]); // test rax, rax
+        self.jcc(0x8E, slow_l); // jle slow_l (<= 0, -0.0, NaN/Inf/overflow)
+        self.b(&[0xF2, 0x48, 0x0F, 0x2A, 0xD8]); // cvtsi2sd xmm3, rax
+        self.b(&[0x66, 0x0F, 0x2E, 0xC3]); // ucomisd xmm0, xmm3
+        self.jcc(JNE, slow_l);
+        self.jcc(JP, slow_l);
+        if divisor == 1 {
+            self.b(&[0x66, 0x0F, 0x57, 0xC0]); // xorpd xmm0, xmm0
+        } else {
+            // Exact Lemire magic-multiplier modulo for 0 < x < 2^32 and 2 <= d <= i32::MAX:
+            // q = high64(x * ceil(2^64 / d)) == x / d, rem = x - q * d (zero hardware `div`).
+            let big_l = self.new_label();
+            self.b(&[0x48, 0x89, 0xC1]); // mov rcx, rax
+            self.b(&[0x48, 0xC1, 0xE9, 0x20]); // shr rcx, 32
+            self.jcc(JNE, big_l); // x >= 2^32 -> hardware div fallback
+            let d = divisor as u128;
+            let magic = (((1u128 << 64) + d - 1) / d) as u64;
+            self.b(&[0x49, 0x89, 0xC0]); // mov r8, rax (save x)
+            self.b(&[0x48, 0xB9]); // mov rcx, magic
+            self.buf.extend_from_slice(&magic.to_le_bytes());
+            self.b(&[0x48, 0xF7, 0xE1]); // mul rcx -> rdx = high64(x * magic) = q
+            self.b(&[0x48, 0x69, 0xD2]); // imul rdx, rdx, imm32 (divisor)
+            self.d32(divisor as u32);
+            self.b(&[0x49, 0x29, 0xD0]); // sub r8, rdx -> r8 = x - q * d
+            self.b(&[0xF2, 0x49, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, r8
+            self.jmp(done_l);
+            self.bind(big_l);
+            self.b(&[0x31, 0xD2]); // xor edx, edx
+            self.b(&[0x48, 0xB9]); // mov rcx, divisor
+            self.buf.extend_from_slice(&(divisor as u64).to_le_bytes());
+            self.b(&[0x48, 0xF7, 0xF1]); // div rcx
+            self.b(&[0xF2, 0x48, 0x0F, 0x2A, 0xC2]); // cvtsi2sd xmm0, rdx
+        }
+        self.jmp(done_l);
+        self.bind(slow_l);
+        self.ld_imm(F::F1, divisor as f64);
+        self.call_f2(slow);
+        self.bind(done_l);
+    }
+
+    fn inner_prologue(&mut self) {
+        self.b(&[0x48, 0x83, 0xEC, 0x08]); // sub rsp, 8 (keep 16B alignment after call)
+    }
+
+    fn inner_ret(&mut self, status: u32) {
+        self.b(&[0xB8]);
+        self.d32(status);
+        self.b(&[0x48, 0x83, 0xC4, 0x08, 0xC3]); // add rsp, 8; ret
+    }
+
+    fn inner_ret_reg(&mut self) {
+        self.b(&[0x48, 0x83, 0xC4, 0x08, 0xC3]); // add rsp, 8; ret
+    }
+
+    fn exit_status_reg(&mut self) {
+        self.b(&[0x48, 0x83, 0xC4, 0x08]); // add rsp, 8
+        self.b(&[0x41, 0x5C]); // pop r12
+        self.b(&[0x5B]); // pop rbx
+        self.b(&[0xC3]); // ret
+    }
+
+    fn call_label(&mut self, l: Label) {
+        self.b(&[0xE8]); // call rel32
+        self.fixups.push((self.buf.len(), l));
+        self.d32(0);
+    }
+
+    fn shift_frame(&mut self, delta_bytes: i32) {
+        if delta_bytes >= 0 {
+            self.b(&[0x48, 0x81, 0xC3]); // add rbx, imm32
+            self.d32(delta_bytes as u32);
+        } else {
+            self.b(&[0x48, 0x81, 0xEB]); // sub rbx, imm32
+            self.d32((-delta_bytes) as u32);
+        }
+    }
+
+    fn br_status_ne_zero(&mut self, l: Label) {
+        self.b(&[0x85, 0xC0]); // test eax, eax
+        self.jcc(JNE, l);
+    }
+
+    fn br_budget_exhausted(&mut self, l: Label) {
+        self.b(&[0x49, 0xFF, 0xCC]); // dec r12
+        self.jcc(JE, l);
+    }
+
+    fn ta_load(&mut self, kind: TaKind, ptr_slot: u32, len_slot: u32, bail: Label) {
+        self.b(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]); // cvttsd2si rax, xmm0
+        self.b(&[0x48, 0x85, 0xC0]); // test rax, rax
+        self.jcc(JS, bail);
+        self.b(&[0xF2, 0x48, 0x0F, 0x2A, 0xD8]); // cvtsi2sd xmm3, rax
+        self.b(&[0x66, 0x0F, 0x2E, 0xC3]); // ucomisd xmm0, xmm3
+        self.jcc(JNE, bail);
+        self.jcc(JP, bail);
+        self.mem_op(&[0x48], &[0x8B], 1, len_slot); // mov rcx, [rbx + len_slot*8]
+        self.b(&[0x48, 0x39, 0xC8]); // cmp rax, rcx
+        self.jcc(JAE, bail);
+        self.mem_op(&[0x48], &[0x8B], 1, ptr_slot); // mov rcx, [rbx + ptr_slot*8]
+        match kind {
+            TaKind::Uint8 => {
+                self.b(&[0x0F, 0xB6, 0x04, 0x01]); // movzx eax, byte ptr [rcx + rax]
+                self.b(&[0xF2, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, eax
+            }
+            TaKind::Int32 => {
+                self.b(&[0x8B, 0x04, 0x81]); // mov eax, dword ptr [rcx + rax*4]
+                self.b(&[0xF2, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, eax
+            }
+            TaKind::Uint32 => {
+                self.b(&[0x8B, 0x04, 0x81]); // mov eax, dword ptr [rcx + rax*4] (zero-extends to rax)
+                self.b(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, rax
+            }
+            TaKind::Float32 => {
+                self.b(&[0xF3, 0x0F, 0x10, 0x04, 0x81]); // movss xmm0, dword ptr [rcx + rax*4]
+                self.b(&[0xF3, 0x0F, 0x5A, 0xC0]); // cvtss2sd xmm0, xmm0
+            }
+            TaKind::Float64 => {
+                self.b(&[0xF2, 0x0F, 0x10, 0x04, 0xC1]); // movsd xmm0, qword ptr [rcx + rax*8]
+            }
+        }
+    }
+
+    fn ta_store(&mut self, kind: TaKind, ptr_slot: u32, len_slot: u32, spill_slot: u32, bail: Label, to_i32_slow: usize) {
+        self.b(&[0xF2, 0x48, 0x0F, 0x2C, 0xC1]); // cvttsd2si rax, xmm1
+        self.b(&[0x48, 0x85, 0xC0]); // test rax, rax
+        self.jcc(JS, bail);
+        self.b(&[0xF2, 0x48, 0x0F, 0x2A, 0xD8]); // cvtsi2sd xmm3, rax
+        self.b(&[0x66, 0x0F, 0x2E, 0xCB]); // ucomisd xmm1, xmm3
+        self.jcc(JNE, bail);
+        self.jcc(JP, bail);
+        self.mem_op(&[0x48], &[0x8B], 1, len_slot); // mov rcx, [rbx + len_slot*8]
+        self.b(&[0x48, 0x39, 0xC8]); // cmp rax, rcx
+        self.jcc(JAE, bail);
+        match kind {
+            TaKind::Float64 => {
+                self.mem_op(&[0x48], &[0x8B], 1, ptr_slot); // mov rcx, [rbx + ptr_slot*8]
+                self.b(&[0xF2, 0x0F, 0x11, 0x04, 0xC1]); // movsd qword ptr [rcx + rax*8], xmm0
+            }
+            TaKind::Float32 => {
+                self.mem_op(&[0x48], &[0x8B], 1, ptr_slot); // mov rcx, [rbx + ptr_slot*8]
+                self.b(&[0xF2, 0x0F, 0x5A, 0xD8]); // cvtsd2ss xmm3, xmm0
+                self.b(&[0xF3, 0x0F, 0x11, 0x1C, 0x81]); // movss dword ptr [rcx + rax*4], xmm3
+            }
+            TaKind::Uint8 | TaKind::Int32 | TaKind::Uint32 => {
+                // Fast inline ToInt32(xmm0) -> edx with zero memory spill on the hot path.
+                let ok = self.new_label();
+                self.b(&[0xF2, 0x48, 0x0F, 0x2C, 0xD0]); // cvttsd2si rdx, xmm0
+                self.b(&[0x48, 0xB9]); // mov rcx, imm64
+                self.buf.extend_from_slice(&0x8000_0000_0000_0000u64.to_le_bytes());
+                self.b(&[0x48, 0x39, 0xCA]); // cmp rdx, rcx
+                self.jcc(JNE, ok);
+                self.spill_i0(spill_slot); // preserve idx across slow call
+                self.mov_rax_imm(to_i32_slow as u64);
+                self.b(&[0xFF, 0xD0]); // call rax
+                self.b(&[0x89, 0xC2]); // mov edx, eax
+                self.unspill_i0(spill_slot); // restore idx -> rax
+                self.bind(ok);
+                self.mem_op(&[0x48], &[0x8B], 1, ptr_slot); // mov rcx, [rbx + ptr_slot*8]
+                if kind == TaKind::Uint8 {
+                    self.b(&[0x88, 0x14, 0x01]); // mov byte ptr [rcx + rax], dl
+                } else {
+                    self.b(&[0x89, 0x14, 0x81]); // mov dword ptr [rcx + rax*4], edx
+                }
+            }
+        }
     }
 
     fn finish(mut self) -> Vec<u8> {

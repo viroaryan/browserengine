@@ -36,6 +36,8 @@ def write_results_md(eng):
         lines.append(
             f'| {r["name"]} | {boa_s} | {r["priti12"]:.1f} | {r["v8_jitless"]:.1f} | {r["v8"]:.1f} | {ratio_s} | ✓ |'
         )
+    v8_wins = [r for r in eng if r.get("v8") and r["priti12"] < r["v8"]]
+    wins_str = ", ".join(f'`{r["name"]}` ({r["priti12"]:.1f} ms vs {r["v8"]:.1f} ms)' for r in v8_wins)
     lines.extend([
         "",
         "Where Boa got a different answer or failed (the last column compares priti12 with V8):",
@@ -43,7 +45,8 @@ def write_results_md(eng):
         "- `16_try_catch`: Boa failed: RuntimeLimitError: reached the maximum stack size on this execution",
         "- `17_destructuring`: Boa returned 40001800000; V8 and priti12 returned 40001400000",
         "",
-        f"**Geometric mean over 21 benchmarks:** priti12 is **{geomean(boa_ratios):.2f}×** Boa's speed, **{geomean(v8j_ratios):.2f}×** V8-jitless's speed, and **{geomean(v8_ratios):.2f}×** full V8's speed (values above 1 mean priti12 is faster). `priti12` beats full V8 (JIT) on `10_sort` ({next(r['priti12'] for r in eng if r['name']=='10_sort'):.1f} ms vs {next(r['v8'] for r in eng if r['name']=='10_sort'):.1f} ms) and `16_try_catch` ({next(r['priti12'] for r in eng if r['name']=='16_try_catch'):.1f} ms vs {next(r['v8'] for r in eng if r['name']=='16_try_catch'):.1f} ms).",
+        f"**Geometric mean over 21 benchmarks:** priti12 is **{geomean(boa_ratios):.2f}×** Boa's speed, **{geomean(v8j_ratios):.2f}×** V8-jitless's speed, and **{geomean(v8_ratios):.2f}×** full V8's speed (values above 1 mean priti12 is faster)."
+        + (f" `priti12` beats full V8 (JIT) on {wins_str}." if wins_str else ""),
         "",
     ])
     with open(os.path.join(ROOT, "bench", "RESULTS.md"), "w", encoding="utf-8") as f:

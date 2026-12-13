@@ -40,6 +40,25 @@ const WEBAPI_SHIM: &str = r#"
         var g = globalThis;
         if (typeof g.window === 'undefined') g.window = g;
         if (typeof g.self === 'undefined') g.self = g;
+        var _evHandlers = [
+            'onload', 'onerror', 'onunload', 'onbeforeunload', 'onresize', 'onscroll',
+            'onpageshow', 'onpagehide', 'onhashchange', 'onpopstate', 'onmessage',
+            'onmessageerror', 'ononline', 'onoffline', 'onstorage',
+            'onunhandledrejection', 'onrejectionhandled', 'onfocus', 'onblur',
+            'onclick', 'ondblclick', 'onmousedown', 'onmouseup', 'onmousemove',
+            'onmouseenter', 'onmouseleave', 'onmouseover', 'onmouseout', 'oncontextmenu',
+            'onkeydown', 'onkeyup', 'onkeypress', 'oninput', 'onchange', 'onsubmit',
+            'onreset', 'onselect', 'onwheel', 'onabort', 'oncanplay', 'onended',
+            'onloadeddata', 'onloadedmetadata', 'onpause', 'onplay', 'onplaying',
+            'onprogress', 'onseeked', 'onseeking', 'ontimeupdate', 'onvolumechange',
+            'onwaiting', 'onanimationstart', 'onanimationend', 'onanimationiteration',
+            'ontransitionend', 'ontouchstart', 'ontouchmove', 'ontouchend', 'ontouchcancel',
+            'onpointerdown', 'onpointerup', 'onpointermove', 'onpointercancel',
+            'onvisibilitychange', 'onsecuritypolicyviolation'
+        ];
+        for (var _hi = 0; _hi < _evHandlers.length; _hi++) {
+            if (!(_evHandlers[_hi] in g)) g[_evHandlers[_hi]] = null;
+        }
 
         if (typeof g.atob !== 'function') {
             var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

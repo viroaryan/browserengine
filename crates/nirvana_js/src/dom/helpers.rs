@@ -48,10 +48,18 @@ pub fn set_text_content(dom: &mut DomTree, node_id: NodeId, text: &str) {
     }
 }
 
+fn is_rawtext_serial_parent(tag: &str) -> bool {
+    matches!(
+        tag.to_ascii_lowercase().as_str(),
+        "style" | "script" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" | "noscript"
+    )
+}
+
 pub fn serialize_inner_html(dom: &DomTree, node_id: NodeId) -> String {
     let mut out = String::new();
+    let raw_parent = dom.tag_name(node_id).is_some_and(is_rawtext_serial_parent);
     for child in dom.light_children(node_id) {
-        serialize_node_html(dom, child, &mut out);
+        serialize_node_html_inner(dom, child, raw_parent, &mut out);
     }
     out
 }
@@ -108,6 +116,10 @@ fn escape_html_attribute(s: &str, out: &mut String) {
 }
 
 fn serialize_node_html(dom: &DomTree, node_id: NodeId, out: &mut String) {
+    serialize_node_html_inner(dom, node_id, false, out);
+}
+
+fn serialize_node_html_inner(dom: &DomTree, node_id: NodeId, raw_parent: bool, out: &mut String) {
     let Some(node) = dom.get_node(node_id) else {
         return;
     };
@@ -124,15 +136,22 @@ fn serialize_node_html(dom: &DomTree, node_id: NodeId, out: &mut String) {
             }
             out.push('>');
             if !is_void_element(&elem.tag_name) {
+                let child_raw = is_rawtext_serial_parent(&elem.tag_name);
                 for child in dom.children(node_id) {
-                    serialize_node_html(dom, child, out);
+                    serialize_node_html_inner(dom, child, child_raw, out);
                 }
                 out.push_str("</");
                 out.push_str(&elem.tag_name);
                 out.push('>');
             }
         }
-        NodeData::Text(t) => escape_html_text(t, out),
+        NodeData::Text(t) => {
+            if raw_parent {
+                out.push_str(t);
+            } else {
+                escape_html_text(t, out);
+            }
+        }
         NodeData::Comment(c) => {
             out.push_str("<!--");
             out.push_str(c);

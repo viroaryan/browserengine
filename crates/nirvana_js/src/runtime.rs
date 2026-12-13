@@ -29,9 +29,9 @@ const TICKS_PER_ITERATION: u64 = 16;
 /// Work allowed for one script or callback run without a frame budget.
 const DEFAULT_TICKS: u64 = 40_000_000;
 /// Loop-iteration ceiling for one timer callback.
-const TIMER_LOOP_LIMIT: u64 = 400_000;
+const TIMER_LOOP_LIMIT: u64 = 1_200_000;
 /// A timer callback running longer than this is treated as a runaway.
-const RUNAWAY_TIMER_MS: u64 = 300;
+const RUNAWAY_TIMER_MS: u64 = 1_200;
 /// Most timer callbacks one `step_timers` call runs: a page can re-arm zero-delay timers
 /// forever, and the virtual clock does not advance while it does.
 const MAX_TIMER_FIRES_PER_STEP: usize = 2048;
@@ -593,11 +593,14 @@ impl JsRuntime {
         self.vm.script_name = None;
         if profile {
             let head: String = code.chars().take(70).collect::<String>().replace('\n', " ");
+            let status = match &result {
+                Ok(_) => "ok".to_string(),
+                Err(e) => format!("err({})", e.chars().take(160).collect::<String>()),
+            };
             eprintln!(
-                "PROFILE script {} ms, {} bytes, {}: {head}",
+                "PROFILE script {} ms, {} bytes, {status}: {head}",
                 started.elapsed().as_millis(),
                 code.len(),
-                if result.is_ok() { "ok" } else { "err" }
             );
         }
         result
@@ -834,9 +837,10 @@ impl JsRuntime {
                 let head: String = src.chars().take(160).collect();
                 eprintln!("PROFILE slow timer {} ms aborted={aborted}: {head}", started.elapsed().as_millis());
             }
-            // A callback that ran away (or hogged the thread) will do it again when it is
-            // re-armed: drop its pending timers and never run that function again.
-            if aborted || started.elapsed() > Duration::from_millis(RUNAWAY_TIMER_MS) {
+            // A callback that was forcibly aborted by the timer budget/deadline spun out of
+            // control: drop its pending timers and stop re-arming it. Never blacklist a
+            // callback that completed normally (e.g. a single React hydration commit).
+            if aborted {
                 self.timer_queue.timers.borrow_mut().retain(|t| t.id != timer_id && t.callback != cb);
                 self.runaway_timers.borrow_mut().push(cb);
             }

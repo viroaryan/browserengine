@@ -10,11 +10,26 @@
 
 use std::ffi::c_void;
 
-/// Whether this target can run JIT code: Linux and Android on x86-64 and ARM64.
-pub const SUPPORTED: bool = cfg!(all(
-    any(target_os = "linux", target_os = "android"),
-    any(target_arch = "x86_64", target_arch = "aarch64")
+/// Whether this target can run JIT code: Linux, Android (x86-64/ARM64), and Windows (x86-64).
+pub const SUPPORTED: bool = cfg!(any(
+    all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "windows", target_arch = "x86_64"),
 ));
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+mod win {
+    use std::ffi::c_void;
+    pub const MEM_COMMIT: u32 = 0x1000;
+    pub const MEM_RESERVE: u32 = 0x2000;
+    pub const MEM_RELEASE: u32 = 0x8000;
+    pub const PAGE_READWRITE: u32 = 0x04;
+    pub const PAGE_EXECUTE_READ: u32 = 0x20;
+    unsafe extern "system" {
+        pub fn VirtualAlloc(addr: *mut c_void, size: usize, alloc_type: u32, protect: u32) -> *mut c_void;
+        pub fn VirtualProtect(addr: *mut c_void, size: usize, new_protect: u32, old_protect: *mut u32) -> i32;
+        pub fn VirtualFree(addr: *mut c_void, size: usize, free_type: u32) -> i32;
+    }
+}
 
 #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod sys {
@@ -33,6 +48,10 @@ mod sys {
 }
 
 /// Signature of every compiled function: `(frame, resume point) -> status`.
+/// On x86-64 we always emit System V ABI code and let Rust bridge Win64↔SysV at the call.
+#[cfg(target_arch = "x86_64")]
+type EntryFn = extern "sysv64" fn(*mut f64, u32) -> u32;
+#[cfg(not(target_arch = "x86_64"))]
 type EntryFn = extern "C" fn(*mut f64, u32) -> u32;
 
 /// A block of machine code mapped read-execute.
@@ -72,7 +91,34 @@ impl ExecMem {
             flush_icache(ptr.cast::<u8>(), code.len());
             Some(ExecMem { ptr, len, frame_len })
         }
-        #[cfg(not(all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            if code.is_empty() {
+                return None;
+            }
+            let len = code.len().div_ceil(4096) * 4096;
+            // SAFETY: allocates fresh private RW pages for JIT code.
+            let ptr = unsafe {
+                win::VirtualAlloc(std::ptr::null_mut(), len, win::MEM_COMMIT | win::MEM_RESERVE, win::PAGE_READWRITE)
+            };
+            if ptr.is_null() {
+                return None;
+            }
+            // SAFETY: `ptr` is a freshly allocated writable region of `len >= code.len()` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), ptr.cast::<u8>(), code.len()) };
+            let mut old_protect = 0u32;
+            // SAFETY: transitions the freshly written pages from RW to RX (W^X).
+            if unsafe { win::VirtualProtect(ptr, len, win::PAGE_EXECUTE_READ, &mut old_protect) } == 0 {
+                // SAFETY: releases the pages allocated above on failure.
+                unsafe { win::VirtualFree(ptr, 0, win::MEM_RELEASE) };
+                return None;
+            }
+            Some(ExecMem { ptr, len, frame_len })
+        }
+        #[cfg(not(any(
+            all(any(target_os = "linux", target_os = "android"), any(target_arch = "x86_64", target_arch = "aarch64")),
+            all(target_os = "windows", target_arch = "x86_64"),
+        )))]
         {
             let _ = (code, frame_len);
             None
@@ -102,6 +148,11 @@ impl Drop for ExecMem {
         // since `call` borrows `self` for the whole run.
         unsafe {
             sys::munmap(self.ptr, self.len);
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        // SAFETY: releases the VirtualAlloc mapping owned by this ExecMem.
+        unsafe {
+            win::VirtualFree(self.ptr, 0, win::MEM_RELEASE);
         }
         let _: *mut c_void = self.ptr;
     }

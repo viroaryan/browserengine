@@ -16,7 +16,8 @@ use crate::value::Val;
 pub const RET: u32 = 0;
 pub const BUDGET: u32 = 1;
 pub const SPILL: u32 = 2;
-pub const FIRST_LOCAL: u32 = 3;
+pub const DEPTH: u32 = 3;
+pub const FIRST_LOCAL: u32 = 4;
 
 /// Exit status of compiled code. The low byte says why it returned; for a budget stop
 /// the bits above it name the resume point to enter with next.
@@ -24,6 +25,7 @@ pub const STATUS_NUM: u32 = 0;
 pub const STATUS_BOOL: u32 = 1;
 pub const STATUS_UNDEF: u32 = 2;
 pub const STATUS_BUDGET: u32 = 3;
+pub const STATUS_DEOPT: u32 = 4;
 
 pub struct Layout {
     pub first_arg: u32,
@@ -56,8 +58,16 @@ pub fn generate<M: Masm>(m: &mut M, code: &FunctionCode, plan: &Plan) {
     let labels: Vec<Label> = (0..ops.len()).map(|_| m.new_label()).collect();
 
     m.prologue(BUDGET);
-    for (i, &h) in plan.loop_heads.iter().enumerate() {
-        m.dispatch_resume(i as u32 + 1, labels[h as usize]);
+    let body_entry = m.new_label();
+    if plan.uses_self_call {
+        m.call_label(body_entry);
+        m.exit_status_reg();
+        m.bind(body_entry);
+        m.inner_prologue();
+    } else {
+        for (i, &h) in plan.loop_heads.iter().enumerate() {
+            m.dispatch_resume(i as u32 + 1, labels[h as usize]);
+        }
     }
     let resume_id = |t: u32| plan.loop_heads.iter().position(|&h| h == t).expect("loop head") as u32 + 1;
 
@@ -127,7 +137,17 @@ pub fn generate<M: Masm>(m: &mut M, code: &FunctionCode, plan: &Plan) {
                         let $l = skip;
                         $branch;
                     }
-                    m.budget_tick(STATUS_BUDGET | (resume_id(target) << 8));
+                    if plan.uses_self_call {
+                        let bail = m.new_label();
+                        let cont = m.new_label();
+                        m.br_budget_exhausted(bail);
+                        m.jmp(cont);
+                        m.bind(bail);
+                        m.inner_ret(STATUS_DEOPT);
+                        m.bind(cont);
+                    } else {
+                        m.budget_tick(STATUS_BUDGET | (resume_id(target) << 8));
+                    }
                     m.jmp(labels[target as usize]);
                     m.bind(skip);
                 } else {
@@ -186,7 +206,32 @@ pub fn generate<M: Masm>(m: &mut M, code: &FunctionCode, plan: &Plan) {
                 m.ld_imm(F::F0, if matches!(op, Op::True) { 1.0 } else { 0.0 });
                 m.st(sk(sp), F::F0);
             }
-            Op::Undefined | Op::Empty | Op::Pop | Op::Plus | Op::ToNumeric => {}
+            Op::Undefined | Op::Empty | Op::Pop | Op::Plus | Op::ToNumeric | Op::Callee => {}
+            Op::Call(argc) => {
+                let argc = argc as usize;
+                let bail = m.new_label();
+                let ok = m.new_label();
+                m.br_budget_exhausted(bail);
+                m.ld(F::F0, DEPTH);
+                m.ld_imm(F::F1, 0.0);
+                m.br_cmp(F::F0, F::F1, Cond::Le, true, bail);
+                m.ld_imm(F::F1, 1.0);
+                m.fbin(FOp::Sub, F::F0, F::F1);
+                m.st(lay.frame_len + DEPTH, F::F0);
+                for i in 0..argc {
+                    mov!(lay.frame_len + arg(i as u32), sk(sp - argc + i));
+                }
+                let shift = (lay.frame_len * 8) as i32;
+                m.shift_frame(shift);
+                m.call_label(body_entry);
+                m.shift_frame(-shift);
+                m.br_status_ne_zero(bail);
+                mov!(sk(sp - argc - 2), lay.frame_len + RET);
+                m.jmp(ok);
+                m.bind(bail);
+                m.inner_ret(STATUS_DEOPT);
+                m.bind(ok);
+            }
             Op::Dup => mov!(sk(sp), sk(sp - 1)),
             Op::Dup2 => {
                 mov!(sk(sp), sk(sp - 2));
@@ -245,9 +290,15 @@ pub fn generate<M: Masm>(m: &mut M, code: &FunctionCode, plan: &Plan) {
             Op::SubConst(k) => fbin_imm!(FOp::Sub, sk(sp - 1), sk(sp - 1), num_const(code, k as u32)),
             Op::MulConst(k) => fbin_imm!(FOp::Mul, sk(sp - 1), sk(sp - 1), num_const(code, k as u32)),
             Op::ModConst(k) => {
+                let c = num_const(code, k as u32);
                 m.ld(F::F0, sk(sp - 1));
-                m.ld_imm(F::F1, num_const(code, k as u32));
-                call2!(helpers::rem_addr(), sk(sp - 1));
+                if c.is_finite() && c >= 1.0 && c <= i32::MAX as f64 && c.fract() == 0.0 {
+                    m.frem_pos_int(c as i64, helpers::rem_addr());
+                    m.st(sk(sp - 1), F::F0);
+                } else {
+                    m.ld_imm(F::F1, c);
+                    call2!(helpers::rem_addr(), sk(sp - 1));
+                }
             }
             Op::BitAndConst(k) => ibin_imm!(IOp::And, sk(sp - 1), sk(sp - 1), num_const(code, k as u32)),
             Op::AddLocal(s) => fbin!(FOp::Add, sk(sp - 1), sk(sp - 1), local(s as u32)),
@@ -308,7 +359,17 @@ pub fn generate<M: Masm>(m: &mut M, code: &FunctionCode, plan: &Plan) {
             }
             Op::Jump(t) => {
                 if (t as usize) <= ip {
-                    m.budget_tick(STATUS_BUDGET | (resume_id(t) << 8));
+                    if plan.uses_self_call {
+                        let bail = m.new_label();
+                        let cont = m.new_label();
+                        m.br_budget_exhausted(bail);
+                        m.jmp(cont);
+                        m.bind(bail);
+                        m.inner_ret(STATUS_DEOPT);
+                        m.bind(cont);
+                    } else {
+                        m.budget_tick(STATUS_BUDGET | (resume_id(t) << 8));
+                    }
                 }
                 m.jmp(labels[t as usize]);
             }
@@ -355,7 +416,11 @@ pub fn generate<M: Masm>(m: &mut M, code: &FunctionCode, plan: &Plan) {
                 if status != STATUS_UNDEF {
                     mov!(RET, sk(sp - 1));
                 }
-                m.exit(status);
+                if plan.uses_self_call {
+                    m.inner_ret(status);
+                } else {
+                    m.exit(status);
+                }
             }
             _ => unreachable!("analysis rejected {op:?}"),
         }

@@ -26,6 +26,9 @@ pub enum Ty {
     Unknown,
     /// The temporal-dead-zone marker a `let` starts with; it is only ever overwritten.
     Hole,
+    /// A reference to the currently executing function itself (via `Op::Callee` or
+    /// `Op::LoadGlobal(self_name)`), usable only as the callee of a direct recursive `Op::Call`.
+    SelfFn,
 }
 
 impl Ty {
@@ -67,6 +70,11 @@ pub struct Plan {
     /// place the compiled code can stop at to let the VM check its time budget, and
     /// resume from later; the operand stack is empty there.
     pub loop_heads: Vec<u32>,
+    /// True when the function contains a direct self-recursive call (`Op::Call` on `SelfFn`).
+    pub uses_self_call: bool,
+    /// True when `SelfFn` was loaded via `Op::LoadGlobal(code.name)` (requires a global-binding
+    /// identity check at entry so shadowing or rebinding falls back to the interpreter).
+    pub checks_self_global: bool,
 }
 
 /// Limits that keep compiled frames small and every slot addressable on ARM64.
@@ -160,6 +168,8 @@ pub fn analyze(code: &FunctionCode) -> Option<Plan> {
     states[0] = Some(State { stack: Vec::new(), locals: vec![Ty::Undef; nlocals as usize] });
     let mut work = vec![0usize];
     let mut max_stack = 0usize;
+    let mut uses_self_call = false;
+    let mut checks_self_global = false;
 
     // Merges `st` into the entry state of `at`, queueing it when it changed.
     fn flow(states: &mut [Option<State>], work: &mut Vec<usize>, at: usize, st: &State) -> Option<()> {
@@ -237,10 +247,39 @@ pub fn analyze(code: &FunctionCode) -> Option<Plan> {
             }
             Op::True | Op::False => st.stack.push(Ty::Bool),
             Op::Undefined => st.stack.push(Ty::Undef),
-            Op::LoadGlobal(k) => match constant_global(code, k)? {
-                Some(_) => st.stack.push(Ty::Num),
-                None => st.stack.push(Ty::Undef),
+            Op::LoadGlobal(k) => match constant_global(code, k) {
+                Some(Some(_)) => st.stack.push(Ty::Num),
+                Some(None) => st.stack.push(Ty::Undef),
+                None if !code.name.is_empty()
+                    && matches!(code.consts.get(k as usize), Some(Val::String(s)) if &**s == &*code.name) =>
+                {
+                    checks_self_global = true;
+                    st.stack.push(Ty::SelfFn);
+                }
+                None => return None,
             },
+            Op::Callee => {
+                st.stack.push(Ty::SelfFn);
+            }
+            Op::Call(argc) => {
+                if u32::from(argc) != nargs {
+                    return None;
+                }
+                for _ in 0..argc {
+                    if !pop(&mut st)?.numeric() {
+                        return None;
+                    }
+                }
+                // `Op::Call(argc)` stack: `[callee, this, a0..a_{n-1}]`.
+                if pop(&mut st)? != Ty::Undef {
+                    return None;
+                }
+                if pop(&mut st)? != Ty::SelfFn {
+                    return None;
+                }
+                uses_self_call = true;
+                st.stack.push(Ty::Num);
+            }
             Op::Empty => st.stack.push(Ty::Hole),
             Op::Pop => {
                 pop(&mut st)?;
@@ -438,9 +477,16 @@ pub fn analyze(code: &FunctionCode) -> Option<Plan> {
     // A Return of a NumOrBool value was rejected while it was being analysed, but a
     // later merge can still widen a returned value; check the final states once more.
     for (ip, op) in ops.iter().enumerate() {
-        if let (Op::Return, Some(s)) = (op, &states[ip])
-            && !matches!(s.stack.last(), Some(Ty::Num | Ty::Bool | Ty::Undef))
-        {
+        if let (Op::Return, Some(s)) = (op, &states[ip]) {
+            if uses_self_call {
+                if !matches!(s.stack.last(), Some(Ty::Num)) {
+                    return None;
+                }
+            } else if !matches!(s.stack.last(), Some(Ty::Num | Ty::Bool | Ty::Undef)) {
+                return None;
+            }
+        }
+        if uses_self_call && matches!(op, Op::ReturnUndefined) && states[ip].is_some() {
             return None;
         }
         if let (Op::StrictEq | Op::StrictNotEq, Some(s)) = (op, &states[ip]) {
@@ -450,5 +496,18 @@ pub fn analyze(code: &FunctionCode) -> Option<Plan> {
             }
         }
     }
-    Some(Plan { states, nargs, nlocals, max_stack: max_stack as u32, loop_heads })
+    // Self-recursive functions keep their call frames contiguous (4096-slot ARM64 imm12 cap
+    // requires `2 * frame_len < 4096` so child frame slots stay directly addressable).
+    if uses_self_call && (4 + nlocals + nargs + max_stack as u32 + 1) * 2 >= 4096 {
+        return None;
+    }
+    Some(Plan {
+        states,
+        nargs,
+        nlocals,
+        max_stack: max_stack as u32,
+        loop_heads,
+        uses_self_call,
+        checks_self_global,
+    })
 }
