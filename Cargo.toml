@@ -5,6 +5,7 @@ members = [
     "crates/nirvana_dom",
     "crates/nirvana_html",
     "crates/nirvana_css",
+    "crates/nirvana_storage",
     "crates/nirvana_style",
     "crates/nirvana_layout",
     "crates/nirvana_gfx",

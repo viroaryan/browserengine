@@ -127,6 +127,7 @@ pub struct JsRuntime {
     inline_modules: Cell<u32>,
     permission_host: Rc<RefCell<crate::permissions::PermissionHost>>,
     workers: crate::workers::WorkersHostState,
+    storage_hub: nirvana_storage::StorageHub,
 }
 
 impl Default for JsRuntime {
@@ -191,6 +192,13 @@ impl JsRuntime {
             module_loader.clone(),
         );
         crate::workers::install_workers(&mut vm, workers.clone());
+        let storage_hub = nirvana_storage::StorageHub::in_memory();
+        let storage_state = crate::idb::StorageHostState::new(
+            storage_hub.clone(),
+            current_origin.clone(),
+            current_url.clone(),
+        );
+        crate::idb::install_storage_apis(&mut vm, storage_state);
         crate::net::install_net(&mut vm, net.clone());
         {
             let ml = module_loader.clone();
@@ -222,6 +230,7 @@ impl JsRuntime {
             inline_modules: Cell::new(0),
             permission_host,
             workers,
+            storage_hub,
         }
     }
 
@@ -762,6 +771,11 @@ impl JsRuntime {
     /// Snapshot of live dedicated/shared workers and message telemetry for this realm.
     pub fn worker_stats(&self) -> nirvana_workers::WorkerPoolStats {
         self.workers.stats()
+    }
+
+    /// Accesses this realm's `StorageHub` (IndexedDB, CacheStorage, OPFS, QuotaManager).
+    pub fn storage_hub(&self) -> &nirvana_storage::StorageHub {
+        &self.storage_hub
     }
 
     /// Script requests still waiting for a response.

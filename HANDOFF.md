@@ -1,10 +1,10 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-13 (Phase 4/15 Complete — `nirvana_workers` Web Workers, SharedWorker, MessageChannel, BroadcastChannel & Structured Clone)
+**Updated:** 2026-12-13 (Phase 5/15 Complete — `nirvana_storage` IndexedDB v2/v3, CacheStorage, OPFS & QuotaManager)
 **Verification status:**
-- `cargo clippy -p nirvana_workers --all-targets --no-deps -- -D warnings`: **0 warnings, 0 errors**
-- `cargo test --release -p nirvana_workers` + `nirvana_js` (`dom_prelude_test`, `workers_js_api_test`, `wasm_js_api_test`, `runtime_test`, `sandbox_test`, `webapi_test`, etc.): **0 failures**
-- Total Engine LOC: **~221,000 LOC** (`206,718` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+24,938 LOC** across Phases 1–4)
+- `cargo clippy -p nirvana_storage --all-targets --no-deps -- -D warnings`: **0 warnings, 0 errors**
+- `cargo test --release -p nirvana_storage` + `nirvana_js` (`storage_js_api_test`, `workers_js_api_test`, `dom_prelude_test`): **0 failures**
+- Total Engine LOC: **~226,300 LOC** (`212,029` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+30,249 LOC** across Phases 1–5)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
 
 ---
@@ -15,7 +15,8 @@
 - **Phase 2/15 [DONE — +7,814 LOC → ~213.1K LOC]:** `priti12` Tier-2 Optimizing SSA JIT (`crates/priti12/src/jit/tier2/`, 7,641 LOC): SSA IR + verifier, Braun builder + 12 guarded `Math.*` intrinsics + OSR, Dominators/Loops/ConstFold/GVN/LICM/DCE, Linear-Scan RegAlloc (`xmm4..xmm11` / `d8..d15`) + cycle-safe parallel-move Phi resolver, x86-64 & ARM64 emitters, IC feedback + unboxed array/object snapshots, SSA call-site inliner, interval range analysis & BCE (`01_fib` 3.0→2.5 ms, `20_sieve` 47.9→37.6 ms).
 - **Phase 3/15 [DONE — +3,994 LOC → ~217.1K LOC]:** `priti12` Incremental Tri-Color Mark-Sweep GC (`crates/priti12/src/gc.rs`: `Idle`/`Marking`/`Remark`/`Sweeping` state machine, bounded slices, allocation write-barrier + ephemeron remark, GC pause telemetry) + Sovereign 18-Locale CLDR `Intl` Engine (`crates/priti12/src/intl/`: first-class Indian locales `hi-IN`, `bn-IN`, `ta-IN`, `te-IN`, `mr-IN`, `gu-IN`, `kn-IN`, `ml-IN`, `pa-IN`, `en-IN` with `3,2,2` lakh/crore grouping & `₹` INR + 8 global locales, full `NumberFormat`, `DateTimeFormat`, `PluralRules`, `Collator`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Segmenter` UAX #29, `Locale`).
 - **Phase 4/15 [DONE — +3,961 LOC → ~221.0K LOC]:** `nirvana_workers` (`#![forbid(unsafe_code)]`): HTML §2.7.3 Structured Clone (cycles, `ArrayBuffer` zero-copy transfer & detachment, all 11 TypedArrays + DataView, Date/RegExp/Map/Set/Error/MessagePort, `NSC1` binary wire codec), real OS-thread Dedicated `Worker`s (`importScripts`, timers, `console` forwarding), `SharedWorker` origin+URL+name deduplication (`onconnect`), thread-safe `MessageChannel`/`MessagePort` & `BroadcastChannel`, `WorkerTelemetry` per-origin quotas, real `Blob`/`File`/`URL.createObjectURL`, and full `nirvana_js` main-thread bindings (`crates/nirvana_js/src/workers.rs`).
-- **Phase 5/15 [NEXT]:** `nirvana_storage` — Persistent IndexedDB v2 (transactions, key-range, indexes, cursors, binary disk persistence) + `CacheStorage` + `StorageManager` Quota Manager.
+- **Phase 5/15 [DONE — +5,311 LOC → ~226.3K LOC]:** `nirvana_storage` (`#![forbid(unsafe_code)]`): W3C IndexedDB v2/v3 (spec UTF-16 total key order, `KeyPath` extraction & `autoIncrement` injection, `IDBKeyRange`, `unique` & `multiEntry` indexes, atomic transactional rollback on `abort()`, 4-direction cursors, CRC-32 `NSDB` snapshots + WAL torn-tail recovery), `CacheStorage`/`Cache` (RFC 9110 `Vary`, `ignoreSearch`/`ignoreMethod`/`ignoreVary`), OPFS (`navigator.storage.getDirectory()`), `StorageManager` (`estimate`/`persist`/`persisted`/LRU), and full `nirvana_js` Web API bindings (`crates/nirvana_js/src/idb.rs`).
+- **Phase 6/15 [NEXT]:** `nirvana_sw` — Service Workers (`ServiceWorkerContainer`, `ServiceWorkerRegistration`, `ServiceWorkerGlobalScope`, `install`/`activate`/`fetch` lifecycle, `FetchEvent.respondWith`, `ExtendableEvent.waitUntil`, scope matching & offline CacheStorage routing).
 
 ---
 

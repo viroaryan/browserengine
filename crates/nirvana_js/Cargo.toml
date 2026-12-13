@@ -14,6 +14,7 @@ nirvana_dom = { path = "../nirvana_dom" }
 nirvana_font = { path = "../nirvana_font" }
 nirvana_html = { path = "../nirvana_html" }
 nirvana_net = { path = "../nirvana_net" }
+nirvana_storage = { path = "../nirvana_storage" }
 nirvana_url = { path = "../nirvana_url" }
 nirvana_wasm = { path = "../nirvana_wasm" }
 nirvana_workers = { path = "../nirvana_workers" }

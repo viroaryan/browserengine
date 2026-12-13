@@ -11,6 +11,7 @@ pub mod dom_binding;
 pub mod engine;
 pub mod events;
 pub(crate) mod host;
+pub mod idb;
 pub mod module_loader;
 pub mod net;
 pub mod permissions;
