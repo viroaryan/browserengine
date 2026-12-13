@@ -1,10 +1,9 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-13 (Phase 7/15 Complete — `nirvana_webgl` WebGL 1.0 / GLES 2.0 + GLSL ES 1.00 -> Vulkan SPIR-V & 3D Rasterizer)
+**Updated:** 2026-12-13 (Phase 8/15 Complete — Modern CSS Layout v2: `@container`, CSS Color 4/5, Multi-Column, Subgrid, Writing Modes & Anchor Positioning)
 **Verification status:**
-- `cargo clippy -p nirvana_webgl --all-targets --no-deps -- -D warnings`: **0 warnings, 0 errors**
-- `cargo test --release -p nirvana_webgl` + `nirvana_js` (`webgl_js_api_test`, `dom_prelude_test`): **0 failures**
-- Total Engine LOC: **~233,500 LOC** (`219,169` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+37,389 LOC** across Phases 1–7)
+- `cargo test --release -p nirvana_css -p nirvana_layout`: **0 failures** across all CSS & layout suites
+- Total Engine LOC: **~235,400 LOC** (`221,100` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+39,320 LOC** across Phases 1–8)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
 
 ---
@@ -18,7 +17,8 @@
 - **Phase 5/15 [DONE — +5,311 LOC → ~226.3K LOC]:** `nirvana_storage` (`#![forbid(unsafe_code)]`): W3C IndexedDB v2/v3 (spec UTF-16 total key order, `KeyPath` extraction & `autoIncrement` injection, `IDBKeyRange`, `unique` & `multiEntry` indexes, atomic transactional rollback on `abort()`, 4-direction cursors, CRC-32 `NSDB` snapshots + WAL torn-tail recovery), `CacheStorage`/`Cache` (RFC 9110 `Vary`, `ignoreSearch`/`ignoreMethod`/`ignoreVary`), OPFS (`navigator.storage.getDirectory()`), `StorageManager` (`estimate`/`persist`/`persisted`/LRU), and full `nirvana_js` Web API bindings (`crates/nirvana_js/src/idb.rs`).
 - **Phase 6/15 [DONE — +2,500 LOC → ~228.8K LOC]:** `nirvana_sw` (`#![forbid(unsafe_code)]`): W3C Service Workers Level 1 (`scope` secure-context & `Service-Worker-Allowed` validation + longest-prefix matching, full `Parsed`/`Installing`/`Installed`/`Activating`/`Activated`/`Redundant` lifecycle + `NSDB` registration persistence, `ServiceWorkerGlobalScope` with shared `CacheStorage` + `ExtendableEvent.waitUntil` + `FetchEvent.respondWith` + `clients.claim()`/`matchAll()` + Background Sync/Push, and `navigator.serviceWorker` + transparent offline `fetch()` interception in `crates/nirvana_js/src/sw.rs`).
 - **Phase 7/15 [DONE — +4,640 LOC → ~233.5K LOC]:** `nirvana_webgl` (`#![forbid(unsafe_code)]`): Full WebGL 1.0 / OpenGL ES 2.0 state machine, GLSL ES 1.00 preprocessor + reflection + GLSL 4.50 -> Vulkan SPIR-V 1.0 translator wired into `nirvana_shader`, pure-Rust GLSL ES 1.00 shader VM (`vec2..4`/`mat2..4`/swizzles/`texture2D`/40+ built-ins), clip-space 3D rasterizer with perspective-correct interpolation/depth buffer/blending/textures/mipmaps/FBOs, and `canvas.getContext('webgl')` JS bindings with HTML §4.12.5 context-mode exclusivity (`crates/nirvana_js/src/webgl.rs`).
-- **Phase 8/15 [NEXT]:** Modern CSS Layout v2 (`nirvana_css`, `nirvana_style`, `nirvana_layout`) — CSS Subgrid, `@container` size/style queries, CSS Multi-Column (`column-count`/`column-width`/`column-gap`/`column-rule`), `writing-mode` vertical-rl/lr, CSS Anchor Positioning (`anchor-name`/`position-anchor`/`anchor()`).
+- **Phase 8/15 [DONE — +1,931 LOC → ~235.4K LOC]:** Modern CSS Layout v2 (`nirvana_css` + `nirvana_layout`): `@container` size/range/style queries + `cqw`/`cqi`/`cqmin` units (`container_query.rs`), CSS Color 4/5 OKLab/OKLCH gamut mapping/Lab/HWB/Display-P3/`color-mix()` (`color4.rs`), CSS Multi-Column balanced layout + spanners + column rules (`multicol.rs`), CSS Grid Level 2 Subgrid (`subgrid.rs`), CSS Writing Modes Level 4 logical geometry (`writing_mode.rs`), and CSS Anchor Positioning with `position-try-fallbacks` viewport flipping (`anchor.rs`).
+- **Phase 9/15 [NEXT]:** Typography, Complex Script Shaping & 2D/GPU Graphics (`nirvana_font`, `nirvana_gfx`, `nirvana_gpu`) — OpenType GSUB/GPOS complex script shaper (Devanagari/Hindi conjuncts & Arabic contextual joining), TrueType Font Collections (`ttcf`), animated WebP frame decoder, Vulkan GPU separable Gaussian backdrop-blur shader, and `Path2D`/ConicGradient/Canvas filters.
 
 ---
 

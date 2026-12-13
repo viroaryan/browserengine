@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod anchor;
 pub mod block;
 mod block_flow_text;
 mod float_ctx;
@@ -12,10 +13,13 @@ pub mod inline;
 pub mod layout;
 pub mod length;
 mod line_clamp;
+pub mod multicol;
 pub mod position;
 pub mod scroll;
+pub mod subgrid;
 pub mod table;
 pub mod tree_builder;
+pub mod writing_mode;
 
 pub use box_type::{BoxType, LayoutBox};
 pub use dimensions::{Dimensions, EdgeSizes};
