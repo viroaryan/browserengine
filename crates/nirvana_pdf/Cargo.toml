@@ -1,0 +1,16 @@
+[package]
+name = "nirvana_pdf"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nirvana_core = { path = "../nirvana_core" }
+nirvana_css = { path = "../nirvana_css" }
+nirvana_font = { path = "../nirvana_font" }
+nirvana_gfx = { path = "../nirvana_gfx" }
+nirvana_layout = { path = "../nirvana_layout" }
