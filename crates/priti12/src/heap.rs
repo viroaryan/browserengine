@@ -917,6 +917,10 @@ pub struct Heap {
     big_shape_entries: usize,
     /// The id of the realm whose code is running; stamped on every new object.
     pub(crate) cur_realm: u16,
+    /// True while an incremental tri-color GC cycle is active; records allocations/writes for remark.
+    pub(crate) gc_barrier_active: bool,
+    pub(crate) gc_dirty_objs: Vec<ObjRef>,
+    pub(crate) gc_dirty_ctxs: Vec<CtxRef>,
 }
 
 impl Default for Heap {
@@ -936,6 +940,9 @@ impl Default for Heap {
             proto_epoch: 1,
             big_shape_entries: 0,
             cur_realm: 0,
+            gc_barrier_active: false,
+            gc_dirty_objs: Vec::new(),
+            gc_dirty_ctxs: Vec::new(),
         }
     }
 }
@@ -961,7 +968,7 @@ impl Heap {
         }
         self.live_objects += 1;
         self.allocs_since_gc += 1;
-        if let Some(idx) = self.free_objects.pop() {
+        let obj_ref = if let Some(idx) = self.free_objects.pop() {
             let slot = &mut self.objects[idx as usize];
             if matches!(obj.kind, ObjectKind::Ordinary) && obj.slots.is_empty() && slot.slots.capacity() > 0 {
                 let reused = std::mem::take(&mut slot.slots);
@@ -970,10 +977,15 @@ impl Heap {
             } else {
                 *slot = obj;
             }
-            return ObjRef(idx);
+            ObjRef(idx)
+        } else {
+            self.objects.push(obj);
+            ObjRef(self.objects.len() as u32 - 1)
+        };
+        if self.gc_barrier_active {
+            self.gc_dirty_objs.push(obj_ref);
         }
-        self.objects.push(obj);
-        ObjRef(self.objects.len() as u32 - 1)
+        obj_ref
     }
 
     /// Allocates an ordinary object with a fixed `shape` and initial slots drained directly from `vals`.
@@ -993,7 +1005,7 @@ impl Heap {
         self.live_objects += 1;
         self.allocs_since_gc += 1;
         let start = stack.len() - count;
-        if let Some(idx) = self.free_objects.pop() {
+        let obj_ref = if let Some(idx) = self.free_objects.pop() {
             let slot = &mut self.objects[idx as usize];
             slot.proto = proto;
             slot.shape = shape;
@@ -1007,25 +1019,30 @@ impl Heap {
             slot.arg_map = None;
             slot.slots.clear();
             slot.slots.extend(stack.drain(start..).map(Slot::Data));
-            return ObjRef(idx);
+            ObjRef(idx)
+        } else {
+            let mut slots = Vec::with_capacity(count);
+            slots.extend(stack.drain(start..).map(Slot::Data));
+            self.objects.push(Object {
+                proto,
+                shape,
+                slots,
+                dict: None,
+                symbols: None,
+                kind: ObjectKind::Ordinary,
+                extensible: true,
+                is_proto: false,
+                is_arguments: false,
+                private: None,
+                arg_map: None,
+                realm: self.cur_realm,
+            });
+            ObjRef(self.objects.len() as u32 - 1)
+        };
+        if self.gc_barrier_active {
+            self.gc_dirty_objs.push(obj_ref);
         }
-        let mut slots = Vec::with_capacity(count);
-        slots.extend(stack.drain(start..).map(Slot::Data));
-        self.objects.push(Object {
-            proto,
-            shape,
-            slots,
-            dict: None,
-            symbols: None,
-            kind: ObjectKind::Ordinary,
-            extensible: true,
-            is_proto: false,
-            is_arguments: false,
-            private: None,
-            arg_map: None,
-            realm: self.cur_realm,
-        });
-        ObjRef(self.objects.len() as u32 - 1)
+        obj_ref
     }
 
     /// GetFunctionRealm (§7.3.24): the realm of a function, looking through bound

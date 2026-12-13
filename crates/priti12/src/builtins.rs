@@ -58,6 +58,7 @@ pub fn install(vm: &mut Vm) {
     let g = vm.global;
     vm.define_hidden_v(g, "globalThis", Val::Object(g));
     vm.heap.insert_prop(g, Rc::from("undefined"), Property::frozen(Val::Undefined));
+    crate::intl::install_intl_hooks(vm);
     vm.heap.insert_prop(g, Rc::from("NaN"), Property::frozen(Val::Number(f64::NAN)));
     vm.heap.insert_prop(g, Rc::from("Infinity"), Property::frozen(Val::Number(f64::INFINITY)));
 

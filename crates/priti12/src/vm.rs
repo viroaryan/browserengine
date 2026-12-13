@@ -288,6 +288,8 @@ const ARGS_SHAPE_MAX: usize = 16;
 
 pub struct Vm {
     pub heap: Heap,
+    /// Incremental tri-color mark-sweep garbage collector state (bounded <4ms slices).
+    pub gc: crate::gc::IncrementalGc,
     stack: Vec<Val>,
     frames: Vec<Frame>,
     /// Recycled `Frame::args` vectors to avoid per-call heap allocations on hot recursion.
@@ -781,6 +783,7 @@ impl Vm {
         let (realm, global) = alloc_realm(&mut heap, sh);
         let mut vm = Vm {
             heap,
+            gc: crate::gc::IncrementalGc::new(),
             stack: Vec::with_capacity(1024),
             frames: Vec::new(),
             args_pool: Vec::with_capacity(32),
@@ -1739,12 +1742,146 @@ impl Vm {
         res
     }
 
-    /// Runs a collection if enough has been allocated since the last one. Embedders call
-    /// this between top-level tasks (timers, events) where no unrooted handles are live.
+    /// Runs a collection (or advances an active incremental tri-color GC slice) if enough
+    /// has been allocated. Embedders call this between top-level tasks where no unrooted
+    /// handles are live.
     pub fn gc_if_needed(&mut self) {
-        if self.native_depth == 0 && self.heap.should_gc() {
-            self.collect_garbage();
+        if self.native_depth == 0 && (self.gc.is_active() || self.heap.should_gc()) {
+            self.gc_step(crate::gc::DEFAULT_MARK_SLICE, crate::gc::DEFAULT_SWEEP_SLICE);
         }
+    }
+
+    /// Shades all VM roots into `self.gc` (used at incremental cycle start and final remark).
+    fn shade_vm_roots_into_gc(&mut self) {
+        self.gc.shade_obj(self.global);
+        for root in self.realm.objects() {
+            self.gc.shade_obj(root);
+        }
+        for st in self.realms.iter().flatten() {
+            self.gc.shade_obj(st.global);
+            for root in st.realm.objects() {
+                self.gc.shade_obj(root);
+            }
+            for gl in &st.global_lex {
+                self.gc.shade_val(&gl.value);
+            }
+            for &t in st.template_cache.values().chain(st.module_cache.values()).chain(st.module_meta_cache.values()) {
+                self.gc.shade_obj(t);
+            }
+        }
+        for gl in &self.global_lex {
+            self.gc.shade_val(&gl.value);
+        }
+        for &ns in self.module_cache.values() {
+            self.gc.shade_obj(ns);
+        }
+        for &meta in self.module_meta_cache.values() {
+            self.gc.shade_obj(meta);
+        }
+        for &hr in self.host_roots.iter().chain(&self.kept_objects) {
+            self.gc.shade_obj(hr);
+        }
+        for &pr in &self.pending_rejections {
+            self.gc.shade_obj(pr);
+        }
+        for w in &self.async_waiters {
+            self.gc.shade_obj(w.buffer);
+            self.gc.shade_obj(w.promise);
+        }
+        for &t in self.template_cache.values() {
+            self.gc.shade_obj(t);
+        }
+        if let Some(provider) = self.root_provider.clone() {
+            let mut extra = Vec::new();
+            provider(&mut extra);
+            for o in extra {
+                self.gc.shade_obj(o);
+            }
+        }
+        for v in &self.stack {
+            self.gc.shade_val(v);
+        }
+        for f in &self.frames {
+            self.gc.shade_val(&f.this);
+            if let Some(c) = f.ctx {
+                self.gc.shade_ctx(c);
+            }
+            for a in &f.args {
+                self.gc.shade_val(a);
+            }
+            for o in [f.callee, f.home, f.new_target, f.construct, f.generator].into_iter().flatten() {
+                self.gc.shade_obj(o);
+            }
+        }
+        for job in &self.jobs {
+            match job {
+                Job::PromiseReaction { reaction, value, .. } => {
+                    self.gc.shade_val(value);
+                    if let Some(cb) = &reaction.on_fulfilled {
+                        self.gc.shade_val(cb);
+                    }
+                    if let Some(cb) = &reaction.on_rejected {
+                        self.gc.shade_val(cb);
+                    }
+                    if let Some(n) = &reaction.next {
+                        n.for_each_val(|v| self.gc.shade_val(v));
+                    }
+                    if let Some(a) = reaction.async_resume {
+                        self.gc.shade_obj(a);
+                    }
+                }
+                Job::ResolveThenable { promise, thenable, then } => {
+                    self.gc.shade_obj(*promise);
+                    self.gc.shade_val(thenable);
+                    self.gc.shade_val(then);
+                }
+                Job::Callback { func, this, args } => {
+                    self.gc.shade_val(func);
+                    self.gc.shade_val(this);
+                    for a in args {
+                        self.gc.shade_val(a);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Advances the incremental tri-color GC by one bounded slice (`mark_budget` objects or
+    /// `sweep_budget` arena slots). Returns `true` when a full GC cycle finishes.
+    pub fn gc_step(&mut self, mark_budget: usize, sweep_budget: usize) -> bool {
+        use crate::gc::GcPhase;
+        match self.gc.phase {
+            GcPhase::Idle => {
+                self.gc.begin_cycle(&mut self.heap);
+                self.shade_vm_roots_into_gc();
+                self.gc.step_mark(&self.heap, mark_budget);
+                false
+            }
+            GcPhase::Marking => {
+                self.gc.step_mark(&self.heap, mark_budget);
+                false
+            }
+            GcPhase::Remark => {
+                // Re-shade live roots (covers any mutator root changes since cycle start)
+                // and resolve ephemerons (WeakMap / WeakSet / WeakRef / FinalizationRegistry).
+                self.shade_vm_roots_into_gc();
+                let cleanups = self.gc.finalize_remark(&mut self.heap);
+                for (cleanup, held) in cleanups {
+                    self.jobs.push_back(Job::Callback {
+                        func: cleanup,
+                        this: Val::Undefined,
+                        args: vec![held],
+                    });
+                }
+                self.gc.step_sweep(&mut self.heap, sweep_budget)
+            }
+            GcPhase::Sweeping => self.gc.step_sweep(&mut self.heap, sweep_budget),
+        }
+    }
+
+    /// Returns cumulative incremental GC statistics (cycles, slices, write barriers, max pause).
+    pub fn gc_stats(&self) -> crate::gc::GcStats {
+        self.gc.stats
     }
 
     /// OrdinaryCallBindThis for a non-strict function (§10.2.1.2): `undefined` and `null`

@@ -230,136 +230,193 @@
     return out;
   });
 
-  // ---- Intl (en-US only) -----------------------------------------------------------------
-  // A small, English-only Intl so pages that format numbers and dates keep working.
-  // Built on first use: most pages never touch Intl, and its classes are the costliest
-  // part of this prelude to set up.
+  // ---- Intl (Multi-Locale CLDR engine backed by native Rust hooks) -----------------------
+  // Built lazily on first globalThis.Intl access; delegates all formatting, collation,
+  // pluralization, display names, and UAX #29 segmentation to priti12::intl (18 CLDR locales).
   function makeIntl() {
     var Intl = {};
-    function resolved(locales) {
-      var l = Array.isArray(locales) ? locales[0] : locales;
-      return typeof l === 'string' && l ? l : 'en-US';
+    var _nfFmt = g.__pritiIntlNfFormat, _nfParts = g.__pritiIntlNfParts;
+    var _dtfFmt = g.__pritiIntlDtfFormat, _dtfParts = g.__pritiIntlDtfParts;
+    var _prSel = g.__pritiIntlPluralSelect, _colCmp = g.__pritiIntlColCompare;
+    var _rtfFmt = g.__pritiIntlRtfFormat, _lfParts = g.__pritiIntlListParts;
+    var _dnOf = g.__pritiIntlDisplayName, _segRun = g.__pritiIntlSegment;
+    var _locParse = g.__pritiIntlLocaleParse, _supported = g.__pritiIntlSupported;
+    var _resolveLoc = g.__pritiIntlResolve;
+
+    function resolveLoc(locales) {
+      return _resolveLoc(locales);
     }
     function defIntl(C, methods) {
-      C.supportedLocalesOf = function (l) { return [].concat(l || []); };
+      C.supportedLocalesOf = function (l) { return _supported(l); };
       var ks = O.keys(methods);
       for (var i = 0; i < ks.length; i++) {
         O.defineProperty(C.prototype, ks[i], { value: methods[ks[i]], writable: true, enumerable: false, configurable: true });
       }
       return C;
     }
+
     var NumberFormat = defIntl(function NumberFormat(locales, opts) {
       if (!(this instanceof NumberFormat)) return new NumberFormat(locales, opts);
-      this._locale = resolved(locales);
+      this._rawLocale = locales === undefined ? 'en-US' : locales;
+      this._locale = resolveLoc(locales);
       this._o = O.assign({}, opts || {});
+      // Eagerly validate options (e.g. style:'currency' without currency throws TypeError).
+      _nfFmt(this._rawLocale, this._o, 0);
     }, {
-      format: function (x) { return formatNumber(x, this._o); },
-      formatToParts: function (x) { return [{ type: 'literal', value: this.format(x) }]; },
-      resolvedOptions: function () { return O.assign({ locale: this._locale, numberingSystem: 'latn', style: 'decimal' }, this._o); }
+      format: function (x) { return _nfFmt(this._rawLocale, this._o, x); },
+      formatToParts: function (x) { return _nfParts(this._rawLocale, this._o, x); },
+      formatRange: function (a, b) { return this.format(a) + ' – ' + this.format(b); },
+      resolvedOptions: function () {
+        return O.assign({ locale: this._locale, numberingSystem: 'latn', style: 'decimal', notation: 'standard' }, this._o);
+      }
     });
+
     var DateTimeFormat = defIntl(function DateTimeFormat(locales, opts) {
       if (!(this instanceof DateTimeFormat)) return new DateTimeFormat(locales, opts);
-      this._locale = resolved(locales);
-      this._o = opts || {};
+      this._rawLocale = locales === undefined ? 'en-US' : locales;
+      this._locale = resolveLoc(locales);
+      this._o = O.assign({}, opts || {});
     }, {
       format: function (d) {
-        var date = d === undefined ? new Date() : new Date(typeof d === 'number' ? d : +d);
-        if (isNaN(date.getTime())) throw new RangeError('Invalid time value');
-        var o = this._o, any = false;
-        for (var k in { weekday: 1, year: 1, month: 1, day: 1, hour: 1, minute: 1, second: 1, dateStyle: 1, timeStyle: 1, fractionalSecondDigits: 1 }) if (o[k] !== undefined) any = true;
-        return any ? date.toLocaleString(this._locale, o) : date.toLocaleDateString(this._locale, o);
+        var ms = d === undefined ? Date.now() : (typeof d === 'number' ? d : +new Date(d));
+        return _dtfFmt(this._rawLocale, this._o, ms);
       },
-      formatToParts: function (d) { return [{ type: 'literal', value: this.format(d) }]; },
+      formatToParts: function (d) {
+        var ms = d === undefined ? Date.now() : (typeof d === 'number' ? d : +new Date(d));
+        return _dtfParts(this._rawLocale, this._o, ms);
+      },
       formatRange: function (a, b) { return this.format(a) + ' – ' + this.format(b); },
-      resolvedOptions: function () { return O.assign({ locale: this._locale, calendar: 'gregory', numberingSystem: 'latn', timeZone: Temporal.Now.timeZoneId() }, this._o); }
+      resolvedOptions: function () {
+        return O.assign({ locale: this._locale, calendar: 'gregory', numberingSystem: 'latn', timeZone: this._o.timeZone || 'UTC' }, this._o);
+      }
     });
+
     var Collator = defIntl(function Collator(locales, opts) {
       if (!(this instanceof Collator)) return new Collator(locales, opts);
-      this._o = opts || {};
+      this._rawLocale = locales === undefined ? 'en-US' : locales;
+      this._locale = resolveLoc(locales);
+      this._o = O.assign({}, opts || {});
     }, {
-      compare: function (a, b) {
-        a = String(a); b = String(b);
-        if (this._o.sensitivity === 'base' || this._o.sensitivity === 'accent') { a = a.toLowerCase(); b = b.toLowerCase(); }
-        if (this._o.numeric) {
-          var na = parseFloat(a), nb = parseFloat(b);
-          if (!isNaN(na) && !isNaN(nb) && na !== nb) return na < nb ? -1 : 1;
-        }
-        return a < b ? -1 : a > b ? 1 : 0;
-      },
-      resolvedOptions: function () { return O.assign({ locale: 'en-US', usage: 'sort', sensitivity: 'variant' }, this._o); }
+      compare: function (a, b) { return _colCmp(this._rawLocale, this._o, a, b); },
+      resolvedOptions: function () {
+        return O.assign({ locale: this._locale, usage: 'sort', sensitivity: 'variant', numeric: false, ignorePunctuation: false, caseFirst: 'false' }, this._o);
+      }
     });
+
     class PluralRules {
-      constructor(locales, opts) { this._o = opts || {}; }
-      select(n) {
-        n = Number(n);
-        if (this._o.type === 'ordinal') {
-          var m10 = n % 10, m100 = n % 100;
-          if (m10 === 1 && m100 !== 11) return 'one';
-          if (m10 === 2 && m100 !== 12) return 'two';
-          if (m10 === 3 && m100 !== 13) return 'few';
-          return 'other';
-        }
-        return n === 1 ? 'one' : 'other';
+      constructor(locales, opts) {
+        this._rawLocale = locales === undefined ? 'en-US' : locales;
+        this._locale = resolveLoc(locales);
+        this._o = O.assign({}, opts || {});
       }
-      resolvedOptions() { return O.assign({ locale: 'en-US', type: 'cardinal' }, this._o); }
-      static supportedLocalesOf(l) { return [].concat(l || []); }
+      select(n) { return _prSel(this._rawLocale, this._o, n); }
+      resolvedOptions() { return O.assign({ locale: this._locale, type: 'cardinal' }, this._o); }
+      static supportedLocalesOf(l) { return _supported(l); }
     }
+
     class RelativeTimeFormat {
-      constructor(locales, opts) { this._o = opts || {}; }
-      format(v, unit) {
-        v = Number(v);
-        var u = String(unit).replace(/s$/, '');
-        if (this._o.numeric === 'auto') {
-          if (v === 0 && u === 'day') return 'today';
-          if (v === 1 && u === 'day') return 'tomorrow';
-          if (v === -1 && u === 'day') return 'yesterday';
-          if (v === 0) return 'this ' + u;
-        }
-        var abs = Math.abs(v), label = abs === 1 ? u : u + 's';
-        return v < 0 || (v === 0 && 1 / v < 0) ? abs + ' ' + label + ' ago' : 'in ' + abs + ' ' + label;
+      constructor(locales, opts) {
+        this._rawLocale = locales === undefined ? 'en-US' : locales;
+        this._locale = resolveLoc(locales);
+        this._o = O.assign({}, opts || {});
       }
-      resolvedOptions() { return O.assign({ locale: 'en-US', style: 'long', numeric: 'always' }, this._o); }
-      static supportedLocalesOf(l) { return [].concat(l || []); }
+      format(v, unit) { return _rtfFmt(this._rawLocale, this._o, v, unit); }
+      formatToParts(v, unit) { return [{ type: 'literal', value: this.format(v, unit) }]; }
+      resolvedOptions() { return O.assign({ locale: this._locale, style: 'long', numeric: 'always' }, this._o); }
+      static supportedLocalesOf(l) { return _supported(l); }
     }
+
     class ListFormat {
-      constructor(locales, opts) { this._o = opts || {}; }
-      format(list) {
-        var a = Array.from(list, String), word = this._o.type === 'disjunction' ? 'or' : 'and';
-        if (a.length < 2) return a.join('');
-        if (a.length === 2) return a[0] + ' ' + word + ' ' + a[1];
-        return a.slice(0, -1).join(', ') + ', ' + word + ' ' + a[a.length - 1];
+      constructor(locales, opts) {
+        this._rawLocale = locales === undefined ? 'en-US' : locales;
+        this._locale = resolveLoc(locales);
+        this._o = O.assign({}, opts || {});
       }
+      formatToParts(list) { return _lfParts(this._rawLocale, this._o, Array.from(list, String)); }
+      format(list) {
+        var parts = this.formatToParts(list), s = '';
+        for (var i = 0; i < parts.length; i++) s += parts[i].value;
+        return s;
+      }
+      resolvedOptions() { return O.assign({ locale: this._locale, type: 'conjunction', style: 'long' }, this._o); }
+      static supportedLocalesOf(l) { return _supported(l); }
     }
+
+    class DisplayNames {
+      constructor(locales, opts) {
+        if (!opts || !opts.type) throw new TypeError('Intl.DisplayNames requires options.type');
+        this._rawLocale = locales === undefined ? 'en-US' : locales;
+        this._locale = resolveLoc(locales);
+        this._o = O.assign({}, opts);
+      }
+      of(code) { return _dnOf(this._rawLocale, this._o.type, String(code), this._o); }
+      resolvedOptions() { return O.assign({ locale: this._locale, style: 'long', fallback: 'code' }, this._o); }
+      static supportedLocalesOf(l) { return _supported(l); }
+    }
+
     class Segmenter {
-      constructor(locales, opts) { this._o = opts || {}; }
+      constructor(locales, opts) {
+        this._rawLocale = locales === undefined ? 'en-US' : locales;
+        this._locale = resolveLoc(locales);
+        this._o = O.assign({ granularity: 'grapheme' }, opts || {});
+      }
       segment(input) {
-        var s = String(input), gran = this._o.granularity || 'grapheme', segs = [];
-        if (gran === 'word') {
-          var re = /\w+|\s+|[^\w\s]+/g, m;
-          while ((m = re.exec(s))) segs.push({ segment: m[0], index: m.index, input: s, isWordLike: /\w/.test(m[0]) });
-        } else if (gran === 'sentence') {
-          var re2 = /[^.!?]+[.!?]*\s*/g, m2;
-          while ((m2 = re2.exec(s))) segs.push({ segment: m2[0], index: m2.index, input: s });
-        } else {
-          var i = 0;
-          for (var ch of s) { segs.push({ segment: ch, index: i, input: s }); i += ch.length; }
-        }
-        var out = { containing: function (idx) { return segs.find(function (x) { return idx >= x.index && idx < x.index + x.segment.length; }); } };
+        var s = String(input), segs = _segRun(this._o.granularity, s);
+        var out = {
+          containing: function (idx) {
+            idx = Number(idx);
+            if (isNaN(idx) || idx < 0 || idx >= s.length) return undefined;
+            for (var i = 0; i < segs.length; i++) {
+              if (idx >= segs[i].index && idx < segs[i].index + segs[i].segment.length) return segs[i];
+            }
+            return undefined;
+          }
+        };
         out[Symbol.iterator] = function () { return segs[Symbol.iterator](); };
         return out;
       }
+      resolvedOptions() { return { locale: this._locale, granularity: this._o.granularity }; }
+      static supportedLocalesOf(l) { return _supported(l); }
     }
+
     class Locale {
-      constructor(tag) { var t = String(tag); this.baseName = t; this.language = t.split('-')[0]; this.region = t.split('-')[1]; }
-      toString() { return this.baseName; }
-      maximize() { return this; }
-      minimize() { return this; }
+      constructor(tag, opts) {
+        var info = _locParse(String(tag), opts || {});
+        this._tag = info.tag;
+        this.baseName = info.baseName;
+        this.language = info.language;
+        this.script = info.script;
+        this.region = info.region;
+        this.calendar = info.calendar;
+        this.numberingSystem = info.numberingSystem;
+        this.hourCycle = info.hourCycle;
+      }
+      toString() { return this._tag; }
+      maximize() { return new Locale(this._tag, { mode: 'maximize' }); }
+      minimize() { return new Locale(this._tag, { mode: 'minimize' }); }
     }
+
     defAll(Intl, {
       NumberFormat: NumberFormat, DateTimeFormat: DateTimeFormat, Collator: Collator, PluralRules: PluralRules,
-      RelativeTimeFormat: RelativeTimeFormat, ListFormat: ListFormat, Segmenter: Segmenter, Locale: Locale,
-      getCanonicalLocales: function getCanonicalLocales(l) { return [].concat(l || []); },
-      supportedValuesOf: function supportedValuesOf() { return []; }
+      RelativeTimeFormat: RelativeTimeFormat, ListFormat: ListFormat, DisplayNames: DisplayNames,
+      Segmenter: Segmenter, Locale: Locale,
+      getCanonicalLocales: function getCanonicalLocales(l) {
+        if (l === undefined) return [];
+        var list = Array.isArray(l) ? l : [l], out = [];
+        for (var i = 0; i < list.length; i++) {
+          var tag = _locParse(String(list[i]), {}).tag;
+          if (out.indexOf(tag) < 0) out.push(tag);
+        }
+        return out;
+      },
+      supportedValuesOf: function supportedValuesOf(key) {
+        if (key === 'calendar') return ['gregory', 'iso8601', 'indian'];
+        if (key === 'numberingSystem') return ['latn', 'deva', 'beng', 'gujr', 'guru', 'knda', 'mlym', 'taml', 'telu', 'arab', 'arabext'];
+        if (key === 'currency') return ['INR', 'USD', 'EUR', 'GBP', 'JPY', 'CNY', 'KRW', 'RUB', 'BRL', 'AED', 'SAR'];
+        if (key === 'timeZone') return ['UTC', 'Asia/Kolkata', 'Asia/Dubai', 'Asia/Tokyo', 'Asia/Shanghai', 'Europe/London', 'Europe/Paris', 'America/New_York', 'America/Los_Angeles'];
+        if (key === 'unit') return ['kilometer', 'meter', 'centimeter', 'millimeter', 'mile', 'kilogram', 'gram', 'liter', 'celsius', 'fahrenheit', 'percent', 'byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte', 'second', 'minute', 'hour', 'day'];
+        throw new RangeError('Invalid key for Intl.supportedValuesOf: ' + key);
+      }
     });
     defProp(Intl, Symbol.toStringTag, { value: 'Intl', configurable: true });
     return Intl;

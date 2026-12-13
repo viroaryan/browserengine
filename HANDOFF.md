@@ -1,18 +1,19 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-13 (Phase 2/15 Complete — `priti12` Tier-2 Optimizing SSA JIT)
+**Updated:** 2026-12-13 (Phase 3/15 Complete — `priti12` Incremental Tri-Color GC + Multi-Locale CLDR `Intl`)
 **Verification status:**
-- `cargo test --release -p priti12 --no-fail-fast`: **all 82 lib tests + 90 VM tests + all integration suites PASS (`0` failed)**
-- Total Engine LOC: **~213,070 LOC** (`198,763` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+16,983 LOC** across Phases 1–2)
+- `cargo test --release -p priti12`: **0 warnings, 0 failures** across all unit tests, Tier-2 JIT tests, Incremental GC tests, 18-locale `Intl` tests, and all 90 `vm_test` cases
+- Total Engine LOC: **~217,100 LOC** (`202,757` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+21,000+ LOC** across Phases 1–3)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
 
 ---
 
 ## 0. 15-Phase 300K LOC Scale-Up Progress (`196,087 → 300,000+ LOC`)
 
-- **Phase 1/15 [DONE — +9,169 LOC → ~205.3K LOC]:** Built sovereign, zero-dependency, `#![forbid(unsafe_code)]` WebAssembly 1.0 (+ sign-ext, trunc-sat, multi-value, bulk-memory, ref-types) engine `crates/nirvana_wasm` (`7,725 LOC`) and full `globalThis.WebAssembly` JS API in `crates/nirvana_js/src/wasm.rs` (`1,422 passed, 0 failed`).
-- **Phase 2/15 [DONE — +7,814 LOC → ~213.1K LOC]:** Built `priti12` Tier-2 Optimizing SSA JIT Compiler (`crates/priti12/src/jit/tier2/`, `7,641 LOC`, 100% safe Rust): Typed SSA IR & verifier (`ir.rs`), Braun-style Bytecode->SSA Builder with 12 guarded hardware `Math.*` intrinsics + OSR (`builder.rs`), Cooper-Harvey-Kennedy Dominators + Natural Loops + Constant Folding + Algebraic Simplification + GVN + LICM + DCE (`opt.rs`), Linear-Scan Register Allocator over `xmm4..xmm11` / `d8..d15` with cycle-safe parallel-move Phi resolver (`regalloc.rs`), register-allocated x86-64 & ARM64 emitters (`lower_x64.rs`, `lower_a64.rs`), Inline-Cache Feedback & unboxed dense-array/object snapshots (`ic.rs`), SSA Call-Site Inliner (`inline.rs`), Interval Range Analysis & Bounds-Check Elimination (`loop_opt.rs`), and 9 new Tier-2 test suites. Measured release speedups: `01_fib` **3.0 ms → 2.5 ms**, `20_sieve` **47.9 ms → 37.6 ms** (27% faster), `02_loop_math` **58.4 ms** (beating V8 JIT's 77.8 ms).
-- **Phase 3/15 [NEXT]:** `priti12` Incremental Tri-Color Mark-Sweep GC (<4ms pause slices + write barrier) + Multi-Locale `Intl` (CLDR data for 12+ locales including `hi-IN`, `bn-IN`, `ta-IN`, `te-IN`, `mr-IN`, `gu-IN`, `en-IN`, `en-US`, `fr-FR`, `de-DE`, `es-ES`, `ja-JP`, `zh-CN`, `ar-SA`) + test262 last-mile fixes.
+- **Phase 1/15 [DONE — +9,169 LOC → ~205.3K LOC]:** Sovereign zero-dep `#![forbid(unsafe_code)]` WebAssembly 1.0 engine (`crates/nirvana_wasm`, 7,725 LOC) + `globalThis.WebAssembly` JS API (`crates/nirvana_js/src/wasm.rs`).
+- **Phase 2/15 [DONE — +7,814 LOC → ~213.1K LOC]:** `priti12` Tier-2 Optimizing SSA JIT (`crates/priti12/src/jit/tier2/`, 7,641 LOC): SSA IR + verifier, Braun builder + 12 guarded `Math.*` intrinsics + OSR, Dominators/Loops/ConstFold/GVN/LICM/DCE, Linear-Scan RegAlloc (`xmm4..xmm11` / `d8..d15`) + cycle-safe parallel-move Phi resolver, x86-64 & ARM64 emitters, IC feedback + unboxed array/object snapshots, SSA call-site inliner, interval range analysis & BCE (`01_fib` 3.0→2.5 ms, `20_sieve` 47.9→37.6 ms).
+- **Phase 3/15 [DONE — +3,994 LOC → ~217.1K LOC]:** `priti12` Incremental Tri-Color Mark-Sweep GC (`crates/priti12/src/gc.rs`: `Idle`/`Marking`/`Remark`/`Sweeping` state machine, bounded slices, allocation write-barrier + ephemeron remark, GC pause telemetry) + Sovereign 18-Locale CLDR `Intl` Engine (`crates/priti12/src/intl/`: first-class Indian locales `hi-IN`, `bn-IN`, `ta-IN`, `te-IN`, `mr-IN`, `gu-IN`, `kn-IN`, `ml-IN`, `pa-IN`, `en-IN` with `3,2,2` lakh/crore grouping & `₹` INR + `en-US`/`en-GB`/`fr-FR`/`de-DE`/`es-ES`/`ja-JP`/`zh-CN`/`ar-SA`/`ru-RU`, full `NumberFormat`, `DateTimeFormat`, `PluralRules`, `Collator`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Segmenter` UAX #29, `Locale`).
+- **Phase 4/15 [NEXT]:** `nirvana_workers` — Thread-backed Web Workers, `MessageChannel`/`MessagePort`, `BroadcastChannel`, `importScripts`, and full HTML §2.7.3 Structured Clone Algorithm (cycles + `ArrayBuffer` transferables).
 
 ---
 
