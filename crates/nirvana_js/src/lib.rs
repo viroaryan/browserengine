@@ -19,6 +19,7 @@ pub mod storage;
 pub mod timers;
 pub mod wasm;
 pub mod webapi;
+pub mod workers;
 pub mod ws;
 
 pub use budget::{BudgetAbort, ScriptBudget};

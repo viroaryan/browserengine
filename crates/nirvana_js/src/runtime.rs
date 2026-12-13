@@ -126,6 +126,7 @@ pub struct JsRuntime {
     module_loader: Rc<crate::module_loader::NirvanaModuleLoader>,
     inline_modules: Cell<u32>,
     permission_host: Rc<RefCell<crate::permissions::PermissionHost>>,
+    workers: crate::workers::WorkersHostState,
 }
 
 impl Default for JsRuntime {
@@ -184,6 +185,12 @@ impl JsRuntime {
         crate::permissions::install(&mut vm, permission_host.clone(), current_origin.clone(), current_url.clone());
         crate::webapi::install_web_apis(&mut vm);
         crate::wasm::install_wasm(&mut vm, wasm_state);
+        let workers = crate::workers::WorkersHostState::new(
+            current_origin.clone(),
+            current_url.clone(),
+            module_loader.clone(),
+        );
+        crate::workers::install_workers(&mut vm, workers.clone());
         crate::net::install_net(&mut vm, net.clone());
         {
             let ml = module_loader.clone();
@@ -214,6 +221,7 @@ impl JsRuntime {
             module_loader,
             inline_modules: Cell::new(0),
             permission_host,
+            workers,
         }
     }
 
@@ -723,14 +731,37 @@ impl JsRuntime {
         *self.net.cache.borrow_mut() = Some(cache);
     }
 
-    /// Settles `fetch` / XHR requests whose responses have arrived. Returns how many settled.
+    /// Settles `fetch` / XHR requests and delivers pending Worker / MessagePort /
+    /// BroadcastChannel events. Returns how many items settled.
     pub fn pump_network(&mut self) -> usize {
         let net = self.net.clone();
+        let workers = self.workers.clone();
         self.arm(DEFAULT_TICKS, Some(Instant::now() + Duration::from_millis(MICROTASK_DRAIN_MS)));
         let vm = &mut self.vm;
-        let n = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.pump(vm))).unwrap_or(0);
+        let n_net = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.pump(vm))).unwrap_or(0);
+        let n_wk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| workers.pump(vm))).unwrap_or(0);
+        self.disarm();
+        n_net + n_wk
+    }
+
+    /// Delivers pending events from Dedicated Workers, SharedWorkers, MessagePorts, and BroadcastChannels.
+    pub fn pump_workers(&mut self) -> usize {
+        let workers = self.workers.clone();
+        self.arm(DEFAULT_TICKS, Some(Instant::now() + Duration::from_millis(MICROTASK_DRAIN_MS)));
+        let vm = &mut self.vm;
+        let n = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| workers.pump(vm))).unwrap_or(0);
         self.disarm();
         n
+    }
+
+    /// Installs a custom script loader for `Worker` / `SharedWorker` scripts (e.g. tests or Service Worker routing).
+    pub fn set_worker_script_loader(&self, loader: nirvana_workers::ScriptLoader) {
+        self.workers.set_script_loader(loader);
+    }
+
+    /// Snapshot of live dedicated/shared workers and message telemetry for this realm.
+    pub fn worker_stats(&self) -> nirvana_workers::WorkerPoolStats {
+        self.workers.stats()
     }
 
     /// Script requests still waiting for a response.
@@ -1190,6 +1221,12 @@ impl JsRuntime {
             return None;
         }
         to_str(&mut self.vm, &v).ok()
+    }
+}
+
+impl Drop for JsRuntime {
+    fn drop(&mut self) {
+        self.workers.shutdown();
     }
 }
 

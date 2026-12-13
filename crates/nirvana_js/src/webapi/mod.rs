@@ -1271,8 +1271,52 @@ const WEBAPI_SHIM: &str = r#"
             g.URL.canParse = function(input, base) {
                 try { new g.URL(input, base); return true; } catch (_) { return false; }
             };
-            g.URL.createObjectURL = function() { return 'blob:nirvana/' + Math.random().toString(36).slice(2); };
-            g.URL.revokeObjectURL = function() {};
+            if (typeof g.Blob !== 'function') {
+                g.Blob = function Blob(parts, opts) {
+                    var chunks = [];
+                    if (Array.isArray(parts)) {
+                        for (var i = 0; i < parts.length; i++) {
+                            var p = parts[i];
+                            if (p && typeof p === 'object' && typeof p._text === 'string') chunks.push(p._text);
+                            else if (p instanceof ArrayBuffer) chunks.push(new TextDecoder().decode(new Uint8Array(p)));
+                            else if (ArrayBuffer.isView(p)) chunks.push(new TextDecoder().decode(new Uint8Array(p.buffer, p.byteOffset, p.byteLength)));
+                            else chunks.push(String(p));
+                        }
+                    }
+                    this._text = chunks.join('');
+                    this.type = (opts && opts.type != null) ? String(opts.type).toLowerCase() : '';
+                    this.size = this._text.length;
+                };
+                g.Blob.prototype.text = function() { return Promise.resolve(this._text); };
+                g.Blob.prototype.arrayBuffer = function() { return Promise.resolve(new TextEncoder().encode(this._text).buffer); };
+                g.Blob.prototype.slice = function(start, end, type) {
+                    return new g.Blob([this._text.slice(start || 0, end)], { type: type || '' });
+                };
+            }
+            if (typeof g.File !== 'function') {
+                g.File = function File(parts, name, opts) {
+                    g.Blob.call(this, parts, opts);
+                    this.name = String(name || '');
+                    this.lastModified = (opts && opts.lastModified != null) ? Number(opts.lastModified) : Date.now();
+                };
+                g.File.prototype = Object.create(g.Blob.prototype);
+                g.File.prototype.constructor = g.File;
+            }
+            var _blobStore = Object.create(null);
+            var _blobSeq = 0;
+            g.__nirvanaBlobFor = function(url) { return Object.prototype.hasOwnProperty.call(_blobStore, url) ? _blobStore[url] : null; };
+            g.URL.createObjectURL = function(blob) {
+                var url = 'blob:nirvana/' + (++_blobSeq) + '-' + Math.random().toString(36).slice(2);
+                var text = (blob && typeof blob._text === 'string') ? blob._text : String(blob || '');
+                _blobStore[url] = text;
+                if (typeof g.__nirvanaBlobReg === 'function') g.__nirvanaBlobReg(url, text);
+                return url;
+            };
+            g.URL.revokeObjectURL = function(url) {
+                var key = String(url || '');
+                delete _blobStore[key];
+                if (typeof g.__nirvanaBlobReg === 'function') g.__nirvanaBlobReg(key, null);
+            };
         }
         if (typeof g.fetch !== 'function') {
             g.fetch = function(url) {

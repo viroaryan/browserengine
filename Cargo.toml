@@ -15,6 +15,7 @@ members = [
     "crates/nirvana_net",
     "crates/nirvana_js",
     "crates/nirvana_wasm",
+    "crates/nirvana_workers",
     "crates/priti12",
     "crates/nirvana_adblock",
     "crates/nirvana_harness",

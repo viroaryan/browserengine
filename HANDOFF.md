@@ -1,9 +1,10 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-13 (Phase 3/15 Complete — `priti12` Incremental Tri-Color GC + Multi-Locale CLDR `Intl`)
+**Updated:** 2026-12-13 (Phase 4/15 Complete — `nirvana_workers` Web Workers, SharedWorker, MessageChannel, BroadcastChannel & Structured Clone)
 **Verification status:**
-- `cargo test --release -p priti12`: **0 warnings, 0 failures** across all unit tests, Tier-2 JIT tests, Incremental GC tests, 18-locale `Intl` tests, and all 90 `vm_test` cases
-- Total Engine LOC: **~217,100 LOC** (`202,757` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+21,000+ LOC** across Phases 1–3)
+- `cargo clippy -p nirvana_workers --all-targets --no-deps -- -D warnings`: **0 warnings, 0 errors**
+- `cargo test --release -p nirvana_workers` + `nirvana_js` (`dom_prelude_test`, `workers_js_api_test`, `wasm_js_api_test`, `runtime_test`, `sandbox_test`, `webapi_test`, etc.): **0 failures**
+- Total Engine LOC: **~221,000 LOC** (`206,718` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+24,938 LOC** across Phases 1–4)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
 
 ---
@@ -12,8 +13,9 @@
 
 - **Phase 1/15 [DONE — +9,169 LOC → ~205.3K LOC]:** Sovereign zero-dep `#![forbid(unsafe_code)]` WebAssembly 1.0 engine (`crates/nirvana_wasm`, 7,725 LOC) + `globalThis.WebAssembly` JS API (`crates/nirvana_js/src/wasm.rs`).
 - **Phase 2/15 [DONE — +7,814 LOC → ~213.1K LOC]:** `priti12` Tier-2 Optimizing SSA JIT (`crates/priti12/src/jit/tier2/`, 7,641 LOC): SSA IR + verifier, Braun builder + 12 guarded `Math.*` intrinsics + OSR, Dominators/Loops/ConstFold/GVN/LICM/DCE, Linear-Scan RegAlloc (`xmm4..xmm11` / `d8..d15`) + cycle-safe parallel-move Phi resolver, x86-64 & ARM64 emitters, IC feedback + unboxed array/object snapshots, SSA call-site inliner, interval range analysis & BCE (`01_fib` 3.0→2.5 ms, `20_sieve` 47.9→37.6 ms).
-- **Phase 3/15 [DONE — +3,994 LOC → ~217.1K LOC]:** `priti12` Incremental Tri-Color Mark-Sweep GC (`crates/priti12/src/gc.rs`: `Idle`/`Marking`/`Remark`/`Sweeping` state machine, bounded slices, allocation write-barrier + ephemeron remark, GC pause telemetry) + Sovereign 18-Locale CLDR `Intl` Engine (`crates/priti12/src/intl/`: first-class Indian locales `hi-IN`, `bn-IN`, `ta-IN`, `te-IN`, `mr-IN`, `gu-IN`, `kn-IN`, `ml-IN`, `pa-IN`, `en-IN` with `3,2,2` lakh/crore grouping & `₹` INR + `en-US`/`en-GB`/`fr-FR`/`de-DE`/`es-ES`/`ja-JP`/`zh-CN`/`ar-SA`/`ru-RU`, full `NumberFormat`, `DateTimeFormat`, `PluralRules`, `Collator`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Segmenter` UAX #29, `Locale`).
-- **Phase 4/15 [NEXT]:** `nirvana_workers` — Thread-backed Web Workers, `MessageChannel`/`MessagePort`, `BroadcastChannel`, `importScripts`, and full HTML §2.7.3 Structured Clone Algorithm (cycles + `ArrayBuffer` transferables).
+- **Phase 3/15 [DONE — +3,994 LOC → ~217.1K LOC]:** `priti12` Incremental Tri-Color Mark-Sweep GC (`crates/priti12/src/gc.rs`: `Idle`/`Marking`/`Remark`/`Sweeping` state machine, bounded slices, allocation write-barrier + ephemeron remark, GC pause telemetry) + Sovereign 18-Locale CLDR `Intl` Engine (`crates/priti12/src/intl/`: first-class Indian locales `hi-IN`, `bn-IN`, `ta-IN`, `te-IN`, `mr-IN`, `gu-IN`, `kn-IN`, `ml-IN`, `pa-IN`, `en-IN` with `3,2,2` lakh/crore grouping & `₹` INR + 8 global locales, full `NumberFormat`, `DateTimeFormat`, `PluralRules`, `Collator`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Segmenter` UAX #29, `Locale`).
+- **Phase 4/15 [DONE — +3,961 LOC → ~221.0K LOC]:** `nirvana_workers` (`#![forbid(unsafe_code)]`): HTML §2.7.3 Structured Clone (cycles, `ArrayBuffer` zero-copy transfer & detachment, all 11 TypedArrays + DataView, Date/RegExp/Map/Set/Error/MessagePort, `NSC1` binary wire codec), real OS-thread Dedicated `Worker`s (`importScripts`, timers, `console` forwarding), `SharedWorker` origin+URL+name deduplication (`onconnect`), thread-safe `MessageChannel`/`MessagePort` & `BroadcastChannel`, `WorkerTelemetry` per-origin quotas, real `Blob`/`File`/`URL.createObjectURL`, and full `nirvana_js` main-thread bindings (`crates/nirvana_js/src/workers.rs`).
+- **Phase 5/15 [NEXT]:** `nirvana_storage` — Persistent IndexedDB v2 (transactions, key-range, indexes, cursors, binary disk persistence) + `CacheStorage` + `StorageManager` Quota Manager.
 
 ---
 
