@@ -17,6 +17,7 @@ pub mod exec_mem;
 pub mod helpers;
 pub mod masm;
 pub mod osr;
+pub mod tier2;
 pub mod x64;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -55,6 +56,7 @@ impl Compiled {
 pub struct JitSlot {
     compiled: OnceCell<Option<Rc<Compiled>>>,
     pub(crate) osr: osr::OsrCache,
+    pub(crate) tier2: tier2::Tier2Slot,
 }
 
 impl std::fmt::Debug for JitSlot {
@@ -127,9 +129,11 @@ thread_local! {
     pub(super) static COMPILED: Cell<u64> = const { Cell::new(0) };
 }
 
-/// How many functions this thread has compiled.
+/// How many functions / OSR loops this thread has compiled (Tier 1 + Tier 2).
 pub fn compiled_count() -> u64 {
     COMPILED.with(|c| c.get())
+        + tier2::tier2_compiled_fn_count()
+        + tier2::tier2_compiled_osr_count()
 }
 
 fn compile(code: &FunctionCode) -> Option<Rc<Compiled>> {

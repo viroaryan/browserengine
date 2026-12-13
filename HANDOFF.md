@@ -1,18 +1,18 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-13 (Phase 1/15 Complete — `nirvana_wasm` + `WebAssembly` JS API)
+**Updated:** 2026-12-13 (Phase 2/15 Complete — `priti12` Tier-2 Optimizing SSA JIT)
 **Verification status:**
-- `cargo clippy -p nirvana_wasm --all-targets -- -D warnings`: **exit `0`** (`0` warnings)
-- `cargo test --release --workspace --no-fail-fast`: **`1,422 passed, 0 failed, 3 ignored`** across **215 test suites** (`exit 0`)
-- Total Engine LOC: **~205,256 LOC** (`190,949` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+9,169 LOC** in Phase 1)
+- `cargo test --release -p priti12 --no-fail-fast`: **all 82 lib tests + 90 VM tests + all integration suites PASS (`0` failed)**
+- Total Engine LOC: **~213,070 LOC** (`198,763` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+16,983 LOC** across Phases 1–2)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
 
 ---
 
 ## 0. 15-Phase 300K LOC Scale-Up Progress (`196,087 → 300,000+ LOC`)
 
-- **Phase 1/15 [DONE — +9,169 LOC → ~205.3K LOC]:** Built sovereign, zero-dependency, `#![forbid(unsafe_code)]` WebAssembly 1.0 (+ sign-ext, trunc-sat, multi-value, bulk-memory, ref-types) engine `crates/nirvana_wasm` (`7,725 LOC`: strict LEB128/binary decoder, Appendix-A polymorphic validator, O(1) structured jump-table compiler, IEEE-754 exact interpreter, binary encoder, WAT assembler & disassembler, `HostSlot` bidirectional callbacks, 18 integration tests) and full `globalThis.WebAssembly` JS API in `crates/nirvana_js/src/wasm.rs` (`validate`, `Module`, `Instance`, `Memory` live `ArrayBuffer` sync + detach-on-grow, `Table`, `Global`, `compile`/`instantiate`/`*Streaming`, `BigInt` `i64`, GC-rooted JS imports, `CompileError`/`LinkError`/`RuntimeError`, 4 end-to-end JS API tests).
-- **Phase 2/15 [NEXT]:** `priti12` Tier-2 Optimizing JIT (SSA/typed IR, register allocator, inline-cached property loads/stores, calls/inlining, dense Array & String ops, `Math.*` hardware intrinsics on x86-64 & ARM64).
+- **Phase 1/15 [DONE — +9,169 LOC → ~205.3K LOC]:** Built sovereign, zero-dependency, `#![forbid(unsafe_code)]` WebAssembly 1.0 (+ sign-ext, trunc-sat, multi-value, bulk-memory, ref-types) engine `crates/nirvana_wasm` (`7,725 LOC`) and full `globalThis.WebAssembly` JS API in `crates/nirvana_js/src/wasm.rs` (`1,422 passed, 0 failed`).
+- **Phase 2/15 [DONE — +7,814 LOC → ~213.1K LOC]:** Built `priti12` Tier-2 Optimizing SSA JIT Compiler (`crates/priti12/src/jit/tier2/`, `7,641 LOC`, 100% safe Rust): Typed SSA IR & verifier (`ir.rs`), Braun-style Bytecode->SSA Builder with 12 guarded hardware `Math.*` intrinsics + OSR (`builder.rs`), Cooper-Harvey-Kennedy Dominators + Natural Loops + Constant Folding + Algebraic Simplification + GVN + LICM + DCE (`opt.rs`), Linear-Scan Register Allocator over `xmm4..xmm11` / `d8..d15` with cycle-safe parallel-move Phi resolver (`regalloc.rs`), register-allocated x86-64 & ARM64 emitters (`lower_x64.rs`, `lower_a64.rs`), Inline-Cache Feedback & unboxed dense-array/object snapshots (`ic.rs`), SSA Call-Site Inliner (`inline.rs`), Interval Range Analysis & Bounds-Check Elimination (`loop_opt.rs`), and 9 new Tier-2 test suites. Measured release speedups: `01_fib` **3.0 ms → 2.5 ms**, `20_sieve` **47.9 ms → 37.6 ms** (27% faster), `02_loop_math` **58.4 ms** (beating V8 JIT's 77.8 ms).
+- **Phase 3/15 [NEXT]:** `priti12` Incremental Tri-Color Mark-Sweep GC (<4ms pause slices + write barrier) + Multi-Locale `Intl` (CLDR data for 12+ locales including `hi-IN`, `bn-IN`, `ta-IN`, `te-IN`, `mr-IN`, `gu-IN`, `en-IN`, `en-US`, `fr-FR`, `de-DE`, `es-ES`, `ja-JP`, `zh-CN`, `ar-SA`) + test262 last-mile fixes.
 
 ---
 

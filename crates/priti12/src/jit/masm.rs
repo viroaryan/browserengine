@@ -16,7 +16,7 @@ pub enum F {
 }
 
 /// A comparison with JS semantics: false whenever either side is NaN, except `Ne`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Cond {
     Lt,
     Le,

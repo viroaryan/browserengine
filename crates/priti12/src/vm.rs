@@ -228,6 +228,9 @@ pub struct Realm {
     /// for the fast iteration paths' "not modified by script" checks.
     pub array_iterator_next: ObjRef,
     pub typed_array_values: ObjRef,
+    /// Original `Math` object and its 12 Tier-2 intrinsic methods (guarded against monkey-patching).
+    pub math_obj: ObjRef,
+    pub math_fns: [ObjRef; 12],
     pub typed_array_ctors: [ObjRef; TypedArrayKind::COUNT],
     /// The intrinsic %Iterator% constructor.
     pub iterator_ctor: ObjRef,
@@ -514,7 +517,9 @@ impl Realm {
             self.generator_function_proto,
             self.async_generator_function_proto,
             self.eval_fn,
+            self.math_obj,
         ];
+        v.extend(self.math_fns);
         v.extend(self.typed_array_protos);
         v.extend(self.temporal_protos);
         v.extend(self.typed_array_ctors);
@@ -661,6 +666,8 @@ fn alloc_realm(heap: &mut Heap, sh: RealmShared) -> (Realm, ObjRef) {
             set_iterator_proto,
             array_iterator_next: function_proto,
             typed_array_values: function_proto,
+            math_obj: object_proto,
+            math_fns: [function_proto; 12],
             typed_array_ctors: [function_proto; TypedArrayKind::COUNT],
             iterator_ctor: function_proto,
             array_buffer_ctor: function_proto,
@@ -1823,9 +1830,73 @@ impl Vm {
         )
     }
 
-    /// Runs `code` as native code from the baseline JIT when it is compiled (or can be)
-    /// and `args` suit it; `Ok(None)` means the interpreter must run it.
+    /// True when `globalThis.Math` and all Tier-2 `Math.*` intrinsic methods in `guards`
+    /// are unmodified built-ins (no lexical shadowing, no monkey-patching).
+    fn math_intrinsics_intact(&self, guards: &[&str]) -> bool {
+        if self.global_lex_index.contains_key("Math") {
+            return false;
+        }
+        let Some((_, _, Slot::Data(Val::Object(m)))) = self.heap.get_prop_slot(self.global, "Math")
+        else {
+            return false;
+        };
+        if *m != self.realm.math_obj {
+            return false;
+        }
+        for &name in guards {
+            let idx = match name {
+                "sqrt" => 0,
+                "abs" => 1,
+                "floor" => 2,
+                "ceil" => 3,
+                "trunc" => 4,
+                "round" => 5,
+                "clz32" => 6,
+                "fround" => 7,
+                "min" => 8,
+                "max" => 9,
+                "pow" => 10,
+                "imul" => 11,
+                _ => return false,
+            };
+            match self.heap.get_prop_slot(*m, name) {
+                Some((_, _, Slot::Data(Val::Object(o)))) if *o == self.realm.math_fns[idx] => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Runs `code` as native code (preferring Tier-2 Optimizing SSA JIT, falling back to
+    /// Tier-1 baseline JIT) when compiled and `args` suit it; `Ok(None)` runs the interpreter.
     fn try_jit(&mut self, code: &FunctionCode, callee: ObjRef, args: &[Val]) -> Result<Option<Val>, Val> {
+        if crate::jit::tier2::tier2_enabled()
+            && !code.jit.tier2.rejected()
+            && let Some(t2) = code.jit.tier2.get_or_compile(code)
+            && crate::jit::tier2::runtime::accepts(&t2, args)
+            && (!t2.checks_self_global || self.is_self_global(&code.name, callee))
+            && (!t2.uses_math_intrinsics || self.math_intrinsics_intact(&t2.math_guards))
+        {
+            self.ticks += 1;
+            if self.ticks & 255 == 0 {
+                self.check_budget_v()?;
+            }
+            let rec_cap = if self.deadline.is_some() { 500_000 } else { 50_000_000 };
+            let rec_budget = self.budget.saturating_sub(self.ticks).min(rec_cap);
+            let mut resume = 0;
+            loop {
+                match crate::jit::tier2::runtime::run_fn(&t2, args, resume, rec_budget) {
+                    crate::jit::Exit::Done(v) => return Ok(Some(v)),
+                    crate::jit::Exit::Budget(r) => {
+                        self.ticks += crate::jit::BUDGET_STEP;
+                        self.check_budget_v()?;
+                        resume = r;
+                    }
+                    crate::jit::Exit::Deopt => return Ok(None),
+                }
+            }
+        }
+
         let Some(c) = crate::jit::get(code) else { return Ok(None) };
         if !crate::jit::accepts(&c, args) {
             return Ok(None);
@@ -1861,6 +1932,27 @@ impl Vm {
         if self.stack.len() != base + nlocals {
             return Ok(None);
         }
+        if crate::jit::tier2::tier2_enabled()
+            && let Some(t2osr) =
+                code.jit.tier2.osr.get_or_compile(code, loop_head, &self.stack[base..base + nlocals], &self.heap)
+            && (!t2osr.uses_math_intrinsics || self.math_intrinsics_intact(&t2osr.math_guards))
+            && crate::jit::tier2::runtime::prepare_osr_entry(&t2osr, &self.stack, base, &mut self.heap)
+        {
+            let mut resume = 0;
+            loop {
+                match crate::jit::tier2::runtime::step_osr(&t2osr, &mut self.stack, base, resume) {
+                    crate::jit::osr::OsrOutcome::Exit(target_ip) => return Ok(Some(target_ip as usize)),
+                    crate::jit::osr::OsrOutcome::Deopt(deopt_ip) => return Ok(Some(deopt_ip as usize)),
+                    crate::jit::osr::OsrOutcome::GuardFailed => break,
+                    crate::jit::osr::OsrOutcome::Budget(r) => {
+                        self.ticks += crate::jit::BUDGET_STEP;
+                        self.check_budget_at(true)?;
+                        resume = r;
+                    }
+                }
+            }
+        }
+
         let Some(osr) = code.jit.osr.get_or_compile(code, loop_head, &self.stack[base..base + nlocals], &self.heap)
         else {
             return Ok(None);

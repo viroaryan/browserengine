@@ -3830,6 +3830,16 @@ fn install_math(vm: &mut Vm) {
     for (name, len, f) in fns {
         method(vm, m, name, *len, *f);
     }
+    vm.realm.math_obj = m;
+    const T2_MATH: [&str; 12] = [
+        "sqrt", "abs", "floor", "ceil", "trunc", "round", "clz32", "fround", "min", "max", "pow",
+        "imul",
+    ];
+    for (idx, name) in T2_MATH.iter().enumerate() {
+        if let Some((_, _, Slot::Data(Val::Object(fn_obj)))) = vm.heap.get_prop_slot(m, name) {
+            vm.realm.math_fns[idx] = *fn_obj;
+        }
+    }
 }
 
 fn unary(vm: &mut Vm, args: &[Val], f: fn(f64) -> f64) -> R {
