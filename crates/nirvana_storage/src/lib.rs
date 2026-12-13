@@ -10,6 +10,7 @@
 //! - **StorageManager & Quota** (`quota`): `estimate()`, `persist()`, `persisted()`, and LRU eviction.
 #![forbid(unsafe_code)]
 
+pub mod btree;
 pub mod cache;
 pub mod idb;
 pub mod key;
@@ -19,6 +20,13 @@ pub mod wal;
 
 use std::path::Path;
 
+pub use btree::{
+    BTREE_FORMAT_VERSION, BTREE_MAGIC, BTreeConfig, BTreeEngine, BTreeRangeIter,
+    BTreeRevRangeIter, BTreeStats, BTreeWriteBatch, BatchOp, CompositeKeyEncoder,
+    DEFAULT_CACHE_CAPACITY, INVALID_PAGE_ID, KvPair, MAX_INLINE_VALUE_LEN, MAX_KEY_LEN,
+    META_PAGE_ID, PAGE_SIZE, PageId, PageSummary, PageType, SharedBTree, SpaceReport,
+    TreeAuditReport,
+};
 pub use cache::{CacheQueryOptions, CacheStorageEngine, CachedRequest, CachedResponse};
 pub use idb::{
     CursorDirection, CursorEntry, DatabaseInfo, IdbCursor, IdbEngine, IndexOptions,

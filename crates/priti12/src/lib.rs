@@ -13,6 +13,7 @@ pub mod collections;
 pub mod compiler;
 pub mod date;
 pub mod gc;
+pub mod gc_stress;
 pub mod heap;
 pub mod intl;
 pub mod iterator_helpers;

@@ -3,6 +3,7 @@
 pub mod animation;
 pub mod web_animations;
 pub mod background;
+pub mod cascade_layers;
 pub mod compute;
 pub mod effects;
 pub mod matcher;

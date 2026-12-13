@@ -12,6 +12,7 @@
 //! `unsafe` here is limited to the Vulkan FFI calls (the only other crate that uses it is
 //! `nirvana_android`, for JNI); the shader compiler and everything above the driver are safe Rust.
 
+pub mod backdrop_blur;
 mod context;
 mod renderer;
 mod vk;

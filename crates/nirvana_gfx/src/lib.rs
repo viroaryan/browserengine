@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod avif_decode;
 pub mod background;
 pub mod border;
 pub mod builder;
@@ -8,6 +9,7 @@ pub mod canvas2d;
 pub mod codec;
 pub mod display_list;
 pub mod effects;
+pub mod filters;
 pub mod gradient;
 pub mod hit;
 pub mod image;

@@ -3,6 +3,7 @@
 
 pub mod color;
 pub mod font;
+pub mod indic_scripts;
 pub mod metrics;
 pub mod rasterizer;
 pub mod registry;

@@ -7,6 +7,7 @@ mod float_ctx;
 pub mod box_type;
 pub mod dimensions;
 pub mod flex;
+pub mod fragmentation;
 pub mod grid;
 pub mod hit_test;
 pub mod inline;

@@ -13,12 +13,28 @@
 #![forbid(unsafe_code)]
 
 pub mod lifecycle;
+pub mod push_sync;
 pub mod router;
 pub mod runtime;
 pub mod scope;
 
 pub use lifecycle::{
     ServiceWorkerRecord, ServiceWorkerState, SwClientInfo, SwRegistration, SwWorkerId,
+};
+pub use push_sync::{
+    DEFAULT_MIN_PERIODIC_INTERVAL_MS, DEFAULT_PERIODIC_BUDGET_WINDOW_MS,
+    DEFAULT_PERIODIC_MAX_FIRES_PER_WINDOW, DEFAULT_PUSH_SUBSCRIPTION_TTL_MS,
+    DEFAULT_SYNC_BASE_BACKOFF_MS, DEFAULT_SYNC_MAX_ATTEMPTS, DEFAULT_SYNC_MAX_BACKOFF_MS,
+    DeviceEnvironment, MAX_PUSH_PAYLOAD_BYTES, MAX_VAPID_JWT_LIFETIME_SECS,
+    NAVIGATION_PRELOAD_HEADER_NAME, NavigationPreloadHandle, NavigationPreloadManager,
+    NavigationPreloadPlan, NavigationPreloadStatus, PeriodicSyncBudget, PeriodicSyncConfig,
+    PeriodicSyncEventRecord, PeriodicSyncManager, PeriodicSyncRegistration, PreloadResponse,
+    PushDeliveryHeaders, PushEncryptionKeyName, PushEventRecord, PushManager, PushManagerConfig,
+    PushMessageData, PushPermissionState, PushSubscription, PushSubscriptionChangeEvent,
+    PushSubscriptionOptions, PushSyncHub, PushUrgency, SchedulerTickResult, SharedPushSyncHub,
+    SyncConfig, SyncEventRecord, SyncManager, SyncRegistration, SyncState, VapidAuthHeader,
+    VapidKey, base64url_decode, base64url_encode, parse_and_validate_vapid_auth,
+    validate_p256_uncompressed_point, validate_preload_header_value,
 };
 pub use router::{ClientMessage, RegisterOptions, ServiceWorkerManager, SwScriptLoader};
 pub use runtime::{FetchDispatchResult, SwNetworkFetcher, SwRealm, SwTurnEffects};

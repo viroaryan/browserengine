@@ -3,6 +3,7 @@
 //!
 //! 100% safe Rust (`#![forbid(unsafe_code)]`).
 
+pub mod atomics;
 pub mod broadcast;
 pub mod channel;
 pub mod clone;
@@ -10,6 +11,16 @@ pub mod pool;
 pub mod shared_worker;
 pub mod worker;
 
+pub use atomics::{
+    AsyncWaitHandle, AtomicByteBuffer, AtomicElementKind, AtomicValue, AtomicsError,
+    DEFAULT_MAX_SHARED_BUFFER_BYTES, DEFAULT_MAX_SHARED_BUFFERS, DEFAULT_MAX_TOTAL_SHARED_BYTES,
+    SharedBarrier, SharedBufferId, SharedI32Queue, SharedLatch, SharedMemoryBlock,
+    SharedMemoryConfig, SharedMemoryHub, SharedMemoryStats, SharedMutex, SharedOnce,
+    SharedRingBuffer, SharedRwLock, SharedSemaphore, SharedSeqLock, SharedTypedView,
+    WaitAsyncResult, WaitResult, WaitableI32Cell, WaitableI64Cell, js_notify_count,
+    js_number_to_atomic_value, js_timeout_to_duration, js_to_int8, js_to_int16, js_to_int32,
+    js_to_uint8, js_to_uint16, js_to_uint32,
+};
 pub use broadcast::{BroadcastHub, BroadcastId};
 pub use channel::PortHub;
 pub use clone::{

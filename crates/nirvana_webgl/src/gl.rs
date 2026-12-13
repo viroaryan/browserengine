@@ -92,6 +92,57 @@ pub const UNSIGNED_SHORT: GLenum = 0x1403;
 pub const INT: GLenum = 0x1404;
 pub const UNSIGNED_INT: GLenum = 0x1405;
 pub const FLOAT: GLenum = 0x1406;
+pub const UNSIGNED_SHORT_4_4_4_4: GLenum = 0x8033;
+pub const UNSIGNED_SHORT_5_5_5_1: GLenum = 0x8034;
+pub const UNSIGNED_SHORT_5_6_5: GLenum = 0x8363;
+
+// StencilOp
+pub const KEEP: GLenum = 0x1E00;
+pub const REPLACE: GLenum = 0x1E01;
+pub const INCR: GLenum = 0x1E02;
+pub const DECR: GLenum = 0x1E03;
+pub const INVERT: GLenum = 0x150A;
+pub const INCR_WRAP: GLenum = 0x8507;
+pub const DECR_WRAP: GLenum = 0x8508;
+
+// Stencil State Queries
+pub const STENCIL_CLEAR_VALUE: GLenum = 0x0B91;
+pub const STENCIL_FUNC: GLenum = 0x0B92;
+pub const STENCIL_VALUE_MASK: GLenum = 0x0B93;
+pub const STENCIL_FAIL: GLenum = 0x0B94;
+pub const STENCIL_PASS_DEPTH_FAIL: GLenum = 0x0B95;
+pub const STENCIL_PASS_DEPTH_PASS: GLenum = 0x0B96;
+pub const STENCIL_REF: GLenum = 0x0B97;
+pub const STENCIL_WRITEMASK: GLenum = 0x0B98;
+pub const STENCIL_BITS: GLenum = 0x0D57;
+pub const STENCIL_BACK_FUNC: GLenum = 0x8800;
+pub const STENCIL_BACK_FAIL: GLenum = 0x8801;
+pub const STENCIL_BACK_PASS_DEPTH_FAIL: GLenum = 0x8802;
+pub const STENCIL_BACK_PASS_DEPTH_PASS: GLenum = 0x8803;
+pub const STENCIL_BACK_REF: GLenum = 0x8CA3;
+pub const STENCIL_BACK_VALUE_MASK: GLenum = 0x8CA4;
+pub const STENCIL_BACK_WRITEMASK: GLenum = 0x8CA5;
+
+// Polygon Offset, Coverage & Derivative Hints (OES_standard_derivatives)
+pub const POLYGON_OFFSET_UNITS: GLenum = 0x2A00;
+pub const POLYGON_OFFSET_FACTOR: GLenum = 0x8038;
+pub const DEPTH_BITS: GLenum = 0x0D56;
+pub const SAMPLE_ALPHA_TO_COVERAGE: GLenum = 0x809E;
+pub const SAMPLE_COVERAGE: GLenum = 0x80A0;
+pub const SAMPLE_COVERAGE_VALUE: GLenum = 0x80AA;
+pub const SAMPLE_COVERAGE_INVERT: GLenum = 0x80AB;
+pub const DONT_CARE: GLenum = 0x1100;
+pub const FASTEST: GLenum = 0x1101;
+pub const NICEST: GLenum = 0x1102;
+pub const FRAGMENT_SHADER_DERIVATIVE_HINT_OES: GLenum = 0x8B8B;
+
+// Shader Precision Types
+pub const LOW_FLOAT: GLenum = 0x8DF0;
+pub const MEDIUM_FLOAT: GLenum = 0x8DF1;
+pub const HIGH_FLOAT: GLenum = 0x8DF2;
+pub const LOW_INT: GLenum = 0x8DF3;
+pub const MEDIUM_INT: GLenum = 0x8DF4;
+pub const HIGH_INT: GLenum = 0x8DF5;
 
 // PixelFormat
 pub const DEPTH_COMPONENT: GLenum = 0x1902;
@@ -133,6 +184,14 @@ pub const SAMPLER_CUBE: GLenum = 0x8B60;
 // Textures
 pub const TEXTURE_2D: GLenum = 0x0DE1;
 pub const TEXTURE_CUBE_MAP: GLenum = 0x8513;
+pub const TEXTURE_BINDING_CUBE_MAP: GLenum = 0x8514;
+pub const TEXTURE_CUBE_MAP_POSITIVE_X: GLenum = 0x8515;
+pub const TEXTURE_CUBE_MAP_NEGATIVE_X: GLenum = 0x8516;
+pub const TEXTURE_CUBE_MAP_POSITIVE_Y: GLenum = 0x8517;
+pub const TEXTURE_CUBE_MAP_NEGATIVE_Y: GLenum = 0x8518;
+pub const TEXTURE_CUBE_MAP_POSITIVE_Z: GLenum = 0x8519;
+pub const TEXTURE_CUBE_MAP_NEGATIVE_Z: GLenum = 0x851A;
+pub const MAX_CUBE_MAP_TEXTURE_SIZE: GLenum = 0x851C;
 pub const TEXTURE0: GLenum = 0x84C0;
 pub const TEXTURE_MAG_FILTER: GLenum = 0x2800;
 pub const TEXTURE_MIN_FILTER: GLenum = 0x2801;

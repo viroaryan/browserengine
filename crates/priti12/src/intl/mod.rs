@@ -18,6 +18,7 @@
 //! - `Intl.getCanonicalLocales` & `Intl.supportedValuesOf`
 
 pub mod cldr;
+pub mod cldr_extra;
 pub mod datetime;
 pub mod number;
 pub mod text;
