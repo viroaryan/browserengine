@@ -128,6 +128,7 @@ pub struct JsRuntime {
     permission_host: Rc<RefCell<crate::permissions::PermissionHost>>,
     workers: crate::workers::WorkersHostState,
     storage_hub: nirvana_storage::StorageHub,
+    sw: crate::sw::SwHostState,
 }
 
 impl Default for JsRuntime {
@@ -200,6 +201,15 @@ impl JsRuntime {
         );
         crate::idb::install_storage_apis(&mut vm, storage_state);
         crate::net::install_net(&mut vm, net.clone());
+        let realm_id = REALM_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let sw_mgr = nirvana_sw::ServiceWorkerManager::in_memory(storage_hub.clone());
+        let sw = crate::sw::SwHostState::new(
+            sw_mgr,
+            realm_id,
+            current_origin.clone(),
+            current_url.clone(),
+        );
+        crate::sw::install_service_worker_api(&mut vm, sw.clone());
         {
             let ml = module_loader.clone();
             let reg_fn = crate::host::host_fn(&mut vm, "__nirvanaBlobReg", 2, move |vm, _this, args, _| {
@@ -224,13 +234,14 @@ impl JsRuntime {
             current_url,
             cookie_jar,
             counters: SandboxCounters::default(),
-            realm_id: REALM_COUNTER.fetch_add(1, Ordering::Relaxed),
+            realm_id,
             net,
             module_loader,
             inline_modules: Cell::new(0),
             permission_host,
             workers,
             storage_hub,
+            sw,
         }
     }
 
@@ -745,12 +756,14 @@ impl JsRuntime {
     pub fn pump_network(&mut self) -> usize {
         let net = self.net.clone();
         let workers = self.workers.clone();
+        let sw = self.sw.clone();
         self.arm(DEFAULT_TICKS, Some(Instant::now() + Duration::from_millis(MICROTASK_DRAIN_MS)));
         let vm = &mut self.vm;
         let n_net = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.pump(vm))).unwrap_or(0);
         let n_wk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| workers.pump(vm))).unwrap_or(0);
+        let n_sw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sw.pump(vm))).unwrap_or(0);
         self.disarm();
-        n_net + n_wk
+        n_net + n_wk + n_sw
     }
 
     /// Delivers pending events from Dedicated Workers, SharedWorkers, MessagePorts, and BroadcastChannels.
@@ -776,6 +789,16 @@ impl JsRuntime {
     /// Accesses this realm's `StorageHub` (IndexedDB, CacheStorage, OPFS, QuotaManager).
     pub fn storage_hub(&self) -> &nirvana_storage::StorageHub {
         &self.storage_hub
+    }
+
+    /// Accesses this realm's `ServiceWorkerManager`.
+    pub fn service_workers(&self) -> &nirvana_sw::ServiceWorkerManager {
+        &self.sw.manager
+    }
+
+    /// Installs a custom script loader for `navigator.serviceWorker.register(...)`.
+    pub fn set_sw_script_loader(&self, loader: nirvana_sw::SwScriptLoader) {
+        self.sw.set_script_loader(loader);
     }
 
     /// Script requests still waiting for a response.
@@ -1241,6 +1264,7 @@ impl JsRuntime {
 impl Drop for JsRuntime {
     fn drop(&mut self) {
         self.workers.shutdown();
+        self.sw.shutdown();
     }
 }
 

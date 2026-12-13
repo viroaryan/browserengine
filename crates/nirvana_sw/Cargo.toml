@@ -1,0 +1,16 @@
+[package]
+name = "nirvana_sw"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nirvana_net = { path = "../nirvana_net" }
+nirvana_storage = { path = "../nirvana_storage" }
+nirvana_url = { path = "../nirvana_url" }
+nirvana_workers = { path = "../nirvana_workers" }
+priti12 = { path = "../priti12" }
