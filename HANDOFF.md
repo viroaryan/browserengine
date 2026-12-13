@@ -1,10 +1,18 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-12 (post-commit `955aae3`, 254 commits)
+**Updated:** 2026-12-13 (Phase 1/15 Complete — `nirvana_wasm` + `WebAssembly` JS API)
 **Verification status:**
-- `cargo clippy --workspace --all-targets`: **exit `0`**
-- `cargo test --release --workspace --no-fail-fast`: **`1,400 passed, 0 failed, 3 ignored`** across **207 test suites** (`exit 0`)
+- `cargo clippy -p nirvana_wasm --all-targets -- -D warnings`: **exit `0`** (`0` warnings)
+- `cargo test --release --workspace --no-fail-fast`: **`1,422 passed, 0 failed, 3 ignored`** across **215 test suites** (`exit 0`)
+- Total Engine LOC: **~205,256 LOC** (`190,949` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+9,169 LOC** in Phase 1)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
+
+---
+
+## 0. 15-Phase 300K LOC Scale-Up Progress (`196,087 → 300,000+ LOC`)
+
+- **Phase 1/15 [DONE — +9,169 LOC → ~205.3K LOC]:** Built sovereign, zero-dependency, `#![forbid(unsafe_code)]` WebAssembly 1.0 (+ sign-ext, trunc-sat, multi-value, bulk-memory, ref-types) engine `crates/nirvana_wasm` (`7,725 LOC`: strict LEB128/binary decoder, Appendix-A polymorphic validator, O(1) structured jump-table compiler, IEEE-754 exact interpreter, binary encoder, WAT assembler & disassembler, `HostSlot` bidirectional callbacks, 18 integration tests) and full `globalThis.WebAssembly` JS API in `crates/nirvana_js/src/wasm.rs` (`validate`, `Module`, `Instance`, `Memory` live `ArrayBuffer` sync + detach-on-grow, `Table`, `Global`, `compile`/`instantiate`/`*Streaming`, `BigInt` `i64`, GC-rooted JS imports, `CompileError`/`LinkError`/`RuntimeError`, 4 end-to-end JS API tests).
+- **Phase 2/15 [NEXT]:** `priti12` Tier-2 Optimizing JIT (SSA/typed IR, register allocator, inline-cached property loads/stores, calls/inlining, dense Array & String ops, `Math.*` hardware intrinsics on x86-64 & ARM64).
 
 ---
 

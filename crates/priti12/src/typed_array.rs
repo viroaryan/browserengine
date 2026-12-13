@@ -1039,3 +1039,33 @@ pub fn new_array_buffer(vm: &mut Vm, data: Vec<u8>) -> crate::Value {
     ));
     crate::Value::Object(o)
 }
+
+/// Borrows the backing byte slice of a non-detached `ArrayBuffer` (for host APIs like
+/// `WebAssembly.Memory` that synchronize linear memory with live JS views).
+pub fn read_array_buffer(vm: &Vm, buf: ObjRef) -> Option<&[u8]> {
+    match &vm.heap.get(buf).kind {
+        ObjectKind::ArrayBuffer { data, detached, .. } if !*detached => Some(data.as_slice()),
+        _ => None,
+    }
+}
+
+/// Copies `src` into a non-detached `ArrayBuffer` whose byte length matches `src.len()`.
+/// Returns `true` if updated in-place, `false` if detached or length changed.
+pub fn sync_array_buffer_in_place(vm: &mut Vm, buf: ObjRef, src: &[u8]) -> bool {
+    match &mut vm.heap.get_mut(buf).kind {
+        ObjectKind::ArrayBuffer { data, detached, .. } if !*detached && data.len() == src.len() => {
+            data.copy_from_slice(src);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Detaches an `ArrayBuffer` (e.g. when `WebAssembly.Memory.prototype.grow` reallocates
+/// linear memory, per the WebAssembly JS API specification).
+pub fn detach_array_buffer(vm: &mut Vm, buf: ObjRef) {
+    if let ObjectKind::ArrayBuffer { data, detached, .. } = &mut vm.heap.get_mut(buf).kind {
+        *detached = true;
+        data.clear();
+    }
+}

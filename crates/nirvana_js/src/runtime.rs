@@ -59,6 +59,7 @@ fn is_budget_abort(err: &str) -> bool {
 struct HostRoots {
     dom: Rc<RefCell<Option<DomHandle>>>,
     timers: TimerQueue,
+    wasm: crate::wasm::WasmHostState,
     runaway: Rc<RefCell<Vec<ObjRef>>>,
     temp: Rc<RefCell<Vec<ObjRef>>>,
 }
@@ -69,6 +70,7 @@ impl HostRoots {
             h.roots(out);
         }
         self.timers.roots(out);
+        self.wasm.roots(out);
         out.extend(self.runaway.borrow().iter().copied());
         out.extend(self.temp.borrow().iter().copied());
     }
@@ -158,9 +160,11 @@ impl JsRuntime {
             net.clone(),
         ));
         let runaway_timers = Rc::new(RefCell::new(Vec::new()));
+        let wasm_state = crate::wasm::WasmHostState::new();
         let roots = HostRoots {
             dom: Rc::new(RefCell::new(None)),
             timers: timer_queue.clone(),
+            wasm: wasm_state.clone(),
             runaway: runaway_timers.clone(),
             temp: Rc::new(RefCell::new(Vec::new())),
         };
@@ -179,6 +183,7 @@ impl JsRuntime {
         let permission_host = Rc::new(RefCell::new(crate::permissions::PermissionHost::default()));
         crate::permissions::install(&mut vm, permission_host.clone(), current_origin.clone(), current_url.clone());
         crate::webapi::install_web_apis(&mut vm);
+        crate::wasm::install_wasm(&mut vm, wasm_state);
         crate::net::install_net(&mut vm, net.clone());
         {
             let ml = module_loader.clone();

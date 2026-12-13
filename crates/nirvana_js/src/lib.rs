@@ -17,6 +17,7 @@ pub mod permissions;
 pub mod runtime;
 pub mod storage;
 pub mod timers;
+pub mod wasm;
 pub mod webapi;
 pub mod ws;
 

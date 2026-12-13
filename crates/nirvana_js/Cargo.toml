@@ -15,6 +15,7 @@ nirvana_font = { path = "../nirvana_font" }
 nirvana_html = { path = "../nirvana_html" }
 nirvana_net = { path = "../nirvana_net" }
 nirvana_url = { path = "../nirvana_url" }
+nirvana_wasm = { path = "../nirvana_wasm" }
 priti12 = { path = "../priti12" }
 
 # Boa is not part of the browser. It stays only as a dev-dependency so the benchmark
