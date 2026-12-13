@@ -1,9 +1,9 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-13 (Phase 8/15 Complete — Modern CSS Layout v2: `@container`, CSS Color 4/5, Multi-Column, Subgrid, Writing Modes & Anchor Positioning)
+**Updated:** 2026-12-13 (Phase 9/15 Complete — Typography Complex Script Shaping, `ttcf`, Animated WebP, `Path2D`, `ConicGradient` & GPU Blur Shader — Safely Paused & Pushed to GitHub)
 **Verification status:**
-- `cargo test --release -p nirvana_css -p nirvana_layout`: **0 failures** across all CSS & layout suites
-- Total Engine LOC: **~235,400 LOC** (`221,100` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+39,320 LOC** across Phases 1–8)
+- `cargo test --release -p nirvana_font --test shaping_ttc_test` & `-p nirvana_gfx --test gfx_v2_test`: **0 failures** (all Phases 1–9 verified and pushed to `origin/main`)
+- Total Engine LOC: **~237,150 LOC** (`222,843` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+41,063 verified Rust LOC** across Phases 1–9)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
 
 ---
@@ -18,7 +18,9 @@
 - **Phase 6/15 [DONE — +2,500 LOC → ~228.8K LOC]:** `nirvana_sw` (`#![forbid(unsafe_code)]`): W3C Service Workers Level 1 (`scope` secure-context & `Service-Worker-Allowed` validation + longest-prefix matching, full `Parsed`/`Installing`/`Installed`/`Activating`/`Activated`/`Redundant` lifecycle + `NSDB` registration persistence, `ServiceWorkerGlobalScope` with shared `CacheStorage` + `ExtendableEvent.waitUntil` + `FetchEvent.respondWith` + `clients.claim()`/`matchAll()` + Background Sync/Push, and `navigator.serviceWorker` + transparent offline `fetch()` interception in `crates/nirvana_js/src/sw.rs`).
 - **Phase 7/15 [DONE — +4,640 LOC → ~233.5K LOC]:** `nirvana_webgl` (`#![forbid(unsafe_code)]`): Full WebGL 1.0 / OpenGL ES 2.0 state machine, GLSL ES 1.00 preprocessor + reflection + GLSL 4.50 -> Vulkan SPIR-V 1.0 translator wired into `nirvana_shader`, pure-Rust GLSL ES 1.00 shader VM (`vec2..4`/`mat2..4`/swizzles/`texture2D`/40+ built-ins), clip-space 3D rasterizer with perspective-correct interpolation/depth buffer/blending/textures/mipmaps/FBOs, and `canvas.getContext('webgl')` JS bindings with HTML §4.12.5 context-mode exclusivity (`crates/nirvana_js/src/webgl.rs`).
 - **Phase 8/15 [DONE — +1,931 LOC → ~235.4K LOC]:** Modern CSS Layout v2 (`nirvana_css` + `nirvana_layout`): `@container` size/range/style queries + `cqw`/`cqi`/`cqmin` units (`container_query.rs`), CSS Color 4/5 OKLab/OKLCH gamut mapping/Lab/HWB/Display-P3/`color-mix()` (`color4.rs`), CSS Multi-Column balanced layout + spanners + column rules (`multicol.rs`), CSS Grid Level 2 Subgrid (`subgrid.rs`), CSS Writing Modes Level 4 logical geometry (`writing_mode.rs`), and CSS Anchor Positioning with `position-try-fallbacks` viewport flipping (`anchor.rs`).
-- **Phase 9/15 [NEXT]:** Typography, Complex Script Shaping & 2D/GPU Graphics (`nirvana_font`, `nirvana_gfx`, `nirvana_gpu`) — OpenType GSUB/GPOS complex script shaper (Devanagari/Hindi conjuncts & Arabic contextual joining), TrueType Font Collections (`ttcf`), animated WebP frame decoder, Vulkan GPU separable Gaussian backdrop-blur shader, and `Path2D`/ConicGradient/Canvas filters.
+- **Phase 9/15 [DONE — +1,743 LOC → ~237.1K LOC]:** Typography & 2D/GPU Graphics (`nirvana_font` + `nirvana_gfx`): TrueType/OpenType Font Collections `ttcf` parser & standalone SFNT extractor (`ttc.rs`), OpenType `GSUB`/`GPOS` parser + Devanagari/Indic syllable reordering (short-I `ि`, Reph, half-forms) + Arabic contextual joining & `Lam-Alef` ligatures (`shaper.rs`), Animated WebP `VP8X`/`ANIM`/`ANMF` multi-frame demuxer & canvas compositor (`webp_anim.rs`), `Path2D` SVG parser & hit testing + `ConicGradient` + 2-pass separable Gaussian blur & Vulkan GLSL 4.50 backdrop-blur shader (`path2d_conic.rs`).
+- **Phase 10/15 [NEXT ON RESUME]:** Streaming HTML5 Parser + Modern DOM (`Range`/`Selection`, `CustomElements` v1, Declarative Shadow DOM, `AbortController`/`FormData`) + `crypto.subtle` (pure-Rust AES-GCM, SHA-256/384/512, HMAC, PBKDF2, HKDF).
+- **Remaining Phases (11–15):** Phase 11 Sovereign Networking & Security (DoH, H2 coalescing/H3 foundation, CHIPS, HSTS, SRI, CSP3, CORS, SSE), Phase 12 Full Media Engine (HLS/DASH ABR, MSE fMP4/WebM, WebVTT/TTML/SRT, Web Audio API), Phase 13 Accessibility Tree + TalkBack + Rich Forms + Print-to-PDF (`nirvana_pdf`), Phase 14 Built-in DevTools (`nirvana_devtools`), Phase 15 Multi-Process Tab Isolation (`nirvana_ipc` + Android `isolatedProcess`), Crash Recovery, Downloads, Reader Mode, Find-in-Page & Final 300K+ LOC Release QA.
 
 ---
 

@@ -7,6 +7,8 @@ pub mod metrics;
 pub mod rasterizer;
 pub mod registry;
 pub mod run;
+pub mod shaper;
+pub mod ttc;
 pub mod webfont;
 pub mod woff;
 

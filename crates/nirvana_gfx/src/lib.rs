@@ -12,9 +12,11 @@ pub mod gradient;
 pub mod hit;
 pub mod image;
 pub mod layer;
+pub mod path2d_conic;
 pub mod shadow;
 mod sticky;
 pub mod svg;
+pub mod webp_anim;
 
 pub use builder::{
     build_display_list, build_display_list_full, build_display_list_full_with_viewport, build_display_list_with_images,
