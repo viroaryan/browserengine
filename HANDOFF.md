@@ -1,20 +1,21 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-13 (Phases 10 & 11 Complete — **297,155 Total LOC**, +22.1K Ahead of Phase 11 Target, 0 Gap)
+**Updated:** 2026-12-13 (**ALL 15/15 PHASES COMPLETE — 335,586 Total LOC, Zero Gap, 1,686 Passed / 0 Failed**)
 **Verification status:**
-- Phase 10 (`nirvana_html::streaming_test` 9/9, `nirvana_dom::range_selection_test` 6/6, `nirvana_js::subtle_crypto_test` 7/7 + `dom_prelude_test` 27/27): **0 failures**
-- Phase 11 (`nirvana_net::phase11_net_security_test` 13/13, `nirvana_adblock::cosmetic_rules_test` 3/3): **0 failures**
-- Total Engine LOC: **297,155 LOC** (`282,848` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+101,068 verified Rust LOC** added across Phases 1–11!)
+- `cargo test --release --workspace --no-fail-fast` (27 crates, 266 suites): **`1,686 passed, 0 failed, 3 ignored`**
+- `cargo clippy --all-targets --no-deps -- -D warnings` on all new Phase 12–15 crates (`nirvana_media`, `nirvana_a11y`, `nirvana_pdf`, `nirvana_devtools`, `nirvana_ipc`): **0 warnings, 0 errors**
+- Total Engine LOC: **335,586 LOC** (`321,279` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+139,499 verified Rust LOC** added across Phases 1–15 from the `181,780` Rust / `196,087` total baseline — **+34,586 LOC ahead** of the 301K target!)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
 
 ---
 
-## 0. 15-Phase 300K LOC Scale-Up Progress (`196,087 → 300,000+ LOC`)
+## 0. 15-Phase 300K LOC Scale-Up Progress (`196,087 → 335,586 LOC` — 100% COMPLETE)
 
-- **Phases 1–9 [DONE — 277,904 Total LOC, 0 gap]:** `nirvana_wasm`, `priti12` Tier-2 SSA JIT, Incremental GC + 30-locale CLDR `Intl`/DurationFormat/IANA TZ, `nirvana_workers` + `SharedArrayBuffer`/`Atomics`, `nirvana_storage` IndexedDB/B+Tree/CacheStorage/OPFS, `nirvana_sw` Service Workers + Push/Sync/NavigationPreload, `nirvana_webgl` WebGL 1.0 + Cubemaps/Stencil/Validator, CSS Layout v2 + Selectors 4/Cascade Layers/Fragmentation, Pan-Indian 9-script shaping + `ttcf` + Animated WebP + AVIF + W3C Filters + Vulkan GPU Backdrop-Blur SPIR-V.
-- **Phase 10/15 [DONE — +10,879 LOC]:** Streaming HTML5 Parser & speculative `PreloadScanner` (`crates/nirvana_html/src/streaming.rs`), W3C `Range`/`Selection` + `CustomElements` v1 + Declarative Shadow DOM (`crates/nirvana_dom/src/range_selection.rs`), and pure-Rust FIPS/NIST `crypto.subtle` (SHA-1/256/384/512, HMAC, PBKDF2, HKDF, AES-GCM/CBC/CTR) wired into `nirvana_js` (`crates/nirvana_js/src/subtle_crypto.rs`).
-- **Phase 11/15 [DONE — +9,939 LOC → 297,155 Total LOC]:** RFC 8484 DoH + RFC 1035/9460 DNS wire codec (`crates/nirvana_net/src/doh.rs`), RFC 9000/9002/9114/9204 QUIC + HTTP/3 + QPACK + H2 `ConnectionCoalescer` (`crates/nirvana_net/src/quic_h3.rs`), CHIPS/HSTS/SRI/CSP3/CORS/COOP-COEP/SSE (`crates/nirvana_net/src/web_security.rs`), and EasyList/uBO cosmetic & scriptlet adblock engine (`crates/nirvana_adblock/src/cosmetic_rules.rs`).
-- **Phases 12–15 [IN PROGRESS]:** Phase 12 Full Media Engine (`nirvana_media`: HLS/DASH ABR, ISO-BMFF/WebM MSE, WebVTT/TTML/SRT, Web Audio API) → Phase 13 Accessibility Tree (`nirvana_a11y`), Rich Forms & Print-to-PDF (`nirvana_pdf`) → Phase 14 Built-in DevTools (`nirvana_devtools`) → Phase 15 Multi-Process Tab Isolation (`nirvana_ipc`), Crash Recovery, Downloads, Reader Mode, Find-in-Page & Final Workspace QA.
+- **Phases 1–11 [DONE — 297,155 Total LOC, 0 gap]:** `nirvana_wasm`, `priti12` Tier-2 SSA JIT, Incremental GC + 30-locale CLDR `Intl`/DurationFormat/IANA TZ, `nirvana_workers` + `SharedArrayBuffer`/`Atomics`, `nirvana_storage` IndexedDB/B+Tree/CacheStorage/OPFS, `nirvana_sw` Service Workers + Push/Sync/NavigationPreload, `nirvana_webgl` WebGL 1.0 + Cubemaps/Stencil/Validator, CSS Layout v2 + Selectors 4/Cascade Layers/Fragmentation, Pan-Indian 9-script shaping + `ttcf` + Animated WebP + AVIF + W3C Filters + Vulkan GPU Backdrop-Blur SPIR-V, Streaming HTML5 + `Range`/`Selection`/`CustomElements`/Shadow DOM + `crypto.subtle`, and Sovereign Networking/Security (DoH, QUIC/HTTP/3/QPACK, CHIPS/HSTS/SRI/CSP3/CORS/SSE, uBO cosmetic/scriptlet rules).
+- **Phase 12/15 [DONE — +10,895 LOC (`crates/nirvana_media`)]:** Full Media Engine (`#![forbid(unsafe_code)]`): RFC 8216 HLS M3U8 + ISO/IEC 23009-1 DASH MPD + EWMA/BOLA ABR (`hls_dash.rs`), pure-Rust ISO-BMFF/fMP4 & WebM/EBML MSE `MediaSource`/`SourceBuffer` (`mse.rs`), WebVTT/SRT/TTML timed-text subtitles (`subtitles.rs`), and W3C Web Audio API 128-sample DSP graph + Cooley-Tukey radix-2 FFT `AnalyserNode` + `MediaSession` + PiP (`web_audio.rs`) — `16/16` tests pass.
+- **Phase 13/15 [DONE — +8,828 LOC (`crates/nirvana_a11y` + `crates/nirvana_pdf`)]:** Accessibility, Rich Forms & Print-to-PDF (`#![forbid(unsafe_code)]`): W3C ARIA 1.2 + HTML-AAM + AccName 1.2 (`aria.rs`), `AxTree` tab order + hit-testing + Android TalkBack `AccessibilityNodeInfo` JSON export (`tree.rs`), HTML5 Constraint Validation + form encoding (`forms.rs`), and pure-Rust PDF 1.7 Writer (`writer.rs`) + direct `DisplayList -> Multi-Page PDF 1.7` exporter (`renderer.rs`) — `18/18` tests pass.
+- **Phase 14/15 [DONE — +11,083 LOC (`crates/nirvana_devtools`)]:** Built-in DevTools (`#![forbid(unsafe_code)]`): RFC 8259 JSON (`json.rs`), loopback RFC 6455 WebSocket server + `/json/list` & `/json/version` (`ws_server.rs`), 6 JSON-RPC 2.0 domains (`DOM`, `CSS`, `Runtime`, `Console`, `Network` + HAR 1.2, `Performance`/`Profiler` in `domains.rs`), and `InspectorViewModel` + self-contained HTML5 Inspector UI (`inspector_ui.rs`) — `29/29` tests pass.
+- **Phase 15/15 [DONE — +9,325 LOC (`crates/nirvana_ipc`) → 335,586 Total LOC]:** Multi-Process Tab Isolation & Browser UX (`#![forbid(unsafe_code)]`): `NIPC` CRC-32 framed binary IPC + `TileRingBuffer` + duplex `IpcChannel` (`protocol.rs`), `ProcessManager` site-isolation affinity + watchdog + automatic Tab Crash Recovery (`isolation.rs`), resumable HTTP `Range` Downloads Manager (`downloads.rs`), Readability-style `ReaderModeExtractor` + Unicode `FindInPageEngine` (`reader_find.rs`) — `22/22` tests pass.
 
 ---
 

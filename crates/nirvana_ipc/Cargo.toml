@@ -1,0 +1,13 @@
+[package]
+name = "nirvana_ipc"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nirvana_dom = { path = "../nirvana_dom" }
+nirvana_url = { path = "../nirvana_url" }
