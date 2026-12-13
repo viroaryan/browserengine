@@ -21,7 +21,12 @@ members = [
     "crates/nirvana_workers",
     "crates/priti12",
     "crates/nirvana_adblock",
+    "crates/nirvana_a11y",
+    "crates/nirvana_devtools",
     "crates/nirvana_harness",
+    "crates/nirvana_ipc",
+    "crates/nirvana_media",
+    "crates/nirvana_pdf",
 ]
 exclude = ["fuzz"]
 resolver = "2"
