@@ -187,6 +187,8 @@ impl JsRuntime {
         crate::permissions::install(&mut vm, permission_host.clone(), current_origin.clone(), current_url.clone());
         crate::webapi::install_web_apis(&mut vm);
         crate::wasm::install_wasm(&mut vm, wasm_state);
+        let webgl_state = crate::webgl::WebGlHostState::new();
+        crate::webgl::install_webgl(&mut vm, webgl_state);
         let workers = crate::workers::WorkersHostState::new(
             current_origin.clone(),
             current_url.clone(),

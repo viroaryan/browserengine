@@ -18,6 +18,7 @@ nirvana_storage = { path = "../nirvana_storage" }
 nirvana_sw = { path = "../nirvana_sw" }
 nirvana_url = { path = "../nirvana_url" }
 nirvana_wasm = { path = "../nirvana_wasm" }
+nirvana_webgl = { path = "../nirvana_webgl" }
 nirvana_workers = { path = "../nirvana_workers" }
 priti12 = { path = "../priti12" }
 

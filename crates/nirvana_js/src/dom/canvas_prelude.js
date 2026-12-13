@@ -492,9 +492,18 @@
     return el.__nirvanaCanvas;
   }
   Object.defineProperty(CP, 'getContext', {
-    value: function (type) {
+    value: function (type, attrs) {
       var t = String(type).toLowerCase();
-      if (t !== '2d') return null; // WebGL is not available; scripts fall back.
+      if ((t === 'webgl' || t === 'experimental-webgl') && typeof g.__nirvanaCreateWebGLContext === 'function') {
+        // HTML §4.12.5: once a canvas is bound to a 2D context, getContext('webgl') returns null.
+        if (this.__nirvanaCanvas && this.__nirvanaCanvas.ctx) return null;
+        if (!this.__nirvanaWebGLCtx) {
+          this.__nirvanaWebGLCtx = g.__nirvanaCreateWebGLContext(this, this.width || 300, this.height || 150, attrs);
+        }
+        return this.__nirvanaWebGLCtx;
+      }
+      if (t !== '2d') return null;
+      if (this.__nirvanaWebGLCtx) return null;
       var r = record(this);
       if (!r.ctx) {
         r.ctx = new Ctx(this);

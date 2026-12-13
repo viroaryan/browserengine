@@ -21,6 +21,7 @@ pub mod sw;
 pub mod timers;
 pub mod wasm;
 pub mod webapi;
+pub mod webgl;
 pub mod workers;
 pub mod ws;
 

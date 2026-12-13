@@ -1,10 +1,10 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-13 (Phase 6/15 Complete — `nirvana_sw` Service Workers, Offline Fetch Routing & `navigator.serviceWorker`)
+**Updated:** 2026-12-13 (Phase 7/15 Complete — `nirvana_webgl` WebGL 1.0 / GLES 2.0 + GLSL ES 1.00 -> Vulkan SPIR-V & 3D Rasterizer)
 **Verification status:**
-- `cargo clippy -p nirvana_sw --all-targets --no-deps -- -D warnings`: **0 warnings, 0 errors**
-- `cargo test --release -p nirvana_sw` + `nirvana_js` (`sw_js_api_test`, `fetch_revalidate_test`, `storage_js_api_test`, `workers_js_api_test`, `dom_prelude_test`): **0 failures**
-- Total Engine LOC: **~228,800 LOC** (`214,529` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+32,749 LOC** across Phases 1–6)
+- `cargo clippy -p nirvana_webgl --all-targets --no-deps -- -D warnings`: **0 warnings, 0 errors**
+- `cargo test --release -p nirvana_webgl` + `nirvana_js` (`webgl_js_api_test`, `dom_prelude_test`): **0 failures**
+- Total Engine LOC: **~233,500 LOC** (`219,169` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+37,389 LOC** across Phases 1–7)
 - Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
 
 ---
@@ -17,7 +17,8 @@
 - **Phase 4/15 [DONE — +3,961 LOC → ~221.0K LOC]:** `nirvana_workers` (`#![forbid(unsafe_code)]`): HTML §2.7.3 Structured Clone (cycles, `ArrayBuffer` zero-copy transfer & detachment, all 11 TypedArrays + DataView, Date/RegExp/Map/Set/Error/MessagePort, `NSC1` binary wire codec), real OS-thread Dedicated `Worker`s (`importScripts`, timers, `console` forwarding), `SharedWorker` origin+URL+name deduplication (`onconnect`), thread-safe `MessageChannel`/`MessagePort` & `BroadcastChannel`, `WorkerTelemetry` per-origin quotas, real `Blob`/`File`/`URL.createObjectURL`, and full `nirvana_js` main-thread bindings (`crates/nirvana_js/src/workers.rs`).
 - **Phase 5/15 [DONE — +5,311 LOC → ~226.3K LOC]:** `nirvana_storage` (`#![forbid(unsafe_code)]`): W3C IndexedDB v2/v3 (spec UTF-16 total key order, `KeyPath` extraction & `autoIncrement` injection, `IDBKeyRange`, `unique` & `multiEntry` indexes, atomic transactional rollback on `abort()`, 4-direction cursors, CRC-32 `NSDB` snapshots + WAL torn-tail recovery), `CacheStorage`/`Cache` (RFC 9110 `Vary`, `ignoreSearch`/`ignoreMethod`/`ignoreVary`), OPFS (`navigator.storage.getDirectory()`), `StorageManager` (`estimate`/`persist`/`persisted`/LRU), and full `nirvana_js` Web API bindings (`crates/nirvana_js/src/idb.rs`).
 - **Phase 6/15 [DONE — +2,500 LOC → ~228.8K LOC]:** `nirvana_sw` (`#![forbid(unsafe_code)]`): W3C Service Workers Level 1 (`scope` secure-context & `Service-Worker-Allowed` validation + longest-prefix matching, full `Parsed`/`Installing`/`Installed`/`Activating`/`Activated`/`Redundant` lifecycle + `NSDB` registration persistence, `ServiceWorkerGlobalScope` with shared `CacheStorage` + `ExtendableEvent.waitUntil` + `FetchEvent.respondWith` + `clients.claim()`/`matchAll()` + Background Sync/Push, and `navigator.serviceWorker` + transparent offline `fetch()` interception in `crates/nirvana_js/src/sw.rs`).
-- **Phase 7/15 [NEXT]:** `nirvana_webgl` — WebGL 1.0 / GLES 2.0 state machine, GLSL ES 1.00 -> GLSL 450/SPIR-V translator (wired to `nirvana_shader`), vertex/fragment shader evaluator + perspective-correct 3D rasterizer (depth/stencil/blending/textures/FBOs), and `canvas.getContext('webgl')` bindings.
+- **Phase 7/15 [DONE — +4,640 LOC → ~233.5K LOC]:** `nirvana_webgl` (`#![forbid(unsafe_code)]`): Full WebGL 1.0 / OpenGL ES 2.0 state machine, GLSL ES 1.00 preprocessor + reflection + GLSL 4.50 -> Vulkan SPIR-V 1.0 translator wired into `nirvana_shader`, pure-Rust GLSL ES 1.00 shader VM (`vec2..4`/`mat2..4`/swizzles/`texture2D`/40+ built-ins), clip-space 3D rasterizer with perspective-correct interpolation/depth buffer/blending/textures/mipmaps/FBOs, and `canvas.getContext('webgl')` JS bindings with HTML §4.12.5 context-mode exclusivity (`crates/nirvana_js/src/webgl.rs`).
+- **Phase 8/15 [NEXT]:** Modern CSS Layout v2 (`nirvana_css`, `nirvana_style`, `nirvana_layout`) — CSS Subgrid, `@container` size/style queries, CSS Multi-Column (`column-count`/`column-width`/`column-gap`/`column-rule`), `writing-mode` vertical-rl/lr, CSS Anchor Positioning (`anchor-name`/`position-anchor`/`anchor()`).
 
 ---
 
