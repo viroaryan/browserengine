@@ -1,0 +1,14 @@
+[package]
+name = "nirvana_devtools"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nirvana_dom = { path = "../nirvana_dom" }
+nirvana_layout = { path = "../nirvana_layout" }
+nirvana_style = { path = "../nirvana_style" }
