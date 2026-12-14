@@ -292,6 +292,9 @@ fn overflow_clip(
     form_state: &FormState,
 ) -> Option<ClipSpec> {
     let s = style?;
+    if layout_box.node_id().is_some() && layout_box.node_id() == VIEWPORT_OVERFLOW_NODE.with(|c| c.get()) {
+        return None;
+    }
     let bbox = layout_box.dimensions.border_box();
     if !(s.overflow_hidden || s.overflow_x_scroll)
         || layout_box.children.is_empty()
@@ -356,6 +359,10 @@ thread_local! {
     static TRANSFORM_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Offsets of sticky boxes that stick inside an element scroller, by box address.
     static ELEMENT_STICKY: std::cell::RefCell<HashMap<usize, (f32, f32)>> = std::cell::RefCell::new(HashMap::new());
+    /// The element whose `overflow` applies to the viewport (CSS Overflow 3 §3.3): the
+    /// root, or the body when the root's overflow is `visible`. It must not clip its own
+    /// contents, or a page whose html/body is one screen tall would be cut off there.
+    static VIEWPORT_OVERFLOW_NODE: std::cell::Cell<Option<nirvana_dom::NodeId>> = const { std::cell::Cell::new(None) };
     /// The element whose background is painted on the canvas instead of its own box.
     static CANVAS_BG_NODE: std::cell::Cell<Option<nirvana_dom::NodeId>> = const { std::cell::Cell::new(None) };
 }
@@ -402,6 +409,17 @@ fn content_extent(b: &LayoutBox, ext: &mut (f32, f32)) {
     for c in &b.children {
         content_extent(c, ext);
     }
+}
+
+/// The element whose `overflow` is propagated to the viewport (CSS Overflow 3 §3.3).
+fn viewport_overflow_node(style_tree: &StyleTree, dom: &DomTree) -> Option<nirvana_dom::NodeId> {
+    let is_tag = |id: nirvana_dom::NodeId, t: &str| dom.tag_name(id).is_some_and(|n| n.eq_ignore_ascii_case(t));
+    let html = dom.children(dom.root_id()).into_iter().find(|&c| is_tag(c, "html"))?;
+    let html_style = style_tree.get_style(html)?;
+    if html_style.overflow_hidden || html_style.overflow_x_scroll {
+        return Some(html);
+    }
+    dom.children(html).into_iter().find(|&c| is_tag(c, "body"))
 }
 
 /// CSS Backgrounds 3 §2.11.2: the root element's background (or the body's, when the
@@ -469,6 +487,7 @@ fn build_display_list_inner(
     let mut list = DisplayList::new();
     let canvas_node = paint_canvas_background(layout_root, style_tree, dom, images, &mut list);
     let prev_canvas = CANVAS_BG_NODE.with(|c| c.replace(canvas_node));
+    let prev_viewport_overflow = VIEWPORT_OVERFLOW_NODE.with(|c| c.replace(viewport_overflow_node(style_tree, dom)));
     let root_bottom = layout_root.dimensions.border_box().bottom();
     let sticky = crate::sticky::element_sticky_offsets(layout_root, style_tree, form_state);
     let prev_sticky = ELEMENT_STICKY.with(|c| c.replace(sticky));
@@ -482,6 +501,7 @@ fn build_display_list_inner(
         &mut list,
     );
     CANVAS_BG_NODE.with(|c| c.set(prev_canvas));
+    VIEWPORT_OVERFLOW_NODE.with(|c| c.set(prev_viewport_overflow));
     ELEMENT_STICKY.with(|c| c.replace(prev_sticky));
     if let Ok(needle) = std::env::var("NIRVANA_DEBUG_TEXT") {
         debug_dump_text(&list, &needle);

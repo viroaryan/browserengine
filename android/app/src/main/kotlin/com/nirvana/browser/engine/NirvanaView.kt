@@ -29,6 +29,12 @@ class NirvanaView @JvmOverloads constructor(
 
     companion object {
         private const val RENDER_SCALE = 1.0f
+
+        // The Vulkan swapchain re-uploaded the whole CPU frame as a new texture every
+        // scroll frame (~20 ms on the vivo test phone). Copying the frame straight into
+        // the window buffer (`presentToSurface`) is one memcpy; full repaints still use
+        // the GPU offscreen when it is available.
+        private const val USE_VULKAN_SURFACE = false
         /** Room for a fling in each direction, in view px; the engine stops at the ends. */
         private const val FLING_RANGE = 1_000_000
         private const val EMPTY_LAYERS = "{\"layers\":[]}"
@@ -93,7 +99,7 @@ class NirvanaView @JvmOverloads constructor(
         if (tabId != 0L) {
             val fresh = NirvanaEngine.attachToTab(tabId)
             fresh.setScale(currentScale())
-            if (surfaceReady && holder.surface.isValid && width > 0 && height > 0) {
+            if (USE_VULKAN_SURFACE && surfaceReady && holder.surface.isValid && width > 0 && height > 0) {
                 vulkanSurfaceAttached = fresh.attachVulkanSurface(holder.surface, width, height)
             }
             _engine = fresh
@@ -420,7 +426,9 @@ class NirvanaView @JvmOverloads constructor(
                     }
                 }
                 if (beginGesture || absMode || kotlin.math.abs(tx) > 0.01f || kotlin.math.abs(ty) > 0.01f) {
+                    val tWait = android.os.SystemClock.elapsedRealtimeNanos()
                     synchronized(engineLock) {
+                        perfLockWaitNs += android.os.SystemClock.elapsedRealtimeNanos() - tWait
                         val eng = _engine
                         if (eng != null && surfaceReady) {
                             if (beginGesture) {
@@ -435,6 +443,7 @@ class NirvanaView @JvmOverloads constructor(
                             } else if (kotlin.math.abs(tx) > 0.01f || kotlin.math.abs(ty) > 0.01f) {
                                 val t0 = android.os.SystemClock.elapsedRealtimeNanos()
                                 eng.scrollBy(tx, ty)
+                                perfEngineNs += android.os.SystemClock.elapsedRealtimeNanos() - t0
                                 cachedScrollX = eng.scrollX
                                 cachedScrollY = eng.scrollY
                                 cachedMaxScrollY = eng.maxScrollY
@@ -464,6 +473,12 @@ class NirvanaView @JvmOverloads constructor(
     private var perfMaxMs = 0f
     private var perfSlow = 0
     private var perfWindowStart = 0L
+    // Where scroll frame time goes: waiting for the engine lock, the engine's scroll and
+    // raster, copying pixels out, and drawing them to the surface.
+    private var perfLockWaitNs = 0L
+    private var perfEngineNs = 0L
+    private var perfCopyNs = 0L
+    private var perfPresentNs = 0L
 
     private fun recordScrollFrame(ms: Float) {
         val now = android.os.SystemClock.elapsedRealtime()
@@ -475,8 +490,11 @@ class NirvanaView @JvmOverloads constructor(
         if (now - perfWindowStart >= 1000) {
             DiagLog.i(
                 "NirvanaPerf",
-                "scroll frames=$perfFrames avg=${"%.1f".format(perfTotalMs / perfFrames)}ms max=${"%.1f".format(perfMaxMs)}ms slow=$perfSlow"
+                "scroll frames=$perfFrames avg=${"%.1f".format(perfTotalMs / perfFrames)}ms max=${"%.1f".format(perfMaxMs)}ms slow=$perfSlow" +
+                    " | per frame: lock=${"%.1f".format(perfLockWaitNs / 1e6 / perfFrames)} engine=${"%.1f".format(perfEngineNs / 1e6 / perfFrames)}" +
+                    " copy=${"%.1f".format(perfCopyNs / 1e6 / perfFrames)} present=${"%.1f".format(perfPresentNs / 1e6 / perfFrames)}ms"
             )
+            perfLockWaitNs = 0; perfEngineNs = 0; perfCopyNs = 0; perfPresentNs = 0
             perfFrames = 0; perfTotalMs = 0f; perfMaxMs = 0f; perfSlow = 0
         }
     }
@@ -849,7 +867,7 @@ class NirvanaView @JvmOverloads constructor(
             eng.render()
 
             surfaceReady = true
-            vulkanSurfaceAttached = holder.surface.isValid &&
+            vulkanSurfaceAttached = USE_VULKAN_SURFACE && holder.surface.isValid &&
                 eng.attachVulkanSurface(holder.surface, width.coerceAtLeast(1), height.coerceAtLeast(1))
             if (vulkanSurfaceAttached) {
                 pixelBitmap?.recycle()
@@ -937,15 +955,26 @@ class NirvanaView @JvmOverloads constructor(
             vulkanSurfaceAttached = false
         }
 
+        if (holder.surface.isValid) {
+            val tDirect = android.os.SystemClock.elapsedRealtimeNanos()
+            if (eng.presentToSurface(holder.surface)) {
+                perfPresentNs += android.os.SystemClock.elapsedRealtimeNanos() - tDirect
+                return
+            }
+        }
+
         allocateBuffers(w, h)
         val bmp = pixelBitmap ?: return
         val buf = directPixelBuffer ?: return
 
+        val tCopy = android.os.SystemClock.elapsedRealtimeNanos()
         buf.rewind()
         if (!eng.copyPixelsToBuffer(buf)) return
 
         buf.rewind()
         bmp.copyPixelsFromBuffer(buf)
+        val tPresent = android.os.SystemClock.elapsedRealtimeNanos()
+        perfCopyNs += tPresent - tCopy
 
         if (!holder.surface.isValid) return
 
@@ -964,6 +993,7 @@ class NirvanaView @JvmOverloads constructor(
             if (canvas != null) {
                 holder.unlockCanvasAndPost(canvas)
             }
+            perfPresentNs += android.os.SystemClock.elapsedRealtimeNanos() - tPresent
         }
     }
 

@@ -40,8 +40,10 @@ Read them with `adb shell cat /sdcard/Android/data/com.nirvana.browser/files/dia
 | github.com/rust-lang/rust | 3.2 s | 37–51 ms |
 | hi.m.wikipedia.org (भारत) | 10.7 s (layout alone 806 ms) | 22–24 ms |
 
-Every scroll frame on every site is over the 16.7 ms budget, so the phone scrolls at
-10–45 fps: this is the "laggy feel". S-01 and S-02 are the fix.
+Every scroll frame on every site was over the 16.7 ms budget, so the phone scrolled at
+10–45 fps: this was the "laggy feel". Fixed for page scrolling (see Done): now 14–17 ms.
+Still open: scrolling while a long script runs (S-01 lock split), inner scrollers (S-09),
+pinch zoom (S-08).
 
 ## Done
 
@@ -49,6 +51,7 @@ Every scroll frame on every site is over the 16.7 ms budget, so the phone scroll
 |---|---|---|
 | D-01 | (this commit) | The force-dark stylesheet (one grey for every `div` and `button`) is replaced by a paint-time filter like Chrome's: light backgrounds darkened and dark text lightened in CIELAB with hue kept; black logos and icons on transparency lightened; photos untouched; already-dark pages skipped. Wikipedia's wordmark is visible again. 7 unit tests |
 | I-02 | (this commit) | `DiagLog`: load, first-paint and scroll-frame lines also go to a file on the phone (host names only, capped at 512 KB) |
+| S-01/S-02 (scroll part) | (this commit) | Phone scroll went from 20–126 ms per frame to 14–17 ms (60 fps, vsync-bound) on Wikipedia, NDTV, BBC, Flipkart and GitHub. Three causes, each measured on the phone: (1) with the Vulkan surface every scroll frame painted the whole page twice (once in `ensure_framebuffer`, once in `present_surface`), and the shift-and-repaint path was off whenever the GPU was active; (2) presenting through Vulkan uploaded a new 10 MB texture per frame (~20 ms, and the textures piled up in the cache); now the frame is copied straight into the window buffer with `ANativeWindow_lock` (one memcpy), and the GPU cache frees images only it still holds; (3) a real rendering bug the CPU path exposed: `overflow` on html/body clipped the page to one screen (CSS Overflow §3.3 says it belongs to the viewport), which blanked Wikipedia and NDTV below the first screen. Tests: `viewport_overflow_test` |
 | L-01 | — | Correction: the progress bar already exists and runs (seen at ~85 % in a 4 s screenshot). Keeping the old page until the new one paints is also what Chrome does. The real problem is load time (L-02..L-04) |
 
 ---

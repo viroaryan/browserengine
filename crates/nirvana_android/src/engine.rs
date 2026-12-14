@@ -616,6 +616,11 @@ impl NirvanaEngine {
             return false;
         }
         let s = self.render_scale();
+        if !self.framebuffer_dirty && self.canvas.width == self.width && self.canvas.height == self.height {
+            // The canvas already holds this frame (scrolling shifts it and repaints only
+            // the new rows), so present it as one image instead of painting the page again.
+            return self.present_canvas_image(s);
+        }
         let layered = self
             .display_list
             .as_ref()
@@ -625,21 +630,28 @@ impl NirvanaEngine {
             // CPU renderer; the finished frame goes to the swapchain as one image.
             self.canvas.clear_with_color(self.canvas_bg);
             self.canvas.render_display_list_with_scale(&list, -self.scroll_x, -self.scroll_y, s);
-            let img = nirvana_gfx::image::DecodedImage::new(self.canvas.width, self.canvas.height, self.canvas.pixels.clone());
-            let mut frame = DisplayList::new();
-            frame.push(nirvana_gfx::display_list::DisplayCommand::FixedBegin);
-            frame.push(nirvana_gfx::display_list::DisplayCommand::DrawImage {
-                rect: nirvana_core::geometry::Rect::new(0.0, 0.0, self.canvas.width as f32 / s, self.canvas.height as f32 / s),
-                image: std::sync::Arc::new(img),
-            });
-            frame.push(nirvana_gfx::display_list::DisplayCommand::FixedEnd);
-            return self.gpu.present(&frame, self.width, self.height, 0.0, 0.0, s, self.canvas_bg);
+            self.framebuffer_dirty = false;
+            self.last_blit_scroll_px = Some(((self.scroll_x * s).round() as i64, (self.scroll_y * s).round() as i64));
+            return self.present_canvas_image(s);
         }
         if let Some(ref list) = self.display_list {
             return self.gpu.present(list, self.width, self.height, -self.scroll_x, -self.scroll_y, s, self.canvas_bg);
         }
         let empty = DisplayList::new();
         self.gpu.present(&empty, self.width, self.height, -self.scroll_x, -self.scroll_y, s, self.canvas_bg)
+    }
+
+    /// Sends the CPU canvas to the GPU swapchain as one full-screen image.
+    fn present_canvas_image(&mut self, s: f32) -> bool {
+        let img = nirvana_gfx::image::DecodedImage::new(self.canvas.width, self.canvas.height, self.canvas.pixels.clone());
+        let mut frame = DisplayList::new();
+        frame.push(nirvana_gfx::display_list::DisplayCommand::FixedBegin);
+        frame.push(nirvana_gfx::display_list::DisplayCommand::DrawImage {
+            rect: nirvana_core::geometry::Rect::new(0.0, 0.0, self.canvas.width as f32 / s, self.canvas.height as f32 / s),
+            image: std::sync::Arc::new(img),
+        });
+        frame.push(nirvana_gfx::display_list::DisplayCommand::FixedEnd);
+        self.gpu.present(&frame, self.width, self.height, 0.0, 0.0, s, self.canvas_bg)
     }
 
     /// Follows the system theme for `prefers-color-scheme` and `color-scheme: light dark`
@@ -1044,6 +1056,7 @@ impl NirvanaEngine {
                 self.canvas.render_display_list_with_scale(list, -self.scroll_x, -self.scroll_y, s);
             }
             self.framebuffer_dirty = false;
+            self.last_blit_scroll_px = Some(((self.scroll_x * s).round() as i64, (self.scroll_y * s).round() as i64));
             return;
         }
         self.framebuffer_dirty = false;
@@ -2649,7 +2662,9 @@ impl NirvanaEngine {
             let new_px_x = (self.scroll_x * s).round() as i64;
             let new_px_y = (self.scroll_y * s).round() as i64;
 
-            if !self.gpu.is_active()
+            // Whatever painted the canvas (CPU, GPU readback, or the frame a GPU surface
+            // presents, see `present_surface`), it is the current frame: shift it.
+            if !self.framebuffer_dirty
                 && let Some((old_px_x, old_px_y)) = self.last_blit_scroll_px
                 && new_px_x == old_px_x
             {
@@ -2725,7 +2740,10 @@ impl NirvanaEngine {
             }
 
             if self.gpu.has_surface() {
-                self.framebuffer_dirty = true;
+                // Keep the canvas current so the next scroll frame can shift it.
+                self.canvas.clear_with_color(self.canvas_bg);
+                self.canvas.render_display_list_with_scale(list, -self.scroll_x, -self.scroll_y, s);
+                self.framebuffer_dirty = false;
             } else if !self.gpu.paint(&mut self.canvas, list, -self.scroll_x, -self.scroll_y, s, self.canvas_bg) {
                 self.canvas.clear_with_color(self.canvas_bg);
                 self.canvas.render_display_list_with_scale(list, -self.scroll_x, -self.scroll_y, s);

@@ -193,6 +193,12 @@ class NirvanaEngine internal constructor(
      * Returns true on success, false if the buffer capacity is insufficient or native copy fails.
      */
     @Synchronized
+    /** Copies the current frame straight into [surface]; false when it cannot be locked. */
+    fun presentToSurface(surface: android.view.Surface): Boolean {
+        checkOpen()
+        return nativePresentToSurface(nativePtr, surface)
+    }
+
     fun copyPixelsToBuffer(directBuffer: java.nio.ByteBuffer): Boolean {
         checkOpen()
         require(directBuffer.isDirect) { "Buffer must be allocated via ByteBuffer.allocateDirect()" }
@@ -601,6 +607,7 @@ class NirvanaEngine internal constructor(
     ): Boolean
     private external fun nativeDetachVulkanSurface(enginePtr: Long)
     private external fun nativePresentSurface(enginePtr: Long): Boolean
+    private external fun nativePresentToSurface(enginePtr: Long, surface: android.view.Surface): Boolean
     private external fun nativeScrollBy(enginePtr: Long, dx: Float, dy: Float)
     private external fun nativeBeginScrollGesture(enginePtr: Long, x: Float, y: Float)
     private external fun nativeScrollTo(enginePtr: Long, x: Float, y: Float)

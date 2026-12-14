@@ -1302,7 +1302,12 @@ impl Renderer {
         let mut keys: Vec<(u64, usize)> = self.images.iter().map(|(k, t)| (t.last_used, *k)).collect();
         keys.sort_unstable();
         for (last, key) in keys {
-            if (frame - last > IMAGE_IDLE_FRAMES || total > IMAGE_BUDGET_BYTES)
+            // An image only this cache still holds can never be drawn again (textures are
+            // keyed by the image's address): free it now. Whole-frame images uploaded each
+            // scroll frame would otherwise pile up to the budget, 10 MB at a time.
+            let orphaned = last < frame
+                && self.images.get(&key).and_then(|t| t.keep.as_ref()).is_some_and(|k| Arc::strong_count(k) == 1);
+            if (orphaned || frame - last > IMAGE_IDLE_FRAMES || total > IMAGE_BUDGET_BYTES)
                 && let Some(t) = self.images.remove(&key) {
                     total -= t.bytes;
                     self.free_texture(t);

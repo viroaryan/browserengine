@@ -311,6 +311,87 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCopyP
 #[link(name = "android")]
 unsafe extern "C" {
     fn ANativeWindow_fromSurface(env: *mut std::ffi::c_void, surface: jni::sys::jobject) -> *mut std::ffi::c_void;
+    fn ANativeWindow_release(window: *mut std::ffi::c_void);
+    fn ANativeWindow_setBuffersGeometry(window: *mut std::ffi::c_void, width: i32, height: i32, format: i32) -> i32;
+    fn ANativeWindow_lock(window: *mut std::ffi::c_void, out_buffer: *mut NativeWindowBuffer, in_out_dirty: *mut std::ffi::c_void) -> i32;
+    fn ANativeWindow_unlockAndPost(window: *mut std::ffi::c_void) -> i32;
+}
+
+/// `ANativeWindow_Buffer` from `<android/native_window.h>`.
+#[cfg(target_os = "android")]
+#[repr(C)]
+struct NativeWindowBuffer {
+    width: i32,
+    height: i32,
+    stride: i32,
+    format: i32,
+    bits: *mut std::ffi::c_void,
+    reserved: [u32; 6],
+}
+
+/// Copies the engine's current frame straight into an `android.view.Surface` (one memcpy,
+/// no Bitmap, no Canvas, no GPU upload). Scrolling keeps that frame current by shifting it
+/// and painting only the new rows, so this is the whole cost of showing a scroll frame.
+/// Returns false when the surface cannot be locked (the caller falls back to a Canvas).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativePresentToSurface(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    surface: jni::objects::JObject,
+) -> jboolean {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if surface.is_null() {
+            return 0;
+        }
+        #[cfg(target_os = "android")]
+        {
+            const WINDOW_FORMAT_RGBA_8888: i32 = 1;
+            // SAFETY: `env` and `surface` are live JNI references for this call.
+            let win = unsafe { ANativeWindow_fromSurface(env.get_raw().cast(), surface.as_raw()) };
+            if win.is_null() {
+                return 0;
+            }
+            let ok = with_engine_mut(engine_ptr, |engine| {
+                engine.ensure_framebuffer();
+                let (w, h) = engine.dimensions();
+                let (w, h) = (w as i32, h as i32);
+                let pixels = engine.pixels();
+                if w <= 0 || h <= 0 || pixels.len() < (w * h * 4) as usize {
+                    return false;
+                }
+                // SAFETY: `win` is a window acquired above and released below; the buffer is
+                // only written between a successful lock and the matching unlockAndPost.
+                unsafe {
+                    if ANativeWindow_setBuffersGeometry(win, w, h, WINDOW_FORMAT_RGBA_8888) != 0 {
+                        return false;
+                    }
+                    let mut buf = std::mem::zeroed::<NativeWindowBuffer>();
+                    if ANativeWindow_lock(win, &mut buf, std::ptr::null_mut()) != 0 || buf.bits.is_null() {
+                        return false;
+                    }
+                    let ok = buf.width >= w && buf.height >= h && buf.format == WINDOW_FORMAT_RGBA_8888;
+                    if ok {
+                        let stride_bytes = buf.stride as usize * 4;
+                        let dst = std::slice::from_raw_parts_mut(buf.bits.cast::<u8>(), stride_bytes * buf.height as usize);
+                        let _ = crate::surface::blit_rgba_to_buffer(pixels, w as usize, h as usize, dst, stride_bytes);
+                    }
+                    ANativeWindow_unlockAndPost(win);
+                    ok
+                }
+            })
+            .unwrap_or(false);
+            // SAFETY: balances ANativeWindow_fromSurface above.
+            unsafe { ANativeWindow_release(win) };
+            jboolean::from(ok)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (env, engine_ptr);
+            0
+        }
+    }));
+    result.unwrap_or(0)
 }
 
 /// Attaches an Android `android.view.Surface` to the engine's Vulkan swapchain for direct
