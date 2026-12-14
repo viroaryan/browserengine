@@ -22,11 +22,11 @@ M = measured, C = found in the code, S = suspected (to be measured in its phase)
 | # | Weak point | Evidence | Phase |
 |---|------------|----------|-------|
 | 1 | 23k lines in 18 modules that no production file uses (QUIC/H3, web security, cosmetic filters, cubemaps, push sync, Indic shaping, multicol, subgrid, anchor, container queries, color4, TTC, WebP animation, CLDR data, GC stress) | C | wired in 2-9 |
-| 2 | `Atomics` missing in test262 runs although `atomics.rs` exists | M | 1 |
-| 3 | `DisposableStack`, `AsyncDisposableStack`, `using` missing | M | 1 |
-| 4 | test262 host object `$262` missing, so whole test groups cannot run | M | 1 |
-| 5 | `TypeError: Cannot convert undefined or null to object` cluster (78 tests) | M | 1 |
-| 6 | Tests expecting a throw that does not happen (107 tests) | M | 1 |
+| 2 | test262 language pass rate: last published 96.6 %, needs a fresh run | M (old) | 1 |
+| 3 | test262 built-ins pass rate: last published 99.0 %, needs a fresh run | M (old) | 1 |
+| 4 | test262 multi-realm and agent tests need a `$262` host object in the runner | C | 1 |
+| 5 | test262 module, async and intl402 groups have no recorded score | C | 1 |
+| 6 | `es_conformance.rs` (6.7k lines) is not called by any other production file | C | 1 |
 | 7 | No tracked test262 baseline; runs are manual and take long | C | 1 |
 | 8 | `vm.rs` is 11.7k lines: hard to test and change | C | 1 |
 | 9 | HTML parser is not tested against the html5lib tree-construction suite | S | 2 |
