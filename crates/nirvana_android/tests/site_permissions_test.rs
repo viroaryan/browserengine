@@ -38,6 +38,9 @@ fn open(manager: &mut TabManager, id: TabId, url: &str) {
         blocked_delta: 0,
         budget_truncations: Vec::new(),
         http_status: 200,
+        load_breakdown: String::new(),
+        script_downloads: None,
+        late_web_fonts: None,
     };
     engine(manager, id).apply_prepared_navigation(nav);
     manager.commit_navigation(id);

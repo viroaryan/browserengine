@@ -959,10 +959,18 @@ class MainActivity : AppCompatActivity() {
         val tabEngine = nirvanaView.engineForTab(tab.nativeId)
         navExecutor.submit {
             configureTabEngine(tabEngine, tab)
+            val t0 = android.os.SystemClock.elapsedRealtime()
             val snapPtr = tabEngine.beginNavPrefetch(url)
             val resPtr = tabEngine.executeNavPrefetch(snapPtr, url)
+            val t1 = android.os.SystemClock.elapsedRealtime()
             val applyResult = navGeneration.get() == myGen && tabs.any { it.id == targetTabId }
             val success = tabEngine.commitNavResult(resPtr, applyResult)
+            val t2 = android.os.SystemClock.elapsedRealtime()
+            com.nirvana.browser.engine.DiagLog.i(
+                "NirvanaPaint",
+                "fetch=${t1 - t0}ms commit=${t2 - t1}ms first_paint=${t2 - t0}ms host=${com.nirvana.browser.engine.DiagLog.hostOf(url)} " +
+                    tabEngine.lastLoadBreakdown()
+            )
             if (!applyResult) return@submit
 
             val navError = if (!success) tabEngine.lastError else null

@@ -52,11 +52,6 @@ impl GpuPainter {
         }
     }
 
-    /// Whether the GPU is enabled and has not failed (it repaints whole frames).
-    pub fn is_active(&self) -> bool {
-        self.enabled && self.failed.is_none()
-    }
-
     /// Whether a Vulkan window swapchain is attached for direct zero-readback presentation.
     pub fn has_surface(&self) -> bool {
         self.enabled && self.surface_attached

@@ -182,6 +182,10 @@ pub struct NirvanaEngine {
     /// Element named by the URL fragment (`:target`).
     target_element: Option<NodeId>,
     display_list: Option<DisplayList>,
+    /// Where the last navigation's fetch time went (see `PreparedNavigation::load_breakdown`).
+    last_load_breakdown: String,
+    /// Web fonts of this page that arrive after its first paint.
+    late_web_fonts: Option<LateWebFonts>,
     cached_doc_extent: (f32, f32),
     display_list_has_overlays: bool,
     last_blit_scroll_px: Option<(i64, i64)>,
@@ -310,6 +314,9 @@ pub struct NavSnapshot {
     /// Live CSS viewport width/height for `@media` evaluation during prefetch.
     pub viewport_w: f32,
     pub viewport_h: f32,
+    /// Images are loaded in the background after the first paint (the app), so the
+    /// navigation itself must not wait for them.
+    pub defer_images: bool,
 }
 
 /// Kind of `<script>` element discovered in the DOM.
@@ -353,7 +360,34 @@ pub struct PreparedNavigation {
     pub budget_truncations: Vec<&'static str>,
     /// HTTP status of the main document response (0 for non-HTTP navigations).
     pub http_status: u16,
+    /// Where the fetch time went, for the app's diagnostics log.
+    pub load_breakdown: String,
+    /// External scripts and module preloads still downloading. The first paint does not
+    /// need them (it shows the script-free page), so they finish in the background and
+    /// the scripts run once they are in.
+    pub script_downloads: Option<ScriptDownloads>,
+    /// Web fonts still downloading after the first paint (see `FONT_BLOCK`).
+    pub late_web_fonts: Option<LateWebFonts>,
 }
+
+/// A downloaded web font: family, weight, italic, file bytes.
+pub type WebFont = (String, u16, bool, Vec<u8>);
+
+/// Web fonts that missed the first paint, delivered as each one lands.
+pub type LateWebFonts = std::sync::mpsc::Receiver<WebFont>;
+
+/// How long the first paint waits for web fonts before drawing with fallback fonts.
+const FONT_BLOCK: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long the font download keeps starting new requests.
+const FONT_DOWNLOAD_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Background download of a page's scripts: code by index into `ordered_scripts`, and
+/// `(url, source)` of `<link rel="modulepreload">` modules.
+pub type ScriptDownloads = std::thread::JoinHandle<(Vec<(usize, String)>, Vec<(String, String)>)>;
+
+/// How long the background script download keeps starting new requests.
+const SCRIPT_DOWNLOAD_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
 
 impl NirvanaEngine {
     /// Creates a new `NirvanaEngine` instance with given viewport dimensions.
@@ -384,6 +418,8 @@ impl NirvanaEngine {
             hovered_element: None,
             target_element: None,
             display_list: None,
+            last_load_breakdown: String::new(),
+            late_web_fonts: None,
             cached_doc_extent: (width as f32, height as f32),
             display_list_has_overlays: false,
             last_blit_scroll_px: None,
@@ -639,6 +675,16 @@ impl NirvanaEngine {
         }
         let empty = DisplayList::new();
         self.gpu.present(&empty, self.width, self.height, -self.scroll_x, -self.scroll_y, s, self.canvas_bg)
+    }
+
+    /// Appends one timed step to [`Self::last_load_breakdown`].
+    pub fn note_load_step(&mut self, step: &str) {
+        self.last_load_breakdown.push_str(step);
+    }
+
+    /// Where the last navigation's fetch time went, for diagnostics.
+    pub fn last_load_breakdown(&self) -> &str {
+        &self.last_load_breakdown
     }
 
     /// Sends the CPU canvas to the GPU swapchain as one full-screen image.
@@ -989,6 +1035,7 @@ impl NirvanaEngine {
             limits: *self.budget.limits(),
             viewport_w: (self.width as f32 / self.scale_factor).max(10.0),
             viewport_h: (self.height as f32 / self.scale_factor).max(10.0),
+            defer_images: self.background_images,
         }
     }
 
@@ -1493,6 +1540,7 @@ impl NirvanaEngine {
 
     fn begin_prepared_navigation(&mut self, nav: PreparedNavigation, paint_first: bool) {
         let apply_started = std::time::Instant::now();
+        self.last_load_breakdown = nav.load_breakdown.clone();
         // A page that was still waiting for its scripts is replaced before they ran.
         self.pending_page_scripts = None;
         // The old page is gone for good: its MediaSource stores (up to
@@ -1553,6 +1601,7 @@ impl NirvanaEngine {
             }
         }
 
+        self.late_web_fonts = nav.late_web_fonts;
         for (family, weight, italic, bytes) in nav.loaded_web_fonts {
             let _ = nirvana_font::register_web_font(&family, weight, italic, &bytes);
         }
@@ -1623,6 +1672,7 @@ impl NirvanaEngine {
             self.storage_hub.clone(),
         );
         if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE js setup at {} ms", apply_started.elapsed().as_millis()); }
+        let setup_ms = apply_started.elapsed().as_millis();
         js.set_counters(self.counters.clone());
         let (vw, vh) = self.css_viewport();
         js.set_viewport(vw, vh);
@@ -1633,6 +1683,7 @@ impl NirvanaEngine {
 
         let pending = PendingPageScripts {
             js,
+            script_downloads: nav.script_downloads,
             shared_dom,
             prefetched_modules: nav.prefetched_modules,
             ordered_scripts: nav.ordered_scripts,
@@ -1649,6 +1700,10 @@ impl NirvanaEngine {
             self.pending_page_scripts = Some(Box::new(pending));
             self.render_guarded();
             self.first_paint_at = Some(std::time::Instant::now());
+            self.last_load_breakdown.push_str(&format!(
+                " | commit: setup={setup_ms}ms first_render={}ms",
+                apply_started.elapsed().as_millis() - setup_ms
+            ));
             if std::env::var_os("NIRVANA_PROFILE").is_some() {
                 eprintln!("PROFILE progressive first paint at {} ms", apply_started.elapsed().as_millis());
             }
@@ -1663,13 +1718,23 @@ impl NirvanaEngine {
         let Some(pending) = self.pending_page_scripts.take() else { return false };
         let PendingPageScripts {
             mut js,
+            script_downloads,
             shared_dom,
-            prefetched_modules,
-            ordered_scripts,
+            mut prefetched_modules,
+            mut ordered_scripts,
             final_url,
             final_url_str,
             started: apply_started,
         } = *pending;
+        let scripts_from = self.first_paint_at.map_or(0, |t| t.elapsed().as_millis());
+        if let Some(Ok((codes, modules))) = script_downloads.map(std::thread::JoinHandle::join) {
+            for (idx, code) in codes {
+                if let Some(slot) = ordered_scripts.get_mut(idx) {
+                    slot.code = Some(code);
+                }
+            }
+            prefetched_modules.extend(modules);
+        }
         // Inputs typed into the script-free page (a search box) stay in the page.
         if self.js_enabled {
             let limits = *self.budget.limits();
@@ -1773,6 +1838,10 @@ impl NirvanaEngine {
         if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE first render alone: {} ms", ready_started.elapsed().as_millis()); }
         self.notify_observers_and_image_loads();
         if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE first render + observers: {} ms", ready_started.elapsed().as_millis()); }
+        Self::log_android(&format!(
+            "page scripts ran {scripts_from}..{} ms after first paint",
+            self.first_paint_at.map_or(0, |t| t.elapsed().as_millis())
+        ));
         true
     }
 
@@ -2204,7 +2273,12 @@ impl NirvanaEngine {
         let max_bg = self.budget.limits().max_images.min(48);
 
         for raw in style_tree.background_image_urls() {
-            if self.images.contains_key(&raw) || self.failed_bg_urls.contains(&raw) || !seen.insert(raw.clone()) {
+            if self.images.contains_key(&raw)
+                || self.failed_bg_urls.contains(&raw)
+                || self.images_in_flight.contains(&raw)
+                || self.failed_dom_image_urls.contains(&raw)
+                || !seen.insert(raw.clone())
+            {
                 continue;
             }
             let trimmed = raw.trim();
@@ -2249,9 +2323,15 @@ impl NirvanaEngine {
         }
 
         let max_bytes = self.budget.limits().max_image_bytes;
-        let loader = self.loader.clone();
         let ua = if self.desktop_mode { DESKTOP_UA } else { MOBILE_UA };
         let dnt = self.do_not_track;
+        if self.background_images {
+            // The page paints now; each image lands on a later frame (as `<img>` ones do).
+            let jobs = jobs.into_iter().map(|(raw, u)| (raw, u, None)).collect();
+            self.spawn_background_image_jobs(jobs, ua, dnt, max_bytes);
+            return;
+        }
+        let loader = self.loader.clone();
         let decoded_out: Mutex<Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>)>> =
             Mutex::new(Vec::new());
         let failed_out: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -2565,6 +2645,7 @@ impl NirvanaEngine {
             }
         }
         let mut stored = false;
+        let had_in_flight = !self.images_in_flight.is_empty();
         for (src, out) in ready {
             self.images_in_flight.remove(&src);
             match out {
@@ -2577,7 +2658,31 @@ impl NirvanaEngine {
                 }
             }
         }
+        if had_in_flight && self.images_in_flight.is_empty() {
+            let since = self.first_paint_at.map_or(0, |t| t.elapsed().as_millis());
+            Self::log_android(&format!("background images all in, {since} ms after first paint"));
+        }
         stored
+    }
+
+    /// Registers web fonts that arrived since the last tick; true when any did (the font
+    /// generation in the style key then makes the next frame lay text out again).
+    fn drain_late_web_fonts(&mut self) -> bool {
+        let Some(rx) = self.late_web_fonts.as_ref() else { return false };
+        let mut added = false;
+        loop {
+            match rx.try_recv() {
+                Ok((family, weight, italic, bytes)) => {
+                    added |= nirvana_font::register_web_font(&family, weight, italic, &bytes);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.late_web_fonts = None;
+                    break;
+                }
+            }
+        }
+        added
     }
 
     /// Whether background image jobs of this document are still running.
@@ -4283,7 +4388,15 @@ impl NirvanaEngine {
         self.anim_time_ms += delta_ms as f64;
         self.css_timeline.set_clock(self.anim_time_ms);
         let mut executed = 0;
-        if self.pending_page_scripts.is_some()
+        // Images that land before the scripts start are on screen while they run (a big
+        // page's scripts hold the engine for seconds), so they wait a little for those.
+        let images_settled = self.images_in_flight.is_empty()
+            || self.first_paint_at.is_none_or(|t| t.elapsed() >= SCRIPTS_WAIT_FOR_IMAGES);
+        if images_settled
+            && self.pending_page_scripts.as_ref().is_some_and(|p| {
+                // Waiting here would hold the engine (and scrolling) until the downloads end.
+                p.script_downloads.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
+            })
             && self.first_paint_at.is_none_or(|t| t.elapsed() >= FIRST_PAINT_SHOW_TIME)
         {
             // Lays out and paints again itself.
@@ -4291,6 +4404,9 @@ impl NirvanaEngine {
             return 1;
         }
         let mut mutated = self.flush_scroll_work();
+        if self.drain_late_web_fonts() {
+            mutated = true;
+        }
         if self.drain_background_images() {
             mutated = true;
         }
@@ -4671,6 +4787,7 @@ fn strip_viewport_clips(list: &mut DisplayList, viewport_h: f32, document_h: f32
 #[derive(Debug)]
 struct PendingPageScripts {
     js: nirvana_js::JsRuntime,
+    script_downloads: Option<ScriptDownloads>,
     shared_dom: std::rc::Rc<std::cell::RefCell<DomTree>>,
     prefetched_modules: Vec<(String, String)>,
     ordered_scripts: Vec<DiscoveredScript>,
@@ -4685,6 +4802,9 @@ type ImageDelivery = (String, Option<(String, Arc<nirvana_gfx::image::DecodedIma
 
 /// How long a progressive commit's script-free frame has to reach the screen before the
 /// page's scripts take the engine.
+/// Longest time a page's scripts wait for its first images (see `step_timers`).
+const SCRIPTS_WAIT_FOR_IMAGES: std::time::Duration = std::time::Duration::from_secs(2);
+
 const FIRST_PAINT_SHOW_TIME: std::time::Duration = std::time::Duration::from_millis(60);
 
 /// How long script-inserted scripts may run before a page's first paint.
@@ -5399,6 +5519,7 @@ pub fn fetch_navigation_offline_safe(
 ) -> Result<PreparedNavigation, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    let nav_started = std::time::Instant::now();
 
     let mut effective_url_str = url_str.trim().to_string();
     if snap.https_only && effective_url_str.starts_with("http://") {
@@ -5437,6 +5558,9 @@ pub fn fetch_navigation_offline_safe(
             blocked_delta: 0,
             budget_truncations: Vec::new(),
             http_status: 0,
+            load_breakdown: String::new(),
+            script_downloads: None,
+            late_web_fonts: None,
         });
     }
 
@@ -5562,6 +5686,7 @@ pub fn fetch_navigation_offline_safe(
         decoded
     };
 
+    let html_ms = nav_started.elapsed().as_millis();
     let parse_start = std::time::Instant::now();
     let (mut dom, dom_truncated) = parse_html_with_options(
         &html,
@@ -5600,8 +5725,6 @@ pub fn fetch_navigation_offline_safe(
         Css(usize, Url),
         PreloadFont(Url),
         Image(String, String, Url),
-        Script(usize, Url),
-        ModulePreload(Url),
     }
 
     // Speculative preload hints (`<link rel="preload" as="style|font">`) discovered from raw HTML
@@ -5666,6 +5789,7 @@ pub fn fetch_navigation_offline_safe(
 
     let mut seen_img = HashSet::new();
     let mut img_count = 0usize;
+    let mut deferred_images = 0usize;
     let mut img_refused = 0usize;
     for (_nid, src) in discover_images(&dom) {
         if !seen_img.insert(src.clone()) {
@@ -5686,6 +5810,10 @@ pub fn fetch_navigation_offline_safe(
             img_refused += 1;
             continue;
         }
+        if snap.defer_images {
+            deferred_images += 1;
+            continue;
+        }
         let canonical = img_url.as_str();
         jobs.push(SubJob::Image(src, canonical, img_url));
         img_count += 1;
@@ -5694,12 +5822,14 @@ pub fn fetch_navigation_offline_safe(
         budget_truncations.push("images");
     }
 
-    let mut ordered_scripts: Vec<DiscoveredScript> = if snap.js_enabled {
+    let ordered_scripts: Vec<DiscoveredScript> = if snap.js_enabled {
         discover_scripts(&dom)
     } else {
         Vec::new()
     };
     let mut ext_script_count = 0usize;
+    let mut script_jobs: Vec<(usize, Url, Option<String>)> = Vec::new();
+    let mut module_jobs: Vec<Url> = Vec::new();
     if snap.js_enabled {
         for (idx, s) in ordered_scripts.iter().enumerate() {
             if s.kind == ScriptKind::ImportMap {
@@ -5723,7 +5853,7 @@ pub fn fetch_navigation_offline_safe(
             ) {
                 continue;
             }
-            jobs.push(SubJob::Script(idx, script_url));
+            script_jobs.push((idx, script_url, s.nonce.clone()));
             ext_script_count += 1;
         }
         // Concurrently prefetch `<link rel="modulepreload" href="...">` so ES module imports
@@ -5756,7 +5886,7 @@ pub fn fetch_navigation_offline_safe(
                 ) {
                     continue;
                 }
-                jobs.push(SubJob::ModulePreload(mod_url));
+                module_jobs.push(mod_url);
                 pre_count += 1;
             }
         }
@@ -5767,10 +5897,30 @@ pub fn fetch_navigation_offline_safe(
         Mutex::new(Vec::new());
     let anim_results: Mutex<Vec<(String, String, nirvana_gfx::image::AnimatedImage)>> =
         Mutex::new(Vec::new());
-    let script_results: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
-    let module_preload_results: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
     let worker_truncations: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
+    let job_kinds = jobs.iter().fold((0usize, script_jobs.len() + module_jobs.len(), 0usize, 0usize), |mut k, j| {
+        match j {
+            SubJob::Css(..) => k.0 += 1,
+            SubJob::Image(..) => k.2 += 1,
+            SubJob::PreloadFont(..) => k.3 += 1,
+        }
+        k
+    });
+    // Started first so the script downloads overlap the stylesheet wave and the first paint.
+    let script_downloads = (!script_jobs.is_empty() || !module_jobs.is_empty()).then(|| {
+        spawn_script_downloads(
+            snap.loader.clone(),
+            gate.clone(),
+            script_jobs,
+            module_jobs,
+            ua,
+            doc_url_str.clone(),
+            snap.do_not_track,
+        )
+    });
+    let wave_started = std::time::Instant::now();
+    let slowest: Mutex<(u128, String)> = Mutex::new((0, String::new()));
     if !jobs.is_empty() {
         let next_idx = AtomicUsize::new(0);
         let budget_start = std::time::Instant::now();
@@ -5795,6 +5945,10 @@ pub fn fetch_navigation_offline_safe(
                         }
                         let i = next_idx.fetch_add(1, Ordering::Relaxed);
                         let Some(job) = jobs.get(i) else { break };
+                        let job_started = std::time::Instant::now();
+                        let _slow = SlowestJob(&slowest, job_started, match job {
+                            SubJob::Css(_, u) | SubJob::PreloadFont(u) | SubJob::Image(_, _, u) => u,
+                        });
                         match job {
                             SubJob::PreloadFont(font_url) => {
                                 // Warms the shared HTTP ResourceCache so `fetch_web_fonts_from_sheets`
@@ -5901,44 +6055,6 @@ pub fn fetch_navigation_offline_safe(
                                     }
                                 }
                             }
-                            SubJob::Script(dom_idx, script_url) => {
-                                let nonce = ordered_scripts
-                                    .get(*dom_idx)
-                                    .and_then(|s| s.nonce.as_deref());
-                                if let Ok(r) = loader_ref.fetch_fast_with_headers(script_url, &headers) {
-                                    let landed = final_hop(&r).unwrap_or_else(|| script_url.clone());
-                                    if gate_ref
-                                        .check_script_redirect(script_url, &landed, nonce, false)
-                                        .is_err()
-                                    {
-                                        continue;
-                                    }
-                                    if r.status >= 200 && r.status < 300 && r.body.len() <= MAX_SCRIPT_BYTES {
-                                        script_results
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .push((*dom_idx, r.decoded_text()));
-                                    }
-                                }
-                            }
-                            SubJob::ModulePreload(mod_url) => {
-                                if let Ok(r) = loader_ref.fetch_fast_with_headers(mod_url, &headers) {
-                                    let landed = final_hop(&r).unwrap_or_else(|| mod_url.clone());
-                                    if gate_ref
-                                        .check_redirect(RequestKind::Script, mod_url, &landed)
-                                        .is_err()
-                                    {
-                                        continue;
-                                    }
-                                    if r.status >= 200 && r.status < 300 && r.body.len() <= MAX_SCRIPT_BYTES {
-                                        let code = r.decoded_text();
-                                        module_preload_results
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .push((mod_url.as_str(), code));
-                                    }
-                                }
-                            }
                         }
                     }
                 });
@@ -5954,7 +6070,10 @@ pub fn fetch_navigation_offline_safe(
         .iter()
         .map(|(i, u, _, s)| (*i, u.clone(), s))
         .collect();
-    let loaded_web_fonts = fetch_web_fonts_from_sheets(
+    let wave_ms = wave_started.elapsed().as_millis();
+    let (slowest_ms, slowest_url) = slowest.into_inner().unwrap_or_else(|e| e.into_inner());
+    let fonts_started = std::time::Instant::now();
+    let (loaded_web_fonts, late_web_fonts) = fetch_web_fonts_from_sheets(
         &dom,
         &url,
         &css_for_fonts,
@@ -5964,6 +6083,7 @@ pub fn fetch_navigation_offline_safe(
         ua,
         snap.do_not_track,
     );
+    let fonts_ms = fonts_started.elapsed().as_millis();
     let mut external_stylesheet_sources = Vec::with_capacity(css_vec.len());
     let mut external_stylesheets = Vec::with_capacity(css_vec.len());
     let mut external_stylesheet_urls = Vec::with_capacity(css_vec.len());
@@ -5971,12 +6091,6 @@ pub fn fetch_navigation_offline_safe(
         external_stylesheet_urls.push(css_requested.get(idx).cloned().unwrap_or_default());
         external_stylesheet_sources.push(raw);
         external_stylesheets.push(sheet);
-    }
-
-    for (idx, code) in script_results.into_inner().unwrap_or_else(|e| e.into_inner()) {
-        if let Some(slot) = ordered_scripts.get_mut(idx) {
-            slot.code = Some(code);
-        }
     }
 
     Ok(PreparedNavigation {
@@ -5992,11 +6106,17 @@ pub fn fetch_navigation_offline_safe(
         decoded_images: img_results.into_inner().unwrap_or_else(|e| e.into_inner()),
         animated_images: anim_results.into_inner().unwrap_or_else(|e| e.into_inner()),
         ordered_scripts,
-        prefetched_modules: module_preload_results.into_inner().unwrap_or_else(|e| e.into_inner()),
+        prefetched_modules: Vec::new(),
+        script_downloads,
+        late_web_fonts,
         loaded_web_fonts,
         blocked_delta: local_adblock.blocked_count(),
         budget_truncations,
         http_status,
+        load_breakdown: format!(
+            "html={html_ms}ms wave={wave_ms}ms (css={} scripts={} images={} preload_fonts={}, deferred_images={deferred_images}, slowest={}ms {}) fonts={}ms",
+            job_kinds.0, job_kinds.1, job_kinds.2, job_kinds.3, slowest_ms, slowest_url, fonts_ms
+        ),
     })
 }
 
@@ -6126,9 +6246,9 @@ fn fetch_web_fonts_from_sheets(
     loader: &ResourceLoader,
     gate: &SecurityGate,
     adblock: &nirvana_adblock::AdBlockEngine,
-    ua: &str,
+    ua: &'static str,
     dnt: bool,
-) -> Vec<(String, u16, bool, Vec<u8>)> {
+) -> (Vec<WebFont>, Option<LateWebFonts>) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
@@ -6220,69 +6340,150 @@ fn fetch_web_fonts_from_sheets(
     }
 
     if jobs.is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
 
-    let results: Mutex<Vec<(String, u16, bool, Vec<u8>)>> = Mutex::new(Vec::new());
-    let next_idx = AtomicUsize::new(0);
-    let budget_start = std::time::Instant::now();
-    let workers = jobs.len().min(4);
-
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| {
-                let mut headers = vec![("User-Agent", ua), ("Referer", doc_url_str.as_str())];
-                if dnt {
-                    headers.push(("DNT", "1"));
-                }
-                loop {
-                    if budget_start.elapsed().as_secs_f32() > 1.5 {
-                        break;
+    // Downloads run on their own thread and hand each face over as it lands, so the
+    // first paint waits at most `FONT_BLOCK` and later faces swap in on a later frame
+    // (`font-display: swap`, which is what most sites ask for).
+    let (tx, rx) = std::sync::mpsc::channel::<WebFont>();
+    let loader = loader.clone();
+    let gate = gate.clone();
+    let referer = doc_url_str.to_string();
+    let queued = jobs.len();
+    std::thread::spawn(move || {
+        let next_idx = AtomicUsize::new(0);
+        let budget_start = std::time::Instant::now();
+        let tx = Mutex::new(tx);
+        std::thread::scope(|s| {
+            for _ in 0..jobs.len().min(4) {
+                s.spawn(|| {
+                    let mut headers = vec![("User-Agent", ua), ("Referer", referer.as_str())];
+                    if dnt {
+                        headers.push(("DNT", "1"));
                     }
-                    let i = next_idx.fetch_add(1, Ordering::Relaxed);
-                    let Some((family, weight, italic, font_url)) = jobs.get(i) else {
-                        break;
-                    };
-                    if let Ok(r) = loader.fetch_fast_with_headers(font_url, &headers) {
+                    while budget_start.elapsed() < FONT_DOWNLOAD_BUDGET {
+                        let i = next_idx.fetch_add(1, Ordering::Relaxed);
+                        let Some((family, weight, italic, font_url)) = jobs.get(i) else {
+                            break;
+                        };
+                        let Ok(r) = loader.fetch_fast_with_headers(font_url, &headers) else { continue };
                         let landed = final_hop(&r).unwrap_or_else(|| font_url.clone());
-                        if gate
-                            .check_redirect(RequestKind::Font, font_url, &landed)
-                            .is_err()
+                        if gate.check_redirect(RequestKind::Font, font_url, &landed).is_err()
+                            || !(200..300).contains(&r.status)
+                            || r.body.len() > MAX_FONT_BYTES
                         {
                             continue;
                         }
-                        if r.status >= 200 && r.status < 300 && r.body.len() <= MAX_FONT_BYTES {
-                            results
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .push((family.clone(), *weight, *italic, r.body));
+                        let tx = tx.lock().unwrap_or_else(|e| e.into_inner());
+                        for (_, fam, w, it) in aliases.iter().filter(|(idx, ..)| *idx == i) {
+                            let _ = tx.send((fam.clone(), *w, *it, r.body.clone()));
                         }
+                        let _ = tx.send((family.clone(), *weight, *italic, r.body));
                     }
-                }
-            });
-        }
+                });
+            }
+        });
     });
 
-    let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
-    for (idx, fam, w, it) in aliases {
-        let (jf, jw, ji, _) = &jobs[idx];
-        if let Some(bytes) = results.iter().find(|(f, rw, ri, _)| f == jf && rw == jw && ri == ji).map(|r| r.3.clone()) {
-            results.push((fam, w, it, bytes));
+    let deadline = std::time::Instant::now() + FONT_BLOCK;
+    let mut results = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(font) => results.push(font),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return (results, None),
         }
     }
     if std::env::var_os("NIRVANA_DEBUG_FONTS").is_some() {
-        eprintln!(
-            "web fonts: {} queued, {} fetched in {:.0} ms",
-            jobs.len(),
-            results.len(),
-            budget_start.elapsed().as_secs_f32() * 1000.0
-        );
-        for (fam, w, it, _) in &jobs {
-            let got = results.iter().any(|(f, rw, ri, _)| f == fam && rw == w && ri == it);
-            eprintln!("  {} {fam} {w}{}", if got { "ok  " } else { "MISS" }, if *it { " italic" } else { "" });
+        eprintln!("web fonts: {queued} queued, {} in time for the first paint", results.len());
+    }
+    (results, Some(rx))
+}
+
+/// Records, when dropped, how long one prefetch job took if it is the slowest so far
+/// (host and file name only, for the diagnostics log).
+struct SlowestJob<'a>(&'a std::sync::Mutex<(u128, String)>, std::time::Instant, &'a Url);
+
+impl Drop for SlowestJob<'_> {
+    fn drop(&mut self) {
+        let ms = self.1.elapsed().as_millis();
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if ms > slot.0 {
+            let file = self.2.path().rsplit('/').next().unwrap_or("");
+            *slot = (ms, format!("{}/{}", self.2.host().unwrap_or(""), file.chars().take(40).collect::<String>()));
         }
     }
-    results
+}
+
+/// Downloads a page's external scripts and module preloads on a thread of their own
+/// (see [`PreparedNavigation::script_downloads`]), with the same redirect and size checks
+/// as every other subresource.
+fn spawn_script_downloads(
+    loader: ResourceLoader,
+    gate: SecurityGate,
+    scripts: Vec<(usize, Url, Option<String>)>,
+    modules: Vec<Url>,
+    ua: &'static str,
+    referer: String,
+    dnt: bool,
+) -> ScriptDownloads {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    enum Job {
+        Script(usize, Url, Option<String>),
+        Module(Url),
+    }
+    std::thread::spawn(move || {
+        let jobs: Vec<Job> = scripts
+            .into_iter()
+            .map(|(i, u, n)| Job::Script(i, u, n))
+            .chain(modules.into_iter().map(Job::Module))
+            .collect();
+        let next = AtomicUsize::new(0);
+        let started = std::time::Instant::now();
+        let codes = Mutex::new(Vec::new());
+        let preloaded = Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..jobs.len().min(8) {
+                s.spawn(|| {
+                    let mut headers = vec![("User-Agent", ua), ("Referer", referer.as_str())];
+                    if dnt {
+                        headers.push(("DNT", "1"));
+                    }
+                    while started.elapsed() < SCRIPT_DOWNLOAD_BUDGET {
+                        let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                        let (url, nonce) = match job {
+                            Job::Script(_, u, n) => (u, n.as_deref()),
+                            Job::Module(u) => (u, None),
+                        };
+                        let Ok(r) = loader.fetch_fast_with_headers(url, &headers) else { continue };
+                        let landed = final_hop(&r).unwrap_or_else(|| url.clone());
+                        let allowed = match job {
+                            Job::Script(..) => gate.check_script_redirect(url, &landed, nonce, false).is_ok(),
+                            Job::Module(_) => gate.check_redirect(RequestKind::Script, url, &landed).is_ok(),
+                        };
+                        if !allowed || !(200..300).contains(&r.status) || r.body.len() > MAX_SCRIPT_BYTES {
+                            continue;
+                        }
+                        let code = r.decoded_text();
+                        match job {
+                            Job::Script(idx, ..) => codes.lock().unwrap_or_else(|e| e.into_inner()).push((*idx, code)),
+                            Job::Module(u) => preloaded
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((u.as_str().to_string(), code)),
+                        }
+                    }
+                });
+            }
+        });
+        (
+            codes.into_inner().unwrap_or_else(|e| e.into_inner()),
+            preloaded.into_inner().unwrap_or_else(|e| e.into_inner()),
+        )
+    })
 }
 
 /// Returns the parsed final URL of a response when the transport reports it.

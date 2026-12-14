@@ -193,6 +193,12 @@ class NirvanaEngine internal constructor(
      * Returns true on success, false if the buffer capacity is insufficient or native copy fails.
      */
     @Synchronized
+    /** Where the last navigation's fetch time went, for the diagnostics log. */
+    fun lastLoadBreakdown(): String {
+        checkOpen()
+        return nativeLastLoadBreakdown(nativePtr) ?: ""
+    }
+
     /** Copies the current frame straight into [surface]; false when it cannot be locked. */
     fun presentToSurface(surface: android.view.Surface): Boolean {
         checkOpen()
@@ -607,6 +613,7 @@ class NirvanaEngine internal constructor(
     ): Boolean
     private external fun nativeDetachVulkanSurface(enginePtr: Long)
     private external fun nativePresentSurface(enginePtr: Long): Boolean
+    private external fun nativeLastLoadBreakdown(enginePtr: Long): String?
     private external fun nativePresentToSurface(enginePtr: Long, surface: android.view.Surface): Boolean
     private external fun nativeScrollBy(enginePtr: Long, dx: Float, dy: Float)
     private external fun nativeBeginScrollGesture(enginePtr: Long, x: Float, y: Float)

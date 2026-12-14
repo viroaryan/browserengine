@@ -1218,7 +1218,9 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCommi
         if apply == 0 {
             return 0;
         }
+        let lock_started = std::time::Instant::now();
         let mut guard = manager();
+        let lock_ms = lock_started.elapsed().as_millis();
         let active = guard.active_id();
         let Some(tab) = guard.resolve_mut(engine_ptr as u64) else {
             return 0;
@@ -1245,7 +1247,12 @@ let committed = match *boxed {
             }
         };
         if committed == 1 {
+            let flush_started = std::time::Instant::now();
             let _ = guard.flush_profile();
+            let flush_ms = flush_started.elapsed().as_millis();
+            if let Some(engine) = guard.resolve_mut(engine_ptr as u64).and_then(|t| t.engine.as_mut()) {
+                engine.note_load_step(&format!(" lock_wait={lock_ms}ms profile_save={flush_ms}ms"));
+            }
         }
         committed
     })
@@ -1724,4 +1731,16 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeVideo
         Some(json) => env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
         None => std::ptr::null_mut(),
     }
+}
+
+/// Where the last navigation's fetch time went (HTML, subresource wave, fonts).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeLastLoadBreakdown<'a>(
+    env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    engine_ptr: jlong,
+) -> jni::sys::jstring {
+    let text = catch_unwind(|| with_engine_mut(engine_ptr, |engine| engine.last_load_breakdown().to_string()).unwrap_or_default())
+        .unwrap_or_default();
+    env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }

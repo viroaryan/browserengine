@@ -27,6 +27,9 @@ fn page(url: &str, html: &str) -> NirvanaEngine {
         blocked_delta: 0,
         budget_truncations: Vec::new(),
         http_status: 200,
+        load_breakdown: String::new(),
+        script_downloads: None,
+        late_web_fonts: None,
     });
     e.render();
     e
