@@ -1,9 +1,9 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–6/10 Complete & Wired — 379,398 Non-Test LOC**)
+**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–7/10 Complete & Wired — 391,707 Non-Test LOC**)
 **Verification status:**
-- **Universal Phase 6 `--release` Suite (`priti12` full suite):** **0 failed** across all unit + integration suites (`jit_ic_spec_test` 22/22, `es_conformance_test` 23/23, `vm_test` 90/90, plus all 95 lib unit tests)
-- **Non-Test Source LOC:** **379,398 LOC** (`364,548` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+12,242 non-test LOC** in Phase 6; **+80,448 non-test LOC** total across Phases 1–6 from the `298,950` non-test baseline)
+- **Universal Phase 7 `--release` Suite (`nirvana_style` + `nirvana_layout`):** **0 failed** across all unit + integration suites (`modern_css_layout_test` 20/20, `top_layer_ui_test` 22/22, plus all incremental style/layout and existing crate suites)
+- **Non-Test Source LOC:** **391,707 LOC** (`376,857` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+12,309 non-test LOC** in Phase 7; **+92,757 non-test LOC** total across Phases 1–7 from the `298,950` non-test baseline)
 - **Phase 1–5 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** All 8 production crates (`nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, `nirvana_media`, `nirvana_a11y`, `nirvana_devtools`, `nirvana_ipc`) + `nirvana_storage`/`nirvana_pdf` wired into `NirvanaEngine` (`WebPlatformRuntime`, `MediaA11yPdfBridge`, `BrowserUxBridge`) and JNI (`nativeGetTalkBackTreeJson`, `nativeDispatchDevToolsRpc`, `nativeGetBrowserUxStatusJson`), alongside Phases 1–4 (`DiskResourceCache`, `DnsPrefetchCache`, `NavigationProgressTracker`, `WebVitalsTracker`, `DiagRingBuffer`, `CompositorSharedState`, `PinchZoomController`, `ScrollAnchorTracker`, `BfCacheStore`, `IdleCallbackScheduler`, `ImeController`, `PointerEventDispatcher`).
 
 ---

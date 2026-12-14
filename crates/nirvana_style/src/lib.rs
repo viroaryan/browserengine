@@ -9,10 +9,25 @@ pub mod effects;
 pub mod incremental;
 pub mod matcher;
 pub mod properties;
+pub mod top_layer_ui;
 pub mod user_agent;
 pub mod values;
 
 pub use compute::{compute_styles, compute_styles_animated, StyleTree};
+pub use top_layer_ui::{
+    AnchorElementSpec, AnchorFunction, AnchorName, AnchorPositionSolver, AnchorRegistry,
+    AnchorSide, AnchorSizeDimension, AnchorSizeFunction, AnchoredRect, BackdropStyle,
+    CssScopeResolver, DetailsAccordionManager, DetailsContentPhase, DetailsContentStyle,
+    DetailsState, DetailsToggleEvent, DialogClosedBy, DialogController, DialogEvent,
+    DialogOpenState, DiscreteFlipTiming, DiscreteTransitionPlanner, ElementHierarchy, ElementId,
+    FocusManager, InertSubtreeTracker, InsetValue, OverlayMode, PopoverController,
+    PopoverEventKind, PopoverMode, PopoverState, PopoverToggleEvent, PopoverTriggerAction,
+    PositionArea, PositionTryFallback, PositionTryOption, PositionTryOrder, PositionVisibility,
+    PseudoClassState, Rect, ScheduledTransition, ScopeRule, ScopedCascadeWinner,
+    SimpleElementTree, SizeValue, StartingStyleResolver, StartingStyleRule, StyleChangeContext,
+    StylePropertyMap, TopLayerEntry, TopLayerHitResult, TopLayerKind, TopLayerPaintItem,
+    TopLayerStack, TopLayerUiEngine, TopLayerUiError, TransitionBehavior, TransitionPropertySpec,
+};
 pub use incremental::{
     compute_style_diff, compute_style_diff_detailed, inherited_properties_changed,
     AncestorBloomFilter, AncestorBloomStack, BloomFilter64, DomMutation, IncrementalStyleStats,

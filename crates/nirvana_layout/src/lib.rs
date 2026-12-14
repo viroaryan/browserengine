@@ -15,6 +15,7 @@ pub mod inline;
 pub mod layout;
 pub mod length;
 mod line_clamp;
+pub mod modern_css_layout;
 pub mod multicol;
 pub mod position;
 pub mod scroll;
@@ -39,6 +40,22 @@ pub use incremental_layout::{
     RelayoutBoundaryStats, RelayoutRootReport, ScheduledRelayoutRoot, SizeSpec, WritingModeKey,
 };
 pub use layout::{layout_document, layout_document_with_context};
+pub use modern_css_layout::{
+    AspectRatioSpec, AuditIssue, AuditIssueKind, AuditSeverity, AuditThresholds,
+    AuditableLayoutNode, BalancedLineBreaker, BalancedLines, BoxEdges, CounterDirective,
+    DisplayContentsSplicer, DisplayMode, FlexAlignContent, FlexBasisContentSolver, FlexBasisSpec,
+    FlexContainerSpec, FlexDirection, FlexItemSpec, FlexJustifyContent, FlexWrap,
+    FormattingContextKind, GridAxisPlacement, GridLineSpec, InheritedStyleSnapshot, ItemAlignment,
+    LaidOutLine, LaidOutRuby, LaidOutRubyPair, LayoutAuditReport, LayoutF64Auditor, LayoutPoint,
+    LayoutRect, LayoutSize, LineBreakConfig, LineBreakMode, LogicalBoxNode, MergedLineNameMap,
+    ModernCssLayoutEngine, ModernLayoutError, MultiAxisStickyResolver, ParentGridTracks,
+    ParentTrack, ParentTrackIntrinsicContribution, PlacedSubgridItem, PositionedRubyCluster,
+    ResolvedFlexItem, ResolvedFlexLayout, ResolvedFlexLine, ResolvedStickyBox, ResolvedSubgrid,
+    ResolvedSubgridTrack, RubyAlign, RubyContainerConfig, RubyLayoutEngine, RubyOverhangMode,
+    RubyPair, RubyPosition, RubyTextRun, ScrollContainerClip, SpliceReport, SplicedChild,
+    StickyAxisDetail, StickyBoxRole, StickyBoxSpec, StickyInsets, SubgridAxisMode,
+    SubgridDefinition, SubgridItem, SubgridSolver, WordToken,
+};
 pub use spatial_hit::{
     ClipChainStore, ClipNode, ClipNodeId, CoordAuditReport, CoordGuardStats,
     DefaultStyleProvider, FixedAnchor, HitBoxDescriptor, HitBoxEntry, HitBoxId, HitBoxKind,
