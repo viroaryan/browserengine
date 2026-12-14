@@ -90,6 +90,7 @@ pub enum Lookup {
 #[derive(Debug)]
 pub struct ResourceCache {
     inner: Mutex<Inner>,
+    disk: Mutex<Option<std::sync::Arc<crate::disk_cache::DiskResourceCache>>>,
     max_entries: usize,
     max_bytes: usize,
     max_entry_bytes: usize,
@@ -237,10 +238,26 @@ impl ResourceCache {
         let max_bytes = max_bytes.max(1);
         Self {
             inner: Mutex::new(Inner::default()),
+            disk: Mutex::new(None),
             max_entries: max_entries.max(1),
             max_bytes,
             max_entry_bytes: max_entry_bytes.min(max_bytes),
         }
+    }
+
+    /// Attaches a persistent RFC 9111 `DiskResourceCache` directory so hits/stores survive restarts.
+    pub fn attach_disk_cache(
+        &self,
+        root_dir: &std::path::Path,
+    ) -> Result<(), crate::disk_cache::DiskCacheError> {
+        let cache = crate::disk_cache::DiskResourceCache::open_default(root_dir)?;
+        *self.disk.lock().unwrap_or_else(|p| p.into_inner()) = Some(std::sync::Arc::new(cache));
+        Ok(())
+    }
+
+    /// Returns the attached persistent disk cache, if any.
+    pub fn disk_cache(&self) -> Option<std::sync::Arc<crate::disk_cache::DiskResourceCache>> {
+        self.disk.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -267,22 +284,42 @@ impl ResourceCache {
 
     /// Looks a URL up as of `now` (Unix seconds). A fresh hit counts as a use for LRU.
     pub fn lookup_at(&self, url: &str, now: i64) -> Lookup {
-        let mut inner = self.lock();
-        let tick = inner.touch();
-        let Some(entry) = inner.entries.get_mut(url) else {
-            return Lookup::Miss;
-        };
-        if now < entry.expires_at {
-            entry.last_used = tick;
-            return Lookup::Fresh(entry.response.clone());
+        {
+            let mut inner = self.lock();
+            let tick = inner.touch();
+            if let Some(entry) = inner.entries.get_mut(url) {
+                if now < entry.expires_at {
+                    entry.last_used = tick;
+                    return Lookup::Fresh(entry.response.clone());
+                }
+                if entry.has_validator() {
+                    return Lookup::Stale {
+                        if_none_match: entry.etag.clone(),
+                        if_modified_since: entry.last_modified.clone(),
+                    };
+                }
+                inner.remove(url);
+            }
         }
-        if entry.has_validator() {
-            return Lookup::Stale {
-                if_none_match: entry.etag.clone(),
-                if_modified_since: entry.last_modified.clone(),
-            };
+        if let Some(disk) = self.disk_cache() {
+            match disk.lookup_at(url, &[], now) {
+                crate::disk_cache::DiskLookup::Fresh(hit) => {
+                    self.insert_memory_only(url.to_string(), hit.response.clone(), now);
+                    return Lookup::Fresh(hit.response);
+                }
+                crate::disk_cache::DiskLookup::Stale {
+                    if_none_match,
+                    if_modified_since,
+                    ..
+                } => {
+                    return Lookup::Stale {
+                        if_none_match,
+                        if_modified_since,
+                    };
+                }
+                crate::disk_cache::DiskLookup::Miss => {}
+            }
         }
-        inner.remove(url);
         Lookup::Miss
     }
 
@@ -338,6 +375,13 @@ impl ResourceCache {
 
     /// [`ResourceCache::insert`] as of `now` (Unix seconds).
     pub fn insert_at(&self, url: String, response: Response, now: i64) {
+        if let Some(disk) = self.disk_cache() {
+            let _ = disk.store_at(&url, &[], response.clone(), now);
+        }
+        self.insert_memory_only(url, response, now);
+    }
+
+    fn insert_memory_only(&self, url: String, response: Response, now: i64) {
         let mut inner = self.lock();
         inner.remove(&url);
         let Some(ttl) = freshness_lifetime(&response, now) else {

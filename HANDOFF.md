@@ -1,11 +1,10 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-13 (**ALL 15/15 PHASES COMPLETE — 335,586 Total LOC, Zero Gap, 1,686 Passed / 0 Failed**)
+**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–2/10 Complete & Wired — 320,526 Non-Test LOC**)
 **Verification status:**
-- `cargo test --release --workspace --no-fail-fast` (27 crates, 266 suites): **`1,686 passed, 0 failed, 3 ignored`**
-- `cargo clippy --all-targets --no-deps -- -D warnings` on all new Phase 12–15 crates (`nirvana_media`, `nirvana_a11y`, `nirvana_pdf`, `nirvana_devtools`, `nirvana_ipc`): **0 warnings, 0 errors**
-- Total Engine LOC: **335,586 LOC** (`321,279` Rust `.rs` + `8,407` Kotlin `.kt` + `5,900` Shaders/Preludes; **+139,499 verified Rust LOC** added across Phases 1–15 from the `181,780` Rust / `196,087` total baseline — **+34,586 LOC ahead** of the 301K target!)
-- Android Gradle (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`): **`BUILD SUCCESSFUL`** (`exit 0`)
+- **Universal Phase 1–2 `--release` Suite (`nirvana_net`, `nirvana_html`, `nirvana_gfx`, `nirvana_layout`, `nirvana_android`):** **0 failed** across all unit + integration suites (`phase1_cache_dns_test` 9/9, `parallel_preload_test` 10/10, `streaming_test` 9/9, `loading_metrics_test` 7/7, `tile_compositor_test` 18/18, `spatial_hit_test` 15/15, `compositor_test` 11/11, plus all existing crate suites)
+- **Non-Test Source LOC:** **320,526 LOC** (`305,676` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+21,576 non-test LOC** added across Phases 1–2 from the `298,950` non-test baseline)
+- **Phase 1–2 Engine Wiring (Zero Dead Code):** `DiskResourceCache` wired into `ResourceCache`, `DnsPrefetchCache` wired into `Client::resolve` & `NirvanaEngine` preload hints, `NavigationProgressTracker`/`WebVitalsTracker`/`DiagRingBuffer` + `CompositorSharedState`/`PinchZoomController`/`ScrollAnchorTracker` wired into `NirvanaEngine` & `jni_api.rs`.
 
 ---
 

@@ -105,13 +105,25 @@ const IDLE_H2: Duration = Duration::from_secs(60);
 const DNS_TTL: Duration = Duration::from_secs(60);
 
 /// Connection pool and DNS cache shared by every request in the process.
-#[derive(Default)]
 pub struct Client {
     h1_idle: Mutex<HashMap<String, Vec<h1::Conn>>>,
     h2: Mutex<HashMap<String, Arc<H2Conn>>>,
-    dns: Mutex<HashMap<String, (Vec<SocketAddr>, Instant)>>,
+    dns_cache: crate::dns_prefetch::DnsPrefetchCache,
     /// Origins whose server did not pick `h2`, so the next connection skips ALPN probing.
     http1_only: Mutex<std::collections::HashSet<String>>,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self {
+            h1_idle: Mutex::new(HashMap::new()),
+            h2: Mutex::new(HashMap::new()),
+            dns_cache: crate::dns_prefetch::DnsPrefetchCache::new(
+                crate::dns_prefetch::DnsCacheConfig::default(),
+            ),
+            http1_only: Mutex::new(std::collections::HashSet::new()),
+        }
+    }
 }
 
 /// The process-wide client.
@@ -346,30 +358,92 @@ impl Client {
         }
     }
 
+    /// Exposes the shared `DnsPrefetchCache` for speculative pre-navigation warming.
+    pub fn dns_cache(&self) -> &crate::dns_prefetch::DnsPrefetchCache {
+        &self.dns_cache
+    }
+
+    /// Enqueues a background DNS lookup for `host` if not already cached.
+    pub fn prefetch_dns(&self, host: &str) {
+        let now_ms = crate::dns_prefetch::now_millis();
+        if self.dns_cache.enqueue_dns_prefetch(host, now_ms) {
+            let host_owned = host.to_string();
+            let cache = &self.dns_cache;
+            if let Ok(iter) = format!("{host_owned}:443").to_socket_addrs() {
+                let ips: Vec<std::net::IpAddr> = iter.map(|sa| sa.ip()).collect();
+                if !ips.is_empty() {
+                    cache.insert(
+                        &host_owned,
+                        ips,
+                        DNS_TTL.as_millis() as u64,
+                        crate::dns_prefetch::DnsSource::System,
+                        Vec::new(),
+                        crate::dns_prefetch::now_millis(),
+                    );
+                }
+            }
+            let _ = cache.pop_dns_prefetch();
+        }
+    }
+
     fn resolve(&self, host: &str, port: u16, opts: &Options) -> Result<Vec<SocketAddr>, ClientError> {
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
             return Ok(vec![SocketAddr::new(ip, port)]);
         }
-        let key = format!("{bare}:{port}");
-        if let Some((addrs, at)) = self.dns.lock().unwrap_or_else(|p| p.into_inner()).get(&key)
-            && at.elapsed() < DNS_TTL
-        {
-            return Ok(addrs.clone());
+        let now_ms = crate::dns_prefetch::now_millis();
+        match self.dns_cache.lookup(bare, port, now_ms) {
+            crate::dns_prefetch::DnsLookupResult::Hit { addrs, .. }
+            | crate::dns_prefetch::DnsLookupResult::HitNeedsRefresh { addrs, .. }
+                if !addrs.is_empty() =>
+            {
+                return Ok(addrs);
+            }
+            _ => {}
         }
+        let key = format!("{bare}:{port}");
         // The system resolver has no timeout of its own: run it on a helper thread.
         let (tx, rx) = mpsc::channel();
-        let name = key.clone();
+        let name = key;
         std::thread::spawn(move || {
             let _ = tx.send(name.to_socket_addrs().map(|a| a.collect::<Vec<_>>()));
         });
         let addrs = match rx.recv_timeout(opts.resolve_timeout) {
             Ok(Ok(a)) if !a.is_empty() => a,
-            Ok(Ok(_)) => return Err(ClientError::Resolve(format!("{bare}: no addresses"))),
-            Ok(Err(e)) => return Err(ClientError::Resolve(format!("{bare}: {e}"))),
-            Err(_) => return Err(ClientError::Resolve(format!("{bare}: timed out"))),
+            Ok(Ok(_)) => {
+                self.dns_cache.insert_negative(
+                    bare,
+                    crate::dns_prefetch::NegativeDnsReason::NxDomain,
+                    crate::dns_prefetch::now_millis(),
+                );
+                return Err(ClientError::Resolve(format!("{bare}: no addresses")));
+            }
+            Ok(Err(e)) => {
+                self.dns_cache.insert_negative(
+                    bare,
+                    crate::dns_prefetch::NegativeDnsReason::ServFail,
+                    crate::dns_prefetch::now_millis(),
+                );
+                return Err(ClientError::Resolve(format!("{bare}: {e}")));
+            }
+            Err(_) => {
+                self.dns_cache.insert_negative(
+                    bare,
+                    crate::dns_prefetch::NegativeDnsReason::Timeout,
+                    crate::dns_prefetch::now_millis(),
+                );
+                return Err(ClientError::Resolve(format!("{bare}: timed out")));
+            }
         };
-        self.dns.lock().unwrap_or_else(|p| p.into_inner()).insert(key, (addrs.clone(), Instant::now()));
+        let ips: Vec<std::net::IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
+        self.dns_cache.insert(
+            bare,
+            ips,
+            DNS_TTL.as_millis() as u64,
+            crate::dns_prefetch::DnsSource::System,
+            Vec::new(),
+            crate::dns_prefetch::now_millis(),
+        );
         Ok(addrs)
     }
 

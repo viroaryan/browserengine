@@ -1744,3 +1744,25 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeLastL
         .unwrap_or_default();
     env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+/// Returns the current navigation progress in `[0.0, 1.0]` (`L-01`, `I-01`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetLoadProgress(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    engine_ptr: jlong,
+) -> jni::sys::jfloat {
+    catch_unwind(|| with_engine(engine_ptr, NirvanaEngine::load_progress).unwrap_or(0.0)).unwrap_or(0.0)
+}
+
+/// Returns a compact Core Web Vitals summary (`TTFB`/`FCP`/`LCP`/`CLS`, `L-25`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetWebVitalsSummary<'a>(
+    env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    engine_ptr: jlong,
+) -> jni::sys::jstring {
+    let text = catch_unwind(|| with_engine(engine_ptr, NirvanaEngine::web_vitals_summary).unwrap_or_default())
+        .unwrap_or_default();
+    env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}

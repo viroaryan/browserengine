@@ -7,6 +7,7 @@
 //! `#![allow(unsafe_code)]`.
 #![deny(unsafe_code)]
 
+pub mod compositor;
 pub mod engine;
 mod gpu_paint;
 pub mod hit_test;

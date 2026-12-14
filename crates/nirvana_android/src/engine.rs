@@ -294,6 +294,18 @@ pub struct NirvanaEngine {
     pub do_not_track: bool,
     pub js_enabled: bool,
     pub force_dark_mode: bool,
+    /// Real-time Chrome-aligned navigation progress tracker (`L-01`, `I-01`).
+    loading_progress: crate::loading_metrics::NavigationProgressTracker,
+    /// Real-time Core Web Vitals tracker (`TTFB`/`FP`/`FCP`/`LCP`/`CLS`, `L-25`).
+    web_vitals: crate::loading_metrics::WebVitalsTracker,
+    /// Host-only 512 KiB circular diagnostic ring buffer (`I-02`).
+    diag_ring: crate::loading_metrics::DiagRingBuffer,
+    /// Decoupled lock-free compositor shared state (`S-01`).
+    compositor_state: std::sync::Arc<crate::compositor::CompositorSharedState>,
+    /// Pinch-zoom and visual viewport controller (`S-11`).
+    pinch_zoom: crate::compositor::PinchZoomController,
+    /// CSS scroll anchoring tracker across late relayouts (`S-18`).
+    scroll_anchor: crate::compositor::ScrollAnchorTracker,
 }
 
 /// Thread-safe snapshot of engine network & policy configuration for lock-free off-thread navigation prefetching.
@@ -493,7 +505,37 @@ impl NirvanaEngine {
             do_not_track: true,
             js_enabled: true,
             force_dark_mode: false,
+            loading_progress: crate::loading_metrics::NavigationProgressTracker::new(),
+            web_vitals: crate::loading_metrics::WebVitalsTracker::new(0.0, width as f32, height as f32),
+            diag_ring: crate::loading_metrics::DiagRingBuffer::new(),
+            compositor_state: crate::compositor::CompositorSharedState::new_shared(),
+            pinch_zoom: crate::compositor::PinchZoomController::new(
+                crate::compositor::CompositorSize::new(width as f32, height as f32),
+            ),
+            scroll_anchor: crate::compositor::ScrollAnchorTracker::new(),
         }
+    }
+
+    /// Returns the current navigation progress in `[0.0, 1.0]` (`L-01`, `I-01`).
+    pub fn load_progress(&self) -> f32 {
+        self.loading_progress.current_update().progress
+    }
+
+    /// Returns the latest Core Web Vitals snapshot (`TTFB`/`FP`/`FCP`/`LCP`/`CLS`).
+    pub fn web_vitals_snapshot(&self) -> crate::loading_metrics::WebVitalsSnapshot {
+        self.web_vitals.snapshot()
+    }
+
+    /// Returns a compact single-line summary of Core Web Vitals for the current page.
+    pub fn web_vitals_summary(&self) -> String {
+        let s = self.web_vitals.snapshot();
+        format!(
+            "ttfb={}ms fcp={}ms lcp={}ms cls={:.3}",
+            s.ttfb_ms.map_or(-1, |v| v.round() as i64),
+            s.fcp_ms.map_or(-1, |v| v.round() as i64),
+            s.lcp_ms.map_or(-1, |v| v.round() as i64),
+            s.cls,
+        )
     }
 
     /// Returns the active scale factor (e.g. mobile device pixel ratio).
@@ -1495,24 +1537,41 @@ impl NirvanaEngine {
 
     /// Navigates to a given URL string, resolving redirects, stylesheets, images, and scripts.
     pub fn navigate(&mut self, url_str: &str) -> Result<(), String> {
+        self.loading_progress.start_navigation(url_str, 0.0);
+        self.web_vitals.reset(0.0, self.width as f32, self.height as f32);
+        self.diag_ring.log_navigation_phase(
+            url_str,
+            0.0,
+            crate::loading_metrics::NavigationPhase::Connecting,
+            0.05,
+        );
         let snap = self.create_nav_snapshot(url_str);
         let started = std::time::Instant::now();
         let fetched = fetch_navigation_offline_safe(url_str, &snap);
+        let fetch_ms = started.elapsed().as_secs_f64() * 1000.0;
         let profile = std::env::var_os("NIRVANA_PROFILE").is_some();
         if profile {
             eprintln!("PROFILE navigation fetch: {} ms", started.elapsed().as_millis());
         }
         match fetched {
             Ok(prepared) => {
+                self.web_vitals.record_ttfb(fetch_ms);
+                self.loading_progress.on_headers_received(prepared.http_status, None, fetch_ms);
                 self.clear_crash();
                 let applied = std::time::Instant::now();
                 self.apply_prepared_navigation(prepared);
+                let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+                self.loading_progress.on_complete(total_ms);
+                self.web_vitals.record_load(total_ms);
+                self.diag_ring.log_web_vitals(url_str, total_ms, &self.web_vitals.snapshot());
                 if profile {
                     eprintln!("PROFILE apply navigation: {} ms", applied.elapsed().as_millis());
                 }
                 Ok(())
             }
             Err(e) => {
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                self.loading_progress.cancel(crate::loading_metrics::StopReason::NetworkError, elapsed_ms);
                 self.last_nav_error = Some(e.clone());
                 Err(e)
             }
@@ -1700,6 +1759,10 @@ impl NirvanaEngine {
             self.pending_page_scripts = Some(Box::new(pending));
             self.render_guarded();
             self.first_paint_at = Some(std::time::Instant::now());
+            let fp_ms = apply_started.elapsed().as_secs_f64() * 1000.0;
+            self.loading_progress.on_first_paint_ready();
+            self.web_vitals.record_first_paint(fp_ms);
+            self.web_vitals.record_first_contentful_paint(fp_ms);
             self.last_load_breakdown.push_str(&format!(
                 " | commit: setup={setup_ms}ms first_render={}ms",
                 apply_started.elapsed().as_millis() - setup_ms
@@ -2758,6 +2821,8 @@ impl NirvanaEngine {
         self.scroll_x = target_x;
         self.scroll_y = target_y;
         self.page_scrolled = true;
+        self.compositor_state
+            .publish_scroll(self.scroll_x, self.scroll_y, max_x, max_y);
         if let Some(ref js) = self.js_runtime {
             js.set_scroll_offset(self.scroll_x, self.scroll_y);
         }
@@ -2890,6 +2955,42 @@ impl NirvanaEngine {
     #[inline]
     pub fn scroll_offset(&self) -> (f32, f32) {
         (self.scroll_x, self.scroll_y)
+    }
+
+    /// Returns the lock-free shared compositor state handle (`S-01`) for UI/render threads.
+    #[inline]
+    pub fn compositor_shared_state(&self) -> std::sync::Arc<crate::compositor::CompositorSharedState> {
+        std::sync::Arc::clone(&self.compositor_state)
+    }
+
+    /// Reads the latest tear-free compositor snapshot (`S-01`).
+    #[inline]
+    pub fn compositor_snapshot(&self) -> crate::compositor::CompositorSnapshot {
+        self.compositor_state.snapshot()
+    }
+
+    /// Returns a reference to the pinch-zoom controller (`S-11`).
+    #[inline]
+    pub fn pinch_zoom_controller(&self) -> &crate::compositor::PinchZoomController {
+        &self.pinch_zoom
+    }
+
+    /// Returns a mutable reference to the pinch-zoom controller (`S-11`).
+    #[inline]
+    pub fn pinch_zoom_controller_mut(&mut self) -> &mut crate::compositor::PinchZoomController {
+        &mut self.pinch_zoom
+    }
+
+    /// Returns a reference to the scroll anchor tracker (`S-18`).
+    #[inline]
+    pub fn scroll_anchor_tracker(&self) -> &crate::compositor::ScrollAnchorTracker {
+        &self.scroll_anchor
+    }
+
+    /// Returns a mutable reference to the scroll anchor tracker (`S-18`).
+    #[inline]
+    pub fn scroll_anchor_tracker_mut(&mut self) -> &mut crate::compositor::ScrollAnchorTracker {
+        &mut self.scroll_anchor
     }
 
     /// Returns the total scrollable document dimensions `(width, height)` in O(1) from cached layout extent.
@@ -5731,6 +5832,17 @@ pub fn fetch_navigation_offline_safe(
     // join Wave 1 so critical fonts warm the HTTP cache in parallel with CSS/scripts instead of
     // waiting behind the subresource barrier.
     let preload_hints = nirvana_html::scan_preload_hints(&html);
+    for pre_href in preload_hints
+        .stylesheets
+        .iter()
+        .chain(preload_hints.fonts.iter())
+    {
+        if let Ok(pre_url) = url.join(pre_href)
+            && let Some(host) = pre_url.host()
+        {
+            nirvana_net::client::shared().prefetch_dns(host);
+        }
+    }
     let mut jobs: Vec<SubJob> = Vec::new();
     let mut seen_css = HashSet::new();
     let mut css_count = 0usize;
