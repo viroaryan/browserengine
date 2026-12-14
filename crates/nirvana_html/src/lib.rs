@@ -8,6 +8,7 @@
 pub mod entities;
 pub mod entity_table;
 pub mod lazy_media;
+pub mod parallel_preload;
 pub mod preload;
 pub mod streaming;
 pub mod token;
@@ -16,6 +17,19 @@ pub mod tree_builder;
 pub mod xhtml;
 
 pub use lazy_media::{best_srcset_candidate, hydrate_lazy_media};
+pub use parallel_preload::{
+    CanonicalUrl, ColorSchemePreference, ConnectionHint, ConnectionHintKind, CssDiscoveredKind,
+    CssDiscoveredResource, CssImportCoordinator, CssImportScanner, CssScannerConfig,
+    DiscoverySource, EnqueueOutcome, FirstPaintEvent, FirstPaintStatus, FontFaceMetadata,
+    FontFormat, ImageFormatSupport, ImgCandidateInput, MediaOrientation, ParsedUrl, PictureSource,
+    PointerType, PreloadPriority, PreloadRequest, PreloadScheduler, PreloadSchedulerConfig,
+    PreloadSchedulerStats, ProgressiveLoadConfig, ProgressiveLoadSession, ProgressiveLoadStats,
+    ProgressiveStep, ResourceLifecycleState, ScheduledResource, SelectedImageCandidate,
+    SelectionPolicy, SelectionReason, SrcsetSelector, ViewportEnvironment, canonicalize_url,
+    evaluate_media_query_list, evaluate_sizes_attr, extract_origin, is_fetchable_url,
+    is_non_network_url, normalize_dot_segments, parse_absolute_url, parse_css_length_px,
+    resolve_url,
+};
 pub use preload::{PreloadHints, scan_preload_hints};
 pub use streaming::{
     CharsetSource, CrossOriginMode, DomPatch, FetchPriority, IncrementalDecoder, PendingScript,
