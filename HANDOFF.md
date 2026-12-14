@@ -1,9 +1,9 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–7/10 Complete & Wired — 391,707 Non-Test LOC**)
+**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–8/10 Complete & Wired — 405,454 Non-Test LOC**)
 **Verification status:**
-- **Universal Phase 7 `--release` Suite (`nirvana_style` + `nirvana_layout`):** **0 failed** across all unit + integration suites (`modern_css_layout_test` 20/20, `top_layer_ui_test` 22/22, plus all incremental style/layout and existing crate suites)
-- **Non-Test Source LOC:** **391,707 LOC** (`376,857` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+12,309 non-test LOC** in Phase 7; **+92,757 non-test LOC** total across Phases 1–7 from the `298,950` non-test baseline)
+- **Universal Phase 8 `--release` Suite (`nirvana_font` + `nirvana_gfx`):** **0 failed** across all unit + integration suites (`color_emoji_fonts_test` 23/23, `paint_controls_svg_test` 21/21, plus all Indic shaping, tile compositor, retained DL, and SVG suites)
+- **Non-Test Source LOC:** **405,454 LOC** (`390,604` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+13,747 non-test LOC** in Phase 8; **+106,504 non-test LOC** total across Phases 1–8 from the `298,950` non-test baseline — **400K+ NON-TEST MILESTONE CROSSED!**)
 - **Phase 1–5 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** All 8 production crates (`nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, `nirvana_media`, `nirvana_a11y`, `nirvana_devtools`, `nirvana_ipc`) + `nirvana_storage`/`nirvana_pdf` wired into `NirvanaEngine` (`WebPlatformRuntime`, `MediaA11yPdfBridge`, `BrowserUxBridge`) and JNI (`nativeGetTalkBackTreeJson`, `nativeDispatchDevToolsRpc`, `nativeGetBrowserUxStatusJson`), alongside Phases 1–4 (`DiskResourceCache`, `DnsPrefetchCache`, `NavigationProgressTracker`, `WebVitalsTracker`, `DiagRingBuffer`, `CompositorSharedState`, `PinchZoomController`, `ScrollAnchorTracker`, `BfCacheStore`, `IdleCallbackScheduler`, `ImeController`, `PointerEventDispatcher`).
 
 ---

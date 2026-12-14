@@ -2,6 +2,7 @@
 //! Pure-Rust typography: font loading, family matching, fallback, metrics, and glyph rasterization.
 
 pub mod color;
+pub mod color_emoji_fonts;
 pub mod font;
 pub mod indic_scripts;
 pub mod metrics;
@@ -25,3 +26,17 @@ pub use run::{
     rasterize_run, rasterize_run_directed, space_width,
 };
 pub use webfont::register_web_font;
+pub use color_emoji_fonts::{
+    Affine2x3, BigGlyphMetrics, BitmapStrike, CbdtCblcDecoder, CbdtError, CbdtGlyphSpec,
+    CbdtStrikeSpec, CbdtTable, CblcCbdtBuilder, CblcIndexSubTable, CblcTable, ClipBox,
+    ColorEmojiFormat, ColorLine, ColorStop, ColrError, ColrEvalConfig, ColrPaint, ColrV1Builder,
+    ColrV1Evaluator, ColrV1Table, CompositeMode, CpalBuilder, CpalPaletteType, CpalTable,
+    CssFontShorthand, EmojiBitmapGlyph, EmojiBitmapPayload, ExtendMode, FontDataLoader,
+    FontDisplay, FontDisplayPhase, FontDisplayTimeline, FontFace as CssFontFace,
+    FontFaceDescriptors, FontFaceError, FontFaceId, FontFaceLoadStatus, FontFaceSet,
+    FontFaceSetEvent, FontFaceSetLoadStatus, FontFormat, FontLoadMetrics, FontRenderAction,
+    FontSource, FontStretchRange, FontStyleValue, FontWeightRange, GlyphOutline,
+    GlyphOutlineProvider, InMemoryFontLoader, PaintNodeSpec, RgbaCanvas, RgbaColor,
+    SbitLineMetrics, SfntTableDirectory, SimpleGlyphOutlines, SmallGlyphMetrics, SubsetDescriptor,
+    SubsetLoadPlan, SubsetLoadPlanner, UnicodeRange, UnicodeRangeError, UnicodeRangeSet,
+};

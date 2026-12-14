@@ -15,6 +15,7 @@ pub mod gradient;
 pub mod hit;
 pub mod image;
 pub mod layer;
+pub mod paint_controls_svg;
 pub mod path2d_conic;
 pub mod retained_dl;
 pub mod shadow;
@@ -60,4 +61,21 @@ pub use retained_dl::{
     DEFAULT_BFCACHE_MAX_ENTRIES, DEFAULT_BFCACHE_TTL_MS, DEFAULT_DECODED_BUDGET,
     DEFAULT_FRAME_BUDGET_MS, DEFAULT_MIN_RUNNABLE_SLACK_MS, MAX_IDLE_SLICE_MS,
     MAX_TARGET_DIMENSION, MIN_DECODED_BUDGET,
+};
+pub use paint_controls_svg::{
+    AccentColor, AlphaMask, AspectAlign, BandingMetrics, CaretSpec, CheckboxValue, CircleRadius,
+    CircleSpec, ClipPathParseError, ClipPathRasterizer, ClipPathShape, ConicGradientSpec,
+    ControlKind, ControlPaintMetrics, ControlState, ControlTheme, ControlThemePalette, CssLength,
+    DitherMode, DitheredGradientPainter, EllipseSpec, FillRule, FlattenedContour, FocusRingSpec,
+    FocusRingStyle, ForeignHtmlBlock, GradientColorRamp, GradientInterpolation, GradientPaintStats,
+    GradientSpec, GradientSpread, GradientStop, GradientStopSummary, InsetSpec,
+    LinearGradientSpec, LinearRgba, MeterRegion, MeterSpec, NativeControlPainter, OklabColor,
+    OklchColor, PaintSurface, PathClipSpec, Point2D, PolygonSpec, Position2D, PreserveAspectRatio,
+    ProgressSpec, RadialGradientSpec, Radii2D, RangeOrientation, RangeSpec, RangeTickMark, Rect2D,
+    ResolvedSvgStyle, ResolvedUseNode, Rgba8, SelectSpec, SelectionHandleKind, SelectionHandleSpec,
+    SelectionRangeSpec, SvgEmbeddedPainter, SvgForeignObjectBox, SvgForeignObjectContent, SvgNode,
+    SvgNodeKind, SvgPaint, SvgPaintReport, SvgPathCommand, SvgStyleProps, SvgSymbolRegistry,
+    SvgUseError, SvgUseResolutionReport, SvgUseResolver, SvgViewBox, Transform2D,
+    dither_threshold, flatten_svg_path, linear_to_srgb_f32, linear_to_srgb_u8,
+    normalize_css_gradient_stops, parse_svg_path_data, srgb_f32_to_linear, srgb_u8_to_linear,
 };
