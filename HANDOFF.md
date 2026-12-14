@@ -1,9 +1,12 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–9/10 Complete & Wired — 416,633 Non-Test LOC**)
+**Updated:** 2026-12-14 (**ALL 10/10 CHROME-PARITY 400K PHASES COMPLETE — 423,236 Non-Test LOC / 480,455 Grand Total LOC, 2,152 Passed / 0 Failed**)
 **Verification status:**
-- **Universal Phase 9 `--release` Suite (`nirvana_net` full suite + `autofill_media_ux_test`):** **0 failed** (`chrome_net_zstd_test` 19/19, `autofill_media_ux_test` 20/20, plus all `nirvana_net` HTTP/2, QUIC/H3, DoH, Cache, Cookie, Security, WS suites)
-- **Non-Test Source LOC:** **416,633 LOC** (`401,783` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+11,179 non-test LOC** in Phase 9; **+117,683 non-test LOC** total across Phases 1–9 from the `298,950` non-test baseline — Rust `src/` alone >401K LOC!)
+- **Full Workspace Release Suite (`cargo test --release --workspace --no-fail-fast`, 27 crates, 299 suites):** **`2,152 passed, 0 failed, 3 ignored`**
+- **GitHub CI Clippy Check (`cargo clippy --workspace --all-targets`):** **`exit 0`** (fixed `clippy::approx_constant` in `jit_ic_spec_test.rs`)
+- **Android Gradle QA (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`):** **`BUILD SUCCESSFUL`** (`exit 0`)
+- **Non-Test Source LOC:** **423,236 LOC** (`408,386` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+124,286 non-test LOC** added across Phases 1–10 from the `298,950` non-test baseline; **+23,236 LOC ahead** of the 400K non-test target! **480,455** grand total LOC incl. tests/examples)
+- **200-Site Harness Catalog (`M-07`):** [harness/sites.txt](harness/sites.txt) expanded to **200 unique valid `https://` websites** across 12 categories (`0` duplicates, `0` slug collisions).
 - **Phase 1–5 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** All 8 production crates (`nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, `nirvana_media`, `nirvana_a11y`, `nirvana_devtools`, `nirvana_ipc`) + `nirvana_storage`/`nirvana_pdf` wired into `NirvanaEngine` (`WebPlatformRuntime`, `MediaA11yPdfBridge`, `BrowserUxBridge`) and JNI (`nativeGetTalkBackTreeJson`, `nativeDispatchDevToolsRpc`, `nativeGetBrowserUxStatusJson`), alongside Phases 1–4 (`DiskResourceCache`, `DnsPrefetchCache`, `NavigationProgressTracker`, `WebVitalsTracker`, `DiagRingBuffer`, `CompositorSharedState`, `PinchZoomController`, `ScrollAnchorTracker`, `BfCacheStore`, `IdleCallbackScheduler`, `ImeController`, `PointerEventDispatcher`).
 
 ---

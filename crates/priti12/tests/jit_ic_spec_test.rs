@@ -702,7 +702,7 @@ fn test_e08_bytecode_cache_roundtrip_and_determinism() {
         ],
         constants: vec![
             CachedConstant::Int32(42),
-            CachedConstant::Float64(3.14159),
+            CachedConstant::Float64(std::f64::consts::PI),
             CachedConstant::String("hello".into()),
             CachedConstant::RegExp {
                 pattern: "[a-z]+".into(),
