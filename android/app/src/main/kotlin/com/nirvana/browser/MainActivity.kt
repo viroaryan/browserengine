@@ -783,9 +783,9 @@ class MainActivity : AppCompatActivity() {
         if (loading && !wasLoading) loadStartedAt = android.os.SystemClock.elapsedRealtime()
         if (!loading && wasLoading && loadStartedAt > 0) {
             val fm = runCatching { nirvanaView.engine.getFrameMetrics() }.getOrNull()
-            android.util.Log.i(
+            com.nirvana.browser.engine.DiagLog.i(
                 "NirvanaLoad",
-                "ms=${android.os.SystemClock.elapsedRealtime() - loadStartedAt} url=${currentTab().url}" +
+                "ms=${android.os.SystemClock.elapsedRealtime() - loadStartedAt} host=${com.nirvana.browser.engine.DiagLog.hostOf(currentTab().url)}" +
                     (fm?.let { " style=${it.styleMs.toInt()} layout=${it.layoutMs.toInt()} raster=${it.rasterMs.toInt()}" } ?: "")
             )
         }

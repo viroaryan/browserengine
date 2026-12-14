@@ -473,7 +473,7 @@ class NirvanaView @JvmOverloads constructor(
         if (ms > perfMaxMs) perfMaxMs = ms
         if (ms > 16.7f) perfSlow++
         if (now - perfWindowStart >= 1000) {
-            android.util.Log.i(
+            DiagLog.i(
                 "NirvanaPerf",
                 "scroll frames=$perfFrames avg=${"%.1f".format(perfTotalMs / perfFrames)}ms max=${"%.1f".format(perfMaxMs)}ms slow=$perfSlow"
             )
@@ -791,6 +791,7 @@ class NirvanaView @JvmOverloads constructor(
         if (snapPtr == 0L) return
 
         activeNavigationFuture?.cancel(true)
+        val navStart = android.os.SystemClock.elapsedRealtime()
         activeNavigationFuture = networkExecutor.submit {
             val resPtr = try {
                 tabEngine.executeNavPrefetch(snapPtr, url)
@@ -799,8 +800,15 @@ class NirvanaView @JvmOverloads constructor(
                 0L
             }
             if (resPtr == 0L) return@submit
+            val fetchedAt = android.os.SystemClock.elapsedRealtime()
 
             val committed = tabEngine.commitNavResult(resPtr, true)
+            val paintedAt = android.os.SystemClock.elapsedRealtime()
+            // Network vs. parse+style+layout+first paint, per navigation.
+            DiagLog.i(
+                "NirvanaPaint",
+                "fetch=${fetchedAt - navStart}ms commit=${paintedAt - fetchedAt}ms first_paint=${paintedAt - navStart}ms host=${DiagLog.hostOf(url)}"
+            )
             if (committed) {
                 post {
                     // Only blit when the loaded tab is still the visible one.

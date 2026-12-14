@@ -7,6 +7,7 @@ pub mod builder;
 pub mod canvas;
 pub mod canvas2d;
 pub mod codec;
+pub mod dark_mode;
 pub mod display_list;
 pub mod effects;
 pub mod filters;

@@ -16,6 +16,7 @@ import java.io.File
 class NirvanaApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.nirvana.browser.engine.DiagLog.init(this)
         AppCompatDelegate.setDefaultNightMode(BrowserTheme.nightModeFor(BrowserPrefs(this).appTheme))
         ProfileStore.open(File(filesDir, "profile"))
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

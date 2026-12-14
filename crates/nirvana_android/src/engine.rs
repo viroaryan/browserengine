@@ -38,21 +38,6 @@ use std::sync::Arc;
 const IMAGE_FETCH_WORKERS: usize = 8;
 const MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const DARK_MODE_CSS: &str = r#"
-html, body { background-color: #141413 !important; color: #F4F1EA !important; }
-div, section, article, main, header, footer, nav, table, tr, td, th, pre, code {
-    background-color: #1E1D1B !important;
-    color: #F4F1EA !important;
-    border-color: #353430 !important;
-}
-h1, h2, h3, h4, h5, h6, p, span, li, strong, b { color: #F4F1EA !important; }
-a { color: #E89578 !important; }
-input, textarea, select, button {
-    background-color: #272623 !important;
-    color: #F4F1EA !important;
-    border-color: #46443F !important;
-}
-"#;
 
 /// High-resolution performance metrics for individual rendering lifecycle stages.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -2021,14 +2006,20 @@ impl NirvanaEngine {
         };
 
         // Reuse existing framebuffer when dimensions match to avoid multi-MB allocations per render
-        let base_color = Self::canvas_base_color(&dom, style_tree);
+        let mut base_color = Self::canvas_base_color(&dom, style_tree);
+        // "Dark web pages": recolour at paint time, like Chrome's dark mode filter, and
+        // leave pages that are already dark alone.
+        let auto_dark = self.force_dark_mode && !nirvana_gfx::dark_mode::page_is_already_dark(base_color);
+        if auto_dark {
+            base_color = nirvana_gfx::dark_mode::darken_background(base_color);
+        }
         self.canvas_bg = base_color;
         if self.canvas.width != self.width || self.canvas.height != self.height {
             self.canvas = Canvas::new(self.width, self.height);
         }
         let display_list = if let Some(ref root) = layout_root {
             let (vw, vh) = self.css_viewport();
-            let list = build_display_list_full_with_viewport(
+            let mut list = build_display_list_full_with_viewport(
                 root,
                 style_tree,
                 &dom,
@@ -2036,6 +2027,9 @@ impl NirvanaEngine {
                 &form_state,
                 nirvana_core::geometry::Size::new(vw, vh),
             );
+            if auto_dark {
+                nirvana_gfx::dark_mode::apply(&mut list);
+            }
             self.display_list_has_overlays = list.commands.iter().any(|c| {
                 matches!(
                     c,
@@ -3556,9 +3550,6 @@ impl NirvanaEngine {
             .cosmetic_stylesheet(self.current_url.as_deref())
         {
             sheets.push(parse_css(&cosmetic_css));
-        }
-        if self.force_dark_mode {
-            sheets.push(parse_css(DARK_MODE_CSS));
         }
         self.stylesheets = std::rc::Rc::new(sheets);
         self.style_flush.borrow_mut().sheets = self.stylesheets.clone();

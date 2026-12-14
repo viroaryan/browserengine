@@ -27,6 +27,30 @@ Every item has:
 | Flipkart obfuscated script | 3.0 s in priti12 (~34M ops/s) | op-stats |
 | Lines of code | Rust 305K source + 41K tests, Kotlin 9.2K | this session |
 
+### Phone numbers (vivo, release APK, 2026-12-14, from the on-device diag log)
+
+Read them with `adb shell cat /sdcard/Android/data/com.nirvana.browser/files/diag/nirvana-diag.txt`
+(in Git Bash prefix `MSYS_NO_PATHCONV=1`).
+
+| Site | Load finished | Scroll frame avg (1 s windows) |
+|---|---|---|
+| flipkart.com | 3.7 s | 31–38 ms (about 30 fps) |
+| ndtv.com | 4.4 s | **103–126 ms (8–10 fps), the worst** |
+| bbc.com/news | 6.4 s | 116 ms, then 20 ms |
+| github.com/rust-lang/rust | 3.2 s | 37–51 ms |
+| hi.m.wikipedia.org (भारत) | 10.7 s (layout alone 806 ms) | 22–24 ms |
+
+Every scroll frame on every site is over the 16.7 ms budget, so the phone scrolls at
+10–45 fps: this is the "laggy feel". S-01 and S-02 are the fix.
+
+## Done
+
+| ID | Commit | Result |
+|---|---|---|
+| D-01 | (this commit) | The force-dark stylesheet (one grey for every `div` and `button`) is replaced by a paint-time filter like Chrome's: light backgrounds darkened and dark text lightened in CIELAB with hue kept; black logos and icons on transparency lightened; photos untouched; already-dark pages skipped. Wikipedia's wordmark is visible again. 7 unit tests |
+| I-02 | (this commit) | `DiagLog`: load, first-paint and scroll-frame lines also go to a file on the phone (host names only, capped at 512 KB) |
+| L-01 | — | Correction: the progress bar already exists and runs (seen at ~85 % in a 4 s screenshot). Keeping the old page until the new one paints is also what Chrome does. The real problem is load time (L-02..L-04) |
+
 ---
 
 ## A. Page loading and perceived speed (biggest user complaint)
