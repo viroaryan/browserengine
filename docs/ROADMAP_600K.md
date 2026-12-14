@@ -82,3 +82,4 @@ M = measured, C = found in the code, S = suspected (to be measured in its phase)
 | Date | Phase | LOC | Notes |
 |------|-------|-----|-------|
 | 2026-12-14 | baseline | 448,893 | |
+| 2026-12-14 | 1 (in progress) | 449,123 | test262 language 96.6 % to 97.2 %; built-ins 99.0 % |
