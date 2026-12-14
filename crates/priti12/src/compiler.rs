@@ -644,6 +644,11 @@ impl Compiler {
                     ctx_hops = ctx_hops.saturating_add(1);
                 }
             }
+            // A sloppy direct eval in `f` may declare `name` there while it runs, so a
+            // binding found further out is looked up through `f`'s eval variables first.
+            if f.has_eval && !f.strict {
+                saw_with = true;
+            }
         }
         Ok((Resolved::Global(None), saw_with.then_some(ctx_hops)))
     }
@@ -1009,6 +1014,16 @@ impl Compiler {
                     Some(tidx) => (outer.len() - 1 - tidx) as u16,
                     None => u16::MAX,
                 };
+                if let Some(tidx) = target_var_idx {
+                    for vname in &all_var_names {
+                        let in_target = outer[tidx].meta.as_ref().is_some_and(|m| m.names.iter().any(|(n, _)| &**n == vname.as_str()));
+                        if !in_target {
+                            for scope in self.f().scopes.iter_mut().take(tidx) {
+                                scope.bindings.retain(|b| &b.name != vname);
+                            }
+                        }
+                    }
+                }
                 for vname in &all_var_names {
                     let exists_in_target = target_var_idx.is_some_and(|tidx| {
                         outer[tidx].meta.as_ref().is_some_and(|m| m.names.iter().any(|(n, _)| &**n == vname.as_str()))
@@ -3408,6 +3423,12 @@ impl Compiler {
                     self.emit(Op::Dup);
                     self.emit(Op::GetProp(c));
                     self.emit(Op::Swap);
+                    // Only a `with` object is the call's `this`; the scope object that
+                    // holds a sloppy eval's variables is not.
+                    if !self.fns.iter().any(|f| f.scopes.iter().any(|s| s.is_with)) {
+                        self.emit(Op::Pop);
+                        self.emit(Op::Undefined);
+                    }
                     let done = self.emit(Op::Jump(0));
                     self.patch_here(jf);
                     self.emit(Op::Pop);

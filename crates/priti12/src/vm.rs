@@ -6485,10 +6485,17 @@ impl Vm {
                 let mut found = Val::Empty;
                 for _ in 0..limit {
                     let Some(c) = cur else { break };
-                    let (with_obj, next) = {
+                    let (with_obj, dyn_obj, next) = {
                         let ctx = self.heap.ctx(c);
-                        (ctx.with_obj, ctx.parent)
+                        (ctx.with_obj, ctx.dyn_obj, ctx.parent)
                     };
+                    // Variables a sloppy direct eval declared in this scope.
+                    if let Some(d) = dyn_obj
+                        && self.heap.get_prop_slot(d, &key).is_some()
+                    {
+                        found = Val::Object(d);
+                        break;
+                    }
                     if let Some(obj) = with_obj
                         && self.has_property_v(obj, &key)?
                     {
