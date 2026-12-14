@@ -609,7 +609,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeNavig
             Ok(s) => s.into(),
             Err(_) => return 0,
         };
-        log_android(&format!("nativeNavigate starting for: {url_str}"));
+        log_android(&format!("nativeNavigate starting for: {}", crate::engine::log_host(&url_str)));
         let mut guard = manager();
         let active = guard.active_id();
         let Some(tab) = guard.resolve_mut(engine_ptr as u64) else {
@@ -620,7 +620,7 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeNavig
         };
 let committed = match engine.navigate(&url_str) {
             Ok(()) => {
-                log_android(&format!("nativeNavigate SUCCESS for: {url_str}"));
+                log_android(&format!("nativeNavigate SUCCESS for: {}", crate::engine::log_host(&url_str)));
                 tab.commit_navigation();
                 if active != Some(tab.id)
                     && let Some(engine) = tab.engine.as_mut()
@@ -630,7 +630,7 @@ let committed = match engine.navigate(&url_str) {
                 1
             }
             Err(e) => {
-                log_android(&format!("nativeNavigate ERROR for {url_str}: {e}"));
+                log_android(&format!("nativeNavigate ERROR for {}: {e}", crate::engine::log_host(&url_str)));
                 0
             }
         };

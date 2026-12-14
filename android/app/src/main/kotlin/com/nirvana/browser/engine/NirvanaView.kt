@@ -814,7 +814,7 @@ class NirvanaView @JvmOverloads constructor(
             val resPtr = try {
                 tabEngine.executeNavPrefetch(snapPtr, url)
             } catch (e: Exception) {
-                android.util.Log.e("NirvanaView", "Navigation exception for $url", e)
+                android.util.Log.e("NirvanaView", "Navigation exception for ${DiagLog.hostOf(url)}", e)
                 0L
             }
             if (resPtr == 0L) return@submit

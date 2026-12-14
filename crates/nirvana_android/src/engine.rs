@@ -5810,7 +5810,8 @@ pub fn fetch_navigation_offline_safe(
         }
     }
 
-    NirvanaEngine::log_android(&format!("navigate: {effective_url_str}"));
+    // Host only: a full URL can carry personal data (THREAT-MODEL.md I15).
+    NirvanaEngine::log_android(&format!("navigate: {}", log_host(&effective_url_str)));
     let mut url = Url::parse(&effective_url_str).map_err(|e| format!("Invalid URL: {e}"))?;
 
     // Blocked-scheme list: a navigation must land on a fetchable scheme.
@@ -6776,6 +6777,12 @@ fn spawn_script_downloads(
             preloaded.into_inner().unwrap_or_else(|e| e.into_inner()),
         )
     })
+}
+
+/// The host of `url` for logs, or `-` when it has none: paths and queries can carry
+/// personal data, so logs never hold full URLs (THREAT-MODEL.md I15).
+pub fn log_host(url: &str) -> String {
+    Url::parse(url.trim()).ok().and_then(|u| u.host().map(str::to_string)).unwrap_or_else(|| "-".to_string())
 }
 
 /// Returns the parsed final URL of a response when the transport reports it.
