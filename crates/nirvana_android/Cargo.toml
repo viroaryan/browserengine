@@ -25,6 +25,8 @@ nirvana_gpu = { path = "../nirvana_gpu" }
 nirvana_font = { path = "../nirvana_font" }
 nirvana_net = { path = "../nirvana_net" }
 nirvana_js = { path = "../nirvana_js" }
+nirvana_storage = { path = "../nirvana_storage" }
+nirvana_pdf = { path = "../nirvana_pdf" }
 nirvana_adblock = { path = "../nirvana_adblock" }
 jni = { version = "0.21.1", default-features = false }
 

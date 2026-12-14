@@ -433,11 +433,13 @@ class NirvanaView @JvmOverloads constructor(
                                 cachedMaxScrollY = eng.maxScrollY
                                 drawFrameLocked(eng)
                             } else if (kotlin.math.abs(tx) > 0.01f || kotlin.math.abs(ty) > 0.01f) {
+                                val t0 = android.os.SystemClock.elapsedRealtimeNanos()
                                 eng.scrollBy(tx, ty)
                                 cachedScrollX = eng.scrollX
                                 cachedScrollY = eng.scrollY
                                 cachedMaxScrollY = eng.maxScrollY
                                 drawFrameLocked(eng)
+                                recordScrollFrame((android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000f)
                             }
                         }
                     }
@@ -452,6 +454,30 @@ class NirvanaView @JvmOverloads constructor(
                 }
                 if (!more) break
             }
+        }
+    }
+
+    // Scroll frame timing, logged as one "NirvanaPerf" line per second of scrolling
+    // (read by scripts/phone_survey.py and handy with `adb logcat -s NirvanaPerf`).
+    private var perfFrames = 0
+    private var perfTotalMs = 0f
+    private var perfMaxMs = 0f
+    private var perfSlow = 0
+    private var perfWindowStart = 0L
+
+    private fun recordScrollFrame(ms: Float) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (perfFrames == 0) perfWindowStart = now
+        perfFrames++
+        perfTotalMs += ms
+        if (ms > perfMaxMs) perfMaxMs = ms
+        if (ms > 16.7f) perfSlow++
+        if (now - perfWindowStart >= 1000) {
+            android.util.Log.i(
+                "NirvanaPerf",
+                "scroll frames=$perfFrames avg=${"%.1f".format(perfTotalMs / perfFrames)}ms max=${"%.1f".format(perfMaxMs)}ms slow=$perfSlow"
+            )
+            perfFrames = 0; perfTotalMs = 0f; perfMaxMs = 0f; perfSlow = 0
         }
     }
 

@@ -360,8 +360,12 @@ impl Transform2D {
     }
 }
 
+/// Embeds each distinct image once. Keyed by the image's address, so the cache also
+/// holds a reference to every image it has seen: otherwise an image made only for one
+/// draw (a rasterized text run) could be freed and its address reused by the next one,
+/// which would then be drawn as the old picture.
 struct ImageCache {
-    by_ptr: HashMap<usize, PdfImageId>,
+    by_ptr: HashMap<usize, (Arc<DecodedImage>, PdfImageId)>,
 }
 
 impl ImageCache {
@@ -381,12 +385,12 @@ impl ImageCache {
         image: &Arc<DecodedImage>,
     ) -> Result<PdfImageId, PdfError> {
         let key = Arc::as_ptr(image) as usize;
-        if let Some(&id) = self.by_ptr.get(&key) {
-            return Ok(id);
+        if let Some((_, id)) = self.by_ptr.get(&key) {
+            return Ok(*id);
         }
         let pdf_img = PdfImage::from_rgba8(image.width, image.height, &image.rgba_pixels)?;
         let id = doc.add_image(pdf_img);
-        self.by_ptr.insert(key, id);
+        self.by_ptr.insert(key, (Arc::clone(image), id));
         Ok(id)
     }
 }
@@ -590,6 +594,20 @@ fn render_commands_for_page(
                 sides,
             } => {
                 render_styled_border(ctx, *rect, *radius, *widths, *sides);
+            }
+            DisplayCommand::Text {
+                text,
+                origin,
+                color,
+                font_size,
+                font,
+                letter_spacing,
+                underline,
+                rtl: _,
+            } if !text.chars().all(crate::writer::winansi_encodable) => {
+                // Devanagari, CJK, Arabic, emoji…: the PDF base-14 fonts cannot show them,
+                // so the run is drawn by the engine's own shaper and embedded as an image.
+                render_text_as_image(ctx, text, *origin, *color, *font_size, font, *letter_spacing, *underline)?;
             }
             DisplayCommand::Text {
                 text,
@@ -977,6 +995,73 @@ fn render_styled_border(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// How much sharper than CSS pixels a text run is rasterized for [`render_text_as_image`].
+const TEXT_IMAGE_SCALE: f32 = 3.0;
+
+/// Draws a text run the PDF standard fonts cannot encode by rasterizing it with the
+/// engine's own text pipeline (shaping, fallback fonts, conjuncts) and placing the
+/// result as an image. The text stays legible in print but is not selectable.
+#[allow(clippy::too_many_arguments)]
+fn render_text_as_image(
+    ctx: &mut PageRenderContext<'_>,
+    text: &str,
+    origin: Point,
+    color: Rgba,
+    font_size: f32,
+    resolved: &ResolvedFont,
+    letter_spacing: f32,
+    underline: bool,
+) -> Result<(), PdfError> {
+    if text.trim().is_empty() || font_size <= 0.0 || color.a == 0 {
+        return Ok(());
+    }
+    let font_size = font_size.min(400.0);
+    let chars = text.chars().count() as f32;
+    // A display-list text origin is the top of the run's line box, not its baseline;
+    // keep a little room above it for marks such as Devanagari vowel signs.
+    let pad = font_size * 0.3;
+    let width_px = (chars * (font_size * 1.3 + letter_spacing.max(0.0)) + 4.0).min(4000.0);
+    let height_px = font_size * 1.9;
+    let (w, h) = ((width_px * TEXT_IMAGE_SCALE).ceil() as u32, (height_px * TEXT_IMAGE_SCALE).ceil() as u32);
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let mut list = DisplayList::new();
+    list.commands.push(DisplayCommand::Text {
+        text: text.to_string(),
+        origin: Point::new(0.0, pad),
+        color,
+        font_size,
+        font: resolved.clone(),
+        letter_spacing,
+        underline,
+        rtl: false,
+    });
+    let mut canvas = nirvana_gfx::canvas::Canvas::new(w, h);
+    canvas.render_display_list_with_scale(&list, 0.0, 0.0, TEXT_IMAGE_SCALE);
+    // Trim to the inked columns so the image box matches the text's real advance.
+    let mut used = 0u32;
+    for y in 0..h {
+        for x in (used..w).rev() {
+            if canvas.pixels[((y * w + x) * 4 + 3) as usize] != 0 {
+                used = x + 1;
+                break;
+            }
+        }
+    }
+    if used == 0 {
+        return Ok(());
+    }
+    let mut rgba = Vec::with_capacity((used * h * 4) as usize);
+    for y in 0..h {
+        let row = (y * w * 4) as usize;
+        rgba.extend_from_slice(&canvas.pixels[row..row + (used * 4) as usize]);
+    }
+    let image = Arc::new(DecodedImage { width: used, height: h, rgba_pixels: rgba, natural: None, vector: None });
+    let rect = Rect::new(origin.x, origin.y - pad, used as f32 / TEXT_IMAGE_SCALE, height_px);
+    render_image(ctx, rect, &image)
+}
+
 fn render_text(
     ctx: &mut PageRenderContext<'_>,
     text: &str,

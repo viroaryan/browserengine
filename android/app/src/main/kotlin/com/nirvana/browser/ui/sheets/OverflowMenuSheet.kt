@@ -42,6 +42,7 @@ object OverflowMenuSheet {
         fun onOpenBookmarks()
         fun onOpenHistory()
         fun onFindInPage()
+        fun onSaveAsPdf()
         fun onToggleDesktopMode()
         fun onToggleDarkWeb()
         fun onToggleReaderMode()
@@ -162,6 +163,7 @@ object OverflowMenuSheet {
         item(R.drawable.ic_bookmarks, "Bookmarks") { callbacks.onOpenBookmarks() }
         item(R.drawable.ic_history, "History") { callbacks.onOpenHistory() }
         item(R.drawable.ic_search, "Find in page", enabled = onPage) { callbacks.onFindInPage() }
+        item(R.drawable.ic_save_pdf, "Save as PDF", enabled = onPage) { callbacks.onSaveAsPdf() }
         toggle(R.drawable.ic_reader, "Reader view", state.tab.readerModeActive, enabled = onPage) {
             callbacks.onToggleReaderMode()
         }

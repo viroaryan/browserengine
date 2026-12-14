@@ -150,6 +150,21 @@ class MainActivity : AppCompatActivity() {
     private var suggestGen = 0L
     private lateinit var toolbarScrollBehavior: ToolbarScrollBehavior
 
+    /** Bytes waiting for the user to pick where "Save as PDF" writes them. */
+    private var pendingPdf: ByteArray? = null
+
+    private val savePdfLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val bytes = pendingPdf
+        pendingPdf = null
+        if (uri == null || bytes == null) return@registerForActivityResult
+        val saved = runCatching {
+            contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+        }.getOrDefault(false)
+        Toast.makeText(this, if (saved) "PDF saved" else "Couldn't save the PDF", Toast.LENGTH_SHORT).show()
+    }
+
     private val settingsLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -767,7 +782,12 @@ class MainActivity : AppCompatActivity() {
         // One line per finished load, read by scripts/phone_survey.py for load times.
         if (loading && !wasLoading) loadStartedAt = android.os.SystemClock.elapsedRealtime()
         if (!loading && wasLoading && loadStartedAt > 0) {
-            android.util.Log.i("NirvanaLoad", "ms=${android.os.SystemClock.elapsedRealtime() - loadStartedAt} url=${currentTab().url}")
+            val fm = runCatching { nirvanaView.engine.getFrameMetrics() }.getOrNull()
+            android.util.Log.i(
+                "NirvanaLoad",
+                "ms=${android.os.SystemClock.elapsedRealtime() - loadStartedAt} url=${currentTab().url}" +
+                    (fm?.let { " style=${it.styleMs.toInt()} layout=${it.layoutMs.toInt()} raster=${it.rasterMs.toInt()}" } ?: "")
+            )
         }
         if (loading) progressBar.start() else if (wasLoading) progressBar.finish()
         btnRefresh.setImageResource(if (loading) R.drawable.ic_stop else R.drawable.ic_refresh)
@@ -1503,6 +1523,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onOpenBookmarks() = showBookmarksSheet()
                 override fun onOpenHistory() = showHistorySheet()
                 override fun onFindInPage() = openFindInPageBar()
+                override fun onSaveAsPdf() = saveCurrentPageAsPdf()
                 override fun onToggleDesktopMode() {
                     tab.desktopMode = !tab.desktopMode
                     Toast.makeText(
@@ -1602,6 +1623,23 @@ class MainActivity : AppCompatActivity() {
             palette = currentPalette(),
             onSelect = { engine -> selectSearchEngine(engine) }
         )
+    }
+
+    private fun saveCurrentPageAsPdf() {
+        val tab = currentTab()
+        if (tab.isOnHome) {
+            Toast.makeText(this, "Open a web page first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val bytes = runCatching { nirvanaView.engine.exportPdf() }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) {
+            Toast.makeText(this, "Wait for the page to load, then try again", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingPdf = bytes
+        val name = (tab.title.ifBlank { "page" })
+            .replace(Regex("[\\/:*?\"<>|]"), " ").trim().take(80).ifEmpty { "page" }
+        savePdfLauncher.launch("$name.pdf")
     }
 
     private fun openFindInPageBar() {

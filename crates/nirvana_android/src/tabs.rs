@@ -25,6 +25,9 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// Folder inside the profile directory that holds IndexedDB, CacheStorage and OPFS data.
+const SITE_STORAGE_DIR: &str = "site-storage";
+
 /// File inside the profile directory that holds persistent cookies.
 pub const COOKIES_FILE: &str = "cookies.txt";
 
@@ -158,6 +161,8 @@ pub struct TabManager {
     shared_local: Rc<RefCell<LocalStore>>,
     shared_permissions: Rc<RefCell<SitePermissions>>,
     profile_dir: Option<PathBuf>,
+    /// Disk-backed IndexedDB / CacheStorage / OPFS shared by every non-private tab.
+    shared_hub: Option<nirvana_storage::StorageHub>,
     saved_versions: (u64, u64, u64),
 }
 
@@ -192,6 +197,7 @@ impl TabManager {
             shared_local: Rc::new(RefCell::new(LocalStore::new())),
             shared_permissions: Rc::new(RefCell::new(SitePermissions::new())),
             profile_dir: None,
+            shared_hub: None,
             saved_versions: (0, 0, 0),
         }
     }
@@ -230,6 +236,13 @@ impl TabManager {
             load.permissions = self.shared_permissions.borrow_mut().load_persistent_str(&data);
         }
         self.profile_dir = Some(dir.to_path_buf());
+        let hub = nirvana_storage::StorageHub::persistent(dir.join(SITE_STORAGE_DIR));
+        for tab in self.tabs.iter_mut().filter(|t| !t.is_private) {
+            if let Some(engine) = tab.engine.as_mut() {
+                engine.set_storage_hub(Some(hub.clone()));
+            }
+        }
+        self.shared_hub = Some(hub);
         self.saved_versions = self.profile_versions();
         Ok(load)
     }
@@ -285,6 +298,7 @@ impl TabManager {
             engine.set_cookie_jar(self.shared_cookies.clone());
             engine.set_local_store(self.shared_local.clone());
             engine.set_site_permissions(self.shared_permissions.clone());
+            engine.set_storage_hub(self.shared_hub.clone());
         }
     }
 
@@ -381,6 +395,7 @@ impl TabManager {
         self.next_id += 1;
 
         let mut engine = NirvanaEngine::new(width, height);
+        engine.set_background_image_loading(true);
         self.attach_profile(&mut engine, is_private);
         engine.set_scale_factor(self.scale);
 
@@ -522,6 +537,7 @@ impl TabManager {
         let (width, height) = self.viewport;
         let scale = self.scale;
         let mut engine = NirvanaEngine::new(width, height);
+        engine.set_background_image_loading(true);
         engine.set_scale_factor(scale);
         engine.release_framebuffer();
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
@@ -614,6 +630,7 @@ impl TabManager {
         let shared = self.shared_cookies.clone();
         let shared_local = self.shared_local.clone();
         let shared_permissions = self.shared_permissions.clone();
+        let shared_hub = self.shared_hub.clone();
         let Some(tab) = self.tab_mut(id) else {
             return false;
         };
@@ -631,9 +648,11 @@ impl TabManager {
             if is_private {
                 engine.set_storage_backend(Rc::new(RefCell::new(nirvana_js::StorageBackend::new())));
                 engine.set_site_permissions(Rc::new(RefCell::new(SitePermissions::deny_all())));
+                engine.set_storage_hub(None);
             } else {
                 engine.set_local_store(shared_local);
                 engine.set_site_permissions(shared_permissions);
+                engine.set_storage_hub(shared_hub);
             }
         }
         if tab.url.is_empty() {

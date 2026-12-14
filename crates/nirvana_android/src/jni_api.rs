@@ -73,12 +73,36 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCreat
     width: jint,
     height: jint,
 ) -> jlong {
+    prewarm_engine_once();
     let result = catch_unwind(|| {
         let w = width.max(1) as u32;
         let h = height.max(1) as u32;
         manager().create_tab(false, w, h) as jlong
     });
     result.unwrap_or(0)
+}
+
+/// The first page a process styles pays for one-time setup (system fonts, the user-agent
+/// stylesheet, shaping caches), about a third of a second on a desktop CPU. A throwaway
+/// engine renders a tiny page on a background thread as soon as the first tab exists, so
+/// that work overlaps the first page's network fetch instead of following it.
+fn prewarm_engine_once() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("nirvana-prewarm".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let _ = std::panic::catch_unwind(|| {
+                    let mut engine = NirvanaEngine::new(64, 64);
+                    engine.load_html(
+                        "<!doctype html><p style='font:16px sans-serif'>Aa \u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947} \u{4f60}\u{597d}</p>",
+                        None,
+                    );
+                    engine.render();
+                });
+            });
+    });
 }
 
 /// Closes the tab behind an engine handle and reclaims its engine memory.
@@ -224,6 +248,22 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetPi
         }
     }));
     result.unwrap_or(std::ptr::null_mut())
+}
+
+/// Prints the current page to PDF bytes, or `null` when it cannot be printed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeExportPdf(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jbyteArray {
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match with_engine(engine_ptr, |engine| engine.export_pdf()) {
+            Some(Ok(bytes)) => env.byte_array_from_slice(&bytes).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut()),
+            _ => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Copies the 32-bit RGBA pixel buffer directly into a direct `java.nio.ByteBuffer`.
@@ -1107,7 +1147,9 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCommi
         };
 let committed = match *boxed {
             Ok(prepared) => {
-                engine.apply_prepared_navigation(prepared);
+                // Paint now; the page's scripts run on the next timer tick, once this frame
+                // is on screen and the tab lock has been let go.
+                engine.apply_prepared_navigation_progressive(prepared);
                 tab.commit_navigation();
                 if active != Some(tab.id)
                     && let Some(engine) = tab.engine.as_mut()

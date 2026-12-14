@@ -496,6 +496,13 @@ class NirvanaEngine internal constructor(
         nativeResetBlockedCount(nativePtr)
     }
 
+    /** The current page printed to PDF (A4, fitted to the paper width), or null if it has not rendered. */
+    @Synchronized
+    fun exportPdf(): ByteArray? {
+        checkOpen()
+        return nativeExportPdf(nativePtr)
+    }
+
     /** Title extracted from the current document's `<title>` tag, or null if absent. */
     val pageTitle: String?
         @Synchronized get() {
@@ -628,6 +635,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeAddAdBlockRule(enginePtr: Long, rule: String)
     private external fun nativeResetBlockedCount(enginePtr: Long)
     private external fun nativeGetPageTitle(enginePtr: Long): String?
+    private external fun nativeExportPdf(enginePtr: Long): ByteArray?
     private external fun nativeFindInPage(enginePtr: Long, query: String, matchIndex: Int): Int
     private external fun nativeExtractReaderHtml(enginePtr: Long): String?
     private external fun nativeGetPageTextSnippet(enginePtr: Long, maxLen: Int): String?

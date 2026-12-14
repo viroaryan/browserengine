@@ -48,6 +48,12 @@ pub struct StorageHub {
     pub quota: QuotaManager,
 }
 
+impl std::fmt::Debug for StorageHub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageHub").finish_non_exhaustive()
+    }
+}
+
 impl StorageHub {
     /// Creates an ephemeral in-memory storage hub (for private tabs and tests).
     pub fn in_memory() -> Self {

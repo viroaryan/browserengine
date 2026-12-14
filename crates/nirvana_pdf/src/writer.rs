@@ -1244,22 +1244,22 @@ impl PdfDocument {
         offsets[3] = out.len();
         let mut info = String::from("3 0 obj\n<<");
         if !self.metadata.title.is_empty() {
-            let _ = write!(info, " /Title ({})", escape_pdf_string(&self.metadata.title));
+            let _ = write!(info, " /Title {}", pdf_text_string(&self.metadata.title));
         }
         if !self.metadata.author.is_empty() {
-            let _ = write!(info, " /Author ({})", escape_pdf_string(&self.metadata.author));
+            let _ = write!(info, " /Author {}", pdf_text_string(&self.metadata.author));
         }
         if !self.metadata.subject.is_empty() {
-            let _ = write!(info, " /Subject ({})", escape_pdf_string(&self.metadata.subject));
+            let _ = write!(info, " /Subject {}", pdf_text_string(&self.metadata.subject));
         }
         if !self.metadata.keywords.is_empty() {
             let _ = write!(info, " /Keywords ({})", escape_pdf_string(&self.metadata.keywords));
         }
         if !self.metadata.creator.is_empty() {
-            let _ = write!(info, " /Creator ({})", escape_pdf_string(&self.metadata.creator));
+            let _ = write!(info, " /Creator {}", pdf_text_string(&self.metadata.creator));
         }
         if !self.metadata.producer.is_empty() {
-            let _ = write!(info, " /Producer ({})", escape_pdf_string(&self.metadata.producer));
+            let _ = write!(info, " /Producer {}", pdf_text_string(&self.metadata.producer));
         }
         info.push_str(" >>\nendobj\n");
         out.extend_from_slice(info.as_bytes());
@@ -1570,6 +1570,27 @@ pub(crate) fn fmt_f32(v: f32) -> String {
     }
 }
 
+/// Writes a document-info text string (ISO 32000-1 §7.9.2.2): a literal string when
+/// every character is WinAnsi, otherwise UTF-16BE with a byte-order mark as a hex
+/// string, so titles such as "विकिपीडिया" show correctly instead of as question marks.
+pub fn pdf_text_string(s: &str) -> String {
+    if s.chars().all(|c| winansi_encodable(c) && !matches!(c, '\n' | '\r' | '\t')) {
+        return format!("({})", escape_pdf_string(s));
+    }
+    let mut out = String::from("<FEFF");
+    for unit in s.encode_utf16() {
+        let _ = write!(out, "{unit:04X}");
+    }
+    out.push('>');
+    out
+}
+
+/// True when [`escape_pdf_string`] can write `c` exactly (WinAnsi), not as `?`.
+pub fn winansi_encodable(c: char) -> bool {
+    matches!(c as u32, 0x20..=0x7E | 0xA0..=0xFF)
+        || matches!(c, '\n' | '\r' | '\t' | '\u{2013}' | '\u{2014}' | '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}' | '\u{2022}' | '\u{2026}')
+}
+
 /// Escapes a UTF-8 string into a PDF literal string (WinAnsi single-byte mapping + `\(`, `\)`, `\\`).
 pub(crate) fn escape_pdf_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -1608,6 +1629,13 @@ pub(crate) fn escape_pdf_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn info_strings_use_utf16_for_non_latin_text() {
+        assert_eq!(pdf_text_string("Page (1)"), "(Page \\(1\\))");
+        assert_eq!(pdf_text_string("नम"), "<FEFF0928092E>");
+        assert_eq!(pdf_text_string("😀"), "<FEFFD83DDE00>");
+    }
 
     #[test]
     fn ascii85_and_flate_encoders() {

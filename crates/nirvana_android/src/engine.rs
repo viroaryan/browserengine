@@ -200,6 +200,8 @@ pub struct NirvanaEngine {
     cached_doc_extent: (f32, f32),
     display_list_has_overlays: bool,
     last_blit_scroll_px: Option<(i64, i64)>,
+    /// Scroll frames drawn by shifting the previous frame (see [`Self::shifted_scroll_frames`]).
+    shifted_scroll_frames: u64,
     scroll_x: f32,
     scroll_y: f32,
     /// Scroll offsets of element scroll containers (`overflow: auto | scroll | hidden`).
@@ -251,6 +253,29 @@ pub struct NirvanaEngine {
     js_runtime: Option<nirvana_js::JsRuntime>,
     cookie_jar: std::rc::Rc<std::cell::RefCell<nirvana_net::cookie::CookieJar>>,
     storage_backend: std::rc::Rc<std::cell::RefCell<nirvana_js::storage::StorageBackend>>,
+    /// When set, `<img>` downloads and decodes run on background threads and land through
+    /// `image_inbox` on later timer ticks, so a page paints (and scrolls) before its images
+    /// arrive. Off by default: tests and tools get every image inside `render`.
+    background_images: bool,
+    image_inbox: Option<std::sync::mpsc::Receiver<ImageDelivery>>,
+    image_sender: Option<std::sync::mpsc::Sender<ImageDelivery>>,
+    /// Sources handed to the background loader and not yet delivered.
+    images_in_flight: HashSet<String>,
+    /// Bumped per document, so loaders of a page the user left stop early.
+    image_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// A committed page's scripts, waiting for the next timer tick (progressive commit).
+    pending_page_scripts: Option<Box<PendingPageScripts>>,
+    /// When the progressive commit painted, so scripts wait until that frame was shown.
+    first_paint_at: Option<std::time::Instant>,
+    /// Script-inserted scripts being downloaded in the background after first paint:
+    /// URL -> `None` while in flight, then `Some(Some(code))` or `Some(None)` on failure.
+    script_downloads: Arc<std::sync::Mutex<HashMap<String, Option<Option<String>>>>>,
+    /// Script-inserted scripts were left waiting when a time slice ran out; the next
+    /// timer tick keeps running them.
+    dynamic_scripts_pending: bool,
+    /// IndexedDB / CacheStorage / OPFS shared by the profile's tabs (disk-backed);
+    /// `None` gives every page its own in-memory store (private tabs, tests).
+    storage_hub: Option<nirvana_storage::StorageHub>,
     site_permissions: std::rc::Rc<std::cell::RefCell<nirvana_js::SitePermissions>>,
     page_requests: std::rc::Rc<std::cell::RefCell<nirvana_js::PageRequests>>,
     csp_policy: Option<nirvana_net::security::CspPolicy>,
@@ -377,6 +402,7 @@ impl NirvanaEngine {
             cached_doc_extent: (width as f32, height as f32),
             display_list_has_overlays: false,
             last_blit_scroll_px: None,
+            shifted_scroll_frames: 0,
             scroll_x: 0.0,
             scroll_y: 0.0,
             element_scroll: HashMap::new(),
@@ -412,6 +438,16 @@ impl NirvanaEngine {
             js_runtime: None,
             cookie_jar: std::rc::Rc::new(std::cell::RefCell::new(nirvana_net::cookie::CookieJar::new())),
             storage_backend: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::storage::StorageBackend::new())),
+            storage_hub: None,
+            dynamic_scripts_pending: false,
+            background_images: false,
+            pending_page_scripts: None,
+            first_paint_at: None,
+            script_downloads: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            image_inbox: None,
+            image_sender: None,
+            images_in_flight: HashSet::new(),
+            image_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             site_permissions: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::SitePermissions::new())),
             page_requests: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::PageRequests::new())),
             csp_policy: None,
@@ -1325,6 +1361,7 @@ impl NirvanaEngine {
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
         self.executed_scripts.clear();
+        self.cancel_background_images();
         self.author_css_source = css.map(|s| s.to_string());
         self.author_css = css.map(|s| parse_css_for_viewport(s, vw, vh));
         self.rebuild_stylesheets(&dom);
@@ -1342,12 +1379,13 @@ impl NirvanaEngine {
         };
         self.cookie_jar.borrow_mut().set_top_level_site(Url::parse(&url_str).ok().as_ref());
 
-        let mut js = nirvana_js::JsRuntime::with_full_context(
+        let mut js = nirvana_js::JsRuntime::with_full_context_and_hub(
             shared_dom.clone(),
             self.storage_backend.clone(),
             &origin,
             self.cookie_jar.clone(),
             &url_str,
+            self.storage_hub.clone(),
         );
         js.set_counters(self.counters.clone());
         let (vw, vh) = self.css_viewport();
@@ -1438,7 +1476,27 @@ impl NirvanaEngine {
 
     /// Commits an off-thread `PreparedNavigation` into engine state and renders the page.
     pub fn apply_prepared_navigation(&mut self, nav: PreparedNavigation) {
+        self.begin_prepared_navigation(nav, false);
+        self.run_pending_page_scripts();
+    }
+
+    /// Commits a fetched page the way a browser shows one: the parsed HTML and CSS are laid
+    /// out and painted at once, and the page's scripts run on the next timer tick
+    /// ([`Self::step_timers`]), after that first frame is on screen. A heavy script then
+    /// delays only what it changes, not the whole page.
+    pub fn apply_prepared_navigation_progressive(&mut self, nav: PreparedNavigation) {
+        self.begin_prepared_navigation(nav, true);
+    }
+
+    /// Whether a committed page still has its scripts waiting to run.
+    pub fn has_pending_page_scripts(&self) -> bool {
+        self.pending_page_scripts.is_some()
+    }
+
+    fn begin_prepared_navigation(&mut self, nav: PreparedNavigation, paint_first: bool) {
         let apply_started = std::time::Instant::now();
+        // A page that was still waiting for its scripts is replaced before they ran.
+        self.pending_page_scripts = None;
         // The old page is gone for good: its MediaSource stores (up to
         // `MAX_TRACK_BYTES` per track in the process-wide registry) must not outlive it.
         self.close_page_media_sources();
@@ -1550,6 +1608,7 @@ impl NirvanaEngine {
         self.failed_dom_image_urls.clear();
         self.loaded_image_nodes.clear();
         self.executed_scripts.clear();
+        self.cancel_background_images();
 
         let mut nav_dom = nav.dom;
         let pruned = prune_dom_tree(&mut nav_dom, self.budget.limits().max_dom_nodes);
@@ -1557,12 +1616,13 @@ impl NirvanaEngine {
         self.record_budget_exhaustion();
 
         let shared_dom = std::rc::Rc::new(std::cell::RefCell::new(nav_dom));
-        let mut js = nirvana_js::JsRuntime::with_full_context(
+        let mut js = nirvana_js::JsRuntime::with_full_context_and_hub(
             shared_dom.clone(),
             self.storage_backend.clone(),
             &origin_str,
             self.cookie_jar.clone(),
             &final_url_str,
+            self.storage_hub.clone(),
         );
         if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE js setup at {} ms", apply_started.elapsed().as_millis()); }
         js.set_counters(self.counters.clone());
@@ -1573,6 +1633,46 @@ impl NirvanaEngine {
         js.set_permission_stores(self.site_permissions.clone(), self.page_requests.clone());
         self.connect_animation_host(&js, &shared_dom);
 
+        let pending = PendingPageScripts {
+            js,
+            shared_dom,
+            prefetched_modules: nav.prefetched_modules,
+            ordered_scripts: nav.ordered_scripts,
+            final_url: nav.final_url,
+            final_url_str,
+            started: apply_started,
+        };
+        if paint_first {
+            // The script-free page, painted now; scripts follow on the next tick.
+            self.dom = Some(pending.shared_dom.borrow().clone());
+            self.shared_dom = Some(pending.shared_dom.clone());
+            self.js_runtime = None;
+            self.images_cache_dirty = true;
+            self.pending_page_scripts = Some(Box::new(pending));
+            self.render_guarded();
+            self.first_paint_at = Some(std::time::Instant::now());
+            if std::env::var_os("NIRVANA_PROFILE").is_some() {
+                eprintln!("PROFILE progressive first paint at {} ms", apply_started.elapsed().as_millis());
+            }
+        } else {
+            self.pending_page_scripts = Some(Box::new(pending));
+        }
+    }
+
+    /// Runs the scripts of the page committed last, if they have not run yet (see
+    /// [`Self::apply_prepared_navigation_progressive`]), then lays the page out again.
+    pub fn run_pending_page_scripts(&mut self) -> bool {
+        let Some(pending) = self.pending_page_scripts.take() else { return false };
+        let PendingPageScripts {
+            mut js,
+            shared_dom,
+            prefetched_modules,
+            ordered_scripts,
+            final_url,
+            final_url_str,
+            started: apply_started,
+        } = *pending;
+        // Inputs typed into the script-free page (a search box) stay in the page.
         if self.js_enabled {
             let limits = *self.budget.limits();
             let mut script_budget = ScriptBudget::new(
@@ -1585,12 +1685,12 @@ impl NirvanaEngine {
                 let _ = js.eval_budgeted(defusers, &mut script_budget);
             }
             // Pass 1: register `<script type="importmap">` and `<link rel="modulepreload">` cache.
-            for (mod_url, mod_code) in nav.prefetched_modules {
+            for (mod_url, mod_code) in prefetched_modules {
                 js.preload_module_source(&mod_url, mod_code);
             }
             let mut classic_scripts = Vec::new();
             let mut module_scripts = Vec::new();
-            for s in nav.ordered_scripts {
+            for s in ordered_scripts {
                 self.executed_scripts.insert(s.node_id);
                 match s.kind {
                     ScriptKind::ImportMap => {
@@ -1628,7 +1728,7 @@ impl NirvanaEngine {
                     break;
                 }
                 script_bytes += code.len();
-                let mod_url = s.src.as_deref().and_then(|u| nav.final_url.join(u).ok());
+                let mod_url = s.src.as_deref().and_then(|u| final_url.join(u).ok());
                 let mod_url_str = mod_url
                     .as_ref()
                     .map(|u| u.as_str())
@@ -1646,11 +1746,15 @@ impl NirvanaEngine {
             let ready_started = std::time::Instant::now();
             js.dispatch_document_ready(Some(&mut script_budget));
             if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE document ready: {} ms (at {} ms)", ready_started.elapsed().as_millis(), apply_started.elapsed().as_millis()); }
+            // Scripts that page scripts insert (ads, analytics, widgets) arrive in chained
+            // waves that can take many seconds. Give them a short slice, paint the page,
+            // and let the timer loop run the rest in small slices after the first paint.
             self.drain_dynamic_scripts_and_styles(
                 &shared_dom,
                 Some(&final_url_str),
                 &mut js,
                 &mut script_budget,
+                Some(std::time::Instant::now() + FIRST_PAINT_SCRIPT_SLICE),
             );
         }
         if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE waves done at {} ms", apply_started.elapsed().as_millis()); }
@@ -1668,8 +1772,10 @@ impl NirvanaEngine {
 
         let ready_started = std::time::Instant::now();
         self.render_guarded();
+        if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE first render alone: {} ms", ready_started.elapsed().as_millis()); }
         self.notify_observers_and_image_loads();
         if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE first render + observers: {} ms", ready_started.elapsed().as_millis()); }
+        true
     }
 
     /// Records `budget_exhausted` in telemetry when the current document was truncated.
@@ -2217,6 +2323,7 @@ impl NirvanaEngine {
         for (_node_id, src) in discovered {
             if self.images.contains_key(&src)
                 || self.failed_dom_image_urls.contains(&src)
+                || self.images_in_flight.contains(&src)
                 || !seen.insert(src.clone())
             {
                 continue;
@@ -2273,6 +2380,11 @@ impl NirvanaEngine {
         let ua = if self.desktop_mode { DESKTOP_UA } else { MOBILE_UA };
         let dnt = self.do_not_track;
         let loader = self.loader.clone();
+
+        if self.background_images {
+            self.spawn_background_image_jobs(jobs, ua, dnt, max_image_bytes);
+            return;
+        }
 
         let results: Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>)> = if jobs.len() == 1 {
             let (src, img_url, cookie) = &jobs[0];
@@ -2348,6 +2460,122 @@ impl NirvanaEngine {
                 self.failed_dom_image_urls.insert(src.clone());
             }
         }
+    }
+
+    /// Turns background image loading on or off (the app turns it on; see the field).
+    pub fn set_background_image_loading(&mut self, on: bool) {
+        self.background_images = on;
+        if !on {
+            self.cancel_background_images();
+        }
+    }
+
+    /// Drops the current document's pending image jobs; their threads stop at the next job.
+    fn cancel_background_images(&mut self) {
+        self.image_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.image_inbox = None;
+        self.image_sender = None;
+        self.images_in_flight.clear();
+        // Old downloads finish into the old map and are dropped with it.
+        self.script_downloads = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    }
+
+    fn spawn_background_image_jobs(
+        &mut self,
+        jobs: Vec<(String, Url, Option<String>)>,
+        ua: &'static str,
+        dnt: bool,
+        max_image_bytes: usize,
+    ) {
+        for (src, _, _) in &jobs {
+            self.images_in_flight.insert(src.clone());
+        }
+        // One channel per document: reuse it while it is open.
+        let tx = self.image_sender.clone().unwrap_or_else(|| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.image_inbox = Some(rx);
+            self.image_sender = Some(tx.clone());
+            tx
+        });
+        let generation = self.image_generation.clone();
+        let my_gen = generation.load(std::sync::atomic::Ordering::Relaxed);
+        let loader = self.loader.clone();
+        let referer = self.current_url.clone();
+        let queue = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(jobs)));
+        let workers = queue.lock().map_or(1, |q| q.len()).min(IMAGE_FETCH_WORKERS);
+        for _ in 0..workers {
+            let queue = queue.clone();
+            let tx = tx.clone();
+            let generation = generation.clone();
+            let loader = loader.clone();
+            let referer = referer.clone();
+            let spawned = std::thread::Builder::new()
+                .name("nirvana-img".into())
+                .spawn(move || loop {
+                    if generation.load(std::sync::atomic::Ordering::Relaxed) != my_gen {
+                        break;
+                    }
+                    let Some((src, img_url, cookie)) = queue.lock().ok().and_then(|mut q| q.pop_front()) else {
+                        break;
+                    };
+                    let mut headers = vec![("User-Agent", ua)];
+                    if let Some(r) = referer.as_deref() {
+                        headers.push(("Referer", r));
+                    }
+                    if dnt {
+                        headers.push(("DNT", "1"));
+                    }
+                    if let Some(c) = cookie.as_deref() {
+                        headers.push(("Cookie", c));
+                    }
+                    let out = match loader.fetch_with_headers(&img_url, &headers) {
+                        Ok(resp) if (200..300).contains(&resp.status) && resp.body.len() <= max_image_bytes => {
+                            decode_image_with_animation(&resp.body)
+                                .ok()
+                                .map(|(dec, anim)| (img_url.as_str().to_string(), Arc::new(dec), anim))
+                        }
+                        _ => None,
+                    };
+                    if tx.send((src, out)).is_err() {
+                        break;
+                    }
+                });
+            if spawned.is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Stores the images the background loader has finished. Returns whether any arrived.
+    fn drain_background_images(&mut self) -> bool {
+        let Some(rx) = self.image_inbox.as_ref() else { return false };
+        let mut ready = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            ready.push(msg);
+            // Bounded per tick: decoding is done, but storing and relayout are not free.
+            if ready.len() >= 64 {
+                break;
+            }
+        }
+        let mut stored = false;
+        for (src, out) in ready {
+            self.images_in_flight.remove(&src);
+            match out {
+                Some((canonical, img, anim)) => {
+                    self.store_image_arc(&src, &canonical, img, anim);
+                    stored = true;
+                }
+                None => {
+                    self.failed_dom_image_urls.insert(src);
+                }
+            }
+        }
+        stored
+    }
+
+    /// Whether background image jobs of this document are still running.
+    pub fn has_pending_images(&self) -> bool {
+        !self.images_in_flight.is_empty()
     }
 
     /// Post-layout hook: notifies `IntersectionObserver`/`ResizeObserver` with real layout
@@ -2427,8 +2655,7 @@ impl NirvanaEngine {
             let new_px_x = (self.scroll_x * s).round() as i64;
             let new_px_y = (self.scroll_y * s).round() as i64;
 
-            if !self.display_list_has_overlays
-                && !self.gpu.is_active()
+            if !self.gpu.is_active()
                 && let Some((old_px_x, old_px_y)) = self.last_blit_scroll_px
                 && new_px_x == old_px_x
             {
@@ -2436,24 +2663,70 @@ impl NirvanaEngine {
                 if dy_px == 0 {
                     return;
                 }
+                let snapped_y = (new_px_y as f32 / s).clamp(0.0, max_y);
+                // Fixed and sticky content does not move with the page: the rows it covers
+                // before and after the scroll are repainted along with the exposed strip.
+                let overlay_rows = if self.display_list_has_overlays {
+                    let old_y = old_px_y as f32 / s;
+                    match (
+                        nirvana_gfx::canvas::overlay_bands(list, self.scroll_x, old_y, s, self.width),
+                        nirvana_gfx::canvas::overlay_bands(list, self.scroll_x, snapped_y, s, self.width),
+                    ) {
+                        (Some(before), Some(after)) => Some(
+                            before
+                                .into_iter()
+                                .map(|(y0, y1)| (y0 - dy_px, y1 - dy_px))
+                                .chain(after)
+                                .collect::<Vec<_>>(),
+                        ),
+                        _ => None,
+                    }
+                } else {
+                    Some(Vec::new())
+                };
                 let max_shift = ((self.height as i64) * 2) / 3;
-                if dy_px.abs() < max_shift
-                    && let Some((band_y0, band_y1)) = self.canvas.shift_vertical(dy_px as i32)
+                if let Some(overlay_rows) = overlay_rows
+                    && dy_px.abs() < max_shift
                 {
-                    // Align logical scroll_y to the exact shifted integer pixel offset to avoid drift.
-                    let snapped_y = new_px_y as f32 / s;
-                    self.scroll_y = snapped_y.clamp(0.0, max_y);
-                    self.canvas.clear_band_with_color(band_y0, band_y1, self.canvas_bg);
-                    self.canvas.render_display_list_band_with_scale(
-                        list,
-                        -self.scroll_x,
-                        -self.scroll_y,
-                        s,
-                        band_y0,
-                        band_y1,
-                    );
-                    self.last_blit_scroll_px = Some((new_px_x, new_px_y));
-                    return;
+                    let h = self.height as i64;
+                    let mut rows: Vec<(i64, i64)> = overlay_rows
+                        .into_iter()
+                        .map(|(y0, y1)| (y0.max(0), y1.min(h)))
+                        .filter(|(y0, y1)| y1 > y0)
+                        .collect();
+                    let exposed = if dy_px > 0 { (h - dy_px, h) } else { (0, -dy_px) };
+                    rows.push(exposed);
+                    rows.sort_unstable();
+                    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(rows.len());
+                    for (y0, y1) in rows {
+                        match merged.last_mut() {
+                            Some(last) if y0 <= last.1 => last.1 = last.1.max(y1),
+                            _ => merged.push((y0, y1)),
+                        }
+                    }
+                    let repaint: i64 = merged.iter().map(|(a, b)| b - a).sum();
+                    // Past this much repainting a full frame costs about the same.
+                    if repaint < max_shift
+                        && self.canvas.shift_vertical(dy_px as i32).is_some()
+                    {
+                        // Align logical scroll_y to the exact shifted integer pixel offset to avoid drift.
+                        self.scroll_y = snapped_y;
+                        for (y0, y1) in merged {
+                            let (y0, y1) = (y0 as u32, y1 as u32);
+                            self.canvas.clear_band_with_color(y0, y1, self.canvas_bg);
+                            self.canvas.render_display_list_band_with_scale(
+                                list,
+                                -self.scroll_x,
+                                -self.scroll_y,
+                                s,
+                                y0,
+                                y1,
+                            );
+                        }
+                        self.last_blit_scroll_px = Some((new_px_x, new_px_y));
+                        self.shifted_scroll_frames += 1;
+                        return;
+                    }
                 }
             }
 
@@ -2468,6 +2741,13 @@ impl NirvanaEngine {
             }
             self.last_blit_scroll_px = Some((new_px_x, new_px_y));
         }
+    }
+
+    /// How many scroll frames so far were drawn by shifting the previous frame and
+    /// repainting only the exposed strip and fixed or sticky content, instead of a full
+    /// repaint.
+    pub fn shifted_scroll_frames(&self) -> u64 {
+        self.shifted_scroll_frames
     }
 
     /// Scrolls the viewport by the given logical delta `(dx, dy)`, clamped to document bounds.
@@ -3502,7 +3782,7 @@ impl NirvanaEngine {
         }
 
         js.dispatch_document_ready(Some(&mut script_budget));
-        self.drain_dynamic_scripts_and_styles(shared_dom, base_url_str, js, &mut script_budget);
+        self.drain_dynamic_scripts_and_styles(shared_dom, base_url_str, js, &mut script_budget, None);
     }
 
     /// Fetches and executes `<script>` and `<link rel="stylesheet">` elements dynamically
@@ -3514,6 +3794,7 @@ impl NirvanaEngine {
         base_url_str: Option<&str>,
         js: &mut nirvana_js::JsRuntime,
         script_budget: &mut ScriptBudget,
+        deadline: Option<std::time::Instant>,
     ) {
         let base_url = base_url_str.and_then(|u| Url::parse(u).ok());
         let gate = base_url
@@ -3524,9 +3805,18 @@ impl NirvanaEngine {
         let max_script_bytes = MAX_SCRIPT_BYTES;
         let max_css_bytes = self.budget.limits().max_stylesheet_bytes;
 
-        let net_wait_deadline = std::time::Instant::now() + std::time::Duration::from_millis(3000);
+        let mut net_wait_deadline = std::time::Instant::now() + std::time::Duration::from_millis(3000);
+        if let Some(d) = deadline {
+            net_wait_deadline = net_wait_deadline.min(d);
+        }
+        // Set again below when a deadline cuts the waves short; the next timer tick resumes.
+        self.dynamic_scripts_pending = false;
         for _wave in 0..80 {
             if script_budget.is_exhausted() {
+                break;
+            }
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                self.dynamic_scripts_pending = true;
                 break;
             }
             if std::env::var_os("NIRVANA_PROFILE").is_some() {
@@ -3711,6 +4001,60 @@ impl NirvanaEngine {
                 }
             }
 
+            // After first paint (a time slice is set) the app must not wait on the network
+            // here: start the downloads on background threads, run what has arrived, and
+            // come back for the rest on a later tick.
+            let mut not_ready: HashSet<usize> = HashSet::new();
+            if deadline.is_some() && self.background_images && !ext_jobs.is_empty() {
+                let ua = if self.desktop_mode { DESKTOP_UA } else { MOBILE_UA };
+                let dnt = self.do_not_track;
+                let referer = self.current_url.clone();
+                let downloads = self.script_downloads.clone();
+                for (idx, u, cookie) in std::mem::take(&mut ext_jobs) {
+                    let key = u.as_str().to_string();
+                    let state = downloads.lock().ok().map(|m| m.get(&key).cloned());
+                    match state {
+                        Some(Some(Some(Some(code)))) => {
+                            fetched_code.insert(idx, (key, code));
+                        }
+                        Some(Some(Some(None))) | None => {}
+                        Some(Some(None)) => {
+                            not_ready.insert(idx);
+                        }
+                        Some(None) => {
+                            not_ready.insert(idx);
+                            if let Ok(mut m) = downloads.lock() {
+                                m.insert(key.clone(), None);
+                            }
+                            let loader = self.loader.clone();
+                            let downloads = downloads.clone();
+                            let referer = referer.clone();
+                            let _ = std::thread::Builder::new().name("nirvana-script".into()).spawn(move || {
+                                let mut headers = vec![("User-Agent", ua)];
+                                if let Some(r) = referer.as_deref() {
+                                    headers.push(("Referer", r));
+                                }
+                                if dnt {
+                                    headers.push(("DNT", "1"));
+                                }
+                                if let Some(c) = cookie.as_deref() {
+                                    headers.push(("Cookie", c));
+                                }
+                                let code = match loader.fetch_fast_with_headers(&u, &headers) {
+                                    Ok(r) if (200..300).contains(&r.status) && r.body.len() <= max_script_bytes => {
+                                        Some(r.decoded_text())
+                                    }
+                                    _ => None,
+                                };
+                                if let Ok(mut m) = downloads.lock() {
+                                    m.insert(key, Some(code));
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+
             if !ext_jobs.is_empty() {
                 let ua = if self.desktop_mode { DESKTOP_UA } else { MOBILE_UA };
                 let dnt = self.do_not_track;
@@ -3767,7 +4111,12 @@ impl NirvanaEngine {
                 limits.frame_script_iterations,
                 limits.frame_scripts,
             );
+            let waiting_on_network = !not_ready.is_empty();
+            let runnable = pending_scripts.len() - not_ready.len();
             for (i, s) in pending_scripts.into_iter().enumerate() {
+                if not_ready.contains(&i) {
+                    continue;
+                }
                 self.executed_scripts.insert(s.node_id);
                 if wave_budget.is_exhausted() {
                     break;
@@ -3831,6 +4180,13 @@ impl NirvanaEngine {
             let _ = js.pump_network();
             let _ = js.step_timers_with_budget(16, &mut wave_budget);
             let _ = script_budget;
+            if waiting_on_network {
+                self.dynamic_scripts_pending = true;
+                if runnable == 0 && !loaded_any {
+                    // Nothing else to do until a download lands; a later tick resumes.
+                    break;
+                }
+            }
         }
     }
 
@@ -3918,7 +4274,17 @@ impl NirvanaEngine {
         self.anim_time_ms += delta_ms as f64;
         self.css_timeline.set_clock(self.anim_time_ms);
         let mut executed = 0;
+        if self.pending_page_scripts.is_some()
+            && self.first_paint_at.is_none_or(|t| t.elapsed() >= FIRST_PAINT_SHOW_TIME)
+        {
+            // Lays out and paints again itself.
+            self.run_pending_page_scripts();
+            return 1;
+        }
         let mut mutated = self.flush_scroll_work();
+        if self.drain_background_images() {
+            mutated = true;
+        }
         let limits = *self.budget.limits();
         let anim_events = self.css_timeline.take_events();
         if let Some(mut js) = self.js_runtime.take() {
@@ -3945,8 +4311,10 @@ impl NirvanaEngine {
                 self.anim_sample_ms = self.anim_time_ms;
                 mutated = true;
             }
-            if js.has_mutated() {
-                mutated = true;
+            if js.has_mutated() || self.dynamic_scripts_pending {
+                // Waiting on a download alone changes nothing on screen: no repaint for it.
+                let executed_before = self.executed_scripts.len();
+                let had_mutation = js.has_mutated();
                 if let Some(s_dom) = self.shared_dom.clone() {
                     let cur_url = self.current_url.clone();
                     self.drain_dynamic_scripts_and_styles(
@@ -3954,7 +4322,11 @@ impl NirvanaEngine {
                         cur_url.as_deref(),
                         &mut js,
                         &mut timer_budget,
+                        Some(std::time::Instant::now() + TICK_SCRIPT_SLICE),
                     );
+                }
+                if had_mutation || js.has_mutated() || self.executed_scripts.len() != executed_before {
+                    mutated = true;
                 }
             }
             if timer_budget.abort_reason().is_some() {
@@ -4056,7 +4428,13 @@ impl NirvanaEngine {
                     limits.frame_scripts,
                 );
                 let cur_url = self.current_url.clone();
-                self.drain_dynamic_scripts_and_styles(&s_dom, cur_url.as_deref(), &mut js, &mut budget);
+                self.drain_dynamic_scripts_and_styles(
+                    &s_dom,
+                    cur_url.as_deref(),
+                    &mut js,
+                    &mut budget,
+                    Some(std::time::Instant::now() + TICK_SCRIPT_SLICE),
+                );
                 self.js_runtime = Some(js);
             }
             self.render_guarded();
@@ -4209,8 +4587,101 @@ impl NirvanaEngine {
     /// Clears all local and session Web Storage.
     pub fn clear_storage(&mut self) {
         self.storage_backend.borrow_mut().clear();
+        if let (Some(hub), Some(url)) = (&self.storage_hub, self.current_url.as_deref())
+            && let Ok(u) = Url::parse(url)
+        {
+            hub.clear_origin(&nirvana_net::security::Origin::from_url(&u).storage_key());
+        }
+    }
+
+    /// The display list used for printing: the current layout painted with a viewport as
+    /// tall as the whole document. The on-screen list clips to the viewport (the root
+    /// scroller), which would cut everything below the first screen out of a PDF.
+    pub fn print_display_list(&self) -> Option<DisplayList> {
+        let screen_list = self.display_list.as_ref()?;
+        let (css_w, css_h) = self.css_viewport();
+        let doc_h = nirvana_pdf::compute_display_list_height_px(screen_list).max(css_h);
+        match (&self.layout_root, self.style_tree.as_deref(), &self.dom) {
+            (Some(root), Some(style), Some(dom)) => {
+                let form_state = FormState {
+                    focused_node: None,
+                    inputs: self.input_buffers.clone(),
+                    scroll_offsets: HashMap::new(),
+                };
+                let mut list = build_display_list_full_with_viewport(root, style, dom, &self.images, &form_state, Size::new(css_w, doc_h));
+                strip_viewport_clips(&mut list, css_h, doc_h);
+                Some(list)
+            }
+            _ => Some(screen_list.clone()),
+        }
+    }
+
+    /// Prints the current page to a PDF 1.7 file (A4, the page scaled to the paper
+    /// width, title and URL in the header). Text the PDF base fonts cannot show, such as
+    /// Devanagari or CJK, is embedded as sharp images of the engine's own rendering.
+    pub fn export_pdf(&self) -> Result<Vec<u8>, String> {
+        let printed = self.print_display_list().ok_or("the page has not been rendered yet")?;
+        let (css_w, _) = self.css_viewport();
+        let list = &printed;
+        let mut options = nirvana_pdf::PdfExportOptions::default();
+        let (paper_w, _) = options.page_size.dimensions_pt(options.landscape);
+        let printable = paper_w - options.margins.left_pt - options.margins.right_pt;
+        options.scale = (printable / (css_w * nirvana_pdf::CSS_PX_TO_PDF_PT)).clamp(0.25, 2.0);
+        options.metadata.title = self.page_title().unwrap_or("").to_string();
+        options.metadata.subject = self.current_url.clone().unwrap_or_default();
+        options.metadata.producer = "Nirvana".to_string();
+        if let (Some(hf), Some(url)) = (options.header_footer.as_mut(), self.current_url.as_deref()) {
+            // URLs are ASCII on the wire, so the PDF footer font can always show them.
+            hf.footer_left = Some(url.chars().take(90).collect());
+        }
+        nirvana_pdf::export_display_list_to_pdf(list, &options).map_err(|e| format!("{e:?}"))
+    }
+
+    /// Sets the IndexedDB / CacheStorage / OPFS hub the next page's scripts use.
+    pub fn set_storage_hub(&mut self, hub: Option<nirvana_storage::StorageHub>) {
+        self.storage_hub = hub;
     }
 }
+
+/// Turns clips that only cut the document at the bottom of the screen (the root
+/// scroller, `html`/`body` with `overflow: hidden` or `height: 100%`) into clips that
+/// let the whole document through, keeping every push/pop pair balanced.
+fn strip_viewport_clips(list: &mut DisplayList, viewport_h: f32, document_h: f32) {
+    use nirvana_gfx::display_list::DisplayCommand;
+    for cmd in &mut list.commands {
+        if let DisplayCommand::PushClip { rect } = cmd
+            && rect.origin.y <= 0.5
+            && (rect.size.height - viewport_h).abs() <= 1.0
+        {
+            rect.size.height = document_h + 1.0;
+        }
+    }
+}
+
+/// What [`NirvanaEngine::run_pending_page_scripts`] needs from a committed navigation.
+#[derive(Debug)]
+struct PendingPageScripts {
+    js: nirvana_js::JsRuntime,
+    shared_dom: std::rc::Rc<std::cell::RefCell<DomTree>>,
+    prefetched_modules: Vec<(String, String)>,
+    ordered_scripts: Vec<DiscoveredScript>,
+    final_url: Url,
+    final_url_str: String,
+    started: std::time::Instant,
+}
+
+/// One finished background image job: the source as written in the page, and the
+/// canonical URL plus decoded image when it worked.
+type ImageDelivery = (String, Option<(String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>)>);
+
+/// How long a progressive commit's script-free frame has to reach the screen before the
+/// page's scripts take the engine.
+const FIRST_PAINT_SHOW_TIME: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// How long script-inserted scripts may run before a page's first paint.
+const FIRST_PAINT_SCRIPT_SLICE: std::time::Duration = std::time::Duration::from_millis(700);
+/// How long one timer tick may spend on them after that, so scrolling stays responsive.
+const TICK_SCRIPT_SLICE: std::time::Duration = std::time::Duration::from_millis(120);
 
 fn find_box_for_node(layout_box: &LayoutBox, target_id: NodeId) -> Option<&LayoutBox> {
     let mut stack = vec![layout_box];

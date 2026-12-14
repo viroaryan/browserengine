@@ -1765,6 +1765,199 @@ fn text_extent_estimate(text: &str, fs: f32, letter_spacing: f32) -> f32 {
     n * (fs * 1.3 + letter_spacing.abs()) + fs * 2.0
 }
 
+/// The device-px rows that viewport-fixed and `position: sticky` content covers when the
+/// page is scrolled to (`scroll_x`, `scroll_y`) (CSS px) and drawn at `scale` on a canvas
+/// `width_px` wide, merged and in order. Paint that is off the canvas sideways or clipped
+/// away (a closed slide-out menu) does not count.
+///
+/// A scroll can then move the rest of the frame with a pixel shift and repaint only these
+/// rows plus the newly exposed strip. Offsets follow the band renderer exactly; layers
+/// inside a region count with their transform and filter spread. `None` when the shortcut
+/// would be unsafe: backdrop blur anywhere (it samples what lies beneath), a fixed or
+/// sticky region inside a filtered or transformed layer, or a perspective transform that
+/// cannot be bounded.
+pub fn overlay_bands(
+    list: &DisplayList,
+    scroll_x: f32,
+    scroll_y: f32,
+    scale: f32,
+    width_px: u32,
+) -> Option<Vec<(i64, i64)>> {
+    use crate::layer::PxRect;
+    let s = scale.max(0.1);
+    let mut bands: Vec<(i64, i64)> = Vec::new();
+    let mut fixed_depth = 0usize;
+    let mut sticky_stack: Vec<(f32, f32, f32)> = Vec::new();
+    let mut tx_stack: Vec<(f32, f32)> = Vec::new();
+    let (mut tx_acc, mut ty_acc) = (0.0f32, 0.0f32);
+    // Open layers, innermost last: `None` for one opened outside every region (only its
+    // effect on regions inside it matters), else the device area its children painted
+    // and what it does to that area when it is composited.
+    struct Open {
+        area: Option<PxRect>,
+        matrix: Option<[f32; 9]>,
+        outset: i32,
+    }
+    let mut layers: Vec<Option<Open>> = Vec::new();
+    // Clips opened inside regions, as device rects, each already cut by the one before
+    // (a rounded clip counts as its rectangle: the corners only ever cut more).
+    let mut clips: Vec<PxRect> = Vec::new();
+    let mut clip_marks: Vec<bool> = Vec::new();
+    // Paint inside a region-local layer goes to that layer (and reaches the page when it
+    // is popped); anything else is a band of its own.
+    fn add_area(layers: &mut [Option<Open>], bands: &mut Vec<(i64, i64)>, r: PxRect) {
+        match layers.iter_mut().rev().find_map(|l| l.as_mut()) {
+            Some(open) => {
+                open.area = Some(match open.area {
+                    Some(a) => a.union(&r),
+                    None => r,
+                });
+            }
+            None => bands.push((r.y0 as i64, r.y1 as i64)),
+        }
+    }
+    // Layers opened outside every region that move or spread their pixels.
+    let mut spreading_outer = 0usize;
+    let mut outer_kinds: Vec<bool> = Vec::new();
+    for cmd in &list.commands {
+        let in_overlay = fixed_depth > 0 || !sticky_stack.is_empty();
+        // The band renderer's offsets for this command.
+        let (off_x, off_y) = if fixed_depth > 0 {
+            (tx_acc, ty_acc)
+        } else if let Some(&(natural_y, sticky_top, max_y)) = sticky_stack.last() {
+            let pinned_y = (scroll_y + sticky_top).clamp(natural_y, max_y.max(natural_y));
+            (-scroll_x + tx_acc, -scroll_y + (pinned_y - natural_y) + ty_acc)
+        } else {
+            (-scroll_x + tx_acc, -scroll_y + ty_acc)
+        };
+        match cmd {
+            DisplayCommand::BackdropBlur { .. } => return None,
+            DisplayCommand::FixedBegin | DisplayCommand::StickyBegin { .. } if spreading_outer > 0 => {
+                return None;
+            }
+            DisplayCommand::FixedBegin => fixed_depth += 1,
+            DisplayCommand::FixedEnd => fixed_depth = fixed_depth.saturating_sub(1),
+            DisplayCommand::StickyBegin { natural_y, sticky_top, max_y } => {
+                sticky_stack.push((*natural_y, *sticky_top, *max_y));
+            }
+            DisplayCommand::StickyEnd => {
+                sticky_stack.pop();
+            }
+            DisplayCommand::PushTransform { tx, ty, .. } => {
+                tx_stack.push((*tx, *ty));
+                tx_acc += *tx;
+                ty_acc += *ty;
+            }
+            DisplayCommand::PopTransform => {
+                if let Some((tx, ty)) = tx_stack.pop() {
+                    tx_acc -= tx;
+                    ty_acc -= ty;
+                }
+            }
+            DisplayCommand::PushLayer(layer) => {
+                let moves = !layer.filters.is_empty() || layer.matrix.is_some();
+                if in_overlay {
+                    let matrix = layer.matrix.map(|m| layer_device_matrix(&m, (off_x, off_y), s));
+                    let outset = crate::layer::filter_outset(&layer.filters, s) as i32;
+                    layers.push(Some(Open { area: None, matrix, outset }));
+                } else {
+                    layers.push(None);
+                    outer_kinds.push(moves);
+                    if moves {
+                        spreading_outer += 1;
+                    }
+                }
+            }
+            DisplayCommand::PopLayer => match layers.pop() {
+                Some(Some(open)) => {
+                    let Some(area) = open.area else { continue };
+                    let mut r = match open.matrix {
+                        Some(d) => {
+                            let corners = [
+                                (area.x0 as f32, area.y0 as f32),
+                                (area.x1 as f32, area.y0 as f32),
+                                (area.x0 as f32, area.y1 as f32),
+                                (area.x1 as f32, area.y1 as f32),
+                            ];
+                            let (mut y0, mut y1) = (f32::INFINITY, f32::NEG_INFINITY);
+                            for (x, y) in corners {
+                                let w = d[6] * x + d[7] * y + d[8];
+                                if !(w > 1e-4) {
+                                    return None;
+                                }
+                                let py = (d[3] * x + d[4] * y + d[5]) / w;
+                                y0 = y0.min(py);
+                                y1 = y1.max(py);
+                            }
+                            if !(y0.is_finite() && y1.is_finite()) {
+                                return None;
+                            }
+                            PxRect { x0: area.x0, y0: y0.floor() as i32 - 2, x1: area.x1, y1: y1.ceil() as i32 + 2 }
+                        }
+                        None => area,
+                    };
+                    r.y0 -= open.outset;
+                    r.y1 += open.outset;
+                    add_area(&mut layers, &mut bands, r);
+                }
+                Some(None) => {
+                    if outer_kinds.pop() == Some(true) {
+                        spreading_outer = spreading_outer.saturating_sub(1);
+                    }
+                }
+                None => {}
+            },
+            DisplayCommand::PushClip { rect } | DisplayCommand::PushRoundedClip { rect, .. } => {
+                // Only clips inside a region-local layer-free stretch can be applied
+                // directly; inside a transformed layer the clip is in pre-transform space.
+                let local = in_overlay && !layers.iter().any(|l| l.as_ref().is_some_and(|o| o.matrix.is_some()));
+                if local {
+                    let r = cmd_device_rect(&DisplayCommand::SolidColor { rect: *rect, color: Rgba::TRANSPARENT }, off_x, off_y, s)
+                        .unwrap_or(PxRect { x0: i32::MIN / 4, y0: i32::MIN / 4, x1: i32::MAX / 4, y1: i32::MAX / 4 });
+                    let r = match clips.last() {
+                        Some(c) => r.intersect(c),
+                        None => r,
+                    };
+                    clips.push(r);
+                }
+                clip_marks.push(local);
+            }
+            DisplayCommand::PopClip => {
+                if clip_marks.pop() == Some(true) {
+                    clips.pop();
+                }
+            }
+            _ if in_overlay => {
+                if let Some(mut r) = cmd_device_rect(cmd, off_x, off_y, s) {
+                    let direct = !layers.iter().any(|l| l.is_some());
+                    if direct {
+                        if let Some(c) = clips.last() {
+                            r = r.intersect(c);
+                        }
+                        // Entirely beside the canvas: never visible.
+                        if r.x1 <= 0 || r.x0 >= width_px as i32 {
+                            continue;
+                        }
+                    }
+                    if r.y1 > r.y0 && r.x1 > r.x0 {
+                        add_area(&mut layers, &mut bands, r);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    bands.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(bands.len());
+    for (y0, y1) in bands {
+        match merged.last_mut() {
+            Some(last) if y0 <= last.1 => last.1 = last.1.max(y1),
+            _ => merged.push((y0, y1)),
+        }
+    }
+    Some(merged)
+}
+
 /// The device-px area a drawing command can touch (anti-aliasing included), or `None`
 /// for commands that draw nothing themselves.
 fn cmd_device_rect(cmd: &DisplayCommand, ox: f32, oy: f32, s: f32) -> Option<crate::layer::PxRect> {

@@ -45,6 +45,9 @@ android {
 
     buildTypes {
         release {
+            // Signed with the debug key so it installs over (and alongside the data of) the
+            // debug builds; the point is a non-debuggable app, which ART optimizes properly.
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -54,6 +57,12 @@ android {
         debug {
             isDebuggable = true
         }
+    }
+
+    lint {
+        // AGP's lint-vital step crashes parsing this SDK's version ("37.2"); lint still
+        // runs on demand with `gradlew lint`.
+        checkReleaseBuilds = false
     }
 
     buildFeatures {

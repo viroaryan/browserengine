@@ -153,6 +153,19 @@ impl JsRuntime {
         cookie_jar: Rc<RefCell<nirvana_net::cookie::CookieJar>>,
         url: &str,
     ) -> Self {
+        Self::with_storage_cookies_and_hub(storage_backend, origin, cookie_jar, url, None)
+    }
+
+    /// Like [`Self::with_storage_and_cookies`], with the IndexedDB / CacheStorage / OPFS
+    /// hub to use. The browser passes the profile's disk-backed hub so site data survives
+    /// reloads and restarts; `None` gives the realm its own in-memory hub (private tabs).
+    pub fn with_storage_cookies_and_hub(
+        storage_backend: Rc<RefCell<StorageBackend>>,
+        origin: &str,
+        cookie_jar: Rc<RefCell<nirvana_net::cookie::CookieJar>>,
+        url: &str,
+        storage_hub: Option<nirvana_storage::StorageHub>,
+    ) -> Self {
         let log_store: LogStore = Arc::new(Mutex::new(Vec::new()));
         let timer_queue = TimerQueue::new();
         let current_origin = Rc::new(RefCell::new(origin.to_string()));
@@ -196,7 +209,7 @@ impl JsRuntime {
             module_loader.clone(),
         );
         crate::workers::install_workers(&mut vm, workers.clone());
-        let storage_hub = nirvana_storage::StorageHub::in_memory();
+        let storage_hub = storage_hub.unwrap_or_else(nirvana_storage::StorageHub::in_memory);
         let storage_state = crate::idb::StorageHostState::new(
             storage_hub.clone(),
             current_origin.clone(),
@@ -371,6 +384,21 @@ impl JsRuntime {
         url: &str,
     ) -> Self {
         let mut rt = Self::with_storage_and_cookies(storage_backend, origin, cookie_jar, url);
+        let _ = rt.bind_dom(dom);
+        rt
+    }
+
+    /// [`Self::with_full_context`] with a shared storage hub (see
+    /// [`Self::with_storage_cookies_and_hub`]).
+    pub fn with_full_context_and_hub(
+        dom: SharedDom,
+        storage_backend: Rc<RefCell<StorageBackend>>,
+        origin: &str,
+        cookie_jar: Rc<RefCell<nirvana_net::cookie::CookieJar>>,
+        url: &str,
+        storage_hub: Option<nirvana_storage::StorageHub>,
+    ) -> Self {
+        let mut rt = Self::with_storage_cookies_and_hub(storage_backend, origin, cookie_jar, url, storage_hub);
         let _ = rt.bind_dom(dom);
         rt
     }
@@ -638,6 +666,14 @@ impl JsRuntime {
                 started.elapsed().as_millis(),
                 code.len(),
             );
+            // NIRVANA_DUMP_SLOW=<dir> keeps the source of every script over a second, so a
+            // slow one can be replayed alone (priti12's `runfile` example).
+            if started.elapsed().as_millis() > 1000
+                && let Some(dir) = std::env::var_os("NIRVANA_DUMP_SLOW")
+            {
+                let path = std::path::Path::new(&dir).join(format!("slow-{}.js", code.len()));
+                let _ = std::fs::write(path, code);
+            }
         }
         result
     }

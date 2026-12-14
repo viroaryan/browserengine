@@ -2418,7 +2418,7 @@ impl<'a> Parser<'a> {
                 } else if self.eat(Punct::LBracket)? {
                     let e = self.expression(false)?;
                     self.expect(Punct::RBracket)?;
-                    expr = Expr::Member { object: Box::new(expr), prop: MemberProp::Computed(Box::new(e)), optional: true, span: self.span_from(start) };
+                    expr = Expr::Member { object: Box::new(expr), prop: computed_member_prop(e), optional: true, span: self.span_from(start) };
                 } else if matches!(self.tok.kind, TokenKind::Template { .. }) {
                     return Err(self.err(self.tok.span, "tagged template in an optional chain"));
                 } else {
@@ -2428,7 +2428,7 @@ impl<'a> Parser<'a> {
             } else if self.eat(Punct::LBracket)? {
                 let e = self.expression(false)?;
                 self.expect(Punct::RBracket)?;
-                expr = Expr::Member { object: Box::new(expr), prop: MemberProp::Computed(Box::new(e)), optional: false, span: self.span_from(start) };
+                expr = Expr::Member { object: Box::new(expr), prop: computed_member_prop(e), optional: false, span: self.span_from(start) };
             } else if self.is(Punct::LParen) {
                 let args = self.arguments()?;
                 expr = Expr::Call { callee: Box::new(expr), args, optional: false, span: self.span_from(start) };
@@ -2488,7 +2488,7 @@ impl<'a> Parser<'a> {
             } else if self.eat(Punct::LBracket)? {
                 let e = self.expression(false)?;
                 self.expect(Punct::RBracket)?;
-                callee = Expr::Member { object: Box::new(callee), prop: MemberProp::Computed(Box::new(e)), optional: false, span: self.span_from(start) };
+                callee = Expr::Member { object: Box::new(callee), prop: computed_member_prop(e), optional: false, span: self.span_from(start) };
             } else if matches!(self.tok.kind, TokenKind::Template { .. }) {
                 let (quasis, exprs) = self.template(true)?;
                 callee = Expr::TaggedTemplate { tag: Box::new(callee), quasis, exprs, span: self.span_from(start) };
@@ -3385,4 +3385,25 @@ fn lower_using_body(mut stmts: Vec<Stmt>) -> Vec<Stmt> {
     let rest = stmts.split_off(n);
     stmts.extend(lower_using_scope(rest));
     stmts
+}
+
+/// `o["name"]` is the same property access as `o.name`, so a string-literal key that is not
+/// an array index takes the named path, with its inline cache. Obfuscated scripts write
+/// nearly every access this way (`this["jLZ"]`).
+fn computed_member_prop(key: Expr) -> MemberProp {
+    if let Expr::Str(name, _) = &key
+        && !is_array_index_string(name)
+    {
+        return MemberProp::Ident(name.clone());
+    }
+    MemberProp::Computed(Box::new(key))
+}
+
+/// Canonical numeric strings ("0", "42", "-1", "1.5", "NaN"...) keep the indexed path,
+/// which is where arrays and typed arrays store their elements.
+fn is_array_index_string(s: &str) -> bool {
+    match s.parse::<f64>() {
+        Ok(_) => true,
+        Err(_) => matches!(s, "NaN" | "Infinity" | "-Infinity"),
+    }
 }

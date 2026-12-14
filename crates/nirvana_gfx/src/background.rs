@@ -176,8 +176,19 @@ fn plan_axis(repeat: RepeatAxis, o0: f32, len: f32, c0: f32, c1: f32, tile: f32,
         // First tile whose far edge passes the clip start.
         let k = ((c0 - phase) / step).floor();
         let mut start = phase + k * step;
-        while start + tile <= c0 {
-            start += step;
+        // `k` already lands within a step of the clip; rounding can leave it one or two
+        // short. Far down a tall page `start + step` can also round back to `start` (f32
+        // spacing passes the step size), so the catch-up is bounded rather than a loop
+        // that would never end.
+        for _ in 0..4 {
+            let next = start + step;
+            if start + tile > c0 || next <= start {
+                break;
+            }
+            start = next;
+        }
+        if !start.is_finite() {
+            return single;
         }
         let count = (((c1 - start) / step).ceil().max(1.0)) as usize;
         AxisPlan { start, step, count }
@@ -508,6 +519,17 @@ fn paint_one(
 mod tests {
     use super::*;
     use nirvana_style::values::{BackgroundPosition, PosCoord};
+
+    /// A billion px down a page f32 cannot step by a pixel: planning must still end.
+    #[test]
+    fn tiles_far_down_a_page_are_planned_without_looping_forever() {
+        for (o0, c0) in [(1.0e9_f32, 1.0e9_f32 + 3.0), (1.0e9, 1.0e9 + 64.0), (3.0e9, 3.0e9 + 1.0)] {
+            let started = std::time::Instant::now();
+            let plan = plan_axis(RepeatAxis::Repeat, o0, 1.0, c0, c0 + 50.0, 0.25, 0.0);
+            assert!(started.elapsed() < std::time::Duration::from_millis(100));
+            assert!(plan.start.is_finite() && plan.count >= 1);
+        }
+    }
 
     fn geo(w: f32, h: f32, border: f32, pad: f32) -> BoxGeometry {
         let b = Rect::new(0.0, 0.0, w, h);
