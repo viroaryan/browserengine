@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod chrome_net_zstd;
 pub mod client;
 pub mod cookie;
 pub mod disk_cache;
@@ -43,3 +44,17 @@ pub use response::Response;
 pub use sandbox::{BlockReason, RequestKind, SandboxCounters, SecurityGate};
 pub use ws::{Incoming, WsClient, WsError, WsUrl};
 pub use security::{is_mixed_content, CspDirective, CspPolicy, Origin};
+pub use chrome_net_zstd::{
+    classify_fetch_site, compress_zstd, decode_zstd, encode_sct_list, etld_plus_one,
+    parse_hsts_header, parse_sct_list, sha256, verify_merkle_audit_path, xxhash64, BrandVersion,
+    CertSignatureAlg, ChromeHeaderBuilder, ClientHintToken, ClientHintsCache, ClientHintsProfile,
+    CtLogInfo, CtLogState, CtPolicyFailure, CtSctVerifier, CtVerificationReport, FetchDestination,
+    FetchMetadata, FetchMode, FetchSite, FseEntry, FseTable, HeaderPolicyError, HostKind,
+    HstsDirective, HstsEntry, HstsStore, KeyExchangeGroup, LeafCertInfo, MixedContentAuditEntry,
+    MixedContentCategory, MixedContentDecision, MixedContentPolicy, MixedContentReason,
+    ParsedOrigin, PublicSuffixTable, ReferrerPolicy, SctHashAlgorithm, SctOrigin, SctParseError,
+    SctRecord, SctSignatureAlgorithm, SiteKey, StorageAccessState, TlsConnectionInfo, TlsFinding,
+    TlsFindingSeverity, TlsSecurityAudit, TlsSecurityLevel, TlsVersion, XxHash64, ZstdDecodeStats,
+    ZstdDecoder, ZstdError, ZstdFrameBuilder, ZstdFrameHeader, ZstdHuffmanEntry, ZstdHuffmanTable,
+    ZstdSequence,
+};

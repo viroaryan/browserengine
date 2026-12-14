@@ -1853,3 +1853,53 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetBr
     .unwrap_or_default();
     env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+/// Evaluates Chrome-aligned autoplay policy for `origin` (`F-13`, `I-14..I-15`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeCheckAutoplayAllowed(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    origin: JString,
+    muted: jboolean,
+    audio_only: jboolean,
+    in_background: jboolean,
+    now_ms: jlong,
+) -> jboolean {
+    let allowed = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let origin_str: String = match env.get_string(&origin) {
+            Ok(s) => s.into(),
+            Err(_) => return false,
+        };
+        with_engine_mut(engine_ptr, |engine| {
+            engine.check_autoplay_allowed(
+                &origin_str,
+                muted != 0,
+                audio_only != 0,
+                in_background != 0,
+                now_ms.max(0) as u64,
+            )
+        })
+        .unwrap_or(false)
+    }))
+    .unwrap_or(false);
+    if allowed { 1 } else { 0 }
+}
+
+/// Notifies the HTML User Activation state machine of a trusted user gesture (`I-16`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeNotifyUserActivation(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    now_ms: jlong,
+) -> jboolean {
+    let activated = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_engine_mut(engine_ptr, |engine| {
+            engine.notify_user_activation(now_ms.max(0) as u64)
+        })
+        .unwrap_or(false)
+    }))
+    .unwrap_or(false);
+    if activated { 1 } else { 0 }
+}

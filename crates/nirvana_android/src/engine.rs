@@ -320,6 +320,8 @@ pub struct NirvanaEngine {
     media_a11y_pdf: crate::media_a11y_bridge::MediaA11yPdfBridge,
     /// Unified DevTools, Multi-Process Tab Isolation, Downloads, Reader Mode & Find-in-Page bridge (`I-11..I-13`, `K-06`, `S-19`).
     browser_ux: crate::browser_ux_bridge::BrowserUxBridge,
+    /// Unified Android Autofill, Credential Manager/WebAuthn Passkeys, Chrome Autoplay/MEI, User Activation, Fullscreen/Orientation/PiP & Tab UX hub (`F-13`, `I-03..I-08`, `I-14..I-20`, `K-01..K-05`).
+    autofill_media_ux: crate::autofill_media_ux::AutofillMediaUxHub,
 }
 
 /// Thread-safe snapshot of engine network & policy configuration for lock-free off-thread navigation prefetching.
@@ -534,6 +536,7 @@ impl NirvanaEngine {
             web_platform: crate::web_platform_bridge::WebPlatformRuntime::new(),
             media_a11y_pdf: crate::media_a11y_bridge::MediaA11yPdfBridge::new(),
             browser_ux: crate::browser_ux_bridge::BrowserUxBridge::new(),
+            autofill_media_ux: crate::autofill_media_ux::AutofillMediaUxHub::new(),
         }
     }
 
@@ -571,6 +574,41 @@ impl NirvanaEngine {
     #[inline]
     pub fn browser_ux_mut(&mut self) -> &mut crate::browser_ux_bridge::BrowserUxBridge {
         &mut self.browser_ux
+    }
+
+    /// Returns a shared reference to the Autofill, Passkeys, Autoplay, User Activation, Fullscreen/PiP & Tab UX hub (`F-13`, `I-03..I-08`, `I-14..I-20`, `K-01..K-05`).
+    #[inline]
+    pub fn autofill_media_ux(&self) -> &crate::autofill_media_ux::AutofillMediaUxHub {
+        &self.autofill_media_ux
+    }
+
+    /// Returns a mutable reference to the Autofill, Passkeys, Autoplay, User Activation, Fullscreen/PiP & Tab UX hub (`F-13`, `I-03..I-08`, `I-14..I-20`, `K-01..K-05`).
+    #[inline]
+    pub fn autofill_media_ux_mut(&mut self) -> &mut crate::autofill_media_ux::AutofillMediaUxHub {
+        &mut self.autofill_media_ux
+    }
+
+    /// Evaluates Chrome-aligned autoplay policy for `origin` given muted, audio-only, and background flags (`F-13`, `I-14..I-15`).
+    pub fn check_autoplay_allowed(
+        &mut self,
+        origin: &str,
+        muted: bool,
+        audio_only: bool,
+        in_background: bool,
+        now_ms: u64,
+    ) -> bool {
+        self.autofill_media_ux
+            .check_autoplay_allowed(origin, muted, audio_only, in_background, now_ms)
+            .allowed
+    }
+
+    /// Records a user activation gesture on the main frame (`I-16`).
+    pub fn notify_user_activation(&mut self, now_ms: u64) -> bool {
+        self.autofill_media_ux.notify_user_activation(
+            crate::autofill_media_ux::UserActivationTracker::MAIN_FRAME_ID,
+            crate::autofill_media_ux::ActivationTrigger::Click,
+            now_ms,
+        )
     }
 
     /// Exports the current Android TalkBack `AccessibilityNodeInfo` tree as JSON (`I-10`, `K-02`).

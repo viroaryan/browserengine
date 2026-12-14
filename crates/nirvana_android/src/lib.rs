@@ -7,6 +7,7 @@
 //! `#![allow(unsafe_code)]`.
 #![deny(unsafe_code)]
 
+pub mod autofill_media_ux;
 pub mod browser_ux_bridge;
 pub mod compositor;
 pub mod engine;

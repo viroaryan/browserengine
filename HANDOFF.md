@@ -1,9 +1,9 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–8/10 Complete & Wired — 405,454 Non-Test LOC**)
+**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–9/10 Complete & Wired — 416,633 Non-Test LOC**)
 **Verification status:**
-- **Universal Phase 8 `--release` Suite (`nirvana_font` + `nirvana_gfx`):** **0 failed** across all unit + integration suites (`color_emoji_fonts_test` 23/23, `paint_controls_svg_test` 21/21, plus all Indic shaping, tile compositor, retained DL, and SVG suites)
-- **Non-Test Source LOC:** **405,454 LOC** (`390,604` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+13,747 non-test LOC** in Phase 8; **+106,504 non-test LOC** total across Phases 1–8 from the `298,950` non-test baseline — **400K+ NON-TEST MILESTONE CROSSED!**)
+- **Universal Phase 9 `--release` Suite (`nirvana_net` full suite + `autofill_media_ux_test`):** **0 failed** (`chrome_net_zstd_test` 19/19, `autofill_media_ux_test` 20/20, plus all `nirvana_net` HTTP/2, QUIC/H3, DoH, Cache, Cookie, Security, WS suites)
+- **Non-Test Source LOC:** **416,633 LOC** (`401,783` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+11,179 non-test LOC** in Phase 9; **+117,683 non-test LOC** total across Phases 1–9 from the `298,950` non-test baseline — Rust `src/` alone >401K LOC!)
 - **Phase 1–5 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** All 8 production crates (`nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, `nirvana_media`, `nirvana_a11y`, `nirvana_devtools`, `nirvana_ipc`) + `nirvana_storage`/`nirvana_pdf` wired into `NirvanaEngine` (`WebPlatformRuntime`, `MediaA11yPdfBridge`, `BrowserUxBridge`) and JNI (`nativeGetTalkBackTreeJson`, `nativeDispatchDevToolsRpc`, `nativeGetBrowserUxStatusJson`), alongside Phases 1–4 (`DiskResourceCache`, `DnsPrefetchCache`, `NavigationProgressTracker`, `WebVitalsTracker`, `DiagRingBuffer`, `CompositorSharedState`, `PinchZoomController`, `ScrollAnchorTracker`, `BfCacheStore`, `IdleCallbackScheduler`, `ImeController`, `PointerEventDispatcher`).
 
 ---

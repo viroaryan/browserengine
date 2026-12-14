@@ -203,7 +203,7 @@ impl Client {
         let mut headers = headers.to_vec();
         let mut body = body;
         if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept-encoding")) {
-            headers.push(("Accept-Encoding".into(), "gzip, deflate, br".into()));
+            headers.push(("Accept-Encoding".into(), "gzip, deflate, br, zstd".into()));
         }
         // Set-Cookie headers from same-host redirect hops (login and consent flows).
         let mut hop_cookies: Vec<(String, (String, String))> = Vec::new();
@@ -558,7 +558,7 @@ fn connect_one(
 
 /// Decodes `Content-Encoding` (possibly a list, applied in order).
 pub fn decode_body(headers: &[(String, String)], body: Vec<u8>, limit: usize) -> Result<Vec<u8>, ClientError> {
-    let Some(enc) = headers.iter().rev().find(|(k, _)| k == "content-encoding").map(|(_, v)| v.to_ascii_lowercase()) else {
+    let Some(enc) = headers.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case("content-encoding")).map(|(_, v)| v.to_ascii_lowercase()) else {
         return Ok(body);
     };
     if body.is_empty() {
@@ -570,6 +570,7 @@ pub fn decode_body(headers: &[(String, String)], body: Vec<u8>, limit: usize) ->
             "gzip" | "x-gzip" => gunzip(&data, limit)?,
             "deflate" => inflate_any(&data, limit)?,
             "br" => brotli(&data, limit)?,
+            "zstd" => crate::chrome_net_zstd::decode_zstd(&data, limit).map_err(|e| bad(&format!("zstd: {e}")))?,
             _ => data, // identity and unknown codings pass through
         };
     }
