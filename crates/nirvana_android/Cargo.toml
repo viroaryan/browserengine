@@ -28,6 +28,14 @@ nirvana_js = { path = "../nirvana_js" }
 nirvana_storage = { path = "../nirvana_storage" }
 nirvana_pdf = { path = "../nirvana_pdf" }
 nirvana_adblock = { path = "../nirvana_adblock" }
+nirvana_wasm = { path = "../nirvana_wasm" }
+nirvana_webgl = { path = "../nirvana_webgl" }
+nirvana_workers = { path = "../nirvana_workers" }
+nirvana_sw = { path = "../nirvana_sw" }
+nirvana_media = { path = "../nirvana_media" }
+nirvana_a11y = { path = "../nirvana_a11y" }
+nirvana_devtools = { path = "../nirvana_devtools" }
+nirvana_ipc = { path = "../nirvana_ipc" }
 jni = { version = "0.21.1", default-features = false }
 
 [dev-dependencies]

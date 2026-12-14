@@ -314,6 +314,12 @@ pub struct NirvanaEngine {
     ime: crate::ime_pointer::ImeController,
     /// W3C Pointer Events Level 3 multi-touch, stylus, capture & click dispatcher.
     pointer_dispatcher: crate::ime_pointer::PointerEventDispatcher,
+    /// Unified Web Platform runtime bridging `nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, and `nirvana_storage` (`F-04..F-07`).
+    web_platform: crate::web_platform_bridge::WebPlatformRuntime,
+    /// Unified Media, TalkBack Accessibility & Print-to-PDF bridge (`I-09`, `I-10`, `K-02`).
+    media_a11y_pdf: crate::media_a11y_bridge::MediaA11yPdfBridge,
+    /// Unified DevTools, Multi-Process Tab Isolation, Downloads, Reader Mode & Find-in-Page bridge (`I-11..I-13`, `K-06`, `S-19`).
+    browser_ux: crate::browser_ux_bridge::BrowserUxBridge,
 }
 
 /// Thread-safe snapshot of engine network & policy configuration for lock-free off-thread navigation prefetching.
@@ -525,7 +531,68 @@ impl NirvanaEngine {
             idle_scheduler: nirvana_gfx::retained_dl::IdleCallbackScheduler::new(),
             ime: crate::ime_pointer::ImeController::new(),
             pointer_dispatcher: crate::ime_pointer::PointerEventDispatcher::new(),
+            web_platform: crate::web_platform_bridge::WebPlatformRuntime::new(),
+            media_a11y_pdf: crate::media_a11y_bridge::MediaA11yPdfBridge::new(),
+            browser_ux: crate::browser_ux_bridge::BrowserUxBridge::new(),
         }
+    }
+
+    /// Returns a shared reference to the Web Platform runtime (`F-04..F-07`).
+    #[inline]
+    pub fn web_platform(&self) -> &crate::web_platform_bridge::WebPlatformRuntime {
+        &self.web_platform
+    }
+
+    /// Returns a mutable reference to the Web Platform runtime (`F-04..F-07`).
+    #[inline]
+    pub fn web_platform_mut(&mut self) -> &mut crate::web_platform_bridge::WebPlatformRuntime {
+        &mut self.web_platform
+    }
+
+    /// Returns a shared reference to the Media/A11y/PDF bridge (`I-09`, `I-10`, `K-02`).
+    #[inline]
+    pub fn media_a11y_pdf(&self) -> &crate::media_a11y_bridge::MediaA11yPdfBridge {
+        &self.media_a11y_pdf
+    }
+
+    /// Returns a mutable reference to the Media/A11y/PDF bridge (`I-09`, `I-10`, `K-02`).
+    #[inline]
+    pub fn media_a11y_pdf_mut(&mut self) -> &mut crate::media_a11y_bridge::MediaA11yPdfBridge {
+        &mut self.media_a11y_pdf
+    }
+
+    /// Returns a shared reference to the DevTools/IPC/Downloads/Reader/Find bridge (`I-11..I-13`, `K-06`, `S-19`).
+    #[inline]
+    pub fn browser_ux(&self) -> &crate::browser_ux_bridge::BrowserUxBridge {
+        &self.browser_ux
+    }
+
+    /// Returns a mutable reference to the DevTools/IPC/Downloads/Reader/Find bridge (`I-11..I-13`, `K-06`, `S-19`).
+    #[inline]
+    pub fn browser_ux_mut(&mut self) -> &mut crate::browser_ux_bridge::BrowserUxBridge {
+        &mut self.browser_ux
+    }
+
+    /// Exports the current Android TalkBack `AccessibilityNodeInfo` tree as JSON (`I-10`, `K-02`).
+    pub fn export_talkback_tree_json(&self) -> String {
+        self.media_a11y_pdf.a11y.export_talkback_json()
+    }
+
+    /// Dispatches a raw JSON-RPC 2.0 DevTools request (`I-11`).
+    pub fn dispatch_devtools_rpc(&mut self, request_json: &str) -> String {
+        let mut fallback_dom = DomTree::new();
+        let dom = self.dom.as_mut().unwrap_or(&mut fallback_dom);
+        self.browser_ux.devtools.dispatch_rpc_raw(
+            request_json,
+            dom,
+            self.style_tree.as_deref(),
+            self.layout_root.as_ref(),
+        )
+    }
+
+    /// Exports a JSON snapshot of DevTools, Tab Isolation, Downloads, Reader & Find state.
+    pub fn browser_ux_status_json(&self) -> String {
+        self.browser_ux.snapshot_stats_json().to_string()
     }
 
     /// Returns a shared reference to the engine's Back-Forward Cache store (`L-22`, `L-23`).

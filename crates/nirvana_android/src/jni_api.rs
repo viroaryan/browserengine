@@ -1805,3 +1805,51 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeImeSe
     .unwrap_or(false);
     if ok { 1 } else { 0 }
 }
+
+/// Exports the Android TalkBack `AccessibilityNodeInfo` tree JSON (`I-10`, `K-02`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetTalkBackTreeJson<'a>(
+    env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    engine_ptr: jlong,
+) -> jni::sys::jstring {
+    let text = catch_unwind(|| {
+        with_engine(engine_ptr, NirvanaEngine::export_talkback_tree_json).unwrap_or_default()
+    })
+    .unwrap_or_default();
+    env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Dispatches a JSON-RPC 2.0 DevTools protocol request against the engine (`I-11`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeDispatchDevToolsRpc<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    engine_ptr: jlong,
+    request_json: JString<'a>,
+) -> jni::sys::jstring {
+    let text = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let req: String = match env.get_string(&request_json) {
+            Ok(s) => s.into(),
+            Err(_) => return String::new(),
+        };
+        with_engine_mut(engine_ptr, |engine| engine.dispatch_devtools_rpc(&req))
+            .unwrap_or_default()
+    }))
+    .unwrap_or_default();
+    env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Returns a JSON summary of DevTools, Tab Isolation, Downloads, Reader & Find-in-Page (`I-11..I-13`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetBrowserUxStatusJson<'a>(
+    env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    engine_ptr: jlong,
+) -> jni::sys::jstring {
+    let text = catch_unwind(|| {
+        with_engine(engine_ptr, NirvanaEngine::browser_ux_status_json).unwrap_or_default()
+    })
+    .unwrap_or_default();
+    env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}

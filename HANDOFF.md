@@ -1,10 +1,10 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–4/10 Complete & Wired — 353,254 Non-Test LOC**)
+**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–5/10 Complete & Wired — 367,156 Non-Test LOC**)
 **Verification status:**
-- **Universal Phase 3–4 `--release` Suite (`nirvana_style`, `nirvana_layout`, `nirvana_gfx`, `nirvana_js`, `nirvana_android`):** **0 failed** across all unit + integration suites (`incremental_style_test` 18/18, `incremental_layout_test` 18/18, `retained_dl_test` 20/20, `web_observers_nav_test` 20/20, `streams_bitmap_test` 19/19, `ime_pointer_test` 16/16, plus all Phase 1–2 and existing crate suites)
-- **Non-Test Source LOC:** **353,254 LOC** (`338,404` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+32,728 non-test LOC** in Phases 3–4; **+54,304 non-test LOC** total across Phases 1–4 from the `298,950` non-test baseline)
-- **Phase 1–4 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** `DiskResourceCache` -> `ResourceCache`, `DnsPrefetchCache` -> `Client::resolve` & `NirvanaEngine` preloads, `NavigationProgressTracker`/`WebVitalsTracker`/`DiagRingBuffer` + `CompositorSharedState`/`PinchZoomController`/`ScrollAnchorTracker` + `BfCacheStore`/`IdleCallbackScheduler`/`ImeController`/`PointerEventDispatcher` wired directly into `NirvanaEngine` & `jni_api.rs`.
+- **Universal Phase 5 `--release` Suite (`nirvana_android` full suite incl. all 8 newly wired crates):** **0 failed** across all unit + integration suites (`web_platform_bridge_test` 18/18, `media_a11y_bridge_test` 17/17, `browser_ux_bridge_test` 18/18, plus all Phase 1–4 and existing `nirvana_android` suites)
+- **Non-Test Source LOC:** **367,156 LOC** (`352,306` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+13,902 non-test LOC** in Phase 5; **+68,206 non-test LOC** total across Phases 1–5 from the `298,950` non-test baseline)
+- **Phase 1–5 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** All 8 production crates (`nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, `nirvana_media`, `nirvana_a11y`, `nirvana_devtools`, `nirvana_ipc`) + `nirvana_storage`/`nirvana_pdf` wired into `NirvanaEngine` (`WebPlatformRuntime`, `MediaA11yPdfBridge`, `BrowserUxBridge`) and JNI (`nativeGetTalkBackTreeJson`, `nativeDispatchDevToolsRpc`, `nativeGetBrowserUxStatusJson`), alongside Phases 1–4 (`DiskResourceCache`, `DnsPrefetchCache`, `NavigationProgressTracker`, `WebVitalsTracker`, `DiagRingBuffer`, `CompositorSharedState`, `PinchZoomController`, `ScrollAnchorTracker`, `BfCacheStore`, `IdleCallbackScheduler`, `ImeController`, `PointerEventDispatcher`).
 
 ---
 

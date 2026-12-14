@@ -7,6 +7,7 @@
 //! `#![allow(unsafe_code)]`.
 #![deny(unsafe_code)]
 
+pub mod browser_ux_bridge;
 pub mod compositor;
 pub mod engine;
 mod gpu_paint;
@@ -15,11 +16,13 @@ pub mod ime_pointer;
 pub mod interaction;
 pub mod jni_api;
 pub mod loading_metrics;
+pub mod media_a11y_bridge;
 mod mse_jni;
 mod platform_codec;
 pub mod sandbox;
 pub mod surface;
 pub mod tabs;
+pub mod web_platform_bridge;
 
 pub use engine::NirvanaEngine;
 pub use hit_test::HitTestResult;
