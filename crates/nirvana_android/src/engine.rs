@@ -306,6 +306,14 @@ pub struct NirvanaEngine {
     pinch_zoom: crate::compositor::PinchZoomController,
     /// CSS scroll anchoring tracker across late relayouts (`S-18`).
     scroll_anchor: crate::compositor::ScrollAnchorTracker,
+    /// Back-Forward Cache store for instant `<1ms` back/forward navigation (`L-22`, `L-23`).
+    bfcache: nirvana_gfx::retained_dl::BfCacheStore,
+    /// W3C `requestIdleCallback` frame-budget scheduler (`L-24`).
+    idle_scheduler: nirvana_gfx::retained_dl::IdleCallbackScheduler,
+    /// Android IME composition and grapheme-safe `InputConnection` controller (`F-20`).
+    ime: crate::ime_pointer::ImeController,
+    /// W3C Pointer Events Level 3 multi-touch, stylus, capture & click dispatcher.
+    pointer_dispatcher: crate::ime_pointer::PointerEventDispatcher,
 }
 
 /// Thread-safe snapshot of engine network & policy configuration for lock-free off-thread navigation prefetching.
@@ -513,7 +521,74 @@ impl NirvanaEngine {
                 crate::compositor::CompositorSize::new(width as f32, height as f32),
             ),
             scroll_anchor: crate::compositor::ScrollAnchorTracker::new(),
+            bfcache: nirvana_gfx::retained_dl::BfCacheStore::default(),
+            idle_scheduler: nirvana_gfx::retained_dl::IdleCallbackScheduler::new(),
+            ime: crate::ime_pointer::ImeController::new(),
+            pointer_dispatcher: crate::ime_pointer::PointerEventDispatcher::new(),
         }
+    }
+
+    /// Returns a shared reference to the engine's Back-Forward Cache store (`L-22`, `L-23`).
+    #[inline]
+    pub fn bfcache(&self) -> &nirvana_gfx::retained_dl::BfCacheStore {
+        &self.bfcache
+    }
+
+    /// Returns a mutable reference to the engine's Back-Forward Cache store (`L-22`, `L-23`).
+    #[inline]
+    pub fn bfcache_mut(&mut self) -> &mut nirvana_gfx::retained_dl::BfCacheStore {
+        &mut self.bfcache
+    }
+
+    /// Returns a shared reference to the engine's `requestIdleCallback` scheduler (`L-24`).
+    #[inline]
+    pub fn idle_scheduler(&self) -> &nirvana_gfx::retained_dl::IdleCallbackScheduler {
+        &self.idle_scheduler
+    }
+
+    /// Returns a mutable reference to the engine's `requestIdleCallback` scheduler (`L-24`).
+    #[inline]
+    pub fn idle_scheduler_mut(&mut self) -> &mut nirvana_gfx::retained_dl::IdleCallbackScheduler {
+        &mut self.idle_scheduler
+    }
+
+    /// Returns a shared reference to the Android IME composition controller (`F-20`).
+    #[inline]
+    pub fn ime_controller(&self) -> &crate::ime_pointer::ImeController {
+        &self.ime
+    }
+
+    /// Returns a mutable reference to the Android IME composition controller (`F-20`).
+    #[inline]
+    pub fn ime_controller_mut(&mut self) -> &mut crate::ime_pointer::ImeController {
+        &mut self.ime
+    }
+
+    /// Returns a shared reference to the W3C Pointer Events Level 3 dispatcher.
+    #[inline]
+    pub fn pointer_dispatcher(&self) -> &crate::ime_pointer::PointerEventDispatcher {
+        &self.pointer_dispatcher
+    }
+
+    /// Returns a mutable reference to the W3C Pointer Events Level 3 dispatcher.
+    #[inline]
+    pub fn pointer_dispatcher_mut(&mut self) -> &mut crate::ime_pointer::PointerEventDispatcher {
+        &mut self.pointer_dispatcher
+    }
+
+    /// Commits text through the Android IME controller (`F-20`) and synchronizes
+    /// any focused DOM input element if present.
+    pub fn ime_commit_text(&mut self, text: &str) -> bool {
+        let committed = self.ime.commit_text(text, 1);
+        if committed && self.focused_element.is_some() {
+            self.insert_text(text);
+        }
+        committed
+    }
+
+    /// Updates the active IME composition text (`F-20`) on the engine's IME controller.
+    pub fn ime_set_composing_text(&mut self, text: &str) -> bool {
+        self.ime.set_composing_text(text, 1)
     }
 
     /// Returns the current navigation progress in `[0.0, 1.0]` (`L-01`, `I-01`).

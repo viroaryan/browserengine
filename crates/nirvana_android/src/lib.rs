@@ -11,6 +11,7 @@ pub mod compositor;
 pub mod engine;
 mod gpu_paint;
 pub mod hit_test;
+pub mod ime_pointer;
 pub mod interaction;
 pub mod jni_api;
 pub mod loading_metrics;

@@ -16,6 +16,7 @@ pub mod hit;
 pub mod image;
 pub mod layer;
 pub mod path2d_conic;
+pub mod retained_dl;
 pub mod shadow;
 mod sticky;
 pub mod svg;
@@ -41,4 +42,22 @@ pub use tile_compositor::{
     TileState, TileUploadRequest, TileUploadScheduler, TransformList, TransformOp,
     UploadBudgetConfig, UploadPriority, UploadSchedulerStats, ViewportSpec,
     apply_compositor_filters_rgba, TILE_BYTE_SIZE, TILE_PIXEL_COUNT, TILE_SIZE,
+};
+pub use retained_dl::{
+    Affine2D, BfCacheBlockingReason, BfCacheConfig, BfCacheEligibility, BfCacheEntry,
+    BfCachePageSignals, BfCacheRestoreResult, BfCacheStore, BfCacheStoreOutcome,
+    BfCacheStoreStats, BlendMode, BoxId, BoxPaintFragment, BoxPaintProperties, CancelReason,
+    ColorRgba, ConnectionType, CornerRadii, DecodeScaleError, DecodedCacheKey, DecodedImageCache,
+    DecodedImageCacheStats, DecodedImageEntry, DirtyFragmentTracker, DirtyReason, DisplayListDiff,
+    DisplaySizeDecoder, DisplaySizeRequest, EdgeInsets, FetchPriority, FragmentVersion,
+    FrameCoordinatorSummary, IdleCallbackScheduler, IdleDeadline, IdleExecutionRecord,
+    IdlePriority, IdleSchedulerStats, IdleSliceReport, IdleTaskHandle, IdleTaskOptions,
+    IdleTaskOutcome, ImageHash, ImageLoadingMode, LazyImageEntry, LazyImageScheduler,
+    LazyImageState, LazyLoadAction, LazyLoadConfig, LazySchedulerStats, MemorySavingsReport,
+    PaintCommand, PaintEpoch, PropertyPatchKind, RectF, RetainedDisplayList,
+    RetainedDisplayListSnapshot, RetainedDisplayListStats, RetainedDlError,
+    RetainedFrameCoordinator, ScaleFilter, ScrollVelocity, DEFAULT_BFCACHE_MAX_BYTES,
+    DEFAULT_BFCACHE_MAX_ENTRIES, DEFAULT_BFCACHE_TTL_MS, DEFAULT_DECODED_BUDGET,
+    DEFAULT_FRAME_BUDGET_MS, DEFAULT_MIN_RUNNABLE_SLACK_MS, MAX_IDLE_SLICE_MS,
+    MAX_TARGET_DIMENSION, MIN_DECODED_BUDGET,
 };

@@ -1,10 +1,10 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–2/10 Complete & Wired — 320,526 Non-Test LOC**)
+**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–4/10 Complete & Wired — 353,254 Non-Test LOC**)
 **Verification status:**
-- **Universal Phase 1–2 `--release` Suite (`nirvana_net`, `nirvana_html`, `nirvana_gfx`, `nirvana_layout`, `nirvana_android`):** **0 failed** across all unit + integration suites (`phase1_cache_dns_test` 9/9, `parallel_preload_test` 10/10, `streaming_test` 9/9, `loading_metrics_test` 7/7, `tile_compositor_test` 18/18, `spatial_hit_test` 15/15, `compositor_test` 11/11, plus all existing crate suites)
-- **Non-Test Source LOC:** **320,526 LOC** (`305,676` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+21,576 non-test LOC** added across Phases 1–2 from the `298,950` non-test baseline)
-- **Phase 1–2 Engine Wiring (Zero Dead Code):** `DiskResourceCache` wired into `ResourceCache`, `DnsPrefetchCache` wired into `Client::resolve` & `NirvanaEngine` preload hints, `NavigationProgressTracker`/`WebVitalsTracker`/`DiagRingBuffer` + `CompositorSharedState`/`PinchZoomController`/`ScrollAnchorTracker` wired into `NirvanaEngine` & `jni_api.rs`.
+- **Universal Phase 3–4 `--release` Suite (`nirvana_style`, `nirvana_layout`, `nirvana_gfx`, `nirvana_js`, `nirvana_android`):** **0 failed** across all unit + integration suites (`incremental_style_test` 18/18, `incremental_layout_test` 18/18, `retained_dl_test` 20/20, `web_observers_nav_test` 20/20, `streams_bitmap_test` 19/19, `ime_pointer_test` 16/16, plus all Phase 1–2 and existing crate suites)
+- **Non-Test Source LOC:** **353,254 LOC** (`338,404` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+32,728 non-test LOC** in Phases 3–4; **+54,304 non-test LOC** total across Phases 1–4 from the `298,950` non-test baseline)
+- **Phase 1–4 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** `DiskResourceCache` -> `ResourceCache`, `DnsPrefetchCache` -> `Client::resolve` & `NirvanaEngine` preloads, `NavigationProgressTracker`/`WebVitalsTracker`/`DiagRingBuffer` + `CompositorSharedState`/`PinchZoomController`/`ScrollAnchorTracker` + `BfCacheStore`/`IdleCallbackScheduler`/`ImeController`/`PointerEventDispatcher` wired directly into `NirvanaEngine` & `jni_api.rs`.
 
 ---
 

@@ -10,6 +10,7 @@ pub mod flex;
 pub mod fragmentation;
 pub mod grid;
 pub mod hit_test;
+pub mod incremental_layout;
 pub mod inline;
 pub mod layout;
 pub mod length;
@@ -25,6 +26,18 @@ pub mod writing_mode;
 
 pub use box_type::{BoxType, LayoutBox};
 pub use dimensions::{Dimensions, EdgeSizes};
+pub use incremental_layout::{
+    BoundaryConfig, BoundaryEligibility, BoundaryMap, BoundaryReason, BoundaryRejectReason,
+    BoxSizingMode, CachedLayoutResult, ChildFragmentOffset, ComputedBoxGeometry, ConstraintSpace,
+    ContainmentFlags, CumulativeEngineStats, DirtyPropagationResult, FlexAxis,
+    FloatExclusionSignature, FontEpoch, FragmentCacheHitKind, FragmentCacheKey,
+    FragmentCacheStats, IncrementalLayoutConfig, IncrementalLayoutEngine, IncrementalLayoutNode,
+    IncrementalLayoutReport, IncrementalLayoutTree, IncrementalNodeStyle, IntrinsicCacheStats,
+    IntrinsicConstraintKey, IntrinsicSizeCache, LayoutDirtyFlags, LayoutDirtyTree,
+    LayoutFragmentCache, LayoutGeneration, LayoutNodeId, LayoutPassKind, MinMaxSizes,
+    MutationKind, PositionedOffsets, QuantizedPx, RelayoutBoundaryDetector,
+    RelayoutBoundaryStats, RelayoutRootReport, ScheduledRelayoutRoot, SizeSpec, WritingModeKey,
+};
 pub use layout::{layout_document, layout_document_with_context};
 pub use spatial_hit::{
     ClipChainStore, ClipNode, ClipNodeId, CoordAuditReport, CoordGuardStats,

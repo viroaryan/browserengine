@@ -6,12 +6,23 @@ pub mod background;
 pub mod cascade_layers;
 pub mod compute;
 pub mod effects;
+pub mod incremental;
 pub mod matcher;
 pub mod properties;
 pub mod user_agent;
 pub mod values;
 
 pub use compute::{compute_styles, compute_styles_animated, StyleTree};
+pub use incremental::{
+    compute_style_diff, compute_style_diff_detailed, inherited_properties_changed,
+    AncestorBloomFilter, AncestorBloomStack, BloomFilter64, DomMutation, IncrementalStyleStats,
+    InvalidationCollectorStats, InvalidationFeatureKey, InvalidationMapSummary,
+    InvalidationRuleCollector, InvalidationScope, InvalidationSet, InvalidationSetMap,
+    InvalidationSetPair, NodeDirtyState, PseudoStateFlags, RestyleDirtyBits, RestylePassResult,
+    RestylePlan, RuleSharingSafety, SelectorBloomKey, StyleDiff, StyleDiffFlags, StyleDiffReport,
+    StyleInvalidationEngine, StyleSharingCache, StyleSharingCacheStats, StyleSharingCandidate,
+    StyleSharingEligibility, StyleSharingKey,
+};
 pub use matcher::matches_selector;
 pub use user_agent::user_agent_stylesheet;
 pub use values::{

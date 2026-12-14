@@ -1766,3 +1766,42 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetWe
         .unwrap_or_default();
     env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+/// Commits text from Android's `InputConnection.commitText` into the engine's IME controller (`F-20`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeImeCommitText(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    text: JString,
+) -> jboolean {
+    let ok = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let text_str: String = match env.get_string(&text) {
+            Ok(s) => s.into(),
+            Err(_) => return false,
+        };
+        with_engine_mut(engine_ptr, |engine| engine.ime_commit_text(&text_str)).unwrap_or(false)
+    }))
+    .unwrap_or(false);
+    if ok { 1 } else { 0 }
+}
+
+/// Updates the active composing span from Android's `InputConnection.setComposingText` (`F-20`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeImeSetComposingText(
+    mut env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+    text: JString,
+) -> jboolean {
+    let ok = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let text_str: String = match env.get_string(&text) {
+            Ok(s) => s.into(),
+            Err(_) => return false,
+        };
+        with_engine_mut(engine_ptr, |engine| engine.ime_set_composing_text(&text_str))
+            .unwrap_or(false)
+    }))
+    .unwrap_or(false);
+    if ok { 1 } else { 0 }
+}
