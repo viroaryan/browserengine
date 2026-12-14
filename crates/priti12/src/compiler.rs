@@ -3905,9 +3905,15 @@ impl Compiler {
             Expr::ImportMeta(_) => {
                 self.emit(Op::ImportMeta);
             }
-            Expr::ImportCall { source, .. } => {
+            Expr::ImportCall { source, options, source_phase, .. } => {
                 self.expr(source)?;
-                self.emit(Op::DynamicImport);
+                match options {
+                    Some(o) => self.expr(o)?,
+                    None => {
+                        self.emit(Op::Undefined);
+                    }
+                }
+                self.emit(if *source_phase { Op::DynamicImportSource } else { Op::DynamicImport });
             }
             Expr::Paren(inner, _) => self.expr(inner)?,
         }

@@ -7572,13 +7572,32 @@ impl Vm {
                 self.stack.push(Val::Object(ns));
             }
             Op::DynamicImport => {
+                let options = pop(&mut self.stack);
                 let spec_val = pop(&mut self.stack);
                 let referrer = self.frames[fi].code.module_url.clone();
                 let p = self.new_promise(None);
-                match self.to_string_v(&spec_val).and_then(|spec| self.load_module_v(referrer.as_deref(), &spec)) {
+                let loaded = self.to_string_v(&spec_val).and_then(|spec| {
+                    self.check_import_options(&options)?;
+                    self.load_module_v(referrer.as_deref(), &spec)
+                });
+                match loaded {
                     Ok(ns) => self.resolve_promise_v(p, Val::Object(ns))?,
                     Err(e) => self.reject_promise_v(p, e),
                 }
+                self.stack.push(Val::Object(p));
+            }
+            Op::DynamicImportSource => {
+                let options = pop(&mut self.stack);
+                let spec_val = pop(&mut self.stack);
+                let p = self.new_promise(None);
+                let checked = self.to_string_v(&spec_val).and_then(|_| self.check_import_options(&options));
+                // Only WebAssembly modules have a source phase, and this host loads none
+                // through `import.source`, so a valid call rejects with a SyntaxError.
+                let error = match checked {
+                    Ok(()) => self.syntax_error_v("Source phase imports are not available for this module"),
+                    Err(e) => e,
+                };
+                self.reject_promise_v(p, error);
                 self.stack.push(Val::Object(p));
             }
             Op::ImportMeta => {
@@ -8348,6 +8367,37 @@ impl Vm {
             self.str_info[slot] = Some((s.clone(), info));
         }
         &self.str_info[slot].as_ref().expect("just filled").1
+    }
+
+    /// EvaluateImportCall steps for the second argument of `import()`: it must be an
+    /// object (or undefined), its `with` must be an object (or undefined), and every
+    /// attribute value must be a string. `type` is the only attribute this host supports.
+    fn check_import_options(&mut self, options: &Val) -> Result<(), Val> {
+        if options.is_undefined() {
+            return Ok(());
+        }
+        if !matches!(options, Val::Object(_)) {
+            return Err(self.type_error_v("The second argument to import() must be an object"));
+        }
+        let with = self.get_v(options, "with")?;
+        if with.is_undefined() {
+            return Ok(());
+        }
+        let Val::Object(with_obj) = with else {
+            return Err(self.type_error_v("The 'with' option of import() must be an object"));
+        };
+        let mut attributes = Vec::new();
+        for key in self.own_keys(with_obj, true) {
+            let value = self.get_v(&with, &key)?;
+            if !matches!(value, Val::String(_) | Val::Rope(_)) {
+                return Err(self.type_error_v("Import attribute values must be strings"));
+            }
+            attributes.push(key);
+        }
+        if attributes.iter().any(|k| &**k != "type") {
+            return Err(self.type_error_v("Unsupported import attribute"));
+        }
+        Ok(())
     }
 
     pub(crate) fn get_v(&mut self, base: &Val, key: &str) -> Result<Val, Val> {

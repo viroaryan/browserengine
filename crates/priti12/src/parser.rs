@@ -2522,7 +2522,15 @@ impl<'a> Parser<'a> {
     fn import_expr(&mut self) -> PResult<Expr> {
         let start = self.tok.span;
         self.advance()?;
-        if self.eat(Punct::Dot)? {
+        let mut source_phase = false;
+        if self.eat(Punct::Dot)? && !{
+            // `import.source(x)`: the source-phase call form.
+            source_phase = self.is_word("source");
+            if source_phase {
+                self.advance()?;
+            }
+            source_phase
+        } {
             if !self.is_word("meta") {
                 return Err(self.unexpected("expected 'meta' after 'import.'"));
             }
@@ -2540,7 +2548,7 @@ impl<'a> Parser<'a> {
             self.eat(Punct::Comma)?;
         }
         self.expect(Punct::RParen)?;
-        Ok(Expr::ImportCall { source: Box::new(source), options, span: self.span_from(start) })
+        Ok(Expr::ImportCall { source: Box::new(source), options, source_phase, span: self.span_from(start) })
     }
 
     fn arguments(&mut self) -> PResult<Vec<ArrayElem>> {

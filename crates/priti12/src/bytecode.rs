@@ -345,6 +345,8 @@ pub enum Op {
     ImportModule(u32),
     /// Pops specifier -> pushes Promise resolving to module namespace object.
     DynamicImport,
+    /// `import.source()`: operands as [`Op::DynamicImport`].
+    DynamicImportSource,
     /// Pushes `import.meta` for the current module.
     ImportMeta,
     /// `[dst_ns, src_ns]` -> `[]` (copies all non-default bindings from `src_ns` to `dst_ns`).

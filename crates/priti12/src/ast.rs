@@ -457,6 +457,8 @@ pub enum Expr {
     ImportMeta(Span),
     /// `import(specifier, options?)`
     ImportCall {
+        /// Written `import.source(..)`.
+        source_phase: bool,
         source: Box<Expr>,
         options: Option<Box<Expr>>,
         span: Span,
