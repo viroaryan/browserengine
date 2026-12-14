@@ -1,9 +1,9 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–5/10 Complete & Wired — 367,156 Non-Test LOC**)
+**Updated:** 2026-12-14 (**400K Chrome-Parity Scale-Up: Phases 1–6/10 Complete & Wired — 379,398 Non-Test LOC**)
 **Verification status:**
-- **Universal Phase 5 `--release` Suite (`nirvana_android` full suite incl. all 8 newly wired crates):** **0 failed** across all unit + integration suites (`web_platform_bridge_test` 18/18, `media_a11y_bridge_test` 17/17, `browser_ux_bridge_test` 18/18, plus all Phase 1–4 and existing `nirvana_android` suites)
-- **Non-Test Source LOC:** **367,156 LOC** (`352,306` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+13,902 non-test LOC** in Phase 5; **+68,206 non-test LOC** total across Phases 1–5 from the `298,950` non-test baseline)
+- **Universal Phase 6 `--release` Suite (`priti12` full suite):** **0 failed** across all unit + integration suites (`jit_ic_spec_test` 22/22, `es_conformance_test` 23/23, `vm_test` 90/90, plus all 95 lib unit tests)
+- **Non-Test Source LOC:** **379,398 LOC** (`364,548` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+12,242 non-test LOC** in Phase 6; **+80,448 non-test LOC** total across Phases 1–6 from the `298,950` non-test baseline)
 - **Phase 1–5 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** All 8 production crates (`nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, `nirvana_media`, `nirvana_a11y`, `nirvana_devtools`, `nirvana_ipc`) + `nirvana_storage`/`nirvana_pdf` wired into `NirvanaEngine` (`WebPlatformRuntime`, `MediaA11yPdfBridge`, `BrowserUxBridge`) and JNI (`nativeGetTalkBackTreeJson`, `nativeDispatchDevToolsRpc`, `nativeGetBrowserUxStatusJson`), alongside Phases 1–4 (`DiskResourceCache`, `DnsPrefetchCache`, `NavigationProgressTracker`, `WebVitalsTracker`, `DiagRingBuffer`, `CompositorSharedState`, `PinchZoomController`, `ScrollAnchorTracker`, `BfCacheStore`, `IdleCallbackScheduler`, `ImeController`, `PointerEventDispatcher`).
 
 ---
