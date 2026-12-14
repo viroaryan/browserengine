@@ -30,7 +30,11 @@ fn hindi_text_is_printed_as_glyph_images_not_question_marks() {
     e.render();
     let pdf = e.export_pdf().expect("export");
     let text = String::from_utf8_lossy(&pdf);
-    assert!(text.contains("/Subtype /Image"), "the Devanagari run is embedded as an image");
+    assert!(
+        text.contains("/Subtype /Image"),
+        "the Devanagari run is embedded as an image (this needs a Devanagari font on the \
+         machine, e.g. Noto Sans Devanagari: Android has it, CI installs fonts-noto-core)"
+    );
     // Latin text still goes through the PDF fonts (searchable): its run must not be an image.
     assert!(text.contains("/Font"), "Latin text uses a PDF font");
 }

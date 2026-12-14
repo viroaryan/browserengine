@@ -29,6 +29,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Android ships Noto fonts for every script; the runner has none for Indic scripts,
+      # so Hindi text would render as nothing. Install the same family the phone uses.
+      - name: Install Noto fonts (Indic scripts)
+        run: sudo apt-get update -q && sudo apt-get install -y -q fonts-noto-core
+
       - name: Clippy (all workspace targets)
         run: cargo clippy --workspace --all-targets
 
