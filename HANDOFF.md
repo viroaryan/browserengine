@@ -1,9 +1,9 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-15 (**550K Scale-Up Phases 1–8/10 Complete — 549,461 Non-Test LOC**)
+**Updated:** 2026-12-15 (**550K Scale-Up Phases 1–9/10 Complete — 565,515 Non-Test LOC [550K+ TARGET EXCEEDED!]**)
 **Verification status:**
-- **550K Phase 8 `--release` + Clippy Suite (`nirvana_pdf` + `nirvana_gpu`):** **0 failed**, `cargo clippy --all-targets` **`exit 0`** (`pdf_reader_renderer_test` 24/24 incl. 2,000-case fuzz, `texture_atlas_glyphs_test` 26/26 incl. 5,000-rect Skyline/Shelf zero-overlap stress, plus all existing PDF & GPU suites)
-- **Non-Test Source LOC:** **549,461 LOC** (`534,490` Rust `src/` + `8,422` Kotlin `main/` + `6,549` Shaders/Preludes — **+13,181 non-test LOC** in 550K Phase 8; **+125,039 non-test LOC** across 550K Phases 1–8 from the `424,422` baseline)
+- **550K Phase 9 `--release` + Clippy Suite (`nirvana_ipc` + `nirvana_storage`):** **0 failed**, `cargo clippy --all-targets` **`exit 0`** (`extensions_mv3_test` 26/26 incl. 10K-rule DNR stress, `vault_fts_history_test` 29/29 incl. 20K-entry FTS5 omnibox + RFC 8439/6238 vectors + CRDT convergence, plus all existing IPC & storage B+Tree stress suites)
+- **Non-Test Source LOC:** **565,515 LOC** (`550,544` Rust `src/` + `8,422` Kotlin `main/` + `6,549` Shaders/Preludes — **+16,054 non-test LOC** in 550K Phase 9; **+141,093 non-test LOC** across 550K Phases 1–9 from the `424,422` baseline; Rust `src/` alone >550K LOC!)
 - **200-Site Harness Catalog (`M-07`):** [harness/sites.txt](harness/sites.txt) expanded to **200 unique valid `https://` websites** across 12 categories (`0` duplicates, `0` slug collisions).
 - **Phase 1–5 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** All 8 production crates (`nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, `nirvana_media`, `nirvana_a11y`, `nirvana_devtools`, `nirvana_ipc`) + `nirvana_storage`/`nirvana_pdf` wired into `NirvanaEngine` (`WebPlatformRuntime`, `MediaA11yPdfBridge`, `BrowserUxBridge`) and JNI (`nativeGetTalkBackTreeJson`, `nativeDispatchDevToolsRpc`, `nativeGetBrowserUxStatusJson`), alongside Phases 1–4 (`DiskResourceCache`, `DnsPrefetchCache`, `NavigationProgressTracker`, `WebVitalsTracker`, `DiagRingBuffer`, `CompositorSharedState`, `PinchZoomController`, `ScrollAnchorTracker`, `BfCacheStore`, `IdleCallbackScheduler`, `ImeController`, `PointerEventDispatcher`).
 

@@ -16,6 +16,7 @@ pub mod idb;
 pub mod key;
 pub mod opfs;
 pub mod quota;
+pub mod vault_fts_history;
 pub mod wal;
 
 use std::path::Path;
@@ -37,6 +38,24 @@ pub use opfs::{OpfsEngine, OpfsEntryInfo, OpfsKind};
 pub use quota::{
     DEFAULT_GLOBAL_QUOTA_BYTES, DEFAULT_ORIGIN_QUOTA_BYTES, QuotaManager, StorageEstimate,
     UsageDetails,
+};
+pub use vault_fts_history::{
+    Blake2b, Bm25Config, Bm25Ranker, BookmarkCrdtSync, BookmarkId, BookmarkNode, BookmarkNodeKind,
+    BookmarkTree, ChaCha20, ChaCha20Poly1305, CryptoError, Csprng, DocId, EncryptedSyncDelta,
+    EncryptedVault, EncryptedVaultEntry, FieldMask, FrecencyConfig, FrecencyScorer, FtsExpr,
+    FtsHistoryIndex, FtsQuery, FtsQueryError, FtsToken, FtsTokenizer, FullSyncDelta, HChaCha20,
+    HistoryEntry, HkdfSha256, HlcTimestamp, HmacSha1, HmacSha256, HmacSha512, HybridLogicalClock,
+    IndexStats, InvertedIndex, LwwBias, LwwElementSet, LwwRegister, MemoryHardKdf,
+    MemoryHardKdfParams, OmniboxSuggestion, OriginMatchQuality, OriginMatcher, ParsedOrigin,
+    PasskeyEntry, PasswordEntry, PasswordGenerator, PasswordGeneratorConfig, PasswordStrengthLevel,
+    PasswordStrengthReport, PaymentCardBrand, PaymentCardEntry, Pbkdf2Sha256, Poly1305,
+    Posting, PrefixTrie, SearchHit, SecureBytes, SecureNoteEntry, Sha1, Sha256, Sha512,
+    SuggestionSource, SyncBookmarkRecord, SyncDelta, SyncHistoryRecord, SyncReplicaId, SyncSummary,
+    TermId, TokenizerConfig, TotpAlgorithm, TotpConfig, TotpGenerator, VaultAuditReport, VaultBlob,
+    VaultCredential, VaultEntryId, VaultEntryKind, VaultError, VaultKdfMode, VaultPolicy,
+    VaultState, VisitRecord, VisitType, XChaCha20Poly1305, analyze_password_strength,
+    base32_decode, base32_encode, constant_time_eq, constant_time_select, luhn_validate,
+    normalize_url_for_index, zeroize_bytes,
 };
 
 /// Unified thread-safe storage hub shared across browsing contexts, Workers, and Service Workers.
