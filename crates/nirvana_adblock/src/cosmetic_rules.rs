@@ -771,10 +771,10 @@ impl ExtendedNetworkRule {
             return false;
         }
 
-        if let Some(da) = &self.domain_anchor {
-            if !host_matches_domain(&normalize_host(req.request_host), da) {
-                return false;
-            }
+        if let Some(da) = &self.domain_anchor
+            && !host_matches_domain(&normalize_host(req.request_host), da)
+        {
+            return false;
         }
 
         if self.pattern.is_empty() {
@@ -792,11 +792,11 @@ impl ExtendedNetworkRule {
             let no_scheme = hay
                 .split_once("://")
                 .map_or(hay.as_str(), |(_, rest)| rest);
-            if let Some(da) = &self.domain_anchor {
-                if let Some(pos) = no_scheme.find(da.as_str()) {
-                    let sub = &no_scheme[pos..];
-                    return wildcard_match(&self.pattern, sub, true, self.right_anchor);
-                }
+            if let Some(da) = &self.domain_anchor
+                && let Some(pos) = no_scheme.find(da.as_str())
+            {
+                let sub = &no_scheme[pos..];
+                return wildcard_match(&self.pattern, sub, true, self.right_anchor);
             }
             return false;
         }
@@ -835,23 +835,21 @@ fn wildcard_match(pattern: &str, text: &str, left_anchor: bool, right_anchor: bo
         }
     }
 
-    if right_anchor {
-        if let Some(last) = segments.last() {
-            // Ensure the last segment can match ending at text.len().
-            let last_len = last.len();
-            if text.len() < last_len {
-                return false;
-            }
-            if match_segment_at(last, text, text.len() - last_len) == Some(text.len()) {
-                return true;
-            }
-            // Handle trailing `^` matching end-of-string.
-            if last.ends_with('^') && text.len() + 1 >= last_len {
-                let start = text.len() + 1 - last_len;
-                return match_segment_at(last, text, start) == Some(text.len());
-            }
+    if right_anchor && let Some(last) = segments.last() {
+        // Ensure the last segment can match ending at text.len().
+        let last_len = last.len();
+        if text.len() < last_len {
             return false;
         }
+        if match_segment_at(last, text, text.len() - last_len) == Some(text.len()) {
+            return true;
+        }
+        // Handle trailing `^` matching end-of-string.
+        if last.ends_with('^') && text.len() + 1 >= last_len {
+            let start = text.len() + 1 - last_len;
+            return match_segment_at(last, text, start) == Some(text.len());
+        }
+        return false;
     }
 
     true
@@ -1209,10 +1207,11 @@ impl ExtendedAdBlockEngine {
     pub fn apply_removeparam(&self, req: &NetworkRequest<'_>) -> Option<String> {
         let mut matchers = Vec::new();
         for rule in &self.removeparam_rules {
-            if rule.action == NetworkRuleAction::Block && rule.matches(req) {
-                if let Some(m) = &rule.remove_param {
-                    matchers.push(m);
-                }
+            if rule.action == NetworkRuleAction::Block
+                && rule.matches(req)
+                && let Some(m) = &rule.remove_param
+            {
+                matchers.push(m);
             }
         }
         strip_url_params(req.url, &matchers)
@@ -1227,10 +1226,10 @@ impl ExtendedAdBlockEngine {
             .into_iter()
             .chain(self.cosmetic_exceptions_generic.iter())
         {
-            if r.domains.matches(host) {
-                if let ExtendedCosmeticKind::ElementHideException(sel) = &r.kind {
-                    excepted.insert(sel.as_str());
-                }
+            if r.domains.matches(host)
+                && let ExtendedCosmeticKind::ElementHideException(sel) = &r.kind
+            {
+                excepted.insert(sel.as_str());
             }
         }
 
@@ -1245,10 +1244,11 @@ impl ExtendedAdBlockEngine {
             if !r.domains.matches(host) {
                 continue;
             }
-            if let ExtendedCosmeticKind::ElementHide(sel) = &r.kind {
-                if !excepted.contains(sel.as_str()) && seen.insert(sel.as_str()) {
-                    selectors.push(sel.clone());
-                }
+            if let ExtendedCosmeticKind::ElementHide(sel) = &r.kind
+                && !excepted.contains(sel.as_str())
+                && seen.insert(sel.as_str())
+            {
+                selectors.push(sel.clone());
             }
         }
         selectors
@@ -1293,10 +1293,10 @@ impl ExtendedAdBlockEngine {
             .into_iter()
             .chain(self.cosmetic_exceptions_generic.iter())
         {
-            if r.domains.matches(host) {
-                if let ExtendedCosmeticKind::ScriptletException(call) = &r.kind {
-                    excepted.insert(call.clone());
-                }
+            if r.domains.matches(host)
+                && let ExtendedCosmeticKind::ScriptletException(call) = &r.kind
+            {
+                excepted.insert(call.clone());
             }
         }
 

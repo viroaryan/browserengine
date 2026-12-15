@@ -5,6 +5,7 @@ pub mod color;
 pub mod color_emoji_fonts;
 pub mod font;
 pub mod indic_scripts;
+pub mod intl_shaping_bidi;
 pub mod metrics;
 pub mod rasterizer;
 pub mod registry;
@@ -39,4 +40,21 @@ pub use color_emoji_fonts::{
     GlyphOutlineProvider, InMemoryFontLoader, PaintNodeSpec, RgbaCanvas, RgbaColor,
     SbitLineMetrics, SfntTableDirectory, SimpleGlyphOutlines, SmallGlyphMetrics, SubsetDescriptor,
     SubsetLoadPlan, SubsetLoadPlanner, UnicodeRange, UnicodeRangeError, UnicodeRangeSet,
+};
+pub use intl_shaping_bidi::{
+    ArabicForm, ArabicJoiningEngine, ArabicShapedGlyph, BIDI_MAX_DEPTH,
+    BIDI_MAX_PAIRED_BRACKET_DEPTH, BidiAnalyzer, BidiCharInfo, BidiClass, BidiDirection,
+    BidiPairedBracketType, BidiParagraph, BidiRun, BidiVisualChar, BracketPair,
+    BracketPairResolver, BreakOpportunity, CjkThaiSegmenter, FeatureTag, FontVariantCaps,
+    FontVariantConfig, FontVariantLigatures, FontVariantNumeric, FontVariantPosition,
+    FontVariantProcessor, GposAnchor, GposValueRecord, GsubContextualRule, HyphenationLanguage,
+    IntlLayoutError, JoinedChar, JoiningType, KinsokuLevel, KinsokuRules, LigatureLookupMap,
+    LineBreakClass, LineBreakOptions, LineBreakPoint, LineHyphenator, NumericFigure, NumericFraction,
+    NumericSpacing, OpenTypeGposTable, OpenTypeGsubTable, OpenTypeShaper, ParagraphBaseDirection,
+    ParsedSfntShapingData, ScriptRun, ScriptRunIterator, SegmentedWord,
+    ShapedGlyph as IntlShapedGlyph, ShapedParagraph, ShapedRun, ShapingFeature, ShapingOptions,
+    TextOrientation, Uax14LineBreaker, UnicodeScript, VariantToken, VerticalCjkLayout,
+    VerticalOrientation, VerticalPositionedGlyph, VerticalRun, WritingMode, arabic_joining_type,
+    bidi_class, bidi_mirror_glyph, bidi_paired_bracket, line_break_class, script_extensions,
+    unicode_script, vertical_orientation, vertical_presentation_char,
 };
