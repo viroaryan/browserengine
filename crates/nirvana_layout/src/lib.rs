@@ -9,6 +9,7 @@ pub mod dimensions;
 pub mod flex;
 pub mod fragmentation;
 pub mod grid;
+pub mod grid_subgrid_tables;
 pub mod hit_test;
 pub mod incremental_layout;
 pub mod inline;
@@ -27,6 +28,28 @@ pub mod writing_mode;
 
 pub use box_type::{BoxType, LayoutBox};
 pub use dimensions::{Dimensions, EdgeSizes};
+pub use grid_subgrid_tables::{
+    AlignedBaselineItem, AspectRatio, BalancedColumnsResult, BaselineAlignmentResult,
+    BaselineBoxNode, BaselineKind, BaselineSource, BaselineSynthesizer, BorderCollapseResolver,
+    BorderColor, BorderConflictReason, BorderEdge, BorderModel, BorderOrigin, BorderPaintSegment,
+    BorderSpacing, BorderStyleRank, BoxFormattingKind, BoxSizingMode as TableBoxSizingMode,
+    CaptionSide, CollapsedBorderGrid, ColumnBreakBehavior, ColumnFillMode, ColumnFragment,
+    ColumnFragmentItem, ColumnRuleGeometry, ColumnRuleSpec, ColumnRuleStyle, ColumnSpanMode,
+    ColumnSpanner, CornerJoinStyle, CornerMiterGeometry, EdgeInsets, EmptyCellsMode,
+    FitContentConstraint, FlattenedColInfo, FlattenedRowInfo, FourSideBorders,
+    FullTableLayoutBundle, GeoPoint, GeoRect, GeoSize, GridSubgridTableCoordinator,
+    IntrinsicSizeInput, IntrinsicSizingSolver, LayoutIntegrityViolation, LengthPercentage,
+    LengthPercentageAuto, LineBoxBaseline, MultiColumnFlowItem, MultiColumnHitTarget,
+    MultiColumnRow, MultiColumnSolver, MultiColumnSpec, OccupancyGrid, OccupancySlot,
+    OverflowMode, PaginatedTableResult, PlacedTableCell, RawTableDisplay, RawTableNode,
+    RepairedTableResult, ResolvedBorderSegment, ResolvedCaption, ResolvedIntrinsicSize,
+    ResolvedTableCell, ResolvedTableGrid, SizingKeyword, SynthesizedBaseline, TableBorderInputs,
+    TableBoxRepairer, TableCaptionSpec, TableCellSpec, TableColGroupSpec, TableColumnSpec,
+    TableColumnTrack, TableEdgeBleed, TableHitTarget, TableIntegrityReport, TableLayoutConfig,
+    TableLayoutEngine, TableLayoutError, TableMode, TablePageSlice, TablePaginationConfig,
+    TablePaginator, TableRepairStats, TableRowGroupKind, TableRowGroupSpec, TableRowSpec,
+    TableRowTrack, TableSpec, TableVerticalAlign, WritingDirection,
+};
 pub use incremental_layout::{
     BoundaryConfig, BoundaryEligibility, BoundaryMap, BoundaryReason, BoundaryRejectReason,
     BoxSizingMode, CachedLayoutResult, ChildFragmentOffset, ComputedBoxGeometry, ConstraintSpace,

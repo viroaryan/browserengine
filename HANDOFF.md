@@ -1,9 +1,9 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-15 (**550K Scale-Up Phases 1–6/10 Complete — 522,841 Non-Test LOC**)
+**Updated:** 2026-12-15 (**550K Scale-Up Phases 1–7/10 Complete — 536,280 Non-Test LOC**)
 **Verification status:**
-- **550K Phase 6 `--release` + Clippy Suite (`nirvana_dom` + `nirvana_html`):** **0 failed**, `cargo clippy --all-targets` **`exit 0`** (`rich_edit_selection_test` 24/24 incl. 2,000-op deterministic fuzz, `forms_custom_elements_test` 23/23 incl. 5,000-control multipart/validation stress, plus all existing DOM & HTML5 suites)
-- **Non-Test Source LOC:** **522,841 LOC** (`507,870` Rust `src/` + `8,422` Kotlin `main/` + `6,549` Shaders/Preludes — **+17,088 non-test LOC** in 550K Phase 6; **+98,419 non-test LOC** across 550K Phases 1–6 from the `424,422` baseline)
+- **550K Phase 7 `--release` + Clippy Suite (`priti12` + `nirvana_layout`):** **0 failed**, `cargo clippy --all-targets` **`exit 0`** (`runtime_polish_test` 28/28, `grid_subgrid_tables_test` 26/26, plus all existing `priti12` & `nirvana_layout` suites)
+- **Non-Test Source LOC:** **536,280 LOC** (`521,309` Rust `src/` + `8,422` Kotlin `main/` + `6,549` Shaders/Preludes — **+13,439 non-test LOC** in 550K Phase 7; **+111,858 non-test LOC** across 550K Phases 1–7 from the `424,422` baseline)
 - **200-Site Harness Catalog (`M-07`):** [harness/sites.txt](harness/sites.txt) expanded to **200 unique valid `https://` websites** across 12 categories (`0` duplicates, `0` slug collisions).
 - **Phase 1–5 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** All 8 production crates (`nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, `nirvana_media`, `nirvana_a11y`, `nirvana_devtools`, `nirvana_ipc`) + `nirvana_storage`/`nirvana_pdf` wired into `NirvanaEngine` (`WebPlatformRuntime`, `MediaA11yPdfBridge`, `BrowserUxBridge`) and JNI (`nativeGetTalkBackTreeJson`, `nativeDispatchDevToolsRpc`, `nativeGetBrowserUxStatusJson`), alongside Phases 1–4 (`DiskResourceCache`, `DnsPrefetchCache`, `NavigationProgressTracker`, `WebVitalsTracker`, `DiagRingBuffer`, `CompositorSharedState`, `PinchZoomController`, `ScrollAnchorTracker`, `BfCacheStore`, `IdleCallbackScheduler`, `ImeController`, `PointerEventDispatcher`).
 

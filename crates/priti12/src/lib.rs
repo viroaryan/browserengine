@@ -29,6 +29,7 @@ pub mod op_stats;
 pub mod parser;
 pub mod proxy;
 pub mod regexp;
+pub mod runtime_polish;
 pub mod unicode_tables;
 pub mod normalize;
 #[rustfmt::skip]
