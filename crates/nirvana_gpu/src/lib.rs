@@ -13,8 +13,22 @@
 //! `nirvana_android`, for JNI); the shader compiler and everything above the driver are safe Rust.
 
 pub mod backdrop_blur;
+pub mod webgpu_device;
 mod context;
 mod renderer;
 mod vk;
 
 pub use renderer::{FrameStats, Renderer};
+pub use webgpu_device::{
+    BlendState, BufferDescriptor, BufferId, BufferMapState, BufferUsage, Color,
+    ComputePipelineDescriptor, ComputePipelineId, DepthStencilState, DeviceDescriptor,
+    DeviceLostReason, ExecutionStats, Extent3d, GpuAdapter, GpuBindGroup, GpuBindGroupLayout,
+    GpuBuffer, GpuCommandBuffer, GpuCommandEncoder, GpuComputePassEncoder, GpuComputePipeline,
+    GpuDevice, GpuError, GpuErrorFilter, GpuErrorScope, GpuFeatureName, GpuFeatureSet,
+    GpuInstance, GpuLimits, GpuPipelineLayout, GpuQueue, GpuRenderPassEncoder, GpuRenderPipeline,
+    GpuSampler, GpuShaderModule, GpuTexture, GpuTextureView, MipLevelCalculator,
+    RenderPipelineDescriptor, RenderPipelineId, SamplerDescriptor, SamplerId, ScissorRect,
+    ShaderModuleDescriptor, ShaderModuleId, SoftwareWebGpuExecutor, TextureDescriptor,
+    TextureFormat, TextureId, TextureUsage, TextureViewDescriptor, TextureViewId,
+    VertexBufferLayout, Viewport,
+};

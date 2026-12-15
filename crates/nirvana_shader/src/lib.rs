@@ -20,6 +20,19 @@ mod codegen;
 mod lexer;
 mod parser;
 mod spirv;
+pub mod wgsl_compiler;
+
+pub use wgsl_compiler::{
+    AccessMode, AddressSpace, BinaryOp, BuiltinValue, CompiledWgsl, CompoundOp, ConstEvaluator,
+    ConstValue, DiagnosticPhase, DiagnosticSeverity, EntryPointInfo, FloatSuffix, FunctionInfo,
+    GlobalVarInfo, IntSuffix, InterpolationSampling, InterpolationType, MemberLayout, ShaderStage,
+    Span, SpirvBinary, SpirvEntryPointInfo, SpirvValidator, SpirvVerificationReport, StructInfo,
+    StructLayout, TexelFormat, TextureDim, TextureKind, UnaryOp, Uniformity, UniformityAnalyzer,
+    ValidatedModule, WgslAttrKind, WgslAttribute, WgslCompileOptions, WgslDecl, WgslError,
+    WgslExpr, WgslExprKind, WgslLexer, WgslModule, WgslParser, WgslSpirvEmitter, WgslStmt,
+    WgslTemplateArg, WgslToken, WgslTokenKind, WgslType, WgslTypeExpr, WgslValidator,
+    compile_wgsl_to_spirv, compile_wgsl_with_options, reflect_wgsl_module,
+};
 
 use std::fmt;
 
