@@ -7,6 +7,7 @@
 
 pub mod entities;
 pub mod entity_table;
+pub mod forms_custom_elements;
 pub mod lazy_media;
 pub mod parallel_preload;
 pub mod preload;
@@ -16,6 +17,23 @@ pub mod tokenizer;
 pub mod tree_builder;
 pub mod xhtml;
 
+pub use forms_custom_elements::{
+    AcceptRule, ButtonType, ControlKind, ControlPseudoStates, ControlRuntimeOverrides,
+    CustomElementDefinition, CustomElementError, CustomElementReaction, CustomElementRegistry,
+    CustomElementState, DatalistFilter, DatalistMatch, DatalistMatchKind, DatalistOption,
+    DateTimeColorParser, DecimalError, EcmaRegExp, ElementInternals, ExactDecimal, FileInputState,
+    FileValidationError, FormDataSet, FormEncoding, FormEntry, FormEntryValue, FormFile,
+    FormSubmissionError, FormSubmitter, FormValidationResult, FormValidator, HtmlColor, HtmlDate,
+    HtmlDateTimeLocal, HtmlMonth, HtmlTime, HtmlWeek, ImageSubmitCoords, InputConstraintSpec,
+    InputType, InternalsFormValue, MultipartParseError, PatternMatchResult, RadioButtonEntry,
+    RadioGroupCoordinator, ReactionQueue, RegExpCompileError, SelectControlState,
+    SelectOptionItem, ShadowEncapsulation, ShadowRootConfig, ShadowRootInstance, ShadowSlotMode,
+    SlotAssignmentEngine, SlotChangeEvent, SlotDomError, StepDirection, StepError,
+    SubmissionMethod, SubmissionRequest, SubmitterInfo, UserInteractedTracker, ValidationLocale,
+    ValidationMessage, ValidationMessageContext, ValidationReport, ValidityFlag, ValidityState,
+    is_reserved_custom_element_name, is_valid_custom_element_name, is_valid_whatwg_email,
+    is_valid_whatwg_email_list, is_valid_whatwg_url,
+};
 pub use lazy_media::{best_srcset_candidate, hydrate_lazy_media};
 pub use parallel_preload::{
     CanonicalUrl, ColorSchemePreference, ConnectionHint, ConnectionHintKind, CssDiscoveredKind,
