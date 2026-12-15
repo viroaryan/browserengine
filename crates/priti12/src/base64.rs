@@ -347,13 +347,13 @@ fn u8_record(vm: &mut Vm, o: ObjRef) -> Result<(ObjRef, usize, usize), Val> {
 fn u8_bytes(vm: &mut Vm, o: ObjRef) -> Result<Vec<u8>, Val> {
     let (buf, off, len) = u8_record(vm, o)?;
     let ObjectKind::ArrayBuffer { data, .. } = &vm.heap.get(buf).kind else { return Ok(Vec::new()) };
-    Ok(data[off..off + len].to_vec())
+    Ok(data.bytes()[off..off + len].to_vec())
 }
 
 /// SetUint8ArrayBytes: writes `bytes` at the start of the view.
 fn u8_write(vm: &mut Vm, buf: ObjRef, off: usize, bytes: &[u8]) {
     if let ObjectKind::ArrayBuffer { data, .. } = &mut vm.heap.get_mut(buf).kind {
-        data[off..off + bytes.len()].copy_from_slice(bytes);
+        data.bytes_mut()[off..off + bytes.len()].copy_from_slice(bytes);
     }
 }
 

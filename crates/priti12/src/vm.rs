@@ -1,6 +1,7 @@
 //! The interpreter: runs bytecode, owns the heap and implements the language's
 //! object model, conversions and operators.
 
+use crate::shared_memory::{BufData, SharedMemory};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -362,6 +363,10 @@ pub struct Vm {
     pub(crate) pending_rejections: Vec<ObjRef>,
     /// Whether `Atomics.wait` may block this agent (false on a browser main thread).
     pub(crate) can_block: bool,
+    /// While set, [`Vm::run_jobs_for`] stops taking jobs at this time.
+    jobs_slice_end: Option<Instant>,
+    /// Raised by the host to end a blocked `Atomics.wait` (a terminated worker).
+    pub(crate) interrupt: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// `Atomics.waitAsync` waiters that no `Atomics.notify` has woken yet.
     pub(crate) async_waiters: Vec<crate::atomics::AsyncWaiter>,
     /// Tagged-template strings objects by call-site id (see `Op::TemplateObject`).
@@ -819,6 +824,8 @@ impl Vm {
             kept_objects: Vec::new(),
             pending_rejections: Vec::new(),
             can_block: false,
+            jobs_slice_end: None,
+            interrupt: None,
             async_waiters: Vec::new(),
             template_cache: HashMap::new(),
             unhandled_rejections: Vec::new(),
@@ -3987,11 +3994,18 @@ impl Vm {
             if self.jobs_gc_safe && self.native_depth == 0 && self.heap.should_gc() {
                 self.collect_garbage();
             }
-            let Some(job) = self.jobs.pop_front() else { break };
+            if self.jobs.is_empty() {
+                break;
+            }
+            // Check before taking the job, so a stop leaves it queued.
             self.ticks += 1;
             if self.ticks & 255 == 0 {
                 self.check_budget_v()?;
             }
+            if self.jobs_slice_end.is_some_and(|end| Instant::now() >= end) {
+                break;
+            }
+            let Some(job) = self.jobs.pop_front() else { break };
             match job {
                 Job::Callback { func, this, args } => {
                     let _ = self.call_v(&func, this, &args);
@@ -4698,7 +4712,7 @@ impl Vm {
                                 {
                                     let bpe = kind.bytes_per_element();
                                     let start = byte_offset + idx * bpe;
-                                    if let Some(bytes) = data.get(start..start + bpe) {
+                                    if let Some(bytes) = data.bytes().get(start..start + bpe) {
                                         let num = match kind {
                                             TypedArrayKind::Uint8 => bytes[0] as f64,
                                             TypedArrayKind::Int32 => {
@@ -4750,6 +4764,7 @@ impl Vm {
                                 {
                                     let bpe = kind.bytes_per_element();
                                     let start = byte_offset + i * bpe;
+                                    let mut data = data.bytes_mut();
                                     if start + bpe <= data.len() {
                                         match kind {
                                             TypedArrayKind::Uint8 => data[start] = to_uint32(num) as u8,
@@ -4806,6 +4821,7 @@ impl Vm {
                                 {
                                     let bpe = kind.bytes_per_element();
                                     let start = byte_offset + i * bpe;
+                                    let mut data = data.bytes_mut();
                                     if start + bpe <= data.len() {
                                         match kind {
                                             TypedArrayKind::Uint8 => data[start] = to_uint32(num) as u8,
@@ -4864,6 +4880,7 @@ impl Vm {
                                 {
                                     let bpe = kind.bytes_per_element();
                                     let start = byte_offset + idx * bpe;
+                                    let mut data = data.bytes_mut();
                                     if start + bpe <= data.len() {
                                         match kind {
                                             TypedArrayKind::Uint8 => data[start] = to_uint32(num) as u8,
@@ -11341,6 +11358,16 @@ impl Vm {
         self.construct_v(&c, &a).map(Val::into_value).map_err(Val::into_value)
     }
 
+    /// Runs queued jobs for about `slice`, leaving the rest queued, and says whether any
+    /// remain. For agents that may run forever (a worker's `for (;;) await ...`), which
+    /// the host keeps responsive by running them a slice at a time.
+    pub fn run_jobs_for(&mut self, slice: std::time::Duration) -> Result<bool, Value> {
+        self.jobs_slice_end = Some(Instant::now() + slice);
+        let r = self.run_jobs();
+        self.jobs_slice_end = None;
+        r.map(|()| !self.jobs.is_empty())
+    }
+
     pub fn run_jobs(&mut self) -> Result<(), Value> {
         let r = self.run_jobs_v().map_err(Val::into_value);
         if self.jobs.is_empty() {
@@ -11534,6 +11561,35 @@ impl Vm {
         }
     }
 
+    /// The memory behind a `SharedArrayBuffer`, to hand to another agent.
+    pub fn shared_memory(&self, value: &Value) -> Option<SharedMemory> {
+        let Value::Object(o) = value else { return None };
+        match &self.heap.get(*o).kind {
+            ObjectKind::ArrayBuffer { data: BufData::Shared(memory), .. } => Some(memory.clone()),
+            _ => None,
+        }
+    }
+
+    /// A new `SharedArrayBuffer` on memory another agent created. `max_byte_length`
+    /// is set for a growable one.
+    pub fn new_shared_array_buffer(&mut self, memory: SharedMemory, max_byte_length: Option<usize>) -> Value {
+        let proto = self.realm.shared_array_buffer_proto;
+        let o = self.heap.alloc(Object::new(
+            Some(proto),
+            ObjectKind::ArrayBuffer { data: BufData::Shared(memory), detached: false, max_byte_length, shared: true, immutable: false },
+        ));
+        Value::Object(o)
+    }
+
+    /// `maxByteLength` of a growable buffer.
+    pub fn buffer_max_byte_length(&self, value: &Value) -> Option<usize> {
+        let Value::Object(o) = value else { return None };
+        match &self.heap.get(*o).kind {
+            ObjectKind::ArrayBuffer { max_byte_length, .. } => *max_byte_length,
+            _ => None,
+        }
+    }
+
     pub fn detach_array_buffer(&mut self, v: &Value) -> Result<(), Value> {
         let Value::Object(o) = v else {
             return Err(self.type_error("Argument is not an ArrayBuffer"));
@@ -11547,7 +11603,7 @@ impl Vm {
         // A detached resizable buffer stays resizable: it keeps [[ArrayBufferMaxByteLength]].
         if let ObjectKind::ArrayBuffer { data, detached, .. } = &mut self.heap.get_mut(*o).kind {
             if !*detached {
-                data.clear();
+                data.bytes_mut().clear();
                 *detached = true;
             }
             Ok(())

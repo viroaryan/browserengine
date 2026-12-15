@@ -25,6 +25,8 @@ fn shared_array_buffer_basics() {
     assert_eq!(val("var g = new SharedArrayBuffer(2, { maxByteLength: 8 }); g.grow(6); g.byteLength + ',' + g.growable"), "6,true");
     assert_eq!(throws("new SharedArrayBuffer(2, { maxByteLength: 4 }).grow(1)"), "RangeError");
     assert_eq!(val("new SharedArrayBuffer(8).slice(2, 6).byteLength"), "4");
+    // Copying out of a shared buffer locks its block once at a time (these used to deadlock).
+    assert_eq!(val("var s = new Int8Array(new SharedArrayBuffer(4)); s[2] = 7; var t = new Int8Array(4); t.set(s.subarray(1, 3)); t.join()"), "0,7,0,0");
     // A shared buffer is not an ArrayBuffer.
     assert_eq!(throws("ArrayBuffer.prototype.slice.call(new SharedArrayBuffer(4))"), "TypeError");
 }

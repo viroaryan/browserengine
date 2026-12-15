@@ -645,7 +645,7 @@ pub(crate) enum ObjectKind {
     PromiseHelper(PromiseHelperKind),
     Generator(Box<GeneratorData>),
     /// `immutable`: created by transferToImmutable or sliceToImmutable; its bytes never change.
-    ArrayBuffer { data: Vec<u8>, detached: bool, max_byte_length: Option<usize>, shared: bool, immutable: bool },
+    ArrayBuffer { data: crate::shared_memory::BufData, detached: bool, max_byte_length: Option<usize>, shared: bool, immutable: bool },
     DataView { buffer: ObjRef, byte_offset: usize, byte_length: Option<usize> },
     TypedArray { kind: TypedArrayKind, buffer: ObjRef, byte_offset: usize, length: Option<usize> },
     Proxy(ProxyData),

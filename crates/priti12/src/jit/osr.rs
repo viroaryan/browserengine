@@ -1339,7 +1339,7 @@ pub(crate) fn prepare_entry(
         let Some(end) = len.checked_mul(bpe).and_then(|n| byte_offset.checked_add(n)) else {
             return false;
         };
-        let ObjectKind::ArrayBuffer { ref data, detached: false, max_byte_length: None, immutable, .. } =
+        let ObjectKind::ArrayBuffer { data: ref data @ crate::shared_memory::BufData::Local(_), detached: false, max_byte_length: None, immutable, .. } =
             heap.get(buffer).kind
         else {
             return false;
@@ -1355,7 +1355,7 @@ pub(crate) fn prepare_entry(
         let base_ptr = if let Some(&(_, p)) = buf_ptrs.iter().find(|&&(o, _)| o == buf) {
             p
         } else {
-            let ObjectKind::ArrayBuffer { ref mut data, .. } = heap.get_mut(buf).kind else {
+            let ObjectKind::ArrayBuffer { data: crate::shared_memory::BufData::Local(ref mut data), .. } = heap.get_mut(buf).kind else {
                 return false;
             };
             let p = data.as_mut_ptr() as usize;

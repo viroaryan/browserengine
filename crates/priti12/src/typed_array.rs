@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::bigint::BigInt;
 use crate::heap::*;
+use crate::shared_memory::BufData;
 use crate::numconv::{to_int32, to_uint32};
 use crate::value::Val;
 use crate::vm::Vm;
@@ -109,7 +110,7 @@ pub(crate) fn read_typed_element(vm: &Vm, kind: TypedArrayKind, buffer: ObjRef, 
     }
     let bpe = kind.bytes_per_element();
     let start = byte_offset + index * bpe;
-    let Some(bytes) = data.get(start..start + bpe) else {
+    let all = data.bytes(); let Some(bytes) = all.get(start..start + bpe) else {
         return Val::Undefined;
     };
     match kind {
@@ -193,7 +194,7 @@ pub(crate) fn encode_typed_value(vm: &mut Vm, kind: TypedArrayKind, val: &Val) -
 pub(crate) fn store_typed_bytes(vm: &mut Vm, buffer: ObjRef, byte_index: usize, bytes: &[u8]) {
     if let ObjectKind::ArrayBuffer { data, detached, .. } = &mut vm.heap.get_mut(buffer).kind
         && !*detached
-        && let Some(dst) = data.get_mut(byte_index..byte_index + bytes.len())
+        && let Some(dst) = data.bytes_mut().get_mut(byte_index..byte_index + bytes.len())
     {
         dst.copy_from_slice(bytes);
     }
@@ -283,7 +284,7 @@ fn ab_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     };
     let o = vm.heap.alloc(Object::new(
         Some(proto),
-        ObjectKind::ArrayBuffer { data: vec![0u8; len], detached: false, max_byte_length, shared: false, immutable: false },
+        ObjectKind::ArrayBuffer { data: vec![0u8; len].into(), detached: false, max_byte_length, shared: false, immutable: false },
     ));
     Ok(Val::Object(o))
 }
@@ -349,7 +350,7 @@ fn ab_resize(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if new_len > max_len {
         return Err(vm.range_error_v("Invalid length parameter for ArrayBuffer.prototype.resize"));
     }
-    data.resize(new_len, 0);
+    data.bytes_mut().resize(new_len, 0);
     Ok(Val::Undefined)
 }
 
@@ -371,7 +372,7 @@ fn ab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         let proto = vm.realm.array_buffer_proto;
         vm.heap.alloc(Object::new(
             Some(proto),
-            ObjectKind::ArrayBuffer { data: vec![0u8; new_len], detached: false, max_byte_length: None, shared: false, immutable: false },
+            ObjectKind::ArrayBuffer { data: vec![0u8; new_len].into(), detached: false, max_byte_length: None, shared: false, immutable: false },
         ))
     } else {
         let made = vm.construct_v(&ctor, &[Val::Number(new_len as f64)])?;
@@ -403,12 +404,12 @@ fn ab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         }
         ObjectKind::ArrayBuffer { data, .. } => {
             let cur = data.len();
-            if start < cur { data[start..(start + new_len).min(cur)].to_vec() } else { Vec::new() }
+            if start < cur { data.bytes()[start..(start + new_len).min(cur)].to_vec() } else { Vec::new() }
         }
         _ => unreachable!(),
     };
     if let ObjectKind::ArrayBuffer { data, .. } = &mut vm.heap.get_mut(out).kind {
-        data[..src.len()].copy_from_slice(&src);
+        data.bytes_mut()[..src.len()].copy_from_slice(&src);
     }
     Ok(Val::Object(out))
 }
@@ -455,7 +456,7 @@ fn ab_transfer_impl(vm: &mut Vm, this: Val, args: &[Val], mode: TransferMode) ->
     let mut moved = match &mut vm.heap.get_mut(o).kind {
         ObjectKind::ArrayBuffer { data, detached, .. } => {
             *detached = true;
-            std::mem::take(data)
+            std::mem::take(&mut *data.bytes_mut())
         }
         _ => unreachable!(),
     };
@@ -466,7 +467,7 @@ fn ab_transfer_impl(vm: &mut Vm, this: Val, args: &[Val], mode: TransferMode) ->
     let out = vm.heap.alloc(Object::new(
         Some(vm.realm.array_buffer_proto),
         ObjectKind::ArrayBuffer {
-            data: moved,
+            data: moved.into(),
             detached: false,
             max_byte_length: new_max,
             shared: false,
@@ -517,7 +518,7 @@ fn ab_slice_to_immutable(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRe
             if start + new_len > data.len() {
                 None
             } else {
-                Some(data[start..start + new_len].to_vec())
+                Some(data.bytes()[start..start + new_len].to_vec())
             }
         }
         _ => unreachable!(),
@@ -527,7 +528,7 @@ fn ab_slice_to_immutable(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRe
     };
     let out = vm.heap.alloc(Object::new(
         Some(vm.realm.array_buffer_proto),
-        ObjectKind::ArrayBuffer { data: copy, detached: false, max_byte_length: None, shared: false, immutable: true },
+        ObjectKind::ArrayBuffer { data: copy.into(), detached: false, max_byte_length: None, shared: false, immutable: true },
     ));
     Ok(Val::Object(out))
 }
@@ -667,7 +668,7 @@ fn dv_read_bytes<const N: usize>(vm: &mut Vm, this: &Val, args: &[Val]) -> Resul
         return Err(vm.type_error_v("DataView buffer is detached"));
     }
     let mut out = [0u8; N];
-    out.copy_from_slice(&data[base + offset..base + offset + N]);
+    out.copy_from_slice(&data.bytes()[base + offset..base + offset + N]);
     Ok((out, le))
 }
 
@@ -683,7 +684,7 @@ fn dv_write_bytes<const N: usize>(vm: &mut Vm, this: &Val, offset: usize, bytes:
     if *detached || base + offset + N > data.len() {
         return Err(vm.type_error_v("DataView buffer is detached"));
     }
-    data[base + offset..base + offset + N].copy_from_slice(&bytes);
+    data.bytes_mut()[base + offset..base + offset + N].copy_from_slice(&bytes);
     Ok(Val::Undefined)
 }
 
@@ -885,7 +886,7 @@ pub(crate) fn alloc_ta(vm: &mut Vm, kind: TypedArrayKind, length: usize, proto: 
     }
     let buf = vm.heap.alloc(Object::new(
         Some(vm.realm.array_buffer_proto),
-        ObjectKind::ArrayBuffer { data: vec![0u8; byte_len], detached: false, max_byte_length: None, shared: false, immutable: false },
+        ObjectKind::ArrayBuffer { data: vec![0u8; byte_len].into(), detached: false, max_byte_length: None, shared: false, immutable: false },
     ));
     let o = vm.heap.alloc(Object::new(
         Some(proto),
@@ -965,11 +966,11 @@ fn construct_ta(vm: &mut Vm, kind: TypedArrayKind, args: &[Val], nt: Option<ObjR
         let (o, dst_buf) = alloc_ta(vm, kind, src_len, proto)?;
         if src_kind == kind {
             let bytes = match &vm.heap.get(src_buf).kind {
-                ObjectKind::ArrayBuffer { data, .. } => data[src_off..src_off + src_len * kind.bytes_per_element()].to_vec(),
+                ObjectKind::ArrayBuffer { data, .. } => data.bytes()[src_off..src_off + src_len * kind.bytes_per_element()].to_vec(),
                 _ => Vec::new(),
             };
             if let ObjectKind::ArrayBuffer { data, .. } = &mut vm.heap.get_mut(dst_buf).kind {
-                data.copy_from_slice(&bytes);
+                data.bytes_mut().copy_from_slice(&bytes);
             }
         } else {
             for i in 0..src_len {
@@ -1014,7 +1015,7 @@ pub fn bytes_of(vm: &Vm, v: &crate::Value) -> Option<Vec<u8>> {
     let o = v.as_object()?;
     let (buffer, offset, len) = match &vm.heap.get(o).kind {
         ObjectKind::ArrayBuffer { data, detached, .. } => {
-            return (!*detached).then(|| data.clone());
+            return (!*detached).then(|| data.bytes().clone());
         }
         ObjectKind::TypedArray { kind, buffer, byte_offset, length } => {
             (*buffer, *byte_offset, length.map(|n| n * kind.bytes_per_element()))
@@ -1027,7 +1028,7 @@ pub fn bytes_of(vm: &Vm, v: &crate::Value) -> Option<Vec<u8>> {
         return None;
     }
     let end = len.map_or(data.len(), |l| offset.saturating_add(l)).min(data.len());
-    data.get(offset.min(end)..end).map(<[u8]>::to_vec)
+    data.bytes().get(offset.min(end)..end).map(<[u8]>::to_vec)
 }
 
 /// A new `ArrayBuffer` that owns `data` (for host APIs that hand bytes to scripts).
@@ -1035,7 +1036,7 @@ pub fn new_array_buffer(vm: &mut Vm, data: Vec<u8>) -> crate::Value {
     let proto = vm.realm.array_buffer_proto;
     let o = vm.heap.alloc(Object::new(
         Some(proto),
-        ObjectKind::ArrayBuffer { data, detached: false, max_byte_length: None, shared: false, immutable: false },
+        ObjectKind::ArrayBuffer { data: data.into(), detached: false, max_byte_length: None, shared: false, immutable: false },
     ));
     crate::Value::Object(o)
 }
@@ -1044,7 +1045,8 @@ pub fn new_array_buffer(vm: &mut Vm, data: Vec<u8>) -> crate::Value {
 /// `WebAssembly.Memory` that synchronize linear memory with live JS views).
 pub fn read_array_buffer(vm: &Vm, buf: ObjRef) -> Option<&[u8]> {
     match &vm.heap.get(buf).kind {
-        ObjectKind::ArrayBuffer { data, detached, .. } if !*detached => Some(data.as_slice()),
+        // Shared bytes can't be borrowed: another agent may be writing them.
+        ObjectKind::ArrayBuffer { data: BufData::Local(bytes), detached, .. } if !*detached => Some(bytes.as_slice()),
         _ => None,
     }
 }
@@ -1054,7 +1056,7 @@ pub fn read_array_buffer(vm: &Vm, buf: ObjRef) -> Option<&[u8]> {
 pub fn sync_array_buffer_in_place(vm: &mut Vm, buf: ObjRef, src: &[u8]) -> bool {
     match &mut vm.heap.get_mut(buf).kind {
         ObjectKind::ArrayBuffer { data, detached, .. } if !*detached && data.len() == src.len() => {
-            data.copy_from_slice(src);
+            data.bytes_mut().copy_from_slice(src);
             true
         }
         _ => false,
@@ -1066,6 +1068,6 @@ pub fn sync_array_buffer_in_place(vm: &mut Vm, buf: ObjRef, src: &[u8]) -> bool 
 pub fn detach_array_buffer(vm: &mut Vm, buf: ObjRef) {
     if let ObjectKind::ArrayBuffer { data, detached, .. } = &mut vm.heap.get_mut(buf).kind {
         *detached = true;
-        data.clear();
+        data.bytes_mut().clear();
     }
 }

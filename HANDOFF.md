@@ -1,11 +1,9 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-14 (**ALL 10/10 CHROME-PARITY 400K PHASES COMPLETE — 423,236 Non-Test LOC / 480,455 Grand Total LOC, 2,152 Passed / 0 Failed**)
+**Updated:** 2026-12-15 (**550K Scale-Up Phase 1/10 Complete — 441,060 Non-Test LOC**)
 **Verification status:**
-- **Full Workspace Release Suite (`cargo test --release --workspace --no-fail-fast`, 27 crates, 299 suites):** **`2,152 passed, 0 failed, 3 ignored`**
-- **GitHub CI Clippy Check (`cargo clippy --workspace --all-targets`):** **`exit 0`** (fixed `clippy::approx_constant` in `jit_ic_spec_test.rs`)
-- **Android Gradle QA (`:app:compileDebugKotlin :app:testDebugUnitTest --no-daemon`):** **`BUILD SUCCESSFUL`** (`exit 0`)
-- **Non-Test Source LOC:** **423,236 LOC** (`408,386` Rust `src/` + `8,421` Kotlin `main/` + `6,429` Shaders/Preludes — **+124,286 non-test LOC** added across Phases 1–10 from the `298,950` non-test baseline; **+23,236 LOC ahead** of the 400K non-test target! **480,455** grand total LOC incl. tests/examples)
+- **550K Phase 1 `--release` + Clippy Suite (`priti12` + `nirvana_wasm`):** **0 failed**, `cargo clippy --all-targets` **`exit 0`** (`ssa_regalloc_test` 24/24 incl. 500-program differential fuzzing, `wasm_simd_gc_test` 26/26 incl. 100K-deep O(1)-stack tail calls & 5K-node cyclic WasmGC stress)
+- **Non-Test Source LOC:** **441,060 LOC** (`426,089` Rust `src/` + `8,422` Kotlin `main/` + `6,549` Shaders/Preludes — **+16,638 non-test LOC** in 550K Phase 1 from the `424,422` baseline)
 - **200-Site Harness Catalog (`M-07`):** [harness/sites.txt](harness/sites.txt) expanded to **200 unique valid `https://` websites** across 12 categories (`0` duplicates, `0` slug collisions).
 - **Phase 1–5 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** All 8 production crates (`nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, `nirvana_media`, `nirvana_a11y`, `nirvana_devtools`, `nirvana_ipc`) + `nirvana_storage`/`nirvana_pdf` wired into `NirvanaEngine` (`WebPlatformRuntime`, `MediaA11yPdfBridge`, `BrowserUxBridge`) and JNI (`nativeGetTalkBackTreeJson`, `nativeDispatchDevToolsRpc`, `nativeGetBrowserUxStatusJson`), alongside Phases 1–4 (`DiskResourceCache`, `DnsPrefetchCache`, `NavigationProgressTracker`, `WebVitalsTracker`, `DiagRingBuffer`, `CompositorSharedState`, `PinchZoomController`, `ScrollAnchorTracker`, `BfCacheStore`, `IdleCallbackScheduler`, `ImeController`, `PointerEventDispatcher`).
 

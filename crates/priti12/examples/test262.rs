@@ -15,6 +15,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use priti12::SharedMemory;
 use std::time::{Duration, Instant};
 
 use priti12::compiler::{compile_module, compile_script_with_source};
@@ -373,8 +376,25 @@ fn run_single_variant(
     let mut vm = Vm::new();
     vm.budget = 2_000_000;
     vm.deadline = Some(Instant::now() + Duration::from_millis(timeout_ms));
+    // Tests with several agents poll each other; only the deadline bounds those.
+    if fm.includes.iter().any(|i| i == "atomicsHelper.js") {
+        vm.budget = i64::MAX as _;
+    }
     // A shell's main agent may block; CanBlockIsFalse tests model a browser main thread.
     vm.set_can_block(fm.can_block.unwrap_or(true));
+
+    // The Test262 `$262` host object (`detachArrayBuffer`, `gc`, `evalScript`, `global`,
+    // `createRealm`, `agent`). Harness files extend `$262.agent`, so it comes first.
+    let host_obj_val = install_262(&mut vm);
+    let g = vm.global;
+    vm.define(g, Rc::from("$262"), host_obj_val.clone());
+    install_agent_parent(&mut vm, &host_obj_val, timeout_ms);
+    // atomicsHelper.js polls with `setTimeout`, which a browser has; without a real one
+    // its promise-based stand-in starves the `waitAsync` timeouts.
+    let timers: Timers = Rc::default();
+    if fm.includes.iter().any(|i| i == "atomicsHelper.js") {
+        install_set_timeout(&mut vm, &timers);
+    }
 
     if !fm.raw {
         for base in ["sta.js", "assert.js"] {
@@ -417,12 +437,6 @@ fn run_single_variant(
         src.to_string()
     };
 
-    // Install the Test262 `$262` host helper object (`detachArrayBuffer`, `gc`, `evalScript`,
-    // `global`, `createRealm`).
-    let host_obj_val = install_262(&mut vm);
-    let g = vm.global;
-    vm.define(g, Rc::from("$262"), host_obj_val);
-
     let dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
     vm.module_host = Some(Rc::new(FsModuleHost { root: dir }));
     let outcome = if fm.module {
@@ -446,7 +460,7 @@ fn run_single_variant(
                 Err(e) => PhaseOutcome::EarlyError(format!("SyntaxError: {}", e.message)),
                 Ok(code) => match vm.eval_code(code) {
                     Ok(_) => {
-                        if let Err(e) = vm.run_jobs_and_waiters(Duration::from_millis(timeout_ms)) {
+                        if let Err(e) = run_event_loop(&mut vm, &timers, Duration::from_millis(timeout_ms)) {
                             let msg = vm.describe_error(&e);
                             PhaseOutcome::RuntimeError(msg)
                         } else {
@@ -601,6 +615,204 @@ fn main() {
 }
 
 /// Builds a `$262` object for the current realm.
+/// What the agents of one test share with the agent that started them.
+#[derive(Default)]
+struct AgentHub {
+    reports: Mutex<VecDeque<String>>,
+}
+
+struct Broadcast {
+    memory: SharedMemory,
+    max_byte_length: Option<usize>,
+    received: mpsc::Sender<()>,
+}
+
+fn monotonic_ms() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// The members of `$262.agent` that every agent has.
+fn define_agent_common(vm: &mut Vm, agent: priti12::ObjRef) {
+    vm.define_host_fn(agent, "sleep", 1, |vm, _this, args, _nt| {
+        let ms = match args.first() {
+            Some(v) => vm.to_number(v)?,
+            None => 0.0,
+        };
+        std::thread::sleep(Duration::from_millis(ms.clamp(0.0, 60_000.0) as u64));
+        Ok(Value::Undefined)
+    });
+    vm.define_host_fn(agent, "monotonicNow", 0, |_vm, _this, _args, _nt| Ok(Value::Number(monotonic_ms())));
+}
+
+/// `$262.agent` for the agent that runs the test: start, broadcast and getReport.
+fn install_agent_parent(vm: &mut Vm, host: &Value, timeout_ms: u64) {
+    let Value::Object(host) = *host else { return };
+    let agent_val = vm.new_object();
+    let Value::Object(agent) = agent_val else { return };
+    vm.define(host, Rc::from("agent"), agent_val);
+    define_agent_common(vm, agent);
+
+    let hub = Arc::new(AgentHub::default());
+    let agents: Rc<RefCell<Vec<mpsc::Sender<Broadcast>>>> = Rc::default();
+
+    let (start_hub, start_agents) = (Arc::clone(&hub), Rc::clone(&agents));
+    vm.define_host_fn(agent, "start", 1, move |vm, _this, args, _nt| {
+        let source = args.first().cloned().unwrap_or(Value::Undefined);
+        let source = vm.to_string(&source)?.to_string();
+        let (tx, rx) = mpsc::channel();
+        let hub = Arc::clone(&start_hub);
+        let spawned = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || run_agent(&source, &rx, &hub, timeout_ms));
+        if spawned.is_err() {
+            return Err(vm.range_error("could not start an agent thread"));
+        }
+        start_agents.borrow_mut().push(tx);
+        Ok(Value::Undefined)
+    });
+
+    let broadcast_agents = Rc::clone(&agents);
+    vm.define_host_fn(agent, "broadcast", 2, move |vm, _this, args, _nt| {
+        let buffer = args.first().cloned().unwrap_or(Value::Undefined);
+        let Some(memory) = vm.shared_memory(&buffer) else {
+            return Err(vm.range_error("broadcast needs a SharedArrayBuffer"));
+        };
+        let max_byte_length = vm.buffer_max_byte_length(&buffer);
+        let (received, acks) = mpsc::channel();
+        let mut sent = 0;
+        for tx in broadcast_agents.borrow().iter() {
+            let message = Broadcast { memory: memory.clone(), max_byte_length, received: received.clone() };
+            sent += usize::from(tx.send(message).is_ok());
+        }
+        drop(received);
+        // Return only once every agent has the buffer.
+        for _ in 0..sent {
+            if acks.recv_timeout(Duration::from_millis(timeout_ms)).is_err() {
+                break;
+            }
+        }
+        Ok(Value::Undefined)
+    });
+
+    vm.define_host_fn(agent, "getReport", 0, move |_vm, _this, _args, _nt| {
+        let report = hub.reports.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+        Ok(report.map_or(Value::Null, |r| Value::String(Rc::from(r.as_str()))))
+    });
+}
+
+/// One agent thread: run its script, then hand it the broadcast buffer.
+fn run_agent(source: &str, broadcasts: &mpsc::Receiver<Broadcast>, hub: &Arc<AgentHub>, timeout_ms: u64) {
+    let mut vm = Vm::new();
+    vm.deadline = Some(Instant::now() + Duration::from_millis(timeout_ms));
+    vm.set_can_block(true);
+    let host = install_262(&mut vm);
+    let g = vm.global;
+    vm.define(g, Rc::from("$262"), host.clone());
+    let Value::Object(host) = host else { return };
+    let agent_val = vm.new_object();
+    let Value::Object(agent) = agent_val else { return };
+    vm.define(host, Rc::from("agent"), agent_val);
+    define_agent_common(&mut vm, agent);
+
+    let reports = Arc::clone(hub);
+    vm.define_host_fn(agent, "report", 1, move |vm, _this, args, _nt| {
+        let value = args.first().cloned().unwrap_or(Value::Undefined);
+        let text = vm.to_string(&value)?.to_string();
+        reports.reports.lock().unwrap_or_else(|e| e.into_inner()).push_back(text);
+        Ok(Value::Undefined)
+    });
+    vm.define_host_fn(agent, "receiveBroadcast", 1, |vm, _this, args, _nt| {
+        let callback = args.first().cloned().unwrap_or(Value::Undefined);
+        let g = vm.global;
+        vm.define(g, Rc::from("__onBroadcast"), callback);
+        Ok(Value::Undefined)
+    });
+    vm.define_host_fn(agent, "leaving", 0, |_vm, _this, _args, _nt| Ok(Value::Undefined));
+
+    let failed = |vm: &mut Vm, hub: &AgentHub, error: Value| {
+        let text = format!("agent error: {}", vm.describe_error(&error));
+        hub.reports.lock().unwrap_or_else(|e| e.into_inner()).push_back(text);
+    };
+    if let Err(e) = vm.eval_script(source) {
+        let text = format!("agent error: {}", vm.describe_error(&e));
+        hub.reports.lock().unwrap_or_else(|e| e.into_inner()).push_back(text);
+        return;
+    }
+    let g = Value::Object(vm.global);
+    let callback = vm.get(&g, "__onBroadcast").unwrap_or(Value::Undefined);
+    if !matches!(callback, Value::Undefined) {
+        let Ok(message) = broadcasts.recv_timeout(Duration::from_millis(timeout_ms)) else { return };
+        let buffer = vm.new_shared_array_buffer(message.memory, message.max_byte_length);
+        let _ = message.received.send(());
+        if let Err(e) = vm.call(&callback, Value::Undefined, &[buffer]) {
+            failed(&mut vm, hub, e);
+        }
+    }
+    if let Err(e) = vm.run_jobs_and_waiters(Duration::from_millis(timeout_ms)) {
+        failed(&mut vm, hub, e);
+    }
+}
+
+/// Pending `setTimeout` callbacks: due time and function. The function is also kept in
+/// a global so that the collector can't free it.
+type Timers = Rc<RefCell<Vec<(Instant, Value)>>>;
+
+fn install_set_timeout(vm: &mut Vm, timers: &Timers) {
+    let timers = Rc::clone(timers);
+    let mut next_id = 0u32;
+    let g = vm.global;
+    let next = RefCell::new(move || {
+        next_id += 1;
+        next_id
+    });
+    vm.define_host_fn(g, "setTimeout", 2, move |vm, _this, args, _nt| {
+        let callback = args.first().cloned().unwrap_or(Value::Undefined);
+        let delay = match args.get(1) {
+            Some(v) => vm.to_number(v)?,
+            None => 0.0,
+        };
+        let id = (next.borrow_mut())();
+        let g = vm.global;
+        vm.define(g, Rc::from(format!("__timer{id}").as_str()), callback.clone());
+        let due = Instant::now() + Duration::from_millis(delay.clamp(0.0, 60_000.0) as u64);
+        timers.borrow_mut().push((due, callback));
+        Ok(Value::Number(f64::from(id)))
+    });
+}
+
+/// Jobs, `waitAsync` waiters and timers until nothing is left or `budget` has passed.
+fn run_event_loop(vm: &mut Vm, timers: &Timers, budget: Duration) -> Result<(), Value> {
+    let end = Instant::now() + budget;
+    loop {
+        if timers.borrow().is_empty() {
+            vm.run_jobs_and_waiters(end.saturating_duration_since(Instant::now()))?;
+            if timers.borrow().is_empty() {
+                return Ok(());
+            }
+        }
+        vm.run_jobs_and_waiters(Duration::ZERO)?;
+        let now = Instant::now();
+        if now >= end {
+            return Ok(());
+        }
+        let due = {
+            let mut timers = timers.borrow_mut();
+            let next = timers.iter().enumerate().min_by_key(|(_, (at, _))| *at).map(|(i, (at, _))| (i, *at));
+            match next {
+                Some((i, at)) if at <= now => Some(timers.remove(i).1),
+                _ => None,
+            }
+        };
+        match due {
+            Some(callback) => {
+                vm.call(&callback, Value::Undefined, &[])?;
+            }
+            None => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+}
+
 fn install_262(vm: &mut Vm) -> Value {
     let host_obj_val = vm.new_object();
     let Value::Object(host_obj) = host_obj_val else { return host_obj_val };

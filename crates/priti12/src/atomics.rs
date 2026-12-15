@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::heap::*;
+use crate::shared_memory::{BufData, SharedMemory, WaitToken};
 use crate::numconv::{to_int32, to_integer_or_infinity};
 use crate::typed_array::{arg, checked_block_len, getter, make_native, method, proto_from, read_typed_element, rel_index, to_index, to_index_full};
 use crate::value::Val;
@@ -28,7 +29,8 @@ type R = Result<Val, Val>;
 /// A pending `Atomics.waitAsync` waiter.
 pub(crate) struct AsyncWaiter {
     pub(crate) buffer: ObjRef,
-    pub(crate) byte_index: usize,
+    pub(crate) memory: SharedMemory,
+    pub(crate) token: WaitToken,
     pub(crate) promise: ObjRef,
     pub(crate) deadline: Option<Instant>,
 }
@@ -59,41 +61,75 @@ impl Vm {
         self.async_waiters.len()
     }
 
-    /// Resolves every `Atomics.waitAsync` promise whose timeout has passed with
-    /// `"timed-out"`, and returns how many it resolved. Run the job queue afterwards.
+    /// Lets another thread end a blocked `Atomics.wait` of this agent by setting `flag`.
+    pub fn set_interrupt(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.interrupt = Some(flag);
+    }
+
+    /// Whether an agent other than this one holds `memory`, and so could notify it.
+    /// `held` is how many handles this call site itself accounts for.
+    fn shared_with_others(&self, memory: &SharedMemory, held: usize) -> bool {
+        let own = self.async_waiters.iter().filter(|w| w.memory.same_block(memory)).count();
+        memory.holders() > held + own
+    }
+
+    /// Resolves the `waitAsync` promises that some agent's `Atomics.notify` woke.
+    pub(crate) fn settle_woken_waiters(&mut self) -> Result<usize, Val> {
+        let mut woken = Vec::new();
+        self.async_waiters.retain(|w| {
+            let done = w.token.is_woken();
+            if done {
+                woken.push(w.promise);
+            }
+            !done
+        });
+        for p in &woken {
+            self.resolve_promise_v(*p, Val::str("ok"))?;
+        }
+        Ok(woken.len())
+    }
+
+    /// Resolves every `Atomics.waitAsync` promise that another agent has notified, or
+    /// whose timeout has passed, and returns how many. Run the job queue afterwards.
     pub fn fire_expired_waiters(&mut self) -> usize {
+        let settled = self.settle_woken_waiters().unwrap_or(0);
         let now = Instant::now();
         let mut fired = Vec::new();
         self.async_waiters.retain(|w| {
             if w.deadline.is_some_and(|d| d <= now) {
-                fired.push(w.promise);
+                w.memory.cancel_waiter(&w.token);
+                fired.push((w.promise, if w.token.is_woken() { "ok" } else { "timed-out" }));
                 false
             } else {
                 true
             }
         });
-        for p in &fired {
-            let _ = self.resolve_promise_v(*p, Val::str("timed-out"));
+        for (p, outcome) in &fired {
+            let _ = self.resolve_promise_v(*p, Val::str(outcome));
         }
-        fired.len()
+        settled + fired.len()
     }
 
-    /// Runs the job queue, then keeps waiting for `Atomics.waitAsync` timeouts (and
-    /// running the jobs they start) until none is pending or `budget` has passed.
-    /// Waiters with no timeout never end this way and are left pending.
+    /// Runs the job queue, then keeps waiting for `Atomics.waitAsync` waiters (and
+    /// running the jobs they start) until none can settle or `budget` has passed.
+    /// A waiter with no timeout on memory nothing else holds is left pending.
     pub fn run_jobs_and_waiters(&mut self, budget: Duration) -> Result<(), crate::Value> {
         let end = Instant::now() + budget;
         loop {
             self.run_jobs()?;
-            let Some(next) = self.next_waiter_deadline() else { return Ok(()) };
+            if self.fire_expired_waiters() > 0 {
+                continue;
+            }
+            // Each waiter counts once, so one reference here is its buffer's.
+            let external = self.async_waiters.iter().any(|w| self.shared_with_others(&w.memory, 1));
+            let next = self.next_waiter_deadline();
             let now = Instant::now();
-            if next > end {
+            if now >= end || (!external && next.is_none_or(|n| n > end)) {
                 return Ok(());
             }
-            if next > now {
-                std::thread::sleep(next - now);
-            }
-            self.fire_expired_waiters();
+            let until = next.unwrap_or(end).min(end);
+            let nap = until.saturating_duration_since(now);
+            std::thread::sleep(if external { nap.min(Duration::from_millis(1)) } else { nap });
         }
     }
 }
@@ -190,7 +226,7 @@ fn sab_ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     };
     let o = vm.heap.alloc(Object::new(
         Some(proto),
-        ObjectKind::ArrayBuffer { data: vec![0u8; len], detached: false, max_byte_length, shared: true, immutable: false },
+        ObjectKind::ArrayBuffer { data: BufData::Shared(SharedMemory::new(vec![0u8; len])), detached: false, max_byte_length, shared: true, immutable: false },
     ));
     Ok(Val::Object(o))
 }
@@ -241,7 +277,7 @@ fn sab_grow(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         return Err(vm.range_error_v("Invalid length parameter for SharedArrayBuffer.prototype.grow"));
     }
     if let ObjectKind::ArrayBuffer { data, .. } = &mut vm.heap.get_mut(o).kind {
-        data.resize(new_len, 0);
+        data.bytes_mut().resize(new_len, 0);
     }
     Ok(Val::Undefined)
 }
@@ -258,7 +294,7 @@ fn sab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         let proto = vm.realm.shared_array_buffer_proto;
         vm.heap.alloc(Object::new(
             Some(proto),
-            ObjectKind::ArrayBuffer { data: vec![0u8; new_len], detached: false, max_byte_length: None, shared: true, immutable: false },
+            ObjectKind::ArrayBuffer { data: BufData::Shared(SharedMemory::new(vec![0u8; new_len])), detached: false, max_byte_length: None, shared: true, immutable: false },
         ))
     } else {
         let made = vm.construct_v(&ctor, &[Val::Number(new_len as f64)])?;
@@ -275,11 +311,15 @@ fn sab_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         n
     };
     let src: Vec<u8> = match &vm.heap.get(o).kind {
-        ObjectKind::ArrayBuffer { data, .. } if start < data.len() => data[start..(start + new_len).min(data.len())].to_vec(),
+        // One guard at a time: `len` locks the same block as `bytes`.
+        ObjectKind::ArrayBuffer { data, .. } => {
+            let have = data.len();
+            if start < have { data.bytes()[start..(start + new_len).min(have)].to_vec() } else { Vec::new() }
+        }
         _ => Vec::new(),
     };
     if let ObjectKind::ArrayBuffer { data, .. } = &mut vm.heap.get_mut(out).kind {
-        data[..src.len()].copy_from_slice(&src);
+        data.bytes_mut()[..src.len()].copy_from_slice(&src);
     }
     Ok(Val::Object(out))
 }
@@ -391,25 +431,53 @@ fn width_mask(kind: TypedArrayKind) -> u64 {
     }
 }
 
-fn read_bits(vm: &Vm, buffer: ObjRef, byte_index: usize, bpe: usize) -> u64 {
-    let ObjectKind::ArrayBuffer { data, .. } = &vm.heap.get(buffer).kind else { return 0 };
+fn bits_at(data: &[u8], byte_index: usize, bpe: usize) -> u64 {
     let Some(bytes) = data.get(byte_index..byte_index + bpe) else { return 0 };
     let mut b = [0u8; 8];
-    b[..bpe].copy_from_slice(bytes);
     if cfg!(target_endian = "big") {
-        u64::from_be_bytes(b) >> (64 - 8 * bpe as u32)
+        b[8 - bpe..].copy_from_slice(bytes);
+        u64::from_be_bytes(b)
     } else {
+        b[..bpe].copy_from_slice(bytes);
         u64::from_le_bytes(b)
+    }
+}
+
+fn put_bits(data: &mut [u8], byte_index: usize, bpe: usize, bits: u64) {
+    let Some(dst) = data.get_mut(byte_index..byte_index + bpe) else { return };
+    if cfg!(target_endian = "big") {
+        dst.copy_from_slice(&bits.to_be_bytes()[8 - bpe..]);
+    } else {
+        dst.copy_from_slice(&bits.to_le_bytes()[..bpe]);
     }
 }
 
 fn write_bits(vm: &mut Vm, buffer: ObjRef, byte_index: usize, bpe: usize, bits: u64) {
     let ObjectKind::ArrayBuffer { data, .. } = &mut vm.heap.get_mut(buffer).kind else { return };
-    let Some(dst) = data.get_mut(byte_index..byte_index + bpe) else { return };
-    if cfg!(target_endian = "big") {
-        dst.copy_from_slice(&(bits << (64 - 8 * bpe as u32)).to_be_bytes()[..bpe]);
-    } else {
-        dst.copy_from_slice(&bits.to_le_bytes()[..bpe]);
+    put_bits(&mut data.bytes_mut(), byte_index, bpe, bits);
+}
+
+/// Reads an element and stores what `change` returns for it (nothing for `None`), as
+/// one step that no other agent can interleave with. Returns the old bits.
+fn update_bits(vm: &mut Vm, buffer: ObjRef, byte_index: usize, bpe: usize, change: impl FnOnce(u64) -> Option<u64>) -> u64 {
+    let ObjectKind::ArrayBuffer { data, .. } = &mut vm.heap.get_mut(buffer).kind else { return 0 };
+    let mut bytes = data.bytes_mut();
+    let old = bits_at(&bytes, byte_index, bpe);
+    if let Some(new) = change(old) {
+        put_bits(&mut bytes, byte_index, bpe, new);
+    }
+    old
+}
+
+/// The JS value of an integer element's raw bits.
+fn element_value(kind: TypedArrayKind, bits: u64) -> Val {
+    match kind {
+        TypedArrayKind::Int8 => Val::Number(f64::from(bits as u8 as i8)),
+        TypedArrayKind::Int16 => Val::Number(f64::from(bits as u16 as i16)),
+        TypedArrayKind::Int32 => Val::Number(f64::from(bits as u32 as i32)),
+        TypedArrayKind::BigInt64 => Val::SmallBigInt(bits as i64),
+        TypedArrayKind::BigUint64 => Val::from_bigint(crate::bigint::BigInt::from_u64(bits)),
+        _ => Val::Number(bits as f64),
     }
 }
 
@@ -435,19 +503,18 @@ fn atomic_rmw(vm: &mut Vm, args: &[Val], op: Rmw) -> R {
     let byte_index = validate_atomic_access(vm, &t, &arg(args, 1))?;
     let (v, _) = to_raw(vm, t.kind, &arg(args, 2))?;
     revalidate(vm, &t, byte_index)?;
-    let old = element_at(vm, &t, byte_index);
-    let bpe = t.kind.bytes_per_element();
-    let cur = read_bits(vm, t.buffer, byte_index, bpe);
-    let new = match op {
-        Rmw::Add => cur.wrapping_add(v),
-        Rmw::Sub => cur.wrapping_sub(v),
-        Rmw::And => cur & v,
-        Rmw::Or => cur | v,
-        Rmw::Xor => cur ^ v,
-        Rmw::Exchange => v,
-    } & width_mask(t.kind);
-    write_bits(vm, t.buffer, byte_index, bpe, new);
-    Ok(old)
+    let mask = width_mask(t.kind);
+    let old = update_bits(vm, t.buffer, byte_index, t.kind.bytes_per_element(), |cur| {
+        Some(match op {
+            Rmw::Add => cur.wrapping_add(v),
+            Rmw::Sub => cur.wrapping_sub(v),
+            Rmw::And => cur & v,
+            Rmw::Or => cur | v,
+            Rmw::Xor => cur ^ v,
+            Rmw::Exchange => v,
+        } & mask)
+    });
+    Ok(element_value(t.kind, old))
 }
 
 fn atomics_add(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -480,12 +547,10 @@ fn atomics_compare_exchange(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<O
     let (expected, _) = to_raw(vm, t.kind, &arg(args, 2))?;
     let (replacement, _) = to_raw(vm, t.kind, &arg(args, 3))?;
     revalidate(vm, &t, byte_index)?;
-    let old = element_at(vm, &t, byte_index);
-    let bpe = t.kind.bytes_per_element();
-    if read_bits(vm, t.buffer, byte_index, bpe) == expected {
-        write_bits(vm, t.buffer, byte_index, bpe, replacement);
-    }
-    Ok(old)
+    let old = update_bits(vm, t.buffer, byte_index, t.kind.bytes_per_element(), |cur| {
+        (cur == expected).then_some(replacement)
+    });
+    Ok(element_value(t.kind, old))
 }
 
 fn atomics_load(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -550,26 +615,42 @@ fn do_wait(vm: &mut Vm, args: &[Val], is_async: bool) -> R {
         return Err(vm.type_error_v("Atomics.wait cannot be called in this context"));
     }
     let bpe = t.kind.bytes_per_element();
-    let current = read_bits(vm, t.buffer, byte_index, bpe);
-    if current != expected {
+    let Some(memory) = shared_memory_of(vm, t.buffer) else {
+        return Err(vm.type_error_v("Atomics wait requires a shared typed array"));
+    };
+    // Comparing the value and joining the wait list are one step.
+    let Some(token) = memory.enqueue_waiter(byte_index, |data| bits_at(data, byte_index, bpe) == expected) else {
         return Ok(wait_result(vm, is_async, Val::str("not-equal")));
-    }
-    if !is_async {
-        if timeout_ms.is_finite() && timeout_ms > 0.0 {
-            let d = Duration::from_secs_f64(timeout_ms / 1000.0).min(MAX_SYNC_WAIT);
-            std::thread::sleep(d);
-        }
-        return Ok(Val::str("timed-out"));
-    }
-    if timeout_ms == 0.0 {
-        return Ok(wait_result(vm, true, Val::str("timed-out")));
-    }
-    let promise = vm.new_promise(None);
+    };
     let deadline = timeout_ms
         .is_finite()
         .then(|| Instant::now() + Duration::from_secs_f64((timeout_ms / 1000.0).min(1e9)));
-    vm.async_waiters.push(AsyncWaiter { buffer: t.buffer, byte_index, promise, deadline });
+    if !is_async {
+        // An unbounded wait that nothing else could ever end is given up at once.
+        // (The buffer and `memory` are this agent's own two holders.)
+        let limit = Instant::now() + MAX_SYNC_WAIT;
+        let deadline = match deadline {
+            Some(d) => d.min(limit),
+            None if vm.shared_with_others(&memory, 2) => limit,
+            None => Instant::now(),
+        };
+        let woken = memory.block_on(&token, deadline, vm.interrupt.as_deref());
+        return Ok(Val::str(if woken { "ok" } else { "timed-out" }));
+    }
+    if timeout_ms == 0.0 {
+        memory.cancel_waiter(&token);
+        return Ok(wait_result(vm, true, Val::str("timed-out")));
+    }
+    let promise = vm.new_promise(None);
+    vm.async_waiters.push(AsyncWaiter { buffer: t.buffer, memory, token, promise, deadline });
     Ok(result_record(vm, true, Val::Object(promise)))
+}
+
+fn shared_memory_of(vm: &Vm, buffer: ObjRef) -> Option<SharedMemory> {
+    match &vm.heap.get(buffer).kind {
+        ObjectKind::ArrayBuffer { data: BufData::Shared(memory), .. } => Some(memory.clone()),
+        _ => None,
+    }
 }
 
 /// The value `Atomics.wait` returns, or the `{ async: false, value }` record of
@@ -608,21 +689,11 @@ fn atomics_notify(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) ->
     } else {
         to_integer_or_infinity(vm.to_number_v(&count)?).max(0.0)
     };
-    if !is_shared(vm, t.buffer) {
+    let Some(memory) = shared_memory_of(vm, t.buffer) else {
         return Ok(Val::Number(0.0));
-    }
-    let mut woken = Vec::new();
-    let mut i = 0;
-    while i < vm.async_waiters.len() && (woken.len() as f64) < c {
-        let w = &vm.async_waiters[i];
-        if w.buffer == t.buffer && w.byte_index == byte_index {
-            woken.push(vm.async_waiters.remove(i).promise);
-        } else {
-            i += 1;
-        }
-    }
-    for p in &woken {
-        vm.resolve_promise_v(*p, Val::str("ok"))?;
-    }
-    Ok(Val::Number(woken.len() as f64))
+    };
+    let woken = memory.notify(byte_index, c);
+    // This agent's own `waitAsync` promises resolve now; other agents see their token.
+    vm.settle_woken_waiters()?;
+    Ok(Val::Number(woken as f64))
 }

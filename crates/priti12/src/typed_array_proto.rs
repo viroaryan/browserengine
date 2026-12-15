@@ -629,7 +629,7 @@ fn ta_fill(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     {
         for k in start..end {
             let at = byte_offset + k * bpe;
-            if let Some(dst) = data.get_mut(at..at + bpe) {
+            if let Some(dst) = data.bytes_mut().get_mut(at..at + bpe) {
                 dst.copy_from_slice(&bytes[..bpe]);
             }
         }
@@ -660,7 +660,7 @@ fn ta_copy_within(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
         && from_b + n <= data.len()
         && to_b + n <= data.len()
     {
-        data.copy_within(from_b..from_b + n, to_b);
+        data.bytes_mut().copy_within(from_b..from_b + n, to_b);
     }
     Ok(Val::Object(t.o))
 }
@@ -669,7 +669,7 @@ fn ta_reverse(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     let t = validate_writable(vm, &this)?;
     let bpe = t.kind.bytes_per_element();
     if let ObjectKind::ArrayBuffer { data, .. } = &mut vm.heap.get_mut(t.buf).kind
-        && let Some(view) = data.get_mut(t.off..t.off + t.len * bpe)
+        && let Some(view) = data.bytes_mut().get_mut(t.off..t.off + t.len * bpe)
     {
         for i in 0..t.len / 2 {
             let j = t.len - 1 - i;
@@ -715,7 +715,7 @@ fn set_from_typed_array(vm: &mut Vm, target: ObjRef, off: f64, source: ObjRef) -
     let s_bpe = s.kind.bytes_per_element();
     // A snapshot of the source bytes, so overlapping views copy like memmove.
     let src: Vec<u8> = match &vm.heap.get(s.buf).kind {
-        ObjectKind::ArrayBuffer { data, .. } => data.get(s.off..s.off + s.len * s_bpe).map(<[u8]>::to_vec).unwrap_or_default(),
+        ObjectKind::ArrayBuffer { data, .. } => data.bytes().get(s.off..s.off + s.len * s_bpe).map(<[u8]>::to_vec).unwrap_or_default(),
         _ => Vec::new(),
     };
     let t_bpe = t.kind.bytes_per_element();
@@ -725,7 +725,7 @@ fn set_from_typed_array(vm: &mut Vm, target: ObjRef, off: f64, source: ObjRef) -
     }
     let tmp = vm.heap.alloc(Object::new(
         None,
-        ObjectKind::ArrayBuffer { data: src, detached: false, max_byte_length: None, shared: false, immutable: false },
+        ObjectKind::ArrayBuffer { data: src.into(), detached: false, max_byte_length: None, shared: false, immutable: false },
     ));
     for i in 0..s.len {
         let v = read_typed_element(vm, s.kind, tmp, 0, i);
@@ -858,6 +858,7 @@ fn ta_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         let n = count * bpe;
         if a_buf == t.buf {
             if let ObjectKind::ArrayBuffer { data, .. } = &mut vm.heap.get_mut(t.buf).kind {
+                let mut data = data.bytes_mut();
                 for i in 0..n {
                     if let (Some(&b), true) = (data.get(src_b + i), a_off + i < data.len()) {
                         data[a_off + i] = b;
@@ -867,7 +868,9 @@ fn ta_slice(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         } else {
             let bytes: Vec<u8> = match &vm.heap.get(t.buf).kind {
                 ObjectKind::ArrayBuffer { data, .. } => {
-                    data.get(src_b..(src_b + n).min(data.len())).map(<[u8]>::to_vec).unwrap_or_default()
+                    // One guard at a time: `len` locks a shared buffer's block too.
+                    let have = data.len();
+                    data.bytes().get(src_b..(src_b + n).min(have)).map(<[u8]>::to_vec).unwrap_or_default()
                 }
                 _ => Vec::new(),
             };

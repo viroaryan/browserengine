@@ -11,6 +11,7 @@ pub mod leb128;
 pub mod store;
 pub mod types;
 pub mod validate;
+pub mod wasm_simd_gc;
 pub mod wat;
 
 pub use disasm::disassemble;
@@ -26,6 +27,16 @@ pub use types::{
     ExportDesc, FuncBody, FuncType, GlobalDef, GlobalType, Import, ImportDesc, Instruction,
     Limits, MAX_MEMORY_PAGES, MemArg, MemType, PAGE_SIZE, RawModule, RefType, TableType, Val,
     ValType,
+};
+pub use wasm_simd_gc::{
+    ArrayType, CanonAbiEngine, CanonAbiError, CanonType, CanonVal, CompositeType, CopyTransfer,
+    CoreVal, CoreValType, FieldType, FuncSigType, GcCollectionStats, GcError, GcExecutor, GcHeap,
+    GcHeapId, GcObject, GcOp, GcRef, GcTypeId, GcTypeRegistry, GcVal, GcValType, HeapType, I31Ref,
+    IndexedMemory, LaneShape, LinearMemoryView, MemoryCopyCross, MemoryId, MultiMemError,
+    MultiMemorySpace, RecGroup, RecGroupId, ResourceHandle, ResourceTable, ResourceTypeId,
+    SimdError, SimdExecutor, SimdMemOp, SimdOp, SimdSignature, SimdStackVal, SimdStats,
+    SimdValType, StorageType, StringEncoding, StructType, SubType, TailCallDispatcher,
+    TailCallError, TailCallFrame, TailCallStats, TailCallTable, TailFunc, TailOp, V128,
 };
 pub use wat::{parse_wat, wat2wasm};
 

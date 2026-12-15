@@ -314,7 +314,7 @@ pub(crate) fn prepare_osr_entry(
             (TaKind::Float64, TypedArrayKind::Float64) => 8,
             _ => return false,
         };
-        let ObjectKind::ArrayBuffer { data, detached, immutable, .. } = &mut heap.get_mut(buffer).kind else {
+        let ObjectKind::ArrayBuffer { data: crate::shared_memory::BufData::Local(data), detached, immutable, .. } = &mut heap.get_mut(buffer).kind else {
             return false;
         };
         if *detached || (binding.written && *immutable) {
