@@ -3,6 +3,7 @@
 pub mod document;
 pub mod element;
 pub mod extras;
+pub mod css_serialize;
 pub mod helpers;
 pub mod named;
 pub mod selector;

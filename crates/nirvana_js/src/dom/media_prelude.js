@@ -112,8 +112,14 @@
       var o = (g.location && g.location.origin && g.location.origin !== 'null') ? g.location.origin : 'null';
       var url = 'blob:' + o + '/' + uuid();
       blobs.set(url, obj);
-      if (obj && obj._u8 && obj._u8.byteLength <= 4 * 1024 * 1024 && typeof g.__nirvanaBlobReg === 'function') {
-        try { g.__nirvanaBlobReg(url, obj._text); } catch (_) {}
+      // Text blobs up to 4 MiB are also kept host-side, where workers and module
+      // imports read their source. Both Blob shapes carry `_text`.
+      var size = obj && (obj._u8 ? obj._u8.byteLength : obj.size);
+      if (obj && typeof size === 'number' && size <= 4 * 1024 * 1024 && typeof g.__nirvanaBlobReg === 'function') {
+        try {
+          var text = obj._text;
+          if (typeof text === 'string') g.__nirvanaBlobReg(url, text);
+        } catch (_) {}
       }
       return url;
     };

@@ -148,6 +148,11 @@ pub enum CloneNode {
         stack: Option<String>,
     },
     ArrayBuffer(Vec<u8>),
+    /// A `SharedArrayBuffer`: the receiver gets the same memory, not a copy.
+    SharedBuffer {
+        memory: priti12::SharedMemory,
+        max_byte_length: Option<usize>,
+    },
     TypedArray {
         kind: CloneTypedArrayKind,
         buffer_node: u32,
@@ -162,6 +167,9 @@ pub enum CloneNode {
     MessagePort(PortId),
 }
 
+/// Wire tag of a `SharedArrayBuffer`, which storage and IPC refuse.
+const SHARED_BUFFER_TAG: u8 = 255;
+
 /// Complete, self-contained, `Send`-safe structured-clone payload (root + object graph + transferred ports).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SerializedRecord {
@@ -171,6 +179,12 @@ pub struct SerializedRecord {
 }
 
 impl SerializedRecord {
+    /// Whether the message carries a `SharedArrayBuffer`, which only a cross-origin
+    /// isolated page may hand to another agent.
+    pub fn has_shared_memory(&self) -> bool {
+        self.nodes.iter().any(|n| matches!(n, CloneNode::SharedBuffer { .. }))
+    }
+
     pub fn undefined() -> Self {
         Self { root: CloneVal::Undefined, nodes: Vec::new(), transferred_ports: Vec::new() }
     }
@@ -343,6 +357,12 @@ impl<'a> SerCtx<'a> {
                 }
 
                 // 2. ArrayBuffer
+                if let Some(memory) = vm.shared_memory(val) {
+                    let max_byte_length = vm.buffer_max_byte_length(val);
+                    let id = self.reserve_node(*obj)?;
+                    self.nodes[id as usize] = CloneNode::SharedBuffer { memory, max_byte_length };
+                    return Ok(CloneVal::Node(id));
+                }
                 if let Some(raw_bytes) = read_array_buffer(vm, *obj) {
                     let bytes = raw_bytes.to_vec();
                     self.charge_bytes(bytes.len())?;
@@ -536,6 +556,9 @@ pub fn structured_deserialize(vm: &mut Vm, record: &SerializedRecord) -> Result<
                 err
             }
             CloneNode::ArrayBuffer(bytes) => new_array_buffer(vm, bytes.clone()),
+            CloneNode::SharedBuffer { memory, max_byte_length } => {
+                vm.new_shared_array_buffer(memory.clone(), *max_byte_length)
+            }
             CloneNode::TypedArray { .. } | CloneNode::DataView { .. } => {
                 // Constructed in pass 2 once backing ArrayBuffers exist.
                 Value::Undefined
@@ -843,6 +866,8 @@ fn encode_node(out: &mut Vec<u8>, n: &CloneNode) {
                 None => out.push(0),
             }
         }
+        // Shared memory can't be written out; decoding this tag reports the error.
+        CloneNode::SharedBuffer { .. } => out.push(SHARED_BUFFER_TAG),
         CloneNode::ArrayBuffer(bytes) => {
             out.push(8);
             put_u32(out, bytes.len() as u32);
@@ -924,6 +949,7 @@ fn decode_node(b: &[u8], c: &mut usize) -> Result<CloneNode, DataCloneError> {
             let stack = if get_u8(b, c)? != 0 { Some(get_str(b, c)?) } else { None };
             Ok(CloneNode::Error { name, message, stack })
         }
+        SHARED_BUFFER_TAG => Err(DataCloneError("a SharedArrayBuffer cannot be serialized".into())),
         8 => {
             let len = get_u32(b, c)? as usize;
             if len > MAX_CLONE_BYTES {

@@ -3020,6 +3020,7 @@ impl WorkerPoolBridge {
             ports,
             broadcasts,
             loader,
+            scope_init: Some(nirvana_js::workers::worker_scope_init()),
         };
         let worker_id = bucket.manager.spawn(cfg).map_err(BridgeError::Worker)?;
         bucket.dedicated.insert(

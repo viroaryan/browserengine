@@ -17,13 +17,13 @@ class BrowserThemeTest {
         assertEquals("light", day.resolvedMode)
         assertFalse(day.isDark)
         assertEquals(0xFFFFFFFF.toInt(), day.barBg)
-        assertEquals(0xFF2F6FD0.toInt(), day.accentColor)
+        assertEquals(0xFF4F46E5.toInt(), day.accentColor)
 
         val night = BrowserTheme.resolvePalette("system", isSystemNight = true, isIncognito = false)
         assertEquals("dark", night.resolvedMode)
         assertTrue(night.isDark)
         assertEquals(0xFF131418.toInt(), night.barBg)
-        assertEquals(0xFF7AA7F0.toInt(), night.accentColor)
+        assertEquals(0xFFA5B4FC.toInt(), night.accentColor)
     }
 
     @Test

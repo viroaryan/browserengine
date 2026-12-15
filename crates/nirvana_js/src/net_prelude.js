@@ -75,6 +75,59 @@
     return String(body);
   }
 
+  function utf8(s) {
+    return typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(s) : Uint8Array.from(unescape(encodeURIComponent(s)), function (c) { return c.charCodeAt(0); });
+  }
+
+  function blobBytes(b) {
+    if (b._u8) return new Uint8Array(b._u8);
+    return utf8(b._text == null ? '' : String(b._text));
+  }
+
+  // The bytes of a multipart/form-data body (RFC 7578) and its boundary.
+  function multipart(form) {
+    var boundary = '----NirvanaFormBoundary';
+    var alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    for (var i = 0; i < 16; i++) boundary += alphabet.charAt(Math.floor(Math.random() * alphabet.length));
+    var chunks = [];
+    var esc = function (s) { return String(s).replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22'); };
+    form.forEach(function (value, name) {
+      var isBlob = typeof g.Blob !== 'undefined' && value instanceof g.Blob;
+      var head = '--' + boundary + '\r\nContent-Disposition: form-data; name="' + esc(name) + '"';
+      if (isBlob) {
+        var fname = value.name !== undefined ? value.name : 'blob';
+        head += '; filename="' + esc(fname) + '"\r\nContent-Type: ' + (value.type || 'application/octet-stream');
+      }
+      chunks.push(utf8(head + '\r\n\r\n'));
+      chunks.push(isBlob ? blobBytes(value) : utf8(String(value).replace(/\r?\n|\r/g, '\r\n')));
+      chunks.push(utf8('\r\n'));
+    });
+    chunks.push(utf8('--' + boundary + '--\r\n'));
+    var len = 0;
+    chunks.forEach(function (c) { len += c.length; });
+    var out = new Uint8Array(len), at = 0;
+    chunks.forEach(function (c) { out.set(c, at); at += c.length; });
+    return { bytes: out, boundary: boundary };
+  }
+
+  // A request body as the network layer takes it: a string, or a Uint8Array for binary
+  // data and multipart forms, which must reach the server byte for byte.
+  function requestBody(body, headers) {
+    if (body == null) return null;
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      var m = multipart(body);
+      if (headers && !headers.has('content-type')) headers.set('content-type', 'multipart/form-data; boundary=' + m.boundary);
+      return m.bytes;
+    }
+    if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
+    if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+    if (typeof Blob !== 'undefined' && body instanceof Blob) {
+      if (headers && !headers.has('content-type') && body.type) headers.set('content-type', body.type);
+      return blobBytes(body);
+    }
+    return bodyToString(body, headers);
+  }
+
   class Response {
     constructor(body, init) {
       init = init || {};
@@ -173,7 +226,7 @@
       }
       if (init.method) this.method = String(init.method).toUpperCase();
       if (init.headers) this.headers = new Headers(init.headers);
-      if (init.body !== undefined) this._body = bodyToString(init.body, this.headers);
+      if (init.body !== undefined) this._body = requestBody(init.body, this.headers);
       if (init.credentials) this.credentials = init.credentials;
       if (init.signal) this.signal = init.signal;
       this.mode = init.mode || 'cors';
@@ -182,8 +235,15 @@
       this.referrer = 'about:client';
     }
     clone() { return new Request(this); }
-    text() { return Promise.resolve(this._body || ''); }
+    text() {
+      var b = this._body;
+      return Promise.resolve(b instanceof Uint8Array ? new TextDecoder().decode(b) : (b || ''));
+    }
     json() { return this.text().then(JSON.parse); }
+    arrayBuffer() {
+      var b = this._body;
+      return Promise.resolve(b instanceof Uint8Array ? b.slice().buffer : utf8(b || '').buffer);
+    }
   }
 
   function abortError() {
@@ -265,6 +325,7 @@
     }
   };
   XP.open = function (method, url, async) {
+    this._sync = arguments.length > 2 && !async;
     this._method = String(method || 'GET').toUpperCase();
     this._url = String(url);
     this._headers = [];
@@ -295,12 +356,12 @@
     if (this.readyState !== 1) throw new Error('InvalidStateError: open() must be called first');
     var self = this;
     var headers = new Headers(this._headers);
-    var payload = (this._method === 'GET' || this._method === 'HEAD') ? null : bodyToString(body, headers);
+    var payload = (this._method === 'GET' || this._method === 'HEAD') ? null : requestBody(body, headers);
     var cred = this.withCredentials ? 'include' : 'same-origin';
     this._fire('loadstart');
     var timer = null;
     try {
-      this._id = send(this._method, this._url, headers._pairs(), payload, cred, function (resp, err) {
+      var settle = function (resp, err) {
         if (timer) clearTimeout(timer);
         if (self._aborted) return;
         if (err || !resp) {
@@ -332,8 +393,19 @@
         self._fire('progress', { lengthComputable: true, loaded: size, total: size });
         self._fire('load', { lengthComputable: true, loaded: size, total: size });
         self._fire('loadend', { lengthComputable: true, loaded: size, total: size });
-      });
+      };
+      if (this._sync && typeof g.__nirvanaHttpSync === 'function') {
+        // A synchronous request: send() returns only once the response is in.
+        var resp = null, failure = null;
+        try { resp = g.__nirvanaHttpSync(this._method, this._url, headers._pairs(), payload, cred); }
+        catch (err) { failure = err; }
+        settle(resp, failure);
+        if (failure) throw new DOMException('Failed to execute \'send\' on \'XMLHttpRequest\': ' + String(failure && failure.message || failure), 'NetworkError');
+        return;
+      }
+      this._id = send(this._method, this._url, headers._pairs(), payload, cred, settle);
     } catch (e) {
+      if (this._sync) throw e;
       this.readyState = 4; this.status = 0;
       var s = this;
       setTimeout(function () { s._fire('readystatechange'); s._fire('error'); s._fire('loadend'); }, 0);
@@ -358,7 +430,7 @@
   if (typeof g.navigator === 'object' && g.navigator) {
     try {
       g.navigator.sendBeacon = function (url, data) {
-        try { send('POST', String(url), [], data == null ? null : bodyToString(data, null), 'same-origin', function () {}); return true; }
+        try { send('POST', String(url), [], data == null ? null : requestBody(data, null), 'same-origin', function () {}); return true; }
         catch (e) { return false; }
       };
     } catch (e) {}

@@ -180,9 +180,12 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
 /// changes a column, so huge tables lay out without measuring every cell.
 fn fixed_column_widths(table: &LayoutBox, cols: usize, grid_w: f32, style_tree: &StyleTree) -> Vec<f32> {
     let mut widths: Vec<Option<f32>> = vec![None; cols];
+    // Which widths came from a percentage: those give way when the columns overflow.
+    let mut percent = vec![false; cols];
     for (i, def) in table.column_widths.iter().take(cols).enumerate() {
         if let Some(w) = resolve_optional_length(def, grid_w).filter(|w| w.is_finite() && *w >= 0.0) {
             widths[i] = Some(w);
+            percent[i] = matches!(def, Length::Percent(_));
         }
     }
     let first_row = table.children.iter().find_map(|c| match c.display_mode {
@@ -210,13 +213,31 @@ fn fixed_column_widths(table: &LayoutBox, cols: usize, grid_w: f32, style_tree: 
                         + style.border_right_width
                 };
                 let each = border_box / span as f32;
-                for slot in &mut widths[col..col + span] {
-                    if slot.is_none() {
-                        *slot = Some(each);
+                let is_pct = matches!(style.width, Length::Percent(_));
+                for i in col..col + span {
+                    if widths[i].is_none() {
+                        widths[i] = Some(each);
+                        percent[i] = is_pct;
                     }
                 }
             }
             col += span;
+        }
+    }
+    // Percentages that, with the fixed widths, ask for more than the table has shrink to
+    // the room the fixed columns leave: `width: 100%` on one column beside a `136px` one
+    // keeps the table at its own width, as browsers lay it out.
+    let set_sum: f32 = widths.iter().flatten().sum();
+    if set_sum > grid_w + 0.01 {
+        let pct_sum: f32 = widths.iter().zip(&percent).filter(|(_, p)| **p).filter_map(|(w, _)| *w).sum();
+        if pct_sum > 0.0 {
+            let room = (grid_w - (set_sum - pct_sum)).max(0.0);
+            let scale = (room / pct_sum).min(1.0);
+            for (w, _) in widths.iter_mut().zip(&percent).filter(|(_, p)| **p) {
+                if let Some(v) = w {
+                    *v *= scale;
+                }
+            }
         }
     }
     let set_sum: f32 = widths.iter().flatten().sum();

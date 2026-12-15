@@ -50,7 +50,15 @@ fn root_overflow_hidden_does_not_cut_the_page_either() {
 #[test]
 fn a_body_still_clips_when_the_root_takes_the_viewport_overflow() {
     // Root overflow goes to the viewport, so the body's own `overflow:hidden` is a real
-    // clip on its 100%-tall box: rows past the first screen stay hidden.
-    let (_, full) = scrolled_far("height:100%;overflow:hidden", "height:100%;overflow:hidden");
-    assert!(!full);
+    // clip on its 100%-tall box: rows past the first screen stay hidden. The clipped rows
+    // are not scrollable overflow (CSS Overflow 3 §2.2), so the page has nowhere to scroll.
+    let mut e = NirvanaEngine::new(W, H);
+    e.load_html(&page("height:100%;overflow:hidden", "height:100%;overflow:hidden"), None);
+    e.render();
+    assert_eq!(e.max_scroll().1, 0.0, "clipped rows must not extend the page");
+    for _ in 0..40 {
+        e.scroll_by(0.0, 50.0);
+    }
+    e.render();
+    assert_eq!(e.scroll_offset().1, 0.0);
 }

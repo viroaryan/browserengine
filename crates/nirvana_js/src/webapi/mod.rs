@@ -1140,8 +1140,15 @@ const WEBAPI_SHIM: &str = r#"
                 this.values = function() { return this._entries.map(function(e) { return e[1]; })[Symbol.iterator](); };
                 this[Symbol.iterator] = function() { return this.entries(); };
                 Object.defineProperty(this, 'size', { get: function() { return this._entries.length; }, configurable: true });
+                // application/x-www-form-urlencoded serializer (URL Standard §5.2): spaces
+                // become '+', and !'()~ are percent-encoded too (encodeURIComponent keeps them).
+                var formEncode = function(s) {
+                    return encodeURIComponent(s)
+                        .replace(/[!'()~]/g, function(c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); })
+                        .replace(/%20/g, '+');
+                };
                 this.toString = function() {
-                    return this._entries.map(function(e) { return encodeURIComponent(e[0]) + '=' + encodeURIComponent(e[1]); }).join('&');
+                    return this._entries.map(function(e) { return formEncode(e[0]) + '=' + formEncode(e[1]); }).join('&');
                 };
             };
         }
@@ -1272,35 +1279,87 @@ const WEBAPI_SHIM: &str = r#"
                 try { new g.URL(input, base); return true; } catch (_) { return false; }
             };
             if (typeof g.Blob !== 'function') {
-                g.Blob = function Blob(parts, opts) {
-                    var chunks = [];
-                    if (Array.isArray(parts)) {
-                        for (var i = 0; i < parts.length; i++) {
-                            var p = parts[i];
-                            if (p && typeof p === 'object' && typeof p._text === 'string') chunks.push(p._text);
-                            else if (p instanceof ArrayBuffer) chunks.push(new TextDecoder().decode(new Uint8Array(p)));
-                            else if (ArrayBuffer.isView(p)) chunks.push(new TextDecoder().decode(new Uint8Array(p.buffer, p.byteOffset, p.byteLength)));
-                            else chunks.push(String(p));
-                        }
-                    }
-                    this._text = chunks.join('');
-                    this.type = (opts && opts.type != null) ? String(opts.type).toLowerCase() : '';
-                    this.size = this._text.length;
+                // Blobs hold bytes: binary parts keep every byte, strings are UTF-8.
+                var blobPart = function(p) {
+                    if (p instanceof ArrayBuffer) return new Uint8Array(p.slice(0));
+                    if (ArrayBuffer.isView(p)) return new Uint8Array(p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength));
+                    if (p && p._u8) return p._u8;
+                    return new TextEncoder().encode(String(p));
                 };
-                g.Blob.prototype.text = function() { return Promise.resolve(this._text); };
-                g.Blob.prototype.arrayBuffer = function() { return Promise.resolve(new TextEncoder().encode(this._text).buffer); };
-                g.Blob.prototype.slice = function(start, end, type) {
-                    return new g.Blob([this._text.slice(start || 0, end)], { type: type || '' });
+                g.Blob = class Blob {
+                    constructor(parts, opts) {
+                        var chunks = Array.from(parts || [], blobPart), n = 0;
+                        chunks.forEach(function(c) { n += c.length; });
+                        var u8 = new Uint8Array(n), at = 0;
+                        chunks.forEach(function(c) { u8.set(c, at); at += c.length; });
+                        Object.defineProperty(this, '_u8', { value: u8, enumerable: false });
+                        this.type = String((opts && opts.type) || '').toLowerCase();
+                        this.size = u8.length;
+                    }
+                    get _text() { return new TextDecoder().decode(this._u8); }
+                    text() { return Promise.resolve(this._text); }
+                    arrayBuffer() { return Promise.resolve(this._u8.slice().buffer); }
+                    bytes() { return Promise.resolve(this._u8.slice()); }
+                    slice(a, b, t) {
+                        var n = this.size;
+                        a = a === undefined ? 0 : (a < 0 ? Math.max(n + a, 0) : Math.min(a, n));
+                        b = b === undefined ? n : (b < 0 ? Math.max(n + b, 0) : Math.min(b, n));
+                        return new g.Blob([this._u8.subarray(a, Math.max(a, b))], { type: t === undefined ? '' : t });
+                    }
+                    stream() {
+                        var u8 = this._u8;
+                        if (typeof g.ReadableStream !== 'function') return null;
+                        return new g.ReadableStream({ start: function(c) { c.enqueue(u8.slice()); c.close(); } });
+                    }
+                    get [Symbol.toStringTag]() { return 'Blob'; }
                 };
             }
             if (typeof g.File !== 'function') {
-                g.File = function File(parts, name, opts) {
-                    g.Blob.call(this, parts, opts);
-                    this.name = String(name || '');
-                    this.lastModified = (opts && opts.lastModified != null) ? Number(opts.lastModified) : Date.now();
+                g.File = class File extends g.Blob {
+                    constructor(parts, name, opts) {
+                        super(parts, opts);
+                        this.name = String(name);
+                        this.lastModified = (opts && opts.lastModified != null) ? Number(opts.lastModified) : Date.now();
+                    }
+                    get [Symbol.toStringTag]() { return 'File'; }
                 };
-                g.File.prototype = Object.create(g.Blob.prototype);
-                g.File.prototype.constructor = g.File;
+            }
+            if (typeof g.FormData === 'undefined') {
+              g.FormData = class FormData {
+                constructor(form) {
+                  this._e = [];
+                  if (form && form.querySelectorAll) {
+                    var els = form.querySelectorAll('input[name],select[name],textarea[name]');
+                    for (var i = 0; i < els.length; i++) {
+                      var el = els[i], t = String(el.type || '').toLowerCase();
+                      if ((t === 'checkbox' || t === 'radio') && !el.checked) continue;
+                      this._e.push([el.getAttribute('name'), el.value || '']);
+                    }
+                  }
+                }
+                append(k, v, filename) {
+                  if (v instanceof g.Blob) {
+                    // A Blob is stored as a File named `filename`, `blob` by default.
+                    var name = filename !== undefined ? String(filename) : (v.name !== undefined ? v.name : 'blob');
+                    if (v.name !== name && typeof g.File === 'function') {
+                      try { v = new g.File([v], name, { type: v.type }); } catch (_) {}
+                    }
+                  } else {
+                    v = String(v);
+                  }
+                  this._e.push([String(k), v]);
+                }
+                set(k, v, filename) { this.delete(k); this.append(k, v, filename); }
+                get(k) { for (var i = 0; i < this._e.length; i++) if (this._e[i][0] === k) return this._e[i][1]; return null; }
+                getAll(k) { return this._e.filter(function (e) { return e[0] === k; }).map(function (e) { return e[1]; }); }
+                has(k) { return this.get(k) !== null; }
+                delete(k) { this._e = this._e.filter(function (e) { return e[0] !== k; }); }
+                forEach(fn, t) { var s = this; this._e.forEach(function (e) { fn.call(t, e[1], e[0], s); }); }
+                entries() { return this._e.slice()[Symbol.iterator](); }
+                keys() { return this._e.map(function (e) { return e[0]; })[Symbol.iterator](); }
+                values() { return this._e.map(function (e) { return e[1]; })[Symbol.iterator](); }
+                [Symbol.iterator]() { return this.entries(); }
+              };
             }
             var _blobStore = Object.create(null);
             var _blobSeq = 0;

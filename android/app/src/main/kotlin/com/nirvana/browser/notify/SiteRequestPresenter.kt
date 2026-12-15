@@ -141,7 +141,7 @@ class SiteRequestPresenter(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val builder = NotificationCompat.Builder(activity, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_nirvana)
             .setContentTitle(n.optString("title"))
             .setContentText(n.optString("body"))
             .setSubText(host)

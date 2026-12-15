@@ -131,6 +131,7 @@ fn dedicated_worker_thread_ping_pong_import_scripts_and_port_transfer() {
             ports: ports.clone(),
             broadcasts: broadcasts.clone(),
             loader: Some(loader),
+            scope_init: None,
         })
         .expect("spawn ok");
 

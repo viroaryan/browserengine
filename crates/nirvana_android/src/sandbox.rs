@@ -54,8 +54,12 @@ impl SandboxProfile {
 pub struct BudgetLimits {
     /// Maximum DOM nodes retained after parsing or script mutation.
     pub max_dom_nodes: usize,
-    /// Maximum linked or inline stylesheets kept.
+    /// Maximum linked stylesheets fetched and kept.
     pub max_stylesheets: usize,
+    /// Maximum `<style>` elements kept. CSS-in-JS libraries (Emotion, styled-components)
+    /// add one per rule, so this is far above the linked cap; `max_stylesheet_bytes`
+    /// still bounds their memory.
+    pub max_style_elements: usize,
     /// Maximum total CSS bytes kept.
     pub max_stylesheet_bytes: usize,
     /// Maximum images fetched per document.
@@ -83,6 +87,7 @@ impl BudgetLimits {
             SandboxProfile::Standard => Self {
                 max_dom_nodes: 2_500_000,
                 max_stylesheets: 128,
+                max_style_elements: 8_192,
                 max_stylesheet_bytes: 4 * 1024 * 1024,
                 // Decoded images are capped at 2048 px on the long side, so a page can hold
                 // more of them; big hero photos (often 4-8 MB) still load.
@@ -98,6 +103,7 @@ impl BudgetLimits {
             SandboxProfile::Strict => Self {
                 max_dom_nodes: 20_000,
                 max_stylesheets: 8,
+                max_style_elements: 64,
                 max_stylesheet_bytes: 256 * 1024,
                 max_images: 30,
                 max_image_bytes: 2 * 1024 * 1024,
@@ -130,6 +136,7 @@ pub struct ResourceBudget {
     violations: Vec<BudgetViolation>,
     stylesheet_bytes: usize,
     stylesheets: usize,
+    style_elements: usize,
     images: usize,
     image_bytes: usize,
     truncated: bool,
@@ -149,6 +156,7 @@ impl ResourceBudget {
             violations: Vec::new(),
             stylesheet_bytes: 0,
             stylesheets: 0,
+            style_elements: 0,
             images: 0,
             image_bytes: 0,
             truncated: false,
@@ -205,6 +213,21 @@ impl ResourceBudget {
         true
     }
 
+    /// Accepts a `<style>` element of `bytes` bytes, or reports it must be skipped.
+    pub fn allow_style_element(&mut self, bytes: usize) -> bool {
+        if self.style_elements >= self.limits.max_style_elements {
+            self.record("style_elements", self.limits.max_style_elements, 1);
+            return false;
+        }
+        if self.stylesheet_bytes + bytes > self.limits.max_stylesheet_bytes {
+            self.record("stylesheet_bytes", self.limits.max_stylesheet_bytes, 1);
+            return false;
+        }
+        self.style_elements += 1;
+        self.stylesheet_bytes += bytes;
+        true
+    }
+
     /// Accepts an image of `bytes` bytes, or reports it must be skipped.
     pub fn allow_image(&mut self, bytes: usize) -> bool {
         if self.images >= self.limits.max_images
@@ -232,6 +255,7 @@ impl ResourceBudget {
     /// bytes are reset because the same inline blocks are re-parsed on every rebuild.
     pub fn reset_stylesheet_usage(&mut self, already_used: usize) {
         self.stylesheets = already_used;
+        self.style_elements = 0;
         self.stylesheet_bytes = 0;
     }
 
@@ -266,6 +290,7 @@ impl ResourceBudget {
         let limit = match reason {
             "stylesheets" => self.limits.max_stylesheets,
             "stylesheet_bytes" => self.limits.max_stylesheet_bytes,
+            "style_elements" => self.limits.max_style_elements,
             "images" => self.limits.max_images,
             "image_bytes" => self.limits.max_image_bytes,
             "image_total_bytes" => self.limits.max_total_image_bytes,

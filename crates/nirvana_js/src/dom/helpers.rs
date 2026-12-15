@@ -324,7 +324,9 @@ fn style_css_text(dom: &DomTree, node_id: NodeId) -> String {
             if !out.is_empty() {
                 out.push(' ');
             }
-            out.push_str(&format!("{}: {};", k.to_ascii_lowercase(), v));
+            let k = k.to_ascii_lowercase();
+            let v = super::css_serialize::normalize_style_value(&k, v);
+            out.push_str(&format!("{k}: {v};"));
         }
     }
     out
@@ -341,7 +343,8 @@ pub fn get_style_property(dom: &DomTree, node_id: NodeId, prop: &str) -> String 
         if let Some((k, v)) = decl.split_once(':')
             && k.trim().eq_ignore_ascii_case(&prop_kebab)
         {
-            return v.trim().to_string();
+            // A style attribute from the HTML reads back serialized, as a set value does.
+            return super::css_serialize::normalize_style_value(&prop_kebab, v.trim());
         }
     }
     String::new()
@@ -350,7 +353,18 @@ pub fn get_style_property(dom: &DomTree, node_id: NodeId, prop: &str) -> String 
 pub fn set_style_property(dom: &mut DomTree, node_id: NodeId, prop: &str, val: &str) {
     if prop == "cssText" {
         // Replaces the whole inline style.
-        let text = val.trim();
+        let mut text = String::new();
+        for decl in split_declarations(val) {
+            if let Some((k, v)) = decl.split_once(':') {
+                let k = k.trim();
+                if k.is_empty() {
+                    continue;
+                }
+                let v = super::css_serialize::normalize_style_value(&k.to_ascii_lowercase(), v.trim());
+                text.push_str(&format!("{k}: {v}; "));
+            }
+        }
+        let text = text.trim();
         if text.is_empty() {
             let _ = dom.remove_attribute(node_id, "style");
         } else {
@@ -370,7 +384,8 @@ pub fn set_style_property(dom: &mut DomTree, node_id: NodeId, prop: &str, val: &
             props.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
         }
     }
-    let val_trimmed = val.trim();
+    let normalized = super::css_serialize::normalize_style_value(&prop_kebab, val.trim());
+    let val_trimmed = normalized.as_str();
     if val_trimmed.is_empty() {
         props.retain(|(k, _)| k != &prop_kebab);
     } else if let Some(existing) = props.iter_mut().find(|(k, _)| k == &prop_kebab) {

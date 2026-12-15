@@ -15,6 +15,7 @@ fn page(url: &str, html: &str) -> NirvanaEngine {
         page_title: None,
         parse_time_ms: 0.0,
         csp_policy: None,
+        cross_origin_isolated: false,
         raw_set_cookies: Vec::new(),
         external_stylesheets: Vec::new(),
         external_stylesheet_sources: Vec::new(),

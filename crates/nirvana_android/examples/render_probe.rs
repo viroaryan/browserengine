@@ -31,6 +31,9 @@ fn main() {
 
     let mut engine = NirvanaEngine::new(WIDTH, HEIGHT);
     engine.set_scale_factor(SCALE);
+    if std::env::var("NIRVANA_PROBE_DARK").is_ok_and(|v| v == "1") {
+        engine.set_prefers_dark(true);
+    }
 
     let t0 = std::time::Instant::now();
     let load_result = if target.starts_with("http://") || target.starts_with("https://") {
@@ -45,6 +48,20 @@ fn main() {
             Err(e) => Err(e.to_string()),
         }
     };
+    // Let page scripts and timers run, following script navigations (redirects,
+    // challenge pages) the way the app does. NIRVANA_PROBE_WAIT_MS=0 skips this.
+    let wait_ms: u64 = std::env::var("NIRVANA_PROBE_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_millis(wait_ms) {
+        engine.step_timers(50);
+        if let Some(next) = engine.take_script_navigation() {
+            println!("script_navigation\t{}", next.chars().take(160).collect::<String>());
+            if let Err(e) = engine.navigate(&next) {
+                println!("load_error\t{}", e.replace('\t', " "));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     let load_ms = t0.elapsed().as_secs_f32() * 1000.0;
 
     if let Err(e) = &load_result {
@@ -195,6 +212,17 @@ fn main() {
     println!("layout_boxes\t{}", box_count);
     println!("zero_size_boxes\t{}", zero_size);
     println!("overflow_x_boxes\t{}", overflow_x);
+    if let Some(root) = engine.layout_root() {
+        let vw = WIDTH as f32 / SCALE;
+        let (escapes, page_right) = find_escapes(&engine, root, vw);
+        println!("escapes\t{}\tpage_width\t{:.0}\tviewport\t{:.0}", escapes.len(), page_right, vw);
+        // What the user can actually scroll sideways, in CSS px.
+        let (mx, _) = engine.max_scroll();
+        println!("max_scroll_x\t{:.0}", mx);
+        for e in escapes.iter().take(12) {
+            println!("ESCAPE {} x={:.0} y={:.0} right={:.0} {:?}", e.who, e.x, e.y, e.right, e.text);
+        }
+    }
     println!("max_content_y\t{:.1}", max_y);
     let tag_summary: Vec<String> = overflow_tags.iter().map(|(k, v)| format!("{k}:{v}")).collect();
     println!("overflow_tags\t{}", tag_summary.join(","));
@@ -215,6 +243,60 @@ fn main() {
         m.parse_time_ms, m.style_time_ms, m.layout_time_ms, m.raster_time_ms
     );
     println!("png\t{}", png_path);
+
+    if args.iter().any(|a| a == "--dump-display-list")
+        && let Some(list) = engine.display_list()
+    {
+        for (i, cmd) in list.commands.iter().enumerate().take(60) {
+            println!("DL[{i}] {}", format!("{cmd:?}").chars().take(220).collect::<String>());
+        }
+    }
+
+    // NIRVANA_PROBE_WHY=tag or .class: for the first rendered element that matches, list
+    // the author rules that apply to it with their declarations (`NIRVANA_PROBE_WHY_PROP`
+    // keeps only rules that set that property).
+    if let Ok(want) = std::env::var("NIRVANA_PROBE_WHY")
+        && let Some(dom) = engine.dom()
+    {
+        let prop = std::env::var("NIRVANA_PROBE_WHY_PROP").ok();
+        let is_match = |n: nirvana_dom::NodeId| match want.strip_prefix('.') {
+            Some(cls) => dom
+                .get_attribute(n, "class")
+                .is_some_and(|c| c.split_whitespace().any(|x| x == cls)),
+            None => dom.tag_name(n).is_some_and(|t| t.eq_ignore_ascii_case(&want)),
+        };
+        let mut stack = vec![dom.root_id()];
+        while let Some(n) = stack.pop() {
+            // Shadow children sit directly under their host, so this walks shadow trees too.
+            stack.extend(dom.children(n));
+            if !is_match(n) {
+                continue;
+            }
+            let disp = engine.style_tree().and_then(|t| t.get_style(n)).map(|s| format!("{:?}", s.display));
+            if disp.as_deref() == Some("None") {
+                continue;
+            }
+            println!("WHY <{want}> display={disp:?}");
+            for (si, sheet) in engine.author_stylesheets().iter().enumerate() {
+                for rule in &sheet.rules {
+                    if prop.as_deref().is_some_and(|p| rule.get_property(p).is_none()) {
+                        continue;
+                    }
+                    for sel in &rule.selectors {
+                        if nirvana_style::matcher::matches_selector(n, sel, dom) {
+                            let decls: Vec<String> = rule
+                                .declarations
+                                .iter()
+                                .map(|d| format!("{}: {:?}", d.name, d.value))
+                                .collect();
+                            println!("WHY sheet {si} {sel:?} {{ {} }}", decls.join("; "));
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
 
     if args.iter().any(|a| a == "--inspect")
         && let Some(root) = engine.layout_root()
@@ -258,6 +340,74 @@ fn main() {
                 }
         });
     }
+}
+
+/// One piece of content that ends up outside the viewport with no ancestor clipping it,
+/// so on a phone it is cut off at the screen edge or widens the page.
+struct Escape {
+    who: String,
+    x: f32,
+    y: f32,
+    right: f32,
+    text: String,
+}
+
+/// Walks the layout tree carrying the horizontal clip of `overflow != visible` ancestors,
+/// and collects text and images that leave `[0, vw]` unclipped. Returns the escapes and
+/// the page's unclipped content width (what a horizontal scroll would reach).
+fn find_escapes(engine: &NirvanaEngine, root: &LayoutBox, vw: f32) -> (Vec<Escape>, f32) {
+    fn go(
+        engine: &NirvanaEngine,
+        b: &LayoutBox,
+        clip: (f32, f32),
+        who: &str,
+        vw: f32,
+        out: &mut Vec<Escape>,
+        page_right: &mut f32,
+    ) {
+        let bb = b.dimensions.border_box();
+        let mut clip = clip;
+        let mut who = who.to_string();
+        if let Some(nid) = b.node_id() {
+            if let Some(dom) = engine.dom()
+                && let Some(tag) = dom.tag_name(nid)
+            {
+                let cls = dom.get_attribute(nid, "class").unwrap_or("");
+                let id = dom.get_attribute(nid, "id").unwrap_or("");
+                who = format!("{tag}{}{}", if id.is_empty() { String::new() } else { format!("#{id}") }, if cls.is_empty() { String::new() } else { format!(".{}", cls.split_whitespace().take(2).collect::<Vec<_>>().join(".")) });
+            }
+            if let Some(st) = engine.style_tree().and_then(|t| t.get_style(nid))
+                && st.overflow_x != nirvana_style::values::Overflow::Visible
+            {
+                clip = (clip.0.max(bb.x()), clip.1.min(bb.right()));
+            }
+        }
+        let is_leaf = b.text_content.as_deref().is_some_and(|t| !t.trim().is_empty())
+            || (b.children.is_empty() && bb.width() > 0.0 && bb.height() > 0.0 && who.starts_with("img"));
+        if is_leaf && bb.width() > 0.0 {
+            let visible_right = bb.right().min(clip.1);
+            let visible_left = bb.x().max(clip.0);
+            if visible_right > visible_left {
+                *page_right = page_right.max(visible_right);
+                if visible_right > vw + 1.0 || visible_left < -1.0 {
+                    out.push(Escape {
+                        who: who.clone(),
+                        x: bb.x(),
+                        y: bb.y(),
+                        right: bb.right(),
+                        text: b.text_content.clone().unwrap_or_default().chars().take(40).collect(),
+                    });
+                }
+            }
+        }
+        for c in &b.children {
+            go(engine, c, clip, &who, vw, out, page_right);
+        }
+    }
+    let mut out = Vec::new();
+    let mut page_right = 0.0f32;
+    go(engine, root, (f32::MIN, f32::MAX), "", vw, &mut out, &mut page_right);
+    (out, page_right)
 }
 
 fn walk(b: &LayoutBox, f: &mut impl FnMut(&LayoutBox)) {

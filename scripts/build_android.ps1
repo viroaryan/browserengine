@@ -31,7 +31,11 @@ if (-not $ndkPath) {
 Write-Host "==> Checking cargo-ndk installation..." -ForegroundColor Cyan
 if (-not (Get-Command "cargo-ndk" -ErrorAction SilentlyContinue)) {
     Write-Host "Installing cargo-ndk..." -ForegroundColor Yellow
+    # cargo prints progress on stderr, which "Stop" would treat as a failure: check the exit code instead.
+    $ErrorActionPreference = "Continue"
     cargo install cargo-ndk
+    $ErrorActionPreference = "Stop"
+    if ($LASTEXITCODE -ne 0) { throw "cargo install cargo-ndk failed ($LASTEXITCODE)" }
 }
 
 $targets = @("arm64-v8a", "x86_64")
@@ -46,7 +50,10 @@ foreach ($abi in $targets) {
         $extraArgs += "--release"
     }
 
+    $ErrorActionPreference = "Continue"
     cargo ndk -t $abi -o $jniLibsDir build -p nirvana_android @extraArgs
+    $ErrorActionPreference = "Stop"
+    if ($LASTEXITCODE -ne 0) { throw "cargo ndk build for $abi failed ($LASTEXITCODE)" }
 }
 
 Write-Host "`n==> Build complete! Libraries output to: $jniLibsDir" -ForegroundColor Green

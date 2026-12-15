@@ -57,6 +57,26 @@ class BrowserModelsTest {
     }
 
     @Test
+    fun googleResultsComeThroughStartpageAndItsCheckIsNotAWall() {
+        assertTrue(SearchEngine.GOOGLE.searchUrl.startsWith("https://www.startpage.com/sp/search?query="))
+        assertFalse(
+            SmartSearchService.isSearchWallOrEmpty(
+                SearchEngine.GOOGLE,
+                "https://www.startpage.com/sp/search?query=rust",
+                "Verifying your request... Calculating... Difficulty: 4"
+            )
+        )
+        // google.com itself still counts as a wall when it sends a challenge.
+        assertTrue(
+            SmartSearchService.isSearchWallOrEmpty(
+                SearchEngine.GOOGLE,
+                "https://www.google.com/sorry/index?continue=x",
+                ""
+            )
+        )
+    }
+
+    @Test
     fun historyStepPreservesSerpAndCacheState() {
         val step = HistoryStep(
             url = "https://www.google.com/search?q=claude",

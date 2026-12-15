@@ -40,6 +40,11 @@ pub struct WorkerId(pub u64);
 /// Supports virtual/blob/inline scripts in tests & `nirvana_js` as well as real HTTP(S).
 pub type ScriptLoader = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
+/// Installs the host's web platform APIs (`TextEncoder`, `crypto`, `URL`, ...) into a
+/// worker's global scope before its script runs. Supplied by the embedder, which owns
+/// those APIs.
+pub type ScopeInit = Arc<dyn Fn(&mut Vm) + Send + Sync>;
+
 /// Event delivered from a worker thread back to its owner (main thread or parent worker).
 #[derive(Clone, Debug)]
 pub enum WorkerEvent {
@@ -60,6 +65,7 @@ pub struct WorkerConfig {
     pub ports: PortHub,
     pub broadcasts: BroadcastHub,
     pub loader: Option<ScriptLoader>,
+    pub scope_init: Option<ScopeInit>,
 }
 
 /// Commands sent from parent thread -> worker thread.
@@ -140,6 +146,9 @@ pub struct WorkerManager {
     pub ports: PortHub,
     pub broadcasts: BroadcastHub,
     pub default_loader: Option<ScriptLoader>,
+    /// The owning document was served with COOP and COEP, so it may share memory
+    /// with its workers.
+    cross_origin_isolated: bool,
 }
 
 impl Default for WorkerManager {
@@ -157,6 +166,7 @@ impl WorkerManager {
             ports,
             broadcasts,
             default_loader: None,
+            cross_origin_isolated: false,
         }
     }
 
@@ -177,16 +187,21 @@ impl WorkerManager {
         let t_inbox = inbox.clone();
         let t_term = terminated.clone();
         let thread_name = format!("nirvana-worker-{}", id.0);
+        let isolated = self.cross_origin_isolated;
         let join = thread::Builder::new()
             .name(thread_name)
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
-                run_worker_thread(id, config, t_inbox, t_term, events);
+                run_worker_thread(id, config, isolated, t_inbox, t_term, events);
             })
             .map_err(|e| format!("failed to spawn worker thread: {e}"))?;
 
         self.workers.insert(id, WorkerHandle { id, inbox, terminated, join: Some(join) });
         Ok(id)
+    }
+
+    pub fn set_cross_origin_isolated(&mut self, isolated: bool) {
+        self.cross_origin_isolated = isolated;
     }
 
     pub fn post_message(&self, id: WorkerId, msg: SerializedRecord) -> bool {
@@ -270,6 +285,7 @@ fn emit_event(events: &Arc<Mutex<VecDeque<WorkerEvent>>>, ev: WorkerEvent) {
 fn run_worker_thread(
     id: WorkerId,
     config: WorkerConfig,
+    cross_origin_isolated: bool,
     inbox: Arc<WorkerInbox>,
     terminated: Arc<AtomicBool>,
     events: Arc<Mutex<VecDeque<WorkerEvent>>>,
@@ -278,6 +294,11 @@ fn run_worker_thread(
     let local = Rc::new(RefCell::new(WorkerLocalState::default()));
     let mut vm = Vm::new();
     vm.budget = WORKER_TURN_TICKS;
+    // Workers may block in `Atomics.wait`; `terminate()` ends such a wait.
+    vm.set_can_block(true);
+    vm.set_interrupt(terminated.clone());
+    let g = vm.global;
+    vm.define(g, Rc::from("crossOriginIsolated"), Value::Bool(cross_origin_isolated));
 
     // Install DedicatedWorkerGlobalScope native hooks.
     install_worker_scope(
@@ -287,7 +308,11 @@ fn run_worker_thread(
         local.clone(),
         events.clone(),
         start_instant,
+        cross_origin_isolated,
     );
+    if let Some(init) = config.scope_init.clone() {
+        init(&mut vm);
+    }
 
     // Load and execute the initial worker script.
     let initial_source = match config.inline_source.clone() {
@@ -308,7 +333,7 @@ fn run_worker_thread(
                     },
                 );
             }
-            if let Err(e) = vm.run_jobs() {
+            if let Err(e) = run_job_slice(&mut vm) {
                 report_worker_js_error(&mut vm, id, &config.script_url, &e, &events);
             }
         }
@@ -358,7 +383,16 @@ fn run_worker_thread(
             if let Err(e) = vm.call(&cb, Value::Object(vm.global), &[]) {
                 report_worker_js_error(&mut vm, id, &config.script_url, &e, &events);
             }
-            if let Err(e) = vm.run_jobs() {
+            if let Err(e) = run_job_slice(&mut vm) {
+                report_worker_js_error(&mut vm, id, &config.script_url, &e, &events);
+            }
+        }
+
+        // 1b. Promise jobs left over from the last slice (a long `for (;;) await` loop).
+        if jobs_pending() {
+            did_work = true;
+            vm.budget = WORKER_TURN_TICKS;
+            if let Err(e) = run_job_slice(&mut vm) {
                 report_worker_js_error(&mut vm, id, &config.script_url, &e, &events);
             }
         }
@@ -371,7 +405,7 @@ fn run_worker_thread(
                     did_work = true;
                     vm.budget = WORKER_TURN_TICKS;
                     deliver_port_message(&mut vm, pid, &rec, id, &config.script_url, &events);
-                    if let Err(e) = vm.run_jobs() {
+                    if let Err(e) = run_job_slice(&mut vm) {
                 report_worker_js_error(&mut vm, id, &config.script_url, &e, &events);
             }
                 }
@@ -386,7 +420,7 @@ fn run_worker_thread(
                 did_work = true;
                 vm.budget = WORKER_TURN_TICKS;
                 deliver_broadcast_message(&mut vm, bid, &rec, id, &config.script_url, &events);
-                if let Err(e) = vm.run_jobs() {
+                if let Err(e) = run_job_slice(&mut vm) {
                 report_worker_js_error(&mut vm, id, &config.script_url, &e, &events);
             }
             }
@@ -397,7 +431,7 @@ fn run_worker_thread(
         }
 
         // 4. Wait briefly for incoming parent commands (or wake up for next timer / port poll).
-        let wait_ms = if did_work { 1 } else { 5 };
+        let wait_ms = if jobs_pending() { 0 } else if did_work { 1 } else { 5 };
         if let Some(cmd) = inbox.pop_wait(Duration::from_millis(wait_ms)) {
             match cmd {
                 WorkerCmd::Terminate => break,
@@ -413,7 +447,7 @@ fn run_worker_thread(
                     }
                     vm.budget = WORKER_TURN_TICKS;
                     deliver_worker_message(&mut vm, &rec, id, &config.script_url, &events);
-                    if let Err(e) = vm.run_jobs() {
+                    if let Err(e) = run_job_slice(&mut vm) {
                 report_worker_js_error(&mut vm, id, &config.script_url, &e, &events);
             }
                 }
@@ -427,6 +461,26 @@ fn run_worker_thread(
     }
     terminated.store(true, Ordering::Release);
     emit_event(&events, WorkerEvent::Terminated { worker_id: id });
+}
+
+/// How long one turn of a worker's event loop runs promise jobs before it looks at
+/// messages, timers and `terminate()` again.
+const JOB_SLICE: Duration = Duration::from_millis(20);
+
+thread_local! {
+    /// Whether the worker on this thread left promise jobs queued at its last slice.
+    static JOBS_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs a slice of the worker's promise jobs; the rest wait for the next turn.
+fn run_job_slice(vm: &mut Vm) -> Result<(), Value> {
+    let more = vm.run_jobs_for(JOB_SLICE)?;
+    JOBS_PENDING.with(|p| p.set(more));
+    Ok(())
+}
+
+fn jobs_pending() -> bool {
+    JOBS_PENDING.with(std::cell::Cell::get)
 }
 
 fn report_worker_js_error(
@@ -554,6 +608,14 @@ fn collect_transfer_list(vm: &mut Vm, val: &Value) -> Vec<Value> {
     out
 }
 
+/// A `SharedArrayBuffer` may only leave a cross-origin isolated agent.
+pub fn check_shareable(vm: &mut Vm, record: &SerializedRecord, cross_origin_isolated: bool) -> Result<(), Value> {
+    if !cross_origin_isolated && record.has_shared_memory() {
+        return Err(vm.type_error("DataCloneError: SharedArrayBuffer needs a cross-origin isolated page"));
+    }
+    Ok(())
+}
+
 fn install_worker_scope(
     vm: &mut Vm,
     id: WorkerId,
@@ -561,6 +623,7 @@ fn install_worker_scope(
     local: Rc<RefCell<WorkerLocalState>>,
     events: Arc<Mutex<VecDeque<WorkerEvent>>>,
     start_instant: Instant,
+    cross_origin_isolated: bool,
 ) {
     let g = vm.global;
     vm.define(g, Rc::from("self"), Value::Object(g));
@@ -574,6 +637,7 @@ fn install_worker_scope(
             let transfers = args.get(1).map(|t| collect_transfer_list(vm, t)).unwrap_or_default();
             let rec = structured_serialize(vm, &data, &transfers)
                 .map_err(|e| vm.type_error(&e.to_string()))?;
+            check_shareable(vm, &rec, cross_origin_isolated)?;
             emit_event(&evs, WorkerEvent::Message { worker_id: id, data: rec });
             Ok(Value::Undefined)
         });
@@ -687,6 +751,7 @@ fn install_worker_scope(
             let transfers = args.get(2).map(|t| collect_transfer_list(vm, t)).unwrap_or_default();
             let rec = structured_serialize(vm, &data, &transfers)
                 .map_err(|e| vm.type_error(&e.to_string()))?;
+            check_shareable(vm, &rec, cross_origin_isolated)?;
             ports.post_message(pid, rec);
             Ok(Value::Undefined)
         });
@@ -728,6 +793,7 @@ fn install_worker_scope(
             let bid = BroadcastId(args.first().and_then(|v| vm.to_number(v).ok()).unwrap_or(0.0) as u64);
             let data = args.get(1).cloned().unwrap_or(Value::Undefined);
             let rec = structured_serialize(vm, &data, &[]).map_err(|e| vm.type_error(&e.to_string()))?;
+            check_shareable(vm, &rec, cross_origin_isolated)?;
             bcs.post_message(bid, &rec).map_err(|e| vm.type_error(e))?;
             Ok(Value::Undefined)
         });

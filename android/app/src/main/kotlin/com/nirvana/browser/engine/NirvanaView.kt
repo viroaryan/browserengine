@@ -267,6 +267,11 @@ class NirvanaView @JvmOverloads constructor(
                     val eng = _engine
                     if (eng != null && surfaceReady) {
                         changed = eng.stepTimers(dt)
+                        // A page that sends itself elsewhere (redirect pages, consent and
+                        // challenge pages) is followed like a tapped link.
+                        eng.takeScriptNavigation()?.let { url ->
+                            post { onLinkClickListener?.invoke(url) }
+                        }
                         // GIFs / APNGs / animated WebPs on the page advance on their own clock;
                         // while any is mid-animation the loop keeps its fast tick.
                         animating = eng.hasActiveAnimations()

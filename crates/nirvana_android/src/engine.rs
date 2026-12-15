@@ -373,6 +373,8 @@ pub struct PreparedNavigation {
     pub page_title: Option<String>,
     pub parse_time_ms: f32,
     pub csp_policy: Option<nirvana_net::security::CspPolicy>,
+    /// The response's COOP and COEP headers isolate the document.
+    pub cross_origin_isolated: bool,
     pub raw_set_cookies: Vec<(Url, String)>,
     pub external_stylesheets: Vec<StyleSheet>,
     pub external_stylesheet_sources: Vec<String>,
@@ -1539,6 +1541,11 @@ impl NirvanaEngine {
         self.style_tree.as_deref()
     }
 
+    /// The author stylesheets the last style pass cascaded, in order (for diagnostics).
+    pub fn author_stylesheets(&self) -> &[StyleSheet] {
+        &self.stylesheets
+    }
+
     /// Returns the first `NodeId` whose element matches the given class name.
     pub fn find_node_by_class(&self, class_name: &str) -> Option<NodeId> {
         let dom = self.dom.as_ref()?;
@@ -1913,6 +1920,7 @@ impl NirvanaEngine {
         if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE js setup at {} ms", apply_started.elapsed().as_millis()); }
         let setup_ms = apply_started.elapsed().as_millis();
         js.set_counters(self.counters.clone());
+        js.set_cross_origin_isolated(nav.cross_origin_isolated);
         let (vw, vh) = self.css_viewport();
         js.set_viewport(vw, vh);
         self.install_js_request_filter(&mut js);
@@ -2424,7 +2432,7 @@ impl NirvanaEngine {
                     collect_js_scroll_metrics(root, style_tree, &mut metrics);
                     // `<html>` reports the viewport and the whole page.
                     if let Some(html) = document_element_of(&dom) {
-                        let (dw, dh) = calculate_content_extent(root);
+                        let (dw, dh) = calculate_content_extent(root, style_tree, &dom, logical_w);
                         metrics.insert(html, [logical_w, logical_h, dw.max(logical_w), dh.max(logical_h), 0.0]);
                     }
                 }
@@ -2450,7 +2458,9 @@ impl NirvanaEngine {
             self.video_boxes = None;
             self.cached_doc_extent = layout_root
                 .as_ref()
-                .map_or((self.width as f32, self.height as f32), calculate_content_extent);
+                .map_or((self.width as f32, self.height as f32), |root| {
+                    calculate_content_extent(root, style_tree, &dom, logical_w)
+                });
         }
         self.style_tree = Some(style_tree_arc);
         self.layout_root = layout_root;
@@ -3912,7 +3922,7 @@ impl NirvanaEngine {
                 gate.block_inline(RequestKind::Stylesheet);
                 continue;
             }
-            if !self.budget.allow_stylesheet(css_text.len()) {
+            if !self.budget.allow_style_element(css_text.len()) {
                 refused_budget += 1;
                 continue;
             }
@@ -3922,7 +3932,8 @@ impl NirvanaEngine {
                 cached.clone()
             } else {
                 let parsed = parse_css_for_viewport(&key.2, vw, vh);
-                if self.inline_css_cache.len() < 128 {
+                // Sized for CSS-in-JS pages, which keep hundreds of small <style> elements.
+                if self.inline_css_cache.len() < 4096 {
                     self.inline_css_cache.insert(key, parsed.clone());
                 }
                 parsed
@@ -3936,7 +3947,8 @@ impl NirvanaEngine {
 
         // Stylesheet count cap: author sheets beyond the count cap are dropped, the prefix
         // stays applied so the page still has a cascade.
-        let max_sheets = self.budget.limits().max_stylesheets;
+        let limits = self.budget.limits();
+        let max_sheets = limits.max_stylesheets + limits.max_style_elements;
         if sheets.len() > max_sheets {
             let dropped = sheets.len() - max_sheets;
             sheets.truncate(max_sheets);
@@ -4863,6 +4875,38 @@ impl NirvanaEngine {
             .and_then(|js| js.take_pending_navigation())
     }
 
+    /// Consumes a script navigation that the page made outside a tap (a timer, a load
+    /// script, a challenge page's `location.replace`) and returns the absolute URL to
+    /// open. A same-document `#fragment` scrolls instead, and `javascript:` URLs are
+    /// dropped, so both return `None`.
+    pub fn take_script_navigation(&mut self) -> Option<String> {
+        let raw = self.take_js_navigation()?;
+        let trimmed = raw.trim();
+        if trimmed.len() >= 11 && trimmed[..11].eq_ignore_ascii_case("javascript:") {
+            return None;
+        }
+        if let Some(frag) = crate::interaction::extract_same_page_fragment(trimmed, self.current_url.as_deref()) {
+            let target = self.dom.as_ref().and_then(|dom| crate::interaction::find_fragment_target(dom, &frag));
+            if let Some(node) = target {
+                self.target_element = Some(node);
+                let y = self.layout_root.as_ref().and_then(|root| {
+                    let clearance = crate::interaction::estimate_top_header_clearance(root);
+                    crate::interaction::compute_scroll_y_for_node(root, node, clearance)
+                });
+                if let Some(y) = y {
+                    self.scroll_to(self.scroll_x, y);
+                }
+            }
+            return None;
+        }
+        let base = self.current_url.as_deref().and_then(|cur| Url::parse(cur).ok());
+        let resolved = match base {
+            Some(base) => base.join(trimmed).ok()?.as_str().to_string(),
+            None => Url::parse(trimmed).ok()?.as_str().to_string(),
+        };
+        Some(resolved)
+    }
+
     /// Console messages of the current document (`[level] message`), oldest first.
     pub fn js_logs(&self) -> Vec<String> {
         self.js_runtime
@@ -5153,17 +5197,69 @@ fn collect_js_scroll_metrics(b: &LayoutBox, st: &StyleTree, out: &mut HashMap<No
     }
 }
 
-fn calculate_content_extent(layout_box: &LayoutBox) -> (f32, f32) {
+/// The page's scrollable overflow (CSS Overflow 3 §2.2): how far the viewport scrolls.
+///
+/// * A box inside an ancestor that clips an axis (`overflow` other than `visible`) counts
+///   on that axis only through the ancestor's own box: a carousel's off-screen slides or an
+///   `overflow:hidden` wrapper's wide child never make the page wider.
+/// * `position: fixed` boxes sit on the viewport and never extend the page.
+/// * Sideways, a box reaches as far as its border box (margins are not overflow).
+/// * `overflow-x` other than `visible` on `<html>`, or on `<body>` when `<html>` leaves it
+///   visible, applies to the viewport (CSS Overflow 3 §3.3); `hidden` or `clip` there means
+///   the page never scrolls sideways, so the width is the viewport's.
+fn calculate_content_extent(
+    root: &LayoutBox,
+    st: &StyleTree,
+    dom: &DomTree,
+    viewport_w: f32,
+) -> (f32, f32) {
+    use nirvana_style::values::{Overflow, Position};
+    let html = document_element_of(dom);
+    let html_visible = html
+        .and_then(|h| st.get_style(h))
+        .is_none_or(|s| s.overflow_x == Overflow::Visible && s.overflow_y == Overflow::Visible);
+    let body = html.and_then(|h| {
+        dom.children(h)
+            .into_iter()
+            .find(|&c| dom.tag_name(c).is_some_and(|t| t.eq_ignore_ascii_case("body")))
+    });
+    // The element whose `overflow` belongs to the viewport rather than to its own box.
+    let viewport_source = if html_visible { body } else { html };
+    let locked_x = viewport_source
+        .and_then(|v| st.get_style(v))
+        .is_some_and(|s| matches!(s.overflow_x, Overflow::Hidden | Overflow::Clip));
+
     let mut max_x = 0.0f32;
     let mut max_y = 0.0f32;
-    let mut stack = vec![layout_box];
-    while let Some(b) = stack.pop() {
-        let mb = b.dimensions.margin_box();
-        max_x = max_x.max(mb.right());
-        max_y = max_y.max(mb.bottom());
-        for child in &b.children {
-            stack.push(child);
+    let mut stack = vec![(root, false, false)];
+    while let Some((b, clip_x, clip_y)) = stack.pop() {
+        let style = b.node_id().and_then(|id| st.get_style(id));
+        if style.is_some_and(|s| s.position == Position::Fixed) {
+            continue;
         }
+        if !clip_x {
+            max_x = max_x.max(b.dimensions.border_box().right());
+        }
+        if !clip_y {
+            max_y = max_y.max(b.dimensions.margin_box().bottom());
+        }
+        let own = b.node_id().is_some_and(|id| Some(id) == html || Some(id) == viewport_source);
+        let (cx, cy) = match style {
+            Some(s) if !own => (
+                clip_x || s.overflow_x != Overflow::Visible,
+                clip_y || s.overflow_y != Overflow::Visible,
+            ),
+            _ => (clip_x, clip_y),
+        };
+        if cx && cy {
+            continue;
+        }
+        for child in &b.children {
+            stack.push((child, cx, cy));
+        }
+    }
+    if locked_x {
+        max_x = max_x.min(viewport_w);
     }
     (max_x, max_y)
 }
@@ -5828,6 +5924,7 @@ pub fn fetch_navigation_offline_safe(
             page_title: None,
             parse_time_ms: 0.0,
             csp_policy: None,
+            cross_origin_isolated: false,
             raw_set_cookies: Vec::new(),
             external_stylesheets: Vec::new(),
             external_stylesheet_sources: Vec::new(),
@@ -5952,6 +6049,14 @@ pub fn fetch_navigation_offline_safe(
         .headers
         .get("content-security-policy")
         .and_then(|h| nirvana_net::security::CspPolicy::parse(h));
+    let cross_origin_isolated = {
+        use nirvana_net::web_security::{CoepPolicy, CoopPolicy, is_cross_origin_isolated};
+        let header = |name: &str| resp.headers.get(name).map(String::as_str).unwrap_or("");
+        is_cross_origin_isolated(
+            CoopPolicy::parse(header("cross-origin-opener-policy")),
+            CoepPolicy::parse(header("cross-origin-embedder-policy")),
+        )
+    };
 
     let html: String = if decoded.trim().is_empty() {
         if resp.status >= 400 {
@@ -6392,6 +6497,7 @@ pub fn fetch_navigation_offline_safe(
         page_title,
         parse_time_ms,
         csp_policy,
+        cross_origin_isolated,
         raw_set_cookies,
         external_stylesheets,
         external_stylesheet_sources,

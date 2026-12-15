@@ -259,6 +259,24 @@ fn fixed_layout_col_percentages_and_growth() {
 }
 
 #[test]
+fn fixed_layout_percent_column_gives_way_to_a_fixed_one() {
+    // GitHub's file list: the name cell spans two columns at `width:100%`, the date column
+    // is `136px`, and the table must stay as wide as its container.
+    let mut e = render(
+        r#"<div style="width:360px"><table id="t" style="table-layout:fixed;width:100%;border-spacing:0">
+             <tr><th id="name" colspan="2" style="width:100%;padding:0">Name</th><th style="display:none;width:40%">x</th><th id="date" style="width:136px;padding:0">Last commit date</th></tr>
+             <tr><td colspan="2" style="padding:0">.github</td><td style="display:none">x</td><td style="padding:0">4 days ago</td></tr>
+           </table></div>"#,
+    );
+    let t = rect(&mut e, "t", "width");
+    let name = rect(&mut e, "name", "width");
+    let date = rect(&mut e, "date", "width");
+    assert!((t - 360.0).abs() < 1.0, "the table keeps its container's width, got {t}");
+    assert!((date - 136.0).abs() < 1.0, "the fixed column keeps 136px, got {date}");
+    assert!((name - 224.0).abs() < 1.0, "the 100% column takes what is left, got {name}");
+}
+
+#[test]
 fn a_cell_fills_its_column_and_honours_max_width() {
     let mut e = render(
         r#"<table style="width:300px;border-spacing:0"><tr>

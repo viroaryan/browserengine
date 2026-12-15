@@ -722,8 +722,7 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
             let Some(id) = node_id(vm, &this) else { return Ok(Value::Undefined) };
             let prop = arg_str(vm, args, 0)?;
             let val = arg_str(vm, args, 1)?;
-            set_style_property(&mut h.dom.borrow_mut(), id, &prop, &val);
-            mark(&h);
+            set_inline_style(vm, &h, id, &prop, &val)?;
             Ok(Value::Undefined)
         });
         style.push(("setProperty", set));
@@ -731,9 +730,9 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         let remove = host_fn(vm, "removeProperty", 1, move |vm, this, args, _| {
             let Some(id) = node_id(vm, &this) else { return Ok(Value::Undefined) };
             let prop = arg_str(vm, args, 0)?;
-            set_style_property(&mut h.dom.borrow_mut(), id, &prop, "");
-            mark(&h);
-            Ok(Value::Undefined)
+            let old = get_style_property(&h.dom.borrow(), id, &prop);
+            set_inline_style(vm, &h, id, &prop, "")?;
+            Ok(js_str(&old))
         });
         style.push(("removeProperty", remove));
     }
@@ -785,7 +784,16 @@ fn make_attr_accessor(vm: &mut Vm, handle: DomHandle, attr: &'static str) -> (Ob
     let h = handle.clone();
     let getter = host_fn(vm, attr, 0, move |vm, this, _args, _| {
         let Some(id) = node_id(vm, &this) else { return Ok(js_str("")) };
-        Ok(js_str(h.dom.borrow().get_attribute(id, attr).unwrap_or("")))
+        let dom = h.dom.borrow();
+        if let Some(v) = dom.get_attribute(id, attr) {
+            return Ok(js_str(v));
+        }
+        // A <textarea>'s value defaults to its text content (its value, once set by script
+        // or typing, is kept in the `value` attribute above).
+        if attr == "value" && dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("textarea")) {
+            return Ok(js_str(&collect_text_content(&dom, id)));
+        }
+        Ok(js_str(""))
     });
     let setter = host_fn(vm, attr, 1, move |vm, this, args, _| {
         let Some(id) = node_id(vm, &this) else { return Ok(Value::Undefined) };
@@ -951,6 +959,22 @@ fn notify_custom_elements(vm: &mut Vm, handle: &DomHandle, nodes: &[NodeId], hoo
             let _ = vm.call(&fn_val, Value::Undefined, &[Value::Object(obj)]);
         }
     }
+}
+
+/// Sets one inline style property (or `cssText`) and, when the `style` attribute text
+/// changed, queues the `attributes` mutation record a browser queues for it.
+fn set_inline_style(vm: &mut Vm, h: &DomHandle, id: NodeId, prop: &str, val: &str) -> Result<(), Value> {
+    let before = h.dom.borrow().get_attribute(id, "style").map(str::to_string);
+    set_style_property(&mut h.dom.borrow_mut(), id, prop, val);
+    let changed = h.dom.borrow().get_attribute(id, "style").map(str::to_string) != before;
+    if changed {
+        mark(h);
+        if global_get(vm, "__nirvanaHasObservers").truthy() {
+            let target = wrap(vm, h, Some(id))?;
+            emit_dom_mutation(vm, "attributes", &target, Some("style"), None, None);
+        }
+    }
+    Ok(())
 }
 
 fn emit_dom_mutation(

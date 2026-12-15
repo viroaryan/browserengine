@@ -836,32 +836,6 @@ class MainActivity : AppCompatActivity() {
         val tabEngine = nirvanaView.engineForTab(tab.nativeId)
         navExecutor.submit {
             configureTabEngine(tabEngine, tab)
-            // Google's gbv=1 endpoint now returns a JS wall (/enablejs); skip wasting 5-8s on it
-            // when smartSearchFallback is enabled and go straight to fast SSR web results.
-            if (engine == SearchEngine.GOOGLE && prefs.smartSearchFallback) {
-                val serpHtml = SmartSearchService.fetchFormattedChromeSerpHtml(query, engine)
-                tab.cachedHtml = serpHtml
-                tab.url = targetUrl
-                tabEngine.loadHtml(serpHtml, "")
-                tabEngine.render()
-                runOnUiThread {
-                    tabEngine.close()
-                    if (!tab.isIncognito) {
-                        storage.recordHistory(tab.title, targetUrl)
-                    }
-                    if (currentTab().id != targetTabId) return@runOnUiThread
-                    setLoadingState(false)
-                    etUrl.setText(query)
-                    nirvanaView.markContentLoaded()
-                    nirvanaView.requestRender()
-                    updateShieldBadge()
-                    updateTabUiState()
-                    toolbarScrollBehavior.resetVisible()
-                    nirvanaView.postDelayed({ captureCurrentTabThumbnail() }, 180)
-                }
-                return@submit
-            }
-
             val snapPtr = tabEngine.beginNavPrefetch(targetUrl)
             val resPtr = tabEngine.executeNavPrefetch(snapPtr, targetUrl)
             val applyResult = navGeneration.get() == myGen && tabs.any { it.id == targetTabId }
@@ -1761,7 +1735,7 @@ class MainActivity : AppCompatActivity() {
                 <div style="background-color:#FFFFFF; border:1px solid #E3E8F0; padding:14px; border-radius:16px; margin-top:14px;">
                     <b>Detail:</b> $safeErr
                 </div>
-                <p style="margin-top:16px;"><a href="$safeUrl" style="color:#2F6FD0; font-weight:bold;">Try again</a></p>
+                <p style="margin-top:16px;"><a href="$safeUrl" style="color:#4F46E5; font-weight:bold;">Try again</a></p>
             </body>
             </html>
         """.trimIndent()

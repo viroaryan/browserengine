@@ -880,6 +880,24 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeStepT
     result.unwrap_or(0)
 }
 
+/// A navigation the page's scripts asked for (`location.href = ...`) since the last
+/// call, as an absolute URL, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeTakeScriptNavigation(
+    env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jstring {
+    let result = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let next = with_engine_mut(engine_ptr, |engine| engine.take_script_navigation()).flatten();
+        match next.and_then(|u| env.new_string(u).ok()) {
+            Some(s) => s.into_raw(),
+            None => std::ptr::null_mut(),
+        }
+    }));
+    result.unwrap_or(std::ptr::null_mut())
+}
+
 /// Follows the system's light/dark theme for `prefers-color-scheme`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeSetPrefersDark(

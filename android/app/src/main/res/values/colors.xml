@@ -2,10 +2,10 @@
 <resources>
     <!-- Light palette. Runtime chrome colours come from BrowserTheme; these cover
          XML defaults, dialogs and system bars before the first theme pass. -->
-    <color name="primary">#2F6FD0</color>
-    <color name="primary_dark">#2259AE</color>
-    <color name="primary_tint">#E6EFFC</color>
-    <color name="accent">#2F6FD0</color>
+    <color name="primary">#4F46E5</color>
+    <color name="primary_dark">#4338CA</color>
+    <color name="primary_tint">#EEF0FF</color>
+    <color name="accent">#4F46E5</color>
 
     <color name="bg_paper">#FFFFFF</color>
     <color name="surface">#FFFFFF</color>
@@ -19,6 +19,6 @@
 
     <color name="shield_active">#1F8A5B</color>
     <color name="shield_tint">#E5F4EC</color>
-    <color name="shield_badge_bg">#2F6FD0</color>
+    <color name="shield_badge_bg">#4F46E5</color>
     <color name="danger">#C8413A</color>
 </resources>

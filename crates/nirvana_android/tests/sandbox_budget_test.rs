@@ -69,7 +69,8 @@ fn stylesheet_count_cap_truncates_instead_of_hanging() {
     engine.set_sandbox_profile(SandboxProfile::Strict);
 
     let mut html = String::from("<html><head>");
-    for i in 0..40 {
+    // Strict keeps 64 <style> elements (CSS-in-JS adds one per rule); go well past that.
+    for i in 0..100 {
         html.push_str(&format!("<style>p.r{i} {{ color: #00{i:02x}00; margin: {i}px; }}</style>"));
     }
     html.push_str("</head><body><p class=\"r1\">styled</p></body></html>");
@@ -79,7 +80,7 @@ fn stylesheet_count_cap_truncates_instead_of_hanging() {
 
     assert_eq!(engine.pixels().len(), 320 * 480 * 4);
     assert!(engine.budget_exhausted());
-    assert!(engine.budget_reasons().contains(&"stylesheets"));
+    assert!(engine.budget_reasons().contains(&"style_elements"));
 }
 
 #[test]

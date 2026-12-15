@@ -443,6 +443,15 @@ impl JsRuntime {
         self.current_origin.borrow().clone()
     }
 
+    /// Applies the document's `Cross-Origin-Opener-Policy` and
+    /// `Cross-Origin-Embedder-Policy`: sets `crossOriginIsolated`, which decides
+    /// whether a `SharedArrayBuffer` may be posted to a worker.
+    pub fn set_cross_origin_isolated(&mut self, isolated: bool) {
+        self.workers.set_cross_origin_isolated(isolated);
+        let g = self.vm.global;
+        self.vm.define(g, std::rc::Rc::from("crossOriginIsolated"), priti12::Value::Bool(isolated));
+    }
+
     pub fn set_url(&mut self, url_str: &str) {
         *self.current_url.borrow_mut() = url_str.to_string();
         if let Ok(url) = nirvana_url::Url::parse(url_str) {
@@ -628,6 +637,9 @@ impl JsRuntime {
         self.disarm();
 
         let hit_runtime_limit = matches!(&result, Err(err) if is_budget_abort(err));
+        if std::env::var_os("NIRVANA_PROFILE").is_some() && (hit_runtime_limit || budget.is_exhausted()) {
+            eprintln!("PROFILE script budget: hit_limit={hit_runtime_limit} remaining_ms={} err={:?}", budget.remaining_ms(), result.as_ref().err());
+        }
         budget.finish_script(hit_runtime_limit);
         if hit_runtime_limit || budget.is_exhausted() {
             self.counters.add_script_budget_aborts(1);
@@ -957,6 +969,9 @@ impl JsRuntime {
                 self.runaway_timers.borrow_mut().push(cb);
             }
             if let Some(budget) = budget.as_deref_mut() {
+                if std::env::var_os("NIRVANA_PROFILE").is_some() && (aborted || budget.is_exhausted()) {
+                    eprintln!("PROFILE timer budget: aborted={aborted} remaining_ms={} ran={} ms", budget.remaining_ms(), started.elapsed().as_millis());
+                }
                 budget.finish_script(aborted);
                 if aborted || budget.is_exhausted() {
                     self.counters.add_script_budget_aborts(1);

@@ -40,7 +40,7 @@ data class BrowserPalette(
 /**
  * Resolves the palette for `"system"`, `"light"`, `"dark"` and `"paper"`, plus private tabs.
  *
- * Light is the default: white bars, cool-grey controls and one blue accent. Dark is a
+ * Light is the default: white bars, cool-grey controls and one indigo accent (the logo's). Dark is a
  * neutral graphite rather than navy. Private tabs use a violet-tinted graphite so they
  * are never mistaken for a normal tab.
  */
@@ -116,12 +116,12 @@ object BrowserTheme {
                 surfaceBg = 0xFF1B1C21.toInt(),
                 omniboxBg = 0xFF24262C.toInt(),
                 controlBg = 0xFF24262C.toInt(),
-                activeRowBg = 0xFF262C38.toInt(),
+                activeRowBg = 0xFF272B45.toInt(),
                 borderColor = 0xFF2C2F36.toInt(),
                 primaryText = 0xFFECEEF2.toInt(),
                 secondaryText = 0xFF9AA1AE.toInt(),
-                accentColor = 0xFF7AA7F0.toInt(),
-                accentSoftBg = 0xFF1E2A40.toInt(),
+                accentColor = 0xFFA5B4FC.toInt(),
+                accentSoftBg = 0xFF252A4A.toInt(),
                 dangerColor = 0xFFF0807A.toInt(),
                 shieldColor = 0xFF4CC38A.toInt(),
                 backdropBase = 0xFF131418.toInt(),
@@ -139,12 +139,12 @@ object BrowserTheme {
             surfaceBg = 0xFFFFFFFF.toInt(),
             omniboxBg = if (isPaper) 0xFFECEFF5.toInt() else 0xFFF1F4F9.toInt(),
             controlBg = if (isPaper) 0xFFECEFF5.toInt() else 0xFFF1F4F9.toInt(),
-            activeRowBg = 0xFFE6EFFC.toInt(),
+            activeRowBg = 0xFFEEF0FF.toInt(),
             borderColor = 0xFFE3E8F0.toInt(),
             primaryText = 0xFF18223A.toInt(),
             secondaryText = 0xFF5E6B82.toInt(),
-            accentColor = 0xFF2F6FD0.toInt(),
-            accentSoftBg = 0xFFE6EFFC.toInt(),
+            accentColor = 0xFF4F46E5.toInt(),
+            accentSoftBg = 0xFFEEF0FF.toInt(),
             dangerColor = 0xFFC8413A.toInt(),
             shieldColor = 0xFF1F8A5B.toInt(),
             backdropBase = if (isPaper) 0xFFF7F8FB.toInt() else 0xFFFFFFFF.toInt(),

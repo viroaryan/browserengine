@@ -1228,6 +1228,10 @@
   getter(HP, 'validationMessage', function () { return ''; });
   getter(HP, 'willValidate', function () { return true; });
   getter(HP, 'labels', function () { return this.id ? doc.querySelectorAll('label[for="' + this.id + '"]') : []; });
+  // A textarea's default value is its text content (the native `value` accessor falls back to it).
+  protosOf(['textarea']).forEach(function (P) {
+    getter(P, 'defaultValue', function () { return this.textContent; }, function (v) { this.textContent = v; });
+  });
   protosOf(['input', 'textarea']).forEach(function (P) {
     getter(P, 'selectionStart', function () { return String(this.value || '').length; });
     getter(P, 'selectionEnd', function () { return String(this.value || '').length; });
@@ -1241,10 +1245,82 @@
   def(HP, 'setCustomValidity', function () {});
   def(tagProtos.input, 'showPicker', function () {});
   var FormP = tagProtos.form, SelP = tagProtos.select, DlgP = tagProtos.dialog;
-  getter(FormP, 'elements', function () { return this.querySelectorAll('input,select,textarea,button,fieldset,output,object'); });
+  getter(FormP, 'elements', function () {
+    var list = this.querySelectorAll('input,select,textarea,button,fieldset,output,object');
+    // HTMLFormControlsCollection: `namedItem(name)` and `elements.name` find a control by id or name.
+    if (list && typeof list.namedItem !== 'function') {
+      Object.defineProperty(list, 'namedItem', { value: function (n) {
+        for (var i = 0; i < list.length; i++) if (list[i].id === n || list[i].getAttribute('name') === n) return list[i];
+        return null;
+      } });
+    }
+    for (var i = 0; i < list.length; i++) {
+      var key = list[i].getAttribute('name') || list[i].id;
+      if (key && !(key in list) && !/^\d+$/.test(key)) Object.defineProperty(list, key, { value: list[i] });
+    }
+    return list;
+  });
   getter(FormP, 'length', function () { return this.elements.length; });
-  def(FormP, 'submit', function () {});
-  def(FormP, 'requestSubmit', function () { this.dispatchEvent(new g.SubmitEvent('submit', { bubbles: true, cancelable: true })); });
+  // The form data set (HTML "constructing the entry list"), as [name, value] pairs.
+  function formEntries(form, submitter) {
+    var out = [];
+    var els = form.elements;
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i], tag = el.tagName.toLowerCase();
+      var name = el.getAttribute('name');
+      if (!name || el.hasAttribute('disabled')) continue;
+      if (el.closest && el.closest('fieldset[disabled]')) continue;
+      if (tag === 'button' || tag === 'input' && /^(submit|image|button|reset)$/i.test(el.getAttribute('type') || '')) {
+        if (el === submitter && !/^(button|reset)$/i.test(el.getAttribute('type') || '')) out.push([name, el.value || '']);
+        continue;
+      }
+      if (tag === 'input') {
+        var type = String(el.getAttribute('type') || 'text').toLowerCase();
+        if ((type === 'checkbox' || type === 'radio') && !el.checked) continue;
+        if (type === 'file') { out.push([name, '']); continue; }
+        out.push([name, (type === 'checkbox' || type === 'radio') ? (el.getAttribute('value') === null ? 'on' : el.value) : String(el.value == null ? '' : el.value)]);
+      } else if (tag === 'select') {
+        var opts = el.querySelectorAll('option');
+        var picked = false;
+        for (var j = 0; j < opts.length; j++) {
+          if (opts[j].hasAttribute('selected')) { out.push([name, opts[j].getAttribute('value') !== null ? opts[j].getAttribute('value') : opts[j].textContent]); picked = true; if (!el.hasAttribute('multiple')) break; }
+        }
+        if (!picked && opts.length && !el.hasAttribute('multiple')) out.push([name, opts[0].getAttribute('value') !== null ? opts[0].getAttribute('value') : opts[0].textContent]);
+      } else if (tag === 'textarea') {
+        out.push([name, String(el.value == null ? el.textContent : el.value)]);
+      }
+    }
+    return out;
+  }
+  // Submits `form` (HTML "form submission algorithm"): GET forms navigate to the action
+  // URL with the entries as its query; `method=dialog` closes the dialog.
+  function submitForm(form, submitter) {
+    var attr = function (n) { return submitter && submitter.hasAttribute && submitter.hasAttribute('form' + n) ? submitter.getAttribute('form' + n) : form.getAttribute(n); };
+    var method = String(attr('method') || 'get').toLowerCase();
+    if (method === 'dialog') {
+      var dlg = form.closest && form.closest('dialog');
+      if (dlg && typeof dlg.close === 'function') dlg.close(submitter && submitter.value !== undefined ? submitter.value : undefined);
+      return;
+    }
+    var action = attr('action');
+    var url;
+    try { url = new g.URL(action ? action : g.location.href, g.location.href); } catch (e) { return; }
+    if (url.protocol === 'javascript:') return;
+    if (method === 'post') {
+      if (g.console) console.warn('Nirvana: POST form submission by script is not supported yet: ' + url.href);
+      return;
+    }
+    url.search = new g.URLSearchParams(formEntries(form, submitter)).toString();
+    g.location.assign(url.href);
+  }
+  def(FormP, 'submit', function () { submitForm(this, null); });
+  def(FormP, 'requestSubmit', function (submitter) {
+    if (submitter != null && submitter.form !== this && !(submitter.closest && submitter.closest('form') === this)) {
+      throw new g.DOMException("Failed to execute 'requestSubmit' on 'HTMLFormElement': The specified element is not owned by this form element.", 'NotFoundError');
+    }
+    var ev = new g.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: submitter || null });
+    if (this.dispatchEvent(ev) !== false && !ev.defaultPrevented) submitForm(this, submitter || null);
+  });
   def(FormP, 'reset', function () {});
   getter(SelP, 'options', function () { return this.querySelectorAll('option'); });
   getter(SelP, 'length', function () { return this.querySelectorAll('option').length; });
@@ -1976,32 +2052,6 @@
       abort() {}
       addEventListener(t, fn) { this['on' + t] = fn; }
       removeEventListener() {}
-    };
-  }
-  if (typeof g.FormData === 'undefined') {
-    g.FormData = class FormData {
-      constructor(form) {
-        this._e = [];
-        if (form && form.querySelectorAll) {
-          var els = form.querySelectorAll('input[name],select[name],textarea[name]');
-          for (var i = 0; i < els.length; i++) {
-            var el = els[i], t = String(el.type || '').toLowerCase();
-            if ((t === 'checkbox' || t === 'radio') && !el.checked) continue;
-            this._e.push([el.getAttribute('name'), el.value || '']);
-          }
-        }
-      }
-      append(k, v) { this._e.push([String(k), v instanceof g.Blob ? v : String(v)]); }
-      set(k, v) { this.delete(k); this.append(k, v); }
-      get(k) { for (var i = 0; i < this._e.length; i++) if (this._e[i][0] === k) return this._e[i][1]; return null; }
-      getAll(k) { return this._e.filter(function (e) { return e[0] === k; }).map(function (e) { return e[1]; }); }
-      has(k) { return this.get(k) !== null; }
-      delete(k) { this._e = this._e.filter(function (e) { return e[0] !== k; }); }
-      forEach(fn, t) { var s = this; this._e.forEach(function (e) { fn.call(t, e[1], e[0], s); }); }
-      entries() { return this._e.slice()[Symbol.iterator](); }
-      keys() { return this._e.map(function (e) { return e[0]; })[Symbol.iterator](); }
-      values() { return this._e.map(function (e) { return e[1]; })[Symbol.iterator](); }
-      [Symbol.iterator]() { return this.entries(); }
     };
   }
   if (typeof g.DOMParser === 'undefined') {

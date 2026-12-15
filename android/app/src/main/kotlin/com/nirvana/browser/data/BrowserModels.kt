@@ -19,9 +19,20 @@ enum class SearchEngine(
     val searchUrl: String,
     val homeUrl: String,
     val shortCode: String,
-    val badgeColorHex: String
+    val badgeColorHex: String,
+    /** Shown under the engine's name in Settings when results come another way. */
+    val note: String? = null
 ) {
-    GOOGLE("Google", "https://www.google.com/search?gbv=1&q=", "https://www.google.com", "G", "#191918"),
+    // google.com answers new browser engines with a CAPTCHA, so Google's results come
+    // through Startpage, which serves them under its agreement with Google.
+    GOOGLE(
+        "Google",
+        "https://www.startpage.com/sp/search?query=",
+        "https://www.google.com",
+        "G",
+        "#191918",
+        "Google results, served through Startpage"
+    ),
     DUCKDUCKGO("DuckDuckGo", "https://html.duckduckgo.com/html/?q=", "https://html.duckduckgo.com/html/", "D", "#D97757"),
     BING("Bing", "https://www.bing.com/search?q=", "https://www.bing.com", "B", "#2F6F4E"),
     BRAVE("Brave", "https://search.brave.com/search?q=", "https://search.brave.com", "Br", "#C26142"),
@@ -444,6 +455,10 @@ object SmartSearchService {
             return true
         }
         val lower = pageText.lowercase()
+        // Startpage's proof-of-work check finishes by itself in a few seconds.
+        if (loadedUrl.contains("startpage.com") && lower.contains("verifying your request")) {
+            return false
+        }
         if (lower.contains("please click here if you are not redirected") ||
             lower.contains("having trouble accessing google") ||
             lower.contains("enable javascript") ||
@@ -456,7 +471,7 @@ object SmartSearchService {
             return true
         }
         return when (engine) {
-            SearchEngine.GOOGLE -> pageText.trim().length < 550
+            SearchEngine.GOOGLE -> loadedUrl.contains("google.") && pageText.trim().length < 550
             SearchEngine.BRAVE, SearchEngine.ECOSIA -> pageText.trim().length < 220 || lower.contains("429") || lower.contains("403 forbidden")
             else -> false
         }

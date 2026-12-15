@@ -394,6 +394,12 @@ class NirvanaEngine internal constructor(
      * Returns the number of fired timers.
      */
     @Synchronized
+    /** A navigation the page's own scripts started (a redirect page, `location.replace`). */
+    fun takeScriptNavigation(): String? {
+        if (nativePtr == 0L) return null
+        return nativeTakeScriptNavigation(nativePtr)
+    }
+
     fun stepTimers(deltaMs: Long): Int {
         checkOpen()
         return nativeStepTimers(nativePtr, deltaMs)
@@ -635,6 +641,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeVideoLayers(enginePtr: Long): String?
     private external fun nativeEvaluateJs(enginePtr: Long, script: String): String?
     private external fun nativeStepTimers(enginePtr: Long, deltaMs: Long): Int
+    private external fun nativeTakeScriptNavigation(enginePtr: Long): String?
     private external fun nativeHasActiveAnimations(enginePtr: Long): Boolean
     private external fun nativeAdvanceAnimations(enginePtr: Long): Boolean
     private external fun nativeClearCookies(enginePtr: Long)

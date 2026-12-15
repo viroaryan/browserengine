@@ -325,7 +325,46 @@ pub fn install_net(vm: &mut Vm, bridge: NetBridge) {
     ws.current_url = url;
     crate::ws::install_ws(vm, ws);
     // __nirvanaHttpStart(method, url, headers[[k,v]], body|null, credentials) -> id
+    let async_bridge = bridge.clone();
     let start_fn = host_fn(vm, "__nirvanaHttpStart", 5, move |vm, _this, args, _| {
+        let bridge = &async_bridge;
+        let pending = build_request(vm, bridge, args)?;
+        let id = pending.id;
+        if bridge.in_flight.get() >= MAX_IN_FLIGHT {
+            bridge.queued.borrow_mut().push(pending);
+        } else {
+            bridge.spawn(pending);
+        }
+        Ok(Value::Number(id as f64))
+    });
+    global_set(vm, "__nirvanaHttpStart", Value::Object(start_fn));
+    // __nirvanaHttpSync(...same arguments) -> response, for `XMLHttpRequest` opened with
+    // `async = false`: the request runs on this thread and the script waits for it, as
+    // the XHR standard says. Throws on a network error.
+    let sync_bridge = bridge.clone();
+    let sync_fn = host_fn(vm, "__nirvanaHttpSync", 5, move |vm, _this, args, _| {
+        let bridge = &sync_bridge;
+        let p = build_request(vm, bridge, args)?;
+        match bridge.http.request(&p.method, &p.url, &p.headers, p.body, MAX_BODY_BYTES) {
+            Ok(resp) => {
+                if p.store_cookies {
+                    bridge.store_response_cookies(&resp);
+                }
+                Ok(response_to_js(vm, &resp))
+            }
+            Err(e) => Err(vm.type_error(&format!("NetworkError: {e}"))),
+        }
+    });
+    global_set(vm, "__nirvanaHttpSync", Value::Object(sync_fn));
+    if let Err(e) = eval_cached_prelude!(vm, NET_PRELUDE, "nirvana:net_prelude") {
+        eprintln!("nirvana_js: network prelude failed: {e}");
+    }
+}
+
+/// Checks a script request (`method, url, headers[[k,v]], body|null, credentials`)
+/// against the browser's rules and adds the cookies, `Referer` and `Origin` it carries.
+fn build_request(vm: &mut Vm, bridge: &NetBridge, args: &[Value]) -> Result<Pending, Value> {
+    {
         let method = arg_str(vm, args, 0)?;
         let raw_url = arg_str(vm, args, 1)?;
         let page_url = bridge.current_url.borrow().clone();
@@ -386,7 +425,17 @@ pub fn install_net(vm: &mut Vm, bridge: NetBridge) {
             }
         }
         let body_val = arg(args, 3);
-        let body = if body_val.is_nullish() { None } else { Some(to_str(vm, &body_val)?.into_bytes()) };
+        // Binary bodies (typed arrays, multipart forms) arrive as bytes, text as a string.
+        let body = if body_val.is_nullish() {
+            None
+        } else if let Some(bytes) = priti12::typed_array::bytes_of(vm, &body_val) {
+            Some(bytes)
+        } else {
+            Some(to_str(vm, &body_val)?.into_bytes())
+        };
+        if body.as_ref().is_some_and(|b| b.len() > MAX_BODY_BYTES) {
+            return Err(vm.type_error("Failed to fetch: request body too large"));
+        }
         let credentials = arg_str(vm, args, 4)?;
 
         let page_origin = Url::parse(&page_url).ok().map(|u| Origin::from_url(&u));
@@ -412,17 +461,7 @@ pub fn install_net(vm: &mut Vm, bridge: NetBridge) {
         let id = bridge.next_id.get();
         bridge.next_id.set(id + 1);
         bridge.started.set(bridge.started.get() + 1);
-        let pending = Pending { id, method, url, headers, body, store_cookies: send_cookies };
-        if bridge.in_flight.get() >= MAX_IN_FLIGHT {
-            bridge.queued.borrow_mut().push(pending);
-        } else {
-            bridge.spawn(pending);
-        }
-        Ok(Value::Number(id as f64))
-    });
-    global_set(vm, "__nirvanaHttpStart", Value::Object(start_fn));
-    if let Err(e) = eval_cached_prelude!(vm, NET_PRELUDE, "nirvana:net_prelude") {
-        eprintln!("nirvana_js: network prelude failed: {e}");
+        Ok(Pending { id, method, url, headers, body, store_cookies: send_cookies })
     }
 }
 

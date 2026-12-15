@@ -23,6 +23,7 @@ use crate::module_loader::NirvanaModuleLoader;
 #[derive(Clone)]
 pub struct WorkersHostState {
     inner: Rc<RefCell<WorkersInner>>,
+    cross_origin_isolated: Rc<std::cell::Cell<bool>>,
 }
 
 struct WorkersInner {
@@ -40,6 +41,12 @@ struct WorkersInner {
 }
 
 impl WorkersHostState {
+    /// Whether the document may share memory with workers started from now on.
+    pub fn set_cross_origin_isolated(&self, isolated: bool) {
+        self.cross_origin_isolated.set(isolated);
+        self.inner.borrow_mut().manager.set_cross_origin_isolated(isolated);
+    }
+
     pub fn new(
         current_origin: Rc<RefCell<String>>,
         current_url: Rc<RefCell<String>>,
@@ -50,6 +57,7 @@ impl WorkersHostState {
         let manager = WorkerManager::new(ports.clone(), broadcasts.clone());
         let shared = SharedWorkerHub::new(ports.clone(), broadcasts.clone());
         Self {
+            cross_origin_isolated: Rc::default(),
             inner: Rc::new(RefCell::new(WorkersInner {
                 manager,
                 shared,
@@ -360,9 +368,12 @@ fn resolve_inline_worker_source(
             && vm.is_callable(&f)
             && let Ok(v) = vm.call(&f, Value::Undefined, &[Value::str(url)])
             && !v.is_nullish()
-            && let Ok(s) = vm.to_string(&v)
         {
-            return Some(s.to_string());
+            // The store holds the Blob itself (or, in the fallback store, its text).
+            let text = if matches!(v, Value::Object(_)) { vm.get(&v, "_text").ok()? } else { v };
+            if let Value::String(s) = text {
+                return Some(s.to_string());
+            }
         }
         return None;
     }
@@ -370,6 +381,16 @@ fn resolve_inline_worker_source(
         return decode_data_url_text(url);
     }
     None
+}
+
+/// Gives each Dedicated Worker the web APIs the page has that work off the main thread:
+/// `TextEncoder`/`TextDecoder`, `URL`, `atob`/`btoa`, `crypto.getRandomValues`,
+/// `crypto.subtle` and the rest of [`crate::webapi::install_web_apis`].
+pub fn worker_scope_init() -> nirvana_workers::worker::ScopeInit {
+    std::sync::Arc::new(|vm: &mut Vm| {
+        crate::webapi::install_web_apis(vm);
+        crate::subtle_crypto::install_subtle_crypto(vm);
+    })
 }
 
 fn resolve_worker_url(base_url: &str, spec: &str) -> String {
@@ -437,6 +458,7 @@ pub fn install_workers(vm: &mut Vm, state: WorkersHostState) {
                     ports,
                     broadcasts,
                     loader,
+                    scope_init: Some(crate::workers::worker_scope_init()),
                 })
                 .map_err(|e| {
                     tel.release(&origin);
@@ -455,6 +477,7 @@ pub fn install_workers(vm: &mut Vm, state: WorkersHostState) {
             let transfers = args.get(2).map(|t| collect_transfer_list(vm, t)).unwrap_or_default();
             let rec = structured_serialize(vm, &msg, &transfers)
                 .map_err(|e| vm.type_error(&format!("DataCloneError: {}", e.0)))?;
+            nirvana_workers::worker::check_shareable(vm, &rec, st.cross_origin_isolated.get())?;
             let inner = st.inner.borrow();
             inner.telemetry.record_post(rec.nodes.len() * 32);
             inner.manager.post_message(wid, rec);
@@ -538,6 +561,7 @@ pub fn install_workers(vm: &mut Vm, state: WorkersHostState) {
             let transfers = args.get(2).map(|t| collect_transfer_list(vm, t)).unwrap_or_default();
             let rec = structured_serialize(vm, &msg, &transfers)
                 .map_err(|e| vm.type_error(&format!("DataCloneError: {}", e.0)))?;
+            nirvana_workers::worker::check_shareable(vm, &rec, st.cross_origin_isolated.get())?;
             let inner = st.inner.borrow();
             inner.telemetry.record_post(rec.nodes.len() * 32);
             inner.ports.post_message(pid, rec);
@@ -587,6 +611,7 @@ pub fn install_workers(vm: &mut Vm, state: WorkersHostState) {
             let msg = args.get(1).cloned().unwrap_or(Value::Undefined);
             let rec = structured_serialize(vm, &msg, &[])
                 .map_err(|e| vm.type_error(&format!("DataCloneError: {}", e.0)))?;
+            nirvana_workers::worker::check_shareable(vm, &rec, st.cross_origin_isolated.get())?;
             let inner = st.inner.borrow();
             inner.telemetry.record_post(rec.nodes.len() * 32);
             let _ = inner.broadcasts.post_message(bid, &rec);

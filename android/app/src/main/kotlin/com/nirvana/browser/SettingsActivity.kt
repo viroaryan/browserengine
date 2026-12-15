@@ -313,7 +313,7 @@ class SettingsActivity : AppCompatActivity() {
                 val check = Ui.icon(this@SettingsActivity, R.drawable.ic_check, 20, pal.accentColor).apply {
                     visibility = if (selected) View.VISIBLE else View.INVISIBLE
                 }
-                val row = Ui.row(this@SettingsActivity, pal, null, engine.displayName, null, check) {
+                val row = Ui.row(this@SettingsActivity, pal, null, engine.displayName, engine.note, check) {
                     prefs.searchEngine = engine
                     render()
                 }
