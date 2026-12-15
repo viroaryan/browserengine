@@ -13,12 +13,30 @@
 //! `nirvana_android`, for JNI); the shader compiler and everything above the driver are safe Rust.
 
 pub mod backdrop_blur;
+pub mod texture_atlas_glyphs;
 pub mod webgpu_device;
 mod context;
 mod renderer;
 mod vk;
 
 pub use renderer::{FrameStats, Renderer};
+pub use texture_atlas_glyphs::{
+    AccessFlags, AllocationId, AllocationRelocation, AtlasDirtyRect, AtlasError,
+    AtlasEvictionPolicy, AtlasManagerConfig, AtlasMemoryStats, AtlasPage, AtlasPageId,
+    AtlasPagePolicy, AtlasPixelFormat, AtlasPoint, AtlasRect, AtlasRegion, AtlasSize,
+    CachedGlyph, CompactionReport, CompiledRenderGraph, DirtyRectTracker, DirtyUploadBatch,
+    DirtyUploadCommand, EmojiBitmapProcessor, FrameIndex, GlyphAtlasKey, GlyphCacheConfig,
+    GlyphCacheStats, GlyphDrawBatch, GlyphFormat, GlyphMetrics, GlyphPlacement,
+    GlyphPoolUploadBatches, GlyphQuadVertex, GlyphRasterInput, GpuAtlasFrameOrchestrator,
+    GpuGlyphCache, GuillotineAtlasAllocator, GuillotineSelectHeuristic, GuillotineSplitRule,
+    HeapId, ImageLayout, LcdSubpixelFilter, MultiPageAtlasManager, PageUtilizationReport,
+    PassBarrierBatch, PassId, PassQueueType, PipelineBarrier, PipelineStage, RenderGraph,
+    RenderPassNode, ResourceDesc, ResourceHandle, ResourceKind, ResourceLifetime,
+    ResourcePersistence, ResourceUsage, SdfAccuracyReport, SdfBitmap, SdfConfig, SdfGenerator,
+    ShelfAtlasAllocator, ShelfConfig, ShelfHeuristic, ShelfRow, SkylineAtlasAllocator,
+    SkylineConfig, SkylineHeuristic, SkylineNode, SubpixelPhase, TransientAliasingResult,
+    TransientHeapAliaser, TransientHeapAllocation, UvRect, WasteMap,
+};
 pub use webgpu_device::{
     BlendState, BufferDescriptor, BufferId, BufferMapState, BufferUsage, Color,
     ComputePipelineDescriptor, ComputePipelineId, DepthStencilState, DeviceDescriptor,
