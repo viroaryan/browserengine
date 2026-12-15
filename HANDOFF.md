@@ -1,9 +1,9 @@
 # Nirvana Browser Engine — Handoff Report
 
-**Updated:** 2026-12-15 (**550K Scale-Up Phases 1–3/10 Complete — 476,962 Non-Test LOC**)
+**Updated:** 2026-12-15 (**550K Scale-Up Phases 1–4/10 Complete — 492,144 Non-Test LOC**)
 **Verification status:**
-- **550K Phase 3 `--release` + Clippy Suite (`nirvana_shader` + `nirvana_gpu`):** **0 failed**, `cargo clippy --all-targets` **`exit 0`** (`wgsl_compiler_test` 27/27, `webgpu_device_test` 32/32, plus all existing shader & GPU-vs-CPU suites)
-- **Non-Test Source LOC:** **476,962 LOC** (`461,991` Rust `src/` + `8,422` Kotlin `main/` + `6,549` Shaders/Preludes — **+20,843 non-test LOC** in 550K Phase 3; **+52,540 non-test LOC** across 550K Phases 1–3 from the `424,422` baseline)
+- **550K Phase 4 `--release` + Clippy Suite (`nirvana_net` + `nirvana_media`):** **0 failed**, `cargo clippy --all-targets` **`exit 0`** (`webrtc_transport_test` 30/30, `av_codecs_pipeline_test` 26/26, plus all existing `nirvana_net` & `nirvana_media` suites)
+- **Non-Test Source LOC:** **492,144 LOC** (`477,173` Rust `src/` + `8,422` Kotlin `main/` + `6,549` Shaders/Preludes — **+15,182 non-test LOC** in 550K Phase 4; **+67,722 non-test LOC** across 550K Phases 1–4 from the `424,422` baseline)
 - **200-Site Harness Catalog (`M-07`):** [harness/sites.txt](harness/sites.txt) expanded to **200 unique valid `https://` websites** across 12 categories (`0` duplicates, `0` slug collisions).
 - **Phase 1–5 Engine Wiring (Zero Dead Code, `#![forbid(unsafe_code)]` on all new safe modules):** All 8 production crates (`nirvana_wasm`, `nirvana_webgl`, `nirvana_workers`, `nirvana_sw`, `nirvana_media`, `nirvana_a11y`, `nirvana_devtools`, `nirvana_ipc`) + `nirvana_storage`/`nirvana_pdf` wired into `NirvanaEngine` (`WebPlatformRuntime`, `MediaA11yPdfBridge`, `BrowserUxBridge`) and JNI (`nativeGetTalkBackTreeJson`, `nativeDispatchDevToolsRpc`, `nativeGetBrowserUxStatusJson`), alongside Phases 1–4 (`DiskResourceCache`, `DnsPrefetchCache`, `NavigationProgressTracker`, `WebVitalsTracker`, `DiagRingBuffer`, `CompositorSharedState`, `PinchZoomController`, `ScrollAnchorTracker`, `BfCacheStore`, `IdleCallbackScheduler`, `ImeController`, `PointerEventDispatcher`).
 
