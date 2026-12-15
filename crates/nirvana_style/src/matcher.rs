@@ -209,6 +209,11 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
                     || dom.is_custom_element_defined(tag)
             }),
             "host" => is_shadow_host_node(dom, node_id),
+            // Internal: what scoped `::slotted(...)` compiles to. A light-DOM child of a
+            // shadow host, not one of the host's own shadow children.
+            "-nirvana-slotted" => {
+                !dom.is_shadow_node(node_id) && dom.parent(node_id).is_some_and(|p| dom.is_shadow_host(p))
+            }
             "link" | "any-link" => is_hyperlink(dom, node_id),
             // Visited history is never exposed to style, so `:visited` never matches.
             "visited" => false,

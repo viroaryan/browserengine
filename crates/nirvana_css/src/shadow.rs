@@ -3,7 +3,8 @@
 //! The engine keeps shadow content as children of the host element, so a `<style>` that
 //! a component puts in its shadow root would otherwise style the whole document. Every
 //! selector is rewritten to apply only under the host: `a` becomes `x-card a`,
-//! `:host(.big)` becomes `x-card.big`, and `::slotted(p)` becomes `x-card p`. Rules in
+//! `:host(.big)` becomes `x-card.big`, and `::slotted(p)` becomes
+//! `x-card > p:-nirvana-slotted` (a light-DOM child of the host, never a node of a shadow tree). Rules in
 //! `@media`, `@supports`, `@container` and `@layer` blocks are scoped too; `@keyframes`,
 //! `@font-face` and other non-selector blocks are kept as they are.
 
@@ -159,22 +160,34 @@ fn split_top_level(sel: &str) -> Vec<&str> {
     parts
 }
 
-fn replace_slotted(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(pos) = rest.find("::slotted(") {
-        out.push_str(&rest[..pos]);
-        let inner = &rest[pos + 10..];
-        if let Some(close) = matching_paren(inner) {
-            out.push_str(inner[..close].trim());
-            rest = &inner[close + 1..];
-        } else {
-            out.push_str("::slotted(");
-            rest = inner;
+/// `::slotted(X)` matches only the host's own light-DOM children that carry `X`. The scoped
+/// form keeps the host part of the selector (`:host([a])` becomes `x-card[a]`) and drops the
+/// shadow-side ancestors, which a light child never has; `:-nirvana-slotted` keeps it from
+/// matching the host's shadow children, which sit under the host in the same tree.
+fn scope_slotted(s: &str, pos: usize, tag: &str) -> String {
+    let inner = &s[pos + "::slotted(".len()..];
+    let Some(close) = matching_paren(inner) else {
+        return format!("{tag} {s}");
+    };
+    let arg = inner[..close].trim();
+    let arg = if arg.is_empty() { "*" } else { arg };
+    let rest = &inner[close + 1..];
+    let prefix = &s[..pos];
+    let host = match prefix.rfind(":host") {
+        Some(h) => {
+            let after = &prefix[h + ":host".len()..];
+            let token_len = if let Some(p) = after.strip_prefix("-context(") {
+                matching_paren(p).map_or(after.len(), |c| "-context(".len() + c + 1)
+            } else if let Some(p) = after.strip_prefix('(') {
+                matching_paren(p).map_or(after.len(), |c| 1 + c + 1)
+            } else {
+                0
+            };
+            replace_host(&prefix[h..h + ":host".len() + token_len], tag)
         }
-    }
-    out.push_str(rest);
-    out
+        None => tag.to_string(),
+    };
+    format!("{} > {arg}:-nirvana-slotted{rest}", host.trim())
 }
 
 fn scope_selector(sel: &str, tag: &str) -> String {
@@ -182,20 +195,13 @@ fn scope_selector(sel: &str, tag: &str) -> String {
     if s.is_empty() {
         return String::new();
     }
-    if s.contains(":host") {
-        let hosted = replace_host(s, tag);
-        return if hosted.contains("::slotted(") {
-            replace_slotted(&hosted)
-        } else {
-            hosted
-        };
+    if let Some(pos) = s.find("::slotted(") {
+        return scope_slotted(s, pos, tag);
     }
-    let clean = if s.contains("::slotted(") {
-        replace_slotted(s)
-    } else {
-        s.to_string()
-    };
-    format!("{tag} {clean}")
+    if s.contains(":host") {
+        return replace_host(s, tag);
+    }
+    format!("{tag} {s}")
 }
 
 /// Byte index of the `)` closing a parenthesis opened just before `s`.
@@ -258,7 +264,7 @@ mod tests {
         let css = ":host{display:block} a,b > i{display:grid} :host(.big) p{x:1} ::slotted(span){y:2} .wrap > ::slotted(em){y:3}";
         assert_eq!(
             scope_shadow_css(css, "X-CARD"),
-            "x-card{display:block} x-card a, x-card b > i{display:grid} x-card.big p{x:1} x-card span{y:2} x-card .wrap > em{y:3}"
+            "x-card{display:block} x-card a, x-card b > i{display:grid} x-card.big p{x:1} x-card > span:-nirvana-slotted{y:2} x-card > em:-nirvana-slotted{y:3}"
         );
     }
 
@@ -275,5 +281,14 @@ mod tests {
     fn keeps_strings_and_attribute_selectors_intact() {
         let css = "a[title=\"x,y\"]::before{content:\"}{\"}";
         assert_eq!(scope_shadow_css(css, "x-a"), "x-a a[title=\"x,y\"]::before{content:\"}{\"}");
+    }
+
+    #[test]
+    fn slotted_keeps_the_host_part_and_matches_children_only() {
+        let css = ":host([configuration='quicklinks']) ::slotted(*){display:flex} :host(.a) .w ::slotted([slot='t'])::before{c:1} ::slotted(){x:1}";
+        assert_eq!(
+            scope_shadow_css(css, "store-nav"),
+            "store-nav[configuration='quicklinks'] > *:-nirvana-slotted{display:flex} store-nav.a > [slot='t']:-nirvana-slotted::before{c:1} store-nav > *:-nirvana-slotted{x:1}"
+        );
     }
 }
