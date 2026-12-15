@@ -20,6 +20,7 @@ pub mod loading_metrics;
 pub mod media_a11y_bridge;
 mod mse_jni;
 mod platform_codec;
+pub mod platform_services_hub;
 pub mod sandbox;
 pub mod surface;
 pub mod tabs;
