@@ -148,13 +148,5 @@ class BrowserModelsTest {
 
         assertTrue(SmartSearchService.isUnavailableSerpHtml("<section data-nirvana-unavailable=\"1\">"))
         assertFalse(SmartSearchService.isUnavailableSerpHtml("<article class=\"result-card\">ok</article>"))
-
-        // Search/challenge hosts stay in Interactive Live View; external clicked results go to Nirvana.
-        assertTrue(SmartSearchService.isSearchEngineOrChallengeHost("https://www.google.com/search?q=rust"))
-        assertTrue(SmartSearchService.isSearchEngineOrChallengeHost("https://www.ecosia.org/search?q=rust"))
-        assertTrue(SmartSearchService.isSearchEngineOrChallengeHost("https://challenges.cloudflare.com/turnstile"))
-        assertFalse(SmartSearchService.isSearchEngineOrChallengeHost("https://www.google.com/url?q=https://www.rust-lang.org/"))
-        assertFalse(SmartSearchService.isSearchEngineOrChallengeHost("https://en.wikipedia.org/wiki/Rust"))
-        assertFalse(SmartSearchService.isSearchEngineOrChallengeHost("https://github.com/rust-lang/rust"))
     }
 }

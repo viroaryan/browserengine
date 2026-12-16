@@ -29,7 +29,7 @@ enum class SearchEngine(
         "https://www.google.com",
         "G",
         "#191918",
-        "Official Google API (if configured) or Live Interactive View"
+        "Pure Nirvana Engine + optional Google Custom Search API"
     ),
     DUCKDUCKGO("DuckDuckGo", "https://html.duckduckgo.com/html/?q=", "https://html.duckduckgo.com/html/", "D", "#D97757"),
     BING("Bing", "https://www.bing.com/search?q=", "https://www.bing.com", "B", "#2F6F4E"),
@@ -78,8 +78,7 @@ data class HistoryStep(
     val url: String,
     val isSearchSerp: Boolean = false,
     val searchQuery: String = "",
-    val cachedHtml: String? = null,
-    val isInteractiveWeb: Boolean = false
+    val cachedHtml: String? = null
 )
 
 /**
@@ -97,7 +96,6 @@ data class BrowserTab(
     var isSearchSerp: Boolean = false,
     var searchQuery: String = "",
     var cachedHtml: String? = null,
-    var isInteractiveWeb: Boolean = false,
     var nativeId: Long = 0L,
     val backStack: MutableList<HistoryStep> = mutableListOf(),
     val forwardStack: MutableList<HistoryStep> = mutableListOf(),
@@ -136,10 +134,6 @@ class BrowserPrefs(context: Context) {
     var smartSearchFallback: Boolean
         get() = prefs.getBoolean("smart_search_fallback", true)
         set(value) = prefs.edit().putBoolean("smart_search_fallback", value).apply()
-
-    var interactiveSearchFallback: Boolean
-        get() = prefs.getBoolean("interactive_search_fallback", true)
-        set(value) = prefs.edit().putBoolean("interactive_search_fallback", value).apply()
 
     var googleCseApiKey: String
         get() = prefs.getString("google_cse_api_key", "") ?: ""
@@ -661,88 +655,6 @@ object SmartSearchService {
         return html.contains("data-nirvana-unavailable=\"1\"") ||
             html.contains("No results returned from") ||
             html.contains("could not complete this search")
-    }
-
-    /**
-     * Returns true if [url] belongs to a search portal, authentication flow, or Cloudflare/Turnstile
-     * human verification gate that should remain inside the Interactive Live View rather than
-     * handing back to static HTML fetchers. Clicking any organic result switches back to Nirvana.
-     */
-    fun isSearchEngineOrChallengeHost(url: String): Boolean {
-        val lower = url.trim().lowercase()
-        if (lower.startsWith("about:") || lower.startsWith("data:") || lower.startsWith("javascript:")) {
-            return true
-        }
-        val unwrapped = extractGoogleRedirectTarget(unwrapSearchUrl(url))
-        if (!unwrapped.equals(url, ignoreCase = true) && !extractHostFallback(unwrapped).contains("google.")) {
-            return false
-        }
-        val parsedHost = try {
-            Uri.parse(unwrapped)?.host?.lowercase()
-        } catch (_: Exception) {
-            null
-        }
-        val host = parsedHost?.takeIf { it.isNotEmpty() } ?: extractHostFallback(unwrapped)
-        if (host.isEmpty()) return false
-        return matchesSearchOrChallengeDomain(host)
-    }
-
-    private fun extractGoogleRedirectTarget(url: String): String {
-        val lower = url.lowercase()
-        if (!lower.contains("google.") || (!lower.contains("/url?") && !lower.contains("?q="))) {
-            return url
-        }
-        val queryPart = url.substringAfter('?', "")
-        for (pair in queryPart.split('&')) {
-            val k = pair.substringBefore('=')
-            if (k == "q" || k == "url") {
-                val rawVal = pair.substringAfter('=', "")
-                val decoded = try { java.net.URLDecoder.decode(rawVal, "UTF-8") } catch (_: Exception) { rawVal }
-                if (decoded.startsWith("https://") || decoded.startsWith("http://")) {
-                    return decoded
-                }
-            }
-        }
-        return url
-    }
-
-    private fun extractHostFallback(url: String): String {
-        val noScheme = url.substringAfter("://", url)
-        return noScheme.substringBefore('/').substringBefore('?').substringBefore(':').lowercase()
-    }
-
-    private fun matchesSearchOrChallengeDomain(host: String): Boolean {
-        val domains = listOf(
-            "google.com", "google.co.in", "google.co.uk", "accounts.google.com",
-            "consent.google.com", "ogs.google.com", "gstatic.com",
-            "ecosia.org", "www.ecosia.org", "auth.ecosia.org",
-            "startpage.com", "www.startpage.com",
-            "search.brave.com", "bing.com", "www.bing.com", "login.live.com",
-            "duckduckgo.com", "html.duckduckgo.com",
-            "challenges.cloudflare.com", "hcaptcha.com", "recaptcha.net"
-        )
-        for (d in domains) {
-            if (host == d || host.endsWith(".$d")) return true
-        }
-        return host.startsWith("www.google.") || host.startsWith("google.")
-    }
-
-    /**
-     * Parses an internal `nirvana-live://search?engine=<id>&q=<query>` link clicked from an
-     * unavailable SERP page into `(SearchEngine, query)`.
-     */
-    fun parseLiveSearchHref(rawUrl: String): Pair<SearchEngine, String>? {
-        if (!rawUrl.startsWith("nirvana-live://", ignoreCase = true)) return null
-        return try {
-            val uri = Uri.parse(rawUrl)
-            val q = uri.getQueryParameter("q")?.trim().orEmpty()
-            if (q.isEmpty()) return null
-            val engParam = uri.getQueryParameter("engine")?.trim()?.uppercase().orEmpty()
-            val engine = SearchEngine.values().firstOrNull { it.name == engParam } ?: SearchEngine.GOOGLE
-            engine to q
-        } catch (_: Exception) {
-            null
-        }
     }
 
     /**

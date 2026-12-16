@@ -192,9 +192,49 @@ const WEBAPI_SHIM: &str = r#"
             };
         }
         if (typeof g.navigator === 'undefined') {
+            var chromeBrands = [
+                { brand: 'Google Chrome', version: '131' },
+                { brand: 'Chromium', version: '131' },
+                { brand: 'Not_A Brand', version: '24' }
+            ];
+            var uaDataObj = {
+                brands: chromeBrands,
+                mobile: true,
+                platform: 'Android',
+                getHighEntropyValues: function(hints) {
+                    var res = {
+                        brands: chromeBrands.slice(),
+                        mobile: true,
+                        platform: 'Android'
+                    };
+                    var list = Array.isArray(hints) ? hints : [];
+                    for (var i = 0; i < list.length; i++) {
+                        switch (String(list[i])) {
+                            case 'architecture': res.architecture = 'arm'; break;
+                            case 'bitness': res.bitness = '64'; break;
+                            case 'model': res.model = 'Pixel 8'; break;
+                            case 'platform': res.platform = 'Android'; break;
+                            case 'platformVersion': res.platformVersion = '14.0.0'; break;
+                            case 'uaFullVersion': res.uaFullVersion = '131.0.6778.200'; break;
+                            case 'wow64': res.wow64 = false; break;
+                            case 'fullVersionList':
+                                res.fullVersionList = [
+                                    { brand: 'Google Chrome', version: '131.0.6778.200' },
+                                    { brand: 'Chromium', version: '131.0.6778.200' },
+                                    { brand: 'Not_A Brand', version: '24.0.0.0' }
+                                ];
+                                break;
+                        }
+                    }
+                    return Promise.resolve(res);
+                },
+                toJSON: function() {
+                    return { brands: chromeBrands.slice(), mobile: true, platform: 'Android' };
+                }
+            };
             g.navigator = {
-                userAgent: 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 Nirvana/1.0',
-                appVersion: '5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+                userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+                appVersion: '5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
                 appName: 'Netscape',
                 appCodeName: 'Mozilla',
                 product: 'Gecko',
@@ -212,8 +252,25 @@ const WEBAPI_SHIM: &str = r#"
                 webdriver: false,
                 pdfViewerEnabled: false,
                 doNotTrack: null,
+                userAgentData: uaDataObj,
+                connection: {
+                    effectiveType: '4g',
+                    rtt: 50,
+                    downlink: 10,
+                    saveData: false,
+                    addEventListener: function() {},
+                    removeEventListener: function() {}
+                },
                 plugins: [],
                 mimeTypes: []
+            };
+        }
+        if (typeof g.chrome === 'undefined') {
+            g.chrome = {
+                app: { isInstalled: false, getDetails: function() { return null; } },
+                runtime: {},
+                loadTimes: function() { return {}; },
+                csi: function() { return { startE: Date.now(), onloadT: Date.now(), pageT: 120, tran: 15 }; }
             };
         }
         if (typeof g.performance === 'undefined') {
@@ -243,6 +300,28 @@ const WEBAPI_SHIM: &str = r#"
                 }
                 return clockMs;
             }
+            var navTimingEntry = {
+                name: 'document',
+                entryType: 'navigation',
+                startTime: 0,
+                duration: 42,
+                initiatorType: 'navigation',
+                nextHopProtocol: 'h2',
+                fetchStart: 2,
+                domainLookupStart: 4,
+                domainLookupEnd: 8,
+                connectStart: 8,
+                connectEnd: 16,
+                requestStart: 16,
+                responseStart: 24,
+                responseEnd: 32,
+                domInteractive: 36,
+                domContentLoadedEventStart: 38,
+                domContentLoadedEventEnd: 40,
+                loadEventStart: 41,
+                loadEventEnd: 42,
+                type: 'navigate'
+            };
             g.performance = {
                 timeOrigin: startMs,
                 now: perfNow,
@@ -268,10 +347,30 @@ const WEBAPI_SHIM: &str = r#"
                 clearMeasures: function(name) {
                     perfEntries = name ? perfEntries.filter(function(e) { return !(e.entryType === 'measure' && e.name === name); }) : perfEntries.filter(function(e) { return e.entryType !== 'measure'; });
                 },
-                getEntries: function() { return perfEntries.slice(); },
-                getEntriesByType: function(t) { return perfEntries.filter(function(e) { return e.entryType === t; }); },
+                getEntries: function() { return [navTimingEntry].concat(perfEntries); },
+                getEntriesByType: function(t) {
+                    if (t === 'navigation') return [navTimingEntry];
+                    return perfEntries.filter(function(e) { return e.entryType === t; });
+                },
                 getEntriesByName: function(n, t) { return perfEntries.filter(function(e) { return e.name === n && (!t || e.entryType === t); }); },
-                timing: { navigationStart: startMs, domLoading: startMs, domInteractive: startMs, domComplete: startMs, loadEventEnd: startMs },
+                timing: {
+                    navigationStart: startMs,
+                    fetchStart: startMs + 2,
+                    domainLookupStart: startMs + 4,
+                    domainLookupEnd: startMs + 8,
+                    connectStart: startMs + 8,
+                    connectEnd: startMs + 16,
+                    requestStart: startMs + 16,
+                    responseStart: startMs + 24,
+                    responseEnd: startMs + 32,
+                    domLoading: startMs + 33,
+                    domInteractive: startMs + 36,
+                    domContentLoadedEventStart: startMs + 38,
+                    domContentLoadedEventEnd: startMs + 40,
+                    domComplete: startMs + 41,
+                    loadEventStart: startMs + 41,
+                    loadEventEnd: startMs + 42
+                },
                 navigation: { type: 0, redirectCount: 0 }
             };
         }

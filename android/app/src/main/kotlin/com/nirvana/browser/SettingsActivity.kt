@@ -335,16 +335,9 @@ class SettingsActivity : AppCompatActivity() {
         toggle(
             R.drawable.ic_sparkle_search,
             "Simple results fallback",
-            "When a search site insists on full JavaScript, show its results as a plain list instead",
+            "When a search site blocks static requests, use Nirvana's native SSR SERP cards instead",
             { prefs.smartSearchFallback }, { prefs.smartSearchFallback = it },
             "javascript google results"
-        )
-        toggle(
-            R.drawable.ic_globe,
-            "Interactive Live View on blocked search",
-            "Open Google SearchGuard or Ecosia Cloudflare challenges interactively in-app, then open clicked results in Nirvana",
-            { prefs.interactiveSearchFallback }, { prefs.interactiveSearchFallback = it },
-            "google ecosia live webview cloudflare searchguard interactive"
         )
         val cseConfigured = prefs.hasGoogleCustomSearchConfig()
         action(
@@ -353,7 +346,7 @@ class SettingsActivity : AppCompatActivity() {
             if (cseConfigured) {
                 "Using official Google Programmable Search JSON API natively in Nirvana"
             } else {
-                "Optional: add free Google API Key & Search Engine ID (cx) for native SERPs without Live View"
+                "Optional: add free Google API Key & Search Engine ID (cx) for native ad-free Google SERPs"
             },
             value = if (cseConfigured) "Active" else "Not set",
             extraWords = "google api key cx custom search programmable json"
@@ -663,7 +656,7 @@ class SettingsActivity : AppCompatActivity() {
 
         AlertDialog.Builder(this)
             .setTitle("Google Custom Search API")
-            .setMessage("Enter credentials from Google Programmable Search Engine (programmablesearchengine.google.com) for ad-free native Google SERPs, or leave empty to use Interactive Live View.")
+            .setMessage("Enter credentials from Google Programmable Search Engine (programmablesearchengine.google.com) for ad-free native Google SERPs directly inside Nirvana's independent Rust engine.")
             .setView(container)
             .setPositiveButton("Save") { _, _ ->
                 prefs.googleCseApiKey = keyInput.text.toString().trim()

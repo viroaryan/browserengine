@@ -1108,5 +1108,5 @@ fn google_custom_search_json_api_url_parser_and_dispatcher() {
         },
     );
     assert!(unreachable.contains("data-nirvana-unavailable=\"1\""));
-    assert!(unreachable.contains("nirvana-live://search?engine=google&amp;q=rust"));
+    assert!(unreachable.contains("independent Rust browser engine"));
 }

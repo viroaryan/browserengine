@@ -6464,13 +6464,7 @@ impl SerpHtmlRenderer {
         html.push_str("<p class=\"error-reason\">");
         html.push_str(&escape_html(&error.to_string()));
         html.push_str("</p>");
-        html.push_str("<p class=\"error-guarantee\">Nirvana never silently swaps your chosen search engine behind your back. Open live interactive view to complete any site check directly, or choose another engine below:</p>");
-        let live_href = build_internal_live_href(query.provider, &query.effective_query());
-        html.push_str("<div class=\"engine-switcher\" role=\"navigation\" aria-label=\"Live fallback\"><a class=\"switcher-btn\" href=\"");
-        html.push_str(&escape_html_attr(&live_href));
-        html.push_str("\">Open ");
-        html.push_str(&escape_html(query.provider.display_name()));
-        html.push_str(" Live View</a></div>");
+        html.push_str("<p class=\"error-guarantee\">Nirvana runs an independent Rust browser engine with zero external WebView and never silently swaps your search provider. You can try another engine below or configure an optional Google Programmable Search API key in Settings:</p>");
 
         self.push_engine_switcher(&mut html, query.provider, &query.effective_query());
 
@@ -7385,14 +7379,6 @@ pub fn parse_google_custom_search_json(
     }
     finalize_serp_document(&mut serp);
     Ok(serp)
-}
-
-fn build_internal_live_href(provider: SearchProvider, query: &str) -> String {
-    format!(
-        "nirvana-live://search?engine={}&q={}",
-        provider.id(),
-        url_encode(query)
-    )
 }
 
 // ============================================================================

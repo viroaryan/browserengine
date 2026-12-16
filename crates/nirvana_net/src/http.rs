@@ -91,7 +91,7 @@ impl HttpHandler {
     }
 
     fn fetch_internal(&self, url: &Url, req_headers: &[(&str, &str)], fast: bool) -> Result<Response, NetError> {
-        let mut headers: Vec<(String, String)> = Vec::with_capacity(req_headers.len() + 4);
+        let mut headers: Vec<(String, String)> = Vec::with_capacity(req_headers.len() + 12);
         if !req_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("user-agent")) {
             headers.push(("User-Agent".into(), DEFAULT_MOBILE_UA.into()));
         }
@@ -104,6 +104,15 @@ impl HttpHandler {
         ));
         headers.push(("Accept-Language".into(), "en-US,en;q=0.9".into()));
         headers.push(("Upgrade-Insecure-Requests".into(), "1".into()));
+        if !fast {
+            headers.push(("Sec-CH-UA".into(), "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"".into()));
+            headers.push(("Sec-CH-UA-Mobile".into(), "?1".into()));
+            headers.push(("Sec-CH-UA-Platform".into(), "\"Android\"".into()));
+            headers.push(("Sec-Fetch-Dest".into(), "document".into()));
+            headers.push(("Sec-Fetch-Mode".into(), "navigate".into()));
+            headers.push(("Sec-Fetch-Site".into(), "none".into()));
+            headers.push(("Sec-Fetch-User".into(), "?1".into()));
+        }
         for (k, v) in req_headers {
             // A caller's header replaces our default of the same name.
             headers.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
