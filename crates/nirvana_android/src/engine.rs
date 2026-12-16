@@ -234,6 +234,10 @@ pub struct NirvanaEngine {
     anim_frame_cost_ms: f32,
     /// Counts script changes to animations, so the next frame restyles.
     anim_epoch: u64,
+    /// Monotonic baseline instant for VSync / smooth-scroll coordinator timing.
+    sched_origin: std::time::Instant,
+    /// Adaptive VSync frame budget, touch priority, animation coalescer & scroll-blit coordinator.
+    smooth_sched: crate::smooth_scroll_sched::SmoothScrollCoordinator,
     cached_discovered_images: Vec<(NodeId, String)>,
     images_cache_dirty: bool,
     failed_bg_urls: HashSet<String>,
@@ -488,6 +492,23 @@ impl NirvanaEngine {
             anim_sample_ms: 0.0,
             anim_frame_cost_ms: 0.0,
             anim_epoch: 0,
+            sched_origin: std::time::Instant::now(),
+            smooth_sched: crate::smooth_scroll_sched::SmoothScrollCoordinator::with_defaults(
+                width.max(1) as i64,
+                height.max(1) as i64,
+                1.0,
+                crate::smooth_scroll_sched::DisplayRefreshSpec::Hz60,
+            )
+            .unwrap_or_else(|_| {
+                // Safe fallback with guaranteed 1x1 viewport if caller passed oversized dimensions.
+                crate::smooth_scroll_sched::SmoothScrollCoordinator::with_defaults(
+                    1,
+                    1,
+                    1.0,
+                    crate::smooth_scroll_sched::DisplayRefreshSpec::Hz60,
+                )
+                .unwrap_or_else(|e| panic!("unreachable 1x1 coordinator init failure: {e}"))
+            }),
             cached_discovered_images: Vec::new(),
             images_cache_dirty: true,
             failed_bg_urls: HashSet::new(),
@@ -2132,6 +2153,9 @@ impl NirvanaEngine {
 
         self.width = width;
         self.height = height;
+        let _ = self
+            .smooth_sched
+            .on_viewport_resized(width as i64, height as i64);
 
         if let Some(dom) = self.dom.clone() {
             self.update_page_zoom(&dom);
@@ -2247,8 +2271,13 @@ impl NirvanaEngine {
             // A script seeked or paused an animation: show it at the current time.
             self.anim_epoch += 1;
             self.anim_sample_ms = self.anim_time_ms;
+            self.smooth_sched.notify_animation_script_epoch(self.anim_epoch);
         } else if anim_running {
-            let interval = (f64::from(self.anim_frame_cost_ms) * 3.0).clamp(16.0, 250.0);
+            let sched_ms = self.now_sched_ms();
+            let sched_interval = self.smooth_sched.plan_restyle_interval_ms(sched_ms) as f64;
+            let interval = (f64::from(self.anim_frame_cost_ms) * 3.0)
+                .clamp(16.0, 250.0)
+                .max(sched_interval);
             if self.anim_time_ms - self.anim_sample_ms >= interval - 0.5 {
                 self.anim_sample_ms = self.anim_time_ms;
             }
@@ -2342,6 +2371,7 @@ impl NirvanaEngine {
                         logical_h,
                     );
                 cfg.bleed_tolerance_px = 16.0;
+                cfg.clamp_negative_origin_shifts = false;
                 let guard = nirvana_layout::mobile_viewport::MobileViewportGuard::new(cfg);
                 if let Ok(report) = guard.enforce_and_measure(&dom, style_tree, root) {
                     self.last_containment_report = Some(report);
@@ -2430,6 +2460,26 @@ impl NirvanaEngine {
         }
         self.last_metrics.raster_time_ms = raster_time_ms;
         self.last_metrics.total_frame_time_ms = total_frame_time_ms;
+        let vsync_ts = crate::smooth_scroll_sched::FrameTimestampNs::from_nanos(self.now_sched_ns());
+        self.smooth_sched.record_frame_timings(
+            crate::smooth_scroll_sched::FramePhaseTimings {
+                frame_id: self.render_count,
+                vsync_timestamp_ns: vsync_ts,
+                touch_input_ns: 0,
+                lock_wait_ns: 0,
+                script_timers_ns: 0,
+                animation_sample_ns: 0,
+                style_restyle_ns: (style_time_ms.max(0.0) * 1_000_000.0) as u64,
+                layout_ns: (layout_time_ms.max(0.0) * 1_000_000.0) as u64,
+                paint_blit_ns: (raster_time_ms.max(0.0) * 1_000_000.0) as u64,
+                gpu_submit_ns: 0,
+                total_frame_ns: (total_frame_time_ms.max(0.0) * 1_000_000.0) as u64,
+                vsync_budget_ns: 0,
+                was_fast_blit: false,
+                animations_coalesced: 0,
+                loading_events_coalesced: 0,
+            },
+        );
 
         if !layout_reused && let Some(ref root) = layout_root {
             // Content may have shrunk: keep element scroll offsets in range.
@@ -2922,13 +2972,14 @@ impl NirvanaEngine {
     }
 
     /// Stores the images the background loader has finished. Returns whether any arrived.
-    fn drain_background_images(&mut self) -> bool {
+    fn drain_background_images_capped(&mut self, max_per_tick: usize) -> bool {
+        let cap = max_per_tick.clamp(1, 64);
         let Some(rx) = self.image_inbox.as_ref() else { return false };
         let mut ready = Vec::new();
         while let Ok(msg) = rx.try_recv() {
             ready.push(msg);
             // Bounded per tick: decoding is done, but storing and relayout are not free.
-            if ready.len() >= 64 {
+            if ready.len() >= cap {
                 break;
             }
         }
@@ -3204,6 +3255,8 @@ impl NirvanaEngine {
             self.scroll_to(self.scroll_x, self.scroll_y);
             return;
         }
+        let ns = self.now_sched_ns();
+        let _ = self.smooth_sched.notify_scroll_delta(ns, eff_dx, eff_dy);
         self.scroll_to(self.scroll_x + eff_dx, self.scroll_y + eff_dy);
     }
 
@@ -3448,6 +3501,8 @@ impl NirvanaEngine {
         self.gesture_anchor = Some((screen_x, screen_y));
         self.gesture_target = GestureTarget::Undecided;
         self.axis_lock_arbiter.reset_gesture();
+        let ns = self.now_sched_ns();
+        self.smooth_sched.begin_touch_scroll(ns, screen_x, screen_y);
         let (max_x, max_y) = self.max_scroll();
         let bounds = nirvana_layout::mobile_viewport::ScrollBounds::ltr(max_x, max_y);
         let s = self.render_scale().max(1.0);
@@ -4751,6 +4806,41 @@ impl NirvanaEngine {
         }));
     }
 
+    #[inline]
+    fn now_sched_ns(&self) -> u64 {
+        self.sched_origin.elapsed().as_nanos() as u64
+    }
+
+    #[inline]
+    fn now_sched_ms(&self) -> u64 {
+        self.sched_origin.elapsed().as_millis() as u64
+    }
+
+    /// Computes recommended delay (ms) before the Android loop wakes again, balancing
+    /// animation cadence against active touch scrolling and thermal/frame budgets.
+    pub fn recommended_loop_delay_ms(&mut self) -> u64 {
+        let ns = self.now_sched_ns();
+        let ms = self.now_sched_ms();
+        let slice = self.smooth_sched.plan_timer_tick(ns);
+        let anim_poll = self.smooth_sched.plan_restyle_interval_ms(ms);
+        if self.has_active_animations() {
+            anim_poll.clamp(16, 250).max(slice.recommended_yield_interval_ms)
+        } else {
+            slice.recommended_yield_interval_ms.clamp(16, 250)
+        }
+    }
+
+    /// Exports smooth-scroll & jank telemetry diagnostics as RFC-8259 JSON.
+    pub fn smooth_scroll_telemetry_json(&self) -> String {
+        self.smooth_sched.export_telemetry_json(self.now_sched_ns())
+    }
+
+    /// Returns a reference to the adaptive VSync/scroll/animation coordinator.
+    #[inline]
+    pub fn smooth_coordinator(&self) -> &crate::smooth_scroll_sched::SmoothScrollCoordinator {
+        &self.smooth_sched
+    }
+
     /// Steps the active JS event loop timers by `delta_ms` milliseconds and fires expired timers.
     ///
     /// A frame timer budget bounds the whole tick, so a page whose `setInterval` callback
@@ -4758,12 +4848,15 @@ impl NirvanaEngine {
     pub fn step_timers(&mut self, delta_ms: u64) -> usize {
         self.anim_time_ms += delta_ms as f64;
         self.css_timeline.set_clock(self.anim_time_ms);
+        let sched_ns = self.now_sched_ns();
+        let slice = self.smooth_sched.plan_timer_tick(sched_ns);
         let mut executed = 0;
         // Images that land before the scripts start are on screen while they run (a big
         // page's scripts hold the engine for seconds), so they wait a little for those.
         let images_settled = self.images_in_flight.is_empty()
             || self.first_paint_at.is_none_or(|t| t.elapsed() >= SCRIPTS_WAIT_FOR_IMAGES);
-        if images_settled
+        if !slice.defer_heavy_layout
+            && images_settled
             && self.pending_page_scripts.as_ref().is_some_and(|p| {
                 // Waiting here would hold the engine (and scrolling) until the downloads end.
                 p.script_downloads.as_ref().is_none_or(std::thread::JoinHandle::is_finished)
@@ -4772,24 +4865,41 @@ impl NirvanaEngine {
         {
             // Lays out and paints again itself.
             self.run_pending_page_scripts();
+            self.smooth_sched.record_script_progress(sched_ns);
             return 1;
         }
         let mut mutated = self.flush_scroll_work();
         if self.drain_late_web_fonts() {
             mutated = true;
         }
-        if self.drain_background_images() {
+        let image_cap = if slice.defer_heavy_layout {
+            slice.max_images_per_tick.clamp(1, 8)
+        } else {
+            64
+        };
+        if self.drain_background_images_capped(image_cap) {
+            self.smooth_sched.record_image_progress(sched_ns);
             mutated = true;
         }
         let limits = *self.budget.limits();
+        let eff_script_deadline_ms = if slice.defer_heavy_layout {
+            limits
+                .frame_script_deadline_ms
+                .min(slice.max_script_budget_ms.round().max(2.0) as u64)
+        } else {
+            limits.frame_script_deadline_ms
+        };
         let anim_events = self.css_timeline.take_events();
         if let Some(mut js) = self.js_runtime.take() {
             let mut timer_budget = ScriptBudget::new(
-                limits.frame_script_deadline_ms,
+                eff_script_deadline_ms,
                 limits.frame_script_iterations,
                 limits.frame_scripts,
             );
             executed = js.step_timers_with_budget(delta_ms, &mut timer_budget);
+            if executed > 0 {
+                self.smooth_sched.record_script_progress(sched_ns);
+            }
             // `animationstart` / `animationend` / `transitionend` from the last style pass.
             // They go out after this frame's timers, so an animation frame callback a
             // listener asks for runs on the next frame, as in browsers.
@@ -5074,7 +5184,23 @@ impl NirvanaEngine {
         for (key, frame) in swaps {
             self.images.insert(key, frame);
         }
-        changed || self.css_timeline.is_running()
+        let css_due = if self.css_timeline.is_running() {
+            let track = crate::smooth_scroll_sched::CssAnimationTrackSnapshot::new(
+                1,
+                0,
+                crate::smooth_scroll_sched::AnimationPropertyMask::TRANSFORM
+                    .union(crate::smooth_scroll_sched::AnimationPropertyMask::OPACITY),
+                1000.0,
+                true,
+            );
+            self.smooth_sched.upsert_css_animation(track);
+            let decision = self.smooth_sched.plan_animation_tick(self.now_sched_ms());
+            decision.needs_restyle || decision.needs_repaint
+        } else {
+            self.smooth_sched.remove_css_animation(1);
+            false
+        };
+        changed || css_due
     }
 
     /// Whether the page has an animation with frames left to show, so the caller can

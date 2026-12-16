@@ -261,6 +261,7 @@ class NirvanaView @JvmOverloads constructor(
         lastLoopNs = now
         var changed = 0
         var animating = false
+        var activeDelayMs = 33L
         try {
             if (pageVisible) {
                 synchronized(engineLock) {
@@ -273,14 +274,16 @@ class NirvanaView @JvmOverloads constructor(
                             post { onLinkClickListener?.invoke(url) }
                         }
                         // GIFs / APNGs / animated WebPs on the page advance on their own clock;
-                        // while any is mid-animation the loop keeps its fast tick.
+                        // CSS spinners are coalesced inside nativeAdvanceAnimations to avoid
+                        // redundant full-frame redraws on every tick.
                         animating = eng.hasActiveAnimations()
                         if (animating && eng.advanceAnimations()) {
                             changed += 1
                         }
                         if (changed > 0) drawFrameLocked(eng)
+                        activeDelayMs = eng.recommendedLoopDelayMs().coerceIn(16L, 250L)
                     }
-                    if (eng != null && surfaceReady && onVideoLayersListener != null) {
+                    if (eng != null && surfaceReady && (changed > 0 || lastVideoLayers != EMPTY_LAYERS) && onVideoLayersListener != null) {
                         val layers = eng.videoLayers() ?: EMPTY_LAYERS
                         if (layers != lastVideoLayers) {
                             lastVideoLayers = layers
@@ -306,7 +309,7 @@ class NirvanaView @JvmOverloads constructor(
         idleTicks = if (changed > 0 || animating) 0 else idleTicks + 1
         scheduleLoop(
             when {
-                animating -> 33L
+                animating || changed > 0 -> activeDelayMs
                 idleTicks < 30 -> 33L
                 idleTicks < 120 -> 100L
                 else -> 250L

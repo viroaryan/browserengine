@@ -2203,8 +2203,10 @@ pub fn classify_layout_box(
         && lbox.children.iter().any(|c| {
             !c.is_out_of_flow() && {
                 let cbb = sanitize_rect(c.dimensions.border_box());
-                cbb.x() < ctx.allowed_left - bleed_tolerance_px
-                    || cbb.right() > ctx.allowed_right + bleed_tolerance_px
+                cbb.right() > ctx.allowed_right + bleed_tolerance_px
+                    || (cbb.x() < ctx.allowed_left - bleed_tolerance_px
+                        && (lbox.children.len() > 1
+                            || cbb.width() > ctx.available_width() + bleed_tolerance_px))
             }
         });
 
@@ -2598,6 +2600,7 @@ struct ContainmentFrame {
     self_ctx: ContainmentContext,
     child_ctx: ContainmentContext,
     height_delta_from_self: f32,
+    child_height_expanded: bool,
 }
 
 /// Mobile Viewport Boundary & Horizontal Overflow Containment Guard.
@@ -2843,15 +2846,19 @@ impl MobileViewportGuard {
             } else {
                 let mut finished = stack.pop().unwrap_or_else(|| unreachable!());
                 finished.node.children = finished.processed_children;
-                self.reconcile_postorder(
+                let grew_here = self.reconcile_postorder(
                     &mut finished.node,
                     &finished.self_ctx,
                     finished.height_delta_from_self,
+                    finished.child_height_expanded,
                     style_tree,
                     &dom_cache,
                 );
 
                 if let Some(parent) = stack.last_mut() {
+                    if grew_here || finished.height_delta_from_self > VIEWPORT_GEOM_EPSILON {
+                        parent.child_height_expanded = true;
+                    }
                     parent.processed_children.push(finished.node);
                 } else {
                     *layout_root = finished.node;
@@ -3059,6 +3066,7 @@ impl MobileViewportGuard {
             self_ctx: ctx,
             child_ctx,
             height_delta_from_self: height_delta,
+            child_height_expanded: false,
         }
     }
 
@@ -3202,105 +3210,121 @@ impl MobileViewportGuard {
                     }
                 }
             }
-            BoxOverflowClass::ViewportUnitPaddingBloat if self.config.fix_100vw_padding_bloat => {
-                mutated = fix_viewport_unit_padding_bloat_box(
-                    node,
-                    ctx,
-                    self.config.min_readable_content_width_px,
-                );
-                if mutated {
-                    action = ContainmentAction::ConvertedToBorderBoxFit;
+            BoxOverflowClass::ViewportUnitPaddingBloat => {
+                if self.config.fix_100vw_padding_bloat {
+                    mutated = fix_viewport_unit_padding_bloat_box(
+                        node,
+                        ctx,
+                        self.config.min_readable_content_width_px,
+                    );
+                    if mutated {
+                        action = ContainmentAction::ConvertedToBorderBoxFit;
+                    }
                 }
             }
-            BoxOverflowClass::UnconstrainedReplaced if self.config.clamp_replaced_elements => {
-                mutated = clamp_replaced_media_box(node, style, ctx);
-                if mutated {
-                    action = ContainmentAction::ClampedWidthAndAspectRatio;
+            BoxOverflowClass::UnconstrainedReplaced => {
+                if self.config.clamp_replaced_elements {
+                    mutated = clamp_replaced_media_box(node, style, ctx);
+                    if mutated {
+                        action = ContainmentAction::ClampedWidthAndAspectRatio;
+                    }
                 }
             }
-            BoxOverflowClass::WidePreformattedCode if self.config.contain_pre_code => {
-                let (did_clamp, scroller) = contain_preformatted_code_box(
-                    node,
-                    box_index,
-                    style,
-                    role,
-                    ctx,
-                    style_tree,
-                    dom_cache,
-                    viewport_w,
-                    self.config.min_readable_content_width_px,
-                );
-                mutated = did_clamp;
-                promoted_scroller = scroller;
-                if mutated {
-                    action = if promoted_scroller.is_some() {
-                        ContainmentAction::ContainedInnerScrollerFrame
-                    } else {
-                        ContainmentAction::WrappedInlineOrTextRuns
-                    };
+            BoxOverflowClass::WidePreformattedCode => {
+                if self.config.contain_pre_code {
+                    let (did_clamp, scroller) = contain_preformatted_code_box(
+                        node,
+                        box_index,
+                        style,
+                        role,
+                        ctx,
+                        style_tree,
+                        dom_cache,
+                        viewport_w,
+                        self.config.min_readable_content_width_px,
+                    );
+                    mutated = did_clamp;
+                    promoted_scroller = scroller;
+                    if mutated {
+                        action = if promoted_scroller.is_some() {
+                            ContainmentAction::ContainedInnerScrollerFrame
+                        } else {
+                            ContainmentAction::WrappedInlineOrTextRuns
+                        };
+                    }
                 }
             }
-            BoxOverflowClass::WideTableOverflow if self.config.contain_wide_tables => {
-                let (did_clamp, scroller) = contain_wide_table_box(
-                    node,
-                    box_index,
-                    style,
-                    role,
-                    ctx,
-                    style_tree,
-                    dom_cache,
-                    viewport_w,
-                    self.config.min_readable_content_width_px,
-                );
-                mutated = did_clamp;
-                promoted_scroller = scroller;
-                if mutated {
-                    action = ContainmentAction::TableScrollContained;
+            BoxOverflowClass::WideTableOverflow => {
+                if self.config.contain_wide_tables {
+                    let (did_clamp, scroller) = contain_wide_table_box(
+                        node,
+                        box_index,
+                        style,
+                        role,
+                        ctx,
+                        style_tree,
+                        dom_cache,
+                        viewport_w,
+                        self.config.min_readable_content_width_px,
+                    );
+                    mutated = did_clamp;
+                    promoted_scroller = scroller;
+                    if mutated {
+                        action = ContainmentAction::TableScrollContained;
+                    }
                 }
             }
-            BoxOverflowClass::NonWrappingInlineControl if self.config.wrap_non_wrapping_controls => {
-                mutated = reflow_non_wrapping_control_box(
-                    node,
-                    style,
-                    ctx,
-                    self.config.min_readable_content_width_px,
-                );
-                if mutated {
-                    action = ContainmentAction::WrappedInlineOrTextRuns;
+            BoxOverflowClass::NonWrappingInlineControl => {
+                if self.config.wrap_non_wrapping_controls {
+                    mutated = reflow_non_wrapping_control_box(
+                        node,
+                        style,
+                        ctx,
+                        self.config.min_readable_content_width_px,
+                    );
+                    if mutated {
+                        action = ContainmentAction::WrappedInlineOrTextRuns;
+                    }
                 }
             }
-            BoxOverflowClass::UnwrappedFlexRow if self.config.unwrap_flex_rows_on_overflow => {
-                mutated = reflow_unwrapped_flex_row_box(
-                    node,
-                    style,
-                    ctx,
-                    self.config.min_readable_content_width_px,
-                );
-                if mutated {
-                    action = ContainmentAction::ReflowedFlexOrGridRow;
+            BoxOverflowClass::UnwrappedFlexRow => {
+                if self.config.unwrap_flex_rows_on_overflow {
+                    mutated = reflow_unwrapped_flex_row_box(
+                        node,
+                        style,
+                        ctx,
+                        self.config.min_readable_content_width_px,
+                    );
+                    if mutated {
+                        action = ContainmentAction::ReflowedFlexOrGridRow;
+                    }
                 }
             }
-            BoxOverflowClass::WideGridTrackOverflow if self.config.clamp_wide_grids => {
-                mutated = contain_wide_grid_box(
-                    node,
-                    ctx,
-                    self.config.min_readable_content_width_px,
-                );
-                if mutated {
-                    action = ContainmentAction::ReflowedFlexOrGridRow;
+            BoxOverflowClass::WideGridTrackOverflow => {
+                if self.config.clamp_wide_grids {
+                    mutated = contain_wide_grid_box(
+                        node,
+                        ctx,
+                        self.config.min_readable_content_width_px,
+                    );
+                    if mutated {
+                        action = ContainmentAction::ReflowedFlexOrGridRow;
+                    }
                 }
             }
-            BoxOverflowClass::NegativeOriginShift if self.config.clamp_negative_origin_shifts => {
-                mutated = clamp_generic_or_shifted_box(
-                    node,
-                    ctx,
-                    self.config.min_readable_content_width_px,
-                );
-                if mutated {
-                    action = ContainmentAction::ShiftedIntoViewportBounds;
+            BoxOverflowClass::NegativeOriginShift => {
+                if self.config.clamp_negative_origin_shifts {
+                    mutated = clamp_generic_or_shifted_box(
+                        node,
+                        ctx,
+                        self.config.min_readable_content_width_px,
+                    );
+                    if mutated {
+                        action = ContainmentAction::ShiftedIntoViewportBounds;
+                    }
                 }
             }
-            _ => {
+            BoxOverflowClass::GenericHorizontalBlowout => {
                 mutated = clamp_generic_or_shifted_box(
                     node,
                     ctx,
@@ -3310,6 +3334,7 @@ impl MobileViewportGuard {
                     action = ContainmentAction::ClampedGenericBoxWidth;
                 }
             }
+            _ => {}
         }
 
         let new_snap = BoxGeometrySnapshot::capture(node);
@@ -3346,23 +3371,31 @@ impl MobileViewportGuard {
         node: &mut LayoutBox,
         ctx: &ContainmentContext,
         height_delta_from_self: f32,
+        child_height_expanded: bool,
         style_tree: &StyleTree,
         dom_cache: &DomSemanticCache,
-    ) {
+    ) -> bool {
+        if height_delta_from_self <= VIEWPORT_GEOM_EPSILON && !child_height_expanded {
+            return false;
+        }
         let style = node.effective_style(style_tree);
         let role = node.node_id().and_then(|id| dom_cache.get(id));
 
-        // Do not expand explicit clip/scroll containers or replaced elements.
+        // Do not expand explicit clip/scroll containers, line-clamp boxes, or replaced elements.
         let fixed_or_clipped = node.is_replaced()
             || style.is_some_and(|s| {
-                is_explicit_horizontal_scroller_style(s) || is_horizontal_clip_style(s)
+                is_explicit_horizontal_scroller_style(s)
+                    || is_horizontal_clip_style(s)
+                    || s.overflow_y != Overflow::Visible
             });
 
+        let mut grew = false;
         if !fixed_or_clipped && !ctx.inside_inner_scroller && !ctx.inside_offscreen_decorative {
             // If an auto-height block/container holds children whose height expanded
-            // (e.g. wrapped flex row or wrapped text button), expand parent height to enclose them.
+            // from containment wrapping (e.g. wrapped flex row or wrapped text button),
+            // expand parent height to enclose them.
             let auto_height = style.is_none_or(|s| matches!(s.height, Length::Auto));
-            if auto_height && !node.children.is_empty() {
+            if auto_height && !node.children.is_empty() && child_height_expanded {
                 let mut max_child_bottom = node.dimensions.content.bottom();
                 for child in &node.children {
                     if child.is_out_of_flow() || child.is_float {
@@ -3383,13 +3416,16 @@ impl MobileViewportGuard {
                 let needed_h = (max_child_bottom - node.dimensions.content.y()).max(0.0);
                 if needed_h > node.dimensions.content.size.height + VIEWPORT_GEOM_EPSILON {
                     node.dimensions.content.size.height = needed_h;
+                    grew = true;
                 }
             } else if height_delta_from_self > 0.0
                 && role.is_some_and(|r| r.tag_category == DomTagCategory::Body)
             {
                 node.dimensions.content.size.height += height_delta_from_self;
+                grew = true;
             }
         }
+        grew
     }
 
     fn clamp_root_shell_boxes(
@@ -3501,17 +3537,23 @@ fn derive_child_context(
     }
 
     if !next.inside_inner_scroller {
-        let cb = sanitize_rect(node.dimensions.content);
-        if cb.width() > VIEWPORT_GEOM_EPSILON && !is_root {
-            let clamped_l = cb.x().max(parent_ctx.allowed_left).min(viewport_w);
-            let clamped_r = cb.right().min(parent_ctx.allowed_right).max(clamped_l);
-            if clamped_r - clamped_l >= 1.0 {
-                next.allowed_left = clamped_l;
-                next.allowed_right = clamped_r;
-            }
-        } else if is_root {
+        if is_root {
             next.allowed_left = 0.0;
             next.allowed_right = viewport_w;
+        } else if clips_here {
+            // Only narrow the allowed horizontal span when this container explicitly clips
+            // (`overflow-x: hidden | clip`). `overflow: visible` containers (hover dropdowns,
+            // relatively offset rows, abspos static boxes) may freely exceed their own box
+            // as long as they fit inside `[0.0, viewport_w]`.
+            let cb = sanitize_rect(node.dimensions.content);
+            if cb.width() > VIEWPORT_GEOM_EPSILON {
+                let clamped_l = cb.x().max(parent_ctx.allowed_left).min(viewport_w);
+                let clamped_r = cb.right().min(parent_ctx.allowed_right).max(clamped_l);
+                if clamped_r - clamped_l >= 1.0 {
+                    next.allowed_left = clamped_l;
+                    next.allowed_right = clamped_r;
+                }
+            }
         }
     }
 

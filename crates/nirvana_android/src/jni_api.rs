@@ -1748,6 +1748,35 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeAdvan
     with_engine_mut(engine_ptr, |engine| engine.advance_animations()).map_or(0, |v| if v { 1 } else { 0 })
 }
 
+/// Returns the smooth-scroll scheduler's recommended loop sleep delay in milliseconds.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetRecommendedLoopDelayMs(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jlong {
+    with_engine_mut(engine_ptr, |engine| engine.recommended_loop_delay_ms() as jlong)
+        .unwrap_or(33)
+}
+
+/// Exports smooth-scroll & jank telemetry diagnostics as RFC-8259 JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetSmoothScrollTelemetryJson<'a>(
+    env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    engine_ptr: jlong,
+) -> jstring {
+    let json = catch_unwind(|| {
+        with_engine(engine_ptr, NirvanaEngine::smooth_scroll_telemetry_json)
+    })
+    .ok()
+    .flatten();
+    match json {
+        Some(json) => env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}
+
 /// The page's on-screen `<video>` elements for inline playback; see
 /// `NirvanaEngine::video_layers_json`.
 #[unsafe(no_mangle)]

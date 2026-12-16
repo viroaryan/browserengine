@@ -650,8 +650,24 @@ class NirvanaEngine internal constructor(
     private external fun nativeEvaluateJs(enginePtr: Long, script: String): String?
     private external fun nativeStepTimers(enginePtr: Long, deltaMs: Long): Int
     private external fun nativeTakeScriptNavigation(enginePtr: Long): String?
+    /** Recommended loop delay (ms) from the VSync smooth-scroll/animation coalescer. */
+    @Synchronized
+    fun recommendedLoopDelayMs(): Long {
+        checkOpen()
+        return nativeGetRecommendedLoopDelayMs(nativePtr)
+    }
+
+    /** Returns smooth-scroll & jank telemetry JSON from `SmoothScrollCoordinator`. */
+    @Synchronized
+    fun smoothScrollTelemetryJson(): String? {
+        checkOpen()
+        return nativeGetSmoothScrollTelemetryJson(nativePtr)
+    }
+
     private external fun nativeHasActiveAnimations(enginePtr: Long): Boolean
     private external fun nativeAdvanceAnimations(enginePtr: Long): Boolean
+    private external fun nativeGetRecommendedLoopDelayMs(enginePtr: Long): Long
+    private external fun nativeGetSmoothScrollTelemetryJson(enginePtr: Long): String?
     private external fun nativeClearCookies(enginePtr: Long)
     private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
     private external fun nativeSetPrefersDark(enginePtr: Long, dark: Boolean)

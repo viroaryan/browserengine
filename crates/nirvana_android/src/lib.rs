@@ -22,6 +22,7 @@ mod mse_jni;
 mod platform_codec;
 pub mod platform_services_hub;
 pub mod sandbox;
+pub mod smooth_scroll_sched;
 pub mod surface;
 pub mod tabs;
 pub mod web_platform_bridge;
@@ -29,5 +30,20 @@ pub mod web_platform_bridge;
 pub use engine::NirvanaEngine;
 pub use hit_test::HitTestResult;
 pub use sandbox::{BudgetLimits, ResourceBudget, SandboxProfile};
+pub use smooth_scroll_sched::{
+    AnimatedImageTrack, AnimationCoalescePolicy, AnimationCoalescer, AnimationPropertyClass,
+    AnimationPropertyMask, AnimationTickDecision, BurstFlushReason, CssAnimationTrackSnapshot,
+    DamageRegionList, DisplayRefreshSpec, EwmaEstimator, FrameBottleneckPhase,
+    FrameDeadlineBudget, FrameLatencyHistogram, FramePacingClock, FramePhaseTimings,
+    FrameTimestampNs, FullRepaintReason, JankBurstDetector, JankSeverity, LoadBurstStage,
+    LoadingBurstPolicy, LoadingInvalidationCoalescer, LoadingInvalidationEvent,
+    LoadingInvalidationKind, MitigationRecommendation, OverlayBandKind, OverlayBandSpec,
+    PercentileSummary, ProgressivePaintBatchPlan, QualityTier, RectPx, RollingPercentileWindow,
+    SchedulerError, ScrollAnchorCompensator, ScrollBlitDecision, ScrollBlitPlan, ScrollBlitPlanner,
+    ScrollBlitPolicy, ScrollMotionPredictor, ScrollTargetId, ScrollingHealthSnapshot,
+    SmoothScrollCoordinator, SmoothScrollCoordinatorConfig, SmoothScrollDiagnosticsJson,
+    ThermalHeadroomTier, TileGridRasterPlanner, TileRasterBatch, TimerSliceBudget,
+    TouchActivityArbiter, TouchActivityState, TouchScrollPhase, VsyncPhase, VsyncPhaseMachine,
+};
 pub use surface::blit_rgba_to_buffer;
 pub use tabs::{HistoryEntry, Selection, Tab, TabId, TabManager};
