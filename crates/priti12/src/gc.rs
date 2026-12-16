@@ -202,14 +202,6 @@ impl IncrementalGc {
         }
     }
 
-    #[inline]
-    #[allow(dead_code)]
-    pub(crate) fn write_barrier_val(&mut self, parent: ObjRef, child: &Val) {
-        if let Val::Object(c) = child {
-            self.write_barrier_obj(parent, *c);
-        }
-    }
-
     /// Ensures newly allocated objects during an active GC cycle are marked `Black`.
     #[inline]
     pub fn on_alloc_obj(&mut self, o: ObjRef) {

@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Bound;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::key::StorageError;
 use crate::wal::crc32;
@@ -606,8 +606,6 @@ enum PageBackend {
     },
     Disk {
         file: File,
-        #[allow(dead_code)]
-        path: PathBuf,
         fsync_on_flush: bool,
     },
 }
@@ -641,7 +639,7 @@ impl PageBackend {
             )));
         }
         let existed = file_len >= PAGE_SIZE as u64;
-        Ok((Self::Disk { file, path: path.to_path_buf(), fsync_on_flush }, existed))
+        Ok((Self::Disk { file, fsync_on_flush }, existed))
     }
 
     fn read_raw(&mut self, page_id: PageId) -> Result<[u8; PAGE_SIZE], StorageError> {

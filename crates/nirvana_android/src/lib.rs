@@ -21,6 +21,7 @@ pub mod media_a11y_bridge;
 mod mse_jni;
 mod platform_codec;
 pub mod platform_services_hub;
+pub mod runtime_health_guard;
 pub mod sandbox;
 pub mod smooth_scroll_sched;
 pub mod surface;

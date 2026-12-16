@@ -203,8 +203,6 @@ struct SurfaceTarget {
     images: Vec<Handle>,
     width: u32,
     height: u32,
-    #[allow(dead_code)]
-    format: u32,
     img_avail: Handle,
     render_done: Handle,
 }
@@ -774,7 +772,6 @@ impl Renderer {
             images,
             width: extent.width,
             height: extent.height,
-            format: chosen.format,
             img_avail,
             render_done,
         })

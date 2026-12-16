@@ -9,7 +9,6 @@ use nirvana_style::compute::StyleTree;
 use std::cell::Cell;
 
 thread_local! {
-    static CURRENT_VIEWPORT: Cell<Size> = const { Cell::new(Size { width: 0.0, height: 0.0 }) };
     static LAST_VIEWPORT: Cell<Size> = const { Cell::new(Size { width: 0.0, height: 0.0 }) };
 }
 
@@ -18,12 +17,6 @@ thread_local! {
 /// caller does not pass a viewport itself.
 pub fn last_layout_viewport() -> Size {
     LAST_VIEWPORT.with(|v| v.get())
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn current_viewport() -> Size {
-    CURRENT_VIEWPORT.with(|v| v.get())
 }
 
 /// Performs full document layout given a DOM tree, computed style tree, and viewport size.
@@ -54,7 +47,6 @@ pub fn layout_document_with_context(
         ..Default::default()
     };
 
-    let prev_vp = CURRENT_VIEWPORT.with(|v| v.replace(viewport));
     LAST_VIEWPORT.with(|v| v.set(viewport));
     root_box.layout(&initial_containing_block, style_tree);
     crate::position::layout_all_out_of_flow(
@@ -63,7 +55,6 @@ pub fn layout_document_with_context(
         &initial_containing_block,
         style_tree,
     );
-    CURRENT_VIEWPORT.with(|v| v.set(prev_vp));
     crate::block::apply_root_fixed_header_clearance(&mut root_box, style_tree, viewport.width);
     Some(root_box)
 }

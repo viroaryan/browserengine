@@ -99,11 +99,6 @@ impl StyleTree {
         self.styles.get(&id).map(|arc| arc.as_ref())
     }
 
-    #[allow(dead_code)]
-    fn get_style_arc(&self, id: Id<Node>) -> Option<Arc<ComputedValues>> {
-        self.styles.get(&id).cloned()
-    }
-
     /// Returns the generated-content style for a node and pseudo element.
     pub fn pseudo_style(&self, id: Id<Node>, kind: PseudoKind) -> Option<&ComputedValues> {
         self.pseudo.get(&(id, kind))
@@ -112,11 +107,6 @@ impl StyleTree {
     /// Inserts or replaces the computed style for a node.
     pub fn insert(&mut self, id: Id<Node>, values: ComputedValues) {
         self.styles.insert(id, Arc::new(values));
-    }
-
-    #[allow(dead_code)]
-    fn insert_pseudo(&mut self, id: Id<Node>, kind: PseudoKind, values: ComputedValues) {
-        self.pseudo.insert((id, kind), values);
     }
 
     /// Collects every distinct unresolved background and mask image URL in the tree.

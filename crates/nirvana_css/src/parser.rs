@@ -1806,18 +1806,6 @@ impl CssParser {
             }
         }
     }
-
-    #[allow(dead_code)]
-    fn skip_until_paren_end(&mut self) {
-        let mut depth = 1;
-        while depth > 0 && self.peek() != &Token::Eof {
-            match self.advance() {
-                Token::Function(_) | Token::OpenParen => depth += 1,
-                Token::CloseParen => depth -= 1,
-                _ => {}
-            }
-        }
-    }
 }
 
 fn push_built_selector(

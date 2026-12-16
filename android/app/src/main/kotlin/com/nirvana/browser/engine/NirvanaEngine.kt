@@ -664,10 +664,18 @@ class NirvanaEngine internal constructor(
         return nativeGetSmoothScrollTelemetryJson(nativePtr)
     }
 
+    /** Returns unified cross-subsystem runtime health JSON from `UnifiedRuntimeHealthHub`. */
+    @Synchronized
+    fun runtimeHealthJson(): String? {
+        checkOpen()
+        return nativeGetRuntimeHealthJson(nativePtr)
+    }
+
     private external fun nativeHasActiveAnimations(enginePtr: Long): Boolean
     private external fun nativeAdvanceAnimations(enginePtr: Long): Boolean
     private external fun nativeGetRecommendedLoopDelayMs(enginePtr: Long): Long
     private external fun nativeGetSmoothScrollTelemetryJson(enginePtr: Long): String?
+    private external fun nativeGetRuntimeHealthJson(enginePtr: Long): String?
     private external fun nativeClearCookies(enginePtr: Long)
     private external fun nativeCookieHeader(enginePtr: Long, url: String): String?
     private external fun nativeSetPrefersDark(enginePtr: Long, dark: Boolean)

@@ -18,46 +18,6 @@ use nirvana_core::geometry::{Point, Rect};
 use nirvana_style::compute::StyleTree;
 use nirvana_style::values::{AlignSelf, ComputedValues, GridTrack, Length};
 
-/// Backwards-compatible column width helper kept for unit tests and internal callers.
-#[allow(dead_code)]
-pub(crate) fn resolve_grid_column_widths(
-    style: &ComputedValues,
-    container_w: f32,
-    col_gap: f32,
-    intrinsic_col_widths: &[f32],
-) -> Vec<f32> {
-    let tracks = build_initial_col_tracks(style, container_w, false);
-    if tracks.is_empty() {
-        let cols = style.grid_cols.max(1).min(12);
-        let gaps = col_gap * (cols.saturating_sub(1) as f32);
-        return vec![((container_w - gaps) / cols as f32).max(20.0); cols];
-    }
-    let items: Vec<TrackItem> = intrinsic_col_widths
-        .iter()
-        .enumerate()
-        .map(|(c, &w)| TrackItem {
-            start: c,
-            span: 1,
-            min_size: w.min(container_w).max(0.0),
-            max_size: w.max(0.0),
-            is_min_zero_in_flex: false,
-        })
-        .collect();
-    solve_tracks(
-        &tracks,
-        &items,
-        Some(container_w),
-        Some(container_w),
-        col_gap,
-        !(style.justify_center
-            || style.justify_end
-            || style.justify_space_between
-            || style.justify_space_around
-            || style.justify_space_evenly),
-        None,
-    )
-}
-
 /// Lays out in-flow children inside a CSS Grid container using Nirvana's native
 /// W3C CSS Grid Level 1 solver.
 pub(crate) fn layout_grid(lbox: &mut LayoutBox, style: &ComputedValues, style_tree: &StyleTree) {

@@ -917,8 +917,6 @@ fn lex_glsl(src: &str) -> Vec<Token> {
 struct VarSymbol {
     ty: ValType,
     writable: bool,
-    #[allow(dead_code)]
-    qualifier: StorageQualifier,
 }
 
 #[derive(Debug, Clone)]
@@ -1022,7 +1020,6 @@ impl Validator {
             VarSymbol {
                 ty: ValType::Struct("gl_DepthRangeParameters".into()),
                 writable: false,
-                qualifier: StorageQualifier::Uniform,
             },
         );
 
@@ -1033,7 +1030,6 @@ impl Validator {
                     VarSymbol {
                         ty: ValType::Vec4,
                         writable: true,
-                        qualifier: StorageQualifier::None,
                     },
                 );
                 global.insert(
@@ -1041,7 +1037,6 @@ impl Validator {
                     VarSymbol {
                         ty: ValType::Float,
                         writable: true,
-                        qualifier: StorageQualifier::None,
                     },
                 );
             }
@@ -1051,7 +1046,6 @@ impl Validator {
                     VarSymbol {
                         ty: ValType::Vec4,
                         writable: true,
-                        qualifier: StorageQualifier::None,
                     },
                 );
                 global.insert(
@@ -1059,7 +1053,6 @@ impl Validator {
                     VarSymbol {
                         ty: ValType::Array(Box::new(ValType::Vec4), 8),
                         writable: true,
-                        qualifier: StorageQualifier::None,
                     },
                 );
                 global.insert(
@@ -1067,7 +1060,6 @@ impl Validator {
                     VarSymbol {
                         ty: ValType::Vec4,
                         writable: false,
-                        qualifier: StorageQualifier::None,
                     },
                 );
                 global.insert(
@@ -1075,7 +1067,6 @@ impl Validator {
                     VarSymbol {
                         ty: ValType::Bool,
                         writable: false,
-                        qualifier: StorageQualifier::None,
                     },
                 );
                 global.insert(
@@ -1083,7 +1074,6 @@ impl Validator {
                     VarSymbol {
                         ty: ValType::Vec2,
                         writable: false,
-                        qualifier: StorageQualifier::None,
                     },
                 );
             }
@@ -1413,7 +1403,6 @@ impl Validator {
                 VarSymbol {
                     ty: full_ty,
                     writable: true,
-                    qualifier: StorageQualifier::None,
                 },
                 vtok.line,
                 vtok.col,
@@ -1560,7 +1549,6 @@ impl Validator {
                 VarSymbol {
                     ty: full_ty,
                     writable,
-                    qualifier: storage,
                 },
                 line,
                 col,
@@ -1682,7 +1670,6 @@ impl Validator {
                     VarSymbol {
                         ty: pty,
                         writable,
-                        qualifier: StorageQualifier::None,
                     },
                     line,
                     col,
@@ -1978,11 +1965,6 @@ impl Validator {
                 VarSymbol {
                     ty: full_ty,
                     writable: !is_const,
-                    qualifier: if is_const {
-                        StorageQualifier::Const
-                    } else {
-                        StorageQualifier::None
-                    },
                 },
                 ntok.line,
                 ntok.col,

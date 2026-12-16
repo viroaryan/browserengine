@@ -264,6 +264,11 @@ pub struct NirvanaEngine {
     image_governor: Arc<std::sync::Mutex<nirvana_gfx::safe_image_decode::TabImageMemoryGovernor>>,
     /// Mobile video streaming recovery, ABR hysteresis, and container resilience coordinator.
     media_resilience: nirvana_media::streaming_resilience::StreamingSessionCoordinator,
+    /// Per-site compatibility policy resolver and active document fix profile.
+    site_policy_resolver: crate::runtime_health_guard::SitePolicyResolver,
+    site_policy: crate::runtime_health_guard::AdaptiveSiteFixPolicy,
+    /// Unified runtime health hub aggregating search, viewport, smoothness, and media/image safety.
+    health_hub: crate::runtime_health_guard::UnifiedRuntimeHealthHub,
     /// A committed page's scripts, waiting for the next timer tick (progressive commit).
     pending_page_scripts: Option<Box<PendingPageScripts>>,
     /// When the progressive commit painted, so scripts wait until that frame was shown.
@@ -541,6 +546,9 @@ impl NirvanaEngine {
                 nirvana_gfx::safe_image_decode::TabImageMemoryGovernor::mobile_default(),
             )),
             media_resilience: nirvana_media::streaming_resilience::StreamingSessionCoordinator::mobile_default(),
+            site_policy_resolver: crate::runtime_health_guard::SitePolicyResolver::new(),
+            site_policy: crate::runtime_health_guard::AdaptiveSiteFixPolicy::default(),
+            health_hub: crate::runtime_health_guard::UnifiedRuntimeHealthHub::default(),
             site_permissions: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::SitePermissions::new())),
             page_requests: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::PageRequests::new())),
             csp_policy: None,
@@ -1832,6 +1840,10 @@ impl NirvanaEngine {
     fn begin_prepared_navigation(&mut self, nav: PreparedNavigation, paint_first: bool) {
         let apply_started = std::time::Instant::now();
         self.last_load_breakdown = nav.load_breakdown.clone();
+        let nav_url_str = nav.final_url.as_str();
+        self.site_policy = self.site_policy_resolver.resolve_policy(&nav_url_str);
+        let ms = self.now_sched_ms();
+        self.health_hub.notify_navigation(1, nav_url_str, ms);
         // A page that was still waiting for its scripts is replaced before they ran.
         self.pending_page_scripts = None;
         // The old page is gone for good: its MediaSource stores (up to
@@ -2394,10 +2406,19 @@ impl NirvanaEngine {
                         logical_w,
                         logical_h,
                     );
-                cfg.bleed_tolerance_px = 16.0;
+                cfg.bleed_tolerance_px = self.site_policy.mobile_bleed_tolerance_px;
                 cfg.clamp_negative_origin_shifts = false;
                 let guard = nirvana_layout::mobile_viewport::MobileViewportGuard::new(cfg);
                 if let Ok(report) = guard.enforce_and_measure(&dom, style_tree, root) {
+                    let ms = self.now_sched_ms();
+                    self.health_hub.record_containment_report(
+                        1,
+                        self.width,
+                        self.height,
+                        self.desktop_mode,
+                        &report,
+                        ms,
+                    );
                     self.last_containment_report = Some(report);
                 }
             } else {
@@ -2484,26 +2505,39 @@ impl NirvanaEngine {
         }
         self.last_metrics.raster_time_ms = raster_time_ms;
         self.last_metrics.total_frame_time_ms = total_frame_time_ms;
-        let vsync_ts = crate::smooth_scroll_sched::FrameTimestampNs::from_nanos(self.now_sched_ns());
-        self.smooth_sched.record_frame_timings(
-            crate::smooth_scroll_sched::FramePhaseTimings {
-                frame_id: self.render_count,
-                vsync_timestamp_ns: vsync_ts,
-                touch_input_ns: 0,
-                lock_wait_ns: 0,
-                script_timers_ns: 0,
-                animation_sample_ns: 0,
-                style_restyle_ns: (style_time_ms.max(0.0) * 1_000_000.0) as u64,
-                layout_ns: (layout_time_ms.max(0.0) * 1_000_000.0) as u64,
-                paint_blit_ns: (raster_time_ms.max(0.0) * 1_000_000.0) as u64,
-                gpu_submit_ns: 0,
-                total_frame_ns: (total_frame_time_ms.max(0.0) * 1_000_000.0) as u64,
-                vsync_budget_ns: 0,
-                was_fast_blit: false,
-                animations_coalesced: 0,
-                loading_events_coalesced: 0,
-            },
-        );
+        let sched_ns = self.now_sched_ns();
+        let now_ms = self.now_sched_ms();
+        // Skip the very first frame (self.render_count <= 1) in freeze/jank smoothness scoring
+        // because initial font/raster table warmup runs synchronously before steady-state scrolling.
+        if self.render_count > 1 {
+            let vsync_ts = crate::smooth_scroll_sched::FrameTimestampNs::from_nanos(sched_ns);
+            let jank = self.smooth_sched.record_frame_timings(
+                crate::smooth_scroll_sched::FramePhaseTimings {
+                    frame_id: self.render_count,
+                    vsync_timestamp_ns: vsync_ts,
+                    touch_input_ns: 0,
+                    lock_wait_ns: 0,
+                    script_timers_ns: 0,
+                    animation_sample_ns: 0,
+                    style_restyle_ns: (style_time_ms.max(0.0) * 1_000_000.0) as u64,
+                    layout_ns: (layout_time_ms.max(0.0) * 1_000_000.0) as u64,
+                    paint_blit_ns: (raster_time_ms.max(0.0) * 1_000_000.0) as u64,
+                    gpu_submit_ns: 0,
+                    total_frame_ns: (total_frame_time_ms.max(0.0) * 1_000_000.0) as u64,
+                    vsync_budget_ns: 0,
+                    was_fast_blit: false,
+                    animations_coalesced: 0,
+                    loading_events_coalesced: 0,
+                },
+            );
+            let snap = self.smooth_sched.health_snapshot(sched_ns);
+            self.health_hub
+                .record_smoothness_snapshot(1, &snap, snap.quality_tier, jank, now_ms);
+        }
+        let stream_rep = self.media_resilience.health_report();
+        let img_stats = self.image_memory_stats();
+        self.health_hub
+            .record_media_and_image_reports(1, &stream_rep, &img_stats, now_ms);
 
         if !layout_reused && let Some(ref root) = layout_root {
             // Content may have shrunk: keep element scroll offsets in range.
@@ -3289,6 +3323,19 @@ impl NirvanaEngine {
                 input,
                 &bounds,
                 nirvana_core::geometry::Point::new(self.scroll_x, self.scroll_y),
+            );
+            let ts_ms = self.now_sched_ms();
+            self.health_hub.record_gesture_audit(
+                1,
+                crate::runtime_health_guard::GestureAxisAudit {
+                    raw_dx: dx,
+                    raw_dy: dy,
+                    applied_dx: res.applied_dx,
+                    applied_dy: res.applied_dy,
+                    arbiter_state: res.axis_lock,
+                    on_inner_carousel: false,
+                    timestamp_ms: ts_ms,
+                },
             );
             (res.applied_dx, res.applied_dy)
         } else {
@@ -4904,6 +4951,24 @@ impl NirvanaEngine {
             .stats()
     }
 
+    /// Exports unified runtime health telemetry (search, viewport, smoothness, media/image)
+    /// as RFC-8259 JSON.
+    pub fn runtime_health_json(&self) -> String {
+        self.health_hub.export_json()
+    }
+
+    /// Returns a reference to the unified runtime health supervision hub.
+    #[inline]
+    pub fn runtime_health_hub(&self) -> &crate::runtime_health_guard::UnifiedRuntimeHealthHub {
+        &self.health_hub
+    }
+
+    /// Returns the resolved adaptive site compatibility profile for the current document URL.
+    #[inline]
+    pub fn active_site_policy(&self) -> crate::runtime_health_guard::AdaptiveSiteFixPolicy {
+        self.site_policy
+    }
+
     /// Steps the active JS event loop timers by `delta_ms` milliseconds and fires expired timers.
     ///
     /// A frame timer budget bounds the whole tick, so a page whose `setInterval` callback
@@ -5798,26 +5863,6 @@ fn first_srcset_url(srcset: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Shifts `position: fixed` subtrees back to the viewport origin before painting.
-#[allow(dead_code)]
-fn anchor_fixed_boxes(
-    b: &mut nirvana_layout::box_type::LayoutBox,
-    style_tree: &nirvana_style::compute::StyleTree,
-    sx: f32,
-    sy: f32,
-) {
-    let fixed = b
-        .node_id()
-        .and_then(|id| style_tree.get_style(id))
-        .is_some_and(|s| s.position == nirvana_style::values::Position::Fixed);
-    if fixed {
-        b.shift_by(sx, sy);
-        return;
-    }
-    for child in &mut b.children {
-        anchor_fixed_boxes(child, style_tree, sx, sy);
-    }
-}
 fn find_first_tag(dom: &DomTree, tag: &str) -> Option<nirvana_dom::NodeId> {
     let mut stack = vec![dom.root_id()];
     while let Some(id) = stack.pop() {

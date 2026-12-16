@@ -1777,6 +1777,25 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetSm
     }
 }
 
+/// Exports unified runtime health telemetry (search, viewport containment, scroll smoothness,
+/// video streaming & image memory safety) as RFC-8259 JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetRuntimeHealthJson<'a>(
+    env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    engine_ptr: jlong,
+) -> jstring {
+    let json = catch_unwind(|| {
+        with_engine(engine_ptr, NirvanaEngine::runtime_health_json)
+    })
+    .ok()
+    .flatten();
+    match json {
+        Some(json) => env.new_string(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}
+
 /// The page's on-screen `<video>` elements for inline playback; see
 /// `NirvanaEngine::video_layers_json`.
 #[unsafe(no_mangle)]
