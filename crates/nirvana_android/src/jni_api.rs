@@ -1921,3 +1921,56 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeNotif
     .unwrap_or(false);
     if activated { 1 } else { 0 }
 }
+
+/// Fetches and renders a mobile-bounded SERP HTML page using the chosen search provider's
+/// dedicated resolution chain without silent cross-engine DuckDuckGo hijacking.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFetchSearchSerpHtml<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    provider_name: JString<'a>,
+    query: JString<'a>,
+    dark_mode: jboolean,
+) -> jni::sys::jstring {
+    let html = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let provider_raw: String = match env.get_string(&provider_name) {
+            Ok(s) => s.into(),
+            Err(_) => return String::new(),
+        };
+        let query_str: String = match env.get_string(&query) {
+            Ok(s) => s.into(),
+            Err(_) => return String::new(),
+        };
+        if query_str.trim().is_empty() {
+            return String::new();
+        }
+        let provider = match provider_raw.trim().to_ascii_uppercase().as_str() {
+            "GOOGLE" => nirvana_net::search_engine::SearchProvider::Google,
+            "BRAVE" => nirvana_net::search_engine::SearchProvider::Brave,
+            "BING" => nirvana_net::search_engine::SearchProvider::Bing,
+            "ECOSIA" => nirvana_net::search_engine::SearchProvider::Ecosia,
+            "STARTPAGE" => nirvana_net::search_engine::SearchProvider::Startpage,
+            _ => nirvana_net::search_engine::SearchProvider::DuckDuckGo,
+        };
+        let mut opts = nirvana_net::search_engine::SerpRenderOptions::default();
+        opts.theme = if dark_mode != 0 {
+            nirvana_net::search_engine::SerpRenderTheme::Dark
+        } else {
+            nirvana_net::search_engine::SerpRenderTheme::Light
+        };
+        let dispatcher = nirvana_net::search_engine::SearchDispatcher::new(
+            nirvana_net::search_engine::SearchRequestBuilder::default(),
+            nirvana_net::search_engine::SerpHtmlRenderer::new(opts),
+            std::time::Duration::from_secs(7),
+        );
+        let q = nirvana_net::search_engine::SearchQuery::new(provider, query_str);
+        let outcome = dispatcher.execute_search(&q);
+        outcome.html().to_string()
+    }))
+    .unwrap_or_default();
+    if html.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        env.new_string(html).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    }
+}

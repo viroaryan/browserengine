@@ -23,15 +23,13 @@ enum class SearchEngine(
     /** Shown under the engine's name in Settings when results come another way. */
     val note: String? = null
 ) {
-    // google.com answers new browser engines with a CAPTCHA, so Google's results come
-    // through Startpage, which serves them under its agreement with Google.
     GOOGLE(
         "Google",
-        "https://www.startpage.com/sp/search?query=",
+        "https://www.google.com/search?q=",
         "https://www.google.com",
         "G",
         "#191918",
-        "Google results, served through Startpage"
+        "Google Search with Startpage Google-index backup"
     ),
     DUCKDUCKGO("DuckDuckGo", "https://html.duckduckgo.com/html/?q=", "https://html.duckduckgo.com/html/", "D", "#D97757"),
     BING("Bing", "https://www.bing.com/search?q=", "https://www.bing.com", "B", "#2F6F4E"),
@@ -477,31 +475,63 @@ object SmartSearchService {
         }
     }
 
-    /** Where a results page's links came from, named on the page. */
+    /** Where a results page's links came from, named honestly on the page. */
     enum class ResultSource(val label: String) {
-        DUCKDUCKGO("DuckDuckGo"),
+        GOOGLE("Google"),
+        STARTPAGE("Startpage (Google Index)"),
+        BRAVE("Brave"),
         BING("Bing"),
-        WIKIPEDIA("Wikipedia")
+        DUCKDUCKGO("DuckDuckGo"),
+        ECOSIA("Ecosia")
     }
 
     /**
-     * Builds Nirvana's own results page for engines whose results page can't be drawn yet.
+     * Resolves a search query strictly through the user's selected [activeEngine] without
+     * silently hijacking Google/Brave/Ecosia queries with DuckDuckGo.
      *
-     * Results come from DuckDuckGo's HTML endpoint (Bing first when Bing is the engine),
-     * with Wikipedia search as the last resort. The page says which service supplied them.
+     * Prefers the Rust `nirvana_net::search_engine` HTTP/2+zstd+Chrome-headers pipeline,
+     * falling back to dedicated per-provider JVM extractors when native isn't loaded.
      */
-    fun fetchFormattedChromeSerpHtml(query: String, activeEngine: SearchEngine): String {
-        var source = ResultSource.DUCKDUCKGO
-        val results = if (activeEngine == SearchEngine.BING) {
-            fetchBingSsrResults(query).also { source = ResultSource.BING }
-                .ifEmpty { fetchDuckDuckGoSsrResults(query).also { source = ResultSource.DUCKDUCKGO } }
-                .ifEmpty { fetchWikipediaFallbackResults(query).also { source = ResultSource.WIKIPEDIA } }
-        } else {
-            fetchDuckDuckGoSsrResults(query).also { source = ResultSource.DUCKDUCKGO }
-                .ifEmpty { fetchBingSsrResults(query).also { source = ResultSource.BING } }
-                .ifEmpty { fetchWikipediaFallbackResults(query).also { source = ResultSource.WIKIPEDIA } }
+    fun fetchFormattedChromeSerpHtml(
+        query: String,
+        activeEngine: SearchEngine,
+        darkMode: Boolean = false
+    ): String {
+        val nativeHtml = try {
+            com.nirvana.browser.engine.NirvanaEngine.fetchSearchSerpHtml(activeEngine.name, query, darkMode)
+        } catch (_: Throwable) {
+            null
         }
-        return buildResultsPageHtml(query, activeEngine, results, source)
+        if (!nativeHtml.isNullOrBlank()) {
+            return nativeHtml
+        }
+        return when (activeEngine) {
+            SearchEngine.GOOGLE -> {
+                val googleItems = fetchGoogleMobileSsrResults(query)
+                if (googleItems.isNotEmpty()) {
+                    buildResultsPageHtml(query, activeEngine, googleItems, ResultSource.GOOGLE)
+                } else {
+                    val spItems = fetchStartpageSsrResults(query)
+                    buildResultsPageHtml(query, activeEngine, spItems, ResultSource.STARTPAGE)
+                }
+            }
+            SearchEngine.BRAVE -> {
+                val items = fetchBraveSsrResults(query)
+                buildResultsPageHtml(query, activeEngine, items, ResultSource.BRAVE)
+            }
+            SearchEngine.BING -> {
+                val items = fetchBingSsrResults(query)
+                buildResultsPageHtml(query, activeEngine, items, ResultSource.BING)
+            }
+            SearchEngine.ECOSIA -> {
+                val items = fetchEcosiaSsrResults(query)
+                buildResultsPageHtml(query, activeEngine, items, ResultSource.ECOSIA)
+            }
+            SearchEngine.DUCKDUCKGO -> {
+                val items = fetchDuckDuckGoSsrResults(query)
+                buildResultsPageHtml(query, activeEngine, items, ResultSource.DUCKDUCKGO)
+            }
+        }
     }
 
     /** Page markup for [fetchFormattedChromeSerpHtml]; separate so it can be tested offline. */
@@ -516,18 +546,26 @@ object SmartSearchService {
 
         val note = when {
             results.isEmpty() -> ""
-            source.label == activeEngine.displayName -> "Results from ${source.label}"
-            activeEngine == SearchEngine.GOOGLE ->
-                "Results from ${source.label}. Google's results page needs JavaScript that Nirvana can't run yet."
-            else -> "Results from ${source.label}. ${escapeHtml(activeEngine.displayName)} didn't return a page Nirvana could show."
+            source == ResultSource.GOOGLE -> "Google Search results"
+            source == ResultSource.STARTPAGE && activeEngine == SearchEngine.GOOGLE ->
+                "Google Search results via Startpage (Google index)"
+            else -> "Results from ${source.label}"
         }
+
+        val switcherLinks = SearchEngine.values()
+            .filter { it != activeEngine }
+            .joinToString(" ") { alt ->
+                val altUrl = alt.searchUrl + enc
+                "<a class=\"alt-pill\" href=\"${escapeHtml(altUrl)}\">Try ${escapeHtml(alt.displayName)}</a>"
+            }
 
         val body = if (results.isEmpty()) {
             """
             <div class="empty">
-              <div class="empty-t">No results for "$q"</div>
-              <div class="empty-s">Check your connection and try again, or search on DuckDuckGo directly.</div>
-              <a class="pill" href="https://html.duckduckgo.com/html/?q=$enc">Search on DuckDuckGo</a>
+              <div class="empty-t">No results returned from ${escapeHtml(activeEngine.displayName)} for "$q"</div>
+              <div class="empty-s">${escapeHtml(activeEngine.displayName)} blocked or returned an empty page. Open directly or choose another engine below:</div>
+              <a class="pill" href="${escapeHtml(activeEngine.searchUrl + enc)}">Open ${escapeHtml(activeEngine.displayName)} directly</a>
+              <div class="alt-row">$switcherLinks</div>
             </div>
             """.trimIndent()
         } else {
@@ -535,8 +573,11 @@ object SmartSearchService {
         }
 
         val sourceLink = when (source) {
+            ResultSource.GOOGLE -> "https://www.google.com/search?q=$enc"
+            ResultSource.STARTPAGE -> "https://www.startpage.com/sp/search?query=$enc"
+            ResultSource.BRAVE -> "https://search.brave.com/search?q=$enc"
             ResultSource.BING -> "https://www.bing.com/search?q=$enc"
-            ResultSource.WIKIPEDIA -> "https://en.m.wikipedia.org/w/index.php?search=$enc"
+            ResultSource.ECOSIA -> "https://www.ecosia.org/search?q=$enc"
             ResultSource.DUCKDUCKGO -> "https://html.duckduckgo.com/html/?q=$enc"
         }
 
@@ -544,27 +585,30 @@ object SmartSearchService {
         <!DOCTYPE html>
         <html>
         <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>$q - Search</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
+        <title>$q - ${escapeHtml(activeEngine.displayName)}</title>
         <style>
-          body { margin: 0; background: #FFFFFF; color: #1F1F1F; font-family: Roboto, Arial, sans-serif; font-size: 14px; }
-          a { text-decoration: none; }
-          .top { padding: 12px 16px 0 16px; border-bottom: 1px solid #EBEBEB; }
-          .q { display: flex; align-items: center; height: 44px; padding: 0 16px; border-radius: 22px; background: #F1F3F4; color: #1F1F1F; font-size: 16px; }
-          .tabs { display: flex; margin-top: 6px; }
-          .tab { padding: 12px 12px 10px 12px; color: #5F6368; font-size: 14px; }
+          * { box-sizing: border-box; max-width: 100%; }
+          html, body { margin: 0; padding: 0; width: 100%; max-width: 100vw; overflow-x: hidden; overflow-wrap: anywhere; word-wrap: break-word; background: #FFFFFF; color: #1F1F1F; font-family: Roboto, Arial, sans-serif; font-size: 14px; }
+          a { text-decoration: none; overflow-wrap: anywhere; }
+          .top { width: 100%; padding: 12px 16px 0 16px; border-bottom: 1px solid #EBEBEB; }
+          .q { display: flex; align-items: center; height: 44px; width: 100%; padding: 0 16px; border-radius: 22px; background: #F1F3F4; color: #1F1F1F; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .tabs { display: flex; margin-top: 6px; overflow-x: auto; }
+          .tab { padding: 12px 12px 10px 12px; color: #5F6368; font-size: 14px; white-space: nowrap; }
           .tab.on { color: #1F1F1F; border-bottom: 3px solid #1F1F1F; padding-bottom: 7px; }
           .note { color: #70757A; font-size: 12px; line-height: 17px; padding: 12px 16px 2px 16px; }
-          .r { padding: 14px 16px 16px 16px; border-bottom: 1px solid #F1F3F4; }
-          .site { display: flex; align-items: center; margin-bottom: 8px; }
-          .fav { width: 28px; height: 28px; border-radius: 14px; background: #F1F3F4; border: 1px solid #E8EAED; display: flex; align-items: center; justify-content: center; margin-right: 12px; }
+          .r { padding: 14px 16px 16px 16px; border-bottom: 1px solid #F1F3F4; width: 100%; }
+          .site { display: flex; align-items: center; margin-bottom: 8px; min-width: 0; }
+          .fav { width: 28px; height: 28px; flex-shrink: 0; border-radius: 14px; background: #F1F3F4; border: 1px solid #E8EAED; display: flex; align-items: center; justify-content: center; margin-right: 12px; }
           .fav img { width: 18px; height: 18px; }
           .sn { color: #1F1F1F; font-size: 14px; line-height: 20px; }
-          .crumb { color: #4D5156; font-size: 12px; line-height: 18px; }
-          .t { color: #1A0DAB; font-size: 20px; line-height: 26px; }
-          .s { color: #474747; font-size: 14px; line-height: 22px; margin: 6px 0 0 0; }
+          .crumb { color: #4D5156; font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+          .t { color: #1A0DAB; font-size: 19px; line-height: 25px; display: inline-block; overflow-wrap: anywhere; }
+          .s { color: #474747; font-size: 14px; line-height: 22px; margin: 6px 0 0 0; overflow-wrap: anywhere; }
           .more { padding: 20px 16px 28px 16px; }
           .pill { display: block; text-align: center; padding: 12px; border-radius: 22px; background: #F1F3F4; color: #1F1F1F; font-size: 14px; }
+          .alt-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+          .alt-pill { display: inline-block; padding: 8px 14px; border-radius: 18px; background: #F1F3F4; color: #1F1F1F; font-size: 13px; }
           .empty { padding: 32px 16px; }
           .empty-t { font-size: 18px; line-height: 24px; color: #1F1F1F; }
           .empty-s { font-size: 14px; line-height: 21px; color: #474747; margin: 8px 0 20px 0; }
@@ -575,14 +619,12 @@ object SmartSearchService {
             <div class="q">$q</div>
             <div class="tabs">
               <span class="tab on">All</span>
-              <a class="tab" href="https://www.bing.com/images/search?q=$enc">Images</a>
-              <a class="tab" href="https://www.bing.com/videos/search?q=$enc">Videos</a>
-              <a class="tab" href="https://www.bing.com/news/search?q=$enc">News</a>
+              <a class="tab" href="$sourceLink">More on ${escapeHtml(source.label)}</a>
             </div>
           </div>
           ${if (note.isNotEmpty()) "<div class=\"note\">$note</div>" else ""}
           $body
-          ${if (results.isNotEmpty()) "<div class=\"more\"><a class=\"pill\" href=\"$sourceLink\">More results on ${source.label}</a></div>" else ""}
+          ${if (results.isNotEmpty()) "<div class=\"more\"><a class=\"pill\" href=\"$sourceLink\">Open in ${escapeHtml(source.label)}</a></div>" else ""}
         </body>
         </html>
         """.trimIndent()
@@ -613,6 +655,137 @@ object SmartSearchService {
               $snippet
             </div>
         """.trimIndent()
+    }
+
+    private fun fetchGoogleMobileSsrResults(query: String): List<SerpResultItem> {
+        val list = mutableListOf<SerpResultItem>()
+        try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val endpoint = "https://www.google.com/search?gbv=1&hl=en&q=$encoded"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*")
+                setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            }
+            if (conn.responseCode == 200) {
+                val html = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
+                val linkPattern = Pattern.compile(
+                    "<a[^>]*href=\"/url\\?q=(https?://[^&\"]+)[^\"]*\"[^>]*>(.*?)</a>",
+                    Pattern.DOTALL
+                )
+                val m = linkPattern.matcher(html)
+                val seen = HashSet<String>()
+                while (m.find() && list.size < 12) {
+                    val decoded = try { java.net.URLDecoder.decode(m.group(1) ?: "", "UTF-8") } catch (_: Exception) { "" }
+                    if (decoded.startsWith("http") && !decoded.contains("google.") && seen.add(decoded)) {
+                        val title = cleanTagText(m.group(2) ?: "")
+                        if (title.length >= 3) {
+                            val host = try { Uri.parse(decoded).host ?: decoded } catch (_: Exception) { decoded }
+                            list.add(SerpResultItem(title, decoded, host, ""))
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    private fun fetchStartpageSsrResults(query: String): List<SerpResultItem> {
+        val list = mutableListOf<SerpResultItem>()
+        try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val endpoint = "https://www.startpage.com/sp/search?query=$encoded"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*")
+            }
+            if (conn.responseCode == 200) {
+                val html = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
+                val linkPattern = Pattern.compile(
+                    "<a[^>]*class=\"[^\"]*result-link[^\"]*\"[^>]*href=\"(https?://[^\"]+)\"[^>]*>(.*?)</a>",
+                    Pattern.DOTALL
+                )
+                val m = linkPattern.matcher(html)
+                val seen = HashSet<String>()
+                while (m.find() && list.size < 12) {
+                    val url = decodeHtmlBasic(m.group(1) ?: "")
+                    val title = cleanTagText(m.group(2) ?: "")
+                    if (title.isNotEmpty() && url.startsWith("http") && seen.add(url)) {
+                        val host = try { Uri.parse(url).host ?: url } catch (_: Exception) { url }
+                        list.add(SerpResultItem(title, url, host, ""))
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    private fun fetchBraveSsrResults(query: String): List<SerpResultItem> {
+        val list = mutableListOf<SerpResultItem>()
+        try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val endpoint = "https://search.brave.com/search?q=$encoded"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*")
+            }
+            if (conn.responseCode == 200) {
+                val html = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
+                val linkPattern = Pattern.compile(
+                    "<a[^>]*class=\"[^\"]*heading-serpresult[^\"]*\"[^>]*href=\"(https?://[^\"]+)\"[^>]*>(.*?)</a>",
+                    Pattern.DOTALL
+                )
+                val m = linkPattern.matcher(html)
+                val seen = HashSet<String>()
+                while (m.find() && list.size < 12) {
+                    val url = decodeHtmlBasic(m.group(1) ?: "")
+                    val title = cleanTagText(m.group(2) ?: "")
+                    if (title.isNotEmpty() && url.startsWith("http") && seen.add(url)) {
+                        val host = try { Uri.parse(url).host ?: url } catch (_: Exception) { url }
+                        list.add(SerpResultItem(title, url, host, ""))
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    private fun fetchEcosiaSsrResults(query: String): List<SerpResultItem> {
+        val list = mutableListOf<SerpResultItem>()
+        try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val endpoint = "https://www.ecosia.org/search?q=$encoded"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*")
+            }
+            if (conn.responseCode == 200) {
+                val html = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
+                val linkPattern = Pattern.compile(
+                    "<a[^>]*data-test-id=\"result-link\"[^>]*href=\"(https?://[^\"]+)\"[^>]*>(.*?)</a>",
+                    Pattern.DOTALL
+                )
+                val m = linkPattern.matcher(html)
+                val seen = HashSet<String>()
+                while (m.find() && list.size < 12) {
+                    val url = decodeHtmlBasic(m.group(1) ?: "")
+                    val title = cleanTagText(m.group(2) ?: "")
+                    if (title.isNotEmpty() && url.startsWith("http") && seen.add(url)) {
+                        val host = try { Uri.parse(url).host ?: url } catch (_: Exception) { url }
+                        list.add(SerpResultItem(title, url, host, ""))
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return list
     }
 
     private fun fetchDuckDuckGoSsrResults(query: String): List<SerpResultItem> {

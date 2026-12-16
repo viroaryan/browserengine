@@ -848,7 +848,7 @@ class MainActivity : AppCompatActivity() {
                 (!navOk || SmartSearchService.isSearchWallOrEmpty(engine, resolvedUrl, snippet))
 
             if (useFallback) {
-                val serpHtml = SmartSearchService.fetchFormattedChromeSerpHtml(query, engine)
+                val serpHtml = SmartSearchService.fetchFormattedChromeSerpHtml(query, engine, prefs.forceDarkWeb)
                 tab.cachedHtml = serpHtml
                 tab.url = targetUrl
                 tabEngine.loadHtml(serpHtml, "")

@@ -57,8 +57,8 @@ class BrowserModelsTest {
     }
 
     @Test
-    fun googleResultsComeThroughStartpageAndItsCheckIsNotAWall() {
-        assertTrue(SearchEngine.GOOGLE.searchUrl.startsWith("https://www.startpage.com/sp/search?query="))
+    fun googleUsesDirectGoogleUrlAndDoesNotFallBackToDuckDuckGo() {
+        assertTrue(SearchEngine.GOOGLE.searchUrl.startsWith("https://www.google.com/search?q="))
         assertFalse(
             SmartSearchService.isSearchWallOrEmpty(
                 SearchEngine.GOOGLE,
@@ -74,6 +74,15 @@ class BrowserModelsTest {
                 ""
             )
         )
+        // Google SERP builder must never label Google queries as "Results from DuckDuckGo".
+        val googleHtml = SmartSearchService.buildResultsPageHtml(
+            query = "rust",
+            activeEngine = SearchEngine.GOOGLE,
+            results = emptyList(),
+            source = SmartSearchService.ResultSource.GOOGLE
+        )
+        assertTrue(googleHtml.contains("max-width: 100vw"))
+        assertFalse(googleHtml.contains("Results from DuckDuckGo"))
     }
 
     @Test

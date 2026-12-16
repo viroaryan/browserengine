@@ -674,6 +674,29 @@ class NirvanaEngine internal constructor(
 
     companion object {
         /**
+         * Resolves [query] via the Rust `nirvana_net::search_engine` Chrome-header HTTP/2+zstd
+         * pipeline for [providerName], returning a mobile-bounded SERP HTML string or null.
+         */
+        @JvmStatic
+        fun fetchSearchSerpHtml(providerName: String, query: String, darkMode: Boolean = false): String? {
+            return try {
+                NativeLibrary.ensure()
+                nativeFetchSearchSerpHtml(providerName, query, darkMode)
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        @JvmStatic
+        private external fun nativeFetchSearchSerpHtml(
+            providerName: String,
+            query: String,
+            darkMode: Boolean
+        ): String?
+
+        /**
          * Wraps an existing tab id without taking ownership: closing the handle keeps
          * the tab (and its page state) alive in the native session.
          */

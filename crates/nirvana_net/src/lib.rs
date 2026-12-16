@@ -17,6 +17,7 @@ pub mod loader;
 pub mod quic_h3;
 pub mod response;
 pub mod sandbox;
+pub mod search_engine;
 pub mod security;
 pub mod tls;
 pub mod web_security;
@@ -43,6 +44,21 @@ pub use http::HttpHandler;
 pub use loader::ResourceLoader;
 pub use response::Response;
 pub use sandbox::{BlockReason, RequestKind, SandboxCounters, SecurityGate};
+pub use search_engine::{
+    decode_base64_url, decode_bing_ck_u_param, decode_html_entities, evaluate_instant_math,
+    evaluate_unit_conversion, extract_json_ld_from_html, is_safe_http_url,
+    is_search_wall_or_empty, parse_json, parse_query_params, parse_xml_document, percent_decode,
+    unwrap_tracking_url, url_encode, url_encode_plus, BuiltSearchRequest, FaqItem, HtmlDocument,
+    HtmlNode, HtmlNodeKind, HttpClientTransport, InstantAnswer, InstantAnswerKind, JsonValue,
+    KnowledgePanel, NewsCard, ParsedQueryOperators, SafeSearchLevel, SearchAttemptOutcome,
+    SearchCacheStats, SearchDispatcher, SearchError, SearchHeadersProfile, SearchProvider,
+    SearchQuery, SearchRegion, SearchRequestBuilder, SearchResolutionStep, SearchResultCache,
+    SearchTransport, SearchWallDetector, SerpCacheKey, SerpDocument, SerpHtmlRenderer,
+    SerpJsonLdSummary, SerpParseDiagnostics, SerpParser, SerpRenderOptions, SerpRenderTheme,
+    SerpResultItem, Sitelink, SpellingCorrection, SpellingKind, StepAttemptLog, StepFailure,
+    TimeRangeFilter, TrackingWrapperKind, TransportResponse, UnwrappedUrl, WallDetectionResult,
+    WallReason, XmlElement,
+};
 pub use ws::{Incoming, WsClient, WsError, WsUrl};
 pub use security::{is_mixed_content, CspDirective, CspPolicy, Origin};
 pub use chrome_net_zstd::{
