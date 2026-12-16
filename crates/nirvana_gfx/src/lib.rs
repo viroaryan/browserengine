@@ -18,6 +18,7 @@ pub mod layer;
 pub mod paint_controls_svg;
 pub mod path2d_conic;
 pub mod retained_dl;
+pub mod safe_image_decode;
 pub mod shadow;
 mod sticky;
 pub mod svg;
@@ -78,4 +79,24 @@ pub use paint_controls_svg::{
     SvgUseError, SvgUseResolutionReport, SvgUseResolver, SvgViewBox, Transform2D,
     dither_threshold, flatten_svg_path, linear_to_srgb_f32, linear_to_srgb_u8,
     normalize_css_gradient_stops, parse_svg_path_data, srgb_f32_to_linear, srgb_u8_to_linear,
+};
+pub use safe_image_decode::{
+    AnimationBudgetDecision, AnimationCapReason, ColorSpaceHint, CorruptRecoveryAction,
+    CorruptRecoveryReport, DecodeRejectionReason, DecodedAssetRecord, DecodedAssetRegistry,
+    DomPlaceholderSwatch, DownscaleColorMode, DownscaleKernelKind, EvictedAssetSummary,
+    EvictionBatchReport, ExifOrientation, FormatCountHistogram, HeaderSniffError,
+    IcoDirectoryEntry, IcoSelectionReason, IcoSelectionResult, ImageContainerFormat,
+    ImageDecodeStatsReport, ImageMemoryBudgetConfig, ImagePriority, IsoBmffBoxHeader,
+    JpegScanMode, MemoryPressureLevel, PlaceholderSource, PngColorType, RgbaDownscaleKernel,
+    SafeAnimatedFrame, SafeAnimatedImageResult, SafeDecodeError, SafeDecodeOptions,
+    SafeDecodedStaticResult, SniffOptions, SniffWarning, SniffedImageHeader, TabBudgetState,
+    TabImageMemoryGovernor, TargetDecodePlan, TargetDisplaySpec, ABSOLUTE_MAX_DECODE_PIXELS,
+    ABSOLUTE_MAX_IMAGE_DIMENSION_PX, DEFAULT_DESKTOP_BUDGET_BYTES,
+    DEFAULT_LOW_RAM_MOBILE_BUDGET_BYTES, DEFAULT_MAX_ANIMATED_TOTAL_BYTES,
+    DEFAULT_MAX_DECODED_DIMENSION_PX, DEFAULT_MAX_SINGLE_IMAGE_BYTES,
+    DEFAULT_MIN_ANIM_FRAME_DELAY_MS, DEFAULT_MOBILE_GLOBAL_BUDGET_BYTES,
+    DEFAULT_SNIFF_SCAN_BYTES, DEFAULT_TAB_HARD_CAP_BYTES, DEFAULT_TAB_SOFT_CAP_BYTES,
+    apply_exif_orientation_rgba8, build_corrupt_fallback_image, recover_corrupt_image_bytes,
+    safe_decode_bounded, safe_decode_with_animation_bounded, safe_prepare_animated_frames,
+    select_best_ico_entry, sniff_image_header, sniff_image_header_with_options,
 };

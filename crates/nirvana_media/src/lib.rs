@@ -3,8 +3,32 @@
 pub mod av_codecs_pipeline;
 pub mod hls_dash;
 pub mod mse;
+pub mod streaming_resilience;
 pub mod subtitles;
 pub mod web_audio;
+
+pub use streaming_resilience::{
+    AbrRecoveryConfig, AbrRecoveryController, AbrRungSpec, AbrSwitchDecision, BoxSizeKind,
+    ChunkIngestResult, CodedFrameEvictionPlan, CodedFrameRecord, ContainerAnomaly,
+    ContainerAnomalyKind, ContainerCodecFamily, ContainerFormatKind, ContainerSanitizer,
+    DEFAULT_BACK_BUFFER_SAFETY_US, DEFAULT_MAX_CONTAINER_ALLOC_BYTES, DEFAULT_MAX_CONTAINER_DEPTH,
+    DEFAULT_MAX_SINGLE_READ_BYTES, DEFAULT_MIN_FORWARD_BUFFER_US, DEFAULT_MOBILE_MSE_QUOTA_BYTES,
+    DEFAULT_QUOTA_HIGH_WATERMARK, DEFAULT_QUOTA_LOW_WATERMARK, DecoderImplementation,
+    DeterministicJitterRng, DiagnosticEvent, DiagnosticRingBuffer, EvictionPhase, EvictionRange,
+    Fmp4BoxHeader, GopGroupSummary, GopSeekIndex, H264NalSanitizer, HttpFailureKind,
+    KeyframeIndexEntry, LiveDriftAction, ManifestPollSnapshot, ManifestRefreshReason,
+    ManifestStallDetector, MediaDecoderFallbackPlanner, MediaTrackKind, MirrorCircuitState,
+    MirrorEndpoint, MirrorEndpointPool, MseQuotaConfig, MseQuotaMetrics, MseReadRequest,
+    MseReadSpan, MseReaderOpenParams, MseSourceQuotaGovernor, MseStreamBoundsValidator,
+    MseSwitchEvent, MseSwitchStateRegistry, PlaybackErrorClass, PlaybackErrorContext,
+    RebufferCause, RebufferIncident, RebufferIncidentMonitor, RecoveryAction, ResilienceResult,
+    ResilienceSeverity, SanitizedChunkReport, SanitizedFormat, SanitizedNalUnit, SeekSnapMode,
+    SegmentFetchPolicy, SegmentRetryDecision, SegmentRetryStateMachine, StreamingHealthJson,
+    StreamingHealthReport, StreamingHealthStatus, StreamingResilienceError,
+    StreamingSessionConfig, StreamingSessionCoordinator, ThroughputEwmaTracker, ThroughputSample,
+    ValidByteSpan, WebmEbmlElement, WebmSimpleBlockHeader, secs_to_nonneg_us_clamped,
+    secs_to_us_checked, us_to_secs,
+};
 
 pub use av_codecs_pipeline::{
     AdaptiveJitterBuffer, AudioData, AudioDataCopyToOptions, AudioDecoder, AudioDecoderConfig,

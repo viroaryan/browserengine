@@ -260,6 +260,10 @@ pub struct NirvanaEngine {
     images_in_flight: HashSet<String>,
     /// Bumped per document, so loaders of a page the user left stop early.
     image_generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Per-tab OOM-safe image decode budget, bomb blocker, and animated frame cap governor.
+    image_governor: Arc<std::sync::Mutex<nirvana_gfx::safe_image_decode::TabImageMemoryGovernor>>,
+    /// Mobile video streaming recovery, ABR hysteresis, and container resilience coordinator.
+    media_resilience: nirvana_media::streaming_resilience::StreamingSessionCoordinator,
     /// A committed page's scripts, waiting for the next timer tick (progressive commit).
     pending_page_scripts: Option<Box<PendingPageScripts>>,
     /// When the progressive commit painted, so scripts wait until that frame was shown.
@@ -353,6 +357,8 @@ pub struct NavSnapshot {
     /// Images are loaded in the background after the first paint (the app), so the
     /// navigation itself must not wait for them.
     pub defer_images: bool,
+    /// Shared per-tab image memory governor for OOM-safe wave prefetch decoding.
+    pub image_governor: Arc<std::sync::Mutex<nirvana_gfx::safe_image_decode::TabImageMemoryGovernor>>,
 }
 
 /// Kind of `<script>` element discovered in the DOM.
@@ -531,6 +537,10 @@ impl NirvanaEngine {
             image_sender: None,
             images_in_flight: HashSet::new(),
             image_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            image_governor: Arc::new(std::sync::Mutex::new(
+                nirvana_gfx::safe_image_decode::TabImageMemoryGovernor::mobile_default(),
+            )),
+            media_resilience: nirvana_media::streaming_resilience::StreamingSessionCoordinator::mobile_default(),
             site_permissions: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::SitePermissions::new())),
             page_requests: std::rc::Rc::new(std::cell::RefCell::new(nirvana_js::PageRequests::new())),
             csp_policy: None,
@@ -1292,6 +1302,7 @@ impl NirvanaEngine {
             viewport_w: (self.width as f32 / self.scale_factor).max(10.0),
             viewport_h: (self.height as f32 / self.scale_factor).max(10.0),
             defer_images: self.background_images,
+            image_governor: self.image_governor.clone(),
         }
     }
 
@@ -1535,6 +1546,7 @@ impl NirvanaEngine {
     pub fn clear_image_cache(&mut self) {
         self.images.clear();
         self.animated.clear();
+        self.image_governor.lock().unwrap_or_else(|e| e.into_inner()).release_tab(1);
         self.css_timeline.reset();
         self.images.shrink_to_fit();
     }
@@ -1638,6 +1650,7 @@ impl NirvanaEngine {
         self.page_title = discover_title(&dom);
         self.images.clear();
         self.animated.clear();
+        self.image_governor.lock().unwrap_or_else(|e| e.into_inner()).release_tab(1);
         self.css_timeline.reset();
         self.failed_bg_urls.clear();
         self.images_cache_dirty = true;
@@ -1858,6 +1871,7 @@ impl NirvanaEngine {
 
         self.images.clear();
         self.animated.clear();
+        self.image_governor.lock().unwrap_or_else(|e| e.into_inner()).release_tab(1);
         self.css_timeline.reset();
         self.failed_bg_urls.clear();
         self.images_cache_dirty = true;
@@ -2273,8 +2287,18 @@ impl NirvanaEngine {
             self.anim_sample_ms = self.anim_time_ms;
             self.smooth_sched.notify_animation_script_epoch(self.anim_epoch);
         } else if anim_running {
-            let sched_ms = self.now_sched_ms();
-            let sched_interval = self.smooth_sched.plan_restyle_interval_ms(sched_ms) as f64;
+            let sched_ms = self.anim_time_ms.max(0.0).round() as u64;
+            let heavy_or_scrolling = self.anim_frame_cost_ms >= 8.0
+                || self.smooth_sched.should_repaint_animation_tick(sched_ms) == false
+                    && matches!(
+                        self.gesture_target,
+                        GestureTarget::Page | GestureTarget::Element(_)
+                    );
+            let sched_interval = if heavy_or_scrolling {
+                self.smooth_sched.plan_restyle_interval_ms(sched_ms) as f64
+            } else {
+                16.0
+            };
             let interval = (f64::from(self.anim_frame_cost_ms) * 3.0)
                 .clamp(16.0, 250.0)
                 .max(sched_interval);
@@ -2632,7 +2656,12 @@ impl NirvanaEngine {
                         && r.status >= 200
                         && r.status < 300
                         && r.body.len() <= self.budget.limits().max_image_bytes
-                        && let Ok((dec, anim)) = decode_image_with_animation(&r.body)
+                        && let Some((dec, anim)) = decode_image_safely_with_governor(
+                            &r.body,
+                            &self.image_governor,
+                            self.width,
+                            self.height,
+                        )
                     {
                         let canonical = u.as_str().to_string();
                         self.store_image_arc(&raw, &canonical, std::sync::Arc::new(dec), anim);
@@ -2696,7 +2725,14 @@ impl NirvanaEngine {
                             .fetch_fast_with_headers(target, &headers)
                             .ok()
                             .filter(|r| r.status >= 200 && r.status < 300 && r.body.len() <= max_bytes)
-                            .and_then(|r| decode_image_with_animation(&r.body).ok());
+                            .and_then(|r| {
+                                decode_image_safely_with_governor(
+                                    &r.body,
+                                    &self.image_governor,
+                                    self.width,
+                                    self.height,
+                                )
+                            });
                         if let Some((dec, anim)) = ok {
                             decoded_out.lock().unwrap_or_else(|e| e.into_inner()).push((
                                 raw.clone(),
@@ -2820,9 +2856,14 @@ impl NirvanaEngine {
                         && resp.status < 300
                         && resp.body.len() <= max_image_bytes =>
                 {
-                    match decode_image_with_animation(&resp.body) {
-                        Ok((dec, anim)) => vec![(src.clone(), img_url.as_str(), Arc::new(dec), anim)],
-                        Err(_) => Vec::new(),
+                    match decode_image_safely_with_governor(
+                        &resp.body,
+                        &self.image_governor,
+                        self.width,
+                        self.height,
+                    ) {
+                        Some((dec, anim)) => vec![(src.clone(), img_url.as_str(), Arc::new(dec), anim)],
+                        None => Vec::new(),
                     }
                 }
                 _ => Vec::new(),
@@ -2832,6 +2873,8 @@ impl NirvanaEngine {
             // hundreds of OS threads (each with its own stack and decode buffers).
             let workers = jobs.len().min(IMAGE_FETCH_WORKERS);
             let next = std::sync::atomic::AtomicUsize::new(0);
+            let gov_ref = &self.image_governor;
+            let (vp_w, vp_h) = (self.width, self.height);
             let slots: Vec<std::sync::Mutex<Option<(String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>)>>> =
                 (0..jobs.len()).map(|_| std::sync::Mutex::new(None)).collect();
             std::thread::scope(|s| {
@@ -2857,8 +2900,7 @@ impl NirvanaEngine {
                                     && resp.status < 300
                                     && resp.body.len() <= max_image_bytes =>
                             {
-                                decode_image_with_animation(&resp.body)
-                                    .ok()
+                                decode_image_safely_with_governor(&resp.body, gov_ref, vp_w, vp_h)
                                     .map(|(dec, anim)| (src.clone(), img_url.as_str(), Arc::new(dec), anim))
                             }
                             _ => None,
@@ -2928,12 +2970,15 @@ impl NirvanaEngine {
         let referer = self.current_url.clone();
         let queue = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(jobs)));
         let workers = queue.lock().map_or(1, |q| q.len()).min(IMAGE_FETCH_WORKERS);
+        let gov_arc = self.image_governor.clone();
+        let (vp_w, vp_h) = (self.width, self.height);
         for _ in 0..workers {
             let queue = queue.clone();
             let tx = tx.clone();
             let generation = generation.clone();
             let loader = loader.clone();
             let referer = referer.clone();
+            let gov_arc = gov_arc.clone();
             let spawned = std::thread::Builder::new()
                 .name("nirvana-img".into())
                 .spawn(move || loop {
@@ -2955,8 +3000,7 @@ impl NirvanaEngine {
                     }
                     let out = match loader.fetch_with_headers(&img_url, &headers) {
                         Ok(resp) if (200..300).contains(&resp.status) && resp.body.len() <= max_image_bytes => {
-                            decode_image_with_animation(&resp.body)
-                                .ok()
+                            decode_image_safely_with_governor(&resp.body, &gov_arc, vp_w, vp_h)
                                 .map(|(dec, anim)| (img_url.as_str().to_string(), Arc::new(dec), anim))
                         }
                         _ => None,
@@ -4841,6 +4885,25 @@ impl NirvanaEngine {
         &self.smooth_sched
     }
 
+    /// Returns a reference to the mobile video streaming resilience coordinator.
+    #[inline]
+    pub fn media_resilience(&self) -> &nirvana_media::streaming_resilience::StreamingSessionCoordinator {
+        &self.media_resilience
+    }
+
+    /// Exports mobile video streaming health diagnostics as RFC-8259 JSON.
+    pub fn streaming_health_json(&self) -> String {
+        self.media_resilience.health_json()
+    }
+
+    /// Returns live image memory budget statistics (`total_decoded`, `bytes_saved`, `bombs_blocked`).
+    pub fn image_memory_stats(&self) -> nirvana_gfx::safe_image_decode::ImageDecodeStatsReport {
+        self.image_governor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stats()
+    }
+
     /// Steps the active JS event loop timers by `delta_ms` milliseconds and fires expired timers.
     ///
     /// A frame timer budget bounds the whole tick, so a page whose `setInterval` callback
@@ -5191,10 +5254,11 @@ impl NirvanaEngine {
                 crate::smooth_scroll_sched::AnimationPropertyMask::TRANSFORM
                     .union(crate::smooth_scroll_sched::AnimationPropertyMask::OPACITY),
                 1000.0,
-                true,
+                self.anim_frame_cost_ms >= 8.0,
             );
             self.smooth_sched.upsert_css_animation(track);
-            let decision = self.smooth_sched.plan_animation_tick(self.now_sched_ms());
+            let anim_ms = self.anim_time_ms.max(0.0).round() as u64;
+            let decision = self.smooth_sched.plan_animation_tick(anim_ms);
             decision.needs_restyle || decision.needs_repaint
         } else {
             self.smooth_sched.remove_css_animation(1);
@@ -6644,7 +6708,12 @@ pub fn fetch_navigation_offline_safe(
                                     if accepted
                                         && r.status >= 200
                                         && r.status < 300
-                                        && let Ok((dec, anim)) = decode_image_with_animation(&r.body)
+                                        && let Some((dec, anim)) = decode_image_safely_with_governor(
+                                            &r.body,
+                                            &snap.image_governor,
+                                            snap.viewport_w.max(512.0) as u32,
+                                            snap.viewport_h.max(512.0) as u32,
+                                        )
                                     {
                                         img_results.lock().unwrap_or_else(|e| e.into_inner()).push((
                                             src.clone(),
@@ -6730,6 +6799,35 @@ const DEFAULT_LAYOUT_VIEWPORT_WIDTH: f32 = 980.0;
 /// mobile Chromium): `width=device-width` or an `initial-scale` alone give the device
 /// width (divided by the scale) and an explicit `width=N` gives N. `None` when there is
 /// no usable tag (the caller picks the default).
+/// OOM-safe image decode helper backed by `nirvana_gfx::safe_image_decode`:
+/// - Sniffs container headers BEFORE allocating RGBA buffers (blocks image bombs).
+/// - Bounds oversized camera photos to viewport scale while keeping natural aspect ratio.
+/// - Caps animated GIF/APNG/WebP total frame memory & frame rates.
+/// - Repairs truncated PNG/JPEG/GIF trailers cleanly.
+fn decode_image_safely_with_governor(
+    bytes: &[u8],
+    governor: &std::sync::Mutex<nirvana_gfx::safe_image_decode::TabImageMemoryGovernor>,
+    viewport_w: u32,
+    viewport_h: u32,
+) -> Option<(nirvana_gfx::image::DecodedImage, Option<AnimatedImage>)> {
+    use nirvana_gfx::safe_image_decode::{safe_decode_with_animation_bounded, SafeDecodeError, SafeDecodeOptions};
+    let mut opts = SafeDecodeOptions::default();
+    opts.display.css_width = 0.0;
+    opts.display.css_height = 0.0;
+    opts.display.allow_upscale = false;
+    opts.display.viewport_width_px = viewport_w.max(512);
+    opts.display.viewport_height_px = viewport_h.max(512);
+    let res = {
+        let mut gov = governor.lock().unwrap_or_else(|e| e.into_inner());
+        safe_decode_with_animation_bounded(bytes, &mut gov, &opts)
+    };
+    match res {
+        Ok(pair) => Some(pair),
+        Err(SafeDecodeError::BudgetRejected { .. }) => None,
+        Err(_) => decode_image_with_animation(bytes).ok(),
+    }
+}
+
 pub fn meta_viewport_layout_width(dom: &DomTree, device_w: f32) -> Option<f32> {
     let content = dom.nodes().find_map(|id| {
         (dom.tag_name(id).is_some_and(|t| t.eq_ignore_ascii_case("meta"))

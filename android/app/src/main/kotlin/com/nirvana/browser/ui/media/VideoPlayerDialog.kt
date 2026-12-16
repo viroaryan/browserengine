@@ -102,6 +102,10 @@ object VideoPlayerDialog {
     }
 
     /** Entry point from a media tap. */
+    private val blobExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "nirvana-blob-mse").apply { isDaemon = true }
+    }
+
     fun show(activity: Activity, mediaUrl: String, pageUrl: String?, info: String?, page: PageBridge?) {
         when {
             mediaUrl.startsWith("mse:") -> {
@@ -113,12 +117,23 @@ object VideoPlayerDialog {
                 PlayerSession(activity, pageUrl, info, page).openMse(id)
             }
             mediaUrl.startsWith("blob:") -> {
-                val id = page?.let { materializeBlob(it, mediaUrl, info) }
-                if (id == null) {
+                val bridge = page
+                if (bridge == null) {
                     toast(activity, "This site's media can't be played here yet")
                     return
                 }
-                PlayerSession(activity, pageUrl, info, page).openMse(id)
+                // Materialize large page blobs off the UI main thread so playback setup never freezes UI.
+                blobExecutor.execute {
+                    val id = runCatching { materializeBlob(bridge, mediaUrl, info) }.getOrNull()
+                    activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        if (id == null) {
+                            toast(activity, "This site's media can't be played here yet")
+                        } else {
+                            PlayerSession(activity, pageUrl, info, page).openMse(id)
+                        }
+                    }
+                }
             }
             else -> PlayerSession(activity, pageUrl, info, page).openProgressive(mediaUrl)
         }

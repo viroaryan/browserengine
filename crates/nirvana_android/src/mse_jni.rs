@@ -8,7 +8,9 @@ use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass};
 use jni::sys::{jdouble, jint, jlong, jstring};
 use nirvana_core::media_source::{self as mse, Read};
+use nirvana_media::streaming_resilience::{MseStreamBoundsValidator, MseSwitchStateRegistry};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, OnceLock};
 
 /// `-2` from `nativeRead`: the page appended a different init segment (quality or codec
 /// change); `nativeSwitchTime` gives where the new one starts.
@@ -16,8 +18,14 @@ const READ_SWITCH: jint = -2;
 const READ_EOF: jint = -1;
 const READ_WAIT: jint = 0;
 
+static SWITCH_REGISTRY: OnceLock<Mutex<MseSwitchStateRegistry>> = OnceLock::new();
+
+fn switch_registry() -> &'static Mutex<MseSwitchStateRegistry> {
+    SWITCH_REGISTRY.get_or_init(|| Mutex::new(MseSwitchStateRegistry::new()))
+}
+
 thread_local! {
-    static LAST_SWITCH: std::cell::Cell<f64> = const { std::cell::Cell::new(f64::NAN) };
+    static LAST_SWITCH_READER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Opens a reader for `track` of MediaSource `id` from `time` seconds. -1 while the page has
@@ -30,8 +38,22 @@ pub extern "system" fn Java_com_nirvana_browser_engine_MseBridge_nativeOpenReade
     track: jint,
     time: jdouble,
 ) -> jlong {
-    catch_unwind(|| mse::open_reader(id.max(0) as u64, track.max(0) as usize, time.max(0.0)).map_or(-1, |r| r as jlong))
-        .unwrap_or(-1)
+    catch_unwind(|| {
+        let validator = MseStreamBoundsValidator::default();
+        let Ok(params) = validator.validate_open_params(id, track, time) else {
+            return -1;
+        };
+        let Some(reader_id) =
+            mse::open_reader(params.source_id, params.track_index, params.start_time_secs)
+        else {
+            return -1;
+        };
+        if let Ok(mut reg) = switch_registry().lock() {
+            reg.register_reader(reader_id);
+        }
+        reader_id as jlong
+    })
+    .unwrap_or(-1)
 }
 
 #[unsafe(no_mangle)]
@@ -40,7 +62,15 @@ pub extern "system" fn Java_com_nirvana_browser_engine_MseBridge_nativeCloseRead
     _class: JClass,
     reader: jlong,
 ) {
-    let _ = catch_unwind(|| mse::close_reader(reader.max(0) as u64));
+    let _ = catch_unwind(|| {
+        if reader >= 0 {
+            let rid = reader as u64;
+            mse::close_reader(rid);
+            if let Ok(mut reg) = switch_registry().lock() {
+                reg.close_reader(rid);
+            }
+        }
+    });
 }
 
 /// Copies up to `len` bytes into `buf[off..]`. Returns the count, 0 when the page hasn't
@@ -55,13 +85,20 @@ pub extern "system" fn Java_com_nirvana_browser_engine_MseBridge_nativeRead(
     len: jint,
 ) -> jint {
     catch_unwind(AssertUnwindSafe(|| {
-        if len <= 0 {
+        if len <= 0 || reader < 0 {
             return READ_WAIT;
         }
-        match mse::read(reader.max(0) as u64, len as usize) {
+        let buf_len = env.get_array_length(&buf).unwrap_or(0).max(0) as usize;
+        let validator = MseStreamBoundsValidator::default();
+        let Ok(req) = validator.validate_read_request(reader, buf_len, i64::from(off), i64::from(len))
+        else {
+            return READ_EOF;
+        };
+        match mse::read(req.reader_id, req.span.len) {
             Read::Data(d) => {
                 let bytes: Vec<i8> = d.iter().map(|&b| b as i8).collect();
-                if env.set_byte_array_region(&buf, off, &bytes).is_err() {
+                let safe_off = req.span.offset as jint;
+                if env.set_byte_array_region(&buf, safe_off, &bytes).is_err() {
                     return READ_EOF;
                 }
                 bytes.len() as jint
@@ -69,7 +106,10 @@ pub extern "system" fn Java_com_nirvana_browser_engine_MseBridge_nativeRead(
             Read::Wait => READ_WAIT,
             Read::Eof => READ_EOF,
             Read::Switch(t) => {
-                LAST_SWITCH.with(|c| c.set(t));
+                if let Ok(mut reg) = switch_registry().lock() {
+                    let _ = reg.record_switch(req.reader_id, t, None, None);
+                }
+                LAST_SWITCH_READER.with(|c| c.set(req.reader_id));
                 READ_SWITCH
             }
         }
@@ -80,7 +120,12 @@ pub extern "system" fn Java_com_nirvana_browser_engine_MseBridge_nativeRead(
 /// Start time of the period that the last `-2` from `nativeRead` on this thread announced.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_MseBridge_nativeSwitchTime(_env: JNIEnv, _class: JClass) -> jdouble {
-    LAST_SWITCH.with(|c| c.get())
+    let reader_id = LAST_SWITCH_READER.with(|c| c.get());
+    switch_registry()
+        .lock()
+        .ok()
+        .and_then(|mut reg| reg.consume_switch_time(reader_id).ok().flatten())
+        .unwrap_or(f64::NAN)
 }
 
 /// `{"tracks":[{"mime":"video/mp4; codecs=..","ranges":[[s,e],..]}],"duration":d,"ended":b}`,
