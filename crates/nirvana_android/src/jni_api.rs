@@ -2034,3 +2034,63 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFetch
         env.new_string(html).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
     }
 }
+
+/// Fetches search results via the official Google Programmable Search JSON API
+/// (`customsearch/v1`) and renders a 100vw-bounded native SERP HTML document.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFetchGoogleCustomSearchHtml<'a>(
+    mut env: JNIEnv<'a>,
+    _class: JClass<'a>,
+    query: JString<'a>,
+    api_key: JString<'a>,
+    cx: JString<'a>,
+    dark_mode: jboolean,
+) -> jni::sys::jstring {
+    let html = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let query_str: String = match env.get_string(&query) {
+            Ok(s) => s.into(),
+            Err(_) => return String::new(),
+        };
+        let key_str: String = match env.get_string(&api_key) {
+            Ok(s) => s.into(),
+            Err(_) => return String::new(),
+        };
+        let cx_str: String = match env.get_string(&cx) {
+            Ok(s) => s.into(),
+            Err(_) => return String::new(),
+        };
+        if query_str.trim().is_empty() || key_str.trim().is_empty() || cx_str.trim().is_empty() {
+            return String::new();
+        }
+        let mut opts = nirvana_net::search_engine::SerpRenderOptions::default();
+        opts.theme = if dark_mode != 0 {
+            nirvana_net::search_engine::SerpRenderTheme::Dark
+        } else {
+            nirvana_net::search_engine::SerpRenderTheme::Light
+        };
+        let dispatcher = nirvana_net::search_engine::SearchDispatcher::new(
+            nirvana_net::search_engine::SearchRequestBuilder::default(),
+            nirvana_net::search_engine::SerpHtmlRenderer::new(opts),
+            std::time::Duration::from_secs(7),
+        );
+        let q = nirvana_net::search_engine::SearchQuery::new(
+            nirvana_net::search_engine::SearchProvider::Google,
+            query_str,
+        );
+        let outcome = dispatcher.execute_google_custom_search(&q, &key_str, &cx_str);
+        match outcome {
+            nirvana_net::search_engine::SearchAttemptOutcome::Success { rendered_html, .. } => {
+                rendered_html
+            }
+            _ => String::new(),
+        }
+    }))
+    .unwrap_or_default();
+    if html.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        env.new_string(html)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+}

@@ -247,6 +247,8 @@ pub enum SearchResolutionStep {
     EcosiaMobileHtml,
     /// Direct Startpage web HTML (`www.startpage.com/sp/search`).
     StartpageDirectHtml,
+    /// Official Google Programmable Search JSON API (`www.googleapis.com/customsearch/v1`).
+    GoogleCustomSearchApi,
     /// Alternate Startpage search endpoint (`www.startpage.com/do/dsearch`).
     StartpageLiteSearch,
 }
@@ -255,7 +257,9 @@ impl SearchResolutionStep {
     /// Returns the underlying [`SearchProvider`] that actually serves this endpoint.
     pub const fn serving_provider(self) -> SearchProvider {
         match self {
-            Self::GoogleDirect | Self::GoogleMobileHtml => SearchProvider::Google,
+            Self::GoogleDirect
+            | Self::GoogleMobileHtml
+            | Self::GoogleCustomSearchApi => SearchProvider::Google,
             Self::StartpageSyndicated
             | Self::StartpageDirectHtml
             | Self::StartpageLiteSearch => SearchProvider::Startpage,
@@ -273,6 +277,7 @@ impl SearchResolutionStep {
         match self {
             Self::GoogleDirect => "Google Search (Chrome Mobile)",
             Self::GoogleMobileHtml => "Google Mobile HTML (gbv=1)",
+            Self::GoogleCustomSearchApi => "Google Programmable Search API",
             Self::StartpageSyndicated => "Startpage (Google-Syndicated Index)",
             Self::BraveDirectHtml => "Brave Search (Web HTML)",
             Self::BraveAndroidHtml => "Brave Search (Mobile HTML)",
@@ -295,7 +300,7 @@ impl SearchResolutionStep {
 
     /// Whether this step expects JSON rather than HTML.
     pub const fn is_json(self) -> bool {
-        matches!(self, Self::BraveSuggestApi)
+        matches!(self, Self::BraveSuggestApi | Self::GoogleCustomSearchApi)
     }
 }
 
@@ -3335,6 +3340,9 @@ impl SearchHeadersProfile {
                 ));
                 extra.push(("DNT".to_string(), "1".to_string()));
             }
+            SearchResolutionStep::GoogleCustomSearchApi => {
+                extra.push(("Accept".to_string(), "application/json".to_string()));
+            }
             SearchResolutionStep::StartpageSyndicated
             | SearchResolutionStep::StartpageDirectHtml
             | SearchResolutionStep::StartpageLiteSearch => {
@@ -3534,6 +3542,9 @@ impl SearchRequestBuilder {
                     params.push(format!("with_date={wd}"));
                 }
                 format!("https://www.startpage.com/sp/search?{}", params.join("&"))
+            }
+            SearchResolutionStep::GoogleCustomSearchApi => {
+                format!("https://www.googleapis.com/customsearch/v1?q={q_enc}&hl={lang}")
             }
             SearchResolutionStep::StartpageLiteSearch => {
                 let mut params = vec![
@@ -4524,6 +4535,9 @@ impl SerpParser {
         let mut doc = match step {
             SearchResolutionStep::GoogleDirect | SearchResolutionStep::GoogleMobileHtml => {
                 extract_google_serp(requested_provider, query_text, step, raw_body)
+            }
+            SearchResolutionStep::GoogleCustomSearchApi => {
+                parse_google_custom_search_json(query_text, raw_body)?
             }
             SearchResolutionStep::StartpageSyndicated
             | SearchResolutionStep::StartpageDirectHtml
@@ -6443,14 +6457,20 @@ impl SerpHtmlRenderer {
         );
 
         html.push_str("<main class=\"serp-main\">");
-        html.push_str("<section class=\"error-card\" role=\"alert\">");
+        html.push_str("<section class=\"error-card\" data-nirvana-unavailable=\"1\" role=\"alert\">");
         html.push_str("<h1>");
         html.push_str(&escape_html(query.provider.display_name()));
         html.push_str(" could not complete this search</h1>");
         html.push_str("<p class=\"error-reason\">");
         html.push_str(&escape_html(&error.to_string()));
         html.push_str("</p>");
-        html.push_str("<p class=\"error-guarantee\">Nirvana never silently swaps your chosen search engine behind your back. Choose another engine below if you want to retry this query elsewhere:</p>");
+        html.push_str("<p class=\"error-guarantee\">Nirvana never silently swaps your chosen search engine behind your back. Open live interactive view to complete any site check directly, or choose another engine below:</p>");
+        let live_href = build_internal_live_href(query.provider, &query.effective_query());
+        html.push_str("<div class=\"engine-switcher\" role=\"navigation\" aria-label=\"Live fallback\"><a class=\"switcher-btn\" href=\"");
+        html.push_str(&escape_html_attr(&live_href));
+        html.push_str("\">Open ");
+        html.push_str(&escape_html(query.provider.display_name()));
+        html.push_str(" Live View</a></div>");
 
         self.push_engine_switcher(&mut html, query.provider, &query.effective_query());
 
@@ -7113,6 +7133,266 @@ impl SearchDispatcher {
             reason: agg_err,
         }
     }
+
+    /// Executes an official Google Programmable Search JSON API request (`customsearch/v1`)
+    /// using caller-supplied API Key and Search Engine ID (`cx`).
+    pub fn execute_google_custom_search(
+        &self,
+        query: &SearchQuery,
+        api_key: &str,
+        cx: &str,
+    ) -> SearchAttemptOutcome {
+        let transport = HttpClientTransport::default();
+        self.execute_google_custom_search_with_transport(query, api_key, cx, &transport)
+    }
+
+    /// Transport-injectable variant of [`Self::execute_google_custom_search`] for unit tests.
+    pub fn execute_google_custom_search_with_transport<T: SearchTransport>(
+        &self,
+        query: &SearchQuery,
+        api_key: &str,
+        cx: &str,
+        transport: &T,
+    ) -> SearchAttemptOutcome {
+        let effective = query.effective_query();
+        let req_url = match build_google_custom_search_url(&effective, api_key, cx, query.page) {
+            Ok(u) => u,
+            Err(err) => {
+                let html = self.renderer.render_unreachable_page(query, &[], &err);
+                return SearchAttemptOutcome::EngineUnavailable {
+                    requested_provider: SearchProvider::Google,
+                    attempts: Vec::new(),
+                    fallback_switcher_html: html,
+                    reason: err,
+                };
+            }
+        };
+        let headers = vec![
+            ("Accept".to_string(), "application/json".to_string()),
+            ("Accept-Encoding".to_string(), "gzip, deflate, br".to_string()),
+        ];
+        let mut attempts = Vec::new();
+        let resp = match transport.send_get(&req_url, &headers, self.per_step_timeout) {
+            Ok(r) => r,
+            Err(net_err) => {
+                let err = SearchError::Network(net_err.clone());
+                attempts.push(StepAttemptLog {
+                    step: SearchResolutionStep::GoogleCustomSearchApi,
+                    serving_provider: SearchProvider::Google,
+                    url: "https://www.googleapis.com/customsearch/v1".to_string(),
+                    http_status: None,
+                    succeeded: false,
+                    detail: net_err,
+                });
+                let html = self.renderer.render_unreachable_page(query, &attempts, &err);
+                return SearchAttemptOutcome::EngineUnavailable {
+                    requested_provider: SearchProvider::Google,
+                    attempts,
+                    fallback_switcher_html: html,
+                    reason: err,
+                };
+            }
+        };
+        if !(200..300).contains(&resp.status) {
+            let err = SearchError::HttpStatus {
+                status: resp.status,
+                provider: SearchProvider::Google,
+                url: "https://www.googleapis.com/customsearch/v1".to_string(),
+            };
+            attempts.push(StepAttemptLog {
+                step: SearchResolutionStep::GoogleCustomSearchApi,
+                serving_provider: SearchProvider::Google,
+                url: "https://www.googleapis.com/customsearch/v1".to_string(),
+                http_status: Some(resp.status),
+                succeeded: false,
+                detail: err.to_string(),
+            });
+            let html = self.renderer.render_unreachable_page(query, &attempts, &err);
+            return SearchAttemptOutcome::EngineUnavailable {
+                requested_provider: SearchProvider::Google,
+                attempts,
+                fallback_switcher_html: html,
+                reason: err,
+            };
+        }
+        match parse_google_custom_search_json(&effective, &resp.body) {
+            Ok(doc) if doc.is_usable() => {
+                let mut opts = self.renderer.options.clone();
+                opts.current_page = query.page;
+                let page_renderer = SerpHtmlRenderer::new(opts);
+                let rendered_html = page_renderer.render_serp(&doc);
+                attempts.push(StepAttemptLog {
+                    step: SearchResolutionStep::GoogleCustomSearchApi,
+                    serving_provider: SearchProvider::Google,
+                    url: "https://www.googleapis.com/customsearch/v1".to_string(),
+                    http_status: Some(resp.status),
+                    succeeded: true,
+                    detail: format!("extracted {} official Google API results", doc.results.len()),
+                });
+                SearchAttemptOutcome::Success {
+                    document: Box::new(doc),
+                    rendered_html,
+                    attempts,
+                }
+            }
+            Ok(_) => {
+                let err = SearchError::EmptySerp {
+                    provider: SearchProvider::Google,
+                    url: "https://www.googleapis.com/customsearch/v1".to_string(),
+                };
+                attempts.push(StepAttemptLog {
+                    step: SearchResolutionStep::GoogleCustomSearchApi,
+                    serving_provider: SearchProvider::Google,
+                    url: "https://www.googleapis.com/customsearch/v1".to_string(),
+                    http_status: Some(resp.status),
+                    succeeded: false,
+                    detail: "empty Google Custom Search response".to_string(),
+                });
+                let html = self.renderer.render_unreachable_page(query, &attempts, &err);
+                SearchAttemptOutcome::EngineUnavailable {
+                    requested_provider: SearchProvider::Google,
+                    attempts,
+                    fallback_switcher_html: html,
+                    reason: err,
+                }
+            }
+            Err(err) => {
+                attempts.push(StepAttemptLog {
+                    step: SearchResolutionStep::GoogleCustomSearchApi,
+                    serving_provider: SearchProvider::Google,
+                    url: "https://www.googleapis.com/customsearch/v1".to_string(),
+                    http_status: Some(resp.status),
+                    succeeded: false,
+                    detail: err.to_string(),
+                });
+                let html = self.renderer.render_unreachable_page(query, &attempts, &err);
+                SearchAttemptOutcome::EngineUnavailable {
+                    requested_provider: SearchProvider::Google,
+                    attempts,
+                    fallback_switcher_html: html,
+                    reason: err,
+                }
+            }
+        }
+    }
+}
+
+/// Builds the official Google Programmable Search JSON API v1 URL (`customsearch.googleapis.com` / `www.googleapis.com`).
+pub fn build_google_custom_search_url(
+    query: &str,
+    api_key: &str,
+    cx: &str,
+    page: u32,
+) -> Result<String, SearchError> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err(SearchError::EmptyQuery);
+    }
+    let key_clean = api_key.trim();
+    let cx_clean = cx.trim();
+    if key_clean.is_empty() || cx_clean.is_empty() {
+        return Err(SearchError::InvalidUrl(
+            "Google Custom Search requires non-empty API key and Search Engine ID (cx)".to_string(),
+        ));
+    }
+    let start = page.saturating_sub(1).saturating_mul(10).saturating_add(1).min(91);
+    Ok(format!(
+        "https://www.googleapis.com/customsearch/v1?key={}&cx={}&q={}&start={start}&num=10",
+        url_encode(key_clean),
+        url_encode(cx_clean),
+        url_encode(q)
+    ))
+}
+
+/// Parses an official Google Programmable Search JSON API (`customsearch#search`) response
+/// into a canonical [`SerpDocument`] without external JSON dependencies.
+pub fn parse_google_custom_search_json(
+    query: &str,
+    raw_json: &str,
+) -> Result<SerpDocument, SearchError> {
+    let root = parse_json(raw_json)?;
+    if let Some(err_obj) = root.get("error") {
+        let msg = err_obj
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Google Custom Search API returned an error");
+        return Err(SearchError::ParseError(msg.to_string()));
+    }
+    let mut serp = new_empty_serp(
+        SearchProvider::Google,
+        query,
+        SearchResolutionStep::GoogleCustomSearchApi,
+        raw_json.len(),
+        "google-custom-search-json",
+    );
+    if let Some(total) = root
+        .get("searchInformation")
+        .and_then(|s| s.get("formattedTotalResults"))
+        .and_then(|v| v.as_str())
+    {
+        serp.total_results_hint = Some(format!("About {total} results (Official Google API)"));
+    }
+    if let Some(corrected) = root
+        .get("spelling")
+        .and_then(|s| s.get("correctedQuery"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(query.trim()))
+    {
+        serp.spelling_correction = Some(SpellingCorrection {
+            original_query: query.to_string(),
+            corrected_query: corrected.to_string(),
+            kind: SpellingKind::DidYouMean,
+        });
+    }
+    if let Some(JsonValue::Array(items)) = root.get("items") {
+        for item in items {
+            let link = item.get("link").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(strip_html_tags)
+                .unwrap_or_default();
+            if link.is_empty() || title.is_empty() || !is_safe_http_url(link) {
+                serp.diagnostics.rejected_invalid_urls += 1;
+                continue;
+            }
+            let snippet = item
+                .get("snippet")
+                .and_then(|v| v.as_str())
+                .map(strip_html_tags)
+                .unwrap_or_default();
+            let display_url = item
+                .get("displayLink")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format_display_breadcrumb(link));
+            let favicon_host = extract_favicon_host(link);
+            serp.results.push(SerpResultItem {
+                rank: 0,
+                title,
+                url: link.to_string(),
+                display_url,
+                snippet,
+                published_date: None,
+                sitelinks: Vec::new(),
+                favicon_host,
+                is_amp: false,
+            });
+        }
+    }
+    finalize_serp_document(&mut serp);
+    Ok(serp)
+}
+
+fn build_internal_live_href(provider: SearchProvider, query: &str) -> String {
+    format!(
+        "nirvana-live://search?engine={}&q={}",
+        provider.id(),
+        url_encode(query)
+    )
 }
 
 // ============================================================================

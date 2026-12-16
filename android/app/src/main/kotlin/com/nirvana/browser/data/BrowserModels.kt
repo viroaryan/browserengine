@@ -29,7 +29,7 @@ enum class SearchEngine(
         "https://www.google.com",
         "G",
         "#191918",
-        "Google Search with Startpage Google-index backup"
+        "Official Google API (if configured) or Live Interactive View"
     ),
     DUCKDUCKGO("DuckDuckGo", "https://html.duckduckgo.com/html/?q=", "https://html.duckduckgo.com/html/", "D", "#D97757"),
     BING("Bing", "https://www.bing.com/search?q=", "https://www.bing.com", "B", "#2F6F4E"),
@@ -78,7 +78,8 @@ data class HistoryStep(
     val url: String,
     val isSearchSerp: Boolean = false,
     val searchQuery: String = "",
-    val cachedHtml: String? = null
+    val cachedHtml: String? = null,
+    val isInteractiveWeb: Boolean = false
 )
 
 /**
@@ -96,6 +97,7 @@ data class BrowserTab(
     var isSearchSerp: Boolean = false,
     var searchQuery: String = "",
     var cachedHtml: String? = null,
+    var isInteractiveWeb: Boolean = false,
     var nativeId: Long = 0L,
     val backStack: MutableList<HistoryStep> = mutableListOf(),
     val forwardStack: MutableList<HistoryStep> = mutableListOf(),
@@ -134,6 +136,21 @@ class BrowserPrefs(context: Context) {
     var smartSearchFallback: Boolean
         get() = prefs.getBoolean("smart_search_fallback", true)
         set(value) = prefs.edit().putBoolean("smart_search_fallback", value).apply()
+
+    var interactiveSearchFallback: Boolean
+        get() = prefs.getBoolean("interactive_search_fallback", true)
+        set(value) = prefs.edit().putBoolean("interactive_search_fallback", value).apply()
+
+    var googleCseApiKey: String
+        get() = prefs.getString("google_cse_api_key", "") ?: ""
+        set(value) = prefs.edit().putString("google_cse_api_key", value.trim()).apply()
+
+    var googleCseCx: String
+        get() = prefs.getString("google_cse_cx", "") ?: ""
+        set(value) = prefs.edit().putString("google_cse_cx", value.trim()).apply()
+
+    fun hasGoogleCustomSearchConfig(): Boolean =
+        googleCseApiKey.isNotBlank() && googleCseCx.isNotBlank()
 
     var appTheme: String
         get() = prefs.getString("app_theme", com.nirvana.browser.ui.theme.BrowserTheme.DEFAULT_MODE) ?: com.nirvana.browser.ui.theme.BrowserTheme.DEFAULT_MODE
@@ -483,6 +500,249 @@ object SmartSearchService {
         BING("Bing"),
         DUCKDUCKGO("DuckDuckGo"),
         ECOSIA("Ecosia")
+    }
+
+    /**
+     * Fetches official Google Programmable Search JSON API results (`customsearch/v1`), preferring
+     * the native Rust HTTP/2 client and falling back cleanly to JVM HttpURLConnection.
+     */
+    fun fetchGoogleCustomSearchSerpHtml(
+        query: String,
+        apiKey: String,
+        cx: String,
+        darkMode: Boolean = false
+    ): String? {
+        if (query.isBlank() || apiKey.isBlank() || cx.isBlank()) return null
+        val nativeHtml = try {
+            com.nirvana.browser.engine.NirvanaEngine.fetchGoogleCustomSearchHtml(
+                query,
+                apiKey,
+                cx,
+                darkMode
+            )
+        } catch (_: Throwable) {
+            null
+        }
+        if (!nativeHtml.isNullOrBlank()) {
+            return nativeHtml
+        }
+        return try {
+            val encodedQ = URLEncoder.encode(query.trim(), "UTF-8")
+            val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
+            val encodedCx = URLEncoder.encode(cx.trim(), "UTF-8")
+            val endpoint = "https://www.googleapis.com/customsearch/v1?key=$encodedKey&cx=$encodedCx&q=$encodedQ&num=10"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode in 200..299) {
+                val json = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
+                val items = parseGoogleCustomSearchJson(json)
+                if (items.isNotEmpty()) {
+                    buildResultsPageHtml(query, SearchEngine.GOOGLE, items, ResultSource.GOOGLE)
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    internal fun parseGoogleCustomSearchJson(rawJson: String): List<SerpResultItem> {
+        val list = mutableListOf<SerpResultItem>()
+        if (rawJson.contains("\"error\"")) return list
+        val itemsIdx = rawJson.indexOf("\"items\"")
+        if (itemsIdx < 0) return list
+        val arrStart = rawJson.indexOf('[', itemsIdx)
+        if (arrStart < 0) return list
+
+        var pos = arrStart + 1
+        while (pos < rawJson.length && list.size < 12) {
+            val objStart = rawJson.indexOf('{', pos)
+            if (objStart < 0) break
+            var depth = 0
+            var inStr = false
+            var escaped = false
+            var objEnd = -1
+            var i = objStart
+            while (i < rawJson.length) {
+                val c = rawJson[i]
+                if (inStr) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == '"') {
+                        inStr = false
+                    }
+                } else {
+                    when (c) {
+                        '"' -> inStr = true
+                        '{' -> depth++
+                        '}' -> {
+                            depth--
+                            if (depth == 0) {
+                                objEnd = i
+                                break
+                            }
+                        }
+                    }
+                }
+                i++
+            }
+            if (objEnd < 0) break
+            val block = rawJson.substring(objStart, objEnd + 1)
+            val title = cleanTagText(extractJsonStringField(block, "title"))
+            val link = extractJsonStringField(block, "link").trim()
+            val disp = extractJsonStringField(block, "displayLink").trim().ifEmpty { link }
+            val snippet = cleanTagText(extractJsonStringField(block, "snippet"))
+            if (title.isNotEmpty() && (link.startsWith("https://") || link.startsWith("http://"))) {
+                list.add(SerpResultItem(title, link, disp, snippet))
+            }
+            pos = objEnd + 1
+        }
+        return list
+    }
+
+    private fun extractJsonStringField(jsonObj: String, key: String): String {
+        val needle = "\"$key\""
+        var from = 0
+        while (from < jsonObj.length) {
+            val kIdx = jsonObj.indexOf(needle, from)
+            if (kIdx < 0) return ""
+            var p = kIdx + needle.length
+            while (p < jsonObj.length && jsonObj[p].isWhitespace()) p++
+            if (p >= jsonObj.length || jsonObj[p] != ':') {
+                from = p
+                continue
+            }
+            p++
+            while (p < jsonObj.length && jsonObj[p].isWhitespace()) p++
+            if (p >= jsonObj.length || jsonObj[p] != '"') {
+                return ""
+            }
+            p++
+            val sb = StringBuilder()
+            var esc = false
+            while (p < jsonObj.length) {
+                val c = jsonObj[p]
+                if (esc) {
+                    when (c) {
+                        'n' -> sb.append(' ')
+                        'r', 't' -> sb.append(' ')
+                        '\\', '"', '/' -> sb.append(c)
+                        else -> sb.append(c)
+                    }
+                    esc = false
+                } else if (c == '\\') {
+                    esc = true
+                } else if (c == '"') {
+                    return sb.toString()
+                } else {
+                    sb.append(c)
+                }
+                p++
+            }
+            return sb.toString()
+        }
+        return ""
+    }
+
+    /**
+     * Returns true when a rendered SERP HTML document represents an unavailable/blocked engine
+     * screen rather than usable search results.
+     */
+    fun isUnavailableSerpHtml(html: String?): Boolean {
+        if (html.isNullOrBlank()) return true
+        return html.contains("data-nirvana-unavailable=\"1\"") ||
+            html.contains("No results returned from") ||
+            html.contains("could not complete this search")
+    }
+
+    /**
+     * Returns true if [url] belongs to a search portal, authentication flow, or Cloudflare/Turnstile
+     * human verification gate that should remain inside the Interactive Live View rather than
+     * handing back to static HTML fetchers. Clicking any organic result switches back to Nirvana.
+     */
+    fun isSearchEngineOrChallengeHost(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        if (lower.startsWith("about:") || lower.startsWith("data:") || lower.startsWith("javascript:")) {
+            return true
+        }
+        val unwrapped = extractGoogleRedirectTarget(unwrapSearchUrl(url))
+        if (!unwrapped.equals(url, ignoreCase = true) && !extractHostFallback(unwrapped).contains("google.")) {
+            return false
+        }
+        val parsedHost = try {
+            Uri.parse(unwrapped)?.host?.lowercase()
+        } catch (_: Exception) {
+            null
+        }
+        val host = parsedHost?.takeIf { it.isNotEmpty() } ?: extractHostFallback(unwrapped)
+        if (host.isEmpty()) return false
+        return matchesSearchOrChallengeDomain(host)
+    }
+
+    private fun extractGoogleRedirectTarget(url: String): String {
+        val lower = url.lowercase()
+        if (!lower.contains("google.") || (!lower.contains("/url?") && !lower.contains("?q="))) {
+            return url
+        }
+        val queryPart = url.substringAfter('?', "")
+        for (pair in queryPart.split('&')) {
+            val k = pair.substringBefore('=')
+            if (k == "q" || k == "url") {
+                val rawVal = pair.substringAfter('=', "")
+                val decoded = try { java.net.URLDecoder.decode(rawVal, "UTF-8") } catch (_: Exception) { rawVal }
+                if (decoded.startsWith("https://") || decoded.startsWith("http://")) {
+                    return decoded
+                }
+            }
+        }
+        return url
+    }
+
+    private fun extractHostFallback(url: String): String {
+        val noScheme = url.substringAfter("://", url)
+        return noScheme.substringBefore('/').substringBefore('?').substringBefore(':').lowercase()
+    }
+
+    private fun matchesSearchOrChallengeDomain(host: String): Boolean {
+        val domains = listOf(
+            "google.com", "google.co.in", "google.co.uk", "accounts.google.com",
+            "consent.google.com", "ogs.google.com", "gstatic.com",
+            "ecosia.org", "www.ecosia.org", "auth.ecosia.org",
+            "startpage.com", "www.startpage.com",
+            "search.brave.com", "bing.com", "www.bing.com", "login.live.com",
+            "duckduckgo.com", "html.duckduckgo.com",
+            "challenges.cloudflare.com", "hcaptcha.com", "recaptcha.net"
+        )
+        for (d in domains) {
+            if (host == d || host.endsWith(".$d")) return true
+        }
+        return host.startsWith("www.google.") || host.startsWith("google.")
+    }
+
+    /**
+     * Parses an internal `nirvana-live://search?engine=<id>&q=<query>` link clicked from an
+     * unavailable SERP page into `(SearchEngine, query)`.
+     */
+    fun parseLiveSearchHref(rawUrl: String): Pair<SearchEngine, String>? {
+        if (!rawUrl.startsWith("nirvana-live://", ignoreCase = true)) return null
+        return try {
+            val uri = Uri.parse(rawUrl)
+            val q = uri.getQueryParameter("q")?.trim().orEmpty()
+            if (q.isEmpty()) return null
+            val engParam = uri.getQueryParameter("engine")?.trim()?.uppercase().orEmpty()
+            val engine = SearchEngine.values().firstOrNull { it.name == engParam } ?: SearchEngine.GOOGLE
+            engine to q
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**

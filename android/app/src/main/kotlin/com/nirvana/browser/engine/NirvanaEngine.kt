@@ -729,6 +729,36 @@ class NirvanaEngine internal constructor(
         ): String?
 
         /**
+         * Queries the official Google Programmable Search JSON API (`customsearch/v1`) via
+         * the Rust `nirvana_net::search_engine` dispatcher using [apiKey] and Search Engine ID [cx].
+         */
+        @JvmStatic
+        fun fetchGoogleCustomSearchHtml(
+            query: String,
+            apiKey: String,
+            cx: String,
+            darkMode: Boolean = false
+        ): String? {
+            if (query.isBlank() || apiKey.isBlank() || cx.isBlank()) return null
+            return try {
+                NativeLibrary.ensure()
+                nativeFetchGoogleCustomSearchHtml(query, apiKey, cx, darkMode)
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        @JvmStatic
+        private external fun nativeFetchGoogleCustomSearchHtml(
+            query: String,
+            apiKey: String,
+            cx: String,
+            darkMode: Boolean
+        ): String?
+
+        /**
          * Wraps an existing tab id without taking ownership: closing the handle keeps
          * the tab (and its page state) alive in the native session.
          */

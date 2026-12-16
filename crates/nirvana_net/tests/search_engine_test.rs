@@ -1,15 +1,16 @@
 #![forbid(unsafe_code)]
 
 use nirvana_net::search_engine::{
-    decode_base64_url, decode_bing_ck_u_param, decode_html_entities, evaluate_instant_math,
-    evaluate_unit_conversion, extract_json_ld_from_html, is_safe_http_url,
-    is_search_wall_or_empty, parse_json, parse_query_params, parse_xml_document, percent_decode,
-    unwrap_tracking_url, url_encode, url_encode_plus, HtmlDocument, InstantAnswerKind,
-    ParsedQueryOperators, SafeSearchLevel, SearchAttemptOutcome, SearchDispatcher, SearchError,
-    SearchHeadersProfile, SearchProvider, SearchQuery, SearchRegion, SearchRequestBuilder,
-    SearchResolutionStep, SearchResultCache, SearchTransport, SearchWallDetector, SerpHtmlRenderer,
-    SerpParser, SerpRenderOptions, SerpRenderTheme, SpellingKind, TimeRangeFilter,
-    TrackingWrapperKind, TransportResponse, WallDetectionResult, WallReason,
+    build_google_custom_search_url, decode_base64_url, decode_bing_ck_u_param, decode_html_entities,
+    evaluate_instant_math, evaluate_unit_conversion, extract_json_ld_from_html, is_safe_http_url,
+    is_search_wall_or_empty, parse_google_custom_search_json, parse_json, parse_query_params,
+    parse_xml_document, percent_decode, unwrap_tracking_url, url_encode, url_encode_plus,
+    HtmlDocument, InstantAnswerKind, ParsedQueryOperators, SafeSearchLevel, SearchAttemptOutcome,
+    SearchDispatcher, SearchError, SearchHeadersProfile, SearchProvider, SearchQuery, SearchRegion,
+    SearchRequestBuilder, SearchResolutionStep, SearchResultCache, SearchTransport,
+    SearchWallDetector, SerpHtmlRenderer, SerpParser, SerpRenderOptions, SerpRenderTheme,
+    SpellingKind, TimeRangeFilter, TrackingWrapperKind, TransportResponse, WallDetectionResult,
+    WallReason,
 };
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -1040,4 +1041,72 @@ fn test_26_hostile_malformed_html_json_xml_and_codecs_never_panic() {
         parse_query_params(&format!("q={}", url_encode_plus("hello world"))),
         vec![("q".to_string(), "hello world".to_string())]
     );
+}
+
+#[test]
+fn google_custom_search_json_api_url_parser_and_dispatcher() {
+    assert!(build_google_custom_search_url("", "key", "cx", 1).is_err());
+    assert!(build_google_custom_search_url("rust", "", "cx", 1).is_err());
+    let url = build_google_custom_search_url("rust browser", "AIzaKey123", "my_cx_id", 2)
+        .expect("valid cse url");
+    assert!(url.starts_with("https://www.googleapis.com/customsearch/v1?"));
+    assert!(url.contains("start=11"));
+    assert!(url.contains("cx=my_cx_id"));
+
+    let sample_json = r#"{
+        "searchInformation": { "formattedTotalResults": "14,200,000" },
+        "spelling": { "correctedQuery": "rustlang" },
+        "items": [
+            {
+                "title": "<b>Rust</b> Programming Language",
+                "link": "https://www.rust-lang.org/",
+                "displayLink": "www.rust-lang.org",
+                "snippet": "A language empowering everyone to build reliable software."
+            },
+            {
+                "title": "Bad localhost link",
+                "link": "http://localhost/secret",
+                "snippet": "must be filtered"
+            }
+        ]
+    }"#;
+    let doc = parse_google_custom_search_json("rust lang", sample_json).expect("parse cse json");
+    assert_eq!(doc.attribution_provider, SearchProvider::Google);
+    assert_eq!(doc.results.len(), 1);
+    assert_eq!(doc.results[0].url, "https://www.rust-lang.org/");
+    assert_eq!(doc.spelling_correction.as_ref().unwrap().corrected_query, "rustlang");
+
+    let mut mock = MockTransport::new();
+    mock.insert(
+        "googleapis.com/customsearch/v1",
+        Ok(TransportResponse {
+            status: 200,
+            final_url: url,
+            body: sample_json.to_string(),
+        }),
+    );
+    let dispatcher = SearchDispatcher::default();
+    let outcome = dispatcher.execute_google_custom_search_with_transport(
+        &SearchQuery::new(SearchProvider::Google, "rust browser"),
+        "AIzaKey123",
+        "my_cx_id",
+        &mock,
+    );
+    assert!(outcome.is_success());
+    assert!(outcome.html().contains("www.rust-lang.org"));
+    assert!(outcome.html().contains("100vw"));
+
+    let err_json = r#"{"error":{"code":400,"message":"API key not valid."}}"#;
+    assert!(parse_google_custom_search_json("rust", err_json).is_err());
+
+    let unreachable = SerpHtmlRenderer::default().render_unreachable_page(
+        &SearchQuery::new(SearchProvider::Google, "rust"),
+        &[],
+        &SearchError::EmptySerp {
+            provider: SearchProvider::Google,
+            url: "https://www.google.com/search?q=rust".to_string(),
+        },
+    );
+    assert!(unreachable.contains("data-nirvana-unavailable=\"1\""));
+    assert!(unreachable.contains("nirvana-live://search?engine=google&amp;q=rust"));
 }

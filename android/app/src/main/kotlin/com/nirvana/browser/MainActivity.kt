@@ -99,6 +99,7 @@ class MainActivity : AppCompatActivity() {
 
     // Viewports & Overlays
     private lateinit var nirvanaView: NirvanaView
+    private lateinit var interactiveSearch: com.nirvana.browser.ui.search.InteractiveSearchController
     private lateinit var siteRequests: SiteRequestPresenter
     private lateinit var inlineVideos: com.nirvana.browser.ui.media.InlineVideoLayer
     private lateinit var homeContainer: FrameLayout
@@ -223,6 +224,9 @@ class MainActivity : AppCompatActivity() {
         navGeneration.incrementAndGet()
         suggestExecutor.shutdownNow()
         navExecutor.shutdownNow()
+        if (::interactiveSearch.isInitialized) {
+            interactiveSearch.destroy()
+        }
         if (::nirvanaView.isInitialized) {
             nirvanaView.destroyEngine()
         }
@@ -243,6 +247,10 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 val tab = currentTab()
+                if (::interactiveSearch.isInitialized && interactiveSearch.canGoBackInWebView()) {
+                    interactiveSearch.goBackInWebView()
+                    return
+                }
                 if (tab.backStack.isNotEmpty() || !tab.isOnHome) {
                     navigateBack()
                 } else {
@@ -279,6 +287,57 @@ class MainActivity : AppCompatActivity() {
         btnFindClose = findViewById(R.id.btnFindClose)
 
         nirvanaView = findViewById(R.id.nirvanaView)
+        interactiveSearch = com.nirvana.browser.ui.search.InteractiveSearchController(
+            container = findViewById(R.id.liveSearchContainer),
+            bannerStrip = findViewById(R.id.liveSearchBanner),
+            bannerLabel = findViewById(R.id.tvLiveBannerLabel),
+            bannerAction = findViewById(R.id.btnLiveSwitchBing),
+            webView = findViewById(R.id.liveSearchWebView),
+            prefs = prefs,
+            onProgressChanged = { pct ->
+                if (pct in 1..99 && !isLoading) {
+                    setLoadingState(true)
+                } else if (pct >= 100 && isLoading) {
+                    setLoadingState(false)
+                }
+            },
+            onPageStarted = { startedUrl ->
+                val cur = currentTab()
+                if (cur.isInteractiveWeb) {
+                    cur.url = startedUrl
+                    setLoadingState(true)
+                }
+            },
+            onPageFinished = { finishedUrl, pageTitle ->
+                val cur = currentTab()
+                if (cur.isInteractiveWeb) {
+                    setLoadingState(false)
+                    if (finishedUrl.isNotEmpty()) cur.url = finishedUrl
+                    if (pageTitle.isNotEmpty()) cur.title = pageTitle
+                    if (!cur.isIncognito && finishedUrl.startsWith("http")) {
+                        storage.recordHistory(cur.title, finishedUrl)
+                    }
+                    if (!etUrl.hasFocus()) {
+                        val disp = cur.searchQuery.ifEmpty { formatOmniboxDisplay(finishedUrl) }
+                        etUrl.setText(disp)
+                    }
+                    updateTabUiState()
+                }
+            },
+            onOpenResultInNirvana = { destUrl ->
+                runOnUiThread {
+                    navigateTo(destUrl)
+                }
+            },
+            onSwitchToBingFallback = {
+                val cur = currentTab()
+                val q = cur.searchQuery.ifEmpty { etUrl.text.toString().trim() }
+                selectSearchEngine(SearchEngine.BING)
+                if (q.isNotEmpty()) {
+                    performSearch(q, recordHistoryStep = false)
+                }
+            }
+        )
         homeContainer = findViewById(R.id.homeContainer)
         homeLayout = findViewById(R.id.homeLayout)
         btnHomePrivateToggle = findViewById(R.id.btnHomePrivateToggle)
@@ -487,6 +546,9 @@ class MainActivity : AppCompatActivity() {
             Ui.rounded(if (tab.isIncognito) pal.accentSoftBg else pal.controlBg, r(18)),
             r(18)
         )
+        if (::interactiveSearch.isInitialized) {
+            interactiveSearch.applyTheme(pal, prefs.forceDarkWeb)
+        }
         tvBlockedBadge.background = Ui.rounded(pal.accentColor, r(8))
         tvBlockedBadge.setTextColor(pal.onAccent)
 
@@ -694,9 +756,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         nirvanaView.onLinkClickListener = { rawUrl ->
-            val clean = SmartSearchService.unwrapSearchUrl(rawUrl)
-            runOnUiThread {
-                navigateTo(clean)
+            val liveReq = SmartSearchService.parseLiveSearchHref(rawUrl)
+            if (liveReq != null) {
+                val (eng, q) = liveReq
+                val liveUrl = eng.searchUrl + URLEncoder.encode(q, "UTF-8")
+                runOnUiThread {
+                    openInteractiveSearchUrl(eng, q, liveUrl)
+                }
+            } else {
+                val clean = SmartSearchService.unwrapSearchUrl(rawUrl)
+                runOnUiThread {
+                    navigateTo(clean)
+                }
             }
         }
         nirvanaView.onEmbedClickListener = { watchUrl, _ ->
@@ -769,6 +840,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopLoading() {
         navGeneration.incrementAndGet()
+        if (::interactiveSearch.isInitialized) interactiveSearch.stopLoading()
         isLoading = false
         progressBar.cancel()
         btnRefresh.setImageResource(R.drawable.ic_refresh)
@@ -800,11 +872,31 @@ class MainActivity : AppCompatActivity() {
                     url = tab.url,
                     isSearchSerp = tab.isSearchSerp,
                     searchQuery = tab.searchQuery,
-                    cachedHtml = tab.cachedHtml
+                    cachedHtml = tab.cachedHtml,
+                    isInteractiveWeb = tab.isInteractiveWeb
                 )
             )
             tab.forwardStack.clear()
         }
+    }
+
+    private fun openInteractiveSearchUrl(engine: SearchEngine, query: String, targetUrl: String) {
+        stopLoading()
+        val tab = currentTab()
+        tab.isOnHome = false
+        tab.isSearchSerp = true
+        tab.searchQuery = query
+        tab.url = targetUrl
+        tab.title = "$query - ${engine.displayName}"
+        tab.readerModeActive = false
+        tab.cachedHtml = null
+        tab.isInteractiveWeb = true
+        etUrl.setText(query)
+        etUrl.clearFocus()
+        suggestionsScroll.visibility = View.GONE
+        updateTabUiState()
+        setLoadingState(true)
+        interactiveSearch.loadInteractiveSearch(targetUrl, engine, tab.isIncognito)
     }
 
     private fun performSearch(query: String, recordHistoryStep: Boolean = true) {
@@ -823,6 +915,7 @@ class MainActivity : AppCompatActivity() {
         tab.title = "$query - ${engine.displayName}"
         tab.readerModeActive = false
         tab.cachedHtml = null
+        tab.isInteractiveWeb = false
 
         val myGen = navGeneration.incrementAndGet()
         val targetTabId = tab.id
@@ -836,6 +929,42 @@ class MainActivity : AppCompatActivity() {
         val tabEngine = nirvanaView.engineForTab(tab.nativeId)
         navExecutor.submit {
             configureTabEngine(tabEngine, tab)
+
+            if (engine == SearchEngine.GOOGLE && prefs.hasGoogleCustomSearchConfig()) {
+                val cseHtml = SmartSearchService.fetchGoogleCustomSearchSerpHtml(
+                    query,
+                    prefs.googleCseApiKey,
+                    prefs.googleCseCx,
+                    prefs.forceDarkWeb
+                )
+                if (!SmartSearchService.isUnavailableSerpHtml(cseHtml)) {
+                    val safeHtml = cseHtml.orEmpty()
+                    val applyNow = navGeneration.get() == myGen && tabs.any { it.id == targetTabId }
+                    if (!applyNow) {
+                        runOnUiThread { tabEngine.close() }
+                        return@submit
+                    }
+                    tab.cachedHtml = safeHtml
+                    tab.url = targetUrl
+                    tabEngine.loadHtml(safeHtml, "")
+                    tabEngine.render()
+                    runOnUiThread {
+                        tabEngine.close()
+                        if (!tab.isIncognito) storage.recordHistory(tab.title, targetUrl)
+                        if (currentTab().id != targetTabId) return@runOnUiThread
+                        setLoadingState(false)
+                        etUrl.setText(query)
+                        nirvanaView.markContentLoaded()
+                        nirvanaView.requestRender()
+                        updateShieldBadge()
+                        updateTabUiState()
+                        toolbarScrollBehavior.resetVisible()
+                        nirvanaView.postDelayed({ captureCurrentTabThumbnail() }, 180)
+                    }
+                    return@submit
+                }
+            }
+
             val snapPtr = tabEngine.beginNavPrefetch(targetUrl)
             val resPtr = tabEngine.executeNavPrefetch(snapPtr, targetUrl)
             val applyResult = navGeneration.get() == myGen && tabs.any { it.id == targetTabId }
@@ -849,6 +978,14 @@ class MainActivity : AppCompatActivity() {
 
             if (useFallback) {
                 val serpHtml = SmartSearchService.fetchFormattedChromeSerpHtml(query, engine, prefs.forceDarkWeb)
+                if (prefs.interactiveSearchFallback && SmartSearchService.isUnavailableSerpHtml(serpHtml)) {
+                    runOnUiThread {
+                        tabEngine.close()
+                        if (currentTab().id != targetTabId) return@runOnUiThread
+                        openInteractiveSearchUrl(engine, query, targetUrl)
+                    }
+                    return@submit
+                }
                 tab.cachedHtml = serpHtml
                 tab.url = targetUrl
                 tabEngine.loadHtml(serpHtml, "")
@@ -913,11 +1050,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadUrlInternal(url: String) {
+        val liveReq = SmartSearchService.parseLiveSearchHref(url)
+        if (liveReq != null) {
+            val (eng, q) = liveReq
+            openInteractiveSearchUrl(eng, q, eng.searchUrl + URLEncoder.encode(q, "UTF-8"))
+            return
+        }
         val tab = currentTab()
         tab.isOnHome = false
         tab.isSearchSerp = false
         tab.searchQuery = ""
         tab.cachedHtml = null
+        tab.isInteractiveWeb = false
         tab.readerModeActive = false
         tab.url = url
 
@@ -985,12 +1129,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun restoreHistoryStep(step: HistoryStep) {
         val tab = currentTab()
-        if (step.cachedHtml != null) {
+        if (step.isInteractiveWeb) {
+            tab.isOnHome = false
+            tab.isSearchSerp = step.isSearchSerp
+            tab.searchQuery = step.searchQuery
+            tab.url = step.url
+            tab.cachedHtml = null
+            tab.isInteractiveWeb = true
+            tab.readerModeActive = false
+            etUrl.setText(if (step.isSearchSerp) step.searchQuery else formatOmniboxDisplay(step.url))
+            updateTabUiState()
+            interactiveSearch.loadInteractiveSearch(step.url, prefs.searchEngine, tab.isIncognito)
+        } else if (step.cachedHtml != null) {
             tab.isOnHome = false
             tab.isSearchSerp = step.isSearchSerp
             tab.searchQuery = step.searchQuery
             tab.url = step.url
             tab.cachedHtml = step.cachedHtml
+            tab.isInteractiveWeb = false
             tab.readerModeActive = false
             etUrl.setText(if (step.isSearchSerp) step.searchQuery else formatOmniboxDisplay(step.url))
             updateTabUiState()
@@ -1006,6 +1162,9 @@ class MainActivity : AppCompatActivity() {
         val tab = currentTab()
         if (tab.isOnHome) {
             showHomeScreen()
+        } else if (tab.isInteractiveWeb) {
+            setLoadingState(true)
+            interactiveSearch.reload()
         } else if (tab.isSearchSerp && tab.searchQuery.isNotEmpty()) {
             performSearch(tab.searchQuery, recordHistoryStep = false)
         } else if (tab.url.isNotEmpty()) {
@@ -1016,6 +1175,10 @@ class MainActivity : AppCompatActivity() {
     private fun navigateBack() {
         stopLoading()
         val tab = currentTab()
+        if (::interactiveSearch.isInitialized && interactiveSearch.canGoBackInWebView()) {
+            interactiveSearch.goBackInWebView()
+            return
+        }
         if (tab.readerModeActive) {
             tab.readerModeActive = false
             reloadCurrentTab()
@@ -1025,14 +1188,14 @@ class MainActivity : AppCompatActivity() {
             val prev = tab.backStack.removeAt(tab.backStack.size - 1)
             if (!tab.isOnHome && tab.url.isNotEmpty()) {
                 tab.forwardStack.add(
-                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml)
+                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml, tab.isInteractiveWeb)
                 )
             }
             restoreHistoryStep(prev)
         } else if (!tab.isOnHome) {
             if (tab.url.isNotEmpty()) {
                 tab.forwardStack.add(
-                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml)
+                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml, tab.isInteractiveWeb)
                 )
             }
             showHomeScreen()
@@ -1046,7 +1209,7 @@ class MainActivity : AppCompatActivity() {
             val next = tab.forwardStack.removeAt(tab.forwardStack.size - 1)
             if (!tab.isOnHome && tab.url.isNotEmpty()) {
                 tab.backStack.add(
-                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml)
+                    HistoryStep(tab.url, tab.isSearchSerp, tab.searchQuery, tab.cachedHtml, tab.isInteractiveWeb)
                 )
             }
             restoreHistoryStep(next)
@@ -1057,6 +1220,7 @@ class MainActivity : AppCompatActivity() {
         val tab = currentTab()
         tab.isOnHome = true
         tab.isSearchSerp = false
+        tab.isInteractiveWeb = false
         tab.url = ""
         tab.title = if (tab.isIncognito) "Private Tab" else "New Tab"
         tab.readerModeActive = false
@@ -1085,11 +1249,26 @@ class MainActivity : AppCompatActivity() {
         if (tab.isOnHome) {
             homeContainer.visibility = View.VISIBLE
             nirvanaView.visibility = View.GONE
+            if (::interactiveSearch.isInitialized) interactiveSearch.hide()
             ivEngineBadge.visibility = View.VISIBLE
             ivSecurityLock.visibility = View.GONE
             HomeController.bindEngineLogo(ivEngineBadge, prefs.searchEngine, pal)
+        } else if (tab.isInteractiveWeb) {
+            homeContainer.visibility = View.GONE
+            nirvanaView.visibility = View.GONE
+            if (::interactiveSearch.isInitialized) {
+                interactiveSearch.showExistingIfAny(tab.url, prefs.searchEngine, tab.isIncognito)
+            }
+            ivEngineBadge.visibility = View.GONE
+            ivSecurityLock.visibility = View.VISIBLE
+            val isHttps = tab.url.startsWith("https://")
+            ivSecurityLock.setImageResource(if (isHttps) R.drawable.ic_lock else R.drawable.ic_lock_open)
+            ivSecurityLock.setColorFilter(
+                if (isHttps) pal.secondaryText else pal.dangerColor
+            )
         } else {
             homeContainer.visibility = View.GONE
+            if (::interactiveSearch.isInitialized) interactiveSearch.hide()
             nirvanaView.visibility = View.VISIBLE
             ivEngineBadge.visibility = View.GONE
             ivSecurityLock.visibility = View.VISIBLE
@@ -1371,6 +1550,8 @@ class MainActivity : AppCompatActivity() {
         updateTabUiState()
         if (tab.isOnHome) {
             showHomeScreen()
+        } else if (tab.isInteractiveWeb) {
+            interactiveSearch.loadInteractiveSearch(tab.url, prefs.searchEngine, tab.isIncognito)
         } else if (needsRestore) {
             restoreTabAsync(tab)
         } else {
@@ -1416,7 +1597,10 @@ class MainActivity : AppCompatActivity() {
         val closing = tabs[index]
         TabThumbnailStore.remove(closing.id)
         // Private tabs never outlive their jar: wipe cookies/storage before closing.
-        if (closing.isIncognito) nirvanaView.clearTabData(closing.nativeId)
+        if (closing.isIncognito) {
+            nirvanaView.clearTabData(closing.nativeId)
+            if (::interactiveSearch.isInitialized) interactiveSearch.clearIncognitoState()
+        }
         if (tabs.size <= 1) {
             nirvanaView.closeTab(closing.nativeId)
             val nativeId = nirvanaView.createTab(false)
@@ -1532,6 +1716,11 @@ class MainActivity : AppCompatActivity() {
                             eng.clearCookies()
                             eng.clearStorage()
                             eng.clearImageCache()
+                        }
+                        if (::interactiveSearch.isInitialized) {
+                            interactiveSearch.clearIncognitoState()
+                            android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                            android.webkit.CookieManager.getInstance().flush()
                         }
                         TabThumbnailStore.clear()
                         Toast.makeText(this@MainActivity, "Browsing data cleared", Toast.LENGTH_SHORT).show()

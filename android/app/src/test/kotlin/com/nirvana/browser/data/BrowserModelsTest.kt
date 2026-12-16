@@ -121,4 +121,40 @@ class BrowserModelsTest {
             SmartSearchService.unwrapBingRedirectUrl("https://www.rust-lang.org/")
         )
     }
+
+    @Test
+    fun googleCustomSearchJsonParserAndLiveHandoffRoutingWorkCleanly() {
+        val sampleJson = """
+            {
+              "items": [
+                {
+                  "title": "<b>Rust</b> Programming Language",
+                  "link": "https://www.rust-lang.org/",
+                  "displayLink": "www.rust-lang.org",
+                  "snippet": "Empowering everyone to build reliable and efficient software."
+                },
+                {
+                  "title": "Unsafe link",
+                  "link": "javascript:alert(1)",
+                  "snippet": "ignored"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = SmartSearchService.parseGoogleCustomSearchJson(sampleJson)
+        assertEquals(1, parsed.size)
+        assertEquals("https://www.rust-lang.org/", parsed[0].url)
+        assertEquals("Rust Programming Language", parsed[0].title)
+
+        assertTrue(SmartSearchService.isUnavailableSerpHtml("<section data-nirvana-unavailable=\"1\">"))
+        assertFalse(SmartSearchService.isUnavailableSerpHtml("<article class=\"result-card\">ok</article>"))
+
+        // Search/challenge hosts stay in Interactive Live View; external clicked results go to Nirvana.
+        assertTrue(SmartSearchService.isSearchEngineOrChallengeHost("https://www.google.com/search?q=rust"))
+        assertTrue(SmartSearchService.isSearchEngineOrChallengeHost("https://www.ecosia.org/search?q=rust"))
+        assertTrue(SmartSearchService.isSearchEngineOrChallengeHost("https://challenges.cloudflare.com/turnstile"))
+        assertFalse(SmartSearchService.isSearchEngineOrChallengeHost("https://www.google.com/url?q=https://www.rust-lang.org/"))
+        assertFalse(SmartSearchService.isSearchEngineOrChallengeHost("https://en.wikipedia.org/wiki/Rust"))
+        assertFalse(SmartSearchService.isSearchEngineOrChallengeHost("https://github.com/rust-lang/rust"))
+    }
 }

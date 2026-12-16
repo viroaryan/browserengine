@@ -339,6 +339,25 @@ class SettingsActivity : AppCompatActivity() {
             { prefs.smartSearchFallback }, { prefs.smartSearchFallback = it },
             "javascript google results"
         )
+        toggle(
+            R.drawable.ic_globe,
+            "Interactive Live View on blocked search",
+            "Open Google SearchGuard or Ecosia Cloudflare challenges interactively in-app, then open clicked results in Nirvana",
+            { prefs.interactiveSearchFallback }, { prefs.interactiveSearchFallback = it },
+            "google ecosia live webview cloudflare searchguard interactive"
+        )
+        val cseConfigured = prefs.hasGoogleCustomSearchConfig()
+        action(
+            R.drawable.ic_search,
+            "Google Custom Search API (Optional)",
+            if (cseConfigured) {
+                "Using official Google Programmable Search JSON API natively in Nirvana"
+            } else {
+                "Optional: add free Google API Key & Search Engine ID (cx) for native SERPs without Live View"
+            },
+            value = if (cseConfigured) "Active" else "Not set",
+            extraWords = "google api key cx custom search programmable json"
+        ) { showGoogleCustomSearchDialog() }
     }
 
     private fun appearanceSection() = section("Appearance") {
@@ -616,6 +635,51 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.makeText(this, "Rule added", Toast.LENGTH_SHORT).show()
                     rebuild()
                 }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showGoogleCustomSearchDialog() {
+        val pad = Ui.dp(this, 24)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, Ui.dp(this@SettingsActivity, 10), pad, 0)
+        }
+        val keyInput = EditText(this).apply {
+            hint = "Google API Key (AIza...)"
+            setText(prefs.googleCseApiKey)
+            setSingleLine()
+            com.nirvana.browser.ui.theme.Type.apply(this, TextRole.BODY)
+        }
+        val cxInput = EditText(this).apply {
+            hint = "Programmable Search Engine ID (cx)"
+            setText(prefs.googleCseCx)
+            setSingleLine()
+            com.nirvana.browser.ui.theme.Type.apply(this, TextRole.BODY)
+        }
+        container.addView(keyInput)
+        container.addView(cxInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("Google Custom Search API")
+            .setMessage("Enter credentials from Google Programmable Search Engine (programmablesearchengine.google.com) for ad-free native Google SERPs, or leave empty to use Interactive Live View.")
+            .setView(container)
+            .setPositiveButton("Save") { _, _ ->
+                prefs.googleCseApiKey = keyInput.text.toString().trim()
+                prefs.googleCseCx = cxInput.text.toString().trim()
+                Toast.makeText(
+                    this,
+                    if (prefs.hasGoogleCustomSearchConfig()) "Google Custom Search API enabled" else "Cleared API credentials",
+                    Toast.LENGTH_SHORT
+                ).show()
+                rebuild()
+            }
+            .setNeutralButton("Clear") { _, _ ->
+                prefs.googleCseApiKey = ""
+                prefs.googleCseCx = ""
+                Toast.makeText(this, "Cleared Google API credentials", Toast.LENGTH_SHORT).show()
+                rebuild()
             }
             .setNegativeButton("Cancel", null)
             .show()
