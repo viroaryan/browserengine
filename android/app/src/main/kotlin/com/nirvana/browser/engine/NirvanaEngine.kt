@@ -250,6 +250,13 @@ class NirvanaEngine internal constructor(
             return nativeGetScrollY(nativePtr)
         }
 
+    /** Maximum horizontal scroll offset in pixels. */
+    val maxScrollX: Float
+        @Synchronized get() {
+            checkOpen()
+            return nativeGetMaxScrollX(nativePtr)
+        }
+
     /** Maximum vertical scroll offset in pixels. */
     val maxScrollY: Float
         @Synchronized get() {
@@ -626,6 +633,7 @@ class NirvanaEngine internal constructor(
     private external fun nativeScrollTo(enginePtr: Long, x: Float, y: Float)
     private external fun nativeGetScrollX(enginePtr: Long): Float
     private external fun nativeGetScrollY(enginePtr: Long): Float
+    private external fun nativeGetMaxScrollX(enginePtr: Long): Float
     private external fun nativeGetMaxScrollY(enginePtr: Long): Float
     private external fun nativeHitTest(enginePtr: Long, x: Float, y: Float): String?
     private external fun nativeHandleClick(enginePtr: Long, x: Float, y: Float): String?

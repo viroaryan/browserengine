@@ -523,6 +523,18 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetSc
     result.unwrap_or(0.0)
 }
 
+/// Returns the maximum horizontal scroll offset in pixels.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetMaxScrollX(
+    _env: JNIEnv,
+    _class: JClass,
+    engine_ptr: jlong,
+) -> jfloat {
+    let result =
+        catch_unwind(|| with_engine(engine_ptr, |engine| engine.max_scroll().0).unwrap_or(0.0));
+    result.unwrap_or(0.0)
+}
+
 /// Returns the maximum vertical scroll offset in pixels.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeGetMaxScrollY(

@@ -198,6 +198,10 @@ pub struct NirvanaEngine {
     /// Where the current touch gesture started (screen px), and what it scrolls.
     gesture_anchor: Option<(f32, f32)>,
     gesture_target: GestureTarget,
+    /// Chrome-style dominant-axis gesture lock & horizontal boundary arbiter.
+    axis_lock_arbiter: nirvana_layout::mobile_viewport::AxisLockGestureArbiter,
+    /// Latest mobile viewport containment report (clamped boxes & inner scrollers).
+    last_containment_report: Option<nirvana_layout::mobile_viewport::ContainmentReport>,
     /// Scroll events owed to the page: the viewport, and element scroll containers.
     page_scrolled: bool,
     scrolled_elements: Vec<NodeId>,
@@ -459,6 +463,13 @@ impl NirvanaEngine {
             element_scroll: HashMap::new(),
             gesture_anchor: None,
             gesture_target: GestureTarget::Undecided,
+            axis_lock_arbiter: nirvana_layout::mobile_viewport::AxisLockGestureArbiter::new(
+                nirvana_layout::mobile_viewport::AxisLockConfig {
+                    touch_slop_px: 4.0,
+                    ..nirvana_layout::mobile_viewport::AxisLockConfig::default()
+                },
+            ),
+            last_containment_report: None,
             page_scrolled: false,
             scrolled_elements: Vec::new(),
             observers_due: false,
@@ -2324,6 +2335,20 @@ impl NirvanaEngine {
                 self.counters.add_budget_truncations(1);
                 self.last_budget_report = Some("layout_boxes".to_string());
             }
+            if !self.desktop_mode && let Some(ref mut root) = fresh {
+                let mut cfg =
+                    nirvana_layout::mobile_viewport::ViewportContainmentConfig::for_viewport(
+                        logical_w,
+                        logical_h,
+                    );
+                cfg.bleed_tolerance_px = 16.0;
+                let guard = nirvana_layout::mobile_viewport::MobileViewportGuard::new(cfg);
+                if let Ok(report) = guard.enforce_and_measure(&dom, style_tree, root) {
+                    self.last_containment_report = Some(report);
+                }
+            } else {
+                self.last_containment_report = None;
+            }
             fresh
         };
         self.layout_key = Some(layout_key);
@@ -2459,7 +2484,17 @@ impl NirvanaEngine {
             self.cached_doc_extent = layout_root
                 .as_ref()
                 .map_or((self.width as f32, self.height as f32), |root| {
-                    calculate_content_extent(root, style_tree, &dom, logical_w)
+                    let (mut dw, dh) = calculate_content_extent(root, style_tree, &dom, logical_w);
+                    if !self.desktop_mode {
+                        let contained_lock = self
+                            .last_containment_report
+                            .as_ref()
+                            .is_some_and(|r| r.extent.is_horizontally_locked());
+                        if contained_lock || (dw - logical_w).abs() <= 16.0 {
+                            dw = dw.min(logical_w);
+                        }
+                    }
+                    (dw, dh)
                 });
         }
         self.style_tree = Some(style_tree_arc);
@@ -3122,7 +3157,14 @@ impl NirvanaEngine {
         self.shifted_scroll_frames
     }
 
-    /// Scrolls the viewport by the given logical delta `(dx, dy)`, clamped to document bounds.
+    /// Returns the latest mobile viewport containment report (clamped boxes & inner scrollers).
+    #[inline]
+    pub fn last_containment_report(&self) -> Option<&nirvana_layout::mobile_viewport::ContainmentReport> {
+        self.last_containment_report.as_ref()
+    }
+
+    /// Scrolls the viewport by the given logical delta `(dx, dy)`, clamped to document bounds
+    /// with dominant-axis locking on active touch gestures.
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
         if !(dx.is_finite() && dy.is_finite()) {
             return;
@@ -3138,7 +3180,31 @@ impl NirvanaEngine {
             self.scroll_element_to(id, x + dx, y + dy);
             return;
         }
-        self.scroll_to(self.scroll_x + dx, self.scroll_y + dy);
+        let (max_x, max_y) = self.max_scroll();
+        let (eff_dx, eff_dy) = if let Some((px, py)) = self.gesture_anchor {
+            let bounds = nirvana_layout::mobile_viewport::ScrollBounds::ltr(max_x, max_y);
+            let s = self.render_scale().max(1.0);
+            let input = nirvana_layout::mobile_viewport::ScrollInputDelta::touch(
+                dx,
+                dy,
+                px / s,
+                py / s,
+            );
+            let res = self.axis_lock_arbiter.process_delta(
+                input,
+                &bounds,
+                nirvana_core::geometry::Point::new(self.scroll_x, self.scroll_y),
+            );
+            (res.applied_dx, res.applied_dy)
+        } else {
+            let clamped_dx = if max_x <= 0.0 { 0.0 } else { dx };
+            (clamped_dx, dy)
+        };
+        if eff_dx.abs() <= 1e-5 && eff_dy.abs() <= 1e-5 && (dx.abs() > 0.01 || dy.abs() > 0.01) {
+            self.scroll_to(self.scroll_x, self.scroll_y);
+            return;
+        }
+        self.scroll_to(self.scroll_x + eff_dx, self.scroll_y + eff_dy);
     }
 
     /// Returns current viewport scroll offset `(scroll_x, scroll_y)` in logical units.
@@ -3381,6 +3447,18 @@ impl NirvanaEngine {
     pub fn begin_scroll_gesture(&mut self, screen_x: f32, screen_y: f32) {
         self.gesture_anchor = Some((screen_x, screen_y));
         self.gesture_target = GestureTarget::Undecided;
+        self.axis_lock_arbiter.reset_gesture();
+        let (max_x, max_y) = self.max_scroll();
+        let bounds = nirvana_layout::mobile_viewport::ScrollBounds::ltr(max_x, max_y);
+        let s = self.render_scale().max(1.0);
+        let _ = self.axis_lock_arbiter.process_delta(
+            nirvana_layout::mobile_viewport::ScrollInputDelta::touch_begin(
+                screen_x / s,
+                screen_y / s,
+            ),
+            &bounds,
+            nirvana_core::geometry::Point::new(self.scroll_x, self.scroll_y),
+        );
     }
 
     /// The innermost scroll container under the gesture's start point that can move in the

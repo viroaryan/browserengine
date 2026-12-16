@@ -15,7 +15,8 @@ pub mod incremental_layout;
 pub mod inline;
 pub mod layout;
 pub mod length;
-mod line_clamp;
+pub mod line_clamp;
+pub mod mobile_viewport;
 pub mod modern_css_layout;
 pub mod multicol;
 pub mod position;
@@ -63,6 +64,35 @@ pub use incremental_layout::{
     RelayoutBoundaryStats, RelayoutRootReport, ScheduledRelayoutRoot, SizeSpec, WritingModeKey,
 };
 pub use layout::{layout_document, layout_document_with_context};
+pub use mobile_viewport::{
+    assess_offscreen_decorative, classify_layout_box, compute_text_runs_bounds,
+    dismantle_layout_tree_iterative, evaluate_img_sizes_attribute,
+    measure_box_internal_scroll_bounds, measure_document_extent_iterative, parse_srcset_candidates,
+    plan_viewport_revalidation, resolve_horizontal_snap_target, sanitize_rect,
+    select_responsive_image_candidate, shift_box_subtree_iterative, AxisLockConfig,
+    AxisLockGestureArbiter, AxisLockState, BoundaryClampedScroll, BoxGeometrySnapshot,
+    BoxOverflowClass, BrowserChromeInsets, ClampedBoxRecord, ContainedExtent, ContainmentAction,
+    ContainmentContext, ContainmentReport, CssViewportUnit, DeviceViewportEnvironment,
+    DomSemanticCache, DomSemanticRole, DomTagCategory, EdgeGestureConfig,
+    EdgeGestureConflictResolver, EdgeGestureDecision, EdgeSwipeZone, FixedEdgePin,
+    FixedStickyViewportGuard, FragmentScrollResolution, FragmentScrollTargetSolver,
+    ImeOcclusionState, InnerScrollerDescriptor, InputDeviceKind, InteractiveWidgetMode,
+    KeyboardAvoidanceAdjustment, KeyboardAvoidanceSolver, MediaCandidateSelection,
+    MetaViewportSpec, MobileCssEnvVar, MobileDeviceProfile, MobileExtentRect,
+    MobileLayoutRevalidationPlan, MobileScrollIndicatorSolver, MobileTextAutosizer,
+    MobileViewportError, MobileViewportGuard, MobileViewportPipeline, MobileViewportSnapshot,
+    OverflowClassHistogram, OverscrollBehavior, OverscrollEdgeGlow, PinnedBoxReport,
+    ResolvedViewportMetrics, ResponsiveMediaQuerySnapshot, ResponsiveViewportResolver,
+    SafeAreaEnvResolver, SafeAreaInsets, ScreenOrientation, ScrollBounds, ScrollChainRegistry,
+    ScrollDirectionPreference, ScrollIndicatorConfig, ScrollIndicatorState,
+    ScrollIndicatorTrack, ScrollInputDelta, ScrollIntoViewOptions, ScrollLogicalPosition,
+    ScrollPhase, ScrollSnapMode, ScrollViewportSyncState, ScrollableNodeState, SrcsetCandidate,
+    SrcsetDescriptor, SrOnlyAssessment, SrOnlySignal, TapTargetAuditReport, TapTargetIssue,
+    TapTargetIssueKind, TextAutosizeConfig, TextAutosizeReport, TouchTargetAnalyzer,
+    ViewportAuditFinding, ViewportAuditSeverity, ViewportContainmentConfig, ViewportFit,
+    ViewportLengthSpec, ViewportParseDiagnostic, ViewportPinningReport, ViewportScaleSpec,
+    ViewportTransitionAction, ViewportUnitTable, ViewportWarningKind, ViewportZoomState,
+};
 pub use modern_css_layout::{
     AspectRatioSpec, AuditIssue, AuditIssueKind, AuditSeverity, AuditThresholds,
     AuditableLayoutNode, BalancedLineBreaker, BalancedLines, BoxEdges, CounterDirective,

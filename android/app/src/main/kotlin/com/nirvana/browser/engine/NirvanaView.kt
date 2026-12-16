@@ -394,7 +394,13 @@ class NirvanaView @JvmOverloads constructor(
     @Volatile
     private var cachedScrollY: Float = 0f
     @Volatile
+    private var cachedMaxScrollX: Float = 0f
+    @Volatile
     private var cachedMaxScrollY: Float = 0f
+    // Chrome-style dominant-axis gesture lock: 0 = undecided, 1 = vertical, 2 = horizontal
+    private var gestureAxisLock: Int = 0
+    private var gestureAccumX: Float = 0f
+    private var gestureAccumY: Float = 0f
 
     private val scroller: OverScroller = OverScroller(context)
     private val gestureDetector: GestureDetector
@@ -443,6 +449,7 @@ class NirvanaView @JvmOverloads constructor(
                                 eng.scrollTo(tx, ty)
                                 cachedScrollX = eng.scrollX
                                 cachedScrollY = eng.scrollY
+                                cachedMaxScrollX = eng.maxScrollX
                                 cachedMaxScrollY = eng.maxScrollY
                                 drawFrameLocked(eng)
                             } else if (kotlin.math.abs(tx) > 0.01f || kotlin.math.abs(ty) > 0.01f) {
@@ -451,6 +458,7 @@ class NirvanaView @JvmOverloads constructor(
                                 perfEngineNs += android.os.SystemClock.elapsedRealtimeNanos() - t0
                                 cachedScrollX = eng.scrollX
                                 cachedScrollY = eng.scrollY
+                                cachedMaxScrollX = eng.maxScrollX
                                 cachedMaxScrollY = eng.maxScrollY
                                 drawFrameLocked(eng)
                                 recordScrollFrame((android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000f)
@@ -535,6 +543,9 @@ class NirvanaView @JvmOverloads constructor(
                     scroller.abortAnimation()
                     removeCallbacks(flingRunnable)
                 }
+                gestureAxisLock = 0
+                gestureAccumX = 0f
+                gestureAccumY = 0f
                 // Queue scroll-target hit-testing onto the render thread so touch-down never
                 // blocks the Android UI thread if a JS timer currently holds engineLock.
                 synchronized(scrollTargetLock) {
@@ -552,16 +563,27 @@ class NirvanaView @JvmOverloads constructor(
                 distanceY: Float
             ): Boolean {
                 val s = viewToLogicalScale()
-                val dx = distanceX / s
-                val dy = distanceY / s
+                var dx = distanceX / s
+                var dy = distanceY / s
                 if (kotlin.math.abs(dx) < 0.25f && kotlin.math.abs(dy) < 0.25f) return true
+                gestureAccumX += kotlin.math.abs(dx)
+                gestureAccumY += kotlin.math.abs(dy)
+                if (gestureAxisLock == 0 && (gestureAccumX + gestureAccumY) >= 4f) {
+                    gestureAxisLock = if (gestureAccumY * 1.15f >= gestureAccumX) 1 else 2
+                }
+                if (gestureAxisLock == 1) {
+                    dx = 0f
+                } else if (gestureAxisLock == 2) {
+                    dy = 0f
+                }
+                if (kotlin.math.abs(dx) < 0.05f && kotlin.math.abs(dy) < 0.05f) return true
                 lastScrollActivityNs = System.nanoTime()
                 synchronized(scrollTargetLock) {
                     hasPendingAbsScroll = false
                     pendingScrollDeltaX += dx
                     pendingScrollDeltaY += dy
                 }
-                onScrollDeltaListener?.invoke(distanceY)
+                onScrollDeltaListener?.invoke(if (gestureAxisLock == 2) 0f else distanceY)
                 // Scroll events and lazy loading run on the event loop: keep it at full rate.
                 nudgeLoop()
                 scheduleScrollRender()
@@ -574,14 +596,22 @@ class NirvanaView @JvmOverloads constructor(
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
-                // The fling goes out as deltas, so it keeps moving whatever the gesture
-                // scrolls (a scroll box or the page); the engine clamps at the ends.
+                // Enforce dominant-axis lock on flings so vertical reading flings never drift sideways.
                 scroller.abortAnimation()
                 flingLastX = 0
                 flingLastY = 0
+                var vx = -velocityX
+                var vy = -velocityY
+                val absVx = kotlin.math.abs(vx)
+                val absVy = kotlin.math.abs(vy)
+                if (gestureAxisLock == 1 || (gestureAxisLock == 0 && (absVy * 1.15f >= absVx || cachedMaxScrollX <= 0.5f && absVy >= absVx * 0.5f))) {
+                    vx = 0f
+                } else if (gestureAxisLock == 2) {
+                    vy = 0f
+                }
                 scroller.fling(
                     0, 0,
-                    (-velocityX).toInt(), (-velocityY).toInt(),
+                    vx.toInt(), vy.toInt(),
                     -FLING_RANGE, FLING_RANGE,
                     -FLING_RANGE, FLING_RANGE
                 )
@@ -942,6 +972,7 @@ class NirvanaView @JvmOverloads constructor(
 
         cachedScrollX = eng.scrollX
         cachedScrollY = eng.scrollY
+        cachedMaxScrollX = eng.maxScrollX
         cachedMaxScrollY = eng.maxScrollY
         val sx = cachedScrollX
         val sy = cachedScrollY
