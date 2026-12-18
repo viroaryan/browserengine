@@ -1143,7 +1143,7 @@ fn collect_column_widths(dom: &DomTree, style_tree: &StyleTree, table: Id<Node>)
         match (w, &st.width) {
             (Some(v), _) => Length::Px(v),
             (None, _) if auto_table => Length::Auto,
-            (None, other) => other.clone(),
+            (None, other) => *other,
         }
     };
     let is_tag = |id: Id<Node>, t: &str| dom.tag_name(id).is_some_and(|n| n.eq_ignore_ascii_case(t));
@@ -1157,7 +1157,7 @@ fn collect_column_widths(dom: &DomTree, style_tree: &StyleTree, table: Id<Node>)
             } else {
                 for col in cols {
                     let w = match width_of(col) {
-                        Length::Auto => group_w.clone(),
+                        Length::Auto => group_w,
                         w => w,
                     };
                     out.extend(std::iter::repeat_n(w, span_of(col)));

@@ -44,6 +44,24 @@ pub struct CompositorPoint {
     pub y: f32,
 }
 
+impl std::ops::Add for CompositorPoint {
+    type Output = Self;
+    /// Adds two points component-wise.
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        Self { x: self.x + rhs.x, y: self.y + rhs.y }
+    }
+}
+
+impl std::ops::Sub for CompositorPoint {
+    type Output = Self;
+    /// Subtracts `rhs` from `self` component-wise.
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        Self { x: self.x - rhs.x, y: self.y - rhs.y }
+    }
+}
+
 impl CompositorPoint {
     /// Creates a new point `(x, y)`.
     #[inline]
@@ -53,24 +71,6 @@ impl CompositorPoint {
 
     /// Zero origin `(0.0, 0.0)`.
     pub const ZERO: Self = Self { x: 0.0, y: 0.0 };
-
-    /// Adds two points component-wise.
-    #[inline]
-    pub fn add(self, rhs: Self) -> Self {
-        Self {
-            x: self.x + rhs.x,
-            y: self.y + rhs.y,
-        }
-    }
-
-    /// Subtracts `rhs` from `self` component-wise.
-    #[inline]
-    pub fn sub(self, rhs: Self) -> Self {
-        Self {
-            x: self.x - rhs.x,
-            y: self.y - rhs.y,
-        }
-    }
 
     /// Scales both coordinates by `factor`.
     #[inline]
@@ -90,7 +90,7 @@ impl CompositorPoint {
     /// Returns the Euclidean distance to `other`.
     #[inline]
     pub fn distance_to(self, other: Self) -> f32 {
-        self.sub(other).length()
+        (self - other).length()
     }
 
     /// Clamps each coordinate to `[min, max]`.
@@ -1885,7 +1885,7 @@ impl SmoothScrollAnimator {
 
         let deriv = self.curve.derivative(t);
         let dur_sec = (self.duration_ms / 1000.0).max(1e-4);
-        let delta = self.target_pos.sub(self.start_pos);
+        let delta = self.target_pos - self.start_pos;
         let vel = delta.scale(deriv / dur_sec);
 
         self.current_pos = pos;

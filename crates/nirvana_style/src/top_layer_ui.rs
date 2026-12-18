@@ -498,7 +498,7 @@ impl ColorRgba {
             .or_else(|| s.strip_prefix("rgb("))
             .and_then(|rest| rest.strip_suffix(')'))
         {
-            let normalized = inner.replace('/', " ").replace(',', " ");
+            let normalized = inner.replace(['/', ','], " ");
             let parts: Vec<&str> = normalized.split_whitespace().collect();
             if parts.len() == 3 || parts.len() == 4 {
                 let r = parse_u8_channel(parts[0])?;
@@ -840,11 +840,10 @@ impl SimpleElementTree {
         tag: impl Into<String>,
     ) -> &mut SimpleElementNode {
         let parent_connected = self.nodes.get(&parent).is_some_and(|n| n.connected);
-        if let Some(p) = self.nodes.get_mut(&parent) {
-            if !p.children.contains(&id) {
+        if let Some(p) = self.nodes.get_mut(&parent)
+            && !p.children.contains(&id) {
                 p.children.push(id);
             }
-        }
         let node = SimpleElementNode {
             id,
             tag: tag.into().to_ascii_lowercase(),
@@ -1198,16 +1197,14 @@ impl BackdropStyle {
     /// Parses `::backdrop` CSS declarations into a [`BackdropStyle`].
     pub fn from_declarations(decls: &StylePropertyMap) -> Self {
         let mut style = Self::default_modal_dialog();
-        if let Some(bg) = decls.get("background-color").or_else(|| decls.get("background")) {
-            if let Some(color) = ColorRgba::parse_css(bg) {
+        if let Some(bg) = decls.get("background-color").or_else(|| decls.get("background"))
+            && let Some(color) = ColorRgba::parse_css(bg) {
                 style.background = color;
             }
-        }
-        if let Some(filter) = decls.get("backdrop-filter") {
-            if !filter.eq_ignore_ascii_case("none") {
+        if let Some(filter) = decls.get("backdrop-filter")
+            && !filter.eq_ignore_ascii_case("none") {
                 style.backdrop_filter = Some(filter.to_string());
             }
-        }
         if let Some(op) = decls.get("opacity").and_then(|v| v.parse::<f32>().ok()) {
             style.opacity = op.clamp(0.0, 1.0);
         }
@@ -1387,15 +1384,14 @@ impl TopLayerStack {
     /// in the top layer until [`Self::finalize_removal`] is called.
     /// Returns `true` if removed immediately, `false` if retained for exit transition.
     pub fn request_removal(&mut self, element_id: ElementId, has_exit_transition: bool) -> bool {
-        if let Some(entry) = self.get_mut(element_id) {
-            if entry.overlay_mode == OverlayMode::Auto && has_exit_transition {
+        if let Some(entry) = self.get_mut(element_id)
+            && entry.overlay_mode == OverlayMode::Auto && has_exit_transition {
                 entry.pending_removal = true;
                 if let Some(ref mut bd) = entry.backdrop_style {
                     bd.transition_state = BackdropTransitionState::Exiting;
                 }
                 return false;
             }
-        }
         self.remove(element_id);
         true
     }
@@ -1443,18 +1439,15 @@ impl TopLayerStack {
             if entry.pending_removal {
                 continue;
             }
-            if let Some(bounds) = entry.bounds {
-                if bounds.contains_point(px, py) {
+            if let Some(bounds) = entry.bounds
+                && bounds.contains_point(px, py) {
                     return TopLayerHitResult::HitElement(entry.element_id);
                 }
-            }
-            if entry.has_backdrop {
-                if let Some(ref bd) = entry.backdrop_style {
-                    if bd.blocks_pointer_events {
+            if entry.has_backdrop
+                && let Some(ref bd) = entry.backdrop_style
+                    && bd.blocks_pointer_events {
                         return TopLayerHitResult::HitBackdrop(entry.element_id);
                     }
-                }
-            }
         }
         TopLayerHitResult::PassThroughToDocument
     }
@@ -1500,11 +1493,10 @@ impl InertSubtreeTracker {
         hierarchy: &dyn ElementHierarchy,
     ) -> Option<InertReason> {
         // 1. Topmost active modal <dialog> renders everything outside its subtree inert.
-        if let Some(modal) = top_layer.top_modal_dialog() {
-            if !hierarchy.is_inclusive_ancestor(modal.element_id, element_id) {
+        if let Some(modal) = top_layer.top_modal_dialog()
+            && !hierarchy.is_inclusive_ancestor(modal.element_id, element_id) {
                 return Some(InertReason::ModalDialogAbove(modal.element_id));
             }
-        }
         // 2. Explicit `inert` attribute on self or any ancestor.
         if self.explicit_inert.contains(&element_id) || hierarchy.attr(element_id, "inert").is_some()
         {
@@ -1584,11 +1576,10 @@ impl FocusManager {
         if inert_tracker.is_inert(target, top_layer, hierarchy) {
             return false;
         }
-        if let Some(prev) = self.focused {
-            if prev != target {
+        if let Some(prev) = self.focused
+            && prev != target {
                 self.history.push(prev);
             }
-        }
         self.focused = Some(target);
         true
     }
@@ -1606,12 +1597,11 @@ impl FocusManager {
         top_layer: &TopLayerStack,
         hierarchy: &dyn ElementHierarchy,
     ) -> Option<ElementId> {
-        if let Some(prev) = previous {
-            if hierarchy.is_connected(prev) && !inert_tracker.is_inert(prev, top_layer, hierarchy) {
+        if let Some(prev) = previous
+            && hierarchy.is_connected(prev) && !inert_tracker.is_inert(prev, top_layer, hierarchy) {
                 self.focused = Some(prev);
                 return Some(prev);
             }
-        }
         self.focused = None;
         None
     }
@@ -2235,18 +2225,15 @@ impl PopoverController {
         while let Some(mut cur) = seeds.pop() {
             let mut hops = 0usize;
             while hops < 1024 && visited.insert(cur) {
-                if let Some(pos) = self.auto_stack.iter().position(|&id| id == cur) {
-                    if best.is_none_or(|(best_pos, _)| pos > best_pos) {
+                if let Some(pos) = self.auto_stack.iter().position(|&id| id == cur)
+                    && best.is_none_or(|(best_pos, _)| pos > best_pos) {
                         best = Some((pos, cur));
                     }
-                }
-                if let Some(rec) = self.popovers.get(&cur) {
-                    if let Some(inv) = rec.invoker {
-                        if !visited.contains(&inv) {
+                if let Some(rec) = self.popovers.get(&cur)
+                    && let Some(inv) = rec.invoker
+                        && !visited.contains(&inv) {
                             seeds.push(inv);
                         }
-                    }
-                }
                 match hierarchy.parent(cur) {
                     Some(p) => cur = p,
                     None => break,
@@ -2273,18 +2260,15 @@ impl PopoverController {
         while let Some(mut cur) = seeds.pop() {
             let mut hops = 0usize;
             while hops < 1024 && visited.insert(cur) {
-                if let Some(pos) = self.hint_stack.iter().position(|&id| id == cur) {
-                    if best.is_none_or(|(best_pos, _)| pos > best_pos) {
+                if let Some(pos) = self.hint_stack.iter().position(|&id| id == cur)
+                    && best.is_none_or(|(best_pos, _)| pos > best_pos) {
                         best = Some((pos, cur));
                     }
-                }
-                if let Some(rec) = self.popovers.get(&cur) {
-                    if let Some(inv) = rec.invoker {
-                        if !visited.contains(&inv) {
+                if let Some(rec) = self.popovers.get(&cur)
+                    && let Some(inv) = rec.invoker
+                        && !visited.contains(&inv) {
                             seeds.push(inv);
                         }
-                    }
-                }
                 match hierarchy.parent(cur) {
                     Some(p) => cur = p,
                     None => break,
@@ -4067,11 +4051,10 @@ impl AnchorPositionSolver {
         scope_root: Option<ElementId>,
         registry: &'a AnchorRegistry,
     ) -> Option<&'a AnchorRecord> {
-        if let Some(n) = name {
-            if let Some(rec) = registry.resolve_by_name(n, scope_root) {
+        if let Some(n) = name
+            && let Some(rec) = registry.resolve_by_name(n, scope_root) {
                 return Some(rec);
             }
-        }
         implicit.and_then(|id| registry.get(id))
     }
 
@@ -4081,8 +4064,8 @@ impl AnchorPositionSolver {
         containing_block: Rect,
         registry: &AnchorRegistry,
     ) -> (f32, f32) {
-        if let Some(area) = spec.position_area {
-            if let Some(anchor) = self.lookup_anchor(
+        if let Some(area) = spec.position_area
+            && let Some(anchor) = self.lookup_anchor(
                 spec.position_anchor.as_ref(),
                 spec.implicit_anchor,
                 spec.scope_root,
@@ -4091,7 +4074,6 @@ impl AnchorPositionSolver {
                 let grid = area.resolve_grid_rect(anchor.rect, containing_block);
                 return (grid.width, grid.height);
             }
-        }
         (containing_block.width, containing_block.height)
     }
 
@@ -4108,8 +4090,8 @@ impl AnchorPositionSolver {
         let h = explicit_h.unwrap_or(spec.intrinsic_height);
 
         // Path A: `position-area` 3x3 grid placement.
-        if let Some(area) = spec.position_area {
-            if let Some(anchor) = self.lookup_anchor(
+        if let Some(area) = spec.position_area
+            && let Some(anchor) = self.lookup_anchor(
                 spec.position_anchor.as_ref(),
                 spec.implicit_anchor,
                 spec.scope_root,
@@ -4129,7 +4111,6 @@ impl AnchorPositionSolver {
                 };
                 return Rect::new(x, y, w, h);
             }
-        }
 
         // Path B: Physical inset positioning (`top`/`bottom`/`left`/`right` with `anchor()`).
         let top_edge = self.resolve_inset(&spec.top, PhysicalSide::Top, containing_block, spec, registry);
@@ -4649,14 +4630,13 @@ impl DetailsAccordionManager {
         if let Some(summary_id) = old.summary_id {
             self.summary_to_details.remove(&summary_id);
         }
-        if let Some(ref group_name) = old.name {
-            if let Some(list) = self.groups.get_mut(group_name) {
+        if let Some(ref group_name) = old.name
+            && let Some(list) = self.groups.get_mut(group_name) {
                 list.retain(|&id| id != details_id);
                 if list.is_empty() {
                     self.groups.remove(group_name);
                 }
             }
-        }
         Some(old)
     }
 
@@ -4677,14 +4657,13 @@ impl DetailsAccordionManager {
             item.name = normalized.clone();
             (old, item.open)
         };
-        if let Some(ref old_g) = old_name {
-            if let Some(list) = self.groups.get_mut(old_g) {
+        if let Some(ref old_g) = old_name
+            && let Some(list) = self.groups.get_mut(old_g) {
                 list.retain(|&id| id != details_id);
                 if list.is_empty() {
                     self.groups.remove(old_g);
                 }
             }
-        }
         if let Some(ref new_g) = normalized {
             let list = self.groups.entry(new_g.clone()).or_default();
             if !list.contains(&details_id) {
@@ -4732,11 +4711,10 @@ impl DetailsAccordionManager {
 
         if changed {
             self.queue_toggle_event(details_id, !open, open, false);
-            if open {
-                if let Some(ref g) = group_name {
+            if open
+                && let Some(ref g) = group_name {
                     self.close_other_group_members(g, details_id);
                 }
-            }
         }
         Ok(changed)
     }
@@ -5588,12 +5566,11 @@ fn interpolate_css_value(from: &str, to: &str, t: f32) -> String {
     if let (Some(a_str), Some(b_str)) = (
         from.trim().strip_suffix("px"),
         to.trim().strip_suffix("px"),
-    ) {
-        if let (Ok(a), Ok(b)) = (a_str.trim().parse::<f32>(), b_str.trim().parse::<f32>()) {
+    )
+        && let (Ok(a), Ok(b)) = (a_str.trim().parse::<f32>(), b_str.trim().parse::<f32>()) {
             let v = a + (b - a) * t;
             return format!("{v:.2}px");
         }
-    }
     if t < 0.5 {
         from.to_string()
     } else {

@@ -562,6 +562,7 @@ pub(crate) fn flow_inline_box(
 /// Aligns every visual line independently:
 /// - Horizontally for `text-align: center` / `right`
 /// - Vertically centers shorter inline items (icons, badges, text runs) within their visual line box.
+///
 /// `position: relative` on boxes inside a line (CSS 2.1 §9.4.3): once the lines are laid
 /// out and aligned, each such box (with everything inside it) moves by its offsets. The
 /// line itself keeps the space the box had, so nothing else on it moves.

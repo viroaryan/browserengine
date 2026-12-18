@@ -528,12 +528,11 @@ pub fn prescan_meta_charset(bytes: &[u8]) -> Option<TextEncoding> {
                         }
                     }
                     "content" => {
-                        if charset_val.is_none() {
-                            if let Some(extracted) = extract_charset_from_content(&attr_val) {
+                        if charset_val.is_none()
+                            && let Some(extracted) = extract_charset_from_content(&attr_val) {
                                 charset_val = Some(extracted);
                                 need_pragma = Some(true);
                             }
-                        }
                     }
                     "charset" => {
                         charset_val = Some(attr_val.trim().to_string());
@@ -543,15 +542,12 @@ pub fn prescan_meta_charset(bytes: &[u8]) -> Option<TextEncoding> {
                 }
             }
 
-            if let Some(need) = need_pragma {
-                if !need || got_pragma {
-                    if let Some(ref label) = charset_val {
-                        if let Some(enc) = TextEncoding::from_label(label) {
+            if let Some(need) = need_pragma
+                && (!need || got_pragma)
+                    && let Some(ref label) = charset_val
+                        && let Some(enc) = TextEncoding::from_label(label) {
                             return Some(enc);
                         }
-                    }
-                }
-            }
             continue;
         }
         i += 1;
@@ -719,18 +715,15 @@ pub fn parse_srcset(raw: &str) -> Vec<SrcsetCandidate> {
             }
             for token in desc_str.split_ascii_whitespace() {
                 if let Some(w_str) = token.strip_suffix('w') {
-                    if let Ok(w) = w_str.parse::<u32>() {
-                        if w > 0 {
+                    if let Ok(w) = w_str.parse::<u32>()
+                        && w > 0 {
                             width = Some(w);
                         }
-                    }
-                } else if let Some(x_str) = token.strip_suffix('x') {
-                    if let Ok(x) = x_str.parse::<f32>() {
-                        if x > 0.0 && x.is_finite() {
+                } else if let Some(x_str) = token.strip_suffix('x')
+                    && let Ok(x) = x_str.parse::<f32>()
+                        && x > 0.0 && x.is_finite() {
                             density = Some(x);
                         }
-                    }
-                }
             }
         }
 
@@ -911,15 +904,14 @@ impl PreloadScanner {
                 };
 
                 if name.eq_ignore_ascii_case("base") {
-                    if self.base_href.is_none() {
-                        if let Some(href) = attr("href") {
+                    if self.base_href.is_none()
+                        && let Some(href) = attr("href") {
                             self.base_href = Some(href.to_string());
                             self.record(PreloadResource::simple(
                                 ResourceKind::BaseHref,
                                 href.to_string(),
                             ));
                         }
-                    }
                 } else if name.eq_ignore_ascii_case("link") {
                     let rel = attr("rel").unwrap_or("").to_ascii_lowercase();
                     let rel_tokens: Vec<&str> = rel.split_ascii_whitespace().collect();
@@ -974,11 +966,10 @@ impl PreloadScanner {
                             r.crossorigin = crossorigin;
                             self.record(r);
                         }
-                    } else if rel_tokens.contains(&"dns-prefetch") {
-                        if let Some(url) = href {
+                    } else if rel_tokens.contains(&"dns-prefetch")
+                        && let Some(url) = href {
                             self.record(PreloadResource::simple(ResourceKind::DnsPrefetch, url));
                         }
-                    }
                 } else if name.eq_ignore_ascii_case("script") {
                     if let Some(src) = attr("src") {
                         let is_module = attr("type")
@@ -1317,11 +1308,10 @@ impl StreamingTokenizer {
             self.has_attr = false;
             let name = std::mem::take(&mut self.cur_attr_name);
             let val = std::mem::take(&mut self.cur_attr_val);
-            if let Some((_, ref mut tag)) = self.cur_tag {
-                if !tag.attributes.iter().any(|(k, _)| k == &name) {
+            if let Some((_, ref mut tag)) = self.cur_tag
+                && !tag.attributes.iter().any(|(k, _)| k == &name) {
                     tag.attributes.push((name, val));
                 }
-            }
         }
     }
 
@@ -3261,11 +3251,10 @@ impl StreamingHtmlParser {
                 .open_elements
                 .iter()
                 .rposition(|&id| self.is_html_tag(id, "table"));
-            if let Some(ti) = last_template {
-                if last_table.is_none_or(|tbl| ti > tbl) {
+            if let Some(ti) = last_template
+                && last_table.is_none_or(|tbl| ti > tbl) {
                     return (self.open_elements[ti], None);
                 }
-            }
             if let Some(tbl_idx) = last_table {
                 let table_id = self.open_elements[tbl_idx];
                 if let Some(parent) = self.tree.parent(table_id) {
@@ -3299,11 +3288,10 @@ impl StreamingHtmlParser {
             return self.current_node().unwrap_or(self.tree.root_id());
         }
         let (mut parent, before) = self.appropriate_insertion_location();
-        if self.open_elements.len() >= STREAM_MAX_DEPTH {
-            if let Some(capped) = self.open_elements.get(STREAM_MAX_DEPTH - 1).copied() {
+        if self.open_elements.len() >= STREAM_MAX_DEPTH
+            && let Some(capped) = self.open_elements.get(STREAM_MAX_DEPTH - 1).copied() {
                 parent = capped;
             }
-        }
         let id = self.tree.create_element_ns(&tag.name, ns);
         for (k, v) in &tag.attributes {
             let _ = self.tree.set_attribute(id, k, v);
@@ -3330,9 +3318,9 @@ impl StreamingHtmlParser {
         } else {
             self.tree.get_node(parent).and_then(|n| n.last_child)
         };
-        if let Some(tid) = prev_text_id {
-            if let Some(node) = self.tree.get_node_mut(tid) {
-                if let NodeData::Text(ref mut existing) = node.data {
+        if let Some(tid) = prev_text_id
+            && let Some(node) = self.tree.get_node_mut(tid)
+                && let NodeData::Text(ref mut existing) = node.data {
                     existing.push_str(text);
                     self.emit_patch(DomPatch::AppendText {
                         node: tid,
@@ -3340,8 +3328,6 @@ impl StreamingHtmlParser {
                     });
                     return;
                 }
-            }
-        }
         let tid = self.tree.create_text(text);
         self.emit_patch(DomPatch::CreateText {
             node: tid,
@@ -3402,11 +3388,10 @@ impl StreamingHtmlParser {
                 _ => {}
             }
         }
-        if matches.len() >= 3 {
-            if let Some(&oldest) = matches.last() {
+        if matches.len() >= 3
+            && let Some(&oldest) = matches.last() {
                 self.active_formatting.remove(oldest);
             }
-        }
         self.active_formatting.push(FormattingEntry::Element(id, tag));
     }
 
@@ -3516,11 +3501,10 @@ impl StreamingHtmlParser {
     fn finish_script_element(&mut self, script_id: NodeId) {
         let mut inline_text = String::new();
         for child in self.tree.children(script_id) {
-            if let Some(node) = self.tree.get_node(child) {
-                if let NodeData::Text(ref t) = node.data {
+            if let Some(node) = self.tree.get_node(child)
+                && let NodeData::Text(ref t) = node.data {
                     inline_text.push_str(t);
                 }
-            }
         }
 
         let src = self
@@ -3963,8 +3947,8 @@ impl StreamingHtmlParser {
                         self.mode_in_head(StreamToken::StartTag(tag));
                     }
                     "body" => {
-                        if let Some(&body_id) = self.open_elements.get(1) {
-                            if self.is_html_tag(body_id, "body") {
+                        if let Some(&body_id) = self.open_elements.get(1)
+                            && self.is_html_tag(body_id, "body") {
                                 self.frameset_ok = false;
                                 for (k, v) in &tag.attributes {
                                     if self.tree.get_attribute(body_id, k).is_none() {
@@ -3977,7 +3961,6 @@ impl StreamingHtmlParser {
                                     }
                                 }
                             }
-                        }
                     }
                     "address" | "article" | "aside" | "blockquote" | "center" | "details"
                     | "dialog" | "dir" | "div" | "dl" | "fieldset" | "figcaption" | "figure"
@@ -3988,13 +3971,12 @@ impl StreamingHtmlParser {
                     }
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                         self.close_p_if_in_button_scope();
-                        if let Some(top) = self.current_node() {
-                            if self.ns_of(top) == Namespace::Html
+                        if let Some(top) = self.current_node()
+                            && self.ns_of(top) == Namespace::Html
                                 && HEADING_TAGS.contains(&self.tag_of(top))
                             {
                                 self.open_elements.pop();
                             }
-                        }
                         self.create_and_insert_element(&tag, Namespace::Html);
                     }
                     "pre" | "listing" => {
@@ -4197,15 +4179,14 @@ impl StreamingHtmlParser {
         if let Some(pos) = self.active_formatting.iter().rposition(|e| match e {
             FormattingEntry::Element(_, t) => t.name == name,
             FormattingEntry::Marker => false,
-        }) {
-            if let FormattingEntry::Element(fmt_id, _) = self.active_formatting[pos] {
+        })
+            && let FormattingEntry::Element(fmt_id, _) = self.active_formatting[pos] {
                 self.active_formatting.remove(pos);
                 if let Some(oe_pos) = self.open_elements.iter().rposition(|&id| id == fmt_id) {
                     self.open_elements.truncate(oe_pos);
                 }
                 return;
             }
-        }
         self.close_any_other_end_tag(name);
     }
 
@@ -4612,13 +4593,11 @@ pub fn apply_dom_patches(
                 }
             }
             DomPatch::AppendText { node, delta } => {
-                if let Some(&mn) = id_map.get(node) {
-                    if let Some(n) = mirror.get_node_mut(mn) {
-                        if let NodeData::Text(ref mut s) = n.data {
+                if let Some(&mn) = id_map.get(node)
+                    && let Some(n) = mirror.get_node_mut(mn)
+                        && let NodeData::Text(ref mut s) = n.data {
                             s.push_str(delta);
                         }
-                    }
-                }
             }
             DomPatch::ScriptReady { .. } | DomPatch::DocumentEnd => {}
         }

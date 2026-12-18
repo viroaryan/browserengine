@@ -1325,11 +1325,10 @@ fn parse_moov(payload: &[u8]) -> Result<Vec<AvisAnimationTrack>, AvifError> {
     let mut tracks = Vec::new();
     let mut iter = BoxIter::new(payload);
     while let Some(bx) = iter.next_box()? {
-        if bx.box_type == FourCC::TRAK {
-            if let Some(track) = parse_trak(bx.payload(payload))? {
+        if bx.box_type == FourCC::TRAK
+            && let Some(track) = parse_trak(bx.payload(payload))? {
                 tracks.push(track);
             }
-        }
     }
     Ok(tracks)
 }
@@ -1412,10 +1411,13 @@ struct StscEntry {
     samples_per_chunk: u32,
 }
 
+/// An image sequence track: its handler type, its AV1 configuration and its frames.
+type AvisTrack = (Option<FourCC>, Option<Av1CodecConfig>, Vec<AvisFrame>);
+
 fn parse_stbl(
     stbl: &[u8],
     timescale: u32,
-) -> Result<(Option<FourCC>, Option<Av1CodecConfig>, Vec<AvisFrame>), AvifError> {
+) -> Result<AvisTrack, AvifError> {
     let mut codec: Option<FourCC> = None;
     let mut av1c: Option<Av1CodecConfig> = None;
     let mut stts: Vec<(u32, u32)> = Vec::new(); // (sample_count, sample_delta)
@@ -2083,8 +2085,8 @@ pub fn apply_avif_transforms(
     let mut h = height;
 
     // 1. Clean aperture crop
-    if let Some(c) = clap {
-        if let Some((cx, cy, cw, ch)) = c.crop_rect(w, h) {
+    if let Some(c) = clap
+        && let Some((cx, cy, cw, ch)) = c.crop_rect(w, h) {
             let mut cropped = vec![0u8; (cw * ch * 4) as usize];
             for row in 0..ch {
                 let src_off = (((cy + row) * w + cx) * 4) as usize;
@@ -2096,7 +2098,6 @@ pub fn apply_avif_transforms(
             w = cw;
             h = ch;
         }
-    }
 
     // 2. Rotation (CCW)
     if let Some(rot) = irot {
@@ -2941,11 +2942,10 @@ pub fn parse_av1_sequence_header(payload: &[u8]) -> Result<Av1SequenceHeader, Av
         } else {
             br.read_bits(1).ok_or_else(eof)?
         };
-        if force_screen > 0 {
-            if !br.read_bit().ok_or_else(eof)? {
+        if force_screen > 0
+            && !br.read_bit().ok_or_else(eof)? {
                 br.skip_bits(1).ok_or_else(eof)?;
             }
-        }
         if enable_order_hint {
             br.skip_bits(3).ok_or_else(eof)?;
         }

@@ -136,9 +136,7 @@ impl<'a> FontCollection<'a> {
         for (_, _, slice) in tables {
             out.extend_from_slice(slice);
             let pad = (4 - (slice.len() % 4)) % 4;
-            for _ in 0..pad {
-                out.push(0);
-            }
+            out.resize(out.len() + pad, 0);
         }
         Ok(out)
     }
@@ -208,9 +206,7 @@ pub fn build_ttc_v1(faces: &[&[u8]]) -> Result<Vec<u8>, String> {
         face_headers[fi][rec + 8..rec + 12].copy_from_slice(&abs_off.to_be_bytes());
         payload.extend_from_slice(&bytes);
         let pad = (4 - (bytes.len() % 4)) % 4;
-        for _ in 0..pad {
-            payload.push(0);
-        }
+        payload.resize(payload.len() + pad, 0);
         cur_off += bytes.len() + pad;
     }
 
@@ -225,9 +221,7 @@ pub fn build_ttc_v1(faces: &[&[u8]]) -> Result<Vec<u8>, String> {
     for hdr in face_headers {
         out.extend_from_slice(&hdr);
     }
-    for _ in 0..pad0 {
-        out.push(0);
-    }
+    out.resize(out.len() + pad0, 0);
     out.extend_from_slice(&payload);
     Ok(out)
 }

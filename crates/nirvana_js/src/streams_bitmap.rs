@@ -4195,9 +4195,9 @@ impl HuffmanDecoder {
         }
         // Check for oversubscribed tree
         let mut left: i32 = 1;
-        for bits in 1..=15 {
+        for &count in counts.iter().take(16).skip(1) {
             left <<= 1;
-            left -= counts[bits] as i32;
+            left -= count as i32;
             if left < 0 {
                 return Err(StreamError::DecompressionError(
                     "oversubscribed Huffman tree".into(),
@@ -4440,9 +4440,9 @@ impl DeflateEncoder {
 
         // Pre-populate hash table with history window
         if hist_len >= 3 {
-            for pos in 0..hist_len.saturating_sub(2) {
+            for (pos, slot) in prev.iter_mut().enumerate().take(hist_len.saturating_sub(2)) {
                 let h = hash3(pos, &combined);
-                prev[pos] = head[h];
+                *slot = head[h];
                 head[h] = pos as u32;
             }
         }
@@ -4532,10 +4532,13 @@ fn estimate_huffman_bits(tokens: &[Lz77Token], lit_lens: &[u8], dist_lens: &[u8]
     bits
 }
 
+/// An indexed image: width, height, RGB palette and one palette index per pixel.
+type PalettedImage = (usize, usize, Vec<(u8, u8, u8)>, Vec<u8>);
+
 fn build_dynamic_header(
     lit_lens: &[u8],
     dist_lens: &[u8],
-) -> (usize, usize, Vec<(u8, u8, u8)>, Vec<u8>) {
+) -> PalettedImage {
     let mut hlit = 286;
     while hlit > 257 && lit_lens[hlit - 1] == 0 {
         hlit -= 1;
@@ -5478,7 +5481,7 @@ impl DecompressionStream {
                 "invalid ZLIB window size".into(),
             ));
         }
-        if (((cmf as u16) << 8) | (flg as u16)) % 31 != 0 {
+        if !(((cmf as u16) << 8) | (flg as u16)).is_multiple_of(31) {
             return Err(StreamError::DecompressionError(
                 "ZLIB header FCHECK failed".into(),
             ));
@@ -6166,11 +6169,10 @@ fn tokenize_supports(input: &str) -> Vec<SupportsToken> {
 
 fn strip_important(val: &str) -> &str {
     let trimmed = val.trim();
-    if let Some(idx) = trimmed.rfind('!') {
-        if trimmed[idx + 1..].trim().eq_ignore_ascii_case("important") {
+    if let Some(idx) = trimmed.rfind('!')
+        && trimmed[idx + 1..].trim().eq_ignore_ascii_case("important") {
             return trimmed[..idx].trim();
         }
-    }
     trimmed
 }
 
@@ -6198,11 +6200,10 @@ fn has_balanced_delimiters(s: &str) -> bool {
             '(' => stack.push(')'),
             '[' => stack.push(']'),
             '{' => stack.push('}'),
-            ')' | ']' | '}' => {
-                if stack.pop() != Some(ch) {
+            ')' | ']' | '}'
+                if stack.pop() != Some(ch) => {
                     return false;
                 }
-            }
             _ => {}
         }
     }

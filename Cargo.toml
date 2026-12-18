@@ -41,3 +41,9 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Project lint policy: spec-derived constants keep their published digits, and some
+# rasterizer, codec and layout entry points take many plain numeric arguments on purpose.
+[workspace.lints.clippy]
+excessive_precision = "allow"
+too_many_arguments = "allow"

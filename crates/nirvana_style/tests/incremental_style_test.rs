@@ -567,11 +567,13 @@ fn test_style_diff_compositor_only_opacity_and_transform() {
 
 #[test]
 fn test_style_diff_repaint_only_color_and_background() {
-    let mut old = ComputedValues::default();
-    old.display = Display::Block;
-    old.width = Length::Px(120.0);
-    old.color = Rgba::new(10, 10, 10, 255);
-    old.background_color = Rgba::new(255, 255, 255, 255);
+    let old = ComputedValues {
+        display: Display::Block,
+        width: Length::Px(120.0),
+        color: Rgba::new(10, 10, 10, 255),
+        background_color: Rgba::new(255, 255, 255, 255),
+        ..Default::default()
+    };
 
     let mut new = old.clone();
     new.background_color = Rgba::new(240, 240, 255, 255);
@@ -588,10 +590,12 @@ fn test_style_diff_repaint_only_color_and_background() {
 
 #[test]
 fn test_style_diff_relayout_and_reattach_classification() {
-    let mut base = ComputedValues::default();
-    base.display = Display::Block;
-    base.width = Length::Px(100.0);
-    base.padding_left = Length::Px(8.0);
+    let base = ComputedValues {
+        display: Display::Block,
+        width: Length::Px(100.0),
+        padding_left: Length::Px(8.0),
+        ..Default::default()
+    };
 
     // Identical -> None
     assert_eq!(compute_style_diff(&base, &base), StyleDiff::None);

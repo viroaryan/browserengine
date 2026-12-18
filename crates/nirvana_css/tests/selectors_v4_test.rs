@@ -226,8 +226,10 @@ fn supports_selector_feature_queries() {
     assert!(!cond_false.evaluate(&caps));
 
     // Disabling `:has()` in capabilities causes `selector(:has(...))` to return false
-    let mut no_has = SupportsCapabilities::default();
-    no_has.support_has = false;
+    let no_has = SupportsCapabilities {
+        support_has: false,
+        ..Default::default()
+    };
     assert!(!evaluate_supports_selector(":has(> img)", &no_has));
 }
 

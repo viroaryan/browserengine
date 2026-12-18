@@ -1069,8 +1069,8 @@ impl TileCache {
             if self.current_bytes <= target_bytes {
                 break;
             }
-            if let Some(entry) = self.entries.get(&coord) {
-                if !entry.pinned {
+            if let Some(entry) = self.entries.get(&coord)
+                && !entry.pinned {
                     let bytes = entry.byte_size();
                     self.current_bytes = self.current_bytes.saturating_sub(bytes);
                     self.stats.evictions += 1;
@@ -1078,7 +1078,6 @@ impl TileCache {
                     evicted_count += 1;
                     to_remove.push((seq, coord));
                 }
-            }
         }
 
         for (seq, coord) in to_remove {
@@ -1660,11 +1659,10 @@ impl DownsampledBlurSurface {
                     }
                 }
                 let out_idx = ((dy as usize) * (ds_w as usize) + (dx as usize)) * 4;
-                if count > 0 {
-                    pixels[out_idx] = (sum[0] / count) as u8;
-                    pixels[out_idx + 1] = (sum[1] / count) as u8;
-                    pixels[out_idx + 2] = (sum[2] / count) as u8;
-                    pixels[out_idx + 3] = (sum[3] / count) as u8;
+                for (k, s) in sum.iter().enumerate() {
+                    if let Some(avg) = s.checked_div(count) {
+                        pixels[out_idx + k] = avg as u8;
+                    }
                 }
             }
         }
@@ -1999,13 +1997,12 @@ impl BackdropBlurCache {
             let Some(seq) = first else {
                 break;
             };
-            if let Some(key) = self.lru_index.remove(&seq) {
-                if let Some(entry) = self.entries.remove(&key) {
+            if let Some(key) = self.lru_index.remove(&seq)
+                && let Some(entry) = self.entries.remove(&key) {
                     self.current_bytes = self.current_bytes.saturating_sub(entry.surface.byte_size());
                     self.stats.evictions += 1;
                     evicted += 1;
                 }
-            }
         }
         self.stats.current_bytes = self.current_bytes;
         self.stats.entry_count = self.entries.len();
@@ -2298,8 +2295,8 @@ impl Mat4 {
     /// Element-wise linear interpolation between two matrices.
     pub fn lerp(&self, other: &Self, t: f32) -> Self {
         let mut out = [0.0f32; 16];
-        for i in 0..16 {
-            out[i] = self.m[i] + (other.m[i] - self.m[i]) * t;
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = self.m[i] + (other.m[i] - self.m[i]) * t;
         }
         Self { m: out }
     }
@@ -2741,7 +2738,7 @@ fn apply_direction(t: f32, iter_idx: u64, dir: PlaybackDirection) -> f32 {
         PlaybackDirection::Normal => false,
         PlaybackDirection::Reverse => true,
         PlaybackDirection::Alternate => iter_idx % 2 == 1,
-        PlaybackDirection::AlternateReverse => iter_idx % 2 == 0,
+        PlaybackDirection::AlternateReverse => iter_idx.is_multiple_of(2),
     };
     if reverse {
         1.0 - t
@@ -3078,11 +3075,10 @@ impl TileUploadScheduler {
         byte_size: usize,
         epoch: ContentEpoch,
     ) {
-        if let Some(existing) = self.active_coords.get(&coord) {
-            if existing.epoch >= epoch && existing.priority <= priority && existing.distance_sq <= distance_sq {
+        if let Some(existing) = self.active_coords.get(&coord)
+            && existing.epoch >= epoch && existing.priority <= priority && existing.distance_sq <= distance_sq {
                 return;
             }
-        }
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
         let req = TileUploadRequest {
@@ -3712,8 +3708,8 @@ impl TileCache {
             if coord.layer_id != layer_id {
                 continue;
             }
-            if let Some(entry) = self.entries.get(&coord) {
-                if !entry.pinned {
+            if let Some(entry) = self.entries.get(&coord)
+                && !entry.pinned {
                     let b = entry.byte_size();
                     layer_bytes = layer_bytes.saturating_sub(b);
                     self.current_bytes = self.current_bytes.saturating_sub(b);
@@ -3721,7 +3717,6 @@ impl TileCache {
                     self.stats.bytes_evicted += b as u64;
                     to_remove.push((seq, coord));
                 }
-            }
         }
 
         let count = to_remove.len();
@@ -3842,9 +3837,9 @@ pub fn apply_compositor_filters_rgba(
             CompositorFilterOp::Contrast(factor) => {
                 let f = factor.max(0.0);
                 for px in pixels[..pixel_count * 4].chunks_exact_mut(4) {
-                    for c in 0..3 {
-                        let v = ((px[c] as f32) / 255.0 - 0.5) * f + 0.5;
-                        px[c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                    for ch in px.iter_mut().take(3) {
+                        let v = ((*ch as f32) / 255.0 - 0.5) * f + 0.5;
+                        *ch = (v * 255.0).round().clamp(0.0, 255.0) as u8;
                     }
                 }
             }

@@ -1091,7 +1091,7 @@ pub fn luhn_validate(raw_number: &str) -> bool {
         sum += v;
         double = !double;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 /// Formats a card number with network-appropriate spacing (`4-6-5` for Amex, `4-4-4-4` otherwise).
@@ -1486,7 +1486,7 @@ fn is_otp_signal(corpus: &str, field: &FormFieldDescriptor) -> bool {
     if contains_any(corpus, &["cvv", "cvc", "csc", "card"]) {
         return false;
     }
-    field.max_length.map_or(true, |m| (4..=8).contains(&m))
+    field.max_length.is_none_or(|m| (4..=8).contains(&m))
         || field.inputmode.eq_ignore_ascii_case("numeric")
         || has_otp_word
 }
@@ -1723,7 +1723,7 @@ impl PaymentCardProfile {
             }
             AutocompleteToken::CcNumber => {
                 let formatted = format_card_number(&self.card_number_digits);
-                if max_length.map_or(true, |m| formatted.len() <= m) {
+                if max_length.is_none_or(|m| formatted.len() <= m) {
                     Some(formatted)
                 } else {
                     Some(self.card_number_digits.clone())
@@ -3538,9 +3538,7 @@ impl CredentialManagerBridge {
 
         if !options.allow_credentials.is_empty()
             && !options
-                .allow_credentials
-                .iter()
-                .any(|id| *id == response.credential_id)
+                .allow_credentials.contains(&response.credential_id)
         {
             return Err(WebAuthnError::CredentialNotFound);
         }
@@ -3976,7 +3974,7 @@ impl MediaEngagementIndex {
         }
         self.records
             .get(&norm)
-            .map_or(false, |r| r.has_high_score)
+            .is_some_and(|r| r.has_high_score)
     }
 
     /// Returns the numeric MEI score in `[0.0, 1.0]` for `origin`.
@@ -4248,8 +4246,8 @@ impl AutoplayPolicyEngine {
         }
 
         // 8. Document sticky user activation.
-        if has_sticky_activation {
-            if !req.is_cross_origin_iframe || req.iframe_autoplay_delegated {
+        if has_sticky_activation
+            && (!req.is_cross_origin_iframe || req.iframe_autoplay_delegated) {
                 self.telemetry.allowed_count += 1;
                 self.telemetry.allowed_by_activation += 1;
                 return AutoplayDecision {
@@ -4258,7 +4256,6 @@ impl AutoplayPolicyEngine {
                     can_fallback_muted: true,
                 };
             }
-        }
 
         // 9. High Media Engagement Index (only in Chrome default DocumentUserActivationRequired mode).
         if self.mode == AutoplayPolicyMode::DocumentUserActivationRequired
@@ -4455,7 +4452,7 @@ impl UserActivationTracker {
 
     /// Returns `navigator.userActivation.hasBeenActive` (sticky activation) for `frame_id`.
     pub fn is_sticky_active(&self, frame_id: u64) -> bool {
-        self.frames.get(&frame_id).map_or(false, |f| f.sticky)
+        self.frames.get(&frame_id).is_some_and(|f| f.sticky)
     }
 
     /// Returns `navigator.userActivation.isActive` (transient activation) for `frame_id` at `now_ms`.
@@ -4908,7 +4905,7 @@ impl FullscreenOrientationController {
             let keep_on = self
                 .active_video
                 .as_ref()
-                .map_or(false, |v| v.is_playing && v.has_video_track);
+                .is_some_and(|v| v.is_playing && v.has_video_track);
             return AndroidSystemBarPolicy {
                 keep_screen_on: keep_on,
                 ..AndroidSystemBarPolicy::normal()
@@ -5057,14 +5054,13 @@ impl FullscreenOrientationController {
     /// Handles Android `onUserLeaveHint()` / app backgrounding: triggers Auto-PiP if eligible.
     pub fn on_app_backgrounded(&mut self) -> PipLifecycleAction {
         self.is_app_backgrounded = true;
-        if self.is_auto_pip_eligible() {
-            if let Some(video) = self.active_video {
+        if self.is_auto_pip_eligible()
+            && let Some(video) = self.active_video {
                 let params = Self::build_pip_params(&video);
                 self.pip_state = PipState::Active;
                 self.active_pip_params = Some(params.clone());
                 return PipLifecycleAction::EnterPip(params);
             }
-        }
         PipLifecycleAction::None
     }
 
@@ -5659,21 +5655,20 @@ impl ShareSheetCoordinator {
 
     /// Validates `data` per W3C Web Share Level 2 (`navigator.canShare(data)`).
     pub fn validate(&self, data: &ShareData) -> Result<(), ShareError> {
-        let has_title = data.title.as_deref().map_or(false, |s| !s.is_empty());
-        let has_text = data.text.as_deref().map_or(false, |s| !s.is_empty());
-        let has_url = data.url.as_deref().map_or(false, |s| !s.is_empty());
+        let has_title = data.title.as_deref().is_some_and(|s| !s.is_empty());
+        let has_text = data.text.as_deref().is_some_and(|s| !s.is_empty());
+        let has_url = data.url.as_deref().is_some_and(|s| !s.is_empty());
         if !has_title && !has_text && !has_url && data.files.is_empty() {
             return Err(ShareError::EmptyShareData);
         }
 
-        if let Some(url) = &data.url {
-            if !url.is_empty() {
+        if let Some(url) = &data.url
+            && !url.is_empty() {
                 let parsed = ParsedOrigin::parse(url).ok_or(ShareError::InvalidUrlScheme)?;
                 if parsed.scheme != "http" && parsed.scheme != "https" {
                     return Err(ShareError::InvalidUrlScheme);
                 }
             }
-        }
 
         if data.files.len() > self.max_files {
             return Err(ShareError::TooManyFiles {

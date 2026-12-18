@@ -696,9 +696,9 @@ fn place_grid_items(
     };
     let mark = |occ: &mut Vec<Vec<bool>>, r: usize, rs: usize, c: usize, cs: usize| {
         ensure_cell(occ, r + rs, c + cs);
-        for rr in r..(r + rs) {
-            for cc in c..(c + cs) {
-                occ[rr][cc] = true;
+        for row in occ.iter_mut().skip(r).take(rs) {
+            for cell in row.iter_mut().skip(c).take(cs) {
+                *cell = true;
             }
         }
     };

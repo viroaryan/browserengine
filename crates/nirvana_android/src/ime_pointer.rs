@@ -235,7 +235,7 @@ pub fn grapheme_break_prop(ch: char) -> GraphemeBreakProp {
         0x1160..=0x11A7 | 0xD7B0..=0xD7C6 => GraphemeBreakProp::HangulV,
         0x11A8..=0x11FF | 0xD7CB..=0xD7FB => GraphemeBreakProp::HangulT,
         0xAC00..=0xD7A3 => {
-            if (cp - 0xAC00) % 28 == 0 {
+            if (cp - 0xAC00).is_multiple_of(28) {
                 GraphemeBreakProp::HangulLv
             } else {
                 GraphemeBreakProp::HangulLvt
@@ -1850,11 +1850,10 @@ impl BeforeInputRule {
                 }
             }
             Self::CancelContainingChars(blocked) => {
-                if let Some(ref data) = ev.data {
-                    if data.chars().any(|c| blocked.contains(c)) {
+                if let Some(ref data) = ev.data
+                    && data.chars().any(|c| blocked.contains(c)) {
                         return BeforeInputDecision::PreventDefault;
                     }
-                }
                 BeforeInputDecision::Allow
             }
             Self::DigitsOnly => {
@@ -1863,13 +1862,11 @@ impl BeforeInputRule {
                     InputEventType::InsertText
                         | InputEventType::InsertFromPaste
                         | InputEventType::InsertFromComposition
-                ) {
-                    if let Some(ref data) = ev.data {
-                        if !data.chars().all(|c| c.is_ascii_digit()) {
+                )
+                    && let Some(ref data) = ev.data
+                        && !data.chars().all(|c| c.is_ascii_digit()) {
                             return BeforeInputDecision::PreventDefault;
                         }
-                    }
-                }
                 BeforeInputDecision::Allow
             }
         }
@@ -4082,17 +4079,15 @@ impl MotionHistory {
     }
 
     fn push(&mut self, sample: CoalescedSample) {
-        if let Some(last) = self.samples.back() {
-            if sample.timestamp_ms <= last.timestamp_ms {
+        if let Some(last) = self.samples.back()
+            && sample.timestamp_ms <= last.timestamp_ms {
                 // Replace if duplicate timestamp to prevent zero-dt division.
-                if (sample.timestamp_ms - last.timestamp_ms).abs() < 1e-6 {
-                    if let Some(back) = self.samples.back_mut() {
+                if (sample.timestamp_ms - last.timestamp_ms).abs() < 1e-6
+                    && let Some(back) = self.samples.back_mut() {
                         *back = sample;
                     }
-                }
                 return;
             }
-        }
         if self.samples.len() >= self.max_samples {
             self.samples.pop_front();
         }
@@ -4301,23 +4296,21 @@ impl ClickSynthesizer {
     }
 
     fn on_pointer_move(&mut self, pointer_id: u32, x: f32, y: f32) {
-        if let Some(ref mut cand) = self.candidate {
-            if cand.pointer_id == pointer_id && !cand.cancelled {
+        if let Some(ref mut cand) = self.candidate
+            && cand.pointer_id == pointer_id && !cand.cancelled {
                 let dx = x - cand.down_x;
                 let dy = y - cand.down_y;
                 if (dx * dx + dy * dy).sqrt() > self.config.tap_slop_px {
                     cand.cancelled = true;
                 }
             }
-        }
     }
 
     fn on_pointer_cancel(&mut self, pointer_id: u32) {
-        if let Some(ref cand) = self.candidate {
-            if cand.pointer_id == pointer_id {
+        if let Some(ref cand) = self.candidate
+            && cand.pointer_id == pointer_id {
                 self.candidate = None;
             }
-        }
     }
 
     /// Evaluates whether a held touch pointer has crossed `long_press_ms`.
@@ -4772,7 +4765,7 @@ impl PointerEventDispatcher {
     pub fn queue_raw_move(&mut self, input: PointerInput) -> Option<PointerEvent> {
         let raw_ev = if self.emit_raw_updates {
             let state = self.pointers.get(&input.pointer_id);
-            let is_primary = state.map_or(true, |s| s.is_primary);
+            let is_primary = state.is_none_or(|s| s.is_primary);
             let target = state
                 .and_then(|s| s.active_capture_target)
                 .unwrap_or(input.target_id);

@@ -150,7 +150,7 @@ pub fn forgiving_base64_decode(input: &[u8]) -> Option<Vec<u8>> {
             .collect::<Vec<u8>>();
         data = &cleaned;
     }
-    if data.len() % 4 == 0 {
+    if data.len().is_multiple_of(4) {
         if let Some(rest) = data.strip_suffix(b"==") {
             data = rest;
         } else if let Some(rest) = data.strip_suffix(b"=") {

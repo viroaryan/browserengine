@@ -1858,7 +1858,7 @@ pub fn overlay_bands(
                 let moves = !layer.filters.is_empty() || layer.matrix.is_some();
                 if in_overlay {
                     let matrix = layer.matrix.map(|m| layer_device_matrix(&m, (off_x, off_y), s));
-                    let outset = crate::layer::filter_outset(&layer.filters, s) as i32;
+                    let outset = crate::layer::filter_outset(&layer.filters, s);
                     layers.push(Some(Open { area: None, matrix, outset }));
                 } else {
                     layers.push(None);
@@ -1882,7 +1882,7 @@ pub fn overlay_bands(
                             let (mut y0, mut y1) = (f32::INFINITY, f32::NEG_INFINITY);
                             for (x, y) in corners {
                                 let w = d[6] * x + d[7] * y + d[8];
-                                if !(w > 1e-4) {
+                                if w.is_nan() || w <= 1e-4 {
                                     return None;
                                 }
                                 let py = (d[3] * x + d[4] * y + d[5]) / w;
@@ -1900,6 +1900,8 @@ pub fn overlay_bands(
                     r.y1 += open.outset;
                     add_area(&mut layers, &mut bands, r);
                 }
+                // `pop` must run for every closed outer layer, so it can't move into a guard.
+                #[allow(clippy::collapsible_match)]
                 Some(None) => {
                     if outer_kinds.pop() == Some(true) {
                         spreading_outer = spreading_outer.saturating_sub(1);

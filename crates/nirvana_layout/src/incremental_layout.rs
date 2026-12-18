@@ -1598,11 +1598,10 @@ impl IncrementalLayoutTree {
                 .unwrap_or_default();
             let mut sum: u32 = 1;
             for child in children {
-                if let Some(c) = self.nodes.get(child.index()) {
-                    if c.alive {
+                if let Some(c) = self.nodes.get(child.index())
+                    && c.alive {
                         sum = sum.saturating_add(c.subtree_size);
                     }
-                }
             }
             if let Some(node) = self.nodes.get_mut(id.index()) {
                 node.subtree_size = sum;
@@ -2823,12 +2822,11 @@ impl LayoutDirtyTree {
         if !node_id.is_valid() {
             return;
         }
-        if let Some(slot) = self.flags.get_mut(node_id.index()) {
-            if !slot.is_clean() {
+        if let Some(slot) = self.flags.get_mut(node_id.index())
+            && !slot.is_clean() {
                 *slot = LayoutDirtyFlags::NONE;
                 self.dirty_count = self.dirty_count.saturating_sub(1);
             }
-        }
     }
 
     /// Clears dirty flags across an entire subtree iteratively.
@@ -3156,13 +3154,12 @@ impl IntrinsicSizeCache {
                 available_block_size: QuantizedPx::INDEFINITE,
                 ..key
             };
-            if let Some(entry) = self.entries.get_mut(&relaxed_key) {
-                if !entry.sizes.depends_on_block_constraint {
+            if let Some(entry) = self.entries.get_mut(&relaxed_key)
+                && !entry.sizes.depends_on_block_constraint {
                     entry.last_access_tick = self.access_clock;
                     self.stats.hits += 1;
                     return Some(entry.sizes);
                 }
-            }
         }
         self.stats.misses += 1;
         None
@@ -3376,13 +3373,12 @@ impl IntrinsicSizeCache {
                 }
                 stack.push((node_id, true));
                 for &child_id in node.children.iter().rev() {
-                    if let Some(child_node) = tree.get(child_id) {
-                        if !child_node.style.is_out_of_flow()
+                    if let Some(child_node) = tree.get(child_id)
+                        && !child_node.style.is_out_of_flow()
                             && !matches!(child_node.style.display, Display::None)
                         {
                             stack.push((child_id, false));
                         }
-                    }
                 }
             } else {
                 // Assemble container intrinsic sizes from children.
@@ -4648,8 +4644,8 @@ impl IncrementalLayoutEngine {
         };
         let nodes = self.tree.preorder_from(root_id);
         for id in nodes {
-            if let Some(node) = self.tree.get(id) {
-                if node.style.is_text {
+            if let Some(node) = self.tree.get(id)
+                && node.style.is_text {
                     self.fragment_cache.invalidate_ancestors_to_boundary(
                         &self.tree,
                         &self.boundary_map,
@@ -4663,7 +4659,6 @@ impl IncrementalLayoutEngine {
                         MutationKind::FontChanged,
                     );
                 }
-            }
         }
         epoch
     }
@@ -4795,8 +4790,8 @@ impl IncrementalLayoutEngine {
 
                 // Boundary escalation check: if a relayout boundary's outer border-box size
                 // changed (e.g., due to a mutation on the boundary itself), escalate to parent!
-                if rep.is_boundary && rep.outer_size_changed {
-                    if let Some(parent_id) = self.tree.get(sched.root_id).and_then(|n| n.parent) {
+                if rep.is_boundary && rep.outer_size_changed
+                    && let Some(parent_id) = self.tree.get(sched.root_id).and_then(|n| n.parent) {
                         rep.escalated_to_parent = true;
                         boundary_escalations += 1;
                         self.fragment_cache.invalidate_ancestors_to_boundary(
@@ -4829,7 +4824,6 @@ impl IncrementalLayoutEngine {
                             });
                         }
                     }
-                }
                 rep
             };
 
@@ -5128,8 +5122,8 @@ impl IncrementalLayoutEngine {
                     && node_id != root_id
                     && node_flags.is_clean();
 
-                if cache_eligible {
-                    if let Some((cached, _hit_kind)) =
+                if cache_eligible
+                    && let Some((cached, _hit_kind)) =
                         self.fragment_cache.lookup(node_id, frame.space)
                     {
                         let cached_geom = cached.geometry;
@@ -5143,7 +5137,6 @@ impl IncrementalLayoutEngine {
                         nodes_skipped = nodes_skipped.saturating_add(subtree_count);
                         continue;
                     }
-                }
 
                 // Display: none collapses to zero geometry and skips descendants.
                 if matches!(node_snapshot.style.display, Display::None) {
@@ -5464,11 +5457,10 @@ impl IncrementalLayoutEngine {
             let mut ws = vec![None; count];
             let hs = vec![None; count];
             for (idx, &cid) in parent.children.iter().enumerate() {
-                if let Some(cn) = self.tree.get(cid) {
-                    if !cn.style.is_out_of_flow() && !matches!(cn.style.display, Display::None) {
+                if let Some(cn) = self.tree.get(cid)
+                    && !cn.style.is_out_of_flow() && !matches!(cn.style.display, Display::None) {
                         ws[idx] = Some(col_w);
                     }
-                }
             }
             return (ws, hs);
         }

@@ -539,7 +539,7 @@ fn test_ruby_over_under_and_alignment_modes() {
 
     // `over` + `space-between`
     let over_sb = engine.layout(
-        &[pair.clone()],
+        std::slice::from_ref(&pair),
         &RubyContainerConfig {
             position: RubyPosition::Over,
             align: RubyAlign::SpaceBetween,
@@ -582,7 +582,7 @@ fn test_ruby_overhang_clamping_to_half_em_and_neighbor_capacity() {
     let engine = RubyLayoutEngine::new();
 
     let with_overhang = engine.layout(
-        &[pair.clone()],
+        std::slice::from_ref(&pair),
         &RubyContainerConfig {
             overhang: RubyOverhangMode::Auto,
             max_overhang_em_ratio: 0.5,

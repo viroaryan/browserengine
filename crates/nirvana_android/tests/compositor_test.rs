@@ -52,13 +52,15 @@ fn s01_compositor_shared_state_lock_free_concurrent_consistency() {
 
     for i in 1..=2000 {
         let sx = i as f32;
-        let mut snap = CompositorSnapshot::default();
-        snap.scroll_x = sx;
-        snap.scroll_y = sx * 2.0;
-        snap.max_scroll_x = 5000.0;
-        snap.max_scroll_y = 10000.0;
-        snap.zoom_scale = 1.0 + sx / 1000.0;
-        snap.timestamp_ms = i as u64;
+        let mut snap = CompositorSnapshot {
+            scroll_x: sx,
+            scroll_y: sx * 2.0,
+            max_scroll_x: 5000.0,
+            max_scroll_y: 10000.0,
+            zoom_scale: 1.0 + sx / 1000.0,
+            timestamp_ms: i as u64,
+            ..Default::default()
+        };
         snap.recompute_transform(CompositorSize::new(412.0, 915.0));
         shared.publish(&snap);
     }

@@ -70,9 +70,8 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
     let mut w = [0u32; 64];
     for block in padded.chunks_exact(64) {
-        for i in 0..16 {
-            let off = i * 4;
-            w[i] = u32::from_be_bytes([block[off], block[off + 1], block[off + 2], block[off + 3]]);
+        for (wi, word) in w.iter_mut().zip(block.chunks_exact(4)) {
+            *wi = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -136,18 +135,10 @@ fn sha512_core(data: &[u8], iv: [u64; 8]) -> [u64; 8] {
 
     let mut w = [0u64; 80];
     for block in padded.chunks_exact(128) {
-        for i in 0..16 {
-            let off = i * 8;
-            w[i] = u64::from_be_bytes([
-                block[off],
-                block[off + 1],
-                block[off + 2],
-                block[off + 3],
-                block[off + 4],
-                block[off + 5],
-                block[off + 6],
-                block[off + 7],
-            ]);
+        for (wi, word) in w.iter_mut().zip(block.chunks_exact(8)) {
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(word);
+            *wi = u64::from_be_bytes(bytes);
         }
         for i in 16..80 {
             let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
@@ -456,15 +447,14 @@ impl ChipsCookieJar {
             return Err(CookieRejectReason::SecurePrefixViolation);
         }
         // __Host- prefix (RFC 6265bis §4.1.3.2): Secure, secure origin, no Domain attr, Path=/
-        if name.starts_with("__Host-") {
-            if !secure
+        if name.starts_with("__Host-")
+            && (!secure
                 || !ctx.is_secure()
                 || domain_attr.is_some()
-                || path_attr.as_deref() != Some("/")
+                || path_attr.as_deref() != Some("/"))
             {
                 return Err(CookieRejectReason::HostPrefixViolation);
             }
-        }
 
         let norm_host = ctx.host.trim_end_matches('.').to_ascii_lowercase();
         let (domain, host_only) = match domain_attr {
@@ -498,7 +488,7 @@ impl ChipsCookieJar {
         bucket.retain(|c| !(c.name == name && c.domain == domain && c.path == path));
 
         // Max-Age <= 0 deletes the cookie.
-        if max_age.map_or(false, |s| s <= 0) {
+        if max_age.is_some_and(|s| s <= 0) {
             return Ok(());
         }
 
@@ -528,13 +518,12 @@ impl ChipsCookieJar {
 
         for ((part, _), cookies) in self.store.iter_mut() {
             // Purge expired cookies lazily.
-            cookies.retain(|c| c.expires_at.map_or(true, |exp| now < exp));
+            cookies.retain(|c| c.expires_at.is_none_or(|exp| now < exp));
 
-            if let Some(site) = part {
-                if site != &ctx.top_level_site {
+            if let Some(site) = part
+                && site != &ctx.top_level_site {
                     continue;
                 }
-            }
 
             for c in cookies.iter() {
                 if c.secure && !is_secure {
@@ -768,11 +757,10 @@ impl HstsStore {
         }
 
         // Exact match in dynamic store (overrides preload if present & valid).
-        if let Some(entry) = self.dynamic.get(&norm) {
-            if now < entry.expires_at {
+        if let Some(entry) = self.dynamic.get(&norm)
+            && now < entry.expires_at {
                 return true;
             }
-        }
         if self.preload.contains_key(&norm) {
             return true;
         }
@@ -780,11 +768,10 @@ impl HstsStore {
         // Walk parent domains for `includeSubDomains`.
         let mut rest = norm.as_str();
         while let Some((_, parent)) = rest.split_once('.') {
-            if let Some(entry) = self.dynamic.get(parent) {
-                if now < entry.expires_at && entry.include_subdomains {
+            if let Some(entry) = self.dynamic.get(parent)
+                && now < entry.expires_at && entry.include_subdomains {
                     return true;
                 }
-            }
             if self.preload.get(parent) == Some(&true) {
                 return true;
             }
@@ -1113,14 +1100,13 @@ impl CspSourceExpr {
         // 'sha256-...' / 'sha384-...' / 'sha512-...'
         if token.starts_with('\'') && token.ends_with('\'') && token.len() > 9 {
             let inner = &token[1..token.len() - 1];
-            if let Some((alg_s, digest)) = inner.split_once('-') {
-                if let Some(algorithm) = SriAlgorithm::from_prefix(alg_s) {
+            if let Some((alg_s, digest)) = inner.split_once('-')
+                && let Some(algorithm) = SriAlgorithm::from_prefix(alg_s) {
                     return Self::Hash {
                         algorithm,
                         digest: digest.to_string(),
                     };
                 }
-            }
         }
 
         // Scheme source: `https:`, `data:`, `blob:`, `wss:`
@@ -1358,11 +1344,10 @@ impl CspPolicy3 {
 
     /// Upgrade an `http://` URL to `https://` if `upgrade-insecure-requests` is active.
     pub fn maybe_upgrade_url(&self, url: &str) -> String {
-        if self.upgrade_insecure_requests {
-            if let Some(rest) = url.strip_prefix("http://") {
+        if self.upgrade_insecure_requests
+            && let Some(rest) = url.strip_prefix("http://") {
                 return format!("https://{rest}");
             }
-        }
         url.to_string()
     }
 
@@ -1375,7 +1360,7 @@ impl CspPolicy3 {
         target_url: &str,
         nonce: Option<&str>,
         is_parser_inserted: bool,
-    ) -> Result<(), CspViolationReport> {
+    ) -> Result<(), Box<CspViolationReport>> {
         let Some((violated_dir, exprs)) = self.effective_directive(directive) else {
             return Ok(());
         };
@@ -1384,19 +1369,18 @@ impl CspPolicy3 {
         let target = ParsedUrlParts::parse(target_url);
 
         if exprs.contains(&CspSourceExpr::None) {
-            return Err(self.make_report(document_url, target_url, &violated_dir, directive));
+            return Err(Box::new(self.make_report(document_url, target_url, &violated_dir, directive)));
         }
 
         // Check nonce first (overrides 'strict-dynamic' and host lists).
-        if let Some(n) = nonce {
-            if !n.is_empty()
+        if let Some(n) = nonce
+            && !n.is_empty()
                 && exprs
                     .iter()
                     .any(|e| matches!(e, CspSourceExpr::Nonce(en) if en == n))
             {
                 return Ok(());
             }
-        }
 
         // CSP3 §6.6.1: If `'strict-dynamic'` is present in a script directive:
         // - Non-parser-inserted scripts (dynamically created by already-trusted script) are allowed.
@@ -1411,7 +1395,7 @@ impl CspPolicy3 {
             if !is_parser_inserted {
                 return Ok(());
             }
-            return Err(self.make_report(document_url, target_url, &violated_dir, directive));
+            return Err(Box::new(self.make_report(document_url, target_url, &violated_dir, directive)));
         }
 
         if let (Some(doc_u), Some(tgt_u)) = (doc.as_ref(), target.as_ref()) {
@@ -1422,7 +1406,7 @@ impl CspPolicy3 {
             }
         }
 
-        Err(self.make_report(document_url, target_url, &violated_dir, directive))
+        Err(Box::new(self.make_report(document_url, target_url, &violated_dir, directive)))
     }
 
     /// Evaluate whether an inline script or style (`content`, optional `nonce`) is allowed.
@@ -1432,34 +1416,32 @@ impl CspPolicy3 {
         document_url: &str,
         content: &str,
         nonce: Option<&str>,
-    ) -> Result<(), CspViolationReport> {
+    ) -> Result<(), Box<CspViolationReport>> {
         let Some((violated_dir, exprs)) = self.effective_directive(directive) else {
             return Ok(());
         };
 
         if exprs.contains(&CspSourceExpr::None) {
-            return Err(self.make_report(document_url, "inline", &violated_dir, directive));
+            return Err(Box::new(self.make_report(document_url, "inline", &violated_dir, directive)));
         }
 
         // 1. Nonce match
-        if let Some(n) = nonce {
-            if !n.is_empty()
+        if let Some(n) = nonce
+            && !n.is_empty()
                 && exprs
                     .iter()
                     .any(|e| matches!(e, CspSourceExpr::Nonce(en) if en == n))
             {
                 return Ok(());
             }
-        }
 
         // 2. Hash match ('sha256-...', 'sha384-...', 'sha512-...')
         let bytes = content.as_bytes();
         for expr in exprs {
-            if let CspSourceExpr::Hash { algorithm, digest } = expr {
-                if algorithm.digest_base64(bytes) == *digest {
+            if let CspSourceExpr::Hash { algorithm, digest } = expr
+                && algorithm.digest_base64(bytes) == *digest {
                     return Ok(());
                 }
-            }
         }
 
         // 3. 'unsafe-inline' is ONLY effective if NO nonce, hash, or 'strict-dynamic' is present (CSP3 §4.2.2).
@@ -1475,7 +1457,7 @@ impl CspPolicy3 {
             return Ok(());
         }
 
-        Err(self.make_report(document_url, "inline", &violated_dir, directive))
+        Err(Box::new(self.make_report(document_url, "inline", &violated_dir, directive)))
     }
 
     fn make_report(
@@ -1542,11 +1524,10 @@ fn source_expr_matches_url(
                 return false;
             }
 
-            if let Some(p) = port {
-                if p != "*" && p.parse::<u16>().ok() != Some(target.port) {
+            if let Some(p) = port
+                && p != "*" && p.parse::<u16>().ok() != Some(target.port) {
                     return false;
                 }
-            }
 
             if let Some(req_path) = path {
                 if req_path.ends_with('/') {
@@ -1742,8 +1723,8 @@ impl CorsEvaluator {
             req.url.clone(),
             req.credentials == CredentialsMode::Include,
         );
-        if let Some(entry) = self.preflight_cache.get(&key) {
-            if now < entry.expires_at {
+        if let Some(entry) = self.preflight_cache.get(&key)
+            && now < entry.expires_at {
                 let method_upper = req.method.to_ascii_uppercase();
                 let method_ok = is_cors_safelisted_method(&method_upper)
                     || entry.wildcard_methods
@@ -1755,7 +1736,6 @@ impl CorsEvaluator {
                     return None;
                 }
             }
-        }
 
         Some(CorsPreflightRequest {
             url: req.url.clone(),
@@ -1797,8 +1777,8 @@ impl CorsEvaluator {
             }
         }
 
-        if let Some(max_age) = resp.max_age_secs {
-            if max_age > 0 {
+        if let Some(max_age) = resp.max_age_secs
+            && max_age > 0 {
                 let key = (req.origin.clone(), req.url.clone(), creds);
                 self.preflight_cache.insert(
                     key,
@@ -1811,7 +1791,6 @@ impl CorsEvaluator {
                     },
                 );
             }
-        }
 
         Ok(())
     }
@@ -2168,11 +2147,10 @@ impl SseParser {
                 }
             }
             "retry" => {
-                if !raw_val.is_empty() && raw_val.bytes().all(|b| b.is_ascii_digit()) {
-                    if let Ok(ms) = raw_val.parse::<u64>() {
+                if !raw_val.is_empty() && raw_val.bytes().all(|b| b.is_ascii_digit())
+                    && let Ok(ms) = raw_val.parse::<u64>() {
                         self.reconnection_time_ms = ms;
                     }
-                }
             }
             _ => {}
         }

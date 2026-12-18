@@ -2012,11 +2012,13 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFetch
             "STARTPAGE" => nirvana_net::search_engine::SearchProvider::Startpage,
             _ => nirvana_net::search_engine::SearchProvider::DuckDuckGo,
         };
-        let mut opts = nirvana_net::search_engine::SerpRenderOptions::default();
-        opts.theme = if dark_mode != 0 {
-            nirvana_net::search_engine::SerpRenderTheme::Dark
-        } else {
-            nirvana_net::search_engine::SerpRenderTheme::Light
+        let opts = nirvana_net::search_engine::SerpRenderOptions {
+            theme: if dark_mode != 0 {
+                nirvana_net::search_engine::SerpRenderTheme::Dark
+            } else {
+                nirvana_net::search_engine::SerpRenderTheme::Light
+            },
+            ..Default::default()
         };
         let dispatcher = nirvana_net::search_engine::SearchDispatcher::new(
             nirvana_net::search_engine::SearchRequestBuilder::default(),
@@ -2062,11 +2064,13 @@ pub extern "system" fn Java_com_nirvana_browser_engine_NirvanaEngine_nativeFetch
         if query_str.trim().is_empty() || key_str.trim().is_empty() || cx_str.trim().is_empty() {
             return String::new();
         }
-        let mut opts = nirvana_net::search_engine::SerpRenderOptions::default();
-        opts.theme = if dark_mode != 0 {
-            nirvana_net::search_engine::SerpRenderTheme::Dark
-        } else {
-            nirvana_net::search_engine::SerpRenderTheme::Light
+        let opts = nirvana_net::search_engine::SerpRenderOptions {
+            theme: if dark_mode != 0 {
+                nirvana_net::search_engine::SerpRenderTheme::Dark
+            } else {
+                nirvana_net::search_engine::SerpRenderTheme::Light
+            },
+            ..Default::default()
         };
         let dispatcher = nirvana_net::search_engine::SearchDispatcher::new(
             nirvana_net::search_engine::SearchRequestBuilder::default(),

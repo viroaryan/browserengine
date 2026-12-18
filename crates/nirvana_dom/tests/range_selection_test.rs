@@ -34,11 +34,10 @@ fn build_sample_dom() -> (DomTree, NodeId, NodeId, NodeId, NodeId, NodeId) {
 
 fn text_of(tree: &DomTree, id: NodeId) -> String {
     let mut out = String::new();
-    if let Some(n) = tree.get_node(id) {
-        if let NodeData::Text(ref s) = n.data {
+    if let Some(n) = tree.get_node(id)
+        && let NodeData::Text(ref s) = n.data {
             out.push_str(s);
         }
-    }
     for c in tree.children(id) {
         out.push_str(&text_of(tree, c));
     }

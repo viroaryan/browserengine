@@ -619,6 +619,9 @@ pub(crate) fn apply_animation_decl(computed: &mut ComputedValues, parent: Option
 // transition-* properties
 // ---------------------------------------------------------------------------------------
 
+/// Which stylesheets (by index, rule count and content hash) the `@keyframes` map was built from, and the map.
+pub type KeyframesCache = (Vec<(usize, usize, u64)>, Arc<HashMap<String, Arc<KeyframesRule>>>);
+
 /// The `transition-*` longhands of an element (CSS Transitions 1 §2).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TransitionList {
@@ -819,24 +822,24 @@ pub fn extract(property: &str, cv: &ComputedValues) -> Option<AnimValue> {
         "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => {
             Color(cv.border_colors[border_side(property)?].unwrap_or(cv.color))
         }
-        "width" => Len(cv.width.clone()),
-        "height" => Len(cv.height.clone()),
-        "min-width" => Len(cv.min_width.clone()),
-        "min-height" => Len(cv.min_height.clone()),
-        "max-width" => Len(cv.max_width.clone()),
-        "max-height" => Len(cv.max_height.clone()),
-        "top" => Len(cv.top.clone()),
-        "right" => Len(cv.right.clone()),
-        "bottom" => Len(cv.bottom.clone()),
-        "left" => Len(cv.left.clone()),
-        "margin-top" => Len(cv.margin_top.clone()),
-        "margin-right" => Len(cv.margin_right.clone()),
-        "margin-bottom" => Len(cv.margin_bottom.clone()),
-        "margin-left" => Len(cv.margin_left.clone()),
-        "padding-top" => Len(cv.padding_top.clone()),
-        "padding-right" => Len(cv.padding_right.clone()),
-        "padding-bottom" => Len(cv.padding_bottom.clone()),
-        "padding-left" => Len(cv.padding_left.clone()),
+        "width" => Len(cv.width),
+        "height" => Len(cv.height),
+        "min-width" => Len(cv.min_width),
+        "min-height" => Len(cv.min_height),
+        "max-width" => Len(cv.max_width),
+        "max-height" => Len(cv.max_height),
+        "top" => Len(cv.top),
+        "right" => Len(cv.right),
+        "bottom" => Len(cv.bottom),
+        "left" => Len(cv.left),
+        "margin-top" => Len(cv.margin_top),
+        "margin-right" => Len(cv.margin_right),
+        "margin-bottom" => Len(cv.margin_bottom),
+        "margin-left" => Len(cv.margin_left),
+        "padding-top" => Len(cv.padding_top),
+        "padding-right" => Len(cv.padding_right),
+        "padding-bottom" => Len(cv.padding_bottom),
+        "padding-left" => Len(cv.padding_left),
         "font-size" => Num(cv.font_size),
         "letter-spacing" => Num(cv.letter_spacing),
         "border-radius" if cv.border_radius_pct <= 0.0 => Num(cv.border_radius),
@@ -975,7 +978,7 @@ fn lerp_op(a: &TransformOp, b: &TransformOp, t: f32) -> Option<TransformOp> {
         (Translate(ax, ay, az), Translate(bx, by, bz)) => {
             let zero = |l: &Length, other: &Length| match (l, other) {
                 (Length::Px(v), Length::Percent(_)) if *v == 0.0 => Length::Percent(0.0),
-                _ => l.clone(),
+                _ => *l,
             };
             let (ax, bx) = (zero(ax, bx), zero(bx, ax));
             let (ay, by) = (zero(ay, by), zero(by, ay));
@@ -1239,7 +1242,7 @@ pub(crate) struct TimelineState {
     pub events: Vec<AnimationEvent>,
     /// The page's `@keyframes` by name, with a fingerprint of the sheets they came from,
     /// so each frame does not rebuild them.
-    pub keyframes_cache: Option<(Vec<(usize, usize, u64)>, Arc<HashMap<String, Arc<KeyframesRule>>>)>,
+    pub keyframes_cache: Option<KeyframesCache>,
 }
 
 /// An event an animation or transition fired, for the page's scripts.
@@ -1648,11 +1651,7 @@ fn run_css_animations(
             rec.iteration = iteration;
             let done = finished_at(&rec.ctl.clock, local, active_end);
             let finish_note = done && !rec.ctl.finish_sent;
-            if done {
-                rec.ctl.finish_sent = true;
-            } else {
-                rec.ctl.finish_sent = false;
-            }
+            rec.ctl.finish_sent = done;
             if !rec.ctl.clock.held && rec.ctl.clock.rate != 0.0 && !done {
                 s.running = true;
             }

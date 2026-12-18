@@ -80,6 +80,7 @@ struct MockOriginStats {
     revalidations_304: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn simulate_page_load(
     cache: &DiskResourceCache,
     url: &str,
@@ -94,7 +95,6 @@ fn simulate_page_load(
         DiskLookup::Fresh(hit) => hit.response,
         DiskLookup::Stale {
             if_none_match,
-            if_modified_since: _,
             ..
         } => {
             if if_none_match.as_deref() == Some(origin_etag) {

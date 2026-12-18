@@ -240,6 +240,8 @@ fn next_elem_sibling(dom: &DomTree, node_id: NodeId) -> Option<NodeId> {
     None
 }
 
+// One `else if` per pseudo-class keeps each rule readable even where two rejections look alike.
+#[allow(clippy::if_same_then_else)]
 fn matches_compound(dom: &DomTree, node_id: NodeId, compound: &str) -> bool {
     if dom.node_type(node_id) != Some(NodeType::Element) {
         return false;

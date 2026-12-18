@@ -20,7 +20,7 @@ fn style(css: &str) -> ComputedValues {
     let tree = compute_styles(&dom, &[&sheet]);
     let node = dom
         .nodes()
-        .find(|&n| dom.get_attribute(n, "id").as_deref() == Some("t"))
+        .find(|&n| dom.get_attribute(n, "id") == Some("t"))
         .expect("div");
     tree.get_style(node).expect("style").clone()
 }
@@ -133,7 +133,7 @@ fn inherit_copies_the_parent_side() {
         "#p { border: 2px dotted red; border-top-color: blue; } #t { border-style: inherit; border-top-color: inherit; border-width: inherit; }",
     );
     let tree = compute_styles(&dom, &[&sheet]);
-    let node = dom.nodes().find(|&n| dom.get_attribute(n, "id").as_deref() == Some("t")).unwrap();
+    let node = dom.nodes().find(|&n| dom.get_attribute(n, "id") == Some("t")).unwrap();
     let s = tree.get_style(node).unwrap();
     assert_eq!(s.border_styles, [BorderStyle::Dotted; 4]);
     assert_eq!(s.border_colors[0], Some(BLUE));

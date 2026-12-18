@@ -741,13 +741,11 @@ pub fn normalize_indic_chars(
             && i + 2 < chars.len()
             && chars[i + 1].0 == '\u{0D4D}'
             && chars[i + 2].0 == '\u{200D}'
-        {
-            if let Some(chillu) = malayalam_legacy_chillu(c) {
+            && let Some(chillu) = malayalam_legacy_chillu(c) {
                 out.push((chillu, cluster));
                 i += 3;
                 continue;
             }
-        }
         // Two-part split vowel sign decomposition
         if let Some(parts) = decompose_split_vowel(c) {
             for &p in parts {
@@ -1194,8 +1192,8 @@ pub fn reorder_indic_syllable(syl: &mut IndicSyllable) {
     }
 
     // Step 4: Reorder pre-base Ra (`pref`, e.g., Malayalam `Virama + Ra`) before the base consonant.
-    if cfg.has_pref {
-        if let Some(pref_start) = syl.items.iter().position(|it| it.is_pref) {
+    if cfg.has_pref
+        && let Some(pref_start) = syl.items.iter().position(|it| it.is_pref) {
             let mut pref_items = Vec::new();
             let idx = pref_start;
             while idx < syl.items.len() && syl.items[idx].is_pref {
@@ -1206,7 +1204,6 @@ pub fn reorder_indic_syllable(syl: &mut IndicSyllable) {
                 syl.items.insert(cur_base + k, it);
             }
         }
-    }
 
     // Step 5: Reorder pre-base vowel signs (`MatraPosition::PreBase`).
     let mut pre_matras = Vec::new();
@@ -1551,7 +1548,7 @@ fn parse_anchor(data: &[u8], off: usize) -> Option<Anchor> {
     } else {
         None
     };
-    if matches!(format, 1 | 2 | 3) {
+    if matches!(format, 1..=3) {
         Some(Anchor { x, y, anchor_point })
     } else {
         None
@@ -1565,7 +1562,7 @@ fn parse_mark_array(
 ) -> Option<HashMap<u16, MarkRecord>> {
     let mark_count = be_u16(data, array_off)? as usize;
     let mut map = HashMap::with_capacity(mark_count);
-    for i in 0..mark_count.min(mark_cov.len()) {
+    for (i, &glyph) in mark_cov.iter().enumerate().take(mark_count) {
         let rec_off = array_off + 2 + i * 4;
         let mark_class = be_u16(data, rec_off)?;
         let anchor_rel = be_u16(data, rec_off + 2)? as usize;
@@ -1573,7 +1570,7 @@ fn parse_mark_array(
             continue;
         }
         if let Some(anchor) = parse_anchor(data, array_off + anchor_rel) {
-            map.insert(mark_cov[i], MarkRecord { mark_class, anchor });
+            map.insert(glyph, MarkRecord { mark_class, anchor });
         }
     }
     Some(map)
@@ -1587,7 +1584,7 @@ fn parse_anchor_matrix(
 ) -> Option<HashMap<u16, Vec<Option<Anchor>>>> {
     let count = be_u16(data, array_off)? as usize;
     let mut map = HashMap::with_capacity(count);
-    for i in 0..count.min(base_cov.len()) {
+    for (i, &glyph) in base_cov.iter().enumerate().take(count) {
         let row_off = array_off + 2 + i * class_count * 2;
         let mut anchors = Vec::with_capacity(class_count);
         for c in 0..class_count {
@@ -1598,7 +1595,7 @@ fn parse_anchor_matrix(
                 anchors.push(parse_anchor(data, array_off + rel));
             }
         }
-        map.insert(base_cov[i], anchors);
+        map.insert(glyph, anchors);
     }
     Some(map)
 }
@@ -2196,12 +2193,11 @@ fn serialize_class_def_format2(table: &ClassDefTable) -> Vec<u8> {
     // Coalesce contiguous glyph IDs with identical class into ClassRangeRecords.
     let mut ranges: Vec<(u16, u16, u16)> = Vec::new();
     for (gid, cls) in entries {
-        if let Some(last) = ranges.last_mut() {
-            if last.2 == cls && last.1.checked_add(1) == Some(gid) {
+        if let Some(last) = ranges.last_mut()
+            && last.2 == cls && last.1.checked_add(1) == Some(gid) {
                 last.1 = gid;
                 continue;
             }
-        }
         ranges.push((gid, gid, cls));
     }
 
@@ -2256,7 +2252,7 @@ impl MarkToLigatureSubtable {
         let cc = mark_class_count as usize;
         let mut ligatures = HashMap::with_capacity(lig_count);
 
-        for i in 0..lig_count.min(lig_cov.len()) {
+        for (i, &lig_glyph) in lig_cov.iter().enumerate().take(lig_count) {
             let attach_rel = be_u16(data, lig_arr_off + 2 + i * 2)? as usize;
             if attach_rel == 0 {
                 continue;
@@ -2277,7 +2273,7 @@ impl MarkToLigatureSubtable {
                 }
                 components.push(anchors);
             }
-            ligatures.insert(lig_cov[i], LigatureAttach { components });
+            ligatures.insert(lig_glyph, LigatureAttach { components });
         }
 
         Some(Self {
@@ -2682,8 +2678,7 @@ pub fn indic_grapheme_clusters(text: &str) -> Vec<&str> {
     let mut saw_consonant = indic_conjunct_break(chars[0].1) == IndicConjunctBreak::Consonant;
     let mut saw_linker = false;
 
-    for i in 1..chars.len() {
-        let (byte_pos, ch) = chars[i];
+    for &(byte_pos, ch) in chars.iter().skip(1) {
         let incb = indic_conjunct_break(ch);
 
         let should_join = match incb {
@@ -2791,13 +2786,12 @@ pub fn compute_caret_spans(glyphs: &[IndicShapedGlyph]) -> Vec<CaretSpan> {
 
     for g in glyphs {
         let next_x = pen_x + g.x_advance as i32;
-        if let Some(last) = spans.last_mut() {
-            if last.cluster == g.cluster {
+        if let Some(last) = spans.last_mut()
+            && last.cluster == g.cluster {
                 last.x_end = last.x_end.max(next_x);
                 pen_x = next_x;
                 continue;
             }
-        }
         spans.push(CaretSpan {
             cluster: g.cluster,
             x_start: pen_x,

@@ -54,7 +54,7 @@ impl GsubTable {
         }
         // Sort ligatures longest-sequence-first per OpenType GSUB spec.
         for list in table.ligatures.values_mut() {
-            list.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+            list.sort_by_key(|b| std::cmp::Reverse(b.0.len()));
         }
         Some(table)
     }

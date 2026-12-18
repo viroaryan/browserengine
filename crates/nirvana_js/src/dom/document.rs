@@ -167,8 +167,10 @@ where
     vm.define_host_fn(obj, name, len, move |vm, _this, args, _| f(vm, &h, args));
 }
 
+/// A native property setter: it gets the VM, the DOM handle and the assigned value.
+type Setter = Box<dyn Fn(&mut Vm, &DomHandle, &[Value]) -> Result<Value, Value>>;
 /// Defines an accessor on `obj` whose getter (and optional setter) receive the handle.
-fn accessor<G>(vm: &mut Vm, obj: ObjRef, handle: &DomHandle, name: &str, get: G, set: Option<Box<dyn Fn(&mut Vm, &DomHandle, &[Value]) -> Result<Value, Value>>>)
+fn accessor<G>(vm: &mut Vm, obj: ObjRef, handle: &DomHandle, name: &str, get: G, set: Option<Setter>)
 where
     G: Fn(&mut Vm, &DomHandle) -> Result<Value, Value> + 'static,
 {
@@ -514,7 +516,7 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
     let h = handle.clone();
     let node_by_id = host_fn(vm, "__nirvanaNodeById", 1, move |vm, _this, args, _| {
         let n = arg_num(vm, args, 0, -1.0);
-        if !(n >= 0.0) {
+        if n.is_nan() || n < 0.0 {
             return Ok(Value::Null);
         }
         let id = NodeId::from_raw(n as u32);

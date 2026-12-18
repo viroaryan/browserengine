@@ -1321,9 +1321,10 @@ impl DevToolsBridge {
 
     /// Builds a loopback-only [`DevToolsServerConfig`] synchronized with this bridge.
     pub fn build_server_config(&self) -> DevToolsServerConfig {
-        let mut cfg = DevToolsServerConfig::default();
-        cfg.bind_addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.config.loopback_port));
-        cfg
+        DevToolsServerConfig {
+            bind_addr: std::net::SocketAddr::from(([127, 0, 0, 1], self.config.loopback_port)),
+            ..Default::default()
+        }
     }
 
     /// Builds the `/json/version` discovery payload JSON.
@@ -1448,15 +1449,14 @@ fn redact_har_sensitive_headers(har: &mut JsonValue) {
                     continue;
                 };
                 for (ek, ev) in entry_pairs.iter_mut() {
-                    if ek == "request" || ek == "response" {
-                        if let JsonValue::Object(msg_pairs) = ev {
+                    if (ek == "request" || ek == "response")
+                        && let JsonValue::Object(msg_pairs) = ev {
                             for (mk, mv) in msg_pairs.iter_mut() {
                                 if mk == "headers" {
                                     redact_header_array(mv);
                                 }
                             }
                         }
-                    }
                 }
             }
         }
@@ -2476,8 +2476,7 @@ impl TabIsolationBridge {
         let max_snaps = self.config.max_session_snapshots.max(1);
         if self.session_snapshots.len() >= max_snaps
             && !self.session_snapshots.contains_key(&snapshot.tab_id)
-        {
-            if let Some(oldest_key) = self
+            && let Some(oldest_key) = self
                 .session_snapshots
                 .iter()
                 .min_by_key(|(_, s)| s.captured_at_ms)
@@ -2485,7 +2484,6 @@ impl TabIsolationBridge {
             {
                 self.session_snapshots.remove(&oldest_key);
             }
-        }
         self.session_snapshots.insert(snapshot.tab_id, snapshot);
     }
 
@@ -2835,8 +2833,8 @@ impl TabIsolationBridge {
                                 report.skipped_exempt_tabs.push((tab_id, reason));
                             }
                         }
-                    } else if idle_ms >= policy.throttle_after_ms || exceeds_lru {
-                        if let Some(lc) = self.lifecycles.get_mut(&tab_id) {
+                    } else if (idle_ms >= policy.throttle_after_ms || exceeds_lru)
+                        && let Some(lc) = self.lifecycles.get_mut(&tab_id) {
                             lc.timer_interval_ms = policy.throttled_timer_interval_ms;
                             lc.push_transition(
                                 TabLifecycleState::BackgroundThrottled,
@@ -2850,7 +2848,6 @@ impl TabIsolationBridge {
                             report.throttled_tabs.push(tab_id);
                             running_count = running_count.saturating_sub(1);
                         }
-                    }
                 }
                 TabLifecycleState::BackgroundThrottled => {
                     if idle_ms >= policy.freeze_after_ms {
@@ -4618,13 +4615,12 @@ fn compute_find_highlight_rects(
             }
         }
         // Fallback when text nodes are folded into a parent element layout box.
-        if !pushed_for_match {
-            if let Some(fallback_rect) = find_text_match_fallback_box(layout_root, m, is_active) {
+        if !pushed_for_match
+            && let Some(fallback_rect) = find_text_match_fallback_box(layout_root, m, is_active) {
                 let tick = (fallback_rect.y / doc_height).clamp(0.0, 1.0);
                 ticks.push(tick);
                 rects.push(fallback_rect);
             }
-        }
     }
 
     (rects, ticks)
@@ -4748,6 +4744,9 @@ impl Default for BrowserUxBridge {
     }
 }
 
+/// A download to retry and the request headers to resend with it.
+pub type DownloadRetry = (DownloadId, Vec<(String, String)>);
+
 impl BrowserUxBridge {
     /// Creates a new [`BrowserUxBridge`] with default production configurations.
     pub fn new() -> Self {
@@ -4822,7 +4821,7 @@ impl BrowserUxBridge {
 
     /// Periodic tick driving watchdog heartbeats, `S-19` background-tab freeze/thaw sweeps,
     /// and scheduled download auto-retries.
-    pub fn tick(&mut self, now_ms: u64) -> (IsolationTickOutcome, Vec<(DownloadId, Vec<(String, String)>)>) {
+    pub fn tick(&mut self, now_ms: u64) -> (IsolationTickOutcome, Vec<DownloadRetry>) {
         self.devtools.set_clock_ms(now_ms as f64);
         let iso_outcome = self.isolation.tick(now_ms);
         for action in &iso_outcome.lifecycle.frozen_actions {

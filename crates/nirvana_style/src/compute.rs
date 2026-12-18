@@ -605,13 +605,13 @@ fn compute_styles_inner(
 
     let root = dom.root_id();
     let empty_vars: Arc<VarScope> = Arc::new(VarScope::default());
-    let mut parallel_tasks: Vec<(Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>)> =
+    let mut parallel_tasks: Vec<StyleTask> =
         Vec::new();
     let use_parallel = dom.node_count() >= 256;
 
     // Walk shallow top levels (Document -> html -> body -> top-level blocks) sequentially,
     // then fan out independent top-level subtrees across CPU cores via `rayon`.
-    let mut stack: Vec<(Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>, usize)> =
+    let mut stack: Vec<DepthStyleTask> =
         vec![(root, None, Bloom::EMPTY, empty_vars, 0usize)];
     let mut candidates = Vec::with_capacity(64);
     let mut matched_buf: Vec<MatchedDecl> = Vec::with_capacity(64);
@@ -703,10 +703,7 @@ fn compute_styles_inner(
 
     if !parallel_tasks.is_empty() {
         let root_rem = rem_px();
-        let partial_results: Vec<(
-            Vec<(Id<Node>, Arc<ComputedValues>)>,
-            Vec<((Id<Node>, PseudoKind), ComputedValues)>,
-        )> = parallel_tasks
+        let partial_results: Vec<SubtreeStyles> = parallel_tasks
             .par_iter()
             .map(|(root_child, parent_arc, bloom, vars)| {
                 let _guard = ViewportUnitGuard::enter(viewport_w, viewport_h, root_rem);
@@ -799,6 +796,19 @@ fn compute_pseudos_into<'r, 'a>(
     }
 }
 
+/// One pending subtree: its root, the parent's style, the ancestor Bloom filter and the
+/// inherited custom properties.
+type StyleTask = (Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>);
+
+/// A [`StyleTask`] with its depth in the tree.
+type DepthStyleTask = (Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>, usize);
+
+/// A subtree's element styles and its `::before`/`::after`-style pseudo-element styles.
+type SubtreeStyles = (
+    Vec<(Id<Node>, Arc<ComputedValues>)>,
+    Vec<((Id<Node>, PseudoKind), ComputedValues)>,
+);
+
 /// Worker-local DFS traversal for a subtree executed in parallel via `rayon`.
 fn style_subtree_local<'a>(
     dom: &DomTree,
@@ -807,15 +817,12 @@ fn style_subtree_local<'a>(
     start_bloom: Bloom,
     start_vars: Arc<VarScope>,
     index: &RuleIndex<'a>,
-) -> (
-    Vec<(Id<Node>, Arc<ComputedValues>)>,
-    Vec<((Id<Node>, PseudoKind), ComputedValues)>,
-) {
+) -> SubtreeStyles {
     let mut local_styles: Vec<(Id<Node>, Arc<ComputedValues>)> = Vec::with_capacity(32);
     let mut local_pseudos: HashMap<(Id<Node>, PseudoKind), ComputedValues> = HashMap::new();
     let mut candidates = Vec::with_capacity(64);
     let mut matched_buf: Vec<MatchedDecl> = Vec::with_capacity(64);
-    let mut stack: Vec<(Id<Node>, Option<Arc<ComputedValues>>, Bloom, Arc<VarScope>)> =
+    let mut stack: Vec<StyleTask> =
         vec![(start_node, start_parent, start_bloom, start_vars)];
 
     while let Some((node_id, parent_arc, ancestor_bloom, inherited_vars)) = stack.pop() {
@@ -1073,7 +1080,6 @@ fn apply_cascaded(
 
 #[allow(clippy::too_many_arguments)]
 /// Samples the element's CSS animations and transitions on top of its cascaded values.
-#[allow(clippy::too_many_arguments)]
 fn run_animations(
     target: crate::animation::AnimTarget,
     computed: &mut ComputedValues,
@@ -1091,7 +1097,7 @@ fn run_animations(
             cv.refresh_font();
         }
     };
-    let is_important = |name: &str| important.iter().any(|n| *n == name);
+    let is_important = |name: &str| important.contains(&name);
     let cascade = crate::animation::ElementCascade { apply: &apply, important: &is_important };
     crate::animation::animate_element(target, computed, &cascade);
 }

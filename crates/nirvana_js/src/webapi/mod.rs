@@ -11,7 +11,7 @@ use priti12::{Value, Vm};
 pub fn install_web_apis(vm: &mut Vm) {
     let rand_fn = crate::host::host_fn(vm, "__nirvanaCryptoFill", 1, |vm, _this, args, _| {
         let len = crate::host::arg_num(vm, args, 0, 0.0);
-        if !len.is_finite() || len < 0.0 || len > 65536.0 {
+        if !len.is_finite() || !(0.0..=65536.0).contains(&len) {
             return Err(vm.range_error("QuotaExceededError: crypto.getRandomValues byteLength exceeds 65536"));
         }
         let n = len as usize;

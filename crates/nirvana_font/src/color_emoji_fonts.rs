@@ -240,11 +240,10 @@ impl FontDisplayTimeline {
         if let Some(start) = self.start_ms {
             let elapsed = now_ms.saturating_sub(start);
             let block = self.display.block_period_ms();
-            if let Some(swap) = self.display.swap_period_ms() {
-                if elapsed > block.saturating_add(swap) {
+            if let Some(swap) = self.display.swap_period_ms()
+                && elapsed > block.saturating_add(swap) {
                     self.locked_to_fallback = true;
                 }
-            }
         }
         self.loaded_ms = Some(now_ms);
         self.failed = false;
@@ -321,8 +320,10 @@ impl FontDisplayTimeline {
 
 /// CSS `font-style` descriptor or query value.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Default)]
 pub enum FontStyleValue {
     /// Upright normal style.
+    #[default]
     Normal,
     /// True italic style.
     Italic,
@@ -332,11 +333,6 @@ pub enum FontStyleValue {
     ObliqueRange(f32, f32),
 }
 
-impl Default for FontStyleValue {
-    fn default() -> Self {
-        Self::Normal
-    }
-}
 
 impl FontStyleValue {
     /// Parses a CSS `font-style` descriptor value.
@@ -1642,11 +1638,10 @@ impl FontFaceSet {
             return Ok(true);
         }
         for id in matched {
-            if let Some(face) = self.get(id) {
-                if face.status != FontFaceLoadStatus::Loaded {
+            if let Some(face) = self.get(id)
+                && face.status != FontFaceLoadStatus::Loaded {
                     return Ok(false);
                 }
-            }
         }
         Ok(true)
     }
@@ -1945,7 +1940,7 @@ impl UnicodeRange {
             for ch in body.chars() {
                 if ch == '?' {
                     seen_q = true;
-                    start_val = (start_val << 4) | 0x0;
+                    start_val <<= 4;
                     end_val = (end_val << 4) | 0xF;
                 } else if seen_q {
                     return Err(UnicodeRangeError::InvalidSyntax(trimmed.to_string()));
@@ -2062,12 +2057,11 @@ impl UnicodeRangeSet {
         ranges.sort_unstable_by_key(|r| (r.start, r.end));
         let mut merged: Vec<UnicodeRange> = Vec::with_capacity(ranges.len());
         for r in ranges {
-            if let Some(last) = merged.last_mut() {
-                if last.overlaps_or_adjacent(r) {
+            if let Some(last) = merged.last_mut()
+                && last.overlaps_or_adjacent(r) {
                     last.end = last.end.max(r.end);
                     continue;
                 }
-            }
             merged.push(r);
         }
         let ascii_mask = compute_ascii_mask(&merged);
@@ -3083,11 +3077,10 @@ impl CpalTable {
         if entry_index == CPAL_FOREGROUND_COLOR_INDEX {
             return foreground.with_alpha_scale(alpha_scale);
         }
-        if let Some(ov) = overrides {
-            if let Some(&color) = ov.get(&entry_index) {
+        if let Some(ov) = overrides
+            && let Some(&color) = ov.get(&entry_index) {
                 return color.with_alpha_scale(alpha_scale);
             }
-        }
         let base_idx = match self.color_record_indices.get(palette_index as usize) {
             Some(&i) => i as usize,
             None => match self.color_record_indices.first() {
@@ -4728,8 +4721,8 @@ impl RgbaCanvas {
         let len = self.pixels.len().min(src.pixels.len());
         match mask {
             Some(m) => {
-                for i in 0..len {
-                    let cov = m[i].clamp(0.0, 1.0);
+                for (i, &mv) in m.iter().enumerate().take(len) {
+                    let cov = mv.clamp(0.0, 1.0);
                     if cov <= 0.0 && matches!(mode, CompositeMode::SrcOver) {
                         continue;
                     }
@@ -7598,17 +7591,15 @@ pub fn detect_color_emoji_format(font_bytes: &[u8]) -> ColorEmojiFormat {
     let Ok(dir) = SfntTableDirectory::parse(font_bytes) else {
         return ColorEmojiFormat::None;
     };
-    if dir.has_table(*b"COLR") && dir.has_table(*b"CPAL") {
-        if let Ok(colr_slice) = dir.table_slice(font_bytes, *b"COLR") {
-            if colr_slice.len() >= 2 {
+    if dir.has_table(*b"COLR") && dir.has_table(*b"CPAL")
+        && let Ok(colr_slice) = dir.table_slice(font_bytes, *b"COLR")
+            && colr_slice.len() >= 2 {
                 let ver = u16::from_be_bytes([colr_slice[0], colr_slice[1]]);
                 if ver >= 1 {
                     return ColorEmojiFormat::ColrV1;
                 }
                 return ColorEmojiFormat::ColrV0;
             }
-        }
-    }
     if dir.has_table(*b"CBDT") && dir.has_table(*b"CBLC") {
         return ColorEmojiFormat::CbdtCblc;
     }
@@ -7653,9 +7644,7 @@ pub fn build_sfnt_container(tables: &[([u8; 4], &[u8])]) -> Vec<u8> {
     for (_, data) in &sorted {
         out.extend_from_slice(data);
         let pad = (4 - (data.len() % 4)) % 4;
-        for _ in 0..pad {
-            out.push(0);
-        }
+        out.resize(out.len() + pad, 0);
     }
     out
 }

@@ -9,11 +9,10 @@ use nirvana_html::streaming::{
 };
 
 fn collect_text(tree: &DomTree, id: NodeId, out: &mut String) {
-    if let Some(node) = tree.get_node(id) {
-        if let NodeData::Text(ref t) = node.data {
+    if let Some(node) = tree.get_node(id)
+        && let NodeData::Text(ref t) = node.data {
             out.push_str(t);
         }
-    }
     for child in tree.children(id) {
         collect_text(tree, child, out);
     }

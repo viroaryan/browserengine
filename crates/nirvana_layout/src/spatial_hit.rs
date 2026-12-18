@@ -703,8 +703,8 @@ impl SafeRect {
         let t = SafeCoord::new(top);
         let r = SafeCoord::new(right);
         let b = SafeCoord::new(bottom);
-        let w = (r.raw() - l.raw()).max(0.0).min(MAX_SAFE_COORD);
-        let h = (b.raw() - t.raw()).max(0.0).min(MAX_SAFE_COORD);
+        let w = (r.raw() - l.raw()).clamp(0.0, MAX_SAFE_COORD);
+        let h = (b.raw() - t.raw()).clamp(0.0, MAX_SAFE_COORD);
         Self {
             x: l,
             y: t,
@@ -2148,11 +2148,11 @@ impl SpatialHashGrid {
     /// (front-to-back) so hit-test queries can short-circuit on the first match!
     pub fn sort_by_paint_order(&mut self, paint_order_of: impl Fn(HitBoxId) -> u32) {
         for bucket in self.buckets.values_mut() {
-            bucket.sort_unstable_by(|&a, &b| paint_order_of(b).cmp(&paint_order_of(a)));
+            bucket.sort_unstable_by_key(|&b| std::cmp::Reverse(paint_order_of(b)));
             bucket.dedup();
         }
         self.oversized_boxes
-            .sort_unstable_by(|&a, &b| paint_order_of(b).cmp(&paint_order_of(a)));
+            .sort_unstable_by_key(|&b| std::cmp::Reverse(paint_order_of(b)));
         self.oversized_boxes.dedup();
     }
 
@@ -3053,11 +3053,10 @@ impl SpatialHitIndex {
             if !entry.screen_aabb.intersects(&safe_region) {
                 continue;
             }
-            if let Some(clip) = entry.effective_clip {
-                if !clip.intersects(&safe_region) {
+            if let Some(clip) = entry.effective_clip
+                && !clip.intersects(&safe_region) {
                     continue;
                 }
-            }
             let layout_pt = match entry.inverse_transform {
                 Some(inv) => inv.transform_point(region_center),
                 None => region_center,
@@ -3078,7 +3077,7 @@ impl SpatialHitIndex {
             });
         }
 
-        hits.sort_unstable_by(|a, b| b.paint_order.cmp(&a.paint_order));
+        hits.sort_unstable_by_key(|b| std::cmp::Reverse(b.paint_order));
         hits
     }
 
@@ -3162,11 +3161,10 @@ impl SpatialHitIndex {
         if !entry.screen_aabb.contains_point(screen_point) {
             return (None, Some(HitTestSkipReason::OutsideScreenAabb));
         }
-        if let Some(clip) = entry.effective_clip {
-            if !clip.contains_point(screen_point) {
+        if let Some(clip) = entry.effective_clip
+            && !clip.contains_point(screen_point) {
                 return (None, Some(HitTestSkipReason::ClippedByAncestor));
             }
-        }
         if entry.has_rounded_clip
             && !self
                 .clips

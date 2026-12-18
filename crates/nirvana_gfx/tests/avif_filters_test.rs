@@ -184,7 +184,7 @@ fn avif_transforms_rotation_mirror_clap_and_grid_composition() {
         apply_avif_transforms(&rgba, 4, 2, None, Some(ImageRotation::Deg90Ccw), None);
     assert_eq!((rw, rh), (2, 4));
     // Pixel (0, 0) (red) rotated 90 deg CCW -> (x=0, y=w-1=3)
-    let p = ((3 * rw + 0) * 4) as usize;
+    let p = ((3 * rw) * 4) as usize;
     assert_eq!(&rot[p..p + 4], &[255, 0, 0, 255]);
 
     // Grid composition (2x2 tiles of 2x2 each, cropped to 3x3)

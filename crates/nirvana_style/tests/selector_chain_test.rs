@@ -27,12 +27,12 @@ fn random_tree(rng: &mut Rng, n: usize) -> (DomTree, Vec<Id<Node>>) {
     let mut elems: Vec<Id<Node>> = Vec::new();
     for _ in 0..n {
         let el = tree.create_element(rng.pick(TAGS));
-        let classes: Vec<&str> = CLASSES.iter().copied().filter(|_| rng.next() % 3 == 0).collect();
+        let classes: Vec<&str> = CLASSES.iter().copied().filter(|_| rng.next().is_multiple_of(3)).collect();
         if !classes.is_empty() {
             tree.set_attribute(el, "class", &classes.join(" ")).unwrap();
         }
         // Parent: mostly a recent element, so the tree gets both depth and siblings.
-        let parent = if elems.is_empty() || rng.next() % 10 == 0 {
+        let parent = if elems.is_empty() || rng.next().is_multiple_of(10) {
             root
         } else {
             let back = (rng.next() % 4) as usize;
@@ -40,7 +40,7 @@ fn random_tree(rng: &mut Rng, n: usize) -> (DomTree, Vec<Id<Node>>) {
         };
         tree.append_child(parent, el).unwrap();
         // Text between elements must not count as a sibling.
-        if rng.next() % 4 == 0 {
+        if rng.next().is_multiple_of(4) {
             let t = tree.create_text("t");
             tree.append_child(parent, t).unwrap();
         }
