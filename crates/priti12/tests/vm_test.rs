@@ -1108,8 +1108,14 @@ fn host_fn_closure_memory_cap_and_redos_protection() {
 
     // 3. RegExp ReDoS step budget prevents catastrophic backtracking hang
     let start = std::time::Instant::now();
-    // It ends with a catchable error instead of a silent (possibly wrong) "no match".
+    // Without backreferences the linear-time engine takes over and gives the exact answer.
     let redos = vm.eval("try { /(a+)+b/.test('a'.repeat(35) + '!') } catch (e) { e.name + ': ' + e.message }").unwrap();
+    assert_eq!(vm.display(&redos), "false");
+    let caps = vm.eval("/((a+)+)b/.exec('a'.repeat(5000) + 'b')[2].length").unwrap();
+    assert_eq!(vm.display(&caps), "5000");
+    // With a backreference only the backtracker can run: it ends with a catchable
+    // error instead of a silent (possibly wrong) "no match".
+    let redos = vm.eval("try { /(a+)+\\1b/.test('a'.repeat(35) + '!') } catch (e) { e.name + ': ' + e.message }").unwrap();
     assert_eq!(vm.display(&redos), "RangeError: Maximum regular expression backtracking exceeded");
     // Ordinary patterns are unaffected.
     let ok = vm.eval("/(a+)+b/.test('aaab')").unwrap();

@@ -58,16 +58,18 @@ pub struct Exec<'a, U: Unit> {
     loop_pos: Vec<usize>,
     stack: Vec<Bt>,
     pub steps: u64,
+    /// Step budget of this search (`MAX_STEPS` unless lowered with [`Self::set_max_steps`]).
+    max_steps: u64,
     guard: crate::stack::StackGuard,
 }
 
 #[inline]
-fn is_line_terminator(c: u32) -> bool {
+pub(super) fn is_line_terminator(c: u32) -> bool {
     matches!(c, 0x0A | 0x0D | 0x2028 | 0x2029)
 }
 
 #[inline]
-fn is_word(c: u32, extended: bool) -> bool {
+pub(super) fn is_word(c: u32, extended: bool) -> bool {
     matches!(c, 0x30..=0x39 | 0x41..=0x5A | 0x5F | 0x61..=0x7A) || (extended && (c == 0x17F || c == 0x212A))
 }
 
@@ -97,7 +99,18 @@ impl<'a, U: Unit> Exec<'a, U> {
         loop_pos.clear();
         loop_pos.resize(prog.loops, 0);
         stack.clear();
-        Self { prog, units, caps, counts, loop_pos, stack, steps: 0, guard: crate::stack::StackGuard::new() }
+        Self { prog, units, caps, counts, loop_pos, stack, steps: 0, max_steps: MAX_STEPS, guard: crate::stack::StackGuard::new() }
+    }
+
+    /// Lowers the step budget: a caller with a linear-time fallback gives up on
+    /// backtracking early instead of spending the whole budget first.
+    pub fn set_max_steps(&mut self, n: u64) {
+        self.max_steps = n.min(MAX_STEPS);
+    }
+
+    /// Length of the input in matcher units.
+    pub fn units_len(&self) -> usize {
+        self.units.len()
     }
 
     /// The buffers of this search, for the next one.
@@ -225,7 +238,7 @@ impl<'a, U: Unit> Exec<'a, U> {
     fn backtrack(&mut self) -> Result<Option<(usize, usize)>, Limit> {
         loop {
             self.steps += 1;
-            if self.steps > MAX_STEPS {
+            if self.steps > self.max_steps {
                 return Err(Limit);
             }
             let Some(b) = self.stack.pop() else { return Ok(None) };
@@ -294,7 +307,7 @@ impl<'a, U: Unit> Exec<'a, U> {
         let insts = &prog.insts;
         loop {
             self.steps += 1;
-            if self.steps > MAX_STEPS {
+            if self.steps > self.max_steps {
                 return Err(Limit);
             }
             let ok = match &insts[pc] {
@@ -506,6 +519,17 @@ impl<'a, U: Unit> Exec<'a, U> {
             }
         }
     }
+}
+
+/// True when the program needs a literal that `units[start..]` does not contain, so no
+/// match can start at or after `start`.
+pub fn lacks_required<U: Unit>(prog: &Program, units: &[U], start: usize) -> bool {
+    let need = &prog.required[..];
+    if need.is_empty() {
+        return false;
+    }
+    let len = units.len();
+    start > len || len - start < need.len() || rfind_units(&units[start..], need).is_none()
 }
 
 /// The start of the last occurrence of `need` (non-empty) in `hay`: a scan for its first
