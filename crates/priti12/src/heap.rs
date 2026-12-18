@@ -789,6 +789,9 @@ pub(crate) struct Object {
     pub is_proto: bool,
     /// An arguments exotic object (`Object.prototype.toString` reports `[object Arguments]`).
     pub is_arguments: bool,
+    /// A module namespace exotic object (§10.4.6): its exports read as non-configurable
+    /// writable data properties, sorted, and it can never gain properties.
+    pub is_module_ns: bool,
     /// Class private fields / methods / accessors keyed by `(class_brand_id, "#name")`.
     /// Stays `None` on all objects that never receive private elements (zero overhead).
     pub private: Option<Box<PrivateMap>>,
@@ -812,6 +815,7 @@ impl Object {
             extensible: true,
             is_proto: false,
             is_arguments: false,
+            is_module_ns: false,
             private: None,
             arg_map: None,
             realm: 0,
@@ -1045,6 +1049,7 @@ impl Heap {
                 extensible: true,
                 is_proto: false,
                 is_arguments: false,
+                is_module_ns: false,
                 private: None,
                 arg_map: None,
                 realm: self.cur_realm,
@@ -1136,6 +1141,7 @@ impl Heap {
             extensible: true,
             is_proto: false,
             is_arguments: false,
+            is_module_ns: false,
             private: None,
             arg_map: None,
             realm: self.cur_realm,

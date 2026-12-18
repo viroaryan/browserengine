@@ -1060,6 +1060,11 @@ impl Vm {
         };
         // Allocate namespace object BEFORE evaluating so circular imports see it.
         let ns = self.heap.alloc(Object::new(None, ObjectKind::Ordinary));
+        {
+            let o = self.heap.get_mut(ns);
+            o.is_module_ns = true;
+            o.extensible = false;
+        }
         let tag_sym = self.realm.sym_to_string_tag;
         self.heap.get_mut(ns).insert_sym(
             tag_sym,
@@ -6975,6 +6980,31 @@ impl Vm {
             Op::ThrowConstAssign(n) => {
                 return Err(self.type_error_v(&format!("Assignment to constant variable '{}'.", const_name(n))));
             }
+            Op::CheckWithBinding(n, strict) => {
+                if let Some(Val::Object(o)) = self.stack.last().cloned() {
+                    let key = const_name(n);
+                    if !self.has_property_v(o, &key)? && strict {
+                        return Err(self.reference_error_v(&format!("{key} is not defined")));
+                    }
+                }
+            }
+            Op::GetWithBinding(n, strict) => {
+                let o = self.stack.pop().unwrap_or(Val::Undefined);
+                let v = match o {
+                    Val::Object(r) => {
+                        let key = const_name(n);
+                        if self.has_property_v(r, &key)? {
+                            self.get_v(&Val::Object(r), &key)?
+                        } else if strict {
+                            return Err(self.reference_error_v(&format!("{key} is not defined")));
+                        } else {
+                            Val::Undefined
+                        }
+                    }
+                    _ => Val::Undefined,
+                };
+                self.stack.push(v);
+            }
             Op::RestArgs(i) => {
                 let rest: Vec<Val> = self.frames[fi].args.iter().skip(i as usize).cloned().collect();
                 let a = self.new_array_v(rest);
@@ -8169,6 +8199,11 @@ impl Vm {
     }
 
     fn define_accessor(&mut self, o: ObjRef, key: Rc<str>, get: Option<ObjRef>, set: Option<ObjRef>) {
+        if self.heap.get(o).is_module_ns {
+            // An export of a module namespace: the getter reads the live binding.
+            self.heap.insert_prop(o, key, Property { slot: Slot::Accessor { get, set: None }, enumerable: true, writable: true, configurable: false });
+            return;
+        }
         let (mut g, mut s) = (None, None);
         if let Some(Property { slot: Slot::Accessor { get, set }, .. }) = self.heap.get_prop(o, &key) {
             g = get;
@@ -9659,7 +9694,10 @@ impl Vm {
             let k = self.to_property_key_v(key)?;
             self.get_own_property(o, &k)
         };
-        let Some(p) = prop else { return Ok(Val::Undefined) };
+        let Some(mut p) = prop else { return Ok(Val::Undefined) };
+        if self.heap.get(o).is_module_ns && !matches!(key, Val::Symbol(_)) {
+            p = self.module_ns_own_property(p)?;
+        }
         let d = self.heap.alloc(Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary));
         match p.slot {
             Slot::Data(v) => {
@@ -9676,7 +9714,52 @@ impl Vm {
         Ok(Val::Object(d))
     }
 
+    /// [[GetOwnProperty]] of a module namespace export: the binding's current value as a
+    /// writable, enumerable, non-configurable data property (a ReferenceError before the
+    /// binding is initialized).
+    fn module_ns_own_property(&mut self, p: Property) -> Result<Property, Val> {
+        match p.slot {
+            Slot::Accessor { get: Some(g), .. } => {
+                let v = self.call_v(&Val::Object(g), Val::Undefined, &[])?;
+                Ok(Property { slot: Slot::Data(v), enumerable: true, writable: true, configurable: false })
+            }
+            _ => Ok(p),
+        }
+    }
+
+    /// [[DefineOwnProperty]] of a module namespace object (§10.4.6.6) for a string key:
+    /// succeeds only when the descriptor already describes the export as it is.
+    fn module_ns_define_own_property(&mut self, o: ObjRef, key: &str, desc: &Val) -> Result<bool, Val> {
+        let Val::Object(d) = desc else {
+            return Err(self.type_error_v("Property description must be an object"));
+        };
+        let d = *d;
+        let mut fields: [Option<Val>; 6] = Default::default();
+        for (i, name) in ["enumerable", "configurable", "value", "writable", "get", "set"].iter().enumerate() {
+            if self.has_property_v(d, name)? {
+                fields[i] = Some(self.get_v(desc, name)?);
+            }
+        }
+        let [enumerable, configurable, value, writable, get, set] = fields;
+        if (value.is_some() || writable.is_some()) && (get.is_some() || set.is_some()) {
+            return Err(self.type_error_v("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute"));
+        }
+        let Some(current) = self.get_own_property(o, key) else { return Ok(false) };
+        let current = self.module_ns_own_property(current)?;
+        if configurable.is_some_and(|c| c.truthy()) || enumerable.is_some_and(|e| !e.truthy()) || get.is_some() || set.is_some() || writable.is_some_and(|w| !w.truthy()) {
+            return Ok(false);
+        }
+        if let (Some(v), Slot::Data(cur)) = (value, &current.slot) {
+            return Ok(crate::value::val_same_value(&v, cur));
+        }
+        Ok(true)
+    }
+
     pub(crate) fn define_own_property_v(&mut self, o: ObjRef, key: &Val, desc: &Val) -> Result<bool, Val> {
+        if self.heap.get(o).is_module_ns && !matches!(key, Val::Symbol(_)) {
+            let k = self.to_property_key_v(key)?;
+            return self.module_ns_define_own_property(o, &k, desc);
+        }
         if self.heap.get(o).arg_map.is_some() {
             self.args_map_pull(o);
             let r = self.define_own_property_plain_v(o, key, desc);
@@ -10074,6 +10157,16 @@ impl Vm {
 
     /// Own string keys in spec order: integer indices ascending, then insertion order.
     pub fn own_keys(&mut self, o: ObjRef, only_enumerable: bool) -> Vec<Rc<str>> {
+        if self.heap.get(o).is_module_ns {
+            // A namespace lists its exports in code unit order (§10.4.6.11).
+            let mut keys = self.own_keys_in_order(o, only_enumerable);
+            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            return keys;
+        }
+        self.own_keys_in_order(o, only_enumerable)
+    }
+
+    fn own_keys_in_order(&mut self, o: ObjRef, only_enumerable: bool) -> Vec<Rc<str>> {
         let obj = self.heap.get(o);
         if matches!(obj.kind, ObjectKind::Ordinary) && obj.shape != DICT_SHAPE {
             let sh = self.heap.shape(obj.shape);

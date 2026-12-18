@@ -744,7 +744,8 @@ impl Compiler {
             let n = self.str_const(name);
             self.emit(Op::FindWith { name: n, limit });
             let jf = self.emit(Op::JumpIfEmpty(0));
-            self.emit(Op::GetProp(n));
+            let strict = self.fr().strict;
+            self.emit(Op::GetWithBinding(n, strict));
             let done = self.emit(Op::Jump(0));
             self.patch_here(jf);
             self.emit(Op::Pop);
@@ -818,6 +819,8 @@ impl Compiler {
             let n = self.str_const(name);
             self.emit(Op::FindWith { name: n, limit });
             let jf = self.emit(Op::JumpIfEmpty(0));
+            let strict = self.fr().strict;
+            self.emit(Op::CheckWithBinding(n, strict));
             self.emit(Op::Swap);
             self.emit(Op::SetProp(n));
             let done = self.emit(Op::Jump(0));
@@ -1263,10 +1266,14 @@ impl Compiler {
             let var = source_var[src].clone();
             match alias {
                 Some(name) => {
+                    let getter = self.compile_module_getter(&var, None)?;
+                    let parent = self.f();
+                    parent.functions.push(getter);
+                    let idx = parent.functions.len() as u32 - 1;
                     let nc = self.str_const(name);
                     self.emit(Op::LoadArg(0));
-                    self.emit_load_name(&var)?;
-                    self.emit(Op::DefineField(nc));
+                    self.emit(Op::Closure(idx));
+                    self.emit(Op::DefineGetter(nc));
                     self.emit(Op::Pop);
                 }
                 None => {
@@ -2197,6 +2204,12 @@ impl Compiler {
             self.f().line = line;
             self.f().col = col;
         }
+        // Statements whose completion is UpdateEmpty(C, undefined) start by making the
+        // tracked completion value `undefined` (eval and script results).
+        // The parser's own statements (the `using` lowering, named `%...`) are not.
+        if matches!(s, Stmt::If { .. } | Stmt::With { .. } | Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. } | Stmt::ForIn { .. } | Stmt::ForOf { .. } | Stmt::Switch { .. } | Stmt::Try { .. }) && !is_lowered_stmt(s) && !always_sets_completion(s) {
+            self.reset_completion();
+        }
         match s {
             Stmt::Expr(e, _) => {
                 if let Some(c) = self.fr().completion {
@@ -2364,6 +2377,32 @@ impl Compiler {
     }
 
     /// A statement in a position that is not a statement list (if/loop bodies).
+    /// Sets the tracked completion value (eval and script results) to `undefined`.
+    fn reset_completion(&mut self) {
+        if let Some(c) = self.fr().completion {
+            self.emit(Op::Undefined);
+            self.emit(Op::StoreLocal(c));
+            self.emit(Op::Pop);
+        }
+    }
+
+    /// A `finally` block: its normal completion leaves the tracked completion value as
+    /// the try (or catch) block left it.
+    fn finally_block(&mut self, body: &[Stmt]) -> CResult<()> {
+        let Some(c) = self.fr().completion else {
+            return self.block(body);
+        };
+        let saved = self.new_local();
+        self.emit(Op::LoadLocal(c));
+        self.emit(Op::StoreLocal(saved));
+        self.emit(Op::Pop);
+        self.block(body)?;
+        self.emit(Op::LoadLocal(saved));
+        self.emit(Op::StoreLocal(c));
+        self.emit(Op::Pop);
+        Ok(())
+    }
+
     fn sub_stmt(&mut self, s: &Stmt) -> CResult<()> {
         if let Stmt::Function(f) = s {
             // Annex B `if (x) function f(){}`: as if wrapped in a block.
@@ -2508,7 +2547,7 @@ impl Compiler {
         let saved_controls = self.fr().controls.clone();
         self.f().scopes.truncate(scope_len);
         self.f().controls.truncate(control_index);
-        let r = self.block(body);
+        let r = self.finally_block(body);
         let inner = std::mem::take(&mut self.f().controls);
         let f = self.f();
         f.scopes = saved_scopes;
@@ -2816,11 +2855,15 @@ impl Compiler {
                         let decls: Vec<_> = names.into_iter().map(|n| (n, BindKind::Catch)).collect();
                         self.enter_scope(&decls, false);
                         self.destructure(p, true)?;
+                        if !matches!(p, Pattern::Ident(n, _) if n.starts_with('%')) {
+                            self.reset_completion();
+                        }
                         self.block(&h.body)?;
                         self.exit_scope();
                     }
                     None => {
                         self.emit(Op::Pop);
+                        self.reset_completion();
                         self.block(&h.body)?;
                     }
                 }
@@ -2844,7 +2887,7 @@ impl Compiler {
         }
         if let Some(fin) = finalizer {
             self.f().controls.pop();
-            self.block(fin)?;
+            self.finally_block(fin)?;
             let to_end = self.emit(Op::Jump(0));
             // Exceptional path: keep the exception, run finally, rethrow.
             let exc_path = self.here();
@@ -2861,7 +2904,7 @@ impl Compiler {
             let tmp = self.new_local();
             self.emit(Op::StoreLocal(tmp));
             self.emit(Op::Pop);
-            self.block(fin)?;
+            self.finally_block(fin)?;
             self.emit(Op::LoadLocal(tmp));
             self.emit(Op::Throw);
             self.patch_here(to_end);
@@ -3477,7 +3520,8 @@ impl Compiler {
                     self.emit(Op::FindWith { name: c, limit });
                     let jf = self.emit(Op::JumpIfEmpty(0));
                     self.emit(Op::Dup);
-                    self.emit(Op::GetProp(c));
+                    let strict = self.fr().strict;
+                    self.emit(Op::GetWithBinding(c, strict));
                     self.emit(Op::Swap);
                     // Only a `with` object is the call's `this`; the scope object that
                     // holds a sloppy eval's variables is not.
@@ -4116,7 +4160,8 @@ impl Compiler {
                         let c = self.str_const(n);
                         self.emit(Op::FindWith { name: c, limit });
                         let jf = self.emit(Op::JumpIfEmpty(0));
-                        self.emit(Op::GetProp(c));
+                        let strict = self.fr().strict;
+                        self.emit(Op::GetWithBinding(c, strict));
                         self.emit(Op::TypeOf);
                         let done = self.emit(Op::Jump(0));
                         self.patch_here(jf);
@@ -4240,7 +4285,8 @@ impl Compiler {
                     self.emit(Op::Dup);
                     self.emit(Op::StoreLocal(target_slot));
                     let jf = self.emit(Op::JumpIfEmpty(0));
-                    self.emit(Op::GetProp(c));
+                    let strict = self.fr().strict;
+                    self.emit(Op::GetWithBinding(c, strict));
                     let got = self.emit(Op::Jump(0));
                     self.patch_here(jf);
                     self.emit(Op::Pop);
@@ -4253,6 +4299,8 @@ impl Compiler {
                     self.emit(step);
                     self.emit(Op::LoadLocal(target_slot));
                     let sf = self.emit(Op::JumpIfEmpty(0));
+                    let strict = self.fr().strict;
+                    self.emit(Op::CheckWithBinding(c, strict));
                     self.emit(Op::Swap);
                     self.emit(Op::SetProp(c));
                     let sdone = self.emit(Op::Jump(0));
@@ -4392,7 +4440,8 @@ impl Compiler {
                 let emit_read = |c_self: &mut Self| -> CResult<()> {
                     c_self.emit(Op::LoadLocal(target_slot));
                     let jf = c_self.emit(Op::JumpIfEmpty(0));
-                    c_self.emit(Op::GetProp(c));
+                    let strict = c_self.fr().strict;
+                    c_self.emit(Op::GetWithBinding(c, strict));
                     let done = c_self.emit(Op::Jump(0));
                     c_self.patch_here(jf);
                     c_self.emit(Op::Pop);
@@ -4403,6 +4452,8 @@ impl Compiler {
                 let emit_write = |c_self: &mut Self| -> CResult<()> {
                     c_self.emit(Op::LoadLocal(target_slot));
                     let jf = c_self.emit(Op::JumpIfEmpty(0));
+                    let strict = c_self.fr().strict;
+                    c_self.emit(Op::CheckWithBinding(c, strict));
                     c_self.emit(Op::Swap);
                     c_self.emit(Op::SetProp(c));
                     let done = c_self.emit(Op::Jump(0));
@@ -5428,5 +5479,43 @@ fn prefixed_fn_name(kind: &MethodKind, name: &str) -> String {
         MethodKind::Get => format!("get {name}"),
         MethodKind::Set => format!("set {name}"),
         _ => name.to_string(),
+    }
+}
+
+/// A statement the parser made for a `using` declaration (its hidden names start with
+/// `%`): it leaves the tracked completion value alone.
+fn is_lowered_stmt(s: &Stmt) -> bool {
+    match s {
+        Stmt::If { test, cons, alt: None, .. } => {
+            matches!(**cons, Stmt::Empty(_)) && matches!(strip_paren(test), Expr::Call { callee, .. } if matches!(&**callee, Expr::Ident(n, _) if n.starts_with('%')))
+        }
+        Stmt::Try { handler: Some(h), .. } => matches!(&h.param, Some(Pattern::Ident(n, _)) if n.starts_with('%')),
+        _ => false,
+    }
+}
+
+/// True when every normal path through `s` ends by storing a completion value (an
+/// expression statement on each branch), so resetting it to `undefined` first is dead.
+fn always_sets_completion(s: &Stmt) -> bool {
+    match s {
+        Stmt::Expr(..) => true,
+        Stmt::If { cons, alt: Some(alt), .. } => always_sets_completion(cons) && always_sets_completion(alt),
+        Stmt::Block(list, _) => {
+            for st in list {
+                if always_sets_completion(st) {
+                    return true;
+                }
+                let skippable = match st {
+                    Stmt::Empty(_) | Stmt::Function(_) | Stmt::Class(_) => true,
+                    Stmt::Var(d) => !matches!(d.kind, VarKind::Using | VarKind::AwaitUsing),
+                    _ => false,
+                };
+                if !skippable {
+                    return false;
+                }
+            }
+            false
+        }
+        _ => false,
     }
 }

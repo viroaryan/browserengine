@@ -118,6 +118,14 @@ pub enum Op {
     DeclareLex(u32, bool),
     InitGlobalLex(u32),
     ThrowConstAssign(u32),
+    /// Storing through a `with` object (SetMutableBinding steps 1-2): asks the object on top
+    /// of the stack whether it still has `consts[name]`; strict code (bool) throws a
+    /// ReferenceError when it does not. Leaves the stack as it is.
+    CheckWithBinding(u32, bool),
+    /// Reading through a `with` object (GetBindingValue): pops the object and pushes its
+    /// `consts[name]`, or, if the object no longer has it, `undefined` (sloppy) or a
+    /// ReferenceError (strict, the bool).
+    GetWithBinding(u32, bool),
     /// Throws ReferenceError for a function call used as an assignment target.
     ThrowInvalidAssignTarget,
 
