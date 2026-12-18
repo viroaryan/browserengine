@@ -16,8 +16,16 @@ pub struct CalcTerms {
     pub pct: f32,
     pub vw: f32,
     pub vh: f32,
+    /// `vmin` / `vmax` (percent of the smaller / larger viewport side).
+    pub vmin: f32,
+    pub vmax: f32,
+    /// Container query units, in [`CQ_UNITS`] order: `cqw cqh cqi cqb cqmin cqmax`.
+    pub cq: [f32; 6],
     pub number: f32,
 }
+
+/// Spelling of the container query units held in [`CalcTerms::cq`].
+pub const CQ_UNITS: [&str; 6] = ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"];
 
 impl CalcTerms {
     fn scaled(self, k: f32) -> Self {
@@ -30,6 +38,9 @@ impl CalcTerms {
             pct: m(self.pct),
             vw: m(self.vw),
             vh: m(self.vh),
+            vmin: m(self.vmin),
+            vmax: m(self.vmax),
+            cq: self.cq.map(m),
             number: m(self.number),
         }
     }
@@ -42,6 +53,9 @@ impl CalcTerms {
             pct: self.pct + o.pct,
             vw: self.vw + o.vw,
             vh: self.vh + o.vh,
+            vmin: self.vmin + o.vmin,
+            vmax: self.vmax + o.vmax,
+            cq: std::array::from_fn(|i| self.cq[i] + o.cq[i]),
             number: self.number + o.number,
         }
     }
@@ -53,7 +67,50 @@ impl CalcTerms {
             && self.pct == 0.0
             && self.vw == 0.0
             && self.vh == 0.0
+            && self.vmin == 0.0
+            && self.vmax == 0.0
+            && self.cq.iter().all(|v| *v == 0.0)
     }
+
+    /// True when a container query unit appears in these terms.
+    pub fn has_container_units(&self) -> bool {
+        self.cq.iter().any(|v| *v != 0.0)
+    }
+
+    /// Terms for a single dimension (`10px`, `5cqi`, …); `None` for `fr`.
+    pub fn from_dimension(v: f32, unit: DimensionUnit) -> Option<Self> {
+        let mut t = Self::default();
+        match unit {
+            DimensionUnit::Px => t.px = v,
+            DimensionUnit::Pt => t.px = v * 4.0 / 3.0,
+            DimensionUnit::Em => t.em = v,
+            DimensionUnit::Rem => t.rem = v,
+            DimensionUnit::Percent => t.pct = v,
+            DimensionUnit::Vw => t.vw = v,
+            DimensionUnit::Vh => t.vh = v,
+            DimensionUnit::Vmin => t.vmin = v,
+            DimensionUnit::Vmax => t.vmax = v,
+            DimensionUnit::Cqw => t.cq[0] = v,
+            DimensionUnit::Cqh => t.cq[1] = v,
+            DimensionUnit::Cqi => t.cq[2] = v,
+            DimensionUnit::Cqb => t.cq[3] = v,
+            DimensionUnit::Cqmin => t.cq[4] = v,
+            DimensionUnit::Cqmax => t.cq[5] = v,
+            // Inside a math function `lh` is taken as the usual 1.2em.
+            DimensionUnit::Lh => t.em = v * 1.2,
+            DimensionUnit::Fr => return None,
+        }
+        Some(t)
+    }
+}
+
+/// `cqw cqh cqi cqb cqmin cqmax` against a container `[width, height, inline, block]`.
+fn eval_container_terms(cq: &[f32; 6], c: &[f32; 4]) -> f32 {
+    if cq.iter().all(|v| *v == 0.0) {
+        return 0.0;
+    }
+    let basis = [c[0], c[1], c[2], c[3], c[2].min(c[3]), c[2].max(c[3])];
+    cq.iter().zip(basis).map(|(v, b)| v / 100.0 * b).sum()
 }
 
 /// A parsed math expression.
@@ -77,6 +134,23 @@ pub struct CalcContext {
     pub viewport_h: f32,
     /// What `100%` means for this property, when known.
     pub percent_basis: f32,
+    /// Content-box size of the query containers the `cq*` units refer to:
+    /// `[width, height, inline size, block size]`. With no container, the viewport.
+    pub container: [f32; 4],
+}
+
+impl CalcContext {
+    /// A context whose container units fall back to the viewport (no query container).
+    pub fn new(font_size: f32, root_font_size: f32, viewport_w: f32, viewport_h: f32, percent_basis: f32) -> Self {
+        Self {
+            font_size,
+            root_font_size,
+            viewport_w,
+            viewport_h,
+            percent_basis,
+            container: [viewport_w, viewport_h, viewport_w, viewport_h],
+        }
+    }
 }
 
 impl CalcNode {
@@ -89,6 +163,9 @@ impl CalcNode {
                     + t.pct / 100.0 * cx.percent_basis
                     + t.vw / 100.0 * cx.viewport_w
                     + t.vh / 100.0 * cx.viewport_h
+                    + t.vmin / 100.0 * cx.viewport_w.min(cx.viewport_h)
+                    + t.vmax / 100.0 * cx.viewport_w.max(cx.viewport_h)
+                    + eval_container_terms(&t.cq, &cx.container)
                     + t.number
             }
             CalcNode::Sum(parts) => parts.iter().map(|p| p.eval(cx)).sum(),
@@ -115,10 +192,29 @@ impl CalcNode {
     /// True when nothing depends on font size, viewport or a percentage basis.
     pub fn is_absolute(&self) -> bool {
         match self {
-            CalcNode::Leaf(t) => t.em == 0.0 && t.rem == 0.0 && t.pct == 0.0 && t.vw == 0.0 && t.vh == 0.0,
+            CalcNode::Leaf(t) => {
+                t.em == 0.0
+                    && t.rem == 0.0
+                    && t.pct == 0.0
+                    && t.vw == 0.0
+                    && t.vh == 0.0
+                    && t.vmin == 0.0
+                    && t.vmax == 0.0
+                    && !t.has_container_units()
+            }
             CalcNode::Sum(v) | CalcNode::Min(v) | CalcNode::Max(v) => v.iter().all(Self::is_absolute),
             CalcNode::Scale(n, _) => n.is_absolute(),
             CalcNode::Clamp(a, b, c) => a.is_absolute() && b.is_absolute() && c.is_absolute(),
+        }
+    }
+
+    /// True when a container query unit (`cqw` … `cqmax`) appears anywhere.
+    pub fn has_container_units(&self) -> bool {
+        match self {
+            CalcNode::Leaf(t) => t.has_container_units(),
+            CalcNode::Sum(v) | CalcNode::Min(v) | CalcNode::Max(v) => v.iter().any(Self::has_container_units),
+            CalcNode::Scale(n, _) => n.has_container_units(),
+            CalcNode::Clamp(a, b, c) => a.has_container_units() || b.has_container_units() || c.has_container_units(),
         }
     }
 
@@ -187,9 +283,16 @@ impl CalcNode {
                     (t.pct, "%"),
                     (t.vw, "vw"),
                     (t.vh, "vh"),
+                    (t.vmin, "vmin"),
+                    (t.vmax, "vmax"),
                     (t.number, ""),
                 ] {
                     if v != 0.0 {
+                        parts.push(format!("{v}{unit}"));
+                    }
+                }
+                for (v, unit) in t.cq.iter().zip(CQ_UNITS) {
+                    if *v != 0.0 {
                         parts.push(format!("{v}{unit}"));
                     }
                 }
@@ -314,22 +417,7 @@ impl Parser<'_> {
         self.pos += 1;
         match tok {
             Token::Number(n) => Some(CalcNode::Leaf(CalcTerms { number: n, ..Default::default() })),
-            Token::Dimension(v, unit) => {
-                let mut t = CalcTerms::default();
-                match unit {
-                    DimensionUnit::Px => t.px = v,
-                    DimensionUnit::Pt => t.px = v * 4.0 / 3.0,
-                    DimensionUnit::Em => t.em = v,
-                    DimensionUnit::Rem => t.rem = v,
-                    DimensionUnit::Percent => t.pct = v,
-                    DimensionUnit::Vw => t.vw = v,
-                    DimensionUnit::Vh => t.vh = v,
-                    // Inside a math function `lh` is taken as the usual 1.2em.
-                    DimensionUnit::Lh => t.em = v * 1.2,
-                    DimensionUnit::Fr => return None,
-                }
-                Some(CalcNode::Leaf(t))
-            }
+            Token::Dimension(v, unit) => CalcTerms::from_dimension(v, unit).map(CalcNode::Leaf),
             Token::OpenParen => {
                 let inner = self.sum()?;
                 self.close()?;
@@ -393,13 +481,7 @@ mod tests {
     }
 
     fn cx(pct_basis: f32) -> CalcContext {
-        CalcContext {
-            font_size: 20.0,
-            root_font_size: 16.0,
-            viewport_w: 400.0,
-            viewport_h: 800.0,
-            percent_basis: pct_basis,
-        }
+        CalcContext::new(20.0, 16.0, 400.0, 800.0, pct_basis)
     }
 
     #[test]

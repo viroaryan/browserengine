@@ -296,7 +296,10 @@ fn overflow_clip(
         return None;
     }
     let bbox = layout_box.dimensions.border_box();
-    if !(s.overflow_hidden || s.overflow_x_scroll)
+    let paint_contained = s.paint_contained()
+        && s.display.takes_paint_containment()
+        && layout_box.display_mode.takes_paint_containment();
+    if !(s.overflow_hidden || s.overflow_x_scroll || paint_contained)
         || layout_box.children.is_empty()
         || bbox.width() <= 0.0
         || bbox.height() <= 0.0

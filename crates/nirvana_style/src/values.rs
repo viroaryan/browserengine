@@ -1,6 +1,7 @@
 //! Computed style value representations.
 
 use nirvana_core::color::Rgba;
+use std::sync::Arc;
 use nirvana_css::ast::Gradient;
 use nirvana_font::ResolvedFont;
 
@@ -178,6 +179,36 @@ impl Display {
     /// True when this element establishes a CSS Flex formatting context.
     pub fn is_flex(self) -> bool {
         matches!(self, Display::Flex | Display::InlineFlex)
+    }
+
+    /// Whether layout and paint containment can apply to a box of this display type:
+    /// not to non-atomic inlines, internal table boxes or boxless elements.
+    pub fn takes_paint_containment(self) -> bool {
+        !matches!(
+            self,
+            Display::Inline
+                | Display::TableRowGroup
+                | Display::TableRow
+                | Display::TableCell
+                | Display::Contents
+                | Display::None
+        )
+    }
+
+    /// Whether size containment can apply to a box of this display type: not to
+    /// non-atomic inlines, tables, internal table boxes or boxless elements
+    /// (CSS Contain 2 §3.1).
+    pub fn takes_size_containment(self) -> bool {
+        !matches!(
+            self,
+            Display::Inline
+                | Display::Table
+                | Display::TableRowGroup
+                | Display::TableRow
+                | Display::TableCell
+                | Display::Contents
+                | Display::None
+        )
     }
 }
 
@@ -785,6 +816,17 @@ pub struct ComputedValues {
     /// `contain: paint` (or `strict` / `content`). A root or body with it keeps its
     /// background to itself instead of giving it to the canvas (CSS Contain 2 §3.3).
     pub contain_paint: bool,
+    /// `contain: size` / `strict`: the box is sized as if it were empty (CSS Contain 2 §3.1).
+    /// `container-type: size` implies it too; see [`ComputedValues::block_size_contained`].
+    pub contain_size: bool,
+    /// `contain: inline-size`: the inline size ignores the contents (CSS Contain 3 §3.2).
+    pub contain_inline_size: bool,
+    /// `contain-intrinsic-width` / `-height` in px: the size a size-contained box takes
+    /// "as if empty" instead of zero (CSS Sizing 4 §6).
+    pub contain_intrinsic_width: Option<f32>,
+    pub contain_intrinsic_height: Option<f32>,
+    /// `content-visibility` (CSS Contain 2 §4).
+    pub content_visibility: ContentVisibility,
     /// `display: inline-table`: laid out as an inline-level box holding a table that
     /// fills it (CSS 2.1 §17.2).
     pub inline_table: bool,
@@ -827,9 +869,81 @@ pub struct ComputedValues {
     pub svg_stroke: Option<String>,
     /// SVG `stop-color` resolved via CSS / `var()`, `None` leaves the element attribute.
     pub svg_stop_color: Option<String>,
+    /// `container-type` (CSS Conditional 5): which of this box's sizes `@container`
+    /// queries may read. Not inherited.
+    pub container_type: ContainerKind,
+    /// `container-name`: the names `@container <name>` queries can select this box by.
+    /// Not inherited.
+    pub container_names: Arc<[String]>,
+    /// The query containers among this element's ancestors, nearest first. Bookkeeping for
+    /// `@container`, filled in while styles are computed; not a CSS property.
+    pub query_containers: Option<Arc<QueryContainerLink>>,
+}
+
+/// `content-visibility` (CSS Contain 2 §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContentVisibility {
+    #[default]
+    Visible,
+    /// The contents are rendered only while the element is relevant to the user;
+    /// the element always has size containment.
+    Auto,
+    /// The contents are skipped: not laid out, painted or hit-tested.
+    Hidden,
+}
+
+/// `container-type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContainerKind {
+    /// `normal`: not a size container (it can still answer `style()` queries).
+    #[default]
+    Normal,
+    /// `inline-size`: queries can read the inline size.
+    InlineSize,
+    /// `size`: queries can read both sizes.
+    Size,
+}
+
+/// One query container in an element's ancestor chain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryContainerLink {
+    /// The container element.
+    pub node: nirvana_core::arena::Id<nirvana_dom::node::Node>,
+    pub kind: ContainerKind,
+    pub names: Arc<[String]>,
+    /// The container's font size, for `em` in its queries.
+    pub font_size: f32,
+    /// The next query container further up the tree.
+    pub parent: Option<Arc<QueryContainerLink>>,
 }
 
 impl ComputedValues {
+    /// Size containment on the block axis: `contain: size` / `strict`, a `size` query
+    /// container, or skipped contents (`content-visibility: hidden`). An `auto` element
+    /// is contained only while its contents are skipped; the engine renders them, so it
+    /// is not (CSS Contain 2 §4.1).
+    pub fn block_size_contained(&self) -> bool {
+        // An inline-table is a table: size containment does not apply to it.
+        !self.inline_table
+            && (self.contain_size
+                || self.container_type == ContainerKind::Size
+                || self.content_visibility == ContentVisibility::Hidden)
+    }
+
+    /// Paint containment (`contain: paint | content | strict`, or `content-visibility`
+    /// other than `visible`): the contents are clipped to the padding box.
+    pub fn paint_contained(&self) -> bool {
+        self.contain_paint || self.content_visibility != ContentVisibility::Visible
+    }
+
+    /// Size containment on the inline axis: any block-axis containment, `contain:
+    /// inline-size`, or an `inline-size` query container.
+    pub fn inline_size_contained(&self) -> bool {
+        self.block_size_contained()
+            || (!self.inline_table
+                && (self.contain_inline_size || self.container_type == ContainerKind::InlineSize))
+    }
+
     /// Turns the specified border widths and styles into used widths: a side whose style
     /// is `none` or `hidden` has no width (CSS Backgrounds 3 §4.3).
     pub fn finalize_borders(&mut self) {
@@ -1142,6 +1256,11 @@ impl Default for ComputedValues {
             object_fit: ObjectFit::Fill,
             overflow_visible_declared: false,
             contain_paint: false,
+            contain_size: false,
+            contain_inline_size: false,
+            contain_intrinsic_width: None,
+            contain_intrinsic_height: None,
+            content_visibility: ContentVisibility::Visible,
             inline_table: false,
             table_group: 0,
             border_spacing_h: 0.0,
@@ -1164,6 +1283,9 @@ impl Default for ComputedValues {
             svg_fill: None,
             svg_stroke: None,
             svg_stop_color: None,
+            container_type: ContainerKind::Normal,
+            container_names: Arc::from(Vec::<String>::new()),
+            query_containers: None,
         }
     }
 }

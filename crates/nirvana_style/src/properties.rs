@@ -313,7 +313,16 @@ pub fn apply_css_wide_keyword(
             computed.overflow_y = src.overflow_y;
             computed.overflow_visible_declared = src.overflow_visible_declared;
         }
-        "contain" => computed.contain_paint = src.contain_paint,
+        "contain" => {
+            computed.contain_paint = src.contain_paint;
+            computed.contain_size = src.contain_size;
+            computed.contain_inline_size = src.contain_inline_size;
+        }
+        "content-visibility" => computed.content_visibility = src.content_visibility,
+        "contain-intrinsic-size" => {
+            computed.contain_intrinsic_width = src.contain_intrinsic_width;
+            computed.contain_intrinsic_height = src.contain_intrinsic_height;
+        }
         "appearance" | "-webkit-appearance" | "-moz-appearance" => {
             computed.appearance_none = src.appearance_none;
         }

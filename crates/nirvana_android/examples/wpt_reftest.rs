@@ -55,6 +55,12 @@ fn shot(url: &str, out: &str) -> i32 {
             .map(|v| v.contains('y'))
             .unwrap_or(false)
     };
+    // The WPT runner tells a waiting page that its first frame is on screen with a
+    // `TestRendered` event on the root element; tests that change something after the
+    // first paint (dynamic restyle tests) wait for it.
+    if waiting(&mut engine) {
+        let _ = engine.evaluate_js("document.documentElement.dispatchEvent(new Event('TestRendered', {bubbles: true})); 0");
+    }
     let mut frames = 0;
     while frames < 180 && waiting(&mut engine) {
         engine.step_timers(16);

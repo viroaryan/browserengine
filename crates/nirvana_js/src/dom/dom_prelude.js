@@ -576,6 +576,20 @@
   def(EP, 'removeAttributeNS', function (_ns, n) { this.removeAttribute(n); });
   def(EP, 'hasAttributeNS', function (_ns, n) { return this.hasAttribute(n); });
   def(EP, 'getAttributeNode', function (n) { var v = this.getAttribute(n); return v === null ? null : { name: n, value: v }; });
+  // Scripts from `innerHTML` never run. `document.write` and `createContextualFragment`
+  // scripts do: swap each for a fresh element that runs when it is inserted.
+  function runnableScripts(root) {
+    var list = root.querySelectorAll ? root.querySelectorAll('script') : [];
+    for (var i = 0; i < list.length; i++) {
+      var old = list[i];
+      var s = doc.createElement('script');
+      var attrs = old.attributes || [];
+      for (var j = 0; j < attrs.length; j++) s.setAttribute(attrs[j].name, attrs[j].value);
+      s.textContent = old.textContent;
+      old.parentNode.replaceChild(s, old);
+    }
+  }
+  g.__nirvanaRunnableScripts = runnableScripts;
   def(EP, 'insertAdjacentHTML', function (pos, html) {
     var tpl = doc.createElement(this.parentNode && /^(beforebegin|afterend)$/i.test(pos) && this.parentNode.tagName ? this.parentNode.tagName : (this.tagName || 'div'));
     tpl.innerHTML = String(html);
@@ -1712,7 +1726,11 @@
     dval('write', function () {
       // Late document.write: append the markup to the body instead of replacing the page.
       var html = Array.prototype.join.call(arguments, '');
-      if (D.body && html) D.body.insertAdjacentHTML('beforeend', html);
+      if (!D.body || !html) return;
+      var tpl = D.createElement('body');
+      tpl.innerHTML = html;
+      g.__nirvanaRunnableScripts(tpl);
+      while (tpl.firstChild) D.body.appendChild(tpl.firstChild);
     });
     dval('writeln', function () { D.write(Array.prototype.join.call(arguments, '') + '\n'); });
     dval('exitFullscreen', function () { return Promise.resolve(); });
@@ -1962,6 +1980,7 @@
   def(RP, 'toString', function () { return ''; });
   def(RP, 'createContextualFragment', function (html) {
     var t = doc.createElement('div'); t.innerHTML = String(html);
+    runnableScripts(t);
     var f = doc.createDocumentFragment();
     while (t.firstChild) f.appendChild(t.firstChild);
     return f;

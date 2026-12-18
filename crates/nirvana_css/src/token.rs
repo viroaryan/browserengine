@@ -13,6 +13,52 @@ pub enum DimensionUnit {
     Fr,
     /// `lh`: the element's own computed line height.
     Lh,
+    /// `vmin`: the smaller of `vw` and `vh`.
+    Vmin,
+    /// `vmax`: the larger of `vw` and `vh`.
+    Vmax,
+    /// `cqw`: 1% of the query container's width.
+    Cqw,
+    /// `cqh`: 1% of the query container's height.
+    Cqh,
+    /// `cqi`: 1% of the query container's inline size.
+    Cqi,
+    /// `cqb`: 1% of the query container's block size.
+    Cqb,
+    /// `cqmin`: the smaller of `cqi` and `cqb`.
+    Cqmin,
+    /// `cqmax`: the larger of `cqi` and `cqb`.
+    Cqmax,
+}
+
+impl DimensionUnit {
+    /// True for the container query length units (`cqw` … `cqmax`).
+    pub fn is_container_relative(self) -> bool {
+        matches!(self, Self::Cqw | Self::Cqh | Self::Cqi | Self::Cqb | Self::Cqmin | Self::Cqmax)
+    }
+
+    /// The unit's CSS spelling.
+    pub fn as_css(self) -> &'static str {
+        match self {
+            Self::Px => "px",
+            Self::Em => "em",
+            Self::Rem => "rem",
+            Self::Pt => "pt",
+            Self::Vw => "vw",
+            Self::Vh => "vh",
+            Self::Percent => "%",
+            Self::Fr => "fr",
+            Self::Lh => "lh",
+            Self::Vmin => "vmin",
+            Self::Vmax => "vmax",
+            Self::Cqw => "cqw",
+            Self::Cqh => "cqh",
+            Self::Cqi => "cqi",
+            Self::Cqb => "cqb",
+            Self::Cqmin => "cqmin",
+            Self::Cqmax => "cqmax",
+        }
+    }
 }
 
 /// Token produced by the CSS tokenizer.

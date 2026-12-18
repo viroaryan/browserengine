@@ -270,6 +270,10 @@ fn clone_and_append_subtree(
             for (k, v) in &elem.attributes {
                 let _ = dst_tree.set_attribute(nid, k, v);
             }
+            // Scripts from the fragment parser are inert: inserting them never runs them.
+            if elem.tag_name.eq_ignore_ascii_case("script") {
+                dst_tree.mark_script_already_started(nid);
+            }
             nid
         }
         NodeData::Text(text) => dst_tree.create_text(text),

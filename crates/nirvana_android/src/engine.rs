@@ -28,7 +28,7 @@ use nirvana_layout::layout::layout_document_with_context;
 use nirvana_layout::tree_builder::LayoutContext;
 use nirvana_net::loader::ResourceLoader;
 use nirvana_net::sandbox::{RequestKind, SandboxCounters, SecurityGate};
-use nirvana_style::compute::{compute_styles_animated, StyleTree};
+use nirvana_style::compute::{compute_styles_in_containers, ContainerSizes, StyleTree};
 use nirvana_url::Url;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -59,6 +59,8 @@ struct StyleFlush {
     viewport: (f32, f32),
     /// The DOM version and sheets the timeline last saw styled.
     styled: Option<(u64, usize)>,
+    /// Measured query container sizes, for `@container` rules.
+    container_sizes: Option<std::sync::Arc<ContainerSizes>>,
 }
 
 /// Everything computed styles depend on. Two renders with equal keys produce equal style trees.
@@ -82,6 +84,36 @@ struct LayoutKey {
     style: StyleKey,
     image_dims: u64,
     max_boxes: usize,
+}
+
+/// The content-box size of every query container (`container-type` other than
+/// `normal`) in a layout tree, keyed by element.
+fn measure_query_containers(styles: &StyleTree, root: Option<&LayoutBox>) -> ContainerSizes {
+    let mut out = ContainerSizes::new();
+    let Some(root) = root else {
+        return out;
+    };
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        if let nirvana_layout::box_type::BoxType::BlockNode(id) | nirvana_layout::box_type::BoxType::InlineNode(id) =
+            b.box_type
+            && styles
+                .get_style(id)
+                .is_some_and(|cs| cs.container_type != nirvana_style::values::ContainerKind::Normal)
+        {
+            out.entry(id).or_insert((b.dimensions.content.width(), b.dimensions.content.height()));
+        }
+        stack.extend(b.children.iter());
+    }
+    out
+}
+
+/// Equal sets of containers whose sizes differ by less than a hundredth of a pixel.
+fn same_container_sizes(a: &ContainerSizes, b: &ContainerSizes) -> bool {
+    a.len() == b.len()
+        && a.iter().all(|(id, (w, h))| {
+            b.get(id).is_some_and(|(w2, h2)| (w - w2).abs() < 0.01 && (h - h2).abs() < 0.01)
+        })
 }
 
 /// Order-independent fingerprint of the intrinsic image sizes handed to layout.
@@ -155,6 +187,8 @@ pub struct NirvanaEngine {
     external_stylesheets: Vec<StyleSheet>,
     /// What a script's `getAnimations()` needs to bring styles up to date first.
     style_flush: std::rc::Rc<std::cell::RefCell<StyleFlush>>,
+    /// Query container sizes measured by the last layout (`@container`).
+    container_sizes: Option<std::sync::Arc<ContainerSizes>>,
     external_stylesheet_sources: Vec<String>,
     /// Request URL of each external sheet, to honour `<link disabled>` on rebuilds.
     external_stylesheet_urls: Vec<String>,
@@ -452,6 +486,7 @@ impl NirvanaEngine {
             stylesheets: std::rc::Rc::new(Vec::new()),
             external_stylesheets: Vec::new(),
             style_flush: std::rc::Rc::new(std::cell::RefCell::new(StyleFlush::default())),
+            container_sizes: None,
             external_stylesheet_sources: Vec::new(),
             external_stylesheet_urls: Vec::new(),
             attempted_stylesheet_urls: std::collections::HashSet::new(),
@@ -806,6 +841,7 @@ impl NirvanaEngine {
 
     /// The layout viewport in CSS px (what `vw`, `@media (width)` and layout see).
     #[inline]
+    /// Whether any author rule sits inside an `@container` block (cached per sheet set).
     fn css_viewport(&self) -> (f32, f32) {
         let s = self.render_scale();
         (
@@ -2332,7 +2368,7 @@ impl NirvanaEngine {
             anim_epoch: self.anim_epoch,
         };
         let style_reused = self.style_key == Some(style_key) && self.style_tree.is_some();
-        let style_tree_arc = match self.style_tree.take() {
+        let mut style_tree_arc = match self.style_tree.take() {
             Some(tree) if style_reused => tree,
             _ => {
                 let sheets: Vec<&StyleSheet> = self.stylesheets.iter().collect();
@@ -2341,13 +2377,14 @@ impl NirvanaEngine {
                     f.viewport = (logical_w, logical_h);
                     f.styled = Some((dom.version(), std::rc::Rc::as_ptr(&self.stylesheets) as usize));
                 }
-                std::sync::Arc::new(compute_styles_animated(
+                std::sync::Arc::new(compute_styles_in_containers(
                     &dom,
                     &sheets,
                     logical_w,
                     logical_h,
                     Some(&self.css_timeline),
                     self.anim_sample_ms,
+                    self.container_sizes.clone(),
                 ))
             }
         };
@@ -2394,7 +2431,39 @@ impl NirvanaEngine {
         let layout_root = if layout_reused {
             self.layout_root.take()
         } else {
-            let mut fresh = layout_document_with_context(&dom, style_tree, viewport, &layout_ctx);
+            let mut fresh = layout_document_with_context(&dom, &style_tree_arc, viewport, &layout_ctx);
+            // `@container` rules and `cq*` units were resolved against the container sizes
+            // of the last layout. When this layout measured different sizes, style and lay
+            // out again (a container's size does not depend on its contents' container
+            // queries, so this settles quickly; nested containers can take another round).
+            // Pages without query containers skip this after one cheap walk of the boxes.
+            {
+                for _ in 0..3 {
+                    let measured = measure_query_containers(&style_tree_arc, fresh.as_ref());
+                    let unchanged = match self.container_sizes.as_deref() {
+                        Some(old) => same_container_sizes(old, &measured),
+                        None => measured.is_empty(),
+                    };
+                    if unchanged {
+                        break;
+                    }
+                    let measured = std::sync::Arc::new(measured);
+                    self.container_sizes = Some(measured.clone());
+                    self.style_flush.borrow_mut().container_sizes = Some(measured.clone());
+                    let sheets: Vec<&StyleSheet> = self.stylesheets.iter().collect();
+                    style_tree_arc = std::sync::Arc::new(compute_styles_in_containers(
+                        &dom,
+                        &sheets,
+                        logical_w,
+                        logical_h,
+                        Some(&self.css_timeline),
+                        self.anim_sample_ms,
+                        Some(measured),
+                    ));
+                    fresh = layout_document_with_context(&dom, &style_tree_arc, viewport, &layout_ctx);
+                }
+            }
+            let style_tree: &StyleTree = &style_tree_arc;
             // Layout box cap: cut the surplus boxes away and keep painting the rest.
             if let Some(ref mut root) = fresh
                 && count_layout_boxes(root) > max_boxes
@@ -2431,6 +2500,7 @@ impl NirvanaEngine {
             fresh
         };
         self.layout_key = Some(layout_key);
+        let style_tree: &StyleTree = &style_tree_arc;
         let layout_time_ms = layout_start.elapsed().as_secs_f32() * 1000.0;
         self.last_metrics.style_reused = style_reused;
         self.last_metrics.layout_reused = layout_reused;
@@ -4893,7 +4963,15 @@ impl NirvanaEngine {
                     f.styled = Some(key);
                     let sheets: Vec<&StyleSheet> = f.sheets.iter().collect();
                     let now = timeline.script_call("clock", &[]).parse::<f64>().unwrap_or(0.0);
-                    let _ = compute_styles_animated(&dom, &sheets, f.viewport.0, f.viewport.1, Some(&timeline), now);
+                    let _ = compute_styles_in_containers(
+                        &dom,
+                        &sheets,
+                        f.viewport.0,
+                        f.viewport.1,
+                        Some(&timeline),
+                        now,
+                        f.container_sizes.clone(),
+                    );
                 }
             }
             timeline.script_call(op, args)
@@ -6062,6 +6140,7 @@ fn discover_scripts(dom: &DomTree) -> Vec<DiscoveredScript> {
         if dom.node_type(node_id) == Some(NodeType::Element)
             && let Some(tag) = dom.tag_name(node_id)
             && tag.eq_ignore_ascii_case("script")
+            && !dom.script_already_started(node_id)
         {
             let ty = dom.get_attribute(node_id, "type").map(|s| s.trim().to_ascii_lowercase());
             let kind = match ty.as_deref() {

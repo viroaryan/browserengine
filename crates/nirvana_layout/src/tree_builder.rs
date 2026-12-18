@@ -518,7 +518,15 @@ fn build_box(
             || t.eq_ignore_ascii_case("svg")
             // Canvas fallback content is only for browsers without canvas support.
             || t.eq_ignore_ascii_case("canvas")
-    });
+    }) || style_tree
+        .get_style(node_id)
+        // `content-visibility: hidden`: the element keeps its box, its contents are skipped
+        // (only where layout containment applies: not on plain inlines or table parts).
+        .is_some_and(|s| {
+            s.content_visibility == nirvana_style::values::ContentVisibility::Hidden
+                && s.display.takes_paint_containment()
+                && !dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("ruby"))
+        });
     let closed_details = dom
         .tag_name(node_id)
         .is_some_and(|t| t.eq_ignore_ascii_case("details"))

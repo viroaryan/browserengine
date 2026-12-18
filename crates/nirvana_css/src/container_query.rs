@@ -123,6 +123,39 @@ pub enum ContainerCondition {
     Unknown,
 }
 
+/// A full `@container` prelude: one or more comma-separated queries
+/// (`@container card (width > 30em), (orientation: portrait)`). It holds when any holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContainerQueryList(pub Vec<ContainerQuery>);
+
+/// Parses an `@container` prelude that may hold a comma-separated list of queries.
+/// The whole prelude is invalid when any query in it is.
+pub fn parse_container_query_list(prelude: &str) -> Result<ContainerQueryList, String> {
+    let mut queries = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, c) in prelude.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                queries.push(parse_container_query(&prelude[start..i])?);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    queries.push(parse_container_query(&prelude[start..])?);
+    Ok(ContainerQueryList(queries))
+}
+
+impl ContainerQueryList {
+    /// Whether any query of the list holds against the ancestor containers (nearest first).
+    pub fn evaluate_against_ancestors(&self, ancestors: &[QueryContainerContext]) -> bool {
+        self.0.iter().any(|q| q.evaluate_against_ancestors(ancestors))
+    }
+}
+
 /// Parses an `@container` prelude (everything between `@container` and `{`).
 pub fn parse_container_query(prelude: &str) -> Result<ContainerQuery, String> {
     let s = prelude.trim();

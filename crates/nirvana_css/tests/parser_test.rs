@@ -179,7 +179,7 @@ fn font_shorthand_with_var_family_still_resets_style() {
 }
 
 #[test]
-fn container_queries_use_the_viewport_and_supports_not_is_skipped() {
+fn container_rules_wait_for_style_matching_and_supports_not_is_skipped() {
     use nirvana_css::parser::parse_css_for_viewport;
     let css = "@container card (min-width: 300px) { .a { color: red } }\
                @container (inline-size > 600px) { .b { color: red } }\
@@ -188,18 +188,21 @@ fn container_queries_use_the_viewport_and_supports_not_is_skipped() {
                @supports not (display: grid) { .e { color: red } }\
                .f { @container (width < 500px) { color: red } }";
     let sheet = parse_css_for_viewport(css, 412.0, 900.0);
-    let names: Vec<String> = sheet
-        .rules
-        .iter()
-        .flat_map(|r| r.selectors.iter().map(|s| format!("{s:?}")))
-        .collect();
-    let has = |cls: &str| names.iter().any(|n| n.contains(&format!("\"{cls}\"")));
-    assert!(has("a"), "{names:?}");
-    assert!(!has("b"));
-    assert!(!has("c"));
-    assert!(has("d"));
-    assert!(!has("e"));
-    assert!(has("f"));
+    let rule = |cls: &str| {
+        sheet
+            .rules
+            .iter()
+            .find(|r| r.selectors.iter().any(|s| format!("{s:?}").contains(&format!("\"{cls}\""))))
+    };
+    // Size queries are not settled against the viewport: the rules are kept with their
+    // prelude and matched per element against its container at style time.
+    for cls in ["a", "b", "c", "f"] {
+        let r = rule(cls).unwrap_or_else(|| panic!(".{cls} kept"));
+        assert!(r.container.is_some(), ".{cls} keeps its @container condition");
+    }
+    assert_eq!(rule("a").unwrap().container.as_ref().unwrap()[0].0[0].name.as_deref(), Some("card"));
+    assert!(rule("d").is_some_and(|r| r.container.is_none()));
+    assert!(rule("e").is_none());
 }
 
 #[test]

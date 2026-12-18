@@ -6,7 +6,9 @@ use crate::ast::{
     RelativeSelector, RuleSet, Selector, SelectorSegment, SimpleSelector, StyleSheet,
 };
 use crate::token::{DimensionUnit, Token};
+use crate::container_query::{parse_container_query_list, ContainerQueryList};
 use crate::tokenizer::CssTokenizer;
+use std::sync::Arc;
 use nirvana_core::color::Rgba;
 
 const DEFAULT_MEDIA_VIEWPORT_WIDTH: f32 = 392.0;
@@ -52,6 +54,8 @@ struct CssParser {
     layer_order: Vec<String>,
     anon_layer_seq: usize,
     keyframes: Vec<KeyframesRule>,
+    container_stack: Vec<ContainerQueryList>,
+    container_arc: Option<Arc<[ContainerQueryList]>>,
 }
 
 impl CssParser {
@@ -73,7 +77,33 @@ impl CssParser {
             layer_order: Vec::new(),
             anon_layer_seq: 0,
             keyframes: Vec::new(),
+            container_stack: Vec::new(),
+            container_arc: None,
         }
+    }
+
+    /// The `@container` conditions the parser is inside, outermost first.
+    fn current_container(&self) -> Option<Arc<[ContainerQueryList]>> {
+        self.container_arc.clone()
+    }
+
+    /// Enters an `@container` block. Returns false when its prelude is not a valid query,
+    /// in which case the block is ignored (CSS Conditional 5 §9.1).
+    fn push_container(&mut self, header_tokens: &[Token]) -> bool {
+        match parse_container_query_list(&container_prelude_text(header_tokens)) {
+            Ok(q) => {
+                self.container_stack.push(q);
+                self.container_arc = Some(Arc::from(self.container_stack.clone()));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn pop_container(&mut self) {
+        self.container_stack.pop();
+        self.container_arc =
+            (!self.container_stack.is_empty()).then(|| Arc::from(self.container_stack.clone()));
     }
 
     fn current_layer(&self) -> Option<String> {
@@ -233,6 +263,7 @@ impl CssParser {
                     selectors: vec![Selector::new(vec![SimpleSelector::Universal])],
                     declarations: vec![Declaration::new(prop_name, init.value)],
                     layer: Some(layer_name),
+                    container: None,
                 });
             }
             return;
@@ -254,10 +285,18 @@ impl CssParser {
             return;
         }
 
+        if kw_lower == "container" {
+            if self.push_container(&header_tokens) {
+                self.parse_rules_until(true, rules, font_faces, depth + 1);
+                self.pop_container();
+            } else {
+                self.skip_until_block_end();
+            }
+            return;
+        }
         let matched = match kw_lower.as_str() {
             "media" => media_query_matches(&header_tokens, self.viewport_w, self.viewport_h),
             "supports" => supports_matches(&header_tokens),
-            "container" => container_query_matches(&header_tokens, self.viewport_w, self.viewport_h),
             _ => false,
         };
         if matched {
@@ -366,6 +405,7 @@ impl CssParser {
         let mut decls = Vec::new();
         let mut nested_rules = Vec::new();
         let layer = self.current_layer();
+        let container = self.current_container();
 
         while !matches!(self.peek(), Token::CloseBrace | Token::Eof) {
             if matches!(self.peek(), Token::Semicolon) {
@@ -393,12 +433,18 @@ impl CssParser {
                     self.skip_until_block_end();
                     continue;
                 }
+                if kw_lower == "container" {
+                    if self.push_container(&header_tokens) {
+                        self.parse_style_block(parent_selectors, &mut nested_rules, _font_faces, depth + 1);
+                        self.pop_container();
+                    } else {
+                        self.skip_until_block_end();
+                    }
+                    continue;
+                }
                 let matched = match kw_lower.as_str() {
                     "media" => media_query_matches(&header_tokens, self.viewport_w, self.viewport_h),
                     "supports" => supports_matches(&header_tokens),
-                    "container" => {
-                        container_query_matches(&header_tokens, self.viewport_w, self.viewport_h)
-                    }
                     "layer" => true,
                     _ => false,
                 };
@@ -497,6 +543,7 @@ impl CssParser {
                 selectors: parent_selectors.to_vec(),
                 declarations: decls,
                 layer,
+                container,
             });
         }
         rules.extend(nested_rules);
@@ -1568,6 +1615,12 @@ impl CssParser {
                 | "place-items"
                 | "place-content"
                 | "place-self"
+                | "container"
+                | "container-name"
+                | "container-type"
+                | "contain"
+                | "contain-intrinsic-size"
+                | "content-visibility"
                 | "-webkit-align-items"
                 | "-webkit-align-self"
                 | "-webkit-align-content"
@@ -2101,17 +2154,7 @@ fn format_tokens(tokens: &[Token]) -> String {
             }
             Token::Number(n) => out.push_str(&format!("{n}")),
             Token::Dimension(n, u) => {
-                let unit = match u {
-                    DimensionUnit::Px => "px",
-                    DimensionUnit::Percent => "%",
-                    DimensionUnit::Em => "em",
-                    DimensionUnit::Rem => "rem",
-                    DimensionUnit::Pt => "pt",
-                    DimensionUnit::Vw => "vw",
-                    DimensionUnit::Vh => "vh",
-                    DimensionUnit::Fr => "fr",
-                    DimensionUnit::Lh => "lh",
-                };
+                let unit = u.as_css();
                 out.push_str(&format!("{n}{unit}"));
             }
             Token::Function(f) => {
@@ -2735,13 +2778,13 @@ fn parse_single_grid_track(tokens: &[Token]) -> Option<GridTrackDef> {
                 PropertyValue::Vw(vw) => Some(GridTrackDef::Px((vw * 3.92).max(0.0))),
                 PropertyValue::Vh(vh) => Some(GridTrackDef::Px((vh * 8.0).max(0.0))),
                 PropertyValue::Calc(node) => {
-                    let cx = crate::calc::CalcContext {
-                        font_size: 16.0,
-                        root_font_size: 16.0,
-                        viewport_w: DEFAULT_MEDIA_VIEWPORT_WIDTH,
-                        viewport_h: DEFAULT_MEDIA_VIEWPORT_HEIGHT,
-                        percent_basis: DEFAULT_MEDIA_VIEWPORT_WIDTH,
-                    };
+                    let cx = crate::calc::CalcContext::new(
+                        16.0,
+                        16.0,
+                        DEFAULT_MEDIA_VIEWPORT_WIDTH,
+                        DEFAULT_MEDIA_VIEWPORT_HEIGHT,
+                        DEFAULT_MEDIA_VIEWPORT_WIDTH,
+                    );
                     if node.has_percent() {
                         Some(GridTrackDef::Fr((node.eval(&cx) / DEFAULT_MEDIA_VIEWPORT_WIDTH).max(0.01)))
                     } else {
@@ -3025,6 +3068,9 @@ fn token_to_property_value(tok: &Token) -> Option<PropertyValue> {
         Token::Dimension(val, DimensionUnit::Vw) => Some(PropertyValue::Vw(*val)),
         Token::Dimension(val, DimensionUnit::Vh) => Some(PropertyValue::Vh(*val)),
         Token::Dimension(val, DimensionUnit::Fr) => Some(PropertyValue::Keyword(format!("{val}fr"))),
+        // vmin/vmax and the container query units resolve per element: keep them symbolic.
+        Token::Dimension(val, unit) => crate::calc::CalcTerms::from_dimension(*val, *unit)
+            .map(|t| PropertyValue::Calc(Box::new(crate::calc::CalcNode::Leaf(t)))),
         Token::Number(val) if *val == 0.0 => Some(PropertyValue::Px(0.0)),
         Token::Number(val) => Some(PropertyValue::Number(*val)),
         Token::Hash(hex) => {
@@ -3118,8 +3164,11 @@ fn math_function_value(fn_name: &str, tokens: &[Token]) -> Option<PropertyValue>
     let node = crate::calc::parse_math_function(fn_name, tokens)?;
     if let CalcNode::Leaf(t) = &node {
         let only = |v: f32, rest: [f32; 6]| v != 0.0 && rest.iter().all(|r| *r == 0.0);
-        let CalcTerms { px, em, rem, pct, vw, vh, number } = *t;
-        let value = if only(number, [px, em, rem, pct, vw, vh]) {
+        let CalcTerms { px, em, rem, pct, vw, vh, number, .. } = *t;
+        let other_units = t.vmin != 0.0 || t.vmax != 0.0 || t.has_container_units();
+        let value = if other_units {
+            PropertyValue::Calc(Box::new(node))
+        } else if only(number, [px, em, rem, pct, vw, vh]) {
             PropertyValue::Number(number)
         } else if only(em, [px, number, rem, pct, vw, vh]) {
             PropertyValue::Em(em)
@@ -3139,13 +3188,7 @@ fn math_function_value(fn_name: &str, tokens: &[Token]) -> Option<PropertyValue>
         return Some(value);
     }
     if node.is_number() || node.is_absolute() {
-        let cx = crate::calc::CalcContext {
-            font_size: 16.0,
-            root_font_size: 16.0,
-            viewport_w: 0.0,
-            viewport_h: 0.0,
-            percent_basis: 0.0,
-        };
+        let cx = crate::calc::CalcContext::new(16.0, 16.0, 0.0, 0.0, 0.0);
         let v = node.eval(&cx);
         return Some(if node.is_number() { PropertyValue::Number(v) } else { PropertyValue::Px(v) });
     }
@@ -3337,39 +3380,59 @@ fn supports_matches(tokens: &[Token]) -> bool {
     !matches!(tokens.first(), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("not"))
 }
 
-/// `@container [name] <size condition>`: container sizes are not known while styles are
-/// computed, so the condition is evaluated against the viewport. On a phone-width page the
-/// main containers span the viewport, which makes this close to what Chrome applies.
-/// `style()` and `scroll-state()` queries do not match.
-fn container_query_matches(tokens: &[Token], vp_w: f32, vp_h: f32) -> bool {
-    let mut rest = tokens;
-    if let Some(Token::Ident(name)) = rest.first()
-        && !matches!(name.to_ascii_lowercase().as_str(), "not" | "and" | "or")
-    {
-        rest = &rest[1..];
+/// The text of an `@container` prelude, for [`parse_container_query`]. Comparison
+/// operators are written without inner spaces (`>=`) and every other pair of tokens is
+/// separated by one space, so `card (width >= 30em)` reads back as written.
+fn container_prelude_text(tokens: &[Token]) -> String {
+    let mut out = String::new();
+    let mut prev: Option<&Token> = None;
+    for tok in tokens {
+        let glue = matches!(
+            (prev, tok),
+            (None, _)
+                | (Some(Token::OpenParen | Token::Function(_)), _)
+                | (_, Token::CloseParen)
+                | (Some(Token::Less | Token::Greater), Token::Equals)
+        );
+        if !glue {
+            out.push(' ');
+        }
+        match tok {
+            Token::Ident(s) => out.push_str(s),
+            Token::Number(n) => out.push_str(&format!("{n}")),
+            Token::Dimension(n, u) => {
+                let unit = u.as_css();
+                out.push_str(&format!("{n}{unit}"));
+            }
+            Token::Function(f) => {
+                out.push_str(f);
+                out.push('(');
+            }
+            Token::String(s) => {
+                out.push('"');
+                out.push_str(s);
+                out.push('"');
+            }
+            Token::OpenParen => out.push('('),
+            Token::CloseParen => out.push(')'),
+            Token::Colon => out.push(':'),
+            Token::Comma => out.push(','),
+            Token::Slash => out.push('/'),
+            Token::Less => out.push('<'),
+            Token::Greater => out.push('>'),
+            Token::Equals => out.push('='),
+            Token::Plus => out.push('+'),
+            Token::Star => out.push('*'),
+            Token::Dot => out.push('.'),
+            Token::Hash(h) => {
+                out.push('#');
+                out.push_str(h);
+            }
+            _ => {}
+        }
+        prev = Some(tok);
     }
-    if rest.is_empty() {
-        return true;
-    }
-    if rest
-        .iter()
-        .any(|t| matches!(t, Token::Function(f) if !f.eq_ignore_ascii_case("calc")))
-    {
-        return false;
-    }
-    // Container queries name the box's own size: `inline-size` is its width, `block-size`
-    // its height.
-    let mapped: Vec<Token> = rest
-        .iter()
-        .map(|t| match t {
-            Token::Ident(s) if s.eq_ignore_ascii_case("inline-size") => Token::Ident("width".into()),
-            Token::Ident(s) if s.eq_ignore_ascii_case("block-size") => Token::Ident("height".into()),
-            Token::Ident(s) if s.eq_ignore_ascii_case("min-inline-size") => Token::Ident("min-width".into()),
-            Token::Ident(s) if s.eq_ignore_ascii_case("max-inline-size") => Token::Ident("max-width".into()),
-            other => other.clone(),
-        })
-        .collect();
-    media_query_matches(&mapped, vp_w, vp_h)
+    out
 }
 
 /// Whether a media query list (the text after `@media`, or an `@import` / `<link media>`
@@ -4075,13 +4138,7 @@ fn fold_color_math(inner: &[Token]) -> Option<Vec<Token>> {
                     j += 1;
                 }
                 let node = parse_math_function(&name, &inner[i + 1..j.min(inner.len())])?;
-                let cx = |basis: f32| CalcContext {
-                    font_size: 0.0,
-                    root_font_size: 0.0,
-                    viewport_w: 0.0,
-                    viewport_h: 0.0,
-                    percent_basis: basis,
-                };
+                let cx = |basis: f32| CalcContext::new(0.0, 0.0, 0.0, 0.0, basis);
                 if node.is_number() {
                     out.push(Token::Number(node.eval(&cx(0.0))));
                 } else if node.is_absolute() || !node.has_percent() || node.eval(&cx(0.0)) != 0.0 {
@@ -4218,6 +4275,32 @@ fn parse_color_function(name: &str, inner: &[Token]) -> Option<Rgba> {
     }
 }
 
+/// The single `vmin`, `vmax` or `cq*` term of `t`, when it holds nothing else.
+fn single_relative_unit(t: &crate::calc::CalcTerms) -> Option<(f32, DimensionUnit)> {
+    const CQ: [DimensionUnit; 6] = [
+        DimensionUnit::Cqw,
+        DimensionUnit::Cqh,
+        DimensionUnit::Cqi,
+        DimensionUnit::Cqb,
+        DimensionUnit::Cqmin,
+        DimensionUnit::Cqmax,
+    ];
+    let mut found = None;
+    let candidates = [(t.vmin, DimensionUnit::Vmin), (t.vmax, DimensionUnit::Vmax)]
+        .into_iter()
+        .chain(t.cq.iter().copied().zip(CQ));
+    for (v, unit) in candidates {
+        if v != 0.0 {
+            if found.is_some() {
+                return None;
+            }
+            found = Some((v, unit));
+        }
+    }
+    let rest_zero = t.px == 0.0 && t.em == 0.0 && t.rem == 0.0 && t.pct == 0.0 && t.vw == 0.0 && t.vh == 0.0 && t.number == 0.0;
+    found.filter(|_| rest_zero)
+}
+
 /// A length token inside a gradient as a [`crate::ast::GradLen`].
 fn gradient_len(tok: &Token) -> Option<crate::ast::GradLen> {
     use crate::ast::GradLen;
@@ -4231,6 +4314,14 @@ fn gradient_len(tok: &Token) -> Option<crate::ast::GradLen> {
             DimensionUnit::Pt => GradLen::Px(*v * (4.0 / 3.0)),
             DimensionUnit::Vw => GradLen::Vw(*v),
             DimensionUnit::Vh => GradLen::Vh(*v),
+            DimensionUnit::Vmin
+            | DimensionUnit::Vmax
+            | DimensionUnit::Cqw
+            | DimensionUnit::Cqh
+            | DimensionUnit::Cqi
+            | DimensionUnit::Cqb
+            | DimensionUnit::Cqmin
+            | DimensionUnit::Cqmax => GradLen::Unit(*v, *unit),
             DimensionUnit::Fr => return None,
         }),
         Token::Number(v) if *v == 0.0 => Some(GradLen::Px(0.0)),
@@ -4251,8 +4342,16 @@ fn value_to_gradlen(v: &PropertyValue) -> Option<crate::ast::GradLen> {
         PropertyValue::Vh(v) => GradLen::Vh(*v),
         PropertyValue::Number(n) if *n == 0.0 => GradLen::Px(0.0),
         PropertyValue::Calc(node) => match node.as_ref() {
+            crate::calc::CalcNode::Leaf(t) if let Some((v, unit)) = single_relative_unit(t) => GradLen::Unit(v, unit),
             crate::calc::CalcNode::Leaf(t)
-                if t.em == 0.0 && t.rem == 0.0 && t.vw == 0.0 && t.vh == 0.0 && t.number == 0.0 =>
+                if t.em == 0.0
+                    && t.rem == 0.0
+                    && t.vw == 0.0
+                    && t.vh == 0.0
+                    && t.vmin == 0.0
+                    && t.vmax == 0.0
+                    && !t.has_container_units()
+                    && t.number == 0.0 =>
             {
                 GradLen::PercentPlusPx(t.pct, t.px)
             }

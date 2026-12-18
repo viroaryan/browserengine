@@ -207,6 +207,8 @@ pub enum GradLen {
     Deg(f32),
     /// `percent% + px`, from offsets such as `right 10px` (= 100% - 10px).
     PercentPlusPx(f32, f32),
+    /// A `vmin`, `vmax` or container query (`cq*`) length, resolved at style time.
+    Unit(f32, crate::token::DimensionUnit),
 }
 
 impl GradLen {
@@ -221,7 +223,7 @@ impl GradLen {
             GradLen::PercentPlusPx(p, px) => p / 100.0 * basis + px,
             // Not resolved at style time: assume the usual 16px font and a 0 viewport.
             GradLen::Em(v) | GradLen::Rem(v) => v * 16.0,
-            GradLen::Vw(_) | GradLen::Vh(_) => 0.0,
+            GradLen::Vw(_) | GradLen::Vh(_) | GradLen::Unit(..) => 0.0,
         };
         if v.is_nan() { 0.0 } else { v.clamp(-MAX, MAX) }
     }
@@ -324,14 +326,30 @@ impl Gradient {
         Gradient { kind: GradientKind::Radial, shape, ..Gradient::linear(180.0, stops) }
     }
 
-    /// Turns em/rem/vw/vh lengths into px with the given sizes (in px).
+    /// Turns em/rem/vw/vh lengths into px with the given sizes (in px per unit).
+    /// Container query units fall back to the viewport.
     pub fn resolve_lengths(&mut self, em: f32, rem: f32, vw: f32, vh: f32) {
+        let (w, h) = (vw * 100.0, vh * 100.0);
+        self.resolve_lengths_in(em, rem, vw, vh, [w, h, w, h]);
+    }
+
+    /// Like [`Gradient::resolve_lengths`], with the query container's content box
+    /// `[width, height, inline size, block size]` for the `cq*` units.
+    pub fn resolve_lengths_in(&mut self, em: f32, rem: f32, vw: f32, vh: f32, container: [f32; 4]) {
         let fix = |l: &mut GradLen| {
             *l = match *l {
                 GradLen::Em(v) => GradLen::Px(v * em),
                 GradLen::Rem(v) => GradLen::Px(v * rem),
                 GradLen::Vw(v) => GradLen::Px(v * vw),
                 GradLen::Vh(v) => GradLen::Px(v * vh),
+                GradLen::Unit(v, unit) => match crate::calc::CalcTerms::from_dimension(v, unit) {
+                    Some(t) => {
+                        let mut cx = crate::calc::CalcContext::new(em, rem, vw * 100.0, vh * 100.0, 0.0);
+                        cx.container = container;
+                        GradLen::Px(crate::calc::CalcNode::Leaf(t).eval(&cx))
+                    }
+                    None => GradLen::Px(0.0),
+                },
                 other => other,
             }
         };
@@ -346,6 +364,15 @@ impl Gradient {
                 fix(p);
             }
         }
+    }
+
+    /// True when a stop, the position or the size uses a container query unit.
+    pub fn uses_container_units(&self) -> bool {
+        let cq = |l: &GradLen| matches!(l, GradLen::Unit(_, u) if u.is_container_relative());
+        cq(&self.position.0)
+            || cq(&self.position.1)
+            || matches!(&self.size, RadialSize::Explicit(a, b) if cq(a) || cq(b))
+            || self.stops.iter().any(|s| s.position.as_ref().is_some_and(cq))
     }
 
     /// True when no stop shows any colour.
@@ -456,6 +483,32 @@ pub enum PropertyValue {
 }
 
 /// A single CSS property declaration.
+impl PropertyValue {
+    /// True when the value uses a container query length unit (`cqw` … `cqmax`), so it
+    /// changes when a query container is resized.
+    pub fn uses_container_units(&self) -> bool {
+        match self {
+            PropertyValue::Calc(node) => node.has_container_units(),
+            PropertyValue::Gradient(g) => g.uses_container_units(),
+            PropertyValue::ImageLayers(layers) => layers.iter().any(PropertyValue::uses_container_units),
+            PropertyValue::LightDark(a, b) => a.uses_container_units() || b.uses_container_units(),
+            PropertyValue::Keyword(k) => keyword_mentions_container_units(k),
+            _ => false,
+        }
+    }
+}
+
+/// Whether raw value text (an unparsed shorthand or a `var()` body) holds a `cq*` length.
+fn keyword_mentions_container_units(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.windows(2).enumerate().any(|(i, w)| {
+        w.eq_ignore_ascii_case(b"cq")
+            && i > 0
+            && (b[i - 1].is_ascii_digit() || b[i - 1] == b'.')
+            && matches!(b.get(i + 2).map(u8::to_ascii_lowercase), Some(b'w' | b'h' | b'i' | b'b' | b'm'))
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Declaration {
     pub name: String,
@@ -494,9 +547,18 @@ pub struct RuleSet {
     pub declarations: Vec<Declaration>,
     /// Cascade layer name if declared inside `@layer` (`None` = unlayered).
     pub layer: Option<String>,
+    /// The `@container` preludes around this rule, outermost first. The rule applies to
+    /// an element only when every one matches the element's query containers.
+    pub container: Option<std::sync::Arc<[crate::container_query::ContainerQueryList]>>,
 }
 
 impl RuleSet {
+    /// True when the rule depends on query container sizes: it sits inside `@container`
+    /// or a declaration uses a container query unit.
+    pub fn depends_on_containers(&self) -> bool {
+        self.container.is_some() || self.declarations.iter().any(|d| d.value.uses_container_units())
+    }
+
     /// Looks up the declared value for a given property name (case-insensitive, last declaration wins).
     pub fn get_property(&self, name: &str) -> Option<&PropertyValue> {
         self.declarations

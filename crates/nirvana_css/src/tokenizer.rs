@@ -472,12 +472,16 @@ impl<'a> CssTokenizer<'a> {
                 "rem" => Some(DimensionUnit::Rem),
                 "lh" => Some(DimensionUnit::Lh),
                 "pt" => Some(DimensionUnit::Pt),
-                "vw" | "dvw" | "svw" | "lvw" | "vmin" | "cqw" | "cqi" | "cqmin" => {
-                    Some(DimensionUnit::Vw)
-                }
-                "vh" | "dvh" | "svh" | "lvh" | "vmax" | "cqh" | "cqb" | "cqmax" => {
-                    Some(DimensionUnit::Vh)
-                }
+                "vw" | "dvw" | "svw" | "lvw" | "vi" | "dvi" | "svi" | "lvi" => Some(DimensionUnit::Vw),
+                "vh" | "dvh" | "svh" | "lvh" | "vb" | "dvb" | "svb" | "lvb" => Some(DimensionUnit::Vh),
+                "vmin" | "dvmin" | "svmin" | "lvmin" => Some(DimensionUnit::Vmin),
+                "vmax" | "dvmax" | "svmax" | "lvmax" => Some(DimensionUnit::Vmax),
+                "cqw" => Some(DimensionUnit::Cqw),
+                "cqh" => Some(DimensionUnit::Cqh),
+                "cqi" => Some(DimensionUnit::Cqi),
+                "cqb" => Some(DimensionUnit::Cqb),
+                "cqmin" => Some(DimensionUnit::Cqmin),
+                "cqmax" => Some(DimensionUnit::Cqmax),
                 "fr" => Some(DimensionUnit::Fr),
                 _ => None,
             };

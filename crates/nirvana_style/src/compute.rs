@@ -6,9 +6,9 @@ use crate::user_agent::user_agent_stylesheet;
 use crate::values::{
     BORDER_MEDIUM_PX, BorderStyle, BoxShadowLayer,
     AlignSelf, BackgroundPosition, BackgroundRepeat, BackgroundSize, CalcLength, CalcOp, ClearMode,
-    ComputedValues, ContentKind, Direction, Display, FloatMode, GridTrack, Length, MixBlendMode,
+    ComputedValues, ContainerKind, ContentVisibility, ContentKind, Direction, Display, FloatMode, GridTrack, Length, MixBlendMode,
     ObjectFit, OverflowWrap, PosCoord, Position, TextAlign, TextOverflow, TextTransform,
-    Transform2d, VerticalAlign, WhiteSpace, WordBreak,
+    QueryContainerLink, Transform2d, VerticalAlign, WhiteSpace, WordBreak,
 };
 use nirvana_core::arena::Id;
 use nirvana_core::color::Rgba;
@@ -17,6 +17,7 @@ use nirvana_css::ast::{
     StyleSheet,
 };
 use nirvana_dom::node::{Node, NodeData};
+use nirvana_css::container_query::{ContainerQueryList, ContainerType as QueryContainerType, QueryContainerContext};
 use nirvana_dom::{DomTree, NodeType};
 use rayon::prelude::*;
 use std::cell::Cell;
@@ -34,6 +35,156 @@ thread_local! {
     static ACTIVE_REM_PX: Cell<f32> = const { Cell::new(ROOT_FONT_SIZE_PX) };
     /// Computed line height of the element being styled: what `lh` resolves against.
     static ACTIVE_LH_PX: Cell<f32> = const { Cell::new(ROOT_FONT_SIZE_PX * 1.2) };
+}
+
+/// Measured content-box sizes of query containers, from the last layout.
+pub type ContainerSizes = HashMap<Id<Node>, (f32, f32)>;
+
+thread_local! {
+    static ACTIVE_CONTAINER_SIZES: std::cell::RefCell<Option<Arc<ContainerSizes>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Per-thread query container sizes for one style pass.
+struct ContainerSizeGuard(Option<Arc<ContainerSizes>>);
+
+impl ContainerSizeGuard {
+    fn enter(sizes: Option<Arc<ContainerSizes>>) -> Self {
+        Self(ACTIVE_CONTAINER_SIZES.with(|c| c.replace(sizes)))
+    }
+}
+
+impl Drop for ContainerSizeGuard {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        ACTIVE_CONTAINER_SIZES.with(|c| *c.borrow_mut() = prev);
+    }
+}
+
+/// The nearest ancestor element of `node_id` (its parent in the DOM, skipping non-elements).
+fn parent_element(dom: &DomTree, node_id: Id<Node>) -> Option<Id<Node>> {
+    let mut cur = dom.parent(node_id);
+    while let Some(id) = cur {
+        if dom.node_type(id) == Some(NodeType::Element) {
+            return Some(id);
+        }
+        cur = dom.parent(id);
+    }
+    None
+}
+
+/// The query containers seen by a child of `parent_node`: the parent itself when it is a
+/// container, then the parent's own chain.
+fn child_container_chain(parent_node: Id<Node>, parent: &ComputedValues) -> Option<Arc<QueryContainerLink>> {
+    if parent.container_type != ContainerKind::Normal || !parent.container_names.is_empty() {
+        Some(Arc::new(QueryContainerLink {
+            node: parent_node,
+            kind: parent.container_type,
+            names: parent.container_names.clone(),
+            font_size: parent.font_size,
+            parent: parent.query_containers.clone(),
+        }))
+    } else {
+        parent.query_containers.clone()
+    }
+}
+
+thread_local! {
+    /// What the `cq*` units of the element being styled refer to:
+    /// `[width, height, inline size, block size]` of its query containers. `None` means
+    /// no container, so the units fall back to the viewport.
+    static ACTIVE_CQ_BASIS: Cell<Option<[f32; 4]>> = const { Cell::new(None) };
+}
+
+/// Measured content-box size of a query container (viewport-sized before first layout).
+fn measured_container_size(node: Id<Node>) -> (f32, f32) {
+    let vw = ACTIVE_VW_PX.with(|c| c.get()) * 100.0;
+    let vh = ACTIVE_VH_PX.with(|c| c.get()) * 100.0;
+    ACTIVE_CONTAINER_SIZES.with(|sizes| {
+        sizes.borrow().as_ref().and_then(|m| m.get(&node).copied()).unwrap_or((vw, vh))
+    })
+}
+
+/// The container query unit basis for an element whose query containers are `chain`
+/// (CSS Conditional 5 §10): width and inline size come from the nearest container that
+/// can be queried on the inline axis, height and block size from the nearest `size`
+/// container. An axis with no such container uses the viewport ("small viewport size").
+fn container_unit_basis(chain: Option<&Arc<QueryContainerLink>>) -> Option<[f32; 4]> {
+    chain?;
+    let vw = ACTIVE_VW_PX.with(|c| c.get()) * 100.0;
+    let vh = ACTIVE_VH_PX.with(|c| c.get()) * 100.0;
+    let (mut inline, mut block) = (None, None);
+    let mut cur = chain;
+    while let Some(link) = cur {
+        if inline.is_none() && matches!(link.kind, ContainerKind::InlineSize | ContainerKind::Size) {
+            inline = Some(measured_container_size(link.node).0);
+        }
+        if block.is_none() && link.kind == ContainerKind::Size {
+            block = Some(measured_container_size(link.node).1);
+        }
+        if inline.is_some() && block.is_some() {
+            break;
+        }
+        cur = link.parent.as_ref();
+    }
+    let (w, h) = (inline.unwrap_or(vw), block.unwrap_or(vh));
+    Some([w, h, w, h])
+}
+
+/// Sets the `cq*` unit basis for one element (or pseudo-element) while it is styled.
+struct ContainerUnitGuard(Option<[f32; 4]>);
+
+impl ContainerUnitGuard {
+    fn enter(chain: Option<&Arc<QueryContainerLink>>) -> Self {
+        Self(ACTIVE_CQ_BASIS.with(|c| c.replace(container_unit_basis(chain))))
+    }
+}
+
+impl Drop for ContainerUnitGuard {
+    fn drop(&mut self) {
+        ACTIVE_CQ_BASIS.with(|c| c.set(self.0));
+    }
+}
+
+/// `[width, height, inline size, block size]` the `cq*` units of the current element use.
+fn active_container_basis() -> [f32; 4] {
+    ACTIVE_CQ_BASIS.with(Cell::get).unwrap_or_else(|| {
+        let w = ACTIVE_VW_PX.with(Cell::get) * 100.0;
+        let h = ACTIVE_VH_PX.with(Cell::get) * 100.0;
+        [w, h, w, h]
+    })
+}
+
+/// Whether every `@container` condition of a rule holds for an element whose query
+/// containers are `chain` (nearest first). A container that has not been laid out yet is
+/// taken to be viewport-sized; the engine styles again once layout has measured it.
+fn container_queries_match(queries: &[ContainerQueryList], chain: Option<&Arc<QueryContainerLink>>) -> bool {
+    let vw = ACTIVE_VW_PX.with(|c| c.get()) * 100.0;
+    let vh = ACTIVE_VH_PX.with(|c| c.get()) * 100.0;
+    let mut contexts = Vec::new();
+    ACTIVE_CONTAINER_SIZES.with(|sizes| {
+        let sizes = sizes.borrow();
+        let mut cur = chain;
+        while let Some(link) = cur {
+            let (w, h) = sizes.as_ref().and_then(|m| m.get(&link.node).copied()).unwrap_or((vw, vh));
+            contexts.push(QueryContainerContext {
+                names: link.names.to_vec(),
+                container_type: match link.kind {
+                    ContainerKind::Normal => QueryContainerType::Normal,
+                    ContainerKind::InlineSize => QueryContainerType::InlineSize,
+                    ContainerKind::Size => QueryContainerType::Size,
+                },
+                width: w,
+                height: h,
+                inline_size: w,
+                block_size: h,
+                font_size: link.font_size,
+                custom_props: HashMap::new(),
+            });
+            cur = link.parent.as_ref();
+        }
+    });
+    queries.iter().all(|q| q.evaluate_against_ancestors(&contexts))
 }
 
 /// Per-thread unit context for one style pass (viewport units and `rem`).
@@ -178,6 +329,8 @@ struct IndexedSelector<'a> {
     ancestor_bloom: Bloom,
     selector: &'a Selector,
     declarations: &'a [Declaration],
+    /// The rule's `@container` conditions; all must match.
+    container: Option<&'a [ContainerQueryList]>,
 }
 
 /// Ancestor bloom filter: 256 bits, two bits per item.
@@ -447,7 +600,7 @@ impl<'a> RuleIndex<'a> {
 
         for rule in &ua_sheet.rules {
             for sel in &rule.selectors {
-                idx.insert_selector(0, u32::MAX, order, sel, &rule.declarations);
+                idx.insert_selector(0, u32::MAX, order, sel, &rule.declarations, None);
             }
             order += 1;
         }
@@ -482,7 +635,7 @@ impl<'a> RuleIndex<'a> {
                     .and_then(|l| layer_ranks.get(l).copied())
                     .unwrap_or(u32::MAX);
                 for sel in &rule.selectors {
-                    idx.insert_selector(1, rank, order, sel, &rule.declarations);
+                    idx.insert_selector(1, rank, order, sel, &rule.declarations, rule.container.as_deref());
                 }
                 order += 1;
             }
@@ -497,6 +650,7 @@ impl<'a> RuleIndex<'a> {
         source_order: usize,
         selector: &'a Selector,
         declarations: &'a [Declaration],
+        container: Option<&'a [ContainerQueryList]>,
     ) {
         let mut pseudo_el: Option<&str> = None;
         for s in &selector.simple_selectors {
@@ -515,6 +669,7 @@ impl<'a> RuleIndex<'a> {
             ancestor_bloom: selector_ancestor_bloom(selector),
             selector,
             declarations,
+            container,
         };
         match pseudo_el {
             None => self.normal.insert(entry),
@@ -580,11 +735,27 @@ pub fn compute_styles_animated(
     timeline: Option<&crate::animation::Timeline>,
     now_ms: f64,
 ) -> StyleTree {
+    compute_styles_in_containers(dom, stylesheets, viewport_w, viewport_h, timeline, now_ms, None)
+}
+
+/// Like [`compute_styles_animated`], evaluating `@container` rules against the measured
+/// sizes of query containers (`None`, or a container missing from the map, means
+/// viewport-sized).
+pub fn compute_styles_in_containers(
+    dom: &DomTree,
+    stylesheets: &[&StyleSheet],
+    viewport_w: f32,
+    viewport_h: f32,
+    timeline: Option<&crate::animation::Timeline>,
+    now_ms: f64,
+    container_sizes: Option<Arc<ContainerSizes>>,
+) -> StyleTree {
+    let _cq_guard = ContainerSizeGuard::enter(container_sizes.clone());
     let has_keyframes = stylesheets.iter().any(|s| !s.keyframes.is_empty());
     let frame = (has_keyframes || timeline.is_some())
         .then(|| crate::animation::AnimationFrame::new(stylesheets, now_ms, timeline));
     let _anim_guard = crate::animation::FrameGuard::enter(frame.clone());
-    let tree = compute_styles_inner(dom, stylesheets, viewport_w, viewport_h, frame.as_ref());
+    let tree = compute_styles_inner(dom, stylesheets, viewport_w, viewport_h, frame.as_ref(), container_sizes);
     if let Some(f) = &frame {
         f.finish();
     }
@@ -597,6 +768,7 @@ fn compute_styles_inner(
     viewport_w: f32,
     viewport_h: f32,
     frame: Option<&crate::animation::AnimationFrame>,
+    container_sizes: Option<Arc<ContainerSizes>>,
 ) -> StyleTree {
     let _vp_guard = ViewportUnitGuard::enter(viewport_w, viewport_h, ROOT_FONT_SIZE_PX);
     let mut style_tree = StyleTree::default();
@@ -708,6 +880,7 @@ fn compute_styles_inner(
             .map(|(root_child, parent_arc, bloom, vars)| {
                 let _guard = ViewportUnitGuard::enter(viewport_w, viewport_h, root_rem);
                 let _anim = crate::animation::FrameGuard::enter(frame.cloned());
+                let _cq = ContainerSizeGuard::enter(container_sizes.clone());
                 style_subtree_local(dom, *root_child, parent_arc.clone(), *bloom, vars.clone(), &index)
             })
             .collect();
@@ -908,8 +1081,16 @@ fn compute_pseudo_style<'r, 'a>(
         return None;
     }
     matched.clear();
+    // A pseudo-element's query containers start at its originating element.
+    let pseudo_containers = parent_style.and_then(|p| child_container_chain(node_id, p));
+    let _cq_units = ContainerUnitGuard::enter(pseudo_containers.as_ref());
     for entry in candidates.iter() {
         if !ancestor_bloom.contains(&entry.ancestor_bloom) {
+            continue;
+        }
+        if let Some(queries) = entry.container
+            && !container_queries_match(queries, pseudo_containers.as_ref())
+        {
             continue;
         }
         if !crate::matcher::matches_selector_ignoring_pseudo_elements(node_id, entry.selector, dom) {
@@ -1122,11 +1303,23 @@ fn compute_single_element_style<'r, 'a>(
         ROOT_FONT_SIZE_PX
     };
 
+    if let Some(parent) = parent_style
+        && let Some(parent_node) = parent_element(dom, node_id)
+    {
+        computed.query_containers = child_container_chain(parent_node, parent);
+    }
+    let _cq_units = ContainerUnitGuard::enter(computed.query_containers.as_ref());
+
     bucket.collect_candidates(dom, node_id, ancestor_bloom, candidates);
     matched.clear();
 
     for entry in candidates.iter() {
         if !ancestor_bloom.contains(&entry.ancestor_bloom) {
+            continue;
+        }
+        if let Some(queries) = entry.container
+            && !container_queries_match(queries, computed.query_containers.as_ref())
+        {
             continue;
         }
         if matches_selector(node_id, entry.selector, dom) {
@@ -2313,8 +2506,45 @@ fn apply_declaration(
             }
         }
         "contain" => {
-            computed.contain_paint = matches!(&decl.value, PropertyValue::Keyword(k)
-                if k.split_whitespace().any(|t| ["paint", "strict", "content"].iter().any(|w| t.eq_ignore_ascii_case(w))));
+            let text = value_to_css(&decl.value).unwrap_or_default().to_ascii_lowercase();
+            let has = |w: &str| text.split_ascii_whitespace().any(|t| t == w);
+            computed.contain_paint = has("paint") || has("strict") || has("content");
+            computed.contain_size = has("size") || has("strict");
+            computed.contain_inline_size = has("inline-size");
+        }
+        "contain-intrinsic-size" | "contain-intrinsic-width" | "contain-intrinsic-height"
+        | "contain-intrinsic-inline-size" | "contain-intrinsic-block-size" => {
+            let text = value_to_css(&decl.value).unwrap_or_default().to_ascii_lowercase();
+            // `[auto]? <length> | none`, once per axis. `auto` (remember the last laid-out
+            // size) falls back to the length.
+            let lens: Vec<Option<f32>> = {
+                let mut out = Vec::new();
+                for w in text.split_ascii_whitespace() {
+                    if w == "auto" {
+                        continue;
+                    }
+                    out.push(if w == "none" { None } else { parse_css_len_str(w, elem_fs).filter(|v| *v >= 0.0) });
+                }
+                out
+            };
+            if let Some(first) = lens.first().copied() {
+                match decl.name.as_str() {
+                    "contain-intrinsic-width" | "contain-intrinsic-inline-size" => computed.contain_intrinsic_width = first,
+                    "contain-intrinsic-height" | "contain-intrinsic-block-size" => computed.contain_intrinsic_height = first,
+                    _ => {
+                        computed.contain_intrinsic_width = first;
+                        computed.contain_intrinsic_height = lens.get(1).copied().unwrap_or(first);
+                    }
+                }
+            }
+        }
+        "content-visibility" => {
+            let text = value_to_css(&decl.value).unwrap_or_default().to_ascii_lowercase();
+            computed.content_visibility = match text.trim() {
+                "auto" => ContentVisibility::Auto,
+                "hidden" => ContentVisibility::Hidden,
+                _ => ContentVisibility::Visible,
+            };
         }
         "overflow" | "overflow-x" | "overflow-y" => {
             let kw = match &decl.value {
@@ -2535,11 +2765,12 @@ fn apply_declaration(
                     images.push(match layer {
                         PropertyValue::Gradient(g) => {
                             let mut g = g.clone();
-                            g.resolve_lengths(
+                            g.resolve_lengths_in(
                                 elem_fs,
                                 rem_px(),
                                 ACTIVE_VW_PX.with(Cell::get),
                                 ACTIVE_VH_PX.with(Cell::get),
+                                active_container_basis(),
                             );
                             BgImage::Gradient(g)
                         }
@@ -2564,11 +2795,12 @@ fn apply_declaration(
                     std::sync::Arc::make_mut(bg).images.clear();
                 }
                 let mut gradient = gradient.clone();
-                gradient.resolve_lengths(
+                gradient.resolve_lengths_in(
                     elem_fs,
                     rem_px(),
                     ACTIVE_VW_PX.with(Cell::get),
                     ACTIVE_VH_PX.with(Cell::get),
+                    active_container_basis(),
                 );
                 computed.background_image = Some(gradient);
                 computed.background_image_url = None;
@@ -3355,6 +3587,59 @@ fn apply_declaration(
                 computed.row_gap_pct = None;
             }
         }
+        "container-type" | "container-name" | "container" => {
+            let Some(text) = value_to_css(&decl.value) else {
+                return font_dirty;
+            };
+            let text = text.trim();
+            let low = text.to_ascii_lowercase();
+            if matches!(low.as_str(), "initial" | "unset" | "inherit" | "revert" | "revert-layer") {
+                // Not inherited: `inherit` takes the parent's value, the rest the initial one.
+                let (kind, names) = match (low.as_str(), parent_style) {
+                    ("inherit", Some(p)) => (p.container_type, p.container_names.clone()),
+                    _ => (ContainerKind::Normal, Arc::from(Vec::<String>::new())),
+                };
+                if decl.name != "container-name" {
+                    computed.container_type = kind;
+                }
+                if decl.name != "container-type" {
+                    computed.container_names = names;
+                }
+                return font_dirty;
+            }
+            let (names_part, type_part) = match decl.name.as_str() {
+                "container-type" => (None, Some(low.as_str())),
+                "container-name" => (Some(text), None),
+                // `container: <name> [ / <type> ]?`
+                _ => match text.split_once('/') {
+                    Some((n, t)) => (Some(n.trim()), Some(t.trim())),
+                    None => (Some(text), Some("normal")),
+                },
+            };
+            if let Some(t) = type_part {
+                let lowered = t.to_ascii_lowercase();
+                // `scroll-state` queries are not supported; its size part still counts.
+                let words: Vec<&str> = lowered.split_ascii_whitespace().collect();
+                let kind = if words.contains(&"size") {
+                    ContainerKind::Size
+                } else if words.contains(&"inline-size") {
+                    ContainerKind::InlineSize
+                } else if words.iter().all(|w| matches!(*w, "normal" | "scroll-state")) {
+                    ContainerKind::Normal
+                } else {
+                    return font_dirty;
+                };
+                computed.container_type = kind;
+            }
+            if let Some(n) = names_part {
+                let names: Vec<String> = n
+                    .split_ascii_whitespace()
+                    .filter(|w| !w.eq_ignore_ascii_case("none"))
+                    .map(str::to_string)
+                    .collect();
+                computed.container_names = Arc::from(names);
+            }
+        }
         "box-sizing" => {
             if let PropertyValue::Keyword(k) = &decl.value {
                 match k.to_ascii_lowercase().as_str() {
@@ -3862,13 +4147,15 @@ fn resolve_px(val: &PropertyValue, ref_font_size: f32) -> Option<f32> {
 }
 
 fn calc_context(font_size: f32, percent_basis: f32) -> nirvana_css::calc::CalcContext {
-    nirvana_css::calc::CalcContext {
+    let mut cx = nirvana_css::calc::CalcContext::new(
         font_size,
-        root_font_size: rem_px(),
-        viewport_w: ACTIVE_VW_PX.with(Cell::get) * 100.0,
-        viewport_h: ACTIVE_VH_PX.with(Cell::get) * 100.0,
+        rem_px(),
+        ACTIVE_VW_PX.with(Cell::get) * 100.0,
+        ACTIVE_VH_PX.with(Cell::get) * 100.0,
         percent_basis,
-    }
+    );
+    cx.container = active_container_basis();
+    cx
 }
 
 /// Resolves the font- and viewport-relative parts of a math expression, keeping the

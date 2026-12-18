@@ -950,7 +950,14 @@ impl LayoutBox {
                     };
                     h.max(min_h)
                 } else {
+                    // Size containment: the box is as tall as if it were empty (or its
+                    // `contain-intrinsic-height`); the contents overflow it.
+                    let size_contained =
+                        style.block_size_contained()
+                            && style.display.takes_size_containment()
+                            && self.display_mode.takes_size_containment();
                     let content_h = match clamp_bottom {
+                        _ if size_contained => style.contain_intrinsic_height.unwrap_or(0.0),
                         Some(bottom) => (bottom - origin_y).max(0.0),
                         None => children_h,
                     };

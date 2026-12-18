@@ -1214,6 +1214,14 @@ pub(crate) fn estimate_flex_item_natural_width(
         }
     }
 
+    // Inline-size containment: the contents do not count toward the width.
+    if style_opt.is_some()
+        && style.inline_size_contained()
+        && lbox.display_mode.takes_size_containment()
+    {
+        return (style.contain_intrinsic_width.unwrap_or(0.0) + h_chrome).min(max_w);
+    }
+
     // An auto-width table is as wide as its columns want (CSS 2.1 §17.5.2.2).
     if lbox.display_mode == nirvana_style::values::Display::Table && !lbox.children.is_empty() {
         let t = crate::table::table_intrinsic_width(lbox, max_w, style_tree);
@@ -1414,6 +1422,15 @@ fn estimate_min_word_width_inner(
         Length::Px(w) if w >= 0.0 => Some(w),
         _ => None,
     };
+    // Inline-size containment: the min-content width ignores the contents.
+    if style.inline_size_contained() && lbox.display_mode.takes_size_containment() && lbox.node_id().is_some() {
+        let chrome = resolve_px_nonneg(&style.padding_left, 0.0)
+            + resolve_px_nonneg(&style.padding_right, 0.0)
+            + style.border_left_width.max(0.0)
+            + style.border_right_width.max(0.0);
+        let contained = style.contain_intrinsic_width.unwrap_or(0.0) + chrome;
+        return if honor_px_width { specified.map_or(contained, |w| w.max(contained)) } else { contained };
+    }
     if let Some(ref txt) = lbox.text_content
         && lbox.children.is_empty()
     {

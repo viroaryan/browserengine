@@ -55,6 +55,10 @@ pub struct DomTree {
     version: u64,
     /// User-interaction state read by `:focus`, `:hover`, `:active` and `:target`.
     element_state: ElementState,
+    /// `<script>` elements whose "already started" flag is set without having run: those
+    /// a fragment parser created (`innerHTML`, `insertAdjacentHTML`). They never run
+    /// (HTML §4.12.1.1 "prepare the script element").
+    started_scripts: HashSet<NodeId>,
 }
 
 /// Which elements the user is interacting with. Not part of the document's content, but
@@ -96,6 +100,7 @@ impl DomTree {
             declarative_shadow_open: HashMap::new(),
             version: next_dom_version(),
             element_state: ElementState::default(),
+            started_scripts: HashSet::new(),
         }
     }
 
@@ -325,6 +330,18 @@ impl DomTree {
         self.touch();
         self.arena
             .alloc(Node::new(NodeData::Element(ElementData::new_ns(tag, namespace))))
+    }
+
+    /// Sets the "already started" flag of a `<script>` element, so that inserting it into
+    /// the document never runs it. The fragment parsers behind `innerHTML` and
+    /// `insertAdjacentHTML` do this for every script they create.
+    pub fn mark_script_already_started(&mut self, id: NodeId) {
+        self.started_scripts.insert(id);
+    }
+
+    /// Whether a `<script>` element was marked by [`Self::mark_script_already_started`].
+    pub fn script_already_started(&self, id: NodeId) -> bool {
+        self.started_scripts.contains(&id)
     }
 
     /// Returns the namespace of an element node.
