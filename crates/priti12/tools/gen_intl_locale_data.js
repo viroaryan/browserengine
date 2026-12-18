@@ -28,6 +28,10 @@ const bcp47Files = ['calendar', 'collation', 'measure', 'number', 'timezone', 'v
 
 const norm = (s) => s.replace(/_/g, '-');
 
+// Invisible and bidi format characters (soft hyphen, zero-width space/joiners, marks,
+// word joiner, BOM, Arabic letter mark, ...) are written as `\u{..}` escapes: clippy denies
+// them raw in a literal (`invisible_characters`), and an escape shows what the data holds.
+const INVISIBLE = /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
 // Packs `entries` (array of [key, value]) into lines of at most ~100 characters.
 function pack(entries) {
   const lines = [];
@@ -50,7 +54,7 @@ function pack(entries) {
 function emit(name, doc, entries) {
   out.push(`/// ${doc} (${entries.length} entries).`);
   out.push(`pub static ${name}: &str = "\\`);
-  for (const l of pack(entries)) out.push(`${l}\\n\\`);
+  for (const l of pack(entries)) out.push(`${l.replace(INVISIBLE, (c) => `\\u{${c.charCodeAt(0).toString(16)}}`)}\\n\\`);
   out.push('";');
   out.push('');
 }
@@ -209,7 +213,10 @@ emit('NUMBERING_SYSTEM_DIGITS', 'numberingSystems: numeric systems to their ten 
 // `p:pattern` / `p:separator` for the locale display pattern. `~short` / `~variant` mark
 // CLDR's alternative forms.
 function rustStr(s) {
-  return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return s
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(INVISIBLE, (c) => `\\u{${c.charCodeAt(0).toString(16)}}`);
 }
 function emitNames(name, doc, entries) {
   out.push(`/// ${doc} (${entries.length} entries).`);
