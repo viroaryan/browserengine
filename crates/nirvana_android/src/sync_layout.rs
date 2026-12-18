@@ -246,7 +246,7 @@ pub fn layout_like_frame(
     };
     let mut sizes = state.container_sizes.clone();
     let mut st = style.unwrap_or_else(|| restyle(sizes.clone()));
-    let ctx = LayoutContext { viewport_width: vw, image_dimensions: state.image_dims.clone() };
+    let ctx = LayoutContext { viewport_width: vw, image_dimensions: state.image_dims.clone(), generated: None };
     let viewport = Size::new(vw, vh);
     let mut root = layout_document_with_context(dom, &st, viewport, &ctx);
     for _ in 0..3 {

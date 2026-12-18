@@ -91,6 +91,81 @@ pub enum ContentKind {
     Text(String),
     /// Value of the named attribute on the originating element.
     Attr(String),
+    /// A list of strings, attributes, counters and quotes (CSS Generated Content §2).
+    /// Counters and quotes depend on document order, so the text comes from the
+    /// counters walk ([`crate::lists::generate_content`]).
+    Items(Arc<[ContentItem]>),
+}
+
+/// One component of a `content` list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentItem {
+    /// A string.
+    Text(String),
+    /// `attr(name)`.
+    Attr(String),
+    /// `counter(name, style)`.
+    Counter { name: Arc<str>, style: ListStyleType },
+    /// `counters(name, separator, style)`.
+    Counters { name: Arc<str>, separator: String, style: ListStyleType },
+    /// `open-quote`.
+    OpenQuote,
+    /// `close-quote`.
+    CloseQuote,
+    /// `no-open-quote`.
+    NoOpenQuote,
+    /// `no-close-quote`.
+    NoCloseQuote,
+}
+
+/// `list-style-type` (CSS Lists 3 §3.3), also the style argument of `counter()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListStyleType {
+    /// `none`: no marker.
+    None,
+    /// A counter style name.
+    Named(Arc<str>),
+    /// A literal string used as the marker.
+    Str(Arc<str>),
+}
+
+impl Default for ListStyleType {
+    fn default() -> Self {
+        ListStyleType::Named(Arc::from("disc"))
+    }
+}
+
+impl ListStyleType {
+    /// The computed value as CSS text.
+    pub fn to_css(&self) -> String {
+        match self {
+            ListStyleType::None => "none".to_string(),
+            ListStyleType::Named(n) => n.to_string(),
+            ListStyleType::Str(s) => crate::lists::css_string(s),
+        }
+    }
+}
+
+/// One `counter-reset` / `counter-increment` / `counter-set` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CounterOp {
+    pub name: Arc<str>,
+    /// The integer given, if any (the defaults are 0 for reset and set, 1 for increment).
+    pub value: Option<i64>,
+    /// `reversed(name)` in `counter-reset`.
+    pub reversed: bool,
+}
+
+/// `quotes` (CSS Generated Content §3).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Quotes {
+    /// `auto`: quotes for the content language.
+    #[default]
+    Auto,
+    /// `none`.
+    None,
+    /// `match-parent`-free explicit pairs of open and close quotes.
+    Pairs(Arc<[(String, String)]>),
 }
 
 impl ContentKind {
@@ -105,6 +180,19 @@ impl ContentKind {
             ContentKind::Text(t) if t.is_empty() => None,
             ContentKind::Text(t) => Some(t.clone()),
             ContentKind::Attr(name) => dom.get_attribute(origin, name).map(|s| s.to_string()),
+            // Counters and quotes need the counters walk; strings and attributes alone
+            // resolve here.
+            ContentKind::Items(items) => {
+                let mut out = String::new();
+                for item in items.iter() {
+                    match item {
+                        ContentItem::Text(t) => out.push_str(t),
+                        ContentItem::Attr(a) => out.push_str(dom.get_attribute(origin, a).unwrap_or("")),
+                        _ => {}
+                    }
+                }
+                Some(out)
+            }
         }
     }
 }
@@ -794,6 +882,23 @@ pub struct ComputedValues {
     pub visibility_hidden: bool,
     pub offscreen_hidden: bool,
     pub list_style_none: bool,
+    /// `list-style-type`.
+    pub list_style_type: ListStyleType,
+    /// `list-style-position: inside`.
+    pub list_style_inside: bool,
+    /// `list-style-image` URL, if any.
+    pub list_style_image: Option<Arc<str>>,
+    /// `counter-reset`.
+    pub counter_reset: Option<Arc<[CounterOp]>>,
+    /// `counter-increment`.
+    pub counter_increment: Option<Arc<[CounterOp]>>,
+    /// `counter-set`.
+    pub counter_set: Option<Arc<[CounterOp]>>,
+    /// `quotes`.
+    pub quotes: Quotes,
+    /// `content: none` (as opposed to `normal`); both compute to [`ContentKind::None`]
+    /// on `::before` and `::after`, but `none` suppresses a `::marker`.
+    pub content_none: bool,
     pub float_active: bool,
     pub float_mode: FloatMode,
     pub clear: ClearMode,
@@ -825,6 +930,9 @@ pub struct ComputedValues {
     /// `contain: paint` (or `strict` / `content`). A root or body with it keeps its
     /// background to itself instead of giving it to the canvas (CSS Contain 2 §3.3).
     pub contain_paint: bool,
+    /// `contain: style` (or `strict` / `content`): counters changed inside stay inside
+    /// (CSS Contain 2 §3.4).
+    pub contain_style: bool,
     /// `contain: size` / `strict`: the box is sized as if it were empty (CSS Contain 2 §3.1).
     /// `container-type: size` implies it too; see [`ComputedValues::block_size_contained`].
     pub contain_size: bool,
@@ -1251,6 +1359,14 @@ impl Default for ComputedValues {
             visibility_hidden: false,
             offscreen_hidden: false,
             list_style_none: false,
+            list_style_type: ListStyleType::default(),
+            list_style_inside: false,
+            list_style_image: None,
+            counter_reset: None,
+            counter_increment: None,
+            counter_set: None,
+            quotes: Quotes::Auto,
+            content_none: false,
             float_active: false,
             float_mode: FloatMode::None,
             clear: ClearMode::None,
@@ -1268,6 +1384,7 @@ impl Default for ComputedValues {
             object_fit: ObjectFit::Fill,
             overflow_visible_declared: false,
             contain_paint: false,
+            contain_style: false,
             contain_size: false,
             contain_inline_size: false,
             contain_intrinsic_width: None,

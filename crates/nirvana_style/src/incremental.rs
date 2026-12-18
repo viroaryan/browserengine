@@ -34,7 +34,7 @@ use crate::matcher::matches_selector;
 use crate::properties::{apply_css_wide_keyword, inherit_from_parent};
 use crate::user_agent::user_agent_stylesheet;
 use crate::values::{
-    AlignSelf, BorderStyle, BoxShadowLayer, ClearMode, ComputedValues, ContentKind, Direction,
+    AlignSelf, BorderStyle, BoxShadowLayer, ClearMode, ComputedValues, Direction,
     Display, FloatMode, GridTrack, Length, MixBlendMode, ObjectFit, Overflow, OverflowWrap,
     Position, TextAlign, TextOverflow, TextTransform, Transform2d, VerticalAlign, WhiteSpace,
     WordBreak, BORDER_MEDIUM_PX,
@@ -2659,6 +2659,7 @@ pub fn compute_style_diff_detailed(old: &ComputedValues, new: &ComputedValues) -
         || old.bg != new.bg
         || old.background_clip_text != new.background_clip_text
         || old.contain_paint != new.contain_paint
+        || old.contain_style != new.contain_style
     {
         flags.insert(StyleDiffFlags::BACKGROUND);
         diff = diff.combine(StyleDiff::RepaintOnly);
@@ -4602,11 +4603,13 @@ fn apply_incremental_declaration(
         }
         "content" => {
             if let PropertyValue::Keyword(ref k) = decl.value {
-                if k.eq_ignore_ascii_case("none") || k.eq_ignore_ascii_case("normal") {
-                    computed.content = ContentKind::None;
-                } else {
-                    computed.content = ContentKind::Text(k.trim_matches('"').to_string());
-                }
+                crate::lists::apply_list_property(computed, "content", k);
+            }
+        }
+        "list-style" | "list-style-type" | "list-style-position" | "list-style-image" | "counter-reset"
+        | "counter-increment" | "counter-set" | "quotes" => {
+            if let PropertyValue::Keyword(ref k) = decl.value {
+                crate::lists::apply_list_property(computed, decl.name.as_str(), k);
             }
         }
         "grid-template-columns" => {

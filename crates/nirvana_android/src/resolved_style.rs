@@ -117,7 +117,8 @@ fn walk(b: &LayoutBox, st: &StyleTree, cbs: Containers, out: &mut UsedBoxes, dep
     };
     let style = element.and_then(|id| st.get_style(id));
     let pseudo_key = match b.box_type {
-        BoxType::PseudoElement { host, after } => Some((host, after)),
+        // An inside list marker is a `::marker`, not the item's `::before`.
+        BoxType::PseudoElement { host, after } if !b.is_list_marker => Some((host, after)),
         _ => None,
     };
     let fresh = match (element, pseudo_key) {

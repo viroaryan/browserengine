@@ -1265,7 +1265,17 @@ pub(crate) fn estimate_flex_item_natural_width(
         && style.inline_size_contained()
         && lbox.display_mode.takes_size_containment()
     {
-        return (style.contain_intrinsic_width.unwrap_or(0.0) + h_chrome).min(max_w);
+        // `min-width` / `max-width` still apply to the empty-looking box.
+        let mut inner = style.contain_intrinsic_width.unwrap_or(0.0);
+        if let Some(lo) = resolve_optional_length(&style.min_width, max_w) {
+            let lo = if style.box_sizing_border_box { lo - (h_chrome - ml - mr) } else { lo };
+            inner = inner.max(lo);
+        }
+        if let Some(hi) = resolve_optional_length(&style.max_width, max_w) {
+            let hi = if style.box_sizing_border_box { hi - (h_chrome - ml - mr) } else { hi };
+            inner = inner.min(hi.max(0.0));
+        }
+        return (inner.max(0.0) + h_chrome).min(max_w);
     }
 
     // An auto-width table is as wide as its columns want (CSS 2.1 §17.5.2.2).

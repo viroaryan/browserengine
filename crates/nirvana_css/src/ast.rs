@@ -613,6 +613,41 @@ pub struct StyleSheet {
     /// Ordered cascade layer names in declaration order (earlier = lower normal priority,
     /// higher `!important` priority per CSS Cascade Level 5).
     pub layer_order: Vec<String>,
+    /// `@counter-style` rules in source order (a later rule with the same name wins).
+    pub counter_styles: Vec<CounterStyleRule>,
+}
+
+/// One component value of a `@counter-style` descriptor.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CounterStyleToken {
+    /// An identifier (`cyclic`, `decimal`, `infinite`, a symbol written as an identifier).
+    Ident(String),
+    /// A quoted string.
+    Str(String),
+    /// An integer.
+    Int(i64),
+    /// A comma.
+    Comma,
+    /// An image symbol (`url(...)`), kept as its URL.
+    Image(String),
+    /// A function such as `fixed` written with arguments or anything else the rule does
+    /// not use; it makes the descriptor invalid where it appears.
+    Other,
+}
+
+/// A `@counter-style` rule (CSS Counter Styles 3 §3): its name and descriptors, each a
+/// lower-case descriptor name with its component values.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CounterStyleRule {
+    pub name: String,
+    pub descriptors: Vec<(String, Vec<CounterStyleToken>)>,
+}
+
+impl CounterStyleRule {
+    /// The values of the last valid-looking declaration of `name`.
+    pub fn descriptor(&self, name: &str) -> Option<&[CounterStyleToken]> {
+        self.descriptors.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.as_slice())
+    }
 }
 
 impl StyleSheet {

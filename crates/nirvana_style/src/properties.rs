@@ -43,6 +43,8 @@ pub fn is_inherited_property(prop: &str) -> bool {
             | "pointer-events"
             | "list-style"
             | "list-style-type"
+            | "list-style-position"
+            | "list-style-image"
             | "cursor"
             | "quotes"
             | "color-scheme"
@@ -86,6 +88,10 @@ pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValue
     computed.visibility_hidden = parent.visibility_hidden;
     computed.pointer_events_none = parent.pointer_events_none;
     computed.list_style_none = parent.list_style_none;
+    computed.list_style_type = parent.list_style_type.clone();
+    computed.list_style_inside = parent.list_style_inside;
+    computed.list_style_image = parent.list_style_image.clone();
+    computed.quotes = parent.quotes.clone();
 }
 
 /// Applies a CSS-wide keyword (`inherit`, `initial`, `unset`, `revert`) to `prop`.
@@ -317,6 +323,7 @@ pub fn apply_css_wide_keyword(
             computed.contain_paint = src.contain_paint;
             computed.contain_size = src.contain_size;
             computed.contain_inline_size = src.contain_inline_size;
+            computed.contain_style = src.contain_style;
         }
         "content-visibility" => computed.content_visibility = src.content_visibility,
         "contain-intrinsic-size" => {
@@ -340,7 +347,22 @@ pub fn apply_css_wide_keyword(
         "rotate" => computed.indiv_rotate = src.indiv_rotate.clone(),
         "scale" => computed.indiv_scale = src.indiv_scale.clone(),
         "mix-blend-mode" => computed.mix_blend_mode = src.mix_blend_mode,
-        "list-style" | "list-style-type" => computed.list_style_none = src.list_style_none,
+        "list-style" => {
+            computed.list_style_none = src.list_style_none;
+            computed.list_style_type = src.list_style_type.clone();
+            computed.list_style_inside = src.list_style_inside;
+            computed.list_style_image = src.list_style_image.clone();
+        }
+        "list-style-type" => {
+            computed.list_style_none = src.list_style_none;
+            computed.list_style_type = src.list_style_type.clone();
+        }
+        "list-style-position" => computed.list_style_inside = src.list_style_inside,
+        "list-style-image" => computed.list_style_image = src.list_style_image.clone(),
+        "counter-reset" => computed.counter_reset = src.counter_reset.clone(),
+        "counter-increment" => computed.counter_increment = src.counter_increment.clone(),
+        "counter-set" => computed.counter_set = src.counter_set.clone(),
+        "quotes" => computed.quotes = src.quotes.clone(),
         "flex-grow" => computed.flex_grow = src.flex_grow,
         "flex-shrink" => {
             computed.flex_shrink = src.flex_shrink;
@@ -368,7 +390,10 @@ pub fn apply_css_wide_keyword(
             computed.align_self = src.align_self;
             computed.justify_self = src.justify_self;
         }
-        "content" => computed.content = src.content.clone(),
+        "content" => {
+            computed.content = src.content.clone();
+            computed.content_none = src.content_none;
+        }
         "all" => return None, // Handled in full by `apply_declaration`
         _ => {
             // Unlisted property with a CSS-wide keyword: consume cleanly as no-op

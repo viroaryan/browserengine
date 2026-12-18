@@ -16,6 +16,9 @@ pub struct LayoutContext {
     pub image_dimensions: HashMap<Id<Node>, (f32, f32)>,
     /// Viewport width for responsive line wrapping.
     pub viewport_width: f32,
+    /// Text of counters, quotes and list markers; computed from the style tree when
+    /// `None`.
+    pub generated: Option<std::sync::Arc<nirvana_style::lists::GeneratedContent>>,
 }
 
 /// Collapses runs of HTML ASCII whitespace into single spaces while preserving edge presence.
@@ -136,7 +139,31 @@ pub fn build_layout_tree_with_context(
         .into_iter()
         .find(|&c| dom.node_type(c) == Some(NodeType::Element))?;
 
+    if context.generated.is_none() {
+        let with_generated = LayoutContext {
+            image_dimensions: context.image_dimensions.clone(),
+            viewport_width: context.viewport_width,
+            generated: Some(std::sync::Arc::new(nirvana_style::lists::generate_content(dom, style_tree))),
+        };
+        return build_box(root_element, dom, style_tree, &with_generated, 0);
+    }
     build_box(root_element, dom, style_tree, context, 0)
+}
+
+/// The style a list item's marker is drawn with: its `::marker` style, or the item's
+/// inherited properties.
+fn marker_style(node: Id<Node>, style_tree: &StyleTree) -> nirvana_style::values::ComputedValues {
+    if let Some(m) = style_tree.pseudo_style(node, nirvana_style::compute::PseudoKind::Marker) {
+        let mut m = m.clone();
+        m.display = Display::Inline;
+        return m;
+    }
+    let mut m = nirvana_style::values::ComputedValues::default();
+    if let Some(item) = style_tree.get_style(node) {
+        nirvana_style::properties::inherit_from_parent(&mut m, item);
+    }
+    m.display = Display::Inline;
+    m
 }
 
 fn build_box(
@@ -577,12 +604,41 @@ fn build_box(
         (nirvana_style::compute::PseudoKind::Before, false),
         (nirvana_style::compute::PseudoKind::After, true),
     ] {
-        if let Some(pseudo_box) = build_pseudo_box(node_id, kind, after, parent_is_flex_or_grid, dom, style_tree) {
+        if let Some(pseudo_box) =
+            build_pseudo_box(node_id, kind, after, parent_is_flex_or_grid, dom, style_tree, context.generated.as_deref())
+        {
             if after {
                 raw_children.push(pseudo_box);
             } else {
                 raw_children.insert(0, pseudo_box);
             }
+        }
+    }
+
+    // CSS Lists 3 §3: a list item's `::marker`. An inside marker is the item's first
+    // inline; an outside one hangs in the margin and is drawn by paint.
+    let mut outside_marker: Option<Box<crate::box_type::ListMarker>> = None;
+    if let Some(generated) = context.generated.as_deref()
+        && let Some(marker) = generated.marker(node_id)
+        && style_tree.get_style(node_id).is_some_and(|s| s.display == Display::ListItem)
+    {
+        let mstyle = marker_style(node_id, style_tree);
+        if marker.inside {
+            if !marker.text.is_empty() {
+                let mut marker_box = LayoutBox::new(BoxType::PseudoElement { host: node_id, after: false });
+                marker_box.display_mode = Display::Inline;
+                marker_box.text_content = Some(marker.text.clone());
+                marker_box.pseudo_style = Some(Box::new(mstyle));
+                marker_box.is_list_marker = true;
+                raw_children.insert(0, marker_box);
+            }
+        } else {
+            outside_marker = Some(Box::new(crate::box_type::ListMarker {
+                text: marker.text.clone(),
+                image: marker.image.clone(),
+                style: Box::new(mstyle),
+                float_inset: 0.0,
+            }));
         }
     }
 
@@ -752,6 +808,7 @@ fn build_box(
     }
 
     layout_box.children = final_children;
+    layout_box.list_marker = outside_marker;
     Some(layout_box)
 }
 
@@ -763,20 +820,34 @@ fn build_pseudo_box(
     parent_is_flex_or_grid: bool,
     dom: &DomTree,
     style_tree: &StyleTree,
+    generated: Option<&nirvana_style::lists::GeneratedContent>,
 ) -> Option<LayoutBox> {
     let pseudo_style = style_tree.pseudo_style(host, kind)?;
     if pseudo_style.display == Display::None {
         return None;
     }
+    // Counters and quotes come from the counters walk, which knows document order.
+    let walked = if matches!(pseudo_style.content, nirvana_style::values::ContentKind::Items(_)) {
+        let slot = if after { nirvana_style::lists::GeneratedSlot::After } else { nirvana_style::lists::GeneratedSlot::Before };
+        generated.and_then(|g| g.text(host, slot)).map(str::to_string)
+    } else {
+        None
+    };
     // `content: ""` still generates a box (CSS Generated Content §2). Icons and clearfixes
     // rely on it; an empty plain inline adds nothing, so it is skipped.
     let empty_box = matches!(&pseudo_style.content, nirvana_style::values::ContentKind::Text(t) if t.is_empty())
         && (parent_is_flex_or_grid || pseudo_style.display != Display::Inline);
-    let text = match pseudo_style.content.resolve(dom, host) {
+    let items_box = matches!(pseudo_style.content, nirvana_style::values::ContentKind::Items(_));
+    let text = match walked.or_else(|| pseudo_style.content.resolve(dom, host)) {
         Some(text) => text,
         None if empty_box => String::new(),
         None => return None,
     };
+    // A content list that resolves to nothing (a quote past the last pair, an empty
+    // attribute) still generates its box, like `content: ""`.
+    if text.is_empty() && items_box && !empty_box && pseudo_style.display == Display::Inline && !parent_is_flex_or_grid {
+        return None;
+    }
     let mut pseudo_box = LayoutBox::new(BoxType::PseudoElement { host, after });
     pseudo_box.display_mode = pseudo_style.display;
     pseudo_box.position_mode = pseudo_style.position;

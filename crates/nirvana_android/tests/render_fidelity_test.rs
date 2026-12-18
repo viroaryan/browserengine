@@ -155,7 +155,7 @@ fn generated_content_and_list_markers_paint() {
         "::before content must be painted, got {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "•"),
+        texts.iter().any(|t| t.trim() == "•"),
         "list marker must be painted, got {texts:?}"
     );
     // Ordered list markers increment.
@@ -166,7 +166,8 @@ fn generated_content_and_list_markers_paint() {
             list.commands
                 .iter()
                 .filter_map(|c| match c {
-                    DisplayCommand::Text { text, .. } if text.ends_with('.') => Some(text.clone()),
+                    // A decimal marker is the number, its suffix and a space ("1. ").
+                    DisplayCommand::Text { text, .. } if text.trim_end().ends_with('.') => Some(text.trim_end().to_string()),
                     _ => None,
                 })
                 .collect()

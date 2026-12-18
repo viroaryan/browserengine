@@ -631,7 +631,7 @@ fn render_stacking_context(
     }
 
     if paint_box_self(sc_root, style_tree, dom, images, form_state, list) {
-        paint_list_marker(sc_root, style, dom, list);
+        paint_list_marker(sc_root, style, images, list);
 
         let own_clip = overflow_clip(sc_root, style, form_state);
         if let Some(clip) = own_clip {
@@ -933,7 +933,7 @@ fn walk_box_contents<'a>(
         return;
     }
 
-    paint_list_marker(layout_box, style, dom, normal_list);
+    paint_list_marker(layout_box, style, images, normal_list);
 
     let own_clip = overflow_clip(layout_box, style, form_state);
     if let Some(clip) = own_clip {
@@ -2006,79 +2006,110 @@ fn collect_text_recursive(dom: &DomTree, node_id: NodeId) -> String {
     s
 }
 
-/// Paints the `list-style` marker for an `<li>` box: a bullet, or the ordered index.
+/// The size a marker image is drawn at: its natural size, with any missing side taken
+/// from its ratio or the 1em default object size (CSS Images 3 §4.3).
+fn marker_image_size(img: &crate::image::DecodedImage, em: f32) -> (f32, f32) {
+    let Some(v) = img.vector.as_deref() else {
+        return img.natural.unwrap_or((img.width as f32, img.height as f32));
+    };
+    match (v.width, v.height, v.ratio.filter(|r| *r > 0.0)) {
+        (Some(w), Some(h), _) => (w, h),
+        (Some(w), None, Some(r)) => (w, w / r),
+        (None, Some(h), Some(r)) => (h * r, h),
+        (Some(w), None, None) => (w, em),
+        (None, Some(h), None) => (em, h),
+        (None, None, Some(r)) => if r >= 1.0 { (em, em / r) } else { (em * r, em) },
+        (None, None, None) => (em, em),
+    }
+}
+
+/// Paints an outside list marker (CSS Lists 3 §3.1): the `::marker` text the counters
+/// walk produced (bullet, number in any counter style, or a string), or the
+/// `list-style-image`, hanging in the margin before the item's first line.
 fn paint_list_marker(
     layout_box: &LayoutBox,
     style: Option<&nirvana_style::values::ComputedValues>,
-    dom: &nirvana_dom::DomTree,
+    images: &ImageMap,
     list: &mut DisplayList,
 ) {
-    let Some(id) = layout_box.node_id() else {
-        return;
-    };
-    if !dom
-        .tag_name(id)
-        .is_some_and(|t| t.eq_ignore_ascii_case("li"))
-    {
+    let Some(marker) = layout_box.list_marker.as_deref() else { return };
+    let Some(id) = layout_box.node_id() else { return };
+    let mstyle = marker.style.as_ref();
+    if mstyle.visibility_hidden || style.is_some_and(|s| s.visibility_hidden) {
         return;
     }
-    let Some(style) = style else { return };
-    if style.visibility_hidden {
-        return;
-    }
-    // Only `display: list-item` boxes get a marker (CSS Lists §3); an `<li>` restyled as
-    // `inline-block`, `flex` or `block` has none.
-    if style.display != nirvana_style::values::Display::ListItem || style.list_style_none {
-        return;
-    }
-    let Some(parent) = dom.parent(id) else { return };
-    let ordered = dom
-        .tag_name(parent)
-        .is_some_and(|t| t.eq_ignore_ascii_case("ol"));
-
-    let marker = if ordered {
-        let siblings = dom.children(parent);
-        let start = dom
-            .get_attribute(parent, "start")
-            .and_then(|s| s.trim().parse::<i32>().ok())
-            .unwrap_or(1);
-        let mut index = start;
-        for sibling in siblings {
-            if sibling == id {
-                break;
-            }
-            if dom
-                .tag_name(sibling)
-                .is_some_and(|t| t.eq_ignore_ascii_case("li"))
-            {
-                index += 1;
-            }
-        }
-        format!("{index}.")
-    } else {
-        "•".to_string()
-    };
-
-    let font_size = style.font_size;
-    let font = &style.font;
-    let width = nirvana_font::measure_run(font, &marker, font_size, 0.0);
     let content = layout_box.dimensions.content;
-    let origin = Point::new((content.x() - width - 6.0).max(0.0), content.y());
+    let font_size = mstyle.font_size;
+    let line_h = if mstyle.line_height > 0.0 { mstyle.line_height } else { font_size * 1.2 };
+    // The marker hangs off the list item's inline start, which the item's direction sets;
+    // the marker's own `direction` only orders its text (CSS Lists 3 §3.1).
+    let rtl = style.is_some_and(|s| s.direction == nirvana_style::values::Direction::Rtl);
+    // It hangs outside the item's border box, or beside the floats that push its first
+    // line in.
+    let border = layout_box.dimensions.border_box();
+    let x = if marker.float_inset > 0.0 { content.x() + marker.float_inset } else { border.x() };
+    let rtl_x = if marker.float_inset > 0.0 { content.x() + content.width() - marker.float_inset } else { border.x() + border.width() };
+    let top = content.y();
+    // An image with no natural size is drawn at the marker's default size, 1em square
+    // (CSS Lists 3 §3.3); a gradient is one such image.
+    if let Some(src) = marker.image.as_deref()
+        && nirvana_style::lists::is_gradient_image(src)
+        && let Some(mut gradient) = nirvana_css::parser::parse_gradient(src)
+    {
+        gradient.resolve_lengths(font_size, font_size, 8.0, 6.0);
+        let gap = font_size * 0.5;
+        let baseline = top + (line_h + font_size * 0.8) / 2.0;
+        let rect = Rect::new(x - gap - font_size, (baseline - font_size).max(top - font_size), font_size, font_size);
+        if !mstyle.pointer_events_none {
+            list.push(DisplayCommand::HitBox { rect, node: id });
+        }
+        list.push(DisplayCommand::Gradient { rect, gradient });
+        return;
+    }
+    if let Some(url) = marker.image.as_deref()
+        && let Some(img) = images.get(url.trim())
+    {
+        let (w, h) = marker_image_size(img, font_size);
+        if w > 0.0 && h > 0.0 {
+            // The image sits on the first line's baseline, a space's width before the text.
+            let gap = font_size * 0.5;
+            let baseline = top + (line_h + font_size * 0.8) / 2.0;
+            let rect = Rect::new(x - gap - w, (baseline - h).max(top - h), w, h);
+            if !mstyle.pointer_events_none {
+                list.push(DisplayCommand::HitBox { rect, node: id });
+            }
+            list.push(DisplayCommand::DrawImage { rect, image: img.clone() });
+            return;
+        }
+    }
+    if marker.text.is_empty() {
+        return;
+    }
+    let font = &mstyle.font;
+    let width = nirvana_font::measure_run(font, &marker.text, font_size, mstyle.letter_spacing);
+    if width <= 0.0 {
+        return;
+    }
+    let origin = if rtl {
+        Point::new(rtl_x, top)
+    } else {
+        Point::new(x - width, top)
+    };
     // The marker box belongs to its list item (CSS Lists §3.1), so a tap or
     // `elementFromPoint` on an outside bullet lands on the `<li>`, not the list around it.
-    if !style.pointer_events_none && width > 0.0 {
+    if !mstyle.pointer_events_none {
         list.push(DisplayCommand::HitBox {
-            rect: Rect::new(origin.x, origin.y, width + 6.0, font_size * 1.2),
+            rect: Rect::new(origin.x, origin.y, width, line_h),
             node: id,
         });
     }
     list.push(DisplayCommand::Text {
-        text: marker,
+        text: marker.text.clone(),
         origin,
-        color: style.painted_color(),
+        color: mstyle.painted_color(),
         font_size,
         font: font.clone(),
-        letter_spacing: 0.0,
+        letter_spacing: mstyle.letter_spacing,
         underline: false,
         rtl: false,
     });

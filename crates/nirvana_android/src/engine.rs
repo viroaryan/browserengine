@@ -7764,6 +7764,7 @@ pub(crate) fn split_pseudo_key(prop: &str) -> (Option<nirvana_style::compute::Ps
         "before" => Some(PseudoKind::Before),
         "after" => Some(PseudoKind::After),
         "placeholder" => Some(PseudoKind::Placeholder),
+        "marker" => Some(PseudoKind::Marker),
         _ => None,
     };
     (kind, Some(pseudo), name)
@@ -7787,6 +7788,14 @@ pub(crate) fn lookup_computed_style_prop(
 /// The computed value of one property of a computed style, as `getComputedStyle` gives it.
 pub(crate) fn computed_value_of(s: &nirvana_style::values::ComputedValues, prop: &str) -> Option<String> {
     use nirvana_style::values::{Direction, Display, FloatMode, Position, TextAlign, TextOverflow, WhiteSpace};
+    // Logical border sides read the physical side they map to.
+    if prop.starts_with("border-inline-") || prop.starts_with("border-block-") {
+        let physical = nirvana_style::compute::logical_inline_side(prop, s.direction)?;
+        return computed_value_of(s, physical);
+    }
+    if let Some(v) = border_side_value(s, prop) {
+        return Some(v);
+    }
     let val = match prop {
         "display" => match s.display {
             Display::Block => "block",
@@ -7818,6 +7827,20 @@ pub(crate) fn computed_value_of(s: &nirvana_style::values::ComputedValues, prop:
         }
         .to_string(),
         "visibility" => if s.visibility_hidden { "hidden" } else { "visible" }.to_string(),
+        "list-style-type" => s.list_style_type.to_css(),
+        "list-style-position" => if s.list_style_inside { "inside" } else { "outside" }.to_string(),
+        "list-style-image" => match s.list_style_image.as_deref() {
+            Some(g) if nirvana_style::lists::is_gradient_image(g) => g.to_string(),
+            Some(u) => format!("url({})", nirvana_style::lists::css_string(u)),
+            None => "none".to_string(),
+        },
+        "counter-reset" => nirvana_style::lists::counter_ops_to_css(s.counter_reset.as_deref(), nirvana_style::lists::CounterProp::Reset),
+        "counter-increment" => {
+            nirvana_style::lists::counter_ops_to_css(s.counter_increment.as_deref(), nirvana_style::lists::CounterProp::Increment)
+        }
+        "counter-set" => nirvana_style::lists::counter_ops_to_css(s.counter_set.as_deref(), nirvana_style::lists::CounterProp::Set),
+        "quotes" => nirvana_style::lists::quotes_to_css(&s.quotes),
+        "content" => nirvana_style::lists::content_to_css(&s.content, s.content_none),
         "opacity" => format!("{}", s.opacity),
         "z-index" => s.z_index.map_or_else(|| "auto".to_string(), |z| z.to_string()),
         "color" => format_css_rgba(s.color),
@@ -7925,6 +7948,41 @@ pub(crate) fn computed_value_of(s: &nirvana_style::values::ComputedValues, prop:
         _ => return nirvana_style::scroll_timeline::computed_css(s, prop),
     };
     Some(val)
+}
+
+/// `border-{side}-style` and `border-{side}-color` from the per-side arrays
+/// (top, right, bottom, left). An unset color is `currentcolor`, which computes to `color`.
+fn border_side_value(s: &nirvana_style::values::ComputedValues, prop: &str) -> Option<String> {
+    let rest = prop.strip_prefix("border-")?;
+    let (side, what) = rest.split_once('-')?;
+    let i = match side {
+        "top" => 0,
+        "right" => 1,
+        "bottom" => 2,
+        "left" => 3,
+        _ => return None,
+    };
+    match what {
+        "style" => Some(border_style_css(s.border_styles[i]).to_string()),
+        "color" => Some(format_css_rgba(s.border_colors[i].unwrap_or(s.color))),
+        _ => None,
+    }
+}
+
+fn border_style_css(st: nirvana_style::values::BorderStyle) -> &'static str {
+    use nirvana_style::values::BorderStyle;
+    match st {
+        BorderStyle::None => "none",
+        BorderStyle::Hidden => "hidden",
+        BorderStyle::Solid => "solid",
+        BorderStyle::Dashed => "dashed",
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::Double => "double",
+        BorderStyle::Groove => "groove",
+        BorderStyle::Ridge => "ridge",
+        BorderStyle::Inset => "inset",
+        BorderStyle::Outset => "outset",
+    }
 }
 
 /// The computed `transform` as browsers serialise it: `none`, `matrix(a, b, c, d, e, f)`

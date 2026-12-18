@@ -97,6 +97,32 @@ ol {
     list-style-type: decimal;
 }
 
+ol, ul, menu, dir {
+    counter-reset: list-item;
+}
+
+ol[reversed] {
+    counter-reset: reversed(list-item);
+}
+
+details > summary {
+    display: list-item;
+    counter-increment: list-item 0;
+    list-style: disclosure-closed inside;
+}
+
+details[open] > summary {
+    list-style-type: disclosure-open;
+}
+
+q::before {
+    content: open-quote;
+}
+
+q::after {
+    content: close-quote;
+}
+
 h1, h2, h3, h4, h5, h6 {
     font-weight: bold;
 }

@@ -425,6 +425,14 @@ pub(crate) fn flow_inline_box(
             let h_chrome =
                 pad_border + lbox.dimensions.margin.left + lbox.dimensions.margin.right;
             (nat_total - h_chrome).max(1.0).min(max_inner)
+        } else if lbox.display_mode == Display::InlineBlock && !lbox.children_flow_inline() {
+            // CSS 2.1 §10.3.9: an auto-width inline-block is shrink-to-fit. Block children
+            // would otherwise stretch to the available width and make it that wide too.
+            let outer = crate::flex::EXACT_TEXT_ESTIMATE.with(|c| c.replace(true));
+            let nat_total = estimate_flex_item_natural_width(lbox, parent_style, style_tree, cursor.max_width);
+            crate::flex::EXACT_TEXT_ESTIMATE.with(|c| c.set(outer));
+            let h_chrome = pad_border + lbox.dimensions.margin.left + lbox.dimensions.margin.right;
+            clamp_inner((nat_total - h_chrome).ceil().max(0.0)).min(max_inner)
         } else {
             max_inner
         };

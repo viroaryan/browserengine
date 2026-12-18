@@ -61,6 +61,15 @@ impl LayoutBox {
         // 2. Resolve top-left content origin
         self.calculate_block_position(containing_block);
         self.percent_base_height = self.definite_content_height(containing_block.content.height(), style);
+        if self.list_marker.is_some() && crate::float_ctx::is_open() {
+            let c = self.dimensions.content;
+            let line_h = if style.line_height > 0.0 { style.line_height } else { style.font_size * 1.2 };
+            let (l, r) = crate::float_ctx::band(c.y(), line_h.max(1.0), c.x(), c.x() + c.width());
+            let rtl = style.direction == nirvana_style::values::Direction::Rtl;
+            if let Some(m) = self.list_marker.as_mut() {
+                m.float_inset = if rtl { (c.x() + c.width() - r).max(0.0) } else { (l - c.x()).max(0.0) };
+            }
+        }
 
         // 3. Pass 1: Lay out all in-flow descendants via the appropriate formatting context
         // A flex, grid or table item, and any box that starts a new block formatting

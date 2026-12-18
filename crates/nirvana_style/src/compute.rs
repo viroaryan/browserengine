@@ -220,6 +220,9 @@ fn rem_px() -> f32 {
 pub struct StyleTree {
     styles: HashMap<Id<Node>, Arc<ComputedValues>>,
     pseudo: HashMap<(Id<Node>, PseudoKind), ComputedValues>,
+    /// The page's `@counter-style` rules over the predefined styles; `None` when the page
+    /// has none.
+    counter_styles: Option<Arc<crate::counter_style::CounterStyleRegistry>>,
 }
 
 /// Which pseudo element a style entry belongs to.
@@ -231,6 +234,8 @@ pub enum PseudoKind {
     After,
     /// `::placeholder`
     Placeholder,
+    /// `::marker` of a list item.
+    Marker,
 }
 
 impl PseudoKind {
@@ -240,6 +245,7 @@ impl PseudoKind {
             PseudoKind::Before => ":before",
             PseudoKind::After => ":after",
             PseudoKind::Placeholder => ":placeholder",
+            PseudoKind::Marker => ":marker",
         }
     }
 }
@@ -260,6 +266,25 @@ impl StyleTree {
         self.styles.insert(id, Arc::new(values));
     }
 
+    /// Inserts or replaces a pseudo-element's style.
+    pub fn insert_pseudo(&mut self, id: Id<Node>, kind: PseudoKind, values: ComputedValues) {
+        self.pseudo.insert((id, kind), values);
+    }
+
+    /// The counter styles the page can use (predefined plus its `@counter-style` rules).
+    pub fn counter_styles(&self) -> Arc<crate::counter_style::CounterStyleRegistry> {
+        self.counter_styles.clone().unwrap_or_else(crate::counter_style::default_registry)
+    }
+
+    /// Sets the counter styles from the page's style sheets.
+    pub fn set_counter_styles_from(&mut self, sheets: &[&StyleSheet]) {
+        self.counter_styles = if sheets.iter().any(|s| !s.counter_styles.is_empty()) {
+            Some(Arc::new(crate::counter_style::CounterStyleRegistry::from_sheets(sheets)))
+        } else {
+            None
+        };
+    }
+
     /// Collects every distinct unresolved background and mask image URL in the tree.
     pub fn background_image_urls(&self) -> Vec<String> {
         let mut urls: Vec<String> = self
@@ -271,6 +296,7 @@ impl StyleTree {
                     .into_iter()
                     .chain(s.mask_image_url.clone())
                     .chain(layer_urls(s))
+                    .chain(s.list_style_image.as_deref().filter(|u| !u.is_empty()).map(str::to_string))
             })
             .collect();
         urls.extend(self.pseudo.values().flat_map(|s| {
@@ -586,6 +612,7 @@ struct RuleIndex<'a> {
     before: RuleBucket<'a>,
     after: RuleBucket<'a>,
     placeholder: RuleBucket<'a>,
+    marker: RuleBucket<'a>,
 }
 
 impl<'a> RuleIndex<'a> {
@@ -595,6 +622,7 @@ impl<'a> RuleIndex<'a> {
             before: RuleBucket::default(),
             after: RuleBucket::default(),
             placeholder: RuleBucket::default(),
+            marker: RuleBucket::default(),
         };
         let mut order = 0usize;
 
@@ -678,6 +706,7 @@ impl<'a> RuleIndex<'a> {
             Some(":placeholder" | ":-webkit-input-placeholder" | ":-moz-placeholder") => {
                 self.placeholder.insert(entry);
             }
+            Some(":marker") => self.marker.insert(entry),
             // Other unsupported pseudo-elements (::-webkit-scrollbar, ::selection, ...)
             // cannot match elements or generated content; drop them once at index time.
             Some(_) => {}
@@ -792,6 +821,7 @@ fn compute_styles_inner(
 ) -> StyleTree {
     let _vp_guard = ViewportUnitGuard::enter(viewport_w, viewport_h, ROOT_FONT_SIZE_PX);
     let mut style_tree = StyleTree::default();
+    style_tree.set_counter_styles_from(stylesheets);
     let ua_sheet = user_agent_stylesheet();
     let index = RuleIndex::build(ua_sheet, stylesheets);
 
@@ -986,6 +1016,25 @@ fn compute_pseudos_into<'r, 'a>(
         )
     {
         pseudos_out.insert((node_id, PseudoKind::Placeholder), style);
+    }
+    // `::marker` styles only list items (CSS Lists 3 §3.1), and only when some rule
+    // targets markers, so ordinary pages pay nothing for it.
+    if index.marker.total > 0
+        && elem_arc.display == Display::ListItem
+        && let Some(style) = compute_pseudo_style(
+            dom,
+            node_id,
+            ancestor_bloom,
+            &index.marker,
+            candidates,
+            matched_buf,
+            Some(elem_arc.as_ref()),
+            next_vars,
+            None,
+            4,
+        )
+    {
+        pseudos_out.insert((node_id, PseudoKind::Marker), style);
     }
 }
 
@@ -1401,9 +1450,14 @@ fn compute_single_element_style<'r, 'a>(
     let root_vars: &VarScope = inherited_vars.as_ref();
 
     // Pass 2: Apply declarations in cascade order, resolving var(--x) against local & root vars
-    let mut ordered: Vec<&Declaration> = normal
+    // HTML presentational hints sit between the UA sheet and author rules.
+    let hints = crate::lists::presentational_list_hints(dom, node_id);
+    let ua_end = normal.partition_point(|m| m.origin == 0);
+    let mut ordered: Vec<&Declaration> = normal[..ua_end]
         .iter()
         .map(|m| m.decl)
+        .chain(hints.iter())
+        .chain(normal[ua_end..].iter().map(|m| m.decl))
         .chain(inline_normal.iter())
         .chain(important.iter().map(|m| m.decl))
         .chain(inline_important.iter())
@@ -2537,6 +2591,7 @@ fn apply_declaration(
             computed.contain_paint = has("paint") || has("strict") || has("content");
             computed.contain_size = has("size") || has("strict");
             computed.contain_inline_size = has("inline-size");
+            computed.contain_style = has("style") || has("strict") || has("content");
         }
         "contain-intrinsic-size" | "contain-intrinsic-width" | "contain-intrinsic-height"
         | "contain-intrinsic-inline-size" | "contain-intrinsic-block-size" => {
@@ -3833,14 +3888,10 @@ fn apply_declaration(
                 computed.float_active = computed.float_mode != FloatMode::None;
             }
         }
-        "list-style" | "list-style-type" => {
+        "list-style" | "list-style-type" | "list-style-position" | "list-style-image" | "counter-reset"
+        | "counter-increment" | "counter-set" | "quotes" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
-                if low == "none" {
-                    computed.list_style_none = true;
-                } else if matches!(low.as_str(), "disc" | "circle" | "square" | "decimal" | "lower-alpha" | "upper-alpha") {
-                    computed.list_style_none = false;
-                }
+                crate::lists::apply_list_property(computed, decl.name.as_str(), k);
             }
         }
         "font-family" => match &decl.value {
@@ -3920,14 +3971,7 @@ fn apply_declaration(
         }
         "content" => {
             if let PropertyValue::Keyword(k) = &decl.value {
-                let low = k.to_ascii_lowercase();
-                computed.content = if low == "none" || low == "normal" {
-                    ContentKind::None
-                } else if let Some(attr) = low.strip_prefix("attr(").and_then(|s| s.strip_suffix(')')) {
-                    ContentKind::Attr(attr.trim().to_string())
-                } else {
-                    ContentKind::Text(k.clone())
-                };
+                crate::lists::apply_list_property(computed, "content", k);
             }
         }
         "text-transform" => {
@@ -4798,8 +4842,9 @@ fn layer_urls(s: &ComputedValues) -> Vec<String> {
     }
 }
 
-/// The physical property for a logical inline-side one (`margin-inline-start` …).
-fn logical_inline_side(name: &str, dir: Direction) -> Option<&'static str> {
+/// The physical property for a logical side one (`margin-inline-start`,
+/// `border-block-end-color` …).
+pub fn logical_inline_side(name: &str, dir: Direction) -> Option<&'static str> {
     let rtl = dir == Direction::Rtl;
     let (start, end) = match name {
         "margin-inline-start" => ("margin-left", "margin-right"),
@@ -4808,6 +4853,19 @@ fn logical_inline_side(name: &str, dir: Direction) -> Option<&'static str> {
         "margin-inline-end" => ("margin-right", "margin-left"),
         "padding-inline-end" => ("padding-right", "padding-left"),
         "inset-inline-end" => ("right", "left"),
+        "border-inline-start-width" => ("border-left-width", "border-right-width"),
+        "border-inline-start-style" => ("border-left-style", "border-right-style"),
+        "border-inline-start-color" => ("border-left-color", "border-right-color"),
+        "border-inline-end-width" => ("border-right-width", "border-left-width"),
+        "border-inline-end-style" => ("border-right-style", "border-left-style"),
+        "border-inline-end-color" => ("border-right-color", "border-left-color"),
+        // Layout is horizontal-only, so the block axis runs top to bottom.
+        "border-block-start-width" => return Some("border-top-width"),
+        "border-block-start-style" => return Some("border-top-style"),
+        "border-block-start-color" => return Some("border-top-color"),
+        "border-block-end-width" => return Some("border-bottom-width"),
+        "border-block-end-style" => return Some("border-bottom-style"),
+        "border-block-end-color" => return Some("border-bottom-color"),
         _ => return None,
     };
     Some(if rtl { end } else { start })

@@ -15,7 +15,7 @@ pub(crate) struct IntrinsicWidth {
 }
 
 pub(crate) fn layout_standalone_table_row(lbox: &mut LayoutBox, style_tree: &StyleTree) {
-    let row_w = lbox.dimensions.content.width().max(40.0);
+    let row_w = lbox.dimensions.content.width().max(0.0);
     let origin_x = lbox.dimensions.content.x();
     let origin_y = lbox.dimensions.content.y();
     let explicit: Vec<Option<f32>> = lbox
@@ -76,7 +76,7 @@ fn has_table_rows(children: &[LayoutBox]) -> bool {
 }
 
 pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
-    let mut table_w = lbox.dimensions.content.width().max(40.0);
+    let mut table_w = lbox.dimensions.content.width().max(0.0);
     let origin_x = lbox.dimensions.content.x();
     let mut cursor_y = lbox.dimensions.content.y();
 
@@ -693,8 +693,14 @@ pub(crate) fn measure_subtree_intrinsic(
         };
     }
 
-    let style = lbox.node_id().and_then(|id| style_tree.get_style(id));
-    let h_chrome = style.map_or(0.0, |s| {
+    // A generated box (`::before`, a marker) shares its host's node id but has its own
+    // style: the host's padding and borders are not its own.
+    let is_pseudo = matches!(lbox.box_type, crate::box_type::BoxType::PseudoElement { .. });
+    let style = lbox
+        .pseudo_style
+        .as_deref()
+        .or_else(|| lbox.node_id().and_then(|id| style_tree.get_style(id)));
+    let h_chrome = style.filter(|_| !is_pseudo || lbox.pseudo_style.is_some()).map_or(0.0, |s| {
         resolve_px_nonneg(&s.padding_left, 0.0)
             + resolve_px_nonneg(&s.padding_right, 0.0)
             + s.border_left_width

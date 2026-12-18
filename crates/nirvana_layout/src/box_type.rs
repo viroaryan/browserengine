@@ -94,6 +94,24 @@ pub struct LayoutBox {
     /// For an absolutely positioned box: its static position (`content.origin.x` before
     /// positioning) marks its right edge, as in a right-to-left container.
     pub static_from_right: bool,
+    /// The outside `::marker` of a list item, painted in the margin beside its first line.
+    pub list_marker: Option<Box<ListMarker>>,
+    /// This box is an inside `::marker` (an inline at the start of its list item).
+    pub is_list_marker: bool,
+}
+
+/// An outside list marker (CSS Lists 3 §3.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListMarker {
+    /// The marker's text, for example `"3. "` or `"• "`.
+    pub text: String,
+    /// `list-style-image`, drawn instead of the text once it loads.
+    pub image: Option<std::sync::Arc<str>>,
+    /// The `::marker` style (colour, font).
+    pub style: Box<nirvana_style::values::ComputedValues>,
+    /// How far floats beside the first line push its start in from the content edge
+    /// (left in ltr, right in rtl): an outside marker hangs before that line start.
+    pub float_inset: f32,
 }
 
 impl LayoutBox {
@@ -128,6 +146,8 @@ impl LayoutBox {
             percent_base_height: None,
             independent_fc: false,
             static_from_right: false,
+            list_marker: None,
+            is_list_marker: false,
         }
     }
 

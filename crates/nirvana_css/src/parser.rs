@@ -2,7 +2,7 @@
 
 use crate::ast::{
     ShadowLayer,
-    AttrOp, Combinator, Declaration, FontFaceRule, Keyframe, KeyframesRule, GridPlacement, GridTrackDef, PropertyValue,
+    AttrOp, Combinator, CounterStyleRule, CounterStyleToken, Declaration, FontFaceRule, Keyframe, KeyframesRule, GridPlacement, GridTrackDef, PropertyValue,
     RelativeSelector, RuleSet, Selector, SelectorSegment, SimpleSelector, StyleSheet,
 };
 use crate::token::{DimensionUnit, Token};
@@ -45,6 +45,23 @@ pub fn parse_inline_declarations(input: &str) -> Vec<Declaration> {
     parser.parse_declarations()
 }
 
+/// Parses one gradient function (`linear-gradient(...)` and the other gradient
+/// kinds) written on its own, as an image value outside `background-image`.
+pub fn parse_gradient(input: &str) -> Option<crate::ast::Gradient> {
+    let toks: Vec<Token> = CssTokenizer::new(input)
+        .tokenize_all_spanned()
+        .into_iter()
+        .map(|(t, _)| t)
+        .filter(|t| !matches!(t, Token::Eof))
+        .collect();
+    let (Token::Function(name), rest) = toks.split_first()? else { return None };
+    let (Token::CloseParen, inner) = rest.split_last()? else { return None };
+    if !name.to_ascii_lowercase().ends_with("gradient") {
+        return None;
+    }
+    parse_gradient_function(name, inner)
+}
+
 struct CssParser {
     tokens: Vec<(Token, bool)>,
     pos: usize,
@@ -54,6 +71,7 @@ struct CssParser {
     layer_order: Vec<String>,
     anon_layer_seq: usize,
     keyframes: Vec<KeyframesRule>,
+    counter_styles: Vec<CounterStyleRule>,
     container_stack: Vec<ContainerQueryList>,
     container_arc: Option<Arc<[ContainerQueryList]>>,
 }
@@ -74,6 +92,7 @@ impl CssParser {
             viewport_w: viewport_w.max(1.0),
             viewport_h: viewport_h.max(1.0),
             layer_stack: Vec::new(),
+            counter_styles: Vec::new(),
             layer_order: Vec::new(),
             anon_layer_seq: 0,
             keyframes: Vec::new(),
@@ -165,6 +184,7 @@ impl CssParser {
             font_faces,
             keyframes: std::mem::take(&mut self.keyframes),
             layer_order: std::mem::take(&mut self.layer_order),
+            counter_styles: std::mem::take(&mut self.counter_styles),
         }
     }
 
@@ -236,6 +256,29 @@ impl CssParser {
                     || matches!(header_tokens.as_slice(), [Token::String(_)])
             }) {
                 self.keyframes.push(KeyframesRule { name, keyframes });
+            }
+            return;
+        }
+
+        if kw_lower == "counter-style" {
+            let name = match header_tokens.as_slice() {
+                [Token::Ident(n)] => Some(n.clone()),
+                _ => None,
+            };
+            let descriptors = self.parse_counter_style_descriptors();
+            // CSS Counter Styles 3 §3: the name is a <custom-ident> other than `none`, and
+            // `decimal`, `disc`, `square`, `circle`, `disclosure-open` and
+            // `disclosure-closed` cannot be redefined.
+            if let Some(name) = name {
+                let low = name.to_ascii_lowercase();
+                let reserved = matches!(
+                    low.as_str(),
+                    "none" | "decimal" | "disc" | "square" | "circle" | "disclosure-open" | "disclosure-closed"
+                        | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer"
+                );
+                if !reserved {
+                    self.counter_styles.push(CounterStyleRule { name, descriptors });
+                }
             }
             return;
         }
@@ -899,6 +942,18 @@ impl CssParser {
         let push = |name: &str, value: PropertyValue, out: &mut Vec<Declaration>| {
             out.push(Declaration::with_importance(name, value, important));
         };
+
+        // Generated content and list properties are parsed during the cascade from their
+        // full text (strings keep their quotes, so `"a" counter(x)` survives).
+        if matches!(
+            prop_lower.as_str(),
+            "content" | "quotes" | "counter-reset" | "counter-increment" | "counter-set" | "list-style"
+                | "list-style-type" | "list-style-position" | "list-style-image"
+        ) && !tokens_have_var(clean_tokens)
+        {
+            push(&prop_lower, PropertyValue::Keyword(raw_value_text(clean_tokens)), decls);
+            return;
+        }
 
         // CSS Values 5 `sibling-index()` / `sibling-count()` depend on the element, so the
         // value is kept as text and re-parsed per element once the numbers are known.
@@ -1861,6 +1916,110 @@ impl CssParser {
         }
     }
 
+    /// Reads the declarations of a `@counter-style` block (the `{` is consumed) up to and
+    /// including its `}`.
+    fn parse_counter_style_descriptors(&mut self) -> Vec<(String, Vec<CounterStyleToken>)> {
+        let mut out = Vec::new();
+        loop {
+            match self.peek() {
+                Token::Eof => break,
+                Token::CloseBrace => {
+                    self.advance();
+                    break;
+                }
+                Token::Semicolon => {
+                    self.advance();
+                    continue;
+                }
+                _ => {}
+            }
+            let name = match self.advance() {
+                Token::Ident(n) => Some(n.to_ascii_lowercase()),
+                _ => None,
+            };
+            let mut values = Vec::new();
+            let mut ok = name.is_some() && self.peek() == &Token::Colon;
+            if ok {
+                self.advance();
+            }
+            let mut depth = 0usize;
+            while !matches!(self.peek(), Token::Eof) {
+                if depth == 0 && matches!(self.peek(), Token::Semicolon | Token::CloseBrace) {
+                    break;
+                }
+                match self.advance() {
+                    Token::Function(f) if f.eq_ignore_ascii_case("url") => {
+                        let mut url = String::new();
+                        while !matches!(self.peek(), Token::CloseParen | Token::Eof | Token::Semicolon | Token::CloseBrace) {
+                            if let Token::String(u) | Token::Ident(u) = self.advance() {
+                                url.push_str(&u);
+                            }
+                        }
+                        if self.peek() == &Token::CloseParen {
+                            self.advance();
+                        }
+                        values.push(CounterStyleToken::Image(url));
+                    }
+                    Token::Function(f) if depth == 0 && counter_math::is_math_function(&f) => {
+                        // A math function whose result is an integer (`calc(1 + 2)`) stands for
+                        // that integer (CSS Values 4 §10.9).
+                        let mut inner = Vec::new();
+                        let mut d = 1usize;
+                        while !matches!(self.peek(), Token::Eof) {
+                            match self.peek() {
+                                Token::Function(_) | Token::OpenParen => d += 1,
+                                Token::CloseParen => {
+                                    d -= 1;
+                                    if d == 0 {
+                                        self.advance();
+                                        break;
+                                    }
+                                }
+                                Token::Semicolon | Token::CloseBrace if d == 1 => break,
+                                _ => {}
+                            }
+                            inner.push(self.advance());
+                        }
+                        match counter_math::eval_function(&f, &inner) {
+                            Some(n) => values.push(CounterStyleToken::Int(n)),
+                            None => values.push(CounterStyleToken::Other),
+                        }
+                    }
+                    Token::Function(_) | Token::OpenParen => {
+                        depth += 1;
+                        values.push(CounterStyleToken::Other);
+                    }
+                    Token::CloseParen => depth = depth.saturating_sub(1),
+                    _ if depth > 0 => {}
+                    Token::Ident(i) => values.push(CounterStyleToken::Ident(i)),
+                    Token::String(st) => values.push(CounterStyleToken::Str(st)),
+                    Token::Number(n) if n.fract() == 0.0 && n.is_finite() => values.push(CounterStyleToken::Int(n as i64)),
+                    Token::Comma => values.push(CounterStyleToken::Comma),
+                    Token::Plus => {
+                        // `+5` arrives as a sign and a number.
+                        match self.peek().clone() {
+                            Token::Number(n) if n.fract() == 0.0 => {
+                                self.advance();
+                                values.push(CounterStyleToken::Int(n as i64));
+                            }
+                            _ => ok = false,
+                        }
+                    }
+                    _ => values.push(CounterStyleToken::Other),
+                }
+            }
+            if let (true, Some(name)) = (ok, name)
+                && !values.is_empty()
+            {
+                // `!important` is not allowed in descriptors.
+                if !values.iter().any(|v| matches!(v, CounterStyleToken::Ident(i) if i.eq_ignore_ascii_case("important"))) {
+                    out.push((name, values));
+                }
+            }
+        }
+        out
+    }
+
     fn skip_until_block_end(&mut self) {
         let mut depth = 1;
         while depth > 0 && self.peek() != &Token::Eof {
@@ -1896,6 +2055,59 @@ fn push_built_selector(
     }
     combinators.clear();
     selectors.push(Selector::with_ancestors(subject, ancestors));
+}
+
+/// Serializes declaration tokens back to CSS text for properties parsed from text:
+/// strings are quoted and escaped, numbers keep their sign, and a function's arguments
+/// follow its name.
+pub(crate) fn raw_value_text(tokens: &[Token]) -> String {
+    let mut out = String::new();
+    let mut prev: Option<&Token> = None;
+    for tok in tokens {
+        let glue = matches!(
+            (prev, tok),
+            (None, _) | (Some(Token::Function(_) | Token::OpenParen | Token::Plus), _) | (_, Token::CloseParen | Token::Comma)
+        );
+        if !glue {
+            out.push(' ');
+        }
+        match tok {
+            Token::Ident(s) => out.push_str(s),
+            Token::Number(n) => out.push_str(&format!("{n}")),
+            Token::Dimension(n, u) => out.push_str(&format!("{n}{}", u.as_css())),
+            Token::Function(f) => {
+                out.push_str(f);
+                out.push('(');
+            }
+            Token::String(s) => {
+                out.push('"');
+                for ch in s.chars() {
+                    match ch {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\a "),
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+            }
+            Token::OpenParen => out.push('('),
+            Token::CloseParen => out.push(')'),
+            Token::Comma => out.push(','),
+            Token::Slash => out.push('/'),
+            Token::Plus => out.push('+'),
+            Token::Star => out.push('*'),
+            Token::Hash(h) => {
+                out.push('#');
+                out.push_str(h);
+            }
+            Token::Colon => out.push(':'),
+            Token::Dot => out.push('.'),
+            _ => {}
+        }
+        prev = Some(tok);
+    }
+    out
 }
 
 fn strip_important(tokens: &[Token]) -> (&[Token], bool) {
@@ -4934,4 +5146,149 @@ pub fn parse_unicode_ranges(text: &str) -> Vec<(u32, u32)> {
             }
         })
         .collect()
+}
+/// Integer math functions in `@counter-style` descriptors (`range: calc(1 + 1) 5`).
+/// Lengths resolve against the initial font size (16px), the only context a
+/// descriptor has; the result must be a whole number.
+mod counter_math {
+    use crate::token::{DimensionUnit, Token};
+
+    const FUNCTIONS: &[&str] = &["calc", "min", "max", "clamp", "abs", "sign", "round", "-webkit-calc"];
+
+    pub(super) fn is_math_function(name: &str) -> bool {
+        FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(name))
+    }
+
+    /// The value of `name(tokens)` when it is an integer number (not a length).
+    pub(super) fn eval_function(name: &str, tokens: &[Token]) -> Option<i64> {
+        let mut p = Eval { tokens, pos: 0 };
+        let v = p.function(name)?;
+        if p.pos != tokens.len() || v.length || !v.value.is_finite() {
+            return None;
+        }
+        let r = v.value.round();
+        ((v.value - r).abs() < 1e-6 && r.abs() < 1e15).then_some(r as i64)
+    }
+
+    #[derive(Clone, Copy)]
+    struct Val {
+        value: f64,
+        /// True for a length (in px); a descriptor needs a plain number.
+        length: bool,
+    }
+
+    struct Eval<'a> {
+        tokens: &'a [Token],
+        pos: usize,
+    }
+
+    impl Eval<'_> {
+        fn peek(&self) -> Option<&Token> {
+            self.tokens.get(self.pos)
+        }
+
+        fn function(&mut self, name: &str) -> Option<Val> {
+            let mut args = vec![self.sum()?];
+            while matches!(self.peek(), Some(Token::Comma)) {
+                self.pos += 1;
+                args.push(self.sum()?);
+            }
+            let same = args.iter().all(|a| a.length == args[0].length);
+            let low = name.to_ascii_lowercase();
+            let pick = |f: fn(f64, f64) -> f64| {
+                same.then(|| Val { value: args.iter().skip(1).fold(args[0].value, |a, b| f(a, b.value)), length: args[0].length })
+            };
+            match (low.as_str(), args.len()) {
+                ("calc" | "-webkit-calc", 1) => Some(args[0]),
+                ("min", _) => pick(f64::min),
+                ("max", _) => pick(f64::max),
+                ("clamp", 3) if same => {
+                    Some(Val { value: args[1].value.min(args[2].value).max(args[0].value), length: args[0].length })
+                }
+                ("abs", 1) => Some(Val { value: args[0].value.abs(), length: args[0].length }),
+                ("sign", 1) => {
+                    let v = args[0].value;
+                    Some(Val { value: if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 }, length: false })
+                }
+                ("round", 1) if !args[0].length => Some(Val { value: args[0].value.round(), length: false }),
+                _ => None,
+            }
+        }
+
+        fn sum(&mut self) -> Option<Val> {
+            let mut acc = self.product()?;
+            loop {
+                let sign = match self.peek() {
+                    Some(Token::Plus) => 1.0,
+                    Some(Token::Ident(m)) if m == "-" => -1.0,
+                    // `a -1` tokenises the sign into the number; it is still a subtraction.
+                    Some(Token::Number(n)) if *n < 0.0 => 0.0,
+                    Some(Token::Dimension(n, _)) if *n < 0.0 => 0.0,
+                    _ => return Some(acc),
+                };
+                if sign != 0.0 {
+                    self.pos += 1;
+                }
+                let rhs = self.product()?;
+                if rhs.length != acc.length {
+                    return None;
+                }
+                acc.value += if sign == 0.0 { rhs.value } else { sign * rhs.value };
+            }
+        }
+
+        fn product(&mut self) -> Option<Val> {
+            let mut acc = self.term()?;
+            loop {
+                match self.peek() {
+                    Some(Token::Star) => {
+                        self.pos += 1;
+                        let rhs = self.term()?;
+                        if acc.length && rhs.length {
+                            return None;
+                        }
+                        acc = Val { value: acc.value * rhs.value, length: acc.length || rhs.length };
+                    }
+                    Some(Token::Slash) => {
+                        self.pos += 1;
+                        let rhs = self.term()?;
+                        if rhs.length || rhs.value == 0.0 {
+                            return None;
+                        }
+                        acc.value /= rhs.value;
+                    }
+                    _ => return Some(acc),
+                }
+            }
+        }
+
+        fn term(&mut self) -> Option<Val> {
+            let t = self.tokens.get(self.pos)?.clone();
+            self.pos += 1;
+            match t {
+                Token::Number(n) => Some(Val { value: n as f64, length: false }),
+                Token::Dimension(n, unit) => {
+                    let px = match unit {
+                        DimensionUnit::Px => 1.0,
+                        DimensionUnit::Em | DimensionUnit::Rem => 16.0,
+                        DimensionUnit::Pt => 4.0 / 3.0,
+                        DimensionUnit::Lh => 16.0 * 1.2,
+                        _ => return None,
+                    };
+                    Some(Val { value: n as f64 * px, length: true })
+                }
+                Token::OpenParen => {
+                    let v = self.sum()?;
+                    matches!(self.peek(), Some(Token::CloseParen)).then(|| self.pos += 1)?;
+                    Some(v)
+                }
+                Token::Function(f) if is_math_function(&f) => {
+                    let v = self.function(&f)?;
+                    matches!(self.peek(), Some(Token::CloseParen)).then(|| self.pos += 1)?;
+                    Some(v)
+                }
+                _ => None,
+            }
+        }
+    }
 }

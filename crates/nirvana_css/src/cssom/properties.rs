@@ -257,7 +257,7 @@ pub static LONGHANDS: &[Longhand] = &[
     lh("letter-spacing", "normal | <length-percentage>", "normal", true),
     lh("lighting-color", "<color>", "white", false),
     lh("line-break", "auto | loose | normal | strict | anywhere", "auto", true),
-    lh("line-clamp", "none | <integer-positive>", "none", false),
+    lh("line-clamp", "none | [ <integer-positive> || [ auto | no-ellipsis | <string> ] ] -webkit-legacy?", "none", false),
     lh("line-height", "normal | <number-nonneg> | <length-percentage-nonneg>", "normal", true),
     lh("list-style-image", "none | <image>", "none", true),
     lh("list-style-position", "inside | outside", "outside", true),
