@@ -74,6 +74,10 @@ pub struct DomTree {
     /// namespace other than HTML, SVG and MathML, or a local name with upper-case letters
     /// (element tag names are otherwise stored lower-cased).
     element_names: HashMap<NodeId, crate::names::QualifiedName>,
+    /// Style sheet text that script made through the CSS Object Model for a `<style>`
+    /// element: `(text, source)`. It stands in for the element's own text while that
+    /// text still equals `source`; once the element's text changes, the new text wins.
+    sheet_overrides: HashMap<NodeId, (String, String)>,
 }
 
 /// What a Text or Comment node stands for when it is not a plain one (WHATWG DOM §4.11,
@@ -130,6 +134,28 @@ impl DomTree {
             selection_range: None,
             char_kinds: HashMap::new(),
             element_names: HashMap::new(),
+            sheet_overrides: HashMap::new(),
+        }
+    }
+
+    /// Sets (or with `None` clears) the CSSOM text of the `<style>` element `node`, made
+    /// while the element's own text was `source`.
+    pub fn set_sheet_override(&mut self, node: NodeId, value: Option<(String, String)>) {
+        let changed = match value {
+            Some(v) => self.sheet_overrides.insert(node, v.clone()).as_ref() != Some(&v),
+            None => self.sheet_overrides.remove(&node).is_some(),
+        };
+        if changed {
+            self.touch();
+        }
+    }
+
+    /// The sheet text to use for the `<style>` element `node` whose own text is
+    /// `current`: the CSSOM text when script changed the sheet since, else `None`.
+    pub fn sheet_override(&self, node: NodeId, current: &str) -> Option<&str> {
+        match self.sheet_overrides.get(&node) {
+            Some((text, source)) if source == current => Some(text),
+            _ => None,
         }
     }
 

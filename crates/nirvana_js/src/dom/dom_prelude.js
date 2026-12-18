@@ -850,6 +850,7 @@
     Object.defineProperty(sr, 'adoptedStyleSheets', {
       get: function () { return sr.__adopted || []; },
       set: function (sheets) {
+        if (typeof g.__nirvanaCheckAdopted === 'function') sheets = g.__nirvanaCheckAdopted(sheets);
         sr.__adopted = Array.isArray(sheets) ? sheets : [];
         if (typeof g.__nirvanaSyncAdopted === 'function') g.__nirvanaSyncAdopted(sr.__adopted, sr, host);
       },
@@ -1574,109 +1575,24 @@
       try { return new URL(this.href, g.location.href)[part]; } catch (e) { return ''; }
     });
   });
-  // Splits style sheet text into its top-level rules (aware of braces, strings, comments).
-  g.__nirvanaSplitRules = function (text) {
-    var out = [], depth = 0, start = 0, quote = null;
-    text = String(text).replace(/\/\*[\s\S]*?\*\//g, '');
-    for (var i = 0; i < text.length; i++) {
-      var c = text[i];
-      if (quote) { if (c === '\\') i++; else if (c === quote) quote = null; continue; }
-      if (c === '"' || c === "'") quote = c;
-      else if (c === '{') depth++;
-      else if (c === '}') {
-        depth--;
-        if (depth === 0) { out.push(text.slice(start, i + 1).trim()); start = i + 1; }
-        if (depth < 0) depth = 0;
-      } else if (c === ';' && depth === 0) {
-        // Statement at-rules: @import, @charset, @namespace, @layer a, b;
-        var stmt = text.slice(start, i + 1).trim();
-        if (stmt) out.push(stmt);
-        start = i + 1;
-      }
-    }
-    return out.filter(function (r) { return r.length > 0; });
-  };
-  // A CSSRule-like object for one rule's text, with the same normalised cssText shape
-  // browsers produce: `sel { a: b; c: d; }`.
-  g.__nirvanaCssRule = function (text) {
-    text = String(text).trim();
-    var open = text.indexOf('{');
-    var head = (open < 0 ? text : text.slice(0, open)).replace(/\s+/g, ' ').trim();
-    var body = open < 0 ? '' : text.slice(open + 1, text.lastIndexOf('}'));
-    var nested = /^@(media|supports|container|layer|document|scope)/i.test(head);
-    var decls = nested ? body.trim() : body.split(';').map(function (d) { return d.replace(/\s+/g, ' ').trim(); }).filter(Boolean)
-      .map(function (d) { var k = d.indexOf(':'); return k < 0 ? d : d.slice(0, k).trim() + ': ' + d.slice(k + 1).trim(); });
-    var cssText = open < 0 ? head : nested ? head + ' { ' + decls + ' }' : head + ' { ' + decls.join('; ') + (decls.length ? '; ' : '') + '}';
-    var type = /^@media/i.test(head) ? 4 : /^@font-face/i.test(head) ? 5 : /^@import/i.test(head) ? 3 : /^@keyframes|^@-webkit-keyframes/i.test(head) ? 7 : /^@supports/i.test(head) ? 12 : head[0] === '@' ? 0 : 1;
-    var rule = { type: type, cssText: cssText, parentStyleSheet: null };
-    if (type === 1) rule.selectorText = head;
-    if (type === 4) rule.media = { mediaText: head.replace(/^@media\s*/i, ''), length: 1 };
-    if (type === 1 || type === 5) {
-      var style = { cssText: nested ? '' : decls.join('; ') + (decls.length ? ';' : '') };
-      decls.forEach && !nested && decls.forEach(function (d) {
-        var k = d.indexOf(':');
-        if (k > 0) style[d.slice(0, k).trim().replace(/-([a-z])/g, function (m, ch) { return ch.toUpperCase(); })] = d.slice(k + 1).trim();
-      });
-      style.getPropertyValue = function (p) {
-        for (var j = 0; j < decls.length; j++) { var k = decls[j].indexOf(':'); if (decls[j].slice(0, k).trim() === p) return decls[j].slice(k + 1).trim(); }
-        return '';
-      };
-      rule.style = style;
-    }
-    if (nested) rule.cssRules = __nirvanaSplitRules(body).map(__nirvanaCssRule);
-    return rule;
-  };
   var SP = g.HTMLScriptElement.prototype;
   getter(SP, 'text', function () { return this.textContent; }, function (v) { this.textContent = v; });
   g.HTMLScriptElement.supports = function (type) {
     var t = String(type || '').toLowerCase();
     return t === 'classic' || t === 'module' || t === 'importmap';
   };
+  // `style.sheet` and `link.sheet` are CSSOM style sheets (webapi/cssom_prelude.js).
   getter(g.HTMLStyleElement.prototype, 'sheet', function () {
-    var el = this;
-    if (!el.__sheet) {
-      var rules = [];
-      var sync = function () { el.__sheetText = rules.map(function (r) { return r.cssText; }).join('\n'); el.textContent = el.__sheetText; };
-      var load = function (text) {
-        rules.length = 0;
-        __nirvanaSplitRules(text).forEach(function (t) { rules.push(__nirvanaCssRule(t)); });
-      };
-      var sheet = {
-        ownerNode: el,
-        cssRules: rules,
-        rules: rules,
-        get disabled() { return el.disabled; },
-        set disabled(v) { el.disabled = v; },
-        type: 'text/css',
-        insertRule: function (rule, idx) {
-          var i = (idx === undefined || idx === null) ? 0 : idx | 0;
-          if (i < 0 || i > rules.length) throw new RangeError('IndexSizeError: index ' + idx + ' is out of range');
-          rules.splice(i, 0, __nirvanaCssRule(String(rule)));
-          sync();
-          return i;
-        },
-        deleteRule: function (idx) {
-          if (idx >= 0 && idx < rules.length) { rules.splice(idx, 1); sync(); }
-        },
-        addRule: function (sel, body, idx) { return this.insertRule(sel + ' { ' + body + ' }', idx === undefined ? rules.length : idx); },
-        replaceSync: function (text) { load(String(text)); sync(); },
-        replace: function (text) { this.replaceSync(text); return Promise.resolve(this); }
-      };
-      load(el.textContent || '');
-      el.__sheetText = el.textContent;
-      Object.defineProperty(el, '__sheet', { value: sheet, writable: true, configurable: true, enumerable: false });
-    } else if (el.__sheetText !== el.textContent) {
-      // The element's text changed since: re-read its rules.
-      el.__sheet.replaceSync(el.textContent || '');
-    }
-    return el.__sheet;
+    return typeof g.__nirvanaStyleSheetFor === 'function' ? g.__nirvanaStyleSheetFor(this) : null;
   });
   // `style.disabled` (and its sheet's `disabled`) takes the sheet out of the cascade
   // (CSSOM §6.1); theme switchers and print previews toggle it. The engine reads the
   // internal marker attribute when it gathers the page's style sheets.
   getter(g.HTMLStyleElement.prototype, 'disabled', function () { return this.hasAttribute('nirvana-sheet-disabled'); },
     function (v) { if (v) this.setAttribute('nirvana-sheet-disabled', ''); else this.removeAttribute('nirvana-sheet-disabled'); });
-  getter(g.HTMLLinkElement.prototype, 'sheet', function () { return null; });
+  getter(g.HTMLLinkElement.prototype, 'sheet', function () {
+    return typeof g.__nirvanaLinkSheetFor === 'function' ? g.__nirvanaLinkSheetFor(this) : null;
+  });
   function makeRelList(el, supported) {
     var list = {
       supports: function (t) { return supported.indexOf(String(t).toLowerCase()) >= 0; },
@@ -1725,7 +1641,11 @@
     dget('embeds', function () { return D.querySelectorAll('embed'); });
     dget('plugins', function () { return []; });
     dget('anchors', function () { return D.querySelectorAll('a[name]'); });
-    dget('styleSheets', function () { return []; });
+    var docSheets = null;
+    dget('styleSheets', function () {
+      if (!docSheets) docSheets = typeof g.__nirvanaDocSheets === 'function' ? g.__nirvanaDocSheets(D) : [];
+      return docSheets;
+    });
     dget('URL', function () { return String(g.location.href); });
     dget('documentURI', function () { return String(g.location.href); });
     dget('domain', function () { return String(g.location.hostname); });
@@ -2330,10 +2250,12 @@
       g[name] = F;
     }
   });
-  Object.assign(g.CSSRule, {
-    STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, FONT_FACE_RULE: 5,
-    PAGE_RULE: 6, KEYFRAMES_RULE: 7, KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, SUPPORTS_RULE: 12
-  });
+  if (g.CSSRule.STYLE_RULE === undefined) {
+    Object.assign(g.CSSRule, {
+      STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, FONT_FACE_RULE: 5,
+      PAGE_RULE: 6, KEYFRAMES_RULE: 7, KEYFRAME_RULE: 8, NAMESPACE_RULE: 10, SUPPORTS_RULE: 12
+    });
+  }
   if (doc && doc.implementation) {
     ['hasFeature', 'createHTMLDocument', 'createDocument', 'createDocumentType'].forEach(function (m) {
       def(g.DOMImplementation.prototype, m, doc.implementation[m]);
@@ -2431,29 +2353,6 @@
   // Geometry interfaces come from the geometry prelude; switch on the
   // Window-only members (string constructor, stringifier, WebKitCSSMatrix).
   if (typeof g.__nirvanaGeomWindow === 'function') g.__nirvanaGeomWindow();
-  if (typeof g.CSSStyleSheet === 'undefined') {
-    g.CSSStyleSheet = function CSSStyleSheet() {
-      this._text = '';
-      this.cssRules = [];
-      this.insertRule = function (r, i) {
-        var idx = (i === undefined || i === null) ? this.cssRules.length : Math.max(0, Math.min(this.cssRules.length, i | 0));
-        this.cssRules.splice(idx, 0, { cssText: String(r) });
-        this._text = this.cssRules.map(function (x) { return x.cssText; }).join('\n');
-        return idx;
-      };
-      this.deleteRule = function (i) {
-        if (i >= 0 && i < this.cssRules.length) {
-          this.cssRules.splice(i, 1);
-          this._text = this.cssRules.map(function (x) { return x.cssText; }).join('\n');
-        }
-      };
-      this.replaceSync = function (text) {
-        this._text = String(text || '');
-        this.cssRules = this._text ? [{ cssText: this._text }] : [];
-      };
-      this.replace = function (text) { this.replaceSync(text); return Promise.resolve(this); };
-    };
-  }
   // A shadow root's styles apply only inside it. The engine keeps shadow content as
   // children of the host, so its sheet is added to the document with every selector
   // scoped under the host tag: `a` becomes `tag a`, `:host(.x)` becomes `tag.x`, and
@@ -2611,6 +2510,11 @@
       var tag = hostEl && hostEl.tagName ? String(hostEl.tagName).toLowerCase() : '';
       var css = sheets.map(function (s) {
         if (!s) return '';
+        // A CSSOM sheet re-syncs its adopters when script changes its rules.
+        if (typeof g.__nirvanaSheetEngineText === 'function' && s instanceof g.CSSStyleSheet) {
+          g.__nirvanaSheetAdopted(s, sheets, targetOrHost, hostEl);
+          return g.__nirvanaSheetEngineText(s);
+        }
         if (s._text) return s._text;
         if (Array.isArray(s.cssRules)) return s.cssRules.map(function (r) { return typeof r === 'string' ? r : (r && r.cssText || ''); }).join('\n');
         return '';
@@ -2652,7 +2556,11 @@
     try {
       Object.defineProperty(doc, 'adoptedStyleSheets', {
         get: function () { return _docAdopted; },
-        set: function (v) { _docAdopted = Array.isArray(v) ? v : []; g.__nirvanaSyncAdopted(_docAdopted, doc); },
+        set: function (v) {
+          if (typeof g.__nirvanaCheckAdopted === 'function') v = g.__nirvanaCheckAdopted(v);
+          _docAdopted = Array.isArray(v) ? v : [];
+          g.__nirvanaSyncAdopted(_docAdopted, doc);
+        },
         configurable: true
       });
     } catch (_) {}

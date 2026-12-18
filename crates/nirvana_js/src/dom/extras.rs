@@ -172,6 +172,25 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     install_media_natives(vm);
     crate::dom::range::install_natives(vm, &handle);
 
+    // `__nirvanaSetSheetText(styleEl, text, source)`: the CSSOM text of a `<style>`
+    // element's sheet, made while the element's text was `source` (`null` text clears).
+    let h = handle.clone();
+    let set_sheet = host_fn(vm, "__nirvanaSetSheetText", 3, move |vm, _this, args, _| {
+        let Some(id) = crate::host::node_id(vm, &arg(args, 0)) else { return Ok(Value::Undefined) };
+        let text = arg(args, 1);
+        let value = if matches!(text, Value::Null | Value::Undefined) {
+            None
+        } else {
+            let text = vm.to_string(&text)?.to_string();
+            let source = vm.to_string(&arg(args, 2))?.to_string();
+            Some((text, source))
+        };
+        h.dom.borrow_mut().set_sheet_override(id, value);
+        Ok(Value::Undefined)
+    });
+    global_set(vm, "__nirvanaSetSheetText", Value::Object(set_sheet));
+    crate::webapi::cssom::install(vm);
+
     if let Err(e) = eval_cached_prelude!(vm, DOM_PRELUDE, "nirvana:dom_prelude") {
         eprintln!("nirvana_js: DOM prelude failed: {e}");
     }

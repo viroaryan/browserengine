@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 nirvana_core = { path = "../nirvana_core" }
+nirvana_css = { path = "../nirvana_css" }
 nirvana_dom = { path = "../nirvana_dom" }
 nirvana_font = { path = "../nirvana_font" }
 nirvana_html = { path = "../nirvana_html" }

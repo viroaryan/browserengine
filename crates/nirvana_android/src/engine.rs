@@ -6358,6 +6358,11 @@ pub(crate) fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<
                     css_text.push_str(text);
                 }
             }
+            // Rules that script changed through `style.sheet` (CSSOM) replace the
+            // element's own text until that text changes.
+            if let Some(cssom) = dom.sheet_override(node_id, &css_text) {
+                css_text = cssom.to_string();
+            }
             if !css_text.trim().is_empty() {
                 // A `<style>` inside a shadow root styles only that root's content.
                 if let Some(host_tag) = shadow_host_tag(dom, node_id) {

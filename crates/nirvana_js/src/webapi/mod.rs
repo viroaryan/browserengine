@@ -6,6 +6,7 @@ use std::hash::{BuildHasher, Hasher};
 use priti12::{Value, Vm};
 
 pub mod compression;
+pub mod cssom;
 pub mod font_loading;
 pub mod geometry;
 pub mod transform_list;
