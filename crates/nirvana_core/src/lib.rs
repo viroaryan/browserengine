@@ -3,6 +3,7 @@
 
 pub mod arena;
 pub mod brotli;
+pub mod brotli_enc;
 mod brotli_tables;
 pub mod color;
 pub mod colorspace;

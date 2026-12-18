@@ -5,6 +5,10 @@ use std::hash::{BuildHasher, Hasher};
 
 use priti12::{Value, Vm};
 
+pub mod compression;
+pub mod geometry;
+pub mod transform_list;
+
 /// Installs standard Web API constructors, observers, `URL`, `queueMicrotask`,
 /// WHATWG Streams (`ReadableStream`, `WritableStream`, `TransformStream`),
 /// CSPRNG `crypto.getRandomValues`, and `Event`/`MouseEvent`/`KeyboardEvent`.
@@ -31,6 +35,8 @@ pub fn install_web_apis(vm: &mut Vm) {
     if let Err(e) = crate::host::eval_cached_prelude!(vm, STREAMS_PRELUDE, "nirvana:streams") {
         eprintln!("nirvana_js: streams prelude failed: {e}");
     }
+    geometry::install(vm);
+    compression::install(vm);
 }
 
 const STREAMS_PRELUDE: &str = include_str!("streams_prelude.js");

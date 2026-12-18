@@ -16,13 +16,13 @@ const BLOCK_LEN_BASE: [u32; 26] = [
     1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625,
 ];
 const BLOCK_LEN_EXTRA: [u8; 26] = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24];
-const INSERT_BASE: [u32; 24] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594];
-const INSERT_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24];
-const COPY_BASE: [u32; 24] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118];
-const COPY_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24];
+pub(crate) const INSERT_BASE: [u32; 24] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594];
+pub(crate) const INSERT_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24];
+pub(crate) const COPY_BASE: [u32; 24] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118];
+pub(crate) const COPY_EXTRA: [u8; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24];
 /// (insert code base, copy code base) of each 64-symbol cell of the command alphabet.
-const CELLS: [(u32, u32); 11] = [(0, 0), (0, 8), (0, 0), (0, 8), (8, 0), (8, 8), (0, 16), (16, 0), (8, 16), (16, 8), (16, 16)];
-const CODE_LENGTH_ORDER: [usize; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+pub(crate) const CELLS: [(u32, u32); 11] = [(0, 0), (0, 8), (0, 0), (0, 8), (8, 0), (8, 8), (0, 16), (16, 0), (8, 16), (16, 8), (16, 16)];
+pub(crate) const CODE_LENGTH_ORDER: [usize; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 const CL_PREFIX_LEN: [u8; 16] = [2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4];
 const CL_PREFIX_VALUE: [u8; 16] = [0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5];
 
@@ -98,6 +98,11 @@ impl<'a> Bits<'a> {
         let v = self.peek(n);
         self.consume(n)?;
         Ok(v)
+    }
+
+    /// Bytes of input used so far (a partly read byte counts as used).
+    fn consumed(&self) -> usize {
+        self.pos - (self.count / 8) as usize
     }
 
     fn align(&mut self) {
@@ -478,8 +483,32 @@ fn dictionary_word(out: &mut Vec<u8>, len: usize, word_id: usize) -> Result<()> 
 /// Decompresses a Brotli stream into `out` (appending). On error `out` keeps what was
 /// decoded so far, so a truncated download still shows its beginning.
 pub fn decompress_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<()> {
+    decode_stream(data, out, limit).map(|_| ())
+}
+
+/// Like [`decompress_into`], but returns how many bytes of `data` the stream used, so
+/// a caller can tell trailing bytes after the final meta-block apart from the stream.
+pub fn decompress_prefix(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<usize> {
+    decode_stream(data, out, limit)
+}
+
+/// Whether `err` only means the input ended early: more bytes may still make the
+/// stream decodable.
+pub fn is_truncation(err: &BrotliError) -> bool {
+    matches!(err.0, "truncated stream" | "truncated uncompressed block" | "truncated metadata")
+}
+
+/// Smallest and largest window sizes of the large-window extension.
+const LARGE_MIN_WBITS: u32 = 10;
+const LARGE_MAX_WBITS: u32 = 30;
+/// Most extra bits a distance code can carry, in standard and large-window streams.
+const MAX_DISTANCE_BITS: usize = 24;
+const LARGE_MAX_DISTANCE_BITS: usize = 62;
+
+fn decode_stream(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<usize> {
     let base = out.len();
     let mut br = Bits::new(data);
+    let mut large_window = false;
     let wbits = if br.read(1)? == 0 {
         16
     } else {
@@ -489,7 +518,19 @@ pub fn decompress_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<(
         } else {
             match br.read(3)? {
                 0 => 17,
-                1 => return Err(bad("large-window brotli is not supported")),
+                1 => {
+                    // Large-window extension (lgwin 10..=30): a reserved zero bit,
+                    // then the window size in six bits.
+                    if br.read(1)? != 0 {
+                        return Err(bad("invalid large-window header"));
+                    }
+                    let bits = br.read(6)?;
+                    if !(LARGE_MIN_WBITS..=LARGE_MAX_WBITS).contains(&bits) {
+                        return Err(bad("invalid large-window size"));
+                    }
+                    large_window = true;
+                    bits
+                }
                 m => 8 + m,
             }
         }
@@ -501,7 +542,7 @@ pub fn decompress_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<(
     loop {
         let is_last = br.read(1)? == 1;
         if is_last && br.read(1)? == 1 {
-            return Ok(());
+            return Ok(br.consumed());
         }
         let nibbles = match br.read(2)? {
             3 => 0,
@@ -522,7 +563,7 @@ pub fn decompress_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<(
             br.align();
             br.skip_bytes(skip)?;
             if is_last {
-                return Ok(());
+                return Ok(br.consumed());
             }
             continue;
         }
@@ -557,7 +598,8 @@ pub fn decompress_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<(
         for _ in 0..cmd_blocks.n {
             cmd_codes.push(read_code(&mut br, 704)?);
         }
-        let dist_alphabet = 16 + ndirect as usize + (48 << npostfix);
+        let max_dist_bits = if large_window { LARGE_MAX_DISTANCE_BITS } else { MAX_DISTANCE_BITS };
+        let dist_alphabet = 16 + ndirect as usize + (max_dist_bits << (npostfix + 1));
         let mut dist_codes = Vec::with_capacity(dist_trees as usize);
         for _ in 0..dist_trees {
             dist_codes.push(read_code(&mut br, dist_alphabet)?);
@@ -621,6 +663,9 @@ pub fn decompress_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<(
                 _ => {
                     let x = dcode - ndirect as usize - 16;
                     let ndistbits = 1 + (x >> (npostfix + 1)) as u32;
+                    if ndistbits > 30 {
+                        return Err(bad("invalid distance"));
+                    }
                     let hcode = x >> npostfix;
                     let lcode = x & postfix_mask;
                     let offset = ((2 + (hcode & 1)) << ndistbits) - 4;
@@ -661,7 +706,7 @@ pub fn decompress_into(data: &[u8], out: &mut Vec<u8>, limit: usize) -> Result<(
             }
         }
         if is_last {
-            return Ok(());
+            return Ok(br.consumed());
         }
     }
 }
@@ -671,4 +716,22 @@ pub fn decompress(data: &[u8], limit: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     decompress_into(data, &mut out, limit)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod large_window_tests {
+    use super::*;
+
+    #[test]
+    fn large_window_streams_decode() {
+        // "Hello World" encoded with large_window = true and lgwin = 25.
+        let data = [17u8, 25, 20, 0, 2, 72, 101, 108, 108, 111, 32, 87, 111, 114, 108, 100, 3];
+        let mut out = Vec::new();
+        decompress_into(&data, &mut out, 1 << 20).unwrap();
+        assert_eq!(out, b"Hello World");
+        // A large-window size below the minimum is refused.
+        let mut bad_size = data;
+        bad_size[1] = 9;
+        assert!(decompress_into(&bad_size, &mut Vec::new(), 1 << 20).is_err());
+    }
 }

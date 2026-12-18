@@ -693,7 +693,7 @@
   }
   def(EP, 'insertAdjacentElement', function (pos, el) { return insertAdjacent(this, pos, el); });
   def(EP, 'insertAdjacentText', function (pos, text) { insertAdjacent(this, pos, doc.createTextNode(String(text))); });
-  def(EP, 'getClientRects', function () { var r = this.getBoundingClientRect(); return r && (r.width || r.height) ? [r] : []; });
+  def(EP, 'getClientRects', function () { var r = this.getBoundingClientRect(); var list = r && (r.width || r.height) ? [r] : []; return g.__nirvanaGeometry ? g.__nirvanaGeometry.rectList(list) : list; });
   // Element scrolling. `<html>` scrolls the page; other elements scroll when they are
   // scroll containers (`overflow: auto | scroll | hidden`) with overflowing content.
   function scrollArgs(a, b, base) {
@@ -2352,7 +2352,7 @@
    'CSSKeyframesRule', 'CSSKeyframeRule', 'CSSLayerBlockRule', 'CSSLayerStatementRule',
    'CSSSupportsRule', 'StyleSheet', 'StyleSheetList', 'MediaList', 'MediaQueryList', 'Selection',
    'TreeWalker', 'NodeIterator', 'Location', 'History', 'Navigator', 'Screen', 'Storage',
-   'DOMStringMap', 'DOMImplementation', 'ElementInternals', 'DOMPoint', 'DOMPointReadOnly', 'DOMQuad',
+   'DOMStringMap', 'DOMImplementation', 'ElementInternals',
    'Window', 'XPathResult', 'HTMLAllCollection', 'HTMLFormControlsCollection',
    'HTMLOptionsCollection', 'RadioNodeList', 'ValidityState', 'TextMetrics', 'TimeRanges',
    'MediaError', 'TextTrack', 'Crypto', 'SubtleCrypto', 'CryptoKey',
@@ -2467,17 +2467,9 @@
   if (typeof Symbol !== 'undefined' && Symbol.iterator) {
     def(g.HTMLCollection.prototype, Symbol.iterator, Array.prototype[Symbol.iterator]);
   }
-  if (typeof g.DOMRect === 'undefined') {
-    g.DOMRect = function DOMRect(x, y, w, h) {
-      this.x = this.left = x || 0; this.y = this.top = y || 0; this.width = w || 0; this.height = h || 0;
-      this.right = this.x + this.width; this.bottom = this.y + this.height;
-    };
-    g.DOMRectReadOnly = g.DOMRect;
-  }
-  if (typeof g.DOMMatrix === 'undefined') {
-    g.DOMMatrix = function DOMMatrix() { this.a = 1; this.b = 0; this.c = 0; this.d = 1; this.e = 0; this.f = 0; this.m41 = 0; this.m42 = 0; this.is2D = true; this.isIdentity = true; };
-    g.WebKitCSSMatrix = g.DOMMatrix;
-  }
+  // Geometry interfaces come from the geometry prelude; switch on the
+  // Window-only members (string constructor, stringifier, WebKitCSSMatrix).
+  if (typeof g.__nirvanaGeomWindow === 'function') g.__nirvanaGeomWindow();
   if (typeof g.CSSStyleSheet === 'undefined') {
     g.CSSStyleSheet = function CSSStyleSheet() {
       this._text = '';

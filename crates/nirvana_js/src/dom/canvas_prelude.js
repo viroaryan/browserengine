@@ -171,7 +171,30 @@
     return null;
   };
   Path2D.prototype.__hasPoint = function () { return this._ops.length > 0; };
-  Path2D.prototype.addPath = function (p) { if (p instanceof Path2D) this._ops = this._ops.concat(p._ops); };
+  // addPath(path, optional DOMMatrix2DInit transform = {}): the dictionary is
+  // validated (TypeError on conflicting members); a non-finite or missing
+  // transform adds the path unchanged per the spec's "ignore" rule.
+  Path2D.prototype.addPath = function (p, transform) {
+    if (!(p instanceof Path2D)) throw new TypeError("Failed to execute 'addPath' on 'Path2D': parameter 1 is not of type 'Path2D'.");
+    var geom = g.__nirvanaGeometry;
+    var el = geom ? geom.matrix2DInit(transform) : null;
+    var ops = p._ops;
+    if (!el || !finite(el[0], el[1], el[4], el[5], el[12], el[13]) ||
+        (el[0] === 1 && el[1] === 0 && el[4] === 0 && el[5] === 1 && el[12] === 0 && el[13] === 0)) {
+      this._ops = this._ops.concat(ops.map(function (o) { return o.slice(); }));
+      return;
+    }
+    var a = el[0], b = el[1], c = el[4], d = el[5], e = el[12], f = el[13];
+    for (var i = 0; i < ops.length; i++) {
+      var o = ops[i].slice();
+      for (var k = 1; k + 1 < o.length; k += 2) {
+        var x = o[k], y = o[k + 1];
+        o[k] = a * x + c * y + e;
+        o[k + 1] = b * x + d * y + f;
+      }
+      this._ops.push(o);
+    }
+  };
   g.Path2D = Path2D;
 
   function parseSvgPath(path, d) {
@@ -412,14 +435,23 @@
   };
   C.transform = function (a, b, c, d, e, f) { if (finite(a, b, c, d, e, f)) this._st.m = mul(this._st.m, [+a, +b, +c, +d, +e, +f]); };
   C.setTransform = function (a, b, c, d, e, f) {
-    if (a && typeof a === 'object') { var o = a; a = o.a; b = o.b; c = o.c; d = o.d; e = o.e; f = o.f; }
-    if (a === undefined) { this._st.m = [1, 0, 0, 1, 0, 0]; return; }
+    if (arguments.length <= 1) {
+      // setTransform(optional DOMMatrix2DInit transform = {})
+      var geom = g.__nirvanaGeometry;
+      var el = geom ? geom.matrix2DInit(a) : (function (o) {
+        o = o || {};
+        return [o.a === undefined ? 1 : +o.a, o.b === undefined ? 0 : +o.b, 0, 0, o.c === undefined ? 0 : +o.c, o.d === undefined ? 1 : +o.d, 0, 0, 0, 0, 1, 0, o.e === undefined ? 0 : +o.e, o.f === undefined ? 0 : +o.f, 0, 1];
+      })(a);
+      if (finite(el[0], el[1], el[4], el[5], el[12], el[13])) this._st.m = [el[0], el[1], el[4], el[5], el[12], el[13]];
+      return;
+    }
     if (finite(a, b, c, d, e, f)) this._st.m = [+a, +b, +c, +d, +e, +f];
   };
   C.resetTransform = function () { this._st.m = [1, 0, 0, 1, 0, 0]; };
   C.getTransform = function () {
     var m = this._st.m;
-    return g.DOMMatrix ? new g.DOMMatrix(m) : { a: m[0], b: m[1], c: m[2], d: m[3], e: m[4], f: m[5] };
+    if (g.__nirvanaGeometry) return g.__nirvanaGeometry.newMatrix([m[0], m[1], 0, 0, m[2], m[3], 0, 0, 0, 0, 1, 0, m[4], m[5], 0, 1], true);
+    return { a: m[0], b: m[1], c: m[2], d: m[3], e: m[4], f: m[5] };
   };
   C.setLineDash = function (arr) {
     if (!Array.isArray(arr)) return;

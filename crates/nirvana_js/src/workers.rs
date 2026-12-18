@@ -419,9 +419,9 @@ pub fn install_workers(vm: &mut Vm, state: WorkersHostState) {
             .map(|t| collect_transfer_list(vm, &t))
             .unwrap_or_default();
         let rec = structured_serialize(vm, &val, &transfers)
-            .map_err(|e| vm.type_error(&format!("DataCloneError: {}", e.0)))?;
+            .map_err(|e| crate::host::dom_exception(vm, "DataCloneError", &e.0))?;
         structured_deserialize(vm, &rec)
-            .map_err(|e| vm.type_error(&format!("DataCloneError: {}", e.0)))
+            .map_err(|e| crate::host::dom_exception(vm, "DataCloneError", &e.0))
     });
     vm.define(g, Rc::from("structuredClone"), Value::Object(sc_fn));
 
@@ -476,7 +476,7 @@ pub fn install_workers(vm: &mut Vm, state: WorkersHostState) {
             let msg = args.get(1).cloned().unwrap_or(Value::Undefined);
             let transfers = args.get(2).map(|t| collect_transfer_list(vm, t)).unwrap_or_default();
             let rec = structured_serialize(vm, &msg, &transfers)
-                .map_err(|e| vm.type_error(&format!("DataCloneError: {}", e.0)))?;
+                .map_err(|e| crate::host::dom_exception(vm, "DataCloneError", &e.0))?;
             nirvana_workers::worker::check_shareable(vm, &rec, st.cross_origin_isolated.get())?;
             let inner = st.inner.borrow();
             inner.telemetry.record_post(rec.nodes.len() * 32);
@@ -560,7 +560,7 @@ pub fn install_workers(vm: &mut Vm, state: WorkersHostState) {
             let msg = args.get(1).cloned().unwrap_or(Value::Undefined);
             let transfers = args.get(2).map(|t| collect_transfer_list(vm, t)).unwrap_or_default();
             let rec = structured_serialize(vm, &msg, &transfers)
-                .map_err(|e| vm.type_error(&format!("DataCloneError: {}", e.0)))?;
+                .map_err(|e| crate::host::dom_exception(vm, "DataCloneError", &e.0))?;
             nirvana_workers::worker::check_shareable(vm, &rec, st.cross_origin_isolated.get())?;
             let inner = st.inner.borrow();
             inner.telemetry.record_post(rec.nodes.len() * 32);
@@ -610,7 +610,7 @@ pub fn install_workers(vm: &mut Vm, state: WorkersHostState) {
             let bid = BroadcastId(args.first().and_then(|v| vm.to_number(v).ok()).unwrap_or(0.0) as u64);
             let msg = args.get(1).cloned().unwrap_or(Value::Undefined);
             let rec = structured_serialize(vm, &msg, &[])
-                .map_err(|e| vm.type_error(&format!("DataCloneError: {}", e.0)))?;
+                .map_err(|e| crate::host::dom_exception(vm, "DataCloneError", &e.0))?;
             nirvana_workers::worker::check_shareable(vm, &rec, st.cross_origin_isolated.get())?;
             let inner = st.inner.borrow();
             inner.telemetry.record_post(rec.nodes.len() * 32);

@@ -481,6 +481,7 @@
   }
   function elementRects(el) { return el.getClientRects ? Array.prototype.slice.call(el.getClientRects()) : []; }
   function rectList(list) {
+    if (g.__nirvanaGeometry) return g.__nirvanaGeometry.rectList(list);
     Object.defineProperty(list, 'item', { value: function (i) { return this[i >>> 0] || null; }, configurable: true });
     return list;
   }

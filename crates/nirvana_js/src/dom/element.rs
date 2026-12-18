@@ -36,6 +36,11 @@ pub struct NodeNatives {
     class_list_len: ObjRef,
     /// `classList.value` getter and setter (the raw `class` attribute).
     class_list_value: (ObjRef, ObjRef),
+    /// Getters (and setters) that build an element's `style`, `classList` and `dataset`
+    /// the first time a script reads them.
+    lazy_style: (ObjRef, ObjRef),
+    lazy_class_list: (ObjRef, ObjRef),
+    lazy_dataset: ObjRef,
     /// Whether the methods and accessors were installed on `Node.prototype` (the normal
     /// case). If the DOM prelude is missing they are copied onto every wrapper instead.
     adopted: std::cell::Cell<bool>,
@@ -56,6 +61,11 @@ impl NodeNatives {
             self.class_list_len,
             self.class_list_value.0,
             self.class_list_value.1,
+            self.lazy_style.0,
+            self.lazy_style.1,
+            self.lazy_class_list.0,
+            self.lazy_class_list.1,
+            self.lazy_dataset,
         ]);
         out.extend(self.style.iter().map(|m| m.1));
         out.extend(self.class_list.iter().map(|m| m.1));
@@ -118,40 +128,14 @@ pub fn create_element_object(vm: &mut Vm, handle: DomHandle, node_id: NodeId) ->
     let owner_doc = global_get(vm, "document");
     vm.define_hidden(element, "ownerDocument", owner_doc);
 
-    // style: a Proxy (from the prelude) over a small object of style natives.
-    let raw_style = vm.new_object();
-    if let Value::Object(rs) = raw_style {
-        vm.define_hidden(rs, "__nodeId", Value::Number(raw_id as f64));
-        for (name, f) in &natives.style {
-            vm.define_hidden(rs, name, Value::Object(*f));
-        }
+    // `style`, `classList` and `dataset` exist on elements only, and are built on first
+    // use: most nodes a page creates never have them read, and building them eagerly
+    // made every createElement call several times slower.
+    if kind == 1 {
+        vm.define_host_accessor(element, "style", Some(natives.lazy_style.0), Some(natives.lazy_style.1));
+        vm.define_host_accessor(element, "classList", Some(natives.lazy_class_list.0), Some(natives.lazy_class_list.1));
+        vm.define_host_accessor(element, "dataset", Some(natives.lazy_dataset), None);
     }
-    // The prelude installs `style` on the element as an accessor (so `el.style = "…"`
-    // sets the inline style); a plain property is the fallback.
-    let style = call_global(vm, "__createStyleProxy", &[raw_style, Value::Object(element)])
-        .and_then(Result::ok)
-        .unwrap_or(Value::Undefined);
-    if !matches!(style, Value::Object(_)) {
-        vm.define(element, Rc::from("style"), style);
-    }
-
-    let class_list = vm.new_object();
-    if let Value::Object(cl) = class_list {
-        vm.define_hidden(cl, "__nodeId", Value::Number(raw_id as f64));
-        for (name, f) in &natives.class_list {
-            vm.define_hidden(cl, name, Value::Object(*f));
-        }
-        vm.define_host_accessor(cl, "length", Some(natives.class_list_len), None);
-        vm.define_host_accessor(cl, "value", Some(natives.class_list_value.0), Some(natives.class_list_value.1));
-        // Inherit `values` / `entries` / `@@iterator` from `DOMTokenList.prototype`, so
-        // `for (c of el.classList)`, spread and `Array.from` work.
-        let ctor = crate::host::global_get(vm, "DOMTokenList");
-        if matches!(ctor, Value::Object(_))
-            && let Ok(Value::Object(proto)) = vm.get(&ctor, "prototype") {
-                let _ = vm.set_proto_of(cl, Some(proto));
-            }
-    }
-    vm.define_hidden(element, "classList", class_list);
 
     if !natives.adopted.get() {
         for (name, f) in &natives.methods {
@@ -171,13 +155,115 @@ pub fn create_element_object(vm: &mut Vm, handle: DomHandle, node_id: NodeId) ->
         }
     }
 
-    if let Some(Ok(ds)) = call_global(vm, "__createDatasetProxy", &[Value::Object(element)]) {
-        vm.define(element, Rc::from("dataset"), ds);
-    }
-
     let tag = handle.dom.borrow().tag_name(node_id).map(str::to_string);
     crate::dom::extras::assign_prototype(vm, element, kind, tag.as_deref());
     Ok(element)
+}
+
+/// Builds an element's `style` proxy. The prelude's `__createStyleProxy` replaces the
+/// lazy `style` accessor with the real one (whose setter writes `cssText`).
+fn build_style(vm: &mut Vm, natives: &NodeNatives, element: ObjRef, raw_id: u32) -> Value {
+    let raw_style = vm.new_object();
+    if let Value::Object(rs) = raw_style {
+        vm.define_hidden(rs, "__nodeId", Value::Number(f64::from(raw_id)));
+        for (name, f) in &natives.style {
+            vm.define_hidden(rs, name, Value::Object(*f));
+        }
+    }
+    let style = call_global(vm, "__createStyleProxy", &[raw_style.clone(), Value::Object(element)])
+        .and_then(Result::ok)
+        .unwrap_or(Value::Undefined);
+    if !matches!(style, Value::Object(_)) {
+        // Without the prelude the raw object stands in for the proxy.
+        vm.define(element, Rc::from("style"), raw_style.clone());
+        return raw_style;
+    }
+    style
+}
+
+/// The element's `classList`, built and kept on a hidden property the first time it is
+/// read. `classList` itself stays an accessor so assigning to it sets the class
+/// attribute ([PutForwards=value]) however often it was read before.
+fn build_class_list_object(vm: &mut Vm, natives: &NodeNatives, element: ObjRef, raw_id: u32) -> Value {
+    if let Ok(existing @ Value::Object(_)) = vm.get(&Value::Object(element), CLASS_LIST_SLOT) {
+        return existing;
+    }
+    let class_list = vm.new_object();
+    if let Value::Object(cl) = class_list {
+        vm.define_hidden(cl, "__nodeId", Value::Number(f64::from(raw_id)));
+        for (name, f) in &natives.class_list {
+            vm.define_hidden(cl, name, Value::Object(*f));
+        }
+        vm.define_host_accessor(cl, "length", Some(natives.class_list_len), None);
+        vm.define_host_accessor(cl, "value", Some(natives.class_list_value.0), Some(natives.class_list_value.1));
+        // Inherit `values` / `entries` / `@@iterator` from `DOMTokenList.prototype`, so
+        // `for (c of el.classList)`, spread and `Array.from` work.
+        let ctor = crate::host::global_get(vm, "DOMTokenList");
+        if matches!(ctor, Value::Object(_))
+            && let Ok(Value::Object(proto)) = vm.get(&ctor, "prototype")
+        {
+            let _ = vm.set_proto_of(cl, Some(proto));
+        }
+    }
+    vm.define_hidden(element, CLASS_LIST_SLOT, class_list.clone());
+    class_list
+}
+
+/// Hidden own property that holds a built `classList`.
+const CLASS_LIST_SLOT: &str = "__classList";
+
+/// The element and node id behind `this` in a lazy member accessor.
+fn lazy_target(vm: &mut Vm, this: &Value) -> Option<(ObjRef, u32)> {
+    let Value::Object(o) = this else { return None };
+    let id = node_id(vm, this)?;
+    Some((*o, id.raw()))
+}
+
+/// The lazy `style`, `classList` and `dataset` accessors shared by every element.
+fn build_lazy_members(vm: &mut Vm, handle: &DomHandle) -> ((ObjRef, ObjRef), (ObjRef, ObjRef), ObjRef) {
+    let h = handle.clone();
+    let style_get = host_fn(vm, "get style", 0, move |vm, this, _args, _| {
+        let Some((el, raw)) = lazy_target(vm, &this) else { return Ok(Value::Undefined) };
+        let n = natives(vm, &h);
+        Ok(build_style(vm, &n, el, raw))
+    });
+    let h = handle.clone();
+    let style_set = host_fn(vm, "set style", 1, move |vm, this, args, _| {
+        let Some((el, raw)) = lazy_target(vm, &this) else { return Ok(Value::Undefined) };
+        let n = natives(vm, &h);
+        let style = build_style(vm, &n, el, raw);
+        let v = arg(args, 0);
+        let text = if matches!(v, Value::Null | Value::Undefined) { js_str("") } else { Value::str(&vm.to_string(&v)?) };
+        vm.set(&style, Rc::from("cssText"), text, false)?;
+        Ok(Value::Undefined)
+    });
+    let h = handle.clone();
+    let class_get = host_fn(vm, "get classList", 0, move |vm, this, _args, _| {
+        let Some((el, raw)) = lazy_target(vm, &this) else { return Ok(Value::Undefined) };
+        let n = natives(vm, &h);
+        Ok(build_class_list_object(vm, &n, el, raw))
+    });
+    let h = handle.clone();
+    let class_set = host_fn(vm, "set classList", 1, move |vm, this, args, _| {
+        // [PutForwards=value]
+        let Some((el, raw)) = lazy_target(vm, &this) else { return Ok(Value::Undefined) };
+        let n = natives(vm, &h);
+        let list = build_class_list_object(vm, &n, el, raw);
+        let v = Value::str(&vm.to_string(&arg(args, 0))?);
+        vm.set(&list, Rc::from("value"), v, false)?;
+        Ok(Value::Undefined)
+    });
+    let dataset_get = host_fn(vm, "get dataset", 0, move |vm, this, _args, _| {
+        let Some((el, _)) = lazy_target(vm, &this) else { return Ok(Value::Undefined) };
+        match call_global(vm, "__createDatasetProxy", &[Value::Object(el)]) {
+            Some(Ok(ds)) => {
+                vm.define(el, Rc::from("dataset"), ds.clone());
+                Ok(ds)
+            }
+            _ => Ok(Value::Undefined),
+        }
+    });
+    ((style_get, style_set), (class_get, class_set), dataset_get)
 }
 
 /// Puts the shared node natives on the prototypes now, so `Node.prototype.appendChild`
@@ -572,6 +658,10 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
                 None => (0.0, 0.0, 0.0, 0.0),
             };
             let n = Value::Number;
+            // A real DOMRect when the geometry interfaces are installed.
+            if let Some(Ok(rect @ Value::Object(_))) = call_global(vm, "__nirvanaMakeDOMRect", &[n(x), n(y), n(w), n(hgt)]) {
+                return Ok(rect);
+            }
             Ok(plain_object(
                 vm,
                 &[
@@ -847,6 +937,7 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         (get, set)
     };
 
+    let (lazy_style, lazy_class_list, lazy_dataset) = build_lazy_members(vm, handle);
     NodeNatives {
         methods: m,
         accessors: a,
@@ -856,6 +947,9 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         class_list: build_class_list(vm, handle),
         class_list_len,
         class_list_value,
+        lazy_style,
+        lazy_class_list,
+        lazy_dataset,
         adopted: std::cell::Cell::new(false),
     }
 }

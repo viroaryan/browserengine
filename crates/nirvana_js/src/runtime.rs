@@ -29,7 +29,7 @@ const TICKS_PER_ITERATION: u64 = 16;
 /// Work allowed for one script or callback run without a frame budget.
 const DEFAULT_TICKS: u64 = 40_000_000;
 /// Loop-iteration ceiling for one timer callback.
-const TIMER_LOOP_LIMIT: u64 = 1_200_000;
+const TIMER_LOOP_LIMIT: u64 = 4_000_000;
 /// A timer callback running longer than this is treated as a runaway.
 const RUNAWAY_TIMER_MS: u64 = 1_200;
 /// Most timer callbacks one `step_timers` call runs: a page can re-arm zero-delay timers

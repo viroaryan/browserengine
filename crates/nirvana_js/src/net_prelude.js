@@ -128,6 +128,32 @@
     return bodyToString(body, headers);
   }
 
+  // Reads a byte stream to its end; every chunk must be a Uint8Array.
+  function readStreamBytes(stream) {
+    var reader = stream.getReader();
+    var parts = [];
+    var total = 0;
+    function step() {
+      return reader.read().then(function (r) {
+        if (r.done) {
+          var out = new Uint8Array(total);
+          var at = 0;
+          for (var i = 0; i < parts.length; i++) { out.set(parts[i], at); at += parts[i].byteLength; }
+          return out.buffer;
+        }
+        if (!(r.value instanceof Uint8Array)) {
+          var err = new TypeError('Response body chunks must be Uint8Array');
+          reader.cancel(err);
+          throw err;
+        }
+        parts.push(r.value);
+        total += r.value.byteLength;
+        return step();
+      });
+    }
+    return step();
+  }
+
   class Response {
     constructor(body, init) {
       init = init || {};
@@ -143,11 +169,19 @@
       this._hasBody = body != null || init._bin != null;
       this._bodyStream = null;
       this._bin = null;
+      // A ReadableStream body is read when the body is consumed.
+      this._fromStream = typeof g.ReadableStream === 'function' && body instanceof g.ReadableStream;
+      if (this._fromStream) {
+        this._bodyStream = body;
+        this._text = null;
+        return;
+      }
       if (init._bin) this._bin = init._bin;
       else if (body instanceof ArrayBuffer) this._bin = body;
       else if (body != null && ArrayBuffer.isView(body)) this._bin = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
       else if (typeof Blob !== 'undefined' && body instanceof Blob && body._u8) this._bin = body._u8.slice().buffer;
-      this._text = body == null ? '' : (this._bin ? null : bodyToString(body, null));
+      // Binary bodies (including network responses that carry only `_bin`) decode lazily.
+      this._text = this._bin ? null : (body == null ? '' : bodyToString(body, null));
     }
     get _textValue() {
       if (this._text === null) this._text = new TextDecoder().decode(new Uint8Array(this._bin));
@@ -157,6 +191,9 @@
       if (this.bodyUsed || this._streamDisturbed || (this._bodyStream && this._bodyStream.locked)) return Promise.reject(new TypeError('Body has already been consumed.'));
       this.bodyUsed = true;
       this._streamDisturbed = true;
+      if (this._fromStream) {
+        return readStreamBytes(this._bodyStream).then(function (b) { return new TextDecoder().decode(new Uint8Array(b)); });
+      }
       return Promise.resolve(this._textValue);
     }
     text() { return this._consume(); }
@@ -165,6 +202,7 @@
       if (this.bodyUsed || this._streamDisturbed || (this._bodyStream && this._bodyStream.locked)) return Promise.reject(new TypeError('Body has already been consumed.'));
       this.bodyUsed = true;
       this._streamDisturbed = true;
+      if (this._fromStream) return readStreamBytes(this._bodyStream);
       if (this._bin) return Promise.resolve(this._bin.slice(0));
       return Promise.resolve(new TextEncoder().encode(this._text || '').buffer);
     }
@@ -177,9 +215,15 @@
     formData() { return Promise.reject(new TypeError('formData() is not supported')); }
     clone() {
       if (this.bodyUsed || this._streamDisturbed || (this._bodyStream && this._bodyStream.locked)) throw new TypeError('Response body is already used');
+      if (this._fromStream) {
+        var branches = this._bodyStream.tee();
+        this._bodyStream = branches[0];
+        return new Response(branches[1], { status: this.status, statusText: this.statusText, headers: new Headers(this.headers), url: this.url });
+      }
       return new Response(this._hasBody ? (this._bin ? this._bin.slice(0) : this._text) : null, { status: this.status, statusText: this.statusText, headers: new Headers(this.headers), url: this.url });
     }
     get body() {
+      if (this._fromStream) return this._bodyStream;
       if (!this._hasBody || typeof g.ReadableStream !== 'function') return null;
       if (!this._bodyStream) {
         var self = this;

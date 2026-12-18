@@ -246,6 +246,13 @@ fn collect(path: &Path, filter: Option<&str>, out: &mut Vec<PathBuf>) {
         return;
     }
     let name = path.to_string_lossy();
+    // Script-only tests run in the page the server makes for them (`X.any.html`).
+    if let Some(page) = script_test_page(path) {
+        if filter.is_none_or(|f| name.contains(f)) {
+            out.push(page);
+        }
+        return;
+    }
     let is_page = [".html", ".htm", ".xht", ".xhtml"].iter().any(|ext| name.ends_with(ext));
     if !is_page || name.contains("-ref.") || name.contains("/reference/") {
         return;
@@ -254,6 +261,50 @@ fn collect(path: &Path, filter: Option<&str>, out: &mut Vec<PathBuf>) {
         return;
     }
     out.push(path.to_path_buf());
+}
+
+/// For a `.any.js` or `.window.js` test that runs in a window, the path of the page the
+/// server makes for it (`.any.html`, `.window.html`). `None` for anything else, and for
+/// `.any.js` tests whose `// META: global=` leaves the window out.
+fn script_test_page(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let (stem, page_ext) = if let Some(stem) = name.strip_suffix(".any.js") {
+        (stem, ".any.html")
+    } else if let Some(stem) = name.strip_suffix(".window.js") {
+        (stem, ".window.html")
+    } else {
+        return None;
+    };
+    if page_ext == ".any.html" {
+        let source = std::fs::read_to_string(path).ok()?;
+        let globals = source
+            .lines()
+            .map(str::trim)
+            .take_while(|l| l.is_empty() || l.starts_with("//"))
+            .filter_map(|l| l.strip_prefix("//").map(str::trim))
+            .filter_map(|l| l.strip_prefix("META:").map(str::trim))
+            .find_map(|l| l.strip_prefix("global=").map(str::to_string));
+        if let Some(g) = globals
+            && !g.split(',').any(|x| matches!(x.trim(), "window" | "default"))
+        {
+            return None;
+        }
+    }
+    Some(path.with_file_name(format!("{stem}{page_ext}")))
+}
+
+/// The page source for a test file: the file itself, or for a script-only test the
+/// script it wraps (the page is made by the server).
+fn page_source(file: &Path) -> Option<(String, bool)> {
+    if let Ok(html) = std::fs::read_to_string(file) {
+        return Some((html, false));
+    }
+    let name = file.file_name()?.to_str()?;
+    let js = name
+        .strip_suffix(".any.html")
+        .map(|s| format!("{s}.any.js"))
+        .or_else(|| name.strip_suffix(".window.html").map(|s| format!("{s}.window.js")))?;
+    std::fs::read_to_string(file.with_file_name(js)).ok().map(|s| (s, true))
 }
 
 fn run(args: &[String]) -> i32 {
@@ -637,8 +688,8 @@ fn run_testharness(args: &[String]) -> i32 {
     let (mut pages, mut harness_ok, mut sub_pass, mut sub_total) = (0usize, 0usize, 0usize, 0usize);
     let mut lines = Vec::new();
     for file in &files {
-        let Ok(html) = std::fs::read_to_string(file) else { continue };
-        if !is_testharness(&html) {
+        let Some((html, script_test)) = page_source(file) else { continue };
+        if !script_test && !is_testharness(&html) {
             continue;
         }
         pages += 1;
@@ -690,6 +741,23 @@ fn run_testharness(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_tests_map_to_their_generated_pages() {
+        let dir = std::env::temp_dir().join(format!("wpt_any_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |n: &str, s: &str| std::fs::write(dir.join(n), s).unwrap();
+        write("a.any.js", "// META: global=window,worker\ntest(() => {});\n");
+        write("b.any.js", "// META: global=dedicatedworker\ntest(() => {});\n");
+        write("c.window.js", "test(() => {});\n");
+        assert_eq!(script_test_page(&dir.join("a.any.js")), Some(dir.join("a.any.html")));
+        assert_eq!(script_test_page(&dir.join("b.any.js")), None);
+        assert_eq!(script_test_page(&dir.join("c.window.js")), Some(dir.join("c.window.html")));
+        assert_eq!(script_test_page(&dir.join("d.html")), None);
+        let (src, script) = page_source(&dir.join("a.any.html")).unwrap();
+        assert!(script && src.contains("global=window"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reads_a_harness_result() {

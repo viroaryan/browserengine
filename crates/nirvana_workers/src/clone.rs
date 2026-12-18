@@ -165,7 +165,32 @@ pub enum CloneNode {
         byte_length: u32,
     },
     MessagePort(PortId),
+    /// A serializable platform object (the geometry interfaces: `DOMPoint`,
+    /// `DOMRect`, `DOMQuad`, `DOMMatrix` and their read-only bases), kept as its
+    /// interface name and the numbers that make up its state.
+    Platform {
+        interface: String,
+        numbers: Vec<f64>,
+    },
 }
+
+/// Interfaces whose objects serialize through the realm's platform hook.
+const PLATFORM_INTERFACES: &[&str] = &[
+    "DOMPointReadOnly",
+    "DOMPoint",
+    "DOMRectReadOnly",
+    "DOMRect",
+    "DOMQuad",
+    "DOMMatrixReadOnly",
+    "DOMMatrix",
+];
+
+/// Platform interfaces that are not serializable: cloning one throws a
+/// `DataCloneError` once the realm's hook confirms the object is branded.
+const UNSERIALIZABLE_PLATFORM_INTERFACES: &[&str] = &["DOMRectList"];
+
+/// Most numbers one platform object may carry (a matrix: flag plus 16).
+const MAX_PLATFORM_NUMBERS: usize = 32;
 
 /// Wire tag of a `SharedArrayBuffer`, which storage and IPC refuse.
 const SHARED_BUFFER_TAG: u8 = 255;
@@ -467,7 +492,26 @@ impl<'a> SerCtx<'a> {
                     return Ok(CloneVal::Node(id));
                 }
 
-                // 9. Array
+                // 9. Platform objects (geometry interfaces). Only objects the
+                // realm's hook recognises as branded take this path; a plain
+                // object that merely fakes the tag is cloned as an object.
+                if let Some(iface) = tag.strip_prefix("[object ").and_then(|s| s.strip_suffix(']'))
+                    && PLATFORM_INTERFACES.contains(&iface)
+                    && let Some((interface, numbers)) = platform_serialize(vm, val)
+                {
+                    let id = self.reserve_node(*obj)?;
+                    self.nodes[id as usize] = CloneNode::Platform { interface, numbers };
+                    return Ok(CloneVal::Node(id));
+                }
+
+                if let Some(iface) = tag.strip_prefix("[object ").and_then(|s| s.strip_suffix(']'))
+                    && UNSERIALIZABLE_PLATFORM_INTERFACES.contains(&iface)
+                    && platform_unserializable(vm, val)
+                {
+                    return Err(DataCloneError(format!("{iface} object could not be cloned")));
+                }
+
+                // 10. Array
                 if tag == "[object Array]" {
                     let id = self.reserve_node(*obj)?;
                     let len = vm.get(val, "length").ok().and_then(|v| vm.to_number(&v).ok()).unwrap_or(0.0) as u32;
@@ -563,6 +607,7 @@ pub fn structured_deserialize(vm: &mut Vm, record: &SerializedRecord) -> Result<
                 // Constructed in pass 2 once backing ArrayBuffers exist.
                 Value::Undefined
             }
+            CloneNode::Platform { interface, numbers } => platform_deserialize(vm, interface, numbers)?,
             CloneNode::MessagePort(pid) => {
                 let g = Value::Object(vm.global);
                 if let Ok(wrap) = vm.get(&g, "__nirvanaWrapPort")
@@ -691,6 +736,61 @@ fn object_tag(vm: &mut Vm, val: &Value) -> String {
         .and_then(|v| vm.to_string(&v).ok())
         .map(|s| s.to_string())
         .unwrap_or_else(|| "[object Object]".into())
+}
+
+/// Asks the realm's platform hook for `[interface, ...numbers]`; `None` when
+/// the object is not a branded platform object or no hook is installed.
+fn platform_serialize(vm: &mut Vm, val: &Value) -> Option<(String, Vec<f64>)> {
+    let g = Value::Object(vm.global);
+    let hook = vm.get(&g, "__nirvanaPlatformSerialize").ok()?;
+    if !vm.is_callable(&hook) {
+        return None;
+    }
+    let out = vm.call(&hook, Value::Undefined, std::slice::from_ref(val)).ok()?;
+    if !matches!(out, Value::Object(_)) {
+        return None;
+    }
+    let len = vm.get(&out, "length").ok().and_then(|v| vm.to_number(&v).ok())? as usize;
+    if len == 0 || len > MAX_PLATFORM_NUMBERS + 1 {
+        return None;
+    }
+    let first = vm.get(&out, "0").ok()?;
+    let interface = vm.to_string(&first).ok()?.to_string();
+    if !PLATFORM_INTERFACES.contains(&interface.as_str()) {
+        return None;
+    }
+    let mut numbers = Vec::with_capacity(len - 1);
+    for i in 1..len {
+        let v = vm.get(&out, &i.to_string()).ok()?;
+        numbers.push(vm.to_number(&v).ok()?);
+    }
+    Some((interface, numbers))
+}
+
+/// Whether the realm's hook marks `val` as a branded platform object that cannot be
+/// serialized (it answers `null` rather than `undefined`).
+fn platform_unserializable(vm: &mut Vm, val: &Value) -> bool {
+    let g = Value::Object(vm.global);
+    let Ok(hook) = vm.get(&g, "__nirvanaPlatformSerialize") else { return false };
+    if !vm.is_callable(&hook) {
+        return false;
+    }
+    matches!(vm.call(&hook, Value::Undefined, std::slice::from_ref(val)), Ok(Value::Null))
+}
+
+/// Rebuilds a platform object in the receiving realm.
+fn platform_deserialize(vm: &mut Vm, interface: &str, numbers: &[f64]) -> Result<Value, DataCloneError> {
+    let g = Value::Object(vm.global);
+    let hook = vm.get(&g, "__nirvanaPlatformDeserialize").unwrap_or(Value::Undefined);
+    if !vm.is_callable(&hook) {
+        return Err(DataCloneError(format!("{interface} cannot be deserialized in this realm")));
+    }
+    let values: Vec<Value> = numbers.iter().map(|n| Value::Number(*n)).collect();
+    let list = vm.new_array(values);
+    match vm.call(&hook, Value::Undefined, &[Value::str(interface), list]) {
+        Ok(obj @ Value::Object(_)) => Ok(obj),
+        _ => Err(DataCloneError(format!("{interface} could not be deserialized"))),
+    }
 }
 
 fn call_method0(vm: &mut Vm, obj: &Value, name: &str) -> Option<Value> {
@@ -890,6 +990,14 @@ fn encode_node(out: &mut Vec<u8>, n: &CloneNode) {
             out.push(11);
             put_u64(out, pid.0);
         }
+        CloneNode::Platform { interface, numbers } => {
+            out.push(12);
+            put_str(out, interface);
+            put_u32(out, numbers.len() as u32);
+            for n in numbers {
+                put_u64(out, n.to_bits());
+            }
+        }
     }
 }
 
@@ -975,6 +1083,21 @@ fn decode_node(b: &[u8], c: &mut usize) -> Result<CloneNode, DataCloneError> {
             byte_length: get_u32(b, c)?,
         }),
         11 => Ok(CloneNode::MessagePort(PortId(get_u64(b, c)?))),
+        12 => {
+            let interface = get_str(b, c)?;
+            if !PLATFORM_INTERFACES.contains(&interface.as_str()) {
+                return Err(DataCloneError(format!("unknown platform interface {interface}")));
+            }
+            let len = get_u32(b, c)? as usize;
+            if len > MAX_PLATFORM_NUMBERS {
+                return Err(DataCloneError("platform object carries too many values".into()));
+            }
+            let mut numbers = Vec::with_capacity(len);
+            for _ in 0..len {
+                numbers.push(f64::from_bits(get_u64(b, c)?));
+            }
+            Ok(CloneNode::Platform { interface, numbers })
+        }
         t => Err(DataCloneError(format!("unknown clone node tag {t}"))),
     }
 }

@@ -367,270 +367,21 @@ impl DomMatrixReadOnly {
         }
     }
 
-    /// Parses a CSS transform list (`none`, `matrix(...)`, `matrix3d(...)`,
-    /// `translate(...)`, `scale(...)`, `rotate(...)`, `skewX(...)`, `skewY(...)`, etc.).
+    /// Parses a CSS transform list (`none`, `matrix(...)`, `translate(...)`,
+    /// `rotate3d(...)`, `calc()` arguments …) the way the Geometry spec's
+    /// "parse a string into an abstract matrix" does: relative lengths,
+    /// percentages and CSS-wide keywords are errors, and any 3D transform
+    /// function makes the result 3D.
     pub fn from_css_string(input: &str) -> Result<Self, DomMatrixParseError> {
-        let trimmed = input.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
-            return Ok(Self::identity());
-        }
-        let mut acc = DomMatrix::identity();
-        let mut rest = trimmed;
-        while !rest.is_empty() {
-            rest = rest.trim_start();
-            if rest.is_empty() {
-                break;
-            }
-            let open = rest.find('(').ok_or_else(|| DomMatrixParseError {
-                message: format!("expected '(' in transform function near '{rest}'"),
-            })?;
-            let fn_name = rest[..open].trim().to_ascii_lowercase();
-            let after_open = &rest[open + 1..];
-            let close = after_open.find(')').ok_or_else(|| DomMatrixParseError {
-                message: format!("unclosed '(' in transform function '{fn_name}'"),
-            })?;
-            let args_str = after_open[..close].trim();
-            rest = &after_open[close + 1..];
+        crate::webapi::transform_list::parse_transform_list(input)
+            .map(|p| p.to_matrix())
+            .map_err(|e| DomMatrixParseError { message: e.0 })
+    }
 
-            let args: Vec<&str> = args_str
-                .split(',')
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .collect();
-
-            match fn_name.as_str() {
-                "matrix" => {
-                    if args.len() != 6 {
-                        return Err(DomMatrixParseError {
-                            message: format!("matrix() requires 6 args, got {}", args.len()),
-                        });
-                    }
-                    let v = parse_css_number_list(&args)?;
-                    let m = DomMatrixReadOnly::from_2d(v[0], v[1], v[2], v[3], v[4], v[5]);
-                    acc.multiply_self(&m);
-                }
-                "matrix3d" => {
-                    if args.len() != 16 {
-                        return Err(DomMatrixParseError {
-                            message: format!("matrix3d() requires 16 args, got {}", args.len()),
-                        });
-                    }
-                    let v = parse_css_number_list(&args)?;
-                    let mut arr = [0.0; 16];
-                    arr.copy_from_slice(&v);
-                    let mut m = DomMatrixReadOnly::from_4x4(arr);
-                    m.is_2d = false;
-                    acc.multiply_self(&m);
-                }
-                "translate" => {
-                    if args.is_empty() || args.len() > 2 {
-                        return Err(DomMatrixParseError {
-                            message: "translate() requires 1 or 2 arguments".into(),
-                        });
-                    }
-                    let tx = parse_css_length_px(args[0])?;
-                    let ty = if args.len() == 2 {
-                        parse_css_length_px(args[1])?
-                    } else {
-                        0.0
-                    };
-                    acc.translate_self(tx, ty, 0.0);
-                }
-                "translatex" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "translateX() requires 1 argument".into(),
-                        });
-                    }
-                    acc.translate_self(parse_css_length_px(args[0])?, 0.0, 0.0);
-                }
-                "translatey" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "translateY() requires 1 argument".into(),
-                        });
-                    }
-                    acc.translate_self(0.0, parse_css_length_px(args[0])?, 0.0);
-                }
-                "translatez" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "translateZ() requires 1 argument".into(),
-                        });
-                    }
-                    acc.translate_self(0.0, 0.0, parse_css_length_px(args[0])?);
-                }
-                "translate3d" => {
-                    if args.len() != 3 {
-                        return Err(DomMatrixParseError {
-                            message: "translate3d() requires 3 arguments".into(),
-                        });
-                    }
-                    acc.translate_self(
-                        parse_css_length_px(args[0])?,
-                        parse_css_length_px(args[1])?,
-                        parse_css_length_px(args[2])?,
-                    );
-                }
-                "scale" => {
-                    if args.is_empty() || args.len() > 2 {
-                        return Err(DomMatrixParseError {
-                            message: "scale() requires 1 or 2 arguments".into(),
-                        });
-                    }
-                    let sx = parse_css_number(args[0])?;
-                    let sy = if args.len() == 2 {
-                        parse_css_number(args[1])?
-                    } else {
-                        sx
-                    };
-                    acc.scale_self(sx, sy, 1.0, 0.0, 0.0, 0.0);
-                }
-                "scalex" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "scaleX() requires 1 argument".into(),
-                        });
-                    }
-                    acc.scale_self(parse_css_number(args[0])?, 1.0, 1.0, 0.0, 0.0, 0.0);
-                }
-                "scaley" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "scaleY() requires 1 argument".into(),
-                        });
-                    }
-                    acc.scale_self(1.0, parse_css_number(args[0])?, 1.0, 0.0, 0.0, 0.0);
-                }
-                "scalez" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "scaleZ() requires 1 argument".into(),
-                        });
-                    }
-                    acc.scale_self(1.0, 1.0, parse_css_number(args[0])?, 0.0, 0.0, 0.0);
-                }
-                "scale3d" => {
-                    if args.len() != 3 {
-                        return Err(DomMatrixParseError {
-                            message: "scale3d() requires 3 arguments".into(),
-                        });
-                    }
-                    acc.scale_self(
-                        parse_css_number(args[0])?,
-                        parse_css_number(args[1])?,
-                        parse_css_number(args[2])?,
-                        0.0,
-                        0.0,
-                        0.0,
-                    );
-                }
-                "rotate" | "rotatez" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: format!("{fn_name}() requires 1 argument"),
-                        });
-                    }
-                    let deg = parse_css_angle_deg(args[0])?;
-                    if fn_name == "rotatez" {
-                        acc.rotate_axis_angle_self(0.0, 0.0, 1.0, deg);
-                    } else {
-                        acc.rotate_self(0.0, 0.0, deg);
-                    }
-                }
-                "rotatex" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "rotateX() requires 1 argument".into(),
-                        });
-                    }
-                    acc.rotate_axis_angle_self(1.0, 0.0, 0.0, parse_css_angle_deg(args[0])?);
-                }
-                "rotatey" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "rotateY() requires 1 argument".into(),
-                        });
-                    }
-                    acc.rotate_axis_angle_self(0.0, 1.0, 0.0, parse_css_angle_deg(args[0])?);
-                }
-                "rotate3d" => {
-                    if args.len() != 4 {
-                        return Err(DomMatrixParseError {
-                            message: "rotate3d() requires 4 arguments".into(),
-                        });
-                    }
-                    acc.rotate_axis_angle_self(
-                        parse_css_number(args[0])?,
-                        parse_css_number(args[1])?,
-                        parse_css_number(args[2])?,
-                        parse_css_angle_deg(args[3])?,
-                    );
-                }
-                "skewx" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "skewX() requires 1 argument".into(),
-                        });
-                    }
-                    acc.skew_x_self(parse_css_angle_deg(args[0])?);
-                }
-                "skewy" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "skewY() requires 1 argument".into(),
-                        });
-                    }
-                    acc.skew_y_self(parse_css_angle_deg(args[0])?);
-                }
-                "skew" => {
-                    if args.is_empty() || args.len() > 2 {
-                        return Err(DomMatrixParseError {
-                            message: "skew() requires 1 or 2 arguments".into(),
-                        });
-                    }
-                    let ax = parse_css_angle_deg(args[0])?.to_radians().tan();
-                    let ay = if args.len() == 2 {
-                        parse_css_angle_deg(args[1])?.to_radians().tan()
-                    } else {
-                        0.0
-                    };
-                    let skew_m = DomMatrixReadOnly::from_2d(1.0, ay, ax, 1.0, 0.0, 0.0);
-                    acc.multiply_self(&skew_m);
-                }
-                "perspective" => {
-                    if args.len() != 1 {
-                        return Err(DomMatrixParseError {
-                            message: "perspective() requires 1 argument".into(),
-                        });
-                    }
-                    let d = parse_css_length_px(args[0])?;
-                    if d <= 0.0 {
-                        return Err(DomMatrixParseError {
-                            message: "perspective() distance must be positive".into(),
-                        });
-                    }
-                    let mut p = [
-                        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0 / d, 0.0,
-                        0.0, 0.0, 1.0,
-                    ];
-                    let pm = DomMatrixReadOnly {
-                        m: {
-                            p[11] = -1.0 / d;
-                            p
-                        },
-                        is_2d: false,
-                    };
-                    acc.multiply_self(&pm);
-                }
-                other => {
-                    return Err(DomMatrixParseError {
-                        message: format!("unknown CSS transform function '{other}'"),
-                    });
-                }
-            }
-        }
-        Ok(acc.as_readonly())
+    /// Builds a matrix from its 16 column-major elements and an explicit 2D
+    /// flag (the Geometry spec tracks "is 2D" separately from the values).
+    pub fn from_parts(m: [f64; 16], is_2d: bool) -> Self {
+        Self { m, is_2d }
     }
 
     // 2D element accessors
@@ -710,14 +461,11 @@ impl DomMatrixReadOnly {
 
     /// Returns whether this matrix is the identity matrix.
     pub fn is_identity(&self) -> bool {
-        const EPS: f64 = 1e-12;
+        // Exact comparison (0 and -0 both count as zero), as the spec says.
         let id = [
             1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
         ];
-        self.m
-            .iter()
-            .zip(id.iter())
-            .all(|(a, b)| (a - b).abs() <= EPS)
+        self.m.iter().zip(id.iter()).all(|(a, b)| a == b)
     }
 
     /// Returns a 16-element `f32` array in column-major order.
@@ -843,11 +591,9 @@ impl DomMatrixReadOnly {
 
     /// Transforms a `DOMPointReadOnly` by this matrix.
     pub fn transform_point(&self, pt: &DomPointReadOnly) -> DomPoint {
-        if self.is_2d && pt.z == 0.0 && pt.w == 1.0 {
-            let x = self.m[0] * pt.x + self.m[4] * pt.y + self.m[12];
-            let y = self.m[1] * pt.x + self.m[5] * pt.y + self.m[13];
-            return DomPoint::new(x, y, 0.0, 1.0);
-        }
+        // The spec pre-multiplies the point vector by the full 4x4 matrix,
+        // whatever "is 2D" says, so -0 and non-finite values come out the
+        // same as in every other engine.
         let x = self.m[0] * pt.x + self.m[4] * pt.y + self.m[8] * pt.z + self.m[12] * pt.w;
         let y = self.m[1] * pt.x + self.m[5] * pt.y + self.m[9] * pt.z + self.m[13] * pt.w;
         let z = self.m[2] * pt.x + self.m[6] * pt.y + self.m[10] * pt.z + self.m[14] * pt.w;
@@ -998,20 +744,16 @@ impl DomMatrix {
         oy: f64,
         oz: f64,
     ) -> &mut Self {
-        let has_origin = ox != 0.0 || oy != 0.0 || oz != 0.0;
-        if has_origin {
-            self.translate_self(ox, oy, oz);
-        }
+        // The spec always translates to the origin and back, even by zero.
+        self.translate_self(ox, oy, oz);
         let mut s = DomMatrixReadOnly::identity();
         s.m[0] = sx;
         s.m[5] = sy;
         s.m[10] = sz;
+        self.multiply_raw(&s.m);
+        self.translate_self(-ox, -oy, -oz);
         if sz != 1.0 || oz != 0.0 {
-            s.is_2d = false;
-        }
-        self.multiply_self(&s);
-        if has_origin {
-            self.translate_self(-ox, -oy, -oz);
+            self.inner.is_2d = false;
         }
         self
     }
@@ -1025,35 +767,30 @@ impl DomMatrix {
         self
     }
 
-    /// Post-multiplies by Euler rotations `(rot_x, rot_y, rot_z)` in degrees.
-    /// Per W3C Geometry spec: if only `rot_z` is non-zero (or `rot_x == 0 && rot_y == 0`),
-    /// stays 2D; otherwise applies Z, then Y, then X rotations and sets `is_2d = false`.
+    /// Post-multiplies by Euler rotations `(rot_x, rot_y, rot_z)` in degrees:
+    /// first around Z, then Y, then X, each with the CSS `rotate3d()`
+    /// matrix.  Rotating around X or Y by anything but ±0 makes the matrix
+    /// 3D; the spec always post-multiplies, even by a zero angle.
     pub fn rotate_self(&mut self, rot_x: f64, rot_y: f64, rot_z: f64) -> &mut Self {
-        if rot_z != 0.0 {
-            let rad = rot_z.to_radians();
-            let (s, c) = rad.sin_cos();
-            let rz = DomMatrixReadOnly::from_2d(c, s, -s, c, 0.0, 0.0);
-            self.multiply_self(&rz);
-        }
-        if rot_y != 0.0 {
-            self.rotate_axis_angle_self(0.0, 1.0, 0.0, rot_y);
-        }
-        if rot_x != 0.0 {
-            self.rotate_axis_angle_self(1.0, 0.0, 0.0, rot_x);
+        let three_d = rot_x != 0.0 || rot_y != 0.0;
+        self.multiply_raw(&crate::webapi::transform_list::rotation_3d(0.0, 0.0, 1.0, rot_z));
+        self.multiply_raw(&crate::webapi::transform_list::rotation_3d(0.0, 1.0, 0.0, rot_y));
+        self.multiply_raw(&crate::webapi::transform_list::rotation_3d(1.0, 0.0, 0.0, rot_x));
+        if three_d {
+            self.inner.is_2d = false;
         }
         self
     }
-
-    /// Rotates in 2D by `atan2(y, x)`.
+    /// Rotates around Z by the angle of the vector `(x, y)` (`atan2(y, x)`
+    /// in degrees; 0 when both are zero).
     pub fn rotate_from_vector_self(&mut self, x: f64, y: f64) -> &mut Self {
-        if x != 0.0 || y != 0.0 {
-            let deg = y.atan2(x).to_degrees();
-            self.rotate_self(0.0, 0.0, deg);
-        }
+        let deg = if x == 0.0 && y == 0.0 { 0.0 } else { y.atan2(x) * 180.0 / std::f64::consts::PI };
+        self.multiply_raw(&crate::webapi::transform_list::rotation_3d(0.0, 0.0, 1.0, deg));
         self
     }
-
-    /// Post-multiplies by a 3D axis-angle rotation around `(x, y, z)` by `angle_deg` degrees.
+    /// Post-multiplies by a rotation of `angle_deg` degrees around the axis
+    /// `(x, y, z)`; a zero axis rotates nothing.  An axis with an X or Y
+    /// component makes the matrix 3D.
     pub fn rotate_axis_angle_self(
         &mut self,
         x: f64,
@@ -1061,50 +798,26 @@ impl DomMatrix {
         z: f64,
         angle_deg: f64,
     ) -> &mut Self {
-        let len = (x * x + y * y + z * z).sqrt();
-        if len == 0.0 {
-            return self;
+        self.multiply_raw(&crate::webapi::transform_list::rotation_3d(x, y, z, angle_deg));
+        if x != 0.0 || y != 0.0 {
+            self.inner.is_2d = false;
         }
-        let (nx, ny, nz) = (x / len, y / len, z / len);
-        let rad = angle_deg.to_radians();
-        let (s, c) = rad.sin_cos();
-        let t = 1.0 - c;
-        let m = [
-            t * nx * nx + c,
-            t * nx * ny + s * nz,
-            t * nx * nz - s * ny,
-            0.0,
-            t * nx * ny - s * nz,
-            t * ny * ny + c,
-            t * ny * nz + s * nx,
-            0.0,
-            t * nx * nz + s * ny,
-            t * ny * nz - s * nx,
-            t * nz * nz + c,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            1.0,
-        ];
-        let is_2d_rot = nx == 0.0 && ny == 0.0;
-        let rm = DomMatrixReadOnly {
-            m,
-            is_2d: is_2d_rot,
-        };
-        self.multiply_self(&rm)
+        self
     }
-
+    /// `self = self × m` without touching the 2D flag.
+    fn multiply_raw(&mut self, m: &[f64; 16]) {
+        self.inner.m = mat4_mul(&self.inner.m, m);
+    }
     /// Post-multiplies by a 2D X skew by `sx_deg` degrees.
     pub fn skew_x_self(&mut self, sx_deg: f64) -> &mut Self {
-        let t = sx_deg.to_radians().tan();
+        let t = (sx_deg * std::f64::consts::PI / 180.0).tan();
         let m = DomMatrixReadOnly::from_2d(1.0, 0.0, t, 1.0, 0.0, 0.0);
         self.multiply_self(&m)
     }
 
     /// Post-multiplies by a 2D Y skew by `sy_deg` degrees.
     pub fn skew_y_self(&mut self, sy_deg: f64) -> &mut Self {
-        let t = sy_deg.to_radians().tan();
+        let t = (sy_deg * std::f64::consts::PI / 180.0).tan();
         let m = DomMatrixReadOnly::from_2d(1.0, t, 0.0, 1.0, 0.0, 0.0);
         self.multiply_self(&m)
     }
@@ -1119,7 +832,8 @@ impl DomMatrix {
             let e = self.inner.m[12];
             let f = self.inner.m[13];
             let det = a * d - b * c;
-            if det.abs() < 1e-15 || !det.is_finite() {
+            let finite = [a, b, c, d, e, f].iter().all(|v| v.is_finite());
+            if det == 0.0 || !det.is_finite() || !finite {
                 self.inner.m = [f64::NAN; 16];
                 self.inner.is_2d = false;
                 return self;
@@ -1238,7 +952,7 @@ fn mat4_inverse(m: &[f64; 16]) -> Option<[f64; 16]> {
         - m[8] * m[2] * m[5];
 
     let det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-    if det.abs() < 1e-15 || !det.is_finite() {
+    if det == 0.0 || !det.is_finite() || !m.iter().all(|v| v.is_finite()) {
         return None;
     }
     let inv_det = 1.0 / det;
@@ -1248,64 +962,9 @@ fn mat4_inverse(m: &[f64; 16]) -> Option<[f64; 16]> {
     Some(inv)
 }
 
+/// ECMAScript `Number::toString`, which the Geometry stringifier uses.
 fn fmt_css_num(v: f64) -> String {
-    let clean = if v.abs() < 1e-12 { 0.0 } else { v };
-    if (clean - clean.round()).abs() < 1e-9 {
-        format!("{}", clean.round() as i64)
-    } else {
-        let s = format!("{clean:.6}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    }
-}
-
-fn parse_css_number(s: &str) -> Result<f64, DomMatrixParseError> {
-    s.trim().parse::<f64>().map_err(|_| DomMatrixParseError {
-        message: format!("invalid number '{s}'"),
-    })
-}
-
-fn parse_css_number_list(args: &[&str]) -> Result<Vec<f64>, DomMatrixParseError> {
-    args.iter().map(|s| parse_css_number(s)).collect()
-}
-
-fn parse_css_length_px(s: &str) -> Result<f64, DomMatrixParseError> {
-    let t = s.trim();
-    if let Some(num) = t.strip_suffix("px") {
-        parse_css_number(num)
-    } else if let Some(num) = t.strip_suffix("em") {
-        Ok(parse_css_number(num)? * 16.0)
-    } else if let Some(num) = t.strip_suffix("rem") {
-        Ok(parse_css_number(num)? * 16.0)
-    } else if let Some(num) = t.strip_suffix("pt") {
-        Ok(parse_css_number(num)? * (96.0 / 72.0))
-    } else if let Some(num) = t.strip_suffix("in") {
-        Ok(parse_css_number(num)? * 96.0)
-    } else if let Some(num) = t.strip_suffix("cm") {
-        Ok(parse_css_number(num)? * (96.0 / 2.54))
-    } else if let Some(num) = t.strip_suffix("mm") {
-        Ok(parse_css_number(num)? * (96.0 / 25.4))
-    } else {
-        parse_css_number(t)
-    }
-}
-
-fn parse_css_angle_deg(s: &str) -> Result<f64, DomMatrixParseError> {
-    let t = s.trim().to_ascii_lowercase();
-    if let Some(num) = t.strip_suffix("deg") {
-        parse_css_number(num)
-    } else if let Some(num) = t.strip_suffix("grad") {
-        Ok(parse_css_number(num)? * 0.9)
-    } else if let Some(num) = t.strip_suffix("rad") {
-        Ok(parse_css_number(num)?.to_degrees())
-    } else if let Some(num) = t.strip_suffix("turn") {
-        Ok(parse_css_number(num)? * 360.0)
-    } else if t == "0" {
-        Ok(0.0)
-    } else {
-        Err(DomMatrixParseError {
-            message: format!("invalid CSS angle '{s}'"),
-        })
-    }
+    priti12::numconv::number_to_string(v)
 }
 
 // ============================================================================
@@ -5279,60 +4938,43 @@ impl CompressionStream {
     }
 }
 
-impl StreamTransformer for CompressionStream {
-    fn transform(
-        &mut self,
-        chunk: StreamChunk,
-        output: &mut ReadableStream,
-    ) -> Result<(), StreamError> {
-        let bytes = chunk.into_bytes()?;
-        let mut out = Vec::new();
+impl CompressionStream {
+    fn header(&self) -> &'static [u8] {
+        match self.format {
+            // RFC 1952 10-byte GZIP header (ID1, ID2, CM=8, FLG=0, MTIME=0, XFL=0, OS=255)
+            CompressionFormat::Gzip => &[0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xFF],
+            // RFC 1950 2-byte ZLIB header (CMF=0x78, FLG=0x9C; (0x78*256+0x9C) % 31 == 0)
+            CompressionFormat::Deflate => &[0x78, 0x9C],
+            CompressionFormat::DeflateRaw => &[],
+        }
+    }
+
+    /// Compresses `bytes`, appending whatever output is ready to `out`.
+    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<u8>) -> Result<(), StreamError> {
         if !self.header_emitted {
-            match self.format {
-                CompressionFormat::Gzip => {
-                    // RFC 1952 10-byte GZIP header (ID1, ID2, CM=8, FLG=0, MTIME=0, XFL=0, OS=255)
-                    out.extend_from_slice(&[0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xFF]);
-                }
-                CompressionFormat::Deflate => {
-                    // RFC 1950 2-byte ZLIB header (CMF=0x78, FLG=0x9C; (0x78*256+0x9C) % 31 == 0)
-                    out.extend_from_slice(&[0x78, 0x9C]);
-                }
-                CompressionFormat::DeflateRaw => {}
-            }
+            out.extend_from_slice(self.header());
             self.header_emitted = true;
         }
         match self.format {
             CompressionFormat::Gzip => {
-                self.crc32.update(&bytes);
+                self.crc32.update(bytes);
                 self.input_size = self.input_size.wrapping_add(bytes.len() as u32);
             }
             CompressionFormat::Deflate => {
-                self.adler32.update(&bytes);
+                self.adler32.update(bytes);
             }
             CompressionFormat::DeflateRaw => {}
         }
-        self.encoder.push(&bytes, &mut out)?;
-        if !out.is_empty() {
-            output.enqueue(StreamChunk::Bytes(out))?;
-        }
-        Ok(())
+        self.encoder.push(bytes, out)
     }
 
-    fn flush(&mut self, output: &mut ReadableStream) -> Result<(), StreamError> {
-        let mut out = Vec::new();
+    /// Ends the stream: the rest of the compressed data and the format's trailer.
+    pub fn end(&mut self, out: &mut Vec<u8>) -> Result<(), StreamError> {
         if !self.header_emitted {
-            match self.format {
-                CompressionFormat::Gzip => {
-                    out.extend_from_slice(&[0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xFF]);
-                }
-                CompressionFormat::Deflate => {
-                    out.extend_from_slice(&[0x78, 0x9C]);
-                }
-                CompressionFormat::DeflateRaw => {}
-            }
+            out.extend_from_slice(self.header());
             self.header_emitted = true;
         }
-        self.encoder.finish(&mut out)?;
+        self.encoder.finish(out)?;
         match self.format {
             CompressionFormat::Gzip => {
                 out.extend_from_slice(&self.crc32.finalize().to_le_bytes());
@@ -5343,6 +4985,28 @@ impl StreamTransformer for CompressionStream {
             }
             CompressionFormat::DeflateRaw => {}
         }
+        Ok(())
+    }
+}
+
+impl StreamTransformer for CompressionStream {
+    fn transform(
+        &mut self,
+        chunk: StreamChunk,
+        output: &mut ReadableStream,
+    ) -> Result<(), StreamError> {
+        let bytes = chunk.into_bytes()?;
+        let mut out = Vec::new();
+        self.feed(&bytes, &mut out)?;
+        if !out.is_empty() {
+            output.enqueue(StreamChunk::Bytes(out))?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, output: &mut ReadableStream) -> Result<(), StreamError> {
+        let mut out = Vec::new();
+        self.end(&mut out)?;
         if !out.is_empty() {
             output.enqueue(StreamChunk::Bytes(out))?;
         }
@@ -5513,31 +5177,47 @@ impl DecompressionStream {
             match self.format {
                 CompressionFormat::DeflateRaw => {
                     self.phase = DecompressPhase::Finished;
+                    if !leftover.is_empty() {
+                        return Err(StreamError::DecompressionError(
+                            "unexpected trailing data after compressed stream".into(),
+                        ));
+                    }
                 }
                 CompressionFormat::Gzip | CompressionFormat::Deflate => {
-                    self.trailer_buf.extend_from_slice(&leftover);
                     self.phase = DecompressPhase::Trailer;
+                    self.push_trailer(&leftover)?;
                 }
             }
         }
         Ok(())
     }
-}
 
-impl StreamTransformer for DecompressionStream {
-    fn transform(
-        &mut self,
-        chunk: StreamChunk,
-        output: &mut ReadableStream,
-    ) -> Result<(), StreamError> {
-        let bytes = chunk.into_bytes()?;
+    /// Trailer bytes after the DEFLATE body: CRC-32 + ISIZE (gzip) or Adler-32 (zlib).
+    /// Anything past the trailer is junk and errors the stream at once.
+    fn push_trailer(&mut self, bytes: &[u8]) -> Result<(), StreamError> {
+        let need = match self.format {
+            CompressionFormat::Gzip => 8,
+            CompressionFormat::Deflate => 4,
+            CompressionFormat::DeflateRaw => 0,
+        };
+        self.trailer_buf.extend_from_slice(bytes);
+        if self.trailer_buf.len() > need {
+            return Err(StreamError::DecompressionError(
+                "unexpected trailing data after compressed stream".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Decompresses `bytes`, appending the output to `out` even when the input then
+    /// turns out to be corrupt, so data before the error still reaches the reader.
+    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<u8>) -> Result<(), StreamError> {
         if bytes.is_empty() {
             return Ok(());
         }
-        let mut out = Vec::new();
         match self.phase {
             DecompressPhase::Header => {
-                self.header_buf.extend_from_slice(&bytes);
+                self.header_buf.extend_from_slice(bytes);
                 let consumed = match self.format {
                     CompressionFormat::Gzip => self.try_parse_gzip_header()?,
                     CompressionFormat::Deflate => self.try_parse_zlib_header()?,
@@ -5548,26 +5228,39 @@ impl StreamTransformer for DecompressionStream {
                     self.header_buf.clear();
                     self.phase = DecompressPhase::DeflateBody;
                     if !rest.is_empty() {
-                        self.feed_deflate(&rest, &mut out)?;
+                        self.feed_deflate(&rest, out)?;
                     }
                 }
+                Ok(())
             }
-            DecompressPhase::DeflateBody => {
-                self.feed_deflate(&bytes, &mut out)?;
-            }
-            DecompressPhase::Trailer => {
-                self.trailer_buf.extend_from_slice(&bytes);
-            }
-            DecompressPhase::Finished => {
-                return Err(StreamError::DecompressionError(
-                    "unexpected trailing data after compressed stream".into(),
-                ));
-            }
+            DecompressPhase::DeflateBody => self.feed_deflate(bytes, out),
+            DecompressPhase::Trailer => self.push_trailer(bytes),
+            DecompressPhase::Finished => Err(StreamError::DecompressionError(
+                "unexpected trailing data after compressed stream".into(),
+            )),
         }
+    }
+
+    /// Ends the input: errors when the stream was cut short or its checksum is wrong.
+    pub fn end(&mut self) -> Result<(), StreamError> {
+        let mut sink = ReadableStream::new();
+        StreamTransformer::flush(self, &mut sink)
+    }
+}
+
+impl StreamTransformer for DecompressionStream {
+    fn transform(
+        &mut self,
+        chunk: StreamChunk,
+        output: &mut ReadableStream,
+    ) -> Result<(), StreamError> {
+        let bytes = chunk.into_bytes()?;
+        let mut out = Vec::new();
+        let result = self.feed(&bytes, &mut out);
         if !out.is_empty() {
             output.enqueue(StreamChunk::Bytes(out))?;
         }
-        Ok(())
+        result
     }
 
     fn flush(&mut self, _output: &mut ReadableStream) -> Result<(), StreamError> {

@@ -430,7 +430,13 @@ fn c03_dom_matrix_2d_3d_inverse_and_css_roundtrip() {
 
     let inv = m.inverse();
     let prod = m.multiply(&inv.as_readonly());
-    assert!(prod.is_identity());
+    // rotate(90) has cos = 6.1e-17 rather than 0 (as in browsers), so the product is
+    // the identity only up to rounding; `isIdentity` itself is exact.
+    let identity = DomMatrixReadOnly::identity().to_float64_array();
+    for (got, want) in prod.to_float64_array().iter().zip(identity.iter()) {
+        assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+    }
+    assert!(!prod.is_identity());
 
     let p = DomPointReadOnly::from_2d(5.0, 7.0);
     let p_fwd = m.transform_point(&p);

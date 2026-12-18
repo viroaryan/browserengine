@@ -87,7 +87,8 @@ fn an_inline_element_has_one_box_per_line() {
     let n = num(&mut e, "document.getElementById('s').getClientRects().length");
     assert!(n >= 2.0, "{n} boxes");
     assert_eq!(num(&mut e, "document.getElementById('s').getClientRects()[1].top"), 30.0);
-    assert_eq!(js(&mut e, "document.getElementById('s').getClientRects() instanceof Array"), "true");
+    // A DOMRectList (CSSOM View), not an Array.
+    assert_eq!(js(&mut e, "document.getElementById('s').getClientRects() instanceof DOMRectList"), "true");
 }
 
 #[test]
