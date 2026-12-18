@@ -102,7 +102,7 @@ pub static LONGHANDS: &[Longhand] = &[
     lh("background-position-y", "[ center | [ top | bottom | y-start | y-end ] <length-percentage>? | <length-percentage> ]#", "0%", false),
     lh("background-repeat", "[ repeat-x | repeat-y | [ repeat | space | round | no-repeat ]{1,2} ]#", "repeat", false),
     lh("background-size", "[ [ <length-percentage-nonneg> | auto ]{1,2} | cover | contain ]#", "auto", false),
-    lh("baseline-shift", "<length-percentage> | sub | super | baseline", "0px", false),
+    lh("baseline-shift", "<length-percentage> | sub | super | baseline | top | center | bottom", "0px", false),
     lh("baseline-source", "auto | first | last", "auto", false),
     lh("block-size", concat!("auto | ", size_kw!()), "auto", false),
     lh("border-block-end-color", "<color>", "currentcolor", false),
@@ -801,6 +801,15 @@ pub fn longhand(name: &str) -> Option<&'static Longhand> {
     index().longhands.get(name).copied()
 }
 
+/// Every longhand in the order `getComputedStyle` lists them (CSSOM §6.7.2): standard
+/// names alphabetically, then the vendor-prefixed ones alphabetically.
+pub fn computed_longhand_order() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = LONGHANDS.iter().map(|l| l.name).collect();
+    names.sort_by(|a, b| a.starts_with('-').cmp(&b.starts_with('-')).then(a.cmp(b)));
+    names.dedup();
+    names
+}
+
 pub fn shorthand(name: &str) -> Option<&'static Shorthand> {
     index().shorthands.get(name).copied()
 }
@@ -996,5 +1005,20 @@ mod tests {
         assert_eq!(idl_attribute("-webkit-line-clamp"), "webkitLineClamp");
         assert!(matches!(lookup("margin"), Some(Property::Shorthand(_))));
         assert_eq!(shorthands_of("border-top-width")[0].name, "border");
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn computed_order_puts_prefixed_names_last() {
+        let names = computed_longhand_order();
+        assert!(names.len() > 100);
+        let first_prefixed = names.iter().position(|n| n.starts_with('-')).unwrap_or(names.len());
+        assert!(names[first_prefixed..].iter().all(|n| n.starts_with('-')));
+        assert!(names[..first_prefixed].windows(2).all(|w| w[0] < w[1]));
+        assert!(names.contains(&"color") && !names.contains(&"margin"));
     }
 }

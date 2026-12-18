@@ -15,11 +15,11 @@
     sheet: g.__cssomSheet, rule: g.__cssomRule, check: g.__cssomCheckInsert, decl: g.__cssomDecl,
     selector: g.__cssomSelector, page: g.__cssomPageSelector, key: g.__cssomKeyText, media: g.__cssomMedia,
     ident: g.__cssomIdent, str: g.__cssomString, url: g.__cssomUrl, kfname: g.__cssomKeyframesName,
-    idl: g.__cssomIdlNames
+    idl: g.__cssomIdlNames, order: g.__cssomComputedOrder, info: g.__cssomPropInfo
   };
   ['__cssomSheet', '__cssomRule', '__cssomCheckInsert', '__cssomDecl', '__cssomSelector', '__cssomPageSelector',
     '__cssomKeyText', '__cssomMedia', '__cssomIdent', '__cssomString', '__cssomUrl', '__cssomKeyframesName',
-    '__cssomIdlNames'].forEach(function (k) { try { delete g[k]; } catch (_) {} });
+    '__cssomIdlNames', '__cssomComputedOrder', '__cssomPropInfo'].forEach(function (k) { try { delete g[k]; } catch (_) {} });
   if (typeof N.sheet !== 'function') return;
 
   var priv = new WeakMap();
@@ -132,30 +132,53 @@
   function isCustom(name) { return name.length > 2 && name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45; }
   function propName(p) { p = str(p); return isCustom(p) ? p : p.toLowerCase(); }
   var DP = CSSStyleDeclaration.prototype;
-  accessor(DP, 'cssText', function () { return N.decl(P(this).state, 'text', '', '', '')[1]; },
-    function (v) { declCommit(this, declCall(this, 'settext', v === null ? '' : str(v))); });
-  accessor(DP, 'length', function () { return N.decl(P(this).state, 'len', '', '', '')[1]; });
-  accessor(DP, 'parentRule', function () { return P(this).rule; });
+  // A computed style declaration (getComputedStyle) keeps { c: true, el, pseudo, ok } in
+  // place of a declaration state: it reads through the style engine and is read-only.
+  function CS(o) { var p = P(o); return p.c ? p : null; }
+  function readOnly(what) {
+    return domErr('NoModificationAllowedError',
+      "Failed to execute '" + what + "' on 'CSSStyleDeclaration': These styles are computed, and therefore read-only.");
+  }
+  accessor(DP, 'cssText', function () {
+    if (CS(this)) return '';
+    return N.decl(P(this).state, 'text', '', '', '')[1];
+  }, function (v) {
+    if (CS(this)) throw readOnly('cssText');
+    declCommit(this, declCall(this, 'settext', v === null ? '' : str(v)));
+  });
+  accessor(DP, 'length', function () {
+    var c = CS(this);
+    if (c) return c.ok ? computedOrder().length : 0;
+    return N.decl(P(this).state, 'len', '', '', '')[1];
+  });
+  accessor(DP, 'parentRule', function () { var p = P(this); return p.c ? null : p.rule; });
   method(DP, 'item', function (i) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'item' on 'CSSStyleDeclaration': 1 argument required.");
+    var c = CS(this);
+    if (c) { var o = c.ok ? computedOrder() : []; i = u32(i); return i < o.length ? o[i] : ''; }
     return N.decl(P(this).state, 'item', String(u32(i)), '', '')[1];
   });
   method(DP, 'getPropertyValue', function (p) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'getPropertyValue' on 'CSSStyleDeclaration': 1 argument required.");
+    var c = CS(this);
+    if (c) return computedValue(c, propName(p));
     return N.decl(P(this).state, 'get', propName(p), '', '')[1];
   });
   method(DP, 'getPropertyPriority', function (p) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'getPropertyPriority' on 'CSSStyleDeclaration': 1 argument required.");
+    if (CS(this)) return '';
     return N.decl(P(this).state, 'prio', propName(p), '', '')[1];
   });
   method(DP, 'setProperty', function (p, value, priority) {
     if (arguments.length < 2) throw new TypeError("Failed to execute 'setProperty' on 'CSSStyleDeclaration': 2 arguments required.");
+    if (CS(this)) throw readOnly('setProperty');
     var v = value === null ? '' : str(value);
     var pr = priority === undefined || priority === null ? '' : str(priority).toLowerCase();
     declCommit(this, declCall(this, 'set', propName(p), v, pr));
   });
   method(DP, 'removeProperty', function (p) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'removeProperty' on 'CSSStyleDeclaration': 1 argument required.");
+    if (CS(this)) throw readOnly('removeProperty');
     var r = declCall(this, 'remove', propName(p));
     declCommit(this, r);
     return r[1];
@@ -168,13 +191,185 @@
       (function (attr, prop) {
         if (attr in DP) return;
         Object.defineProperty(DP, attr, {
-          get: function () { return N.decl(P(this).state, 'get', prop, '', '')[1]; },
-          set: function (v) { declCommit(this, declCall(this, 'set', prop, v === null ? '' : str(v), '')); },
+          get: function () {
+            var c = CS(this);
+            if (c) return computedValue(c, prop);
+            return N.decl(P(this).state, 'get', prop, '', '')[1];
+          },
+          set: function (v) {
+            if (CS(this)) throw readOnly('setProperty');
+            declCommit(this, declCall(this, 'set', prop, v === null ? '' : str(v), ''));
+          },
           enumerable: true, configurable: true
         });
       })(names[i][0], names[i][1]);
     }
   })();
+
+  // ---- getComputedStyle ---------------------------------------------------------------
+  var orderCache = null;
+  function computedOrder() {
+    if (!orderCache) orderCache = typeof N.order === 'function' ? N.order() : [];
+    return orderCache;
+  }
+  var infoCache = new Map();
+  // [canonical name, initial value, inherited, longhands] or null for unknown names.
+  function propInfo(name) {
+    if (infoCache.has(name)) return infoCache.get(name);
+    var r = typeof N.info === 'function' ? N.info(name) : null;
+    infoCache.set(name, r || null);
+    return r || null;
+  }
+  function engineValue(c, name) {
+    if (typeof g.__nirvanaComputedStyleProp !== 'function') return '';
+    var v;
+    try { v = c.pseudo ? g.__nirvanaComputedStyleProp(c.el, name, c.pseudo) : g.__nirvanaComputedStyleProp(c.el, name); } catch (_) { v = null; }
+    return v === undefined || v === null ? '' : String(v);
+  }
+  function computedValue(c, name) {
+    if (!c.ok) return '';
+    if (isCustom(name)) {
+      var cv = engineValue(c, name);
+      if (cv !== '') return cv;
+      // Custom properties inherit: the nearest inline declaration on the element or an
+      // ancestor.
+      for (var e = c.el; e && e.nodeType === 1; e = e.parentElement) {
+        try {
+          var iv = e.style && typeof e.style.getPropertyValue === 'function' ? e.style.getPropertyValue(name) : '';
+          if (iv) return iv;
+        } catch (_) {}
+      }
+      return '';
+    }
+    var info = propInfo(name);
+    if (!info) return '';
+    var canon = info[0];
+    var v = engineValue(c, canon);
+    if (v !== '') return v;
+    var longhands = info[3];
+    if (longhands && longhands.length) {
+      // A shorthand: rebuild it from its longhands' computed values.
+      var state = '';
+      for (var i = 0; i < longhands.length; i++) {
+        var lv = computedValue(c, longhands[i]);
+        if (lv === '') return '';
+        state = N.decl(state, 'set', longhands[i], lv, '')[0];
+      }
+      return N.decl(state, 'get', canon, '', '')[1];
+    }
+    if (c.pseudo) {
+      // No style for this pseudo-element: inherited properties come from the element.
+      if (info[2]) return computedValue(c.host, canon);
+      if (canon === 'display' && (c.pseudo === 'before' || c.pseudo === 'after')) {
+        // Children of flex and grid containers are blockified.
+        var hd = computedValue(c.host, 'display');
+        if (/(^|-)(flex|grid)$/.test(hd)) return 'block';
+      }
+      return initialValue(c, info[1]);
+    }
+    try {
+      var st = c.el.style;
+      var inl = st && typeof st.getPropertyValue === 'function' ? st.getPropertyValue(canon) : '';
+      if (inl) return inl;
+    } catch (_) {}
+    return initialValue(c, info[1]);
+  }
+  // An initial value as a computed value: color keywords resolve to colors.
+  function initialValue(c, v) {
+    var low = v.toLowerCase();
+    if (low === 'transparent') return 'rgba(0, 0, 0, 0)';
+    if (low === 'currentcolor') return computedValue(c, 'color') || v;
+    return v;
+  }
+  var KNOWN_PSEUDOS = {
+    'before': 1, 'after': 1, 'marker': 1, 'placeholder': 1, 'first-line': 1, 'first-letter': 1,
+    'selection': 1, 'backdrop': 1, 'file-selector-button': 1, 'grammar-error': 1, 'spelling-error': 1,
+    'target-text': 1, 'cue': 1, 'view-transition': 1, 'details-content': 1, 'scroll-marker': 1,
+    'scroll-marker-group': 1, 'picker-icon': 1, 'checkmark': 1
+  };
+  var LEGACY_PSEUDOS = { 'before': 1, 'after': 1, 'first-line': 1, 'first-letter': 1 };
+  var ARG_PSEUDOS = {
+    'highlight': 1, 'view-transition-group': 1, 'view-transition-image-pair': 1,
+    'view-transition-old': 1, 'view-transition-new': 1, 'part': 1, 'slotted': 1, 'picker': 1
+  };
+  // Functional pseudo-elements whose argument is one fixed keyword.
+  var ARG_KEYWORD = { 'picker': 'select' };
+  function isIdentStart(ch) { return /[A-Za-z_\u0080-\uffff]/.test(ch); }
+  // The identifier argument of `::name(<ident>)`, allowing whitespace around it and CSS
+  // escapes inside it, or null when the argument is not a single identifier.
+  function identArg(s, noSpace) {
+    var i = 0, n = s.length, out = '';
+    var ws = function (ch) { return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f'; };
+    while (!noSpace && i < n && ws(s[i])) i++;
+    var start = i;
+    if (s[i] === '-') { out += '-'; i++; if (s[i] === '-') { out += '-'; i++; } }
+    var first = true;
+    while (i < n) {
+      var ch = s[i];
+      if (ch === '\\') {
+        var m = /^[0-9a-fA-F]{1,6}[ \t\n\f]?/.exec(s.slice(i + 1));
+        if (m) { out += String.fromCodePoint(Math.min(parseInt(m[0], 16), 0x10ffff) || 0xfffd); i += 1 + m[0].length; }
+        else if (i + 1 < n && s[i + 1] !== '\n') { out += s[i + 1]; i += 2; }
+        else return null;
+      } else if (isIdentStart(ch) || (!first && /[0-9-]/.test(ch)) || (out === '-' && ch === '-')) {
+        out += ch; i++;
+      } else break;
+      first = false;
+    }
+    if (i === start || out === '' || out === '-' || /^-?[0-9]/.test(out)) return null;
+    while (!noSpace && i < n && ws(s[i])) i++;
+    return i === n ? out : null;
+  }
+  // Parses getComputedStyle's pseudo-element argument: { ok, name } where name is ''
+  // for the element itself and ok is false for an argument that names nothing.
+  function parsePseudo(arg) {
+    if (arg === undefined || arg === null) return { ok: true, name: '' };
+    var s = str(arg);
+    if (s === '' || s.charCodeAt(0) !== 58) return { ok: true, name: '' };
+    var dbl = s.charCodeAt(1) === 58;
+    var body = s.slice(dbl ? 2 : 1);
+    var paren = body.indexOf('(');
+    if (paren < 0) {
+      var plain = identArg(body, true);
+      if (plain === null) return { ok: false, name: '' };
+      var low = plain.toLowerCase();
+      if (dbl ? KNOWN_PSEUDOS[low] : LEGACY_PSEUDOS[low]) return { ok: true, name: low };
+      return { ok: false, name: '' };
+    }
+    if (!dbl) return { ok: false, name: '' };
+    var fname = identArg(body.slice(0, paren), true);
+    fname = fname === null ? '' : fname.toLowerCase();
+    if (!ARG_PSEUDOS[fname]) return { ok: false, name: '' };
+    // An unclosed argument is closed by the end of the text, as in any CSS.
+    var argText = body.charAt(body.length - 1) === ')' ? body.slice(paren + 1, body.length - 1) : body.slice(paren + 1);
+    var ident = identArg(argText);
+    if (ident === null) return { ok: false, name: '' };
+    if (ARG_KEYWORD[fname] && ident.toLowerCase() !== ARG_KEYWORD[fname]) return { ok: false, name: '' };
+    return { ok: true, name: fname };
+  }
+  g.getComputedStyle = function getComputedStyle(el, pseudo) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': 1 argument required, but only 0 present.");
+    if (!el || typeof el !== 'object' || el.nodeType !== 1) {
+      throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
+    }
+    var ps = parsePseudo(pseudo);
+    // An element that is not in this document's rendered tree has no style.
+    var rendered = true;
+    try {
+      rendered = el.isConnected !== false && (!g.document || el.ownerDocument === g.document);
+      // Children of a shadow host are rendered only when slotted.
+      for (var e = el; rendered && e && e.parentNode && e.parentNode.nodeType === 1; e = e.parentNode) {
+        if (e.parentNode.shadowRoot && !e.assignedSlot) rendered = false;
+      }
+    } catch (_) {}
+    if (!rendered) ps = { ok: false, name: '' };
+    var host = { c: true, el: el, pseudo: '', ok: true, host: null };
+    host.host = host;
+    var rec = ps.name ? { c: true, el: el, pseudo: ps.name, ok: ps.ok, host: host } : (ps.ok ? host : { c: true, el: el, pseudo: '', ok: false, host: host });
+    var d = make(CSSStyleDeclaration);
+    priv.set(d, rec);
+    return d;
+  };
 
   // ---- CSSRuleList --------------------------------------------------------------------
   var CSSRuleList = iface('CSSRuleList');

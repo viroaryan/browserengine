@@ -22,6 +22,7 @@ mod mse_jni;
 mod platform_codec;
 pub mod platform_services_hub;
 pub mod runtime_health_guard;
+pub mod resolved_style;
 pub mod sandbox;
 pub mod scroll_timelines;
 pub mod smooth_scroll_sched;

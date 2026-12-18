@@ -336,12 +336,80 @@ fn style_css_text(dom: &DomTree, node_id: NodeId) -> String {
             if !out.is_empty() {
                 out.push(' ');
             }
-            let k = k.to_ascii_lowercase();
-            let v = super::css_serialize::normalize_style_value(&k, v);
+            let k = if k.starts_with("--") { k.to_string() } else { k.to_ascii_lowercase() };
+            let v = match inline_value(&k, v) {
+                InlineValue::Canonical(c) => c,
+                InlineValue::Invalid => continue,
+                InlineValue::Verbatim => super::css_serialize::normalize_style_value(&k, v),
+            };
             out.push_str(&format!("{k}: {v};"));
         }
     }
     out
+}
+
+/// What the CSSOM core makes of an inline style value.
+#[derive(Debug, PartialEq)]
+enum InlineValue {
+    /// A valid value, in its CSSOM serialization (`.5%` reads `0.5%`, `url(a)` reads
+    /// `url("a")`).
+    Canonical(String),
+    /// A property the CSSOM core knows, with a value it does not accept: setting it
+    /// changes nothing (CSSOM §6.7.3 `setProperty` step 6).
+    Invalid,
+    /// A custom property, a property the core does not model, or a value that waits on
+    /// `var()` substitution: kept as written.
+    Verbatim,
+}
+
+fn inline_value(prop: &str, value: &str) -> InlineValue {
+    use nirvana_css::cssom::{declarations::DeclarationBlock, properties::canonical_name};
+    if prop.starts_with("--") || canonical_name(prop).is_none() {
+        return InlineValue::Verbatim;
+    }
+    // A declaration from `cssText` or the attribute may carry `!important`: check the
+    // value and keep the flag.
+    if let Some(rest) = strip_important(value) {
+        return match inline_value(prop, rest) {
+            InlineValue::Canonical(v) => InlineValue::Canonical(format!("{v} !important")),
+            other => other,
+        };
+    }
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") {
+        return InlineValue::Verbatim;
+    }
+    let mut block = DeclarationBlock::new();
+    if !block.set_property(prop, value, "") {
+        return InlineValue::Invalid;
+    }
+    match block.get_property_value(prop) {
+        v if v.is_empty() => InlineValue::Verbatim,
+        v => InlineValue::Canonical(v),
+    }
+}
+
+/// The value before a trailing `!important` (any case, spaces allowed after `!`).
+fn strip_important(value: &str) -> Option<&str> {
+    let t = value.trim_end();
+    let bang = t.rfind('!')?;
+    t[bang + 1..].trim().eq_ignore_ascii_case("important").then(|| t[..bang].trim_end())
+}
+
+/// `prop` of the inline style `text` as the CSSOM core reads it: the property's own
+/// declaration, or a shorthand rebuilt from its longhands. Empty when the core has
+/// nothing to say.
+fn inline_cssom_value(text: &str, prop: &str) -> String {
+    use nirvana_css::cssom::{declarations::DeclarationBlock, properties::canonical_name};
+    if text.is_empty() || prop.starts_with("--") || canonical_name(prop).is_none() {
+        return String::new();
+    }
+    // Values that wait on substitution keep their text exactly as written.
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("var(") || lower.contains("env(") || lower.contains("attr(") {
+        return String::new();
+    }
+    DeclarationBlock::parse(text).get_property_value(prop)
 }
 
 pub fn get_style_property(dom: &DomTree, node_id: NodeId, prop: &str) -> String {
@@ -350,13 +418,20 @@ pub fn get_style_property(dom: &DomTree, node_id: NodeId, prop: &str) -> String 
     }
     let prop_kebab = camel_to_kebab(prop);
     let current_style = dom.get_attribute(node_id, "style").unwrap_or("");
+    let read = inline_cssom_value(current_style, &prop_kebab);
+    if !read.is_empty() {
+        return read;
+    }
     for decl in split_declarations(current_style) {
         let decl = decl.trim();
         if let Some((k, v)) = decl.split_once(':')
             && k.trim().eq_ignore_ascii_case(&prop_kebab)
         {
             // A style attribute from the HTML reads back serialized, as a set value does.
-            return super::css_serialize::normalize_style_value(&prop_kebab, v.trim());
+            // The priority is not part of the value.
+            let v = v.trim();
+            let v = strip_important(v).unwrap_or(v);
+            return super::css_serialize::normalize_style_value(&prop_kebab, v);
         }
     }
     String::new()
@@ -372,8 +447,14 @@ pub fn set_style_property(dom: &mut DomTree, node_id: NodeId, prop: &str, val: &
                 if k.is_empty() {
                     continue;
                 }
-                let v = super::css_serialize::normalize_style_value(&k.to_ascii_lowercase(), v.trim());
-                text.push_str(&format!("{k}: {v}; "));
+                let key = if k.starts_with("--") { k.to_string() } else { k.to_ascii_lowercase() };
+                let v = close_open_blocks(v.trim());
+                let v = match inline_value(&key, &v) {
+                    InlineValue::Canonical(c) => c,
+                    InlineValue::Invalid => continue,
+                    InlineValue::Verbatim => super::css_serialize::normalize_style_value(&key, &v),
+                };
+                text.push_str(&format!("{key}: {v}; "));
             }
         }
         let text = text.trim();
@@ -397,7 +478,15 @@ pub fn set_style_property(dom: &mut DomTree, node_id: NodeId, prop: &str, val: &
         }
     }
     let closed = close_open_blocks(val.trim());
-    let normalized = super::css_serialize::normalize_style_value(&prop_kebab, &closed);
+    let normalized = if closed.is_empty() {
+        closed
+    } else {
+        match inline_value(&prop_kebab, &closed) {
+            InlineValue::Canonical(v) => v,
+            InlineValue::Invalid => return,
+            InlineValue::Verbatim => super::css_serialize::normalize_style_value(&prop_kebab, &closed),
+        }
+    };
     let val_trimmed = normalized.as_str();
     if val_trimmed.is_empty() {
         props.retain(|(k, _)| k != &prop_kebab);
@@ -490,5 +579,32 @@ mod close_blocks_tests {
         assert_eq!(close_open_blocks("red"), "red");
         assert_eq!(close_open_blocks("a)"), "a)");
         assert_eq!(close_open_blocks("\"(\" b"), "\"(\" b");
+    }
+}
+
+#[cfg(test)]
+mod inline_style_tests {
+    use super::*;
+
+    #[test]
+    fn values_serialize_through_the_cssom_core() {
+        assert_eq!(inline_value("background-position", "5% .5%"), InlineValue::Canonical("5% 0.5%".into()));
+        assert_eq!(inline_value("width", "-0px"), InlineValue::Canonical("0px".into()));
+        assert_eq!(inline_value("background-image", "url(http://localhost/)"), InlineValue::Canonical("url(\"http://localhost/\")".into()));
+        assert_eq!(inline_value("width", "bogus"), InlineValue::Invalid);
+        assert_eq!(inline_value("--x", " a  b "), InlineValue::Verbatim);
+        assert_eq!(inline_value("width", "var(--w)"), InlineValue::Verbatim);
+        assert_eq!(inline_value("-x-made-up", "1"), InlineValue::Verbatim);
+        assert_eq!(inline_value("color", "red ! IMPORTANT"), InlineValue::Canonical("red !important".into()));
+        assert_eq!(strip_important("a !important"), Some("a"));
+        assert_eq!(strip_important("a"), None);
+    }
+
+    #[test]
+    fn shorthands_and_longhands_read_each_other() {
+        assert_eq!(inline_cssom_value("margin: 1px 2px", "margin-left"), "2px");
+        assert_eq!(inline_cssom_value("margin-top: 1px; margin-right: 1px; margin-bottom: 1px; margin-left: 1px", "margin"), "1px");
+        assert_eq!(inline_cssom_value("", "margin"), "");
+        assert_eq!(inline_cssom_value("--a: 1", "--a"), "");
     }
 }

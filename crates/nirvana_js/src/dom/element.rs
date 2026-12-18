@@ -892,6 +892,19 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
             let Some(id) = node_id(vm, &this) else { return Ok(Value::Undefined) };
             let prop = arg_str(vm, args, 0)?;
             let val = arg_str(vm, args, 1)?;
+            // CSSOM §6.7.3: the priority is "important" (any case) or empty; anything
+            // else leaves the declaration alone.
+            let priority = match args.get(2) {
+                Some(Value::Undefined | Value::Null) | None => String::new(),
+                Some(v) => vm.to_string(v)?.to_string(),
+            };
+            let val = if priority.eq_ignore_ascii_case("important") && !val.trim().is_empty() {
+                format!("{val} !important")
+            } else if priority.is_empty() {
+                val
+            } else {
+                return Ok(Value::Undefined);
+            };
             set_inline_style(vm, &h, id, &prop, &val)?;
             Ok(Value::Undefined)
         });

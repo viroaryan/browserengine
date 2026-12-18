@@ -291,14 +291,84 @@ pub fn install(vm: &mut Vm) {
     });
     global_set(vm, "__cssomIdlNames", Value::Object(idl_fn));
 
+    let order_fn = host_fn(vm, "__cssomComputedOrder", 0, |vm, _this, _args, _| {
+        let names: Vec<String> = nirvana_css::cssom::properties::computed_longhand_order()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        Ok(str_array(vm, names))
+    });
+    global_set(vm, "__cssomComputedOrder", Value::Object(order_fn));
+    let info_fn = host_fn(vm, "__cssomPropInfo", 1, |vm, _this, args, _| {
+        let name = string_arg(vm, args, 0)?;
+        Ok(match prop_info(&name) {
+            Some(info) => {
+                let longs = str_array(vm, info.longhands);
+                let row = vec![
+                    Value::str(&info.canonical),
+                    Value::str(&info.initial),
+                    Value::Bool(info.inherited),
+                    longs,
+                ];
+                vm.new_array(row)
+            }
+            None => Value::Null,
+        })
+    });
+    global_set(vm, "__cssomPropInfo", Value::Object(info_fn));
+
     if let Err(e) = crate::host::eval_cached_prelude!(vm, CSSOM_PRELUDE, "nirvana:cssom") {
         eprintln!("nirvana_js: CSSOM prelude failed: {e}");
     }
 }
 
+/// What `getComputedStyle` needs to know about a property name.
+#[derive(Debug, PartialEq)]
+struct PropInfo {
+    /// The name after legacy aliases (`-webkit-transform` is `transform`).
+    canonical: String,
+    /// Initial value (longhands only; empty for shorthands and custom properties).
+    initial: String,
+    /// Whether the property inherits (custom properties do).
+    inherited: bool,
+    /// The longhands of a shorthand, empty for a longhand.
+    longhands: Vec<String>,
+}
+
+fn prop_info(name: &str) -> Option<PropInfo> {
+    use nirvana_css::cssom::properties::{canonical_name, longhand, shorthand};
+    let canonical = canonical_name(name)?;
+    if canonical.starts_with("--") {
+        return Some(PropInfo { canonical, initial: String::new(), inherited: true, longhands: Vec::new() });
+    }
+    if let Some(l) = longhand(&canonical) {
+        return Some(PropInfo { initial: l.initial.to_string(), inherited: l.inherited, longhands: Vec::new(), canonical });
+    }
+    let sh = shorthand(&canonical)?;
+    Some(PropInfo {
+        initial: String::new(),
+        inherited: false,
+        longhands: sh.longhands.iter().map(|l| l.to_string()).collect(),
+        canonical,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn property_info_for_computed_styles() {
+        let t = prop_info("-WEBKIT-transform").expect("alias");
+        assert_eq!(t.canonical, "transform");
+        assert!(!t.inherited && t.longhands.is_empty());
+        let c = prop_info("color").expect("color");
+        assert!(c.inherited);
+        let m = prop_info("margin").expect("shorthand");
+        assert_eq!(m.longhands, ["margin-top", "margin-right", "margin-bottom", "margin-left"]);
+        assert!(prop_info("--x").expect("custom").inherited);
+        assert_eq!(prop_info("bogus"), None);
+    }
 
     #[test]
     fn sheet_json_shape() {

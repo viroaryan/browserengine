@@ -515,10 +515,24 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
             }
             out
         };
-        h.flush_layout(super::FlushKind::Style);
+        // A pseudo-element (third argument, `before` / `after` / ...) is looked up under
+        // a `::name|property` key.
+        let pseudo = match args.get(2) {
+            Some(v @ Value::String(_)) => to_str(vm, v).unwrap_or_default(),
+            _ => String::new(),
+        };
+        // Sizes, margins, paddings and insets resolve to used pixels, which need layout.
+        let boxed_pseudo = pseudo.is_empty() || pseudo == "before" || pseudo == "after";
+        let kind = if boxed_pseudo && is_layout_dependent_property(&prop) {
+            super::FlushKind::Layout
+        } else {
+            super::FlushKind::Style
+        };
+        h.flush_layout(kind);
+        let key = if pseudo.is_empty() { prop } else { format!("::{pseudo}|{prop}") };
         let lookup = h.computed_style_lookup.borrow().clone();
         if let Some(lookup) = lookup
-            && let Some(val) = lookup(nid, &prop)
+            && let Some(val) = lookup(nid, &key)
         {
             return Ok(js_str(&val));
         }
@@ -641,4 +655,26 @@ fn clamp_page_scroll(h: &DomHandle, x: f32, y: f32) -> (f32, f32) {
         }
         _ => (x.max(0.0), y.max(0.0)),
     }
+}
+
+/// The properties whose `getComputedStyle` value is the used value from layout (CSSOM
+/// §9 resolved values), so reading one forces a layout rather than only a restyle.
+pub(crate) fn is_layout_dependent_property(prop: &str) -> bool {
+    matches!(
+        prop,
+        "width"
+            | "height"
+            | "margin-top"
+            | "margin-right"
+            | "margin-bottom"
+            | "margin-left"
+            | "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "top"
+            | "right"
+            | "bottom"
+            | "left"
+    )
 }

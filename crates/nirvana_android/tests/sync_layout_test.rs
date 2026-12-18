@@ -160,9 +160,18 @@ fn one_change_forces_one_pass() {
 fn a_style_read_then_a_layout_read_share_the_style_pass() {
     let mut e = engine(r#"<div id="k" style="width: 60px; height: 10px"></div>"#);
     let before = e.forced_layout_total();
+    let got = js(&mut e, "var k = document.getElementById('k'); k.style.width = '90px'; getComputedStyle(k).display + ',' + k.offsetWidth");
+    assert_eq!(got, "block,90");
+    assert_eq!(e.forced_layout_total() - before, 2);
+}
+
+#[test]
+fn a_used_width_read_forces_one_layout_pass() {
+    let mut e = engine(r#"<div id="k" style="width: 60px; height: 10px"></div>"#);
+    let before = e.forced_layout_total();
     let got = js(&mut e, "var k = document.getElementById('k'); k.style.width = '90px'; getComputedStyle(k).width + ',' + k.offsetWidth");
     assert_eq!(got, "90px,90");
-    assert_eq!(e.forced_layout_total() - before, 2);
+    assert_eq!(e.forced_layout_total() - before, 1);
 }
 
 #[test]

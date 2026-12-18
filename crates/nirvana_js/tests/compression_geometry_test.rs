@@ -207,6 +207,6 @@ fn shared_memory_chunks_are_type_errors() {
             }
         }
         globalThis.__out = out.join('|');"#;
-    let expected = vec!["TypeError/TypeError"; 12].join("|");
+    let expected = ["TypeError/TypeError"; 12].join("|");
     assert_eq!(run_async(&mut rt, body), expected);
 }

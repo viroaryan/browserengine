@@ -198,6 +198,8 @@ pub struct NirvanaEngine {
     document_start_scripts: Vec<String>,
     /// Query container sizes measured by the last layout (`@container`).
     container_sizes: Option<std::sync::Arc<ContainerSizes>>,
+    /// Used box geometry of the last layout, for `getComputedStyle`'s resolved values.
+    script_used_boxes: std::sync::Arc<crate::resolved_style::UsedBoxes>,
     external_stylesheet_sources: Vec<String>,
     /// Request URL of each external sheet, to honour `<link disabled>` on rebuilds.
     external_stylesheet_urls: Vec<String>,
@@ -507,6 +509,7 @@ impl NirvanaEngine {
             sync_layout: std::rc::Rc::new(std::cell::RefCell::new(crate::sync_layout::SyncLayoutState::default())),
             document_start_scripts: Vec::new(),
             container_sizes: None,
+            script_used_boxes: Default::default(),
             external_stylesheet_sources: Vec::new(),
             external_stylesheet_urls: Vec::new(),
             attempted_stylesheet_urls: std::collections::HashSet::new(),
@@ -2779,10 +2782,11 @@ impl NirvanaEngine {
                 let geo = layout_root
                     .as_ref()
                     .map(|root| crate::sync_layout::script_geometry(root, style_tree, &dom, (logical_w, logical_h)));
-                let (rects, sticky, metrics) = match geo {
-                    Some(g) => (g.rects, g.sticky, g.metrics),
+                let (rects, sticky, metrics, used) = match geo {
+                    Some(g) => (g.rects, g.sticky, g.metrics, g.used),
                     None => Default::default(),
                 };
+                self.script_used_boxes = used;
                 js.set_sticky_boxes(sticky);
                 js.set_layout_rects(rects);
                 js.set_scroll_metrics(metrics);
@@ -2794,8 +2798,11 @@ impl NirvanaEngine {
                 js.set_element_scroll(self.element_scroll.clone());
             }
             js.set_scroll_offset(self.scroll_x, self.scroll_y);
-            if !style_reused {
-                js.set_computed_style_lookup(crate::sync_layout::style_lookup(style_tree_arc.clone()));
+            if !style_reused || !layout_reused {
+                js.set_computed_style_lookup(crate::sync_layout::resolved_style_lookup(
+                    style_tree_arc.clone(),
+                    self.script_used_boxes.clone(),
+                ));
             }
         }
 
@@ -7703,17 +7710,83 @@ fn format_css_len(l: &nirvana_style::values::Length) -> String {
         Length::Auto => "auto".to_string(),
         Length::Px(p) => format!("{p}px"),
         Length::Percent(pct) => format!("{pct}%"),
-        Length::Calc(c) => format!("{}px", c.resolve(0.0)),
+        Length::Calc(c) => format_css_calc(c),
     }
 }
 
+/// The computed value of a `calc()` length that still holds a percentage, serialized as
+/// CSS Values 4 §10.12 orders it: the percentage, then the pixels (`calc(10% - 1px)`).
+/// A purely linear sum without a percentage is just pixels.
+fn format_css_calc(c: &nirvana_style::values::CalcLength) -> String {
+    use nirvana_style::values::CalcOp;
+    let num = |v: f32| {
+        let r = ((v as f64) * 1000.0).round() / 1000.0;
+        if r == 0.0 { "0".to_string() } else { format!("{r}") }
+    };
+    let term = |(px, pct): (f32, f32)| -> String {
+        match (px == 0.0, pct == 0.0) {
+            (_, true) => format!("{}px", num(px)),
+            (true, false) => format!("{}%", num(pct)),
+            (false, false) => {
+                let sign = if px < 0.0 { '-' } else { '+' };
+                format!("{}% {sign} {}px", num(pct), num(px.abs()))
+            }
+        }
+    };
+    let n = (c.len as usize).clamp(1, 3);
+    match c.op {
+        CalcOp::Linear => {
+            let (px, pct) = c.args[0];
+            if pct == 0.0 { format!("{}px", num(px)) } else if px == 0.0 { format!("{}%", num(pct)) } else { format!("calc({})", term(c.args[0])) }
+        }
+        op => {
+            let name = match op {
+                CalcOp::Min => "min",
+                CalcOp::Max => "max",
+                _ => "clamp",
+            };
+            let args: Vec<String> = c.args[..n].iter().map(|a| term(*a)).collect();
+            if c.args[..n].iter().all(|a| a.1 == 0.0) {
+                return format!("{}px", num(c.resolve(0.0)));
+            }
+            format!("{name}({})", args.join(", "))
+        }
+    }
+}
+
+/// Splits a `getComputedStyle` lookup key into its pseudo-element and property:
+/// `"::before|width"` is `width` of the `::before` box, a plain name is the element's.
+pub(crate) fn split_pseudo_key(prop: &str) -> (Option<nirvana_style::compute::PseudoKind>, Option<&str>, &str) {
+    use nirvana_style::compute::PseudoKind;
+    let Some(rest) = prop.strip_prefix("::") else { return (None, None, prop) };
+    let Some((pseudo, name)) = rest.split_once('|') else { return (None, None, prop) };
+    let kind = match pseudo {
+        "before" => Some(PseudoKind::Before),
+        "after" => Some(PseudoKind::After),
+        "placeholder" => Some(PseudoKind::Placeholder),
+        _ => None,
+    };
+    (kind, Some(pseudo), name)
+}
+
+/// The computed value of `prop` for node `nid`, or for one of its pseudo-elements when
+/// the key names one (see [`split_pseudo_key`]). `None` when the property is not
+/// modelled or the pseudo-element has no style of its own.
 pub(crate) fn lookup_computed_style_prop(
     style_tree: &StyleTree,
     nid: NodeId,
     prop: &str,
 ) -> Option<String> {
+    match split_pseudo_key(prop) {
+        (Some(kind), _, name) => computed_value_of(style_tree.pseudo_style(nid, kind)?, name),
+        (None, Some(_), _) => None,
+        (None, None, name) => computed_value_of(style_tree.get_style(nid)?, name),
+    }
+}
+
+/// The computed value of one property of a computed style, as `getComputedStyle` gives it.
+pub(crate) fn computed_value_of(s: &nirvana_style::values::ComputedValues, prop: &str) -> Option<String> {
     use nirvana_style::values::{Direction, Display, FloatMode, Position, TextAlign, TextOverflow, WhiteSpace};
-    let s = style_tree.get_style(nid)?;
     let val = match prop {
         "display" => match s.display {
             Display::Block => "block",

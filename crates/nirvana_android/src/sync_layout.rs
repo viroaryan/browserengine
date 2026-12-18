@@ -34,7 +34,7 @@ use nirvana_style::scroll_timeline::TimelineSnapshot;
 use nirvana_style::animation::Timeline;
 
 /// Forced passes allowed between two frames.
-pub const MAX_FORCED_PER_FRAME: u32 = 256;
+pub const MAX_FORCED_PER_FRAME: u32 = 2048;
 /// Work (in ms) forced passes may take between two frames.
 pub const FORCED_BUDGET_MS: f32 = 400.0;
 /// Inline style sheets parsed by forced passes that are kept for reuse.
@@ -169,6 +169,8 @@ pub struct ScriptGeometry {
     pub rects: HashMap<NodeId, [f32; 5]>,
     pub sticky: HashMap<NodeId, (NodeId, nirvana_core::sticky::StickyBox)>,
     pub metrics: HashMap<NodeId, [f32; 5]>,
+    /// Used box geometry for `getComputedStyle`'s resolved values.
+    pub used: Arc<crate::resolved_style::UsedBoxes>,
 }
 
 /// The geometry scripts read for a laid-out page: border boxes, sticky constraints and
@@ -189,12 +191,43 @@ pub fn script_geometry(root: &LayoutBox, st: &StyleTree, dom: &DomTree, viewport
         let (dw, dh) = crate::engine::calculate_content_extent(root, st, dom, vw);
         metrics.insert(html, [vw, vh, dw.max(vw), dh.max(vh), 0.0]);
     }
-    ScriptGeometry { rects, sticky: nirvana_gfx::element_sticky_boxes(root, st), metrics }
+    let used = Arc::new(crate::resolved_style::collect_used_boxes(root, st, viewport));
+    ScriptGeometry { rects, sticky: nirvana_gfx::element_sticky_boxes(root, st), metrics, used }
 }
 
 /// A computed style lookup over `tree`, for `getComputedStyle`.
 pub fn style_lookup(tree: Arc<StyleTree>) -> nirvana_js::dom::ComputedStyleLookup {
     Rc::new(move |nid, prop| crate::engine::lookup_computed_style_prop(&tree, nid, prop))
+}
+
+/// A `getComputedStyle` lookup that reports resolved values: the used pixels of `used`
+/// for the layout-dependent properties (sizes, margins, paddings, insets) and the
+/// computed values of `tree` for the rest.
+pub fn resolved_style_lookup(
+    tree: Arc<StyleTree>,
+    used: Arc<crate::resolved_style::UsedBoxes>,
+) -> nirvana_js::dom::ComputedStyleLookup {
+    Rc::new(move |nid, prop| {
+        // Pseudo-element keys (`::before|width`) resolve against the generated box.
+        let (kind, _, name) = crate::engine::split_pseudo_key(prop);
+        if crate::resolved_style::is_layout_dependent(name) {
+            use nirvana_style::compute::PseudoKind;
+            let resolved = match kind {
+                Some(k @ (PseudoKind::Before | PseudoKind::After)) => tree.pseudo_style(nid, k).and_then(|s| {
+                    crate::resolved_style::resolved_value(s, used.pseudo(nid, k == PseudoKind::After), name)
+                }),
+                Some(_) => None,
+                None if name.len() == prop.len() => tree
+                    .get_style(nid)
+                    .and_then(|s| crate::resolved_style::resolved_value(s, used.get(&nid), name)),
+                None => None,
+            };
+            if let Some(v) = resolved {
+                return Some(v);
+            }
+        }
+        crate::engine::lookup_computed_style_prop(&tree, nid, prop)
+    })
 }
 
 /// Lays out `dom` as a frame would, settling `@container` rules against the measured
@@ -315,15 +348,15 @@ pub fn force(
             s.fresh_style = Some((version, tree.clone()));
             s.styled = Some(version);
             s.laid_out = Some(version);
-            let (rects, sticky, metrics) = match geo {
-                Some(g) => (g.rects, g.sticky, g.metrics),
+            let (rects, sticky, metrics, used) = match geo {
+                Some(g) => (g.rects, g.sticky, g.metrics, g.used),
                 None => Default::default(),
             };
             LayoutSnapshot {
                 rects: Some(rects),
                 sticky: Some(sticky),
                 metrics: Some(metrics),
-                computed_style: Some(style_lookup(tree)),
+                computed_style: Some(resolved_style_lookup(tree, used)),
                 hit_tester,
                 text_layout,
             }

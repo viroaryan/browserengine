@@ -52,6 +52,6 @@ fn css_text_reads_and_replaces_the_whole_inline_style() {
         .expect("script runs");
     assert_eq!(
         v.trim_matches('"'),
-        "color: red; | background: url(data:image/png;base64,AAA); width: 5px; height: 3px; | 5px | "
+        "color: red; | background: url(\"data:image/png;base64,AAA\"); width: 5px; height: 3px; | 5px | "
     );
 }
