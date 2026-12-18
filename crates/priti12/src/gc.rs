@@ -127,8 +127,7 @@ impl IncrementalGc {
         self.sweep_ctx_cursor = 0;
         self.live_in_cycle = 0;
         self.freed_in_cycle = 0;
-        heap.gc_dirty_objs.clear();
-        heap.gc_dirty_ctxs.clear();
+        heap.clear_gc_dirty();
         heap.gc_barrier_active = true;
         self.phase = GcPhase::Marking;
     }
@@ -498,20 +497,8 @@ impl IncrementalGc {
     /// Runs ephemeron fixpoint tracing for `WeakMap` and `FinalizationRegistry` during `Remark`,
     /// returning any `(cleanup_callback, held_value)` jobs to schedule on the VM microtask queue.
     pub(crate) fn finalize_remark(&mut self, heap: &mut Heap) -> Vec<(Val, Val)> {
-        // 0. Shade every object/context allocated or dirtied while incremental marking ran!
-        let dirty_objs = std::mem::take(&mut heap.gc_dirty_objs);
-        let dirty_ctxs = std::mem::take(&mut heap.gc_dirty_ctxs);
-        if !dirty_objs.is_empty() {
-            self.stats.write_barrier_hits += dirty_objs.len() as u64;
-        }
-        for o in dirty_objs {
-            self.on_alloc_obj(o);
-            self.gray_objs.push(o);
-        }
-        for c in dirty_ctxs {
-            self.on_alloc_ctx(c);
-            self.gray_ctxs.push(c);
-        }
+        // 0. Scan again every object/context allocated or written while marking ran.
+        self.absorb_dirty(heap);
         // 1. Drain any remaining gray objects from write barriers or root re-scan.
         while !self.gray_objs.is_empty() || !self.gray_ctxs.is_empty() {
             self.step_mark(heap, usize::MAX);
@@ -625,6 +612,65 @@ impl IncrementalGc {
         cleanup_jobs
     }
 
+    /// Takes what the heap recorded since the last slice (see `Heap::gc_note_obj`).
+    /// While marking, each recorded object or context is queued to be scanned again, so a
+    /// reference stored into an already scanned object is still found. While sweeping,
+    /// each is kept, because only live code can have allocated or written it.
+    pub fn absorb_dirty(&mut self, heap: &mut Heap) {
+        let (objs, ctxs) = heap.take_gc_dirty();
+        if objs.is_empty() && ctxs.is_empty() {
+            return;
+        }
+        self.stats.write_barrier_hits += (objs.len() + ctxs.len()) as u64;
+        match self.phase {
+            GcPhase::Idle => {}
+            GcPhase::Marking | GcPhase::Remark => {
+                for o in objs {
+                    let i = o.0 as usize;
+                    if i >= self.obj_colors.len() {
+                        self.obj_colors.resize(i + 1, Color::White);
+                    }
+                    self.obj_colors[i] = Color::Gray;
+                    self.gray_objs.push(o);
+                }
+                for c in ctxs {
+                    let i = c.0 as usize;
+                    if i >= self.ctx_colors.len() {
+                        self.ctx_colors.resize(i + 1, Color::White);
+                    }
+                    self.ctx_colors[i] = Color::Gray;
+                    self.gray_ctxs.push(c);
+                }
+            }
+            GcPhase::Sweeping => {
+                for o in objs {
+                    if let Some(c) = self.obj_colors.get_mut(o.0 as usize) {
+                        *c = Color::Black;
+                    }
+                }
+                for c in ctxs {
+                    if let Some(col) = self.ctx_colors.get_mut(c.0 as usize) {
+                        *col = Color::Black;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drops a running cycle without freeing anything (a full collection is about to run
+    /// and decides liveness by itself).
+    pub fn abort_cycle(&mut self, heap: &mut Heap) {
+        self.gray_objs.clear();
+        self.gray_ctxs.clear();
+        self.weak_maps.clear();
+        self.weak_sets.clear();
+        self.weak_refs.clear();
+        self.fin_regs.clear();
+        heap.gc_barrier_active = false;
+        heap.clear_gc_dirty();
+        self.phase = GcPhase::Idle;
+    }
+
     #[inline]
     pub fn is_marked(&self, o: ObjRef) -> bool {
         self.obj_colors.get(o.0 as usize).copied().unwrap_or(Color::Black) != Color::White
@@ -698,8 +744,7 @@ impl IncrementalGc {
             heap.gc_freed_objects += self.freed_in_cycle;
             heap.proto_epoch = heap.proto_epoch.wrapping_add(1);
             heap.gc_barrier_active = false;
-            heap.gc_dirty_objs.clear();
-            heap.gc_dirty_ctxs.clear();
+            heap.clear_gc_dirty();
             self.stats.completed_cycles += 1;
             self.phase = GcPhase::Idle;
             true

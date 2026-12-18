@@ -921,6 +921,10 @@ pub struct Heap {
     pub(crate) gc_barrier_active: bool,
     pub(crate) gc_dirty_objs: Vec<ObjRef>,
     pub(crate) gc_dirty_ctxs: Vec<CtxRef>,
+    /// One bit per object/context already in the dirty lists, so a hot loop that keeps
+    /// writing the same object during a cycle records it once.
+    pub(crate) gc_dirty_obj_bits: Vec<u64>,
+    pub(crate) gc_dirty_ctx_bits: Vec<u64>,
 }
 
 impl Default for Heap {
@@ -943,6 +947,8 @@ impl Default for Heap {
             gc_barrier_active: false,
             gc_dirty_objs: Vec::new(),
             gc_dirty_ctxs: Vec::new(),
+            gc_dirty_obj_bits: Vec::new(),
+            gc_dirty_ctx_bits: Vec::new(),
         }
     }
 }
@@ -982,9 +988,7 @@ impl Heap {
             self.objects.push(obj);
             ObjRef(self.objects.len() as u32 - 1)
         };
-        if self.gc_barrier_active {
-            self.gc_dirty_objs.push(obj_ref);
-        }
+        self.gc_note_obj(obj_ref);
         obj_ref
     }
 
@@ -1039,9 +1043,7 @@ impl Heap {
             });
             ObjRef(self.objects.len() as u32 - 1)
         };
-        if self.gc_barrier_active {
-            self.gc_dirty_objs.push(obj_ref);
-        }
+        self.gc_note_obj(obj_ref);
         obj_ref
     }
 
@@ -1066,10 +1068,12 @@ impl Heap {
 
     #[inline]
     pub(crate) fn get_mut(&mut self, r: ObjRef) -> &mut Object {
+        self.gc_note_obj(r);
         &mut self.objects[r.0 as usize]
     }
 
     pub fn set_proto(&mut self, o: ObjRef, proto: Option<ObjRef>) {
+        self.gc_note_obj(o);
         if let Some(p) = proto {
             self.objects[p.0 as usize].is_proto = true;
         }
@@ -1110,6 +1114,7 @@ impl Heap {
             slot.is_arguments = false;
             slot.private = None;
             slot.arg_map = None;
+            self.gc_note_obj(ObjRef(idx));
             return ObjRef(idx);
         }
         let slots: Vec<Slot> = slot_stack.drain(base..).collect();
@@ -1127,7 +1132,9 @@ impl Heap {
             arg_map: None,
             realm: self.cur_realm,
         });
-        ObjRef(self.objects.len() as u32 - 1)
+        let r = ObjRef(self.objects.len() as u32 - 1);
+        self.gc_note_obj(r);
+        r
     }
 
     #[inline]
@@ -1236,6 +1243,7 @@ impl Heap {
     /// Inserts or updates an own string-keyed property, transitioning the object's Shape
     /// if possible. Returns `Some((new_shape, slot_idx))` when shape-backed.
     pub(crate) fn insert_prop(&mut self, o: ObjRef, key: Rc<str>, prop: Property) -> Option<(ShapeId, u32)> {
+        self.gc_note_obj(o);
         let is_proto = self.objects[o.0 as usize].is_proto;
         let cur_shape = self.objects[o.0 as usize].shape;
         let attrs = PropAttrs::from_prop(&prop);
@@ -1330,6 +1338,7 @@ impl Heap {
     }
 
     pub(crate) fn set_data_at_checked(&mut self, o: ObjRef, i: usize, key: &Rc<str>, val: Val) -> bool {
+        self.gc_note_obj(o);
         let obj = &mut self.objects[o.0 as usize];
         if obj.shape == DICT_SHAPE {
             if let Some((k, p)) = obj.dict.as_mut().and_then(|d| d.entry_at_mut(i))
@@ -1448,12 +1457,15 @@ impl Heap {
             meta: None,
             free: false,
         };
-        if let Some(idx) = self.free_contexts.pop() {
+        let r = if let Some(idx) = self.free_contexts.pop() {
             self.contexts[idx as usize] = ctx;
-            return CtxRef(idx);
-        }
-        self.contexts.push(ctx);
-        CtxRef(self.contexts.len() as u32 - 1)
+            CtxRef(idx)
+        } else {
+            self.contexts.push(ctx);
+            CtxRef(self.contexts.len() as u32 - 1)
+        };
+        self.gc_note_ctx(r);
+        r
     }
 
     pub fn alloc_with_context(&mut self, obj: ObjRef, parent: Option<CtxRef>) -> CtxRef {
@@ -1466,24 +1478,104 @@ impl Heap {
             meta: None,
             free: false,
         };
-        if let Some(idx) = self.free_contexts.pop() {
+        let r = if let Some(idx) = self.free_contexts.pop() {
             self.contexts[idx as usize] = ctx;
-            return CtxRef(idx);
-        }
-        self.contexts.push(ctx);
-        CtxRef(self.contexts.len() as u32 - 1)
+            CtxRef(idx)
+        } else {
+            self.contexts.push(ctx);
+            CtxRef(self.contexts.len() as u32 - 1)
+        };
+        self.gc_note_ctx(r);
+        r
     }
 
     pub fn clone_context(&mut self, src: CtxRef) -> CtxRef {
         let mut copy = self.contexts[src.0 as usize].clone();
         copy.free = false;
         self.allocs_since_gc += 1;
-        if let Some(idx) = self.free_contexts.pop() {
+        let r = if let Some(idx) = self.free_contexts.pop() {
             self.contexts[idx as usize] = copy;
-            return CtxRef(idx);
+            CtxRef(idx)
+        } else {
+            self.contexts.push(copy);
+            CtxRef(self.contexts.len() as u32 - 1)
+        };
+        self.gc_note_ctx(r);
+        r
+    }
+
+    /// Incremental GC barrier: while a cycle is running, every object that is allocated or
+    /// written is recorded once, and the collector scans it again before it frees anything.
+    /// Without this, a script that moves the only reference to an unscanned object into an
+    /// already scanned one between two GC slices would get that object freed under it.
+    #[inline]
+    pub(crate) fn gc_note_obj(&mut self, r: ObjRef) {
+        if self.gc_barrier_active {
+            self.gc_note_obj_slow(r);
         }
-        self.contexts.push(copy);
-        CtxRef(self.contexts.len() as u32 - 1)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn gc_note_obj_slow(&mut self, r: ObjRef) {
+        let i = r.0 as usize;
+        let (w, b) = (i / 64, 1u64 << (i % 64));
+        if w >= self.gc_dirty_obj_bits.len() {
+            self.gc_dirty_obj_bits.resize(w + 1, 0);
+        }
+        if self.gc_dirty_obj_bits[w] & b == 0 {
+            self.gc_dirty_obj_bits[w] |= b;
+            self.gc_dirty_objs.push(r);
+        }
+    }
+
+    /// Context version of [`Self::gc_note_obj`] (closure variables live in contexts).
+    #[inline]
+    pub(crate) fn gc_note_ctx(&mut self, r: CtxRef) {
+        if self.gc_barrier_active {
+            self.gc_note_ctx_slow(r);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn gc_note_ctx_slow(&mut self, r: CtxRef) {
+        let i = r.0 as usize;
+        let (w, b) = (i / 64, 1u64 << (i % 64));
+        if w >= self.gc_dirty_ctx_bits.len() {
+            self.gc_dirty_ctx_bits.resize(w + 1, 0);
+        }
+        if self.gc_dirty_ctx_bits[w] & b == 0 {
+            self.gc_dirty_ctx_bits[w] |= b;
+            self.gc_dirty_ctxs.push(r);
+        }
+    }
+
+    /// Takes the recorded objects and contexts and clears their bits.
+    pub(crate) fn take_gc_dirty(&mut self) -> (Vec<ObjRef>, Vec<CtxRef>) {
+        let objs = std::mem::take(&mut self.gc_dirty_objs);
+        let ctxs = std::mem::take(&mut self.gc_dirty_ctxs);
+        for o in &objs {
+            let i = o.0 as usize;
+            if let Some(w) = self.gc_dirty_obj_bits.get_mut(i / 64) {
+                *w &= !(1u64 << (i % 64));
+            }
+        }
+        for c in &ctxs {
+            let i = c.0 as usize;
+            if let Some(w) = self.gc_dirty_ctx_bits.get_mut(i / 64) {
+                *w &= !(1u64 << (i % 64));
+            }
+        }
+        (objs, ctxs)
+    }
+
+    /// Forgets every recorded write (start or end of a cycle).
+    pub(crate) fn clear_gc_dirty(&mut self) {
+        self.gc_dirty_objs.clear();
+        self.gc_dirty_ctxs.clear();
+        self.gc_dirty_obj_bits.iter_mut().for_each(|w| *w = 0);
+        self.gc_dirty_ctx_bits.iter_mut().for_each(|w| *w = 0);
     }
 
     #[inline]
@@ -1493,6 +1585,7 @@ impl Heap {
 
     #[inline]
     pub(crate) fn ctx_mut(&mut self, r: CtxRef) -> &mut Context {
+        self.gc_note_ctx(r);
         &mut self.contexts[r.0 as usize]
     }
 }

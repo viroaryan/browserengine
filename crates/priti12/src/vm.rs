@@ -1857,6 +1857,7 @@ impl Vm {
     /// `sweep_budget` arena slots). Returns `true` when a full GC cycle finishes.
     pub fn gc_step(&mut self, mark_budget: usize, sweep_budget: usize) -> bool {
         use crate::gc::GcPhase;
+        self.gc.absorb_dirty(&mut self.heap);
         match self.gc.phase {
             GcPhase::Idle => {
                 self.gc.begin_cycle(&mut self.heap);
@@ -10921,6 +10922,9 @@ impl Vm {
     /// including ephemeron tracing and dead-entry pruning for `WeakMap` / `WeakSet`.
     #[inline(never)]
     pub fn collect_garbage(&mut self) {
+        if self.gc.is_active() {
+            self.gc.abort_cycle(&mut self.heap);
+        }
         let n_obj = self.heap.objects.len();
         let n_ctx = self.heap.contexts.len();
         let mut obj_marks = vec![false; n_obj];
