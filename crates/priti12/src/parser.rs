@@ -91,7 +91,10 @@ struct Ctx {
 
 #[derive(Clone)]
 struct Labels {
-    names: Vec<(String, bool)>,
+    /// The enclosing labels: name, whether it labels a loop, and whether its body is
+    /// itself a labelled statement (a label set such as `a: b: for`, where `a` labels
+    /// the loop too).
+    names: Vec<(String, bool, bool)>,
     iteration_depth: u32,
     switch_depth: u32,
 }
@@ -412,10 +415,15 @@ impl<'a> Parser<'a> {
                 || self.is(Punct::RBrace)
                 || matches!(self.tok.kind, TokenKind::Eof)
                 || (self.tok.newline_before
-                    && !matches!(&self.tok.kind, TokenKind::Punct(p) if matches!(p,
-                        Punct::Dot | Punct::LBracket | Punct::LParen | Punct::Plus | Punct::Minus
-                        | Punct::Comma | Punct::Question | Punct::Eq | Punct::Star | Punct::Slash)))
-                    && !matches!(self.tok.kind, TokenKind::Template { .. });
+                    // After a line break the statement goes on only through a binary or
+                    // postfix-free continuation (`in`, `instanceof`, an operator, a call,
+                    // a member access or a template); otherwise ASI ends it here.
+                    && !matches!(&self.tok.kind, TokenKind::Punct(p) if !matches!(p,
+                        Punct::LBrace | Punct::PlusPlus | Punct::MinusMinus | Punct::Bang | Punct::Tilde
+                        | Punct::Ellipsis | Punct::At))
+                    && !self.is_word("in")
+                    && !self.is_word("instanceof")
+                    && !matches!(self.tok.kind, TokenKind::Template { .. }));
             if !ends {
                 self.rewind(cp);
                 break;
@@ -518,9 +526,13 @@ impl<'a> Parser<'a> {
         Ok(match &next.kind {
             TokenKind::Punct(Punct::LBracket | Punct::LBrace) => true,
             TokenKind::Ident { name, .. } => {
-                // `let` then a newline then `in`/`instanceof` is an expression.
-                !(next.newline_before && (name == "in" || name == "instanceof"))
-                    && (!next.newline_before || !RESERVED.contains(&name.as_str()) || name == "yield" || name == "await")
+                // `let in` / `let instanceof` is an expression with `let` as an
+                // identifier (`for (let in o)`): neither word can be a binding name.
+                !(name == "in" || name == "instanceof")
+                    && (!next.newline_before
+                        || !RESERVED.contains(&name.as_str())
+                        || name == "yield"
+                        || name == "await")
             }
             _ => false,
         })
@@ -745,9 +757,9 @@ impl<'a> Parser<'a> {
         {
             let name = name.clone();
             self.advance()?;
-            match self.labels.names.iter().rev().find(|(l, _)| *l == name) {
+            match self.labels.names.iter().rev().find(|(l, _, _)| *l == name) {
                 None => return Err(self.err(start, format!("undefined label '{name}'"))),
-                Some((_, is_loop)) if !is_break && !*is_loop => {
+                Some((_, is_loop, _)) if !is_break && !*is_loop => {
                     return Err(self.err(start, format!("'{name}' does not label a loop")));
                 }
                 _ => {}
@@ -1094,11 +1106,23 @@ impl<'a> Parser<'a> {
         {
             self.advance()?;
             self.advance()?;
-            if self.labels.names.iter().any(|(l, _)| *l == label) {
+            if self.labels.names.iter().any(|(l, _, _)| *l == label) {
                 return Err(self.err(start, format!("label '{label}' already declared")));
             }
             let is_loop = self.is_word("for") || self.is_word("while") || self.is_word("do");
-            self.labels.names.push((label.clone(), is_loop));
+            let chained = !is_loop
+                && self.tok.ident_name().is_some_and(|n| !self.is_reserved(n))
+                && self.peek()?.is_punct(Punct::Colon);
+            if is_loop {
+                // The labels of the same label set (`a: b: for`) all label this loop.
+                for entry in self.labels.names.iter_mut().rev() {
+                    if !entry.2 {
+                        break;
+                    }
+                    entry.1 = true;
+                }
+            }
+            self.labels.names.push((label.clone(), is_loop, chained));
             let body = if self.is_word("function") {
                 // Annex B: a labelled plain function in sloppy code, except as the body
                 // of an `if`, a loop or `with`.
@@ -1751,10 +1775,21 @@ impl<'a> Parser<'a> {
             self.semicolon()?;
             return Ok(Stmt::Import(Box::new(ImportDecl {
                 specifiers,
+                defer: false,
                 source,
                 attributes,
                 span: self.span_from(start),
             })));
+        }
+        // `import defer * as ns`: only the namespace form has a defer phase, and
+        // `defer` written with an escape is a plain identifier.
+        if self.is_word("defer") && self.peek()?.is_punct(Punct::Star) {
+            self.advance()?;
+            self.advance()?;
+            self.expect_word("as")?;
+            let (n, _) = self.binding_identifier()?;
+            specifiers.push(ImportSpecifier::Namespace(n));
+            return self.import_from_phase(start, specifiers, true);
         }
         if self.at_identifier() {
             let (n, _) = self.binding_identifier()?;
@@ -1793,12 +1828,22 @@ impl<'a> Parser<'a> {
     }
 
     fn import_from(&mut self, start: Span, specifiers: Vec<ImportSpecifier>) -> PResult<Stmt> {
+        self.import_from_phase(start, specifiers, false)
+    }
+
+    fn import_from_phase(
+        &mut self,
+        start: Span,
+        specifiers: Vec<ImportSpecifier>,
+        defer: bool,
+    ) -> PResult<Stmt> {
         self.expect_word("from")?;
         let source = self.module_string()?;
         let attributes = self.import_attributes()?;
         self.semicolon()?;
         Ok(Stmt::Import(Box::new(ImportDecl {
             specifiers,
+            defer,
             source,
             attributes,
             span: self.span_from(start),
@@ -1976,7 +2021,17 @@ impl<'a> Parser<'a> {
             return Ok(left);
         };
         let target = if op == AssignOp::Assign {
-            self.expr_to_pattern(left, false)?
+            // A parenthesised name stays an expression target, so the compiler can tell
+            // `(f) = function () {}` (no NamedEvaluation) from `f = function () {}`.
+            if let Expr::Paren(inner, _) = &left
+                && matches!(&**inner, Expr::Ident(..))
+            {
+                let kept = left.clone();
+                self.expr_to_pattern(left, false)?;
+                Pattern::Expr(Box::new(kept))
+            } else {
+                self.expr_to_pattern(left, false)?
+            }
         } else {
             if !self.is_simple_target(&left) {
                 return Err(self.err(left.span(), "invalid assignment target"));
@@ -2211,6 +2266,11 @@ impl<'a> Parser<'a> {
                     body.push(p.statement_list_item()?);
                 }
                 p.advance()?;
+                let mut param_names = Vec::new();
+                for prm in &params {
+                    collect_pattern_names(&prm.pattern, &mut param_names);
+                }
+                p.check_top_level_decls(&body, &param_names, start)?;
                 Ok((FunctionBody::Block(lower_using_body(body)), p.ctx.strict))
             } else {
                 if p.ctx.strict {
@@ -2572,14 +2632,18 @@ impl<'a> Parser<'a> {
         let start = self.tok.span;
         self.advance()?;
         let mut source_phase = false;
-        if self.eat(Punct::Dot)? && !{
-            // `import.source(x)`: the source-phase call form.
-            source_phase = self.is_word("source");
-            if source_phase {
-                self.advance()?;
+        let mut defer_phase = false;
+        if self.eat(Punct::Dot)?
+            && !{
+                // `import.source(x)` / `import.defer(x)`: the phase call forms.
+                source_phase = self.is_word("source");
+                defer_phase = self.is_word("defer");
+                if source_phase || defer_phase {
+                    self.advance()?;
+                }
+                source_phase || defer_phase
             }
-            source_phase
-        } {
+        {
             if !self.is_word("meta") {
                 return Err(self.unexpected("expected 'meta' after 'import.'"));
             }
@@ -2597,7 +2661,13 @@ impl<'a> Parser<'a> {
             self.eat(Punct::Comma)?;
         }
         self.expect(Punct::RParen)?;
-        Ok(Expr::ImportCall { source: Box::new(source), options, source_phase, span: self.span_from(start) })
+        Ok(Expr::ImportCall {
+            source: Box::new(source),
+            options,
+            source_phase,
+            defer_phase,
+            span: self.span_from(start),
+        })
     }
 
     fn arguments(&mut self) -> PResult<Vec<ArrayElem>> {
@@ -2773,6 +2843,10 @@ impl<'a> Parser<'a> {
         while !self.eat(Punct::RBrace)? {
             if self.eat(Punct::Ellipsis)? {
                 props.push(ObjectProp::Spread(self.assignment(false)?));
+                // `{...rest,}` is a fine literal but no pattern: remember the comma.
+                if self.is(Punct::Comma) && self.peek()?.is_punct(Punct::RBrace) {
+                    self.spread_trailing_comma.push(start.start);
+                }
             } else {
                 let p = self.object_property()?;
                 if let ObjectProp::KeyValue(PropKey::Ident(k) | PropKey::Str(k), _) = &p
@@ -2914,7 +2988,7 @@ impl<'a> Parser<'a> {
                             out.push(ObjectPatternProp { key, value: el.target, default: el.default, shorthand: false });
                         }
                         ObjectProp::Spread(e) => {
-                            if i + 1 != n {
+                            if i + 1 != n || self.spread_trailing_comma.contains(&span.start) {
                                 return Err(self.err(span, "rest element must be last"));
                             }
                             let p = self.expr_to_pattern(e, binding)?;
@@ -3332,6 +3406,15 @@ fn params_contain_yield_or_await(params: &[Param], yield_kw: bool, await_kw: boo
                 expr_has(callee, y, a) || args.iter().any(|x| matches!(x, ArrayElem::Expr(e) | ArrayElem::Spread(e) if expr_has(e, y, a)))
             }
             Expr::Member { object, .. } => expr_has(object, y, a),
+            // Under [+Await] (an async arrow head read as a call first), `await` is no
+            // identifier: neither a reference nor a nested arrow's parameter.
+            Expr::Ident(n, _) => a && n == "await",
+            Expr::Arrow(f) if a => f.params.iter().any(|p| {
+                let mut names = Vec::new();
+                collect_pattern_names(&p.pattern, &mut names);
+                names.iter().any(|(n, _)| n == "await")
+                    || p.default.as_ref().is_some_and(|d| expr_has(d, y, a))
+            }),
             _ => false,
         }
     }

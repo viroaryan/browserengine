@@ -795,6 +795,10 @@ pub(crate) struct Object {
     /// A module namespace exotic object (§10.4.6): its exports read as non-configurable
     /// writable data properties, sorted, and it can never gain properties.
     pub is_module_ns: bool,
+    /// A deferred module namespace (`import defer`) whose module has not evaluated yet:
+    /// reading or listing a string key first evaluates the module (and fills in its
+    /// exports), see `Vm::ensure_deferred_ns`.
+    pub deferred_ns: bool,
     /// Class private fields / methods / accessors keyed by `(class_brand_id, "#name")`.
     /// Stays `None` on all objects that never receive private elements (zero overhead).
     pub private: Option<Box<PrivateMap>>,
@@ -819,6 +823,7 @@ impl Object {
             is_proto: false,
             is_arguments: false,
             is_module_ns: false,
+            deferred_ns: false,
             private: None,
             arg_map: None,
             realm: 0,
@@ -1053,6 +1058,7 @@ impl Heap {
                 is_proto: false,
                 is_arguments: false,
                 is_module_ns: false,
+                deferred_ns: false,
                 private: None,
                 arg_map: None,
                 realm: self.cur_realm,
@@ -1145,6 +1151,7 @@ impl Heap {
             is_proto: false,
             is_arguments: false,
             is_module_ns: false,
+            deferred_ns: false,
             private: None,
             arg_map: None,
             realm: self.cur_realm,

@@ -227,6 +227,8 @@ pub enum PropKey {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportDecl {
     pub specifiers: Vec<ImportSpecifier>,
+    /// `import defer * as ns from "x"`: the defer phase (the import-defer proposal).
+    pub defer: bool,
     pub source: String,
     pub attributes: Vec<(String, String)>,
     pub span: Span,
@@ -459,6 +461,8 @@ pub enum Expr {
     ImportCall {
         /// Written `import.source(..)`.
         source_phase: bool,
+        /// Written `import.defer(..)`.
+        defer_phase: bool,
         source: Box<Expr>,
         options: Option<Box<Expr>>,
         span: Span,

@@ -114,6 +114,16 @@ pub enum Op {
     TypeofGlobal(u32),
     DeleteGlobal(u32),
     DeclareVar(u32),
+    /// GlobalDeclarationInstantiation step 3 for a lexical name: a SyntaxError when the
+    /// global environment already has a lexical binding or a non-configurable property of it.
+    CheckGlobalLex(u32),
+    /// The var/function checks of Global/EvalDeclarationInstantiation, all run before any
+    /// binding is made: kind 0 = a SyntaxError on a global lexical of that name, kind 1 =
+    /// CanDeclareGlobalFunction, kind 2 = CanDeclareGlobalVar (a TypeError when false).
+    CheckGlobalVar(u32, u8),
+    /// CreateGlobalFunctionBinding (bool: deletable, for eval code). The value is stored
+    /// by the hoisting code right after.
+    DeclareGlobalFunc(u32, bool),
     /// Declares a top-level `let`/`const` (bool: const) in the uninitialised state.
     DeclareLex(u32, bool),
     InitGlobalLex(u32),
@@ -155,9 +165,20 @@ pub enum Op {
     DeleteElem,
     RequireObjectCoercible,
     GetSuperProp(u32),
-    GetSuperElem,
     SetSuperProp(u32),
-    SetSuperElem,
+    /// `super[expr]` reference (MakeSuperPropertyReference): `[key]` -> `[base, key]`.
+    /// The base is the home object's prototype (`null` allowed) and is read before
+    /// ToPropertyKey; a `null` base leaves the key unconverted (GetValue/PutValue throw
+    /// first). The caller checks `this` before evaluating the key expression. With
+    /// `false` the key stays unconverted: a plain `super[k] = v` runs ToPropertyKey in
+    /// PutValue, after the right-hand side.
+    SuperElemRef(bool),
+    /// GetValue of a super reference: `[base, key]` -> `[value]`, with `this` as receiver.
+    GetSuperRef,
+    /// PutValue of a super reference: `[base, key, value]` -> `[value]`.
+    SetSuperRef,
+    /// `delete super.x` / `delete super[x]`: throws a ReferenceError (§13.5.1.2 step 5.a).
+    ThrowSuperDelete,
 
     // Classes and private members
     /// `[super?]` -> `[Class, Class.prototype]`
@@ -360,6 +381,9 @@ pub enum Op {
     DynamicImport,
     /// `import.source()`: operands as [`Op::DynamicImport`].
     DynamicImportSource,
+    /// `import.defer()`: operands as [`Op::DynamicImport`]; resolves to the module's
+    /// deferred namespace once its asynchronous dependencies have evaluated.
+    DynamicImportDefer,
     /// Pushes `import.meta` for the current module.
     ImportMeta,
 

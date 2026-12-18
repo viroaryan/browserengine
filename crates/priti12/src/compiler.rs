@@ -905,19 +905,44 @@ impl Compiler {
         let mut decls: Vec<(String, BindKind)> = vars.iter().map(|n| (n.clone(), BindKind::Var)).collect();
         decls.extend(funcs.iter().filter_map(|f| f.name.clone()).map(|n| (n, BindKind::Function)));
         decls.extend(lex.iter().cloned());
-        for n in &vars {
-            let c = self.str_const(n);
-            self.emit(Op::DeclareVar(c));
-        }
+        // GlobalDeclarationInstantiation (§16.1.7): every check runs before any binding
+        // is made, so a script that fails creates none.
+        let mut fn_names: Vec<String> = Vec::new();
         for f in &funcs {
-            if let Some(n) = &f.name {
-                let c = self.str_const(n);
-                self.emit(Op::DeclareVar(c));
+            if let Some(n) = &f.name
+                && !fn_names.contains(n)
+            {
+                fn_names.push(n.clone());
             }
+        }
+        let plain: Vec<&String> = vars.iter().filter(|n| !fn_names.contains(n)).collect();
+        for (n, _) in &lex {
+            let c = self.str_const(n);
+            self.emit(Op::CheckGlobalLex(c));
+        }
+        for n in fn_names.iter().chain(plain.iter().copied()) {
+            let c = self.str_const(n);
+            self.emit(Op::CheckGlobalVar(c, 0));
+        }
+        for n in &fn_names {
+            let c = self.str_const(n);
+            self.emit(Op::CheckGlobalVar(c, 1));
+        }
+        for n in &plain {
+            let c = self.str_const(n);
+            self.emit(Op::CheckGlobalVar(c, 2));
         }
         for (n, k) in &lex {
             let c = self.str_const(n);
             self.emit(Op::DeclareLex(c, *k == BindKind::Const));
+        }
+        for n in &fn_names {
+            let c = self.str_const(n);
+            self.emit(Op::DeclareGlobalFunc(c, false));
+        }
+        for n in &plain {
+            let c = self.str_const(n);
+            self.emit(Op::DeclareVar(c));
         }
         self.enter_scope(&decls, true);
         let completion = self.new_local();
@@ -1058,13 +1083,41 @@ impl Compiler {
                         }
                     }
                 }
-                for vname in &all_var_names {
-                    let exists_in_target = target_var_idx.is_some_and(|tidx| {
-                        outer[tidx].meta.as_ref().is_some_and(|m| m.names.iter().any(|(n, _)| &**n == vname.as_str()))
-                    });
-                    if !exists_in_target {
+                if depth_to_target == u16::MAX {
+                    // The global object is the variable environment: EvalDeclarationInstantiation
+                    // checks every name (steps 3.a, 8, 10) before it binds any.
+                    let fn_names: Vec<String> =
+                        funcs.iter().filter_map(|f| f.name.clone()).collect();
+                    for vname in &all_var_names {
                         let c = self.str_const(vname);
-                        self.emit(Op::DeclareEvalVar(c, depth_to_target));
+                        self.emit(Op::CheckGlobalVar(c, 0));
+                    }
+                    for vname in &all_var_names {
+                        let c = self.str_const(vname);
+                        self.emit(Op::CheckGlobalVar(
+                            c,
+                            if fn_names.contains(vname) { 1 } else { 2 },
+                        ));
+                    }
+                    for vname in &all_var_names {
+                        let c = self.str_const(vname);
+                        if fn_names.contains(vname) {
+                            self.emit(Op::DeclareGlobalFunc(c, true));
+                        } else {
+                            self.emit(Op::DeclareEvalVar(c, depth_to_target));
+                        }
+                    }
+                } else {
+                    for vname in &all_var_names {
+                        let exists_in_target = target_var_idx.is_some_and(|tidx| {
+                            outer[tidx].meta.as_ref().is_some_and(|m| {
+                                m.names.iter().any(|(n, _)| &**n == vname.as_str())
+                            })
+                        });
+                        if !exists_in_target {
+                            let c = self.str_const(vname);
+                            self.emit(Op::DeclareEvalVar(c, depth_to_target));
+                        }
                     }
                 }
             }
@@ -1104,13 +1157,16 @@ impl Compiler {
         refs.check(1)?;
 
         let mut info = ModuleInfo::default();
-        let mut request_of: HashMap<String, usize> = HashMap::new();
-        let mut request = |src: &str, info: &mut ModuleInfo| -> usize {
-            if let Some(&i) = request_of.get(src) {
+        // A ModuleRequest is a specifier and a phase: `import defer` of a module that is
+        // also imported eagerly is a request of its own, evaluated in its own place.
+        let mut request_of: HashMap<(String, bool), usize> = HashMap::new();
+        let mut request = |src: &str, defer: bool, info: &mut ModuleInfo| -> usize {
+            if let Some(&i) = request_of.get(&(src.to_string(), defer)) {
                 return i;
             }
             info.requests.push(Rc::from(src));
-            request_of.insert(src.to_string(), info.requests.len() - 1);
+            info.deferred.push(defer);
+            request_of.insert((src.to_string(), defer), info.requests.len() - 1);
             info.requests.len() - 1
         };
         // (local, request, imported name) of `import x` / `import { a as x }`.
@@ -1125,7 +1181,7 @@ impl Compiler {
         for s in &p.body {
             match s {
                 Stmt::Import(imp) => {
-                    let r = request(&imp.source, &mut info);
+                    let r = request(&imp.source, imp.defer, &mut info);
                     for sp in &imp.specifiers {
                         let (local, name) = match sp {
                             ImportSpecifier::Default(local) => (local, Some("default")),
@@ -1176,14 +1232,18 @@ impl Compiler {
                             local_exports.push((local.clone(), exported.clone()));
                         }
                     }
-                    ExportDecl::Named { specifiers, source: Some(src), .. } => {
-                        let r = request(src, &mut info);
+                    ExportDecl::Named {
+                        specifiers,
+                        source: Some(src),
+                        ..
+                    } => {
+                        let r = request(src, false, &mut info);
                         for (imported, exported) in specifiers {
                             info.indirect_exports.push(IndirectExport { export: Rc::from(exported.as_str()), request: r, import: Some(Rc::from(imported.as_str())) });
                         }
                     }
                     ExportDecl::All { alias, source, .. } => {
-                        let r = request(source, &mut info);
+                        let r = request(source, false, &mut info);
                         match alias {
                             Some(name) => info.indirect_exports.push(IndirectExport { export: Rc::from(name.as_str()), request: r, import: None }),
                             None => info.star_exports.push(r),
@@ -1204,8 +1264,15 @@ impl Compiler {
                 info.indirect_exports.push(IndirectExport { export: Rc::from(exported.as_str()), request: *r, import: Some(Rc::from(imported.as_str())) });
                 continue;
             }
-            if let Some((_, r)) = namespace_imports.iter().find(|(l, _)| l == local) {
-                info.indirect_exports.push(IndirectExport { export: Rc::from(exported.as_str()), request: *r, import: None });
+            if let Some((_, r)) = namespace_imports.iter().find(|(l, _)| l == local)
+                && !info.deferred[*r]
+            {
+                // (A deferred namespace is a value of its own, exported as a local binding.)
+                info.indirect_exports.push(IndirectExport {
+                    export: Rc::from(exported.as_str()),
+                    request: *r,
+                    import: None,
+                });
                 continue;
             }
             info.local_exports.push((Rc::from(exported.as_str()), Rc::from(local.as_str())));
@@ -1632,7 +1699,12 @@ impl Compiler {
             code.code.iter().any(|op| {
                 matches!(
                     op,
-                    Op::GetSuperProp(_) | Op::GetSuperElem | Op::SetSuperProp(_) | Op::SetSuperElem | Op::DirectEval { .. } | Op::DirectEvalSpread { .. }
+                    Op::GetSuperProp(_)
+                        | Op::SuperElemRef(_)
+                        | Op::SetSuperProp(_)
+                        | Op::ThrowSuperDelete
+                        | Op::DirectEval { .. }
+                        | Op::DirectEvalSpread { .. }
                 )
             }) || code.functions.iter().any(|f| f.is_arrow && needs(f))
         }
@@ -2622,7 +2694,16 @@ impl Compiler {
             None => {}
         }
         let per_iteration = lexical && self.fr().scopes.last().is_some_and(|s| s.has_ctx);
-        let j_test = if test.is_some() { Some(self.emit(Op::Jump(0))) } else { None };
+        if per_iteration {
+            // CreatePerIterationEnvironment runs once before the first test too, so a
+            // closure made by the initializer keeps the initializer's environment.
+            self.emit(Op::CloneContext);
+        }
+        let j_test = if test.is_some() {
+            Some(self.emit(Op::Jump(0)))
+        } else {
+            None
+        };
         let body_start = self.here();
         self.loop_control(0);
         self.sub_stmt(body)?;
@@ -2649,9 +2730,42 @@ impl Compiler {
         Ok(())
     }
 
-    fn for_in_of(&mut self, left: &ForHead, right: &Expr, body: &Stmt, is_of: bool) -> CResult<()> {
+    /// ForIn/OfHeadEvaluation step 2: with a lexical ForDeclaration, the head expression
+    /// runs in a new environment where the declared names exist but are uninitialized,
+    /// so `for (let x of [x])` is a ReferenceError. Returns whether a scope was entered.
+    fn enter_for_head_tdz(&mut self, left: &ForHead) -> bool {
+        let ForHead::Var(kind, p) = left else {
+            return false;
+        };
+        if *kind == VarKind::Var {
+            return false;
+        }
+        let mut names = Vec::new();
+        collect_names(p, &mut names);
+        if names.is_empty() {
+            return false;
+        }
+        let decls: Vec<_> = names.into_iter().map(|n| (n, BindKind::Let)).collect();
+        self.enter_scope(&decls, false);
+        true
+    }
+
+    fn for_head_expr(&mut self, left: &ForHead, right: &Expr) -> CResult<()> {
+        let tdz = self.enter_for_head_tdz(left);
         self.expr(right)?;
-        self.emit(if is_of { Op::GetIterator } else { Op::ForInPrepare });
+        if tdz {
+            self.exit_scope();
+        }
+        Ok(())
+    }
+
+    fn for_in_of(&mut self, left: &ForHead, right: &Expr, body: &Stmt, is_of: bool) -> CResult<()> {
+        self.for_head_expr(left, right)?;
+        self.emit(if is_of {
+            Op::GetIterator
+        } else {
+            Op::ForInPrepare
+        });
         // for-of: one handler covers every iteration, so an exception thrown by the
         // head's assignment or the body closes the iterator (IteratorClose with a throw
         // completion). IterNextGuarded leaves the handler first when `next()` itself
@@ -2714,7 +2828,7 @@ impl Compiler {
     }
 
     fn for_await_of(&mut self, left: &ForHead, right: &Expr, body: &Stmt) -> CResult<()> {
-        self.expr(right)?;
+        self.for_head_expr(left, right)?;
         self.emit(Op::GetAsyncIterator);
         let iter_slot = self.new_local();
         self.emit(Op::StoreLocal(iter_slot));
@@ -3491,8 +3605,8 @@ impl Compiler {
                         self.emit(Op::GetSuperProp(c));
                     }
                     MemberProp::Computed(k) => {
-                        self.expr(k)?;
-                        self.emit(Op::GetSuperElem);
+                        self.super_elem_ref(k)?;
+                        self.emit(Op::GetSuperRef);
                     }
                     MemberProp::Private(_) => return unsupported("private fields on super", line),
                 }
@@ -3531,7 +3645,28 @@ impl Compiler {
                 self.emit(Op::Swap);
             }
             Expr::Super(_) => return unsupported("super", line),
-            Expr::Paren(inner, _) if matches!(**inner, Expr::Member { .. }) => self.callee(inner)?,
+            Expr::Paren(inner, _) if matches!(**inner, Expr::Member { .. }) => {
+                self.callee(inner)?
+            }
+            // `(a?.b)()` calls with `this` = `a`, like `a?.b()`; a short-circuited chain
+            // leaves `[undefined, undefined]` (the call then throws).
+            Expr::Paren(inner, _) if matches!(&**inner, Expr::OptionalChain(m, _) if matches!(strip_paren(m), Expr::Member { .. })) =>
+            {
+                let Expr::OptionalChain(m, _) = &**inner else {
+                    unreachable!()
+                };
+                self.f().chain_jumps.push(Vec::new());
+                self.callee(strip_paren(m))?;
+                let jumps = self.f().chain_jumps.pop().unwrap_or_default();
+                if !jumps.is_empty() {
+                    let end = self.emit(Op::Jump(0));
+                    for j in jumps {
+                        self.patch_here(j);
+                    }
+                    self.emit(Op::Undefined);
+                    self.patch_here(end);
+                }
+            }
             Expr::Ident(n, _) => {
                 let (res, with_hops) = self.resolve_full(n)?;
                 if let Some(limit) = with_hops {
@@ -3794,8 +3929,8 @@ impl Compiler {
                             self.emit(Op::GetSuperProp(c));
                         }
                         MemberProp::Computed(k) => {
-                            self.expr(k)?;
-                            self.emit(Op::GetSuperElem);
+                            self.super_elem_ref(k)?;
+                            self.emit(Op::GetSuperRef);
                         }
                         MemberProp::Private(_) => return unsupported("private fields on super", line),
                     }
@@ -4045,7 +4180,13 @@ impl Compiler {
             Expr::ImportMeta(_) => {
                 self.emit(Op::ImportMeta);
             }
-            Expr::ImportCall { source, options, source_phase, .. } => {
+            Expr::ImportCall {
+                source,
+                options,
+                source_phase,
+                defer_phase,
+                ..
+            } => {
                 self.expr(source)?;
                 match options {
                     Some(o) => self.expr(o)?,
@@ -4053,7 +4194,13 @@ impl Compiler {
                         self.emit(Op::Undefined);
                     }
                 }
-                self.emit(if *source_phase { Op::DynamicImportSource } else { Op::DynamicImport });
+                self.emit(if *source_phase {
+                    Op::DynamicImportSource
+                } else if *defer_phase {
+                    Op::DynamicImportDefer
+                } else {
+                    Op::DynamicImport
+                });
             }
             Expr::Paren(inner, _) => self.expr(inner)?,
         }
@@ -4215,6 +4362,26 @@ impl Compiler {
                 self.emit(Op::Undefined);
             }
             UnaryOp::Delete => match strip_paren(arg) {
+                // `delete super.x` / `delete super[x]`: evaluate the reference (the `this`
+                // check, then the key expression, but no ToPropertyKey), then throw.
+                Expr::Member { object, prop, .. }
+                    if matches!(strip_paren(object), Expr::Super(_)) =>
+                {
+                    self.emit(Op::This);
+                    self.emit(Op::Pop);
+                    match prop {
+                        MemberProp::Computed(k) => {
+                            self.expr(k)?;
+                            self.emit(Op::Pop);
+                        }
+                        MemberProp::Ident(_) => {}
+                        MemberProp::Private(_) => {
+                            return unsupported("private fields on super", line);
+                        }
+                    }
+                    self.emit(Op::ThrowSuperDelete);
+                    self.emit(Op::Undefined);
+                }
                 Expr::Member { object, prop, .. } => {
                     self.expr(object)?;
                     match prop {
@@ -4281,6 +4448,20 @@ impl Compiler {
     fn emit_call_target_error(&mut self, call: &Expr) -> CResult<()> {
         self.expr(call)?;
         self.emit(Op::ThrowInvalidAssignTarget);
+        Ok(())
+    }
+
+    /// `super[k]`: GetThisBinding (a ReferenceError before `super()`) runs before the key
+    /// expression, then MakeSuperPropertyReference leaves `[base, key]`.
+    fn super_elem_ref(&mut self, k: &Expr) -> CResult<()> {
+        self.super_elem_ref_with(k, true)
+    }
+
+    fn super_elem_ref_with(&mut self, k: &Expr, convert: bool) -> CResult<()> {
+        self.emit(Op::This);
+        self.emit(Op::Pop);
+        self.expr(k)?;
+        self.emit(Op::SuperElemRef(convert));
         Ok(())
     }
 
@@ -4357,7 +4538,32 @@ impl Compiler {
                     self.emit(Op::Pop);
                 }
             }
-            Expr::Member { object, prop: MemberProp::Private(p), .. } => {
+            Expr::Member {
+                object,
+                prop: MemberProp::Computed(k),
+                ..
+            } if matches!(strip_paren(object), Expr::Super(_)) => {
+                self.super_elem_ref(k)?;
+                self.emit(Op::Dup2);
+                self.emit(Op::GetSuperRef);
+                self.emit(Op::ToNumeric);
+                if prefix {
+                    self.emit(step);
+                    self.emit(Op::SetSuperRef);
+                } else {
+                    // [base, key, old] -> [old, base, key, old] -> [old, new] -> [old]
+                    self.emit(Op::Dup);
+                    self.emit(Op::Rot4);
+                    self.emit(step);
+                    self.emit(Op::SetSuperRef);
+                    self.emit(Op::Pop);
+                }
+            }
+            Expr::Member {
+                object,
+                prop: MemberProp::Private(p),
+                ..
+            } => {
                 let c = self.str_const(p);
                 self.expr(object)?;
                 self.emit_load_private_brand(p)?;
@@ -4448,7 +4654,14 @@ impl Compiler {
             },
             _ => None,
         };
+        // NamedEvaluation needs IsIdentifierRef: `(f) = function () {}` names nothing.
+        let named = match target {
+            Pattern::Ident(..) => true,
+            Pattern::Expr(e) => matches!(**e, Expr::Ident(..)),
+            _ => false,
+        };
         if let Some(name) = ident {
+            let fn_name = if named { name } else { "" };
             let (res, with_hops) = self.resolve_full(name)?;
             if let Some(limit) = with_hops {
                 let c = self.str_const(name);
@@ -4484,7 +4697,7 @@ impl Compiler {
                 };
                 match op {
                     AssignOp::Assign => {
-                        self.expr_named(value, name)?;
+                        self.expr_named(value, fn_name)?;
                         emit_write(self)?;
                     }
                     AssignOp::Binary(b) => {
@@ -4496,7 +4709,7 @@ impl Compiler {
                     AssignOp::Logical(l) => {
                         emit_read(self)?;
                         let j = self.emit(logical_jump(l));
-                        self.expr_named(value, name)?;
+                        self.expr_named(value, fn_name)?;
                         emit_write(self)?;
                         self.patch_here(j);
                     }
@@ -4505,7 +4718,7 @@ impl Compiler {
             }
             match op {
                 AssignOp::Assign => {
-                    self.expr_named(value, name)?;
+                    self.expr_named(value, fn_name)?;
                     self.emit_store_resolved(name, &res, false)?;
                 }
                 AssignOp::Binary(b) => {
@@ -4517,7 +4730,7 @@ impl Compiler {
                 AssignOp::Logical(l) => {
                     self.emit_load_resolved(name, &res)?;
                     let j = self.emit(logical_jump(l));
-                    self.expr_named(value, name)?;
+                    self.expr_named(value, fn_name)?;
                     self.emit_store_resolved(name, &res, false)?;
                     self.patch_here(j);
                 }
@@ -4550,28 +4763,29 @@ impl Compiler {
                         }
                     }
                     MemberProp::Computed(k) => {
-                        self.expr(k)?;
+                        self.super_elem_ref_with(k, !matches!(op, AssignOp::Assign))?;
                         match op {
                             AssignOp::Assign => {
                                 self.expr(value)?;
-                                self.emit(Op::SetSuperElem);
+                                self.emit(Op::SetSuperRef);
                             }
                             AssignOp::Binary(b) => {
-                                self.emit(Op::Dup);
-                                self.emit(Op::GetSuperElem);
+                                self.emit(Op::Dup2);
+                                self.emit(Op::GetSuperRef);
                                 self.expr(value)?;
                                 self.emit(binary_op(b));
-                                self.emit(Op::SetSuperElem);
+                                self.emit(Op::SetSuperRef);
                             }
                             AssignOp::Logical(l) => {
-                                self.emit(Op::Dup);
-                                self.emit(Op::GetSuperElem);
+                                self.emit(Op::Dup2);
+                                self.emit(Op::GetSuperRef);
                                 let short = self.emit(logical_jump(l));
                                 self.expr(value)?;
-                                self.emit(Op::SetSuperElem);
+                                self.emit(Op::SetSuperRef);
                                 let end = self.emit(Op::Jump(0));
                                 self.patch_here(short);
-                                self.emit(Op::Swap);
+                                self.emit(Op::Rot3);
+                                self.emit(Op::Pop);
                                 self.emit(Op::Pop);
                                 self.patch_here(end);
                             }

@@ -52,6 +52,8 @@ pub(crate) struct IndirectExport {
 pub(crate) struct ModuleInfo {
     /// [[RequestedModules]]: specifiers in source order, without duplicates.
     pub requests: Vec<Rc<str>>,
+    /// The phase of each request: `true` for `import defer`.
+    pub deferred: Vec<bool>,
     pub imports: Vec<ImportEntry>,
     /// [[LocalExportEntries]] as `(export name, local binding name)`.
     pub local_exports: Vec<(Rc<str>, Rc<str>)>,
@@ -87,6 +89,8 @@ pub(crate) struct ModuleRecord {
     /// The module namespace object, once requested.
     pub ns: Option<ObjRef>,
     pub ns_filled: bool,
+    /// The deferred namespace object (`import defer * as ns`), once requested.
+    pub deferred_ns: Option<ObjRef>,
     /// [[EvaluationError]].
     pub error: Option<Val>,
     pub dfs_index: usize,
@@ -112,13 +116,18 @@ pub(crate) struct ModuleGraph {
     async_counter: u64,
     /// Namespaces created while their module was still linking; filled once linked.
     pending_ns: Vec<usize>,
+    /// The module of each deferred namespace whose module has not evaluated yet.
+    deferred_of: HashMap<ObjRef, usize>,
 }
 
 impl ModuleGraph {
     /// Every heap reference the records hold, for the garbage collector.
     pub(crate) fn for_each_root(&self, mut f: impl FnMut(&Val)) {
         for r in &self.records {
-            for o in [r.env, r.body_gen, r.ns, r.top_cap].into_iter().flatten() {
+            for o in [r.env, r.body_gen, r.ns, r.deferred_ns, r.top_cap]
+                .into_iter()
+                .flatten()
+            {
                 f(&Val::Object(o));
             }
             if let Some(e) = &r.error {
@@ -209,6 +218,7 @@ impl Vm {
             body_gen: None,
             ns: None,
             ns_filled: false,
+            deferred_ns: None,
             error: None,
             dfs_index: 0,
             dfs_ancestor: 0,
@@ -245,6 +255,7 @@ impl Vm {
             body_gen: None,
             ns: None,
             ns_filled: false,
+            deferred_ns: None,
             error: None,
             dfs_index: 0,
             dfs_ancestor: 0,
@@ -445,8 +456,17 @@ impl Vm {
             return Ok(());
         }
         self.rec_mut(m).ns_filled = true;
+        self.fill_namespace_object(m, ns, false)
+    }
+
+    /// Defines `m`'s exports on the namespace object `ns`. A deferred namespace never
+    /// has a "then" export, so it can never be mistaken for a thenable.
+    fn fill_namespace_object(&mut self, m: usize, ns: ObjRef, deferred: bool) -> Result<(), Val> {
         let names = self.exported_names(m)?;
         for name in names {
+            if deferred && &*name == "then" {
+                continue;
+            }
             let getter = match self.resolve_export(m, &name)? {
                 Resolution::Binding(t, binding) => {
                     let Some(env) = self.rec(t).env else { continue };
@@ -464,6 +484,134 @@ impl Vm {
             self.heap.insert_prop(ns, name, Property { slot: Slot::Accessor { get: Some(getter), set: None }, enumerable: true, writable: true, configurable: false });
         }
         Ok(())
+    }
+
+    /// GetModuleNamespace(module, defer): the deferred namespace object of `m`, created
+    /// once. It starts without its exports; the first string-keyed access other than
+    /// "then" evaluates `m` (EnsureDeferredNamespaceEvaluation) and fills them in.
+    pub(crate) fn module_deferred_namespace(&mut self, m: usize) -> ObjRef {
+        if let Some(ns) = self.rec(m).deferred_ns {
+            return ns;
+        }
+        let mut obj = Object::new(None, ObjectKind::Ordinary);
+        obj.is_module_ns = true;
+        obj.deferred_ns = true;
+        obj.extensible = false;
+        // Dictionary mode keeps property inline caches off it, so no cached lookup can
+        // skip the evaluation that a property access triggers.
+        obj.shape = crate::heap::DICT_SHAPE;
+        obj.dict = Some(Box::default());
+        let ns = self.heap.alloc(obj);
+        let tag_sym = self.realm.sym_to_string_tag;
+        self.heap.get_mut(ns).insert_sym(
+            tag_sym,
+            Property {
+                slot: Slot::Data(Val::str("Deferred Module")),
+                enumerable: false,
+                writable: false,
+                configurable: false,
+            },
+        );
+        self.rec_mut(m).deferred_ns = Some(ns);
+        self.modules.deferred_of.insert(ns, m);
+        ns
+    }
+
+    /// EnsureDeferredNamespaceEvaluation: evaluates the module of the deferred namespace
+    /// `ns` synchronously. A module (or a dependency) that is evaluating, waiting on
+    /// top-level `await` or uses `await` itself cannot run now: a TypeError, with nothing
+    /// evaluated. An evaluation error is thrown again on every access.
+    pub(crate) fn ensure_deferred_ns(&mut self, ns: ObjRef) -> Result<(), Val> {
+        let Some(&m) = self.modules.deferred_of.get(&ns) else {
+            self.heap.get_mut(ns).deferred_ns = false;
+            return Ok(());
+        };
+        let mut seen = HashSet::new();
+        if !self.ready_for_sync_execution(m, &mut seen) {
+            let url = Rc::clone(&self.rec(m).url);
+            return Err(self.type_error_v(&format!("Cannot evaluate deferred module '{url}': it or one of its dependencies is still evaluating or uses top-level await")));
+        }
+        let p = self.evaluate_module(m)?;
+        match self.promise_settlement(p) {
+            Some((true, _)) => {
+                self.fill_namespace_object(m, ns, true)?;
+                self.heap.get_mut(ns).deferred_ns = false;
+                self.modules.deferred_of.remove(&ns);
+                Ok(())
+            }
+            Some((false, e)) => Err(e),
+            None => {
+                let url = Rc::clone(&self.rec(m).url);
+                Err(self.type_error_v(&format!(
+                    "Cannot evaluate deferred module '{url}' synchronously"
+                )))
+            }
+        }
+    }
+
+    /// ReadyForSyncExecution: whether `m` and everything it imports can be evaluated
+    /// synchronously right now.
+    fn ready_for_sync_execution(&self, m: usize, seen: &mut HashSet<usize>) -> bool {
+        if !seen.insert(m) {
+            return true;
+        }
+        let r = self.rec(m);
+        match r.status {
+            ModStatus::Evaluated => {
+                // Done, unless it is part of a cycle still waiting on top-level await.
+                let root = self.rec(r.cycle_root);
+                return !(root.async_eval
+                    && root.error.is_none()
+                    && root.status != ModStatus::Evaluated);
+            }
+            ModStatus::Evaluating | ModStatus::EvaluatingAsync => return false,
+            _ => {}
+        }
+        if r.info.has_tla {
+            return false;
+        }
+        r.deps
+            .iter()
+            .all(|&d| self.ready_for_sync_execution(d, seen))
+    }
+
+    /// GatherAsynchronousTransitiveDependencies: the modules with top-level `await`
+    /// (or still waiting on one) that `m` depends on, which a deferred import of `m`
+    /// evaluates eagerly. Appends to `out` without duplicates.
+    fn gather_async_transitive_deps(
+        &self,
+        m: usize,
+        seen: &mut HashSet<usize>,
+        out: &mut Vec<usize>,
+    ) {
+        if !seen.insert(m) {
+            return;
+        }
+        let r = self.rec(m);
+        match r.status {
+            ModStatus::Evaluating => return,
+            ModStatus::Evaluated | ModStatus::EvaluatingAsync => {
+                let root = self.rec(r.cycle_root);
+                if root.async_eval
+                    && root.error.is_none()
+                    && root.status != ModStatus::Evaluated
+                    && !out.contains(&m)
+                {
+                    out.push(m);
+                }
+                return;
+            }
+            _ => {}
+        }
+        if r.info.has_tla {
+            if !out.contains(&m) {
+                out.push(m);
+            }
+            return;
+        }
+        for &d in &r.deps {
+            self.gather_async_transitive_deps(d, seen, out);
+        }
     }
 
     fn fill_pending_namespaces(&mut self) -> Result<(), Val> {
@@ -559,7 +707,11 @@ impl Vm {
                     _ => {}
                 }
             }
-            let ns = self.module_namespace(imported)?;
+            let ns = if info.deferred[imp.request] {
+                self.module_deferred_namespace(imported)
+            } else {
+                self.module_namespace(imported)?
+            };
             args[1 + imp.request] = Val::Object(ns);
         }
         let env = self.heap.alloc(Object::new(None, ObjectKind::Ordinary));
@@ -641,8 +793,26 @@ impl Vm {
             }
             index += 1;
             stack.push(m);
-            for i in 0..self.rec(m).deps.len() {
-                let mut d = self.rec(m).deps[i];
+            // The evaluation list: each eager request in order, and for a deferred one
+            // only its asynchronous transitive dependencies.
+            let info = Rc::clone(&self.rec(m).info);
+            let mut list: Vec<usize> = Vec::with_capacity(info.requests.len());
+            for i in 0..info.requests.len() {
+                let d = self.rec(m).deps[i];
+                if info.deferred[i] {
+                    let mut seen = HashSet::new();
+                    let mut extra = Vec::new();
+                    self.gather_async_transitive_deps(d, &mut seen, &mut extra);
+                    for x in extra {
+                        if !list.contains(&x) {
+                            list.push(x);
+                        }
+                    }
+                } else if !list.contains(&d) {
+                    list.push(d);
+                }
+            }
+            for mut d in list {
                 index = self.inner_evaluate(d, stack, index)?;
                 if self.rec(d).status == ModStatus::Evaluating {
                     let anc = self.rec(m).dfs_ancestor.min(self.rec(d).dfs_ancestor);
@@ -814,9 +984,20 @@ impl Vm {
     /// `import()` (§13.3.10.1, ContinueDynamicImport): a promise for the namespace of
     /// `specifier` once its graph has evaluated.
     /// Only a termination (time budget, `terminate()`) is returned as an error.
-    pub(crate) fn dynamic_import(&mut self, referrer: Option<&str>, specifier: &str, promise: ObjRef) -> Result<(), Val> {
+    pub(crate) fn dynamic_import(
+        &mut self,
+        referrer: Option<&str>,
+        specifier: &str,
+        promise: ObjRef,
+        defer: bool,
+    ) -> Result<(), Val> {
         let url = self.resolve_module_url(referrer, specifier);
-        let res = self.import_resolved_module(url, specifier).and_then(|(m, ev)| Ok((self.module_namespace(m)?, ev)));
+        let res = if defer {
+            self.import_deferred_module(url, specifier)
+        } else {
+            self.import_resolved_module(url, specifier)
+                .and_then(|(m, ev)| Ok((self.module_namespace(m)?, ev)))
+        };
         match res {
             Ok((ns, ev)) => {
                 let on_ok = self.alloc_builtin_fn(ObjectKind::PromiseHelper(PromiseHelperKind::ReturnValue(Val::Object(ns))), 1);
@@ -829,6 +1010,57 @@ impl Vm {
             Err(e) => self.reject_promise_v(promise, e),
         }
         Ok(())
+    }
+
+    /// `import.defer()`: loads and links the graph, evaluates only the modules with
+    /// top-level `await` that it depends on, and returns the deferred namespace with the
+    /// promise of those evaluations.
+    fn import_deferred_module(
+        &mut self,
+        url: Rc<str>,
+        specifier: &str,
+    ) -> Result<(ObjRef, ObjRef), Val> {
+        let m = self.load_module_graph(url, specifier)?;
+        self.link_module(m)?;
+        let ns = self.module_deferred_namespace(m);
+        let mut seen = HashSet::new();
+        let mut list = Vec::new();
+        self.gather_async_transitive_deps(m, &mut seen, &mut list);
+        // Wait for each in turn: the chain settles once all have fulfilled, or with the
+        // first rejection.
+        let mut chain: Option<ObjRef> = None;
+        for x in list {
+            let p = self.evaluate_module(x)?;
+            chain = Some(match chain {
+                None => p,
+                Some(prev) => {
+                    let next = self.new_promise(None);
+                    let then = self.alloc_builtin_fn(
+                        ObjectKind::PromiseHelper(PromiseHelperKind::ReturnValue(Val::Object(p))),
+                        1,
+                    );
+                    self.attach_promise_reaction(
+                        prev,
+                        PromiseReaction {
+                            on_fulfilled: Some(Val::Object(then)),
+                            on_rejected: None,
+                            next: Some(Capability::Native(next)),
+                            async_resume: None,
+                        },
+                    );
+                    next
+                }
+            });
+        }
+        let done = match chain {
+            Some(p) => p,
+            None => {
+                let p = self.new_promise(None);
+                self.resolve_promise_v(p, Val::Undefined)?;
+                p
+            }
+        };
+        Ok((ns, done))
     }
 
     /// Imports `specifier` and returns its namespace when its evaluation has finished

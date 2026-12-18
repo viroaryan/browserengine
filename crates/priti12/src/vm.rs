@@ -89,7 +89,13 @@ pub(crate) enum Job {
     /// The deferred part of `import()` (HostLoadImportedModule completing later, as in
     /// browsers): loads, links and evaluates `specifier` in `realm`, then settles
     /// `promise` with the namespace once the graph has evaluated.
-    DynamicImport { realm: u16, referrer: Option<Rc<str>>, specifier: Rc<str>, promise: ObjRef },
+    DynamicImport {
+        realm: u16,
+        referrer: Option<Rc<str>>,
+        specifier: Rc<str>,
+        promise: ObjRef,
+        defer: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -4014,10 +4020,16 @@ impl Vm {
                 Job::Callback { func, this, args } => {
                     let _ = self.call_v(&func, this, &args);
                 }
-                Job::DynamicImport { realm, referrer, specifier, promise } => {
+                Job::DynamicImport {
+                    realm,
+                    referrer,
+                    specifier,
+                    promise,
+                    defer,
+                } => {
                     let prev = self.heap.cur_realm;
                     self.enter_realm(realm);
-                    let r = self.dynamic_import(referrer.as_deref(), &specifier, promise);
+                    let r = self.dynamic_import(referrer.as_deref(), &specifier, promise, defer);
                     self.restore_realm(prev);
                     r?;
                 }
@@ -6216,6 +6228,33 @@ impl Vm {
             receiver = self.resolve_uninit_this(fi)?;
         }
         let base = self.super_base(fi)?;
+        self.set_super_with(base, receiver, key, v, strict)
+    }
+
+    /// PutValue of a super reference whose base was already read (`super[expr] = v`).
+    fn set_super_on(
+        &mut self,
+        fi: usize,
+        base: ObjRef,
+        key: Rc<str>,
+        v: Val,
+        strict: bool,
+    ) -> Result<(), Val> {
+        let mut receiver = self.frames[fi].this.clone();
+        if matches!(receiver, Val::Empty) {
+            receiver = self.resolve_uninit_this(fi)?;
+        }
+        self.set_super_with(base, receiver, key, v, strict)
+    }
+
+    fn set_super_with(
+        &mut self,
+        base: ObjRef,
+        receiver: Val,
+        key: Rc<str>,
+        v: Val,
+        strict: bool,
+    ) -> Result<(), Val> {
         // Check prototype chain starting at `base` for an accessor setter.
         let mut cur = Some(base);
         while let Some(o) = cur {
@@ -6237,6 +6276,9 @@ impl Vm {
         if let Val::Object(r) = receiver
             && self.heap.get(r).is_module_ns
         {
+            if self.heap.get(r).deferred_ns && &*key != "then" {
+                self.ensure_deferred_ns(r)?;
+            }
             if let Some(p) = self.get_own_property(r, &key) {
                 self.module_ns_own_property(p)?;
             }
@@ -6246,6 +6288,18 @@ impl Vm {
             return Ok(());
         }
         self.set_v(&receiver, key, v, strict)
+    }
+
+    /// PrivateFieldAdd / PrivateMethodOrAccessorAdd step 1 (nonextensible-applies-to-
+    /// private): a non-extensible object cannot gain private elements.
+    fn check_private_add(&mut self, o: ObjRef, key: &str) -> Result<(), Val> {
+        let obj = self.heap.get(o);
+        if !obj.extensible && !matches!(obj.kind, ObjectKind::Proxy(_)) {
+            return Err(self.type_error_v(&format!(
+                "Cannot define private element #{key} on a non-extensible object"
+            )));
+        }
+        Ok(())
     }
 
     fn brand_id(v: &Val) -> u64 {
@@ -6810,6 +6864,7 @@ impl Vm {
                 let key = const_name(n);
                 let g = self.global;
                 let ok = self.delete_property(g, &key);
+
                 self.stack.push(Val::Bool(ok));
             }
             Op::SetCtxMeta(idx) => {
@@ -6825,8 +6880,9 @@ impl Vm {
                     if self.global_lex_index.contains_key(&key) {
                         return Err(self.syntax_error_v(&format!("Identifier '{key}' has already been declared")));
                     }
+                    // CreateGlobalVarBinding(N, true).
                     let g = self.global;
-                    if self.heap.get_prop_slot(g, &key).is_none() && !self.has_property_v(g, &key)? {
+                    if self.heap.get_prop_slot(g, &key).is_none() && self.heap.get(g).extensible {
                         self.heap.insert_prop(
                             g,
                             key,
@@ -6917,10 +6973,74 @@ impl Vm {
             }
             Op::DeclareVar(n) => {
                 let key = const_name(n);
-                if self.heap.get_prop_slot(self.global, &key).is_none() {
-                    let g = self.global;
-                    // CreateGlobalVarBinding / CreateGlobalFunctionBinding: not deletable.
-                    self.heap.insert_prop(g, key, Property { slot: Slot::Data(Val::Undefined), enumerable: true, writable: true, configurable: false });
+                let g = self.global;
+                if self.heap.get_prop_slot(g, &key).is_none() && self.heap.get(g).extensible {
+                    // CreateGlobalVarBinding(N, false): not deletable.
+                    self.heap.insert_prop(
+                        g,
+                        key,
+                        Property {
+                            slot: Slot::Data(Val::Undefined),
+                            enumerable: true,
+                            writable: true,
+                            configurable: false,
+                        },
+                    );
+                }
+            }
+            Op::DeclareGlobalFunc(n, deletable) => {
+                // CreateGlobalFunctionBinding: a configurable (or missing) property is
+                // redefined as a plain data property; any other keeps its attributes.
+                let key = const_name(n);
+                let g = self.global;
+                let replace = self.heap.get_prop(g, &key).is_none_or(|p| p.configurable);
+                if replace {
+                    self.heap.insert_prop(
+                        g,
+                        key,
+                        Property {
+                            slot: Slot::Data(Val::Undefined),
+                            enumerable: true,
+                            writable: true,
+                            configurable: deletable,
+                        },
+                    );
+                }
+            }
+            Op::CheckGlobalLex(n) => {
+                let key = const_name(n);
+                let g = self.global;
+                let restricted = self.heap.get_prop(g, &key).is_some_and(|p| !p.configurable);
+                // Global vars and functions of scripts are non-configurable, so they count
+                // as restricted; vars made by sloppy direct eval may be shadowed.
+                if self.global_lex_index.contains_key(&key) || restricted {
+                    return Err(self
+                        .syntax_error_v(&format!("Identifier '{key}' has already been declared")));
+                }
+            }
+            Op::CheckGlobalVar(n, kind) => {
+                let key = const_name(n);
+                let g = self.global;
+                let ok = match kind {
+                    0 => {
+                        if self.global_lex_index.contains_key(&key) {
+                            return Err(self.syntax_error_v(&format!(
+                                "Identifier '{key}' has already been declared"
+                            )));
+                        }
+                        true
+                    }
+                    1 => match self.heap.get_prop(g, &key) {
+                        None => self.heap.get(g).extensible,
+                        Some(p) => {
+                            p.configurable
+                                || (matches!(p.slot, Slot::Data(_)) && p.writable && p.enumerable)
+                        }
+                    },
+                    _ => self.heap.get_prop_slot(g, &key).is_some() || self.heap.get(g).extensible,
+                };
+                if !ok {
+                    return Err(self.type_error_v(&format!("Cannot declare global '{key}'")));
                 }
             }
             Op::DeclareLex(n, is_const) => {
@@ -7205,13 +7325,8 @@ impl Vm {
                     match sup {
                         Val::Null => (self.realm.function_proto, None),
                         Val::Object(s) => {
-                            let is_ctor = match &self.heap.get(s).kind {
-                                ObjectKind::Closure { code, .. } => code.is_constructor,
-                                ObjectKind::Native { ctor, .. } => *ctor,
-                                ObjectKind::Bound { .. } => true,
-                                _ => false,
-                            };
-                            if !is_ctor {
+                            // IsConstructor looks through bound functions and proxies.
+                            if !self.is_constructor_v(&sup) {
                                 let name = self.display_v(&sup);
                                 return Err(self.type_error_v(&format!("Class extends value {name} is not a constructor or null")));
                             }
@@ -7431,29 +7546,76 @@ impl Vm {
                 let v = self.get_from(base, &key, &receiver)?;
                 self.stack.push(v);
             }
-            Op::GetSuperElem => {
-                let k = pop(&mut self.stack);
-                let mut receiver = self.frames[fi].this.clone();
-                if matches!(receiver, Val::Empty) {
-                    receiver = self.resolve_uninit_this(fi)?;
-                }
-                let base = self.super_base(fi)?;
-                let key = self.to_property_key_v(&k)?;
-                let v = self.get_from(base, &key, &receiver)?;
-                self.stack.push(v);
-            }
             Op::SetSuperProp(n) => {
                 let v = pop(&mut self.stack);
                 let key = const_name(n);
                 self.set_super(fi, key, v.clone(), code.strict)?;
                 self.stack.push(v);
             }
-            Op::SetSuperElem => {
+            Op::SuperElemRef(convert) => {
+                let k = pop(&mut self.stack);
+                let home = self.frames[fi]
+                    .home
+                    .ok_or_else(|| self.type_error_v("Invalid 'super' reference"))?;
+                match self.heap.get(home).proto {
+                    Some(base) => {
+                        let key = if convert {
+                            self.to_property_key_val_v(&k)?
+                        } else {
+                            k
+                        };
+                        self.stack.push(Val::Object(base));
+                        self.stack.push(key);
+                    }
+                    None => {
+                        self.stack.push(Val::Null);
+                        self.stack.push(k);
+                    }
+                }
+            }
+            Op::GetSuperRef => {
+                let k = pop(&mut self.stack);
+                let Val::Object(base) = pop(&mut self.stack) else {
+                    return Err(self.type_error_v("Cannot read properties of null (super)"));
+                };
+                let mut receiver = self.frames[fi].this.clone();
+                if matches!(receiver, Val::Empty) {
+                    receiver = self.resolve_uninit_this(fi)?;
+                }
+                let v = match &k {
+                    Val::String(key) => self.get_from(base, key, &receiver)?,
+                    _ => self.get_key_with_receiver_v(base, &k, &receiver)?,
+                };
+                self.stack.push(v);
+            }
+            Op::SetSuperRef => {
                 let v = pop(&mut self.stack);
                 let k = pop(&mut self.stack);
-                let key = self.to_property_key_v(&k)?;
-                self.set_super(fi, key, v.clone(), code.strict)?;
+                let Val::Object(base) = pop(&mut self.stack) else {
+                    return Err(self.type_error_v("Cannot set properties of null (super)"));
+                };
+                let k = self.to_property_key_val_v(&k)?;
+                match k {
+                    Val::String(key) => self.set_super_on(fi, base, key, v.clone(), code.strict)?,
+                    _ => {
+                        let mut receiver = self.frames[fi].this.clone();
+                        if matches!(receiver, Val::Empty) {
+                            receiver = self.resolve_uninit_this(fi)?;
+                        }
+                        if !self.set_key_with_receiver_v(base, &k, v.clone(), &receiver)?
+                            && code.strict
+                        {
+                            let ks = self.display_v(&k);
+                            return Err(self.type_error_v(&format!(
+                                "Cannot assign to read only property '{ks}' of object"
+                            )));
+                        }
+                    }
+                }
                 self.stack.push(v);
+            }
+            Op::ThrowSuperDelete => {
+                return Err(self.reference_error_v("Unsupported reference to 'super'"));
             }
             Op::NewPrivateBrand => {
                 let id = self.next_brand;
@@ -7467,7 +7629,12 @@ impl Vm {
                 let Some(Val::Object(o)) = self.stack.last().cloned() else {
                     return Err(self.type_error_v("Cannot define private field on non-object"));
                 };
-                let map = self.heap.get_mut(o).private.get_or_insert_with(Box::default);
+                self.check_private_add(o, &key)?;
+                let map = self
+                    .heap
+                    .get_mut(o)
+                    .private
+                    .get_or_insert_with(Box::default);
                 if map.contains(brand, &key) {
                     return Err(self.type_error_v(&format!("Cannot initialize private field #{key} twice on the same object")));
                 }
@@ -7480,7 +7647,12 @@ impl Vm {
                 let Some(Val::Object(o)) = self.stack.last().cloned() else {
                     return Err(self.type_error_v("Cannot define private method on non-object"));
                 };
-                let map = self.heap.get_mut(o).private.get_or_insert_with(Box::default);
+                self.check_private_add(o, &key)?;
+                let map = self
+                    .heap
+                    .get_mut(o)
+                    .private
+                    .get_or_insert_with(Box::default);
                 if map.contains(brand, &key) {
                     return Err(self.type_error_v(&format!("Cannot initialize #{key} twice on the same object")));
                 }
@@ -7493,7 +7665,12 @@ impl Vm {
                 let Some(Val::Object(o)) = self.stack.last().cloned() else {
                     return Err(self.type_error_v("Cannot define private accessor on non-object"));
                 };
-                let map = self.heap.get_mut(o).private.get_or_insert_with(Box::default);
+                self.check_private_add(o, &key)?;
+                let map = self
+                    .heap
+                    .get_mut(o)
+                    .private
+                    .get_or_insert_with(Box::default);
                 let (mut g, mut s) = (None, None);
                 match map.get(brand, &key) {
                     // A getter and setter of one name arrive as two halves; finding the
@@ -7917,7 +8094,8 @@ impl Vm {
                 let p = self.async_iter_next_v(&it)?;
                 self.stack.push(p);
             }
-            Op::DynamicImport => {
+            Op::DynamicImport | Op::DynamicImportDefer => {
+                let defer = matches!(op, Op::DynamicImportDefer);
                 let options = pop(&mut self.stack);
                 let spec_val = pop(&mut self.stack);
                 let referrer = self.frames[fi].code.module_url.clone();
@@ -7932,7 +8110,13 @@ impl Vm {
                         // in the middle of the importing code (or of its module's
                         // evaluation, which would run the imported module out of order).
                         let realm = self.heap.cur_realm;
-                        self.jobs.push_back(Job::DynamicImport { realm, referrer, specifier: spec, promise: p });
+                        self.jobs.push_back(Job::DynamicImport {
+                            realm,
+                            referrer,
+                            specifier: spec,
+                            promise: p,
+                            defer,
+                        });
                     }
                     Err(e) => self.reject_promise_v(p, e),
                 }
@@ -8374,6 +8558,9 @@ impl Vm {
             }
             match self.heap.get(o).proto {
                 Some(p) => o = p,
+                None if self.heap.get(o).deferred_ns && key != "then" => {
+                    self.ensure_deferred_ns(o)?
+                }
                 None => return Ok(false),
             }
         }
@@ -8786,6 +8973,11 @@ impl Vm {
             }
             match self.heap.get(o).proto {
                 Some(p) => o = p,
+                // A deferred namespace (always the end of a chain) evaluates its module
+                // and fills in its exports on the first such read.
+                None if self.heap.get(o).deferred_ns && key != "then" => {
+                    self.ensure_deferred_ns(o)?
+                }
                 None => return Ok(Val::Undefined),
             }
         }
@@ -9481,6 +9673,13 @@ impl Vm {
     }
 
     pub(crate) fn delete_key_v(&mut self, o: ObjRef, key: &Val) -> Result<bool, Val> {
+        if self.heap.get(o).deferred_ns && !matches!(key, Val::Symbol(_)) {
+            let k = self.to_property_key_v(key)?;
+            if &*k != "then" {
+                self.ensure_deferred_ns(o)?;
+            }
+            return self.delete_key_plain_v(o, &Val::String(k));
+        }
         if self.heap.get(o).arg_map.is_some() {
             self.args_map_pull(o);
             let r = self.delete_key_plain_v(o, key);
@@ -9620,6 +9819,9 @@ impl Vm {
             self.heap.get(o).get_sym(*sym).cloned()
         } else {
             let k = self.to_property_key_v(key)?;
+            if self.heap.get(o).deferred_ns && &*k != "then" {
+                self.ensure_deferred_ns(o)?;
+            }
             self.get_own_property(o, &k)
         };
         let Some(mut p) = prop else { return Ok(Val::Undefined) };
@@ -9686,6 +9888,9 @@ impl Vm {
     pub(crate) fn define_own_property_v(&mut self, o: ObjRef, key: &Val, desc: &Val) -> Result<bool, Val> {
         if self.heap.get(o).is_module_ns && !matches!(key, Val::Symbol(_)) {
             let k = self.to_property_key_v(key)?;
+            if self.heap.get(o).deferred_ns && &*k != "then" {
+                self.ensure_deferred_ns(o)?;
+            }
             return self.module_ns_define_own_property(o, &k, desc);
         }
         if self.heap.get(o).arg_map.is_some() {
@@ -10033,6 +10238,9 @@ impl Vm {
     }
 
     pub(crate) fn own_all_keys_v(&mut self, o: ObjRef) -> Result<Vec<Val>, Val> {
+        if self.heap.get(o).deferred_ns {
+            self.ensure_deferred_ns(o)?;
+        }
         if matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
             let (target, handler, trap) = self.proxy_trap_v(o, "ownKeys")?;
             if let Some(trap_fn) = trap {
@@ -10064,7 +10272,14 @@ impl Vm {
         Ok(out)
     }
 
-    pub(crate) fn own_string_keys_trapped_v(&mut self, o: ObjRef, only_enumerable: bool) -> Result<Vec<Rc<str>>, Val> {
+    pub(crate) fn own_string_keys_trapped_v(
+        &mut self,
+        o: ObjRef,
+        only_enumerable: bool,
+    ) -> Result<Vec<Rc<str>>, Val> {
+        if self.heap.get(o).deferred_ns {
+            self.ensure_deferred_ns(o)?;
+        }
         if self.heap.get(o).is_module_ns && only_enumerable {
             // [[GetOwnProperty]] of each export reads its binding (§10.4.6.5), so an
             // uninitialized one throws a ReferenceError.
@@ -10720,27 +10935,7 @@ impl Vm {
                 // ECMAScript standard iterator protocol: check `v[Symbol.iterator]()`.
                 let iter_fn = self.get_sym_v(v, sym_it)?;
                 if !iter_fn.is_nullish() {
-                    if !self.is_callable_v(&iter_fn) {
-                        return Err(self.type_error_v("@@iterator is not a function"));
-                    }
-                    let iter = self.call_v(&iter_fn, v.clone(), &[])?;
-                    if let Val::Object(io) = iter {
-                        // GetIteratorFromMethod reads `next` once and does not check it;
-                        // calling a non-callable one fails at the first step.
-                        let next = self.get_v(&iter, "next")?;
-                        // A built-in iterator is stepped internally only while its `next`
-                        // is still the engine's own (a script may have replaced it).
-                        let internal = match self.heap.get(io).kind {
-                            ObjectKind::Iterator(_) => crate::builtins::is_builtin_next(self, &next, false),
-                            ObjectKind::Generator(_) => crate::builtins::is_builtin_next(self, &next, true),
-                            _ => false,
-                        };
-                        if internal {
-                            return Ok(iter);
-                        }
-                        return Ok(self.new_iterator_v(IterState::Script { iterator: iter, next }));
-                    }
-                    return Err(self.type_error_v("Result of the Symbol.iterator method is not an object"));
+                    return self.iterator_from_method_v(v, &iter_fn);
                 }
                 // Web compatibility for host collections that predate `@@iterator`: a plain
                 // object with a `length` iterates as an array-like. Objects whose kind the
@@ -10762,11 +10957,50 @@ impl Vm {
                 let s = self.display_v(v);
                 Err(self.type_error_v(&format!("{s} is not iterable")))
             }
+            // A number, boolean, BigInt or symbol iterates when its prototype has an
+            // @@iterator (GetIterator reads it through ToObject).
+            Val::Number(_) | Val::Bool(_) | Val::BigInt(_) | Val::Symbol(_) => {
+                let sym_it = self.realm.sym_iterator;
+                let iter_fn = self.get_sym_v(v, sym_it)?;
+                if !iter_fn.is_nullish() {
+                    return self.iterator_from_method_v(v, &iter_fn);
+                }
+                let s = self.display_v(v);
+                Err(self.type_error_v(&format!("{s} is not iterable")))
+            }
             _ => {
                 let s = self.display_v(v);
                 Err(self.type_error_v(&format!("{s} is not iterable")))
             }
         }
+    }
+
+    /// GetIteratorFromMethod: calls `@@iterator` on `v` and wraps a script iterator.
+    fn iterator_from_method_v(&mut self, v: &Val, iter_fn: &Val) -> Result<Val, Val> {
+        if !self.is_callable_v(iter_fn) {
+            return Err(self.type_error_v("@@iterator is not a function"));
+        }
+        let iter = self.call_v(iter_fn, v.clone(), &[])?;
+        if let Val::Object(io) = iter {
+            // GetIteratorFromMethod reads `next` once and does not check it;
+            // calling a non-callable one fails at the first step.
+            let next = self.get_v(&iter, "next")?;
+            // A built-in iterator is stepped internally only while its `next`
+            // is still the engine's own (a script may have replaced it).
+            let internal = match self.heap.get(io).kind {
+                ObjectKind::Iterator(_) => crate::builtins::is_builtin_next(self, &next, false),
+                ObjectKind::Generator(_) => crate::builtins::is_builtin_next(self, &next, true),
+                _ => false,
+            };
+            if internal {
+                return Ok(iter);
+            }
+            return Ok(self.new_iterator_v(IterState::Script {
+                iterator: iter,
+                next,
+            }));
+        }
+        Err(self.type_error_v("Result of the Symbol.iterator method is not an object"))
     }
 
     /// Obtains an async iterator via `[Symbol.asyncIterator]`, falling back to `[Symbol.iterator]`
@@ -11050,10 +11284,18 @@ impl Vm {
             let target = *target;
             let idx = *index;
             let item = match &self.heap.get(target).kind {
-                ObjectKind::Array(el) => el.get(idx).map(|v| if matches!(v, Val::Empty) { Val::Undefined } else { v.clone() }),
+                ObjectKind::Array(el) => el.get(idx).cloned(),
                 _ => None,
             };
-            if let ObjectKind::Iterator(IterState::Array { index, .. }) = &mut self.heap.get_mut(io).kind {
+            // A hole reads through [[Get]]: an accessor defined on the index or an
+            // element inherited from the prototype chain.
+            let item = match item {
+                Some(Val::Empty) => Some(self.get_v(&Val::Object(target), &idx.to_string())?),
+                other => other,
+            };
+            if let ObjectKind::Iterator(IterState::Array { index, .. }) =
+                &mut self.heap.get_mut(io).kind
+            {
                 // An exhausted array iterator stays exhausted even if the array grows.
                 *index = if item.is_some() { *index + 1 } else { usize::MAX };
             }
