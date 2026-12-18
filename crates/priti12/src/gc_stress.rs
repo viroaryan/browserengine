@@ -628,10 +628,11 @@ pub(crate) fn outgoing_obj_refs(obj: &Object) -> Vec<ObjRef> {
                 }
             }
         }
-        ObjectKind::Closure { this, home, field_init, .. } => {
+        ObjectKind::Closure { this, home, field_init, arrow_env, .. } => {
             if let Some(Val::Object(o)) = this {
                 refs.push(*o);
             }
+            refs.extend(arrow_env.iter().copied());
             if let Some(h) = home {
                 refs.push(*h);
             }

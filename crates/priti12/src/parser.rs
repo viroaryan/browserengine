@@ -43,8 +43,16 @@ pub fn parse_script(src: &str) -> PResult<Program> {
 }
 
 /// Parses `eval` code, inheriting strict mode and `new.target` / `super.prop` permissions.
-pub fn parse_eval(src: &str, strict: bool, allow_new_target: bool, allow_super_prop: bool) -> PResult<Program> {
+pub fn parse_eval(src: &str, strict: bool, allow_new_target: bool, allow_super_prop: bool, in_class_field: bool) -> PResult<Program> {
+    parse_eval_in(src, strict, allow_new_target, allow_super_prop, false, in_class_field)
+}
+
+/// [`parse_eval`] for an eval inside a derived class constructor (or an arrow in one),
+/// where `super()` is allowed (§19.2.1.1).
+pub fn parse_eval_in(src: &str, strict: bool, allow_new_target: bool, allow_super_prop: bool, allow_super_call: bool, in_class_field: bool) -> PResult<Program> {
     let mut p = Parser::new(src, false)?;
+    p.ctx.in_class_field = in_class_field;
+    p.ctx.allow_super_call = allow_super_call;
     p.ctx.strict = strict;
     p.ctx.allow_new_target = allow_new_target;
     p.ctx.allow_super_prop = allow_super_prop;

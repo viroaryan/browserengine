@@ -329,9 +329,11 @@ pub enum Op {
     /// Attaches `code.ctx_metas[idx]` onto the active `frame.ctx`.
     SetCtxMeta(u32),
     /// Pops `argc` args, `this`, `callee`; performs direct `eval` if `callee === %eval%`.
-    DirectEval(u32),
+    /// `field` marks an eval inside a class field initializer, where the eval code may not
+    /// mention `arguments` (§19.2.1.1).
+    DirectEval { argc: u32, field: bool },
     /// Pops spread array, `this`, `callee`; performs direct `eval` if `callee === %eval%`.
-    DirectEvalSpread,
+    DirectEvalSpread { field: bool },
     /// Declares configurable `var` `consts[n]` on target var context `depth` (`u16::MAX` = global).
     DeclareEvalVar(u32, u16),
     /// Loads dynamic binding `consts[n]` walking `with_obj`/`dyn_obj` before global.
@@ -546,6 +548,11 @@ pub struct FunctionCode {
     pub is_derived_constructor: bool,
     pub is_generator: bool,
     pub is_async: bool,
+    /// The code, or an arrow function nested in it, reads `new.target` or calls `super()`
+    /// (directly or through a direct eval), so an arrow made from it needs the enclosing
+    /// function's environment (its `new.target`, and in a derived constructor the shared
+    /// `this` cell).
+    pub uses_fn_env: bool,
     /// True when the function is small, acyclic, side-effect-free (no calls/ctx/props/try), and runs
     /// purely in stack locals (`<= 16` locals, `<= 24` pushes) for zero-frame HOF/comparator dispatch.
     pub pure_leaf: bool,
@@ -619,6 +626,7 @@ impl FunctionCode {
             is_derived_constructor: self.is_derived_constructor,
             is_generator: self.is_generator,
             is_async: self.is_async,
+            uses_fn_env: self.uses_fn_env,
             pure_leaf: self.pure_leaf,
             leaf_max_arg: self.leaf_max_arg,
             leaf_max_stack: self.leaf_max_stack,

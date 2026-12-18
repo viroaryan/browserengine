@@ -325,9 +325,12 @@ impl IncrementalGc {
                     self.shade_val(v);
                 }
             }
-            ObjectKind::Closure { ctx, this, home, field_init, .. } => {
+            ObjectKind::Closure { ctx, this, home, field_init, arrow_env, .. } => {
                 if let Some(c) = ctx {
                     self.shade_ctx(*c);
+                }
+                if let Some(o) = arrow_env {
+                    self.shade_obj(*o);
                 }
                 if let Some(t) = this {
                     self.shade_val(t);
@@ -467,7 +470,7 @@ impl IncrementalGc {
                     for a in &sf.args {
                         self.shade_val(a);
                     }
-                    for o in [sf.callee, sf.home, sf.new_target].into_iter().flatten() {
+                    for o in [sf.callee, sf.home, sf.new_target, sf.this_cell].into_iter().flatten() {
                         self.shade_obj(o);
                     }
                     for h in &sf.handlers {

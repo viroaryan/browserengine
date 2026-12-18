@@ -515,6 +515,7 @@ pub(crate) struct SavedFrame {
     pub callee: Option<ObjRef>,
     pub home: Option<ObjRef>,
     pub new_target: Option<ObjRef>,
+    pub this_cell: Option<ObjRef>,
     pub handlers: Vec<SavedHandler>,
     /// Frame locals + operand stack slice (`stack[base..]`).
     pub saved_stack: Vec<Val>,
@@ -613,6 +614,10 @@ pub(crate) enum ObjectKind {
         this: Option<Val>,
         home: Option<ObjRef>,
         field_init: Option<ObjRef>,
+        /// Arrow functions only: the enclosing function's environment. In a derived
+        /// constructor it is the shared `[this, constructor, new.target]` cell (an
+        /// `Array`, see `Vm::this_cell`); otherwise it is the `new.target` function itself.
+        arrow_env: Option<ObjRef>,
     },
     Native { f: NativeFn, ctor: bool },
     HostFn { f: HostClosure, ctor: bool },
@@ -866,6 +871,9 @@ pub(crate) struct EvalScopeMeta {
     pub is_var_env: bool,
     pub is_param_env: bool,
     pub has_implicit_arguments: bool,
+    /// For a class scope: the private brand binding and the private names it covers,
+    /// so a direct eval inside the class body can use `#names` (§19.2.1.1 step 8).
+    pub privates: Option<(Rc<str>, Vec<Rc<str>>)>,
 }
 
 /// Parameter aliasing of a mapped arguments object (§10.4.4). While index `i` is

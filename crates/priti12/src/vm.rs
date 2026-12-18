@@ -161,6 +161,9 @@ struct Frame {
     callee: Option<ObjRef>,
     home: Option<ObjRef>,
     new_target: Option<ObjRef>,
+    /// Shared `[this, constructor, new.target]` of a derived constructor whose `this` an
+    /// arrow (or eval) captured before `super()` ran; see `Vm::this_cell`.
+    this_cell: Option<ObjRef>,
     handlers: Vec<Handler>,
     construct: Option<ObjRef>,
     /// Set when this frame is executing a generator or async function body.
@@ -948,7 +951,7 @@ impl Vm {
     /// Indirect `eval(src)` (PerformEval with direct = false): global eval code, whose
     /// `var`s and functions are configurable globals and whose `let`/`const` stay local.
     pub(crate) fn indirect_eval_v(&mut self, src: &str) -> Result<Val, Val> {
-        let program = match crate::parser::parse_eval(src, false, false, false) {
+        let program = match crate::parser::parse_eval(src, false, false, false, false) {
             Ok(p) => p,
             Err(e) => return Err(self.syntax_error_v(&e.to_string())),
         };
@@ -1284,6 +1287,7 @@ impl Vm {
             callee,
             home,
             new_target,
+            this_cell: None,
             handlers: Vec::new(),
             construct,
             generator,
@@ -1478,7 +1482,8 @@ impl Vm {
             return Err(self.type_error_v(&format!("{s} is not a function")));
         };
         match &self.heap.get(f).kind {
-            ObjectKind::Closure { code, ctx, this: lexical_this, home, .. } => {
+            ObjectKind::Closure { code, ctx, this: lexical_this, home, arrow_env, .. } => {
+                let (arrow_nt, arrow_cell) = self.split_arrow_env(*arrow_env);
                 if code.is_class_constructor {
                     let name = code.name.clone();
                     let msg = format!("Class constructor {name} cannot be invoked without 'new'");
@@ -1522,11 +1527,19 @@ impl Vm {
                             async_queue: VecDeque::new(),
                         })),
                     ));
-                    self.push_frame(code, ctx, this, args, Some(f), home, None, None, Some(g), true)?;
+                    self.push_frame(code, ctx, this, args, Some(f), home, arrow_nt, None, Some(g), true)?;
+                    if let Some(fr) = self.frames.last_mut() {
+                        fr.this_cell = arrow_cell;
+                    }
                     let res = self.run()?;
                     return Ok(Some(res));
                 }
-                self.push_frame(code, ctx, this, args, Some(f), home, None, None, None, stop)?;
+                self.push_frame(code, ctx, this, args, Some(f), home, arrow_nt, None, None, stop)?;
+                if arrow_cell.is_some()
+                    && let Some(fr) = self.frames.last_mut()
+                {
+                    fr.this_cell = arrow_cell;
+                }
                 Ok(None)
             }
             ObjectKind::Native { f: native, .. } => {
@@ -1816,7 +1829,7 @@ impl Vm {
             for a in &f.args {
                 self.gc.shade_val(a);
             }
-            for o in [f.callee, f.home, f.new_target, f.construct, f.generator].into_iter().flatten() {
+            for o in [f.callee, f.home, f.new_target, f.construct, f.generator, f.this_cell].into_iter().flatten() {
                 self.gc.shade_obj(o);
             }
         }
@@ -1958,8 +1971,17 @@ impl Vm {
             return Ok(v);
         }
         self.with_native_depth(|vm| {
-            vm.push_frame(code, ctx, eff_this, args, Some(f_obj), None, None, None, None, true)
-                .map(|()| None)
+            let (nt, cell) = match &vm.heap.get(f_obj).kind {
+                ObjectKind::Closure { arrow_env, .. } => vm.split_arrow_env(*arrow_env),
+                _ => (None, None),
+            };
+            vm.push_frame(code, ctx, eff_this, args, Some(f_obj), None, nt, None, None, true)?;
+            if cell.is_some()
+                && let Some(fr) = vm.frames.last_mut()
+            {
+                fr.this_cell = cell;
+            }
+            Ok(None)
         })
     }
 
@@ -3393,6 +3415,7 @@ impl Vm {
             callee: frame.callee,
             home: frame.home,
             new_target: frame.new_target,
+            this_cell: frame.this_cell,
             handlers,
             saved_stack: Vec::new(),
         };
@@ -3655,6 +3678,7 @@ impl Vm {
             callee: sf.callee,
             home: sf.home,
             new_target: sf.new_target,
+            this_cell: sf.this_cell,
             handlers,
             construct: None,
             generator: Some(gen_obj),
@@ -4521,9 +4545,9 @@ impl Vm {
                     self.stack.push(c);
                 }
                 Op::This => {
-                    let t = self.frames[fi].this.clone();
+                    let mut t = self.frames[fi].this.clone();
                     if matches!(t, Val::Empty) {
-                        tri!(self.op_uninit_this_error());
+                        t = tri!(self.resolve_uninit_this(fi));
                     }
                     self.stack.push(t);
                 }
@@ -4547,9 +4571,9 @@ impl Vm {
                         self.stack.push(v);
                         continue;
                     }
-                    let t = self.frames[fi].this.clone();
+                    let mut t = self.frames[fi].this.clone();
                     if matches!(t, Val::Empty) {
-                        tri!(self.op_uninit_this_error());
+                        t = tri!(self.resolve_uninit_this(fi));
                     }
                     let v = tri!(self.get_const_prop_ic(&t, code, ic_idx, n));
                     self.stack.push(v);
@@ -4581,7 +4605,10 @@ impl Vm {
                 }
                 Op::ThisGetMethod(n) => {
                     let ic_idx = code.prop_ic_map[ip - 1] as usize;
-                    let t = self.frames[fi].this.clone();
+                    let mut t = self.frames[fi].this.clone();
+                    if matches!(t, Val::Empty) {
+                        t = tri!(self.resolve_uninit_this(fi));
+                    }
                     let f = match t {
                         Val::Object(r) => match self.prop_ic_get(r, code, ic_idx) {
                             Some(v) => v,
@@ -4680,9 +4707,9 @@ impl Vm {
                     {
                         continue;
                     }
-                    let t = self.frames[fi].this.clone();
+                    let mut t = self.frames[fi].this.clone();
                     if matches!(t, Val::Empty) {
-                        tri!(self.op_uninit_this_error());
+                        t = tri!(self.resolve_uninit_this(fi));
                     }
                     tri!(self.set_const_prop_ic(&t, code, ic_idx, name, v.take().unwrap(), code.strict));
                 }
@@ -5070,8 +5097,15 @@ impl Vm {
                     let construct = frame.construct;
                     let generator = frame.generator;
                     let is_derived = frame.code.is_derived_constructor;
-                    let this_val = if is_derived { std::mem::replace(&mut frame.this, Val::Undefined) } else { Val::Undefined };
+                    let this_cell = frame.this_cell;
+                    let mut this_val = if is_derived { std::mem::replace(&mut frame.this, Val::Undefined) } else { Val::Undefined };
                     let args = std::mem::take(&mut frame.args);
+                    if is_derived
+                        && matches!(this_val, Val::Empty)
+                        && let Some(c) = this_cell
+                    {
+                        this_val = self.this_cell_get(c, 0);
+                    }
                     self.frames.truncate(fi);
                     self.restore_realm(saved_realm);
                     self.stack.truncate(frame_base);
@@ -6063,6 +6097,18 @@ impl Vm {
         self.create_data_property_or_throw(o, &Val::String(key), v)
     }
 
+    /// DefinePropertyOrThrow for a method or accessor with a computed name: a class
+    /// constructor's own `prototype` (or any other non-configurable property) cannot be
+    /// replaced, so `static ['prototype']() {}` throws a TypeError.
+    fn check_redefinable(&mut self, o: ObjRef, key: &str) -> Result<(), Val> {
+        if let Some(p) = self.get_own_property(o, key)
+            && !p.configurable
+        {
+            return Err(self.type_error_v(&format!("Cannot redefine property: {key}")));
+        }
+        Ok(())
+    }
+
     /// CreateDataPropertyOrThrow(o, key, v): defines {value, writable, enumerable,
     /// configurable: true}, throwing a TypeError when the object refuses it.
     pub(crate) fn create_data_property_or_throw(&mut self, o: ObjRef, key: &Val, v: Val) -> Result<(), Val> {
@@ -6079,6 +6125,91 @@ impl Vm {
             return Err(self.type_error_v(&format!("Cannot define property {name}, object is not extensible or the property is not configurable")));
         }
         Ok(())
+    }
+
+    /// The shared `[this, constructor, new.target]` cell of frame `fi`, made on first use.
+    /// An arrow function or eval made in a derived constructor before `super()` runs gets
+    /// this cell, so `this`, `super()` and `new.target` inside it see the constructor's
+    /// own bindings, and a `super()` inside it binds the constructor's `this` (§9.1.1.3).
+    fn this_cell(&mut self, fi: usize) -> ObjRef {
+        if let Some(c) = self.frames[fi].this_cell {
+            return c;
+        }
+        let f = &self.frames[fi];
+        let cell = vec![f.this.clone(), f.callee.map_or(Val::Undefined, Val::Object), f.new_target.map_or(Val::Undefined, Val::Object)];
+        let c = self.heap.alloc(Object::new(None, ObjectKind::Array(cell)));
+        self.frames[fi].this_cell = Some(c);
+        c
+    }
+
+    /// Gives arrow `f`, just made in frame `fi`, what it needs of the enclosing function:
+    /// its `new.target` and, in a derived constructor, the shared `this` cell.
+    #[cold]
+    #[inline(never)]
+    fn attach_arrow_env(&mut self, fi: usize, f: ObjRef, fcode_uses_env: bool) {
+        // Arrows see the enclosing function's `new.target`, and, before `super()`
+        // has bound `this`, share the constructor's `this` cell.
+        let nt = if fcode_uses_env { self.frames[fi].new_target } else { None };
+        let mut cell = None;
+        // Only a derived constructor (and the arrows and evals inside it) can
+        // run `super()` or start with an unbound `this`.
+        let in_derived = self.frames[fi].this_cell.is_some() || self.frames[fi].code.is_derived_constructor;
+        if in_derived && (fcode_uses_env || matches!(self.frames[fi].this, Val::Empty)) {
+            let c = self.this_cell(fi);
+            cell = Some(c);
+            if matches!(self.frames[fi].this, Val::Empty) {
+                let t = self.this_cell_get(c, 0);
+                if !matches!(t, Val::Empty) {
+                    self.frames[fi].this = t.clone();
+                    if let ObjectKind::Closure { this, .. } = &mut self.heap.get_mut(f).kind {
+                        *this = Some(t);
+                    }
+                }
+            }
+        }
+        if let Some(env) = cell.or(nt)
+            && let ObjectKind::Closure { arrow_env, .. } = &mut self.heap.get_mut(f).kind
+        {
+            *arrow_env = Some(env);
+        }
+    }
+
+    /// An arrow's `(new.target, this cell)` from its `arrow_env`.
+    #[inline]
+    fn split_arrow_env(&self, env: Option<ObjRef>) -> (Option<ObjRef>, Option<ObjRef>) {
+        match env {
+            None => (None, None),
+            Some(c) => self.split_arrow_env_slow(c),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn split_arrow_env_slow(&self, c: ObjRef) -> (Option<ObjRef>, Option<ObjRef>) {
+        if matches!(self.heap.get(c).kind, ObjectKind::Array(_)) { (self.this_cell_get(c, 2).as_object(), Some(c)) } else { (Some(c), None) }
+    }
+
+    fn this_cell_get(&self, c: ObjRef, i: usize) -> Val {
+        match &self.heap.get(c).kind {
+            ObjectKind::Array(el) => el.get(i).cloned().unwrap_or(Val::Undefined),
+            _ => Val::Undefined,
+        }
+    }
+
+    /// `this` of frame `fi` when the frame itself still holds none: the value a `super()`
+    /// stored in its shared cell, or a ReferenceError while `this` is uninitialised.
+    #[cold]
+    #[inline(never)]
+    fn resolve_uninit_this(&mut self, fi: usize) -> Result<Val, Val> {
+        if let Some(c) = self.frames[fi].this_cell {
+            let t = self.this_cell_get(c, 0);
+            if !matches!(t, Val::Empty) {
+                self.frames[fi].this = t.clone();
+                return Ok(t);
+            }
+        }
+        self.op_uninit_this_error()?;
+        Ok(Val::Undefined)
     }
 
     #[cold]
@@ -6124,9 +6255,9 @@ impl Vm {
     }
 
     fn set_super(&mut self, fi: usize, key: Rc<str>, v: Val, strict: bool) -> Result<(), Val> {
-        let receiver = self.frames[fi].this.clone();
+        let mut receiver = self.frames[fi].this.clone();
         if matches!(receiver, Val::Empty) {
-            self.op_uninit_this_error()?;
+            receiver = self.resolve_uninit_this(fi)?;
         }
         let base = self.super_base(fi)?;
         // Check prototype chain starting at `base` for an accessor setter.
@@ -6479,6 +6610,7 @@ impl Vm {
         this: Val,
         args: Vec<Val>,
         code: &FunctionCode,
+        in_class_field: bool,
     ) -> Result<ColdAction, Val> {
         if matches!(callee, Val::Object(o) if o == self.realm.eval_fn) {
             let arg0 = args.first().cloned().unwrap_or(Val::Undefined);
@@ -6500,7 +6632,8 @@ impl Vm {
             outer.reverse();
             let allow_new_target = self.frames[fi].callee.is_some();
             let allow_super_prop = self.frames[fi].home.is_some();
-            let prog = match crate::parser::parse_eval(&src, code.strict, allow_new_target, allow_super_prop) {
+            let allow_super_call = self.frames[fi].this_cell.is_some() || self.frames[fi].code.is_derived_constructor;
+            let prog = match crate::parser::parse_eval_in(&src, code.strict, allow_new_target, allow_super_prop, allow_super_call, in_class_field) {
                 Ok(p) => p,
                 Err(e) => return Err(self.syntax_error_v(&e.to_string())),
             };
@@ -6508,11 +6641,17 @@ impl Vm {
                 Ok(c) => c,
                 Err(e) => return Err(self.syntax_error_v(&e.to_string())),
             };
+            // An eval in a derived constructor (or in an arrow that shares one's cell) can
+            // run `super()` and must see a `this` that `super()` binds later.
+            let f_cell = if self.frames[fi].this_cell.is_some() || self.frames[fi].code.is_derived_constructor { Some(self.this_cell(fi)) } else { None };
             let f_ctx = self.frames[fi].ctx;
             let f_this = self.frames[fi].this.clone();
             let f_home = self.frames[fi].home;
             let f_nt = self.frames[fi].new_target;
             self.push_frame(eval_code, f_ctx, f_this, Vec::new(), None, f_home, f_nt, None, None, false)?;
+            if let Some(f) = self.frames.last_mut() {
+                f.this_cell = f_cell;
+            }
             return Ok(ColdAction::SwitchFrame);
         }
         match self.prepare_call(callee, this, args, false)? {
@@ -7040,12 +7179,20 @@ impl Vm {
             Op::Closure(i) => {
                 let fcode = Rc::clone(&code.functions[i as usize]);
                 let ctx = self.frames[fi].ctx;
-                let (this, home) = if fcode.is_arrow {
+                let is_arrow = fcode.is_arrow;
+                let fcode_uses_env = fcode.uses_fn_env;
+                let (this, home) = if is_arrow {
                     (Some(self.frames[fi].this.clone()), self.frames[fi].home)
                 } else {
                     (None, None)
                 };
                 let f = self.make_closure(fcode, ctx, this, home);
+                if is_arrow {
+                    let fr = &self.frames[fi];
+                    if fcode_uses_env || fr.this_cell.is_some() || matches!(fr.this, Val::Empty) {
+                        self.attach_arrow_env(fi, f, fcode_uses_env);
+                    }
+                }
                 self.stack.push(Val::Object(f));
             }
             Op::NewRegExp(p, f) => {
@@ -7136,6 +7283,7 @@ impl Vm {
                         self.define_sym_hidden_v(o, sym, f);
                     } else {
                         let key = self.to_property_key_v(&k)?;
+                        self.check_redefinable(o, &key)?;
                         self.heap.insert_prop(o, key, Property::hidden(f));
                     }
                 }
@@ -7161,6 +7309,7 @@ impl Vm {
                         self.define_sym_accessor(o, sym, if is_get { f } else { None }, if is_get { None } else { f }, false);
                     } else {
                         let key = self.to_property_key_v(&k)?;
+                        self.check_redefinable(o, &key)?;
                         self.define_class_accessor(o, key, if is_get { f } else { None }, if is_get { None } else { f });
                     }
                 }
@@ -7234,9 +7383,15 @@ impl Vm {
                         self.array_values_v(&a)
                     }
                 };
-                let callee = self.frames[fi].callee.ok_or_else(|| self.type_error_v("Invalid super() call"))?;
+                // In an arrow or eval inside a derived constructor, `super()` calls that
+                // constructor's parent with its new.target (both kept in the shared cell).
+                let (ctor, nt) = match self.frames[fi].this_cell {
+                    Some(c) => (self.this_cell_get(c, 1).as_object(), self.this_cell_get(c, 2).as_object()),
+                    None => (self.frames[fi].callee, self.frames[fi].new_target),
+                };
+                let callee = ctor.ok_or_else(|| self.type_error_v("Invalid super() call"))?;
                 let super_ctor = self.heap.get(callee).proto.ok_or_else(|| self.type_error_v("Super constructor is not a constructor"))?;
-                let nt = self.frames[fi].new_target.unwrap_or(callee);
+                let nt = nt.unwrap_or(callee);
                 self.frames[fi].ip = *ip;
                 match self.prepare_construct(Val::Object(super_ctor), args, nt, false)? {
                     Some(v) => self.stack.push(v),
@@ -7245,12 +7400,27 @@ impl Vm {
             }
             Op::BindThis => {
                 let val = pop(&mut self.stack);
-                if !matches!(self.frames[fi].this, Val::Empty) {
+                let cell = self.frames[fi].this_cell;
+                let already = !matches!(self.frames[fi].this, Val::Empty) || cell.is_some_and(|c| !matches!(self.this_cell_get(c, 0), Val::Empty));
+                if already {
                     return Err(self.reference_error_v("Super constructor may only be called once"));
                 }
                 self.frames[fi].this = val.clone();
-                self.frames[fi].construct = val.as_object();
-                if let Some(callee) = self.frames[fi].callee
+                if self.frames[fi].code.is_derived_constructor {
+                    self.frames[fi].construct = val.as_object();
+                }
+                let ctor = match cell {
+                    Some(c) => {
+                        if let ObjectKind::Array(el) = &mut self.heap.get_mut(c).kind
+                            && let Some(slot) = el.first_mut()
+                        {
+                            *slot = val.clone();
+                        }
+                        self.this_cell_get(c, 1).as_object()
+                    }
+                    None => self.frames[fi].callee,
+                };
+                if let Some(callee) = ctor
                     && let ObjectKind::Closure { field_init: Some(init_fn), .. } = self.heap.get(callee).kind
                 {
                     self.call_v(&Val::Object(init_fn), val.clone(), &[])?;
@@ -7258,9 +7428,9 @@ impl Vm {
                 self.stack.push(val);
             }
             Op::GetSuperProp(n) => {
-                let receiver = self.frames[fi].this.clone();
+                let mut receiver = self.frames[fi].this.clone();
                 if matches!(receiver, Val::Empty) {
-                    self.op_uninit_this_error()?;
+                    receiver = self.resolve_uninit_this(fi)?;
                 }
                 let base = self.super_base(fi)?;
                 let key = const_name(n);
@@ -7269,9 +7439,9 @@ impl Vm {
             }
             Op::GetSuperElem => {
                 let k = pop(&mut self.stack);
-                let receiver = self.frames[fi].this.clone();
+                let mut receiver = self.frames[fi].this.clone();
                 if matches!(receiver, Val::Empty) {
-                    self.op_uninit_this_error()?;
+                    receiver = self.resolve_uninit_this(fi)?;
                 }
                 let base = self.super_base(fi)?;
                 let key = self.to_property_key_v(&k)?;
@@ -7331,9 +7501,16 @@ impl Vm {
                 };
                 let map = self.heap.get_mut(o).private.get_or_insert_with(Box::default);
                 let (mut g, mut s) = (None, None);
-                if let Some(Slot::Accessor { get, set }) = map.get(brand, &key) {
-                    g = *get;
-                    s = *set;
+                match map.get(brand, &key) {
+                    // A getter and setter of one name arrive as two halves; finding the
+                    // half being added already present means the class ran its
+                    // initializers on this object twice (PrivateMethodOrAccessorAdd).
+                    Some(Slot::Accessor { get, set }) if (is_get && get.is_none()) || (!is_get && set.is_none()) => {
+                        g = *get;
+                        s = *set;
+                    }
+                    Some(_) => return Err(self.type_error_v(&format!("Cannot initialize #{key} twice on the same object"))),
+                    None => {}
                 }
                 map.insert(
                     brand,
@@ -7407,20 +7584,20 @@ impl Vm {
                 let has = self.heap.get(o).private.as_ref().is_some_and(|m| m.contains(brand, &key));
                 self.stack.push(Val::Bool(has));
             }
-            Op::DirectEval(argc) => {
+            Op::DirectEval { argc, field } => {
                 let args = self.take_call_args(argc as usize);
                 let this = pop(&mut self.stack);
                 let callee = pop(&mut self.stack);
                 self.frames[fi].ip = *ip;
-                return self.exec_direct_eval(fi, callee, this, args, code);
+                return self.exec_direct_eval(fi, callee, this, args, code, field);
             }
-            Op::DirectEvalSpread => {
+            Op::DirectEvalSpread { field } => {
                 let a = pop(&mut self.stack);
                 let args = self.array_values_v(&a);
                 let this = pop(&mut self.stack);
                 let callee = pop(&mut self.stack);
                 self.frames[fi].ip = *ip;
-                return self.exec_direct_eval(fi, callee, this, args, code);
+                return self.exec_direct_eval(fi, callee, this, args, code, field);
             }
             Op::CallSpread => {
                 let a = pop(&mut self.stack);
@@ -7642,6 +7819,7 @@ impl Vm {
                     callee: frame.callee,
                     home: frame.home,
                     new_target: frame.new_target,
+                    this_cell: frame.this_cell,
                     handlers,
                     saved_stack,
                 };
@@ -7882,7 +8060,7 @@ impl Vm {
         };
         let mut obj = Object::new(
             Some(fn_proto),
-            ObjectKind::Closure { code, ctx, this, home, field_init: None },
+            ObjectKind::Closure { code, ctx, this, home, field_init: None, arrow_env: None },
         );
         obj.shape = self.realm.closure_shape;
         obj.slots = vec![Slot::Data(Val::Number(len)), Slot::Data(Val::String(name))];
@@ -11134,6 +11312,9 @@ impl Vm {
             if let Some(o) = f.construct {
                 mark_obj(o, &mut obj_marks, &mut obj_work);
             }
+            if let Some(o) = f.this_cell {
+                mark_obj(o, &mut obj_marks, &mut obj_work);
+            }
             if let Some(o) = f.generator {
                 mark_obj(o, &mut obj_marks, &mut obj_work);
             }
@@ -11228,9 +11409,12 @@ impl Vm {
                                 mark_val(v, &mut obj_marks, &mut obj_work);
                             }
                         }
-                        ObjectKind::Closure { ctx, this, home, field_init, .. } => {
+                        ObjectKind::Closure { ctx, this, home, field_init, arrow_env, .. } => {
                             if let Some(c) = ctx {
                                 mark_ctx(*c, &mut ctx_marks, &mut ctx_work);
+                            }
+                            if let Some(o) = arrow_env {
+                                mark_obj(*o, &mut obj_marks, &mut obj_work);
                             }
                             if let Some(t) = this {
                                 mark_val(t, &mut obj_marks, &mut obj_work);
@@ -11381,6 +11565,9 @@ impl Vm {
                                     mark_obj(o, &mut obj_marks, &mut obj_work);
                                 }
                                 if let Some(o) = sf.new_target {
+                                    mark_obj(o, &mut obj_marks, &mut obj_work);
+                                }
+                                if let Some(o) = sf.this_cell {
                                     mark_obj(o, &mut obj_marks, &mut obj_work);
                                 }
                                 for h in &sf.handlers {

@@ -187,6 +187,9 @@ struct FnState {
     /// Every `arguments` in this function is the last argument of an `f.apply(x, arguments)`
     /// call (see `Op::CallApplyArgs`).
     apply_arguments_only: bool,
+    /// A class field initializer, or an arrow function inside one: a direct eval here
+    /// may not mention `arguments`.
+    in_class_field: bool,
     in_eval: bool,
     /// In eval code, the scope count at the eval body's top level (Annex B copies
     /// apply only to functions declared deeper than this).
@@ -428,6 +431,7 @@ impl Compiler {
             is_generator: false,
             has_eval: false,
             apply_arguments_only: false,
+            in_class_field: false,
             in_eval: false,
             eval_top_scopes: 0,
             annex_b_skip: Vec::new(),
@@ -466,6 +470,8 @@ impl Compiler {
             compute_pure_leaf_meta(&f.code, f.nlocals, is_derived_constructor, is_generator, is_async);
         let elem_leaf = !pure_leaf
             && compute_elem_leaf(&f.code, f.nlocals, is_derived_constructor, is_generator, is_async);
+        let uses_fn_env = f.code.iter().any(|op| matches!(op, Op::SuperCall(_) | Op::SuperCallSpread | Op::NewTarget | Op::DirectEval { .. } | Op::DirectEvalSpread { .. }))
+            || f.functions.iter().any(|g| g.is_arrow && g.uses_fn_env);
         Rc::new(FunctionCode {
             name: Rc::from(name),
             code: f.code,
@@ -481,6 +487,7 @@ impl Compiler {
             is_derived_constructor,
             is_generator,
             is_async,
+            uses_fn_env,
             pure_leaf,
             leaf_max_arg,
             leaf_max_stack,
@@ -502,8 +509,11 @@ impl Compiler {
     }
 
     fn fresh_synth(&mut self, prefix: &str) -> String {
-        let id = self.next_synth;
-        self.next_synth += 1;
+        // Unique across compilations: an eval's synthetic bindings must never shadow the
+        // ones of the code around it (a class brand in particular).
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.next_synth = self.next_synth.wrapping_add(1);
         format!("\0{prefix}_{id}")
     }
 
@@ -580,6 +590,7 @@ impl Compiler {
                     is_var_env,
                     is_param_env,
                     has_implicit_arguments,
+                    privates: None,
                 });
                 let idx = self.fr().ctx_metas.len() as u32;
                 self.f().ctx_metas.push(meta);
@@ -1001,6 +1012,9 @@ impl Compiler {
                 }
             }
             self.f().scopes.push(Scope { bindings, has_ctx: true, is_with: false, is_var_env, keep_tdz_checks: false });
+            if let Some((bv, names)) = desc.meta.as_ref().and_then(|m| m.privates.as_ref()) {
+                self.private_scopes.push(PrivateScope { brand_var: bv.to_string(), names: names.iter().map(|n| n.to_string()).collect() });
+            }
         }
 
         if strict {
@@ -1334,7 +1348,9 @@ impl Compiler {
             && refs.arguments_in_apply > 0
             && refs.arguments_mentions == refs.arguments_in_apply;
         let uses_arguments = !func.is_arrow && ((refs.all.contains("arguments") && !apply_arguments_only) || refs.has_eval);
+        let in_class_field = func.is_arrow && self.fr().in_class_field;
         self.new_fn(func.strict, false, refs.nested);
+        self.f().in_class_field = in_class_field;
         self.f().line = line;
         self.f().col = col;
         self.f().src_span = Some((func.span.start, func.span.end));
@@ -1590,7 +1606,7 @@ impl Compiler {
             code.code.iter().any(|op| {
                 matches!(
                     op,
-                    Op::GetSuperProp(_) | Op::GetSuperElem | Op::SetSuperProp(_) | Op::SetSuperElem | Op::DirectEval(_) | Op::DirectEvalSpread
+                    Op::GetSuperProp(_) | Op::GetSuperElem | Op::SetSuperProp(_) | Op::SetSuperElem | Op::DirectEval { .. } | Op::DirectEvalSpread { .. }
                 )
             }) || code.functions.iter().any(|f| f.is_arrow && needs(f))
         }
@@ -1627,6 +1643,7 @@ impl Compiler {
             is_derived_constructor: false,
             is_generator: code.is_generator,
             is_async: code.is_async,
+            uses_fn_env: code.uses_fn_env,
             pure_leaf: code.pure_leaf,
             leaf_max_arg: code.leaf_max_arg,
             leaf_max_stack: code.leaf_max_stack,
@@ -1738,7 +1755,19 @@ impl Compiler {
         }
         let has_scope = !scope_decls.is_empty();
         if has_scope {
+            let metas_before = self.fr().ctx_metas.len();
             self.enter_scope(&scope_decls, false);
+            // A scope an eval can see by name: record which private names its brand covers.
+            if let Some(bv) = &brand_var
+                && self.fr().ctx_metas.len() > metas_before
+                && let Some(last) = self.f().ctx_metas.last_mut()
+            {
+                let mut names: Vec<Rc<str>> = priv_names.iter().map(|n| Rc::from(n.as_str())).collect();
+                names.sort();
+                let mut m = (**last).clone();
+                m.privates = Some((Rc::from(bv.as_str()), names));
+                *last = Rc::new(m);
+            }
         }
         if let Some(bv) = &brand_var {
             self.emit(Op::NewPrivateBrand);
@@ -1781,6 +1810,7 @@ impl Compiler {
                     is_derived_constructor: has_super,
                     is_generator: false,
                     is_async: false,
+                    uses_fn_env: base.uses_fn_env,
                     pure_leaf: pl,
                     leaf_max_arg: lma,
                     leaf_max_stack: lms,
@@ -1961,6 +1991,8 @@ impl Compiler {
                 }
             }
             self.new_fn(true, false, refs.nested);
+            self.f().has_eval = refs.has_eval;
+            self.f().in_class_field = true;
             self.f().line = line;
             for pm in &inst_priv_methods {
                 let bv = brand_var.as_ref().expect("brand");
@@ -2055,6 +2087,10 @@ impl Compiler {
                 }
             }
             self.new_fn(true, false, refs.nested);
+            self.f().has_eval = refs.has_eval;
+            // Static blocks share this function; only plain static fields count as field
+            // initializers for eval's `arguments` rule.
+            self.f().in_class_field = !static_steps.iter().any(|st| matches!(st, StaticStep::Block(_)));
             self.f().line = line;
             for st in &static_steps {
                 match st {
@@ -2097,7 +2133,15 @@ impl Compiler {
                         self.emit(Op::Pop);
                     }
                     StaticStep::Block(stmts) => {
+                        // Each static block is its own function body (§15.7.11): its `var`s
+                        // live in a fresh variable environment, not the enclosing scope and
+                        // not another static block's.
+                        let mut vars = Vec::new();
+                        var_declared_names(stmts, false, &mut vars);
+                        let decls: Vec<(String, BindKind)> = vars.into_iter().map(|n| (n, BindKind::Var)).collect();
+                        self.enter_scope_meta(&decls, false, true, false, false);
                         self.block(stmts)?;
+                        self.exit_scope();
                     }
                 }
             }
@@ -3802,14 +3846,14 @@ impl Compiler {
                 let at = match self.args(args)? {
                     Some(n) => {
                         if is_direct_eval {
-                            self.emit(Op::DirectEval(n))
+                            self.emit(Op::DirectEval { argc: n, field: self.fr().in_class_field })
                         } else {
                             self.emit(Op::Call(n))
                         }
                     }
                     None => {
                         if is_direct_eval {
-                            self.emit(Op::DirectEvalSpread)
+                            self.emit(Op::DirectEvalSpread { field: self.fr().in_class_field })
                         } else {
                             self.emit(Op::CallSpread)
                         }
