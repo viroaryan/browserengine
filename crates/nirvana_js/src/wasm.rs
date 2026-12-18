@@ -12,7 +12,7 @@
 //! - Bidirectional JS <-> Wasm calls (with GC-rooted JS host callbacks & BigInt `i64`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use nirvana_wasm::{
@@ -23,7 +23,8 @@ use nirvana_wasm::{
 use priti12::bigint::BigInt;
 use priti12::numconv::to_int32;
 use priti12::typed_array::{
-    bytes_of, detach_array_buffer, new_array_buffer, read_array_buffer, sync_array_buffer_in_place,
+    buffer_byte_length, bytes_of, copy_buffer_into, detach_array_buffer, new_array_buffer,
+    new_shared_array_buffer, sync_array_buffer_in_place,
 };
 use priti12::{ObjRef, Value, Vm};
 
@@ -45,6 +46,9 @@ struct WasmMeta {
     host_funcs: Vec<ObjRef>,
     /// GC-rooted JS `ArrayBuffer`s backing each `WebAssembly.Memory`.
     mem_buffers: HashMap<MemAddr, ObjRef>,
+    /// Memories made with `shared: true`: their `buffer` is a frozen `SharedArrayBuffer`
+    /// that is never detached.
+    shared_mems: HashSet<MemAddr>,
     /// GC-rooted JS objects passed as `externref` values (`0` is reserved for null).
     extern_refs: Vec<ObjRef>,
 }
@@ -251,12 +255,31 @@ fn wasm_to_js(vm: &mut Vm, meta: &Rc<RefCell<WasmMeta>>, val: Val) -> Value {
 fn sync_all_js_to_store(vm: &Vm, store: &mut Store, meta: &Rc<RefCell<WasmMeta>>) {
     let entries: Vec<(MemAddr, ObjRef)> = meta.borrow().mem_buffers.iter().map(|(&k, &v)| (k, v)).collect();
     for (mem_id, buf_ref) in entries {
-        if let Some(js_bytes) = read_array_buffer(vm, buf_ref)
-            && let Some(mem) = store.try_memory_mut(mem_id)
-            && mem.data.len() == js_bytes.len()
-        {
-            mem.data.copy_from_slice(js_bytes);
+        if let Some(mem) = store.try_memory_mut(mem_id) {
+            copy_buffer_into(vm, buf_ref, &mut mem.data);
         }
+    }
+}
+
+/// A fresh JS buffer for a memory's bytes: a frozen `SharedArrayBuffer` for a shared
+/// memory, an `ArrayBuffer` otherwise. Records it as the memory's current buffer.
+fn fresh_mem_buffer(vm: &mut Vm, meta: &Rc<RefCell<WasmMeta>>, mem_id: MemAddr, data: Vec<u8>) -> Value {
+    let shared = meta.borrow().shared_mems.contains(&mem_id);
+    let fresh = if shared { new_shared_array_buffer(vm, data) } else { new_array_buffer(vm, data) };
+    if let Some(fresh_ref) = fresh.as_object() {
+        if shared {
+            vm.heap.freeze_props(fresh_ref);
+        }
+        meta.borrow_mut().mem_buffers.insert(mem_id, fresh_ref);
+    }
+    fresh
+}
+
+/// Retires a memory's old buffer when the memory changes size: an `ArrayBuffer` is
+/// detached, a `SharedArrayBuffer` keeps its (old) length.
+fn retire_mem_buffer(vm: &mut Vm, meta: &Rc<RefCell<WasmMeta>>, mem_id: MemAddr, buf_ref: ObjRef) {
+    if !meta.borrow().shared_mems.contains(&mem_id) {
+        detach_array_buffer(vm, buf_ref);
     }
 }
 
@@ -267,12 +290,9 @@ fn sync_all_store_to_js(vm: &mut Vm, store: &Store, meta: &Rc<RefCell<WasmMeta>>
             continue;
         };
         if !sync_array_buffer_in_place(vm, buf_ref, &mem.data) {
-            // Length changed (memory.grow inside Wasm) -> spec requires detaching old buffer.
-            detach_array_buffer(vm, buf_ref);
-            let fresh = new_array_buffer(vm, mem.data.clone());
-            if let Some(fresh_ref) = fresh.as_object() {
-                meta.borrow_mut().mem_buffers.insert(mem_id, fresh_ref);
-            }
+            // Length changed (memory.grow inside Wasm): the old buffer is retired.
+            retire_mem_buffer(vm, meta, mem_id, buf_ref);
+            fresh_mem_buffer(vm, meta, mem_id, mem.data.clone());
         }
     }
 }
@@ -283,18 +303,12 @@ fn get_or_create_mem_buffer(vm: &mut Vm, store: &Store, meta: &Rc<RefCell<WasmMe
         return Err(wasm_error(vm, "RuntimeError", "invalid WebAssembly.Memory handle"));
     };
     if let Some(buf_ref) = existing {
-        if let Some(slice) = read_array_buffer(vm, buf_ref)
-            && slice.len() == mem.data.len()
-        {
+        if buffer_byte_length(vm, buf_ref) == Some(mem.data.len()) {
             return Ok(Value::Object(buf_ref));
         }
-        detach_array_buffer(vm, buf_ref);
+        retire_mem_buffer(vm, meta, mem_id, buf_ref);
     }
-    let fresh = new_array_buffer(vm, mem.data.clone());
-    if let Some(fresh_ref) = fresh.as_object() {
-        meta.borrow_mut().mem_buffers.insert(mem_id, fresh_ref);
-    }
-    Ok(fresh)
+    Ok(fresh_mem_buffer(vm, meta, mem_id, mem.data.clone()))
 }
 
 fn parse_u32_limit(vm: &mut Vm, obj: &Value, field: &str, required: bool) -> Result<Option<u32>, Value> {
@@ -501,6 +515,10 @@ pub fn install_wasm(vm: &mut Vm, state: WasmHostState) {
             if min > 65536 || max.is_some_and(|mx| mx > 65536) {
                 return Err(vm.range_error("WebAssembly.Memory pages exceed 65536 limit"));
             }
+            let shared = get(vm, &desc, "shared").truthy();
+            if shared && max.is_none() {
+                return Err(vm.type_error("a shared WebAssembly.Memory needs a maximum"));
+            }
             let mut store = st.take_store(vm)?;
             let res = store.alloc_memory(MemType { limits: Limits { min, max } });
             let mem_id = match res {
@@ -510,6 +528,9 @@ pub fn install_wasm(vm: &mut Vm, state: WasmHostState) {
                     return Err(vm.range_error(&e.to_string()));
                 }
             };
+            if shared {
+                st.meta.borrow_mut().shared_mems.insert(mem_id);
+            }
             let _ = get_or_create_mem_buffer(vm, &store, &st.meta, mem_id);
             st.put_store(store);
             Ok(Value::Number(mem_id.0 as f64))
@@ -553,15 +574,14 @@ pub fn install_wasm(vm: &mut Vm, state: WasmHostState) {
                 st.put_store(store);
                 return Err(vm.range_error("WebAssembly.Memory.grow failed to allocate pages"));
             }
-            // Spec: grow ALWAYS detaches the previous ArrayBuffer and allocates a fresh one.
-            if let Some(old_buf) = st.meta.borrow().mem_buffers.get(&mem_id).copied() {
-                detach_array_buffer(vm, old_buf);
+            // Spec: grow always retires the previous buffer (an ArrayBuffer is detached, a
+            // SharedArrayBuffer keeps its old length) and makes a fresh one.
+            let old_buf = st.meta.borrow().mem_buffers.get(&mem_id).copied();
+            if let Some(old_buf) = old_buf {
+                retire_mem_buffer(vm, &st.meta, mem_id, old_buf);
             }
             if let Some(mem) = store.try_memory(mem_id) {
-                let fresh = new_array_buffer(vm, mem.data.clone());
-                if let Some(fresh_ref) = fresh.as_object() {
-                    st.meta.borrow_mut().mem_buffers.insert(mem_id, fresh_ref);
-                }
+                fresh_mem_buffer(vm, &st.meta, mem_id, mem.data.clone());
             }
             st.put_store(store);
             Ok(Value::Number(old as f64))

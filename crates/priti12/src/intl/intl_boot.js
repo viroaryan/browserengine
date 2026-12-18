@@ -47,7 +47,7 @@
   var H = {
     canon: g.__pritiIntlCanonicalize, likely: g.__pritiIntlLikely, info: g.__pritiIntlLocaleInfo,
     nfFmt: g.__pritiIntlNfFormat, nfParts: g.__pritiIntlNfParts, nfRange: g.__pritiIntlNfRange,
-    dtfFmt: g.__pritiIntlDtfFormat, dtfParts: g.__pritiIntlDtfParts, temporalCalClash: g.__pritiIntlTemporalCalendarClash, temporalKind: g.__pritiIntlTemporalKind,
+    dtfFmt: g.__pritiIntlDtfFormat, dtfParts: g.__pritiIntlDtfParts, dtfRange: g.__pritiIntlDtfRange, dtfResolve: g.__pritiIntlDtfResolve, temporalEpochMs: g.__pritiIntlTemporalEpochMs, temporalCalClash: g.__pritiIntlTemporalCalendarClash, temporalKind: g.__pritiIntlTemporalKind, zonedTimeZone: g.__pritiIntlZonedTimeZone,
     plural: g.__pritiIntlPluralSelect, pluralRange: g.__pritiIntlPluralRange, collate: g.__pritiIntlColCompare,
     rtf: g.__pritiIntlRtfFormat, rtfParts: g.__pritiIntlRtfParts, list: g.__pritiIntlListParts, duration: g.__pritiIntlDurationParts,
     dn: g.__pritiIntlDisplayName, seg: g.__pritiIntlSegment
@@ -94,6 +94,16 @@
       },
       writable: true, configurable: true, enumerable: false
     });
+    // Date.prototype.toLocaleString, toLocaleDateString and toLocaleTimeString (native).
+    defProp(g, '__pritiIntlDateToLocale', { value: function (t, l, o, required, defaults) {
+      getIntl();
+      return INTERNAL.dateToLocale(t, l, o, required, defaults);
+    } });
+    // The toLocaleString of the Temporal date and time classes (native) formats through this.
+    defProp(g, '__pritiIntlTemporalToLocale', { value: function (x, l, o) {
+      getIntl();
+      return INTERNAL.temporalToLocale(x, l, o);
+    } });
     // Temporal.Duration.prototype.toLocaleString (native) formats through this.
     defProp(g, '__pritiIntlDurationToLocale', { value: function (d, l, o) {
       getIntl();

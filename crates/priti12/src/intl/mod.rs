@@ -19,7 +19,10 @@
 
 pub mod cldr;
 pub mod cldr_extra;
-pub mod datetime;
+pub mod datetime_data;
+pub mod dt_data;
+pub mod dt_format;
+pub mod dt_pattern;
 pub mod decimal;
 pub mod display_names;
 pub mod duration;
@@ -39,7 +42,6 @@ use crate::value::Val;
 use crate::vm::Vm;
 
 use cldr::{ParsedLocale, resolve_locale, supported_locales_of};
-use datetime::{DateTimeOptions, DateTimeStyle, MonthStyle, NumericWidth, TextWidth, format_datetime, format_datetime_parts};
 use decimal::{NumValue, RoundingMode, RoundingType};
 use number::{
     CurrencyDisplay, FormatPart, Notation, NumberFormatOptions, NumberStyle, SignDisplay,
@@ -257,90 +259,6 @@ fn parse_number_options(vm: &mut Vm, tag: &str, opts: &Val) -> Result<NumberForm
     Ok(cfg)
 }
 
-fn parse_dt_style(s: &str) -> Option<DateTimeStyle> {
-    match s {
-        "full" => Some(DateTimeStyle::Full),
-        "long" => Some(DateTimeStyle::Long),
-        "medium" => Some(DateTimeStyle::Medium),
-        "short" => Some(DateTimeStyle::Short),
-        _ => None,
-    }
-}
-
-fn parse_text_width(s: &str) -> Option<TextWidth> {
-    match s {
-        "long" => Some(TextWidth::Long),
-        "short" => Some(TextWidth::Short),
-        "narrow" => Some(TextWidth::Narrow),
-        _ => None,
-    }
-}
-
-fn parse_num_width(s: &str) -> Option<NumericWidth> {
-    match s {
-        "numeric" => Some(NumericWidth::Numeric),
-        "2-digit" => Some(NumericWidth::TwoDigit),
-        _ => None,
-    }
-}
-
-fn parse_datetime_options(vm: &mut Vm, tag: &str, opts: &Val) -> Result<DateTimeOptions, Val> {
-    let mut cfg = DateTimeOptions::default_for_locale(tag);
-    if let Some(nu) = opt_str(vm, opts, "numberingSystem")? {
-        cfg.numbering_system = nu;
-    }
-    if let Some(tz) = opt_str(vm, opts, "timeZone")? {
-        cfg.set_time_zone(&tz);
-    }
-    if let Some(h12) = opt_bool(vm, opts, "hour12")? {
-        cfg.hour12 = h12;
-    } else if let Some(hc) = opt_str(vm, opts, "hourCycle")? {
-        cfg.hour12 = matches!(hc.as_str(), "h11" | "h12");
-    }
-    if let Some(ds) = opt_str(vm, opts, "dateStyle")? {
-        cfg.date_style = Some(parse_dt_style(&ds).ok_or_else(|| vm.range_error_v("Invalid dateStyle"))?);
-    }
-    if let Some(ts) = opt_str(vm, opts, "timeStyle")? {
-        cfg.time_style = Some(parse_dt_style(&ts).ok_or_else(|| vm.range_error_v("Invalid timeStyle"))?);
-    }
-    if let Some(w) = opt_str(vm, opts, "weekday")? {
-        cfg.weekday = parse_text_width(&w);
-    }
-    if let Some(e) = opt_str(vm, opts, "era")? {
-        cfg.era = parse_text_width(&e);
-    }
-    if let Some(y) = opt_str(vm, opts, "year")? {
-        cfg.year = parse_num_width(&y);
-    }
-    if let Some(m) = opt_str(vm, opts, "month")? {
-        cfg.month = match m.as_str() {
-            "numeric" => Some(MonthStyle::Numeric),
-            "2-digit" => Some(MonthStyle::TwoDigit),
-            "long" => Some(MonthStyle::Long),
-            "short" => Some(MonthStyle::Short),
-            "narrow" => Some(MonthStyle::Narrow),
-            _ => None,
-        };
-    }
-    if let Some(d) = opt_str(vm, opts, "day")? {
-        cfg.day = parse_num_width(&d);
-    }
-    if let Some(h) = opt_str(vm, opts, "hour")? {
-        cfg.hour = parse_num_width(&h);
-    }
-    if let Some(min) = opt_str(vm, opts, "minute")? {
-        cfg.minute = parse_num_width(&min);
-    }
-    if let Some(sec) = opt_str(vm, opts, "second")? {
-        cfg.second = parse_num_width(&sec);
-    }
-    if let Some(tzn) = opt_str(vm, opts, "timeZoneName")? {
-        cfg.time_zone_name = Some(tzn);
-    }
-    cfg.finalize_defaults();
-    Ok(cfg)
-}
-
 fn make_native_fn(vm: &mut Vm, name: &str, len: u32, f: crate::heap::NativeFn) -> ObjRef {
     let o = vm.heap.alloc(Object::new(Some(vm.realm.function_proto), ObjectKind::Native { f, ctor: false }));
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
@@ -405,36 +323,101 @@ fn nf_format_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> 
     Ok(parts_to_js(vm, format_value_parts(&cfg, &num)))
 }
 
-fn dtf_format(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
-    let tag = first_locale_tag(vm, &arg(args, 0))?;
-    let opts = arg(args, 1);
-    let ms = vm.to_number_v(&arg(args, 2))?;
-    let mut cfg = parse_datetime_options(vm, &tag, &opts)?;
-    if ms.is_finite()
-        && let Some(m) = time_zone_offset_minutes(&cfg.time_zone, ms)
-    {
-        cfg.tz_offset_minutes = m;
+const DTF_FIELDS: [&str; 11] =
+    ["weekday", "era", "year", "month", "day", "dayPeriod", "hour", "minute", "second", "fractionalSecondDigits", "timeZoneName"];
+
+/// Reads the resolved `Intl.DateTimeFormat` options object the JS layer passes.
+fn dtf_spec(vm: &mut Vm, locale: &Val, opts: &Val) -> Result<dt_format::Spec, Val> {
+    let mut spec = dt_format::Spec { locale: first_locale_tag(vm, locale)?, ..Default::default() };
+    spec.calendar = opt_str(vm, opts, "calendar")?.unwrap_or_else(|| "gregory".into());
+    spec.numbering = opt_str(vm, opts, "numberingSystem")?.unwrap_or_else(|| "latn".into());
+    spec.time_zone = opt_str(vm, opts, "timeZone")?.unwrap_or_else(|| "UTC".into());
+    spec.hour_cycle = opt_str(vm, opts, "hourCycle")?;
+    spec.date_style = opt_str(vm, opts, "dateStyle")?;
+    spec.time_style = opt_str(vm, opts, "timeStyle")?;
+    spec.restrict = opt_str(vm, opts, "restrict")?;
+    for name in DTF_FIELDS {
+        if let Some(v) = opt_str(vm, opts, name)? {
+            spec.fields.push((name.to_string(), v));
+        }
     }
-    match format_datetime(&cfg, ms) {
-        Ok(s) => Ok(Val::str(&s)),
-        Err(e) => Err(vm.range_error_v(e)),
-    }
+    Ok(spec)
 }
 
+fn time_value(vm: &mut Vm, v: &Val) -> Result<f64, Val> {
+    let ms = vm.to_number_v(v)?;
+    if !ms.is_finite() {
+        return Err(vm.range_error_v("Invalid time value"));
+    }
+    Ok(ms)
+}
+
+/// `__pritiIntlDtfFormat(locale, options, ms)`.
+fn dtf_format(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let spec = dtf_spec(vm, &arg(args, 0), &arg(args, 1))?;
+    let ms = time_value(vm, &arg(args, 2))?;
+    Ok(Val::str(&dt_format::compile(&spec).format(ms)))
+}
+
+/// `__pritiIntlDtfParts(locale, options, ms)`: `formatToParts`.
 fn dtf_format_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
-    let tag = first_locale_tag(vm, &arg(args, 0))?;
-    let opts = arg(args, 1);
-    let ms = vm.to_number_v(&arg(args, 2))?;
-    let mut cfg = parse_datetime_options(vm, &tag, &opts)?;
-    if ms.is_finite()
-        && let Some(m) = time_zone_offset_minutes(&cfg.time_zone, ms)
-    {
-        cfg.tz_offset_minutes = m;
+    let spec = dtf_spec(vm, &arg(args, 0), &arg(args, 1))?;
+    let ms = time_value(vm, &arg(args, 2))?;
+    let parts = dt_format::compile(&spec).format_parts(ms);
+    let parts = parts.into_iter().map(|p| FormatPart { kind: p.kind, value: p.value }).collect();
+    Ok(parts_to_js(vm, parts))
+}
+
+/// `__pritiIntlDtfRange(locale, options, x, y)`: `formatRangeToParts` parts with `source`.
+fn dtf_range_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let spec = dtf_spec(vm, &arg(args, 0), &arg(args, 1))?;
+    let x = time_value(vm, &arg(args, 2))?;
+    let y = time_value(vm, &arg(args, 3))?;
+    let parts = dt_format::compile(&spec).range_parts(x, y);
+    let proto = vm.realm.object_proto;
+    let mut arr = Vec::with_capacity(parts.len());
+    for p in parts {
+        let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary));
+        vm.heap.insert_prop(o, Rc::from("type"), Property::data(Val::str(p.kind)));
+        vm.heap.insert_prop(o, Rc::from("value"), Property::data(Val::str(&p.value)));
+        vm.heap.insert_prop(o, Rc::from("source"), Property::data(Val::str(p.source)));
+        arr.push(Val::Object(o));
     }
-    match format_datetime_parts(&cfg, ms) {
-        Ok(p) => Ok(parts_to_js(vm, p)),
-        Err(e) => Err(vm.range_error_v(e)),
+    Ok(Val::Object(vm.heap.alloc(Object::new(Some(vm.realm.array_proto), ObjectKind::Array(arr)))))
+}
+
+/// `__pritiIntlDtfResolve(locale, options)`: `[name, value, ...]` of what the chosen pattern
+/// shows (the `resolvedOptions` component values and `hourCycle`), then `pattern` and the
+/// pattern itself.
+fn dtf_resolve(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let spec = dtf_spec(vm, &arg(args, 0), &arg(args, 1))?;
+    let f = dt_format::compile(&spec);
+    let mut vals = Vec::new();
+    for (k, v) in f.resolved_fields() {
+        vals.push(Val::str(k));
+        vals.push(Val::str(&v));
     }
+    vals.push(Val::str("pattern"));
+    vals.push(Val::str(&f.pattern));
+    Ok(Val::Object(vm.heap.alloc(Object::new(Some(vm.realm.array_proto), ObjectKind::Array(vals)))))
+}
+
+/// `__pritiIntlTemporalEpochMs(value)`: the time value a Temporal object formats as: the
+/// epoch milliseconds of an Instant, or the wall clock of a plain value read as UTC
+/// (a PlainTime on 1970-01-01); `NaN` for other values.
+fn temporal_epoch_ms(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    use crate::temporal::{Slot, iso};
+    let ns: Option<i128> = match crate::temporal::js::slot_of(vm, &arg(args, 0)) {
+        Some(Slot::Instant(ns)) => Some(ns),
+        Some(Slot::ZonedDateTime { ns, .. }) => Some(ns),
+        Some(Slot::PlainDate(d, _) | Slot::PlainYearMonth(d, _) | Slot::PlainMonthDay(d, _)) => {
+            Some(iso::IsoDateTime::new(d, iso::Time::default()).utc_epoch_ns())
+        }
+        Some(Slot::PlainDateTime(dt, _)) => Some(dt.utc_epoch_ns()),
+        Some(Slot::PlainTime(t)) => Some(i128::from(t.ns_of_day())),
+        _ => None,
+    };
+    Ok(Val::Number(ns.map_or(f64::NAN, |ns| ns.div_euclid(1_000_000) as f64)))
 }
 
 /// `__pritiIntlPluralSelect(locale, options, n)`: the plural category of `n` rounded with the
@@ -755,9 +738,19 @@ fn temporal_calendar_clash(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjR
     let clash = match slot {
         Slot::PlainDate(_, c) | Slot::PlainDateTime(_, c) => c.id() != "iso8601" && c.id() != fmt,
         Slot::PlainYearMonth(_, c) | Slot::PlainMonthDay(_, c) => c.id() != fmt,
+        Slot::ZonedDateTime { cal, .. } => cal.id() != "iso8601" && cal.id() != fmt,
         _ => false,
     };
     Ok(Val::Bool(clash))
+}
+
+/// `__pritiIntlZonedTimeZone(value)`: the time zone identifier of a Temporal.ZonedDateTime
+/// (undefined for anything else), for its toLocaleString.
+fn zoned_time_zone(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    match crate::temporal::js::slot_of(vm, &arg(args, 0)) {
+        Some(crate::temporal::Slot::ZonedDateTime { tz, .. }) => Ok(Val::str(&tz.id())),
+        _ => Ok(Val::Undefined),
+    }
 }
 
 /// `__pritiIntlTemporalKind(value)`: the Temporal class of a value ("PlainDate", ...), or
@@ -971,8 +964,12 @@ pub fn install_intl_hooks(vm: &mut Vm) {
     def_native_hook(vm, "__pritiIntlNfParts", 3, nf_format_parts);
     def_native_hook(vm, "__pritiIntlDtfFormat", 3, dtf_format);
     def_native_hook(vm, "__pritiIntlDtfParts", 3, dtf_format_parts);
+    def_native_hook(vm, "__pritiIntlDtfRange", 4, dtf_range_parts);
+    def_native_hook(vm, "__pritiIntlDtfResolve", 2, dtf_resolve);
+    def_native_hook(vm, "__pritiIntlTemporalEpochMs", 1, temporal_epoch_ms);
     def_native_hook(vm, "__pritiIntlTemporalCalendarClash", 2, temporal_calendar_clash);
     def_native_hook(vm, "__pritiIntlTemporalKind", 1, temporal_kind);
+    def_native_hook(vm, "__pritiIntlZonedTimeZone", 1, zoned_time_zone);
     def_native_hook(vm, "__pritiIntlPluralSelect", 3, pr_select);
     def_native_hook(vm, "__pritiIntlPluralRange", 4, pr_select_range);
     def_native_hook(vm, "__pritiIntlNfRange", 4, nf_range_parts);

@@ -446,7 +446,15 @@
     return out;
   }
 
-  var CALENDARS = ['gregory', 'iso8601'];
+  var CALENDARS = ['buddhist', 'chinese', 'coptic', 'dangi', 'ethioaa', 'ethiopic', 'gregory', 'hebrew', 'indian',
+    'islamic-civil', 'islamic-tbla', 'islamic-umalqura', 'iso8601', 'japanese', 'persian', 'roc'];
+  // CLDR calendar aliases (`ca` values that name another calendar).
+  function canonicalCalendar(ca) {
+    if (ca === 'islamicc') return 'islamic-civil';
+    if (ca === 'ethiopic-amete-alem') return 'ethioaa';
+    if (ca === 'gregorian') return 'gregory';
+    return ca;
+  }
   var HOUR_CYCLES = ['h11', 'h12', 'h23', 'h24'];
 
   // The Intl object itself is built on first use.
@@ -1288,7 +1296,8 @@
   // `+05:30` style offset time zone: returns minutes, or undefined when not an offset.
   function parseOffsetTimeZone(tz) {
     var c0 = tz[0];
-    if (c0 !== '+' && c0 !== '-' && c0 !== '\u2212') return undefined;
+    // Only ASCII signs: an offset with U+2212 MINUS SIGN is not a valid time zone.
+    if (c0 !== '+' && c0 !== '-') return undefined;
     var rest = strSlice(tz, 1), hh, mm = 0;
     if (rest.length === 2 && allChars(rest, isDigit)) hh = toNum(rest);
     else if (rest.length === 4 && allChars(rest, isDigit)) { hh = toNum(strSlice(rest, 0, 2)); mm = toNum(strSlice(rest, 2)); }
@@ -1305,11 +1314,19 @@
     return sign + (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
   }
   function dtfData(locale, key) {
-    if (key === 'ca') return CALENDARS;
+    if (key === 'ca') {
+      // CLDR calendarPreferenceData: the region's preferred calendar comes first.
+      var region = regionOf(locale), pref = 'gregory';
+      if (region === 'TH') pref = 'buddhist';
+      else if (region === 'IR' || region === 'AF') pref = 'persian';
+      var list = [pref];
+      for (var i = 0; i < CALENDARS.length; i++) if (CALENDARS[i] !== pref) lpush(list, CALENDARS[i]);
+      return list;
+    }
     if (key === 'nu') return nuData(locale);
     return [null, 'h11', 'h12', 'h23', 'h24'];
   }
-  function createDateTimeFormat(newTarget, locales, options, required, defaults) {
+  function createDateTimeFormat(newTarget, locales, options, required, defaults, toLocaleStringTimeZone) {
     var dtf = objCreate(protoFrom(newTarget, dtfCtorRef.prototype));
     var requested = canonicalizeLocaleList(locales);
     options = coerceOptionsToObject(options);
@@ -1317,6 +1334,7 @@
     getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
     var calendar = getOption(options, 'calendar', 'string', undefined, undefined);
     if (calendar !== undefined && !isUnicodeType(calendar)) throw new RangeErr('Invalid calendar : ' + calendar);
+    if (calendar !== undefined) calendar = canonicalCalendar(asciiLower(calendar));
     opt.ca = calendar;
     var nu = getOption(options, 'numberingSystem', 'string', undefined, undefined);
     if (nu !== undefined && !isUnicodeType(nu)) throw new RangeErr('Invalid numberingSystem : ' + nu);
@@ -1332,6 +1350,11 @@
     s.numberingSystem = r.nu;
     s.dataLocale = r.dataLocale;
     var timeZone = options.timeZone;
+    if (toLocaleStringTimeZone !== undefined) {
+      // Temporal.ZonedDateTime.prototype.toLocaleString formats in the value's own zone.
+      if (timeZone !== undefined) throw new TypeErr('ZonedDateTime.prototype.toLocaleString does not take a timeZone option');
+      timeZone = toLocaleStringTimeZone;
+    }
     if (timeZone === undefined) {
       timeZone = H.info('defaultTimeZone');
     } else {
@@ -1356,6 +1379,10 @@
       fo[prop] = value;
       if (value !== undefined) hasExplicit = true;
     }
+    // The component options as given: Temporal values pick their own formats from them.
+    var given = objCreate(null);
+    for (i = 0; i < DATE_FIELDS.length; i++) given[DATE_FIELDS[i][0]] = fo[DATE_FIELDS[i][0]];
+    s.given = given;
     getOption(options, 'formatMatcher', 'string', ['basic', 'best fit'], 'best fit');
     var dateStyle = getOption(options, 'dateStyle', 'string', DTF_STYLES, undefined);
     var timeStyle = getOption(options, 'timeStyle', 'string', DTF_STYLES, undefined);
@@ -1382,10 +1409,10 @@
       if (needDefaults && (defaults === 'time' || defaults === 'all')) {
         fo.hour = 'numeric'; fo.minute = 'numeric'; fo.second = 'numeric';
       }
+      if (needDefaults && toLocaleStringTimeZone !== undefined && fo.timeZoneName === undefined) fo.timeZoneName = 'short';
     }
     s.fields = fo;
-    var hasHour = fo.hour !== undefined || timeStyle !== undefined;
-    if (hasHour) {
+    {
       var hcDefault = H.info('hourCycles', languageOf(r.dataLocale), regionOf(r.locale))[0];
       var hc;
       if (hour12 === true) hc = hcDefault === 'h11' || hcDefault === 'h23' ? 'h11' : 'h12';
@@ -1397,26 +1424,98 @@
       if (hour12 === true && languageOf(r.dataLocale) !== 'ja') hc = 'h12';
       s.hourCycle = hc;
     }
-    s.native = nativeDateOptions(s);
+    s.native = nativeDateOptions(s, s.fields, s.dateStyle, s.timeStyle, undefined, s.timeZone);
+    var res = H.dtfResolve(s.dataLocale, s.native);
+    var resolved = objCreate(null);
+    for (var k = 0; k + 1 < res.length; k += 2) resolved[res[k]] = res[k + 1];
+    s.resolved = resolved;
+    s.showsHour = resolved.hourCycle !== undefined;
+    s.temporal = objCreate(null);
     s.bound = undefined;
     return dtf;
   }
-  function nativeDateOptions(s) {
+  function nativeDateOptions(s, fields, dateStyle, timeStyle, restrict, timeZone) {
     var o = objCreate(null);
     o.calendar = s.calendar;
     o.numberingSystem = s.numberingSystem;
-    o.timeZone = s.timeZone;
-    if (s.hourCycle !== undefined) {
-      o.hourCycle = s.hourCycle;
-      o.hour12 = s.hourCycle === 'h11' || s.hourCycle === 'h12';
-    }
-    if (s.dateStyle !== undefined) o.dateStyle = s.dateStyle;
-    if (s.timeStyle !== undefined) o.timeStyle = s.timeStyle;
+    o.timeZone = timeZone;
+    if (s.hourCycle !== undefined) o.hourCycle = s.hourCycle;
+    if (dateStyle !== undefined) o.dateStyle = dateStyle;
+    if (timeStyle !== undefined) o.timeStyle = timeStyle;
+    if (restrict !== undefined) o.restrict = restrict;
     for (var i = 0; i < DATE_FIELDS.length; i++) {
       var p = DATE_FIELDS[i][0];
-      if (s.fields[p] !== undefined) o[p] = s.fields[p];
+      if (fields[p] !== undefined) o[p] = fields[p];
     }
     return o;
+  }
+  // GetDateTimeFormat (Temporal): the options a kind of Temporal value formats with, or
+  // null when none of the component options apply to it. Each entry: required, defaults,
+  // and the fields of a date or time style pattern that the kind keeps.
+  var TEMPORAL_KINDS = {
+    PlainDate: ['date', 'date', 'date'],
+    PlainYearMonth: ['year-month', 'year-month', 'year-month'],
+    PlainMonthDay: ['month-day', 'month-day', 'month-day'],
+    PlainTime: ['time', 'time', 'time'],
+    PlainDateTime: ['any', 'all', 'datetime'],
+    Instant: ['any', 'all', undefined]
+  };
+  function requiredFieldsOf(required) {
+    if (required === 'date') return ['weekday', 'year', 'month', 'day'];
+    if (required === 'time') return ['dayPeriod', 'hour', 'minute', 'second', 'fractionalSecondDigits'];
+    if (required === 'year-month') return ['year', 'month'];
+    if (required === 'month-day') return ['month', 'day'];
+    return ['weekday', 'year', 'month', 'day', 'dayPeriod', 'hour', 'minute', 'second', 'fractionalSecondDigits'];
+  }
+  function defaultFieldsOf(defaults) {
+    if (defaults === 'date') return ['year', 'month', 'day'];
+    if (defaults === 'time') return ['hour', 'minute', 'second'];
+    if (defaults === 'year-month') return ['year', 'month'];
+    if (defaults === 'month-day') return ['month', 'day'];
+    return ['year', 'month', 'day', 'hour', 'minute', 'second'];
+  }
+  function temporalNative(s, kind) {
+    if (kind in s.temporal) return s.temporal[kind];
+    var spec = TEMPORAL_KINDS[kind], out = null, i;
+    var required = spec[0], defaults = spec[1], restrict = spec[2];
+    var tz = kind === 'Instant' ? s.timeZone : 'UTC';
+    if (s.dateStyle !== undefined || s.timeStyle !== undefined) {
+      var ds = s.dateStyle, ts = s.timeStyle;
+      if (restrict === 'date' || restrict === 'year-month' || restrict === 'month-day') ts = undefined;
+      if (restrict === 'time') ds = undefined;
+      if (ds !== undefined || ts !== undefined) out = nativeDateOptions(s, objCreate(null), ds, ts, restrict, tz);
+    } else {
+      var fields = objCreate(null), anyPresent = false, needDefaults = true;
+      // Only the date and time fields count: era and timeZoneName apply to some kinds only.
+      var dateTimeProps = requiredFieldsOf('any');
+      for (i = 0; i < dateTimeProps.length; i++) if (s.given[dateTimeProps[i]] !== undefined) anyPresent = true;
+      var req = requiredFieldsOf(required);
+      if (kind === 'Instant') {
+        for (i = 0; i < DATE_FIELDS.length; i++) fields[DATE_FIELDS[i][0]] = s.given[DATE_FIELDS[i][0]];
+      } else {
+        for (i = 0; i < req.length; i++) fields[req[i]] = s.given[req[i]];
+        if (required === 'date' || required === 'year-month' || required === 'any') fields.era = s.given.era;
+      }
+      for (i = 0; i < req.length; i++) if (fields[req[i]] !== undefined) needDefaults = false;
+      if (needDefaults) {
+        if (anyPresent && kind !== 'Instant') return (s.temporal[kind] = null);
+        var defs = defaultFieldsOf(defaults);
+        for (i = 0; i < defs.length; i++) fields[defs[i]] = 'numeric';
+      }
+      out = nativeDateOptions(s, fields, undefined, undefined, undefined, tz);
+    }
+    return (s.temporal[kind] = out);
+  }
+  // HandleDateTimeValue: the options and the time value to format `x` (undefined, a
+  // number or Date, or a Temporal object) with.
+  function dateTimeValue(s, x) {
+    var kind = x === undefined ? '' : H.temporalKind(x);
+    if (kind === '' || kind === 'Duration') return [s.native, toDateValue(x)];
+    if (kind === 'ZonedDateTime') throw new TypeErr('Temporal.ZonedDateTime is not supported by DateTimeFormat; use toLocaleString');
+    if (H.temporalCalClash(x, s.calendar)) throw new RangeErr('the calendar of a Temporal value does not match the format\'s calendar');
+    var n = temporalNative(s, kind);
+    if (n === null) throw new TypeErr('the options of this DateTimeFormat do not apply to a Temporal.' + kind);
+    return [n, H.temporalEpochMs(x)];
   }
   // The time value for format(): undefined means now; otherwise ToNumber, TimeClip.
   function toDateValue(date) {
@@ -1448,40 +1547,54 @@
     }
     dtfCtorRef = DateTimeFormat;
     defCtor('DateTimeFormat', DateTimeFormat, 0, proto);
+    // toLocaleString of the Temporal date and time classes (Temporal ECMA-402 §15.12):
+    // CreateDateTimeFormat(locales, options, any, all), then FormatDateTime. A ZonedDateTime
+    // formats its instant in its own zone, with the zone's name by default.
+    INTERNAL.dateToLocale = function (t, locales, options, required, defaults) {
+      var s = slotsOf(createDateTimeFormat(DateTimeFormat, locales, options, required, defaults), 'DateTimeFormat');
+      return H.dtfFmt(s.dataLocale, s.native, t);
+    };
+    INTERNAL.temporalToLocale = function (x, locales, options) {
+      var zone = H.zonedTimeZone(x), dtf, s;
+      if (zone !== undefined) {
+        dtf = createDateTimeFormat(DateTimeFormat, locales, options, 'any', 'all', zone);
+        s = slotsOf(dtf, 'DateTimeFormat');
+        if (H.temporalCalClash(x, s.calendar)) throw new RangeErr('the calendar of the ZonedDateTime does not match the locale\'s calendar');
+        return H.dtfFmt(s.dataLocale, s.native, H.temporalEpochMs(x));
+      }
+      // Each kind reads its options as toLocaleDateString / toLocaleTimeString would.
+      var kind = H.temporalKind(x), required = 'any', defaults = 'all';
+      if (kind === 'PlainDate' || kind === 'PlainYearMonth' || kind === 'PlainMonthDay') required = defaults = 'date';
+      else if (kind === 'PlainTime') required = defaults = 'time';
+      dtf = createDateTimeFormat(DateTimeFormat, locales, options, required, defaults);
+      s = slotsOf(dtf, 'DateTimeFormat');
+      var v = dateTimeValue(s, x);
+      return H.dtfFmt(s.dataLocale, v[0], v[1]);
+    };
     defGetter(proto, 'format', function () {
       var s = unwrapDateTimeFormat(this, 'format');
       if (s.bound === undefined) {
         s.bound = setLength(setName(function (date) {
-          return H.dtfFmt(s.dataLocale, s.native, toDateValue(date));
+          var v = dateTimeValue(s, date);
+          return H.dtfFmt(s.dataLocale, v[0], v[1]);
         }, ''), 1);
       }
       return s.bound;
     });
     defMethod(proto, 'formatToParts', function (date) {
       var s = requireSlots(this, 'DateTimeFormat', 'formatToParts');
-      return H.dtfParts(s.dataLocale, s.native, toDateValue(date));
+      var v = dateTimeValue(s, date);
+      return H.dtfParts(s.dataLocale, v[0], v[1]);
     }, 1);
     function rangeParts(s, startDate, endDate) {
       if (startDate === undefined || endDate === undefined) throw new TypeErr('startDate and endDate are required');
+      // ToDateTimeFormattable: anything that is not a Temporal object becomes a number first.
       var kx = H.temporalKind(startDate), ky = H.temporalKind(endDate);
-      if (kx !== ky && (kx !== '' || ky !== '')) throw new TypeErr('formatRange needs two values of the same kind');
-      if (H.temporalCalClash(startDate, s.calendar) || H.temporalCalClash(endDate, s.calendar)) {
-        throw new RangeErr('the calendar of a Temporal value does not match the format\'s calendar');
-      }
-      var x = toDateValue(startDate), y = toDateValue(endDate);
-      var a = H.dtfParts(s.dataLocale, s.native, x), b = H.dtfParts(s.dataLocale, s.native, y);
-      var fa = '', fb = '', i;
-      for (i = 0; i < a.length; i++) fa += a[i].value;
-      for (i = 0; i < b.length; i++) fb += b[i].value;
-      var out = [];
-      if (fa === fb) {
-        for (i = 0; i < a.length; i++) lpush(out, { type: a[i].type, value: a[i].value, source: 'shared' });
-        return out;
-      }
-      for (i = 0; i < a.length; i++) lpush(out, { type: a[i].type, value: a[i].value, source: 'startRange' });
-      lpush(out, { type: 'literal', value: ' \u2013 ', source: 'shared' });
-      for (i = 0; i < b.length; i++) lpush(out, { type: b[i].type, value: b[i].value, source: 'endRange' });
-      return out;
+      if (kx === '') startDate = toNum(startDate);
+      if (ky === '') endDate = toNum(endDate);
+      if (kx !== ky) throw new TypeErr('formatRange needs two values of the same kind');
+      var a = dateTimeValue(s, startDate), b = dateTimeValue(s, endDate);
+      return H.dtfRange(s.dataLocale, a[0], a[1], b[1]);
     }
     defMethod(proto, 'formatRange', function (startDate, endDate) {
       var s = requireSlots(this, 'DateTimeFormat', 'formatRange');
@@ -1508,14 +1621,14 @@
       cdp(o, 'calendar', s.calendar);
       cdp(o, 'numberingSystem', s.numberingSystem);
       cdp(o, 'timeZone', s.timeZone);
-      if (s.hourCycle !== undefined) {
+      if (s.showsHour) {
         cdp(o, 'hourCycle', s.hourCycle);
         cdp(o, 'hour12', s.hourCycle === 'h11' || s.hourCycle === 'h12');
       }
       if (s.dateStyle === undefined && s.timeStyle === undefined) {
         for (var i = 0; i < DATE_FIELDS.length; i++) {
           var p = DATE_FIELDS[i][0];
-          if (s.fields[p] !== undefined) cdp(o, p, s.fields[p]);
+          if (s.resolved[p] !== undefined) cdp(o, p, p === 'fractionalSecondDigits' ? toNum(s.resolved[p]) : s.resolved[p]);
         }
       }
       if (s.dateStyle !== undefined) cdp(o, 'dateStyle', s.dateStyle);

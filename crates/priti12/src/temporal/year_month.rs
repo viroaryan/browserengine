@@ -231,8 +231,8 @@ fn to_json(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(Val::str(&ym_string(d, cal, ShowCalendar::Auto)))
 }
 
-fn to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    to_json(vm, this, &[], None)
+fn to_locale_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    super::to_locale_string_via_intl(vm, this, args, super::Class::PlainYearMonth, to_json)
 }
 
 fn to_plain_date(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {

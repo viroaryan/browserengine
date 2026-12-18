@@ -147,3 +147,8 @@ pub(crate) static TZ_LINKS: &[(&str, &str)] = &[
     ("W-SU", "Europe/Moscow"),
     ("WET", "Europe/Lisbon"),
 ];
+
+/// The primary zone of a link, or `None` when `id` is not a link.
+pub(crate) fn primary_of(id: &str) -> Option<&'static str> {
+    TZ_LINKS.binary_search_by(|(alias, _)| (*alias).cmp(id)).ok().map(|i| TZ_LINKS[i].1)
+}

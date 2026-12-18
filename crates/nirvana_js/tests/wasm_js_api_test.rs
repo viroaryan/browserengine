@@ -244,3 +244,40 @@ fn async_compile_instantiate_streaming_and_error_classes() {
         r#"{"compileErr":true,"runtimeErr":true,"a":8,"b":9,"c":9}"#
     );
 }
+
+#[test]
+fn shared_memory_buffer_is_a_frozen_shared_array_buffer() {
+    let mut rt = JsRuntime::new();
+    let script = r#"
+        const out = {};
+        try { new WebAssembly.Memory({ initial: 1, shared: true }); out.noMax = "no error"; }
+        catch (e) { out.noMax = e.constructor.name; }
+
+        const mem = new WebAssembly.Memory({ initial: 1, maximum: 3, shared: true });
+        const buf = mem.buffer;
+        out.isSab = buf instanceof SharedArrayBuffer;
+        out.notAb = !(buf instanceof ArrayBuffer);
+        out.tag = Object.prototype.toString.call(buf);
+        out.frozen = Object.isFrozen(buf);
+        out.same = mem.buffer === buf;
+        out.len = buf.byteLength;
+
+        new Int32Array(buf)[1] = 42;
+        out.seen = new Int32Array(mem.buffer)[1];
+
+        out.prev = mem.grow(1);
+        out.oldLenAfterGrow = buf.byteLength;
+        out.newLen = mem.buffer.byteLength;
+        out.newIsSab = mem.buffer instanceof SharedArrayBuffer;
+        out.kept = new Int32Array(mem.buffer)[1];
+
+        const plain = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: false });
+        out.plainIsAb = plain.buffer instanceof ArrayBuffer;
+        JSON.stringify(out);
+    "#;
+    let out = rt.eval(script).expect("eval succeeded");
+    assert_eq!(
+        out,
+        r#"{"noMax":"TypeError","isSab":true,"notAb":true,"tag":"[object SharedArrayBuffer]","frozen":true,"same":true,"len":65536,"seen":42,"prev":1,"oldLenAfterGrow":65536,"newLen":131072,"newIsSab":true,"kept":42,"plainIsAb":true}"#
+    );
+}

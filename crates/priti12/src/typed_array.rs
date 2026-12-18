@@ -1041,6 +1041,44 @@ pub fn new_array_buffer(vm: &mut Vm, data: Vec<u8>) -> crate::Value {
     crate::Value::Object(o)
 }
 
+/// A new `SharedArrayBuffer` over a fresh shared block holding `data` (for host APIs such
+/// as a shared `WebAssembly.Memory`, whose `buffer` must be a `SharedArrayBuffer`).
+pub fn new_shared_array_buffer(vm: &mut Vm, data: Vec<u8>) -> crate::Value {
+    let proto = vm.realm.shared_array_buffer_proto;
+    let bytes = BufData::Shared(crate::shared_memory::SharedMemory::new(data));
+    let o = vm.heap.alloc(Object::new(
+        Some(proto),
+        ObjectKind::ArrayBuffer { data: bytes, detached: false, max_byte_length: None, shared: true, immutable: false },
+    ));
+    crate::Value::Object(o)
+}
+
+/// Whether `buf` is a `SharedArrayBuffer`.
+pub fn is_shared_array_buffer(vm: &Vm, buf: ObjRef) -> bool {
+    matches!(&vm.heap.get(buf).kind, ObjectKind::ArrayBuffer { shared: true, .. })
+}
+
+/// The byte length of a live `ArrayBuffer` or `SharedArrayBuffer`; `None` when `buf` is
+/// detached or is no buffer.
+pub fn buffer_byte_length(vm: &Vm, buf: ObjRef) -> Option<usize> {
+    match &vm.heap.get(buf).kind {
+        ObjectKind::ArrayBuffer { data, detached, .. } if !*detached => Some(data.len()),
+        _ => None,
+    }
+}
+
+/// Copies the bytes of a live `ArrayBuffer` or `SharedArrayBuffer` into `dst` when the
+/// lengths match. Returns whether it copied. Shared bytes are read under their lock.
+pub fn copy_buffer_into(vm: &Vm, buf: ObjRef, dst: &mut [u8]) -> bool {
+    match &vm.heap.get(buf).kind {
+        ObjectKind::ArrayBuffer { data, detached, .. } if !*detached && data.len() == dst.len() => {
+            dst.copy_from_slice(&data.bytes());
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Borrows the backing byte slice of a non-detached `ArrayBuffer` (for host APIs like
 /// `WebAssembly.Memory` that synchronize linear memory with live JS views).
 pub fn read_array_buffer(vm: &Vm, buf: ObjRef) -> Option<&[u8]> {
@@ -1066,7 +1104,8 @@ pub fn sync_array_buffer_in_place(vm: &mut Vm, buf: ObjRef, src: &[u8]) -> bool 
 /// Detaches an `ArrayBuffer` (e.g. when `WebAssembly.Memory.prototype.grow` reallocates
 /// linear memory, per the WebAssembly JS API specification).
 pub fn detach_array_buffer(vm: &mut Vm, buf: ObjRef) {
-    if let ObjectKind::ArrayBuffer { data, detached, .. } = &mut vm.heap.get_mut(buf).kind {
+    // A SharedArrayBuffer can never be detached.
+    if let ObjectKind::ArrayBuffer { data, detached, shared: false, .. } = &mut vm.heap.get_mut(buf).kind {
         *detached = true;
         data.bytes_mut().clear();
     }

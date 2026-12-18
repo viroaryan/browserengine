@@ -610,8 +610,8 @@ fn to_json(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(Val::str(&s))
 }
 
-fn to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    to_json(vm, this, &[], None)
+fn to_locale_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    super::to_locale_string_via_intl(vm, this, args, super::Class::ZonedDateTime, to_json)
 }
 
 fn start_of_day_m(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {

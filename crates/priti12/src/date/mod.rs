@@ -1,14 +1,12 @@
 //! The `Date` constructor and `Date.prototype` (ECMA-262 §21.4), with the locale methods
-//! of ECMA-402 §20.4 and the Annex B methods.
+//! of ECMA-402 §20.4 (formatted by `Intl.DateTimeFormat`) and the Annex B methods.
 //!
 //! - [`time`]: time values, calendar math, local time through a time zone.
 //! - [`format`]: `toString`, `toUTCString`, `toISOString` and friends.
 //! - [`parse`]: `Date.parse`: the ISO format exactly, other common forms leniently.
-//! - [`locale`]: `toLocaleString` and its options, shared with `Intl.DateTimeFormat`.
 //! - [`zone_names`]: built-in zone rules and English zone names.
 
 pub mod format;
-pub mod locale;
 pub mod parse;
 pub mod time;
 pub mod zone_names;
@@ -81,6 +79,8 @@ pub fn time_zone_from_str(id: &str) -> Option<TimeZone> {
         zone: crate::temporal::tz::Zone::Rules(Rc::new(crate::temporal::tz::ZoneRules {
             transitions: Vec::new(),
             offsets: Vec::new(),
+            dst: Vec::new(),
+            initial_dst: false,
             initial: rule.std_offset,
             tail: Some(rule),
         })),
@@ -473,149 +473,34 @@ pub(crate) fn ordinary_to_primitive(vm: &mut Vm, o: &Val, hint: Hint) -> R {
 
 // ---- locale methods (ECMA-402 §20.4) -------------------------------------------------
 
-/// The first locale of a `locales` argument (a string or a list), if any.
-pub(crate) fn requested_locale(vm: &mut Vm, locales: &Val) -> Result<Option<String>, Val> {
-    match locales {
-        Val::Undefined => Ok(None),
-        v if v.flatten_str().is_some() => Ok(v.flatten_str().map(|s| s.to_string())),
-        Val::Object(_) => {
-            let first = vm.get_v(locales, "0")?;
-            if first.is_undefined() {
-                return Ok(None);
-            }
-            Ok(Some(vm.to_string_v(&first)?.to_string()))
-        }
-        Val::Null => Err(vm.type_error_v("Cannot convert undefined or null to object")),
-        _ => Err(vm.type_error_v("Incorrect locale information provided")),
-    }
-}
-
-fn string_option(vm: &mut Vm, opts: &Val, name: &str) -> Result<Option<String>, Val> {
-    let v = vm.get_v(opts, name)?;
-    if v.is_undefined() {
-        return Ok(None);
-    }
-    Ok(Some(vm.to_string_v(&v)?.to_string()))
-}
-
-fn width_option(vm: &mut Vm, opts: &Val, name: &str, text: bool, num: bool) -> Result<Option<locale::Width>, Val> {
-    match string_option(vm, opts, name)? {
-        None => Ok(None),
-        Some(s) => match locale::Width::parse(&s, text, num) {
-            Some(w) => Ok(Some(w)),
-            None => Err(vm.range_error_v(&format!("Value {s} out of range for options property {name}"))),
-        },
-    }
-}
-
-/// Reads the options of a date formatter (ECMA-402 §11.1.2, CreateDateTimeFormat) in the
-/// order the specification reads them. Returns the options and the `timeZone`, if given.
-pub(crate) fn read_options(
-    vm: &mut Vm,
-    options: &Val,
-    required: locale::Required,
-    defaults: locale::Defaults,
-) -> Result<(locale::Options, Option<TimeZone>), Val> {
-    let mut o = locale::Options::default();
-    if options.is_undefined() {
-        o.apply_defaults(required, defaults);
-        return Ok((o, None));
-    }
-    let opts = Val::Object(vm.to_object_v(options)?);
-    // localeMatcher, calendar and numberingSystem are read but only one value is supported.
-    let _ = string_option(vm, &opts, "localeMatcher")?;
-    let _ = string_option(vm, &opts, "calendar")?;
-    let _ = string_option(vm, &opts, "numberingSystem")?;
-    let h12 = vm.get_v(&opts, "hour12")?;
-    let hc = string_option(vm, &opts, "hourCycle")?;
-    if !h12.is_undefined() {
-        o.hour12 = Some(h12.truthy());
-    }
-    if let Some(s) = hc {
-        o.hour_cycle = Some(locale::HourCycle::parse(&s).ok_or_else(|| vm.range_error_v(&format!("Value {s} out of range for options property hourCycle")))?);
-    }
-    let tz = match string_option(vm, &opts, "timeZone")? {
-        None => None,
-        Some(s) => Some(time_zone_from_str(&s).ok_or_else(|| vm.range_error_v(&format!("Invalid time zone specified: {s}")))?),
-    };
-    o.weekday = width_option(vm, &opts, "weekday", true, false)?;
-    o.era = width_option(vm, &opts, "era", true, false)?;
-    o.year = width_option(vm, &opts, "year", false, true)?;
-    o.month = width_option(vm, &opts, "month", true, true)?;
-    o.day = width_option(vm, &opts, "day", false, true)?;
-    let _ = string_option(vm, &opts, "dayPeriod")?;
-    o.hour = width_option(vm, &opts, "hour", false, true)?;
-    o.minute = width_option(vm, &opts, "minute", false, true)?;
-    o.second = width_option(vm, &opts, "second", false, true)?;
-    let fsd = vm.get_v(&opts, "fractionalSecondDigits")?;
-    if !fsd.is_undefined() {
-        let n = vm.to_number_v(&fsd)?;
-        if !(1.0..=3.0).contains(&n.floor()) {
-            return Err(vm.range_error_v("fractionalSecondDigits value is out of range"));
-        }
-        o.fractional_digits = n.floor() as u8;
-    }
-    if let Some(s) = string_option(vm, &opts, "timeZoneName")? {
-        o.time_zone_name =
-            Some(locale::ZoneName::parse(&s).ok_or_else(|| vm.range_error_v(&format!("Value {s} out of range for options property timeZoneName")))?);
-    }
-    let _ = string_option(vm, &opts, "formatMatcher")?;
-    if let Some(s) = string_option(vm, &opts, "dateStyle")? {
-        o.date_style = Some(locale::Style::parse(&s).ok_or_else(|| vm.range_error_v(&format!("Value {s} out of range for options property dateStyle")))?);
-    }
-    if let Some(s) = string_option(vm, &opts, "timeStyle")? {
-        o.time_style = Some(locale::Style::parse(&s).ok_or_else(|| vm.range_error_v(&format!("Value {s} out of range for options property timeStyle")))?);
-    }
-    if o.date_style.is_some() || o.time_style.is_some() {
-        let explicit = o.weekday.is_some()
-            || o.era.is_some()
-            || o.year.is_some()
-            || o.month.is_some()
-            || o.day.is_some()
-            || o.hour.is_some()
-            || o.minute.is_some()
-            || o.second.is_some()
-            || o.fractional_digits > 0
-            || o.time_zone_name.is_some();
-        if explicit {
-            return Err(vm.type_error_v("Can't set option dateStyle or timeStyle together with date-time component options"));
-        }
-        if required == locale::Required::Date && o.time_style.is_some() && o.date_style.is_none() {
-            return Err(vm.type_error_v("Invalid option: timeStyle is not allowed here"));
-        }
-        if required == locale::Required::Time && o.date_style.is_some() && o.time_style.is_none() {
-            return Err(vm.type_error_v("Invalid option: dateStyle is not allowed here"));
-        }
-    }
-    o.apply_defaults(required, defaults);
-    Ok((o, tz))
-}
-
-fn locale_method(vm: &mut Vm, this: &Val, args: &[Val], required: locale::Required, defaults: locale::Defaults) -> R {
+/// `toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` (ECMA-402 §21.4.4):
+/// CreateDateTimeFormat(locales, options, required, defaults) and FormatDateTime, through
+/// the realm's `Intl.DateTimeFormat` (the entry point that `intl_boot.js` defines).
+fn locale_method(vm: &mut Vm, this: &Val, args: &[Val], required: &str, defaults: &str) -> R {
     let (_, t) = this_date(vm, this)?;
     if t.is_nan() {
         return Ok(Val::str("Invalid Date"));
     }
-    let tag = requested_locale(vm, &arg(args, 0))?;
-    let (opts, tz) = read_options(vm, &arg(args, 1), required, defaults)?;
-    let tz = match tz {
-        Some(tz) => Rc::new(tz),
-        None => vm.local_time_zone(),
-    };
-    let loc = locale::resolve(tag.as_deref().unwrap_or("en-US"));
-    Ok(Val::String(Rc::from(locale::format(t, &tz, loc, &opts))))
+    let global = Val::Object(vm.global);
+    let f = vm.get_v(&global, "__pritiIntlDateToLocale")?;
+    if !matches!(f, Val::Object(_)) {
+        return Err(vm.type_error_v("Intl is not available"));
+    }
+    let locales = arg(args, 0);
+    let options = arg(args, 1);
+    vm.call_v(&f, Val::Undefined, &[Val::Number(t), locales, options, Val::str(required), Val::str(defaults)])
 }
 
 fn to_locale_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    locale_method(vm, &this, args, locale::Required::Any, locale::Defaults::All)
+    locale_method(vm, &this, args, "any", "all")
 }
 
 fn to_locale_date_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    locale_method(vm, &this, args, locale::Required::Date, locale::Defaults::Date)
+    locale_method(vm, &this, args, "date", "date")
 }
 
 fn to_locale_time_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    locale_method(vm, &this, args, locale::Required::Time, locale::Defaults::Time)
+    locale_method(vm, &this, args, "time", "time")
 }
 
 #[cfg(test)]

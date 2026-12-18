@@ -44,6 +44,35 @@ const ENGLISH_SYMBOLS: Symbols = Symbols {
     time_separator: ":",
 };
 
+/// The root locale's symbols of the Arabic-Indic numbering systems, which a locale that
+/// does not list the system inherits (`en-u-nu-arab` writes 1٫5, not 1.5).
+const ARAB_SYMBOLS: Symbols = Symbols {
+    decimal: "\u{66B}",
+    group: "\u{66C}",
+    percent: "\u{66A}\u{61C}",
+    plus: "\u{61C}+",
+    minus: "\u{61C}-",
+    exponential: "\u{627}\u{633}",
+    per_mille: "\u{609}",
+    infinity: "∞",
+    nan: "NaN",
+    approximately: "~",
+    time_separator: ":",
+};
+const ARABEXT_SYMBOLS: Symbols = Symbols {
+    decimal: "\u{66B}",
+    group: "\u{66C}",
+    percent: "\u{66A}",
+    plus: "\u{200E}+\u{200E}",
+    minus: "\u{200E}-\u{200E}",
+    exponential: "\u{D7}\u{6F1}\u{6F0}^",
+    per_mille: "\u{609}",
+    infinity: "∞",
+    nan: "NaN",
+    approximately: "~",
+    time_separator: ":",
+};
+
 /// Plural-dependent text: `one=...|other=...|per=...` in the data.
 #[derive(Clone, Copy, Debug)]
 pub struct Forms(&'static str);
@@ -147,6 +176,13 @@ impl NumberLocale {
 
     /// The symbols used with numbering system `nu`.
     pub fn symbols(&self, nu: &str) -> Symbols {
+        if !self.systems.contains(&nu) {
+            match nu {
+                "arab" => return ARAB_SYMBOLS,
+                "arabext" => return ARABEXT_SYMBOLS,
+                _ => {}
+            }
+        }
         let sys = self.data_system(nu);
         let Some(line) = self.get(&format!("s:{sys}")) else { return ENGLISH_SYMBOLS };
         let f: Vec<&'static str> = line.split('\t').collect();
@@ -308,7 +344,7 @@ pub fn locales() -> Vec<String> {
     v
 }
 
-fn find_section(tag: &str) -> Option<&'static str> {
+pub(crate) fn find_section(tag: &str) -> Option<&'static str> {
     let sections = &index().sections;
     let mut base = tag.to_ascii_lowercase();
     if let Some(i) = base.find("-u-").or_else(|| base.find("-x-")).or_else(|| base.find("-t-")) {

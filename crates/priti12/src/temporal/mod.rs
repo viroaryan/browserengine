@@ -15,7 +15,7 @@
 pub mod calendar;
 pub mod duration;
 pub mod fields;
-mod tz_links;
+pub(crate) mod tz_links;
 pub mod instant;
 pub mod iso;
 pub mod js;
@@ -110,6 +110,31 @@ impl Slot {
             Slot::ZonedDateTime { .. } => Class::ZonedDateTime,
         }
     }
+}
+
+/// The shape of a Temporal class's `toJSON`, used as the fallback for a wrong receiver.
+type ToJson = fn(&mut Vm, Val, &[Val], Option<ObjRef>) -> Result<Val, Val>;
+
+/// `toLocaleString` of the date and time classes (Temporal ECMA-402 §15.12): formats
+/// through `Intl.DateTimeFormat` once `%Intl%` is installed, else falls back to `toJSON`.
+pub(crate) fn to_locale_string_via_intl(
+    vm: &mut Vm,
+    this: Val,
+    args: &[Val],
+    class: Class,
+    to_json: ToJson,
+) -> Result<Val, Val> {
+    if js::slot_of(vm, &this).map(|s| s.class()) != Some(class) {
+        return to_json(vm, this, &[], None);
+    }
+    let global = Val::Object(vm.global);
+    let f = vm.get_v(&global, "__pritiIntlTemporalToLocale")?;
+    if let Val::Object(_) = f {
+        let locales = args.first().cloned().unwrap_or(Val::Undefined);
+        let options = args.get(1).cloned().unwrap_or(Val::Undefined);
+        return vm.call_v(&f, Val::Undefined, &[this, locales, options]);
+    }
+    to_json(vm, this, &[], None)
 }
 
 /// Installs the `Temporal` namespace and its classes on the global object.

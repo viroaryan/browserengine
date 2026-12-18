@@ -184,3 +184,29 @@ fn element_members_are_built_on_first_use_and_only_for_elements() {
         .expect("eval");
     assert_eq!(out, "true|true|true|a b|2|red|true|5px|x|true|true|true");
 }
+
+#[test]
+fn shared_memory_chunks_are_type_errors() {
+    let mut rt = JsRuntime::new();
+    let body = r#"
+        const out = [];
+        for (const fmt of ['gzip', 'deflate', 'deflate-raw']) {
+            for (const kind of ['sab', 'view']) {
+                for (const Ctor of [CompressionStream, DecompressionStream]) {
+                    const buf = new WebAssembly.Memory({ shared: true, initial: 1, maximum: 1 }).buffer;
+                    const chunk = kind === 'sab' ? buf : new Uint8Array(buf);
+                    const s = new Ctor(fmt);
+                    const writer = s.writable.getWriter();
+                    const reader = s.readable.getReader();
+                    let w = 'ok', r = 'ok';
+                    const wp = writer.write(chunk).catch(e => { w = e.constructor.name; });
+                    const rp = reader.read().catch(e => { r = e.constructor.name; });
+                    await wp; await rp;
+                    out.push(w + '/' + r);
+                }
+            }
+        }
+        globalThis.__out = out.join('|');"#;
+    let expected = vec!["TypeError/TypeError"; 12].join("|");
+    assert_eq!(run_async(&mut rt, body), expected);
+}

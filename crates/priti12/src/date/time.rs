@@ -271,6 +271,8 @@ mod tests {
             zone: crate::temporal::tz::Zone::Rules(std::rc::Rc::new(crate::temporal::tz::ZoneRules {
                 transitions: vec![],
                 offsets: vec![],
+                dst: vec![],
+                initial_dst: false,
                 initial: -5 * 3600,
                 tail: crate::temporal::tz::parse_posix_tz("EST5EDT,M3.2.0,M11.1.0"),
             })),

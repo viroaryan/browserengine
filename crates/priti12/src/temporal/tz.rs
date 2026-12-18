@@ -22,6 +22,11 @@ pub struct ZoneRules {
     pub initial: i32,
     /// POSIX TZ string for times after the last transition, if any.
     pub tail: Option<PosixTz>,
+    /// Every transition of the file with whether daylight saving time starts or goes on
+    /// (kept apart from `transitions`, which drops changes that keep the offset).
+    pub dst: Vec<(i64, bool)>,
+    /// Whether the time before the first transition is daylight saving time.
+    pub initial_dst: bool,
 }
 
 /// A parsed POSIX TZ rule (`EST5EDT,M3.2.0,M11.1.0`).
@@ -213,6 +218,11 @@ pub fn parse_tzif(d: &[u8]) -> Option<ZoneRules> {
     }
     // RFC 8536 3.2: time type 0 applies before the first transition.
     let initial = types[0].0;
+    let initial_dst = types[0].1;
+    let mut dst = Vec::with_capacity(times.len());
+    for (t, i) in times.iter().zip(&idx) {
+        dst.push((*t, types.get(*i as usize)?.1));
+    }
     let mut transitions = Vec::new();
     let mut offsets = Vec::new();
     let mut prev = initial;
@@ -234,7 +244,7 @@ pub fn parse_tzif(d: &[u8]) -> Option<ZoneRules> {
     } else {
         None
     };
-    Some(ZoneRules { transitions, offsets, initial, tail })
+    Some(ZoneRules { transitions, offsets, initial, tail, dst, initial_dst })
 }
 
 /// Parses a POSIX TZ string such as `CET-1CEST,M3.5.0,M10.5.0/3`.
@@ -405,6 +415,17 @@ impl PosixTz {
 }
 
 impl ZoneRules {
+    /// Whether daylight saving time is in effect at epoch second `t`.
+    fn is_dst_at(&self, t: i64) -> bool {
+        let k = self.dst.partition_point(|&(x, _)| x <= t);
+        if k == self.dst.len()
+            && let Some(tail) = &self.tail
+        {
+            return tail.dst.is_some() && tail.offset_at(t) != tail.std_offset;
+        }
+        if k == 0 { self.initial_dst } else { self.dst[k - 1].1 }
+    }
+
     fn offset_at(&self, t: i64) -> i32 {
         match self.transitions.binary_search(&t) {
             Ok(k) => self.offsets[k],
@@ -494,6 +515,14 @@ impl TimeZone {
                 let secs = epoch_ns.div_euclid(1_000_000_000) as i64;
                 i64::from(r.offset_at(secs)) * 1_000_000_000
             }
+        }
+    }
+
+    /// Whether daylight saving time is in effect at an instant (false for fixed offsets).
+    pub fn is_dst(&self, epoch_ns: i128) -> bool {
+        match self {
+            TimeZone::Named { zone: Zone::Rules(r), .. } => r.is_dst_at(epoch_ns.div_euclid(1_000_000_000) as i64),
+            _ => false,
         }
     }
 
@@ -646,7 +675,14 @@ pub fn time_zone_from_id(id: &super::parse::TzId) -> TRes<TimeZone> {
                 let zone = if rule.dst.is_none() {
                     Zone::Fixed(rule.std_offset)
                 } else {
-                    Zone::Rules(Rc::new(ZoneRules { transitions: Vec::new(), offsets: Vec::new(), initial: rule.std_offset, tail: Some(rule) }))
+                    Zone::Rules(Rc::new(ZoneRules {
+                        transitions: Vec::new(),
+                        offsets: Vec::new(),
+                        initial: rule.std_offset,
+                        tail: Some(rule),
+                        dst: Vec::new(),
+                        initial_dst: false,
+                    }))
                 };
                 return Ok(TimeZone::Named { id, primary, zone });
             }
