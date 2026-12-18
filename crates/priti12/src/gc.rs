@@ -443,7 +443,7 @@ impl IncrementalGc {
                     self.shade_obj(*errors);
                     cap.for_each_val(|v| self.shade_val(v));
                 }
-                PromiseHelperKind::WrapIterResult(_) => {}
+                PromiseHelperKind::WrapIterResult(_) | PromiseHelperKind::ModuleAsync { .. } => {}
                 PromiseHelperKind::AsyncDisposeStep { cap, .. } => self.shade_obj(*cap),
                 PromiseHelperKind::CloseSyncIterator(it) => self.shade_val(it),
                 PromiseHelperKind::AsyncGenReturn { generator, .. } => self.shade_obj(*generator),

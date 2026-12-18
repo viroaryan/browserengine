@@ -23,6 +23,7 @@ pub mod jit_ic_spec;
 pub mod atomics;
 pub mod disposal;
 pub mod lexer;
+mod module_graph;
 pub mod numconv;
 #[cfg(feature = "op-stats")]
 pub mod op_stats;

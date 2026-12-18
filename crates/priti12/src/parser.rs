@@ -362,9 +362,17 @@ impl<'a> Parser<'a> {
         let mut body = Vec::new();
         self.directive_prologue(&mut body)?;
         while !matches!(self.tok.kind, TokenKind::Eof) {
-            body.push(self.statement_list_item()?);
+            let item = if self.module && self.at_module_declaration()? {
+                if self.is_word("import") { self.import_decl()? } else { self.export_decl()? }
+            } else {
+                self.statement_list_item()?
+            };
+            body.push(item);
         }
         self.check_top_level_decls(&body, &[], start)?;
+        if self.module {
+            self.check_module_exports(&body)?;
+        }
         if let Some(Stmt::Var(d)) = body.iter().find(|s| is_using_decl(s)) {
             if !self.module {
                 return Err(self.err(d.span, "'using' declarations are not allowed at the top level of a script"));
@@ -474,16 +482,28 @@ impl<'a> Parser<'a> {
             self.semicolon()?;
             return Ok(Stmt::Var(d));
         }
-        if self.module && self.is_word("import") {
-            let next = self.peek()?;
-            if !next.is_punct(Punct::LParen) && !next.is_punct(Punct::Dot) {
-                return self.import_decl();
-            }
-        }
-        if self.module && self.is_word("export") {
-            return self.export_decl();
+        if self.module && self.at_module_declaration()? {
+            // ModuleItem only: an ImportDeclaration or ExportDeclaration anywhere but the
+            // top level of a module is a syntax error (§16.2).
+            let what = if self.is_word("import") { "import" } else { "export" };
+            return Err(self.err(self.tok.span, format!("'{what}' declarations may only appear at the top level of a module")));
         }
         self.statement()
+    }
+
+    /// At an `import` declaration (not `import(` or `import.meta`) or an `export`.
+    fn at_module_declaration(&mut self) -> PResult<bool> {
+        if self.tok_has_escape() {
+            return Ok(false);
+        }
+        if self.is_word("export") {
+            return Ok(true);
+        }
+        if self.is_word("import") {
+            let next = self.peek()?;
+            return Ok(!next.is_punct(Punct::LParen) && !next.is_punct(Punct::Dot));
+        }
+        Ok(false)
     }
 
     fn tok_has_escape(&self) -> bool {
@@ -1672,8 +1692,24 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// An export or import name: an identifier name or a string.
+    /// An export or import name: an identifier name or a string. A string name must be
+    /// well-formed Unicode (IsStringWellFormedUnicode, §16.2.1.1): no lone surrogates.
     fn module_export_name(&mut self) -> PResult<String> {
+        if let TokenKind::Str { value, .. } = &self.tok.kind {
+            let v = value.clone();
+            let s = self.tok.span;
+            let raw = &self.lexer.source()[s.start as usize..s.end as usize];
+            if raw_string_has_lone_surrogate(raw) {
+                return Err(self.err(s, "a module export name must be a well-formed Unicode string"));
+            }
+            self.advance()?;
+            return Ok(v);
+        }
+        self.identifier_name()
+    }
+
+    /// An import attribute key: an identifier name or any string.
+    fn attribute_key(&mut self) -> PResult<String> {
         if let TokenKind::Str { value, .. } = &self.tok.kind {
             let v = value.clone();
             self.advance()?;
@@ -1688,9 +1724,14 @@ impl<'a> Parser<'a> {
             self.advance()?;
             self.expect(Punct::LBrace)?;
             while !self.eat(Punct::RBrace)? {
-                let k = self.module_export_name()?;
+                let span = self.tok.span;
+                let k = self.attribute_key()?;
                 self.expect(Punct::Colon)?;
                 let v = self.module_string()?;
+                // WithClauseToAttributes: two attributes with the same key are an early error.
+                if attrs.iter().any(|(seen, _)| *seen == k) {
+                    return Err(self.err(span, format!("duplicate import attribute '{k}'")));
+                }
                 attrs.push((k, v));
                 if !self.is(Punct::RBrace) {
                     self.expect(Punct::Comma)?;
@@ -2993,6 +3034,76 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Module early errors (§16.2.1.1): no exported name twice, and every name in a local
+    /// `export { x }` is declared in the module (a global such as `Number` is not).
+    fn check_module_exports(&self, body: &[Stmt]) -> PResult<()> {
+        use std::collections::HashSet;
+        // Every top-level declared name: imports, lexical and var declarations (var names
+        // nested in blocks included), functions and classes.
+        let mut declared: HashSet<String> = HashSet::new();
+        let mut names = Vec::new();
+        for stmt in body {
+            collect_stmt_var_names(stmt, &mut names);
+            let inner = match stmt {
+                Stmt::Import(imp) => {
+                    for spec in &imp.specifiers {
+                        match spec {
+                            ImportSpecifier::Default(n) | ImportSpecifier::Namespace(n) | ImportSpecifier::Named { local: n, .. } => {
+                                declared.insert(n.clone());
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Stmt::Export(exp) => match &**exp {
+                    ExportDecl::Decl(inner, _) | ExportDecl::Default(inner, _) => inner,
+                    _ => continue,
+                },
+                other => other,
+            };
+            stmt_declared_names(inner, &mut names);
+        }
+        declared.extend(names.into_iter().map(|(n, _)| n));
+        let mut exported: HashSet<String> = HashSet::new();
+        let mut add = |name: &str, span: Span| -> PResult<()> {
+            if !exported.insert(name.to_string()) {
+                return Err(self.err(span, format!("Duplicate export of '{name}'")));
+            }
+            Ok(())
+        };
+        for stmt in body {
+            let Stmt::Export(exp) = stmt else { continue };
+            match &**exp {
+                ExportDecl::Decl(inner, span) => {
+                    let mut own = Vec::new();
+                    stmt_declared_names(inner, &mut own);
+                    if let Stmt::Var(vd) = inner
+                        && matches!(vd.kind, VarKind::Var)
+                    {
+                        for d in &vd.decls {
+                            collect_pattern_names(&d.target, &mut own);
+                        }
+                    }
+                    for (n, _) in own {
+                        add(&n, *span)?;
+                    }
+                }
+                ExportDecl::Default(_, span) => add("default", *span)?,
+                ExportDecl::Named { specifiers, source, span } => {
+                    for (local, exported_name) in specifiers {
+                        add(exported_name, *span)?;
+                        if source.is_none() && !declared.contains(local) {
+                            return Err(self.err(*span, format!("Export '{local}' is not defined in module")));
+                        }
+                    }
+                }
+                ExportDecl::All { alias: Some(a), span, .. } => add(a, *span)?,
+                ExportDecl::All { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
     fn check_top_level_decls(
         &self,
         body: &[Stmt],
@@ -3422,4 +3533,79 @@ fn is_array_index_string(s: &str) -> bool {
         Ok(_) => true,
         Err(_) => matches!(s, "NaN" | "Infinity" | "-Infinity"),
     }
+}
+
+/// The names a top-level `let`/`const`/`using`, function or class declaration binds.
+fn stmt_declared_names(stmt: &Stmt, out: &mut Vec<(String, Span)>) {
+    match stmt {
+        Stmt::Var(vd) if !matches!(vd.kind, VarKind::Var) => {
+            for d in &vd.decls {
+                collect_pattern_names(&d.target, out);
+            }
+        }
+        Stmt::Function(f) => {
+            if let Some(n) = &f.name {
+                out.push((n.clone(), f.span));
+            }
+        }
+        Stmt::Class(c) => {
+            if let Some(n) = &c.name {
+                out.push((n.clone(), c.span));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a string literal's source text (quotes included) holds a `\u` escape that
+/// leaves a lone surrogate. The lexer turns lone surrogates into U+FFFD, so module
+/// export names (which must be well-formed Unicode) are checked on the raw text.
+fn raw_string_has_lone_surrogate(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    let mut units: Vec<u16> = Vec::with_capacity(b.len());
+    let mut i = 1; // skip the opening quote
+    let end = b.len().saturating_sub(1);
+    let hex = |s: &[u8]| -> Option<u32> { u32::from_str_radix(std::str::from_utf8(s).ok()?, 16).ok() };
+    while i < end {
+        if b[i] == b'\\' && i + 1 < end {
+            if b[i + 1] == b'u' {
+                if b.get(i + 2) == Some(&b'{') {
+                    if let Some(close) = b[i + 3..end].iter().position(|&c| c == b'}') {
+                        if let Some(cp) = hex(&b[i + 3..i + 3 + close]) {
+                            if cp >= 0x10000 {
+                                let v = cp - 0x10000;
+                                units.push(0xD800 + (v >> 10) as u16);
+                                units.push(0xDC00 + (v & 0x3FF) as u16);
+                            } else {
+                                units.push(cp as u16);
+                            }
+                        }
+                        i += 4 + close;
+                        continue;
+                    }
+                } else if i + 6 <= end
+                    && let Some(u) = hex(&b[i + 2..i + 6])
+                {
+                    units.push(u as u16);
+                    i += 6;
+                    continue;
+                }
+            }
+            units.push(0x41);
+            i += 2;
+            continue;
+        }
+        let ch_len = match b[i] {
+            0x00..=0x7F => 1,
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            _ => 4,
+        };
+        if let Some(c) = raw.get(i..(i + ch_len).min(end)).and_then(|s| s.chars().next()) {
+            let mut buf = [0u16; 2];
+            units.extend_from_slice(c.encode_utf16(&mut buf));
+        }
+        i += ch_len;
+    }
+    char::decode_utf16(units).any(|r| r.is_err())
 }

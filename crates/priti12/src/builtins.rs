@@ -269,7 +269,9 @@ fn object_assign(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
 fn object_freeze(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let v = arg(args, 0);
     if let Val::Object(o) = v {
-        if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) {
+        // A module namespace refuses to make an export read-only, so freezing one with
+        // exports throws; its [[DefineOwnProperty]] is the exotic one.
+        if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) || vm.heap.get(o).is_module_ns {
             // SetIntegrityLevel(O, frozen) through the proxy's traps (§7.3.15).
             if !vm.prevent_extensions_obj_v(o)? {
                 return Err(vm.type_error_v("Cannot freeze object"));
@@ -306,6 +308,12 @@ fn object_freeze(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> 
 
 fn object_is_frozen(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let Val::Object(o) = arg(args, 0) else { return Ok(Val::Bool(true)) };
+    if vm.heap.get(o).is_module_ns {
+        // TestIntegrityLevel: every export reads as a writable data property (and an
+        // uninitialized binding throws), so a namespace with exports is never frozen.
+        let keys = vm.own_string_keys_trapped_v(o, true)?;
+        return Ok(Val::Bool(keys.is_empty()));
+    }
     if let ObjectKind::Array(el) = &vm.heap.get(o).kind
         && el.iter().any(|x| !matches!(x, Val::Empty))
     {
@@ -552,7 +560,8 @@ fn object_from_entries(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef
 }
 
 fn has_own(vm: &mut Vm, o: ObjRef, key: &Val) -> Result<bool, Val> {
-    if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) {
+    // A namespace's [[GetOwnProperty]] reads the binding (a TDZ ReferenceError).
+    if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) || vm.heap.get(o).is_module_ns {
         // HasOwnProperty goes through [[GetOwnProperty]], i.e. the proxy's trap.
         return Ok(!vm.get_own_property_descriptor_v(o, key)?.is_undefined());
     }
@@ -601,7 +610,7 @@ fn object_prop_is_enumerable(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<O
     // §20.1.3.4: ToPropertyKey(V), ToObject(this), then [[GetOwnProperty]].
     let key = property_key_val(vm, &arg(args, 0))?;
     let o = vm.to_object_v(&this)?;
-    if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) {
+    if matches!(vm.heap.get(o).kind, ObjectKind::Proxy(_)) || vm.heap.get(o).is_module_ns {
         let d = vm.get_own_property_descriptor_v(o, &key)?;
         if d.is_undefined() {
             return Ok(Val::Bool(false));
@@ -4833,7 +4842,7 @@ impl<'a> JsonParser<'a> {
     }
 }
 
-fn json_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+pub(crate) fn json_parse(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let text = vm.to_string_v(&arg(args, 0))?;
     let mut p = JsonParser {
         s: text.as_bytes(),

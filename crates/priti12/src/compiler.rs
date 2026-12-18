@@ -14,6 +14,7 @@ use crate::ast::*;
 use crate::bytecode::{build_prop_ic_map, compute_elem_leaf, compute_pure_leaf_meta, FunctionCode, ObjectTemplate, Op, PropIc};
 use crate::numconv::number_to_string;
 use crate::value::Val;
+use crate::module_graph::{ImportEntry, IndirectExport, ModuleInfo};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompileError {
@@ -263,6 +264,22 @@ pub fn compile_module_with_source(program: &Program, url: &str, src: Rc<str>) ->
         strings: Default::default(),
         source: Some(src),
     };
+    c.module(program).map(|(code, _)| code)
+}
+
+/// `compile_module_with_source`, also returning the module's static record (its
+/// requested modules, import and export entries, and whether it uses top-level await).
+pub(crate) fn compile_module_record(program: &Program, url: &str, src: Rc<str>) -> CResult<(Rc<FunctionCode>, ModuleInfo)> {
+    let mut c = Compiler {
+        fns: Vec::new(),
+        private_scopes: Vec::new(),
+        next_synth: 0,
+        module_url: Some(Rc::from(url)),
+        decl_fn: false,
+        stack: crate::stack::StackGuard::new(),
+        strings: Default::default(),
+        source: Some(src),
+    };
     c.module(program)
 }
 
@@ -294,7 +311,7 @@ pub fn compile_module(program: &Program, url: &str) -> CResult<Rc<FunctionCode>>
         strings: Default::default(),
         source: None,
     };
-    c.module(program)
+    c.module(program).map(|(code, _)| code)
 }
 
 fn unsupported<T>(what: &str, line: u32) -> CResult<T> {
@@ -1070,47 +1087,56 @@ impl Compiler {
 
     /// Compiles an ES module body.
     /// Argument 0 is the module namespace object (`__exports`).
-    fn module(&mut self, p: &Program) -> CResult<Rc<FunctionCode>> {
+    /// Compiles a module into its module function and its static record
+    /// (ParseModule, §16.2.1.6.1).
+    ///
+    /// The module function is a generator over two phases. Called with
+    /// `(env, ns_0, ns_1, ...)` it suspends at once; the first resumption is
+    /// InitializeEnvironment: it stores the namespaces of the requested modules that
+    /// it imports from (`ns_i` is the namespace of request `i`), puts one getter per
+    /// exported local binding on `env` (keyed by the binding's name), instantiates
+    /// the hoisted functions and suspends again. The second resumption evaluates the
+    /// module body. A module with top-level `await` suspends at each `await`; the VM
+    /// settles its evaluation promise when the body returns or throws.
+    fn module(&mut self, p: &Program) -> CResult<(Rc<FunctionCode>, ModuleInfo)> {
         let mut refs = Refs::default();
         refs.stmts(&p.body);
         refs.check(1)?;
 
-        // Collect all static import sources and local/re-export metadata.
-        let mut import_sources: Vec<String> = Vec::new();
-        let mut source_var: HashMap<String, String> = HashMap::new();
-        let mut import_bindings: Vec<(String, String, String)> = Vec::new(); // (local, ns_var, prop)
-        let mut namespace_imports: Vec<(String, String)> = Vec::new(); // (local, source)
-        let mut local_exports: Vec<(String, String)> = Vec::new(); // (local, exported)
-        let mut reexports: Vec<(String, String, String)> = Vec::new(); // (source, imported, exported)
-        let mut star_exports: Vec<(Option<String>, String)> = Vec::new(); // (alias, source)
-        let mut has_default_expr = false;
-
-        let mut register_source = |src: &str| -> String {
-            if let Some(v) = source_var.get(src) {
-                return v.clone();
+        let mut info = ModuleInfo::default();
+        let mut request_of: HashMap<String, usize> = HashMap::new();
+        let mut request = |src: &str, info: &mut ModuleInfo| -> usize {
+            if let Some(&i) = request_of.get(src) {
+                return i;
             }
-            let var = format!("\0mod_{}", import_sources.len());
-            import_sources.push(src.to_string());
-            source_var.insert(src.to_string(), var.clone());
-            var
+            info.requests.push(Rc::from(src));
+            request_of.insert(src.to_string(), info.requests.len() - 1);
+            info.requests.len() - 1
         };
+        // (local, request, imported name) of `import x` / `import { a as x }`.
+        let mut named_imports: Vec<(String, usize, String)> = Vec::new();
+        // (local, request) of `import * as x`.
+        let mut namespace_imports: Vec<(String, usize)> = Vec::new();
+        // (local, exported) before imported bindings are split off as indirect exports.
+        let mut local_exports: Vec<(String, String)> = Vec::new();
+        let mut has_default_binding = false;
+        let mut anon_default_fn: Option<&Function> = None;
 
         for s in &p.body {
             match s {
                 Stmt::Import(imp) => {
-                    let ns_var = register_source(&imp.source);
+                    let r = request(&imp.source, &mut info);
                     for sp in &imp.specifiers {
-                        match sp {
-                            ImportSpecifier::Default(local) => {
-                                import_bindings.push((local.clone(), ns_var.clone(), "default".to_string()));
-                            }
-                            ImportSpecifier::Named { imported, local } => {
-                                import_bindings.push((local.clone(), ns_var.clone(), imported.clone()));
-                            }
-                            ImportSpecifier::Namespace(local) => {
-                                namespace_imports.push((local.clone(), imp.source.clone()));
-                            }
+                        let (local, name) = match sp {
+                            ImportSpecifier::Default(local) => (local, Some("default")),
+                            ImportSpecifier::Named { imported, local } => (local, Some(imported.as_str())),
+                            ImportSpecifier::Namespace(local) => (local, None),
+                        };
+                        match name {
+                            Some(n) => named_imports.push((local.clone(), r, n.to_string())),
+                            None => namespace_imports.push((local.clone(), r)),
                         }
+                        info.imports.push(ImportEntry { request: r, name: name.map(Rc::from) });
                     }
                 }
                 Stmt::Export(exp) => match &**exp {
@@ -1122,33 +1148,26 @@ impl Compiler {
                                     collect_names(&decl.target, &mut names);
                                 }
                             }
-                            Stmt::Function(f) => {
-                                if let Some(n) = &f.name {
-                                    names.push(n.clone());
-                                }
-                            }
-                            Stmt::Class(c) => {
-                                if let Some(n) = &c.name {
-                                    names.push(n.clone());
-                                }
-                            }
+                            Stmt::Function(f) => names.extend(f.name.clone()),
+                            Stmt::Class(c) => names.extend(c.name.clone()),
                             _ => {}
                         }
-                        for n in names {
-                            local_exports.push((n.clone(), n));
-                        }
+                        local_exports.extend(names.into_iter().map(|n| (n.clone(), n)));
                     }
                     ExportDecl::Default(inner, _) => match inner {
                         Stmt::Function(f) if f.name.is_some() => {
-                            let n = f.name.clone().unwrap();
-                            local_exports.push((n, "default".to_string()));
+                            local_exports.push((f.name.clone().unwrap_or_default(), "default".to_string()));
                         }
                         Stmt::Class(c) if c.name.is_some() => {
-                            let n = c.name.clone().unwrap();
-                            local_exports.push((n, "default".to_string()));
+                            local_exports.push((c.name.clone().unwrap_or_default(), "default".to_string()));
                         }
-                        _ => {
-                            has_default_expr = true;
+                        other => {
+                            // `export default function () {}` is a hoistable declaration
+                            // named "default" (§16.2.3.7); other forms are evaluated in place.
+                            if let Stmt::Function(f) = other {
+                                anon_default_fn = Some(f);
+                            }
+                            has_default_binding = true;
                             local_exports.push(("\0default".to_string(), "default".to_string()));
                         }
                     },
@@ -1158,29 +1177,55 @@ impl Compiler {
                         }
                     }
                     ExportDecl::Named { specifiers, source: Some(src), .. } => {
-                        register_source(src);
+                        let r = request(src, &mut info);
                         for (imported, exported) in specifiers {
-                            reexports.push((src.clone(), imported.clone(), exported.clone()));
+                            info.indirect_exports.push(IndirectExport { export: Rc::from(exported.as_str()), request: r, import: Some(Rc::from(imported.as_str())) });
                         }
                     }
                     ExportDecl::All { alias, source, .. } => {
-                        register_source(source);
-                        star_exports.push((alias.clone(), source.clone()));
+                        let r = request(source, &mut info);
+                        match alias {
+                            Some(name) => info.indirect_exports.push(IndirectExport { export: Rc::from(name.as_str()), request: r, import: None }),
+                            None => info.star_exports.push(r),
+                        }
                     }
                 },
                 _ => {}
             }
         }
 
-        // Force all exported locals and imported module namespace vars into the module Context
-        // so live-binding getter closures and nested functions can access them.
-        for v in source_var.values() {
-            refs.nested.insert(v.clone());
+        // A local export of an imported binding is an indirect export (ParseModule step
+        // 10): of the imported module's binding for a named import, and of its namespace
+        // (as `export * as x from`) for a namespace import, so two paths to one module's
+        // namespace are the same export and never ambiguous.
+        let mut env_locals: Vec<String> = Vec::new();
+        for (local, exported) in &local_exports {
+            if let Some((_, r, imported)) = named_imports.iter().find(|(l, ..)| l == local) {
+                info.indirect_exports.push(IndirectExport { export: Rc::from(exported.as_str()), request: *r, import: Some(Rc::from(imported.as_str())) });
+                continue;
+            }
+            if let Some((_, r)) = namespace_imports.iter().find(|(l, _)| l == local) {
+                info.indirect_exports.push(IndirectExport { export: Rc::from(exported.as_str()), request: *r, import: None });
+                continue;
+            }
+            info.local_exports.push((Rc::from(exported.as_str()), Rc::from(local.as_str())));
+            if !env_locals.contains(local) {
+                env_locals.push(local.clone());
+            }
         }
-        for (local, _) in &local_exports {
-            refs.nested.insert(local.clone());
+
+        // Requests imported by name are read through their namespace variable.
+        let mut ns_requests: Vec<usize> = named_imports.iter().map(|(_, r, _)| *r).collect();
+        ns_requests.sort_unstable();
+        ns_requests.dedup();
+        let ns_var = |r: usize| format!("\0mod_{r}");
+
+        // Bindings read by synthesized getters and hoisted closures live in the module
+        // Context so they stay reachable after the module function suspends.
+        for &r in &ns_requests {
+            refs.nested.insert(ns_var(r));
         }
-        for (local, _) in &namespace_imports {
+        for local in &env_locals {
             refs.nested.insert(local.clone());
         }
 
@@ -1191,13 +1236,13 @@ impl Compiler {
         let funcs = function_decls(&p.body);
         let lex = lexical_decls(&p.body, false);
         let mut decls: Vec<(String, BindKind)> = Vec::new();
-        for src in &import_sources {
-            decls.push((source_var[src].clone(), BindKind::Let));
+        for &r in &ns_requests {
+            decls.push((ns_var(r), BindKind::Let));
         }
         for (local, _) in &namespace_imports {
             decls.push((local.clone(), BindKind::Const));
         }
-        if has_default_expr {
+        if has_default_binding {
             decls.push(("\0default".to_string(), BindKind::Let));
         }
         decls.extend(vars.iter().map(|n| (n.clone(), BindKind::Var)));
@@ -1206,106 +1251,80 @@ impl Compiler {
 
         self.enter_scope(&decls, false);
 
-        // Attach imported live-binding entries to the module's top-level scope.
+        // Imported bindings read the live export through the imported module's namespace.
         if let Some(scope) = self.f().scopes.last_mut() {
-            for (local, ns_var, prop) in &import_bindings {
+            for (local, r, prop) in &named_imports {
                 scope.bindings.push(Binding {
                     name: local.clone(),
                     kind: BindKind::Import,
-                    loc: Loc::Import { ns_var: ns_var.clone(), prop: prop.clone() },
+                    loc: Loc::Import { ns_var: ns_var(*r), prop: prop.clone() },
                     ready: true,
                     mapped: None,
                 });
             }
         }
 
-        // 1. Load all static dependencies in source order.
-        for src in &import_sources {
-            let sc = self.str_const(src);
-            self.emit(Op::ImportModule(sc));
-            let var = source_var[src].clone();
-            self.emit_store_name(&var, true)?;
+        // Suspend before anything runs: the VM resumes for InitializeEnvironment.
+        self.emit(Op::GenInit);
+
+        // InitializeEnvironment.
+        for &r in &ns_requests {
+            self.emit(Op::LoadArg(1 + r as u32));
+            self.emit_store_name(&ns_var(r), true)?;
             self.emit(Op::Pop);
         }
-        for (local, src) in &namespace_imports {
-            let var = source_var[src].clone();
-            self.emit_load_name(&var)?;
+        for (local, r) in &namespace_imports {
+            self.emit(Op::LoadArg(1 + *r as u32));
             self.emit_store_name(local, true)?;
             self.emit(Op::Pop);
         }
-
-        // 2. Define live-binding getters on namespace object (arg 0) for every local export.
-        for (local, exported) in &local_exports {
-            let getter = self.compile_module_getter(local, None)?;
+        for local in &env_locals {
+            let getter = self.compile_module_getter(local)?;
             let parent = self.f();
             parent.functions.push(getter);
             let idx = parent.functions.len() as u32 - 1;
-            let ec = self.str_const(exported);
+            let kc = self.str_const(local);
             self.emit(Op::LoadArg(0));
             self.emit(Op::Closure(idx));
-            self.emit(Op::DefineGetter(ec));
+            self.emit(Op::DefineField(kc));
             self.emit(Op::Pop);
         }
-
-        // 3. Define forwarding getters for `export { a as b } from "src"`.
-        for (src, imported, exported) in &reexports {
-            let var = source_var[src].clone();
-            let getter = self.compile_module_getter(&var, Some(imported))?;
-            let parent = self.f();
-            parent.functions.push(getter);
-            let idx = parent.functions.len() as u32 - 1;
-            let ec = self.str_const(exported);
-            self.emit(Op::LoadArg(0));
-            self.emit(Op::Closure(idx));
-            self.emit(Op::DefineGetter(ec));
-            self.emit(Op::Pop);
-        }
-
-        // 4. `export * from "src"` and `export * as alias from "src"`.
-        for (alias, src) in &star_exports {
-            let var = source_var[src].clone();
-            match alias {
-                Some(name) => {
-                    let getter = self.compile_module_getter(&var, None)?;
-                    let parent = self.f();
-                    parent.functions.push(getter);
-                    let idx = parent.functions.len() as u32 - 1;
-                    let nc = self.str_const(name);
-                    self.emit(Op::LoadArg(0));
-                    self.emit(Op::Closure(idx));
-                    self.emit(Op::DefineGetter(nc));
-                    self.emit(Op::Pop);
-                }
-                None => {
-                    self.emit(Op::LoadArg(0));
-                    self.emit_load_name(&var)?;
-                    self.emit(Op::ExportStar);
-                }
-            }
-        }
-
-        // 5. Hoist top-level function declarations (including exported functions).
         self.hoist_functions(&funcs)?;
+        if let Some(f) = anon_default_fn {
+            self.decl_fn = true;
+            self.emit_closure(f, "default")?;
+            self.emit_store_name("\0default", true)?;
+            self.emit(Op::Pop);
+        }
+        self.emit(Op::Undefined);
+        self.emit(Op::YieldRaw);
+        self.emit(Op::Pop);
 
-        // 6. Execute module body statements.
+        // Evaluation.
         for s in &p.body {
+            if let Stmt::Export(exp) = s
+                && let ExportDecl::Default(Stmt::Function(f), _) = &**exp
+                && f.name.is_none()
+            {
+                continue;
+            }
             self.stmt(s)?;
         }
 
         self.emit(Op::Undefined);
         self.emit(Op::Return);
-        Ok(self.finish_fn("<module>", 0, false, false))
+        let code = self.finish_fn_flags("<module>", 0, false, false, false, false, true, false);
+        info.has_tla = code.code.iter().any(|op| matches!(op, Op::Await));
+        Ok((code, info))
     }
 
     /// Compiles a zero-arg getter closure for a module export live binding:
     /// `() => local` (when `prop` is None) or `() => ns_var[prop]` (when `prop` is Some).
-    fn compile_module_getter(&mut self, var: &str, prop: Option<&str>) -> CResult<Rc<FunctionCode>> {
+    /// The getter a namespace uses to read exported local binding `var` (a TDZ
+    /// ReferenceError before the binding is initialized).
+    fn compile_module_getter(&mut self, var: &str) -> CResult<Rc<FunctionCode>> {
         self.new_fn(true, false, HashSet::new());
         self.emit_load_name(var)?;
-        if let Some(p) = prop {
-            let pc = self.str_const(p);
-            self.emit(Op::GetProp(pc));
-        }
         self.emit(Op::Return);
         Ok(self.finish_fn("get", 0, true, false))
     }

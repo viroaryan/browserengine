@@ -214,11 +214,17 @@ fn modules() {
         "import a, { b as c, d } from './x.js'; import * as ns from 'y'; import 'side';\n\
          import json from './d.json' with { type: 'json' };\n\
          export const k = 1; export function f() {} export default class {}\n\
-         export { k as kk, f }; export * from 'z'; export * as all from 'w';\n\
+         export { k as kk, f as ff }; export * from 'z'; export * as all from 'w';\n\
          const m = await import('./lazy.js'); console.log(import.meta.url);",
     );
     assert!(p.module && p.strict);
     assert!(parse_module("with (a) {}").is_err());
+    // Early errors of a module (§16.2.1.1): one name exported twice, an export of an
+    // undeclared name, and `import` / `export` below the top level.
+    assert!(parse_module("export function f() {} export { f };").is_err());
+    assert!(parse_module("export { nope };").is_err());
+    assert!(parse_module("{ export const x = 1; }").is_err());
+    assert!(parse_module("if (a) import 'x';").is_err());
     assert!(parse_script("import a from 'x'").is_err());
     assert!(parse_script("import('x').then(f)").is_ok());
     assert!(parse_script("import.meta").is_err());

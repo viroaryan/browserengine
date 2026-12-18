@@ -21,7 +21,7 @@ const PRELUDE: &str = include_str!("prelude.js");
 const MAX_FRAMES: usize = 10_000;
 /// Cap re-entrant Rust-stack VM entries (`native_depth`) so adversarial or cyclic
 /// getters/proxies/callbacks throw `RangeError` cleanly instead of overflowing the OS stack.
-const MAX_NATIVE_DEPTH: u32 = 10_000;
+pub(crate) const MAX_NATIVE_DEPTH: u32 = 10_000;
 /// Proxies a single property lookup may pass through: a proxy without a `get` trap
 /// forwards to its target, so a target whose prototype chain contains the proxy would
 /// otherwise be looked up forever (V8 reports such cycles as a RangeError too).
@@ -54,7 +54,6 @@ struct RealmStash {
     global_lex: Vec<GlobalLex>,
     global_lex_index: HashMap<Rc<str>, u32>,
     template_cache: HashMap<u32, ObjRef>,
-    module_cache: HashMap<Rc<str>, ObjRef>,
     module_meta_cache: HashMap<Rc<str>, ObjRef>,
 }
 
@@ -87,6 +86,10 @@ pub(crate) enum Job {
     /// promise was resolved with.
     ResolveThenable { promise: ObjRef, thenable: Val, then: Val },
     Callback { func: Val, this: Val, args: Vec<Val> },
+    /// The deferred part of `import()` (HostLoadImportedModule completing later, as in
+    /// browsers): loads, links and evaluates `specifier` in `realm`, then settles
+    /// `promise` with the namespace once the graph has evaluated.
+    DynamicImport { realm: u16, referrer: Option<Rc<str>>, specifier: Rc<str>, promise: ObjRef },
 }
 
 #[derive(Clone, Copy)]
@@ -383,7 +386,7 @@ pub struct Vm {
     /// Host-pinned objects kept alive across GC (e.g., Nirvana DOM wrappers).
     host_roots: Vec<ObjRef>,
     /// Nesting depth of Rust native `call`/`construct` frames; auto-GC defers while > 0.
-    native_depth: u32,
+    pub(crate) native_depth: u32,
     /// Set while a generator resumes by `return(value)` until its GenReturnCheck runs.
     gen_return_pending: bool,
     /// Set by `YieldRaw`: the sync generator hands the yielded object to its caller as
@@ -401,9 +404,10 @@ pub struct Vm {
     /// Bytes of Rust stack nested native re-entries may use before a RangeError.
     native_stack_limit: usize,
     /// Registered ES module source texts keyed by normalized specifier/URL.
-    module_sources: HashMap<Rc<str>, Rc<str>>,
+    pub(crate) module_sources: HashMap<Rc<str>, Rc<str>>,
     /// Evaluated ES module namespace objects keyed by normalized specifier/URL.
-    module_cache: HashMap<Rc<str>, ObjRef>,
+    /// Every module record of every realm (ECMA-262 §16.2.1.5).
+    pub(crate) modules: crate::module_graph::ModuleGraph,
     /// `import.meta` objects keyed by normalized module URL.
     module_meta_cache: HashMap<Rc<str>, ObjRef>,
     /// Extra GC roots owned by the embedder (listener tables, timer queues, DOM wrapper
@@ -843,7 +847,7 @@ impl Vm {
             yield_raw: false,
             yield_star_kind: 0,
             module_sources: HashMap::new(),
-            module_cache: HashMap::new(),
+            modules: crate::module_graph::ModuleGraph::default(),
             module_meta_cache: HashMap::new(),
             root_provider: None,
             module_host: None,
@@ -989,104 +993,39 @@ impl Vm {
     }
 
     /// Parses, compiles, links and evaluates an ES module, returning its namespace object.
+    ///
+    /// Static imports are loaded, linked and evaluated first (ECMA-262 §16.2.1.5). A
+    /// module graph that uses top-level `await` is driven to completion by running the
+    /// job queue; an evaluation error (also an async one) is returned as the error.
     pub fn eval_module(&mut self, specifier: &str, src: &str) -> Result<ObjRef, String> {
         let key = resolve_module_specifier(None, specifier);
         self.module_sources.insert(Rc::clone(&key), Rc::from(src));
         self.terminating = false;
-        match self.load_resolved_module(Rc::clone(&key), &key) {
+        let res = self.import_resolved_module(Rc::clone(&key), &key).and_then(|(m, ev)| {
+            self.host_roots.push(ev);
+            let r = self.run_jobs_gc_safe();
+            self.host_roots.pop();
+            r?;
+            match self.promise_settlement(ev) {
+                Some((false, e)) => Err(e),
+                _ => self.module_namespace(m),
+            }
+        });
+        match res {
             Ok(ns) => {
-                self.host_roots.push(ns);
-                let r = self.run_jobs_gc_safe();
-                self.host_roots.pop();
-                if let Err(e) = r {
-                    self.terminating = false;
-                    self.last_error_stack = self.error_stack_v(&e);
-                    return Err(self.describe_error_v(&e));
-                }
                 if self.native_depth == 0 && self.heap.should_gc() {
+                    self.host_roots.push(ns);
                     self.collect_garbage();
+                    self.host_roots.pop();
                 }
                 Ok(ns)
             }
             Err(e) => {
                 self.terminating = false;
+                self.last_error_stack = self.error_stack_v(&e);
                 Err(self.describe_error_v(&e))
             }
         }
-    }
-
-    /// Loads (or returns cached) ES module namespace object for `specifier` relative to `referrer`.
-    pub(crate) fn load_module_v(&mut self, referrer: Option<&str>, specifier: &str) -> Result<ObjRef, Val> {
-        let resolved = match self.module_host.as_ref().and_then(|h| h.resolve(referrer, specifier)) {
-            Some(url) => Rc::from(url.as_str()),
-            None => resolve_module_specifier(referrer, specifier),
-        };
-        self.load_resolved_module(resolved, specifier)
-    }
-
-    /// Loads (or returns cached) the module whose canonical URL is `resolved`.
-    fn load_resolved_module(&mut self, resolved: Rc<str>, specifier: &str) -> Result<ObjRef, Val> {
-        let host = self.module_host.clone();
-        if let Some(&ns) = self.module_cache.get(&resolved) {
-            return Ok(ns);
-        }
-        let src = match self.module_sources.get(&resolved).cloned() {
-            Some(src) => src,
-            None => match host {
-                Some(h) => {
-                    // Waiting on the network is not script time: move the deadline on by
-                    // however long the fetch took, so a page importing thirty modules
-                    // (archive.org) is not killed by its own download time.
-                    let started = Instant::now();
-                    let res = h.fetch(&resolved);
-                    if let Some(d) = self.deadline.as_mut() {
-                        *d += started.elapsed();
-                    }
-                    match res {
-                        Ok(text) => Rc::from(text.as_str()),
-                        Err(e) => return Err(self.type_error_v(&format!("Failed to load module '{resolved}': {e}"))),
-                    }
-                }
-                None => return Err(self.type_error_v(&format!("Cannot find module '{specifier}' (resolved '{resolved}')"))),
-            },
-        };
-        let program = match crate::parser::parse_module(&src) {
-            Ok(p) => p,
-            Err(e) => return Err(self.syntax_error_v(&e.to_string())),
-        };
-        let code = match crate::compiler::compile_module_with_source(&program, &resolved, Rc::clone(&src)) {
-            Ok(c) => c,
-            Err(e) => return Err(self.syntax_error_v(&e.to_string())),
-        };
-        // Allocate namespace object BEFORE evaluating so circular imports see it.
-        let ns = self.heap.alloc(Object::new(None, ObjectKind::Ordinary));
-        {
-            let o = self.heap.get_mut(ns);
-            o.is_module_ns = true;
-            o.extensible = false;
-        }
-        let tag_sym = self.realm.sym_to_string_tag;
-        self.heap.get_mut(ns).insert_sym(
-            tag_sym,
-            Property { slot: Slot::Data(Val::str("Module")), enumerable: false, writable: false, configurable: false },
-        );
-        self.module_cache.insert(Rc::clone(&resolved), ns);
-        // Each nested module evaluation runs on the Rust stack; bound it like native calls
-        // so a long or self-feeding import chain raises a RangeError instead of overflowing.
-        if self.native_depth >= MAX_NATIVE_DEPTH || self.native_stack_exhausted() {
-            self.module_cache.remove(&resolved);
-            return Err(self.range_error_v("Maximum module nesting depth exceeded"));
-        }
-        self.native_depth += 1;
-        let res = self
-            .push_frame(code, None, Val::Undefined, vec![Val::Object(ns)], None, None, None, None, None, true)
-            .and_then(|()| self.run());
-        self.native_depth -= 1;
-        if let Err(e) = res {
-            self.module_cache.remove(&resolved);
-            return Err(e);
-        }
-        Ok(ns)
     }
 
     fn module_meta_object(&mut self, url: &str) -> ObjRef {
@@ -1253,7 +1192,7 @@ impl Vm {
     // Frames and calls
 
     #[allow(clippy::too_many_arguments)]
-    fn push_frame(
+    pub(crate) fn push_frame(
         &mut self,
         code: Rc<FunctionCode>,
         ctx: Option<CtxRef>,
@@ -1318,7 +1257,6 @@ impl Vm {
         std::mem::swap(&mut self.global_lex, &mut st.global_lex);
         std::mem::swap(&mut self.global_lex_index, &mut st.global_lex_index);
         std::mem::swap(&mut self.template_cache, &mut st.template_cache);
-        std::mem::swap(&mut self.module_cache, &mut st.module_cache);
         std::mem::swap(&mut self.module_meta_cache, &mut st.module_meta_cache);
         self.realms[cur as usize] = Some(st);
         self.heap.cur_realm = id;
@@ -1362,7 +1300,6 @@ impl Vm {
             global_lex: Vec::new(),
             global_lex_index: HashMap::new(),
             template_cache: HashMap::new(),
-            module_cache: HashMap::new(),
             module_meta_cache: HashMap::new(),
         }));
         let prev = self.heap.cur_realm;
@@ -1711,7 +1648,7 @@ impl Vm {
 
     /// `true` once nested native re-entries have used more than `native_stack_limit`
     /// bytes of Rust stack. The base is taken at the outermost re-entry (depth 0).
-    fn native_stack_exhausted(&mut self) -> bool {
+    pub(crate) fn native_stack_exhausted(&mut self) -> bool {
         let here = stack_marker();
         if self.native_depth == 0 {
             self.native_stack_base = here;
@@ -1790,16 +1727,14 @@ impl Vm {
             for gl in &st.global_lex {
                 self.gc.shade_val(&gl.value);
             }
-            for &t in st.template_cache.values().chain(st.module_cache.values()).chain(st.module_meta_cache.values()) {
+            for &t in st.template_cache.values().chain(st.module_meta_cache.values()) {
                 self.gc.shade_obj(t);
             }
         }
         for gl in &self.global_lex {
             self.gc.shade_val(&gl.value);
         }
-        for &ns in self.module_cache.values() {
-            self.gc.shade_obj(ns);
-        }
+        self.modules.for_each_root(|v| self.gc.shade_val(v));
         for &meta in self.module_meta_cache.values() {
             self.gc.shade_obj(meta);
         }
@@ -1860,6 +1795,7 @@ impl Vm {
                     self.gc.shade_val(thenable);
                     self.gc.shade_val(then);
                 }
+                Job::DynamicImport { promise, .. } => self.gc.shade_obj(*promise),
                 Job::Callback { func, this, args } => {
                     self.gc.shade_val(func);
                     self.gc.shade_val(this);
@@ -3262,7 +3198,7 @@ impl Vm {
     }
 
     /// Runs until the frame that started this run returns, unwinding exceptions.
-    fn run(&mut self) -> Result<Val, Val> {
+    pub(crate) fn run(&mut self) -> Result<Val, Val> {
         self.run_inner(None)
     }
 
@@ -4078,6 +4014,13 @@ impl Vm {
                 Job::Callback { func, this, args } => {
                     let _ = self.call_v(&func, this, &args);
                 }
+                Job::DynamicImport { realm, referrer, specifier, promise } => {
+                    let prev = self.heap.cur_realm;
+                    self.enter_realm(realm);
+                    let r = self.dynamic_import(referrer.as_deref(), &specifier, promise);
+                    self.restore_realm(prev);
+                    r?;
+                }
                 Job::ResolveThenable { promise, thenable, then } => {
                     let (res, rej) = self.make_promise_resolvers(promise);
                     if let Err(e) = self.call_v(&then, thenable, &[res, rej.clone()]) {
@@ -4132,6 +4075,14 @@ impl Vm {
                 self.call_v(&then, p, &[Val::Object(cont)])
             }
             PromiseHelperKind::ReturnValue(val) => Ok(val),
+            PromiseHelperKind::ModuleAsync { module, rejected } => {
+                if rejected {
+                    self.async_module_rejected(module, v);
+                } else {
+                    self.async_module_fulfilled(module);
+                }
+                Ok(Val::Undefined)
+            }
             PromiseHelperKind::ThrowValue(err) => Err(err),
             PromiseHelperKind::CapabilityExecutor(slot) => {
                 let resolve = v;
@@ -6280,7 +6231,20 @@ impl Vm {
             }
             cur = self.heap.get(o).proto;
         }
-        // Otherwise define/set on `receiver`.
+        // Otherwise define/set on `receiver`. A module namespace receiver first reads its
+        // own export (OrdinarySetWithOwnDescriptor step 2.c: a TDZ ReferenceError), then
+        // refuses the redefinition.
+        if let Val::Object(r) = receiver
+            && self.heap.get(r).is_module_ns
+        {
+            if let Some(p) = self.get_own_property(r, &key) {
+                self.module_ns_own_property(p)?;
+            }
+            if strict {
+                return Err(self.type_error_v(&format!("Cannot assign to property '{key}' of a module namespace")));
+            }
+            return Ok(());
+        }
         self.set_v(&receiver, key, v, strict)
     }
 
@@ -7953,23 +7917,23 @@ impl Vm {
                 let p = self.async_iter_next_v(&it)?;
                 self.stack.push(p);
             }
-            Op::ImportModule(n) => {
-                let spec = const_name(n);
-                let referrer = self.frames[fi].code.module_url.clone();
-                let ns = self.load_module_v(referrer.as_deref(), &spec)?;
-                self.stack.push(Val::Object(ns));
-            }
             Op::DynamicImport => {
                 let options = pop(&mut self.stack);
                 let spec_val = pop(&mut self.stack);
                 let referrer = self.frames[fi].code.module_url.clone();
                 let p = self.new_promise(None);
-                let loaded = self.to_string_v(&spec_val).and_then(|spec| {
+                let spec = self.to_string_v(&spec_val).and_then(|spec| {
                     self.check_import_options(&options)?;
-                    self.load_module_v(referrer.as_deref(), &spec)
+                    Ok(spec)
                 });
-                match loaded {
-                    Ok(ns) => self.resolve_promise_v(p, Val::Object(ns))?,
+                match spec {
+                    Ok(spec) => {
+                        // The module is loaded, linked and evaluated in a later job, never
+                        // in the middle of the importing code (or of its module's
+                        // evaluation, which would run the imported module out of order).
+                        let realm = self.heap.cur_realm;
+                        self.jobs.push_back(Job::DynamicImport { realm, referrer, specifier: spec, promise: p });
+                    }
                     Err(e) => self.reject_promise_v(p, e),
                 }
                 self.stack.push(Val::Object(p));
@@ -7992,37 +7956,6 @@ impl Vm {
                 let url = self.frames[fi].code.module_url.clone().unwrap_or_else(|| Rc::from(""));
                 let meta = self.module_meta_object(&url);
                 self.stack.push(Val::Object(meta));
-            }
-            Op::ExportStar => {
-                let src = pop(&mut self.stack);
-                let dst = pop(&mut self.stack);
-                if let (Val::Object(d), Val::Object(s)) = (dst, src) {
-                    let keys = self.own_keys(s, true);
-                    for k in keys {
-                        if &*k == "default" || self.heap.get_prop_slot(d, &k).is_some() {
-                            continue;
-                        }
-                        if let Some(prop) = self.heap.get_prop(s, &k) {
-                            let getter = match prop.slot {
-                                Slot::Accessor { get: Some(g), .. } => Some(g),
-                                _ => None,
-                            };
-                            self.heap.insert_prop(d, Rc::clone(&k), prop);
-                            // ResolveExport (ECMA-262 §16.2.1.6.3): a name that only
-                            // resolves through a cycle back to this module is not exported
-                            // by `export *`, so a later star source can provide it. Probe
-                            // the forwarding getter once; a cycle shows up as unbounded
-                            // recursion, which the native stack guard turns into a
-                            // RangeError. Other errors (TDZ reads) mean a real binding.
-                            if let Some(g) = getter
-                                && let Err(Val::Object(e)) = self.call_v(&Val::Object(g), Val::Undefined, &[])
-                                && self.heap.get(e).proto == Some(self.realm.range_error_proto)
-                            {
-                                self.heap.remove_prop(d, &k);
-                            }
-                        }
-                    }
-                }
             }
             Op::Debugger => {}
             Op::GenReturnCheck(target) => {
@@ -8199,11 +8132,6 @@ impl Vm {
     }
 
     fn define_accessor(&mut self, o: ObjRef, key: Rc<str>, get: Option<ObjRef>, set: Option<ObjRef>) {
-        if self.heap.get(o).is_module_ns {
-            // An export of a module namespace: the getter reads the live binding.
-            self.heap.insert_prop(o, key, Property { slot: Slot::Accessor { get, set: None }, enumerable: true, writable: true, configurable: false });
-            return;
-        }
         let (mut g, mut s) = (None, None);
         if let Some(Property { slot: Slot::Accessor { get, set }, .. }) = self.heap.get_prop(o, &key) {
             g = get;
@@ -10137,6 +10065,17 @@ impl Vm {
     }
 
     pub(crate) fn own_string_keys_trapped_v(&mut self, o: ObjRef, only_enumerable: bool) -> Result<Vec<Rc<str>>, Val> {
+        if self.heap.get(o).is_module_ns && only_enumerable {
+            // [[GetOwnProperty]] of each export reads its binding (§10.4.6.5), so an
+            // uninitialized one throws a ReferenceError.
+            let keys = self.own_keys(o, true);
+            for k in &keys {
+                if let Some(p) = self.get_own_property(o, k) {
+                    self.module_ns_own_property(p)?;
+                }
+            }
+            return Ok(keys);
+        }
         if !matches!(self.heap.get(o).kind, ObjectKind::Proxy(_)) {
             return Ok(self.own_keys(o, only_enumerable));
         }
@@ -11025,6 +10964,12 @@ impl Vm {
             return Ok(self.new_iterator_v(IterState::Keys { obj: None, keys: Vec::new(), index: 0 }));
         }
         let o = self.to_object_v(v)?;
+        if self.heap.get(o).is_module_ns {
+            // Every export is enumerable, and its [[GetOwnProperty]] reads the binding, so
+            // an uninitialized one throws its ReferenceError here (EnumerateObjectProperties).
+            let keys = self.own_string_keys_trapped_v(o, true)?;
+            return Ok(self.new_iterator_v(IterState::Keys { obj: Some(o), keys, index: 0 }));
+        }
         if let Some(keys) = self.for_in_own_only_keys(o) {
             return Ok(self.new_iterator_v(IterState::Keys { obj: Some(o), keys, index: 0 }));
         }
@@ -11352,13 +11297,11 @@ impl Vm {
             for gl in &st.global_lex {
                 mark_val(&gl.value, &mut obj_marks, &mut obj_work);
             }
-            for &t in st.template_cache.values().chain(st.module_cache.values()).chain(st.module_meta_cache.values()) {
+            for &t in st.template_cache.values().chain(st.module_meta_cache.values()) {
                 mark_obj(t, &mut obj_marks, &mut obj_work);
             }
         }
-        for &ns in self.module_cache.values() {
-            mark_obj(ns, &mut obj_marks, &mut obj_work);
-        }
+        self.modules.for_each_root(|v| mark_val(v, &mut obj_marks, &mut obj_work));
         for &meta in self.module_meta_cache.values() {
             mark_obj(meta, &mut obj_marks, &mut obj_work);
         }
@@ -11422,6 +11365,7 @@ impl Vm {
         }
         for job in &self.jobs {
             match job {
+                Job::DynamicImport { promise, .. } => mark_obj(*promise, &mut obj_marks, &mut obj_work),
                 Job::Callback { func, this, args } => {
                     mark_val(func, &mut obj_marks, &mut obj_work);
                     mark_val(this, &mut obj_marks, &mut obj_work);
@@ -11626,7 +11570,7 @@ impl Vm {
                                 mark_obj(*errors, &mut obj_marks, &mut obj_work);
                                 cap.for_each_val(|v| mark_val(v, &mut obj_marks, &mut obj_work));
                             }
-                            PromiseHelperKind::WrapIterResult(_) => {}
+                            PromiseHelperKind::WrapIterResult(_) | PromiseHelperKind::ModuleAsync { .. } => {}
                             PromiseHelperKind::AsyncDisposeStep { cap, .. } => mark_obj(*cap, &mut obj_marks, &mut obj_work),
                             PromiseHelperKind::CloseSyncIterator(it) => mark_val(it, &mut obj_marks, &mut obj_work),
                             PromiseHelperKind::AsyncGenReturn { generator, .. } => mark_obj(*generator, &mut obj_marks, &mut obj_work),

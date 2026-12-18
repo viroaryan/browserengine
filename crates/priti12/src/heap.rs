@@ -707,6 +707,9 @@ pub(crate) enum PromiseHelperKind {
     /// AsyncGeneratorUnwrapYieldResumption (§27.6.3.7): the awaited value of a
     /// `return(value)` request settled; resume the generator with it.
     AsyncGenReturn { generator: ObjRef, rejected: bool },
+    /// Settles the async evaluation of module record `module` (ExecuteAsyncModule's
+    /// onFulfilled / onRejected, ECMA-262 §16.2.1.5.3.2).
+    ModuleAsync { module: usize, rejected: bool },
     /// Resumes an `Array.fromAsync` run at one of its `Await` points.
     FromAsync { st: Rc<RefCell<crate::builtins::FromAsyncSt>>, step: crate::builtins::FaStep, rejected: bool },
 }

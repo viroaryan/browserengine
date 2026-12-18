@@ -356,16 +356,12 @@ pub enum Op {
     CalleeEvalDyn(u32),
 
     // ES Modules
-    /// Loads and evaluates static module specifier `consts[n]` -> pushes namespace object.
-    ImportModule(u32),
     /// Pops specifier -> pushes Promise resolving to module namespace object.
     DynamicImport,
     /// `import.source()`: operands as [`Op::DynamicImport`].
     DynamicImportSource,
     /// Pushes `import.meta` for the current module.
     ImportMeta,
-    /// `[dst_ns, src_ns]` -> `[]` (copies all non-default bindings from `src_ns` to `dst_ns`).
-    ExportStar,
 
     Debugger,
     /// Calls engine intrinsic `.0` (see `disposal::intrinsic_id`) with the top `.1` stack
