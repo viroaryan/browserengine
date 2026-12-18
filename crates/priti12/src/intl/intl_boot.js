@@ -1,0 +1,78 @@
+// ECMA-402 (`Intl`): the part that runs with the prelude in every realm. It captures the
+// intrinsics that intl.js uses and installs a lazy `globalThis.Intl` getter; intl.js itself is
+// compiled only on first access (see the comment there).
+(function () {
+  'use strict';
+  var g = globalThis;
+  var O = Object;
+  var defProp = O.defineProperty;
+  var getOwnDesc = O.getOwnPropertyDescriptor;
+  var objCreate = O.create;
+  var getProto = O.getPrototypeOf;
+  var objFreeze = O.freeze;
+  var isArrayFn = Array.isArray;
+  var FunctionProto = Function.prototype;
+  var uncurry = FunctionProto.bind.bind(FunctionProto.call);
+  var reflectApply = Reflect.apply;
+  var reflectHas = Reflect.has;
+  var reflectConstruct = Reflect.construct;
+  var WM = WeakMap;
+  var wmGet = uncurry(WM.prototype.get);
+  var wmSet = uncurry(WM.prototype.set);
+  var wmHas = uncurry(WM.prototype.has);
+  var strLower = uncurry(String.prototype.toLowerCase);
+  var strUpper = uncurry(String.prototype.toUpperCase);
+  var strSlice = uncurry(String.prototype.slice);
+  var strIndexOf = uncurry(String.prototype.indexOf);
+  var strCharCode = uncurry(String.prototype.charCodeAt);
+  var numToString = uncurry(Number.prototype.toString);
+  var MathFloor = Math.floor;
+  var MathAbs = Math.abs;
+  var MathMin = Math.min;
+  var MathMax = Math.max;
+  var NumberIsNaN = Number.isNaN;
+  var NumberIsFinite = Number.isFinite;
+  var NativeNumber = Number;
+  var NativeString = String;
+  var NativeDate = Date;
+  var dateNow = Date.now;
+  var dateValueOf = uncurry(Date.prototype.valueOf);
+  var SymbolIterator = Symbol.iterator;
+  var SymbolToStringTag = Symbol.toStringTag;
+  var TypeErr = TypeError;
+  var RangeErr = RangeError;
+
+  // Native hooks (see `intl::mod`). Captured now; they stay on the global object for the
+  // embedders that already use them.
+  var H = {
+    canon: g.__pritiIntlCanonicalize, likely: g.__pritiIntlLikely, info: g.__pritiIntlLocaleInfo,
+    nfFmt: g.__pritiIntlNfFormat, nfParts: g.__pritiIntlNfParts,
+    dtfFmt: g.__pritiIntlDtfFormat, dtfParts: g.__pritiIntlDtfParts,
+    plural: g.__pritiIntlPluralSelect, collate: g.__pritiIntlColCompare,
+    rtf: g.__pritiIntlRtfFormat, list: g.__pritiIntlListParts,
+    dn: g.__pritiIntlDisplayName, seg: g.__pritiIntlSegment
+  };
+  var SymbolToPrimitive = Symbol.toPrimitive;
+  var loadIntl = g.__pritiIntlLoad;
+
+  if (!O.prototype.hasOwnProperty.call(g, 'Intl') && typeof H.canon === 'function' && typeof loadIntl === 'function') {
+    var settle = function (v) { defProp(g, 'Intl', { value: v, writable: true, configurable: true, enumerable: false }); };
+    defProp(g, 'Intl', {
+      get: function () {
+        var makeIntl = loadIntl()(
+          g, O, defProp, getOwnDesc, objCreate, getProto, objFreeze, isArrayFn, FunctionProto, uncurry,
+          reflectApply, reflectHas, reflectConstruct, WM, wmGet, wmSet, wmHas, strLower, strUpper,
+          strSlice, strIndexOf, strCharCode, numToString, MathFloor, MathAbs, MathMin, MathMax,
+          NumberIsNaN, NumberIsFinite, NativeNumber, NativeString, NativeDate, dateNow, dateValueOf,
+          SymbolIterator, SymbolToStringTag, TypeErr, RangeErr, H, SymbolToPrimitive
+        );
+        var v = makeIntl();
+        settle(v);
+        return v;
+      },
+      set: settle,
+      configurable: true,
+      enumerable: false
+    });
+  }
+})();

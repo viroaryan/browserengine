@@ -7,6 +7,7 @@ use super::cldr::{
     GroupingStyle, LocaleData, ParsedLocale, currency_digits, currency_symbol, resolve_locale,
     transliterate_digits,
 };
+use super::decimal::{Decimal, DigitOptions, NumValue, RoundingMode, RoundingType, format_digits};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NumberStyle {
@@ -68,6 +69,12 @@ pub struct NumberFormatOptions {
     pub max_frac_digits: u32,
     pub min_sig_digits: Option<u32>,
     pub max_sig_digits: Option<u32>,
+    /// `[[RoundingType]]`; `None` picks significant digits when they are set.
+    pub rounding_type: Option<RoundingType>,
+    pub rounding_mode: RoundingMode,
+    pub rounding_increment: u32,
+    /// `trailingZeroDisplay: "stripIfInteger"`.
+    pub strip_if_integer: bool,
 }
 
 /// One typed token emitted by `Intl.NumberFormat.prototype.formatToParts`.
@@ -101,6 +108,30 @@ impl NumberFormatOptions {
             max_frac_digits: 3,
             min_sig_digits: None,
             max_sig_digits: None,
+            rounding_type: None,
+            rounding_mode: RoundingMode::HalfExpand,
+            rounding_increment: 1,
+            strip_if_integer: false,
+        }
+    }
+
+    /// The digit options for the exact decimal rounder.
+    pub fn digit_options(&self) -> DigitOptions {
+        let rounding_type = self.rounding_type.unwrap_or(if self.max_sig_digits.is_some() || self.min_sig_digits.is_some() {
+            RoundingType::SignificantDigits
+        } else {
+            RoundingType::FractionDigits
+        });
+        DigitOptions {
+            min_int: self.min_int_digits.max(1),
+            min_frac: self.min_frac_digits,
+            max_frac: self.max_frac_digits.max(self.min_frac_digits),
+            min_sig: self.min_sig_digits.unwrap_or(1).max(1),
+            max_sig: self.max_sig_digits.unwrap_or(21).max(self.min_sig_digits.unwrap_or(1)),
+            rounding_type,
+            mode: self.rounding_mode,
+            increment: self.rounding_increment.max(1),
+            strip_if_integer: self.strip_if_integer,
         }
     }
 
@@ -142,25 +173,134 @@ impl NumberFormatOptions {
 
 /// Formats `value` into typed ECMA-402 [`FormatPart`] tokens.
 pub fn format_number_parts(opts: &NumberFormatOptions, raw: f64) -> Vec<FormatPart> {
+    format_value_parts(opts, &NumValue::from_f64(raw))
+}
+
+impl NumValue {
+    pub fn from_f64(x: f64) -> Self {
+        if x.is_nan() {
+            NumValue::NaN
+        } else if x.is_infinite() {
+            NumValue::Infinite { negative: x < 0.0 }
+        } else {
+            NumValue::Finite { negative: x.is_sign_negative(), mag: Decimal::from_f64(x) }
+        }
+    }
+
+    /// A numeric string (StringNumericLiteral) or BigInt digits, kept exact. Strings that are
+    /// not plain decimals (hex, binary, octal) go through their Number value.
+    pub fn parse(s: &str) -> Self {
+        let t = s.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+        if t.is_empty() {
+            return NumValue::Finite { negative: false, mag: Decimal::zero() };
+        }
+        let (negative, body) = match t.as_bytes()[0] {
+            b'-' => (true, &t[1..]),
+            b'+' => (false, &t[1..]),
+            _ => (false, t),
+        };
+        if body == "Infinity" {
+            return NumValue::Infinite { negative };
+        }
+        if let Some(mag) = Decimal::parse_unsigned(body) {
+            return NumValue::Finite { negative, mag };
+        }
+        let radix = match body.get(..2) {
+            Some("0x" | "0X") if t.len() == body.len() => 16,
+            Some("0o" | "0O") if t.len() == body.len() => 8,
+            Some("0b" | "0B") if t.len() == body.len() => 2,
+            _ => return NumValue::NaN,
+        };
+        let mut v = 0f64;
+        for ch in body[2..].chars() {
+            match ch.to_digit(radix) {
+                Some(d) => v = v * radix as f64 + d as f64,
+                None => return NumValue::NaN,
+            }
+        }
+        if body.len() == 2 { NumValue::NaN } else { NumValue::from_f64(v) }
+    }
+}
+
+/// The digits of a finite value after notation scaling and rounding.
+struct NumberDigits {
+    rounded: Decimal,
+    int_str: String,
+    frac_str: String,
+    exponent: Option<i32>,
+    compact_suffix: Option<&'static str>,
+}
+
+fn scale_and_round(opts: &NumberFormatOptions, x: &Decimal, negative: bool) -> NumberDigits {
+    let digits = opts.digit_options();
+    match opts.notation {
+        Notation::Standard => {
+            let (rounded, int_str, frac_str) = format_digits(x, &digits, negative);
+            NumberDigits { rounded, int_str, frac_str, exponent: None, compact_suffix: None }
+        }
+        Notation::Scientific | Notation::Engineering => {
+            let step = if opts.notation == Notation::Engineering { 3 } else { 1 };
+            let mut e = x.magnitude().map(|m| m.div_euclid(step) * step).unwrap_or(0);
+            loop {
+                let (rounded, int_str, frac_str) = format_digits(&x.shift(-e), &digits, negative);
+                if rounded.magnitude().is_some_and(|m| m >= step) {
+                    e += step;
+                    continue;
+                }
+                return NumberDigits { rounded, int_str, frac_str, exponent: Some(e), compact_suffix: None };
+            }
+        }
+        Notation::CompactShort | Notation::CompactLong => {
+            let is_long = opts.notation == Notation::CompactLong;
+            let scales = opts.locale.compact_scales;
+            // Scales are listed largest first; pick the largest not above |x|, and step up
+            // when rounding carries the value to the next scale (999 950 -> "1M").
+            let pick = |v: &Decimal| scales.iter().position(|(t, _, _)| v.cmp_mag(&Decimal::from_f64(*t)).is_ge());
+            let mut idx = pick(x);
+            loop {
+                let (k, suffix) = match idx {
+                    Some(i) => (scales[i].0.log10().round() as i32, Some(if is_long { scales[i].2 } else { scales[i].1 })),
+                    None => (0, None),
+                };
+                let (rounded, int_str, frac_str) = format_digits(&x.shift(-k), &digits, negative);
+                let back = rounded.shift(k);
+                let bigger = pick(&back);
+                if bigger.is_some() && bigger != idx && bigger.unwrap_or(usize::MAX) < idx.unwrap_or(usize::MAX) {
+                    idx = bigger;
+                    continue;
+                }
+                return NumberDigits { rounded, int_str, frac_str, exponent: None, compact_suffix: suffix };
+            }
+        }
+    }
+}
+
+/// Formats a NaN, infinite or exact decimal value into typed parts.
+pub fn format_value_parts(opts: &NumberFormatOptions, value: &NumValue) -> Vec<FormatPart> {
     let mut parts = Vec::new();
     let loc = opts.locale;
     let nu = &opts.numbering_system;
 
-    if raw.is_nan() {
-        parts.push(FormatPart { kind: "nan", value: "NaN".into() });
-        return parts;
-    }
-
-    let is_neg = raw.is_sign_negative();
-    let is_zero = raw == 0.0;
+    let (negative, digits) = match value {
+        NumValue::NaN => {
+            parts.push(FormatPart { kind: "nan", value: "NaN".into() });
+            return parts;
+        }
+        NumValue::Infinite { negative } => (*negative, None),
+        NumValue::Finite { negative, mag } => {
+            let x = if opts.style == NumberStyle::Percent { mag.shift(2) } else { mag.clone() };
+            (*negative, Some(scale_and_round(opts, &x, *negative)))
+        }
+    };
+    let is_zero = digits.as_ref().is_some_and(|d| d.rounded.is_zero());
     let show_minus = match opts.sign_display {
         SignDisplay::Never => false,
-        SignDisplay::Negative => is_neg && !is_zero,
-        SignDisplay::Auto | SignDisplay::Always | SignDisplay::ExceptZero => is_neg,
+        SignDisplay::Negative | SignDisplay::ExceptZero => negative && !is_zero,
+        SignDisplay::Auto | SignDisplay::Always => negative,
     };
     let show_plus = match opts.sign_display {
-        SignDisplay::Always => !is_neg,
-        SignDisplay::ExceptZero => !is_neg && !is_zero,
+        SignDisplay::Always => !negative,
+        SignDisplay::ExceptZero => !negative && !is_zero,
         _ => false,
     };
 
@@ -199,86 +339,39 @@ pub fn format_number_parts(opts: &NumberFormatOptions, raw: f64) -> Vec<FormatPa
         }
     }
 
-    if raw.is_infinite() {
-        parts.push(FormatPart { kind: "infinity", value: "∞".into() });
-    } else {
-        let mut mag = raw.abs();
-        if opts.style == NumberStyle::Percent {
-            mag *= 100.0;
-        }
-
-        // Compact & Scientific notation scaling.
-        let mut compact_suffix: Option<&'static str> = None;
-        let mut exponent: Option<i32> = None;
-        match opts.notation {
-            Notation::CompactShort | Notation::CompactLong => {
-                let is_long = opts.notation == Notation::CompactLong;
-                for &(thresh, short_s, long_s) in loc.compact_scales {
-                    if mag >= thresh {
-                        mag /= thresh;
-                        compact_suffix = Some(if is_long { long_s } else { short_s });
-                        break;
-                    }
+    let mut is_one = false;
+    match &digits {
+        None => parts.push(FormatPart { kind: "infinity", value: "∞".into() }),
+        Some(d) => {
+            is_one = d.rounded == Decimal { digits: vec![1], point: 1 } && d.frac_str.is_empty();
+            let int_str = &d.int_str;
+            let should_group = match opts.use_grouping {
+                UseGrouping::False => false,
+                UseGrouping::Always => int_str.len() > 3,
+                UseGrouping::Auto => {
+                    !matches!(opts.notation, Notation::Scientific | Notation::Engineering) && int_str.len() > 3
                 }
+                UseGrouping::Min2 => int_str.len() >= 5,
+            };
+            if should_group {
+                emit_grouped_integer(int_str, loc.grouping, loc.group_sep, nu, &mut parts);
+            } else {
+                parts.push(FormatPart { kind: "integer", value: transliterate_digits(int_str, nu) });
             }
-            Notation::Scientific | Notation::Engineering => {
-                if mag != 0.0 {
-                    let mut exp = mag.log10().floor() as i32;
-                    if opts.notation == Notation::Engineering {
-                        exp = exp.div_euclid(3) * 3;
-                    }
-                    mag /= 10f64.powi(exp);
-                    exponent = Some(exp);
-                } else {
-                    exponent = Some(0);
+            if !d.frac_str.is_empty() {
+                parts.push(FormatPart { kind: "decimal", value: loc.decimal_sep.into() });
+                parts.push(FormatPart { kind: "fraction", value: transliterate_digits(&d.frac_str, nu) });
+            }
+            if let Some(exp) = d.exponent {
+                parts.push(FormatPart { kind: "exponentSeparator", value: "E".into() });
+                if exp < 0 {
+                    parts.push(FormatPart { kind: "exponentMinusSign", value: loc.minus_sign.into() });
                 }
+                parts.push(FormatPart { kind: "exponentInteger", value: transliterate_digits(&exp.abs().to_string(), nu) });
             }
-            Notation::Standard => {}
-        }
-
-        let (int_str, frac_str) = format_mantissa(
-            mag,
-            opts.min_int_digits,
-            opts.min_frac_digits,
-            opts.max_frac_digits,
-            opts.min_sig_digits,
-            opts.max_sig_digits,
-        );
-
-        let should_group = match opts.use_grouping {
-            UseGrouping::False => false,
-            UseGrouping::Always => int_str.len() > 3,
-            UseGrouping::Auto => {
-                !matches!(opts.notation, Notation::Scientific | Notation::Engineering)
-                    && int_str.len() > 3
+            if let Some(suf) = d.compact_suffix {
+                parts.push(FormatPart { kind: "compact", value: suf.into() });
             }
-            UseGrouping::Min2 => int_str.len() >= 5,
-        };
-
-        if should_group {
-            emit_grouped_integer(&int_str, loc.grouping, loc.group_sep, nu, &mut parts);
-        } else {
-            parts.push(FormatPart { kind: "integer", value: transliterate_digits(&int_str, nu) });
-        }
-
-        if !frac_str.is_empty() {
-            parts.push(FormatPart { kind: "decimal", value: loc.decimal_sep.into() });
-            parts.push(FormatPart { kind: "fraction", value: transliterate_digits(&frac_str, nu) });
-        }
-
-        if let Some(exp) = exponent {
-            parts.push(FormatPart { kind: "exponentSeparator", value: "E".into() });
-            if exp < 0 {
-                parts.push(FormatPart { kind: "exponentMinusSign", value: loc.minus_sign.into() });
-            }
-            parts.push(FormatPart {
-                kind: "exponentInteger",
-                value: transliterate_digits(&exp.abs().to_string(), nu),
-            });
-        }
-
-        if let Some(suf) = compact_suffix {
-            parts.push(FormatPart { kind: "compact", value: suf.into() });
         }
     }
 
@@ -298,7 +391,7 @@ pub fn format_number_parts(opts: &NumberFormatOptions, raw: f64) -> Vec<FormatPa
     if opts.style == NumberStyle::Unit
         && let Some(ref u) = opts.unit
     {
-        let label = format_unit_label(u, &opts.unit_display, raw.abs() == 1.0);
+        let label = format_unit_label(u, &opts.unit_display, is_one);
         if !label.is_empty() {
             if !label.starts_with('°') && opts.unit_display != "narrow" {
                 parts.push(FormatPart { kind: "literal", value: " ".into() });
@@ -308,6 +401,10 @@ pub fn format_number_parts(opts: &NumberFormatOptions, raw: f64) -> Vec<FormatPa
     }
 
     parts
+}
+
+pub fn format_value(opts: &NumberFormatOptions, value: &NumValue) -> String {
+    format_value_parts(opts, value).into_iter().map(|p| p.value).collect()
 }
 
 pub fn format_number(opts: &NumberFormatOptions, raw: f64) -> String {
@@ -368,54 +465,6 @@ fn emit_grouped_integer(
             out.push(FormatPart { kind: "group", value: sep.into() });
         }
         out.push(FormatPart { kind: "integer", value: transliterate_digits(ch, nu) });
-    }
-}
-
-fn format_mantissa(
-    mag: f64,
-    min_int: u32,
-    min_frac: u32,
-    max_frac: u32,
-    min_sig: Option<u32>,
-    max_sig: Option<u32>,
-) -> (String, String) {
-    let (mut int_part, mut frac_part) = if let Some(max_s) = max_sig {
-        let sig = max_s.clamp(1, 21) as usize;
-        if mag == 0.0 {
-            let z = min_sig.unwrap_or(1).saturating_sub(1) as usize;
-            ("0".to_string(), "0".repeat(z))
-        } else {
-            let exp = mag.log10().floor() as i32;
-            let frac_digits = (sig as i32 - 1 - exp).max(0) as usize;
-            let s = format!("{mag:.frac_digits$}");
-            split_decimal(&s)
-        }
-    } else {
-        let prec = max_frac.min(20) as usize;
-        let s = format!("{mag:.prec$}");
-        split_decimal(&s)
-    };
-
-    // Trim trailing zeros down to `min_frac` (or `min_sig`).
-    let min_f = if let Some(ms) = min_sig {
-        let int_sig = if int_part == "0" { 0 } else { int_part.len() };
-        (ms as usize).saturating_sub(int_sig)
-    } else {
-        min_frac as usize
-    };
-    while frac_part.len() > min_f && frac_part.ends_with('0') {
-        frac_part.pop();
-    }
-    while int_part.len() < min_int as usize {
-        int_part.insert(0, '0');
-    }
-    (int_part, frac_part)
-}
-
-fn split_decimal(s: &str) -> (String, String) {
-    match s.split_once('.') {
-        Some((a, b)) => (a.to_string(), b.to_string()),
-        None => (s.to_string(), String::new()),
     }
 }
 

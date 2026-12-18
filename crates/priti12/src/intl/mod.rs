@@ -20,6 +20,10 @@
 pub mod cldr;
 pub mod cldr_extra;
 pub mod datetime;
+pub mod decimal;
+pub mod display_names;
+pub mod locale_data;
+pub mod locale_id;
 pub mod number;
 pub mod text;
 
@@ -31,9 +35,10 @@ use crate::vm::Vm;
 
 use cldr::{ParsedLocale, resolve_locale, supported_locales_of};
 use datetime::{DateTimeOptions, DateTimeStyle, MonthStyle, NumericWidth, TextWidth, format_datetime, format_datetime_parts};
+use decimal::{NumValue, RoundingMode, RoundingType};
 use number::{
     CurrencyDisplay, FormatPart, Notation, NumberFormatOptions, NumberStyle, SignDisplay,
-    UseGrouping, format_number, format_number_parts,
+    UseGrouping, format_value, format_value_parts,
 };
 use text::{
     CaseFirst, CollatorOptions, ListType, Sensitivity, collate_compare, display_name,
@@ -214,17 +219,32 @@ fn parse_number_options(vm: &mut Vm, tag: &str, opts: &Val) -> Result<NumberForm
         cfg.min_int_digits = v.clamp(1, 21);
     }
     let has_min_f = if let Some(v) = opt_u32(vm, opts, "minimumFractionDigits")? {
-        cfg.min_frac_digits = v.min(20);
+        cfg.min_frac_digits = v;
         true
     } else {
         false
     };
     let has_max_f = if let Some(v) = opt_u32(vm, opts, "maximumFractionDigits")? {
-        cfg.max_frac_digits = v.min(20);
+        cfg.max_frac_digits = v;
         true
     } else {
         false
     };
+    if let Some(rt) = opt_str(vm, opts, "roundingType")? {
+        cfg.rounding_type = Some(match rt.as_str() {
+            "significantDigits" => RoundingType::SignificantDigits,
+            "morePrecision" => RoundingType::MorePrecision,
+            "lessPrecision" => RoundingType::LessPrecision,
+            _ => RoundingType::FractionDigits,
+        });
+    }
+    if let Some(m) = opt_str(vm, opts, "roundingMode")? {
+        cfg.rounding_mode = RoundingMode::parse(&m).ok_or_else(|| vm.range_error_v("Invalid roundingMode"))?;
+    }
+    if let Some(inc) = opt_str(vm, opts, "roundingIncrement")? {
+        cfg.rounding_increment = inc.parse().unwrap_or(1);
+    }
+    cfg.strip_if_integer = opt_str(vm, opts, "trailingZeroDisplay")?.as_deref() == Some("stripIfInteger");
     cfg.min_sig_digits = opt_u32(vm, opts, "minimumSignificantDigits")?;
     cfg.max_sig_digits = opt_u32(vm, opts, "maximumSignificantDigits")?;
     cfg.apply_style_defaults(has_min_f, has_max_f);
@@ -332,27 +352,43 @@ fn def_native_hook(vm: &mut Vm, name: &str, len: u32, f: crate::heap::NativeFn) 
 // ---------------------------------------------------------------------------
 // Native hooks called by the lightweight Intl class wrapper
 
+/// The value to format: a Number, or a string holding an exact decimal (numeric strings and
+/// BigInt digits from the JS layer).
+fn num_value(vm: &mut Vm, v: &Val) -> Result<NumValue, Val> {
+    match v {
+        Val::String(s) => return Ok(NumValue::parse(s)),
+        Val::BigInt(b) => return Ok(NumValue::parse(&b.to_string())),
+        _ => {}
+    }
+    Ok(NumValue::from_f64(vm.to_number_v(v)?))
+}
+
 fn nf_format(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     let tag = first_locale_tag(vm, &arg(args, 0))?;
     let opts = arg(args, 1);
-    let num = vm.to_number_v(&arg(args, 2))?;
+    let num = num_value(vm, &arg(args, 2))?;
     let cfg = parse_number_options(vm, &tag, &opts)?;
-    Ok(Val::str(&format_number(&cfg, num)))
+    Ok(Val::str(&format_value(&cfg, &num)))
 }
 
 fn nf_format_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     let tag = first_locale_tag(vm, &arg(args, 0))?;
     let opts = arg(args, 1);
-    let num = vm.to_number_v(&arg(args, 2))?;
+    let num = num_value(vm, &arg(args, 2))?;
     let cfg = parse_number_options(vm, &tag, &opts)?;
-    Ok(parts_to_js(vm, format_number_parts(&cfg, num)))
+    Ok(parts_to_js(vm, format_value_parts(&cfg, &num)))
 }
 
 fn dtf_format(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     let tag = first_locale_tag(vm, &arg(args, 0))?;
     let opts = arg(args, 1);
     let ms = vm.to_number_v(&arg(args, 2))?;
-    let cfg = parse_datetime_options(vm, &tag, &opts)?;
+    let mut cfg = parse_datetime_options(vm, &tag, &opts)?;
+    if ms.is_finite()
+        && let Some(m) = time_zone_offset_minutes(&cfg.time_zone, ms)
+    {
+        cfg.tz_offset_minutes = m;
+    }
     match format_datetime(&cfg, ms) {
         Ok(s) => Ok(Val::str(&s)),
         Err(e) => Err(vm.range_error_v(e)),
@@ -363,7 +399,12 @@ fn dtf_format_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) ->
     let tag = first_locale_tag(vm, &arg(args, 0))?;
     let opts = arg(args, 1);
     let ms = vm.to_number_v(&arg(args, 2))?;
-    let cfg = parse_datetime_options(vm, &tag, &opts)?;
+    let mut cfg = parse_datetime_options(vm, &tag, &opts)?;
+    if ms.is_finite()
+        && let Some(m) = time_zone_offset_minutes(&cfg.time_zone, ms)
+    {
+        cfg.tz_offset_minutes = m;
+    }
     match format_datetime_parts(&cfg, ms) {
         Ok(p) => Ok(parts_to_js(vm, p)),
         Err(e) => Err(vm.range_error_v(e)),
@@ -437,8 +478,14 @@ fn dn_of(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     let tag = first_locale_tag(vm, &arg(args, 0))?;
     let kind = vm.to_string_v(&arg(args, 1))?.to_string();
     let code = vm.to_string_v(&arg(args, 2))?.to_string();
-    let fallback_none = opt_str(vm, &arg(args, 3), "fallback")?.as_deref() == Some("none");
-    match display_name(&tag, &kind, &code) {
+    let opts = arg(args, 3);
+    let fallback_none = opt_str(vm, &opts, "fallback")?.as_deref() == Some("none");
+    let style = opt_str(vm, &opts, "style")?.unwrap_or_else(|| "long".into());
+    let dialect = opt_str(vm, &opts, "languageDisplay")?.as_deref() != Some("standard");
+    let language = tag.split('-').next().unwrap_or("en").to_ascii_lowercase();
+    let name = display_names::display_name(&language, &kind, &code, &style, dialect)
+        .or_else(|| display_name(&tag, &kind, &code).filter(|n| *n != code));
+    match name {
         Some(s) => Ok(Val::str(&s)),
         None if fallback_none => Ok(Val::Undefined),
         None => Ok(Val::str(&code)),
@@ -510,8 +557,194 @@ fn resolve_locale_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>)
     Ok(Val::str(loc.tag))
 }
 
+// ---------------------------------------------------------------------------
+// Locale identifier and locale data hooks for the ECMA-402 layer (`intl.js`)
+
+/// `__pritiIntlCanonicalize(tag)`: the canonical form of a structurally valid tag, or null.
+fn canonicalize_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let tag = vm.to_string_v(&arg(args, 0))?.to_string();
+    Ok(match locale_id::canonicalize(&tag) {
+        Some(c) => Val::str(&c),
+        None => Val::Null,
+    })
+}
+
+/// `__pritiIntlLikely(tag, add)`: Add Likely Subtags (`add` true) or Remove Likely Subtags.
+fn likely_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let tag = vm.to_string_v(&arg(args, 0))?.to_string();
+    let out = if arg(args, 1).truthy() { locale_id::add_likely_subtags(&tag) } else { locale_id::remove_likely_subtags(&tag) };
+    Ok(Val::str(&out))
+}
+
+fn str_array(vm: &mut Vm, items: &[&str]) -> Val {
+    let vals: Vec<Val> = items.iter().map(|s| Val::str(s)).collect();
+    Val::Object(vm.heap.alloc(Object::new(Some(vm.realm.array_proto), ObjectKind::Array(vals))))
+}
+
+/// The locales the ECMA-402 layer reports as available: every embedded locale and its language.
+pub fn available_locales() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in cldr::LOCALES {
+        for t in [l.tag.to_string(), l.language.to_string()] {
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
+/// The canonical, case-normalized identifier of an available named time zone, or `None`.
+pub fn time_zone_identifier(name: &str) -> Option<String> {
+    use crate::temporal::{parse::TzId, tz};
+    if name.is_empty() || name.starts_with(['+', '-', '\u{2212}']) {
+        return None;
+    }
+    match tz::time_zone_from_id(&TzId::Name(name.to_string())) {
+        Ok(z @ tz::TimeZone::Named { .. }) => Some(z.id()),
+        _ => None,
+    }
+}
+
+/// Offset in minutes of a time zone (named or `±HH:MM`) at `epoch_ms`, with DST.
+pub fn time_zone_offset_minutes(name: &str, epoch_ms: f64) -> Option<i32> {
+    use crate::temporal::{parse::TzId, tz};
+    if let Some(rest) = name.strip_prefix(['+', '-']) {
+        let (h, m) = rest.split_once(':').unwrap_or((rest, "0"));
+        let total = h.parse::<i32>().ok()? * 60 + m.parse::<i32>().ok()?;
+        return Some(if name.starts_with('-') { -total } else { total });
+    }
+    let z = tz::time_zone_from_id(&TzId::Name(name.to_string())).ok()?;
+    let ns = (epoch_ms as i128) * 1_000_000;
+    Some((z.offset_ns(ns) / 60_000_000_000) as i32)
+}
+
+/// The primary identifiers of every available named time zone, sorted (with `UTC`).
+pub fn primary_time_zones() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in locale_data::TIME_ZONES.split_whitespace() {
+        let Some((_, names)) = line.split_once('>') else { continue };
+        let first = names.split(',').next().unwrap_or("");
+        if first == "Etc/Unknown" || first.is_empty() {
+            continue;
+        }
+        let name = if first == "Etc/UTC" || first == "Etc/GMT" { "UTC".to_string() } else { first.to_string() };
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The plural categories a locale uses, in CLDR order (zero, one, two, few, many, other).
+pub fn plural_categories(locale: &str, ordinal: bool) -> Vec<&'static str> {
+    let lang = resolve_locale(locale).language;
+    let mut seen = [false; 6];
+    let order = ["zero", "one", "two", "few", "many", "other"];
+    let mut probe = |n: f64| {
+        let c = select_plural(lang, ordinal, n).as_str();
+        if let Some(i) = order.iter().position(|o| *o == c) {
+            seen[i] = true;
+        }
+    };
+    for i in 0..=1000 {
+        probe(i as f64);
+    }
+    for x in [0.5, 1.5, 2.5, 10.1, 100.5, 1e6, 1e6 + 0.5] {
+        probe(x);
+    }
+    seen[5] = true;
+    order.iter().zip(seen).filter(|(_, s)| *s).map(|(o, _)| *o).collect()
+}
+
+/// `__pritiIntlLocaleInfo(kind, a, b)`: locale data the ECMA-402 layer reads.
+fn locale_info_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let kind = vm.to_string_v(&arg(args, 0))?.to_string();
+    let a = if arg(args, 1).is_undefined() { String::new() } else { vm.to_string_v(&arg(args, 1))?.to_string() };
+    let b = if arg(args, 2).is_undefined() { String::new() } else { vm.to_string_v(&arg(args, 2))?.to_string() };
+    Ok(match kind.as_str() {
+        "available" => {
+            let list = available_locales();
+            let refs: Vec<&str> = list.iter().map(String::as_str).collect();
+            str_array(vm, &refs)
+        }
+        "default" => Val::str("en-US"),
+        "defaultTimeZone" => {
+            let id = crate::temporal::tz::system_time_zone().id();
+            Val::str(if id == "Etc/UTC" { "UTC" } else { &id })
+        }
+        "timeZoneName" => match time_zone_identifier(&a) {
+            Some(id) => Val::str(&id),
+            None => Val::Null,
+        },
+        "uvalue" => Val::str(&locale_id::canonical_unicode_value(&a, &b)),
+        "numberingSystems" => {
+            let list = locale_id::numbering_systems();
+            str_array(vm, &list)
+        }
+        "defaultNumberingSystem" => Val::str(locale_id::default_numbering_system(&a)),
+        "nativeNumberingSystem" => match locale_id::native_numbering_system(&a) {
+            Some(nu) => Val::str(nu),
+            None => Val::Undefined,
+        },
+        "collations" => {
+            let list: Vec<&str> =
+                locale_id::key_types("u:co").into_iter().filter(|c| *c != "standard" && *c != "search").collect();
+            str_array(vm, &list)
+        }
+        "currencies" => {
+            let list = display_names::named_currencies();
+            str_array(vm, &list)
+        }
+        "timeZones" => {
+            let list = primary_time_zones();
+            let refs: Vec<&str> = list.iter().map(String::as_str).collect();
+            str_array(vm, &refs)
+        }
+        "regionTimeZones" => {
+            let list = locale_id::time_zones_for_region(&a);
+            str_array(vm, &list)
+        }
+        "calendars" => {
+            let list = locale_id::calendars_for_region(&a);
+            str_array(vm, &list)
+        }
+        "hourCycles" => {
+            let list = locale_id::hour_cycles(&a, &b);
+            str_array(vm, &list)
+        }
+        "week" => {
+            let (f, m, ws, we) = locale_id::week_info(&a);
+            let vals = vec![Val::Number(f as f64), Val::Number(m as f64), Val::Number(ws as f64), Val::Number(we as f64)];
+            Val::Object(vm.heap.alloc(Object::new(Some(vm.realm.array_proto), ObjectKind::Array(vals))))
+        }
+        // Whether `a` (a title-case script code) is a registered script with a known writing
+        // direction: CLDR names it, and it is not a special code (Zyyy, Zinh, Zxxx, Zzzz, symbols,
+        // math, emoji) or in the private-use range Qaaa..Qabx.
+        "scriptKnown" => {
+            let lower = a.to_ascii_lowercase();
+            let special = matches!(lower.as_str(), "zyyy" | "zinh" | "zxxx" | "zzzz" | "zmth" | "zsym" | "zsye" | "brai")
+                || (lower.as_str() >= "qaaa" && lower.as_str() <= "qabx");
+            Val::Bool(!special && display_names::display_name("en", "script", &a, "long", false).is_some())
+        }
+        "currencyDigits" => Val::Number(locale_id::currency_minor_digits(&a) as f64),
+        "pluralCategories" => {
+            let list = plural_categories(&a, b == "ordinal");
+            str_array(vm, &list)
+        }
+        _ => return Err(vm.range_error_v(&format!("unknown Intl locale info kind '{kind}'"))),
+    })
+}
+
+/// `__pritiIntlLoad()`: the lazily compiled part of Intl (see `intl/intl.js`).
+fn intl_load_hook(vm: &mut Vm, _this: Val, _args: &[Val], _: Option<ObjRef>) -> R {
+    vm.load_intl_body_v()
+}
+
 /// Installs native CLDR-backed `Intl` primitives onto `vm` (called during `builtins::install`).
 pub fn install_intl_hooks(vm: &mut Vm) {
+    def_native_hook(vm, "__pritiIntlLoad", 0, intl_load_hook);
     def_native_hook(vm, "__pritiIntlNfFormat", 3, nf_format);
     def_native_hook(vm, "__pritiIntlNfParts", 3, nf_format_parts);
     def_native_hook(vm, "__pritiIntlDtfFormat", 3, dtf_format);
@@ -525,6 +758,9 @@ pub fn install_intl_hooks(vm: &mut Vm) {
     def_native_hook(vm, "__pritiIntlLocaleParse", 2, locale_parse_hook);
     def_native_hook(vm, "__pritiIntlSupported", 1, supported_locales_hook);
     def_native_hook(vm, "__pritiIntlResolve", 1, resolve_locale_hook);
+    def_native_hook(vm, "__pritiIntlCanonicalize", 1, canonicalize_hook);
+    def_native_hook(vm, "__pritiIntlLikely", 2, likely_hook);
+    def_native_hook(vm, "__pritiIntlLocaleInfo", 3, locale_info_hook);
 }
 
 #[cfg(test)]

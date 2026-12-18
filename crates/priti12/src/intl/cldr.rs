@@ -265,7 +265,17 @@ pub fn transliterate_digits(input: &str, numbering_system: &str) -> String {
         "mlym" => 0x0D66, // Malayalam ൦..൯
         "arab" => 0x0660, // Arabic-Indic ٠..٩
         "arabext" => 0x06F0, // Extended Arabic-Indic ۰..۹
-        _ => return input.to_string(),
+        "latn" => return input.to_string(),
+        other => {
+            // Every other numeric CLDR numbering system (thai, fullwide, adlm, ...).
+            let Some(digits) = super::locale_id::numbering_system_digits(other) else {
+                return input.to_string();
+            };
+            return input
+                .chars()
+                .map(|ch| if ch.is_ascii_digit() { digits[(ch as u8 - b'0') as usize] } else { ch })
+                .collect();
+        }
     };
     let mut out = String::with_capacity(input.len() * 2);
     for ch in input.chars() {

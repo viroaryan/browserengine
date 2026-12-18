@@ -33,7 +33,7 @@ fn intl_indian_number_format_lakh_crore_currency_and_scripts() {
     assert!(out.contains(r#""hiIn":"₹12,34,567.50""#), "got: {out}");
     assert!(out.contains(r#""hiDeva":"१,२३,४५६""#), "got: {out}");
     assert!(out.contains(r#""bnIn":"১,২৩,৪৫৬""#), "got: {out}");
-    assert!(out.contains(r#""enInCompact":"12.5L""#), "got: {out}");
+    assert!(out.contains(r#""enInCompact":"13L""#), "got: {out}");
     assert!(out.contains(r#""enInCrore":"2.5Cr""#), "got: {out}");
     assert!(out.contains(r#""hiCompactLong":"5 लाख""#), "got: {out}");
     assert!(out.contains(r#""enUs":"$1,234,567.89""#), "got: {out}");
@@ -99,7 +99,7 @@ fn intl_plural_rules_collator_relative_list_display_segmenter_and_locale() {
             words: Array.from(segW.segment('Hello, world!')).filter(s => s.isWordLike).map(s => s.segment).join('|'),
             locMax: loc.maximize().baseName,
             locMin: loc.maximize().minimize().baseName,
-            canon: Intl.getCanonicalLocales(['hi_in', 'en_us', 'HI-IN']).join(','),
+            canon: Intl.getCanonicalLocales(['hi-in', 'EN-us', 'HI-IN']).join(','),
             supported: Intl.NumberFormat.supportedLocalesOf(['hi-IN', 'ta-IN', 'xx-ZZ']).join(',')
         });
         "#,

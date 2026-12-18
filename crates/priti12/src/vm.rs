@@ -17,7 +17,9 @@ use crate::numconv::*;
 use crate::value::*;
 
 /// Built-ins written in JavaScript, run once per realm after the native ones.
-const PRELUDE: &str = include_str!("prelude.js");
+const PRELUDE: &str = concat!(include_str!("prelude.js"), "\n", include_str!("intl/intl_boot.js"));
+/// The bulk of `Intl`, compiled on first use by `__pritiIntlLoad` (see `intl/intl.js`).
+const INTL_BODY: &str = include_str!("intl/intl.js");
 const MAX_FRAMES: usize = 10_000;
 /// Cap re-entrant Rust-stack VM entries (`native_depth`) so adversarial or cyclic
 /// getters/proxies/callbacks throw `RangeError` cleanly instead of overflowing the OS stack.
@@ -889,6 +891,26 @@ impl Vm {
         let r = self.run().map(|_| ()).map_err(|e| self.describe_error_v(&e));
         self.terminating = false;
         r
+    }
+
+    /// Runs the lazily compiled part of `Intl` in the current realm and returns its completion
+    /// value (the function that `intl_boot.js` calls with the captured intrinsics). Like the
+    /// prelude, it is parsed and compiled once per thread and marked as built-in code.
+    pub(crate) fn load_intl_body_v(&mut self) -> Result<Val, Val> {
+        thread_local! {
+            static COMPILED: Result<Rc<FunctionCode>, String> = crate::parser::parse_script(INTL_BODY)
+                .map_err(|e| e.to_string())
+                .and_then(|p| crate::compiler::compile_script(&p).map_err(|e| e.to_string()))
+                .map(|mut c| {
+                    mark_prelude_methods(&mut c);
+                    c
+                });
+        }
+        let code = match COMPILED.with(|c| c.as_ref().map(|c| c.fresh_copy()).map_err(Clone::clone)) {
+            Ok(c) => c,
+            Err(e) => return Err(self.syntax_error_v(&format!("Intl failed to compile: {e}"))),
+        };
+        self.run_global_code_v(code)
     }
 
     /// Parses and compiles `src` into cacheable bytecode (use `.fresh_copy()` per realm).
