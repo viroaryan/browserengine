@@ -28,7 +28,8 @@ use nirvana_layout::layout::layout_document_with_context;
 use nirvana_layout::tree_builder::LayoutContext;
 use nirvana_net::loader::ResourceLoader;
 use nirvana_net::sandbox::{RequestKind, SandboxCounters, SecurityGate};
-use nirvana_style::compute::{compute_styles_in_containers, ContainerSizes, StyleTree};
+use nirvana_style::compute::{compute_styles_scrolled, ContainerSizes, StyleTree};
+use nirvana_style::scroll_timeline::{TimelineRef, TimelineSnapshot};
 use nirvana_url::Url;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -61,6 +62,8 @@ struct StyleFlush {
     styled: Option<(u64, usize)>,
     /// Measured query container sizes, for `@container` rules.
     container_sizes: Option<std::sync::Arc<ContainerSizes>>,
+    /// The scroll and view timelines measured after the last layout.
+    scroll_timelines: Option<std::sync::Arc<TimelineSnapshot>>,
 }
 
 /// Everything computed styles depend on. Two renders with equal keys produce equal style trees.
@@ -76,6 +79,8 @@ struct StyleKey {
     anim_time_bits: u64,
     /// Bumped when a script changes an animation (`currentTime = ...`, `pause()`).
     anim_epoch: u64,
+    /// Bumped when a scroll or view timeline a scroll-driven animation follows moved.
+    scroll_timeline_epoch: u64,
 }
 
 /// Everything layout depends on beyond the style tree.
@@ -270,6 +275,14 @@ pub struct NirvanaEngine {
     anim_frame_cost_ms: f32,
     /// Counts script changes to animations, so the next frame restyles.
     anim_epoch: u64,
+    /// Scroll-driven animations: the timelines measured after the last layout, what the
+    /// last style pass asked for, and a counter bumped whenever a measurement changed.
+    scroll_timelines: Option<std::sync::Arc<TimelineSnapshot>>,
+    scroll_timeline_requests: Vec<(nirvana_style::animation::AnimTarget, TimelineRef)>,
+    scroll_timeline_epoch: u64,
+    /// The page ran its scripts and `DOMContentLoaded`; the window's `load` fires after the
+    /// first layout.
+    window_load_pending: bool,
     /// Monotonic baseline instant for VSync / smooth-scroll coordinator timing.
     sched_origin: std::time::Instant,
     /// Adaptive VSync frame budget, touch priority, animation coalescer & scroll-blit coordinator.
@@ -540,6 +553,10 @@ impl NirvanaEngine {
             anim_sample_ms: 0.0,
             anim_frame_cost_ms: 0.0,
             anim_epoch: 0,
+            scroll_timelines: None,
+            scroll_timeline_requests: Vec::new(),
+            scroll_timeline_epoch: 0,
+            window_load_pending: false,
             sched_origin: std::time::Instant::now(),
             smooth_sched: crate::smooth_scroll_sched::SmoothScrollCoordinator::with_defaults(
                 width.max(1) as i64,
@@ -2154,7 +2171,9 @@ impl NirvanaEngine {
                 }
             }
             let ready_started = std::time::Instant::now();
-            js.dispatch_document_ready(Some(&mut script_budget));
+            js.dispatch_dom_content_loaded(Some(&mut script_budget));
+            // The window's `load` waits for the first layout (see `fire_window_load`).
+            self.window_load_pending = true;
             if std::env::var_os("NIRVANA_PROFILE").is_some() { eprintln!("PROFILE document ready: {} ms (at {} ms)", ready_started.elapsed().as_millis(), apply_started.elapsed().as_millis()); }
             // Scripts that page scripts insert (ads, analytics, widgets) arrive in chained
             // waves that can take many seconds. Give them a short slice, paint the page,
@@ -2288,6 +2307,65 @@ impl NirvanaEngine {
         // `scrollTo` during parsing) lands now, against the real page size, as in browsers.
         if self.layout_root.is_some() {
             self.apply_js_scroll_intent();
+            if self.window_load_pending {
+                self.fire_window_load();
+            }
+        }
+    }
+
+    /// Fires the window's `load` once the page has its first layout, so `load` handlers
+    /// that measure (`scrollHeight`, `offsetTop`) or scroll the page see real geometry, as
+    /// they do in browsers where `load` follows layout. Whatever they change is drawn.
+    fn fire_window_load(&mut self) {
+        self.window_load_pending = false;
+        let Some(mut js) = self.js_runtime.take() else { return };
+        js.dispatch_window_load_events();
+        self.drain_load_scripts(&mut js);
+        self.js_runtime = Some(js);
+        // A handler that scrolled or changed the tree is laid out before its promise
+        // reactions run, so `fonts.ready.then(...)` and the like read fresh geometry.
+        let scrolled = self.absorb_js_element_scroll();
+        let tree_changed = self.js_runtime.as_ref().is_some_and(|js| js.has_mutated());
+        let page_scrolled = self.apply_js_scroll_intent();
+        if scrolled || tree_changed || page_scrolled {
+            self.render();
+        }
+        let Some(mut js) = self.js_runtime.take() else { return };
+        js.flush_microtasks();
+        self.drain_load_scripts(&mut js);
+        let mutated = js.has_mutated();
+        self.js_runtime = Some(js);
+        let animations_changed = self.css_timeline.take_dirty();
+        if animations_changed {
+            self.anim_epoch += 1;
+            self.anim_sample_ms = self.anim_time_ms;
+        }
+        if mutated || animations_changed || self.absorb_js_element_scroll() {
+            self.render();
+        } else {
+            // A reaction that only scrolled the page (`scrollTo`, `scrollingElement.scrollTop`).
+            self.apply_js_scroll_intent();
+        }
+    }
+
+    /// Scripts a `load` handler inserted (or `document.write`s) run now, as they would
+    /// have before the first paint.
+    fn drain_load_scripts(&mut self, js: &mut nirvana_js::JsRuntime) {
+        if js.has_mutated()
+            && let Some(s_dom) = self.shared_dom.clone()
+        {
+            let cur_url = self.current_url.clone();
+            let limits = *self.budget.limits();
+            let mut budget = ScriptBudget::new(limits.frame_script_deadline_ms, limits.frame_script_iterations, limits.frame_scripts);
+            self.drain_dynamic_scripts_and_styles(&s_dom, cur_url.as_deref(), js, &mut budget, Some(std::time::Instant::now() + TICK_SCRIPT_SLICE));
+        }
+    }
+
+    /// Before a script or timer runs from outside, a page still waiting for its `load`
+    /// gets its first layout (and so its `load`) first.
+    fn ensure_window_loaded(&mut self) {
+        if self.window_load_pending && self.js_runtime.is_some() {
+            self.render_guarded();
         }
     }
 
@@ -2358,7 +2436,17 @@ impl NirvanaEngine {
         } else {
             self.anim_sample_ms = self.anim_time_ms;
         }
-        let style_key = StyleKey {
+        // Scroll-driven animations: a scroll moves no box, so the last layout still says
+        // where every scroller and subject is. Measure the timelines again and restyle
+        // when one moved.
+        if !self.scroll_timeline_requests.is_empty()
+            && let Some(st) = self.style_tree.clone()
+            && self.layout_root.is_some()
+            && let Some(snap) = self.measure_scroll_timelines(&dom, &st, self.layout_root.as_ref(), self.cached_doc_extent, (logical_w, logical_h))
+        {
+            self.set_scroll_timelines(snap);
+        }
+        let mut style_key = StyleKey {
             dom_version: dom.version(),
             sheets_gen: self.sheets_gen,
             font_gen: nirvana_font::font_generation(),
@@ -2366,6 +2454,7 @@ impl NirvanaEngine {
             focused: self.focused_element,
             anim_time_bits: if anim_running { self.anim_sample_ms.to_bits() } else { 0 },
             anim_epoch: self.anim_epoch,
+            scroll_timeline_epoch: self.scroll_timeline_epoch,
         };
         let style_reused = self.style_key == Some(style_key) && self.style_tree.is_some();
         let mut style_tree_arc = match self.style_tree.take() {
@@ -2377,7 +2466,8 @@ impl NirvanaEngine {
                     f.viewport = (logical_w, logical_h);
                     f.styled = Some((dom.version(), std::rc::Rc::as_ptr(&self.stylesheets) as usize));
                 }
-                std::sync::Arc::new(compute_styles_in_containers(
+                let snapshot = self.timeline_snapshot_for_style(logical_w, logical_h);
+                let tree = std::sync::Arc::new(compute_styles_scrolled(
                     &dom,
                     &sheets,
                     logical_w,
@@ -2385,7 +2475,10 @@ impl NirvanaEngine {
                     Some(&self.css_timeline),
                     self.anim_sample_ms,
                     self.container_sizes.clone(),
-                ))
+                    Some(snapshot.clone()),
+                ));
+                self.scroll_timeline_requests = snapshot.take_requests();
+                tree
             }
         };
         self.style_key = Some(style_key);
@@ -2421,7 +2514,7 @@ impl NirvanaEngine {
         let layout_ctx_image_dims = layout_ctx.image_dimensions.clone();
         let viewport = Size::new(logical_w, logical_h);
         let max_boxes = self.budget.limits().max_layout_boxes;
-        let layout_key = LayoutKey {
+        let mut layout_key = LayoutKey {
             style: style_key,
             image_dims: image_dims_fingerprint(&layout_ctx.image_dimensions),
             max_boxes,
@@ -2437,30 +2530,56 @@ impl NirvanaEngine {
             // out again (a container's size does not depend on its contents' container
             // queries, so this settles quickly; nested containers can take another round).
             // Pages without query containers skip this after one cheap walk of the boxes.
+            //
+            // Scroll-driven animations settle the same way: the timelines this style pass
+            // asked for are measured on the fresh layout, and a timeline that differs from
+            // what the pass read (a first measurement, a scroller that grew) restyles.
             {
                 for _ in 0..3 {
                     let measured = measure_query_containers(&style_tree_arc, fresh.as_ref());
-                    let unchanged = match self.container_sizes.as_deref() {
+                    let containers_unchanged = match self.container_sizes.as_deref() {
                         Some(old) => same_container_sizes(old, &measured),
                         None => measured.is_empty(),
                     };
-                    if unchanged {
+                    let timelines = if self.scroll_timeline_requests.is_empty() {
+                        None
+                    } else {
+                        let extent = fresh
+                            .as_ref()
+                            .map_or((logical_w, logical_h), |root| calculate_content_extent(root, &style_tree_arc, &dom, logical_w));
+                        self.measure_scroll_timelines(&dom, &style_tree_arc, fresh.as_ref(), extent, (logical_w, logical_h))
+                    };
+                    if containers_unchanged && timelines.is_none() {
                         break;
                     }
-                    let measured = std::sync::Arc::new(measured);
-                    self.container_sizes = Some(measured.clone());
-                    self.style_flush.borrow_mut().container_sizes = Some(measured.clone());
+                    if !containers_unchanged {
+                        let measured = std::sync::Arc::new(measured);
+                        self.container_sizes = Some(measured.clone());
+                        self.style_flush.borrow_mut().container_sizes = Some(measured);
+                    }
+                    if let Some(snap) = timelines {
+                        self.set_scroll_timelines(snap);
+                    }
                     let sheets: Vec<&StyleSheet> = self.stylesheets.iter().collect();
-                    style_tree_arc = std::sync::Arc::new(compute_styles_in_containers(
+                    let snapshot = self.timeline_snapshot_for_style(logical_w, logical_h);
+                    style_tree_arc = std::sync::Arc::new(compute_styles_scrolled(
                         &dom,
                         &sheets,
                         logical_w,
                         logical_h,
                         Some(&self.css_timeline),
                         self.anim_sample_ms,
-                        Some(measured),
+                        self.container_sizes.clone(),
+                        Some(snapshot.clone()),
                     ));
+                    self.scroll_timeline_requests = snapshot.take_requests();
                     fresh = layout_document_with_context(&dom, &style_tree_arc, viewport, &layout_ctx);
+                }
+                // The style this layout used includes the timelines measured above.
+                if style_key.scroll_timeline_epoch != self.scroll_timeline_epoch {
+                    style_key.scroll_timeline_epoch = self.scroll_timeline_epoch;
+                    layout_key.style = style_key;
+                    self.style_key = Some(style_key);
                 }
             }
             let style_tree: &StyleTree = &style_tree_arc;
@@ -2636,6 +2755,7 @@ impl NirvanaEngine {
                 let mut metrics: HashMap<NodeId, [f32; 5]> = HashMap::new();
                 if let Some(ref root) = layout_root {
                     collect_js_layout_rects(root, &mut rects);
+                    js.set_sticky_boxes(nirvana_gfx::element_sticky_boxes(root, style_tree));
                     collect_js_scroll_metrics(root, style_tree, &mut metrics);
                     // `<html>` reports the viewport and the whole page.
                     if let Some(html) = document_element_of(&dom) {
@@ -3254,6 +3374,13 @@ impl NirvanaEngine {
             js.set_scroll_offset(self.scroll_x, self.scroll_y);
         }
 
+        // Scroll-driven animations follow the page's scroll: the frame changes as well as
+        // moving, so it is styled and painted again instead of shifted.
+        if self.has_scroll_timelines() {
+            self.render_guarded();
+            return;
+        }
+
         if let Some(ref list) = self.display_list {
             let s = self.render_scale();
             let new_px_x = (self.scroll_x * s).round() as i64;
@@ -3624,6 +3751,45 @@ impl NirvanaEngine {
                 .as_ref()?
                 .hit_test(Point::new(vx + self.scroll_x, vy + self.scroll_y)),
         }
+    }
+
+    /// The snapshot a style pass reads: the last measured timelines, or an empty one that
+    /// only collects what the pass asks for.
+    fn timeline_snapshot_for_style(&self, logical_w: f32, logical_h: f32) -> std::sync::Arc<TimelineSnapshot> {
+        self.scroll_timelines
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::new(TimelineSnapshot::new(f64::from(logical_w), f64::from(logical_h), 16.0)))
+    }
+
+    /// Measures the timelines the last style pass asked for on `layout`. `None` when
+    /// they are where the current snapshot says they are.
+    fn measure_scroll_timelines(
+        &self,
+        dom: &DomTree,
+        styles: &StyleTree,
+        layout: Option<&LayoutBox>,
+        extent: (f32, f32),
+        viewport: (f32, f32),
+    ) -> Option<TimelineSnapshot> {
+        let page = crate::scroll_timelines::PageScroll { offset: (self.scroll_x, self.scroll_y), extent, viewport };
+        let measurer = crate::scroll_timelines::TimelineMeasurer::new(dom, styles, layout, &self.element_scroll, page);
+        let root_font = document_element_of(dom)
+            .and_then(|h| styles.get_style(h))
+            .map_or(16.0, |s| f64::from(s.font_size));
+        let snap = measurer.measure(&self.scroll_timeline_requests, root_font);
+        (!crate::scroll_timelines::unchanged(self.scroll_timelines.as_deref(), &snap)).then_some(snap)
+    }
+
+    fn set_scroll_timelines(&mut self, snap: TimelineSnapshot) {
+        let snap = std::sync::Arc::new(snap);
+        self.style_flush.borrow_mut().scroll_timelines = Some(snap.clone());
+        self.scroll_timelines = Some(snap);
+        self.scroll_timeline_epoch += 1;
+    }
+
+    /// Whether scroll-driven animations follow a scroller, so a scroll has to restyle.
+    pub fn has_scroll_timelines(&self) -> bool {
+        !self.scroll_timeline_requests.is_empty()
     }
 
     /// Scroll geometry of `id`'s box, when it has one.
@@ -4485,7 +4651,9 @@ impl NirvanaEngine {
             }
         }
 
-        js.dispatch_document_ready(Some(&mut script_budget));
+        js.dispatch_dom_content_loaded(Some(&mut script_budget));
+            // The window's `load` waits for the first layout (see `fire_window_load`).
+            self.window_load_pending = true;
         self.drain_dynamic_scripts_and_styles(shared_dom, base_url_str, js, &mut script_budget, None);
     }
 
@@ -4923,6 +5091,7 @@ impl NirvanaEngine {
 
     /// Evaluates a JavaScript string in the active JS runtime context.
     pub fn evaluate_js(&mut self, script: &str) -> Result<String, String> {
+        self.ensure_window_loaded();
         let Some(ref mut js) = self.js_runtime else {
             return Err("JsRuntime is not initialized".to_string());
         };
@@ -4963,7 +5132,7 @@ impl NirvanaEngine {
                     f.styled = Some(key);
                     let sheets: Vec<&StyleSheet> = f.sheets.iter().collect();
                     let now = timeline.script_call("clock", &[]).parse::<f64>().unwrap_or(0.0);
-                    let _ = compute_styles_in_containers(
+                    let _ = compute_styles_scrolled(
                         &dom,
                         &sheets,
                         f.viewport.0,
@@ -4971,6 +5140,7 @@ impl NirvanaEngine {
                         Some(&timeline),
                         now,
                         f.container_sizes.clone(),
+                        f.scroll_timelines.clone(),
                     );
                 }
             }
@@ -5055,6 +5225,7 @@ impl NirvanaEngine {
     /// A frame timer budget bounds the whole tick, so a page whose `setInterval` callback
     /// loops forever still yields control back to the UI.
     pub fn step_timers(&mut self, delta_ms: u64) -> usize {
+        self.ensure_window_loaded();
         self.anim_time_ms += delta_ms as f64;
         self.css_timeline.set_clock(self.anim_time_ms);
         let sched_ns = self.now_sched_ns();
@@ -7538,7 +7709,7 @@ fn lookup_computed_style_prop(
         "translate" => format_individual_transform(&s.indiv_translate),
         "rotate" => format_individual_transform(&s.indiv_rotate),
         "scale" => format_individual_transform(&s.indiv_scale),
-        _ => return None,
+        _ => return nirvana_style::scroll_timeline::computed_css(s, prop),
     };
     Some(val)
 }

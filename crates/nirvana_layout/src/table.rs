@@ -154,7 +154,10 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
                             ..Default::default()
                         };
                         row.layout(&row_cb, style_tree);
-                        cursor_y += row.dimensions.margin_box().height();
+                        // Out-of-flow boxes keep this static position but take no room.
+                        if !row.is_out_of_flow() {
+                            cursor_y += row.dimensions.margin_box().height();
+                        }
                     }
                 }
                 child.dimensions.content.size.height = (cursor_y - group_start_y).max(0.0);
@@ -166,7 +169,11 @@ pub(crate) fn layout_table(lbox: &mut LayoutBox, style_tree: &StyleTree) {
                     ..Default::default()
                 };
                 child.layout(&child_cb, style_tree);
-                cursor_y += child.dimensions.margin_box().height();
+                // An absolutely positioned child (CSS 2.1 §17.2.1 leaves it out of the table
+                // structure) keeps this static position but takes no room in the table.
+                if !child.is_out_of_flow() {
+                    cursor_y += child.dimensions.margin_box().height();
+                }
             }
         }
     }

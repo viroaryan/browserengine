@@ -7,6 +7,7 @@ mod brotli_tables;
 pub mod color;
 pub mod colorspace;
 pub mod geometry;
+pub mod sticky;
 pub mod inflate;
 pub mod media_embed;
 pub mod media_source;

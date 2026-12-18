@@ -311,6 +311,14 @@ impl JsRuntime {
         }
     }
 
+    /// Publishes the sticky boxes that stick inside element scrollers, from the latest
+    /// layout: node to (scroller, constraint at zero scroll).
+    pub fn set_sticky_boxes(&self, boxes: std::collections::HashMap<NodeId, (NodeId, nirvana_core::sticky::StickyBox)>) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.sticky_boxes.borrow_mut() = boxes;
+        }
+    }
+
     /// Publishes the natural size of each loaded `<img>` (for `naturalWidth`/`naturalHeight`
     /// and `complete`).
     pub fn set_image_natural_sizes(&self, sizes: std::collections::HashMap<NodeId, (f32, f32)>) {
@@ -692,6 +700,13 @@ impl JsRuntime {
 
     /// Fires `DOMContentLoaded` and `load` document lifecycle events and drains microtasks + 0ms timers.
     pub fn dispatch_document_ready(&mut self, budget: Option<&mut ScriptBudget>) {
+        self.dispatch_dom_content_loaded(budget);
+        self.dispatch_window_load();
+    }
+
+    /// The first half of [`dispatch_document_ready`]: `readyState` becomes `interactive`,
+    /// `DOMContentLoaded` fires, and microtasks and 0 ms timers run.
+    pub fn dispatch_dom_content_loaded(&mut self, budget: Option<&mut ScriptBudget>) {
         if let Some(ref handle) = self.dom_handle {
             *handle.ready_state.borrow_mut() = "interactive".to_string();
         }
@@ -704,12 +719,25 @@ impl JsRuntime {
         } else {
             let _ = self.step_timers(0);
         }
+    }
+
+    /// The second half of [`dispatch_document_ready`]: `readyState` becomes `complete` and
+    /// the window's `load` fires. An engine calls it once the page has a layout, so a
+    /// `load` handler that reads `scrollHeight` or scrolls the page sees real geometry.
+    pub fn dispatch_window_load(&mut self) {
+        self.dispatch_window_load_events();
+        self.flush_microtasks();
+    }
+
+    /// `readyState` "complete", `readystatechange` and `load`, leaving the microtask queue
+    /// for the host: a host that lays out between the handlers and their promise reactions
+    /// gives those reactions geometry that reflects what the handlers changed.
+    pub fn dispatch_window_load_events(&mut self) {
         if let Some(ref handle) = self.dom_handle {
             *handle.ready_state.borrow_mut() = "complete".to_string();
         }
         self.dispatch_global_event(EventTargetId::Document, "readystatechange");
         self.dispatch_global_event(EventTargetId::Window, "load");
-        self.flush_microtasks();
     }
 
     /// The JS object for an event target.

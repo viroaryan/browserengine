@@ -60,6 +60,9 @@ pub struct DomHandle {
     pub ready_state: Rc<RefCell<String>>,
     /// Layout border-box rects `[x, y, width, height, is_fixed]` in CSS px, populated after layout.
     pub layout_rects: Rc<RefCell<HashMap<NodeId, [f32; 5]>>>,
+    /// Sticky boxes inside element scrollers: node to (scroller, constraint at zero
+    /// scroll), so geometry reads follow the scroll offsets current when they run.
+    pub sticky_boxes: Rc<RefCell<HashMap<NodeId, (NodeId, nirvana_core::sticky::StickyBox)>>>,
     /// Current viewport scroll offset `(scroll_x, scroll_y)` in CSS px.
     pub scroll_offset: Rc<RefCell<(f32, f32)>>,
     /// The layout viewport `(width, height)` in CSS px: `innerWidth` / `innerHeight`.
@@ -110,6 +113,7 @@ impl DomHandle {
             pending_scroll: Rc::new(RefCell::new(None)),
             ready_state: Rc::new(RefCell::new("loading".to_string())),
             layout_rects: Rc::new(RefCell::new(HashMap::new())),
+            sticky_boxes: Rc::new(RefCell::new(HashMap::new())),
             scroll_offset: Rc::new(RefCell::new((0.0, 0.0))),
             viewport: Rc::new(Cell::new((392.0, 844.0))),
             element_scroll: Rc::new(RefCell::new(HashMap::new())),

@@ -10,6 +10,7 @@ pub mod effects;
 pub mod incremental;
 pub mod matcher;
 pub mod properties;
+pub mod scroll_timeline;
 pub mod top_layer_ui;
 pub mod user_agent;
 pub mod values;

@@ -764,6 +764,9 @@ pub struct ComputedValues {
     pub animation: Option<std::sync::Arc<crate::animation::AnimationList>>,
     /// `transition-*` (CSS Transitions 1); not inherited.
     pub transition: Option<std::sync::Arc<crate::animation::TransitionList>>,
+    /// `scroll-timeline-*`, `view-timeline-*` and `timeline-scope` (Scroll-driven
+    /// Animations 1); not inherited. `None` when all are initial.
+    pub timelines: Option<std::sync::Arc<crate::scroll_timeline::TimelineDecls>>,
     /// `align-content`: how a multi-line flex container (or grid) spreads its lines/tracks.
     pub align_content_center: bool,
     pub align_content_end: bool,
@@ -1228,6 +1231,7 @@ impl Default for ComputedValues {
             webkit_box_flex: 0.0,
             animation: None,
             transition: None,
+            timelines: None,
             align_self: AlignSelf::Auto,
             justify_self: AlignSelf::Auto,
             top: Length::Auto,

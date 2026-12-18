@@ -388,7 +388,8 @@ pub fn set_style_property(dom: &mut DomTree, node_id: NodeId, prop: &str, val: &
             props.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
         }
     }
-    let normalized = super::css_serialize::normalize_style_value(&prop_kebab, val.trim());
+    let closed = close_open_blocks(val.trim());
+    let normalized = super::css_serialize::normalize_style_value(&prop_kebab, &closed);
     let val_trimmed = normalized.as_str();
     if val_trimmed.is_empty() {
         props.retain(|(k, _)| k != &prop_kebab);
@@ -406,6 +407,45 @@ pub fn set_style_property(dom: &mut DomTree, node_id: NodeId, prop: &str, val: &
         }
         let _ = dom.set_attribute(node_id, "style", new_style.trim());
     }
+}
+
+/// CSS Syntax 3 §5.4: the end of the input closes any function, block or string still
+/// open, so `style.transform = "translateX(10px"` sets `translateX(10px)` in every
+/// browser. Text with a closer that matches nothing is returned as it is (it is invalid).
+pub fn close_open_blocks(val: &str) -> String {
+    let mut open: Vec<char> = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut chars = val.chars();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '"' | '\'' => quote = Some(c),
+            '(' => open.push(')'),
+            '[' => open.push(']'),
+            '{' => open.push('}'),
+            ')' | ']' | '}' if open.pop() != Some(c) => return val.to_string(),
+            _ => {}
+        }
+    }
+    if quote.is_none() && open.is_empty() {
+        return val.to_string();
+    }
+    let mut out = val.to_string();
+    if let Some(q) = quote {
+        out.push(q);
+    }
+    out.extend(open.iter().rev());
+    out
 }
 
 pub fn camel_to_kebab(s: &str) -> String {
@@ -428,4 +468,19 @@ pub fn camel_to_kebab(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod close_blocks_tests {
+    use super::close_open_blocks;
+
+    #[test]
+    fn closes_what_the_end_of_input_leaves_open() {
+        assert_eq!(close_open_blocks("translateX(100px"), "translateX(100px)");
+        assert_eq!(close_open_blocks("calc(1px + min(2px, 3px"), "calc(1px + min(2px, 3px))");
+        assert_eq!(close_open_blocks("url(\"a.png"), "url(\"a.png\")");
+        assert_eq!(close_open_blocks("red"), "red");
+        assert_eq!(close_open_blocks("a)"), "a)");
+        assert_eq!(close_open_blocks("\"(\" b"), "\"(\" b");
+    }
 }

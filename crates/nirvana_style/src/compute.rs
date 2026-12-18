@@ -750,10 +750,30 @@ pub fn compute_styles_in_containers(
     now_ms: f64,
     container_sizes: Option<Arc<ContainerSizes>>,
 ) -> StyleTree {
+    compute_styles_scrolled(dom, stylesheets, viewport_w, viewport_h, timeline, now_ms, container_sizes, None)
+}
+
+/// Like [`compute_styles_in_containers`], sampling scroll-driven animations at the scroll
+/// and view timelines measured in `scroll_timelines` (Scroll-driven Animations 1). The
+/// snapshot also records which timelines this pass asked for
+/// ([`crate::scroll_timeline::TimelineSnapshot::take_requests`]), so the caller can measure
+/// them after layout and restyle when they moved.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_styles_scrolled(
+    dom: &DomTree,
+    stylesheets: &[&StyleSheet],
+    viewport_w: f32,
+    viewport_h: f32,
+    timeline: Option<&crate::animation::Timeline>,
+    now_ms: f64,
+    container_sizes: Option<Arc<ContainerSizes>>,
+    scroll_timelines: Option<Arc<crate::scroll_timeline::TimelineSnapshot>>,
+) -> StyleTree {
     let _cq_guard = ContainerSizeGuard::enter(container_sizes.clone());
     let has_keyframes = stylesheets.iter().any(|s| !s.keyframes.is_empty());
-    let frame = (has_keyframes || timeline.is_some())
-        .then(|| crate::animation::AnimationFrame::new(stylesheets, now_ms, timeline));
+    let frame = (has_keyframes || timeline.is_some()).then(|| {
+        crate::animation::AnimationFrame::new(stylesheets, now_ms, timeline).with_scroll_timelines(scroll_timelines)
+    });
     let _anim_guard = crate::animation::FrameGuard::enter(frame.clone());
     let tree = compute_styles_inner(dom, stylesheets, viewport_w, viewport_h, frame.as_ref(), container_sizes);
     if let Some(f) = &frame {
@@ -2103,6 +2123,7 @@ fn apply_declaration(
     if let PropertyValue::Keyword(k) = &decl.value
         && !decl.name.starts_with("animation")
         && !decl.name.starts_with("transition")
+        && !crate::scroll_timeline::is_timeline_property(&decl.name)
         && let Some(dirty) = apply_css_wide_keyword(computed, &decl.name, k, parent_style)
     {
         return dirty;
@@ -2329,8 +2350,13 @@ fn apply_declaration(
         }
         "animation" | "animation-name" | "animation-duration" | "animation-delay"
         | "animation-timing-function" | "animation-iteration-count" | "animation-direction"
-        | "animation-fill-mode" | "animation-play-state" => {
+        | "animation-fill-mode" | "animation-play-state" | "animation-timeline" | "animation-range"
+        | "animation-range-start" | "animation-range-end" => {
             crate::animation::apply_animation_decl(computed, parent_style, &decl.name, &crate::animation::decl_text(decl));
+        }
+        "scroll-timeline" | "scroll-timeline-name" | "scroll-timeline-axis" | "view-timeline"
+        | "view-timeline-name" | "view-timeline-axis" | "view-timeline-inset" | "timeline-scope" => {
+            crate::scroll_timeline::apply_timeline_decl(computed, parent_style, &decl.name, &crate::animation::decl_text(decl));
         }
         "transition" | "transition-property" | "transition-duration" | "transition-delay"
         | "transition-timing-function" => {

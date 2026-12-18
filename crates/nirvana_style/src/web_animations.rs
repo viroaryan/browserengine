@@ -146,7 +146,7 @@ fn merge_timing(into: &mut TimingOverride, from: TimingOverride) {
 
 /// One animation of the timeline, found by its id.
 enum Found<'a> {
-    Css(&'a mut Control, AnimationSpec),
+    Css(&'a mut Control, AnimationSpec, Option<crate::scroll_timeline::TimelinePosition>),
     Transition(&'a mut Control, AnimationSpec),
     Script(&'a mut ScriptAnimation),
 }
@@ -162,7 +162,7 @@ fn find<'a>(s: &'a mut TimelineState, id: &str) -> Option<Found<'a>> {
             let name = it.next()?.to_string();
             let rec = s.animations.get_mut(&((node, pseudo), index, name))?;
             let spec = rec.spec.clone();
-            Some(Found::Css(&mut rec.ctl, spec))
+            Some(Found::Css(&mut rec.ctl, spec, rec.progress))
         }
         "t" => {
             let mut it = rest.splitn(3, '.');
@@ -193,6 +193,10 @@ fn transition_spec(prop: &str, duration: f64, delay: f64, easing: &Easing) -> An
         fill: FillMode::Backwards,
         paused: false,
         end_delay_ms: 0.0,
+        duration_auto: false,
+        timeline: crate::scroll_timeline::TimelineRef::Auto,
+        range_start: crate::scroll_timeline::RangeEdge::Normal,
+        range_end: crate::scroll_timeline::RangeEdge::Normal,
     }
 }
 
@@ -213,12 +217,78 @@ fn relevant(ctl: &Control, spec: &AnimationSpec, now: f64) -> bool {
     if ctl.cancelled {
         return false;
     }
+    // A scroll-driven animation stays while it is attached: scrolling back brings it back.
+    if spec.timeline.is_progress_based() {
+        return true;
+    }
     let end = end_time(spec);
     let local = ctl.clock.local_clamped(now, end);
     if !finished_at(&ctl.clock, local, end) || ctl.clock.held {
         return true;
     }
     matches!(spec.fill, FillMode::Forwards | FillMode::Both)
+}
+
+/// [`describe`] for an animation on a scroll or view timeline (Web Animations 2 §4.4):
+/// its times are percentages of the timeline (`"percent":true`), its current time is
+/// where the scroll position is in its attachment range, and it is unresolved (`null`)
+/// while the timeline is inactive.
+fn describe_progress(out: &mut String, ctl: &Control, spec: &AnimationSpec, pos: Option<crate::scroll_timeline::TimelinePosition>) {
+    use crate::scroll_timeline::{progress_local, progress_timing, sample_progress};
+    let pspec = progress_timing(spec);
+    let end = end_time(&pspec);
+    let state = if ctl.cancelled {
+        "idle"
+    } else if ctl.clock.held {
+        "paused"
+    } else if pos.is_some_and(|p| ctl.clock.rate > 0.0 && progress_local(&p) >= end && !p.at_end) {
+        "finished"
+    } else {
+        "running"
+    };
+    out.push_str("{\"exists\":true,\"percent\":true,\"playState\":\"");
+    out.push_str(state);
+    out.push_str("\",\"currentTime\":");
+    match pos {
+        Some(p) if state != "idle" => json_num(out, progress_local(&p)),
+        _ => out.push_str("null"),
+    }
+    out.push_str(",\"startTime\":");
+    if state == "idle" || pos.is_none() { out.push_str("null") } else { out.push('0') }
+    out.push_str(",\"rate\":");
+    json_num(out, ctl.clock.rate);
+    out.push_str(",\"duration\":");
+    json_num(out, pspec.duration_ms);
+    out.push_str(",\"delay\":");
+    json_num(out, pspec.delay_ms);
+    out.push_str(",\"iterations\":");
+    json_num(out, pspec.iterations);
+    out.push_str(",\"endTime\":");
+    json_num(out, end);
+    let _ = write!(out, ",\"fill\":\"{}\",\"direction\":\"{}\",\"easing\":", fill_text(spec.fill), direction_text(spec.direction));
+    json_str(out, &spec.easing.css_text());
+    out.push_str(",\"timeline\":");
+    json_str(out, &spec.timeline.css_text());
+    out.push_str(",\"rangeStart\":");
+    json_str(out, &spec.range_start.css_text(false));
+    out.push_str(",\"rangeEnd\":");
+    json_str(out, &spec.range_end.css_text(true));
+    let sampled = if state == "idle" { None } else { pos.and_then(|p| sample_progress(&pspec, &p).map(|s| (s, p))) };
+    out.push_str(",\"progress\":");
+    match sampled {
+        Some((smp, _)) => json_num(out, smp.progress),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"currentIteration\":");
+    match sampled {
+        Some((_, p)) if pspec.duration_ms > 0.0 => {
+            let t = (progress_local(&p) - pspec.delay_ms).max(0.0);
+            json_num(out, (t / pspec.duration_ms).floor().min((pspec.iterations - 1.0).max(0.0)));
+        }
+        Some(_) => out.push('0'),
+        None => out.push_str("null"),
+    }
+    out.push('}');
 }
 
 fn describe(out: &mut String, ctl: &Control, spec: &AnimationSpec, now: f64) {
@@ -375,7 +445,12 @@ impl Timeline {
             "get" => {
                 let mut out = String::new();
                 match find(&mut s, arg(0)) {
-                    Some(Found::Css(ctl, spec)) | Some(Found::Transition(ctl, spec)) => describe(&mut out, ctl, &spec, now),
+                    Some(Found::Css(ctl, spec, pos)) if spec.timeline.is_progress_based() => describe_progress(&mut out, ctl, &spec, pos),
+                    Some(Found::Css(ctl, spec, _)) | Some(Found::Transition(ctl, spec)) => describe(&mut out, ctl, &spec, now),
+                    Some(Found::Script(a)) if a.spec.timeline.is_progress_based() => {
+                        let spec = a.spec.clone();
+                        describe_progress(&mut out, &a.ctl, &spec, a.progress)
+                    }
                     Some(Found::Script(a)) => {
                         let spec = a.spec.clone();
                         describe(&mut out, &a.ctl, &spec, now)
@@ -387,7 +462,7 @@ impl Timeline {
             "set" => {
                 let (field, value) = (arg(1), arg(2));
                 let changed = match find(&mut s, arg(0)) {
-                    Some(Found::Css(ctl, spec)) => {
+                    Some(Found::Css(ctl, spec, _)) => {
                         control_op(ctl, &spec, now, field, value);
                         true
                     }
@@ -416,6 +491,26 @@ impl Timeline {
                     String::new()
                 }
             }
+            // `animation.timeline = …`, `animation.rangeStart = …` on a script animation:
+            // `timeline <id> <kind> <node> <axis> <inset>` / `range <id> <start> <end>`.
+            "timeline" | "range" => {
+                let Some(Found::Script(a)) = find(&mut s, arg(0)) else { return String::new() };
+                if op == "timeline" {
+                    let Some(tl) = crate::scroll_timeline::TimelineRef::from_script(arg(1), arg(2), arg(3), arg(4)) else { return String::new() };
+                    a.spec.timeline = tl;
+                    a.progress = None;
+                } else {
+                    if let Some(r) = crate::scroll_timeline::RangeEdge::parse(arg(1), false) {
+                        a.spec.range_start = r;
+                    }
+                    if let Some(r) = crate::scroll_timeline::RangeEdge::parse(arg(2), true) {
+                        a.spec.range_end = r;
+                    }
+                }
+                a.ctl.finish_sent = false;
+                s.dirty = true;
+                "ok".into()
+            }
             "create" => {
                 let Ok(node) = arg(0).parse::<u32>() else { return String::new() };
                 let pseudo: u8 = arg(1).parse().unwrap_or(0);
@@ -430,8 +525,24 @@ impl Timeline {
                     fill: FillMode::None,
                     paused: false,
                     end_delay_ms: 0.0,
+                    duration_auto: false,
+                    timeline: crate::scroll_timeline::TimelineRef::Auto,
+                    range_start: crate::scroll_timeline::RangeEdge::Normal,
+                    range_end: crate::scroll_timeline::RangeEdge::Normal,
                 };
                 parse_timing(arg(3)).apply(&mut spec);
+                // Web Animations 2: `timeline`, `rangeStart` and `rangeEnd` of
+                // `element.animate()` / `new Animation(effect, timeline)`.
+                if let Some(tl) = crate::scroll_timeline::TimelineRef::from_script(arg(5), arg(6), arg(7), arg(8)) {
+                    spec.timeline = tl;
+                }
+                spec.duration_auto = !arg(3).split(';').any(|p| p.trim().strip_prefix("duration=").is_some_and(|v| v.trim() != "auto"));
+                if let Some(r) = crate::scroll_timeline::RangeEdge::parse(arg(9), false).filter(|_| !arg(9).trim().is_empty()) {
+                    spec.range_start = r;
+                }
+                if let Some(r) = crate::scroll_timeline::RangeEdge::parse(arg(10), true).filter(|_| !arg(10).trim().is_empty()) {
+                    spec.range_end = r;
+                }
                 s.next_id += 1;
                 let id = s.next_id;
                 spec.name = format!("s{id}");
@@ -439,7 +550,7 @@ impl Timeline {
                 if arg(4) == "paused" {
                     ctl.clock.held = true;
                 }
-                s.script.push(ScriptAnimation { id, target: (node, pseudo), rule: Arc::new(rule), spec, ctl });
+                s.script.push(ScriptAnimation { id, target: (node, pseudo), rule: Arc::new(rule), spec, ctl, progress: None });
                 s.dirty = true;
                 format!("s{id}")
             }

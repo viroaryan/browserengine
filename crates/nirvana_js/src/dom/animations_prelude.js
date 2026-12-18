@@ -71,7 +71,7 @@
     return t;
   }
   function timingText(t) {
-    var dur = t.duration === 'auto' ? 0 : t.duration;
+    var dur = t.duration === 'auto' ? 'auto' : t.duration;
     return 'duration=' + dur + ';delay=' + t.delay + ';endDelay=' + (t.endDelay || 0) + ';iterations=' + (t.iterations === Infinity ? 'Infinity' : t.iterations) +
       ';fill=' + t.fill + ';direction=' + t.direction + ';easing=' + t.easing;
   }
@@ -238,7 +238,10 @@
     var st = this.__css ? hostTiming(this) : null;
     var t = Object.assign({}, this.__timing || normalizeTiming());
     if (st) {
-      t.duration = fixNum(st.duration); t.delay = fixNum(st.delay); t.iterations = fixNum(st.iterations);
+      // On a scroll timeline the engine's times are percentages; the specified timing keeps
+      // what the script set ('auto' stays 'auto').
+      if (!st.percent) { t.duration = fixNum(st.duration); t.delay = fixNum(st.delay); }
+      t.iterations = fixNum(st.iterations);
       t.fill = st.fill; t.direction = st.direction; t.easing = st.easing;
     }
     return t;
@@ -255,8 +258,15 @@
       activeDuration: active, endTime: Math.max(t.delay + active + (t.endDelay || 0), 0),
       localTime: null, progress: null, currentIteration: null
     };
+    if (st && st.percent) {
+      var pd = fixNum(st.duration), pi = fixNum(st.iterations);
+      out.duration = percent(pd);
+      out.delay = percent(fixNum(st.delay));
+      out.activeDuration = percent(pd * pi);
+      out.endTime = percent(fixNum(st.endTime));
+    }
     if (st) {
-      out.localTime = st.currentTime === null ? null : fixNum(st.currentTime);
+      out.localTime = timeOut(st, st.currentTime);
       out.progress = st.progress;
       out.currentIteration = st.currentIteration;
     }
@@ -296,6 +306,7 @@
     def(a, '__finishedRes', null);
     def(a, '__finishedRej', null);
     def(a, '__readyP', null);
+    def(a, '__pending', false);
     def(a, '__rate', 1);
     def(a, '__holdTime', null);
     def(a, '__idlePaused', false);
@@ -315,6 +326,50 @@
     if (!st || !st.exists) return null;
     return st;
   }
+  // ---- Scroll-driven animations (Scroll-driven Animations 1, Web Animations 2) -------
+  // What the engine needs to follow a timeline: [kind, node, axis, inset]. A document
+  // timeline (or none) is the frame clock.
+  function timelineArgs(t) {
+    if (t && typeof t.__hostArgs === 'function') return t.__hostArgs();
+    return ['', '', '', ''];
+  }
+  var RANGE_NAMES = { cover: 1, contain: 1, entry: 1, exit: 1, 'entry-crossing': 1, 'exit-crossing': 1 };
+  var RANGE_LENGTH = /^-?(\d+\.?\d*|\.\d+)(%|px|em|rem|vh|vw|vmin|vmax)?$/i;
+  // `normal | <length-percentage> | <timeline-range-name> <length-percentage>?`.
+  function validRange(text) {
+    var parts = text.split(/\s+/);
+    if (parts.length === 1) return parts[0] === 'normal' || !!RANGE_NAMES[parts[0]] || RANGE_LENGTH.test(parts[0]);
+    return parts.length === 2 && !!RANGE_NAMES[parts[0]] && RANGE_LENGTH.test(parts[1]);
+  }
+  function offsetText(o) {
+    if (o === undefined || o === null) return '';
+    if (typeof o === 'number') return o + '%';
+    return String(o);
+  }
+  // `rangeStart` / `rangeEnd`: 'normal', 'entry 10%', a CSSNumericValue, or
+  // { rangeName, offset }.
+  function rangeText(r) {
+    if (r === undefined || r === null) return '';
+    if (typeof r === 'object' && !(g.CSSNumericValue && r instanceof g.CSSNumericValue)) {
+      var name = r.rangeName ? String(r.rangeName) : '';
+      if (name && !RANGE_NAMES[name]) throw new TypeError("Invalid range name '" + name + "'");
+      var off = offsetText(r.offset);
+      if (!name) return off || 'normal';
+      return off ? name + ' ' + off : name;
+    }
+    var text = String(r).trim() || 'normal';
+    if (!validRange(text)) throw new TypeError("Invalid range '" + text + "'");
+    return text;
+  }
+  function percent(v) {
+    if (v === null || v === undefined) return null;
+    return g.CSS && typeof g.CSS.percent === 'function' ? g.CSS.percent(v) : v;
+  }
+  function timeOut(st, v) {
+    if (v === null || v === undefined) return null;
+    return st && st.percent ? percent(fixNum(v)) : fixNum(v);
+  }
+
   function ensureCreated(a, paused) {
     var h = host();
     if (!h) return false;
@@ -322,7 +377,9 @@
     var e = a.__effect;
     if (!e || !e.__target || e.__css) return false;
     var pseudo = e.__pseudo ? (PSEUDO_CODE[e.__pseudo] || 0) : 0;
-    var id = h('create', e.__target, String(pseudo), framesText(e.__frames || []), timingText(e.__timing), paused ? 'paused' : '');
+    var tl = timelineArgs(a.__timeline);
+    var id = h('create', e.__target, String(pseudo), framesText(e.__frames || []), timingText(e.__timing), paused ? 'paused' : '',
+      tl[0], tl[1], tl[2], tl[3], rangeText(a.__rangeStart, 'start'), rangeText(a.__rangeEnd, 'end'));
     if (!id) return false;
     if (a.__id && live[a.__id] === a) delete live[a.__id];
     a.__id = id;
@@ -391,16 +448,33 @@
     if (e) e.__anim = this;
     if (this.__id) this.__rebuild();
   });
-  acc(AP, 'timeline', function () { return this.__timeline; }, function (t) { this.__timeline = t; });
+  acc(AP, 'timeline', function () { return this.__timeline; }, function (t) {
+    this.__timeline = t === undefined ? null : t;
+    var h = host();
+    if (this.__id && h) {
+      var tl = timelineArgs(this.__timeline);
+      h('timeline', this.__id, tl[0], tl[1], tl[2], tl[3]);
+    }
+  });
+  function rangeAcc(key, edge) {
+    acc(AP, key, function () { var r = this['__' + key]; return r === undefined || r === null ? 'normal' : r; }, function (r) {
+      rangeText(r);
+      this['__' + key] = r;
+      var h = host();
+      if (this.__id && h) h('range', this.__id, rangeText(this.__rangeStart) || 'normal', rangeText(this.__rangeEnd) || 'normal');
+    });
+  }
+  rangeAcc('rangeStart');
+  rangeAcc('rangeEnd');
   acc(AP, 'playState', function () {
     var st = state(this);
     if (st) return st.playState;
     return this.__idlePaused ? 'paused' : 'idle';
   });
-  acc(AP, 'pending', function () { return false; });
+  acc(AP, 'pending', function () { return !!this.__pending; });
   acc(AP, 'currentTime', function () {
     var st = state(this);
-    if (st) return st.currentTime === null ? null : fixNum(st.currentTime);
+    if (st) return timeOut(st, st.currentTime);
     return this.__holdTime;
   }, function (t) {
     if (t === null || t === undefined) {
@@ -422,7 +496,7 @@
   });
   acc(AP, 'startTime', function () {
     var st = state(this);
-    return st && st.startTime !== null ? fixNum(st.startTime) : null;
+    return st ? timeOut(st, st.startTime) : null;
   }, function (t) {
     if (t === null || t === undefined) return;
     var h = host();
@@ -440,6 +514,17 @@
     var h = host();
     if (this.__id && h) h('set', this.__id, 'rate', String(r));
   });
+  // A play or pause is pending until the next frame (Web Animations 1 §4.4.4): `ready`
+  // resolves there, once the engine has drawn the animation's new state, so a script
+  // that waits for it and then scrolls or measures sees a laid-out page.
+  function readyOnNextFrame(a) {
+    var raf = g.requestAnimationFrame;
+    if (typeof raf !== 'function') { a.__pending = false; a.__readyP = Promise.resolve(a); return; }
+    a.__pending = true;
+    a.__readyP = new Promise(function (res) {
+      raf(function () { a.__pending = false; res(a); });
+    });
+  }
   acc(AP, 'ready', function () {
     if (!this.__readyP) this.__readyP = Promise.resolve(this);
     return this.__readyP;
@@ -465,7 +550,7 @@
     }
     h('set', this.__id, 'play', '');
     this.__idlePaused = false;
-    this.__readyP = Promise.resolve(this);
+    readyOnNextFrame(this);
   });
   def(AP, 'pause', function () {
     var h = host();
@@ -475,7 +560,7 @@
       if (!ensureCreated(this, true)) return;
     }
     h('set', this.__id, 'pause', '');
-    this.__readyP = Promise.resolve(this);
+    readyOnNextFrame(this);
   });
   def(AP, 'finish', function () {
     var h = host();
@@ -499,6 +584,7 @@
     if (rej) rej(domErr('AbortError', 'The user aborted a request.'));
     this.__finishedP = null;
     this.__readyP = null;
+    this.__pending = false;
     fire(this, 'cancel', playbackEvent('cancel', this, null));
   });
   def(AP, 'reverse', function () {
@@ -602,8 +688,13 @@
   def(EP, 'animate', function (keyframes, options) {
     if (!host()) return fallbackAnimate.apply(this, arguments);
     var effect = new KeyframeEffect(this, keyframes, options);
-    var a = new Animation(effect, doc.timeline);
-    if (options && typeof options === 'object' && options.id !== undefined) a.id = String(options.id);
+    var timeline = options && typeof options === 'object' && options.timeline !== undefined ? options.timeline : doc.timeline;
+    var a = new Animation(effect, timeline);
+    if (options && typeof options === 'object') {
+      if (options.id !== undefined) a.id = String(options.id);
+      if (options.rangeStart !== undefined) { rangeText(options.rangeStart); a.__rangeStart = options.rangeStart; }
+      if (options.rangeEnd !== undefined) { rangeText(options.rangeEnd); a.__rangeEnd = options.rangeEnd; }
+    }
     a.play();
     return a;
   });
@@ -646,6 +737,143 @@
     var timeline = new DocumentTimeline();
     try { Object.defineProperty(doc, 'timeline', { value: timeline, configurable: true, enumerable: true, writable: false }); } catch (e) {}
     def(g, 'DocumentTimeline', DocumentTimeline);
+
+    // ScrollTimeline and ViewTimeline (Scroll-driven Animations 1 §2.2, §3.2). Their
+    // `currentTime` is read from the live scroll position here; the engine measures the
+    // same timeline on every frame to drive the animations attached to it.
+    var AXES = { block: 1, inline: 1, x: 1, y: 1 };
+    function isElement(n) { return !!n && n.nodeType === 1; }
+    function pageScroller(n) {
+      return !n || n === doc || n === doc.documentElement || n === doc.scrollingElement || n === doc.body;
+    }
+    function overflowScrolls(el) {
+      try {
+        var cs = g.getComputedStyle(el);
+        var scrolls = function (v) { return v === 'auto' || v === 'scroll' || v === 'hidden'; };
+        return scrolls(cs.overflowX) || scrolls(cs.overflowY) || scrolls(cs.overflow);
+      } catch (e) { return false; }
+    }
+    // Horizontal writing modes only: block is y, inline is x.
+    function vertical(axis) { return axis === 'block' || axis === 'y'; }
+    // [offset, maximum, scrollport size] of scroller `src` on `axis`; null when it is not
+    // a scroll container.
+    function scrollRange(src, axis) {
+      var v = vertical(axis);
+      if (pageScroller(src)) {
+        var se = doc.scrollingElement || doc.documentElement;
+        var size = v ? (g.innerHeight || (se && se.clientHeight) || 0) : (g.innerWidth || (se && se.clientWidth) || 0);
+        var extent = se ? (v ? se.scrollHeight : se.scrollWidth) : 0;
+        return [v ? (g.scrollY || 0) : (g.scrollX || 0), Math.max(0, extent - size), size];
+      }
+      if (!isElement(src) || !overflowScrolls(src)) return null;
+      return [v ? src.scrollTop : src.scrollLeft, Math.max(0, v ? src.scrollHeight - src.clientHeight : src.scrollWidth - src.clientWidth),
+        v ? src.clientHeight : src.clientWidth];
+    }
+    function readAxis(options, ctor) {
+      var axis = options && options.axis !== undefined ? String(options.axis) : 'block';
+      if (!AXES[axis]) throw new TypeError("Failed to construct '" + ctor + "': The provided value '" + axis + "' is not a valid enum value of type ScrollAxis.");
+      return axis;
+    }
+    function nodeArg(n) { return n && !pageScroller(n) ? n : ''; }
+
+    var ScrollTimeline = function ScrollTimeline(options) {
+      if (!(this instanceof ScrollTimeline)) throw new TypeError("Failed to construct 'ScrollTimeline': Please use the 'new' operator");
+      if (options !== undefined && options !== null && typeof options !== 'object') throw new TypeError("Failed to construct 'ScrollTimeline': parameter 1 is not of type 'ScrollTimelineOptions'.");
+      var src = options && options.source !== undefined ? options.source : (doc.scrollingElement || doc.documentElement);
+      def(this, '__source', src);
+      def(this, '__axis', readAxis(options, 'ScrollTimeline'));
+    };
+    ScrollTimeline.prototype = Object.create(AnimationTimeline.prototype);
+    def(ScrollTimeline.prototype, 'constructor', ScrollTimeline);
+    acc(ScrollTimeline.prototype, 'source', function () { return this.__source; });
+    acc(ScrollTimeline.prototype, 'axis', function () { return this.__axis; });
+    acc(ScrollTimeline.prototype, 'duration', function () { return percent(100); });
+    acc(ScrollTimeline.prototype, 'currentTime', function () {
+      if (this.__source === null) return null;
+      var r = scrollRange(this.__source, this.__axis);
+      if (!r || r[1] <= 0) return null;
+      return percent(Math.min(100, Math.max(0, r[0] / r[1] * 100)));
+    });
+    def(ScrollTimeline.prototype, '__hostArgs', function () {
+      if (this.__source === null) return ['none', '', '', ''];
+      return ['scroll', nodeArg(this.__source), this.__axis, ''];
+    });
+
+    // `inset`: 'auto', a length or percentage, or a pair of them ("start end").
+    function insetText(inset) {
+      if (inset === undefined || inset === null) return '';
+      if (Array.isArray(inset)) return inset.map(function (v) { return typeof v === 'number' ? v + 'px' : String(v); }).join(' ');
+      return String(inset).trim();
+    }
+    var INSET_PART = /^(auto|-?\d*\.?\d+(px|%)?)$/;
+    function insetPx(part, size) {
+      if (!part || part === 'auto') return 0;
+      var m = /^(-?\d*\.?\d+)(px|%)?$/.exec(part);
+      if (!m) return 0;
+      return m[2] === '%' ? Number(m[1]) / 100 * size : Number(m[1]);
+    }
+    function nearestScroller(el) {
+      for (var p = el.parentElement; p; p = p.parentElement) {
+        if (pageScroller(p)) return null;
+        if (overflowScrolls(p)) return p;
+      }
+      return null;
+    }
+    var ViewTimeline = function ViewTimeline(options) {
+      if (!(this instanceof ViewTimeline)) throw new TypeError("Failed to construct 'ViewTimeline': Please use the 'new' operator");
+      var subject = options && options.subject !== undefined ? options.subject : null;
+      if (subject !== null && !isElement(subject)) throw new TypeError("Failed to construct 'ViewTimeline': subject is not an Element.");
+      var inset = options ? insetText(options.inset) : '';
+      var parts = inset ? inset.split(/\s+/) : [];
+      if (parts.length > 2 || parts.some(function (x) { return !INSET_PART.test(x); })) {
+        throw new TypeError("Failed to construct 'ViewTimeline': Invalid inset '" + inset + "'");
+      }
+      def(this, '__subject', subject);
+      def(this, '__axis', readAxis(options, 'ViewTimeline'));
+      def(this, '__inset', inset);
+    };
+    ViewTimeline.prototype = Object.create(ScrollTimeline.prototype);
+    def(ViewTimeline.prototype, 'constructor', ViewTimeline);
+    acc(ViewTimeline.prototype, 'subject', function () { return this.__subject; });
+    acc(ViewTimeline.prototype, 'source', function () {
+      if (!this.__subject) return null;
+      return nearestScroller(this.__subject) || doc.scrollingElement || doc.documentElement;
+    });
+    // [scroll offset, startOffset, endOffset] of the cover range, in pixels.
+    function coverRange(vt) {
+      var subject = vt.__subject;
+      if (!subject || subject.isConnected === false) return null;
+      var scroller = nearestScroller(subject);
+      var r = scrollRange(scroller, vt.__axis);
+      if (!r) return null;
+      var v = vertical(vt.__axis);
+      var sr = subject.getBoundingClientRect();
+      var pos, size = v ? sr.height : sr.width;
+      if (scroller) {
+        var cr = scroller.getBoundingClientRect();
+        pos = (v ? sr.top - cr.top - (scroller.clientTop || 0) : sr.left - cr.left - (scroller.clientLeft || 0)) + r[0];
+      } else {
+        pos = (v ? sr.top : sr.left) + r[0];
+      }
+      var parts = vt.__inset ? vt.__inset.split(/\s+/) : [];
+      var startInset = insetPx(parts[0], r[2]);
+      var endInset = insetPx(parts.length > 1 ? parts[1] : parts[0], r[2]);
+      return [r[0], pos - r[2] + endInset, pos + size - startInset];
+    }
+    function px(v) { return g.CSS && typeof g.CSS.px === 'function' ? g.CSS.px(v) : v; }
+    acc(ViewTimeline.prototype, 'startOffset', function () { var c = coverRange(this); return c ? px(c[1]) : null; });
+    acc(ViewTimeline.prototype, 'endOffset', function () { var c = coverRange(this); return c ? px(c[2]) : null; });
+    acc(ViewTimeline.prototype, 'currentTime', function () {
+      var c = coverRange(this);
+      if (!c || c[2] <= c[1]) return null;
+      return percent((c[0] - c[1]) / (c[2] - c[1]) * 100);
+    });
+    def(ViewTimeline.prototype, '__hostArgs', function () {
+      if (!this.__subject) return ['none', '', '', ''];
+      return ['view', this.__subject, this.__axis, this.__inset];
+    });
+    def(g, 'ScrollTimeline', ScrollTimeline);
+    def(g, 'ViewTimeline', ViewTimeline);
     def(g, 'AnimationTimeline', AnimationTimeline);
   }
   def(g, 'Animation', Animation);

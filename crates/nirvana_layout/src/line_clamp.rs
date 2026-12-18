@@ -170,6 +170,14 @@ fn hide_after(b: &mut LayoutBox, cutoff: f32) {
                     .fold(cutoff, f32::max);
                 c.dimensions.content.size.height = (kept - content.y()).max(0.0);
             }
+        } else {
+            // An inline box spanning the clamp point (a `white-space: pre` text box holding
+            // several lines) keeps only its kept lines, so the hidden ones are not
+            // scrollable overflow (CSS Overflow 4 §5: they are ink overflow at most).
+            let content = c.dimensions.content;
+            if content.y() < cutoff && content.y() + content.height() > cutoff {
+                c.dimensions.content.size.height = cutoff - content.y();
+            }
         }
     }
 }

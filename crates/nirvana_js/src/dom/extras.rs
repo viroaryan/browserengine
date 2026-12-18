@@ -11,6 +11,7 @@ const DOM_PRELUDE: &str = include_str!("dom_prelude.js");
 const CANVAS_PRELUDE: &str = include_str!("canvas_prelude.js");
 const MEDIA_PRELUDE: &str = include_str!("media_prelude.js");
 const ANIMATIONS_PRELUDE: &str = include_str!("animations_prelude.js");
+const TYPED_OM_PRELUDE: &str = include_str!("typed_om_prelude.js");
 
 fn event_target_of(vm: &mut Vm, value: &Value) -> Option<EventTargetId> {
     let o = value.as_object()?;
@@ -175,6 +176,9 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     }
     if let Err(e) = eval_cached_prelude!(vm, MEDIA_PRELUDE, "nirvana:media_prelude") {
         eprintln!("nirvana_js: media prelude failed: {e}");
+    }
+    if let Err(e) = eval_cached_prelude!(vm, TYPED_OM_PRELUDE, "nirvana:typed_om_prelude") {
+        eprintln!("nirvana_js: typed OM prelude failed: {e}");
     }
     if let Err(e) = eval_cached_prelude!(vm, ANIMATIONS_PRELUDE, "nirvana:animations_prelude") {
         eprintln!("nirvana_js: animations prelude failed: {e}");

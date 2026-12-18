@@ -282,6 +282,15 @@ pub struct AnimationList {
     pub directions: Vec<AnimationDirection>,
     pub fills: Vec<FillMode>,
     pub paused: Vec<bool>,
+    /// Whether each `animation-duration` is `auto` (CSS Animations 2): 0s on the document
+    /// timeline, the whole attachment range on a scroll-driven one. An empty list is the
+    /// initial value, `auto`.
+    pub duration_auto: Vec<bool>,
+    /// `animation-timeline` (CSS Animations 2, Scroll-driven Animations 1).
+    pub timelines: Vec<crate::scroll_timeline::TimelineRef>,
+    /// `animation-range-start` / `animation-range-end`.
+    pub range_starts: Vec<crate::scroll_timeline::RangeEdge>,
+    pub range_ends: Vec<crate::scroll_timeline::RangeEdge>,
 }
 
 /// One animation of an element, with every value resolved.
@@ -297,6 +306,34 @@ pub struct AnimationSpec {
     pub paused: bool,
     /// Web Animations' `endDelay`: time after the active interval before it ends.
     pub end_delay_ms: f64,
+    /// `animation-duration: auto` (`duration_ms` is then 0).
+    pub duration_auto: bool,
+    /// The timeline the animation is attached to.
+    pub timeline: crate::scroll_timeline::TimelineRef,
+    /// Its attachment range on a progress-based timeline.
+    pub range_start: crate::scroll_timeline::RangeEdge,
+    pub range_end: crate::scroll_timeline::RangeEdge,
+}
+
+impl AnimationSpec {
+    /// An animation named `name` with every other value initial.
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            duration_ms: 0.0,
+            delay_ms: 0.0,
+            easing: Easing::ease(),
+            iterations: 1.0,
+            direction: AnimationDirection::Normal,
+            fill: FillMode::None,
+            paused: false,
+            end_delay_ms: 0.0,
+            duration_auto: true,
+            timeline: crate::scroll_timeline::TimelineRef::Auto,
+            range_start: crate::scroll_timeline::RangeEdge::Normal,
+            range_end: crate::scroll_timeline::RangeEdge::Normal,
+        }
+    }
 }
 
 fn pick<T: Clone>(list: &[T], i: usize, default: T) -> T {
@@ -318,6 +355,10 @@ impl AnimationList {
                 fill: pick(&self.fills, i, FillMode::None),
                 paused: pick(&self.paused, i, false),
                 end_delay_ms: 0.0,
+                duration_auto: self.durations_ms.is_empty() || pick(&self.duration_auto, i, false),
+                timeline: pick(&self.timelines, i, crate::scroll_timeline::TimelineRef::Auto),
+                range_start: pick(&self.range_starts, i, crate::scroll_timeline::RangeEdge::Normal),
+                range_end: pick(&self.range_ends, i, crate::scroll_timeline::RangeEdge::Normal),
             })
             .collect()
     }
@@ -433,24 +474,20 @@ fn parse_name(word: &str) -> Option<String> {
 
 /// Parses one item of the `animation` shorthand into its parts (CSS Animations 1 §4.9).
 fn parse_animation_item(item: &str) -> Option<AnimationSpec> {
-    let mut spec = AnimationSpec {
-        name: String::new(),
-        duration_ms: 0.0,
-        delay_ms: 0.0,
-        easing: Easing::ease(),
-        iterations: 1.0,
-        direction: AnimationDirection::Normal,
-        fill: FillMode::None,
-        paused: false,
-        end_delay_ms: 0.0,
-    };
+    let mut spec = AnimationSpec::named("");
     let (mut dur, mut del, mut ease, mut iter, mut dir, mut fill, mut play, mut name) =
         (false, false, false, false, false, false, false, false);
     for word in split_words(item) {
         let low = word.to_ascii_lowercase();
+        // CSS Animations 2: `auto` is the duration's initial value, and may be written.
+        if !dur && low == "auto" {
+            dur = true;
+            continue;
+        }
         if let Some(ms) = parse_time_ms(&low) {
             if !dur {
                 spec.duration_ms = ms.max(0.0);
+                spec.duration_auto = false;
                 dur = true;
             } else if !del {
                 spec.delay_ms = ms;
@@ -514,7 +551,17 @@ pub(crate) fn apply_animation_decl(computed: &mut ComputedValues, parent: Option
         let list = Arc::make_mut(computed.animation.get_or_insert_with(Default::default));
         match name {
             "animation-name" => list.names = src.names,
-            "animation-duration" => list.durations_ms = src.durations_ms,
+            "animation-duration" => {
+                list.durations_ms = src.durations_ms;
+                list.duration_auto = src.duration_auto;
+            }
+            "animation-timeline" => list.timelines = src.timelines,
+            "animation-range" => {
+                list.range_starts = src.range_starts;
+                list.range_ends = src.range_ends;
+            }
+            "animation-range-start" => list.range_starts = src.range_starts,
+            "animation-range-end" => list.range_ends = src.range_ends,
             "animation-delay" => list.delays_ms = src.delays_ms,
             "animation-timing-function" => list.easings = src.easings,
             "animation-iteration-count" => list.iterations = src.iterations,
@@ -532,7 +579,17 @@ pub(crate) fn apply_animation_decl(computed: &mut ComputedValues, parent: Option
             let l = Arc::make_mut(list);
             match name {
                 "animation-name" => l.names.clear(),
-                "animation-duration" => l.durations_ms.clear(),
+                "animation-duration" => {
+                    l.durations_ms.clear();
+                    l.duration_auto.clear();
+                }
+                "animation-timeline" => l.timelines.clear(),
+                "animation-range" => {
+                    l.range_starts.clear();
+                    l.range_ends.clear();
+                }
+                "animation-range-start" => l.range_starts.clear(),
+                "animation-range-end" => l.range_ends.clear(),
                 "animation-delay" => l.delays_ms.clear(),
                 "animation-timing-function" => l.easings.clear(),
                 "animation-iteration-count" => l.iterations.clear(),
@@ -562,6 +619,12 @@ pub(crate) fn apply_animation_decl(computed: &mut ComputedValues, parent: Option
             directions: specs.iter().map(|s| s.direction).collect(),
             fills: specs.iter().map(|s| s.fill).collect(),
             paused: specs.iter().map(|s| s.paused).collect(),
+            duration_auto: specs.iter().map(|s| s.duration_auto).collect(),
+            // The shorthand resets `animation-timeline` and `animation-range` (CSS
+            // Animations 2 §4) without being able to set them.
+            timelines: Vec::new(),
+            range_starts: Vec::new(),
+            range_ends: Vec::new(),
         };
         computed.animation = Some(Arc::new(list));
         return;
@@ -577,8 +640,37 @@ pub(crate) fn apply_animation_decl(computed: &mut ComputedValues, parent: Option
             }
         }
         "animation-duration" => {
-            if let Some(v) = all(&items, |w| parse_time_ms(w).filter(|v| *v >= 0.0)) {
-                list.durations_ms = v;
+            let parsed: Option<Vec<(f64, bool)>> = items
+                .iter()
+                .map(|i| {
+                    let w = i.to_ascii_lowercase();
+                    if w == "auto" { Some((0.0, true)) } else { parse_time_ms(&w).filter(|v| *v >= 0.0).map(|v| (v, false)) }
+                })
+                .collect();
+            if let Some(v) = parsed {
+                list.durations_ms = v.iter().map(|p| p.0).collect();
+                list.duration_auto = v.iter().map(|p| p.1).collect();
+            }
+        }
+        "animation-timeline" => {
+            if let Some(v) = items.iter().map(|i| crate::scroll_timeline::TimelineRef::parse(i)).collect::<Option<Vec<_>>>() {
+                list.timelines = v;
+            }
+        }
+        "animation-range" => {
+            if let Some(v) = items.iter().map(|i| crate::scroll_timeline::parse_range_item(i)).collect::<Option<Vec<_>>>() {
+                list.range_starts = v.iter().map(|p| p.0).collect();
+                list.range_ends = v.iter().map(|p| p.1).collect();
+            }
+        }
+        "animation-range-start" => {
+            if let Some(v) = items.iter().map(|i| crate::scroll_timeline::RangeEdge::parse(i, false)).collect::<Option<Vec<_>>>() {
+                list.range_starts = v;
+            }
+        }
+        "animation-range-end" => {
+            if let Some(v) = items.iter().map(|i| crate::scroll_timeline::RangeEdge::parse(i, true)).collect::<Option<Vec<_>>>() {
+                list.range_ends = v;
             }
         }
         "animation-delay" => {
@@ -1193,6 +1285,9 @@ pub(crate) struct Record {
     pub iteration: f64,
     /// The timing the style last gave it, for `effect.getTiming()`.
     pub spec: AnimationSpec,
+    /// On a scroll-driven timeline: the position it was last sampled at, which a paused
+    /// animation keeps showing.
+    pub progress: Option<crate::scroll_timeline::TimelinePosition>,
 }
 
 #[derive(Debug, Clone)]
@@ -1215,6 +1310,8 @@ pub(crate) struct ScriptAnimation {
     pub rule: Arc<KeyframesRule>,
     pub spec: AnimationSpec,
     pub ctl: Control,
+    /// On a scroll or view timeline: where it was last sampled (a paused one stays there).
+    pub progress: Option<crate::scroll_timeline::TimelinePosition>,
 }
 
 /// One element's transitions: the last value of each property its `transition-property`
@@ -1308,9 +1405,24 @@ pub struct AnimationFrame {
     now_ms: f64,
     timeline: Option<Timeline>,
     generation: u64,
+    /// What the engine measured of the scroll and view timelines (Scroll-driven
+    /// Animations 1). Without it every progress-based animation is inactive.
+    scroll: Option<Arc<crate::scroll_timeline::TimelineSnapshot>>,
 }
 
 impl AnimationFrame {
+    /// Gives the pass the scroll and view timelines measured after the last layout.
+    pub fn with_scroll_timelines(mut self, snapshot: Option<Arc<crate::scroll_timeline::TimelineSnapshot>>) -> Self {
+        self.scroll = snapshot;
+        self
+    }
+
+    /// The scroll timeline snapshot this pass reads, whose requests say what the next
+    /// measurement has to cover.
+    pub fn scroll_timelines(&self) -> Option<&Arc<crate::scroll_timeline::TimelineSnapshot>> {
+        self.scroll.as_ref()
+    }
+
     /// Collects the `@keyframes` of `sheets` (a later rule with the same name wins).
     pub fn new(sheets: &[&StyleSheet], now_ms: f64, timeline: Option<&Timeline>) -> Self {
         let fingerprint: Vec<(usize, usize, u64)> = sheets
@@ -1353,7 +1465,7 @@ impl AnimationFrame {
             }
             None => (build(), 0),
         };
-        Self { keyframes, script_targets: Arc::new(script_targets), now_ms, timeline: timeline.cloned(), generation }
+        Self { keyframes, script_targets: Arc::new(script_targets), now_ms, timeline: timeline.cloned(), generation, scroll: None }
     }
 
     /// Drops what no element used in this pass: animations whose element went away or
@@ -1373,7 +1485,8 @@ impl AnimationFrame {
             for a in s.script.iter_mut() {
                 let end = end_time(&a.spec);
                 let local = a.ctl.clock.local_clamped(now, end);
-                if a.ctl.cancelled {
+                // A scroll-driven animation never finishes by the clock.
+                if a.ctl.cancelled || a.spec.timeline.is_progress_based() {
                     continue;
                 }
                 if finished_at(&a.ctl.clock, local, end) {
@@ -1394,6 +1507,9 @@ impl AnimationFrame {
             let keep = |a: &ScriptAnimation| {
                 if a.ctl.cancelled {
                     return false;
+                }
+                if a.spec.timeline.is_progress_based() {
+                    return true;
                 }
                 let end = end_time(&a.spec);
                 let over = finished_at(&a.ctl.clock, a.ctl.clock.local_clamped(now, end), end) && a.ctl.finish_sent;
@@ -1558,6 +1674,7 @@ fn element_state(t: &Timeline, target: AnimTarget) -> (bool, bool) {
 
 fn run_script_animations(frame: &AnimationFrame, target: AnimTarget, computed: &mut ComputedValues, cascade: &ElementCascade<'_>) {
     let Some(timeline) = &frame.timeline else { return };
+    let mut progress_work: Vec<(Arc<KeyframesRule>, AnimationSpec, crate::scroll_timeline::TimelinePosition)> = Vec::new();
     let work: Vec<(Arc<KeyframesRule>, AnimationSpec, f64, f64)> = {
         let Ok(mut s) = timeline.state.lock() else { return };
         let now = frame.now_ms;
@@ -1565,6 +1682,22 @@ fn run_script_animations(frame: &AnimationFrame, target: AnimTarget, computed: &
         let mut events = Vec::new();
         let mut out = Vec::new();
         for a in s.script.iter_mut().filter(|a| a.target == target && !a.ctl.cancelled) {
+            if a.spec.timeline.is_progress_based() {
+                // Scroll-driven: sampled at the measured scroll position, converted to
+                // the proportions of the timeline (a paused one keeps its position).
+                let measured = frame.scroll.as_ref().and_then(|snap| {
+                    let source = snap.lookup(target, &a.spec.timeline)?;
+                    source.position(a.spec.range_start, a.spec.range_end, computed.font_size as f64, snap.viewport())
+                });
+                if !(a.ctl.clock.held && a.progress.is_some()) {
+                    a.progress = measured;
+                }
+                if let Some(pos) = a.progress {
+                    let pspec = crate::scroll_timeline::progress_timing(&a.spec);
+                    progress_work.push((a.rule.clone(), pspec, pos));
+                }
+                continue;
+            }
             let end = end_time(&a.spec);
             let local = a.ctl.clock.local_clamped(now, end);
             let done = finished_at(&a.ctl.clock, local, end);
@@ -1596,6 +1729,14 @@ fn run_script_animations(frame: &AnimationFrame, target: AnimTarget, computed: &
             apply_keyframes(&rule, &spec, smp, computed, cascade);
         }
     }
+    for (rule, mut spec, pos) in progress_work {
+        if let Some(mut smp) = crate::scroll_timeline::sample_progress(&spec, &pos) {
+            stacking_side_effect(&rule, computed);
+            smp.progress = spec.easing.apply(smp.progress, smp.before);
+            spec.easing = Easing::Linear;
+            apply_keyframes(&rule, &spec, smp, computed, cascade);
+        }
+    }
 }
 
 fn run_css_animations(
@@ -1611,6 +1752,10 @@ fn run_css_animations(
             continue;
         }
         let Some(rule) = frame.keyframes.get(&spec.name).cloned() else { continue };
+        if spec.timeline.is_progress_based() {
+            run_progress_animation(frame, state.as_deref_mut(), target, index, spec, &rule, computed, cascade);
+            continue;
+        }
         // When did it start, and how much time has passed for it?
         let local = if let Some(s) = state.as_mut() {
             let pass_gen = frame.generation;
@@ -1623,6 +1768,7 @@ fn run_css_animations(
                 phase: 0,
                 iteration: 0.0,
                 spec: spec.clone(),
+                progress: None,
             });
             rec.seen = pass_gen;
             if rec.css_paused != spec.paused {
@@ -1689,6 +1835,96 @@ fn run_css_animations(
         stacking_side_effect(&rule, computed);
         apply_keyframes(&rule, &spec, sample, computed, cascade);
     }
+}
+
+/// One animation attached to a scroll or view timeline (Scroll-driven Animations 1):
+/// its time is the scroll position, so it is sampled from the measured snapshot instead
+/// of the clock, keeps no frames coming, and has no effect while its timeline is inactive.
+#[allow(clippy::too_many_arguments)]
+fn run_progress_animation(
+    frame: &AnimationFrame,
+    state: Option<&mut TimelineState>,
+    target: AnimTarget,
+    index: usize,
+    mut spec: AnimationSpec,
+    rule: &KeyframesRule,
+    computed: &mut ComputedValues,
+    cascade: &ElementCascade<'_>,
+) {
+    use crate::scroll_timeline::{progress_phase, progress_timing, sample_progress};
+    let measured = frame.scroll.as_ref().and_then(|snap| {
+        let source = snap.lookup(target, &spec.timeline)?;
+        source.position(spec.range_start, spec.range_end, computed.font_size as f64, snap.viewport())
+    });
+    let mut pos = measured;
+    if let Some(s) = state {
+        let pass_gen = frame.generation;
+        let key = (target, index, spec.name.clone());
+        let now = frame.now_ms;
+        let rec = s.animations.entry(key).or_insert_with(|| Record {
+            ctl: Control::new(now),
+            css_paused: spec.paused,
+            seen: pass_gen,
+            phase: 0,
+            iteration: 0.0,
+            spec: spec.clone(),
+            progress: None,
+        });
+        rec.seen = pass_gen;
+        if rec.css_paused != spec.paused {
+            rec.css_paused = spec.paused;
+            rec.ctl.play_override = None;
+        }
+        rec.ctl.timing.apply(&mut spec);
+        rec.spec = spec.clone();
+        if rec.ctl.cancelled {
+            return;
+        }
+        let paused = rec.ctl.play_override.unwrap_or(spec.paused);
+        if paused && rec.progress.is_some() {
+            pos = rec.progress;
+        } else {
+            rec.progress = measured;
+        }
+        let pspec = progress_timing(&spec);
+        let phase = pos.map_or(0, |p| progress_phase(&pspec, &p));
+        let iteration = match pos {
+            Some(p) if phase == 2 && pspec.duration_ms > 0.0 => {
+                ((crate::scroll_timeline::progress_local(&p) - pspec.delay_ms) / pspec.duration_ms).floor().min(pspec.iterations - 1.0).max(0.0)
+            }
+            _ => rec.iteration,
+        };
+        let (prev_phase, prev_iter) = (rec.phase, rec.iteration);
+        rec.phase = phase;
+        rec.iteration = iteration;
+        let (start, end, iter) = match (prev_phase, phase) {
+            (0 | 1, 2) | (3, 2) => (true, false, false),
+            (0 | 1, 3) | (3, 1) => (true, true, false),
+            (2, 3) | (2, 1) => (false, true, false),
+            (2, 2) => (false, false, iteration != prev_iter),
+            _ => (false, false, false),
+        };
+        // Elapsed time on a progress-based timeline is reported as the animation's own
+        // time, converted back from the proportion of its range.
+        let to_ms = |p: f64| if pspec.duration_ms > 0.0 && spec.duration_ms > 0.0 { p * spec.duration_ms / pspec.duration_ms } else { 0.0 };
+        let mut push = |kind: &'static str, elapsed_ms: f64| {
+            s.events.push(AnimationEvent { target, kind, name: spec.name.clone(), elapsed_s: elapsed_ms / 1000.0 });
+        };
+        if start {
+            push("animationstart", 0.0);
+        }
+        if iter {
+            push("animationiteration", to_ms(iteration * pspec.duration_ms));
+        }
+        if end {
+            push("animationend", to_ms(pspec.duration_ms * pspec.iterations));
+        }
+    }
+    let Some(pos) = pos else { return };
+    let pspec = progress_timing(&spec);
+    let Some(sample) = sample_progress(&pspec, &pos) else { return };
+    stacking_side_effect(rule, computed);
+    apply_keyframes(rule, &pspec, sample, computed, cascade);
 }
 
 fn apply_keyframes(
@@ -1985,6 +2221,10 @@ mod tests {
             fill,
             paused: false,
             end_delay_ms: 0.0,
+            duration_auto: false,
+            timeline: crate::scroll_timeline::TimelineRef::Auto,
+            range_start: crate::scroll_timeline::RangeEdge::Normal,
+            range_end: crate::scroll_timeline::RangeEdge::Normal,
         };
         assert!(sample(&spec(FillMode::None, AnimationDirection::Normal, 1.0), 0.0).is_none());
         assert_eq!(sample(&spec(FillMode::Backwards, AnimationDirection::Normal, 1.0), 0.0).unwrap().progress, 0.0);

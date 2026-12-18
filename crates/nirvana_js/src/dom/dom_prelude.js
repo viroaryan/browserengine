@@ -1111,8 +1111,14 @@
   }
   getter(EP, 'clientWidth', function () { return Math.round(metric(this, 2)); });
   getter(EP, 'clientHeight', function () { return Math.round(metric(this, 3)); });
-  getter(EP, 'clientTop', function () { return 0; });
-  getter(EP, 'clientLeft', function () { return 0; });
+  // Border widths of a box; inline boxes and boxes without layout report 0 (CSSOM View).
+  function borderEdge(el, side) {
+    var cs; try { cs = g.getComputedStyle ? g.getComputedStyle(el) : null; } catch (e) { cs = null; }
+    if (!cs || cs.display === 'inline' || cs.display === 'none') return 0;
+    return num(cs['border' + side + 'Width'], 0);
+  }
+  getter(EP, 'clientTop', function () { return Math.round(borderEdge(this, 'Top')); });
+  getter(EP, 'clientLeft', function () { return Math.round(borderEdge(this, 'Left')); });
   getter(EP, 'scrollWidth', function () { return Math.round(metric(this, 4)); });
   getter(EP, 'scrollHeight', function () { return Math.round(metric(this, 5)); });
   getter(EP, 'scrollTop', function () { return isPageScroller(this) ? g.scrollY : metric(this, 1); },
@@ -1121,8 +1127,25 @@
     function (v) { scrollElementTo(this, +v || 0, NaN); });
   getter(HP, 'offsetWidth', function () { return Math.round(num(rect(this).width, 0)); });
   getter(HP, 'offsetHeight', function () { return Math.round(num(rect(this).height, 0)); });
-  getter(HP, 'offsetTop', function () { return Math.round(num(rect(this).top, 0) + (g.scrollY || 0)); });
-  getter(HP, 'offsetLeft', function () { return Math.round(num(rect(this).left, 0)); });
+  // CSSOM View: the border edge relative to the offsetParent's padding edge; relative to
+  // the page when the offsetParent is <body> or none (a fixed box stays viewport-relative).
+  function offsetXY(el) {
+    var r = rect(el), x = num(r.left, 0), y = num(r.top, 0);
+    var p = el.offsetParent;
+    if (p && p !== doc.body) {
+      // The offsetParent's own scroll does not move its content's offsets.
+      var pr = rect(p), ps = elScrollInfo(p) || [0, 0];
+      return [x - num(pr.left, 0) - borderEdge(p, 'Left') + num(ps[0], 0),
+              y - num(pr.top, 0) - borderEdge(p, 'Top') + num(ps[1], 0)];
+    }
+    if (!p) {
+      var cs; try { cs = g.getComputedStyle ? g.getComputedStyle(el) : null; } catch (e) { cs = null; }
+      if (cs && cs.position === 'fixed') return [x, y];
+    }
+    return [x + (g.scrollX || 0), y + (g.scrollY || 0)];
+  }
+  getter(HP, 'offsetTop', function () { return Math.round(offsetXY(this)[1]); });
+  getter(HP, 'offsetLeft', function () { return Math.round(offsetXY(this)[0]); });
   // Nearest positioned ancestor, a table cell/table, or <body>; null for <body>, <html>,
   // fixed elements and detached nodes, so `while (el = el.offsetParent)` loops end.
   getter(HP, 'offsetParent', function () {
@@ -1135,7 +1158,8 @@
       if (p === doc.body) return p;
       var st = cs(p);
       if (st && st.position && st.position !== 'static') return p;
-      if (/^(TD|TH|TABLE)$/.test(p.tagName)) return p;
+      // A table cell or table is the offsetParent only of statically positioned boxes.
+      if ((!own || own.position === 'static') && /^(TD|TH|TABLE)$/.test(p.tagName)) return p;
     }
     return null;
   });
@@ -2085,7 +2109,9 @@
   if (typeof g.CSS.supports !== 'function') {
     g.CSS.supports = function (prop, value) {
       var s = value === undefined ? String(prop) : prop + ':' + value;
-      return !/(^|[^-])(container-type|anchor-name|view-transition|@container|:has\()/.test(s);
+      // Container queries, `:has()` and scroll-driven animations are supported; anchor
+      // positioning and view transitions are not yet.
+      return !/(^|[^-])(anchor-name|position-anchor|view-transition)/.test(s);
     };
   }
   if (typeof g.CSS.escape !== 'function') {

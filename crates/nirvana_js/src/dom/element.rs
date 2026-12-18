@@ -468,22 +468,7 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
             let rect = id.and_then(|id| h.layout_rects.borrow().get(&id).copied());
             // Scrolled ancestor boxes move their content up and left.
             let (ex, ey) = match id {
-                Some(id) if rect.is_some() => {
-                    let scrolls = h.element_scroll.borrow();
-                    let mut acc = (0.0f32, 0.0f32);
-                    if !scrolls.is_empty() {
-                        let dom = h.dom.borrow();
-                        let mut cur = dom.parent(id);
-                        while let Some(p) = cur {
-                            if let Some(&(sx, sy)) = scrolls.get(&p) {
-                                acc.0 += sx;
-                                acc.1 += sy;
-                            }
-                            cur = dom.parent(p);
-                        }
-                    }
-                    acc
-                }
+                Some(id) if rect.is_some() => scrolled_shift(&h, id),
                 _ => (0.0, 0.0),
             };
             let rect = rect.map(|[rx, ry, rw, rh, f]| [rx - ex, ry - ey, rw, rh, f]);
@@ -1010,4 +995,35 @@ fn scoped_sibling(dom: &DomTree, id: NodeId, forward: bool) -> Option<NodeId> {
             .and_then(|n| if forward { n.next_sibling } else { n.prev_sibling });
     }
     None
+}
+
+/// How far scrolled ancestors move a box up and left, less how far stuck boxes (the box
+/// itself or an ancestor stuck inside an element scroller) move it back, for the scroll
+/// offsets current now: a read right after `scrollLeft = …` matches the next frame.
+fn scrolled_shift(h: &DomHandle, id: NodeId) -> (f32, f32) {
+    let scrolls = h.element_scroll.borrow();
+    if scrolls.is_empty() {
+        return (0.0, 0.0);
+    }
+    let sticky = h.sticky_boxes.borrow();
+    let dom = h.dom.borrow();
+    let mut acc = (0.0f32, 0.0f32);
+    let mut cur = Some(id);
+    while let Some(n) = cur {
+        if let Some((scroller, sb)) = sticky.get(&n) {
+            let s = scrolls.get(scroller).copied().unwrap_or((0.0, 0.0));
+            let (dx, dy) = sb.offset(s);
+            acc.0 -= dx;
+            acc.1 -= dy;
+        }
+        let parent = dom.parent(n);
+        if let Some(p) = parent
+            && let Some(&(sx, sy)) = scrolls.get(&p)
+        {
+            acc.0 += sx;
+            acc.1 += sy;
+        }
+        cur = parent;
+    }
+    acc
 }

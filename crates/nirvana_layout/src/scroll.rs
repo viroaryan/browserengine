@@ -57,6 +57,19 @@ pub fn scroll_geometry_with(
     let pad = b.dimensions.padding;
     let (mut right, mut bottom) = (client.x(), client.y());
     let mut stack: Vec<(&LayoutBox, f32, f32)> = b.children.iter().map(|c| (c, 0.0, 0.0)).collect();
+    // CSS Overflow 3 §2.2: the block-end margins of the box's in-flow and floated children
+    // are part of its scrollable overflow, so a last child's `margin-bottom` can be
+    // scrolled to (as in every browser), and the margin does not vanish at the end.
+    for c in &b.children {
+        if matches!(c.position_mode, Position::Absolute | Position::Fixed) {
+            continue;
+        }
+        let bb = c.dimensions.border_box();
+        if (bb.width() > 0.0 || bb.height() > 0.0) && c.dimensions.margin.bottom > 0.0 {
+            let (_, ty) = c.node_id().map_or((0.0, 0.0), translate);
+            bottom = bottom.max(c.dimensions.margin_box().bottom() + ty);
+        }
+    }
     // Text directly in the box (anonymous inline content).
     for r in &b.text_runs {
         right = right.max(r.rect.right());

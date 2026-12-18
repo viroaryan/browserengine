@@ -21,6 +21,7 @@ pub mod retained_dl;
 pub mod safe_image_decode;
 pub mod shadow;
 mod sticky;
+pub use sticky::element_sticky_boxes;
 pub mod svg;
 pub mod tile_compositor;
 pub mod webp_anim;

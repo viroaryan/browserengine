@@ -292,7 +292,10 @@ fn run(args: &[String]) -> i32 {
                 let mut result = ("PASS", String::new());
                 for (href, is_match) in &refs {
                     let ref_path = file.parent().unwrap_or(&root).join(href.split(['?', '#']).next().unwrap_or(href));
-                    let ref_url = if href.starts_with('/') { format!("{base}{href}") } else { url_of(&ref_path) };
+                    // Keep the reference's query: refs such as `animation-update-ref.html?translate=40px`
+                    // read their expected state from it.
+                    let query = href.find(['?', '#']).map_or("", |i| &href[i..]);
+                    let ref_url = if href.starts_with('/') { format!("{base}{href}") } else { format!("{}{query}", url_of(&ref_path)) };
                     match render(&me, &ref_url, &tmp_dir.join("ref.rgba")) {
                         Shot::Failed(why) => {
                             result = ("BROKEN", format!("reference {href}: {why}"));
