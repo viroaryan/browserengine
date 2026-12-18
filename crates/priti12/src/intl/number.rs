@@ -668,6 +668,13 @@ fn render(opts: &NumberFormatOptions, value: &NumValue, approximately: bool) -> 
 
     let (outer_pre, outer_suf, outer_key) = match outer_pattern(opts, category) {
         Some((pat, key)) => {
+            // A pattern without `{0}` (Arabic dual "ساعتان", "two hours") names the amount
+            // itself, so the number and its sign are not shown (as ICU does).
+            if !pat.contains("{0}") {
+                middle_pre.clear();
+                number.clear();
+                middle_suf.clear();
+            }
             let (a, b) = outer_parts(&pat, opts.style == NumberStyle::Unit);
             (a, b, Some(key))
         }

@@ -113,7 +113,7 @@ fn intl_plural_rules_collator_relative_list_display_segmenter_and_locale() {
     assert!(out.contains(r#""hiTomorrow":"कल""#), "got: {out}");
     assert!(out.contains(r#""hiAgo":"3 दिन पहले""#), "got: {out}");
     assert!(out.contains(r#""frTomorrow":"demain""#), "got: {out}");
-    assert!(out.contains(r#""hiList":"दिल्ली, मुंबई और बेंगलुरु""#), "got: {out}");
+    assert!(out.contains(r#""hiList":"दिल्ली, मुंबई, और बेंगलुरु""#), "got: {out}");
     assert!(out.contains(r#""hiIndia":"भारत""#), "got: {out}");
     // "नमस्ते" = न, म, स्ते -> 3 grapheme clusters!
     assert!(out.contains(r#""devaClusters":3"#), "got: {out}");

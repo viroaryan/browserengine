@@ -503,6 +503,7 @@
     makeDateTimeFormat(Intl, defCtor, defMethod, defGetter, defTag);
     makeRelativeTimeFormat(Intl, defCtor, defMethod, defGetter, defTag);
     makeListFormat(Intl, defCtor, defMethod, defGetter, defTag);
+    makeDurationFormat(Intl, defCtor, defMethod, defGetter, defTag);
     makeDisplayNames(Intl, defCtor, defMethod, defGetter, defTag);
     makeSegmenter(Intl, defCtor, defMethod, defGetter, defTag);
     return Intl;
@@ -1662,6 +1663,125 @@
       return o;
     }, 0);
     defTag(proto, 'Intl.ListFormat');
+  }
+
+  // ---- Intl.DurationFormat (ECMA-402 §15) ---------------------------------------------------
+
+  var DF_UNITS = ['years', 'months', 'weeks', 'days', 'hours', 'minutes', 'seconds', 'milliseconds',
+    'microseconds', 'nanoseconds'];
+  var DF_DATE_STYLES = ['long', 'short', 'narrow'];
+  var DF_TIME_STYLES = ['long', 'short', 'narrow', 'numeric', '2-digit'];
+  var DF_SUBSECOND_STYLES = ['long', 'short', 'narrow', 'numeric'];
+
+  function makeDurationFormat(Intl, defCtor, defMethod, defGetter, defTag) {
+    var proto = {};
+    // GetDurationUnitOptions: the style and display of unit `i`.
+    function unitOptions(options, i, baseStyle, prevStyle, twoDigitHours) {
+      var unit = DF_UNITS[i];
+      var values = i < 4 ? DF_DATE_STYLES : (i < 7 ? DF_TIME_STYLES : DF_SUBSECOND_STYLES);
+      var style = getOption(options, unit, 'string', values, undefined);
+      var displayDefault = 'always';
+      if (style === undefined) {
+        if (baseStyle === 'digital') {
+          if (unit !== 'hours' && unit !== 'minutes' && unit !== 'seconds') displayDefault = 'auto';
+          style = i < 4 ? 'short' : 'numeric';
+        } else if (prevStyle === 'fractional' || prevStyle === 'numeric' || prevStyle === '2-digit') {
+          if (unit !== 'minutes' && unit !== 'seconds') displayDefault = 'auto';
+          style = 'numeric';
+        } else {
+          displayDefault = 'auto';
+          style = baseStyle;
+        }
+      }
+      if (style === 'numeric' && i >= 7) {
+        style = 'fractional';
+        displayDefault = 'auto';
+      }
+      var display = getOption(options, unit + 'Display', 'string', ['auto', 'always'], displayDefault);
+      if (display === 'always' && style === 'fractional') {
+        throw new RangeErr(unit + 'Display cannot be "always" when ' + unit + ' is fractional');
+      }
+      if (prevStyle === 'fractional' && style !== 'fractional') {
+        throw new RangeErr(unit + ' must be numeric after a fractional unit');
+      }
+      if (prevStyle === 'numeric' || prevStyle === '2-digit') {
+        if (style !== 'fractional' && style !== 'numeric' && style !== '2-digit') {
+          throw new RangeErr(unit + ' must be numeric after a numeric unit');
+        }
+        if (unit === 'minutes' || unit === 'seconds') style = '2-digit';
+      }
+      if (unit === 'hours' && twoDigitHours && style === 'numeric') style = '2-digit';
+      return { style: style, display: display };
+    }
+    function DurationFormat() {
+      if (new.target === undefined) throw new TypeErr("Constructor Intl.DurationFormat requires 'new'");
+      var locales = arguments[0], options = arguments[1];
+      var df = objCreate(protoFrom(new.target, proto));
+      var requested = canonicalizeLocaleList(locales);
+      options = getOptionsObject(options);
+      var opt = objCreate(null);
+      getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
+      var nu = getOption(options, 'numberingSystem', 'string', undefined, undefined);
+      if (nu !== undefined && !isUnicodeType(nu)) throw new RangeErr('Invalid numberingSystem : ' + nu);
+      opt.nu = nu;
+      var r = resolveLocale(AVAILABLE, requested, opt, ['nu'], function (l) { return nuData(l); });
+      var s = newSlots(df, 'DurationFormat');
+      s.locale = r.locale;
+      s.dataLocale = r.dataLocale;
+      s.numberingSystem = r.nu;
+      s.style = getOption(options, 'style', 'string', ['long', 'short', 'narrow', 'digital'], 'short');
+      var twoDigitHours = H.info('twoDigitHours', s.dataLocale) === true;
+      var prevStyle = '', spec = '';
+      s.units = [];
+      for (var i = 0; i < DF_UNITS.length; i++) {
+        var u = unitOptions(options, i, s.style, prevStyle, twoDigitHours);
+        lpush(s.units, u);
+        if (i >= 4 && i <= 8) prevStyle = u.style;
+        spec += (i ? ',' : '') + u.style + (u.display === 'always' ? '!' : '');
+      }
+      s.fractionalDigits = getNumberOption(options, 'fractionalDigits', 0, 9, undefined);
+      s.native = objCreate(null);
+      s.native.style = s.style;
+      s.native.numberingSystem = s.numberingSystem;
+      s.native.units = spec;
+      s.native.fractionalDigits = s.fractionalDigits;
+      return df;
+    }
+    defCtor('DurationFormat', DurationFormat, 0, proto);
+    defMethod(proto, 'format', function (duration) {
+      var s = requireSlots(this, 'DurationFormat', 'format');
+      var parts = H.duration(s.dataLocale, s.native, duration), out = '';
+      for (var i = 0; i < parts.length; i++) out += parts[i].value;
+      return out;
+    }, 1);
+    defMethod(proto, 'formatToParts', function (duration) {
+      var s = requireSlots(this, 'DurationFormat', 'formatToParts');
+      return H.duration(s.dataLocale, s.native, duration);
+    }, 1);
+    defMethod(proto, 'resolvedOptions', function () {
+      var s = requireSlots(this, 'DurationFormat', 'resolvedOptions');
+      var o = {};
+      cdp(o, 'locale', s.locale);
+      cdp(o, 'numberingSystem', s.numberingSystem);
+      cdp(o, 'style', s.style);
+      for (var i = 0; i < DF_UNITS.length; i++) {
+        var u = s.units[i];
+        cdp(o, DF_UNITS[i], u.style === 'fractional' ? 'numeric' : u.style);
+        cdp(o, DF_UNITS[i] + 'Display', u.display);
+      }
+      if (s.fractionalDigits !== undefined) cdp(o, 'fractionalDigits', s.fractionalDigits);
+      return o;
+    }, 0);
+    defTag(proto, 'Intl.DurationFormat');
+    // Temporal.Duration.prototype.toLocaleString (Temporal §7.3.23 with ECMA-402).
+    INTERNAL.durationToLocale = function (duration, locales, options) {
+      var df = reflectConstruct(DurationFormat, [locales, options]);
+      var s = requireSlots(df, 'DurationFormat', 'format');
+      var parts = H.duration(s.dataLocale, s.native, duration);
+      var out = '';
+      for (var i = 0; i < parts.length; i++) out += parts[i].value;
+      return out;
+    };
   }
 
   // ---- Intl.DisplayNames (ECMA-402 §12) -----------------------------------------------------

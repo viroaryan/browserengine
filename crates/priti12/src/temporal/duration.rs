@@ -581,7 +581,18 @@ fn to_json(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(Val::str(&duration_to_string(&d, Precision::Auto)))
 }
 
-fn to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
+/// Temporal.Duration.prototype.toLocaleString: `new Intl.DurationFormat(locales,
+/// options).format(this)`, through the entry point that `intl_boot.js` defines (it uses the
+/// realm's own %Intl.DurationFormat%). Without Intl it falls back to the ISO string.
+fn to_locale_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
+    this_dur(vm, &this)?;
+    let global = Val::Object(vm.global);
+    let f = vm.get_v(&global, "__pritiIntlDurationToLocale")?;
+    if let Val::Object(_) = f {
+        let locales = args.first().cloned().unwrap_or(Val::Undefined);
+        let options = args.get(1).cloned().unwrap_or(Val::Undefined);
+        return vm.call_v(&f, Val::Undefined, &[this, locales, options]);
+    }
     to_json(vm, this, &[], None)
 }
 

@@ -49,7 +49,7 @@
     nfFmt: g.__pritiIntlNfFormat, nfParts: g.__pritiIntlNfParts, nfRange: g.__pritiIntlNfRange,
     dtfFmt: g.__pritiIntlDtfFormat, dtfParts: g.__pritiIntlDtfParts,
     plural: g.__pritiIntlPluralSelect, pluralRange: g.__pritiIntlPluralRange, collate: g.__pritiIntlColCompare,
-    rtf: g.__pritiIntlRtfFormat, rtfParts: g.__pritiIntlRtfParts, list: g.__pritiIntlListParts,
+    rtf: g.__pritiIntlRtfFormat, rtfParts: g.__pritiIntlRtfParts, list: g.__pritiIntlListParts, duration: g.__pritiIntlDurationParts,
     dn: g.__pritiIntlDisplayName, seg: g.__pritiIntlSegment
   };
   var SymbolToPrimitive = Symbol.toPrimitive;
@@ -94,6 +94,11 @@
       },
       writable: true, configurable: true, enumerable: false
     });
+    // Temporal.Duration.prototype.toLocaleString (native) formats through this.
+    defProp(g, '__pritiIntlDurationToLocale', { value: function (d, l, o) {
+      getIntl();
+      return INTERNAL.durationToLocale(d, l, o);
+    } });
     if (typeof BigInt === 'function') {
       var bigValueOf = uncurry(BigInt.prototype.valueOf);
       defProp(BigInt.prototype, 'toLocaleString', {

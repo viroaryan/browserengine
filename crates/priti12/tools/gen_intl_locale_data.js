@@ -1,6 +1,7 @@
 // Generates crates/priti12/src/intl/locale_data.rs from the Unicode CLDR JSON packages.
 //
-//   npm install cldr-core cldr-bcp47 cldr-localenames-full cldr-numbers-full cldr-dates-full
+//   npm install --no-save --legacy-peer-deps cldr-core@48.0.0 cldr-bcp47@48.0.0 cldr-localenames-full@48.0.0
+//     cldr-numbers-full@48.0.0 cldr-dates-full@48.0.0 cldr-units-full@48.0.0 cldr-misc-full@48.0.0
 //   (in any scratch folder; --legacy-peer-deps if npm complains)
 //   node tools/gen_intl_locale_data.js <that folder>/node_modules > src/intl/locale_data.rs
 //
@@ -290,7 +291,7 @@ for (const loc of DN_LOCALES) {
 const NUMBER_LOCALES = ['en', 'en-GB', 'en-IN', 'en-AU', 'en-CA', 'hi', 'bn', 'ta', 'te', 'mr', 'gu', 'kn', 'ml',
   'pa', 'ur', 'or', 'as', 'ne', 'fr', 'fr-CA', 'de', 'de-CH', 'es', 'es-MX', 'pt', 'pt-PT', 'it', 'nl', 'sv', 'da',
   'nb', 'fi', 'pl', 'cs', 'ru', 'uk', 'tr', 'el', 'he', 'ar', 'fa', 'ja', 'ko', 'zh', 'zh-Hant', 'th', 'vi', 'id',
-  'ms', 'ro', 'hu', 'sw', 'fil'];
+  'ms', 'ro', 'hu', 'sw', 'fil', 'sr', 'hr', 'bg', 'sk', 'sl', 'ca'];
 const SANCTIONED_UNITS = ['acre', 'bit', 'byte', 'celsius', 'centimeter', 'day', 'degree', 'fahrenheit',
   'fluid-ounce', 'foot', 'gallon', 'gigabit', 'gigabyte', 'gram', 'hectare', 'hour', 'inch', 'kilobit',
   'kilobyte', 'kilogram', 'kilometer', 'liter', 'megabit', 'megabyte', 'meter', 'microsecond', 'mile',
@@ -298,7 +299,7 @@ const SANCTIONED_UNITS = ['acre', 'bit', 'byte', 'celsius', 'centimeter', 'day',
   'percent', 'petabyte', 'pound', 'second', 'stone', 'terabit', 'terabyte', 'week', 'yard', 'year'];
 {
   const SYMBOL_KEYS = ['decimal', 'group', 'percentSign', 'plusSign', 'minusSign', 'exponential',
-    'superscriptingExponent', 'perMille', 'infinity', 'nan', 'approximatelySign'];
+    'superscriptingExponent', 'perMille', 'infinity', 'nan', 'approximatelySign', 'timeSeparator'];
   const rows = [];
   const joinForms = (forms) => {
     for (const f of forms) if (f.includes('|')) throw new Error(`'|' in CLDR value ${f}`);
@@ -408,6 +409,20 @@ const SANCTIONED_UNITS = ['acre', 'bit', 'byte', 'celsius', 'centimeter', 'day',
         const m = /^[a-z]+-([a-z-]+)-per-([a-z-]+)$/.exec(k);
         if (!m || !SANCTIONED_UNITS.includes(m[1]) || !SANCTIONED_UNITS.includes(m[2])) continue;
         L(`u:${width}:${m[1]}-per-${m[2]}`, unitForms(w[k]));
+      }
+    }
+    // The `h:mm` duration pattern: its separator joins digital durations, and `hh` means
+    // two-digit hours (Intl.DurationFormat).
+    L('dur:hm', units['durationUnit-type-hm'].durationUnitPattern);
+    // List patterns (cldr-misc-full): `l:<type>:<style>` holds the `2`, `start`, `middle`
+    // and `end` patterns of a conjunction, disjunction or unit list.
+    const lists = req(`cldr-misc-full/main/${loc}/listPatterns.json`).main[loc].listPatterns;
+    for (const [type, cldrType] of [['conjunction', 'standard'], ['disjunction', 'or'], ['unit', 'unit']]) {
+      for (const style of ['long', 'short', 'narrow']) {
+        const d = lists[`listPattern-type-${cldrType}${style === 'long' ? '' : `-${style}`}`]
+          || lists[`listPattern-type-${cldrType}`];
+        if (!d) throw new Error(`no ${cldrType} list pattern for ${loc}`);
+        L(`l:${type}:${style}`, joinForms(['2', 'start', 'middle', 'end'].map((k) => `${k}=${d[k]}`)));
       }
     }
     // Relative-time patterns (cldr-dates-full): `r:<width>:<unit>` holds `f-<category>=` future

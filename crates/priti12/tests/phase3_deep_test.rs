@@ -13,9 +13,9 @@ use priti12::gc_stress::{
     PauseHistogram, WriteBarrierAnalyzer, detect_reference_cycles,
 };
 use priti12::intl::cldr::PluralCategory;
+use priti12::intl::duration::{DurationFormatOptions, format_duration, format_duration_parts, is_valid};
 use priti12::intl::cldr_extra::{
-    DurationFormatOptions, DurationFormatter, DurationInput, DurationStyle, IANA_TIMEZONES,
-    UnitDisplay, all_extra_locale_tags, day_period_for_hour, epoch_secs_to_zoned,
+    IANA_TIMEZONES, all_extra_locale_tags, day_period_for_hour, epoch_secs_to_zoned,
     format_extra_currency, format_extra_date_long, format_extra_number,
     format_extra_relative_time, format_utc_offset, list_timezones_by_region, lookup_timezone,
     next_dst_transition, resolve_extra_locale, resolve_utc_offset_secs, select_extra_plural,
@@ -184,101 +184,68 @@ fn extra_12_locales_plural_rules_cardinal_and_ordinal() {
 
 #[test]
 fn duration_format_all_10_units_4_styles_and_format_to_parts() {
-    let full = DurationInput {
-        years: 1.0,
-        months: 2.0,
-        weeks: 3.0,
-        days: 4.0,
-        hours: 5.0,
-        minutes: 6.0,
-        seconds: 7.0,
-        milliseconds: 8.0,
-        microseconds: 9.0,
-        nanoseconds: 10.0,
-    };
+    // Expected strings match Node 24 (ICU 78) for the same input and options.
+    fn opts(tag: &str, style: &str, always: &[usize], fd: Option<u32>) -> DurationFormatOptions {
+        let mut req: [(Option<&str>, Option<&str>); 10] = [(None, None); 10];
+        for &i in always {
+            req[i].1 = Some("always");
+        }
+        DurationFormatOptions::resolve(tag, "latn", style, &req, fd).unwrap()
+    }
+    // years, months, weeks, days, hours, minutes, seconds, ms, us, ns
+    let full = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
 
-    let long_en = DurationFormatter::new(DurationFormatOptions::new("en-US", DurationStyle::Long)).unwrap();
-    let long_str = long_en.format(&full).unwrap();
-    assert!(long_str.contains("1 year"), "got: {long_str}");
-    assert!(long_str.contains("2 months"), "got: {long_str}");
-    assert!(long_str.contains("10 nanoseconds"), "got: {long_str}");
-
-    let parts = long_en.format_to_parts(&full).unwrap();
-    let unit_names: Vec<&str> = parts
-        .iter()
-        .filter(|p| p.kind == "unit")
-        .filter_map(|p| p.unit)
-        .collect();
+    let long_en = opts("en-US", "long", &[], None);
+    assert_eq!(
+        format_duration(&long_en, &full),
+        "1 year, 2 months, 3 weeks, 4 days, 5 hours, 6 minutes, 7 seconds, 8 milliseconds, 9 microseconds, 10 nanoseconds"
+    );
+    let parts = format_duration_parts(&long_en, &full);
+    let unit_names: Vec<&str> = parts.iter().filter(|p| p.kind == "unit").filter_map(|p| p.unit).collect();
     assert_eq!(
         unit_names,
-        vec![
-            "year",
-            "month",
-            "week",
-            "day",
-            "hour",
-            "minute",
-            "second",
-            "millisecond",
-            "microsecond",
-            "nanosecond"
-        ]
+        vec!["year", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"]
     );
 
-    let narrow_en = DurationFormatter::new(DurationFormatOptions::new("en-US", DurationStyle::Narrow)).unwrap();
-    let narrow_str = narrow_en.format(&DurationInput { hours: 2.0, minutes: 15.0, seconds: 30.0, ..Default::default() }).unwrap();
-    assert_eq!(narrow_str, "2h 15m 30s");
+    let mut hms = [0.0; 10];
+    hms[4] = 2.0;
+    hms[5] = 15.0;
+    hms[6] = 30.0;
+    assert_eq!(format_duration(&opts("en-US", "narrow", &[], None), &hms), "2h 15m 30s");
 
-    // Digital style with sub-second folding & custom fractionalDigits
-    let mut dig_opts = DurationFormatOptions::new("en-US", DurationStyle::Digital);
-    dig_opts.fractional_digits = Some(6);
-    let dig = DurationFormatter::new(dig_opts).unwrap();
-    let dig_str = dig
-        .format(&DurationInput {
-            days: 2.0,
-            hours: 3.0,
-            minutes: 4.0,
-            seconds: 5.0,
-            milliseconds: 123.0,
-            microseconds: 456.0,
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(dig_str, "2 days, 3:04:05.123456");
+    // Digital style folds sub-second units into the seconds, with fractionalDigits.
+    let mut dig = [0.0; 10];
+    dig[3] = 2.0;
+    dig[4] = 3.0;
+    dig[5] = 4.0;
+    dig[6] = 5.0;
+    dig[7] = 123.0;
+    dig[8] = 456.0;
+    assert_eq!(format_duration(&opts("en-US", "digital", &[], Some(6)), &dig), "2 days, 3:04:05.123456");
 
-    // Negative duration + localized Hindi / Korean / Polish / Portuguese
-    let neg = DurationInput { hours: -2.0, minutes: -30.0, ..Default::default() };
-    assert_eq!(
-        DurationFormatter::new(DurationFormatOptions::new("en-US", DurationStyle::Short))
-            .unwrap()
-            .format(&neg)
-            .unwrap(),
-        "-2 hr, 30 min"
-    );
-    assert_eq!(
-        DurationFormatter::new(DurationFormatOptions::new("ko-KR", DurationStyle::Long))
-            .unwrap()
-            .format(&DurationInput { hours: 2.0, minutes: 30.0, ..Default::default() })
-            .unwrap(),
-        "2시간 30분"
-    );
-    assert_eq!(
-        DurationFormatter::new(DurationFormatOptions::new("hi-IN", DurationStyle::Long))
-            .unwrap()
-            .format(&DurationInput { days: 1.0, hours: 2.0, ..Default::default() })
-            .unwrap(),
-        "1 दिन और 2 घंटे"
-    );
+    // Only the first unit carries the sign; Korean and Hindi lists.
+    let mut neg = [0.0; 10];
+    neg[4] = -2.0;
+    neg[5] = -30.0;
+    assert_eq!(format_duration(&opts("en-US", "short", &[], None), &neg), "-2 hr, 30 min");
+    let mut hm = [0.0; 10];
+    hm[4] = 2.0;
+    hm[5] = 30.0;
+    assert_eq!(format_duration(&opts("ko-KR", "long", &[], None), &hm), "2시간 30분");
+    let mut dh = [0.0; 10];
+    dh[3] = 1.0;
+    dh[4] = 2.0;
+    assert_eq!(format_duration(&opts("hi-IN", "long", &[], None), &dh), "1 दिन और 2 घंटे");
 
-    // Zero duration falls back to 0 seconds; always-display forces zero unit
-    let mut always_opts = DurationFormatOptions::new("en-US", DurationStyle::Short);
-    always_opts.hours_display = Some(UnitDisplay::Always);
-    let always_fmt = DurationFormatter::new(always_opts).unwrap();
-    assert_eq!(always_fmt.format(&DurationInput::default()).unwrap(), "0 hr");
+    // A zero duration shows nothing unless a unit is displayed always.
+    assert_eq!(format_duration(&opts("en-US", "short", &[], None), &[0.0; 10]), "");
+    assert_eq!(format_duration(&opts("en-US", "short", &[4], None), &[0.0; 10]), "0 hr");
 
-    // Mixed signs rejected per ECMA-402 IsValidDurationRecord
-    let invalid = DurationInput { hours: 1.0, minutes: -5.0, ..Default::default() };
-    assert!(long_en.format(&invalid).is_err());
+    // Mixed signs are rejected (IsValidDuration).
+    let mut mixed = [0.0; 10];
+    mixed[4] = 1.0;
+    mixed[5] = -5.0;
+    assert!(!is_valid(&mixed));
 }
 
 // ============================================================================

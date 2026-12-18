@@ -26,6 +26,8 @@ pub struct Symbols {
     pub infinity: &'static str,
     pub nan: &'static str,
     pub approximately: &'static str,
+    /// The separator of digital time (`:` in most locales, `.` in Danish and Finnish).
+    pub time_separator: &'static str,
 }
 
 const ENGLISH_SYMBOLS: Symbols = Symbols {
@@ -39,6 +41,7 @@ const ENGLISH_SYMBOLS: Symbols = Symbols {
     infinity: "∞",
     nan: "NaN",
     approximately: "~",
+    time_separator: ":",
 };
 
 /// Plural-dependent text: `one=...|other=...|per=...` in the data.
@@ -93,6 +96,15 @@ impl Relative {
     pub fn phrase(&self, offset: &str) -> Option<&'static str> {
         self.lookup(offset)
     }
+}
+
+/// The CLDR patterns of one list type and style; each joins `{0}` and `{1}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListPatterns {
+    pub two: &'static str,
+    pub start: &'static str,
+    pub middle: &'static str,
+    pub end: &'static str,
 }
 
 /// The number formatting data of one CLDR locale.
@@ -152,6 +164,7 @@ impl NumberLocale {
             infinity: f[8],
             nan: f[9],
             approximately: f[10],
+            time_separator: f.get(11).copied().unwrap_or(":"),
         }
     }
 
@@ -223,6 +236,20 @@ impl NumberLocale {
     /// The relative-time patterns of `unit` (`day`, `hour`, ...) at `width`.
     pub fn relative(&self, width: &str, unit: &str) -> Option<Relative> {
         self.get(&format!("r:{width}:{unit}")).map(Relative)
+    }
+
+    /// The list patterns of `kind` (`conjunction`, `disjunction`, `unit`) at `style`.
+    pub fn list(&self, kind: &str, style: &str) -> Option<ListPatterns> {
+        let line = self.get(&format!("l:{kind}:{style}"))?;
+        let field = |k: &str| {
+            line.split('|').find_map(|item| item.split_once('=').filter(|(key, _)| *key == k).map(|(_, v)| v))
+        };
+        Some(ListPatterns { two: field("2")?, start: field("start")?, middle: field("middle")?, end: field("end")? })
+    }
+
+    /// The CLDR `h:mm` duration pattern.
+    pub fn duration_hm(&self) -> &'static str {
+        self.get("dur:hm").unwrap_or("h:mm")
     }
 
     /// The compound `{0}/{1}` pattern at `width`.

@@ -1,12 +1,11 @@
-//! ECMA-402 `Intl.Collator`, `Intl.ListFormat`, `Intl.DisplayNames` and `Intl.Segmenter`.
-//! (`Intl.PluralRules` lives in `plural`, `Intl.RelativeTimeFormat` in `relative`.)
+//! ECMA-402 `Intl.Collator`, `Intl.DisplayNames` and `Intl.Segmenter`. (`Intl.PluralRules`
+//! lives in `plural`, `Intl.RelativeTimeFormat` in `relative`, `Intl.ListFormat` in `list`.)
 //!
 //! Pure safe Rust (`#![forbid(unsafe_code)]`).
 
 use std::cmp::Ordering;
 
-use super::cldr::{LocaleData, resolve_locale};
-use super::number::FormatPart;
+use super::cldr::resolve_locale;
 
 // ---------------------------------------------------------------------------
 // 2. Intl.Collator (Unicode-aware base/accent/case/variant + natural numeric sort)
@@ -160,49 +159,6 @@ pub fn collate_compare(opts: &CollatorOptions, a: &str, b: &str) -> i32 {
     }
 
     0
-}
-
-// ---------------------------------------------------------------------------
-// 4. Intl.ListFormat
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ListType {
-    Conjunction,
-    Disjunction,
-    Unit,
-}
-
-pub fn format_list_parts(loc: &LocaleData, kind: ListType, items: &[String]) -> Vec<FormatPart> {
-    let mut out = Vec::new();
-    match items.len() {
-        0 => {}
-        1 => out.push(FormatPart { kind: "element", value: items[0].clone() }),
-        2 => {
-            let sep = match kind {
-                ListType::Conjunction => loc.list_two_and,
-                ListType::Disjunction => loc.list_two_or,
-                ListType::Unit => loc.list_sep,
-            };
-            out.push(FormatPart { kind: "element", value: items[0].clone() });
-            out.push(FormatPart { kind: "literal", value: sep.into() });
-            out.push(FormatPart { kind: "element", value: items[1].clone() });
-        }
-        n => {
-            let last_sep = match kind {
-                ListType::Conjunction => loc.list_and,
-                ListType::Disjunction => loc.list_or,
-                ListType::Unit => loc.list_sep,
-            };
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    let sep = if i == n - 1 { last_sep } else { loc.list_sep };
-                    out.push(FormatPart { kind: "literal", value: sep.into() });
-                }
-                out.push(FormatPart { kind: "element", value: item.clone() });
-            }
-        }
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------

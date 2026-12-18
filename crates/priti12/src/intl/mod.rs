@@ -22,7 +22,9 @@ pub mod cldr_extra;
 pub mod datetime;
 pub mod decimal;
 pub mod display_names;
+pub mod duration;
 pub mod locale_data;
+pub mod list;
 pub mod locale_id;
 pub mod number;
 pub mod number_data;
@@ -44,8 +46,8 @@ use number::{
     UseGrouping, format_value, format_value_parts,
 };
 use text::{
-    CaseFirst, CollatorOptions, ListType, Sensitivity, collate_compare, display_name,
-    format_list_parts, segment_text,
+    CaseFirst, CollatorOptions, Sensitivity, collate_compare, display_name,
+    segment_text,
 };
 
 type R = Result<Val, Val>;
@@ -545,17 +547,107 @@ fn rtf_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     Ok(Val::Object(vm.heap.alloc(Object::new(Some(vm.realm.array_proto), ObjectKind::Array(arr)))))
 }
 
+/// `__pritiIntlListParts(locale, {type, style}, list)`: the `formatToParts` parts of a list.
 fn lf_format_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     let tag = first_locale_tag(vm, &arg(args, 0))?;
-    let loc = resolve_locale(&tag);
     let opts_v = arg(args, 1);
-    let kind = match opt_str(vm, &opts_v, "type")?.as_deref() {
-        Some("disjunction") => ListType::Disjunction,
-        Some("unit") => ListType::Unit,
-        _ => ListType::Conjunction,
+    let kind = opt_str(vm, &opts_v, "type")?.as_deref().and_then(list::ListType::parse).unwrap_or(list::ListType::Conjunction);
+    let style = opt_str(vm, &opts_v, "style")?.unwrap_or_else(|| "long".into());
+    let items = locale_list(vm, &arg(args, 2))?;
+    Ok(parts_to_js(vm, list::format_list_parts(&tag, kind, &style, &items)))
+}
+
+/// ToDurationRecord (ECMA-402 §15.5.2): a duration-like object, a Temporal.Duration or an ISO
+/// duration string, as ten integral values.
+fn to_duration_record(vm: &mut Vm, input: &Val) -> Result<[f64; 10], Val> {
+    if !matches!(input, Val::Object(_)) {
+        if input.is_str() {
+            let s = vm.to_string_v(input)?.to_string();
+            let Some(d) = crate::temporal::parse::parse_duration(&s) else {
+                return Err(vm.range_error_v(&format!("Invalid duration string: {s}")));
+            };
+            if !duration::is_valid(&d.fields) {
+                return Err(vm.range_error_v("Invalid duration"));
+            }
+            return Ok(d.fields.map(|v| v + 0.0));
+        }
+        return Err(vm.type_error_v("Duration must be an object or a string"));
+    }
+    if let Some(crate::temporal::Slot::Duration(d)) = crate::temporal::js::slot_of(vm, input) {
+        return Ok(d.f);
+    }
+    // The fields in alphabetical order, each read and converted before the next.
+    const ORDER: [(&str, usize); 10] = [
+        ("days", 3),
+        ("hours", 4),
+        ("microseconds", 8),
+        ("milliseconds", 7),
+        ("minutes", 5),
+        ("months", 1),
+        ("nanoseconds", 9),
+        ("seconds", 6),
+        ("weeks", 2),
+        ("years", 0),
+    ];
+    let mut out = [0f64; 10];
+    let mut any = false;
+    for (key, i) in ORDER {
+        let v = vm.get_v(input, key)?;
+        if v.is_undefined() {
+            continue;
+        }
+        any = true;
+        let n = vm.to_number_v(&v)?;
+        if !n.is_finite() || n.trunc() != n {
+            return Err(vm.range_error_v(&format!("Duration field '{key}' must be an integer")));
+        }
+        out[i] = n + 0.0;
+    }
+    if !any {
+        return Err(vm.type_error_v("Duration object has no duration fields"));
+    }
+    if !duration::is_valid(&out) {
+        return Err(vm.range_error_v("Invalid duration"));
+    }
+    Ok(out)
+}
+
+/// `__pritiIntlDurationParts(locale, {style, numberingSystem, units, fractionalDigits}, input)`:
+/// the parts of a formatted duration. `units` lists the ten resolved unit styles, comma
+/// separated, each ending in `!` when its display is `always`.
+fn duration_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let tag = first_locale_tag(vm, &arg(args, 0))?;
+    let native = arg(args, 1);
+    let style = opt_str(vm, &native, "style")?.unwrap_or_else(|| "short".into());
+    let numbering_system = match opt_str(vm, &native, "numberingSystem")? {
+        Some(nu) => nu,
+        None => locale_id::default_numbering_system(&tag).to_string(),
     };
-    let list = locale_list(vm, &arg(args, 2))?;
-    Ok(parts_to_js(vm, format_list_parts(loc, kind, &list)))
+    let units_spec = opt_str(vm, &native, "units")?.unwrap_or_default();
+    let mut units: Vec<duration::UnitOptions> = units_spec
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| duration::UnitOptions { style: s.trim_end_matches('!').to_string(), always: s.ends_with('!') })
+        .collect();
+    if units.len() != 10 {
+        units = (0..10).map(|_| duration::UnitOptions { style: style.clone(), always: false }).collect();
+    }
+    let fractional_digits = opt_u32(vm, &native, "fractionalDigits")?;
+    let opts = duration::DurationFormatOptions { tag, numbering_system, style, units, fractional_digits };
+    let values = to_duration_record(vm, &arg(args, 2))?;
+    let parts = duration::format_duration_parts(&opts, &values);
+    let proto = vm.realm.object_proto;
+    let mut arr = Vec::with_capacity(parts.len());
+    for p in parts {
+        let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary));
+        vm.heap.insert_prop(o, Rc::from("type"), Property::data(Val::str(p.kind)));
+        vm.heap.insert_prop(o, Rc::from("value"), Property::data(Val::str(&p.value)));
+        if let Some(u) = p.unit {
+            vm.heap.insert_prop(o, Rc::from("unit"), Property::data(Val::str(u)));
+        }
+        arr.push(Val::Object(o));
+    }
+    Ok(Val::Object(vm.heap.alloc(Object::new(Some(vm.realm.array_proto), ObjectKind::Array(arr)))))
 }
 
 fn dn_of(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
@@ -779,6 +871,7 @@ fn locale_info_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) ->
             let list = locale_id::numbering_systems();
             str_array(vm, &list)
         }
+        "twoDigitHours" => Val::Bool(duration::two_digit_hours(&a)),
         "defaultNumberingSystem" => Val::str(locale_id::default_numbering_system(&a)),
         "nativeNumberingSystem" => match locale_id::native_numbering_system(&a) {
             Some(nu) => Val::str(nu),
@@ -852,6 +945,7 @@ pub fn install_intl_hooks(vm: &mut Vm) {
     def_native_hook(vm, "__pritiIntlRtfFormat", 4, rtf_format);
     def_native_hook(vm, "__pritiIntlRtfParts", 6, rtf_parts);
     def_native_hook(vm, "__pritiIntlListParts", 3, lf_format_parts);
+    def_native_hook(vm, "__pritiIntlDurationParts", 3, duration_parts);
     def_native_hook(vm, "__pritiIntlDisplayName", 4, dn_of);
     def_native_hook(vm, "__pritiIntlSegment", 2, seg_run);
     def_native_hook(vm, "__pritiIntlLocaleParse", 2, locale_parse_hook);

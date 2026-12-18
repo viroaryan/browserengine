@@ -25241,12 +25241,12 @@ zh\tother:other:other\n\
 zu\tone:one:one;one:other:other;other:other:other\n\
 ";
 
-/// CLDR number formatting data per locale (sections start with `@locale`) (26669 entries).
+/// CLDR number formatting data per locale (sections start with `@locale`) (30133 entries).
 pub static NUMBER_DATA: &str = "\
 @en\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -25706,6 +25706,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mph|other={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} and {1}|start={0}, {1}|middle={0}, {1}|end={0}, and {1}\n\
+l:conjunction:short\t2={0} & {1}|start={0}, {1}|middle={0}, {1}|end={0}, & {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0}, or {1}\n\
+l:disjunction:short\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0}, or {1}\n\
+l:disjunction:narrow\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0}, or {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=in {0} year|f-other=in {0} years|p-one={0} year ago|p-other={0} years ago|-1=last year|0=this year|1=next year\n\
 r:long:quarter\tf-one=in {0} quarter|f-other=in {0} quarters|p-one={0} quarter ago|p-other={0} quarters ago|-1=last quarter|0=this quarter|1=next quarter\n\
 r:long:month\tf-one=in {0} month|f-other=in {0} months|p-one={0} month ago|p-other={0} months ago|-1=last month|0=this month|1=next month\n\
@@ -25733,7 +25743,7 @@ r:narrow:second\tf-one=in {0}s|f-other=in {0}s|p-one={0}s ago|p-other={0}s ago|0
 @en-gb\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -26193,6 +26203,16 @@ u:narrow:mile-per-gallon\tone={0}mpgUS|other={0}mpgUS\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mph|other={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} and {1}|start={0}, {1}|middle={0}, {1}|end={0} and {1}\n\
+l:conjunction:short\t2={0} and {1}|start={0}, {1}|middle={0}, {1}|end={0} and {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:disjunction:short\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:disjunction:narrow\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=in {0} year|f-other=in {0} years|p-one={0} year ago|p-other={0} years ago|-1=last year|0=this year|1=next year\n\
 r:long:quarter\tf-one=in {0} quarter|f-other=in {0} quarters|p-one={0} quarter ago|p-other={0} quarters ago|-1=last quarter|0=this quarter|1=next quarter\n\
 r:long:month\tf-one=in {0} month|f-other=in {0} months|p-one={0} month ago|p-other={0} months ago|-1=last month|0=this month|1=next month\n\
@@ -26220,7 +26240,7 @@ r:narrow:second\tf-one=in {0} sec|f-other=in {0} sec|p-one={0} sec ago|p-other={
 @en-in\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -26680,6 +26700,16 @@ u:narrow:mile-per-gallon\tone={0}mpgUS|other={0}mpgUS\n\
 u:narrow:kilometer-per-hour\tone={0}kph|other={0}kph\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mph|other={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} and {1}|start={0}, {1}|middle={0}, {1}|end={0} and {1}\n\
+l:conjunction:short\t2={0} and {1}|start={0}, {1}|middle={0}, {1}|end={0} and {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, and {1}\n\
+l:disjunction:long\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:disjunction:short\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:disjunction:narrow\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=in {0} year|f-other=in {0} years|p-one={0} year ago|p-other={0} years ago|-1=last year|0=this year|1=next year\n\
 r:long:quarter\tf-one=in {0} quarter|f-other=in {0} quarters|p-one={0} quarter ago|p-other={0} quarters ago|-1=last quarter|0=this quarter|1=next quarter\n\
 r:long:month\tf-one=in {0} month|f-other=in {0} months|p-one={0} month ago|p-other={0} months ago|-1=last month|0=this month|1=next month\n\
@@ -26707,7 +26737,7 @@ r:narrow:second\tf-one=in {0} sec|f-other=in {0} sec|p-one={0} sec ago|p-other={
 @en-au\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	e	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	e	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -27166,6 +27196,16 @@ u:narrow:mile-per-gallon\tone={0}mpgUS|other={0}mpgUS\n\
 u:narrow:kilometer-per-hour\tone={0} km/h|other={0} km/h\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mph|other={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} and {1}|start={0}, {1}|middle={0}, {1}|end={0} and {1}\n\
+l:conjunction:short\t2={0} and {1}|start={0}, {1}|middle={0}, {1}|end={0} and {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:disjunction:short\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:disjunction:narrow\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=in {0} year|f-other=in {0} years|p-one={0} year ago|p-other={0} years ago|-1=last year|0=this year|1=next year\n\
 r:long:quarter\tf-one=in {0} quarter|f-other=in {0} quarters|p-one={0} quarter ago|p-other={0} quarters ago|-1=last quarter|0=this quarter|1=next quarter\n\
 r:long:month\tf-one=in {0} month|f-other=in {0} months|p-one={0} month ago|p-other={0} months ago|-1=last month|0=this month|1=next month\n\
@@ -27193,7 +27233,7 @@ r:narrow:second\tf-one=in {0} sec|f-other=in {0} secs|p-one={0} sec ago|p-other=
 @en-ca\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -27653,6 +27693,16 @@ u:narrow:mile-per-gallon\tone={0}mpgUS|other={0}mpgUS\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mph|other={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} and {1}|start={0}, {1}|middle={0}, {1}|end={0} and {1}\n\
+l:conjunction:short\t2={0} and {1}|start={0}, {1}|middle={0}, {1}|end={0} and {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:disjunction:short\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:disjunction:narrow\t2={0} or {1}|start={0}, {1}|middle={0}, {1}|end={0} or {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=in {0} year|f-other=in {0} years|p-one={0} year ago|p-other={0} years ago|-1=last year|0=this year|1=next year\n\
 r:long:quarter\tf-one=in {0} quarter|f-other=in {0} quarters|p-one={0} quarter ago|p-other={0} quarters ago|-1=last quarter|0=this quarter|1=next quarter\n\
 r:long:month\tf-one=in {0} month|f-other=in {0} months|p-one={0} month ago|p-other={0} months ago|-1=last month|0=this month|1=next month\n\
@@ -27680,7 +27730,7 @@ r:narrow:second\tf-one=in {0} sec|f-other=in {0} secs|p-one={0} sec ago|p-other=
 @hi\t\n\
 nu\tlatn deva\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##,##0%\n\
 p:latn:scientific\t[#E0]\n\
@@ -27728,7 +27778,7 @@ cs:latn:100000000000\tone=¤0 ख॰|other=¤0 ख॰\n\
 cs:latn:1000000000000\tone=¤00 ख॰|other=¤00 ख॰\n\
 cs:latn:10000000000000\tone=¤0 नील|other=¤0 नील\n\
 cs:latn:100000000000000\tone=¤00 नील|other=¤00 नील\n\
-s:deva\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:deva\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:deva:decimal\t#,##,##0.###\n\
 p:deva:percent\t#,##,##0%\n\
 p:deva:scientific\t[#E0]\n\
@@ -28189,6 +28239,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0} किमी/घं|other={0} किमी/घं\n\
 u:narrow:meter-per-second\tone={0} मी॰/से॰|other={0} मी॰/से॰\n\
 u:narrow:mile-per-hour\tone={0} मीप्रघं|other={0} मीप्रघं\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} और {1}|start={0}, {1}|middle={0}, {1}|end={0}, और {1}\n\
+l:conjunction:short\t2={0} और {1}|start={0}, {1}|middle={0}, {1}|end={0} और {1}\n\
+l:conjunction:narrow\t2={0} और {1}|start={0}, {1}|middle={0}, {1}|end={0} और {1}\n\
+l:disjunction:long\t2={0} या {1}|start={0}, {1}|middle={0}, {1}|end={0} या {1}\n\
+l:disjunction:short\t2={0} या {1}|start={0}, {1}|middle={0}, {1}|end={0} या {1}\n\
+l:disjunction:narrow\t2={0} या {1}|start={0}, {1}|middle={0}, {1}|end={0} या {1}\n\
+l:unit:long\t2={0} और {1}|start={0}, {1}|middle={0}, {1}|end={0}, और {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0}, {1}|middle={0}, {1}|end={0} {1}\n\
 r:long:year\tf-one={0} वर्ष में|f-other={0} वर्ष में|p-one={0} वर्ष पहले|p-other={0} वर्ष पहले|-1=पिछला वर्ष|0=इस वर्ष|1=अगला वर्ष\n\
 r:long:quarter\tf-one={0} तिमाही में|f-other={0} तिमाहियों में|p-one={0} तिमाही पहले|p-other={0} तिमाही पहले|-1=अंतिम तिमाही|0=इस तिमाही|1=अगली तिमाही\n\
 r:long:month\tf-one={0} माह में|f-other={0} माह में|p-one={0} माह पहले|p-other={0} माह पहले|-1=पिछला माह|0=इस माह|1=अगला माह\n\
@@ -28216,7 +28276,7 @@ r:narrow:second\tf-one={0} से॰ में|f-other={0} से॰ में|p
 @bn\t\n\
 nu\tbeng latn\n\
 mgd\t1\n\
-s:beng\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:beng\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:beng:decimal\t#,##,##0.###\n\
 p:beng:percent\t#,##0%\n\
 p:beng:scientific\t#E0\n\
@@ -28264,7 +28324,7 @@ cs:beng:100000000000\tone=0কো¤|other=0কো¤\n\
 cs:beng:1000000000000\tone=0 লা'.'কো'.'¤|other=0 লা'.'কো'.'¤\n\
 cs:beng:10000000000000\tone=00 লা'.'কো'.'¤|other=00 লা'.'কো'.'¤\n\
 cs:beng:100000000000000\tone=000 লা'.'কো'.'¤|other=000 লা'.'কো'.'¤\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -28725,6 +28785,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0}kph|other={0}kph\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mph|other={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} এবং {1}|start={0}, {1}|middle={0}, {1}|end={0} এবং {1}\n\
+l:conjunction:short\t2={0} এবং {1}|start={0}, {1}|middle={0}, {1}|end={0} এবং {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} বা {1}|start={0}, {1}|middle={0}, {1}|end={0}, বা {1}\n\
+l:disjunction:short\t2={0} বা {1}|start={0}, {1}|middle={0}, {1}|end={0}, বা {1}\n\
+l:disjunction:narrow\t2={0} বা {1}|start={0}, {1}|middle={0}, {1}|end={0}, বা {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
 r:long:year\tf-one={0} বছরে|f-other={0} বছরে|p-one={0} বছর পূর্বে|p-other={0} বছর পূর্বে|-1=গত বছর|0=এই বছর|1=পরের বছর\n\
 r:long:quarter\tf-one={0} ত্রৈমাসিকে|f-other={0} ত্রৈমাসিকে|p-one={0} ত্রৈমাসিক আগে|p-other={0} ত্রৈমাসিক আগে|-1=গত ত্রৈমাসিক|0=এই ত্রৈমাসিক|1=পরের ত্রৈমাসিক\n\
 r:long:month\tf-one={0} মাসে|f-other={0} মাসে|p-one={0} মাস আগে|p-other={0} মাস আগে|-1=গত মাস|0=এই মাস|1=পরের মাস\n\
@@ -28752,7 +28822,7 @@ r:narrow:second\tf-one={0} সেকেন্ডে|f-other={0} সেকেন�
 @ta\t\n\
 nu\tlatn tamldec\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -28800,7 +28870,7 @@ cs:latn:100000000000\tone=¤000பி|other=¤000பி\n\
 cs:latn:1000000000000\tone=¤0டி|other=¤0டி\n\
 cs:latn:10000000000000\tone=¤00டி|other=¤00டி\n\
 cs:latn:100000000000000\tone=¤000டி|other=¤000டி\n\
-s:tamldec\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:tamldec\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:tamldec:decimal\t#,##,##0.###\n\
 p:tamldec:percent\t#,##,##0%\n\
 p:tamldec:scientific\t#E0\n\
@@ -29261,6 +29331,16 @@ u:narrow:mile-per-gallon\tone={0}மை./கே.|other={0}மை./கே.\n\
 u:narrow:kilometer-per-hour\tone={0}கி.மீ./ம.|other={0}கி.மீ./ம.\n\
 u:narrow:meter-per-second\tone={0} மீ/வி|other={0} மீ/வி\n\
 u:narrow:mile-per-hour\tone={0} மை/ம.நே.|other={0} மை/ம.நே.\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} மற்றும் {1}|start={0}, {1}|middle={0}, {1}|end={0} மற்றும் {1}\n\
+l:conjunction:short\t2={0} மற்றும் {1}|start={0}, {1}|middle={0}, {1}|end={0} மற்றும் {1}\n\
+l:conjunction:narrow\t2={0} மற்றும் {1}|start={0}, {1}|middle={0}, {1}|end={0} மற்றும் {1}\n\
+l:disjunction:long\t2={0} அல்லது {1}|start={0}, {1}|middle={0}, {1}|end={0} அல்லது {1}\n\
+l:disjunction:short\t2={0} அல்லது {1}|start={0}, {1}|middle={0}, {1}|end={0} அல்லது {1}\n\
+l:disjunction:narrow\t2={0} அல்லது {1}|start={0}, {1}|middle={0}, {1}|end={0} அல்லது {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one={0} ஆண்டில்|f-other={0} ஆண்டுகளில்|p-one={0} ஆண்டிற்கு முன்|p-other={0} ஆண்டுகளுக்கு முன்|-1=கடந்த ஆண்டு|0=இந்த ஆண்டு|1=அடுத்த ஆண்டு\n\
 r:long:quarter\tf-one=+{0} காலாண்டில்|f-other={0} காலாண்டுகளில்|p-one={0} காலாண்டுக்கு முன்|p-other={0} காலாண்டுகளுக்கு முன்|-1=கடந்த காலாண்டு|0=இந்த காலாண்டு|1=அடுத்த காலாண்டு\n\
 r:long:month\tf-one={0} மாதத்தில்|f-other={0} மாதங்களில்|p-one={0} மாதத்துக்கு முன்|p-other={0} மாதங்களுக்கு முன்|-1=கடந்த மாதம்|0=இந்த மாதம்|1=அடுத்த மாதம்\n\
@@ -29288,7 +29368,7 @@ r:narrow:second\tf-one={0} வி.|f-other={0} வி.|p-one={0} வி. மு�
 @te\t\n\
 nu\tlatn telu\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -29336,7 +29416,7 @@ cs:latn:100000000000\tone=¤000బి|other=¤000బి\n\
 cs:latn:1000000000000\tone=¤0ట్రి|other=¤0ట్రి\n\
 cs:latn:10000000000000\tone=¤00ట్రి|other=¤00ట్రి\n\
 cs:latn:100000000000000\tone=¤000ట్రి|other=¤000ట్రి\n\
-s:telu\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:telu\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:telu:decimal\t#,##0.###\n\
 p:telu:percent\t#,##0%\n\
 p:telu:scientific\t#E0\n\
@@ -29797,6 +29877,16 @@ u:narrow:mile-per-gallon\tone={0}మై./గ్యా.|other={0}మై./గ్�
 u:narrow:kilometer-per-hour\tone={0}కి.మీ/గం|other={0}కి.మీ/గం\n\
 u:narrow:meter-per-second\tone={0} మీ/సె|other={0} మీ/సె\n\
 u:narrow:mile-per-hour\tone={0} మై/గం.|other={0} మై/గం.\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} మరియు {1}|start={0}, {1}|middle={0}, {1}|end={0} మరియు {1}\n\
+l:conjunction:short\t2={0} మరియు {1}|start={0}, {1}|middle={0}, {1}|end={0} మరియు {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} లేదా {1}|start={0}, {1}|middle={0}, {1}|end={0} లేదా {1}\n\
+l:disjunction:short\t2={0} లేదా {1}|start={0}, {1}|middle={0}, {1}|end={0} లేదా {1}\n\
+l:disjunction:narrow\t2={0} లేదా {1}|start={0}, {1}|middle={0}, {1}|end={0} లేదా {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
 r:long:year\tf-one={0} సంవత్సరంలో|f-other={0} సంవత్సరాల్లో|p-one={0} సంవత్సరం క్రితం|p-other={0} సంవత్సరాల క్రితం|-1=గత సంవత్సరం|0=ఈ సంవత్సరం|1=తదుపరి సంవత్సరం\n\
 r:long:quarter\tf-one={0} త్రైమాసికంలో|f-other={0} త్రైమాసికాల్లో|p-one={0} త్రైమాసికం క్రితం|p-other={0} త్రైమాసికాల క్రితం|-1=గత త్రైమాసికం|0=ఈ త్రైమాసికం|1=తదుపరి త్రైమాసికం\n\
 r:long:month\tf-one={0} నెలలో|f-other={0} నెలల్లో|p-one={0} నెల క్రితం|p-other={0} నెలల క్రితం|-1=గత నెల|0=ఈ నెల|1=తదుపరి నెల\n\
@@ -29824,7 +29914,7 @@ r:narrow:second\tf-one={0} సెక.లో|f-other={0} సెక. లో|p-one=
 @mr\t\n\
 nu\tdeva latn\n\
 mgd\t1\n\
-s:deva\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:deva\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:deva:decimal\t#,##,##0.###\n\
 p:deva:percent\t#,##0%\n\
 p:deva:scientific\t[#E0]\n\
@@ -29872,7 +29962,7 @@ cs:deva:100000000000\tone=¤0 खर्व|other=¤0 खर्व\n\
 cs:deva:1000000000000\tone=¤00 खर्व|other=¤00 खर्व\n\
 cs:deva:10000000000000\tone=¤0 पद्म|other=¤0 पद्म\n\
 cs:deva:100000000000000\tone=¤00 पद्म|other=¤00 पद्म\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t[#E0]\n\
@@ -30332,6 +30422,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tone={0}किप्रता|other={0}किप्रता\n\
 u:narrow:meter-per-second\tone={0}मी/से|other={0}मी/से\n\
 u:narrow:mile-per-hour\tone={0}मैप्रता|other={0}मैप्रता\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} आणि {1}|start={0}, {1}|middle={0}, {1}|end={0} आणि {1}\n\
+l:conjunction:short\t2={0} आणि {1}|start={0}, {1}|middle={0}, {1}|end={0} आणि {1}\n\
+l:conjunction:narrow\t2={0} आणि {1}|start={0}, {1}|middle={0}, {1}|end={0} आणि {1}\n\
+l:disjunction:long\t2={0} किंवा {1}|start={0}, {1}|middle={0}, {1}|end={0}, किंवा {1}\n\
+l:disjunction:short\t2={0} किंवा {1}|start={0}, {1}|middle={0}, {1}|end={0} किंवा {1}\n\
+l:disjunction:narrow\t2={0} किंवा {1}|start={0}, {1}|middle={0}, {1}|end={0} किंवा {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=येत्या {0} वर्षामध्ये|f-other=येत्या {0} वर्षांमध्ये|p-one={0} वर्षापूर्वी|p-other={0} वर्षांपूर्वी|-1=मागील वर्ष|0=हे वर्ष|1=पुढील वर्ष\n\
 r:long:quarter\tf-one={0} तिमाहीमध्ये|f-other={0} तिमाहींमध्ये|p-one={0} तिमाहीपूर्वी|p-other={0} तिमाहींपूर्वी|-1=मागील तिमाही|0=ही तिमाही|1=पुढील तिमाही\n\
 r:long:month\tf-one=येत्या {0} महिन्यामध्ये|f-other=येत्या {0} महिन्यांमध्ये|p-one={0} महिन्यापूर्वी|p-other={0} महिन्यांपूर्वी|-1=मागील महिना|0=हा महिना|1=पुढील महिना\n\
@@ -30359,7 +30459,7 @@ r:narrow:second\tf-one={0} से. मध्ये|f-other=येत्या {0
 @gu\t\n\
 nu\tlatn gujr\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##,##0%\n\
 p:latn:scientific\t[#E0]\n\
@@ -30407,7 +30507,7 @@ cs:latn:100000000000\tone=¤0 નિખર્વ|other=¤0 નિખર્વ\
 cs:latn:1000000000000\tone=¤0 મહાપદ્મ|other=¤0 મહાપદ્મ\n\
 cs:latn:10000000000000\tone=¤0 શંકુ|other=¤0 શંકુ\n\
 cs:latn:100000000000000\tone=¤0 જલધિ|other=¤0 જલધિ\n\
-s:gujr\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:gujr\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:gujr:decimal\t#,##,##0.###\n\
 p:gujr:percent\t#,##0%\n\
 p:gujr:scientific\t#E0\n\
@@ -30868,6 +30968,16 @@ u:narrow:mile-per-gallon\tone={0} માઇલ/ગૅલન|other={0} માઇ�
 u:narrow:kilometer-per-hour\tone={0} કિપ્રક|other={0} કિપ્રક\n\
 u:narrow:meter-per-second\tone={0} મીટર/સેકન્ડ|other={0} મીટર/સેકન્ડ\n\
 u:narrow:mile-per-hour\tone={0} માઇલ/કલાક|other={0} માઇલ/કલાક\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} અને {1}|start={0}, {1}|middle={0}, {1}|end={0} અને {1}\n\
+l:conjunction:short\t2={0} અને {1}|start={0}, {1}|middle={0}, {1}|end={0} અને {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} અથવા {1}|start={0}, {1}|middle={0}, {1}|end={0}, અથવા {1}\n\
+l:disjunction:short\t2={0} અથવા {1}|start={0}, {1}|middle={0}, {1}|end={0} અથવા {1}\n\
+l:disjunction:narrow\t2={0} અથવા {1}|start={0}, {1}|middle={0}, {1}|end={0} અથવા {1}\n\
+l:unit:long\t2={0} અને {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
 r:long:year\tf-one={0} વર્ષમાં|f-other={0} વર્ષમાં|p-one={0} વર્ષ પહેલાં|p-other={0} વર્ષ પહેલાં|-1=ગયા વર્ષે|0=આ વર્ષે|1=આવતા વર્ષે\n\
 r:long:quarter\tf-one={0} ત્રિમાસિકમાં|f-other={0} ત્રિમાસિકમાં|p-one={0} ત્રિમાસિક પહેલાં|p-other={0} ત્રિમાસિક પહેલાં|-1=છેલ્લું ત્રિમાસિક|0=આ ત્રિમાસિક|1=પછીનું ત્રિમાસિક\n\
 r:long:month\tf-one={0} મહિનામાં|f-other={0} મહિનામાં|p-one={0} મહિના પહેલાં|p-other={0} મહિના પહેલાં|-1=ગયા મહિને|0=આ મહિને|1=આવતા મહિને\n\
@@ -30895,7 +31005,7 @@ r:narrow:second\tf-one={0} સેકંડમાં|f-other={0} સેકંડ�
 @kn\t\n\
 nu\tlatn knda\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -30943,7 +31053,7 @@ cs:latn:100000000000\tone=¤000ಬಿ|other=¤000ಬಿ\n\
 cs:latn:1000000000000\tone=¤0ಟ್ರಿ|other=¤0ಟ್ರಿ\n\
 cs:latn:10000000000000\tone=¤00ಟ್ರಿ|other=¤00ಟ್ರಿ\n\
 cs:latn:100000000000000\tone=¤000ಟ್ರಿ|other=¤000ಟ್ರಿ\n\
-s:knda\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:knda\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:knda:decimal\t#,##0.###\n\
 p:knda:percent\t#,##0%\n\
 p:knda:scientific\t#E0\n\
@@ -31404,6 +31514,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tone={0} ಕಿ.ಮೀ./ಗಂ|other={0} ಕಿ.ಮೀ./ಗಂ\n\
 u:narrow:meter-per-second\tone={0}ಮೀ/ಸೆ.|other={0}ಮೀ/ಸೆ.\n\
 u:narrow:mile-per-hour\tone={0}ಮೈ/ಗಂ|other={0}ಮೈ/ಗಂ\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} ಮತ್ತು {1}|start={0}, {1}|middle={0}, {1}|end={0}, ಮತ್ತು {1}\n\
+l:conjunction:short\t2={0} ಮತ್ತು {1}|start={0}, {1}|middle={0}, {1}|end={0}, ಮತ್ತು {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} ಅಥವಾ {1}|start={0}, {1}|middle={0}, {1}|end={0}, ಅಥವಾ {1}\n\
+l:disjunction:short\t2={0} ಅಥವಾ {1}|start={0}, {1}|middle={0}, {1}|end={0}, ಅಥವಾ {1}\n\
+l:disjunction:narrow\t2={0} ಅಥವಾ {1}|start={0}, {1}|middle={0}, {1}|end={0}, ಅಥವಾ {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
 r:long:year\tf-one={0} ವರ್ಷದಲ್ಲಿ|f-other={0} ವರ್ಷಗಳಲ್ಲಿ|p-one={0} ವರ್ಷದ ಹಿಂದೆ|p-other={0} ವರ್ಷಗಳ ಹಿಂದೆ|-1=ಹಿಂದಿನ ವರ್ಷ|0=ಈ ವರ್ಷ|1=ಮುಂದಿನ ವರ್ಷ\n\
 r:long:quarter\tf-one={0} ತ್ರೈಮಾಸಿಕದಲ್ಲಿ|f-other={0} ತ್ರೈಮಾಸಿಕಗಳಲ್ಲಿ|p-one={0} ತ್ರೈಮಾಸಿಕದ ಹಿಂದೆ|p-other={0} ತ್ರೈಮಾಸಿಕಗಳ ಹಿಂದೆ|-1=ಹಿಂದಿನ ತ್ರೈಮಾಸಿಕ|0=ಈ ತ್ರೈಮಾಸಿಕ|1=ಮುಂದಿನ ತ್ರೈಮಾಸಿಕ\n\
 r:long:month\tf-one={0} ತಿಂಗಳಲ್ಲಿ|f-other={0} ತಿಂಗಳುಗಳಲ್ಲಿ|p-one={0} ತಿಂಗಳ ಹಿಂದೆ|p-other={0} ತಿಂಗಳುಗಳ ಹಿಂದೆ|-1=ಕಳೆದ ತಿಂಗಳು|0=ಈ ತಿಂಗಳು|1=ಮುಂದಿನ ತಿಂಗಳು\n\
@@ -31431,7 +31551,7 @@ r:narrow:second\tf-one={0} ಸೆಕೆಂಡ್‌ನಲ್ಲಿ|f-other={0} �
 @ml\t\n\
 nu\tlatn mlym\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -31479,7 +31599,7 @@ cs:latn:100000000000\tone=¤000B|other=¤000B\n\
 cs:latn:1000000000000\tone=¤0T|other=¤0T\n\
 cs:latn:10000000000000\tone=¤00T|other=¤00T\n\
 cs:latn:100000000000000\tone=¤000T|other=¤000T\n\
-s:mlym\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:mlym\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:mlym:decimal\t#,##,##0.###\n\
 p:mlym:percent\t#,##0%\n\
 p:mlym:scientific\t#E0\n\
@@ -31940,6 +32060,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0}കി.മീ/മ.|other={0}കി.മീ/മ.\n\
 u:narrow:meter-per-second\tone={0} മീ/സെ|other={0} മീ/സെ\n\
 u:narrow:mile-per-hour\tone={0} മൈ/മ|other={0} മൈ/മ\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:conjunction:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} അല്ലെങ്കിൽ {1}|start={0}, {1}|middle={0}, {1}|end={0}, അല്ലെങ്കിൽ {1}\n\
+l:disjunction:short\t2={0} അല്ലെങ്കിൽ {1}|start={0}, {1}|middle={0}, {1}|end={0}, അല്ലെങ്കിൽ {1}\n\
+l:disjunction:narrow\t2={0} അല്ലെങ്കിൽ {1}|start={0}, {1}|middle={0}, {1}|end={0}, അല്ലെങ്കിൽ {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one={0} വർഷത്തിൽ|f-other={0} വർഷത്തിൽ|p-one={0} വർഷം മുമ്പ്|p-other={0} വർഷം മുമ്പ്|-1=കഴിഞ്ഞ വർഷം|0=ഈ വർ‌ഷം|1=അടുത്തവർഷം\n\
 r:long:quarter\tf-one={0} പാദത്തിൽ|f-other={0} പാദത്തിൽ|p-one={0} പാദം മുമ്പ്|p-other={0} പാദം മുമ്പ്|-1=കഴിഞ്ഞ പാദം|0=ഈ പാദം|1=അടുത്ത പാദം\n\
 r:long:month\tf-one={0} മാസത്തിൽ|f-other={0} മാസത്തിൽ|p-one={0} മാസം മുമ്പ്|p-other={0} മാസം മുമ്പ്|-1=കഴിഞ്ഞ മാസം|0=ഈ മാസം|1=അടുത്ത മാസം\n\
@@ -31967,7 +32097,7 @@ r:narrow:second\tf-one={0} സെക്കൻഡിൽ|f-other={0} സെക്�
 @pa\t\n\
 nu\tlatn guru\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##,##0%\n\
 p:latn:scientific\t[#E0]\n\
@@ -32015,7 +32145,7 @@ cs:latn:100000000000\tone=¤0 ਖਰਬ|other=¤0 ਖਰਬ\n\
 cs:latn:1000000000000\tone=¤00 ਖਰਬ|other=¤00 ਖਰਬ\n\
 cs:latn:10000000000000\tone=¤0 ਨੀਲ|other=¤0 ਨੀਲ\n\
 cs:latn:100000000000000\tone=¤00 ਨੀਲ|other=¤00 ਨੀਲ\n\
-s:guru\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:guru\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:guru:decimal\t#,##,##0.###\n\
 p:guru:percent\t#,##,##0%\n\
 p:guru:scientific\t[#E0]\n\
@@ -32475,6 +32605,16 @@ u:narrow:mile-per-gallon\tone={0} ਮੀ.ਪ੍ਰ.ਗੈ.|other={0} ਮੀ.ਪ�
 u:narrow:kilometer-per-hour\tone={0} ਕਿ.ਮੀ./ਘੰ.|other={0} ਕਿ.ਮੀ./ਘੰ.\n\
 u:narrow:meter-per-second\tone={0}ਮੀ/ਸ|other={0}ਮੀ/ਸ\n\
 u:narrow:mile-per-hour\tone={0} ਮੀਲ/ਘੰ.|other={0} ਮੀਲ/ਘੰ.\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} ਅਤੇ {1}|start={0}, {1}|middle={0}, {1}|end={0} ਅਤੇ {1}\n\
+l:conjunction:short\t2={0} ਅਤੇ {1}|start={0}, {1}|middle={0}, {1}|end={0} ਅਤੇ {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} ਜਾਂ {1}|start={0}, {1}|middle={0}, {1}|end={0} ਜਾਂ {1}\n\
+l:disjunction:short\t2={0} ਜਾਂ {1}|start={0}, {1}|middle={0}, {1}|end={0}, ਜਾਂ {1}\n\
+l:disjunction:narrow\t2={0} ਜਾਂ {1}|start={0}, {1}|middle={0}, {1}|end={0}, ਜਾਂ {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one={0} ਸਾਲ ਵਿੱਚ|f-other={0} ਸਾਲਾਂ ਵਿੱਚ|p-one={0} ਸਾਲ ਪਹਿਲਾਂ|p-other={0} ਸਾਲ ਪਹਿਲਾਂ|-1=ਪਿਛਲਾ ਸਾਲ|0=ਇਹ ਸਾਲ|1=ਅਗਲਾ ਸਾਲ\n\
 r:long:quarter\tf-one={0} ਤਿਮਾਹੀ ਵਿੱਚ|f-other={0} ਤਿਮਾਹੀਆਂ ਵਿੱਚ|p-one={0} ਤਿਮਾਹੀ ਪਹਿਲਾਂ|p-other={0} ਤਿਮਾਹੀਆਂ ਪਹਿਲਾਂ|-1=ਪਿਛਲੀ ਤਿਮਾਹੀ|0=ਇਸ ਤਿਮਾਹੀ|1=ਅਗਲੀ ਤਿਮਾਹੀ\n\
 r:long:month\tf-one={0} ਮਹੀਨੇ ਵਿੱਚ|f-other={0} ਮਹੀਨਿਆਂ ਵਿੱਚ|p-one={0} ਮਹੀਨਾ ਪਹਿਲਾਂ|p-other={0} ਮਹੀਨੇ ਪਹਿਲਾਂ|-1=ਪਿਛਲਾ ਮਹੀਨਾ|0=ਇਹ ਮਹੀਨਾ|1=ਅਗਲਾ ਮਹੀਨਾ\n\
@@ -32502,7 +32642,7 @@ r:narrow:second\tf-one={0} ਸਕਿੰਟ ਵਿੱਚ|f-other={0} ਸਕਿੰ
 @ur\t\n\
 nu\tlatn arabext\n\
 mgd\t1\n\
-s:latn\t.	,	%	‎+	‎-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	‎+	‎-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -32550,7 +32690,7 @@ cs:latn:100000000000\tone=¤0 کھرب|other=¤0 کھرب\n\
 cs:latn:1000000000000\tone=¤00 کھرب|other=¤00 کھرب\n\
 cs:latn:10000000000000\tone=¤00 ٹریلین|other=¤00 ٹریلین\n\
 cs:latn:100000000000000\tone=¤000 ٹریلین|other=¤000 ٹریلین\n\
-s:arabext\t٫	٬	%	‎+‎	‎-‎	×۱۰^	×	‰	∞	NaN	~\n\
+s:arabext\t٫	٬	%	‎+‎	‎-‎	×۱۰^	×	‰	∞	NaN	~	٫\n\
 p:arabext:decimal\t#,##0.###\n\
 p:arabext:percent\t#,##0%\n\
 p:arabext:scientific\t#E0\n\
@@ -33011,6 +33151,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0}kph|other={0}kph\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mph|other={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} اور {1}|start={0}، {1}|middle={0}، {1}|end={0}، اور {1}\n\
+l:conjunction:short\t2={0} اور {1}|start={0}، {1}|middle={0}، {1}|end={0}، اور {1}\n\
+l:conjunction:narrow\t2={0}، {1}|start={0}، {1}|middle={0}، {1}|end={0}، {1}\n\
+l:disjunction:long\t2={0} یا {1}|start={0}، {1}|middle={0}، {1}|end={0}، یا {1}\n\
+l:disjunction:short\t2={0} یا {1}|start={0}، {1}|middle={0}، {1}|end={0}، یا {1}\n\
+l:disjunction:narrow\t2={0} یا {1}|start={0}، {1}|middle={0}، {1}|end={0}، یا {1}\n\
+l:unit:long\t2={0}، {1}|start={0}, {1}|middle={0}, {1}|end={0}، اور {1}\n\
+l:unit:short\t2={0} اور {1}|start={0}، {1}|middle={0}، {1}|end={0}، اور {1}\n\
+l:unit:narrow\t2={0} اور {1}|start={0}، {1}|middle={0}، {1}|end={0}، اور {1}\n\
 r:long:year\tf-one={0} سال میں|f-other={0} سال میں|p-one={0} سال پہلے|p-other={0} سال پہلے|-1=گزشتہ سال|0=اس سال|1=اگلے سال\n\
 r:long:quarter\tf-one={0} سہ ماہی میں|f-other={0} سہ ماہی میں|p-one={0} سہ ماہی پہلے|p-other={0} سہ ماہی پہلے|-1=گزشتہ سہ ماہی|0=اس سہ ماہی|1=اگلے سہ ماہی\n\
 r:long:month\tf-one={0} مہینہ میں|f-other={0} مہینے میں|p-one={0} مہینہ پہلے|p-other={0} مہینے پہلے|-1=گزشتہ ماہ|0=اس ماہ|1=اگلا مہینہ\n\
@@ -33038,7 +33188,7 @@ r:narrow:second\tf-one={0} سیکنڈ میں|f-other={0} سیکنڈ میں|p-one
 @or\t\n\
 nu\tlatn orya\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -33086,7 +33236,7 @@ cs:latn:100000000000\tone=¤000ବି|other=¤000ବି\n\
 cs:latn:1000000000000\tone=¤0ଟ୍ରି|other=¤0ଟ୍ରି\n\
 cs:latn:10000000000000\tone=¤00ଟ୍ରି|other=¤00ଟ୍ରି\n\
 cs:latn:100000000000000\tone=¤000ଟ୍ରି|other=¤000ଟ୍ରି\n\
-s:orya\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:orya\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:orya:decimal\t#,##,##0.###\n\
 p:orya:percent\t#,##0%\n\
 p:orya:scientific\t#E0\n\
@@ -33547,6 +33697,16 @@ u:narrow:mile-per-gallon\tone={0} ଏମପିଜି|other={0} ଏମପିଜ�
 u:narrow:kilometer-per-hour\tone={0}କେପିଏଚ୍|other={0}କେପିଏଚ୍\n\
 u:narrow:meter-per-second\tone={0} ମି/ସେ|other={0} ମି/ସେ\n\
 u:narrow:mile-per-hour\tone={0} ଏମପିଏଚ୍|other={0} ଏମପିଏଚ୍\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} ଓ {1}|start={0}, {1}|middle={0}, {1}|end={0}, ଓ {1}\n\
+l:conjunction:short\t2={0} ଓ {1}|start={0}, {1}|middle={0}, {1}|end={0}, ଓ {1}\n\
+l:conjunction:narrow\t2={0} ଓ {1}|start={0}, {1}|middle={0}, {1}|end={0}, ଓ {1}\n\
+l:disjunction:long\t2={0} କିମ୍ବା {1}|start={0}, {1}|middle={0}, {1}|end={0} କିମ୍ବା {1}\n\
+l:disjunction:short\t2={0} କିମ୍ବା {1}|start={0}, {1}|middle={0}, {1}|end={0} କିମ୍ବା {1}\n\
+l:disjunction:narrow\t2={0} କିମ୍ବା {1}|start={0}, {1}|middle={0}, {1}|end={0} କିମ୍ବା {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one={0} ବର୍ଷରେ|f-other={0} ବର୍ଷରେ|p-one={0} ବର୍ଷ ପୂର୍ବେ|p-other={0} ବର୍ଷ ପୂର୍ବେ|-1=ଗତ ବର୍ଷ|0=ଏହି ବର୍ଷ|1=ଆଗାମୀ ବର୍ଷ\n\
 r:long:quarter\tf-one={0} ତ୍ରୟମାସରେ|f-other={0} ତ୍ରୟମାସରେ|p-one={0} ତ୍ରୟମାସ ପୂର୍ବେ|p-other={0} ତ୍ରୟମାସ ପୂର୍ବେ|-1=ଗତ ତ୍ରୟମାସ|0=ଏହି ତ୍ରୟମାସ|1=ଆଗାମୀ ତ୍ରୟମାସ\n\
 r:long:month\tf-one={0} ମାସରେ|f-other={0} ମାସରେ|p-one={0} ମାସ ପୂର୍ବେ|p-other={0} ମାସ ପୂର୍ବେ|-1=ଗତ ମାସ|0=ଏହି ମାସ|1=ଆଗାମୀ ମାସ\n\
@@ -33574,7 +33734,7 @@ r:narrow:second\tf-one={0} ସେ. ରେ|f-other={0} ସେ. ରେ|p-one={0} �
 @as\t\n\
 nu\tbeng latn\n\
 mgd\t1\n\
-s:beng\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:beng\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:beng:decimal\t#,##,##0.###\n\
 p:beng:percent\t#,##,##0%\n\
 p:beng:scientific\t#E0\n\
@@ -33622,7 +33782,7 @@ cs:beng:100000000000\tone=¤ 000 শঃ কঃ|other=¤ 000 শঃ কঃ\
 cs:beng:1000000000000\tone=¤ 0 শঃ পঃ|other=¤ 0 শঃ পঃ\n\
 cs:beng:10000000000000\tone=¤ 00 শঃ পঃ|other=¤ 00 শঃ পঃ\n\
 cs:beng:100000000000000\tone=¤ 000 শঃ পঃ|other=¤ 000 শঃ পঃ\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -34083,6 +34243,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tone={0} km/h|other={0} km/h\n\
 u:narrow:meter-per-second\tone={0} মিঃ/ছেঃ|other={0} মিঃ/ছেঃ\n\
 u:narrow:mile-per-hour\tone={0} মাঃ/ঘঃ|other={0} মাঃ/ঘঃ\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} আৰু {1}|start={0}, {1}|middle={0}, {1}|end={0} আৰু {1}\n\
+l:conjunction:short\t2={0} আৰু {1}|start={0}, {1}|middle={0}, {1}|end={0} আৰু {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} বা {1}|start={0}, {1}|middle={0}, {1}|end={0} বা {1}\n\
+l:disjunction:short\t2={0} বা {1}|start={0}, {1}|middle={0}, {1}|end={0} বা {1}\n\
+l:disjunction:narrow\t2={0} বা {1}|start={0}, {1}|middle={0}, {1}|end={0} বা {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one={0} বছৰত|f-other={0} বছৰত|p-one={0} বছৰৰ পূৰ্বে|p-other={0} বছৰৰ পূৰ্বে|-1=যোৱা বছৰ|0=এই বছৰ|1=অহা বছৰ\n\
 r:long:quarter\tf-one={0} তিনি মাহত|f-other={0} তিনি মাহত|p-one={0} তিনি মাহ পূৰ্বে|p-other={0} তিনি মাহ পূৰ্বে|-1=যোৱা তিনি মাহ|0=এই তিনি মাহ|1=অহা তিনি মাহ\n\
 r:long:month\tf-one={0} মাহত|f-other={0} মাহত|p-one={0} মাহ পূৰ্বে|p-other={0} মাহ পূৰ্বে|-1=যোৱা মাহ|0=এই মাহ|1=অহা মাহ\n\
@@ -34110,7 +34280,7 @@ r:narrow:second\tf-one={0} ছেকেণ্ডত|f-other={0} ছেকেণ�
 @ne\t\n\
 nu\tdeva latn\n\
 mgd\t1\n\
-s:deva\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:deva\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:deva:decimal\t#,##,##0.###\n\
 p:deva:percent\t#,##,##0%\n\
 p:deva:scientific\t#E0\n\
@@ -34158,7 +34328,7 @@ cs:deva:100000000000\tone=¤ 0 खरब|other=¤ 0 खरब\n\
 cs:deva:1000000000000\tone=¤ 00 खरब|other=¤ 00 खरब\n\
 cs:deva:10000000000000\tone=¤ 0 शंख|other=¤ 0 शंख\n\
 cs:deva:100000000000000\tone=¤ 00 शंख|other=¤ 00 शंख\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -34619,6 +34789,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tone={0} km/h|other={0} km/h\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tone={0} mph|other={0} mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} र {1}|start={0}, {1}|middle={0}, {1}|end={0} र {1}\n\
+l:conjunction:short\t2={0} र {1}|start={0}, {1}|middle={0}, {1}|end={0} र {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} वा {1}|start={0}, {1}|middle={0}, {1}|end={0}, वा {1}\n\
+l:disjunction:short\t2={0} वा {1}|start={0}, {1}|middle={0}, {1}|end={0}, वा {1}\n\
+l:disjunction:narrow\t2={0} वा {1}|start={0}, {1}|middle={0}, {1}|end={0}, वा {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0} {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one={0} वर्षमा|f-other={0} वर्षमा|p-one={0} वर्ष अघि|p-other={0} वर्ष अघि|-1=गत वर्ष|0=यो वर्ष|1=आगामी वर्ष\n\
 r:long:quarter\tf-one=+{0} सत्रमा|f-other={0}सत्रमा|p-one={0}सत्र अघि|p-other={0}सत्र अघि|-1=अघिल्लो सत्र|0=यो सत्र|1=अर्को सत्र\n\
 r:long:month\tf-one={0} महिनामा|f-other={0} महिनामा|p-one={0} महिना पहिले|p-other={0} महिना पहिले|-1=गत महिना|0=यो महिना|1=अर्को महिना\n\
@@ -34646,7 +34826,7 @@ r:narrow:second\tf-one={0} सेकेन्डमा|f-other={0} सेके�
 @fr\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	≃\n\
+s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	≃	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -35116,6 +35296,16 @@ u:narrow:mile-per-gallon\tone={0}mi/gal|other={0}mi/gal\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tone={0} m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0} mi/h|other={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} et {1}|start={0}, {1}|middle={0}, {1}|end={0} et {1}\n\
+l:conjunction:short\t2={0} et {1}|start={0}, {1}|middle={0}, {1}|end={0} et {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:disjunction:short\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:disjunction:narrow\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:unit:long\t2={0} et {1}|start={0}, {1}|middle={0}, {1}|end={0} et {1}\n\
+l:unit:short\t2={0} et {1}|start={0}, {1}|middle={0}, {1}|end={0} et {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=dans {0} an|f-other=dans {0} ans|p-one=il y a {0} an|p-other=il y a {0} ans|-1=l’année dernière|0=cette année|1=l’année prochaine\n\
 r:long:quarter\tf-one=dans {0} trimestre|f-other=dans {0} trimestres|p-one=il y a {0} trimestre|p-other=il y a {0} trimestres|-1=le trimestre dernier|0=ce trimestre|1=le trimestre prochain\n\
 r:long:month\tf-one=dans {0} mois|f-other=dans {0} mois|p-one=il y a {0} mois|p-other=il y a {0} mois|-1=le mois dernier|0=ce mois-ci|1=le mois prochain\n\
@@ -35143,7 +35333,7 @@ r:narrow:second\tf-one=+{0} s|f-other=+{0} s|p-one=-{0} s|p-other=-{0} s|0=maint
 @fr-ca\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	≈\n\
+s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	≈	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -35608,6 +35798,16 @@ u:narrow:mile-per-gallon\tone={0}mi/gal|other={0}mi/gal\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tone={0} m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0} mi/h|other={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} et {1}|start={0}, {1}|middle={0}, {1}|end={0} et {1}\n\
+l:conjunction:short\t2={0} et {1}|start={0}, {1}|middle={0}, {1}|end={0} et {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:disjunction:short\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:disjunction:narrow\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:unit:long\t2={0} et {1}|start={0}, {1}|middle={0}, {1}|end={0} et {1}\n\
+l:unit:short\t2={0} et {1}|start={0}, {1}|middle={0}, {1}|end={0} et {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=dans {0} an|f-other=dans {0} ans|p-one=il y a {0} an|p-other=il y a {0} ans|-1=l’année dernière|0=cette année|1=l’année prochaine\n\
 r:long:quarter\tf-one=dans {0} trimestre|f-other=dans {0} trimestres|p-one=il y a {0} trimestre|p-other=il y a {0} trimestres|-1=le trimestre dernier|0=ce trimestre-ci|1=le trimestre prochain\n\
 r:long:month\tf-one=dans {0} mois|f-other=dans {0} mois|p-one=il y a {0} mois|p-other=il y a {0} mois|-1=le mois dernier|0=ce mois-ci|1=le mois prochain\n\
@@ -35635,7 +35835,7 @@ r:narrow:second\tf-one=+ {0} s|f-other=+{0} s|p-one=-{0} s|p-other=-{0} s|0=main
 @de\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	.	%	+	-	E	·	‰	∞	NaN	≈\n\
+s:latn\t,	.	%	+	-	E	·	‰	∞	NaN	≈	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -36099,6 +36299,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tother={0} km/h\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tother={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} und {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
+l:conjunction:short\t2={0} und {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
+l:conjunction:narrow\t2={0} und {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
+l:disjunction:long\t2={0} oder {1}|start={0}, {1}|middle={0}, {1}|end={0} oder {1}\n\
+l:disjunction:short\t2={0} oder {1}|start={0}, {1}|middle={0}, {1}|end={0} oder {1}\n\
+l:disjunction:narrow\t2={0} oder {1}|start={0}, {1}|middle={0}, {1}|end={0} oder {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
 r:long:year\tf-one=in {0} Jahr|f-other=in {0} Jahren|p-one=vor {0} Jahr|p-other=vor {0} Jahren|-1=letztes Jahr|0=dieses Jahr|1=nächstes Jahr\n\
 r:long:quarter\tf-one=in {0} Quartal|f-other=in {0} Quartalen|p-one=vor {0} Quartal|p-other=vor {0} Quartalen|-1=letztes Quartal|0=dieses Quartal|1=nächstes Quartal\n\
 r:long:month\tf-one=in {0} Monat|f-other=in {0} Monaten|p-one=vor {0} Monat|p-other=vor {0} Monaten|-1=letzten Monat|0=diesen Monat|1=nächsten Monat\n\
@@ -36126,7 +36336,7 @@ r:narrow:second\tf-one=in {0} s|f-other=in {0} s|p-one=vor {0} s|p-other=vor {0}
 @de-ch\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	'	%	+	-	E	·	‰	∞	NaN	≈\n\
+s:latn\t.	'	%	+	-	E	·	‰	∞	NaN	≈	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -36589,6 +36799,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tother={0} km/h\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tother={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} und {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
+l:conjunction:short\t2={0} und {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
+l:conjunction:narrow\t2={0} und {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
+l:disjunction:long\t2={0} oder {1}|start={0}, {1}|middle={0}, {1}|end={0} oder {1}\n\
+l:disjunction:short\t2={0} oder {1}|start={0}, {1}|middle={0}, {1}|end={0} oder {1}\n\
+l:disjunction:narrow\t2={0} oder {1}|start={0}, {1}|middle={0}, {1}|end={0} oder {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0} und {1}\n\
 r:long:year\tf-one=in {0} Jahr|f-other=in {0} Jahren|p-one=vor {0} Jahr|p-other=vor {0} Jahren|-1=letztes Jahr|0=dieses Jahr|1=nächstes Jahr\n\
 r:long:quarter\tf-one=in {0} Quartal|f-other=in {0} Quartalen|p-one=vor {0} Quartal|p-other=vor {0} Quartalen|-1=letztes Quartal|0=dieses Quartal|1=nächstes Quartal\n\
 r:long:month\tf-one=in {0} Monat|f-other=in {0} Monaten|p-one=vor {0} Monat|p-other=vor {0} Monaten|-1=letzten Monat|0=diesen Monat|1=nächsten Monat\n\
@@ -36616,7 +36836,7 @@ r:narrow:second\tf-one=in {0} s|f-other=in {0} s|p-one=vor {0} s|p-other=vor {0}
 @es\t\n\
 nu\tlatn\n\
 mgd\t2\n\
-s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -37074,6 +37294,16 @@ u:narrow:mile-per-gallon\tone={0}mi/gal|other={0}mi/gal\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mi/h|other={0}mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} y {1}|start={0}, {1}|middle={0}, {1}|end={0} y {1}\n\
+l:conjunction:short\t2={0} y {1}|start={0}, {1}|middle={0}, {1}|end={0} y {1}\n\
+l:conjunction:narrow\t2={0} y {1}|start={0}, {1}|middle={0}, {1}|end={0} y {1}\n\
+l:disjunction:long\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:disjunction:short\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:disjunction:narrow\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:unit:long\t2={0} y {1}|start={0}, {1}|middle={0}, {1}|end={0} y {1}\n\
+l:unit:short\t2={0} y {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=dentro de {0} año|f-other=dentro de {0} años|p-one=hace {0} año|p-other=hace {0} años|-1=el año pasado|0=este año|1=el próximo año\n\
 r:long:quarter\tf-one=dentro de {0} trimestre|f-other=dentro de {0} trimestres|p-one=hace {0} trimestre|p-other=hace {0} trimestres|-1=el trimestre pasado|0=este trimestre|1=el próximo trimestre\n\
 r:long:month\tf-one=dentro de {0} mes|f-other=dentro de {0} meses|p-one=hace {0} mes|p-other=hace {0} meses|-1=el mes pasado|0=este mes|1=el próximo mes\n\
@@ -37101,7 +37331,7 @@ r:narrow:second\tf-one=dentro de {0} s|f-other=dentro de {0} s|p-one=hace {0} s|
 @es-mx\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -37562,6 +37792,16 @@ u:narrow:mile-per-gallon\tone={0}mi/gal|other={0}mi/gal\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mi/h|other={0}mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} y {1}|start={0}, {1}|middle={0}, {1}|end={0} y {1}\n\
+l:conjunction:short\t2={0} y {1}|start={0}, {1}|middle={0}, {1}|end={0} y {1}\n\
+l:conjunction:narrow\t2={0} y {1}|start={0}, {1}|middle={0}, {1}|end={0} y {1}\n\
+l:disjunction:long\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:disjunction:short\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:disjunction:narrow\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:unit:long\t2={0} y {1}|start={0}, {1}|middle={0}, {1}|end={0} y {1}\n\
+l:unit:short\t2={0} y {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=dentro de {0} año|f-other=dentro de {0} años|p-one=hace {0} año|p-other=hace {0} años|-1=el año pasado|0=este año|1=el año próximo\n\
 r:long:quarter\tf-one=en {0} trimestre|f-other=dentro de {0} trimetres|p-one=hace {0} trimestre|p-other=hace {0} trimestres|-1=el trimestre pasado|0=este trimestre|1=el próximo trimestre\n\
 r:long:month\tf-one=en {0} mes|f-other=en {0} meses|p-one=hace {0} mes|p-other=hace {0} meses|-1=el mes pasado|0=este mes|1=el mes próximo\n\
@@ -37589,7 +37829,7 @@ r:narrow:second\tf-one=en {0} s|f-other=en {0} s|p-one=hace {0} s|p-other=hace {
 @pt\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -38051,6 +38291,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tone={0} mph|other={0} mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:conjunction:short\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:disjunction:short\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:disjunction:narrow\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:unit:long\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:unit:short\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=em {0} ano|f-other=em {0} anos|p-one=há {0} ano|p-other=há {0} anos|-1=ano passado|0=este ano|1=próximo ano\n\
 r:long:quarter\tf-one=em {0} trimestre|f-other=em {0} trimestres|p-one=há {0} trimestre|p-other=há {0} trimestres|-1=último trimestre|0=este trimestre|1=próximo trimestre\n\
 r:long:month\tf-one=em {0} mês|f-other=em {0} meses|p-one=há {0} mês|p-other=há {0} meses|-1=mês passado|0=este mês|1=próximo mês\n\
@@ -38078,7 +38328,7 @@ r:narrow:second\tf-one=em {0} seg.|f-other=em {0} seg.|p-one=há {0} seg.|p-othe
 @pt-pt\t\n\
 nu\tlatn\n\
 mgd\t2\n\
-s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -38540,6 +38790,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0} km/h|other={0} km/h\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tone={0} mi/h|other={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:conjunction:short\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:disjunction:short\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:disjunction:narrow\t2={0} ou {1}|start={0}, {1}|middle={0}, {1}|end={0} ou {1}\n\
+l:unit:long\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:unit:short\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:unit:narrow\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
 r:long:year\tf-one=dentro de {0} ano|f-other=dentro de {0} anos|p-one=há {0} ano|p-other=há {0} anos|-1=ano passado|0=este ano|1=próximo ano\n\
 r:long:quarter\tf-one=dentro de {0} trimestre|f-other=dentro de {0} trimestres|p-one=há {0} trimestre|p-other=há {0} trimestres|-1=trimestre passado|0=este trimestre|1=próximo trimestre\n\
 r:long:month\tf-one=dentro de {0} mês|f-other=dentro de {0} meses|p-one=há {0} mês|p-other=há {0} meses|-1=mês passado|0=este mês|1=próximo mês\n\
@@ -38567,7 +38827,7 @@ r:narrow:second\tf-one=+{0} s|f-other=+{0} s|p-one=-{0} s|p-other=-{0} s|0=agora
 @it\t\n\
 nu\tlatn\n\
 mgd\t2\n\
-s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -39028,6 +39288,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mi/h|other={0}mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:conjunction:short\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:conjunction:narrow\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:disjunction:long\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:disjunction:short\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:disjunction:narrow\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:unit:long\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:unit:short\t2={0} e {1}|start={0}, {1}|middle={0}, {1}|end={0} e {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=tra {0} anno|f-other=tra {0} anni|p-one={0} anno fa|p-other={0} anni fa|-1=anno scorso|0=quest’anno|1=anno prossimo\n\
 r:long:quarter\tf-one=tra {0} trimestre|f-other=tra {0} trimestri|p-one={0} trimestre fa|p-other={0} trimestri fa|-1=trimestre scorso|0=questo trimestre|1=trimestre prossimo\n\
 r:long:month\tf-one=tra {0} mese|f-other=tra {0} mesi|p-one={0} mese fa|p-other={0} mesi fa|-1=mese scorso|0=questo mese|1=mese prossimo\n\
@@ -39055,7 +39325,7 @@ r:narrow:second\tf-one=tra {0} s|f-other=tra {0} s|p-one={0} s fa|p-other={0} s 
 @nl\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -39516,6 +39786,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0} km/u|other={0} km/u\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tother={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} en {1}|start={0}, {1}|middle={0}, {1}|end={0} en {1}\n\
+l:conjunction:short\t2={0} & {1}|start={0}, {1}|middle={0}, {1}|end={0} & {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} of {1}|start={0}, {1}|middle={0}, {1}|end={0} of {1}\n\
+l:disjunction:short\t2={0} of {1}|start={0}, {1}|middle={0}, {1}|end={0} of {1}\n\
+l:disjunction:narrow\t2={0} of {1}|start={0}, {1}|middle={0}, {1}|end={0} of {1}\n\
+l:unit:long\t2={0} en {1}|start={0}, {1}|middle={0}, {1}|end={0} en {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
 r:long:year\tf-one=over {0} jaar|f-other=over {0} jaar|p-one={0} jaar geleden|p-other={0} jaar geleden|-1=vorig jaar|0=dit jaar|1=volgend jaar\n\
 r:long:quarter\tf-one=over {0} kwartaal|f-other=over {0} kwartalen|p-one={0} kwartaal geleden|p-other={0} kwartalen geleden|-1=vorig kwartaal|0=dit kwartaal|1=volgend kwartaal\n\
 r:long:month\tf-one=over {0} maand|f-other=over {0} maanden|p-one={0} maand geleden|p-other={0} maanden geleden|-1=vorige maand|0=deze maand|1=volgende maand\n\
@@ -39543,7 +39823,7 @@ r:narrow:second\tf-one=over {0} sec.|f-other=over {0} sec.|p-one={0} sec. gelede
 @sv\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	 	%	+	−	×10^	×	‰	∞	NaN	~\n\
+s:latn\t,	 	%	+	−	×10^	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -40004,6 +40284,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mi/h|other={0}mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} och {1}|start={0}, {1}|middle={0}, {1}|end={0} och {1}\n\
+l:conjunction:short\t2={0} och {1}|start={0}, {1}|middle={0}, {1}|end={0} och {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} eller {1}|start={0}, {1}|middle={0}, {1}|end={0} eller {1}\n\
+l:disjunction:short\t2={0} eller {1}|start={0}, {1}|middle={0}, {1}|end={0} eller {1}\n\
+l:disjunction:narrow\t2={0} eller {1}|start={0}, {1}|middle={0}, {1}|end={0} eller {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=om {0} år|f-other=om {0} år|p-one=för {0} år sedan|p-other=för {0} år sedan|-1=förra året|0=i år|1=nästa år\n\
 r:long:quarter\tf-one=om {0} kvartal|f-other=om {0} kvartal|p-one=för {0} kvartal sedan|p-other=för {0} kvartal sedan|-1=förra kvartalet|0=detta kvartal|1=nästa kvartal\n\
 r:long:month\tf-one=om {0} månad|f-other=om {0} månader|p-one=för {0} månad sedan|p-other=för {0} månader sedan|-1=förra månaden|0=den här månaden|1=nästa månad\n\
@@ -40031,7 +40321,7 @@ r:narrow:second\tf-one=+{0} s|f-other=+{0} s|p-one=−{0} s|p-other=−{0} s|0=n
 @da\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	.\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -40492,6 +40782,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0} km/t|other={0} km/t\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0} mph|other={0} mph\n\
+dur:hm\th.mm\n\
+l:conjunction:long\t2={0} og {1}|start={0}, {1}|middle={0}, {1}|end={0} og {1}\n\
+l:conjunction:short\t2={0} og {1}|start={0}, {1}|middle={0}, {1}|end={0} og {1}\n\
+l:conjunction:narrow\t2={0} og {1}|start={0}, {1}|middle={0}, {1}|end={0} og {1}\n\
+l:disjunction:long\t2={0} eller {1}|start={0}, {1}|middle={0}, {1}|end={0} eller {1}\n\
+l:disjunction:short\t2={0} el. {1}|start={0}, {1}|middle={0}, {1}|end={0} el. {1}\n\
+l:disjunction:narrow\t2={0} el. {1}|start={0}, {1}|middle={0}, {1}|end={0} el. {1}\n\
+l:unit:long\t2={0} og {1}|start={0}, {1}|middle={0}, {1}|end={0} og {1}\n\
+l:unit:short\t2={0} og {1}|start={0}, {1}|middle={0}, {1}|end={0} og {1}\n\
+l:unit:narrow\t2={0} og {1}|start={0}, {1}|middle={0}, {1}|end={0} og {1}\n\
 r:long:year\tf-one=om {0} år|f-other=om {0} år|p-one=for {0} år siden|p-other=for {0} år siden|-1=sidste år|0=i år|1=næste år\n\
 r:long:quarter\tf-one=om {0} kvartal|f-other=om {0} kvartaler|p-one=for {0} kvartal siden|p-other=for {0} kvartaler siden|-1=sidste kvartal|0=dette kvartal|1=næste kvartal\n\
 r:long:month\tf-one=om {0} måned|f-other=om {0} måneder|p-one=for {0} måned siden|p-other=for {0} måneder siden|-1=sidste måned|0=denne måned|1=næste måned\n\
@@ -40519,7 +40819,7 @@ r:narrow:second\tf-one=om {0} sek.|f-other=om {0} sek.|p-one={0} sek. siden|p-ot
 @nb\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	 	%	+	−	E	×	‰	∞	NaN	ca.\n\
+s:latn\t,	 	%	+	−	E	×	‰	∞	NaN	ca.	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -40977,6 +41277,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tone={0}km/t|other={0}km/t\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mi/t|other={0}mi/t\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} og {1}|start={0}, {1}|middle={0}, {1}|end={0} og {1}\n\
+l:conjunction:short\t2={0} og {1}|start={0}, {1}|middle={0}, {1}|end={0} og {1}\n\
+l:conjunction:narrow\t2={0} og {1}|start={0}, {1}|middle={0}, {1}|end={0} og {1}\n\
+l:disjunction:long\t2={0} eller {1}|start={0}, {1}|middle={0}, {1}|end={0} eller {1}\n\
+l:disjunction:short\t2={0} eller {1}|start={0}, {1}|middle={0}, {1}|end={0} eller {1}\n\
+l:disjunction:narrow\t2={0} eller {1}|start={0}, {1}|middle={0}, {1}|end={0} eller {1}\n\
+l:unit:long\t2={0} og {1}|start={0}, {1}|middle={0}, {1}|end={0} og {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
 r:long:year\tf-one=om {0} år|f-other=om {0} år|p-one=for {0} år siden|p-other=for {0} år siden|-1=i fjor|0=i år|1=neste år\n\
 r:long:quarter\tf-one=om {0} kvartal|f-other=om {0} kvartaler|p-one=for {0} kvartal siden|p-other=for {0} kvartaler siden|-1=forrige kvartal|0=dette kvartalet|1=neste kvartal\n\
 r:long:month\tf-one=om {0} måned|f-other=om {0} måneder|p-one=for {0} måned siden|p-other=for {0} måneder siden|-1=forrige måned|0=denne måneden|1=neste måned\n\
@@ -41004,7 +41314,7 @@ r:narrow:second\tf-one=+{0} s|f-other=+{0} s|p-one=-{0} s|p-other=-{0} s|0=nå\n
 @fi\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	 	%	+	−	E	×	‰	∞	epäluku	~\n\
+s:latn\t,	 	%	+	−	E	×	‰	∞	epäluku	~	.\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -41373,6 +41683,16 @@ u:narrow:mile-per-gallon\tone={0}mpg-am|other={0}mpg-am\n\
 u:narrow:kilometer-per-hour\tone={0}km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mi/h|other={0}mi/h\n\
+dur:hm\th.mm\n\
+l:conjunction:long\t2={0} ja {1}|start={0}, {1}|middle={0}, {1}|end={0} ja {1}\n\
+l:conjunction:short\t2={0} ja {1}|start={0}, {1}|middle={0}, {1}|end={0} ja {1}\n\
+l:conjunction:narrow\t2={0} ja {1}|start={0}, {1}|middle={0}, {1}|end={0} ja {1}\n\
+l:disjunction:long\t2={0} tai {1}|start={0}, {1}|middle={0}, {1}|end={0} tai {1}\n\
+l:disjunction:short\t2={0} tai {1}|start={0}, {1}|middle={0}, {1}|end={0} tai {1}\n\
+l:disjunction:narrow\t2={0} tai {1}|start={0}, {1}|middle={0}, {1}|end={0} tai {1}\n\
+l:unit:long\t2={0} ja {1}|start={0}, {1}|middle={0}, {1}|end={0} ja {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one={0} vuoden päästä|f-other={0} vuoden päästä|p-one={0} vuosi sitten|p-other={0} vuotta sitten|-1=viime vuonna|0=tänä vuonna|1=ensi vuonna\n\
 r:long:quarter\tf-one={0} neljännesvuoden päästä|f-other={0} neljännesvuoden päästä|p-one={0} neljännesvuosi sitten|p-other={0} neljännesvuotta sitten|-1=viime neljännesvuonna|0=tänä neljännesvuonna|1=ensi neljännesvuonna\n\
 r:long:month\tf-one={0} kuukauden päästä|f-other={0} kuukauden päästä|p-one={0} kuukausi sitten|p-other={0} kuukautta sitten|-1=viime kuussa|0=tässä kuussa|1=ensi kuussa\n\
@@ -41400,7 +41720,7 @@ r:narrow:second\tf-one={0} s päästä|f-other={0} s päästä|p-one={0} s sitte
 @pl\t\n\
 nu\tlatn\n\
 mgd\t2\n\
-s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -41859,6 +42179,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|few={0} mpg|many={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0} km/h|few={0} km/h|many={0} km/h|other={0}km/h\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tone={0} mph|few={0} mph|many={0} mph|other={0} mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:conjunction:short\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:conjunction:narrow\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:disjunction:long\t2={0} lub {1}|start={0}, {1}|middle={0}, {1}|end={0} lub {1}\n\
+l:disjunction:short\t2={0} lub {1}|start={0}, {1}|middle={0}, {1}|end={0} lub {1}\n\
+l:disjunction:narrow\t2={0} lub {1}|start={0}, {1}|middle={0}, {1}|end={0} lub {1}\n\
+l:unit:long\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:unit:short\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:unit:narrow\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
 r:long:year\tf-one=za {0} rok|f-few=za {0} lata|f-many=za {0} lat|f-other=za {0} roku|p-one={0} rok temu|p-few={0} lata temu|p-many={0} lat temu|p-other={0} roku temu|-1=w zeszłym roku|0=w tym roku|1=w przyszłym roku\n\
 r:long:quarter\tf-one=za {0} kwartał|f-few=za {0} kwartały|f-many=za {0} kwartałów|f-other=za {0} kwartału|p-one={0} kwartał temu|p-few={0} kwartały temu|p-many={0} kwartałów temu|p-other={0} kwartału temu|-1=w zeszłym kwartale|0=w tym kwartale|1=w przyszłym kwartale\n\
 r:long:month\tf-one=za {0} miesiąc|f-few=za {0} miesiące|f-many=za {0} miesięcy|f-other=za {0} miesiąca|p-one={0} miesiąc temu|p-few={0} miesiące temu|p-many={0} miesięcy temu|p-other={0} miesiąca temu|-1=w zeszłym miesiącu|0=w tym miesiącu|1=w przyszłym miesiącu\n\
@@ -41886,7 +42216,7 @@ r:narrow:second\tf-one=za {0} s|f-few=za {0} s|f-many=za {0} s|f-other=za {0} s|
 @cs\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -42349,6 +42679,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|few={0} mpg|many={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tother={0} km/h\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tother={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} a {1}|start={0}, {1}|middle={0}, {1}|end={0} a {1}\n\
+l:conjunction:short\t2={0} a {1}|start={0}, {1}|middle={0}, {1}|end={0} a {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} nebo {1}|start={0}, {1}|middle={0}, {1}|end={0} nebo {1}\n\
+l:disjunction:short\t2={0} nebo {1}|start={0}, {1}|middle={0}, {1}|end={0} nebo {1}\n\
+l:disjunction:narrow\t2={0} nebo {1}|start={0}, {1}|middle={0}, {1}|end={0} nebo {1}\n\
+l:unit:long\t2={0} a {1}|start={0}, {1}|middle={0}, {1}|end={0} a {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0} a {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=za {0} rok|f-few=za {0} roky|f-many=za {0} roku|f-other=za {0} let|p-one=před {0} rokem|p-few=před {0} lety|p-many=před {0} roku|p-other=před {0} lety|-1=minulý rok|0=tento rok|1=příští rok\n\
 r:long:quarter\tf-one=za {0} čtvrtletí|f-few=za {0} čtvrtletí|f-many=za {0} čtvrtletí|f-other=za {0} čtvrtletí|p-one=před {0} čtvrtletím|p-few=před {0} čtvrtletími|p-many=před {0} čtvrtletí|p-other=před {0} čtvrtletími|-1=minulé čtvrtletí|0=toto čtvrtletí|1=příští čtvrtletí\n\
 r:long:month\tf-one=za {0} měsíc|f-few=za {0} měsíce|f-many=za {0} měsíce|f-other=za {0} měsíců|p-one=před {0} měsícem|p-few=před {0} měsíci|p-many=před {0} měsíce|p-other=před {0} měsíci|-1=minulý měsíc|0=tento měsíc|1=příští měsíc\n\
@@ -42376,7 +42716,7 @@ r:narrow:second\tf-one=za {0} s|f-few=za {0} s|f-many=za {0} s|f-other=za {0} s|
 @ru\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	 	%	+	-	E	×	‰	∞	не число	≈\n\
+s:latn\t,	 	%	+	-	E	×	‰	∞	не число	≈	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -42839,6 +43179,16 @@ u:narrow:mile-per-gallon\tone={0} ми/ам. гал|few={0} ми/ам. гал|ma
 u:narrow:kilometer-per-hour\tone={0} км/ч|few={0} км/ч|many={0} км/ч|other={0} км/ч\n\
 u:narrow:meter-per-second\tone={0} м/с|few={0} м/с|many={0} м/с|other={0} м/с\n\
 u:narrow:mile-per-hour\tone={0} ми/ч|few={0} ми/ч|many={0} ми/ч|other={0} ми/ч\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:conjunction:short\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} или {1}|start={0}, {1}|middle={0}, {1}|end={0} или {1}\n\
+l:disjunction:short\t2={0} или {1}|start={0}, {1}|middle={0}, {1}|end={0} или {1}\n\
+l:disjunction:narrow\t2={0} или {1}|start={0}, {1}|middle={0}, {1}|end={0} или {1}\n\
+l:unit:long\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+l:unit:short\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=через {0} год|f-few=через {0} года|f-many=через {0} лет|f-other=через {0} года|p-one={0} год назад|p-few={0} года назад|p-many={0} лет назад|p-other={0} года назад|-1=в прошлом году|0=в этом году|1=в следующем году\n\
 r:long:quarter\tf-one=через {0} квартал|f-few=через {0} квартала|f-many=через {0} кварталов|f-other=через {0} квартала|p-one={0} квартал назад|p-few={0} квартала назад|p-many={0} кварталов назад|p-other={0} квартала назад|-1=в прошлом квартале|0=в текущем квартале|1=в следующем квартале\n\
 r:long:month\tf-one=через {0} месяц|f-few=через {0} месяца|f-many=через {0} месяцев|f-other=через {0} месяца|p-one={0} месяц назад|p-few={0} месяца назад|p-many={0} месяцев назад|p-other={0} месяца назад|-1=в прошлом месяце|0=в этом месяце|1=в следующем месяце\n\
@@ -42866,7 +43216,7 @@ r:narrow:second\tf-one=+{0} с|f-few=+{0} с|f-many=+{0} с|f-other=+{0} с|p-on
 @uk\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	 	%	+	-	Е	×	‰	∞	NaN	~\n\
+s:latn\t,	 	%	+	-	Е	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -43329,6 +43679,16 @@ u:narrow:mile-per-gallon\tone={0}мл/гал|few={0}мл/гал|many={0}мл/г�
 u:narrow:kilometer-per-hour\tone={0}км/год|few={0}км/год|many={0}км/год|other={0}км/год\n\
 u:narrow:meter-per-second\tone={0}м/с|few={0}м/с|many={0}м/с|other={0}м/с\n\
 u:narrow:mile-per-hour\tone={0}мл/год|few={0}мл/год|many={0}мл/год|other={0}мл/год\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} і {1}|start={0}, {1}|middle={0}, {1}|end={0} і {1}\n\
+l:conjunction:short\t2={0} і {1}|start={0}, {1}|middle={0}, {1}|end={0} і {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} або {1}|start={0}, {1}|middle={0}, {1}|end={0} або {1}\n\
+l:disjunction:short\t2={0} або {1}|start={0}, {1}|middle={0}, {1}|end={0} або {1}\n\
+l:disjunction:narrow\t2={0} або {1}|start={0}, {1}|middle={0}, {1}|end={0} або {1}\n\
+l:unit:long\t2={0} і {1}|start={0}, {1}|middle={0}, {1}|end={0} і {1}\n\
+l:unit:short\t2={0} і {1}|start={0}, {1}|middle={0}, {1}|end={0} і {1}\n\
+l:unit:narrow\t2={0} і {1}|start={0}, {1}|middle={0}, {1}|end={0} і {1}\n\
 r:long:year\tf-one=через {0} рік|f-few=через {0} роки|f-many=через {0} років|f-other=через {0} року|p-one={0} рік тому|p-few={0} роки тому|p-many={0} років тому|p-other={0} року тому|-1=минулого року|0=цього року|1=наступного року\n\
 r:long:quarter\tf-one=через {0} квартал|f-few=через {0} квартали|f-many=через {0} кварталів|f-other=через {0} кварталу|p-one={0} квартал тому|p-few={0} квартали тому|p-many={0} кварталів тому|p-other={0} кварталу тому|-1=минулого кварталу|0=цього кварталу|1=наступного кварталу\n\
 r:long:month\tf-one=через {0} місяць|f-few=через {0} місяці|f-many=через {0} місяців|f-other=через {0} місяця|p-one={0} місяць тому|p-few={0} місяці тому|p-many={0} місяців тому|p-other={0} місяця тому|-1=минулого місяця|0=цього місяця|1=наступного місяця\n\
@@ -43356,7 +43716,7 @@ r:narrow:second\tf-one=за {0} с|f-few=за {0} с|f-many=за {0} с|f-other=
 @tr\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t%#,##0\n\
 p:latn:scientific\t#E0\n\
@@ -43818,6 +44178,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0} km/sa|other={0} km/sa\n\
 u:narrow:meter-per-second\tone={0} m/sn|other={0} m/sn\n\
 u:narrow:mile-per-hour\tone={0} mil/sa|other={0} mil/sa\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} ve {1}|start={0}, {1}|middle={0}, {1}|end={0} ve {1}\n\
+l:conjunction:short\t2={0} ve {1}|start={0}, {1}|middle={0}, {1}|end={0} ve {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} veya {1}|start={0}, {1}|middle={0}, {1}|end={0} veya {1}\n\
+l:disjunction:short\t2={0} veya {1}|start={0}, {1}|middle={0}, {1}|end={0} veya {1}\n\
+l:disjunction:narrow\t2={0} veya {1}|start={0}, {1}|middle={0}, {1}|end={0} veya {1}\n\
+l:unit:long\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+l:unit:short\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one={0} yıl sonra|f-other={0} yıl sonra|p-one={0} yıl önce|p-other={0} yıl önce|-1=geçen yıl|0=bu yıl|1=gelecek yıl\n\
 r:long:quarter\tf-one={0} çeyrek sonra|f-other={0} çeyrek sonra|p-one={0} çeyrek önce|p-other={0} çeyrek önce|-1=geçen çeyrek|0=bu çeyrek|1=gelecek çeyrek\n\
 r:long:month\tf-one={0} ay sonra|f-other={0} ay sonra|p-one={0} ay önce|p-other={0} ay önce|-1=geçen ay|0=bu ay|1=gelecek ay\n\
@@ -43845,7 +44215,7 @@ r:narrow:second\tf-one={0} sn. sonra|f-other={0} sn. sonra|p-one={0} sn. önce|p
 @el\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	.	%	+	-	e	×	‰	∞	NaN	~\n\
+s:latn\t,	.	%	+	-	e	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -44307,6 +44677,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0} χλμ/ώ.|other={0} χλμ/ώ.\n\
 u:narrow:meter-per-second\tone={0} μ./δ.|other={0} μ./δ.\n\
 u:narrow:mile-per-hour\tone={0} μίλι/ώ.|other={0} μίλια/ώ.\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} και {1}|start={0}, {1}|middle={0}, {1}|end={0} και {1}\n\
+l:conjunction:short\t2={0} και {1}|start={0}, {1}|middle={0}, {1}|end={0} και {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} ή {1}|start={0}, {1}|middle={0}, {1}|end={0} ή {1}\n\
+l:disjunction:short\t2={0} ή {1}|start={0}, {1}|middle={0}, {1}|end={0} ή {1}\n\
+l:disjunction:narrow\t2={0} ή {1}|start={0}, {1}|middle={0}, {1}|end={0} ή {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=σε {0} έτος|f-other=σε {0} έτη|p-one=πριν από {0} έτος|p-other=πριν από {0} έτη|-1=πέρσι|0=φέτος|1=επόμενο έτος\n\
 r:long:quarter\tf-one=σε {0} τρίμηνο|f-other=σε {0} τρίμηνα|p-one=πριν από {0} τρίμηνο|p-other=πριν από {0} τρίμηνα|-1=προηγούμενο τρίμηνο|0=τρέχον τρίμηνο|1=επόμενο τρίμηνο\n\
 r:long:month\tf-one=σε {0} μήνα|f-other=σε {0} μήνες|p-one=πριν από {0} μήνα|p-other=πριν από {0} μήνες|-1=προηγούμενος μήνας|0=τρέχων μήνας|1=επόμενος μήνας\n\
@@ -44334,7 +44714,7 @@ r:narrow:second\tf-one=σε {0} δ.|f-other=σε {0} δ.|p-one={0} δ. πριν|
 @he\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	‎+	‎-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	‎+	‎-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -44796,6 +45176,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|two={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tone={0} קמ״ש|two={0} קמ״ש|other={0} קמ״ש\n\
 u:narrow:meter-per-second\tone={0} מ׳/שנ׳|two={0} מ׳/שנ׳|other={0} מ׳/שנ׳\n\
 u:narrow:mile-per-hour\tone={0} mph|two={0} mph|other={0} mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} ו{1}|start={0}, {1}|middle={0}, {1}|end={0} ו{1}\n\
+l:conjunction:short\t2={0} ו{1}|start={0}, {1}|middle={0}, {1}|end={0} ו{1}\n\
+l:conjunction:narrow\t2={0} ו{1}|start={0}, {1}|middle={0}, {1}|end={0} ו{1}\n\
+l:disjunction:long\t2={0} או {1}|start={0}, {1}|middle={0}, {1}|end={0} או {1}\n\
+l:disjunction:short\t2={0} או {1}|start={0}, {1}|middle={0}, {1}|end={0} או {1}\n\
+l:disjunction:narrow\t2={0} או {1}|start={0}, {1}|middle={0}, {1}|end={0} או {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0} ו-{1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=בעוד שנה|f-two=בעוד שנתיים|f-other=בעוד {0} שנים|p-one=לפני שנה|p-two=לפני שנתיים|p-other=לפני {0} שנים|-1=השנה שעברה|0=השנה|1=השנה הבאה\n\
 r:long:quarter\tf-one=בעוד רבעון אחד ({0})|f-two=בעוד שני רבעונים|f-other=בעוד {0} רבעונים|p-one=לפני רבעון אחד ({0})|p-two=לפני {0} רבעונים|p-other=לפני {0} רבעונים|-1=הרבעון הקודם|0=הרבעון הזה|1=הרבעון הבא\n\
 r:long:month\tf-one=בעוד חודש ({0})|f-two=בעוד חודשיים ({0})|f-other=בעוד {0} חודשים|p-one=לפני חודש ({0})|p-two=לפני חודשיים ({0})|p-other=לפני {0} חודשים|-1=החודש שעבר|0=החודש|1=החודש הבא\n\
@@ -44823,7 +45213,7 @@ r:narrow:second\tf-one=בעוד שנ׳ ({0})|f-two=בעוד {0} שנ׳|f-many=ב
 @ar\t\n\
 nu\tlatn arab\n\
 mgd\t1\n\
-s:latn\t.	,	‎%‎	‎+	‎-	E	×	‰	∞	ليس رقمًا	~\n\
+s:latn\t.	,	‎%‎	‎+	‎-	E	×	‰	∞	ليس رقمًا	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -44871,7 +45261,7 @@ cs:latn:100000000000\tzero=‏000 مليار ¤|one=‏000 مليار ¤|two
 cs:latn:1000000000000\tzero=‏0 ترليون ¤|one=‏0 ترليون ¤|two=‏0 ترليون ¤|few=‏0 ترليون ¤|many=‏0 ترليون ¤|other=‏0 ترليون ¤\n\
 cs:latn:10000000000000\tzero=‏00 ترليون ¤|one=‏00 ترليون ¤|two=‏00 ترليون ¤|few=‏00 ترليون ¤|many=‏00 ترليون ¤|other=‏00 ترليون ¤\n\
 cs:latn:100000000000000\tzero=‏000 ترليون ¤|one=‏000 ترليون ¤|two=‏000 ترليون ¤|few=‏000 ترليون ¤|many=‏000 ترليون ¤|other=‏000 ترليون ¤\n\
-s:arab\t٫	٬	٪؜	؜+	؜-	أس	×	؉	∞	ليس رقمًا	~\n\
+s:arab\t٫	٬	٪؜	؜+	؜-	أس	×	؉	∞	ليس رقمًا	~	:\n\
 p:arab:decimal\t#,##0.###\n\
 p:arab:percent\t#,##0%\n\
 p:arab:scientific\t#E0\n\
@@ -45337,6 +45727,16 @@ u:narrow:mile-per-gallon\tzero={0} ميل/غالون|one={0} ميل/غالون|t
 u:narrow:kilometer-per-hour\tzero={0} كم/س|one={0} كم/س|two={0} كم/س|few={0} كم/س|many={0} كم/س|other={0} كم/س\n\
 u:narrow:meter-per-second\tzero={0} م/ث|one={0} م/ث|two={0} م/ث|few={0} م/ث|many={0} م/ث|other={0} م/ث\n\
 u:narrow:mile-per-hour\tzero={0} ميل/س|one={0} ميل/س|two={0} ميل/س|few={0} ميل/س|many={0} ميل/س|other={0} ميل/س\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} و{1}|start={0} و{1}|middle={0} و{1}|end={0} و{1}\n\
+l:conjunction:short\t2={0} و{1}|start={0} و{1}|middle={0} و{1}|end={0} و{1}\n\
+l:conjunction:narrow\t2={0} و{1}|start={0} و{1}|middle={0} و{1}|end={0} و{1}\n\
+l:disjunction:long\t2={0} أو {1}|start={0} أو {1}|middle={0} أو {1}|end={0} أو {1}\n\
+l:disjunction:short\t2={0} أو {1}|start={0} أو {1}|middle={0} أو {1}|end={0} أو {1}\n\
+l:disjunction:narrow\t2={0} أو {1}|start={0} أو {1}|middle={0} أو {1}|end={0} أو {1}\n\
+l:unit:long\t2={0} و{1}|start={0}، و{1}|middle={0}، و{1}|end={0}، و{1}\n\
+l:unit:short\t2={0} و{1}|start={0}، و{1}|middle={0}، و{1}|end={0}، و{1}\n\
+l:unit:narrow\t2={0} و{1}|start={0} و{1}|middle={0} و{1}|end={0} و{1}\n\
 r:long:year\tf-zero=خلال {0} سنة|f-one=خلال سنة واحدة|f-two=خلال سنتين|f-few=خلال {0} سنوات|f-many=خلال {0} سنة|f-other=خلال {0} سنة|p-zero=قبل {0} سنة|p-one=قبل سنة واحدة|p-two=قبل سنتين|p-few=قبل {0} سنوات|p-many=قبل {0} سنة|p-other=قبل {0} سنة|-1=السنة الماضية|0=السنة الحالية|1=السنة القادمة\n\
 r:long:quarter\tf-zero=خلال {0} ربع سنة|f-one=خلال ربع سنة واحد|f-two=خلال ربعي سنة|f-few=خلال {0} أرباع سنة|f-many=خلال {0} ربع سنة|f-other=خلال {0} ربع سنة|p-zero=قبل {0} ربع سنة|p-one=قبل ربع سنة واحد|p-two=قبل ربعي سنة|p-few=قبل {0} أرباع سنة|p-many=قبل {0} ربع سنة|p-other=قبل {0} ربع سنة|-1=الربع الأخير|0=هذا الربع|1=الربع القادم\n\
 r:long:month\tf-zero=خلال {0} شهر|f-one=خلال شهر واحد|f-two=خلال شهرين|f-few=خلال {0} أشهر|f-many=خلال {0} شهرًا|f-other=خلال {0} شهر|p-zero=قبل {0} شهر|p-one=قبل شهر واحد|p-two=قبل شهرين|p-few=قبل {0} أشهر|p-many=قبل {0} شهرًا|p-other=قبل {0} شهر|-1=الشهر الماضي|0=هذا الشهر|1=الشهر القادم\n\
@@ -45364,7 +45764,7 @@ r:narrow:second\tf-zero=خلال {0} ثانية|f-one=خلال ثانية واح
 @fa\t\n\
 nu\tarabext latn\n\
 mgd\t1\n\
-s:arabext\t٫	٬	٪	‎+	‎−	×۱۰^	×	؉	∞	ناعدد	~\n\
+s:arabext\t٫	٬	٪	‎+	‎−	×۱۰^	×	؉	∞	ناعدد	~	:\n\
 p:arabext:decimal\t#,##0.###\n\
 p:arabext:percent\t#,##0%\n\
 p:arabext:scientific\t#E0\n\
@@ -45412,7 +45812,7 @@ cs:arabext:100000000000\tone=‎¤ 000 میلیارد|other=‎¤ 000 میل
 cs:arabext:1000000000000\tone=‎¤ 0 تریلیون|other=‎¤ 0 تریلیون\n\
 cs:arabext:10000000000000\tone=‎¤ 00 تریلیون|other=‎¤ 00 تریلیون\n\
 cs:arabext:100000000000000\tone=‎¤ 000 تریلیون|other=‎¤ 000 تریلیون\n\
-s:latn\t.	,	%	‎+	‎−	E	×	‰	∞	ناعدد	~\n\
+s:latn\t.	,	%	‎+	‎−	E	×	‰	∞	ناعدد	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -45874,6 +46274,16 @@ u:narrow:mile-per-gallon\tone={0}mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tone={0}‎ km/h|other={0}‎ km/h\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mph|other={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} و {1}|start={0}،‏ {1}|middle={0}،‏ {1}|end={0}، و {1}\n\
+l:conjunction:short\t2={0} و {1}|start={0}،‏ {1}|middle={0}،‏ {1}|end={0}، و {1}\n\
+l:conjunction:narrow\t2={0}،‏ {1}|start={0}،‏ {1}|middle={0}،‏ {1}|end={0}،‏ {1}\n\
+l:disjunction:long\t2={0} یا {1}|start={0}،‏ {1}|middle={0}،‏ {1}|end={0}، یا {1}\n\
+l:disjunction:short\t2={0} یا {1}|start={0}،‏ {1}|middle={0}،‏ {1}|end={0}، یا {1}\n\
+l:disjunction:narrow\t2={0} یا {1}|start={0}،‏ {1}|middle={0}،‏ {1}|end={0}، یا {1}\n\
+l:unit:long\t2={0} و {1}|start={0}،‏ {1}|middle={0}،‏ {1}|end={0}، و {1}\n\
+l:unit:short\t2={0}،‏ {1}|start={0}،‏ {1}|middle={0}،‏ {1}|end={0}، و {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one={0} سال بعد|f-other={0} سال بعد|p-one={0} سال پیش|p-other={0} سال پیش|-1=سال گذشته|0=امسال|1=سال آینده\n\
 r:long:quarter\tf-one={0} سه‌ماههٔ بعد|f-other={0} سه‌ماههٔ بعد|p-one={0} سه‌ماههٔ پیش|p-other={0} سه‌ماههٔ پیش|-1=سه‌ماههٔ گذشته|0=سه‌ماههٔ کنونی|1=سه‌ماههٔ آینده\n\
 r:long:month\tf-one={0} ماه بعد|f-other={0} ماه بعد|p-one={0} ماه پیش|p-other={0} ماه پیش|-1=ماه گذشته|0=این ماه|1=ماه آینده\n\
@@ -45901,7 +46311,7 @@ r:narrow:second\tf-one={0} ثانیه بعد|f-other={0} ثانیه بعد|p-one
 @ja\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	約\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	約	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -46376,6 +46786,16 @@ u:narrow:mile-per-gallon\tother={0}mpg\n\
 u:narrow:kilometer-per-hour\tother={0}km/h\n\
 u:narrow:meter-per-second\tother={0}m/s\n\
 u:narrow:mile-per-hour\tother={0}mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0}、{1}|start={0}、{1}|middle={0}、{1}|end={0}、{1}\n\
+l:conjunction:short\t2={0}、{1}|start={0}、{1}|middle={0}、{1}|end={0}、{1}\n\
+l:conjunction:narrow\t2={0}、{1}|start={0}、{1}|middle={0}、{1}|end={0}、{1}\n\
+l:disjunction:long\t2={0}または{1}|start={0}、{1}|middle={0}、{1}|end={0}、または{1}\n\
+l:disjunction:short\t2={0}または{1}|start={0}、{1}|middle={0}、{1}|end={0}、または{1}\n\
+l:disjunction:narrow\t2={0}または{1}|start={0}、{1}|middle={0}、{1}|end={0}、または{1}\n\
+l:unit:long\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+l:unit:short\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+l:unit:narrow\t2={0}{1}|start={0}{1}|middle={0}{1}|end={0}{1}\n\
 r:long:year\tf-other={0} 年後|p-other={0} 年前|-1=昨年|0=今年|1=来年\n\
 r:long:quarter\tf-other={0} 四半期後|p-other={0} 四半期前|-1=前四半期|0=今四半期|1=翌四半期\n\
 r:long:month\tf-other={0} か月後|p-other={0} か月前|-1=先月|0=今月|1=来月\n\
@@ -46403,7 +46823,7 @@ r:narrow:second\tf-other={0}秒後|p-other={0}秒前|0=今\n\
 @ko\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -46864,6 +47284,16 @@ u:narrow:mile-per-gallon\tother={0}mpg\n\
 u:narrow:kilometer-per-hour\tother={0}km/h\n\
 u:narrow:meter-per-second\tother={0}m/s\n\
 u:narrow:mile-per-hour\tother={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} 및 {1}|start={0}, {1}|middle={0}, {1}|end={0} 및 {1}\n\
+l:conjunction:short\t2={0} 및 {1}|start={0}, {1}|middle={0}, {1}|end={0} 및 {1}\n\
+l:conjunction:narrow\t2={0} 및 {1}|start={0}, {1}|middle={0}, {1}|end={0} 및 {1}\n\
+l:disjunction:long\t2={0} 또는 {1}|start={0}, {1}|middle={0}, {1}|end={0} 또는 {1}\n\
+l:disjunction:short\t2={0} 또는 {1}|start={0}, {1}|middle={0}, {1}|end={0} 또는 {1}\n\
+l:disjunction:narrow\t2={0} 또는 {1}|start={0}, {1}|middle={0}, {1}|end={0} 또는 {1}\n\
+l:unit:long\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+l:unit:short\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-other={0}년 후|p-other={0}년 전|-1=작년|0=올해|1=내년\n\
 r:long:quarter\tf-other={0}분기 후|p-other={0}분기 전|-1=지난 분기|0=이번 분기|1=다음 분기\n\
 r:long:month\tf-other={0}개월 후|p-other={0}개월 전|-1=지난달|0=이번 달|1=다음 달\n\
@@ -46891,7 +47321,7 @@ r:narrow:second\tf-other={0}초 후|p-other={0}초 전|0=지금\n\
 @zh\t\n\
 nu\tlatn hanidec\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -46939,7 +47369,7 @@ cs:latn:100000000000\tother=¤0000亿\n\
 cs:latn:1000000000000\tother=¤0万亿\n\
 cs:latn:10000000000000\tother=¤00万亿\n\
 cs:latn:100000000000000\tother=¤000万亿\n\
-s:hanidec\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:hanidec\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:hanidec:decimal\t#,##0.###\n\
 p:hanidec:percent\t#,##0%\n\
 p:hanidec:scientific\t#E0\n\
@@ -47401,6 +47831,16 @@ u:narrow:mile-per-gallon\tother={0}mpg\n\
 u:narrow:kilometer-per-hour\tother={0}km/h\n\
 u:narrow:meter-per-second\tother={0}m/s\n\
 u:narrow:mile-per-hour\tother={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0}和{1}|start={0}、{1}|middle={0}、{1}|end={0}和{1}\n\
+l:conjunction:short\t2={0}和{1}|start={0}、{1}|middle={0}、{1}|end={0}和{1}\n\
+l:conjunction:narrow\t2={0}、{1}|start={0}、{1}|middle={0}、{1}|end={0}、{1}\n\
+l:disjunction:long\t2={0}或{1}|start={0}、{1}|middle={0}、{1}|end={0}或{1}\n\
+l:disjunction:short\t2={0}或{1}|start={0}、{1}|middle={0}、{1}|end={0}或{1}\n\
+l:disjunction:narrow\t2={0}或{1}|start={0}、{1}|middle={0}、{1}|end={0}或{1}\n\
+l:unit:long\t2={0}{1}|start={0}{1}|middle={0}{1}|end={0}{1}\n\
+l:unit:short\t2={0}{1}|start={0}{1}|middle={0}{1}|end={0}{1}\n\
+l:unit:narrow\t2={0}{1}|start={0}{1}|middle={0}{1}|end={0}{1}\n\
 r:long:year\tf-other={0}年后|p-other={0}年前|-1=去年|0=今年|1=明年\n\
 r:long:quarter\tf-other={0}个季度后|p-other={0}个季度前|-1=上季度|0=本季度|1=下季度\n\
 r:long:month\tf-other={0}个月后|p-other={0}个月前|-1=上个月|0=本月|1=下个月\n\
@@ -47428,7 +47868,7 @@ r:narrow:second\tf-other={0}秒后|p-other={0}秒前|0=现在\n\
 @zh-hant\t\n\
 nu\tlatn hanidec\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	非數值	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	非數值	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -47476,7 +47916,7 @@ cs:latn:100000000000\tother=¤0000億\n\
 cs:latn:1000000000000\tother=¤0兆\n\
 cs:latn:10000000000000\tother=¤00兆\n\
 cs:latn:100000000000000\tother=¤000兆\n\
-s:hanidec\t.	,	%	+	-	E	×	‰	∞	非數值	~\n\
+s:hanidec\t.	,	%	+	-	E	×	‰	∞	非數值	~	:\n\
 p:hanidec:decimal\t#,##0.###\n\
 p:hanidec:percent\t#,##0%\n\
 p:hanidec:scientific\t#E0\n\
@@ -47937,6 +48377,16 @@ u:narrow:mile-per-gallon\tother={0}英里/加侖\n\
 u:narrow:kilometer-per-hour\tother={0}公里/小時\n\
 u:narrow:meter-per-second\tother={0}公尺/秒\n\
 u:narrow:mile-per-hour\tother={0}英里/小時\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0}和{1}|start={0}、{1}|middle={0}、{1}|end={0}和{1}\n\
+l:conjunction:short\t2={0}和{1}|start={0}、{1}|middle={0}、{1}|end={0}和{1}\n\
+l:conjunction:narrow\t2={0}、{1}|start={0}、{1}|middle={0}、{1}|end={0}和{1}\n\
+l:disjunction:long\t2={0}或{1}|start={0}、{1}|middle={0}、{1}|end={0}或{1}\n\
+l:disjunction:short\t2={0}或{1}|start={0}、{1}|middle={0}、{1}|end={0}或{1}\n\
+l:disjunction:narrow\t2={0}或{1}|start={0}、{1}|middle={0}、{1}|end={0}或{1}\n\
+l:unit:long\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+l:unit:short\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+l:unit:narrow\t2={0}{1}|start={0}{1}|middle={0}{1}|end={0}{1}\n\
 r:long:year\tf-other={0} 年後|p-other={0} 年前|-1=去年|0=今年|1=明年\n\
 r:long:quarter\tf-other={0} 季後|p-other={0} 季前|-1=上一季|0=這一季|1=下一季\n\
 r:long:month\tf-other={0} 個月後|p-other={0} 個月前|-1=上個月|0=本月|1=下個月\n\
@@ -47964,7 +48414,7 @@ r:narrow:second\tf-other={0} 秒後|p-other={0} 秒前|0=現在\n\
 @th\t\n\
 nu\tlatn thai\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -48012,7 +48462,7 @@ cs:latn:100000000000\tother=¤000B\n\
 cs:latn:1000000000000\tother=¤0T\n\
 cs:latn:10000000000000\tother=¤00T\n\
 cs:latn:100000000000000\tother=¤000T\n\
-s:thai\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:thai\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:thai:decimal\t#,##0.###\n\
 p:thai:percent\t#,##0%\n\
 p:thai:scientific\t#E0\n\
@@ -48472,6 +48922,16 @@ u:narrow:mile-per-gallon\tother={0}mpg\n\
 u:narrow:kilometer-per-hour\tother={0}กม./ชม.\n\
 u:narrow:meter-per-second\tother={0}ม./วิ\n\
 u:narrow:mile-per-hour\tother={0}ไมล์/ชม.\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0}และ{1}|start={0} {1}|middle={0} {1}|end={0} และ{1}\n\
+l:conjunction:short\t2={0}และ{1}|start={0} {1}|middle={0} {1}|end={0} และ{1}\n\
+l:conjunction:narrow\t2={0}และ{1}|start={0} {1}|middle={0} {1}|end={0} และ{1}\n\
+l:disjunction:long\t2={0} หรือ {1}|start={0}, {1}|middle={0}, {1}|end={0} หรือ {1}\n\
+l:disjunction:short\t2={0}หรือ{1}|start={0}, {1}|middle={0}, {1}|end={0} หรือ {1}\n\
+l:disjunction:narrow\t2={0}หรือ{1}|start={0}, {1}|middle={0}, {1}|end={0} หรือ {1}\n\
+l:unit:long\t2={0} และ {1}|start={0} {1}|middle={0} {1}|end={0} และ {1}\n\
+l:unit:short\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} และ {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-other=ในอีก {0} ปี|p-other={0} ปีที่แล้ว|-1=ปีที่แล้ว|0=ปีนี้|1=ปีหน้า\n\
 r:long:quarter\tf-other=ในอีก {0} ไตรมาส|p-other={0} ไตรมาสที่แล้ว|-1=ไตรมาสที่แล้ว|0=ไตรมาสนี้|1=ไตรมาสหน้า\n\
 r:long:month\tf-other=ในอีก {0} เดือน|p-other={0} เดือนที่ผ่านมา|-1=เดือนที่แล้ว|0=เดือนนี้|1=เดือนหน้า\n\
@@ -48499,7 +48959,7 @@ r:narrow:second\tf-other=ใน {0} วินาที|p-other={0} วินา�
 @vi\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -48959,6 +49419,16 @@ u:narrow:mile-per-gallon\tother={0} mpg\n\
 u:narrow:kilometer-per-hour\tother={0} km/h\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tother={0} mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} và {1}|start={0}, {1}|middle={0}, {1}|end={0} và {1}\n\
+l:conjunction:short\t2={0} và {1}|start={0}, {1}|middle={0}, {1}|end={0} và {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} hoặc {1}|start={0}, {1}|middle={0}, {1}|end={0} hoặc {1}\n\
+l:disjunction:short\t2={0} hoặc {1}|start={0}, {1}|middle={0}, {1}|end={0} hoặc {1}\n\
+l:disjunction:narrow\t2={0} hoặc {1}|start={0}, {1}|middle={0}, {1}|end={0} hoặc {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-other=sau {0} năm nữa|p-other={0} năm trước|-1=năm ngoái|0=năm nay|1=năm sau\n\
 r:long:quarter\tf-other=sau {0} quý nữa|p-other={0} quý trước|-1=quý trước|0=quý này|1=quý sau\n\
 r:long:month\tf-other=sau {0} tháng nữa|p-other={0} tháng trước|-1=tháng trước|0=tháng này|1=tháng sau\n\
@@ -48986,7 +49456,7 @@ r:narrow:second\tf-other=sau {0} giây nữa|p-other={0} giây trước|0=bây g
 @id\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	.\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -49446,6 +49916,16 @@ u:narrow:mile-per-gallon\tother={0} mpg\n\
 u:narrow:kilometer-per-hour\tother={0}km/j\n\
 u:narrow:meter-per-second\tother={0} m/dtk\n\
 u:narrow:mile-per-hour\tother={0} mpj\n\
+dur:hm\th.mm\n\
+l:conjunction:long\t2={0} dan {1}|start={0}, {1}|middle={0}, {1}|end={0}, dan {1}\n\
+l:conjunction:short\t2={0} dan {1}|start={0}, {1}|middle={0}, {1}|end={0}, dan {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} atau {1}|start={0}, {1}|middle={0}, {1}|end={0}, atau {1}\n\
+l:disjunction:short\t2={0} atau {1}|start={0}, {1}|middle={0}, {1}|end={0}, atau {1}\n\
+l:disjunction:narrow\t2={0} atau {1}|start={0}, {1}|middle={0}, {1}|end={0}, atau {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
 r:long:year\tf-other=dalam {0} tahun|p-other={0} tahun yang lalu|-1=tahun lalu|0=tahun ini|1=tahun depan\n\
 r:long:quarter\tf-other=dalam {0} kuartal|p-other={0} kuartal yang lalu|-1=Kuartal lalu|0=kuartal ini|1=kuartal berikutnya\n\
 r:long:month\tf-other=dalam {0} bulan|p-other={0} bulan yang lalu|-1=bulan lalu|0=bulan ini|1=bulan depan\n\
@@ -49473,7 +49953,7 @@ r:narrow:second\tf-other=dlm {0} dtk|p-other={0} dtk lalu|0=sekarang\n\
 @ms\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -49934,6 +50414,16 @@ u:narrow:mile-per-gallon\tother={0} bpg\n\
 u:narrow:kilometer-per-hour\tother={0} kmj\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tother={0} bsj\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} dan {1}|start={0}, {1}|middle={0}, {1}|end={0} dan {1}\n\
+l:conjunction:short\t2={0} dan {1}|start={0}, {1}|middle={0}, {1}|end={0} dan {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} atau {1}|start={0}, {1}|middle={0}, {1}|end={0}, atau {1}\n\
+l:disjunction:short\t2={0} atau {1}|start={0}, {1}|middle={0}, {1}|end={0}, atau {1}\n\
+l:disjunction:narrow\t2={0} atau {1}|start={0}, {1}|middle={0}, {1}|end={0}, atau {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0} dan {1}|start={0}, {1}|middle={0}, {1}|end={0} dan {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-other=dalam {0} tahun|p-other={0} tahun lalu|-1=tahun lalu|0=tahun ini|1=tahun depan\n\
 r:long:quarter\tf-other=dalam {0} suku tahun|p-other={0} suku tahun lalu|-1=suku tahun lalu|0=suku tahun ini|1=suku tahun seterusnya\n\
 r:long:month\tf-other=dalam {0} bulan|p-other={0} bulan lalu|-1=bulan lalu|0=bulan ini|1=bulan depan\n\
@@ -49961,7 +50451,7 @@ r:narrow:second\tf-other=dlm {0} saat|p-other={0} saat lalu|0=sekarang\n\
 @ro\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0 %\n\
 p:latn:scientific\t#E0\n\
@@ -50422,6 +50912,16 @@ u:narrow:mile-per-gallon\tone={0} mi/gal|few={0} mi/gal|other={0} mi/gal\n\
 u:narrow:kilometer-per-hour\tother={0} km/h\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tother={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} și {1}|start={0}, {1}|middle={0}, {1}|end={0} și {1}\n\
+l:conjunction:short\t2={0} și {1}|start={0}, {1}|middle={0}, {1}|end={0} și {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} sau {1}|start={0}, {1}|middle={0}, {1}|end={0} sau {1}\n\
+l:disjunction:short\t2={0} sau {1}|start={0}, {1}|middle={0}, {1}|end={0} sau {1}\n\
+l:disjunction:narrow\t2={0} sau {1}|start={0}, {1}|middle={0}, {1}|end={0} sau {1}\n\
+l:unit:long\t2={0} și {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
 r:long:year\tf-one=peste {0} an|f-few=peste {0} ani|f-other=peste {0} de ani|p-one=acum {0} an|p-few=acum {0} ani|p-other=acum {0} de ani|-1=anul trecut|0=anul acesta|1=anul viitor\n\
 r:long:quarter\tf-one=peste {0} trimestru|f-few=peste {0} trimestre|f-other=peste {0} de trimestre|p-one=acum {0} trimestru|p-few=acum {0} trimestre|p-other=acum {0} de trimestre|-1=trimestrul trecut|0=trimestrul acesta|1=trimestrul viitor\n\
 r:long:month\tf-one=peste {0} lună|f-few=peste {0} luni|f-other=peste {0} de luni|p-one=acum {0} lună|p-few=acum {0} luni|p-other=acum {0} de luni|-1=luna trecută|0=luna aceasta|1=luna viitoare\n\
@@ -50449,7 +50949,7 @@ r:narrow:second\tf-one=+{0} s|f-few=+{0} s|f-other=+{0} s|p-one=-{0} s|p-few=-{0
 @hu\t\n\
 nu\tlatn\n\
 mgd\t2\n\
-s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -50910,6 +51410,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
 u:narrow:kilometer-per-hour\tother={0} km/h\n\
 u:narrow:meter-per-second\tother={0} m/s\n\
 u:narrow:mile-per-hour\tone={0} mph|other={0} mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} és {1}|start={0}, {1}|middle={0}, {1}|end={0} és {1}\n\
+l:conjunction:short\t2={0} és {1}|start={0}, {1}|middle={0}, {1}|end={0} és {1}\n\
+l:conjunction:narrow\t2={0} és {1}|start={0}, {1}|middle={0}, {1}|end={0} és {1}\n\
+l:disjunction:long\t2={0} vagy {1}|start={0}, {1}|middle={0}, {1}|end={0} vagy {1}\n\
+l:disjunction:short\t2={0} vagy {1}|start={0}, {1}|middle={0}, {1}|end={0} vagy {1}\n\
+l:disjunction:narrow\t2={0} vagy {1}|start={0}, {1}|middle={0}, {1}|end={0} vagy {1}\n\
+l:unit:long\t2={0} és {1}|start={0}, {1}|middle={0}, {1}|end={0} és {1}\n\
+l:unit:short\t2={0} és {1}|start={0}, {1}|middle={0}, {1}|end={0} és {1}\n\
+l:unit:narrow\t2={0} és {1}|start={0}, {1}|middle={0}, {1}|end={0} és {1}\n\
 r:long:year\tf-one={0} év múlva|f-other={0} év múlva|p-one={0} évvel ezelőtt|p-other={0} évvel ezelőtt|-1=előző év|0=ez az év|1=következő év\n\
 r:long:quarter\tf-one={0} negyedév múlva|f-other={0} negyedév múlva|p-one={0} negyedévvel ezelőtt|p-other={0} negyedévvel ezelőtt|-1=előző negyedév|0=ez a negyedév|1=következő negyedév\n\
 r:long:month\tf-one={0} hónap múlva|f-other={0} hónap múlva|p-one={0} hónappal ezelőtt|p-other={0} hónappal ezelőtt|-1=előző hónap|0=ez a hónap|1=következő hónap\n\
@@ -50937,7 +51447,7 @@ r:narrow:second\tf-one={0} másodperc múlva|f-other={0} másodperc múlva|p-one
 @sw\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -51400,6 +51910,16 @@ u:narrow:mile-per-gallon\tone=mpg {0}|other=mpg {0}\n\
 u:narrow:kilometer-per-hour\tone=km {0}/saa|other=km {0}/saa\n\
 u:narrow:meter-per-second\tone=m {0}/s|other=m {0}/s\n\
 u:narrow:mile-per-hour\tone=mi {0}/saa|other=mi {0}/saa\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} na {1}|start={0}, {1}|middle={0}, {1}|end={0} na {1}\n\
+l:conjunction:short\t2={0} na {1}|start={0}, {1}|middle={0}, {1}|end={0} na {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0} na {1}\n\
+l:disjunction:long\t2={0} au {1}|start={0}, {1}|middle={0}, {1}|end={0} au {1}\n\
+l:disjunction:short\t2={0} au {1}|start={0}, {1}|middle={0}, {1}|end={0}, au {1}\n\
+l:disjunction:narrow\t2={0} au {1}|start={0}, {1}|middle={0}, {1}|end={0}, au {1}\n\
+l:unit:long\t2={0} na {1}|start={0}, {1}|middle={0}, {1}|end={0} na {1}\n\
+l:unit:short\t2={0} na {1}|start={0}, {1}|middle={0}, {1}|end={0} na {1}\n\
+l:unit:narrow\t2={0} na {1}|start={0}, {1}|middle={0}, {1}|end={0} na {1}\n\
 r:long:year\tf-one=baada ya mwaka {0}|f-other=baada ya miaka {0}|p-one=mwaka {0} uliopita|p-other=miaka {0} iliyopita|-1=mwaka uliopita|0=mwaka huu|1=mwaka ujao\n\
 r:long:quarter\tf-one=baada ya robo {0}|f-other=baada ya robo {0}|p-one=robo {0} iliyopita|p-other=robo {0} zilizopita|-1=robo ya mwaka iliyopita|0=robo hii ya mwaka|1=robo ya mwaka inayofuata\n\
 r:long:month\tf-one=baada ya mwezi {0}|f-other=baada ya miezi {0}|p-one=mwezi {0} uliopita|p-other=miezi {0} iliyopita|-1=mwezi uliopita|0=mwezi huu|1=mwezi ujao\n\
@@ -51427,7 +51947,7 @@ r:narrow:second\tf-one=baada ya sekunde {0}|f-other=baada ya sekunde {0}|p-one=s
 @fil\t\n\
 nu\tlatn\n\
 mgd\t1\n\
-s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~\n\
+s:latn\t.	,	%	+	-	E	×	‰	∞	NaN	~	:\n\
 p:latn:decimal\t#,##0.###\n\
 p:latn:percent\t#,##0%\n\
 p:latn:scientific\t#E0\n\
@@ -51888,6 +52408,16 @@ u:narrow:mile-per-gallon\tone={0} mpg|other={0}mpg\n\
 u:narrow:kilometer-per-hour\tone={0}kph|other={0}kph\n\
 u:narrow:meter-per-second\tone={0}m/s|other={0}m/s\n\
 u:narrow:mile-per-hour\tone={0}mph|other={0}mph\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} at {1}|start={0}, {1}|middle={0}, {1}|end={0}, at {1}\n\
+l:conjunction:short\t2={0} at {1}|start={0}, {1}|middle={0}, {1}|end={0}, at {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:disjunction:long\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0}, o {1}\n\
+l:disjunction:short\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0}, o {1}\n\
+l:disjunction:narrow\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0}, o {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
 r:long:year\tf-one=sa {0} taon|f-other=sa {0} taon|p-one={0} taon ang nakalipas|p-other={0} taon ang nakalipas|-1=nakaraang taon|0=ngayong taon|1=susunod na taon\n\
 r:long:quarter\tf-one=sa {0} quarter|f-other=sa {0} quarter|p-one={0} quarter ang nakalipas|p-other={0} quarter ang nakalipas|-1=nakaraang quarter|0=ngayong quarter|1=susunod na quarter\n\
 r:long:month\tf-one=sa {0} buwan|f-other=sa {0} buwan|p-one={0} buwan ang nakalipas|p-other={0} buwan ang nakalipas|-1=nakaraang buwan|0=ngayong buwan|1=susunod na buwan\n\
@@ -51912,4 +52442,2938 @@ r:narrow:day\tf-one=sa {0} araw|f-other=sa {0} araw|p-one={0} araw ang nakalipas
 r:narrow:hour\tf-one=sa {0} oras|f-other=sa {0} oras|p-one={0} oras ang nakalipas|p-other={0} oras ang nakalipas|0=ngayong oras\n\
 r:narrow:minute\tf-one=sa {0} min.|f-other=sa {0} min.|p-one={0} min. ang nakalipas|p-other={0} min. ang nakalipas|0=sa minutong ito\n\
 r:narrow:second\tf-one=sa {0} seg.|f-other=sa {0} seg.|p-one={0} seg. ang nakalipas|p-other={0} seg. ang nakalipas|0=ngayon\n\
+@sr\t\n\
+nu\tlatn\n\
+mgd\t1\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	:\n\
+p:latn:decimal\t#,##0.###\n\
+p:latn:percent\t#,##0%\n\
+p:latn:scientific\t#E0\n\
+p:latn:currency\t#,##0.00 ¤\n\
+p:latn:currencyAlpha\t#,##0.00 ¤\n\
+p:latn:accounting\t#,##0.00 ¤;(#,##0.00 ¤)\n\
+p:latn:accountingAlpha\t#,##0.00 ¤;(#,##0.00 ¤)\n\
+p:latn:currencySpace\t \n\
+p:latn:currencyUnit\tother={0} {1}\n\
+m:latn:range\t{0}–{1}\n\
+m:latn:approx\t~{0}\n\
+ds:latn:1000\tone=0 хиљ'.'|other=0 хиљ'.'\n\
+ds:latn:10000\tone=00 хиљ'.'|other=00 хиљ'.'\n\
+ds:latn:100000\tone=000 хиљ'.'|other=000 хиљ'.'\n\
+ds:latn:1000000\tone=0 мил'.'|other=0 мил'.'\n\
+ds:latn:10000000\tone=00 мил'.'|other=00 мил'.'\n\
+ds:latn:100000000\tone=000 мил'.'|other=000 мил'.'\n\
+ds:latn:1000000000\tone=0 млрд'.'|other=0 млрд'.'\n\
+ds:latn:10000000000\tone=00 млрд'.'|other=00 млрд'.'\n\
+ds:latn:100000000000\tone=000 млрд'.'|other=000 млрд'.'\n\
+ds:latn:1000000000000\tone=0 бил'.'|other=0 бил'.'\n\
+ds:latn:10000000000000\tone=00 бил'.'|other=00 бил'.'\n\
+ds:latn:100000000000000\tone=000 бил'.'|other=000 бил'.'\n\
+dl:latn:1000\tone=0 хиљада|few=0 хиљаде|other=0 хиљада\n\
+dl:latn:10000\tone=00 хиљада|few=00 хиљаде|other=00 хиљада\n\
+dl:latn:100000\tone=000 хиљада|few=000 хиљаде|other=000 хиљада\n\
+dl:latn:1000000\tone=0 милион|few=0 милиона|other=0 милиона\n\
+dl:latn:10000000\tone=00 милион|few=00 милиона|other=00 милиона\n\
+dl:latn:100000000\tone=000 милион|few=000 милиона|other=000 милиона\n\
+dl:latn:1000000000\tone=0 милијарда|few=0 милијарде|other=0 милијарди\n\
+dl:latn:10000000000\tone=00 милијарда|few=00 милијарде|other=00 милијарди\n\
+dl:latn:100000000000\tone=000 милијарда|few=000 милијарде|other=000 милијарди\n\
+dl:latn:1000000000000\tone=0 билион|few=0 билиона|other=0 билиона\n\
+dl:latn:10000000000000\tone=00 билион|few=00 билиона|other=00 билиона\n\
+dl:latn:100000000000000\tone=000 билион|few=000 билиона|other=000 билиона\n\
+cs:latn:1000\tone=0 хиљ'.' ¤|few=0 хиљ'.' ¤|other=0 хиљ'.' ¤\n\
+cs:latn:10000\tone=00 хиљ'.' ¤|few=00 хиљ'.' ¤|other=00 хиљ'.' ¤\n\
+cs:latn:100000\tone=000 хиљ'.' ¤|few=000 хиљ'.' ¤|other=000 хиљ'.' ¤\n\
+cs:latn:1000000\tone=0 мил'.' ¤|few=0 мил'.' ¤|other=0 мил'.' ¤\n\
+cs:latn:10000000\tone=00 мил'.' ¤|few=00 мил'.' ¤|other=00 мил'.' ¤\n\
+cs:latn:100000000\tone=000 мил'.' ¤|few=000 мил'.' ¤|other=000 мил'.' ¤\n\
+cs:latn:1000000000\tone=0 млрд'.' ¤|few=0 млрд'.' ¤|other=0 млрд'.' ¤\n\
+cs:latn:10000000000\tone=00 млрд'.' ¤|few=00 млрд'.' ¤|other=00 млрд'.' ¤\n\
+cs:latn:100000000000\tone=000 млрд'.' ¤|few=000 млрд'.' ¤|other=000 млрд'.' ¤\n\
+cs:latn:1000000000000\tone=0 бил'.' ¤|few=0 бил'.' ¤|other=0 бил'.' ¤\n\
+cs:latn:10000000000000\tone=00 бил'.' ¤|few=00 бил'.' ¤|other=00 бил'.' ¤\n\
+cs:latn:100000000000000\tone=000 бил'.' ¤|few=000 бил'.' ¤|other=000 бил'.' ¤\n\
+cn:AED\tдирхам УАЕ|one=дирхам УАЕ|few=дирхама УАЕ|other=дирхама УАЕ\n\
+c:AFN\tAFN	؋\n\
+cn:AFN\tавганистански авгани|one=aвганистански авгани|few=авганистанска авгана|other=авганистанских авгана\n\
+cn:ALL\tалбански лек|one=албански лек|few=албанска лека|other=албанских лека\n\
+c:AMD\tAMD	֏\n\
+cn:AMD\tјерменски драм|one=јерменски драм|few=јерменска драма|other=јерменска драма\n\
+c:AOA\tAOA	Kz\n\
+cn:AOA\tанголска кванза|one=анголска кванза|few=анголске кванзе|other=анголских кванзи\n\
+c:ARS\tARS	$\n\
+cn:ARS\tаргентински пезос|one=аргентински пезос|few=аргентинска пезоса|other=аргентинских пезоса\n\
+c:AUD\tAUD	$\n\
+cn:AUD\tаустралијски долар|one=аустралијски долар|few=аустралијска долара|other=аустралијских долара\n\
+cn:AWG\tарубански флорин|one=арубански флорин|few=арубанска флорина|other=арубанских флорина\n\
+c:AZN\tAZN	₼\n\
+cn:AZN\tазербејџански манат|one=азербејџански манат|few=азербејџанска маната|other=азербејџанских маната\n\
+c:BAM\tКМ	KM\n\
+cn:BAM\tбосанскохерцеговачка конвертибилна марка|one=босанскохерцеговачка конвертибилна марка|few=босанскохерцеговачке конвертибилне маркe|other=босанскохерцеговачких конвертибилних марака\n\
+c:BBD\tBBD	$\n\
+cn:BBD\tбарбадошки долар|one=барбадошки долар|few=барбадошка долара|other=барбадошких долара\n\
+c:BDT\tBDT	৳\n\
+cn:BDT\tбангладешка така|one=бангладешка така|few=бангладешке таке|other=бангладешких така\n\
+cn:BHD\tбахреински динар|one=бахреински динар|few=бахреинскa динара|other=бахреинских динара\n\
+cn:BIF\tбурундски франак|one=бурундски франак|few=бурундска франка|other=бурундских франакa\n\
+c:BMD\tBMD	$\n\
+cn:BMD\tбермудски долар|one=бермудски долар|few=бермудска долара|other=бермудских долара\n\
+c:BND\tBND	$\n\
+cn:BND\tбрунејски долар|one=брунејски долар|few=брунејска долара|other=брунејских долара\n\
+c:BOB\tBOB	Bs\n\
+cn:BOB\tболивијски боливијано|one=боливијски боливијано|few=боливијска боливијана|other=боливијских боливијана\n\
+c:BRL\tR$	R$\n\
+cn:BRL\tбразилски реал|one=бразилски реал|few=бразилска реала|other=бразилских реала\n\
+c:BSD\tBSD	$\n\
+cn:BSD\tбахамски долар|one=бахамски долар|few=бахамска долара|other=бахамских долара\n\
+cn:BTN\tбутански нгултрум|one=бутански нгултрум|few=бутанска нгултрума|other=бутанских нгултрума\n\
+c:BWP\tBWP	P\n\
+cn:BWP\tбоцванска пула|one=боцванска пула|few=боцванске пуле|other=боцванских пула\n\
+c:BYN\tBYN	р.\n\
+cn:BYN\tбелоруска рубља|one=белоруска рубља|few=белоруске рубље|other=белоруских рубљи\n\
+c:BZD\tBZD	$\n\
+cn:BZD\tбелиски долар|one=белиски долар|few=белиска долара|other=белиских долара\n\
+c:CAD\tCA$	$\n\
+cn:CAD\tканадски долар|one=канадски долар|few=канадска долара|other=канадских долара\n\
+cn:CDF\tконгоански франак|one=конгоански франак|few=конгоанска франка|other=конгоанских франака\n\
+cn:CHF\tшвајцарски франак|one=швајцарски франак|few=швајцарска франка|other=швајцарских франака\n\
+c:CLP\tCLP	$\n\
+cn:CLP\tчилеански пезос|one=чилеански пезос|few=чилеанска пезоса|other=чилеанских пезоса\n\
+c:CNY\tCN¥	¥\n\
+cn:CNY\tкинески јуан|one=кинески јуан|few=кинеска јуана|other=кинеских јуана\n\
+c:COP\tCOP	$\n\
+cn:COP\tколумбијски пезос|one=колумбијски пезос|few=колумбијска пезоса|other=колумбијских пезоса\n\
+c:CRC\tCRC	₡\n\
+cn:CRC\tкостарикански колон|one=костарикански колон|few=костариканска колона|other=костариканских колона\n\
+c:CUC\tCUC	$\n\
+c:CUP\tCUP	$\n\
+cn:CUP\tкубански пезос|one=кубански пезос|few=кубанска пезоса|other=кубанских пезоса\n\
+cn:CVE\tзеленортски ескудо|one=зеленортски ескудо|few=зеленортска ескуда|other=зеленортских ескуда\n\
+c:CZK\tCZK	Kč\n\
+cn:CZK\tчешка круна|one=чешка круна|few=чешке круне|other=чешких крунa\n\
+cn:DJF\tџибутски франак|one=џибутски франак|few=џибутска франка|other=џибутских франака\n\
+c:DKK\tDKK	kr\n\
+cn:DKK\tданска круна|one=данска круна|few=данске круне|other=данских круна\n\
+c:DOP\tDOP	$\n\
+cn:DOP\tдоминикански пезос|one=доминикански пезос|few=доминиканска пезоса|other=доминиканских пезоса\n\
+cn:DZD\tалжирски динар|one=алжирски динар|few=алжирска динара|other=алжирских динара\n\
+c:EGP\tEGP	E£\n\
+cn:EGP\tегипатска фунта|one=египатска фунта|few=египатске фунте|other=египатских фунти\n\
+cn:ERN\tеритрејска накфа|one=еритрејска накфа|few=еритрејске накфе|other=еритрејских накфи\n\
+c:ESP\tESP	₧\n\
+cn:ETB\tетиопијски бир|one=етиопски бир|few=етиопска бира|other=етиопских бира\n\
+c:EUR\t€	€\n\
+cn:EUR\tевро|one=евро|few=евра|other=евра\n\
+c:FJD\tFJD	$\n\
+cn:FJD\tфиџијски долар|one=фиџијски долар|few=фиџијска долара|other=фиџијских долара\n\
+c:FKP\tFKP	£\n\
+cn:FKP\tфолкландска фунта|one=фокландска фунта|few=фокландске фунте|other=фокландских фунти\n\
+c:GBP\t£	£\n\
+cn:GBP\tбританска фунта|one=британска фунта|few=британске фунте|other=британских фунти\n\
+c:GEL\tGEL	ლ\n\
+cn:GEL\tгрузијски лари|one=грузијски лари|few=грузијска ларија|other=грузијских ларија\n\
+c:GHS\tGHS	GH₵\n\
+cn:GHS\tгански седи|one=гански седи|few=ганска седија|other=ганских седија\n\
+c:GIP\tGIP	£\n\
+cn:GIP\tгибралтарска фунта|one=гибралтарска фунта|few=гибралтарске фунте|other=гибралтарских фунти\n\
+cn:GMD\tгамбијски даласи|one=гамбијски даласи|few=гамбијских даласија|other=гамбијских даласија\n\
+c:GNF\tGNF	FG\n\
+cn:GNF\tгвинејски франак|one=гвинејски франак|few=гвинејска франка|other=гвинејских франака\n\
+c:GTQ\tGTQ	Q\n\
+cn:GTQ\tгватемалски кецал|one=гватемалски кецал|few=гватемалска кецала|other=гватемалских кецала\n\
+c:GYD\tGYD	$\n\
+cn:GYD\tгвајански долар|one=гвајански долар|few=гвајанска долара|other=гвајанских долара\n\
+c:HKD\tHK$	$\n\
+cn:HKD\tхонгконшки долар|one=хонгконшки долар|few=хонгконшка долара|other=хонгконшких долара\n\
+c:HNL\tHNL	L\n\
+cn:HNL\tхондурашка лемпира|one=хондурашка лемпира|few=хондурашке лемпире|other=хондурашких лемпира\n\
+c:HRK\tHRK	kn\n\
+cn:HTG\tхаићански гурд|one=хаићански гурд|few=хаићанска гурда|other=хаићанских гурда\n\
+c:HUF\tHUF	Ft\n\
+cn:HUF\tмађарска форинта|one=мађарска форинта|few=мађарске форинте|other=мађарских форинти\n\
+c:IDR\tIDR	Rp\n\
+cn:IDR\tиндонежанска рупија|one=индонежанска рупија|few=индонежанске рупије|other=индонежанских рупијa\n\
+c:ILS\t₪	₪\n\
+cn:ILS\tизраелски нови шекел|one=израелски нови шекел|few=израелска нова шекела|other=израелских нових шекела\n\
+c:INR\t₹	₹\n\
+cn:INR\tиндијска рупија|one=индијска рупија|few=индијске рупије|other=индијских рупија\n\
+cn:IQD\tирачки динар|one=ирачки динар|few=ирачка динара|other=ирачких динара\n\
+cn:IRR\tирански ријал|one=ирански ријал|few=иранска ријала|other=иранских ријала\n\
+c:ISK\tISK	kr\n\
+cn:ISK\tисландска круна|one=исландска круна|few=исландске круне|other=исландских круна\n\
+c:JMD\tJMD	$\n\
+cn:JMD\tјамајчански долар|one=jамајчански долар|few=jамајчанска долара|other=jамајчанскиx долара\n\
+cn:JOD\tјордански динар|one=јордански динар|few=јорданскa динара|other=јорданских динара\n\
+c:JPY\t¥	¥\n\
+cn:JPY\tјапански јен|one=јапански јен|few=јапанска јена|other=јапанских јена\n\
+cn:KES\tкенијски шилинг|one=кенијски шилинг|few=кенијска шилинга|other=кенијских шилинга\n\
+c:KGS\tKGS	⃀\n\
+cn:KGS\tкиргистански сом|one=киргистански сом|few=киргистанска сома|other=киргистанских сома\n\
+c:KHR\tKHR	៛\n\
+cn:KHR\tкамбоџански ријел|one=камбоџански ријел|few=камбоџанска ријела|other=камбоџанских ријела\n\
+c:KMF\tKMF	CF\n\
+cn:KMF\tкоморски франак|one=коморски франак|few=коморскa франкa|other=коморских франакa\n\
+c:KPW\tKPW	₩\n\
+cn:KPW\tсевернокорејски вон|one=севернокорејски вон|few=севернокорејска вона|other=севернокорејских вона\n\
+c:KRW\tKRW	₩\n\
+cn:KRW\tјужнокорејски вон|one=јужнокорејски вон|few=јужнокорејска вона|other=јужнокорејских вона\n\
+cn:KWD\tкувајтски динар|one=кувајтски динар|few=кувајтскa динара|other=кувајтских динара\n\
+c:KYD\tKYD	$\n\
+cn:KYD\tкајмански долар|one=кајмански долар|few=кајманска долара|other=кајманских долара\n\
+c:KZT\tKZT	₸\n\
+cn:KZT\tказахстански тенге|one=казахстански тенге|few=казахстанска тенгеа|other=казахстанских тенгеа\n\
+c:LAK\tLAK	₭\n\
+cn:LAK\tлаоски кип|one=лаоски кип|few=лаоска кипа|other=лаоских кипа\n\
+c:LBP\tLBP	L£\n\
+cn:LBP\tлибанска фунта|one=либанскa фунтa|few=либанскe фунтe|other=либанских фунти\n\
+c:LKR\tLKR	Rs\n\
+cn:LKR\tшриланчанска рупија|one=шриланчанска рупија|few=шриланчанске рупије|other=шриланчанских рупија\n\
+c:LRD\tLRD	$\n\
+cn:LRD\tлиберијски долар|one=либеријски долар|few=либеријска долара|other=либеријских долара\n\
+cn:LSL\tлесотски лоти|one=лесотски лоти|few=лесотска лотија|other=лесотских лотија\n\
+c:LTL\tLTL	Lt\n\
+c:LVL\tLVL	Ls\n\
+cn:LYD\tлибијски динар|one=либијски динар|few=либијскa динарa|other=либијских динарa\n\
+cn:MAD\tмарокански дирхам|one=марокански дирхам|few=мароканска дирхама|other=мароканских дирхама\n\
+cn:MDL\tмолдавски леј|one=молдaвски леј|few=молдaвскa леја|other=молдaвских леја\n\
+c:MGA\tMGA	Ar\n\
+cn:MGA\tмалгашки аријари|one=малгашки аријари|few=малгашка аријарија|other=малгашких аријарија\n\
+cn:MKD\tмакедонски денар|one=македонски денар|few=македонска денара|other=македонских денара\n\
+c:MMK\tMMK	K\n\
+cn:MMK\tмјанмарски кјат|one=мјанмарски кјат|few=мјанмарскa кјатa|other=мјанмарских кјатa\n\
+c:MNT\tMNT	₮\n\
+cn:MNT\tмонголски тугрик|one=монголски тугрик|few=монголскa тугрика|other=монголских тугрика\n\
+cn:MOP\tмакаоска патака|one=макаоска патака|few=макаоске патаке|other=макаоских патака\n\
+cn:MRU\tмауританска огија|one=мауританска огија|few=мауританске огије|other=мауританских огија\n\
+c:MUR\tMUR	Rs\n\
+cn:MUR\tмаурицијска рупија|one=маурицијска рупија|few=маурицијскe рупијe|other=маурицијских рупија\n\
+cn:MVR\tмалдивска руфија|one=малдивскa руфија|few=малдивскe руфијe|other=малдивских руфија\n\
+cn:MWK\tмалавијска квача|one=малавијска квача|few=малавијске кваче|other=малавијских квача\n\
+c:MXN\tMX$	$\n\
+cn:MXN\tмексички пезос|one=мексички пезос|few=мексичка пезоса|other=мексичких пезоса\n\
+c:MYR\tMYR	RM\n\
+cn:MYR\tмалезијски рингит|one=малезијски рингит|few=малезијска рингита|other=малезијских рингита\n\
+cn:MZN\tмозамбички метикал|one=мозамбички метикал|few=мозамбичка метикала|other=мозамбичких метикала\n\
+c:NAD\tNAD	$\n\
+cn:NAD\tнамибијски долар|one=намибијски долар|few=намибијска долара|other=намибијских долара\n\
+c:NGN\tNGN	₦\n\
+cn:NGN\tнигеријска наира|one=нигеријска наира|few=нигеријске наире|other=нигеријских наира\n\
+c:NIO\tNIO	C$\n\
+cn:NIO\tникарагванска кордоба|one=никарагванска кордоба|few=никарагванске кордобе|other=никарагванских кордоба\n\
+c:NOK\tNOK	kr\n\
+cn:NOK\tнорвешка круна|one=норвешка круна|few=норвешке круне|other=норвешких круна\n\
+c:NPR\tNPR	Rs\n\
+cn:NPR\tнепалска рупија|one=непалска рупија|few=непалске рупије|other=непалских рупија\n\
+c:NZD\tNZD	$\n\
+cn:NZD\tновозеландски долар|one=новозеландски долар|few=новозеландска долара|other=новозеландских долара\n\
+cn:OMR\tомански ријал|one=омански ријал|few=оманскa ријала|other=оманских ријала\n\
+cn:PAB\tпанамска балбоа|one=панамска балбоа|few=панамске балбое|other=панамских балбоа\n\
+cn:PEN\tперуански сол|one=перуански сол|few=перуанска сола|other=перуанских сола\n\
+cn:PGK\tпапуанска кина|one=папуанска кина|few=папуанскe кинe|other=папуанских кинa\n\
+c:PHP\tPHP	₱\n\
+cn:PHP\tфилипински пезос|one=филипински пезос|few=филипинска пезоса|other=филипинских пезоса\n\
+c:PKR\tPKR	Rs\n\
+cn:PKR\tпакистанска рупија|one=пакистанска рупија|few=пакистанске рупије|other=пакистанских рупија\n\
+c:PLN\tPLN	zł\n\
+cn:PLN\tпољски злот|one=пољски злот|few=пољска злота|other=пољских злота\n\
+c:PYG\tPYG	₲\n\
+cn:PYG\tпарагвајски гварани|one=парагвајски гварани|few=парагвајска гваранија|other=парагвајских гваранија\n\
+cn:QAR\tкатарски ријал|one=катарски ријал|few=катарска ријала|other=катарских ријала\n\
+c:RON\tRON	lei\n\
+cn:RON\tрумунски леј|one=румунски леј|few=румунскa леја|other=румунских леја\n\
+cn:RSD\tсрпски динар|one=српски динар|few=српска динара|other=српских динара\n\
+c:RUB\tRUB	₽\n\
+cn:RUB\tруска рубља|one=руска рубља|few=руске рубље|other=руских рубљи\n\
+c:RWF\tRWF	RF\n\
+cn:RWF\tруандски франак|one=руандски франак|few=руандскa франка|other=руандских франака\n\
+cn:SAR\tсаудијски ријал|one=саудијски ријал|few=саудијска ријала|other=саудијских ријала\n\
+c:SBD\tSBD	$\n\
+cn:SBD\tсоломонски долар|one=соломонски долар|few=соломонска долара|other=соломонских долара\n\
+cn:SCR\tсејшелска рупија|one=сејшелска рупија|few=сејшелске рупије|other=сејшелских рупија\n\
+cn:SDG\tсуданска фунта|one=суданска фунта|few=суданске фунте|other=суданских фунти\n\
+c:SEK\tSEK	kr\n\
+cn:SEK\tшведска круна|one=шведска круна|few=шведске круне|other=шведских круна\n\
+c:SGD\tSGD	$\n\
+cn:SGD\tсингапурски долар|one=сингапурски долар|few=сингапурска долара|other=сингапурских долара\n\
+c:SHP\tSHP	£\n\
+cn:SHP\tфунта Свете Јелене|one=фунта Свете Јелене|few=фунте Свете Јелене|other=фунти Свете Јелене\n\
+cn:SLE\tсијералеонски леоне|one=сијералеонски леоне|few=сијералеонска леона|other=сијералеонских леона\n\
+cn:SOS\tсомалијски шилинг|one=сомалијски шилинг|few=сомалијска шилинга|other=сомалијских шилинга\n\
+c:SRD\tSRD	$\n\
+cn:SRD\tсуринамски долар|one=суринамски долар|few=суринамска долара|other=суринамских долара\n\
+c:SSP\tSSP	£\n\
+cn:SSP\tјужносуданска фунта|one=јужносуданска фунта|few=јужносуданскe фунтe|other=јужносуданских фунти\n\
+c:STN\tSTN	Db\n\
+cn:STN\tсаотомска добра|one=саотомска добра|few=саотомске добре|other=саотомских добри\n\
+c:SYP\tSYP	£\n\
+cn:SYP\tсиријска фунта|one=сиријска фунта|few=сиријске фунте|other=сиријских фунти\n\
+cn:SZL\tсвазилендски лилангени|one=свазилендски лилангени|few=свазилендска лилангенија|other=свазилендских лилангенија\n\
+c:THB\tTHB	฿\n\
+cn:THB\tтајландски бат|one=тајландски бат|few=тајландска бата|other=тајландских бата\n\
+cn:TJS\tтаџикистански сомон|one=таџикистански сомон|few=таџикистанска сомона|other=таџикистанских сомона\n\
+cn:TMT\tтуркменистански манат|one=туркменистански манат|few=туркменистанскa манатa|other=туркменистанских маната\n\
+cn:TND\tтуниски динар|one=туниски динар|few=туниска динара|other=туниских динара\n\
+c:TOP\tTOP	T$\n\
+cn:TOP\tтонганска панга|one=тонганска панга|few=тонганске панге|other=тонганских панги\n\
+c:TRY\tTRY	₺\n\
+cn:TRY\tтурска лира|one=турска лира|few=турске лире|other=турских лира\n\
+c:TTD\tTTD	$\n\
+cn:TTD\tтринидадскотобашки долар|one=тринидадскотобашки долар|few=тринидадскотобашка долара|other=тринидадскотобашких долара\n\
+c:TWD\tNT$	NT$\n\
+cn:TWD\tнови тајвански долар|one=нови тајвански долар|few=нова тајванска долара|other=нових тајванских долара\n\
+cn:TZS\tтанзанијски шилинг|one=танзанијски шилинг|few=танзанијска шилинга|other=танзанијских шилинга\n\
+c:UAH\tUAH	₴\n\
+cn:UAH\tукрајинска гривна|one=украјинска гривна|few=украјинскe гривнe|other=украјинских хривњи\n\
+cn:UGX\tугандски шилинг|one=угандски шилинг|few=угандскa шилинга|other=угандских шилинга\n\
+c:USD\tUS$	$\n\
+cn:USD\tамерички долар|one=амерички долар|few=америчка долара|other=америчких долара\n\
+c:UYU\tUYU	$\n\
+cn:UYU\tуругвајски пезос|one=уругвајски пезос|few=уругвајска пезоса|other=уругвајских пезоса\n\
+cn:UZS\tузбекистански сом|one=узбекистански сом|few=узбекистанска сома|other=узбекистанских сома\n\
+c:VEF\tVEF	Bs\n\
+cn:VES\tвенецуелански боливар|one=венецуелански боливар|few=венецуеланска боливара|other=венецуеланских боливара\n\
+c:VND\tVND	₫\n\
+cn:VND\tвијетнамски донг|one=вијетнамски донг|few=вијетнамска донга|other=вијетнамских донга\n\
+cn:VUV\tвануатски вату|one=вануатски вату|few=вануатскa ватуa|other=вануатских ватуa\n\
+cn:WST\tсамоанска тала|one=самоанска тала|few=самоанске тале|other=самоанских тала\n\
+c:XAF\tFCFA	FCFA\n\
+cn:XAF\tцентралноафрички франак|one=централноафрички франак|few=централноафричка франка|other=централноафричких франака\n\
+c:XCD\tEC$	$\n\
+cn:XCD\tисточнокарипски долар|one=источнокарипски долар|few=источнокарипскa доларa|other=источнокарипскиx доларa\n\
+c:XCG\tCg.	Cg.\n\
+cn:XCG\tкарипски гулден|one=карипски гулден|few=карипски гулден|other=карипски гулден\n\
+c:XOF\tF CFA	F CFA\n\
+cn:XOF\tзападноафрички франак|one=западноафрички франак|few=западноафричка франка|other=западноафричких франака\n\
+c:XPF\tCFPF	CFPF\n\
+cn:XPF\tCFP франак|one=CFP франак|few=CFP франка|other=CFP франака\n\
+c:XXX\t¤	¤\n\
+cn:YER\tјеменски ријал|one=јеменски ријал|few=јеменска ријала|other=jеменских ријала\n\
+c:ZAR\tZAR	R\n\
+cn:ZAR\tјужноафрички ранд|one=јужноафрички ранд|few=јужноафричка ранда|other=јужноафричких ранда\n\
+c:ZMW\tZMW	ZK\n\
+cn:ZMW\tзамбијска квача|one=замбијска квача|few=замбијске кваче|other=замбијских квача\n\
+cn:ZWG\tзимбабвеанско злато|one=зимбабвеанско злато|few=зимбабвеанско злато|other=зимбабвеанско злато\n\
+u:long:per\t{0}/{1}\n\
+u:long:acre\tone={0} акер|few={0} акера|other={0} акера\n\
+u:long:bit\tone={0} бит|few={0} бита|other={0} битова\n\
+u:long:byte\tone={0} бајт|few={0} бајта|other={0} бајтова\n\
+u:long:celsius\tone={0} степен Целзијуса|few={0} степена Целзијуса|other={0} степени Целзијуса\n\
+u:long:centimeter\tone={0} центиметар|few={0} центиметра|other={0} центиметара|per={0}/cm\n\
+u:long:day\tone={0} дан|few={0} дана|other={0} дана|per={0}/дневно\n\
+u:long:degree\tone={0} степен|few={0} степена|other={0} степени\n\
+u:long:fahrenheit\tone={0} степен Фаренхајта|few={0} степена Фаренхајта|other={0} степени Фаренхајта\n\
+u:long:fluid-ounce\tone={0} унца течности|few={0} унце течности|other={0} унци течности\n\
+u:long:foot\tone={0} стопа|few={0} стопе|other={0} стопа|per={0}/ft\n\
+u:long:gallon\tone={0} галон|few={0} галона|other={0} галона|per={0} по галону\n\
+u:long:gigabit\tone={0} гигабит|few={0} гигабита|other={0} гигабитова\n\
+u:long:gigabyte\tone={0} гигабајт|few={0} гигабајта|other={0} гигабајтова\n\
+u:long:gram\tone={0} грам|few={0} грама|other={0} грама|per={0} по граму\n\
+u:long:hectare\tone={0} хектар|few={0} хектара|other={0} хектара\n\
+u:long:hour\tone={0} сат|few={0} сата|other={0} сати|per={0}/сат\n\
+u:long:inch\tone={0} инч|few={0} инча|other={0} инча|per={0}/in\n\
+u:long:kilobit\tone={0} килобит|few={0} килобита|other={0} килобитова\n\
+u:long:kilobyte\tone={0} килобајт|few={0} килобајта|other={0} килобајтова\n\
+u:long:kilogram\tone={0} килограм|few={0} килограма|other={0} килограма|per={0} по килограму\n\
+u:long:kilometer\tone={0} километар|few={0} километра|other={0} километара|per={0}/km\n\
+u:long:liter\tone={0} литар|few={0} литра|other={0} литара|per={0} по литри\n\
+u:long:megabit\tone={0} мегабит|few={0} мегабита|other={0} мегабитова\n\
+u:long:megabyte\tone={0} мегабајт|few={0} мегабајта|other={0} мегабајтова\n\
+u:long:meter\tone={0} метар|few={0} метра|other={0} метара|per={0}/m\n\
+u:long:microsecond\tone={0} микросекунда|few={0} микросекунде|other={0} микросекунди\n\
+u:long:mile\tone={0} миља|few={0} миље|other={0} миља\n\
+u:long:mile-scandinavian\tone={0} скандинавска миља|few={0} скандинавске миље|other={0} скандинавских миља\n\
+u:long:milliliter\tone={0} милилитар|few={0} милилитра|other={0} милилитара\n\
+u:long:millimeter\tone={0} милиметар|few={0} милиметра|other={0} милиметара\n\
+u:long:millisecond\tone={0} милисекунда|few={0} милисекунде|other={0} милисекунди\n\
+u:long:minute\tone={0} минут|few={0} минута|other={0} минута|per={0} у минуту\n\
+u:long:month\tone={0} месец|few={0} месеца|other={0} месеци|per={0} месечно\n\
+u:long:nanosecond\tone={0} наносекунда|few={0} наносекунде|other={0} наносекунди\n\
+u:long:ounce\tone={0} унца|few={0} унце|other={0} унци|per={0} по унци\n\
+u:long:percent\tone={0} проценат|few={0} процената|other={0} процената\n\
+u:long:petabyte\tone={0} петабајт|few={0} петабајта|other={0} петабајтова\n\
+u:long:pound\tone={0} фунта|few={0} фунте|other={0} фунти|per={0} по фунти\n\
+u:long:second\tone={0} секунда|few={0} секунде|other={0} секунди|per={0}/у секунди\n\
+u:long:stone\tone={0} америчка тона|few={0} америчке тоне|other={0} америчких тона\n\
+u:long:terabit\tone={0} терабит|few={0} терабита|other={0} терабитова\n\
+u:long:terabyte\tone={0} терабајт|few={0} терабајта|other={0} терабајта\n\
+u:long:week\tone={0} недеља|few={0} недеље|other={0} недеља|per={0} недељно\n\
+u:long:yard\tone={0} јард|few={0} јарда|other={0} јарди\n\
+u:long:year\tone={0} година|few={0} године|other={0} година|per={0} годишње\n\
+u:long:liter-per-kilometer\tone={0} литар по километру|few={0} литра по километру|other={0} литара по километру\n\
+u:long:mile-per-gallon\tone={0} миља по галону|few={0} миље по галону|other={0} миља по галону\n\
+u:long:kilometer-per-hour\tone={0} километар на сат|few={0} километра на сат|other={0} километара на сат\n\
+u:long:meter-per-second\tone={0} метар у секунди|few={0} метра у секунди|other={0} метара у секунди\n\
+u:long:mile-per-hour\tone={0} миља на сат|few={0} миље на сат|other={0} миља на сат\n\
+u:short:per\t{0}/{1}\n\
+u:short:acre\tother={0} ac\n\
+u:short:bit\tone={0} b|few={0} b|other={0} b\n\
+u:short:byte\tone={0} B|few={0} B|other={0} B\n\
+u:short:celsius\tother={0}°C\n\
+u:short:centimeter\tother={0} cm|per={0}/cm\n\
+u:short:day\tone={0} дан|few={0} дана|other={0} дана|per={0}/д\n\
+u:short:degree\tother={0}°\n\
+u:short:fahrenheit\tother={0}°F\n\
+u:short:fluid-ounce\tone={0} fl oz|few={0} fl oz|other={0} fl oz\n\
+u:short:foot\tother={0} ft|per={0}/ft\n\
+u:short:gallon\tone={0} gal|few={0} gal|other={0} gal|per={0}/gal\n\
+u:short:gigabit\tother={0} Gb\n\
+u:short:gigabyte\tother={0} GB\n\
+u:short:gram\tother={0} g|per={0}/g\n\
+u:short:hectare\tother={0} ha\n\
+u:short:hour\tone={0} сат|few={0} сата|other={0} сати|per={0}/ч\n\
+u:short:inch\tone={0} инч|few={0} инча|other={0} инча|per={0}/in\n\
+u:short:kilobit\tother={0} kb\n\
+u:short:kilobyte\tother={0} kB\n\
+u:short:kilogram\tother={0} kg|per={0}/kg\n\
+u:short:kilometer\tother={0} km|per={0}/km\n\
+u:short:liter\tother={0} l|per={0}/l\n\
+u:short:megabit\tother={0} Mb\n\
+u:short:megabyte\tother={0} MB\n\
+u:short:meter\tother={0} m|per={0}/m\n\
+u:short:microsecond\tother={0} μs\n\
+u:short:mile\tother={0} mi\n\
+u:short:mile-scandinavian\tother={0} smi\n\
+u:short:milliliter\tother={0} mL\n\
+u:short:millimeter\tother={0} mm\n\
+u:short:millisecond\tother={0} ms\n\
+u:short:minute\tone={0} мин|few={0} мин|other={0} мин|per={0}/мин\n\
+u:short:month\tone={0} мес.|few={0} мес.|other={0} мес.|per={0}/м\n\
+u:short:nanosecond\tother={0} ns\n\
+u:short:ounce\tother={0} oz|per={0}/oz\n\
+u:short:percent\tother={0}%\n\
+u:short:petabyte\tother={0} PB\n\
+u:short:pound\tother={0} lb|per={0}/lb\n\
+u:short:second\tone={0} сек|few={0} сек|other={0} сек|per={0}/с\n\
+u:short:stone\tother={0} st\n\
+u:short:terabit\tother={0} Tb\n\
+u:short:terabyte\tother={0} TB\n\
+u:short:week\tone={0} нед.|few={0} нед.|other={0} нед.|per={0}/н\n\
+u:short:yard\tone={0} јрд|few={0} јрд|other={0} јрд\n\
+u:short:year\tone={0} год|few={0} год.|other={0} год.|per={0}/год\n\
+u:short:liter-per-kilometer\tother={0} L/km\n\
+u:short:mile-per-gallon\tone={0} mpg|few={0} mpg|other={0} mpg\n\
+u:short:kilometer-per-hour\tother={0} km/h\n\
+u:short:meter-per-second\tother={0} m/s\n\
+u:short:mile-per-hour\tother={0} mi/h\n\
+u:narrow:per\t{0}/{1}\n\
+u:narrow:acre\tother={0} ac\n\
+u:narrow:bit\tone={0} b|few={0} b|other={0} b\n\
+u:narrow:byte\tone={0} B|few={0} B|other={0} B\n\
+u:narrow:celsius\tother={0}°C\n\
+u:narrow:centimeter\tother={0} cm|per={0}/cm\n\
+u:narrow:day\tone={0} д|few={0} д|other={0} д|per={0}/д\n\
+u:narrow:degree\tother={0}°\n\
+u:narrow:fahrenheit\tother={0}°F\n\
+u:narrow:fluid-ounce\tone={0} fl oz|few={0} fl oz|other={0} fl oz\n\
+u:narrow:foot\tother={0} ft|per={0}/ft\n\
+u:narrow:gallon\tone={0} gal|few={0} gal|other={0} gal|per={0}/gal\n\
+u:narrow:gigabit\tother={0} Gb\n\
+u:narrow:gigabyte\tother={0} GB\n\
+u:narrow:gram\tother={0} g|per={0}/g\n\
+u:narrow:hectare\tother={0} ha\n\
+u:narrow:hour\tone={0} ч|few={0} ч|other={0} ч|per={0}/ч\n\
+u:narrow:inch\tone={0} in|few={0} in|other={0} in|per={0}/in\n\
+u:narrow:kilobit\tother={0} kb\n\
+u:narrow:kilobyte\tother={0} kB\n\
+u:narrow:kilogram\tother={0} kg|per={0}/kg\n\
+u:narrow:kilometer\tother={0} km|per={0}/km\n\
+u:narrow:liter\tother={0} l|per={0}/l\n\
+u:narrow:megabit\tother={0} Mb\n\
+u:narrow:megabyte\tother={0} MB\n\
+u:narrow:meter\tother={0} m|per={0}/m\n\
+u:narrow:microsecond\tother={0} μs\n\
+u:narrow:mile\tone={0} миља|few={0} миље|other={0} миља\n\
+u:narrow:mile-scandinavian\tother={0} smi\n\
+u:narrow:milliliter\tother={0} mL\n\
+u:narrow:millimeter\tother={0} mm\n\
+u:narrow:millisecond\tother={0} ms\n\
+u:narrow:minute\tone={0} м|few={0} м|other={0} м|per={0}/мин\n\
+u:narrow:month\tone={0} м|few={0} м|other={0} м|per={0}/м\n\
+u:narrow:nanosecond\tother={0} ns\n\
+u:narrow:ounce\tone={0} унца|few={0} унце|other={0} унци|per={0}/oz\n\
+u:narrow:percent\tother={0}%\n\
+u:narrow:petabyte\tother={0} PB\n\
+u:narrow:pound\tother={0} lb|per={0}/lb\n\
+u:narrow:second\tone={0} с|few={0} с|other={0} с|per={0}/с\n\
+u:narrow:stone\tother={0} st\n\
+u:narrow:terabit\tother={0} Tb\n\
+u:narrow:terabyte\tother={0} TB\n\
+u:narrow:week\tone={0} н|few={0} н|other={0} н|per={0}/н\n\
+u:narrow:yard\tone={0} yd|few={0} yd|other={0} yd\n\
+u:narrow:year\tone={0} г|few={0} г|other={0} г|per={0}/год\n\
+u:narrow:liter-per-kilometer\tother={0} L/km\n\
+u:narrow:mile-per-gallon\tone={0} mpg|few={0} mpg|other={0} mpg\n\
+u:narrow:kilometer-per-hour\tother={0} km/h\n\
+u:narrow:meter-per-second\tother={0} m/s\n\
+u:narrow:mile-per-hour\tother={0} mi/h\n\
+dur:hm\th.mm\n\
+l:conjunction:long\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:conjunction:short\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:conjunction:narrow\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:disjunction:long\t2={0} или {1}|start={0}, {1}|middle={0}, {1}|end={0} или {1}\n\
+l:disjunction:short\t2={0} или {1}|start={0}, {1}|middle={0}, {1}|end={0} или {1}\n\
+l:disjunction:narrow\t2={0} или {1}|start={0}, {1}|middle={0}, {1}|end={0} или {1}\n\
+l:unit:long\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:unit:short\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:unit:narrow\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+r:long:year\tf-one=за {0} годину|f-few=за {0} године|f-other=за {0} година|p-one=пре {0} године|p-few=пре {0} године|p-other=пре {0} година|-1=прошле године|0=ове године|1=следеће године\n\
+r:long:quarter\tf-one=за {0} квартал|f-few=за {0} квартала|f-other=за {0} квартала|p-one=пре {0} квартала|p-few=пре {0} квартала|p-other=пре {0} квартала|-1=прошлог квартала|0=овог квартала|1=следећег квартала\n\
+r:long:month\tf-one=за {0} месец|f-few=за {0} месеца|f-other=за {0} месеци|p-one=пре {0} месеца|p-few=пре {0} месеца|p-other=пре {0} месеци|-1=прошлог месеца|0=овог месеца|1=следећег месеца\n\
+r:long:week\tf-one=за {0} недељу|f-few=за {0} недеље|f-other=за {0} недеља|p-one=пре {0} недеље|p-few=пре {0} недеље|p-other=пре {0} недеља|-1=прошле недеље|0=ове недеље|1=следеће недеље\n\
+r:long:day\tf-one=за {0} дан|f-few=за {0} дана|f-other=за {0} дана|p-one=пре {0} дана|p-few=пре {0} дана|p-other=пре {0} дана|-2=прекјуче|-1=јуче|0=данас|1=сутра|2=прекосутра\n\
+r:long:hour\tf-one=за {0} сат|f-few=за {0} сата|f-other=за {0} сати|p-one=пре {0} сата|p-few=пре {0} сата|p-other=пре {0} сати|0=овог сата\n\
+r:long:minute\tf-one=за {0} минут|f-few=за {0} минута|f-other=за {0} минута|p-one=пре {0} минута|p-few=пре {0} минута|p-other=пре {0} минута|0=овог минута\n\
+r:long:second\tf-one=за {0} секунду|f-few=за {0} секунде|f-other=за {0} секунди|p-one=пре {0} секунде|p-few=пре {0} секунде|p-other=пре {0} секунди|0=сада\n\
+r:short:year\tf-one=за {0} год.|f-few=за {0} год.|f-other=за {0} год.|p-one=пре {0} год.|p-few=пре {0} год.|p-other=пре {0} год.|-1=прошле год.|0=ове год.|1=следеће год.\n\
+r:short:quarter\tf-one=за {0} кв.|f-few=за {0} кв.|f-other=за {0} кв.|p-one=пре {0} кв.|p-few=пре {0} кв.|p-other=пре {0} кв.|-1=прошлог квартала|0=овог квартала|1=следећег квартала\n\
+r:short:month\tf-one=за {0} мес.|f-few=за {0} мес.|f-other=за {0} мес.|p-one=пре {0} мес.|p-few=пре {0} мес.|p-other=пре {0} мес.|-1=прошлог мес.|0=овог мес.|1=следећег мес.\n\
+r:short:week\tf-one=за {0} нед.|f-few=за {0} нед.|f-other=за {0} нед.|p-one=пре {0} нед.|p-few=пре {0} нед.|p-other=пре {0} нед.|-1=прошле нед.|0=ове нед.|1=следеће нед.\n\
+r:short:day\tf-one=за {0} д.|f-few=за {0} д.|f-other=за {0} д.|p-one=пре {0} д.|p-few=пре {0} д.|p-other=пре {0} д.|-2=прекјуче|-1=јуче|0=данас|1=сутра|2=прекосутра\n\
+r:short:hour\tf-one=за {0} ч.|f-few=за {0} ч.|f-other=за {0} ч.|p-one=пре {0} ч.|p-few=пре {0} ч.|p-other=пре {0} ч.|0=овог сата\n\
+r:short:minute\tf-one=за {0} мин.|f-few=за {0} мин.|f-other=за {0} мин.|p-one=пре {0} мин.|p-few=пре {0} мин.|p-other=пре {0} мин.|0=овог минута\n\
+r:short:second\tf-one=за {0} сек.|f-few=за {0} сек.|f-other=за {0} сек.|p-one=пре {0} сек.|p-few=пре {0} сек.|p-other=пре {0} сек.|0=сада\n\
+r:narrow:year\tf-one=за {0} г.|f-few=за {0} г.|f-other=за {0} г.|p-one=пре {0} г.|p-few=пре {0} г.|p-other=пре {0} г.|-1=прошле г.|0=ове г.|1=следеће г.\n\
+r:narrow:quarter\tf-one=за {0} кв.|f-few=за {0} кв.|f-other=за {0} кв.|p-one=пре {0} кв.|p-few=пре {0} кв.|p-other=пре {0} кв.|-1=прошлог квартала|0=овог квартала|1=следећег квартала\n\
+r:narrow:month\tf-one=за {0} м.|f-few=за {0} м.|f-other=за {0} м.|p-one=пре {0} м.|p-few=пре {0} м.|p-other=пре {0} м.|-1=прошлог мес.|0=овог мес.|1=следећег мес.\n\
+r:narrow:week\tf-one=за {0} н.|f-few=за {0} н.|f-other=за {0} н.|p-one=пре {0} н.|p-few=пре {0} н.|p-other=пре {0} н.|-1=прошле н.|0=ове н.|1=следеће н.\n\
+r:narrow:day\tf-one=за {0} д.|f-few=за {0} д.|f-other=за {0} д.|p-one=пре {0} д.|p-few=пре {0} д.|p-other=пре {0} д.|-2=прекјуче|-1=јуче|0=данас|1=сутра|2=прекосутра\n\
+r:narrow:hour\tf-one=за {0} ч.|f-few=за {0} ч.|f-other=за {0} ч.|p-one=пре {0} ч.|p-few=пре {0} ч.|p-other=пре {0} ч.|0=овог сата\n\
+r:narrow:minute\tf-one=за {0} мин.|f-few=за {0} мин.|f-other=за {0} мин.|p-one=пре {0} мин.|p-few=пре {0} мин.|p-other=пре {0} мин.|0=овог минута\n\
+r:narrow:second\tf-one=за {0} с.|f-few=за {0} с.|f-other=за {0} с.|p-one=пре {0} с.|p-few=пре {0} с.|p-other=пре {0} с.|0=сада\n\
+@hr\t\n\
+nu\tlatn\n\
+mgd\t1\n\
+s:latn\t,	.	%	+	−	E	×	‰	∞	NaN	~	:\n\
+p:latn:decimal\t#,##0.###\n\
+p:latn:percent\t#,##0 %\n\
+p:latn:scientific\t#E0\n\
+p:latn:currency\t#,##0.00 ¤\n\
+p:latn:currencyAlpha\t#,##0.00 ¤\n\
+p:latn:accounting\t#,##0.00 ¤\n\
+p:latn:accountingAlpha\t#,##0.00 ¤\n\
+p:latn:currencySpace\t \n\
+p:latn:currencyUnit\tother={0} {1}\n\
+m:latn:range\t{0} – {1}\n\
+m:latn:approx\t~{0}\n\
+ds:latn:1000\tone=0 tis'.'|other=0 tis'.'\n\
+ds:latn:10000\tone=00 tis'.'|other=00 tis'.'\n\
+ds:latn:100000\tone=000 tis'.'|other=000 tis'.'\n\
+ds:latn:1000000\tone=0 mil'.'|other=0 mil'.'\n\
+ds:latn:10000000\tone=00 mil'.'|other=00 mil'.'\n\
+ds:latn:100000000\tone=000 mil'.'|other=000 mil'.'\n\
+ds:latn:1000000000\tone=0 mlr'.'|other=0 mlr'.'\n\
+ds:latn:10000000000\tone=00 mlr'.'|other=00 mlr'.'\n\
+ds:latn:100000000000\tone=000 mlr'.'|other=000 mlr'.'\n\
+ds:latn:1000000000000\tone=0 bil'.'|other=0 bil'.'\n\
+ds:latn:10000000000000\tone=00 bil'.'|other=00 bil'.'\n\
+ds:latn:100000000000000\tone=000 bil'.'|other=000 bil'.'\n\
+dl:latn:1000\tone=0 tisuća|few=0 tisuće|other=0 tisuća\n\
+dl:latn:10000\tone=00 tisuća|few=00 tisuće|other=00 tisuća\n\
+dl:latn:100000\tone=000 tisuća|few=000 tisuće|other=000 tisuća\n\
+dl:latn:1000000\tone=0 milijun|few=0 milijuna|other=0 milijuna\n\
+dl:latn:10000000\tone=00 milijun|few=00 milijuna|other=00 milijuna\n\
+dl:latn:100000000\tone=000 milijun|few=000 milijuna|other=000 milijuna\n\
+dl:latn:1000000000\tone=0 milijarda|few=0 milijarde|other=0 milijardi\n\
+dl:latn:10000000000\tone=00 milijarda|few=00 milijarde|other=00 milijardi\n\
+dl:latn:100000000000\tone=000 milijarda|few=000 milijarde|other=000 milijardi\n\
+dl:latn:1000000000000\tone=0 bilijun|few=0 bilijuna|other=0 bilijuna\n\
+dl:latn:10000000000000\tone=00 bilijun|few=00 bilijuna|other=00 bilijuna\n\
+dl:latn:100000000000000\tone=000 bilijun|few=000 bilijuna|other=000 bilijuna\n\
+cs:latn:1000\tone=0 tis'.' ¤|few=0 tis'.' ¤|other=0 tis'.' ¤\n\
+cs:latn:10000\tone=00 tis'.' ¤|few=00 tis'.' ¤|other=00 tis'.' ¤\n\
+cs:latn:100000\tone=000 tis'.' ¤|few=000 tis'.' ¤|other=000 tis'.' ¤\n\
+cs:latn:1000000\tone=0 mil'.' ¤|few=0 mil'.' ¤|other=0 mil'.' ¤\n\
+cs:latn:10000000\tone=00 mil'.' ¤|few=00 mil'.' ¤|other=00 mil'.' ¤\n\
+cs:latn:100000000\tone=000 mil'.' ¤|few=000 mil'.' ¤|other=000 mil'.' ¤\n\
+cs:latn:1000000000\tone=0 mlr'.' ¤|few=0 mlr'.' ¤|other=0 mlr'.' ¤\n\
+cs:latn:10000000000\tone=00 mlr'.' ¤|few=00 mlr'.' ¤|other=00 mlr'.' ¤\n\
+cs:latn:100000000000\tone=000 mlr'.' ¤|few=000 mlr'.' ¤|other=000 mlr'.' ¤\n\
+cs:latn:1000000000000\tone=0 bil'.' ¤|few=0 bil'.' ¤|other=0 bil'.' ¤\n\
+cs:latn:10000000000000\tone=00 bil'.' ¤|few=00 bil'.' ¤|other=00 bil'.' ¤\n\
+cs:latn:100000000000000\tone=000 bil'.' ¤|few=000 bil'.' ¤|other=000 bil'.' ¤\n\
+cn:AED\tUAE dirham|one=UAE dirham|few=UAE dirhama|other=UAE dirhama\n\
+c:AFN\tAFN	؋\n\
+cn:AFN\tafganistanski afgani|one=afganistanski afgan|few=afganistanska afgana|other=afganistanskih afgana\n\
+cn:ALL\talbanski lek|one=albanski lek|few=albanska leka|other=albanskih leka\n\
+c:AMD\tAMD	֏\n\
+cn:AMD\tarmenski dram|one=armenski dram|few=armenska drama|other=armenskih drama\n\
+c:AOA\tAOA	Kz\n\
+cn:AOA\tangolska kvanza|one=angolska kvanza|few=angolske kvanze|other=angolskih kvanzi\n\
+c:ARS\tARS	$\n\
+cn:ARS\targentinski pezo|one=argentinski pezos|few=argentinska pezosa|other=argentinskih pezosa\n\
+c:AUD\tAUD	$\n\
+cn:AUD\taustralski dolar|one=australski dolar|few=australska dolara|other=australskih dolara\n\
+cn:AWG\tarupski florin|one=arupski florin|few=arupska florina|other=arupskih florina\n\
+c:AZN\tAZN	₼\n\
+cn:AZN\tazerbajdžanski manat|one=azerbajdžanski manat|few=azerbajdžanska manata|other=azerbajdžanskih manata\n\
+c:BAM\tBAM	KM\n\
+cn:BAM\tkonvertibilna marka|one=konvertibilna marka|few=konvertibilne marke|other=konvertibilnih maraka\n\
+c:BBD\tBBD	$\n\
+cn:BBD\tbarbadoski dolar|one=barbadoski dolar|few=barbadoska dolara|other=barbadoskih dolara\n\
+c:BDT\tBDT	৳\n\
+cn:BDT\tbangladeška taka|one=bangladeška taka|few=bangladeške take|other=bangladeških taka\n\
+cn:BHD\tbahreinski dinar|one=bahreinski dinar|few=bahreinska dinara|other=bahreinskih dinara\n\
+cn:BIF\tburundski franak|one=burundski franak|few=burundska franka|other=burundskih franaka\n\
+c:BMD\tBMD	$\n\
+cn:BMD\tbermudski dolar|one=bermudski dolar|few=bermudska dolara|other=bermudskih dolara\n\
+c:BND\tBND	$\n\
+cn:BND\tbrunejski dolar|one=brunejski dolar|few=brunejska dolara|other=brunejskih dolara\n\
+c:BOB\tBOB	Bs\n\
+cn:BOB\tbolivijski bolivijano|one=bolivijski bolivijano|few=bolivijska bolivijana|other=bolivijskih bolivijana\n\
+c:BRL\tBRL	R$\n\
+cn:BRL\tbrazilski real|one=brazilski real|few=brazilska reala|other=brazilskih reala\n\
+c:BSD\tBSD	$\n\
+cn:BSD\tbahamski dolar|one=bahamski dolar|few=bahamska dolara|other=bahamskih dolara\n\
+cn:BTN\tbutanski ngultrum|one=butanski ngultrum|few=butanska ngultruma|other=butanskih ngultruma\n\
+c:BWP\tBWP	P\n\
+cn:BWP\tbocvanska pula|one=bocvanska pula|few=bocvanske pule|other=bocvanskih pula\n\
+c:BYN\tBYN	р.\n\
+cn:BYN\tbjeloruski rubalj|one=bjeloruski rubalj|few=bjeloruska rublja|other=bjeloruskih rubalja\n\
+c:BZD\tBZD	$\n\
+cn:BZD\tbelizeanski dolar|one=belizeanski dolar|few=belizeanska dolara|other=belizeanskih dolara\n\
+c:CAD\tCAD	$\n\
+cn:CAD\tkanadski dolar|one=kanadski dolar|few=kanadska dolara|other=kanadskih dolara\n\
+cn:CDF\tkongoanski franak|one=kongoanski franak|few=kongoanska franka|other=kongoanskih franaka\n\
+cn:CHF\tšvicarski franak|one=švicarski franak|few=švicarska franka|other=švicarskih franaka\n\
+c:CLP\tCLP	$\n\
+cn:CLP\tčileanski pezo|one=čileanski pezo|few=čileanska peza|other=čileanskih peza\n\
+c:CNY\tCNY	¥\n\
+cn:CNY\tkineski yuan|one=kineski yuan|few=kineska yuana|other=kineskih yuana\n\
+c:COP\tCOP	$\n\
+cn:COP\tkolumbijski pezo|one=kolumbijski pezo|few=kolumbijska peza|other=kolumbijskih peza\n\
+c:CRC\tCRC	₡\n\
+cn:CRC\tkostarikanski kolon|one=kostarikanski kolon|few=kostarikanska kolona|other=kostarikanskih kolona\n\
+c:CUC\tCUC	$\n\
+c:CUP\tCUP	$\n\
+cn:CUP\tkubanski pezo|one=kubanski pezo|few=kubanska peza|other=kubanskih peza\n\
+cn:CVE\tzelenortski eskudo|one=zelenortski eskudo|few=zelenortska eskuda|other=zelenortskih eskuda\n\
+c:CZK\tCZK	Kč\n\
+cn:CZK\tčeška kruna|one=češka kruna|few=češke krune|other=čeških kruna\n\
+cn:DJF\tdžibutski franak|one=džibutski franak|few=džibutska franka|other=džibutskih franaka\n\
+c:DKK\tDKK	kr\n\
+cn:DKK\tdanska kruna|one=danska kruna|few=danske krune|other=danskih kruna\n\
+c:DOP\tDOP	$\n\
+cn:DOP\tdominikanski pezo|one=dominikanski pezo|few=dominikanska peza|other=dominikanskih peza\n\
+cn:DZD\talžirski dinar|one=alžirski dinar|few=alžirska dinara|other=alžirskih dinara\n\
+c:EGP\tEGP	E£\n\
+cn:EGP\tegipatska funta|one=egipatska funta|few=egipatske funte|other=egipatskih funti\n\
+cn:ERN\teritrejska nakfa|one=eritrejska nakfa|few=eritrejske nakfe|other=eritrejskih nakfi\n\
+c:ESP\tESP	₧\n\
+cn:ETB\tetiopski bir|one=etiopski bir|few=etiopska bira|other=etiopskih bira\n\
+c:EUR\t€	€\n\
+cn:EUR\teuro|one=euro|few=eura|other=eura\n\
+c:FJD\tFJD	$\n\
+cn:FJD\tfidžijski dolar|one=fidžijski dolar|few=fidžijska dolara|other=fidžijskih dolara\n\
+c:FKP\tFKP	£\n\
+cn:FKP\tfalklandska funta|one=falklandska funta|few=falklandske funte|other=falklandskih funti\n\
+c:GBP\tGBP	£\n\
+cn:GBP\tbritanska funta|one=britanska funta|few=britanske funte|other=britanskih funti\n\
+c:GEL\tGEL	₾\n\
+cn:GEL\tgruzijski lari|one=gruzijski lar|few=gruzijska lara|other=gruzijskih lara\n\
+c:GHS\tGHS	GH₵\n\
+cn:GHS\tganski cedi|one=ganski cedi|few=ganska ceda|other=ganskih ceda\n\
+c:GIP\tGIP	£\n\
+cn:GIP\tgibraltarska funta|one=gibraltarska funta|few=gibraltarske funte|other=gibraltarskih funti\n\
+cn:GMD\tgambijski dalas|one=gambijski dalas|few=gambijska dalasa|other=gambijskih dalasa\n\
+c:GNF\tGNF	FG\n\
+cn:GNF\tgvinejski franak|one=gvinejski franak|few=gvinejska franka|other=gvinejskih franaka\n\
+c:GTQ\tGTQ	Q\n\
+cn:GTQ\tgvatemalski kvecal|one=gvatemalski kvecal|few=gvatemalska kvecala|other=gvatemalskih kvecala\n\
+c:GYD\tGYD	$\n\
+cn:GYD\tgvajanski dolar|one=gvajanski dolar|few=gvajanska dolara|other=gvajanskih dolara\n\
+c:HKD\tHKD	$\n\
+cn:HKD\thongkonški dolar|one=hongkonški dolar|few=hongkonška dolara|other=hongkonških dolara\n\
+c:HNL\tHNL	L\n\
+cn:HNL\thonduraška lempira|one=honduraška lempira|few=honduraške lempire|other=honduraških lempira\n\
+c:HRK\tkn	kn\n\
+cn:HTG\thaićanski gourd|one=haićanski gourd|few=haićanska gourda|other=haićanskih gourda\n\
+c:HUF\tHUF	Ft\n\
+cn:HUF\tmađarska forinta|one=mađarska forinta|few=mađarske forinte|other=mađarskih forinti\n\
+c:IDR\tIDR	Rp\n\
+cn:IDR\tindonezijska rupija|one=indonezijska rupija|few=indonezijske rupije|other=indonezijskih rupija\n\
+c:ILS\tILS	₪\n\
+cn:ILS\tnovi izraelski šekel|one=novi izraelski šekel|few=nova izraelska šekela|other=novih izraelskih šekela\n\
+c:INR\tINR	₹\n\
+cn:INR\tindijska rupija|one=indijska rupija|few=indijske rupije|other=indijskih rupija\n\
+cn:IQD\tirački dinar|one=irački dinar|few=iračka dinara|other=iračkih dinara\n\
+cn:IRR\tiranski rijal|one=iranski rijal|few=iranska rijala|other=iranskih rijala\n\
+c:ISK\tISK	kr\n\
+cn:ISK\tislandska kruna|one=islandska kruna|few=islandske krune|other=islandskih kruna\n\
+c:JMD\tJMD	$\n\
+cn:JMD\tjamajčanski dolar|one=jamajčanski dolar|few=jamajčanska dolara|other=jamajčanskih dolara\n\
+cn:JOD\tjordanski dinar|one=jordanski dinar|few=jordanska dinara|other=jordanskih dinara\n\
+c:JPY\tJPY	¥\n\
+cn:JPY\tjapanski jen|one=japanski jen|few=japanska jena|other=japanskih jena\n\
+cn:KES\tkenijski šiling|one=kenijski šiling|few=kenijska šilinga|other=kenijskih šilinga\n\
+c:KGS\tKGS	⃀\n\
+cn:KGS\tkirgiski som|one=kirgijski som|few=kirgijska soma|other=kirgijskih soma\n\
+c:KHR\tKHR	៛\n\
+cn:KHR\tkambodžanski rijal|one=kambodžanski rijal|few=kambodžanska rijala|other=kambodžanskih rijala\n\
+c:KMF\tKMF	CF\n\
+cn:KMF\tkomorski franak|one=komorski franak|few=komorska franka|other=komorskih franaka\n\
+c:KPW\tKPW	₩\n\
+cn:KPW\tsjevernokorejski won|one=sjevernokorejski won|few=sjevernokorejska wona|other=sjevernokorejskih wona\n\
+c:KRW\tKRW	₩\n\
+cn:KRW\tjužnokorejski won|one=južnokorejski won|few=južnokorejska wona|other=južnokorejskih wona\n\
+cn:KWD\tkuvajtski dinar|one=kuvajtski dinar|few=kuvajtska dinara|other=kuvajtskih dinara\n\
+c:KYD\tKYD	$\n\
+cn:KYD\tkajmanski dolar|one=kajmanski dolar|few=kajmanska dolara|other=kajmanskih dolara\n\
+c:KZT\tKZT	₸\n\
+cn:KZT\tkazahstanski tenge|one=kazahstanski tenge|few=kazahstanska tengea|other=kazahstanskih tengea\n\
+c:LAK\tLAK	₭\n\
+cn:LAK\tlaoski kip|one=laoski kip|few=laoska kipa|other=laoskih kipa\n\
+c:LBP\tLBP	L£\n\
+cn:LBP\tlibanonska funta|one=libanonska funta|few=libanonske funte|other=libanonskih funti\n\
+c:LKR\tLKR	Rs\n\
+cn:LKR\tšrilankanska rupija|one=šrilankanska rupija|few=šrilankanske rupije|other=šrilankanskih rupija\n\
+c:LRD\tLRD	$\n\
+cn:LRD\tliberijski dolar|one=liberijski dolar|few=liberijska dolara|other=liberijskih dolara\n\
+cn:LSL\tlesotski loti|one=lesotski loti|few=lesotska lotija|other=lesotskih lotija\n\
+c:LTL\tLTL	Lt\n\
+c:LVL\tLVL	Ls\n\
+cn:LYD\tlibijski dinar|one=libijski dinar|few=libijska dinara|other=libijskih dinara\n\
+cn:MAD\tmarokanski dirham|one=marokanski dirham|few=marokanska dirhama|other=marokanskih dirhama\n\
+cn:MDL\tmoldavski lej|one=moldavski lej|few=moldavska leja|other=moldavskih leja\n\
+c:MGA\tMGA	Ar\n\
+cn:MGA\tmalgaški arijari|one=malgaški arijari|few=malgaška arijarija|other=malgaških arijarija\n\
+cn:MKD\tmakedonski denar|one=makedonski denar|few=makedonska denara|other=makedonskih denara\n\
+c:MMK\tMMK	K\n\
+cn:MMK\tmjanmarski kjat|one=mjanmarski kjat|few=mjanmarska kjata|other=mjanmarskih kjata\n\
+c:MNT\tMNT	₮\n\
+cn:MNT\tmongolski tugrik|one=mongolski tugrik|few=mongolska tugrika|other=mongolskih tugrika\n\
+cn:MOP\tmakaoška pataka|one=makaoška pataka|few=makaoške patake|other=makaoških pataka\n\
+cn:MRU\tmauretanska ouguja|one=mauretanska ouguja|few=mauretanske ouguje|other=mauretanskih ouguja\n\
+c:MUR\tMUR	Rs\n\
+cn:MUR\tmauricijska rupija|one=mauricijska rupija|few=mauricijske rupije|other=mauricijskih rupija\n\
+cn:MVR\tmaldivijska rufija|one=maldivijska rufija|few=maldivijske rufije|other=maldivijskih rufija\n\
+cn:MWK\tmalavijska kvača|one=malavijska kvača|few=malavijske kvače|other=malavijskih kvača\n\
+c:MXN\tMXN	$\n\
+cn:MXN\tmeksički pezo|one=meksički pezo|few=meksička peza|other=meksičkih peza\n\
+c:MYR\tMYR	RM\n\
+cn:MYR\tmalezijski ringit|one=malezijski ringit|few=malezijska ringita|other=malezijskih ringita\n\
+cn:MZN\tmozambički metikal|one=mozambijski metikal|few=mozambijska metikala|other=mozambijskih metikala\n\
+c:NAD\tNAD	$\n\
+cn:NAD\tnamibijski dolar|one=namibijski dolar|few=namibijska dolara|other=namibijskih dolara\n\
+c:NGN\tNGN	₦\n\
+cn:NGN\tnigerijska naira|one=nigerijska naira|few=nigerijske naire|other=nigerijskih naira\n\
+c:NIO\tNIO	C$\n\
+cn:NIO\tnikaragvanska zlatna kordoba|one=nikaragvanska zlatna kordoba|few=nikaragvanske zlatne kordobe|other=nikaragvanskih zlatnih kordoba\n\
+c:NOK\tNOK	kr\n\
+cn:NOK\tnorveška kruna|one=norveška kruna|few=norveške krune|other=norveških kruna\n\
+c:NPR\tNPR	Rs\n\
+cn:NPR\tnepalska rupija|one=nepalska rupija|few=nepalske rupije|other=nepalskih rupija\n\
+c:NZD\tNZD	$\n\
+cn:NZD\tnovozelandski dolar|one=novozelandski dolar|few=novozelandska dolara|other=novozelandskih dolara\n\
+cn:OMR\tomanski rijal|one=omanski rijal|few=omanska rijala|other=omanskih rijala\n\
+cn:PAB\tpanamska balboa|one=panamska balboa|few=panamske balboe|other=panamskih balboa\n\
+cn:PEN\tperuanski sol|one=peruanski sol|few=peruanska sola|other=peruanskih sola\n\
+cn:PGK\tkina Papue Nove Gvineje|one=kina Papue Nove Gvineje|few=kine Papue Nove Gvineje|other=kina Papue Nove Gvineje\n\
+c:PHP\tPHP	₱\n\
+cn:PHP\tfilipinski pezo|one=filipinski pezo|few=filipinska peza|other=filipinskih peza\n\
+c:PKR\tPKR	Rs\n\
+cn:PKR\tpakistanska rupija|one=pakistanska rupija|few=pakistanske rupije|other=pakistanskih rupija\n\
+c:PLN\tPLN	zł\n\
+cn:PLN\tpoljska zlota|one=poljska zlota|few=poljske zlote|other=poljskih zlota\n\
+c:PYG\tPYG	₲\n\
+cn:PYG\tparagvajski gvarani|one=paragvajski gvarani|few=paragvajska gvaranija|other=paragvajskih gvaranija\n\
+cn:QAR\tkatarski rial|one=katarski rijal|few=katarska rijala|other=katarskih rijala\n\
+c:RON\tRON	lei\n\
+cn:RON\trumunjski lej|one=rumunjski lej|few=rumunjska leja|other=rumunjskih leja\n\
+cn:RSD\tsrpski dinar|one=srpski dinar|few=srpska dinara|other=srpskih dinara\n\
+c:RUB\tRUB	₽\n\
+cn:RUB\truski rubalj|one=ruski rubalj|few=ruska rublja|other=ruskih rubalja\n\
+c:RUR\tRUR	р.\n\
+c:RWF\tRWF	RF\n\
+cn:RWF\truandski franak|one=ruandski franak|few=ruandska franka|other=ruandskih franaka\n\
+cn:SAR\tsaudijski rijal|one=saudijski rijal|few=saudijska rijala|other=saudijskih rijala\n\
+c:SBD\tSBD	$\n\
+cn:SBD\tsolmonskootočni dolar|one=solomonskootočni dolar|few=solomonskootočna dolara|other=solomonskootočnih dolara\n\
+cn:SCR\tsejšelska rupija|one=sejšelska rupija|few=sejšelske rupije|other=sejšelskih rupija\n\
+cn:SDG\tsudanska funta|one=sudanska funta|few=sudanske funte|other=sudanskih funti\n\
+c:SEK\tSEK	kr\n\
+cn:SEK\tšvedska kruna|one=švedska kruna|few=švedske krune|other=švedskih kruna\n\
+c:SGD\tSGD	$\n\
+cn:SGD\tsingapurski dolar|one=singapurski dolar|few=singapurska dolara|other=singapurskih dolara\n\
+c:SHP\tSHP	£\n\
+cn:SHP\tsvetohelenska funta|one=svetohelenska funta|few=svetohelenske funte|other=svetohelenskih funti\n\
+cn:SLE\tsijeraleonski leone|one=sijeraleonski leon|few=sijarelonska leona|other=sijeraleonskih leona\n\
+cn:SOS\tsomalijski šiling|one=somalijski šiling|few=somalijska šilinga|other=somalijskih šilinga\n\
+c:SRD\tSRD	$\n\
+cn:SRD\tsurinamski dolar|one=surinamski dolar|few=surinamska dolara|other=surinamskih dolara\n\
+c:SSP\tSSP	£\n\
+cn:SSP\tjužnosudanska funta|one=južnosudanska funta|few=južnosudanske funte|other=južnosudanskih funti\n\
+c:STN\tSTN	Db\n\
+cn:STN\tdobra Svetog Tome i Principa|one=dobra Svetog Tome i Principa|few=dobre Svetog Tome i Principa|other=dobri Svetog Tome i Principa\n\
+c:SYP\tSYP	£\n\
+cn:SYP\tsirijska funta|one=sirijska funta|few=sirijske funte|other=sirijskih funti\n\
+cn:SZL\tsvazi lilangeni|one=svazi lilangeni|few=svazi lilangena|other=svazi lilangena\n\
+c:THB\tTHB	฿\n\
+cn:THB\ttajlandski baht|one=tajlandski baht|few=tajlandska bahta|other=tajlandskih bahta\n\
+cn:TJS\ttadžikistanski somoni|one=tadžikistanski somoni|few=tadžikistanska somona|other=tadžikistanskih somona\n\
+cn:TMT\tturkmenistanski manat|one=turkmenistanski manat|few=turkmenistanska manata|other=turkmenistanskih manata\n\
+cn:TND\ttuniski dinar|one=tuniski dinar|few=tuniska dinara|other=tuniskih dinara\n\
+c:TOP\tTOP	T$\n\
+cn:TOP\ttongaška pa’anga|one=tongaška pa’anga|few=tongaške pa’ange|other=tongaških pa’angi\n\
+c:TRY\tTRY	₺\n\
+cn:TRY\tturska lira|one=turska lira|few=turske lire|other=turskih lira\n\
+c:TTD\tTTD	$\n\
+cn:TTD\ttrininadtobaški dolar|one=trinidadtobaški dolar|few=trinidadtobaška dolara|other=trinidadtobaških dolara\n\
+c:TWD\tTWD	NT$\n\
+cn:TWD\tnovotajvanski dolar|one=novotajvanski dolar|few=novotajvanska dolara|other=novotajvanskih dolara\n\
+cn:TZS\ttanzanijski šiling|one=tanzanijski šiling|few=tanzanijska šilinga|other=tanzanijskih šilinga\n\
+c:UAH\tUAH	₴\n\
+cn:UAH\tukrajinska hrivnja|one=ukrajinska hrivnja|few=ukrajinske hrivnje|other=ukrajinskih hrivnji\n\
+cn:UGX\tugandski šiling|one=ugandski šiling|few=ugandska šilinga|other=ugandskih šilinga\n\
+c:USD\tUSD	$\n\
+cn:USD\tamerički dolar|one=američki dolar|few=američka dolara|other=američkih dolara\n\
+c:UYU\tUYU	$\n\
+cn:UYU\turugvajski pezo|one=urugvajski pezo|few=urugvajska pezosa|other=urugvajskih pezosa\n\
+cn:UZS\tuzbekistanski som|one=uzbekistanski som|few=uzbekistanska soma|other=uzbekistanskih soma\n\
+c:VEF\tVEF	Bs\n\
+cn:VES\tvenezuelanski bolivar|one=venezuelanski bolivar|few=venezuelanska bolivara|other=venezuelanskih bolivara\n\
+c:VND\tVND	₫\n\
+cn:VND\tvijetnamski dong|one=vijetnamski dong|few=vijetnamska donga|other=vijetnamskih donga\n\
+cn:VUV\tvanuatski vatu|one=vanuatski vatu|few=vanuatska vatua|other=vanuatskih vatua\n\
+cn:WST\tsamoanska tala|one=samoanska tala|few=samoanske tale|other=samoanskih tala\n\
+c:XAF\tFCFA	FCFA\n\
+cn:XAF\tCFA franak BEAC|one=CFA franak BEAC|few=CFA franka BEAC|other=CFA franaka BEAC\n\
+c:XCD\tXCD	$\n\
+cn:XCD\tistočnokaripski dolar|one=istočnokaripski dolar|few=istočnokaripska dolara|other=istočnokaripskih dolara\n\
+c:XCG\tCg.	Cg.\n\
+cn:XCG\tkaripski gulden|one=karipski gulden|few=karipska guldena|other=karipskih guldena\n\
+c:XOF\tF CFA	F CFA\n\
+cn:XOF\tCFA franak BCEAO|one=CFA franak BCEAO|few=CFA franka BCEAO|other=CFA franaka BCEAO\n\
+cn:XPF\tCFP franak|one=CFP franak|few=CFP franka|other=CFP franaka\n\
+cn:YER\tjemenski rijal|one=jemenski rijal|few=jemenska rijala|other=jemenskih rijala\n\
+c:ZAR\tZAR	R\n\
+cn:ZAR\tjužnoafrički rand|one=južnoafrički rand|few=južnoafrička randa|other=južnoafričkih randa\n\
+c:ZMW\tZMW	ZK\n\
+cn:ZMW\tzambijska kvača|one=zambijska kvača|few=zambijske kvače|other=zambijskih kvača\n\
+cn:ZWG\tzimbabveansko zlato|one=zimbabveansko zlato|few=zimbabveanska zlata|other=zimbabveanskih zlata\n\
+u:long:per\t{0}/{1}\n\
+u:long:acre\tone={0} katastarsko jutro|few={0} katastarska jutra|other={0} katastarskih jutara\n\
+u:long:bit\tone={0} bit|few={0} bita|other={0} bitova\n\
+u:long:byte\tone={0} bajt|few={0} bajta|other={0} bajtova\n\
+u:long:celsius\tone={0} Celzijev stupanj|few={0} Celzijeva stupnja|other={0} Celzijevih stupnjeva\n\
+u:long:centimeter\tone={0} centimetar|few={0} centimetra|other={0} centimetara|per={0}/cm\n\
+u:long:day\tone={0} dan|few={0} dana|other={0} dana|per={0} dnevno\n\
+u:long:degree\tone={0} stupanj|few={0} stupnja|other={0} stupnjeva\n\
+u:long:fahrenheit\tone={0} Fahrenheitov stupanj|few={0} Fahrenheitova stupnja|other={0} Fahrenheitovih stupnjeva\n\
+u:long:fluid-ounce\tone={0} tekuća unca|few={0} tekuće unce|other={0} tekućih unci\n\
+u:long:foot\tone={0} stopa|few={0} stope|other={0} stopa|per={0}/ft\n\
+u:long:gallon\tone={0} galon|few={0} galona|other={0} galona|per={0}/gal\n\
+u:long:gigabit\tone={0} gigabit|few={0} gigabita|other={0} gigabita\n\
+u:long:gigabyte\tone={0} gigabajt|few={0} gigabajta|other={0} gigabajta\n\
+u:long:gram\tone={0} gram|few={0} grama|other={0} grama|per={0}/g\n\
+u:long:hectare\tone={0} hektar|few={0} hektra|other={0} hektara\n\
+u:long:hour\tone={0} sat|few={0} sata|other={0} sati|per={0}/h\n\
+u:long:inch\tone={0} inč|few={0} inča|other={0} inča|per={0}/in\n\
+u:long:kilobit\tone={0} kilobit|few={0} kilobita|other={0} kilobita\n\
+u:long:kilobyte\tone={0} kilobajt|few={0} kilobajta|other={0} kilobajta\n\
+u:long:kilogram\tone={0} kilogram|few={0} kilograma|other={0} kilograma|per={0}/kg\n\
+u:long:kilometer\tone={0} kilometar|few={0} kilometra|other={0} kilometara|per={0}/km\n\
+u:long:liter\tone={0} litra|few={0} litre|other={0} litara|per={0}/l\n\
+u:long:megabit\tone={0} megabit|few={0} megabita|other={0} megabita\n\
+u:long:megabyte\tone={0} megabajt|few={0} megabajta|other={0} megabajta\n\
+u:long:meter\tone={0} metar|few={0} metra|other={0} metara|per={0}/m\n\
+u:long:microsecond\tone={0} mikrosekunda|few={0} mikrosekunde|other={0} mikrosekundi\n\
+u:long:mile\tone={0} milja|few={0} milje|other={0} milja\n\
+u:long:mile-scandinavian\tone={0} skandinavska milja|few={0} skandinavske milje|other={0} skandinavskih milja\n\
+u:long:milliliter\tone={0} mililitar|few={0} mililitra|other={0} mililitara\n\
+u:long:millimeter\tone={0} milimetar|few={0} milimetra|other={0} milimetara\n\
+u:long:millisecond\tone={0} milisekunda|few={0} milisekunde|other={0} milisekundi\n\
+u:long:minute\tone={0} minuta|few={0} minute|other={0} minuta|per={0}/min\n\
+u:long:month\tone={0} mjesec|few={0} mjeseca|other={0} mjeseci|per={0} mjesečno\n\
+u:long:nanosecond\tone={0} nanosekunda|few={0} nanosekunde|other={0} nanosekundi\n\
+u:long:ounce\tone={0} unca|few={0} unce|other={0} unci|per={0}/oz\n\
+u:long:percent\tone={0} posto|few={0} posto|other={0} posto\n\
+u:long:petabyte\tone={0} petabajt|few={0} petabajta|other={0} petabajta\n\
+u:long:pound\tone={0} funta|few={0} funte|other={0} funti|per={0}/lb\n\
+u:long:second\tone={0} sekunda|few={0} sekunde|other={0} sekundi|per={0}/s\n\
+u:long:stone\tone={0} kamen|few={0} kamena|other={0} kamena\n\
+u:long:terabit\tone={0} terabit|few={0} terabita|other={0} terabita\n\
+u:long:terabyte\tone={0} terabajt|few={0} terabajta|other={0} terabajta\n\
+u:long:week\tone={0} tjedan|few={0} tjedna|other={0} tjedana|per={0} tjedno\n\
+u:long:yard\tone={0} jard|few={0} jarda|other={0} jardi\n\
+u:long:year\tone={0} godina|few={0} godine|other={0} godina|per={0} godišnje\n\
+u:long:liter-per-kilometer\tone={0} litra po kilometru|few={0} litre po kilometru|other={0} litara po kilometru\n\
+u:long:mile-per-gallon\tone={0} milja po galonu|few={0} milje po galonu|other={0} milja po galonu\n\
+u:long:kilometer-per-hour\tone={0} kilometar na sat|few={0} kilometra na sat|other={0} kilometara na sat\n\
+u:long:meter-per-second\tone={0} metar u sekundi|few={0} metra u sekundi|other={0} metara u sekundi\n\
+u:long:mile-per-hour\tone={0} milja na sat|few={0} milje na sat|other={0} milja na sat\n\
+u:short:per\t{0}/{1}\n\
+u:short:acre\tone={0} kj|few={0} kj|other={0} kj\n\
+u:short:bit\tone={0} bit|few={0} bita|other={0} bitova\n\
+u:short:byte\tone={0} bajt|few={0} bajta|other={0} bajtova\n\
+u:short:celsius\tone={0} °C|few={0} °C|other={0} °C\n\
+u:short:centimeter\tother={0} cm|per={0}/cm\n\
+u:short:day\tone={0} dan|few={0} dana|other={0} dana|per={0}/d.\n\
+u:short:degree\tother={0}°\n\
+u:short:fahrenheit\tone={0} °F|few={0} °F|other={0} °F\n\
+u:short:fluid-ounce\tone={0} fl oz|few={0} fl oz|other={0} fl oz\n\
+u:short:foot\tother={0} ft|per={0}/ft\n\
+u:short:gallon\tone={0} gal|few={0} gal|other={0} gal|per={0}/gal\n\
+u:short:gigabit\tother={0} Gb\n\
+u:short:gigabyte\tother={0} GB\n\
+u:short:gram\tother={0} g|per={0}/g\n\
+u:short:hectare\tother={0} ha\n\
+u:short:hour\tother={0} h|per={0}/h\n\
+u:short:inch\tother={0} in|per={0}/in\n\
+u:short:kilobit\tother={0} kb\n\
+u:short:kilobyte\tother={0} kB\n\
+u:short:kilogram\tother={0} kg|per={0}/kg\n\
+u:short:kilometer\tother={0} km|per={0}/km\n\
+u:short:liter\tother={0} l|per={0}/l\n\
+u:short:megabit\tother={0} Mb\n\
+u:short:megabyte\tother={0} MB\n\
+u:short:meter\tother={0} m|per={0}/m\n\
+u:short:microsecond\tother={0} μs\n\
+u:short:mile\tother={0} mi\n\
+u:short:mile-scandinavian\tother={0} smi\n\
+u:short:milliliter\tone={0} ml|few={0} ml|other={0} ml\n\
+u:short:millimeter\tother={0} mm\n\
+u:short:millisecond\tother={0} ms\n\
+u:short:minute\tother={0} min|per={0}/min\n\
+u:short:month\tone={0} mj.|few={0} mj.|other={0} mj.|per={0}/mj.\n\
+u:short:nanosecond\tother={0} ns\n\
+u:short:ounce\tother={0} oz|per={0}/oz\n\
+u:short:percent\tone={0} %|few={0} %|other={0} %\n\
+u:short:petabyte\tother={0} PB\n\
+u:short:pound\tother={0} lb|per={0}/lb\n\
+u:short:second\tother={0} s|per={0}/s\n\
+u:short:stone\tother={0} st\n\
+u:short:terabit\tother={0} Tb\n\
+u:short:terabyte\tother={0} TB\n\
+u:short:week\tone={0} tj.|few={0} tj.|other={0} tj.|per={0}/tj.\n\
+u:short:yard\tother={0} yd\n\
+u:short:year\tone={0} g.|few={0} g.|other={0} g.|per={0}/g.\n\
+u:short:liter-per-kilometer\tone={0} l/km|few={0} l/km|other={0} l/km\n\
+u:short:mile-per-gallon\tone={0} mpg|few={0} mpg|other={0} mpg\n\
+u:short:kilometer-per-hour\tother={0} km/h\n\
+u:short:meter-per-second\tother={0} m/s\n\
+u:short:mile-per-hour\tother={0} mi/h\n\
+u:narrow:per\t{0}/{1}\n\
+u:narrow:acre\tone={0} kj|few={0} kj|other={0} kj\n\
+u:narrow:bit\tone={0} bit|few={0} bita|other={0} bitova\n\
+u:narrow:byte\tone={0} bajt|few={0} bajta|other={0} bajtova\n\
+u:narrow:celsius\tone={0} °C|few={0} °C|other={0} °C\n\
+u:narrow:centimeter\tother={0} cm|per={0}/cm\n\
+u:narrow:day\tone={0} d.|few={0} d.|other={0} d.|per={0}/d.\n\
+u:narrow:degree\tother={0}°\n\
+u:narrow:fahrenheit\tone={0} °F|few={0} °F|other={0} °F\n\
+u:narrow:fluid-ounce\tone={0} fl oz|few={0} fl oz|other={0} fl oz\n\
+u:narrow:foot\tone={0}′|few={0}′|other={0}′|per={0}/ft\n\
+u:narrow:gallon\tone={0} gal|few={0} gal|other={0} gal|per={0}/gal\n\
+u:narrow:gigabit\tother={0} Gb\n\
+u:narrow:gigabyte\tother={0} GB\n\
+u:narrow:gram\tother={0} g|per={0}/g\n\
+u:narrow:hectare\tother={0} ha\n\
+u:narrow:hour\tother={0} h|per={0}/h\n\
+u:narrow:inch\tone={0}″|few={0}″|other={0}″|per={0}/in\n\
+u:narrow:kilobit\tother={0} kb\n\
+u:narrow:kilobyte\tother={0} kB\n\
+u:narrow:kilogram\tother={0} kg|per={0}/kg\n\
+u:narrow:kilometer\tother={0} km|per={0}/km\n\
+u:narrow:liter\tother={0} l|per={0}/l\n\
+u:narrow:megabit\tother={0} Mb\n\
+u:narrow:megabyte\tother={0} MB\n\
+u:narrow:meter\tother={0} m|per={0}/m\n\
+u:narrow:microsecond\tother={0} μs\n\
+u:narrow:mile\tother={0} mi\n\
+u:narrow:mile-scandinavian\tother={0} smi\n\
+u:narrow:milliliter\tone={0} ml|few={0} ml|other={0} ml\n\
+u:narrow:millimeter\tother={0} mm\n\
+u:narrow:millisecond\tother={0} ms\n\
+u:narrow:minute\tone={0} m|few={0} m|other={0} m|per={0}/min\n\
+u:narrow:month\tone={0} mj.|few={0} mj.|other={0} mj.|per={0}/mj.\n\
+u:narrow:nanosecond\tother={0} ns\n\
+u:narrow:ounce\tother={0} oz|per={0}/oz\n\
+u:narrow:percent\tone={0} %|few={0} %|other={0} %\n\
+u:narrow:petabyte\tother={0} PB\n\
+u:narrow:pound\tother={0} lb|per={0}/lb\n\
+u:narrow:second\tother={0} s|per={0}/s\n\
+u:narrow:stone\tother={0} st\n\
+u:narrow:terabit\tother={0} Tb\n\
+u:narrow:terabyte\tother={0} TB\n\
+u:narrow:week\tone={0} tj.|few={0} tj.|other={0} tj.|per={0}/tj.\n\
+u:narrow:yard\tother={0} yd\n\
+u:narrow:year\tone={0} g.|few={0} g.|other={0} g.|per={0}/g.\n\
+u:narrow:liter-per-kilometer\tone={0} l/km|few={0} l/km|other={0} l/km\n\
+u:narrow:mile-per-gallon\tone={0} mpg|few={0} mpg|other={0} mpg\n\
+u:narrow:kilometer-per-hour\tother={0} km/h\n\
+u:narrow:meter-per-second\tother={0} m/s\n\
+u:narrow:mile-per-hour\tother={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:conjunction:short\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:conjunction:narrow\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:disjunction:long\t2={0} ili {1}|start={0}, {1}|middle={0}, {1}|end={0} ili {1}\n\
+l:disjunction:short\t2={0} ili {1}|start={0}, {1}|middle={0}, {1}|end={0} ili {1}\n\
+l:disjunction:narrow\t2={0} ili {1}|start={0}, {1}|middle={0}, {1}|end={0} ili {1}\n\
+l:unit:long\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:unit:short\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:unit:narrow\t2={0} {1}|start={0} {1}|middle={0} {1}|end={0} {1}\n\
+r:long:year\tf-one=za {0} godinu|f-few=za {0} godine|f-other=za {0} godina|p-one=prije {0} godinu|p-few=prije {0} godine|p-other=prije {0} godina|-1=prošle godine|0=ove godine|1=sljedeće godine\n\
+r:long:quarter\tf-one=za {0} kvartal|f-few=za {0} kvartala|f-other=za {0} kvartala|p-one=prije {0} kvartal|p-few=prije {0} kvartala|p-other=prije {0} kvartala|-1=prošli kvartal|0=ovaj kvartal|1=sljedeći kvartal\n\
+r:long:month\tf-one=za {0} mjesec|f-few=za {0} mjeseca|f-other=za {0} mjeseci|p-one=prije {0} mjesec|p-few=prije {0} mjeseca|p-other=prije {0} mjeseci|-1=prošli mjesec|0=ovaj mjesec|1=sljedeći mjesec\n\
+r:long:week\tf-one=za {0} tjedan|f-few=za {0} tjedna|f-other=za {0} tjedana|p-one=prije {0} tjedan|p-few=prije {0} tjedna|p-other=prije {0} tjedana|-1=prošli tjedan|0=ovaj tjedan|1=sljedeći tjedan\n\
+r:long:day\tf-one=za {0} dan|f-few=za {0} dana|f-other=za {0} dana|p-one=prije {0} dan|p-few=prije {0} dana|p-other=prije {0} dana|-2=prekjučer|-1=jučer|0=danas|1=sutra|2=prekosutra\n\
+r:long:hour\tf-one=za {0} sat|f-few=za {0} sata|f-other=za {0} sati|p-one=prije {0} sat|p-few=prije {0} sata|p-other=prije {0} sati|0=ovaj sat\n\
+r:long:minute\tf-one=za {0} minutu|f-few=za {0} minute|f-other=za {0} minuta|p-one=prije {0} minutu|p-few=prije {0} minute|p-other=prije {0} minuta|0=ova minuta\n\
+r:long:second\tf-one=za {0} sekundu|f-few=za {0} sekunde|f-other=za {0} sekundi|p-one=prije {0} sekundu|p-few=prije {0} sekunde|p-other=prije {0} sekundi|0=sad\n\
+r:short:year\tf-one=za {0} g.|f-few=za {0} g.|f-other=za {0} g.|p-one=prije {0} g.|p-few=prije {0} g.|p-other=prije {0} g.|-1=prošle god.|0=ove god.|1=sljedeće god.\n\
+r:short:quarter\tf-one=za {0} kv.|f-few=za {0} kv.|f-other=za {0} kv.|p-one=prije {0} kv.|p-few=prije {0} kv.|p-other=prije {0} kv.|-1=prošli kv.|0=ovaj kv.|1=sljedeći kv.\n\
+r:short:month\tf-one=za {0} mj.|f-few=za {0} mj.|f-other=za {0} mj.|p-one=prije {0} mj.|p-few=prije {0} mj.|p-other=prije {0} mj.|-1=prošli mj.|0=ovaj mj.|1=sljedeći mj.\n\
+r:short:week\tf-one=za {0} tj.|f-few=za {0} tj.|f-other=za {0} tj.|p-one=prije {0} tj.|p-few=prije {0} tj.|p-other=prije {0} tj.|-1=prošli tj.|0=ovaj tj.|1=sljedeći tj.\n\
+r:short:day\tf-one=za {0} dan|f-few=za {0} dana|f-other=za {0} dana|p-one=prije {0} dan|p-few=prije {0} dana|p-other=prije {0} dana|-2=prekjučer|-1=jučer|0=danas|1=sutra|2=prekosutra\n\
+r:short:hour\tf-one=za {0} h|f-few=za {0} h|f-other=za {0} h|p-one=prije {0} h|p-few=prije {0} h|p-other=prije {0} h|0=ovaj sat\n\
+r:short:minute\tf-one=za {0} min|f-few=za {0} min|f-other=za {0} min|p-one=prije {0} min|p-few=prije {0} min|p-other=prije {0} min|0=ova minuta\n\
+r:short:second\tf-one=za {0} s|f-few=za {0} s|f-other=za {0} s|p-one=prije {0} s|p-few=prije {0} s|p-other=prije {0} s|0=sad\n\
+r:narrow:year\tf-one=za {0} g.|f-few=za {0} g.|f-other=za {0} g.|p-one=prije {0} g.|p-few=prije {0} g.|p-other=prije {0} g.|-1=prošle g.|0=ove g.|1=sljedeće g.\n\
+r:narrow:quarter\tf-one=za {0} kv.|f-few=za {0} kv.|f-other=za {0} kv.|p-one=prije {0} kv.|p-few=prije {0} kv.|p-other=prije {0} kv.|-1=prošli kv.|0=ovaj kv.|1=sljedeći kv.\n\
+r:narrow:month\tf-one=za {0} mj.|f-few=za {0} mj.|f-other=za {0} mj.|p-one=prije {0} mj.|p-few=prije {0} mj.|p-other=prije {0} mj.|-1=prošli mj.|0=ovaj mj.|1=sljedeći mj.\n\
+r:narrow:week\tf-one=za {0} tj.|f-few=za {0} tj.|f-other=za {0} tj.|p-one=prije {0} tj.|p-few=prije {0} tj.|p-other=prije {0} tj.|-1=prošli tj.|0=ovaj tj.|1=sljedeći tj.\n\
+r:narrow:day\tf-one=za {0} d|f-few=za {0} d|f-other=za {0} d|p-one=prije {0} d|p-few=prije {0} d|p-other=prije {0} d|-2=prekjučer|-1=jučer|0=danas|1=sutra|2=prekosutra\n\
+r:narrow:hour\tf-one=za {0} h|f-few=za {0} h|f-other=za {0} h|p-one=prije {0} h|p-few=prije {0} h|p-other=prije {0} h|0=ovaj sat\n\
+r:narrow:minute\tf-one=za {0} min|f-few=za {0} min|f-other=za {0} min|p-one=prije {0} min|p-few=prije {0} min|p-other=prije {0} min|0=ova minuta\n\
+r:narrow:second\tf-one=za {0} s|f-few=za {0} s|f-other=za {0} s|p-one=prije {0} s|p-few=prije {0} s|p-other=prije {0} s|0=sad\n\
+@bg\t\n\
+nu\tlatn\n\
+mgd\t2\n\
+s:latn\t,	 	%	+	-	E	×	‰	∞	NaN	~	:\n\
+p:latn:decimal\t#,##0.###\n\
+p:latn:percent\t#,##0%\n\
+p:latn:scientific\t#E0\n\
+p:latn:currency\t#,##0.00 ¤\n\
+p:latn:currencyAlpha\t#,##0.00 ¤\n\
+p:latn:accounting\t#,##0.00 ¤;(#,##0.00 ¤)\n\
+p:latn:accountingAlpha\t#,##0.00 ¤;(#,##0.00 ¤)\n\
+p:latn:currencySpace\t \n\
+p:latn:currencyUnit\tother={0} {1}\n\
+m:latn:range\t{0} – {1}\n\
+m:latn:approx\t~{0}\n\
+ds:latn:1000\tone=0 хил'.'|other=0 хил'.'\n\
+ds:latn:10000\tone=00 хил'.'|other=00 хил'.'\n\
+ds:latn:100000\tone=000 хил'.'|other=000 хил'.'\n\
+ds:latn:1000000\tone=0 млн'.'|other=0 млн'.'\n\
+ds:latn:10000000\tone=00 млн'.'|other=00 млн'.'\n\
+ds:latn:100000000\tone=000 млн'.'|other=000 млн'.'\n\
+ds:latn:1000000000\tone=0 млрд'.'|other=0 млрд'.'\n\
+ds:latn:10000000000\tone=00 млрд'.'|other=00 млрд'.'\n\
+ds:latn:100000000000\tone=000 млрд'.'|other=000 млрд'.'\n\
+ds:latn:1000000000000\tone=0 трлн'.'|other=0 трлн'.'\n\
+ds:latn:10000000000000\tone=00 трлн'.'|other=00 трлн'.'\n\
+ds:latn:100000000000000\tone=000 трлн'.'|other=000 трлн'.'\n\
+dl:latn:1000\tone=0 хил'.'|other=0 хиляди\n\
+dl:latn:10000\tone=00 хиляди|other=00 хиляди\n\
+dl:latn:100000\tone=000 хиляди|other=000 хиляди\n\
+dl:latn:1000000\tone=0 милион|other=0 милиона\n\
+dl:latn:10000000\tone=00 милиона|other=00 милиона\n\
+dl:latn:100000000\tone=000 милиона|other=000 милиона\n\
+dl:latn:1000000000\tone=0 милиард|other=0 милиарда\n\
+dl:latn:10000000000\tone=00 милиарда|other=00 милиарда\n\
+dl:latn:100000000000\tone=000 милиарда|other=000 милиарда\n\
+dl:latn:1000000000000\tone=0 трилион|other=0 трилиона\n\
+dl:latn:10000000000000\tone=00 трилиона|other=00 трилиона\n\
+dl:latn:100000000000000\tone=000 трилиона|other=000 трилиона\n\
+cs:latn:1000\tone=0 хил'.' ¤|other=0 хил'.' ¤\n\
+cs:latn:10000\tone=00 хил'.' ¤|other=00 хил'.' ¤\n\
+cs:latn:100000\tone=000 хил'.' ¤|other=000 хил'.' ¤\n\
+cs:latn:1000000\tone=0 млн'.' ¤|other=0 млн'.' ¤\n\
+cs:latn:10000000\tone=00 млн'.' ¤|other=00 млн'.' ¤\n\
+cs:latn:100000000\tone=000 млн'.' ¤|other=000 млн'.' ¤\n\
+cs:latn:1000000000\tone=0 млрд'.' ¤|other=0 млрд'.' ¤\n\
+cs:latn:10000000000\tone=00 млрд'.' ¤|other=00 млрд'.' ¤\n\
+cs:latn:100000000000\tone=000 млрд'.' ¤|other=000 млрд'.' ¤\n\
+cs:latn:1000000000000\tone=0 трлн'.' ¤|other=0 трлн'.' ¤\n\
+cs:latn:10000000000000\tone=00 трлн'.' ¤|other=00 трлн'.' ¤\n\
+cs:latn:100000000000000\tone=000 трлн'.' ¤|other=000 трлн'.' ¤\n\
+cn:AED\tДирхам на Обединените арабски емирства|one=дирхам на Обединените арабски емирства|other=дирхама на Обединените арабски емирства\n\
+c:AFN\tAFN	Af\n\
+cn:AFN\tАфганистански афган|one=афганистански афган|other=афганистански афгана\n\
+cn:ALL\tАлбански лек|one=албански лек|other=албански лека\n\
+cn:AMD\tАрменски драм|one=арменски драм|other=арменски драма\n\
+c:AOA\tAOA	Kz\n\
+cn:AOA\tАнголска кванза|one=анголска кванза|other=анголски кванзи\n\
+cn:ARS\tАржентинско песо|one=аржентинско песо|other=аржентински песо\n\
+cn:AUD\tАвстралийски долар|one=австралийски долар|other=австралийски долара\n\
+cn:AWG\tАрубски флорин|one=арубски флорин|other=арубски флорина\n\
+cn:AZN\tАзербайджански манат|one=азербайджански манат|other=азербайджански маната\n\
+c:BAM\tBAM	KM\n\
+cn:BAM\tБосненска конвертируема марка|one=босненска конвертируема марка|other=босненски конвертируеми марки\n\
+cn:BBD\tБарбадоски долар|one=барбадоски долар|other=барбадоски долара\n\
+cn:BDT\tБангладешка така|one=бангладешка така|other=бангладешки таки\n\
+c:BGN\tлв.	лв.\n\
+cn:BHD\tБахрейнски динар|one=бахрейнски динар|other=бахрейнски динара\n\
+cn:BIF\tБурундийски франк|one=бурундийски франк|other=бурундийски франка\n\
+cn:BMD\tБермудски долар|one=бермудски долар|other=бермудски долара\n\
+cn:BND\tБрунейски долар|one=брунейски долар|other=брунейски долара\n\
+c:BOB\tBOB	Bs\n\
+cn:BOB\tБоливийско боливиано|one=боливийско боливиано|other=боливийски боливиано\n\
+cn:BRL\tБразилски реал|one=бразилски реал|other=бразилски реала\n\
+cn:BSD\tБахамски долар|one=бахамски долар|other=бахамски долара\n\
+cn:BTN\tБутански нгултрум|one=бутански нгултрум|other=бутански нгултрума\n\
+c:BWP\tBWP	P\n\
+cn:BWP\tБотсванска пула|one=ботсванска пула|other=ботсвански пули\n\
+cn:BYN\tБеларуска рубла|one=беларуска рубла|other=беларуски рубли\n\
+cn:BZD\tБелизийски долар|one=белизийски долар|other=белизийски долара\n\
+cn:CAD\tКанадски долар|one=канадски долар|other=канадски долара\n\
+cn:CDF\tКонгоански франк|one=конгоански франк|other=конгоански франка\n\
+cn:CHF\tШвейцарски франк|one=швейцарски франк|other=швейцарски франка\n\
+cn:CLP\tЧилийско песо|one=чилийско песо|other=чилийски песо\n\
+cn:CNY\tКитайски юан|one=китайски юан|other=китайски юана\n\
+cn:COP\tКолумбийско песо|one=колумбийско песо|other=колумбийски песо\n\
+cn:CRC\tКостарикански колон|one=костарикански колон|other=костарикански колона\n\
+c:CUC\tCUC	$\n\
+cn:CUP\tКубинско песо|one=кубинско песо|other=кубински песо\n\
+cn:CVE\tЕскудо на Кабо Верде|one=ескудо на Кабо Верде|other=ескудо на Кабо Верде\n\
+c:CZK\tCZK	Kč\n\
+cn:CZK\tЧешка крона|one=чешка крона|other=чешки крони\n\
+cn:DJF\tДжибутски франк|one=джибутски франк|other=джибутски франка\n\
+c:DKK\tDKK	kr\n\
+cn:DKK\tДатска крона|one=датска крона|other=датски крони\n\
+cn:DOP\tДоминиканско песо|one=доминиканско песо|other=доминикански песо\n\
+cn:DZD\tАлжирски динар|one=алжирски динар|other=алжирски динара\n\
+c:EGP\tEGP	E£\n\
+cn:EGP\tЕгипетска лира|one=египетска лира|other=египетски лири\n\
+cn:ERN\tЕритрейска накфа|one=еритрейска накфа|other=еритрейски накфи\n\
+c:ESP\tESP	₧\n\
+cn:ETB\tЕтиопски бир|one=етиопски бир|other=етиопски бира\n\
+c:EUR\t€	€\n\
+cn:EUR\tЕвро|one=евро|other=евро\n\
+cn:FJD\tФиджийски долар|one=фиджийски долар|other=фиджийски долара\n\
+cn:FKP\tФолкландска лира|one=фолкландска лира|other=фолкландски лири\n\
+c:GBP\tGBP	£\n\
+cn:GBP\tБританска лира|one=британска лира|other=британски лири\n\
+c:GEL\tGEL	₾\n\
+cn:GEL\tГрузински лари|one=грузински лари|other=грузински лари\n\
+cn:GHS\tГанайско седи|one=ганайско седи|other=ганайски седи\n\
+cn:GIP\tГибралтарска лира|one=гибралтарска лира|other=гибралтарски лири\n\
+cn:GMD\tГамбийско даласи|one=гамбийско даласи|other=гамбийски даласи\n\
+c:GNF\tGNF	FG\n\
+cn:GNF\tГвинейски франк|one=гвинейски франк|other=гвинейски франка\n\
+c:GTQ\tGTQ	Q\n\
+cn:GTQ\tГватемалски кетцал|one=гватемалски кетцал|other=гватемалски кетцала\n\
+cn:GYD\tГаянски долар|one=гаянски долар|other=гаянски долара\n\
+cn:HKD\tХонконгски долар|one=хонконгски долар|other=хонконгски долара\n\
+c:HNL\tHNL	L\n\
+cn:HNL\tХондураска лемпира|one=хондураска лемпира|other=хондураски лемпири\n\
+c:HRK\tHRK	kn\n\
+cn:HTG\tХаитски гурд|one=хаитски гурд|other=хаитски гурда\n\
+c:HUF\tHUF	Ft\n\
+cn:HUF\tУнгарски форинт|one=унгарски форинт|other=унгарски форинта\n\
+c:IDR\tIDR	Rp\n\
+cn:IDR\tИндонезийска рупия|one=индонезийска рупия|other=индонезийски рупии\n\
+cn:ILS\tИзраелски нов шекел|one=израелски нов шекел|other=израелски нови шекела\n\
+cn:INR\tИндийска рупия|one=индийска рупия|other=индийски рупии\n\
+cn:IQD\tИракски динар|one=иракски динар|other=иракски динара\n\
+cn:IRR\tИрански риал|one=ирански риал|other=ирански риала\n\
+c:ISK\tISK	kr\n\
+cn:ISK\tИсландска крона|one=исландска крона|other=исландски крони\n\
+cn:JMD\tЯмайски долар|one=ямайски долар|other=ямайски долара\n\
+cn:JOD\tЙордански динар|one=йордански динар|other=йордански динара\n\
+c:JPY\tJPY	¥\n\
+cn:JPY\tЯпонска йена|one=японска йена|other=японски йени\n\
+cn:KES\tКенийски шилинг|one=кенийски шилинг|other=кенийски шилинга\n\
+c:KGS\tKGS	⃀\n\
+cn:KGS\tКиргизстански сом|one=киргизстански сом|other=киргизстански сома\n\
+cn:KHR\tКамбоджански риел|one=камбоджански риел|other=камбоджански риела\n\
+c:KMF\tKMF	CF\n\
+cn:KMF\tКоморски франк|one=коморски франк|other=коморски франка\n\
+c:KPW\tKPW	₩\n\
+cn:KPW\tСевернокорейски вон|one=севернокорейски вон|other=севернокорейски вона\n\
+cn:KRW\tЮжнокорейски вон|one=южнокорейски вон|other=южнокорейски вона\n\
+cn:KWD\tКувейтски динар|one=кувейтски динар|other=кувейтски динара\n\
+cn:KYD\tКайманов долар|one=кайманов долар|other=кайманови долара\n\
+cn:KZT\tКазахстанско тенге|one=казахстанско тенге|other=казахстански тенге\n\
+cn:LAK\tЛаоски кип|one=лаоски кип|other=лаоски кипа\n\
+c:LBP\tLBP	L£\n\
+cn:LBP\tЛиванска лира|one=ливанска лира|other=ливански лири\n\
+c:LKR\tLKR	Rs\n\
+cn:LKR\tШриланкска рупия|one=шриланкска рупия|other=шриланкски рупии\n\
+cn:LRD\tЛиберийски долар|one=либерийски долар|other=либерийски долара\n\
+cn:LSL\tЛесотско лоти|one=лесотско лоти|other=лесотски лоти\n\
+c:LTL\tLTL	Lt\n\
+c:LVL\tLVL	Ls\n\
+cn:LYD\tЛибийски динар|one=либийски динар|other=либийски динара\n\
+cn:MAD\tМарокански дирхам|one=марокански дирхам|other=марокански дирхама\n\
+cn:MDL\tМолдовска лея|one=молдовска лея|other=молдовски леи\n\
+c:MGA\tMGA	Ar\n\
+cn:MGA\tМалгашко ариари|one=малгашко ариари|other=малгашки ариари\n\
+cn:MKD\tМакедонски денар|one=македонски денар|other=македонски денара\n\
+c:MMK\tMMK	K\n\
+cn:MMK\tМианмарски киат|one=мианмарски киат|other=мианмарски киата\n\
+cn:MNT\tМонголски тугрик|one=монголски тугрик|other=монголски тугрика\n\
+cn:MOP\tПатака на Макао|one=патака на Макао|other=патаки на Макао\n\
+cn:MRU\tМавританска угия|one=мавританска угия|other=мавритански угии\n\
+c:MUR\tMUR	Rs\n\
+cn:MUR\tМаврицийска рупия|one=маврицийска рупия|other=маврицийски рупии\n\
+cn:MVR\tМалдивска руфия|one=малдивска руфия|other=малдивски руфии\n\
+cn:MWK\tМалавийска куача|one=малавийска куача|other=малавийски куачи\n\
+cn:MXN\tМексиканско песо|one=мексиканско песо|other=мексикански песо\n\
+c:MYR\tMYR	RM\n\
+cn:MYR\tМалайзийски рингит|one=малайзийски рингит|other=малайзийски рингита\n\
+cn:MZN\tМозамбикски метикал|one=мозамбикски метикал|other=мозамбикски метикала\n\
+cn:NAD\tНамибийски долар|one=намибийски долар|other=намибийски долара\n\
+cn:NGN\tНигерийска найра|one=нигерийска найра|other=нигерийски найри\n\
+c:NIO\tNIO	C$\n\
+cn:NIO\tНикарагуанска кордоба|one=никарагуанска кордоба|other=никарагуански кордоби\n\
+c:NOK\tNOK	kr\n\
+cn:NOK\tНорвежка крона|one=норвежка крона|other=норвежки крони\n\
+c:NPR\tNPR	Rs\n\
+cn:NPR\tНепалска рупия|one=непалска рупия|other=непалски рупии\n\
+cn:NZD\tНовозеландски долар|one=новозеландски долар|other=новозеландски долара\n\
+cn:OMR\tОмански риал|one=омански риал|other=омански риала\n\
+cn:PAB\tПанамска балбоа|one=панамска балбоа|other=панамски балбоа\n\
+cn:PEN\tПеруански сол|one=перуански сол|other=перуански сола\n\
+cn:PGK\tПапуа-новогвинейска кина|one=папуа-новогвинейска кина|other=папуа-новогвинейски кини\n\
+cn:PHP\tФилипинско песо|one=филипинско песо|other=филипински песо\n\
+c:PKR\tPKR	Rs\n\
+cn:PKR\tПакистанска рупия|one=пакистанска рупия|other=пакистански рупии\n\
+c:PLN\tPLN	zł\n\
+cn:PLN\tПолска злота|one=полска злота|other=полски злоти\n\
+cn:PYG\tПарагвайско гуарани|one=парагвайско гуарани|other=парагвайски гуарани\n\
+cn:QAR\tКатарски риал|one=катарски риал|other=катарски риала\n\
+cn:RON\tРумънска лея|one=румънска лея|other=румънски леи\n\
+cn:RSD\tСръбски динар|one=сръбски динар|other=сръбски динара\n\
+c:RUB\tRUB	₽\n\
+cn:RUB\tРуска рубла|one=руска рубла|other=руски рубли\n\
+c:RWF\tRWF	RF\n\
+cn:RWF\tРуандски франк|one=руандски франк|other=руандски франка\n\
+cn:SAR\tсаудитски риал|one=саудитски риал|other=саудитски риала\n\
+cn:SBD\tДолар на Соломоновите острови|one=долар на Соломоновите острови|other=долара на Соломоновите острови\n\
+cn:SCR\tСейшелска рупия|one=сейшелска рупия|other=сейшелски рупии\n\
+cn:SDG\tСуданска лира|one=суданска лира|other=судански лири\n\
+c:SEK\tSEK	kr\n\
+cn:SEK\tШведска крона|one=шведска крона|other=шведски крони\n\
+cn:SGD\tСингапурски долар|one=сингапурски долар|other=сингапурски долара\n\
+c:SHP\tSHP	£\n\
+cn:SHP\tЛира на Света Елена|one=лира на Света Елена|other=лири на Света Елена\n\
+cn:SLE\tСиералеонско леоне|one=сиералеонско леоне|other=сиералеонски леоне\n\
+cn:SOS\tСомалийски шилинг|one=сомалийски шилинг|other=сомалийски шилинга\n\
+cn:SRD\tСуринамски долар|one=суринамски долар|other=суринамски долара\n\
+cn:SSP\tЮжносуданска лира|one=южносуданска лира|other=южносудански лири\n\
+c:STN\tSTN	Db\n\
+cn:STN\tДобра на Сао Томе и Принсипи|one=добра на Сао Томе и Принсипи|other=добра на Сао Томе и Принсипи\n\
+c:SYP\tSYP	£\n\
+cn:SYP\tСирийска лира|one=сирийска лира|other=сирийски лири\n\
+cn:SZL\tСвазилендски лилангени|one=свазилендски лилангени|other=свазилендски лилангени\n\
+c:THB\tTHB	฿\n\
+cn:THB\tТайландски бат|one=тайландски бат|other=тайландски бата\n\
+cn:TJS\tТаджикистански сомони|one=таджикистански сомони|other=таджикистански сомони\n\
+cn:TMT\tТуркменски манат|one=туркменски манат|other=туркменски маната\n\
+cn:TND\tТунизийски динар|one=тунизийски динар|other=тунизийски динара\n\
+c:TOP\tTOP	T$\n\
+cn:TOP\tТонганска паанга|one=тонганска паанга|other=тонгански паанги\n\
+cn:TRY\tТурска лира|one=турска лира|other=турски лири\n\
+cn:TTD\tДолар на Тринидад и Тобаго|one=долар на Тринидад и Тобаго|other=долара на Тринидад и Тобаго\n\
+cn:TWD\tТайвански долар|one=тайвански долар|other=тайвански долара\n\
+cn:TZS\tТанзанийски шилинг|one=танзанийски шилинг|other=танзанийски шилинга\n\
+cn:UAH\tУкраинска гривня|one=украинска гривня|other=украински гривни\n\
+cn:UGX\tУгандски шилинг|one=угандски шилинг|other=угандски шилинга\n\
+c:USD\tщ.д.	$\n\
+cn:USD\tЩатски долар|one=щатски долар|other=щатски долара\n\
+cn:UYU\tУругвайско песо|one=уругвайско песо|other=уругвайски песо\n\
+cn:UZS\tУзбекски сум|one=узбекски сум|other=узбекски сума\n\
+c:VEF\tVEF	Bs\n\
+cn:VES\tВенецуелски боливар (VES)|one=венецуелски боливар (VES)|other=венецуелски боливара (VES)\n\
+cn:VND\tВиетнамски донг|one=виетнамски донг|other=виетнамски донга\n\
+cn:VUV\tВануатско вату|one=вануатско вату|other=вануатски вату\n\
+cn:WST\tСамоанска тала|one=самоанска тала|other=самоански тали\n\
+c:XAF\tFCFA	FCFA\n\
+cn:XAF\tЦентралноафрикански франк|one=централноафрикански франк|other=централноафрикански франка\n\
+c:XCD\tXCD	$\n\
+cn:XCD\tИзточнокарибски долар|one=източнокарибски долар|other=източнокарибски долара\n\
+c:XCG\tCg.	Cg.\n\
+cn:XCG\tКарибски гулден|one=Карибски гулден|other=Карибски гулден\n\
+c:XOF\tF CFA	F CFA\n\
+cn:XOF\tЗападноафрикански франк|one=западноафрикански франк|other=западноафрикански франка\n\
+c:XPF\tCFPF	CFPF\n\
+cn:XPF\tCFP франк|one=CFP франк|other=CFP франка\n\
+c:XXX\t¤	¤\n\
+cn:YER\tЙеменски риал|one=йеменски риал|other=йеменски риала\n\
+c:ZAR\tZAR	R\n\
+cn:ZAR\tЮжноафрикански ранд|one=южноафрикански ранд|other=южноафрикански ранда\n\
+c:ZMW\tZMW	ZK\n\
+cn:ZMW\tЗамбийска куача|one=замбийска куача|other=замбийски куачи\n\
+cn:ZWG\tЗимбабвийско злато|one=Зимбабвийско злато|other=Зимбабвийско злато\n\
+u:long:per\t{0} на {1}\n\
+u:long:acre\tone={0} акър|other={0} акра\n\
+u:long:bit\tone={0} бит|other={0} бита\n\
+u:long:byte\tone={0} байт|other={0} байта\n\
+u:long:celsius\tone={0} градус Целзий|other={0} градуса Целзий\n\
+u:long:centimeter\tone={0} сантиметър|other={0} сантиметра|per={0} на сантиметър\n\
+u:long:day\tone={0} ден|other={0} дни|per={0} на ден\n\
+u:long:degree\tone={0} градус|other={0} градуса\n\
+u:long:fahrenheit\tone={0} градус по Фаренхайт|other={0} градуса по Фаренхайт\n\
+u:long:fluid-ounce\tone={0} течна унция|other={0} течни унции\n\
+u:long:foot\tone={0} фут|other={0} фута|per={0} на фут\n\
+u:long:gallon\tone={0} галон|other={0} галона|per={0} на галон\n\
+u:long:gigabit\tone={0} гигабит|other={0} гигабита\n\
+u:long:gigabyte\tone={0} гигабайт|other={0} гигабайта\n\
+u:long:gram\tone={0} грам|other={0} грама|per={0} на грам\n\
+u:long:hectare\tone={0} хектар|other={0} хектара\n\
+u:long:hour\tone={0} час|other={0} часа|per={0} за час\n\
+u:long:inch\tone={0} инч|other={0} инча|per={0} на инч\n\
+u:long:kilobit\tone={0} килобит|other={0} килобита\n\
+u:long:kilobyte\tone={0} килобайт|other={0} килобайта\n\
+u:long:kilogram\tone={0} килограм|other={0} килограма|per={0} на килограм\n\
+u:long:kilometer\tone={0} километър|other={0} километра|per={0} на километър\n\
+u:long:liter\tone={0} литър|other={0} литра|per={0} на литър\n\
+u:long:megabit\tone={0} мегабит|other={0} мегабита\n\
+u:long:megabyte\tone={0} мегабайт|other={0} мегабайта\n\
+u:long:meter\tone={0} метър|other={0} метра|per={0} на метър\n\
+u:long:microsecond\tone={0} микросекунда|other={0} микросекунди\n\
+u:long:mile\tone={0} миля|other={0} мили\n\
+u:long:mile-scandinavian\tone={0} шведска миля|other={0} шведски мили\n\
+u:long:milliliter\tone={0} милилитър|other={0} милилитра\n\
+u:long:millimeter\tone={0} милиметър|other={0} милиметра\n\
+u:long:millisecond\tone={0} милисекунда|other={0} милисекунди\n\
+u:long:minute\tone={0} минута|other={0} минути|per={0} на минута\n\
+u:long:month\tone={0} месец|other={0} месеца|per={0} на месец\n\
+u:long:nanosecond\tone={0} наносекунда|other={0} наносекунди\n\
+u:long:ounce\tone={0} унция|other={0} унции|per={0} на унция\n\
+u:long:percent\tone={0} процент|other={0} процента\n\
+u:long:petabyte\tone={0} петабайт|other={0} петабайта\n\
+u:long:pound\tone={0} фунт|other={0} фунта|per={0} на фунт\n\
+u:long:second\tone={0} секунда|other={0} секунди|per={0} за секунда\n\
+u:long:stone\tone={0} стоун|other={0} стоуна\n\
+u:long:terabit\tone={0} терабит|other={0} терабита\n\
+u:long:terabyte\tone={0} терабайт|other={0} терабайта\n\
+u:long:week\tone={0} седмица|other={0} седмици|per={0} на седмица\n\
+u:long:yard\tone={0} ярд|other={0} ярда\n\
+u:long:year\tone={0} година|other={0} години|per={0} на година\n\
+u:long:liter-per-kilometer\tone={0} литър на километър|other={0} литра на километър\n\
+u:long:mile-per-gallon\tone={0} миля на галон|other={0} мили на галон\n\
+u:long:kilometer-per-hour\tone={0} километър в час|other={0} километра в час\n\
+u:long:meter-per-second\tone={0} метър за секунда|other={0} метра за секунда\n\
+u:long:mile-per-hour\tone={0} миля в час|other={0} мили в час\n\
+u:short:per\t{0}/{1}\n\
+u:short:acre\tone={0} акър|other={0} акра\n\
+u:short:bit\tone={0} b|other={0} b\n\
+u:short:byte\tone={0} B|other={0} B\n\
+u:short:celsius\tother={0}°C\n\
+u:short:centimeter\tother={0} cm|per={0}/cm\n\
+u:short:day\tone={0} д|other={0} д|per={0}/д\n\
+u:short:degree\tother={0}°\n\
+u:short:fahrenheit\tother={0}°F\n\
+u:short:fluid-ounce\tother={0} fl oz US\n\
+u:short:foot\tother={0} ft|per={0}/ft\n\
+u:short:gallon\tother={0} gal US|per={0}/gal US\n\
+u:short:gigabit\tother={0} Gb\n\
+u:short:gigabyte\tother={0} GB\n\
+u:short:gram\tother={0} g|per={0}/g\n\
+u:short:hectare\tother={0} ha\n\
+u:short:hour\tone={0} ч|other={0} ч|per={0}/ч\n\
+u:short:inch\tother={0} in|per={0}/in\n\
+u:short:kilobit\tother={0} kb\n\
+u:short:kilobyte\tother={0} kB\n\
+u:short:kilogram\tother={0} kg|per={0}/kg\n\
+u:short:kilometer\tother={0} km|per={0}/km\n\
+u:short:liter\tother={0} l|per={0}/l\n\
+u:short:megabit\tother={0} Mb\n\
+u:short:megabyte\tother={0} MB\n\
+u:short:meter\tother={0} m|per={0}/m\n\
+u:short:microsecond\tother={0} μs\n\
+u:short:mile\tother={0} mi\n\
+u:short:mile-scandinavian\tother={0} smi\n\
+u:short:milliliter\tone={0} ml|other={0} ml\n\
+u:short:millimeter\tother={0} mm\n\
+u:short:millisecond\tone={0} мсек|other={0} мсек\n\
+u:short:minute\tone={0} мин|other={0} мин|per={0}/мин\n\
+u:short:month\tone={0} мес.|other={0} мес.|per={0}/месец\n\
+u:short:nanosecond\tother={0} ns\n\
+u:short:ounce\tother={0} oz|per={0}/oz\n\
+u:short:percent\tother={0}%\n\
+u:short:petabyte\tother={0} PB\n\
+u:short:pound\tother={0} lb|per={0}/lb\n\
+u:short:second\tone={0} сек|other={0} сек|per={0}/сек\n\
+u:short:stone\tother={0} st\n\
+u:short:terabit\tother={0} Tb\n\
+u:short:terabyte\tother={0} TB\n\
+u:short:week\tone={0} седм.|other={0} седм.|per={0}/седмица\n\
+u:short:yard\tother={0} yd\n\
+u:short:year\tone={0} год.|other={0} год.|per={0}/год.\n\
+u:short:liter-per-kilometer\tone={0} l/km|other={0} l/km\n\
+u:short:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
+u:short:kilometer-per-hour\tother={0} km/h\n\
+u:short:meter-per-second\tother={0} m/s\n\
+u:short:mile-per-hour\tone={0} mph|other={0} mph\n\
+u:narrow:per\t{0}/{1}\n\
+u:narrow:acre\tone={0} акър|other={0} акра\n\
+u:narrow:bit\tone={0} b|other={0} b\n\
+u:narrow:byte\tone={0} B|other={0} B\n\
+u:narrow:celsius\tother={0}°C\n\
+u:narrow:centimeter\tother={0} cm|per={0}/cm\n\
+u:narrow:day\tone={0} д|other={0} д|per={0}/д\n\
+u:narrow:degree\tother={0}°\n\
+u:narrow:fahrenheit\tother={0}°F\n\
+u:narrow:fluid-ounce\tother={0} fl oz US\n\
+u:narrow:foot\tother={0} ft|per={0}/ft\n\
+u:narrow:gallon\tother={0} gal US|per={0}/gal US\n\
+u:narrow:gigabit\tother={0} Gb\n\
+u:narrow:gigabyte\tother={0} GB\n\
+u:narrow:gram\tother={0} g|per={0}/g\n\
+u:narrow:hectare\tother={0} ha\n\
+u:narrow:hour\tone={0} ч|other={0} ч|per={0}/ч\n\
+u:narrow:inch\tone={0}\"|other={0}\"|per={0}/in\n\
+u:narrow:kilobit\tother={0} kb\n\
+u:narrow:kilobyte\tother={0} kB\n\
+u:narrow:kilogram\tother={0} kg|per={0}/kg\n\
+u:narrow:kilometer\tother={0} km|per={0}/km\n\
+u:narrow:liter\tother={0} l|per={0}/l\n\
+u:narrow:megabit\tother={0} Mb\n\
+u:narrow:megabyte\tother={0} MB\n\
+u:narrow:meter\tother={0} m|per={0}/m\n\
+u:narrow:microsecond\tother={0} μs\n\
+u:narrow:mile\tother={0} mi\n\
+u:narrow:mile-scandinavian\tother={0} smi\n\
+u:narrow:milliliter\tone={0} ml|other={0} ml\n\
+u:narrow:millimeter\tother={0} mm\n\
+u:narrow:millisecond\tone={0} мсек|other={0} мсек\n\
+u:narrow:minute\tone={0} мин|other={0} мин|per={0}/мин\n\
+u:narrow:month\tone={0} мес.|other={0} мес.|per={0}/мес.\n\
+u:narrow:nanosecond\tother={0} ns\n\
+u:narrow:ounce\tother={0} oz|per={0}/oz\n\
+u:narrow:percent\tother={0}%\n\
+u:narrow:petabyte\tother={0} PB\n\
+u:narrow:pound\tother={0} lb|per={0}/lb\n\
+u:narrow:second\tone={0} с|other={0} с|per={0}/сек\n\
+u:narrow:stone\tother={0} st\n\
+u:narrow:terabit\tother={0} Tb\n\
+u:narrow:terabyte\tother={0} TB\n\
+u:narrow:week\tone={0} седм.|other={0} седм.|per={0}/седм.\n\
+u:narrow:yard\tother={0} yd\n\
+u:narrow:year\tone={0} г.|other={0} г.|per={0}/год.\n\
+u:narrow:liter-per-kilometer\tone={0} l/km|other={0} l/km\n\
+u:narrow:mile-per-gallon\tone={0} mpg|other={0} mpg\n\
+u:narrow:kilometer-per-hour\tother={0} km/h\n\
+u:narrow:meter-per-second\tother={0} m/s\n\
+u:narrow:mile-per-hour\tone={0} миля/ч|other={0} мили/ч\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:conjunction:short\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:conjunction:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:disjunction:long\t2={0} или {1}|start={0}, {1}|middle={0}, {1}|end={0} или {1}\n\
+l:disjunction:short\t2={0} или {1}|start={0}, {1}|middle={0}, {1}|end={0} или {1}\n\
+l:disjunction:narrow\t2={0} или {1}|start={0}, {1}|middle={0}, {1}|end={0} или {1}\n\
+l:unit:long\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0} и {1}\n\
+l:unit:short\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0} и {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+r:long:year\tf-one=след {0} година|f-other=след {0} години|p-one=преди {0} година|p-other=преди {0} години|-1=миналата година|0=тази година|1=следващата година\n\
+r:long:quarter\tf-one=след {0} тримесечие|f-other=след {0} тримесечия|p-one=преди {0} тримесечие|p-other=преди {0} тримесечия|-1=предходно тримесечие|0=това тримесечие|1=следващо тримесечие\n\
+r:long:month\tf-one=след {0} месец|f-other=след {0} месеца|p-one=преди {0} месец|p-other=преди {0} месеца|-1=предходен месец|0=този месец|1=следващ месец\n\
+r:long:week\tf-one=след {0} седмица|f-other=след {0} седмици|p-one=преди {0} седмица|p-other=преди {0} седмици|-1=предходната седмица|0=тази седмица|1=следващата седмица\n\
+r:long:day\tf-one=след {0} ден|f-other=след {0} дни|p-one=преди {0} ден|p-other=преди {0} дни|-2=онзи ден|-1=вчера|0=днес|1=утре|2=вдругиден\n\
+r:long:hour\tf-one=след {0} час|f-other=след {0} часа|p-one=преди {0} час|p-other=преди {0} часа|0=в този час\n\
+r:long:minute\tf-one=след {0} минута|f-other=след {0} минути|p-one=преди {0} минута|p-other=преди {0} минути|0=в тази минута\n\
+r:long:second\tf-one=след {0} секунда|f-other=след {0} секунди|p-one=преди {0} секунда|p-other=преди {0} секунди|0=сега\n\
+r:short:year\tf-one=след {0} г.|f-other=след {0} г.|p-one=преди {0} г.|p-other=преди {0} г.|-1=мин. г.|0=т. г.|1=следв. г.\n\
+r:short:quarter\tf-one=след {0} трим.|f-other=след {0} трим.|p-one=преди {0} трим.|p-other=преди {0} трим.|-1=мин. трим.|0=това трим.|1=следв. трим.\n\
+r:short:month\tf-one=след {0} м.|f-other=след {0} м.|p-one=преди {0} м.|p-other=преди {0} м.|-1=мин. мес.|0=този мес.|1=следв. мес.\n\
+r:short:week\tf-one=след {0} седм.|f-other=след {0} седм.|p-one=преди {0} седм.|p-other=преди {0} седм.|-1=мин. седм.|0=тази седм.|1=следв. седм.\n\
+r:short:day\tf-one=след {0} ден|f-other=след {0} дни|p-one=преди {0} ден|p-other=преди {0} дни|-2=онзи ден|-1=вчера|0=днес|1=утре|2=вдругиден\n\
+r:short:hour\tf-one=след {0} ч|f-other=след {0} ч|p-one=преди {0} ч|p-other=преди {0} ч|0=в този час\n\
+r:short:minute\tf-one=след {0} мин|f-other=след {0} мин|p-one=преди {0} мин|p-other=преди {0} мин|0=в тази минута\n\
+r:short:second\tf-one=след {0} сек|f-other=след {0} сек|p-one=преди {0} сек|p-other=преди {0} сек|0=сега\n\
+r:narrow:year\tf-one=сл. {0} г.|f-other=сл. {0} г.|p-one=пр. {0} г.|p-other=пр. {0} г.|-1=мин. г.|0=т. г.|1=сл. г.\n\
+r:narrow:quarter\tf-one=сл. {0} трим.|f-other=сл. {0} трим.|p-one=пр. {0} трим.|p-other=пр. {0} трим.|-1=мин. трим.|0=това трим.|1=следв. трим.\n\
+r:narrow:month\tf-one=сл. {0} м.|f-other=сл. {0} м.|p-one=пр. {0} м.|p-other=пр. {0} м.|-1=мин. м.|0=т. м.|1=сл. м.\n\
+r:narrow:week\tf-one=сл. {0} седм.|f-other=сл. {0} седм.|p-one=пр. {0} седм.|p-other=пр. {0} седм.|-1=мин. седм.|0=тази седм.|1=сл. седм.\n\
+r:narrow:day\tf-one=сл. {0} д|f-other=сл. {0} д|p-one=пр. {0} д|p-other=пр. {0} д|-2=онзи ден|-1=вчера|0=днес|1=утре|2=вдругиден\n\
+r:narrow:hour\tf-one=сл. {0} ч|f-other=сл. {0} ч|p-one=пр. {0} ч|p-other=пр. {0} ч|0=в този час\n\
+r:narrow:minute\tf-one=сл. {0} мин|f-other=сл. {0} мин|p-one=пр. {0} мин|p-other=пр. {0} мин|0=в тази минута\n\
+r:narrow:second\tf-one=сл. {0} сек|f-other=сл. {0} сек|p-one=пр. {0} сек|p-other=пр. {0} сек|0=сега\n\
+@sk\t\n\
+nu\tlatn\n\
+mgd\t1\n\
+s:latn\t,	 	%	+	-	e	×	‰	∞	NaN	~	:\n\
+p:latn:decimal\t#,##0.###\n\
+p:latn:percent\t#,##0 %\n\
+p:latn:scientific\t#E0\n\
+p:latn:currency\t#,##0.00 ¤\n\
+p:latn:currencyAlpha\t#,##0.00 ¤\n\
+p:latn:accounting\t#,##0.00 ¤;(#,##0.00 ¤)\n\
+p:latn:accountingAlpha\t#,##0.00 ¤;(#,##0.00 ¤)\n\
+p:latn:currencySpace\t \n\
+p:latn:currencyUnit\tother={0} {1}\n\
+m:latn:range\t{0} – {1}\n\
+m:latn:approx\t~{0}\n\
+ds:latn:1000\tone=0 tis'.'|other=0 tis'.'\n\
+ds:latn:10000\tone=00 tis'.'|other=00 tis'.'\n\
+ds:latn:100000\tone=000 tis'.'|other=000 tis'.'\n\
+ds:latn:1000000\tone=0 mil'.'|other=0 mil'.'\n\
+ds:latn:10000000\tone=00 mil'.'|other=00 mil'.'\n\
+ds:latn:100000000\tone=000 mil'.'|other=000 mil'.'\n\
+ds:latn:1000000000\tone=0 mld'.'|other=0 mld'.'\n\
+ds:latn:10000000000\tone=00 mld'.'|other=00 mld'.'\n\
+ds:latn:100000000000\tone=000 mld'.'|other=000 mld'.'\n\
+ds:latn:1000000000000\tone=0 bil'.'|other=0 bil'.'\n\
+ds:latn:10000000000000\tone=00 bil'.'|other=00 bil'.'\n\
+ds:latn:100000000000000\tone=000 bil'.'|other=000 bil'.'\n\
+dl:latn:1000\tone=0 tisíc|few=0 tisíce|many=0 tisíca|other=0 tisíc\n\
+dl:latn:10000\tone=00 tisíc|few=00 tisíc|many=00 tisíca|other=00 tisíc\n\
+dl:latn:100000\tone=000 tisíc|few=000 tisíc|many=000 tisíca|other=000 tisíc\n\
+dl:latn:1000000\tone=0 milión|few=0 milióny|many=0 milióna|other=0 miliónov\n\
+dl:latn:10000000\tone=00 miliónov|few=00 miliónov|many=00 milióna|other=00 miliónov\n\
+dl:latn:100000000\tone=000 miliónov|few=000 miliónov|many=000 milióna|other=000 miliónov\n\
+dl:latn:1000000000\tone=0 miliarda|few=0 miliardy|many=0 miliardy|other=0 miliárd\n\
+dl:latn:10000000000\tone=00 miliárd|few=00 miliárd|many=00 miliardy|other=00 miliárd\n\
+dl:latn:100000000000\tone=000 miliárd|few=000 miliárd|many=000 miliardy|other=000 miliárd\n\
+dl:latn:1000000000000\tone=0 bilión|few=0 bilióny|many=0 bilióna|other=0 biliónov\n\
+dl:latn:10000000000000\tone=00 biliónov|few=00 biliónov|many=00 bilióna|other=00 biliónov\n\
+dl:latn:100000000000000\tone=000 biliónov|few=000 biliónov|many=000 bilióna|other=000 biliónov\n\
+cs:latn:1000\tone=0 tis'.' ¤|few=0 tis'.' ¤|many=0 tis'.' ¤|other=0 tis'.' ¤\n\
+cs:latn:10000\tone=00 tis'.' ¤|few=00 tis'.' ¤|many=00 tis'.' ¤|other=00 tis'.' ¤\n\
+cs:latn:100000\tone=000 tis'.' ¤|few=000 tis'.' ¤|many=000 tis'.' ¤|other=000 tis'.' ¤\n\
+cs:latn:1000000\tone=0 mil'.' ¤|few=0 mil'.' ¤|many=0 mil'.' ¤|other=0 mil'.' ¤\n\
+cs:latn:10000000\tone=00 mil'.' ¤|few=00 mil'.' ¤|many=00 mil'.' ¤|other=00 mil'.' ¤\n\
+cs:latn:100000000\tone=000 mil'.' ¤|few=000 mil'.' ¤|many=000 mil'.' ¤|other=000 mil'.' ¤\n\
+cs:latn:1000000000\tone=0 mld'.' ¤|few=0 mld'.' ¤|many=0 mld'.' ¤|other=0 mld'.' ¤\n\
+cs:latn:10000000000\tone=00 mld'.' ¤|few=00 mld'.' ¤|many=00 mld'.' ¤|other=00 mld'.' ¤\n\
+cs:latn:100000000000\tone=000 mld'.' ¤|few=000 mld'.' ¤|many=000 mld'.' ¤|other=000 mld'.' ¤\n\
+cs:latn:1000000000000\tone=0 bil'.' ¤|few=0 bil'.' ¤|many=0 bil'.' ¤|other=0 bil'.' ¤\n\
+cs:latn:10000000000000\tone=00 bil'.' ¤|few=00 bil'.' ¤|many=00 bil'.' ¤|other=00 bil'.' ¤\n\
+cs:latn:100000000000000\tone=000 bil'.' ¤|few=000 bil'.' ¤|many=000 bil'.' ¤|other=000 bil'.' ¤\n\
+cn:AED\tSAE dirham|one=SAE dirham|few=SAE dirhamy|many=SAE dirhamu|other=SAE dirhamov\n\
+c:AFN\tAFN	؋\n\
+cn:AFN\tafganský afgání|one=afganský afgání|few=afganské afgání|many=afganského afgání|other=afganských afgání\n\
+cn:ALL\talbánsky lek|one=albánsky lek|few=albánske leky|many=albánskeho leku|other=albánskych lekov\n\
+c:AMD\tAMD	֏\n\
+cn:AMD\tarménsky dram|one=arménsky dram|few=arménske dramy|many=arménskeho dramu|other=arménskych dramov\n\
+c:AOA\tAOA	Kz\n\
+cn:AOA\tangolská kwanza|one=angolská kwanza|few=angolské kwanzy|many=angolskej kwanzy|other=angolských kwánz\n\
+c:ARS\tARS	$\n\
+cn:ARS\targentínske peso|one=argentínske peso|few=argentínske pesos|many=argentínskeho pesa|other=argentínskych pesos\n\
+c:AUD\tAUD	$\n\
+cn:AUD\taustrálsky dolár|one=austrálsky dolár|few=austrálske doláre|many=austrálskeho dolára|other=austrálskych dolárov\n\
+cn:AWG\tarubský gulden|one=arubský gulden|few=arubské guldeny|many=arubského guldena|other=arubských guldenov\n\
+c:AZN\tAZN	₼\n\
+cn:AZN\tazerbajdžanský manat|one=azerbajdžanský manat|few=azerbajdžanské manaty|many=azerbajdžanského manatu|other=azerbajdžanských manatov\n\
+c:BAM\tBAM	KM\n\
+cn:BAM\tbosniansko-hercegovinská konvertibilná marka|one=bosniansko-hercegovinská konvertibilná marka|few=bosniansko-hercegovinské konvertibilné marky|many=bosniansko-hercegovinskej konvertibilnej marky|other=bosniansko-hercegovinských konvertibilných mariek\n\
+c:BBD\tBBD	$\n\
+cn:BBD\tbarbadoský dolár|one=barbadoský dolár|few=barbadoské doláre|many=barbadoského dolára|other=barbadoských dolárov\n\
+c:BDT\tBDT	৳\n\
+cn:BDT\tbangladéšska taka|one=bangladéšska taka|few=bangladéšske taky|many=bangladéšskej taky|other=bangladéšskych ták\n\
+cn:BHD\tbahrajnský dinár|one=bahrajnský dinár|few=bahrajnské dináre|many=bahrajnského dinára|other=bahrajnských dinárov\n\
+cn:BIF\tburundský frank|one=burundský frank|few=burundské franky|many=burundského franku|other=burundských frankov\n\
+c:BMD\tBMD	$\n\
+cn:BMD\tbermudský dolár|one=bermudský dolár|few=bermudské doláre|many=bermudského dolára|other=bermudských dolárov\n\
+c:BND\tBND	$\n\
+cn:BND\tbrunejský dolár|one=brunejský dolár|few=brunejské doláre|many=brunejského dolára|other=brunejských dolárov\n\
+c:BOB\tBOB	Bs\n\
+cn:BOB\tbolívijské boliviano|one=bolívijské boliviano|few=bolívijské boliviana|many=bolívijského boliviana|other=bolívijských bolivian\n\
+c:BRL\tBRL	R$\n\
+cn:BRL\tbrazílsky real|one=brazílsky real|few=brazílske realy|many=brazílskeho realu|other=brazílskych realov\n\
+c:BSD\tBSD	$\n\
+cn:BSD\tbahamský dolár|one=bahamský dolár|few=bahamské doláre|many=bahamského dolára|other=bahamských dolárov\n\
+cn:BTN\tbhutánsky ngultrum|one=bhutánsky ngultrum|few=bhutánske ngultrumy|many=bhutánskeho ngultrumu|other=bhutánskych ngultrumov\n\
+c:BWP\tBWP	P\n\
+cn:BWP\tbotswanská pula|one=botswanská pula|few=botswanské puly|many=botswanskej puly|other=botswanských púl\n\
+c:BYN\tBYN	р.\n\
+cn:BYN\tbieloruský rubeľ|one=bieloruský rubeľ|few=bieloruské ruble|many=bieloruského rubľa|other=bieloruských rubľov\n\
+c:BZD\tBZD	$\n\
+cn:BZD\tbelizský dolár|one=belizský dolár|few=belizské doláre|many=belizského dolára|other=belizských dolárov\n\
+c:CAD\tCAD	$\n\
+cn:CAD\tkanadský dolár|one=kanadský dolár|few=kanadské doláre|many=kanadského dolára|other=kanadských dolárov\n\
+cn:CDF\tkonžský frank|one=konžský frank|few=konžské franky|many=konžského franku|other=konžských frankov\n\
+cn:CHF\tšvajčiarsky frank|one=švajčiarsky frank|few=švajčiarske franky|many=švajčiarskeho franku|other=švajčiarskych frankov\n\
+c:CLP\tCLP	$\n\
+cn:CLP\tčilské peso|one=čilské peso|few=čilské pesos|many=čilského pesa|other=čilských pesos\n\
+c:CNY\tCNY	¥\n\
+cn:CNY\tčínsky jüan|one=čínsky jüan|few=čínske jüany|many=čínskeho jüana|other=čínskych jüanov\n\
+c:COP\tCOP	$\n\
+cn:COP\tkolumbijské peso|one=kolumbijské peso|few=kolumbijské pesos|many=kolumbijského pesa|other=kolumbijských pesos\n\
+c:CRC\tCRC	₡\n\
+cn:CRC\tkostarický colón|one=kostarický colón|few=kostarické colóny|many=kostarického colóna|other=kostarických colónov\n\
+c:CUC\tCUC	$\n\
+c:CUP\tCUP	$\n\
+cn:CUP\tkubánske peso|one=kubánske peso|few=kubánske pesos|many=kubánskeho pesa|other=kubánskych pesos\n\
+cn:CVE\tkapverdské escudo|one=kapverdské escudo|few=kapverdské escudá|many=kapverdského escuda|other=kapverdských escúd\n\
+c:CZK\tCZK	Kč\n\
+cn:CZK\tčeská koruna|one=česká koruna|few=české koruny|many=českej koruny|other=českých korún\n\
+cn:DJF\tdžibutský frank|one=džibutský frank|few=džibutské franky|many=džibutského franku|other=džibutských frankov\n\
+c:DKK\tDKK	kr\n\
+cn:DKK\tdánska koruna|one=dánska koruna|few=dánske koruny|many=dánskej koruny|other=dánskych korún\n\
+c:DOP\tDOP	$\n\
+cn:DOP\tdominikánske peso|one=dominikánske peso|few=dominikánske pesos|many=dominikánskeho pesa|other=dominikánske pesos\n\
+cn:DZD\talžírsky dinár|one=alžírsky dinár|few=alžírske dináre|many=alžírskeho dinára|other=alžírskych dinárov\n\
+c:EGP\tEGP	E£\n\
+cn:EGP\tegyptská libra|one=egyptská libra|few=egyptské libry|many=egyptskej libry|other=egyptských libier\n\
+cn:ERN\teritrejská nakfa|one=eritrejská nakfa|few=eritrejské nakfy|many=eritrejskej nakfy|other=eritrejských nakief\n\
+c:ESP\tESP	₧\n\
+cn:ETB\tetiópsky birr|one=etiópsky birr|few=etiópske birry|many=etiópskeho birru|other=etiópskych birrov\n\
+c:EUR\t€	€\n\
+cn:EUR\teuro|one=euro|few=eurá|many=eura|other=eur\n\
+c:FJD\tFJD	$\n\
+cn:FJD\tfidžijský dolár|one=fidžijský dolár|few=fidžijské doláre|many=fidžijského dolára|other=fidžijských dolárov\n\
+c:FKP\tFKP	£\n\
+cn:FKP\tfalklandská libra|one=falklandská libra|few=falklandské libry|many=falklandskej libry|other=falklandských libier\n\
+c:GBP\tGBP	£\n\
+cn:GBP\tbritská libra|one=britská libra|few=britské libry|many=britskej libry|other=britských libier\n\
+c:GEL\tGEL	₾\n\
+cn:GEL\tgruzínske lari|one=gruzínske lari|few=gruzínske lari|many=gruzínskeho lari|other=gruzínskych lari\n\
+c:GHS\tGHS	GH₵\n\
+cn:GHS\tghanské cedi|one=ghanské cedi|few=ghanské cedi|many=ghanského cedi|other=ghanských cedi\n\
+c:GIP\tGIP	£\n\
+cn:GIP\tgibraltárska libra|one=gibraltárska libra|few=gibraltárske libry|many=gibraltárskej libry|other=gibraltárskych libier\n\
+cn:GMD\tgambijské dalasi|one=gambijské dalasi|few=gambijské dalasi|many=gambijského dalasi|other=gambijských dalasi\n\
+c:GNF\tGNF	FG\n\
+cn:GNF\tguinejský frank|one=guinejský frank|few=guinejské franky|many=guinejského franku|other=guinejských frankov\n\
+c:GTQ\tGTQ	Q\n\
+cn:GTQ\tguatemalský quetzal|one=guatemalský quetzal|few=guatemalské quetzaly|many=guatemalského quetzala|other=guatemalských quetzalov\n\
+c:GYD\tGYD	$\n\
+cn:GYD\tguyanský dolár|one=guyanský dolár|few=guyanské doláre|many=guyanského dolára|other=guyanských dolárov\n\
+c:HKD\tHKD	$\n\
+cn:HKD\thongkonský dolár|one=hongkonský dolár|few=hongkonské doláre|many=hongkonského dolára|other=hongkonských dolárov\n\
+c:HNL\tHNL	L\n\
+cn:HNL\thonduraská lempira|one=honduraská lempira|few=honduraské lempiry|many=honduraskej lempiry|other=honduraských lempír\n\
+c:HRK\tHRK	kn\n\
+cn:HTG\thaitské gourde|one=haitské gourde|few=haitské gourde|many=haitského gourde|other=haitských gourde\n\
+c:HUF\tHUF	Ft\n\
+cn:HUF\tmaďarský forint|one=maďarský forint|few=maďarské forinty|many=maďarského forinta|other=maďarských forintov\n\
+c:IDR\tIDR	Rp\n\
+cn:IDR\tindonézska rupia|one=indonézska rupia|few=indonézske rupie|many=indonézskej rupie|other=indonézskych rupií\n\
+c:ILS\tNIS	₪\n\
+cn:ILS\tizraelský šekel|one=izraelský šekel|few=izraelské šekely|many=izraelského šekela|other=izraelských šekelov\n\
+c:INR\tINR	₹\n\
+cn:INR\tindická rupia|one=indická rupia|few=indické rupie|many=indickej rupie|other=indických rupií\n\
+cn:IQD\tiracký dinár|one=iracký dinár|few=iracké dináre|many=irackého dinára|other=irackých dinárov\n\
+cn:IRR\tiránsky rial|one=iránsky rial|few=iránske rialy|many=iránskeho rialu|other=iránskych rialov\n\
+c:ISK\tISK	kr\n\
+cn:ISK\tislandská koruna|one=islandská koruna|few=islandské koruny|many=islandskej koruny|other=islandských korún\n\
+c:JMD\tJMD	$\n\
+cn:JMD\tjamajský dolár|one=jamajský dolár|few=jamajské doláre|many=jamajského dolára|other=jamajských dolárov\n\
+cn:JOD\tjordánsky dinár|one=jordánsky dinár|few=jordánske dináre|many=jordánskeho dinára|other=jordánskych dinárov\n\
+c:JPY\tJPY	¥\n\
+cn:JPY\tjaponský jen|one=japonský jen|few=japonské jeny|many=japonského jenu|other=japonských jenov\n\
+cn:KES\tkenský šiling|one=kenský šiling|few=kenské šilingy|many=kenského šilingu|other=kenských šilingov\n\
+c:KGS\tKGS	⃀\n\
+cn:KGS\tkirgizský som|one=kirgizský som|few=kirgizské somy|many=kirgizského somu|other=kirgizských somov\n\
+c:KHR\tKHR	៛\n\
+cn:KHR\tkambodžský riel|one=kambodžský riel|few=kambodžské riely|many=kambodžského rielu|other=kambodžských rielov\n\
+c:KMF\tKMF	CF\n\
+cn:KMF\tkomorský frank|one=komorský frank|few=komorské franky|many=komorského franku|other=komorských frankov\n\
+c:KPW\tKPW	₩\n\
+cn:KPW\tseverokórejský won|one=severokórejský won|few=severokórejské wony|many=severokórejskeho wonu|other=severokórejských wonov\n\
+c:KRW\tKRW	₩\n\
+cn:KRW\tjuhokórejský won|one=juhokórejský won|few=juhokórejské wony|many=juhokórejského wonu|other=juhokórejských wonov\n\
+cn:KWD\tkuvajtský dinár|one=kuvajtský dinár|few=kuvajtské dináre|many=kuvajtského dinára|other=kuvajtských dinárov\n\
+c:KYD\tKYD	$\n\
+cn:KYD\tkajmanský dolár|one=kajmanský dolár|few=kajmanské doláre|many=kajmanského dolára|other=kajmanských dolárov\n\
+c:KZT\tKZT	₸\n\
+cn:KZT\tkazašské tenge|one=kazašské tenge|few=kazašské tenge|many=kazašského tenge|other=kazašských tenge\n\
+c:LAK\tLAK	₭\n\
+cn:LAK\tlaoský kip|one=laoský kip|few=laoské kipy|many=laoského kipu|other=laoských kipov\n\
+c:LBP\tLBP	L£\n\
+cn:LBP\tlibanonská libra|one=libanonská libra|few=libanonské libry|many=libanonskej libry|other=libanonských libier\n\
+c:LKR\tLKR	Rs\n\
+cn:LKR\tsrílanská rupia|one=srílanská rupia|few=srílanské rupie|many=srílanskej rupie|other=srílanských rupií\n\
+c:LRD\tLRD	$\n\
+cn:LRD\tlibérijský dolár|one=libérijský dolár|few=libérijské doláre|many=libérijského dolára|other=libérijských dolárov\n\
+cn:LSL\tlesothský loti|one=lesothský loti|few=lesothské loti|many=lesothského loti|other=lesothských loti\n\
+c:LTL\tLTL	Lt\n\
+c:LVL\tLVL	Ls\n\
+cn:LYD\tlíbyjský dinár|one=líbyjský dinár|few=líbyjské dináre|many=líbyjského dinára|other=líbyjských dinárov\n\
+cn:MAD\tmarocký dirham|one=marocký dirham|few=marocké dirhamy|many=marockého dirhamu|other=marockých dirhamov\n\
+cn:MDL\tmoldavský lei|one=moldavský lei|few=moldavské lei|many=moldavského lei|other=moldavských lei\n\
+c:MGA\tMGA	Ar\n\
+cn:MGA\tmalgašský ariary|one=malgašský ariary|few=malgašské ariary|many=malgašského ariary|other=malgašských ariary\n\
+cn:MKD\tmacedónsky denár|one=macedónsky denár|few=macedónske denáre|many=macedónskeho denára|other=macedónskych denárov\n\
+c:MMK\tMMK	K\n\
+cn:MMK\tmjanmarský kyat|one=mjanmarský kyat|few=mjanmarské kyaty|many=mjanmarského kyatu|other=mjanmarských kyatov\n\
+c:MNT\tMNT	₮\n\
+cn:MNT\tmongolský tugrik|one=mongolský tugrik|few=mongolské tugriky|many=mongolského tugrika|other=mongolských tugrikov\n\
+cn:MOP\tmacajská pataca|one=macajská pataca|few=macajské patacy|many=macajskej patacy|other=macajských patác\n\
+cn:MRU\tmauritánska ouguiya|one=mauritánska ouguiya|few=mauritánske ouguiye|many=mauritánskej ouguiye|other=mauritánskych ouguiyí\n\
+c:MUR\tMUR	Rs\n\
+cn:MUR\tmaurícijská rupia|one=maurícijská rupia|few=maurícijské rupie|many=maurícijskej rupie|other=maurícijských rupií\n\
+cn:MVR\tmaldivská rupia|one=maldivská rupia|few=maldivské rupie|many=maldivskej rupie|other=maldivských rupií\n\
+cn:MWK\tmalawijská kwacha|one=malawijská kwacha|few=malawijské kwachy|many=malawijskej kwachy|other=malawijských kwách\n\
+c:MXN\tMX$	$\n\
+cn:MXN\tmexické peso|one=mexické peso|few=mexické pesos|many=mexického pesa|other=mexických pesos\n\
+c:MYR\tMYR	RM\n\
+cn:MYR\tmalajzijský ringgit|one=malajzijský ringgit|few=malajzijské ringgity|many=malajzijského ringgitu|other=malajzijských ringgitov\n\
+cn:MZN\tmozambický metical|one=mozambický metical|few=mozambické meticaly|many=mozambického meticalu|other=mozambických meticalov\n\
+c:NAD\tNAD	$\n\
+cn:NAD\tnamíbijský dolár|one=namíbijský dolár|few=namíbijské doláre|many=namíbijského dolára|other=namíbijských dolárov\n\
+c:NGN\tNGN	₦\n\
+cn:NGN\tnigérijská naira|one=nigérijská naira|few=nigérijské nairy|many=nigérijskej nairy|other=nigérijských nair\n\
+c:NIO\tNIO	C$\n\
+cn:NIO\tnikaragujská córdoba|one=nikaragujská córdoba|few=nikaragujské córdoby|many=nikaragujskej córdoby|other=nikaragujských córdob\n\
+c:NOK\tNOK	kr\n\
+cn:NOK\tnórska koruna|one=nórska koruna|few=nórske koruny|many=nórskej koruny|other=nórskych korún\n\
+c:NPR\tNPR	Rs\n\
+cn:NPR\tnepálska rupia|one=nepálska rupia|few=nepálske rupie|many=nepálskej rupie|other=nepálskych rupií\n\
+c:NZD\tNZD	$\n\
+cn:NZD\tnovozélandský dolár|one=novozélandský dolár|few=novozélandské doláre|many=novozélandského dolára|other=novozélandských dolárov\n\
+cn:OMR\tománsky rial|one=ománsky rial|few=ománske rialy|many=ománskeho rialu|other=ománskych rialov\n\
+cn:PAB\tpanamská balboa|one=panamská balboa|few=panamské balboy|many=panamskej balboy|other=panamských balboí\n\
+cn:PEN\tperuánsky sol|one=peruánsky sol|few=peruánske soly|many=peruánskeho sola|other=peruánskych solov\n\
+cn:PGK\tpapuánska kina|one=papuánska kina|few=papuánske kiny|many=papuánskej kiny|other=papuánskych kín\n\
+c:PHP\tPHP	₱\n\
+cn:PHP\tfilipínske peso|one=filipínske peso|few=filipínske pesos|many=filipínskeho pesa|other=filipínskych pesos\n\
+c:PKR\tPKR	Rs\n\
+cn:PKR\tpakistanská rupia|one=pakistanská rupia|few=pakistanské rupie|many=pakistanskej rupie|other=pakistanských rupií\n\
+c:PLN\tPLN	zł\n\
+cn:PLN\tpoľský zlotý|one=poľský zlotý|few=poľské zloté|many=poľského zlotého|other=poľských zlotých\n\
+c:PYG\tPYG	₲\n\
+cn:PYG\tparaguajské guaraní|one=paraguajské guaraní|few=paraguajské guaraní|many=paraguajského guaraní|other=paraguajských guaraní\n\
+cn:QAR\tkatarský rial|one=katarský rial|few=katarské rialy|many=katarského rialu|other=katarských rialov\n\
+c:RON\tRON	lei\n\
+cn:RON\trumunský lei|one=rumunský lei|few=rumunské lei|many=rumunského lei|other=rumunských lei\n\
+cn:RSD\tsrbský dinár|one=srbský dinár|few=srbské dináre|many=srbského dinára|other=srbských dinárov\n\
+c:RUB\tRUB	₽\n\
+cn:RUB\truský rubeľ|one=ruský rubeľ|few=ruské ruble|many=ruského rubľa|other=ruských rubľov\n\
+c:RUR\tRUR	р.\n\
+c:RWF\tRWF	RF\n\
+cn:RWF\trwandský frank|one=rwandský frank|few=rwandské franky|many=rwandského franku|other=rwandských frankov\n\
+cn:SAR\tsaudskoarabský rial|one=saudskoarabský rial|few=saudskoarabské rialy|many=saudskoarabského rialu|other=saudskoarabských rialov\n\
+c:SBD\tSBD	$\n\
+cn:SBD\tšalamúnsky dolár|one=šalamúnsky dolár|few=šalamúnske doláre|many=šalamúnskeho dolára|other=šalamúnskych dolárov\n\
+cn:SCR\tseychelská rupia|one=seychelská rupia|few=seychelské rupie|many=seychelskej rupie|other=seychelských rupií\n\
+cn:SDG\tsudánska libra|one=sudánska libra|few=sudánske libry|many=sudánskej libry|other=sudánskych libier\n\
+c:SEK\tSEK	kr\n\
+cn:SEK\tšvédska koruna|one=švédska koruna|few=švédske koruny|many=švédskej koruny|other=švédskych korún\n\
+c:SGD\tSGD	$\n\
+cn:SGD\tsingapurský dolár|one=singapurský dolár|few=singapurské doláre|many=singapurského dolára|other=singapurských dolárov\n\
+c:SHP\tSHP	£\n\
+cn:SHP\tsvätohelenská libra|one=svätohelenská libra|few=svätohelenské libry|many=svätohelenskej libry|other=svätohelenských libier\n\
+cn:SLE\tsierraleonský leone|one=sierraleonský leone|few=sierraleonské leone|many=sierraleonského leone|other=sierraleonských leone\n\
+cn:SOS\tsomálsky šiling|one=somálsky šiling|few=somálske šilingy|many=somálskeho šilingu|other=somálskych šilingov\n\
+c:SRD\tSRD	$\n\
+cn:SRD\tsurinamský dolár|one=surinamský dolár|few=surinamské doláre|many=surinamského dolára|other=surinamských dolárov\n\
+c:SSP\tSSP	£\n\
+cn:SSP\tjuhosudánska libra|one=juhosudánska libra|few=juhosudánske libry|many=juhosudánskej libry|other=juhosudánskych libier\n\
+c:STN\tSTN	Db\n\
+cn:STN\tsvätotomášska dobra|one=svätotomášska dobra|few=svätotomášske dobry|many=svätotomášskej dobry|other=svätotomášskych dobier\n\
+c:SYP\tSYP	£\n\
+cn:SYP\tsýrska libra|one=sýrska libra|few=sýrske libry|many=sýrskej libry|other=sýrskych libier\n\
+cn:SZL\tsvazijský lilangeni|one=svazijský lilangeni|few=svazijské lilangeni|many=svazijského lilangeni|other=svazijských lilangeni\n\
+c:THB\tTHB	฿\n\
+cn:THB\tthajský baht|one=thajský baht|few=thajské bahty|many=thajského bahtu|other=thajských bahtov\n\
+cn:TJS\ttadžické somoni|one=tadžické somoni|few=tadžické somoni|many=tadžického somoni|other=tadžických somoni\n\
+cn:TMT\tturkménsky manat|one=turkménsky manat|few=turkménske manaty|many=turkménskeho manatu|other=turkménskych manatov\n\
+cn:TND\ttuniský dinár|one=tuniský dinár|few=tuniské dináre|many=tuniského dinára|other=tuniských dinárov\n\
+c:TOP\tTOP	T$\n\
+cn:TOP\ttongská paʻanga|one=tongská pa’anga|few=tongské pa’anga|many=tongského pa’anga|other=tongských pa’anga\n\
+c:TRY\tTRY	₺\n\
+cn:TRY\tturecká líra|one=turecká líra|few=turecké líry|many=tureckej líry|other=tureckých lír\n\
+c:TTD\tTTD	$\n\
+cn:TTD\ttrinidadsko-tobažský dolár|one=trinidadsko-tobažský dolár|few=trinidadsko-tobažské doláre|many=trinidadsko-tobažského dolára|other=trinidadsko-tobažských dolárov\n\
+c:TWD\tTWD	NT$\n\
+cn:TWD\tnový taiwanský dolár|one=nový taiwanský dolár|few=nové taiwanské doláre|many=nového taiwanského dolára|other=nových taiwanských dolárov\n\
+cn:TZS\ttanzánsky šiling|one=tanzánsky šiling|few=tanzánske šilingy|many=tanzánskeho šilingu|other=tanzánskych šilingov\n\
+c:UAH\tUAH	₴\n\
+cn:UAH\tukrajinská hrivna|one=ukrajinská hrivna|few=ukrajinské hrivny|many=ukrajinskej hrivny|other=ukrajinských hrivien\n\
+cn:UGX\tugandský šiling|one=ugandský šiling|few=ugandské šilingy|many=ugandského šilingu|other=ugandských šilingov\n\
+c:USD\tUSD	$\n\
+cn:USD\tamerický dolár|one=americký dolár|few=americké doláre|many=amerického dolára|other=amerických dolárov\n\
+c:UYU\tUYU	$\n\
+cn:UYU\turuguajské peso|one=uruguajské peso|few=uruguajské pesos|many=uruguajského pesa|other=uruguajských pesos\n\
+cn:UZS\tuzbecký sum|one=uzbecký sum|few=uzbecké sumy|many=uzbeckého sumu|other=uzbeckých sumov\n\
+c:VEF\tVEF	Bs\n\
+cn:VES\tvenezuelský bolívar|one=venezuelský bolívar|few=venezuelské bolívary|many=venezuelského bolívaru|other=venezuelských bolívarov\n\
+c:VND\tVND	₫\n\
+cn:VND\tvietnamský dong|one=vietnamský dong|few=vietnamské dongy|many=vietnamského dongu|other=vietnamských dongov\n\
+cn:VUV\tvanuatské vatu|one=vanuatské vatu|few=vanuatské vatu|many=vanuatského vatu|other=vanuatských vatu\n\
+cn:WST\tsamojská tala|one=samojská tala|few=samojské taly|many=samojskej taly|other=samojských tál\n\
+c:XAF\tFCFA	FCFA\n\
+cn:XAF\tstredoafrický frank|one=stredoafrický frank|few=stredoafrické franky|many=stredoafrického franku|other=stredoafrických frankov\n\
+c:XCD\tEC$	$\n\
+cn:XCD\tvýchodokaribský dolár|one=východokaribský dolár|few=východokaribské doláre|many=východokaribského dolára|other=východokaribských dolárov\n\
+c:XCG\tCg	Cg\n\
+cn:XCG\tkaribský gulden|one=karibský gulden|few=karibské guldeny|many=karibského guldena|other=karibských guldenov\n\
+c:XOF\tF CFA	F CFA\n\
+cn:XOF\tzápadoafrický frank|one=západoafrický frank|few=západoafrické franky|many=západoafrického franku|other=západoafrických frankov\n\
+c:XPF\tCFPF	CFPF\n\
+cn:XPF\tCFP frank|one=CFP frank|few=CFP franky|many=CFP franku|other=CFP frankov\n\
+cn:YER\tjemenský rial|one=jemenský rial|few=jemenské rialy|many=jemenského rialu|other=jemenských rialov\n\
+c:ZAR\tZAR	R\n\
+cn:ZAR\tjuhoafrický rand|one=juhoafrický rand|few=juhoafrické randy|many=juhoafrického randu|other=juhoafrických randov\n\
+c:ZMW\tZMW	ZK\n\
+cn:ZMW\tzambijská kwacha|one=zambijská kwacha|few=zambijské kwachy|many=zambijskej kwachy|other=zambijských kwách\n\
+cn:ZWG\tzimbabwiansky zlatý|one=zimbabwiansky zlatý|few=zimbabwianske zlaté|many=zimbabwianskeho zlatého|other=zimbabwianskych zlatých\n\
+u:long:per\t{0}/{1}\n\
+u:long:acre\tone={0} aker|few={0} akre|many={0} akra|other={0} akrov\n\
+u:long:bit\tone={0} bit|few={0} bity|many={0} bitu|other={0} bitov\n\
+u:long:byte\tone={0} bajt|few={0} bajty|many={0} bajtu|other={0} bajtov\n\
+u:long:celsius\tone={0} stupeň Celzia|few={0} stupne Celzia|many={0} stupňa Celzia|other={0} stupňov Celzia\n\
+u:long:centimeter\tone={0} centimeter|few={0} centimetre|many={0} centimetra|other={0} centimetrov|per={0} na centimeter\n\
+u:long:day\tone={0} deň|few={0} dni|many={0} dňa|other={0} dní|per={0} za deň\n\
+u:long:degree\tone={0} stupeň|few={0} stupne|many={0} stupňa|other={0} stupňov\n\
+u:long:fahrenheit\tone={0} stupeň Fahrenheita|few={0} stupne Fahrenheita|many={0} stupňa Fahrenheita|other={0} stupňov Fahrenheita\n\
+u:long:fluid-ounce\tone={0} tekutá unca|few={0} tekuté unce|many={0} tekutej unce|other={0} tekutých uncí\n\
+u:long:foot\tone={0} stopa|few={0} stopy|many={0} stopy|other={0} stôp|per={0} na stopu\n\
+u:long:gallon\tone={0} galón|few={0} galóny|many={0} galónu|other={0} galónov|per={0} na galón\n\
+u:long:gigabit\tone={0} gigabit|few={0} gigabity|many={0} gigabitu|other={0} gigabitov\n\
+u:long:gigabyte\tone={0} gigabajt|few={0} gigabajty|many={0} gigabajtu|other={0} gigabajtov\n\
+u:long:gram\tone={0} gram|few={0} gramy|many={0} gramu|other={0} gramov|per={0} na gram\n\
+u:long:hectare\tone={0} hektár|few={0} hektáre|many={0} hektára|other={0} hektárov\n\
+u:long:hour\tone={0} hodina|few={0} hodiny|many={0} hodiny|other={0} hodín|per={0} za hodinu\n\
+u:long:inch\tone={0} palec|few={0} palce|many={0} palca|other={0} palcov|per={0} na palec\n\
+u:long:kilobit\tone={0} kilobit|few={0} kilobity|many={0} kilobitu|other={0} kilobitov\n\
+u:long:kilobyte\tone={0} kilobajt|few={0} kilobajty|many={0} kilobajtu|other={0} kilobajtov\n\
+u:long:kilogram\tone={0} kilogram|few={0} kilogramy|many={0} kilogramu|other={0} kilogramov|per={0} na kilogram\n\
+u:long:kilometer\tone={0} kilometer|few={0} kilometre|many={0} kilometra|other={0} kilometrov|per={0} na kilometer\n\
+u:long:liter\tone={0} liter|few={0} litre|many={0} litra|other={0} litrov|per={0} na liter\n\
+u:long:megabit\tone={0} megabit|few={0} megabity|many={0} megabitu|other={0} megabitov\n\
+u:long:megabyte\tone={0} megabajt|few={0} megabajty|many={0} megabajtu|other={0} megabajtov\n\
+u:long:meter\tone={0} meter|few={0} metre|many={0} metra|other={0} metrov|per={0} na meter\n\
+u:long:microsecond\tone={0} mikrosekunda|few={0} mikrosekundy|many={0} mikrosekundy|other={0} mikrosekúnd\n\
+u:long:mile\tone={0} míľa|few={0} míle|many={0} míle|other={0} míľ\n\
+u:long:mile-scandinavian\tone={0} škandinávska míľa|few={0} škandinávske míle|many={0} škandinávskej míle|other={0} škandinávskych míľ\n\
+u:long:milliliter\tone={0} mililiter|few={0} mililitre|many={0} mililitra|other={0} mililitrov\n\
+u:long:millimeter\tone={0} milimeter|few={0} milimetre|many={0} milimetra|other={0} milimetrov\n\
+u:long:millisecond\tone={0} milisekunda|few={0} milisekundy|many={0} milisekundy|other={0} milisekúnd\n\
+u:long:minute\tone={0} minúta|few={0} minúty|many={0} minúty|other={0} minút|per={0} za minútu\n\
+u:long:month\tone={0} mesiac|few={0} mesiace|many={0} mesiaca|other={0} mesiacov|per={0} za mesiac\n\
+u:long:nanosecond\tone={0} nanosekunda|few={0} nanosekundy|many={0} nanosekundy|other={0} nanosekúnd\n\
+u:long:ounce\tone={0} unca|few={0} unce|many={0} unce|other={0} uncí|per={0} na uncu\n\
+u:long:percent\tone={0} percento|few={0} percentá|many={0} percenta|other={0} percent\n\
+u:long:petabyte\tone={0} petabajt|few={0} petabajty|many={0} petabajtu|other={0} petabajtov\n\
+u:long:pound\tone={0} libra|few={0} libry|many={0} libry|other={0} libier|per={0} na libru\n\
+u:long:second\tone={0} sekunda|few={0} sekundy|many={0} sekundy|other={0} sekúnd|per={0} za sekundu\n\
+u:long:stone\tone={0} kameň|few={0} kamene|many={0} kameňa|other={0} kameňov\n\
+u:long:terabit\tone={0} terabit|few={0} terabity|many={0} terabitu|other={0} terabitov\n\
+u:long:terabyte\tone={0} terabajt|few={0} terabajty|many={0} terabajtu|other={0} terabajtov\n\
+u:long:week\tone={0} týždeň|few={0} týždne|many={0} týždňa|other={0} týždňov|per={0} za týždeň\n\
+u:long:yard\tone={0} yard|few={0} yardy|many={0} yardu|other={0} yardov\n\
+u:long:year\tone={0} rok|few={0} roky|many={0} roka|other={0} rokov|per={0} za rok\n\
+u:long:liter-per-kilometer\tone={0} liter na kilometer|few={0} litre na kilometer|many={0} litra na kilometer|other={0} litrov na kilometer\n\
+u:long:mile-per-gallon\tone={0} míľa na galón|few={0} míle na galón|many={0} míle na galón|other={0} míľ na galón\n\
+u:long:kilometer-per-hour\tone={0} kilometer za hodinu|few={0} kilometre za hodinu|many={0} kilometra za hodinu|other={0} kilometrov za hodinu\n\
+u:long:meter-per-second\tone={0} meter za sekundu|few={0} metre za sekundu|many={0} metra za sekundu|other={0} metrov za sekundu\n\
+u:long:mile-per-hour\tone={0} míľa za hodinu|few={0} míle za hodinu|many={0} míle za hodinu|other={0} míľ za hodinu\n\
+u:short:per\t{0}/{1}\n\
+u:short:acre\tother={0} ac\n\
+u:short:bit\tone={0} b|few={0} b|many={0} b|other={0} b\n\
+u:short:byte\tone={0} B|few={0} B|many={0} B|other={0} B\n\
+u:short:celsius\tone={0} °C|few={0} °C|many={0} °C|other={0} °C\n\
+u:short:centimeter\tother={0} cm|per={0}/cm\n\
+u:short:day\tone={0} deň|few={0} dni|many={0} dňa|other={0} dní|per={0}/deň\n\
+u:short:degree\tother={0}°\n\
+u:short:fahrenheit\tone={0} °F|few={0} °F|many={0} °F|other={0} °F\n\
+u:short:fluid-ounce\tone={0} fl oz|few={0} fl oz|many={0} fl oz|other={0} fl oz\n\
+u:short:foot\tother={0} ft|per={0}/ft\n\
+u:short:gallon\tone={0} gal|few={0} gal|many={0} gal|other={0} gal|per={0}/gal\n\
+u:short:gigabit\tother={0} Gb\n\
+u:short:gigabyte\tother={0} GB\n\
+u:short:gram\tother={0} g|per={0}/g\n\
+u:short:hectare\tother={0} ha\n\
+u:short:hour\tother={0} h|per={0}/h\n\
+u:short:inch\tother={0} in|per={0}/in\n\
+u:short:kilobit\tother={0} kb\n\
+u:short:kilobyte\tother={0} kB\n\
+u:short:kilogram\tother={0} kg|per={0}/kg\n\
+u:short:kilometer\tother={0} km|per={0}/km\n\
+u:short:liter\tother={0} l|per={0}/l\n\
+u:short:megabit\tother={0} Mb\n\
+u:short:megabyte\tother={0} MB\n\
+u:short:meter\tother={0} m|per={0}/m\n\
+u:short:microsecond\tother={0} μs\n\
+u:short:mile\tother={0} mi\n\
+u:short:mile-scandinavian\tone={0} ŠM|few={0} ŠM|many={0} ŠM|other={0} ŠM\n\
+u:short:milliliter\tone={0} ml|few={0} ml|many={0} ml|other={0} ml\n\
+u:short:millimeter\tother={0} mm\n\
+u:short:millisecond\tother={0} ms\n\
+u:short:minute\tother={0} min|per={0}/min\n\
+u:short:month\tone={0} mes.|few={0} mes.|many={0} mes.|other={0} mes.|per={0}/mes.\n\
+u:short:nanosecond\tother={0} ns\n\
+u:short:ounce\tother={0} oz|per={0}/oz\n\
+u:short:percent\tone={0} %|few={0} %|many={0} %|other={0} %\n\
+u:short:petabyte\tother={0} PB\n\
+u:short:pound\tother={0} lb|per={0}/lb\n\
+u:short:second\tother={0} s|per={0}/s\n\
+u:short:stone\tother={0} st\n\
+u:short:terabit\tother={0} Tb\n\
+u:short:terabyte\tother={0} TB\n\
+u:short:week\tone={0} týž.|few={0} týž.|many={0} týž.|other={0} týž.|per={0}/týž.\n\
+u:short:yard\tother={0} yd\n\
+u:short:year\tone={0} r.|few={0} r.|many={0} r.|other={0} r.|per={0}/r.\n\
+u:short:liter-per-kilometer\tone={0} l/km|few={0} l/km|many={0} l/km|other={0} l/km\n\
+u:short:mile-per-gallon\tone={0} mpg|few={0} mpg|many={0} mpg|other={0} mpg\n\
+u:short:kilometer-per-hour\tother={0} km/h\n\
+u:short:meter-per-second\tother={0} m/s\n\
+u:short:mile-per-hour\tother={0} mi/h\n\
+u:narrow:per\t{0}/{1}\n\
+u:narrow:acre\tother={0} ac\n\
+u:narrow:bit\tone={0} b|few={0} b|many={0} b|other={0} b\n\
+u:narrow:byte\tone={0} B|few={0} B|many={0} B|other={0} B\n\
+u:narrow:celsius\tone={0} °C|few={0} °C|many={0} °C|other={0} °C\n\
+u:narrow:centimeter\tother={0} cm|per={0}/cm\n\
+u:narrow:day\tone={0} d.|few={0} d.|many={0} d.|other={0} d.|per={0}/d.\n\
+u:narrow:degree\tother={0}°\n\
+u:narrow:fahrenheit\tone={0} °F|few={0} °F|many={0} °F|other={0} °F\n\
+u:narrow:fluid-ounce\tone={0} fl oz|few={0} fl oz|many={0} fl oz|other={0} fl oz\n\
+u:narrow:foot\tone={0}′|few={0}′|many={0}′|other={0}′|per={0}/ft\n\
+u:narrow:gallon\tone={0} gal|few={0} gal|many={0} gal|other={0} gal|per={0}/gal\n\
+u:narrow:gigabit\tother={0} Gb\n\
+u:narrow:gigabyte\tother={0} GB\n\
+u:narrow:gram\tother={0} g|per={0}/g\n\
+u:narrow:hectare\tother={0} ha\n\
+u:narrow:hour\tother={0} h|per={0}/h\n\
+u:narrow:inch\tone={0}″|few={0}″|many={0}″|other={0}″|per={0}/in\n\
+u:narrow:kilobit\tother={0} kb\n\
+u:narrow:kilobyte\tother={0} kB\n\
+u:narrow:kilogram\tother={0} kg|per={0}/kg\n\
+u:narrow:kilometer\tother={0} km|per={0}/km\n\
+u:narrow:liter\tother={0} l|per={0}/l\n\
+u:narrow:megabit\tother={0} Mb\n\
+u:narrow:megabyte\tother={0} MB\n\
+u:narrow:meter\tother={0} m|per={0}/m\n\
+u:narrow:microsecond\tother={0} μs\n\
+u:narrow:mile\tother={0} mi\n\
+u:narrow:mile-scandinavian\tone={0} ŠM|few={0} ŠM|many={0} ŠM|other={0} ŠM\n\
+u:narrow:milliliter\tone={0} ml|few={0} ml|many={0} ml|other={0} ml\n\
+u:narrow:millimeter\tother={0} mm\n\
+u:narrow:millisecond\tother={0} ms\n\
+u:narrow:minute\tother={0} min|per={0}/min\n\
+u:narrow:month\tone={0} m.|few={0} m.|many={0} m.|other={0} m.|per={0}/m.\n\
+u:narrow:nanosecond\tother={0} ns\n\
+u:narrow:ounce\tother={0} oz|per={0}/oz\n\
+u:narrow:percent\tone={0} %|few={0} %|many={0} %|other={0} %\n\
+u:narrow:petabyte\tother={0} PB\n\
+u:narrow:pound\tother={0} lb|per={0}/lb\n\
+u:narrow:second\tother={0} s|per={0}/s\n\
+u:narrow:stone\tother={0} st\n\
+u:narrow:terabit\tother={0} Tb\n\
+u:narrow:terabyte\tother={0} TB\n\
+u:narrow:week\tone={0} t.|few={0} t.|many={0} t.|other={0} t.|per={0}/t.\n\
+u:narrow:yard\tother={0} yd\n\
+u:narrow:year\tone={0} r.|few={0} r.|many={0} r.|other={0} r.|per={0}/r.\n\
+u:narrow:liter-per-kilometer\tone={0} l/km|few={0} l/km|many={0} l/km|other={0} l/km\n\
+u:narrow:mile-per-gallon\tone={0} mpg|few={0} mpg|many={0} mpg|other={0} mpg\n\
+u:narrow:kilometer-per-hour\tother={0} km/h\n\
+u:narrow:meter-per-second\tother={0} m/s\n\
+u:narrow:mile-per-hour\tother={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} a {1}|start={0}, {1}|middle={0}, {1}|end={0} a {1}\n\
+l:conjunction:short\t2={0} a {1}|start={0}, {1}|middle={0}, {1}|end={0} a {1}\n\
+l:conjunction:narrow\t2={0} a {1}|start={0}, {1}|middle={0}, {1}|end={0} a {1}\n\
+l:disjunction:long\t2={0} alebo {1}|start={0}, {1}|middle={0}, {1}|end={0} alebo {1}\n\
+l:disjunction:short\t2={0} alebo {1}|start={0}, {1}|middle={0}, {1}|end={0} alebo {1}\n\
+l:disjunction:narrow\t2={0} alebo {1}|start={0}, {1}|middle={0}, {1}|end={0} alebo {1}\n\
+l:unit:long\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:short\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+l:unit:narrow\t2={0}, {1}|start={0}, {1}|middle={0}, {1}|end={0}, {1}\n\
+r:long:year\tf-one=o {0} rok|f-few=o {0} roky|f-many=o {0} roka|f-other=o {0} rokov|p-one=pred {0} rokom|p-few=pred {0} rokmi|p-many=pred {0} roka|p-other=pred {0} rokmi|-1=minulý rok|0=tento rok|1=budúci rok\n\
+r:long:quarter\tf-one=o {0} štvrťrok|f-few=o {0} štvrťroky|f-many=o {0} štvrťroka|f-other=o {0} štvrťrokov|p-one=pred {0} štvrťrokom|p-few=pred {0} štvrťrokmi|p-many=pred {0} štvrťroka|p-other=pred {0} štvrťrokmi|-1=minulý štvrťrok|0=tento štvrťrok|1=budúci štvrťrok\n\
+r:long:month\tf-one=o {0} mesiac|f-few=o {0} mesiace|f-many=o {0} mesiaca|f-other=o {0} mesiacov|p-one=pred {0} mesiacom|p-few=pred {0} mesiacmi|p-many=pred {0} mesiaca|p-other=pred {0} mesiacmi|-1=minulý mesiac|0=tento mesiac|1=budúci mesiac\n\
+r:long:week\tf-one=o {0} týždeň|f-few=o {0} týždne|f-many=o {0} týždňa|f-other=o {0} týždňov|p-one=pred {0} týždňom|p-few=pred {0} týždňami|p-many=pred {0} týždňa|p-other=pred {0} týždňami|-1=minulý týždeň|0=tento týždeň|1=budúci týždeň\n\
+r:long:day\tf-one=o {0} deň|f-few=o {0} dni|f-many=o {0} dňa|f-other=o {0} dní|p-one=pred {0} dňom|p-few=pred {0} dňami|p-many=pred {0} dňa|p-other=pred {0} dňami|-2=predvčerom|-1=včera|0=dnes|1=zajtra|2=pozajtra\n\
+r:long:hour\tf-one=o {0} hodinu|f-few=o {0} hodiny|f-many=o {0} hodiny|f-other=o {0} hodín|p-one=pred {0} hodinou|p-few=pred {0} hodinami|p-many=pred {0} hodinou|p-other=pred {0} hodinami|0=v tejto hodine\n\
+r:long:minute\tf-one=o {0} minútu|f-few=o {0} minúty|f-many=o {0} minúty|f-other=o {0} minút|p-one=pred {0} minútou|p-few=pred {0} minútami|p-many=pred {0} minúty|p-other=pred {0} minútami|0=v tejto minúte\n\
+r:long:second\tf-one=o {0} sekundu|f-few=o {0} sekundy|f-many=o {0} sekundy|f-other=o {0} sekúnd|p-one=pred {0} sekundou|p-few=pred {0} sekundami|p-many=pred {0} sekundy|p-other=pred {0} sekundami|0=teraz\n\
+r:short:year\tf-one=o {0} r.|f-few=o {0} r.|f-many=o {0} r.|f-other=o {0} r.|p-one=pred {0} r.|p-few=pred {0} r.|p-many=pred {0} r.|p-other=pred {0} r.|-1=minulý rok|0=tento rok|1=budúci rok\n\
+r:short:quarter\tf-one=o {0} štvrťr.|f-few=o {0} štvrťr.|f-many=o {0} štvrťr.|f-other=o {0} štvrťr.|p-one=pred {0} štvrťr.|p-few=pred {0} štvrťr.|p-many=pred {0} štvrťr.|p-other=pred {0} štvrťr.|-1=minulý štvrťr.|0=tento štvrťr.|1=budúci štvrťr.\n\
+r:short:month\tf-one=o {0} mes.|f-few=o {0} mes.|f-many=o {0} mes.|f-other=o {0} mes.|p-one=pred {0} mes.|p-few=pred {0} mes.|p-many=pred {0} mes.|p-other=pred {0} mes.|-1=minulý mes.|0=tento mes.|1=budúci mes.\n\
+r:short:week\tf-one=o {0} týž.|f-few=o {0} týž.|f-many=o {0} týž.|f-other=o {0} týž.|p-one=pred {0} týž.|p-few=pred {0} týž.|p-many=pred {0} týž.|p-other=pred {0} týž.|-1=minulý týž.|0=tento týž.|1=budúci týž.\n\
+r:short:day\tf-one=o {0} d.|f-few=o {0} d.|f-many=o {0} d.|f-other=o {0} d.|p-one=pred {0} d.|p-few=pred {0} d.|p-many=pred {0} d.|p-other=pred {0} d.|-2=predvčerom|-1=včera|0=dnes|1=zajtra|2=pozajtra\n\
+r:short:hour\tf-one=o {0} h|f-few=o {0} h|f-many=o {0} h|f-other=o {0} h|p-one=pred {0} h|p-few=pred {0} h|p-many=pred {0} h|p-other=pred {0} h|0=v tejto hodine\n\
+r:short:minute\tf-one=o {0} min|f-few=o {0} min|f-many=o {0} min|f-other=o {0} min|p-one=pred {0} min|p-few=pred {0} min|p-many=pred {0} min|p-other=pred {0} min|0=v tejto minúte\n\
+r:short:second\tf-one=o {0} s|f-few=o {0} s|f-many=o {0} s|f-other=o {0} s|p-one=pred {0} s|p-few=pred {0} s|p-many=pred {0} s|p-other=pred {0} s|0=teraz\n\
+r:narrow:year\tf-one=o {0} r.|f-few=o {0} r.|f-many=o {0} r.|f-other=o {0} r.|p-one=pred {0} r.|p-few=pred {0} r.|p-many=pred {0} r.|p-other=pred {0} r.|-1=minulý rok|0=tento rok|1=budúci rok\n\
+r:narrow:quarter\tf-one=o {0} štvrťr.|f-few=o {0} štvrťr.|f-many=o {0} štvrťr.|f-other=o {0} štvrťr.|p-one=pred {0} štvrťr.|p-few=pred {0} štvrťr.|p-many=pred {0} štvrťr.|p-other=pred {0} štvrťr.|-1=minulý štvrťr.|0=tento štvrťr.|1=budúci štvrťr.\n\
+r:narrow:month\tf-one=o {0} mes.|f-few=o {0} mes.|f-many=o {0} mes.|f-other=o {0} mes.|p-one=pred {0} mes.|p-few=pred {0} mes.|p-many=pred {0} mes.|p-other=pred {0} mes.|-1=minulý mes.|0=tento mes.|1=budúci mes.\n\
+r:narrow:week\tf-one=o {0} týž.|f-few=o {0} týž.|f-many=o {0} týž.|f-other=o {0} týž.|p-one=pred {0} týž.|p-few=pred {0} týž.|p-many=pred {0} týž.|p-other=pred {0} týž.|-1=minulý týž.|0=tento týž.|1=budúci týž.\n\
+r:narrow:day\tf-one=o {0} d.|f-few=o {0} d.|f-many=o {0} d.|f-other=o {0} d.|p-one=pred {0} d.|p-few=pred {0} d.|p-many=pred {0} d.|p-other=pred {0} d.|-2=predvčerom|-1=včera|0=dnes|1=zajtra|2=pozajtra\n\
+r:narrow:hour\tf-one=o {0} h|f-few=o {0} h|f-many=o {0} h|f-other=o {0} h|p-one=pred {0} h|p-few=pred {0} h|p-many=pred {0} h|p-other=pred {0} h|0=v tejto hodine\n\
+r:narrow:minute\tf-one=o {0} min|f-few=o {0} min|f-many=o {0} min|f-other=o {0} min|p-one=pred {0} min|p-few=pred {0} min|p-many=pred {0} min|p-other=pred {0} min|0=v tejto minúte\n\
+r:narrow:second\tf-one=o {0} s|f-few=o {0} s|f-many=o {0} s|f-other=o {0} s|p-one=pred {0} s|p-few=pred {0} s|p-many=pred {0} s|p-other=pred {0} s|0=teraz\n\
+@sl\t\n\
+nu\tlatn\n\
+mgd\t2\n\
+s:latn\t,	.	%	+	−	e	×	‰	∞	NaN	~	:\n\
+p:latn:decimal\t#,##0.###\n\
+p:latn:percent\t#,##0 %\n\
+p:latn:scientific\t#E0\n\
+p:latn:currency\t#,##0.00 ¤\n\
+p:latn:currencyAlpha\t#,##0.00 ¤\n\
+p:latn:accounting\t#,##0.00 ¤;(#,##0.00 ¤)\n\
+p:latn:accountingAlpha\t#,##0.00 ¤;(#,##0.00 ¤)\n\
+p:latn:currencySpace\t \n\
+p:latn:currencyUnit\tother={0} {1}\n\
+m:latn:range\t{0}–{1}\n\
+m:latn:approx\t~ {0}\n\
+ds:latn:1000\tone=0 tis'.'|other=0 tis'.'\n\
+ds:latn:10000\tone=00 tis'.'|other=00 tis'.'\n\
+ds:latn:100000\tone=000 tis'.'|other=000 tis'.'\n\
+ds:latn:1000000\tone=0 mio'.'|other=0 mio'.'\n\
+ds:latn:10000000\tone=00 mio'.'|other=00 mio'.'\n\
+ds:latn:100000000\tone=000 mio'.'|other=000 mio'.'\n\
+ds:latn:1000000000\tone=0 mrd'.'|other=0 mrd'.'\n\
+ds:latn:10000000000\tone=00 mrd'.'|other=00 mrd'.'\n\
+ds:latn:100000000000\tone=000 mrd'.'|other=000 mrd'.'\n\
+ds:latn:1000000000000\tone=0 bil'.'|other=0 bil'.'\n\
+ds:latn:10000000000000\tone=00 bil'.'|other=00 bil'.'\n\
+ds:latn:100000000000000\tone=000 bil'.'|other=000 bil'.'\n\
+dl:latn:1000\tone=0 tisoč|two=0 tisoč|few=0 tisoč|other=0 tisoč\n\
+dl:latn:10000\tone=00 tisoč|two=00 tisoč|few=00 tisoč|other=00 tisoč\n\
+dl:latn:100000\tone=000 tisoč|two=000 tisoč|few=000 tisoč|other=000 tisoč\n\
+dl:latn:1000000\tone=0 milijon|two=0 milijona|few=0 milijoni|other=0 milijonov\n\
+dl:latn:10000000\tone=00 milijon|two=00 milijona|few=00 milijona|other=00 milijonov\n\
+dl:latn:100000000\tone=000 milijon|two=000 milijona|few=000 milijoni|other=000 milijonov\n\
+dl:latn:1000000000\tone=0 milijarda|two=0 milijardi|few=0 milijarde|other=0 milijard\n\
+dl:latn:10000000000\tone=00 milijarda|two=00 milijardi|few=00 milijarde|other=00 milijard\n\
+dl:latn:100000000000\tone=000 milijarda|two=000 milijardi|few=000 milijarde|other=000 milijard\n\
+dl:latn:1000000000000\tone=0 bilijon|two=0 bilijona|few=0 bilijoni|other=0 bilijonov\n\
+dl:latn:10000000000000\tone=00 bilijon|two=00 bilijona|few=00 bilijoni|other=00 bilijonov\n\
+dl:latn:100000000000000\tone=000 bilijon|two=000 bilijona|few=000 bilijoni|other=000 bilijonov\n\
+cs:latn:1000\tone=0 tis'.' ¤|two=0 tis'.' ¤|few=0 tis'.' ¤|other=0 tis'.' ¤\n\
+cs:latn:10000\tone=00 tis'.' ¤|two=00 tis'.' ¤|few=00 tis'.' ¤|other=00 tis'.' ¤\n\
+cs:latn:100000\tone=000 tis'.' ¤|two=000 tis'.' ¤|few=000 tis'.' ¤|other=000 tis'.' ¤\n\
+cs:latn:1000000\tone=0 mio'.' ¤|two=0 mio'.' ¤|few=0 mio'.' ¤|other=0 mio'.' ¤\n\
+cs:latn:10000000\tone=00 mio'.' ¤|two=00 mio'.' ¤|few=00 mio'.' ¤|other=00 mio'.' ¤\n\
+cs:latn:100000000\tone=000 mio'.' ¤|two=000 mio'.' ¤|few=000 mio'.' ¤|other=000 mio'.' ¤\n\
+cs:latn:1000000000\tone=0 mrd'.' ¤|two=0 mrd'.' ¤|few=0 mrd'.' ¤|other=0 mrd'.' ¤\n\
+cs:latn:10000000000\tone=00 mrd'.' ¤|two=00 mrd'.' ¤|few=00 mrd'.' ¤|other=00 mrd'.' ¤\n\
+cs:latn:100000000000\tone=000 mrd'.' ¤|two=000 mrd'.' ¤|few=000 mrd'.' ¤|other=000 mrd'.' ¤\n\
+cs:latn:1000000000000\tone=0 bil'.' ¤|two=0 bil'.' ¤|few=0 bil'.' ¤|other=0 bil'.' ¤\n\
+cs:latn:10000000000000\tone=00 bil'.' ¤|two=00 bil'.' ¤|few=00 bil'.' ¤|other=00 bil'.' ¤\n\
+cs:latn:100000000000000\tone=000 bil'.' ¤|two=000 bil'.' ¤|few=000 bil'.' ¤|other=000 bil'.' ¤\n\
+cn:AED\tdirham Združenih arabskih emiratov|one=dirham Združenih arabskih emiratov|two=dirhama Združenih arabskih emiratov|few=dirhami Združenih arabskih emiratov|other=dirhamov Združenih arabskih emiratov\n\
+c:AFN\tAFN	؋\n\
+cn:AFN\tafgani|one=afgani|two=afganija|few=afganiji|other=afganijev\n\
+cn:ALL\talbanski lek|one=albanski lek|two=albanska leka|few=albanski leki|other=albanskih lekov\n\
+c:AMD\tAMD	֏\n\
+cn:AMD\tarmenski dram|one=armenski dram|two=armenska drama|few=armenski drami|other=armenskih dramov\n\
+c:AOA\tAOA	Kz\n\
+cn:AOA\tangolska kvanza|one=angolska kvanza|two=angolski kvanzi|few=angolske kvanze|other=angolskih kvanz\n\
+c:ARS\tARS	$\n\
+cn:ARS\targentinski peso|one=argentinski peso|two=argentinska pesa|few=argentinski pesi|other=argentinskih pesov\n\
+c:AUD\tAUD	$\n\
+cn:AUD\tavstralski dolar|one=avstralski dolar|two=avstralska dolarja|few=avstralski dolarji|other=avstralskih dolarjev\n\
+cn:AWG\tarubski florin|one=arubski florin|two=arubska florina|few=arubski florini|other=arubskih florinov\n\
+c:AZN\tAZN	₼\n\
+cn:AZN\tazerbajdžanski manat|one=azerbajdžanski manat|two=azerbajdžanska manata|few=azerbajdžanski manati|other=azerbajdžanskih manatov\n\
+c:BAM\tBAM	KM\n\
+cn:BAM\tbosansko-hercegovska konvertibilna marka|one=bosansko-hercegovska konvertibilna marka|two=bosansko-hercegovski konvertibilni marki|few=bosansko-hercegovske konvertibilne marke|other=bosansko-hercegovskih konvertibilnih mark\n\
+c:BBD\tBBD	$\n\
+cn:BBD\tbarbadoški dolar|one=barbadoški dolar|two=barbadoška dolarja|few=barbadoški dolarji|other=barbadoških dolarjev\n\
+c:BDT\tBDT	৳\n\
+cn:BDT\tbangladeška taka|one=bangladeška taka|two=bangladeški taki|few=bangladeške take|other=bangladeških tak\n\
+cn:BHD\tbahrajnski dinar|one=bahrajnski dinar|two=bahrajnska dinarja|few=bahrajnski dinarji|other=bahrajnskih dinarjev\n\
+cn:BIF\tburundski frank|one=burundski frank|two=burundska franka|few=burundski franki|other=burundskih frankov\n\
+c:BMD\tBMD	$\n\
+cn:BMD\tbermudski dolar|one=bermudski dolar|two=bermudska dolarja|few=bermudski dolarji|other=bermudskih dolarjev\n\
+c:BND\tBND	$\n\
+cn:BND\tbrunejski dolar|one=brunejski dolar|two=brunejska dolarja|few=brunejski dolarji|other=brunejskih dolarjev\n\
+c:BOB\tBOB	Bs\n\
+cn:BOB\tbolivijski boliviano|one=bolivijski boliviano|two=bolivijska boliviana|few=bolivijski boliviani|other=bolivijskih bolivianov\n\
+c:BRL\tBRL	R$\n\
+cn:BRL\tbrazilski real|one=brazilski real|two=brazilska reala|few=brazilski reali|other=brazilskih realov\n\
+c:BSD\tBSD	$\n\
+cn:BSD\tbahamski dolar|one=bahamski dolar|two=bahamska dolarja|few=bahamski dolarji|other=bahamskih dolarjev\n\
+cn:BTN\tbutanski ngultrum|one=butanski ngultrum|two=butanska ngultruma|few=butanski ngultrumi|other=butanskih ngultrumov\n\
+c:BWP\tBWP	P\n\
+cn:BWP\tbocvanska pula|one=bocvanska pula|two=bocvanski puli|few=bocvanske pule|other=bocvanskih pul\n\
+c:BYN\tBYN	р.\n\
+cn:BYN\tbeloruski rubelj|one=beloruski rubelj|two=beloruska rublja|few=beloruski rublji|other=beloruskih rubljev\n\
+c:BZD\tBZD	$\n\
+cn:BZD\tbelizejski dolar|one=belizejski dolar|two=belizejska dolarja|few=belizejski dolarji|other=belizejskih dolarjev\n\
+c:CAD\tCAD	$\n\
+cn:CAD\tkanadski dolar|one=kanadski dolar|two=kanadska dolarja|few=kanadski dolarji|other=kanadskih dolarjev\n\
+cn:CDF\tkongovski frank|one=kongovski frank|two=kongovska franka|few=kongovski franki|other=kongovskih frankov\n\
+cn:CHF\tšvicarski frank|one=švicarski frank|two=švicarska franka|few=švicarski franki|other=švicarskih frankov\n\
+c:CLP\tCLP	$\n\
+cn:CLP\tčilski peso|one=čilski peso|two=čilska pesa|few=čilski pesi|other=čilskih pesov\n\
+c:CNY\tCN¥	¥\n\
+cn:CNY\tkitajski juan|one=kitajski juan renminbi|two=kitajska juana renmibi|few=kitajski juani renminbi|other=kitajskih juanov renminbi\n\
+c:COP\tCOP	$\n\
+cn:COP\tkolumbijski peso|one=kolumbijski peso|two=kolumbijska pesa|few=kolumbijski pesi|other=kolumbijskih pesov\n\
+c:CRC\tCRC	₡\n\
+cn:CRC\tkostariški kolon|one=kostariški kolon|two=kostariška kolona|few=kostariški koloni|other=kostariških kolonov\n\
+c:CUC\tCUC	$\n\
+c:CUP\tCUP	$\n\
+cn:CUP\tkubanski peso|one=kubanski peso|two=kubanska pesa|few=kubanski pesi|other=kubanskih pesov\n\
+cn:CVE\tzelenortski eskudo|one=zelenortski eskudo|two=zelenortska eskuda|few=zelenortski eskudi|other=zelenortskih eskudov\n\
+c:CZK\tCZK	Kč\n\
+cn:CZK\tčeška krona|one=češka krona|two=češki kroni|few=češke krone|other=čeških kron\n\
+cn:DJF\tdžibutski frank|one=džibutski frank|two=džibutska franka|few=džibutski franki|other=džibutskih frankov\n\
+c:DKK\tDKK	kr\n\
+cn:DKK\tdanska krona|one=danska krona|two=danski kroni|few=danske krone|other=danskih kron\n\
+c:DOP\tDOP	$\n\
+cn:DOP\tdominikanski peso|one=dominikanski peso|two=dominikanska pesa|few=dominikanski pesi|other=dominikanskih pesov\n\
+cn:DZD\talžirski dinar|one=alžirski dinar|two=alžirska dinarja|few=alžirski dinarji|other=alžirskih dinarjev\n\
+c:EGP\tEGP	E£\n\
+cn:EGP\tegiptovski funt|one=egiptovski funt|two=egiptovska funta|few=egiptovski funti|other=egiptovskih funtov\n\
+cn:ERN\teritrejska nakfa|one=eritrejska nakfa|two=eritrejski nakfi|few=eritrejske nakfe|other=eritrejskih nakf\n\
+c:ESP\tESP	₧\n\
+cn:ETB\tetiopski bir|one=etiopski bir|two=etiopska bira|few=etiopski biri|other=etiopskih birov\n\
+c:EUR\t€	€\n\
+cn:EUR\tevro|one=evro|two=evra|few=evri|other=evrov\n\
+c:FJD\tFJD	$\n\
+cn:FJD\tfidžijski dolar|one=fidžijski dolar|two=fidžijska dolarja|few=fidžijski dolarji|other=fidžijskih dolarjev\n\
+c:FKP\tFKP	£\n\
+cn:FKP\tfalklandski funt|one=falklandski funt|two=falklandska funta|few=falklandski funti|other=falklandskih funtov\n\
+c:GBP\tGBP	£\n\
+cn:GBP\tbritanski funt|one=britanski funt|two=britanska funta|few=britanski funti|other=britanskih funtov\n\
+c:GEL\tGEL	₾\n\
+cn:GEL\tgruzijski lari|one=gruzijski lari|two=gruzijska larija|few=gruzijski lariji|other=gruzijskih larijev\n\
+c:GHS\tGHS	GH₵\n\
+cn:GHS\tganski cedi|one=ganski cedi|two=ganska ceda|few=ganski cedi|other=ganskih cedov\n\
+c:GIP\tGIP	£\n\
+cn:GIP\tgibraltarski funt|one=gibraltarski funt|two=gibraltarska funta|few=gibraltarski funti|other=gibraltarskih funtov\n\
+cn:GMD\tgambijski dalasi|one=gambijski dalasi|two=gambijska dalasa|few=gambijski dalasi|other=gambijskih dalasov\n\
+c:GNF\tGNF	FG\n\
+cn:GNF\tgvinejski frank|one=gvinejski frank|two=gvinejska franka|few=gvinejski franki|other=gvinejskih frankov\n\
+c:GTQ\tGTQ	Q\n\
+cn:GTQ\tgvatemalski kecal|one=gvatemalski kecal|two=gvatemalska kecala|few=gvatemalski kecali|other=gvatemalskih kecalov\n\
+c:GYD\tGYD	$\n\
+cn:GYD\tgvajanski dolar|one=gvajanski dolar|two=gvajanska dolarja|few=gvajanski dolarji|other=gvajanskih dolarjev\n\
+c:HKD\tHK$	$\n\
+cn:HKD\thongkonški dolar|one=hongkonški dolar|two=hongkonška dolarja|few=hongkonški dolarji|other=hongkonških dolarjev\n\
+c:HNL\tHNL	L\n\
+cn:HNL\thonduraška lempira|one=honduraška lempira|two=honduraški lempiri|few=honduraške lempire|other=honduraških lempir\n\
+c:HRK\tHRK	kn\n\
+cn:HTG\thaitijski gurd|one=haitijski gurd|two=haitijska gurda|few=haitijski gurdi|other=haitijskih gurdov\n\
+c:HUF\tHUF	Ft\n\
+cn:HUF\tmadžarski forint|one=madžarski forint|two=madžarska forinta|few=madžarski forinti|other=madžarskih forintov\n\
+c:IDR\tIDR	Rp\n\
+cn:IDR\tindonezijska rupija|one=indonezijska rupija|two=indonezijski rupiji|few=indonezijske rupije|other=indonezijskih rupij\n\
+c:ILS\t₪	₪\n\
+cn:ILS\tizraelski šekel|one=izraelski šekel|two=izraelska šekla|few=izraelski šekli|other=izraelskih šeklov\n\
+c:INR\t₹	₹\n\
+cn:INR\tindijska rupija|one=indijska rupija|two=indijski rupiji|few=indijske rupije|other=indijskih rupij\n\
+cn:IQD\tiraški dinar|one=iraški dinar|two=iraška dinarja|few=iraški dinarji|other=iraških dinarjev\n\
+cn:IRR\tiranski rial|one=iranski rial|two=iranska riala|few=iranski riali|other=iranskih rialov\n\
+c:ISK\tISK	kr\n\
+cn:ISK\tislandska krona|one=islandska krona|two=islandski kroni|few=islandske krone|other=islandskih kron\n\
+c:JMD\tJMD	$\n\
+cn:JMD\tjamajški dolar|one=jamajški dolar|two=jamajška dolarja|few=jamajški dolarji|other=jamajških dolarjev\n\
+cn:JOD\tjordanski dinar|one=jordanski dinar|two=jordanska dinarja|few=jordanski dinarji|other=jordanskih dinarjev\n\
+c:JPY\t¥	¥\n\
+cn:JPY\tjaponski jen|one=japonski jen|two=japonska jena|few=japonski jeni|other=japonskih jenov\n\
+cn:KES\tkenijski šiling|one=kenijski šiling|two=kenijska šilinga|few=kenijski šilingi|other=kenijskih šilingov\n\
+c:KGS\tKGS	⃀\n\
+cn:KGS\tkirgiški som|one=kirgiški som|two=kirgiška soma|few=kirgiški somi|other=kirgiških somov\n\
+c:KHR\tKHR	៛\n\
+cn:KHR\tkamboški riel|one=kamboški riel|two=kamboška riela|few=kamboški rieli|other=kamboških rielov\n\
+c:KMF\tKMF	CF\n\
+cn:KMF\tkomorski frank|one=komorski frank|two=komorska franka|few=komorski franki|other=komorskih frankov\n\
+c:KPW\tKPW	₩\n\
+cn:KPW\tsevernokorejski von|one=severnokorejski von|two=severnokorejska vona|few=severnokorejski voni|other=severnokorejskih vonov\n\
+c:KRW\t₩	₩\n\
+cn:KRW\tjužnokorejski von|one=južnokorejski von|two=južnokorejska vona|few=južnokorejski voni|other=južnokorejskih vonov\n\
+cn:KWD\tkuvajtski dinar|one=kuvajtski dinar|two=kuvajtska dinarja|few=kuvajtski dinarji|other=kuvajtskih dinarjev\n\
+c:KYD\tKYD	$\n\
+cn:KYD\tkajmanski dolar|one=kajmanski dolar|two=kajmanska dolarja|few=kajmanski dolarji|other=kajmanskih dolarjev\n\
+c:KZT\tKZT	₸\n\
+cn:KZT\tkazahstanski tenge|one=kazahstanski tenge|two=kazahstanska tenga|few=kazahstanski tenge|other=kazahstanskih tengov\n\
+c:LAK\tLAK	₭\n\
+cn:LAK\tlaoški kip|one=laoški kip|two=laoška kipa|few=laoški kipi|other=laoških kipov\n\
+c:LBP\tLBP	L£\n\
+cn:LBP\tlibanonski funt|one=libanonski funt|two=libanonska funta|few=libanonski funti|other=libanonskih funtov\n\
+c:LKR\tLKR	Rs\n\
+cn:LKR\tšrilanška rupija|one=šrilanška rupija|two=šrilanški rupiji|few=šrilanške rupije|other=šrilanških rupij\n\
+c:LRD\tLRD	$\n\
+cn:LRD\tliberijski dolar|one=liberijski dolar|two=liberijska dolarja|few=liberijski dolarji|other=liberijskih dolarjev\n\
+cn:LSL\tlesotski loti|one=lesotski loti|two=lesotska lota|few=lesotski loti|other=lesotskih lotov\n\
+c:LTL\tLTL	Lt\n\
+c:LVL\tLVL	Ls\n\
+cn:LYD\tlibijski dinar|one=libijski dinar|two=libijska dinarja|few=libijski dinarji|other=libijskih dinarjev\n\
+cn:MAD\tmaroški dirham|one=maroški dirham|two=maroška dirhama|few=maroški dirhami|other=maroških dirhamov\n\
+cn:MDL\tmoldavski lev|one=moldavski lev|two=moldavska leva|few=moldavski levi|other=moldavskih levov\n\
+c:MGA\tMGA	Ar\n\
+cn:MGA\tmadagaskarski ariari|one=madagaskarski ariari|two=madagaskarska ariarija|few=madagaskarski ariariji|other=madagaskarskih ariarijev\n\
+cn:MKD\tmakedonski denar|one=makedonski denar|two=makedonska denarja|few=makedonski denarji|other=makedonskih denarjev\n\
+c:MMK\tMMK	K\n\
+cn:MMK\tmjanmarski kjat|one=mjanmarski kjat|two=mjanmarska kjata|few=mjanmarski kjati|other=mjanmarskih kjatov\n\
+c:MNT\tMNT	₮\n\
+cn:MNT\tmongolski tugrik|one=mongolski tugrik|two=mongolska tugrika|few=mongolski tugriki|other=mongolskih tugrikov\n\
+cn:MOP\tmacajska pataka|one=macajska pataka|two=macajski pataki|few=macajske patake|other=macajskih patak\n\
+cn:MRU\tmavretanska uguija|one=mavretanska uguija|two=mavretanski uguiji|few=mavretanske uguije|other=mavretanskih uguij\n\
+c:MUR\tMUR	Rs\n\
+cn:MUR\tmavricijska rupija|one=mavricijska rupija|two=mavricijski rupiji|few=mavricijske rupije|other=mavricijskih rupij\n\
+cn:MVR\tmaldivska rufija|one=maldivska rufija|two=maldivski rufiji|few=maldivske rufije|other=maldivskih rufij\n\
+cn:MWK\tmalavijska kvača|one=malavijska kvača|two=malavijski kvači|few=malavijske kvače|other=malavijskih kvač\n\
+c:MXN\tMXN	$\n\
+cn:MXN\tmehiški peso|one=mehiški peso|two=mehiška pesa|few=mehiški pesi|other=mehiških pesov\n\
+c:MYR\tMYR	RM\n\
+cn:MYR\tmalezijski ringit|one=malezijski ringit|two=malezijska ringita|few=malezijski ringiti|other=malezijskih ringitov\n\
+cn:MZN\tmozambiški metikal|one=mozambiški metikal|two=mozambiška metikala|few=mozambiški metikali|other=mozambiških metikalov\n\
+c:NAD\tNAD	$\n\
+cn:NAD\tnamibijski dolar|one=namibijski dolar|two=namibijska dolarja|few=namibijski dolarji|other=namibijskih dolarjev\n\
+c:NGN\tNGN	₦\n\
+cn:NGN\tnigerijska naira|one=nigerijska naira|two=nigerijski nairi|few=nigerijske naire|other=nigerijskih nair\n\
+c:NIO\tNIO	C$\n\
+cn:NIO\tnikaragovska kordova|one=nikaragovska kordova|two=nikaragovski kordovi|few=nikaragovske kordove|other=nikaragovskih kordov\n\
+c:NOK\tNOK	kr\n\
+cn:NOK\tnorveška krona|one=norveška krona|two=norveški kroni|few=norveške krone|other=norveških kron\n\
+c:NPR\tNPR	Rs\n\
+cn:NPR\tnepalska rupija|one=nepalska rupija|two=nepalski rupiji|few=nepalske rupije|other=nepalskih rupij\n\
+c:NZD\tNZD	$\n\
+cn:NZD\tnovozelandski dolar|one=novozelandski dolar|two=novozelandska dolarja|few=novozelandski dolarji|other=novozelandskih dolarjev\n\
+cn:OMR\tomanski rial|one=omanski rial|two=omanska riala|few=omanski riali|other=omanskih rialov\n\
+cn:PAB\tpanamska balboa|one=panamska balboa|two=panamski balboi|few=panamske balboe|other=panamskih balbov\n\
+cn:PEN\tperujski sol|one=perujski sol|two=perujska sola|few=perujski soli|other=perujskih solov\n\
+cn:PGK\tkina Papue Nove Gvineje|one=kina Papue Nove Gvineje|two=kini Papue Nove Gvineje|few=kine Papue Nove Gvineje|other=kin Papue Nove Gvineje\n\
+c:PHP\tPHP	₱\n\
+cn:PHP\tfilipinski peso|one=filipinski peso|two=filipinska pesa|few=filipinski pesi|other=filipinskih pesov\n\
+c:PKR\tPKR	Rs\n\
+cn:PKR\tpakistanska rupija|one=pakistanska rupija|two=pakistanski rupiji|few=pakistanske rupije|other=pakistanskih rupij\n\
+c:PLN\tPLN	zł\n\
+cn:PLN\tpoljski zlot|one=poljski zlot|two=poljska zlota|few=poljski zloti|other=poljskih zlotov\n\
+c:PYG\tPYG	₲\n\
+cn:PYG\tparagvajski gvarani|one=paragvajski gvarani|two=paragvajska gvaranija|few=paragvajski gvarani|other=paragvajskih gvaranijev\n\
+cn:QAR\tkatarski rial|one=katarski rial|two=katarska riala|few=katarski riali|other=katarskih rialov\n\
+c:RON\tRON	lei\n\
+cn:RON\tromunski lev|one=romunski lev|two=romunska leva|few=romunski levi|other=romunskih levov\n\
+cn:RSD\tsrbski dinar|one=srbski dinar|two=srbska dinarja|few=srbski dinarji|other=srbskih dinarjev\n\
+c:RUB\tRUB	₽\n\
+cn:RUB\truski rubelj|one=ruski rubelj|two=ruska rublja|few=ruski rublji|other=ruskih rubljev\n\
+c:RWF\tRWF	RF\n\
+cn:RWF\truandski frank|one=ruandski frank|two=ruandska franka|few=ruandski franki|other=ruandskih frankov\n\
+cn:SAR\tsaudski rial|one=saudski rial|two=saudska riala|few=saudski riali|other=saudskih rialov\n\
+c:SBD\tSBD	$\n\
+cn:SBD\tsolomonski dolar|one=solomonski dolar|two=solomonska dolarja|few=solomonski dolarji|other=solomonskih dolarjev\n\
+cn:SCR\tsejšelska rupija|one=sejšelska rupija|two=sejšelski rupiji|few=sejšelske rupije|other=sejšelskih rupij\n\
+cn:SDG\tsudanski funt|one=sudanski funt|two=sudanska funta|few=sudanski funti|other=sudanskih funtov\n\
+c:SEK\tSEK	kr\n\
+cn:SEK\tšvedska krona|one=švedska krona|two=švedski kroni|few=švedske krone|other=švedskih kron\n\
+c:SGD\tSGD	$\n\
+cn:SGD\tsingapurski dolar|one=singapurski dolar|two=singapurska dolarja|few=singapurski dolarji|other=singapurskih dolarjev\n\
+c:SHP\tSHP	£\n\
+cn:SHP\tfunt Sv. Helene|one=funt Sv. Helene|two=funta Sv. Helene|few=funti Sv. Helene|other=funtov Sv. Helene\n\
+cn:SLE\tsierraleonski leone|one=sierraleonski leone|two=sierraleonska leona|few=sierraleonski leoni|other=sierraleonskih leonov\n\
+cn:SOS\tsomalski šiling|one=somalski šiling|two=somalska šilinga|few=somalski šilingi|other=somalskih šilingov\n\
+c:SRD\tSRD	$\n\
+cn:SRD\tsurinamski dolar|one=surinamski dolar|two=surinamska dolarja|few=surinamski dolarji|other=surinamskih dolarjev\n\
+c:SSP\tSSP	£\n\
+cn:SSP\tjužnosudanski funt|one=južnosudanski funt|two=južnosudanska funta|few=južnosudanski funti|other=južnosudanskih funtov\n\
+c:STN\tSTN	Db\n\
+cn:STN\tdobra Svetega Tomaža in Princa|one=dobra Svetega Tomaža in Princa|two=dobri Svetega Tomaža in Princa|few=dobre Svetega Tomaža in Princa|other=dober Svetega Tomaža in Princa\n\
+c:SYP\tSYP	£\n\
+cn:SYP\tsirijski funt|one=sirijski funt|two=sirijska funta|few=sirijski funti|other=sirijskih funtov\n\
+cn:SZL\tesvatinski lilangeni|one=esvatinski lilangeni|two=esvatinska lilangenija|few=esvatinski lilangeni|other=esvatinskih lilangenijev\n\
+c:THB\tTHB	฿\n\
+cn:THB\ttajski baht|one=tajski baht|two=tajska bahta|few=tajski bahti|other=tajskih bahtov\n\
+cn:TJS\ttadžikistanski somoni|one=tadžikistanski somoni|two=tadžikistanska somona|few=tadžikistanski somoni|other=tadžikistanskih somonov\n\
+cn:TMT\tturkmenistanski manat|one=turkmenistanski manat|two=turkmenistanska manata|few=turkmenistanski manati|other=turkmenistanskih manatov\n\
+cn:TND\ttunizijski dinar|one=tunizijski dinar|two=tunizijska dinarja|few=tunizijski dinarji|other=tunizijskih dinarjev\n\
+c:TOP\tTOP	T$\n\
+cn:TOP\ttongovska paanga|one=tongovska paanga|two=tongovski paangi|few=tongovske paange|other=tongovskih paang\n\
+c:TRY\tTRY	₺\n\
+cn:TRY\tturška lira|one=turška lira|two=turški liri|few=turške lire|other=turških lir\n\
+c:TTD\tTTD	$\n\
+cn:TTD\tdolar Trinidada in Tobaga|one=dolar Trinidada in Tobaga|two=dolarja Trinidada in Tobaga|few=dolarji Trinidada in Tobaga|other=dolarjev Trinidada in Tobaga\n\
+c:TWD\tTWD	NT$\n\
+cn:TWD\tnovi tajvanski dolar|one=novi tajvanski dolar|two=nova tajvanska dolarja|few=novi tajvanski dolarji|other=novih tajvanskih dolarjev\n\
+cn:TZS\ttanzanijski šiling|one=tanzanijski šiling|two=tanzanijska šilinga|few=tanzanijski šilingi|other=tanzanijskih šilingov\n\
+c:UAH\tUAH	₴\n\
+cn:UAH\tukrajinska grivna|one=ukrajinska grivna|two=ukrajinski grivni|few=ukrajinske grivne|other=ukrajinskih grivn\n\
+cn:UGX\tugandski šiling|one=ugandski šiling|two=ugandska šilinga|few=ugandski šilingi|other=ugandskih šilingov\n\
+c:USD\t$	$\n\
+cn:USD\tameriški dolar|one=ameriški dolar|two=ameriška dolarja|few=ameriški dolarji|other=ameriških dolarjev\n\
+c:UYU\tUYU	$\n\
+cn:UYU\turugvajski peso|one=urugvajski peso|two=urugvajska pesa|few=urugvajski pesi|other=urugvajskih pesov\n\
+cn:UZS\tuzbeški sum|one=uzbeški sum|two=uzbeška suma|few=uzbeški sumi|other=uzbeških sumov\n\
+c:VEF\tVEF	Bs\n\
+cn:VES\tvenezuelski bolivar|one=venezuelski bolivar|two=venezuelska bolivarja|few=venezuelski bolivarji|other=venezuelskih bolivarjev\n\
+c:VND\t₫	₫\n\
+cn:VND\tvietnamski dong|one=vietnamski dong|two=vietnamska donga|few=vietnamski dongi|other=vietnamskih dongov\n\
+cn:VUV\tvanuatujski vatu|one=vanuatujski vatu|two=vanuatujska vatuja|few=vanuatujski vati|other=vanuatujskih vatujev\n\
+cn:WST\tsamoanska tala|one=samoanska tala|two=samoanski tali|few=samoanske tale|other=samoanskih tal\n\
+c:XAF\tFCFA	FCFA\n\
+cn:XAF\tsrednjeafriški frank CFA|one=srednjeafriški frank CFA|two=srednjeafriška franka CFA|few=srednjeafriški franki CFA|other=srednjeafriških frankov CFA\n\
+c:XCD\tXCD	$\n\
+cn:XCD\tvzhodnokaribski dolar|one=vzhodnokaribski dolar|two=vzhodnokaribska dolarja|few=vzhodnokaribski dolarji|other=vzhodnokaribskih dolarjev\n\
+c:XCG\tCg.	Cg.\n\
+cn:XCG\tkaribski gulden|one=karibski gulden|two=karibska guldna|few=karibski guldni|other=karibskih guldnov\n\
+c:XOF\tF CFA	F CFA\n\
+cn:XOF\tzahodnoafriški frank CFA|one=zahodnoafriški frank CFA|two=zahodnoafriška franka CFA|few=zahodnoafriški franki CFA|other=zahodnoafriških frankov CFA\n\
+c:XPF\tCFPF	CFPF\n\
+cn:XPF\tfrank CFP|one=frank CFP|two=franka CFP|few=franki CFP|other=frankov CFP\n\
+c:XXX\t¤	¤\n\
+cn:YER\tjemenski rial|one=jemenski rial|two=jemenska riala|few=jemenski riali|other=jemenskih rialov\n\
+c:ZAR\tZAR	R\n\
+cn:ZAR\tjužnoafriški rand|one=južnoafriški rand|two=južnoafriška randa|few=južnoafriški randi|other=južnoafriških randov\n\
+c:ZMW\tZMW	ZK\n\
+cn:ZMW\tzambijska kvača|one=zambijska kvača|two=zambijski kvači|few=zambijske kvače|other=zambijskih kvač\n\
+cn:ZWG\tzimbabvejsko zlato|one=zimbabvejsko zlato|two=zimbabvejska zlata|few=zimbabvejska zlata|other=zimbabvejsko zlato\n\
+u:long:per\t{0}/{1}\n\
+u:long:acre\tone={0} aker|two={0} akra|few={0} akri|other={0} akrov\n\
+u:long:bit\tone={0} bit|two={0} bita|few={0} biti|other={0} bitov\n\
+u:long:byte\tone={0} bajt|two={0} bajta|few={0} bajti|other={0} bajtov\n\
+u:long:celsius\tone={0} stopinja Celzija|two={0} stopinji Celzija|few={0} stopinje Celzija|other={0} stopinj Celzija\n\
+u:long:centimeter\tone={0} centimeter|two={0} centimetra|few={0} centimetri|other={0} centimetrov|per={0} na centimeter\n\
+u:long:day\tone={0} dan|two={0} dneva|few={0} dni|other={0} dni|per={0} na dan\n\
+u:long:degree\tone={0} stopinja|two={0} stopinji|few={0} stopinje|other={0} stopinj\n\
+u:long:fahrenheit\tone={0} stopinja Farenheita|two={0} stopinji Farenheita|few={0} stopinje Farenheita|other={0} stopinj Farenheita\n\
+u:long:fluid-ounce\tone={0} tekoča unča|two={0} tekoči unči|few={0} tekoče unče|other={0} tekočih unč\n\
+u:long:foot\tone={0} čevelj|two={0} čevlja|few={0} čevlji|other={0} čevljev|per={0} na čevelj\n\
+u:long:gallon\tone={0} galona|two={0} galoni|few={0} galone|other={0} galon|per={0} na galono\n\
+u:long:gigabit\tone={0} gigabit|two={0} gigabita|few={0} gigabiti|other={0} gigabitov\n\
+u:long:gigabyte\tone={0} gigabajt|two={0} gigabajta|few={0} gigabajti|other={0} gigabajtov\n\
+u:long:gram\tone={0} gram|two={0} grama|few={0} grami|other={0} gramov|per={0} na gram\n\
+u:long:hectare\tone={0} hektar|two={0} hektara|few={0} hektari|other={0} hektarov\n\
+u:long:hour\tone={0} ura|two={0} uri|few={0} ure|other={0} ur|per={0} na uro\n\
+u:long:inch\tone={0} palec|two={0} palca|few={0} palci|other={0} palcev|per={0} na palec\n\
+u:long:kilobit\tone={0} kilobit|two={0} kilobita|few={0} kilobiti|other={0} kilobitov\n\
+u:long:kilobyte\tone={0} kilobajt|two={0} kilobajta|few={0} kilobajti|other={0} kilobajtov\n\
+u:long:kilogram\tone={0} kilogram|two={0} kilograma|few={0} kilogrami|other={0} kilogramov|per={0} na kilogram\n\
+u:long:kilometer\tone={0} kilometer|two={0} kilometra|few={0} kilometri|other={0} kilometrov|per={0} na kilometer\n\
+u:long:liter\tone={0} liter|two={0} litra|few={0} litri|other={0} litrov|per={0} na liter\n\
+u:long:megabit\tone={0} megabit|two={0} megabita|few={0} megabiti|other={0} megabitov\n\
+u:long:megabyte\tone={0} megabajt|two={0} megabajta|few={0} megabajti|other={0} megabajtov\n\
+u:long:meter\tone={0} meter|two={0} metra|few={0} metri|other={0} metrov|per={0} na meter\n\
+u:long:microsecond\tone={0} mikrosekunda|two={0} mikrosekundi|few={0} mikrosekunde|other={0} mikrosekund\n\
+u:long:mile\tone={0} milja|two={0} milji|few={0} milje|other={0} milj\n\
+u:long:mile-scandinavian\tone={0} skandinavska milja|two={0} skandinavski milji|few={0} skandinavske milje|other={0} skandinavskih milj\n\
+u:long:milliliter\tone={0} mililiter|two={0} mililitra|few={0} mililitri|other={0} militrov\n\
+u:long:millimeter\tone={0} milimeter|two={0} milimetra|few={0} milimetri|other={0} milimetrov\n\
+u:long:millisecond\tone={0} milisekunda|two={0} millisekundi|few={0} milisekunde|other={0} milisekund\n\
+u:long:minute\tone={0} minuta|two={0} minuti|few={0} minute|other={0} minut|per={0} na minuto\n\
+u:long:month\tone={0} mesec|two={0} meseca|few={0} meseci|other={0} mesecev|per={0} na mesec\n\
+u:long:nanosecond\tone={0} nanosekunda|two={0} nanosekundi|few={0} nanosekunde|other={0} nanosekund\n\
+u:long:ounce\tone={0} unča|two={0} unči|few={0} unče|other={0} unč|per={0} na unčo\n\
+u:long:percent\tone={0} odstotek|two={0} odstotka|few={0} odstotki|other={0} odstotkov\n\
+u:long:petabyte\tone={0} petabajt|two={0} petabajta|few={0} petabajti|other={0} petabajtov\n\
+u:long:pound\tone={0} funt|two={0} funta|few={0} funti|other={0} funtov|per={0} na funt\n\
+u:long:second\tone={0} sekunda|two={0} sekundi|few={0} sekunde|other={0} sekund|per={0} na sekundo\n\
+u:long:stone\tone={0} stone|two={0} stona|few={0} stoni|other={0} stonov\n\
+u:long:terabit\tone={0} terabit|two={0} terabita|few={0} terabiti|other={0} terabitov\n\
+u:long:terabyte\tone={0} terabajt|two={0} terabajta|few={0} terabajti|other={0} terabajtov\n\
+u:long:week\tone={0} teden|two={0} tedna|few={0} tedni|other={0} tednov|per={0} na teden\n\
+u:long:yard\tone={0} jard|two={0} jarda|few={0} jardi|other={0} jardov\n\
+u:long:year\tone={0} leto|two={0} leti|few={0} let|other={0} let|per={0} na leto\n\
+u:long:liter-per-kilometer\tone={0} liter na kilometer|two={0} litra na kilometer|few={0} litri na kilometer|other={0} litrov na kilometer\n\
+u:long:mile-per-gallon\tone={0} milja na galono|two={0} milji na galono|few={0} milje na galono|other={0} milj na galono\n\
+u:long:kilometer-per-hour\tone={0} kilometer na uro|two={0} kilometra na uro|few={0} kilometri na uro|other={0} kilometrov na uro\n\
+u:long:meter-per-second\tone={0} meter na sekundo|two={0} metra na sekundo|few={0} metri na sekundo|other={0} metrov na sekundo\n\
+u:long:mile-per-hour\tone={0} milja na uro|two={0} milji na uro|few={0} milje na uro|other={0} milj na uro\n\
+u:short:per\t{0}/{1}\n\
+u:short:acre\tother={0} ac\n\
+u:short:bit\tone={0} bit|two={0} bita|few={0} biti|other={0} bitov\n\
+u:short:byte\tone={0} bajt|two={0} bajta|few={0} bajti|other={0} bajtov\n\
+u:short:celsius\tone={0} °C|two={0} °C|few={0} °C|other={0} °C\n\
+u:short:centimeter\tother={0} cm|per={0}/cm\n\
+u:short:day\tother={0} d|per={0} na dan\n\
+u:short:degree\tone={0} °|two={0} °|few={0} °|other={0} °\n\
+u:short:fahrenheit\tone={0} °F|two={0} °F|few={0} °F|other={0} °F\n\
+u:short:fluid-ounce\tone={0} fl oz|two={0} fl oz|few={0} fl oz|other={0} fl oz\n\
+u:short:foot\tother={0} ft|per={0}/ft\n\
+u:short:gallon\tone={0} gal|two={0} gal|few={0} gal|other={0} gal|per={0}/gal\n\
+u:short:gigabit\tother={0} Gb\n\
+u:short:gigabyte\tother={0} GB\n\
+u:short:gram\tother={0} g|per={0}/g\n\
+u:short:hectare\tother={0} ha\n\
+u:short:hour\tother={0} h|per={0}/h\n\
+u:short:inch\tother={0} in|per={0}/in\n\
+u:short:kilobit\tother={0} kb\n\
+u:short:kilobyte\tother={0} kB\n\
+u:short:kilogram\tother={0} kg|per={0}/kg\n\
+u:short:kilometer\tother={0} km|per={0}/km\n\
+u:short:liter\tother={0} l|per={0}/l\n\
+u:short:megabit\tother={0} Mb\n\
+u:short:megabyte\tother={0} MB\n\
+u:short:meter\tother={0} m|per={0}/m\n\
+u:short:microsecond\tother={0} μs\n\
+u:short:mile\tother={0} mi\n\
+u:short:mile-scandinavian\tother={0} smi\n\
+u:short:milliliter\tone={0} ml|two={0} ml|few={0} ml|other={0} ml\n\
+u:short:millimeter\tother={0} mm\n\
+u:short:millisecond\tother={0} ms\n\
+u:short:minute\tother={0} min|per={0}/min\n\
+u:short:month\tother={0} m|per={0}/m\n\
+u:short:nanosecond\tother={0} ns\n\
+u:short:ounce\tother={0} oz|per={0}/oz\n\
+u:short:percent\tone={0} %|two={0} %|few={0} %|other={0} %\n\
+u:short:petabyte\tother={0} PB\n\
+u:short:pound\tother={0} lb|per={0}/lb\n\
+u:short:second\tone={0} sek.|two={0} sek.|few={0} sek.|other={0} sek.|per={0}/s\n\
+u:short:stone\tother={0} st\n\
+u:short:terabit\tother={0} Tb\n\
+u:short:terabyte\tother={0} TB\n\
+u:short:week\tone={0} t|two={0} t|few={0} t|other={0} t|per={0}/t\n\
+u:short:yard\tother={0} yd\n\
+u:short:year\tone={0} l|two={0} l|few={0} l|other={0} l|per={0}/l\n\
+u:short:liter-per-kilometer\tone={0} l/km|two={0} l/km|few={0} l/km|other={0} l/km\n\
+u:short:mile-per-gallon\tone={0} mpg|two={0} mpg|few={0} mpg|other={0} mpg\n\
+u:short:kilometer-per-hour\tother={0} km/h\n\
+u:short:meter-per-second\tother={0} m/s\n\
+u:short:mile-per-hour\tother={0} mi/h\n\
+u:narrow:per\t{0}/{1}\n\
+u:narrow:acre\tother={0} ac\n\
+u:narrow:bit\tone={0} bit|two={0} bita|few={0} biti|other={0} bitov\n\
+u:narrow:byte\tone={0} bajt|two={0} bajta|few={0} bajti|other={0} B\n\
+u:narrow:celsius\tone={0} °|two={0} °|few={0} °|other={0} °\n\
+u:narrow:centimeter\tother={0} cm|per={0}/cm\n\
+u:narrow:day\tother={0} d|per={0}/dan.\n\
+u:narrow:degree\tone={0} °|two={0} °|few={0} °|other={0} °\n\
+u:narrow:fahrenheit\tone={0} °F|two={0} °F|few={0} °F|other={0} °F\n\
+u:narrow:fluid-ounce\tone={0} fl oz|two={0} fl oz|few={0} fl oz|other={0} fl oz\n\
+u:narrow:foot\tother={0} ft|per={0}/ft\n\
+u:narrow:gallon\tone={0} gal|two={0} gal|few={0} gal|other={0} gal|per={0}/gal\n\
+u:narrow:gigabit\tother={0} Gb\n\
+u:narrow:gigabyte\tother={0} GB\n\
+u:narrow:gram\tother={0} g|per={0}/g\n\
+u:narrow:hectare\tother={0} ha\n\
+u:narrow:hour\tother={0} h|per={0}/h\n\
+u:narrow:inch\tother={0} in|per={0}/in\n\
+u:narrow:kilobit\tother={0} kb\n\
+u:narrow:kilobyte\tother={0} kB\n\
+u:narrow:kilogram\tother={0} kg|per={0}/kg\n\
+u:narrow:kilometer\tother={0} km|per={0}/km\n\
+u:narrow:liter\tother={0} l|per={0}/l\n\
+u:narrow:megabit\tother={0} Mb\n\
+u:narrow:megabyte\tother={0} MB\n\
+u:narrow:meter\tother={0} m|per={0}/m\n\
+u:narrow:microsecond\tother={0} μs\n\
+u:narrow:mile\tother={0} mi\n\
+u:narrow:mile-scandinavian\tother={0} smi\n\
+u:narrow:milliliter\tone={0} ml|two={0} ml|few={0} ml|other={0} ml\n\
+u:narrow:millimeter\tother={0} mm\n\
+u:narrow:millisecond\tother={0} ms\n\
+u:narrow:minute\tother={0} min|per={0}/min\n\
+u:narrow:month\tother={0} m|per={0}/m\n\
+u:narrow:nanosecond\tother={0} ns\n\
+u:narrow:ounce\tother={0} oz|per={0}/oz\n\
+u:narrow:percent\tone={0} %|two={0} %|few={0} %|other={0} %\n\
+u:narrow:petabyte\tother={0} PB\n\
+u:narrow:pound\tother={0} lb|per={0}/lb\n\
+u:narrow:second\tone={0} s|two={0} s|few={0} s|other={0} s|per={0}/s\n\
+u:narrow:stone\tother={0} st\n\
+u:narrow:terabit\tother={0} Tb\n\
+u:narrow:terabyte\tother={0} TB\n\
+u:narrow:week\tone={0} t|two={0} t|few={0} t|other={0} t|per={0}/t\n\
+u:narrow:yard\tother={0} yd\n\
+u:narrow:year\tone={0} l|two={0} l|few={0} l|other={0} l|per={0}/l\n\
+u:narrow:liter-per-kilometer\tone={0} l/km|two={0} l/km|few={0} l/km|other={0} l/km\n\
+u:narrow:mile-per-gallon\tone={0} mpg|two={0} mpg|few={0} mpg|other={0} mpg\n\
+u:narrow:kilometer-per-hour\tother={0} km/h\n\
+u:narrow:meter-per-second\tother={0} m/s\n\
+u:narrow:mile-per-hour\tother={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} in {1}|start={0}, {1}|middle={0}, {1}|end={0} in {1}\n\
+l:conjunction:short\t2={0} in {1}|start={0}, {1}|middle={0}, {1}|end={0} in {1}\n\
+l:conjunction:narrow\t2={0} in {1}|start={0}, {1}|middle={0}, {1}|end={0} in {1}\n\
+l:disjunction:long\t2={0} ali {1}|start={0}, {1}|middle={0}, {1}|end={0} ali {1}\n\
+l:disjunction:short\t2={0} ali {1}|start={0}, {1}|middle={0}, {1}|end={0} ali {1}\n\
+l:disjunction:narrow\t2={0} ali {1}|start={0}, {1}|middle={0}, {1}|end={0} ali {1}\n\
+l:unit:long\t2={0} in {1}|start={0}, {1}|middle={0}, {1}|end={0} in {1}\n\
+l:unit:short\t2={0} in {1}|start={0}, {1}|middle={0}, {1}|end={0} in {1}\n\
+l:unit:narrow\t2={0} in {1}|start={0}, {1}|middle={0}, {1}|end={0} in {1}\n\
+r:long:year\tf-one=čez {0} leto|f-two=čez {0} leti|f-few=čez {0} leta|f-other=čez {0} let|p-one=pred {0} letom|p-two=pred {0} letoma|p-few=pred {0} leti|p-other=pred {0} leti|-1=lani|0=letos|1=naslednje leto\n\
+r:long:quarter\tf-one=čez {0} četrtletje|f-two=čez {0} četrtletji|f-few=čez {0} četrtletja|f-other=čez {0} četrtletij|p-one=pred {0} četrtletjem|p-two=pred {0} četrtletjema|p-few=pred {0} četrtletji|p-other=pred {0} četrtletji|-1=zadnje četrtletje|0=to četrtletje|1=naslednje četrtletje\n\
+r:long:month\tf-one=čez {0} mesec|f-two=čez {0} meseca|f-few=čez {0} mesece|f-other=čez {0} mesecev|p-one=pred {0} mesecem|p-two=pred {0} mesecema|p-few=pred {0} meseci|p-other=pred {0} meseci|-1=prejšnji mesec|0=ta mesec|1=naslednji mesec\n\
+r:long:week\tf-one=čez {0} teden|f-two=čez {0} tedna|f-few=čez {0} tedne|f-other=čez {0} tednov|p-one=pred {0} tednom|p-two=pred {0} tednoma|p-few=pred {0} tedni|p-other=pred {0} tedni|-1=prejšnji teden|0=ta teden|1=naslednji teden\n\
+r:long:day\tf-one=čez {0} dan|f-two=čez {0} dneva|f-few=čez {0} dni|f-other=čez {0} dni|p-one=pred {0} dnevom|p-two=pred {0} dnevoma|p-few=pred {0} dnevi|p-other=pred {0} dnevi|-2=predvčerajšnjim|-1=včeraj|0=danes|1=jutri|2=pojutrišnjem\n\
+r:long:hour\tf-one=čez {0} uro|f-two=čez {0} uri|f-few=čez {0} ure|f-other=čez {0} ur|p-one=pred {0} uro|p-two=pred {0} urama|p-few=pred {0} urami|p-other=pred {0} urami|0=v tej uri\n\
+r:long:minute\tf-one=čez {0} minuto|f-two=čez {0} minuti|f-few=čez {0} minute|f-other=čez {0} minut|p-one=pred {0} minuto|p-two=pred {0} minutama|p-few=pred {0} minutami|p-other=pred {0} minutami|0=to minuto\n\
+r:long:second\tf-one=čez {0} sekundo|f-two=čez {0} sekundi|f-few=čez {0} sekunde|f-other=čez {0} sekund|p-one=pred {0} sekundo|p-two=pred {0} sekundama|p-few=pred {0} sekundami|p-other=pred {0} sekundami|0=zdaj\n\
+r:short:year\tf-one=čez {0} leto|f-two=čez {0} leti|f-few=čez {0} leta|f-other=čez {0} let|p-one=pred {0} letom|p-two=pred {0} letoma|p-few=pred {0} leti|p-other=pred {0} leti|-1=lani|0=letos|1=naslednje leto\n\
+r:short:quarter\tf-one=čez {0} četrtl.|f-two=čez {0} četrtl.|f-few=čez {0} četrtl.|f-other=čez {0} četrtl.|p-one=pred {0} četrtl.|p-two=pred {0} četrtl.|p-few=pred {0} četrtl.|p-other=pred {0} četrtl.|-1=zadnje četrtletje|0=to četrtletje|1=naslednje četrtletje\n\
+r:short:month\tf-one=čez {0} mes.|f-two=čez {0} mes.|f-few=čez {0} mes.|f-other=čez {0} mes.|p-one=pred {0} mes.|p-two=pred {0} mes.|p-few=pred {0} mes.|p-other=pred {0} mes.|-1=prejšnji mes.|0=ta mes.|1=naslednji mes.\n\
+r:short:week\tf-one=čez {0} ted.|f-two=čez {0} ted.|f-few=čez {0} ted.|f-other=čez {0} ted.|p-one=pred {0} ted.|p-two=pred {0} ted.|p-few=pred {0} ted.|p-other=pred {0} ted.|-1=prejšnji ted.|0=ta ted.|1=naslednji ted.\n\
+r:short:day\tf-one=čez {0} dan|f-two=čez {0} dneva|f-few=čez {0} dni|f-other=čez {0} dni|p-one=pred {0} dnevom|p-two=pred {0} dnevoma|p-few=pred {0} dnevi|p-other=pred {0} dnevi|-2=predvčerajšnjim|-1=včeraj|0=danes|1=jutri|2=pojutrišnjem\n\
+r:short:hour\tf-one=čez {0} uro|f-two=čez {0} uri|f-few=čez {0} ure|f-other=čez {0} ur|p-one=pred {0} uro|p-two=pred {0} urama|p-few=pred {0} urami|p-other=pred {0} urami|0=v tej uri\n\
+r:short:minute\tf-one=čez {0} min.|f-two=čez {0} min.|f-few=čez {0} min.|f-other=čez {0} min.|p-one=pred {0} min.|p-two=pred {0} min.|p-few=pred {0} min.|p-other=pred {0} min.|0=to minuto\n\
+r:short:second\tf-one=čez {0} s|f-two=čez {0} s|f-few=čez {0} s|f-other=čez {0} s|p-one=pred {0} s|p-two=pred {0} s|p-few=pred {0} s|p-other=pred {0} s|0=zdaj\n\
+r:narrow:year\tf-one=čez {0} leto|f-two=čez {0} leti|f-few=čez {0} leta|f-other=čez {0} let|p-one=pred {0} letom|p-two=pred {0} letoma|p-few=pred {0} leti|p-other=pred {0} leti|-1=lani|0=letos|1=naslednje leto\n\
+r:narrow:quarter\tf-one=čez {0} četr.|f-two=čez {0} četr.|f-few=čez {0} četr.|f-other=čez {0} četr.|p-one=pred {0} četr.|p-two=pred {0} četr.|p-few=pred {0} četr.|p-other=pred {0} četr.|-1=zadnje četrtletje|0=to četrtletje|1=naslednje četrtletje\n\
+r:narrow:month\tf-one=čez {0} mes.|f-two=čez {0} mes.|f-few=čez {0} mes.|f-other=čez {0} mes.|p-one=pred {0} mes.|p-two=pred {0} mes.|p-few=pred {0} mes.|p-other=pred {0} mes.|-1=prej. mes.|0=ta mes.|1=nasl. mes.\n\
+r:narrow:week\tf-one=čez {0} ted.|f-two=čez {0} ted.|f-few=čez {0} ted.|f-other=čez {0} ted.|p-one=pred {0} ted.|p-two=pred {0} ted.|p-few=pred {0} ted.|p-other=pred {0} ted.|-1=prej. ted.|0=ta ted.|1=nasl. ted.\n\
+r:narrow:day\tf-one=čez {0} dan|f-two=čez {0} dneva|f-few=čez {0} dni|f-other=čez {0} dni|p-one=pred {0} dnevom|p-two=pred {0} dnevoma|p-few=pred {0} dnevi|p-other=pred {0} dnevi|-2=predvčerajšnjim|-1=včeraj|0=danes|1=jutri|2=pojutrišnjem\n\
+r:narrow:hour\tf-one=čez {0} h|f-two=čez {0} h|f-few=čez {0} h|f-other=čez {0} h|p-one=pred {0} h|p-two=pred {0} h|p-few=pred {0} h|p-other=pred {0} h|0=v tej uri\n\
+r:narrow:minute\tf-one=čez {0} min|f-two=čez {0} min|f-few=čez {0} min|f-other=čez {0} min|p-one=pred {0} min|p-two=pred {0} min|p-few=pred {0} min|p-other=pred {0} min|0=to minuto\n\
+r:narrow:second\tf-one=čez {0} s|f-two=čez {0} s|f-few=čez {0} s|f-other=čez {0} s|p-one=pred {0} s|p-two=pred {0} s|p-few=pred {0} s|p-other=pred {0} s|0=zdaj\n\
+@ca\t\n\
+nu\tlatn\n\
+mgd\t1\n\
+s:latn\t,	.	%	+	-	E	×	‰	∞	NaN	~	:\n\
+p:latn:decimal\t#,##0.###\n\
+p:latn:percent\t#,##0 %\n\
+p:latn:scientific\t#E0\n\
+p:latn:currency\t#,##0.00 ¤\n\
+p:latn:currencyAlpha\t#,##0.00 ¤\n\
+p:latn:accounting\t#,##0.00 ¤;(#,##0.00 ¤)\n\
+p:latn:accountingAlpha\t#,##0.00 ¤;(#,##0.00 ¤)\n\
+p:latn:currencySpace\t \n\
+p:latn:currencyUnit\tother={0} {1}\n\
+m:latn:range\t{0}-{1}\n\
+m:latn:approx\t~{0}\n\
+ds:latn:1000\tone=0 k|other=0 k\n\
+ds:latn:10000\tone=00 k|other=00 k\n\
+ds:latn:100000\tone=000 k|other=000 k\n\
+ds:latn:1000000\tone=0 M|other=0 M\n\
+ds:latn:10000000\tone=00 M|other=00 M\n\
+ds:latn:100000000\tone=000 M|other=000 M\n\
+ds:latn:1000000000\tone=0000 M|other=0000 M\n\
+ds:latn:10000000000\tone=00 kM|other=00 kM\n\
+ds:latn:100000000000\tone=000 kM|other=000 kM\n\
+ds:latn:1000000000000\tone=0 B|other=0 B\n\
+ds:latn:10000000000000\tone=00 B|other=00 B\n\
+ds:latn:100000000000000\tone=000 B|other=000 B\n\
+dl:latn:1000\tone=0 miler|other=0 milers\n\
+dl:latn:10000\tone=00 milers|other=00 milers\n\
+dl:latn:100000\tone=000 milers|other=000 milers\n\
+dl:latn:1000000\tone=0 milió|other=0 milions\n\
+dl:latn:10000000\tone=00 milions|other=00 milions\n\
+dl:latn:100000000\tone=000 milions|other=000 milions\n\
+dl:latn:1000000000\tone=0 miler de milions|other=0 milers de milions\n\
+dl:latn:10000000000\tone=00 milers de milions|other=00 milers de milions\n\
+dl:latn:100000000000\tone=000 milers de milions|other=000 milers de milions\n\
+dl:latn:1000000000000\tone=0 bilió|other=0 bilions\n\
+dl:latn:10000000000000\tone=00 bilions|other=00 bilions\n\
+dl:latn:100000000000000\tone=000 bilions|other=000 bilions\n\
+cs:latn:1000\tone=0 k ¤|other=0 k ¤\n\
+cs:latn:10000\tone=00 k ¤|other=00 k ¤\n\
+cs:latn:100000\tone=000 k ¤|other=000 k ¤\n\
+cs:latn:1000000\tone=0 M ¤|other=0 M ¤\n\
+cs:latn:10000000\tone=00 M ¤|other=00 M ¤\n\
+cs:latn:100000000\tone=000 M ¤|other=000 M ¤\n\
+cs:latn:1000000000\tone=0000 M ¤|other=0000 M ¤\n\
+cs:latn:10000000000\tone=00 kM ¤|other=00 kM ¤\n\
+cs:latn:100000000000\tone=000 kM ¤|other=000 kM ¤\n\
+cs:latn:1000000000000\tone=0 B ¤|other=0 B ¤\n\
+cs:latn:10000000000000\tone=00 B ¤|other=00 B ¤\n\
+cs:latn:100000000000000\tone=000 B ¤|other=000 B ¤\n\
+cn:AED\tdírham dels Emirats Àrabs Units|one=dírham dels Emirats Àrabs Units|other=dírhams dels Emirats Àrabs Units\n\
+c:AFN\tAFN	؋\n\
+cn:AFN\tafgani afganès|one=afgani afganès|other=afganis afganesos\n\
+cn:ALL\tlek|one=lek|other=lekë\n\
+c:AMD\tAMD	֏\n\
+cn:AMD\tdram|one=dram|other=drams\n\
+c:AOA\tAOA	Kz\n\
+cn:AOA\tkwanza angolès|one=kwanza angolès|other=kwanzas angolesos\n\
+c:ARS\tARS	$\n\
+cn:ARS\tpeso argentí|one=peso argentí|other=pesos argentins\n\
+c:AUD\tAU$	$\n\
+cn:AUD\tdòlar australià|one=dòlar australià|other=dòlars australians\n\
+cn:AWG\tflorí d’Aruba|one=florí d’Aruba|other=florins d’Aruba\n\
+c:AZN\tAZN	₼\n\
+cn:AZN\tmanat azerbaidjanès|one=manat azerbaidjanès|other=manats azerbaidjanesos\n\
+c:BAM\tBAM	KM\n\
+cn:BAM\tmarc convertible de Bòsnia i Hercegovina|one=marc convertible de Bòsnia i Hercegovina|other=marcs convertibles de Bòsnia i Hercegovina\n\
+c:BBD\tBBD	$\n\
+cn:BBD\tdòlar de Barbados|one=dòlar de Barbados|other=dòlars de Barbados\n\
+c:BDT\tBDT	৳\n\
+cn:BDT\ttaka|other=taka\n\
+cn:BHD\tdinar de Bahrain|one=dinar de Bahrain|other=dinars de Bahrain\n\
+cn:BIF\tfranc de Burundi|one=franc de Burundi|other=francs de Burundi\n\
+c:BMD\tBMD	$\n\
+cn:BMD\tdòlar de les Bermudes|one=dòlar de les Bermudes|other=dòlars de les Bermudes\n\
+c:BND\tBND	$\n\
+cn:BND\tdòlar de Brunei|one=dòlar de Brunei|other=dòlars de Brunei\n\
+c:BOB\tBOB	Bs\n\
+cn:BOB\tbolivià|one=bolivià|other=bolivians\n\
+c:BRL\tBRL	R$\n\
+cn:BRL\treal brasiler|one=real brasiler|other=reals brasilers\n\
+c:BSD\tBSD	$\n\
+cn:BSD\tdòlar de les Bahames|one=dòlar de les Bahames|other=dòlars de les Bahames\n\
+cn:BTN\tngultrum de Bhutan|one=ngultrum de Bhutan|other=ngultrums de Bhutan\n\
+c:BWP\tBWP	P\n\
+cn:BWP\tpula de Botswana|one=pula de Botswana|other=pules de Botswana\n\
+c:BYN\tBYN	р.\n\
+cn:BYN\truble belarús|one=ruble belarús|other=rubles belarussos\n\
+c:BZD\tBZD	$\n\
+cn:BZD\tdòlar de Belize|one=dòlar de Belize|other=dòlars de Belize\n\
+c:CAD\tCAD	$\n\
+cn:CAD\tdòlar canadenc|one=dòlar canadenc|other=dòlars canadencs\n\
+cn:CDF\tfranc congolès|one=franc congolès|other=francs congolesos\n\
+cn:CHF\tfranc suís|one=franc suís|other=francs suïssos\n\
+c:CLP\tCLP	$\n\
+cn:CLP\tpeso xilè|one=peso xilè|other=pesos xilens\n\
+c:CNY\tCNY	¥\n\
+cn:CNY\tiuan|one=iuan|other=iuans\n\
+c:COP\tCOP	$\n\
+cn:COP\tpeso colombià|one=peso colombià|other=pesos colombians\n\
+c:CRC\tCRC	₡\n\
+cn:CRC\tcolon costa-riqueny|one=colon costa-riqueny|other=colons costa-riquenys\n\
+c:CUC\tCUC	$\n\
+c:CUP\tCUP	$\n\
+cn:CUP\tpeso cubà|one=peso cubà|other=pesos cubans\n\
+cn:CVE\tescut de Cap Verd|one=escut de Cap Verd|other=escuts de Cap Verd\n\
+c:CZK\tCZK	Kč\n\
+cn:CZK\tcorona txeca|one=corona txeca|other=corones txeques\n\
+cn:DJF\tfranc de Djibouti|one=franc de Djibouti|other=francs de Djibouti\n\
+c:DKK\tDKK	kr\n\
+cn:DKK\tcorona danesa|one=corona danesa|other=corones daneses\n\
+c:DOP\tDOP	$\n\
+cn:DOP\tpeso dominicà|one=peso dominicà|other=pesos dominicans\n\
+cn:DZD\tdinar algerià|one=dinar algerià|other=dinars algerians\n\
+c:EGP\tEGP	E£\n\
+cn:EGP\tlliura egípcia|one=lliura egípcia|other=lliures egípcies\n\
+cn:ERN\tnakfa eritreu|one=nakfa eritreu|other=nakfes eritreus\n\
+c:ESP\t₧	₧\n\
+cn:ETB\tbirr etíop|one=birr etíop|other=birrs etíops\n\
+c:EUR\t€	€\n\
+cn:EUR\teuro|one=euro|other=euros\n\
+c:FJD\tFJD	$\n\
+cn:FJD\tdòlar fijià|one=dòlar fijià|other=dòlars fijians\n\
+c:FKP\tFKP	£\n\
+cn:FKP\tlliura de les illes Malvines|one=lliura de les illes Malvines|other=lliures de les illes Malvines\n\
+c:GBP\t£	£\n\
+cn:GBP\tlliura esterlina|one=lliura esterlina|other=lliures esterlines\n\
+c:GEL\tGEL	₾\n\
+cn:GEL\tlari|one=lari|other=laris\n\
+c:GHS\tGHS	GH₵\n\
+cn:GHS\tcedi ghanès|one=cedi ghanès|other=cedis ghanesos\n\
+c:GIP\tGIP	£\n\
+cn:GIP\tlliura de Gibraltar|one=lliura de Gibraltar|other=lliures de Gibraltar\n\
+cn:GMD\tdalasi gambià|one=dalasi gambià|other=dalasis gambians\n\
+c:GNF\tGNF	FG\n\
+cn:GNF\tfranc guineà|one=franc guineà|other=francs guineans\n\
+c:GTQ\tGTQ	Q\n\
+cn:GTQ\tquetzal|one=quetzal|other=quetzals\n\
+c:GYD\tGYD	$\n\
+cn:GYD\tdòlar de Guyana|one=dòlar de Guyana|other=dòlars de Guyana\n\
+c:HKD\tHK$	$\n\
+cn:HKD\tdòlar de Hong Kong|one=dòlar de Hong Kong|other=dòlars de Hong Kong\n\
+c:HNL\tHNL	L\n\
+cn:HNL\tlempira|one=lempira|other=lempires\n\
+c:HRK\tHRK	kn\n\
+cn:HTG\tgourde|one=gourde|other=gourdes\n\
+c:HUF\tHUF	Ft\n\
+cn:HUF\tfòrint|one=fòrint|other=fòrints\n\
+c:IDR\tIDR	Rp\n\
+cn:IDR\trupia indonèsia|one=rupia indonèsia|other=rupies indonèsies\n\
+c:ILS\t₪	₪\n\
+cn:ILS\tnou xéquel israelià|one=nou xéquel israelià|other=nous xéquels israelians\n\
+c:INR\t₹	₹\n\
+cn:INR\trupia índia|one=rupia índia|other=rupies índies\n\
+cn:IQD\tdinar iraquià|one=dinar iraquià|other=dinars iraquians\n\
+cn:IRR\trial iranià|one=rial iranià|other=rials iranians\n\
+c:ISK\tISK	kr\n\
+cn:ISK\tcorona islandesa|one=corona islandesa|other=corones islandeses\n\
+c:JMD\tJMD	$\n\
+cn:JMD\tdòlar jamaicà|one=dòlar jamaicà|other=dòlars jamaicans\n\
+cn:JOD\tdinar jordà|one=dinar jordà|other=dinars jordans\n\
+c:JPY\t¥	¥\n\
+cn:JPY\tien|one=ien|other=iens\n\
+cn:KES\txíling kenyà|one=xíling kenyà|other=xílings kenyans\n\
+c:KGS\tKGS	⃀\n\
+cn:KGS\tsom kirguís|one=som kirguís|other=soms kirguisos\n\
+c:KHR\tKHR	៛\n\
+cn:KHR\triel cambodjà|one=riel cambodjà|other=riels cambodjans\n\
+c:KMF\tKMF	CF\n\
+cn:KMF\tfranc de les Comores|one=franc de les Comores|other=francs de les Comores\n\
+c:KPW\tKPW	₩\n\
+cn:KPW\twon nord-coreà|one=won nord-coreà|other=wons nord-coreans\n\
+c:KRW\t₩	₩\n\
+cn:KRW\twon sud-coreà|one=won sud-coreà|other=wons sud-coreans\n\
+cn:KWD\tdinar kuwaitià|one=dinar kuwaitià|other=dinars kuwaitians\n\
+c:KYD\tKYD	$\n\
+cn:KYD\tdòlar de les illes Caiman|one=dòlar de les illes Caiman|other=dòlars de les illes Caiman\n\
+c:KZT\tKZT	₸\n\
+cn:KZT\ttenge|one=tenge|other=tenges\n\
+c:LAK\tLAK	₭\n\
+cn:LAK\tkip laosià|one=kip laosià|other=kips laosians\n\
+c:LBP\tLBP	L£\n\
+cn:LBP\tlliura libanesa|one=lliura libanesa|other=lliures libaneses\n\
+c:LKR\tLKR	Rs\n\
+cn:LKR\trupia de Sri Lanka|one=rupia de Sri Lanka|other=rupies de Sri Lanka\n\
+c:LRD\tLRD	$\n\
+cn:LRD\tdòlar liberià|one=dòlar liberià|other=dòlars liberians\n\
+cn:LSL\tloti|one=loti|other=lotis\n\
+c:LTL\tLTL	Lt\n\
+c:LVL\tLVL	Ls\n\
+cn:LYD\tdinar libi|one=dinar libi|other=dinars libis\n\
+cn:MAD\tdírham marroquí|one=dírham marroquí|other=dírhams marroquins\n\
+cn:MDL\tleu moldau|one=leu moldau|other=lei moldaus\n\
+c:MGA\tMGA	Ar\n\
+cn:MGA\tariary malgaix|one=ariary malgaix|other=ariarys malgaixos\n\
+cn:MKD\tdinar macedoni|one=dinar macedoni|other=dinars macedonis\n\
+c:MMK\tMMK	K\n\
+cn:MMK\tkyat de Myanmar|one=kyat de Myanmar|other=kyats de Myanmar\n\
+c:MNT\tMNT	₮\n\
+cn:MNT\ttögrög mongol|one=tögrög mongol|other=tögrögs mongols\n\
+cn:MOP\tpataca de Macau|one=pataca de Macau|other=pataques de Macau\n\
+cn:MRU\touguiya maurità|one=ouguiya maurità|other=ouguiyas mauritans\n\
+c:MUR\tMUR	Rs\n\
+cn:MUR\trupia mauriciana|one=rupia mauriciana|other=rupies mauricianes\n\
+cn:MVR\trupia de les Maldives|one=rupia de les Maldives|other=rupies de les Maldives\n\
+cn:MWK\tkwacha malawià|one=kwacha malawià|other=kwacha malawians\n\
+c:MXN\tMXN	$\n\
+cn:MXN\tpeso mexicà|one=peso mexicà|other=pesos mexicans\n\
+c:MYR\tMYR	RM\n\
+cn:MYR\tringgit|one=ringgit|other=ringgits\n\
+cn:MZN\tmetical moçambiquès|one=metical moçambiquès|other=meticals moçambiquesos\n\
+c:NAD\tNAD	$\n\
+cn:NAD\tdòlar namibià|one=dòlar namibià|other=dòlars namibians\n\
+c:NGN\tNGN	₦\n\
+cn:NGN\tnaira nigerià|one=naira nigerià|other=naires nigerians\n\
+c:NIO\tNIO	C$\n\
+cn:NIO\tcórdoba nicaragüenc|one=córdoba nicaragüenc|other=córdobas nicaragüencs\n\
+c:NOK\tNOK	kr\n\
+cn:NOK\tcorona noruega|one=corona noruega|other=corones noruegues\n\
+c:NPR\tNPR	Rs\n\
+cn:NPR\trupia nepalesa|one=rupia nepalesa|other=rupies nepaleses\n\
+c:NZD\tNZ$	$\n\
+cn:NZD\tdòlar neozelandès|one=dòlar neozelandès|other=dòlars neozelandesos\n\
+cn:OMR\trial omanita|one=rial omanita|other=rials omanites\n\
+cn:PAB\tbalboa|one=balboa|other=balboes\n\
+cn:PEN\tsol|one=sol|other=sols\n\
+cn:PGK\tkina|one=kina|other=kines\n\
+c:PHP\tPHP	₱\n\
+cn:PHP\tpeso filipí|one=peso filipí|other=pesos filipins\n\
+c:PKR\tPKR	Rs\n\
+cn:PKR\trupia pakistanesa|one=rupia pakistanesa|other=rupies pakistaneses\n\
+c:PLN\tPLN	zł\n\
+cn:PLN\tzloty|one=zloty|other=zlote\n\
+c:PYG\tPYG	₲\n\
+cn:PYG\tguaraní|one=guaraní|other=guaranís\n\
+cn:QAR\trial de Qatar|one=rial de Qatar|other=rials de Qatar\n\
+c:RON\tRON	lei\n\
+cn:RON\tleu romanès|one=leu romanès|other=lei romanesos\n\
+cn:RSD\tdinar serbi|one=dinar serbi|other=dinars serbis\n\
+c:RUB\tRUB	₽\n\
+cn:RUB\truble|one=ruble|other=rubles\n\
+c:RWF\tRWF	RF\n\
+cn:RWF\tfranc de Ruanda|one=franc de Ruanda|other=francs de Ruanda\n\
+cn:SAR\trial saudita|one=rial saudita|other=rials saudites\n\
+c:SBD\tSBD	$\n\
+cn:SBD\tdòlar de les illes Salomó|one=dòlar de les illes Salomó|other=dòlars de les illes Salomó\n\
+cn:SCR\trupia de les Seychelles|one=rupia de les Seychelles|other=rupies de les Seychelles\n\
+cn:SDG\tlliura sudanesa|one=lliura sudanesa|other=lliures sudaneses\n\
+c:SEK\tSEK	kr\n\
+cn:SEK\tcorona sueca|one=corona sueca|other=corones sueques\n\
+c:SGD\tSGD	$\n\
+cn:SGD\tdòlar de Singapur|one=dòlar de Singapur|other=dòlars de Singapur\n\
+c:SHP\tSHP	£\n\
+cn:SHP\tlliura de Santa Helena|one=lliura de Santa Helena|other=lliures de Santa Helena\n\
+cn:SLE\tleone de Sierra Leone|one=leone de Sierra Leone|other=leones de Sierra Leone\n\
+cn:SOS\txíling somali|one=xíling somali|other=xílings somalis\n\
+c:SRD\tSRD	$\n\
+cn:SRD\tdòlar de Surinam|one=dòlar de Surinam|other=dòlars de Surinam\n\
+c:SSP\tSSP	£\n\
+cn:SSP\tlliura del Sudan del Sud|one=lliura del Sudan del Sud|other=lliures del Sudan del Sud\n\
+c:STN\tSTN	Db\n\
+cn:STN\tdobra de São Tomé i Príncipe|one=dobra de São Tomé i Príncipe|other=dobras de São Tomé i Príncipe\n\
+c:SYP\tSYP	£\n\
+cn:SYP\tlliura siriana|one=lliura siriana|other=lliures sirianes\n\
+cn:SZL\tlilangeni swazi|one=lilangeni swazi|other=emalangeni swazis\n\
+c:THB\t฿	฿\n\
+cn:THB\tbaht|one=baht|other=bahts\n\
+cn:TJS\tsomoni tadjik|one=somoni tadjik|other=somonis tadjiks\n\
+cn:TMT\tmanat turcman|one=manat turcman|other=manats turcmans\n\
+cn:TND\tdinar tunisià|one=dinar tunisià|other=dinars tunisians\n\
+c:TOP\tTOP	T$\n\
+cn:TOP\tpa‘anga tongà|one=pa‘anga tongà|other=pa‘angas tongans\n\
+c:TRY\tTRY	₺\n\
+cn:TRY\tlira turca|one=lira turca|other=lires turques\n\
+c:TTD\tTTD	$\n\
+cn:TTD\tdòlar de Trinitat i Tobago|one=dòlar de Trinitat i Tobago|other=dòlars de Trinitat i Tobago\n\
+c:TWD\tNT$	$\n\
+cn:TWD\tnou dòlar de Taiwan|one=nou dòlar de Taiwan|other=nous dòlars de Taiwan\n\
+cn:TZS\txíling tanzà|one=xíling tanzà|other=xílings tanzans\n\
+c:UAH\tUAH	₴\n\
+cn:UAH\thrívnia|one=hrívnia|other=hrívnies\n\
+cn:UGX\txíling ugandès|one=xíling ugandès|other=xílings ugandesos\n\
+c:USD\tUSD	$\n\
+cn:USD\tdòlar dels Estats Units|one=dòlar dels Estats Units|other=dòlars dels Estats Units\n\
+c:UYU\tUYU	$\n\
+cn:UYU\tpeso uruguaià|one=peso uruguaià|other=pesos uruguaians\n\
+cn:UZS\tsom uzbek|one=som uzbek|other=soms uzbeks\n\
+c:VEF\tVEF	Bs F\n\
+cn:VES\tbolívar veneçolà|one=bolívar veneçolà|other=bolívars veneçolans\n\
+c:VND\t₫	₫\n\
+cn:VND\tdong vietnamita|one=dong vietnamita|other=dongs vietnamites\n\
+cn:VUV\tvatu de Vanuatu|one=vatu de Vanuatu|other=vatus de Vanuatu\n\
+cn:WST\ttala samoà|one=tala samoà|other=tales samoans\n\
+c:XAF\tFCFA	FCFA\n\
+cn:XAF\tfranc CFA BEAC|one=franc CFA BEAC|other=francs CFA BEAC\n\
+c:XCD\tXCD	$\n\
+cn:XCD\tdòlar del Carib Oriental|one=dòlar del Carib Oriental|other=dòlars del Carib Oriental\n\
+cn:XCG\tflorí de les Antilles|one=florí de les Antilles|other=florins de les Antilles\n\
+c:XOF\tF CFA	F CFA\n\
+cn:XOF\tfranc CFA BCEAO|one=franc CFA BCEAO|other=francs CFA BCEAO\n\
+c:XPF\tCFPF	CFPF\n\
+cn:XPF\tfranc CFP|one=franc CFP|other=francs CFP\n\
+cn:YER\trial iemenita|one=rial iemenita|other=rials iemenites\n\
+c:ZAR\tZAR	R\n\
+cn:ZAR\trand sud-africà|one=rand sud-africà|other=rands sud-africans\n\
+c:ZMW\tZMW	ZK\n\
+cn:ZMW\tkwacha zambià|one=kwacha zambià|other=kwacha zambians\n\
+cn:ZWG\tor de Zimbàbue|one=or de Zimbàbue|other=or de Zimbàbue\n\
+u:long:per\t{0} per {1}\n\
+u:long:acre\tone={0} acre|other={0} acres\n\
+u:long:bit\tone={0} bit|other={0} bits\n\
+u:long:byte\tone={0} byte|other={0} bytes\n\
+u:long:celsius\tone={0} grau Celsius|other={0} graus Celsius\n\
+u:long:centimeter\tone={0} centímetre|other={0} centímetres|per={0} per centímetre\n\
+u:long:day\tone={0} dia|other={0} dies|per={0} per dia\n\
+u:long:degree\tone={0} grau|other={0} graus\n\
+u:long:fahrenheit\tone={0} grau Fahrenheit|other={0} graus Fahrenheit\n\
+u:long:fluid-ounce\tone={0} unça líquida|other={0} unces líquides\n\
+u:long:foot\tone={0} peu|other={0} peus|per={0} per peu\n\
+u:long:gallon\tone={0} galó|other={0} galons|per={0} per galó\n\
+u:long:gigabit\tone={0} gigabit|other={0} gigabits\n\
+u:long:gigabyte\tone={0} gigabyte|other={0} gigabytes\n\
+u:long:gram\tone={0} gram|other={0} grams|per={0} per gram\n\
+u:long:hectare\tone={0} hectàrea|other={0} hectàrees\n\
+u:long:hour\tone={0} hora|other={0} hores|per={0} per hora\n\
+u:long:inch\tone={0} polzada|other={0} polzades|per={0} per polzada\n\
+u:long:kilobit\tone={0} kilobit|other={0} kilobits\n\
+u:long:kilobyte\tone={0} kilobyte|other={0} kilobytes\n\
+u:long:kilogram\tone={0} quilogram|other={0} quilograms|per={0} per quilogram\n\
+u:long:kilometer\tone={0} quilòmetre|other={0} quilòmetres|per={0} per quilòmetre\n\
+u:long:liter\tone={0} litre|other={0} litres|per={0} per litre\n\
+u:long:megabit\tone={0} megabit|other={0} megabits\n\
+u:long:megabyte\tone={0} megabyte|other={0} megabytes\n\
+u:long:meter\tone={0} metre|other={0} metres|per={0} per metre\n\
+u:long:microsecond\tone={0} microsegon|other={0} microsegons\n\
+u:long:mile\tone={0} milla|other={0} milles\n\
+u:long:mile-scandinavian\tone={0} milla escandinava|other={0} milles escandinaves\n\
+u:long:milliliter\tone={0} mil·lilitre|other={0} mil·lilitres\n\
+u:long:millimeter\tone={0} mil·límetre|other={0} mil·límetres\n\
+u:long:millisecond\tone={0} mil·lisegon|other={0} mil·lisegons\n\
+u:long:minute\tone={0} minut|other={0} minuts|per={0} per minut\n\
+u:long:month\tone={0} mes|other={0} mesos|per={0} per mes\n\
+u:long:nanosecond\tone={0} nanosegon|other={0} nanosegons\n\
+u:long:ounce\tone={0} unça|other={0} unces|per={0} per unça\n\
+u:long:percent\tone={0} per cent|other={0} per cent\n\
+u:long:petabyte\tone={0} petabyte|other={0} petabytes\n\
+u:long:pound\tone={0} lliura|other={0} lliures|per={0} per lliura\n\
+u:long:second\tone={0} segon|other={0} segons|per={0} per segon\n\
+u:long:stone\tone={0} pedra|other={0} pedres\n\
+u:long:terabit\tone={0} terabit|other={0} terabits\n\
+u:long:terabyte\tone={0} terabyte|other={0} terabytes\n\
+u:long:week\tone={0} setmana|other={0} setmanes|per={0} per setmana\n\
+u:long:yard\tone={0} iarda|other={0} iardes\n\
+u:long:year\tone={0} any|other={0} anys|per={0} per any\n\
+u:long:liter-per-kilometer\tone={0} litre per quilòmetre|other={0} litres per quilòmetre\n\
+u:long:mile-per-gallon\tone={0} milla per galó|other={0} milles per galó\n\
+u:long:kilometer-per-hour\tone={0} quilòmetre per hora|other={0} quilòmetres per hora\n\
+u:long:meter-per-second\tone={0} metre per segon|other={0} metres per segon\n\
+u:long:mile-per-hour\tone={0} milla per hora|other={0} milles per hora\n\
+u:short:per\t{0}/{1}\n\
+u:short:acre\tother={0} ac\n\
+u:short:bit\tone={0} bit|other={0} bits\n\
+u:short:byte\tone={0} B|other={0} B\n\
+u:short:celsius\tone={0} °C|other={0} °C\n\
+u:short:centimeter\tother={0} cm|per={0}/cm\n\
+u:short:day\tone={0} dia|other={0} dies|per={0}/d\n\
+u:short:degree\tother={0}°\n\
+u:short:fahrenheit\tone={0} °F|other={0} °F\n\
+u:short:fluid-ounce\tone={0} fl oz|other={0} fl oz\n\
+u:short:foot\tother={0} ft|per={0}/ft\n\
+u:short:gallon\tone={0} gal|other={0} gal|per={0}/gal\n\
+u:short:gigabit\tother={0} Gb\n\
+u:short:gigabyte\tother={0} GB\n\
+u:short:gram\tother={0} g|per={0}/g\n\
+u:short:hectare\tother={0} ha\n\
+u:short:hour\tother={0} h|per={0}/h\n\
+u:short:inch\tother={0} in|per={0}/in\n\
+u:short:kilobit\tother={0} kb\n\
+u:short:kilobyte\tother={0} kB\n\
+u:short:kilogram\tother={0} kg|per={0}/kg\n\
+u:short:kilometer\tother={0} km|per={0}/km\n\
+u:short:liter\tother={0} l|per={0}/l\n\
+u:short:megabit\tone={0} Mbit|other={0} Mbit\n\
+u:short:megabyte\tother={0} MB\n\
+u:short:meter\tother={0} m|per={0}/m\n\
+u:short:microsecond\tother={0} μs\n\
+u:short:mile\tother={0} mi\n\
+u:short:mile-scandinavian\tother={0} smi\n\
+u:short:milliliter\tone={0} ml|other={0} ml\n\
+u:short:millimeter\tother={0} mm\n\
+u:short:millisecond\tother={0} ms\n\
+u:short:minute\tother={0} min|per={0}/min\n\
+u:short:month\tone={0} mes|other={0} m|per={0}/m\n\
+u:short:nanosecond\tother={0} ns\n\
+u:short:ounce\tother={0} oz|per={0}/oz\n\
+u:short:percent\tone={0} %|other={0} %\n\
+u:short:petabyte\tother={0} PB\n\
+u:short:pound\tother={0} lb|per={0}/lb\n\
+u:short:second\tother={0} s|per={0}/s\n\
+u:short:stone\tother={0} st\n\
+u:short:terabit\tother={0} Tb\n\
+u:short:terabyte\tother={0} TB\n\
+u:short:week\tone={0} setm.|other={0} setm.|per={0}/setm.\n\
+u:short:yard\tother={0} yd\n\
+u:short:year\tone={0} any|other={0} anys|per={0}/a\n\
+u:short:liter-per-kilometer\tone={0} l/km|other={0} l/km\n\
+u:short:mile-per-gallon\tone={0} mi/gal|other={0} mi/gal\n\
+u:short:kilometer-per-hour\tother={0} km/h\n\
+u:short:meter-per-second\tother={0} m/s\n\
+u:short:mile-per-hour\tother={0} mi/h\n\
+u:narrow:per\t{0}/{1}\n\
+u:narrow:acre\tother={0} ac\n\
+u:narrow:bit\tone={0} bit|other={0} bits\n\
+u:narrow:byte\tone={0} B|other={0} B\n\
+u:narrow:celsius\tone={0} °C|other={0} °C\n\
+u:narrow:centimeter\tother={0} cm|per={0}/cm\n\
+u:narrow:day\tone={0} d|other={0} d|per={0}/d\n\
+u:narrow:degree\tother={0}°\n\
+u:narrow:fahrenheit\tone={0}°F|other={0}°F\n\
+u:narrow:fluid-ounce\tone={0} fl oz|other={0} fl oz\n\
+u:narrow:foot\tother={0} ft|per={0}/ft\n\
+u:narrow:gallon\tone={0} gal|other={0} gal|per={0}/gal\n\
+u:narrow:gigabit\tother={0} Gb\n\
+u:narrow:gigabyte\tother={0} GB\n\
+u:narrow:gram\tother={0} g|per={0}/g\n\
+u:narrow:hectare\tother={0} ha\n\
+u:narrow:hour\tother={0} h|per={0}/h\n\
+u:narrow:inch\tother={0} in|per={0}/in\n\
+u:narrow:kilobit\tother={0} kb\n\
+u:narrow:kilobyte\tother={0} kB\n\
+u:narrow:kilogram\tother={0} kg|per={0}/kg\n\
+u:narrow:kilometer\tother={0} km|per={0}/km\n\
+u:narrow:liter\tother={0} l|per={0}/l\n\
+u:narrow:megabit\tone={0} Mbit|other={0} Mbit\n\
+u:narrow:megabyte\tother={0} MB\n\
+u:narrow:meter\tother={0} m|per={0}/m\n\
+u:narrow:microsecond\tother={0} μs\n\
+u:narrow:mile\tother={0} mi\n\
+u:narrow:mile-scandinavian\tother={0} smi\n\
+u:narrow:milliliter\tone={0} ml|other={0} ml\n\
+u:narrow:millimeter\tother={0} mm\n\
+u:narrow:millisecond\tother={0} ms\n\
+u:narrow:minute\tother={0} min|per={0}/min\n\
+u:narrow:month\tone={0} m|other={0} m|per={0}/m\n\
+u:narrow:nanosecond\tother={0} ns\n\
+u:narrow:ounce\tother={0} oz|per={0}/oz\n\
+u:narrow:percent\tone={0} %|other={0} %\n\
+u:narrow:petabyte\tother={0} PB\n\
+u:narrow:pound\tother={0} lb|per={0}/lb\n\
+u:narrow:second\tother={0} s|per={0}/s\n\
+u:narrow:stone\tother={0} st\n\
+u:narrow:terabit\tother={0} Tb\n\
+u:narrow:terabyte\tother={0} TB\n\
+u:narrow:week\tone={0} setm.|other={0} setm.|per={0}/setm.\n\
+u:narrow:yard\tother={0} yd\n\
+u:narrow:year\tone={0} any|other={0} anys|per={0}/any\n\
+u:narrow:liter-per-kilometer\tone={0} l/km|other={0} l/km\n\
+u:narrow:mile-per-gallon\tone={0} mi/gal|other={0} mi/gal\n\
+u:narrow:kilometer-per-hour\tother={0} km/h\n\
+u:narrow:meter-per-second\tother={0} m/s\n\
+u:narrow:mile-per-hour\tother={0} mi/h\n\
+dur:hm\th:mm\n\
+l:conjunction:long\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:conjunction:short\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:conjunction:narrow\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:disjunction:long\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:disjunction:short\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:disjunction:narrow\t2={0} o {1}|start={0}, {1}|middle={0}, {1}|end={0} o {1}\n\
+l:unit:long\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:unit:short\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+l:unit:narrow\t2={0} i {1}|start={0}, {1}|middle={0}, {1}|end={0} i {1}\n\
+r:long:year\tf-one=d’aquí a {0} any|f-other=d’aquí a {0} anys|p-one=fa {0} any|p-other=fa {0} anys|-1=l’any passat|0=enguany|1=l’any que ve\n\
+r:long:quarter\tf-one=d’aquí a {0} trimestre|f-other=d’aquí a {0} trimestres|p-one=fa {0} trimestre|p-other=fa {0} trimestres|-1=el trimestre passat|0=aquest trimestre|1=el trimestre que ve\n\
+r:long:month\tf-one=d’aquí a {0} mes|f-other=d’aquí a {0} mesos|p-one=fa {0} mes|p-other=fa {0} mesos|-1=el mes passat|0=aquest mes|1=el mes que ve\n\
+r:long:week\tf-one=d’aquí a {0} setmana|f-other=d’aquí a {0} setmanes|p-one=fa {0} setmana|p-other=fa {0} setmanes|-1=la setmana passada|0=aquesta setmana|1=la setmana que ve\n\
+r:long:day\tf-one=d’aquí a {0} dia|f-other=d’aquí a {0} dies|p-one=fa {0} dia|p-other=fa {0} dies|-2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat\n\
+r:long:hour\tf-one=d’aquí a {0} hora|f-other=d’aquí a {0} hores|p-one=fa {0} hora|p-other=fa {0} hores|0=aquesta hora\n\
+r:long:minute\tf-one=d’aquí a {0} minut|f-other=d’aquí a {0} minuts|p-one=fa {0} minut|p-other=fa {0} minuts|0=aquest minut\n\
+r:long:second\tf-one=d’aquí a {0} segon|f-other=d’aquí a {0} segons|p-one=fa {0} segon|p-other=fa {0} segons|0=ara\n\
+r:short:year\tf-one=d’aquí a {0} any|f-other=d’aquí a {0} anys|p-one=fa {0} any|p-other=fa {0} anys|-1=l’any passat|0=enguany|1=l’any que ve\n\
+r:short:quarter\tf-one=d’aquí a {0} trim.|f-other=d’aquí a {0} trim.|p-one=fa {0} trim.|p-other=fa {0} trim.|-1=el trim. passat|0=aquest trim.|1=el trim. que ve\n\
+r:short:month\tf-one=d’aquí a {0} mes|f-other=d’aquí a {0} mesos|p-one=fa {0} mes|p-other=fa {0} mesos|-1=el mes passat|0=aquest mes|1=el mes que ve\n\
+r:short:week\tf-one=d’aquí a {0} setm.|f-other=d’aquí a {0} setm.|p-one=fa {0} setm.|p-other=fa {0} setm.|-1=la setm. passada|0=aquesta setm.|1=la setm. que ve\n\
+r:short:day\tf-one=d’aquí a {0} dia|f-other=d’aquí a {0} dies|p-one=fa {0} dia|p-other=fa {0} dies|-2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat\n\
+r:short:hour\tf-one=d’aquí a {0} h|f-other=d’aquí a {0} h|p-one=fa {0} h|p-other=fa {0} h|0=aquesta hora\n\
+r:short:minute\tf-one=d’aquí a {0} min|f-other=d’aquí a {0} min|p-one=fa {0} min|p-other=fa {0} min|0=aquest minut\n\
+r:short:second\tf-one=d’aquí a {0} s|f-other=d’aquí a {0} s|p-one=fa {0} s|p-other=fa {0} s|0=ara\n\
+r:narrow:year\tf-one=d’aquí a {0} any|f-other=d’aquí a {0} anys|p-one=fa {0} any|p-other=fa {0} anys|-1=l’any passat|0=enguany|1=l’any que ve\n\
+r:narrow:quarter\tf-one=d’aquí a {0} trim.|f-other=d’aquí a {0} trim.|p-one=fa {0} trim.|p-other=fa {0} trim.|-1=trim. passat|0=aquest trim.|1=trim. vinent\n\
+r:narrow:month\tf-one=d’aquí a {0} mes|f-other=d’aquí a {0} mesos|p-one=fa {0} mes|p-other=fa {0} mesos|-1=el mes passat|0=aquest mes|1=el mes que ve\n\
+r:narrow:week\tf-one=d’aquí a {0} setm.|f-other=d’aquí a {0} setm.|p-one=fa {0} setm.|p-other=fa {0} setm.|-1=la setm. passada|0=aquesta setm.|1=la setm. que ve\n\
+r:narrow:day\tf-one=d’aquí a {0} dia|f-other=d’aquí a {0} dies|p-one=fa {0} dia|p-other=fa {0} dies|-2=abans-d’ahir|-1=ahir|0=avui|1=demà|2=demà passat\n\
+r:narrow:hour\tf-one=d‘aquí a {0} h|f-other=d‘aquí a {0} h|p-one=fa {0} h|p-other=fa {0} h|0=aquesta hora\n\
+r:narrow:minute\tf-one=d’aquí a {0} min|f-other=d’aquí a {0} min|p-one=fa {0} min|p-other=fa {0} min|0=aquest minut\n\
+r:narrow:second\tf-one=d’aquí a {0} s|f-other=d’aquí a {0} s|p-one=fa {0} s|p-other=fa {0} s|0=ara\n\
 ";
