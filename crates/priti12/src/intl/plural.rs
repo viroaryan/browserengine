@@ -187,10 +187,9 @@ impl<'a> Tokens<'a> {
             let c = bytes[i];
             if c.is_ascii_whitespace() {
                 i += 1;
-            } else if c == b'!' && bytes.get(i + 1) == Some(&b'=') {
-                words.push(&src[i..i + 2]);
-                i += 2;
-            } else if c == b'.' && bytes.get(i + 1) == Some(&b'.') {
+            } else if (c == b'!' && bytes.get(i + 1) == Some(&b'='))
+                || (c == b'.' && bytes.get(i + 1) == Some(&b'.'))
+            {
                 words.push(&src[i..i + 2]);
                 i += 2;
             } else if matches!(c, b'=' | b'%' | b',') {

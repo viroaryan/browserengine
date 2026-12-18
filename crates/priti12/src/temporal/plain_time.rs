@@ -53,8 +53,8 @@ pub(crate) fn to_time(vm: &mut Vm, item: &Val, opts: &Val) -> Result<Time, Val> 
         if let Some(s) = slot_of(vm, item) {
             let found = match &s {
                 Slot::PlainTime(t) => Some(*t),
-                Slot::PlainDateTime(dt) => Some(dt.time),
-                Slot::ZonedDateTime { ns, tz } => Some(date_time_for(tz, *ns).time),
+                Slot::PlainDateTime(dt, _) => Some(dt.time),
+                Slot::ZonedDateTime { ns, tz, .. } => Some(date_time_for(tz, *ns).time),
                 _ => None,
             };
             if let Some(t) = found {

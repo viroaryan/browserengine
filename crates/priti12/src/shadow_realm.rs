@@ -160,8 +160,8 @@ fn wrapped_function_create(vm: &mut Vm, target: ObjRef) -> R {
 fn copy_name_and_length(vm: &mut Vm, f: ObjRef, target: ObjRef) -> Result<(), Val> {
     let mut len = 0.0;
     let has_len = vm.get_own_property_descriptor_v(target, &Val::str("length"))?;
-    if !has_len.is_undefined() {
-        if let Val::Number(n) = vm.get_v(&Val::Object(target), "length")? {
+    if !has_len.is_undefined()
+        && let Val::Number(n) = vm.get_v(&Val::Object(target), "length")? {
             len = if n == f64::INFINITY {
                 f64::INFINITY
             } else if n == f64::NEG_INFINITY {
@@ -170,7 +170,6 @@ fn copy_name_and_length(vm: &mut Vm, f: ObjRef, target: ObjRef) -> Result<(), Va
                 to_integer_or_infinity(n).max(0.0)
             };
         }
-    }
     let ro = |v| Property { slot: Slot::Data(v), enumerable: false, writable: false, configurable: true };
     vm.heap.insert_prop(f, Rc::from("length"), ro(Val::Number(len)));
     let name = vm.get_v(&Val::Object(target), "name")?;

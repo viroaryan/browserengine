@@ -154,9 +154,7 @@ impl CardTable {
     }
 
     pub fn clear_all(&mut self) {
-        for c in &mut self.cards {
-            *c = CardState::Clean;
-        }
+        self.cards.fill(CardState::Clean);
         self.dirty_count = 0;
     }
 
@@ -511,7 +509,7 @@ impl WriteBarrierAnalyzer {
         self.remset.prune(heap, &self.generations);
 
         // Rebuild dirty cards for any remaining old->young edges in remset.
-        for (&parent, _) in &self.remset.entries {
+        for &parent in self.remset.entries.keys() {
             self.card_table.mark_dirty(parent);
         }
 
@@ -1689,7 +1687,7 @@ mod tests {
         // Start incremental cycle and scan only 1 object (`root` becomes Black, `a` becomes Gray).
         gc.begin_cycle(&mut heap);
         gc.shade_obj(root);
-        let done = gc.step_mark(&mut heap, 1);
+        let done = gc.step_mark(&heap, 1);
         assert!(!done);
         assert_eq!(gc.obj_colors[root.0 as usize], Color::Black);
         assert_eq!(gc.obj_colors[hidden_white_1.0 as usize], Color::White);
@@ -1705,7 +1703,7 @@ mod tests {
 
         // Finish marking, remark, and sweeping.
         while gc.phase == GcPhase::Marking {
-            gc.step_mark(&mut heap, 2);
+            gc.step_mark(&heap, 2);
         }
         gc.finalize_remark(&mut heap);
         while gc.phase == GcPhase::Sweeping {
@@ -1729,14 +1727,14 @@ mod tests {
 
         gc.begin_cycle(&mut heap);
         gc.shade_obj(root);
-        gc.step_mark(&mut heap, 1);
+        gc.step_mark(&heap, 1);
 
         // Allocate fresh objects mid-marking without linking them to `root`.
         let mid_alloc = alloc_ordinary(&mut heap);
         gc.on_alloc_obj(mid_alloc);
 
         while gc.phase == GcPhase::Marking {
-            gc.step_mark(&mut heap, 8);
+            gc.step_mark(&heap, 8);
         }
         gc.finalize_remark(&mut heap);
         while gc.phase == GcPhase::Sweeping {
@@ -1797,7 +1795,7 @@ mod tests {
             gc.shade_obj(r);
         }
         while gc.phase == GcPhase::Marking {
-            gc.step_mark(&mut heap, 2);
+            gc.step_mark(&heap, 2);
         }
         let jobs = gc.finalize_remark(&mut heap);
         while gc.phase == GcPhase::Sweeping {

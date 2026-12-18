@@ -164,7 +164,7 @@ fn round(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = round_options(vm, &arg(args, 0))?;
     let (inc, mode, smallest) = round_settings(vm, o, false)?;
     let max = (iso::NS_PER_DAY / smallest.ns()) as u64;
-    if u64::from(inc) > max || max % u64::from(inc) != 0 {
+    if u64::from(inc) > max || !max.is_multiple_of(u64::from(inc)) {
         return Err(vm.range_error_v("roundingIncrement does not divide a day evenly"));
     }
     let r = round_as_if_positive(ns, i128::from(inc) * smallest.ns(), mode);
@@ -222,5 +222,5 @@ fn to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) 
 fn to_zoned_date_time_iso(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let ns = this_ns(vm, &this)?;
     let tz = to_time_zone(vm, &arg(args, 0))?;
-    super::zoned::create_zdt(vm, ns, tz, None)
+    super::zoned::create_zdt(vm, ns, tz, Cal::Iso, None)
 }

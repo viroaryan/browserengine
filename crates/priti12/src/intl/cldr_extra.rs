@@ -1901,7 +1901,7 @@ pub fn select_extra_plural(lang: &str, ordinal: bool, n: f64) -> PluralCategory 
         }
         // Assamese & Brazilian Portuguese: 0..=1 -> one.
         "as" | "pt" => {
-            if abs >= 0.0 && abs <= 1.0 {
+            if (0.0..=1.0).contains(&abs) {
                 PluralCategory::One
             } else {
                 PluralCategory::Other
@@ -2151,6 +2151,7 @@ pub struct IanaTimezone {
     pub dst_rule: DstRuleKind,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn tz(
     id: &'static str,
     region: &'static str,

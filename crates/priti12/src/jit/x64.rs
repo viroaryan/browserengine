@@ -261,7 +261,7 @@ impl Masm for X64 {
             self.b(&[0x48, 0xC1, 0xE9, 0x20]); // shr rcx, 32
             self.jcc(JNE, big_l); // x >= 2^32 -> hardware div fallback
             let d = divisor as u128;
-            let magic = (((1u128 << 64) + d - 1) / d) as u64;
+            let magic = (1u128 << 64).div_ceil(d) as u64;
             self.b(&[0x49, 0x89, 0xC0]); // mov r8, rax (save x)
             self.b(&[0x48, 0xB9]); // mov rcx, magic
             self.buf.extend_from_slice(&magic.to_le_bytes());

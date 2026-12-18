@@ -118,12 +118,12 @@ pub(crate) fn add_instant(ns: i128, time: i128) -> TRes<i128> {
 }
 
 /// AddZonedDateTime.
-pub(crate) fn add_zoned(ns: i128, tz: &TimeZone, d: &InternalDuration, overflow: Overflow) -> TRes<i128> {
+pub(crate) fn add_zoned(ns: i128, tz: &TimeZone, cal: Cal, d: &InternalDuration, overflow: Overflow) -> TRes<i128> {
     if d.date.sign() == 0 {
         return add_instant(ns, d.time);
     }
     let dt = date_time_for(tz, ns);
-    let added = date_add(dt.date, &d.date, overflow)?;
+    let added = date_add(cal, dt.date, &d.date, overflow)?;
     let inter = IsoDateTime::new(added, dt.time);
     if !iso::date_time_within_limits(inter) {
         return Err(TErr::range("date-time out of range"));
@@ -133,7 +133,7 @@ pub(crate) fn add_zoned(ns: i128, tz: &TimeZone, d: &InternalDuration, overflow:
 }
 
 /// DifferenceZonedDateTime.
-pub(crate) fn diff_zoned(ns1: i128, ns2: i128, tz: &TimeZone, largest: Unit) -> TRes<InternalDuration> {
+pub(crate) fn diff_zoned(ns1: i128, ns2: i128, tz: &TimeZone, cal: Cal, largest: Unit) -> TRes<InternalDuration> {
     if ns1 == ns2 {
         return Ok(InternalDuration::default());
     }
@@ -164,7 +164,7 @@ pub(crate) fn diff_zoned(ns1: i128, ns2: i128, tz: &TimeZone, largest: Unit) -> 
     let Some((inter_date, time)) = found else {
         return Err(TErr::range("could not compute the difference in this time zone"));
     };
-    let date = date_until(start.date, inter_date, largest.larger(Unit::Day));
+    let date = date_until(cal, start.date, inter_date, largest.larger(Unit::Day))?;
     Ok(InternalDuration { date, time })
 }
 
@@ -174,6 +174,7 @@ pub(crate) fn diff_zoned_rounded(
     ns1: i128,
     ns2: i128,
     tz: &TimeZone,
+    cal: Cal,
     largest: Unit,
     inc: u32,
     smallest: Unit,
@@ -183,22 +184,22 @@ pub(crate) fn diff_zoned_rounded(
         let time = round_time(ns2 - ns1, inc, smallest, mode)?;
         return Ok(InternalDuration { date: DateDuration::default(), time });
     }
-    let diff = diff_zoned(ns1, ns2, tz, largest)?;
+    let diff = diff_zoned(ns1, ns2, tz, cal, largest)?;
     if smallest == Unit::Nanosecond && inc == 1 {
         return Ok(diff);
     }
     let dt = date_time_for(tz, ns1);
-    round_relative(&diff, ns2, Anchor { dt, tz: Some(tz) }, largest, inc, smallest, mode)
+    round_relative(&diff, ns2, Anchor { dt, tz: Some(tz), cal, origin_ns: ns1 }, largest, inc, smallest, mode)
 }
 
 /// DifferenceZonedDateTimeWithTotal.
-pub(crate) fn diff_zoned_total(ns1: i128, ns2: i128, tz: &TimeZone, unit: Unit) -> TRes<f64> {
+pub(crate) fn diff_zoned_total(ns1: i128, ns2: i128, tz: &TimeZone, cal: Cal, unit: Unit) -> TRes<f64> {
     if !unit.is_date() {
         return Ok(total_time(ns2 - ns1, unit));
     }
-    let diff = diff_zoned(ns1, ns2, tz, unit)?;
+    let diff = diff_zoned(ns1, ns2, tz, cal, unit)?;
     let dt = date_time_for(tz, ns1);
-    total_relative(&diff, ns2, Anchor { dt, tz: Some(tz) }, unit)
+    total_relative(&diff, ns2, Anchor { dt, tz: Some(tz), cal, origin_ns: ns1 }, unit)
 }
 
 // ---------------------------------------------------------------------------
@@ -240,18 +241,18 @@ pub(crate) fn install(vm: &mut Vm, ns: ObjRef) {
 
 cal_getters!(Class::ZonedDateTime);
 
-fn this_zdt(vm: &mut Vm, this: &Val) -> Result<(i128, TimeZone), Val> {
+fn this_zdt(vm: &mut Vm, this: &Val) -> Result<(i128, TimeZone, Cal), Val> {
     match this_slot(vm, this, Class::ZonedDateTime)? {
-        Slot::ZonedDateTime { ns, tz } => Ok((ns, tz)),
+        Slot::ZonedDateTime { ns, tz, cal } => Ok((ns, tz, cal)),
         _ => unreachable!(),
     }
 }
 
-pub(crate) fn create_zdt(vm: &mut Vm, ns: i128, tz: TimeZone, nt: Option<ObjRef>) -> R {
+pub(crate) fn create_zdt(vm: &mut Vm, ns: i128, tz: TimeZone, cal: Cal, nt: Option<ObjRef>) -> R {
     if !iso::valid_epoch_ns(ns) {
         return Err(vm.range_error_v("instant out of range"));
     }
-    create(vm, Slot::ZonedDateTime { ns, tz }, nt)
+    create(vm, Slot::ZonedDateTime { ns, tz, cal }, nt)
 }
 
 fn ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
@@ -266,26 +267,26 @@ fn ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
         return Err(vm.range_error_v(&format!("invalid time zone: {s}")));
     };
     let tz = t(vm, super::tz::time_zone_from_id(&id))?;
-    ctor_calendar(vm, &arg(args, 2))?;
-    create_zdt(vm, ns, tz, nt)
+    let cal = ctor_calendar(vm, &arg(args, 2))?;
+    create_zdt(vm, ns, tz, cal, nt)
 }
 
 /// ToTemporalZonedDateTime.
-pub(crate) fn to_zdt(vm: &mut Vm, item: &Val, opts: &Val) -> Result<(i128, TimeZone), Val> {
+pub(crate) fn to_zdt(vm: &mut Vm, item: &Val, opts: &Val) -> Result<(i128, TimeZone, Cal), Val> {
     let mut ob = OffsetBehaviour::Option;
     let mut matching = MatchBehaviour::Exactly;
-    let (date, time, tz, offset, disamb, opt);
+    let (date, time, tz, offset, disamb, opt, cal);
     if let Val::Object(obj) = item {
-        if let Some(Slot::ZonedDateTime { ns, tz }) = slot_of(vm, item) {
+        if let Some(Slot::ZonedDateTime { ns, tz, cal }) = slot_of(vm, item) {
             let o = options(vm, opts)?;
             disambiguation(vm, o)?;
             offset_option(vm, o, OffsetOpt::Reject)?;
             overflow(vm, o)?;
-            return Ok((ns, tz));
+            return Ok((ns, tz, cal));
         }
-        calendar_with_iso_default(vm, *obj)?;
+        cal = calendar_with_iso_default(vm, *obj)?;
         let want = Want { offset: true, time_zone: true, ..Want::DATE_TIME };
-        let f = prepare_fields(vm, *obj, want, Required::TimeZone)?;
+        let f = prepare_fields(vm, cal, *obj, want, Required::TimeZone)?;
         let o = options(vm, opts)?;
         disamb = disambiguation(vm, o)?;
         opt = offset_option(vm, o, OffsetOpt::Reject)?;
@@ -293,7 +294,7 @@ pub(crate) fn to_zdt(vm: &mut Vm, item: &Val, opts: &Val) -> Result<(i128, TimeZ
         tz = f.time_zone.clone().expect("timeZone is required");
         offset = f.offset.as_ref().map(|x| x.1);
         let tf = f.time_or_zero();
-        date = t(vm, date_from_fields(f, ov))?;
+        date = t(vm, date_from_fields(cal, f, ov))?;
         time = Some(t(vm, regulate_time(tf, ov))?);
         if offset.is_none() {
             ob = OffsetBehaviour::Wall;
@@ -325,7 +326,7 @@ pub(crate) fn to_zdt(vm: &mut Vm, item: &Val, opts: &Val) -> Result<(i128, TimeZ
                 Some(ns)
             }
         };
-        parsed_calendar(vm, &p.calendar)?;
+        cal = parsed_calendar(vm, &p.calendar)?;
         let o = options(vm, opts)?;
         disamb = disambiguation(vm, o)?;
         opt = offset_option(vm, o, OffsetOpt::Reject)?;
@@ -335,47 +336,47 @@ pub(crate) fn to_zdt(vm: &mut Vm, item: &Val, opts: &Val) -> Result<(i128, TimeZ
     }
     let off = if ob == OffsetBehaviour::Option { offset.unwrap_or(0) } else { 0 };
     let ns = t(vm, interpret_offset(date, time, ob, off, &tz, disamb, opt, matching))?;
-    Ok((ns, tz))
+    Ok((ns, tz, cal))
 }
 
 fn from(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, tz) = to_zdt(vm, &arg(args, 0), &arg(args, 1))?;
-    create_zdt(vm, ns, tz, None)
+    let (ns, tz, cal) = to_zdt(vm, &arg(args, 0), &arg(args, 1))?;
+    create_zdt(vm, ns, tz, cal, None)
 }
 
 fn compare(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (a, _) = to_zdt(vm, &arg(args, 0), &Val::Undefined)?;
-    let (b, _) = to_zdt(vm, &arg(args, 1), &Val::Undefined)?;
+    let (a, ..) = to_zdt(vm, &arg(args, 0), &Val::Undefined)?;
+    let (b, ..) = to_zdt(vm, &arg(args, 1), &Val::Undefined)?;
     Ok(Val::Number(f64::from(iso::cmp(&a, &b))))
 }
 
 fn g_time_zone_id(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-    let (_, tz) = this_zdt(vm, &this)?;
+    let (_, tz, _) = this_zdt(vm, &this)?;
     Ok(Val::str(&tz.id()))
 }
 
 fn g_epoch_ms(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-    let (ns, _) = this_zdt(vm, &this)?;
+    let (ns, ..) = this_zdt(vm, &this)?;
     Ok(Val::Number(ns.div_euclid(1_000_000) as f64))
 }
 
 fn g_epoch_ns(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-    let (ns, _) = this_zdt(vm, &this)?;
+    let (ns, ..) = this_zdt(vm, &this)?;
     Ok(bigint(ns))
 }
 
 fn g_offset_ns(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
+    let (ns, tz, _) = this_zdt(vm, &this)?;
     Ok(Val::Number(tz.offset_ns(ns) as f64))
 }
 
 fn g_offset(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
+    let (ns, tz, _) = this_zdt(vm, &this)?;
     Ok(Val::str(&super::tz::format_offset_ns(tz.offset_ns(ns))))
 }
 
 fn g_hours_in_day(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
+    let (ns, tz, _) = this_zdt(vm, &this)?;
     let today = date_time_for(&tz, ns).date;
     let a = t(vm, start_of_day(&tz, today))?;
     let b = t(vm, start_of_day(&tz, today.add_days(1)))?;
@@ -383,32 +384,32 @@ fn g_hours_in_day(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
 }
 
 fn with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
+    let (ns, tz, cal) = this_zdt(vm, &this)?;
     let like = reject_temporal_like(vm, &arg(args, 0))?;
     let off = tz.offset_ns(ns);
     let dt = date_time_for(&tz, ns);
-    let mut base = fields_of(dt.date, Some(dt.time));
+    let mut base = fields_of(cal, dt.date, Some(dt.time));
     base.offset = Some((super::tz::format_offset_ns(off), off, true));
     let want = Want { offset: true, ..Want::DATE_TIME };
-    let partial = prepare_fields(vm, like, want, Required::Partial)?;
-    let f = merge_fields(base, partial);
+    let partial = prepare_fields(vm, cal, like, want, Required::Partial)?;
+    let f = merge_fields(cal, base, partial);
     let o = options(vm, &arg(args, 1))?;
     let disamb = disambiguation(vm, o)?;
     let opt = offset_option(vm, o, OffsetOpt::Prefer)?;
     let ov = overflow(vm, o)?;
     let new_off = f.offset.as_ref().map_or(0, |x| x.1);
     let tf = f.time_or_zero();
-    let date = t(vm, date_from_fields(f, ov))?;
+    let date = t(vm, date_from_fields(cal, f, ov))?;
     let time = t(vm, regulate_time(tf, ov))?;
     let r = t(
         vm,
         interpret_offset(date, Some(time), OffsetBehaviour::Option, new_off, &tz, disamb, opt, MatchBehaviour::Exactly),
     )?;
-    create_zdt(vm, r, tz, None)
+    create_zdt(vm, r, tz, cal, None)
 }
 
 fn with_plain_time(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
+    let (ns, tz, cal) = this_zdt(vm, &this)?;
     let date = date_time_for(&tz, ns).date;
     let a = arg(args, 0);
     let r = if a.is_undefined() {
@@ -417,23 +418,23 @@ fn with_plain_time(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) ->
         let time = super::plain_time::to_time(vm, &a, &Val::Undefined)?;
         t(vm, epoch_for(&tz, IsoDateTime::new(date, time), Disambiguation::Compatible))?
     };
-    create_zdt(vm, r, tz, None)
+    create_zdt(vm, r, tz, cal, None)
 }
 
 fn with_time_zone(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, _) = this_zdt(vm, &this)?;
+    let (ns, _, cal) = this_zdt(vm, &this)?;
     let tz = to_time_zone(vm, &arg(args, 0))?;
-    create_zdt(vm, ns, tz, None)
+    create_zdt(vm, ns, tz, cal, None)
 }
 
 fn with_calendar(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
-    to_calendar(vm, &arg(args, 0))?;
-    create_zdt(vm, ns, tz, None)
+    let (ns, tz, _) = this_zdt(vm, &this)?;
+    let cal = to_calendar(vm, &arg(args, 0))?;
+    create_zdt(vm, ns, tz, cal, None)
 }
 
 fn add_sub(vm: &mut Vm, this: &Val, args: &[Val], negate: bool) -> R {
-    let (ns, tz) = this_zdt(vm, this)?;
+    let (ns, tz, cal) = this_zdt(vm, this)?;
     let mut d = super::duration::to_duration(vm, &arg(args, 0))?;
     if negate {
         d = d.negated();
@@ -441,8 +442,8 @@ fn add_sub(vm: &mut Vm, this: &Val, args: &[Val], negate: bool) -> R {
     let o = options(vm, &arg(args, 1))?;
     let ov = overflow(vm, o)?;
     let internal = InternalDuration::from_duration(&d);
-    let r = t(vm, add_zoned(ns, &tz, &internal, ov))?;
-    create_zdt(vm, r, tz, None)
+    let r = t(vm, add_zoned(ns, &tz, cal, &internal, ov))?;
+    create_zdt(vm, r, tz, cal, None)
 }
 
 fn add(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -454,8 +455,11 @@ fn subtract(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn difference(vm: &mut Vm, this: &Val, args: &[Val], since: bool) -> R {
-    let (ns, tz) = this_zdt(vm, this)?;
-    let (other, other_tz) = to_zdt(vm, &arg(args, 0), &Val::Undefined)?;
+    let (ns, tz, cal) = this_zdt(vm, this)?;
+    let (other, other_tz, other_cal) = to_zdt(vm, &arg(args, 0), &Val::Undefined)?;
+    if cal != other_cal {
+        return Err(vm.range_error_v("zoned date-times must have the same calendar"));
+    }
     let o = options(vm, &arg(args, 1))?;
     let s = diff_settings(vm, since, o, UnitGroup::DateTime, &[], Unit::Nanosecond, Unit::Hour)?;
     let out = if !s.largest.is_date() {
@@ -468,7 +472,7 @@ fn difference(vm: &mut Vm, this: &Val, args: &[Val], since: bool) -> R {
         if ns == other {
             Duration::default()
         } else {
-            let r = t(vm, diff_zoned_rounded(ns, other, &tz, s.largest, s.inc, s.smallest, s.mode))?;
+            let r = t(vm, diff_zoned_rounded(ns, other, &tz, cal, s.largest, s.inc, s.smallest, s.mode))?;
             t(vm, duration_from_internal(&r, Unit::Hour))?
         }
     };
@@ -485,7 +489,7 @@ fn since(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn round(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
+    let (ns, tz, cal) = this_zdt(vm, &this)?;
     let o = round_options(vm, &arg(args, 0))?;
     let (inc, mode, smallest) = round_settings(vm, o, true)?;
     if smallest == Unit::Day {
@@ -494,14 +498,18 @@ fn round(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         validate_increment(vm, inc, max, false)?;
     }
     if smallest == Unit::Nanosecond && inc == 1 {
-        return create_zdt(vm, ns, tz, None);
+        return create_zdt(vm, ns, tz, cal, None);
     }
     let dt = date_time_for(&tz, ns);
     let r = if smallest == Unit::Day {
         let start = t(vm, start_of_day(&tz, dt.date))?;
         let end = t(vm, start_of_day(&tz, dt.date.add_days(1)))?;
         let len = end - start;
-        start + round_i128(ns - start, len, mode)
+        // After a backward shift the wall date can still read as this day when the next
+        // day has already started (midnight happens twice). The result is still one of
+        // the two starts of day: the instant counts as the last moment of this day.
+        let progress = (ns - start).min(len - 1);
+        start + round_i128(progress, len, mode)
     } else {
         let rounded = round_date_time(dt, inc, smallest, mode);
         let off = tz.offset_ns(ns);
@@ -519,13 +527,13 @@ fn round(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
             ),
         )?
     };
-    create_zdt(vm, r, tz, None)
+    create_zdt(vm, r, tz, cal, None)
 }
 
 fn equals(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
-    let (b, btz) = to_zdt(vm, &arg(args, 0), &Val::Undefined)?;
-    Ok(Val::Bool(ns == b && tz.equals(&btz)))
+    let (ns, tz, cal) = this_zdt(vm, &this)?;
+    let (b, btz, bcal) = to_zdt(vm, &arg(args, 0), &Val::Undefined)?;
+    Ok(Val::Bool(ns == b && tz.equals(&btz) && cal == bcal))
 }
 
 /// TemporalZonedDateTimeToString.
@@ -533,6 +541,7 @@ fn equals(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 pub(crate) fn zdt_to_string(
     ns: i128,
     tz: &TimeZone,
+    cal: Cal,
     p: Precision,
     show_cal: ShowCalendar,
     show_tz: &str,
@@ -556,12 +565,12 @@ pub(crate) fn zdt_to_string(
         "critical" => s.push_str(&format!("[!{}]", tz.id())),
         _ => s.push_str(&format!("[{}]", tz.id())),
     }
-    s.push_str(calendar_annotation(show_cal));
+    s.push_str(&calendar_annotation(show_cal, cal));
     Ok(s)
 }
 
 fn to_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
+    let (ns, tz, cal) = this_zdt(vm, &this)?;
     let o = options(vm, &arg(args, 0))?;
     let show_cal = show_calendar(vm, o)?;
     let digits = fractional_digits(vm, o)?;
@@ -579,6 +588,7 @@ fn to_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         zdt_to_string(
             ns,
             &tz,
+            cal,
             p,
             show_cal,
             show_tz.as_deref().unwrap_or("auto"),
@@ -592,10 +602,10 @@ fn to_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn to_json(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
+    let (ns, tz, cal) = this_zdt(vm, &this)?;
     let s = t(
         vm,
-        zdt_to_string(ns, &tz, Precision::Auto, ShowCalendar::Auto, "auto", true, 1, Unit::Nanosecond, RoundingMode::Trunc),
+        zdt_to_string(ns, &tz, cal, Precision::Auto, ShowCalendar::Auto, "auto", true, 1, Unit::Nanosecond, RoundingMode::Trunc),
     )?;
     Ok(Val::str(&s))
 }
@@ -605,14 +615,14 @@ fn to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) 
 }
 
 fn start_of_day_m(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
+    let (ns, tz, cal) = this_zdt(vm, &this)?;
     let date = date_time_for(&tz, ns).date;
     let r = t(vm, start_of_day(&tz, date))?;
-    create_zdt(vm, r, tz, None)
+    create_zdt(vm, r, tz, cal, None)
 }
 
 fn get_time_zone_transition(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, tz) = this_zdt(vm, &this)?;
+    let (ns, tz, cal) = this_zdt(vm, &this)?;
     let a = arg(args, 0);
     if a.is_undefined() {
         return Err(vm.type_error_v("getTimeZoneTransition requires a direction"));
@@ -629,19 +639,19 @@ fn get_time_zone_transition(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<Ob
         return Err(vm.range_error_v("direction is required"));
     };
     match tz.transition(ns, dir == "next") {
-        Some(r) if iso::valid_epoch_ns(r) => create_zdt(vm, r, tz, None),
+        Some(r) if iso::valid_epoch_ns(r) => create_zdt(vm, r, tz, cal, None),
         _ => Ok(Val::Null),
     }
 }
 
 fn to_instant(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let (ns, _) = this_zdt(vm, &this)?;
+    let (ns, ..) = this_zdt(vm, &this)?;
     create(vm, Slot::Instant(ns), None)
 }
 
 fn to_plain_date(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let dt = dt_of(vm, &this)?;
-    create(vm, Slot::PlainDate(dt.date), None)
+    let (dt, cal) = cdt_of(vm, &this)?;
+    create(vm, Slot::PlainDate(dt.date, cal), None)
 }
 
 fn to_plain_time(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -650,6 +660,6 @@ fn to_plain_time(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> 
 }
 
 fn to_plain_date_time(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let dt = dt_of(vm, &this)?;
-    create(vm, Slot::PlainDateTime(dt), None)
+    let (dt, cal) = cdt_of(vm, &this)?;
+    create(vm, Slot::PlainDateTime(dt, cal), None)
 }

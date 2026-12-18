@@ -57,6 +57,11 @@ fn ch(c: char) -> u32 {
     c as u32
 }
 
+
+/// A scanned `{n}`, `{n,}` or `{n,m}` quantifier: its end, the digit span of the minimum,
+/// the digit span of the maximum (when given) and whether a comma was present.
+type BracedQuantifier = (usize, (usize, usize), Option<(usize, usize)>, bool);
+
 impl Parser {
     pub fn new(pattern: &str, flags: RegExpFlags) -> Self {
         let unicode = flags.unicode || flags.unicode_sets;
@@ -284,7 +289,7 @@ impl Parser {
     }
 
     /// Scans a braced quantifier starting at `at` (`{`). Returns its end and digit strings.
-    fn scan_braced(&self, at: usize) -> Option<(usize, (usize, usize), Option<(usize, usize)>, bool)> {
+    fn scan_braced(&self, at: usize) -> Option<BracedQuantifier> {
         let s = &self.src;
         let mut i = at + 1;
         let d0 = i;

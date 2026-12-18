@@ -221,7 +221,7 @@ impl A64Asm {
     }
 
     /// `w0 = ToInt32(d0)` inline with fallback.
-    fn to_int32_d0(&mut self) {
+    fn emit_to_int32_d0(&mut self) {
         let slow = self.new_label();
         let done = self.new_label();
         self.i(0x1E78_0000); // fcvtzs w0, d0
@@ -350,14 +350,14 @@ impl A64Asm {
         match kind {
             TaKind::Uint8 => {
                 self.i(0xF900_0000 | (imm12(T2_SCRATCH) << 10) | (X19 << 5) | X9); // str x9
-                self.to_int32_d0();
+                self.emit_to_int32_d0();
                 self.i(0xF940_0000 | (imm12(T2_SCRATCH) << 10) | (X19 << 5) | X9);
                 self.i(0xF940_0000 | (imm12(ptr_slot) << 10) | (X19 << 5) | X10);
                 self.i(0x3829_6940); // strb w0, [x10, x9]
             }
             TaKind::Int32 | TaKind::Uint32 => {
                 self.i(0xF900_0000 | (imm12(T2_SCRATCH) << 10) | (X19 << 5) | X9);
-                self.to_int32_d0();
+                self.emit_to_int32_d0();
                 self.i(0xF940_0000 | (imm12(T2_SCRATCH) << 10) | (X19 << 5) | X9);
                 self.i(0xF940_0000 | (imm12(ptr_slot) << 10) | (X19 << 5) | X10);
                 self.i(0xB829_7940); // str w0, [x10, x9, lsl #2]
@@ -749,7 +749,7 @@ fn emit_inst_a64(
         IrOp::ToInt32(src) => {
             if let Some(d) = dst_loc {
                 load_loc(a, D0, alloc.loc(*src));
-                a.to_int32_d0();
+                a.emit_to_int32_d0();
                 a.i(0x1E62_0000); // scvtf d0, w0
                 store_loc(a, d, D0);
             }
@@ -757,10 +757,10 @@ fn emit_inst_a64(
         IrOp::I32Bin(op, lhs, rhs) => {
             let Some(d) = dst_loc else { return };
             load_loc(a, D0, alloc.loc(*lhs));
-            a.to_int32_d0();
+            a.emit_to_int32_d0();
             a.i(0xB900_0000 | (imm12(T2_SCRATCH * 2) << 10) | (X19 << 5) | X0); // str w0
             load_loc(a, D0, alloc.loc(*rhs));
-            a.to_int32_d0();
+            a.emit_to_int32_d0();
             a.i(0x2A00_03E1); // mov w1, w0
             a.i(0xB940_0000 | (imm12(T2_SCRATCH * 2) << 10) | (X19 << 5) | X0); // ldr w0
             match op {
@@ -782,7 +782,7 @@ fn emit_inst_a64(
         IrOp::I32Not(src) => {
             if let Some(d) = dst_loc {
                 load_loc(a, D0, alloc.loc(*src));
-                a.to_int32_d0();
+                a.emit_to_int32_d0();
                 a.i(0x2A20_03E0); // mvn w0, w0
                 a.i(0x1E62_0000);
                 store_loc(a, d, D0);
@@ -800,7 +800,7 @@ fn emit_inst_a64(
         IrOp::U32ToF64(src) => {
             if let Some(d) = dst_loc {
                 load_loc(a, D0, alloc.loc(*src));
-                a.to_int32_d0();
+                a.emit_to_int32_d0();
                 a.i(0x1E63_0000); // ucvtf d0, w0
                 store_loc(a, d, D0);
             }
@@ -824,7 +824,7 @@ fn emit_inst_a64(
                 }
                 MathUnaryOp::Clz32 => {
                     load_loc(a, D0, alloc.loc(*src));
-                    a.to_int32_d0();
+                    a.emit_to_int32_d0();
                     a.i(0x5AC0_1000); // clz w0, w0
                     a.i(0x1E62_0000 | target); // scvtf d_target, w0
                 }
@@ -843,10 +843,10 @@ fn emit_inst_a64(
             match op {
                 MathBinaryOp::Imul => {
                     load_loc(a, D0, alloc.loc(*lhs));
-                    a.to_int32_d0();
+                    a.emit_to_int32_d0();
                     a.i(0xB900_0000 | (imm12(T2_SCRATCH * 2) << 10) | (X19 << 5) | X0);
                     load_loc(a, D0, alloc.loc(*rhs));
-                    a.to_int32_d0();
+                    a.emit_to_int32_d0();
                     a.i(0xB940_0000 | (imm12(T2_SCRATCH * 2) << 10) | (X19 << 5) | 1); // ldr w1
                     a.i(0x1B01_7C00); // mul w0, w0, w1
                     a.i(0x1E62_0000);

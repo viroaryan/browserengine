@@ -616,18 +616,14 @@ fn const_fold_and_simplify(func: &mut IrFunc, stats: &mut OptStats) {
                         stats.constants_folded += 1;
                     } else if let Some(&cb) = consts.get(&b) {
                         let y = cb.as_i32();
-                        if matches!(op, I32BinOp::Or | I32BinOp::Xor) && y == 0 && defined_i32.contains(&a) {
-                            inst.op = IrOp::Copy(a);
-                            aliases.insert(dst, a);
-                            stats.algebraic_simplified += 1;
-                        } else if op == I32BinOp::And && y == -1 && defined_i32.contains(&a) {
-                            inst.op = IrOp::Copy(a);
-                            aliases.insert(dst, a);
-                            stats.algebraic_simplified += 1;
-                        } else if matches!(op, I32BinOp::Shl | I32BinOp::Sar)
-                            && (y & 31) == 0
-                            && defined_i32.contains(&a)
-                        {
+                        // x | 0, x ^ 0, x & -1 and shifts by a multiple of 32 are x itself.
+                        let identity = match op {
+                            I32BinOp::Or | I32BinOp::Xor => y == 0,
+                            I32BinOp::And => y == -1,
+                            I32BinOp::Shl | I32BinOp::Sar => (y & 31) == 0,
+                            _ => false,
+                        };
+                        if identity && defined_i32.contains(&a) {
                             inst.op = IrOp::Copy(a);
                             aliases.insert(dst, a);
                             stats.algebraic_simplified += 1;

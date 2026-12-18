@@ -689,11 +689,10 @@ impl ShapeTransitionTable {
         }
 
         // Fast rollback when deleting the last added property on a non-prototype leaf.
-        if is_last_added && !is_proto {
-            if let Some(parent_id) = parent {
+        if is_last_added && !is_proto
+            && let Some(parent_id) = parent {
                 return parent_id;
             }
-        }
 
         let dict_id = self.convert_to_dictionary(from);
         if let Some(node) = self.shapes.get_mut(dict_id.0 as usize) {
@@ -750,11 +749,10 @@ impl ShapeTransitionTable {
                 Some(n) => n,
                 None => return ShapeId::EMPTY,
             };
-            if node.deprecated {
-                if let Some(rep_id) = node.deprecated_replacement {
+            if node.deprecated
+                && let Some(rep_id) = node.deprecated_replacement {
                     return rep_id;
                 }
-            }
             match node.properties.get(&sym) {
                 Some(desc) => (desc.field_rep, node.deprecated_replacement),
                 None => return shape_id,
@@ -776,12 +774,11 @@ impl ShapeTransitionTable {
             desc.field_rep = joined;
             desc.constness = PropertyConstness::Mutable;
         }
-        if let Some(ref mut added) = cloned.added_property {
-            if added.key == sym {
+        if let Some(ref mut added) = cloned.added_property
+            && added.key == sym {
                 added.field_rep = joined;
                 added.constness = PropertyConstness::Mutable;
             }
-        }
 
         self.shapes.push(cloned);
         self.shapes[shape_id.0 as usize].deprecated = true;
@@ -793,13 +790,11 @@ impl ShapeTransitionTable {
 
     /// Marks a property on `shape_id` as mutable (no longer constant-foldable).
     pub fn mark_property_mutable(&mut self, shape_id: ShapeId, key: &str) {
-        if let Some(sym) = self.interner.lookup(key) {
-            if let Some(node) = self.shapes.get_mut(shape_id.0 as usize) {
-                if let Some(desc) = node.properties.get_mut(&sym) {
+        if let Some(sym) = self.interner.lookup(key)
+            && let Some(node) = self.shapes.get_mut(shape_id.0 as usize)
+                && let Some(desc) = node.properties.get_mut(&sym) {
                     desc.constness = PropertyConstness::Mutable;
                 }
-            }
-        }
     }
 
     /// Returns or allocates the prototype-chain validity cell for `proto_shape` (`E-02`).
@@ -841,13 +836,12 @@ impl ShapeTransitionTable {
         visited.insert(proto_shape);
 
         while let Some(cur) = queue.pop_front() {
-            if let Some(&cell_id) = self.proto_to_cell.get(&cur) {
-                if let Some(cell) = self.validity_cells.get_mut(cell_id as usize) {
+            if let Some(&cell_id) = self.proto_to_cell.get(&cur)
+                && let Some(cell) = self.validity_cells.get_mut(cell_id as usize) {
                     let sites = cell.invalidate();
                     invalidated_sites.extend(sites);
                     self.stats.prototype_invalidations += 1;
                 }
-            }
             // Any shape whose prototype_shape is `cur` also becomes transitively invalidated.
             for node in &self.shapes {
                 if node.prototype_shape == Some(cur) && visited.insert(node.id) {
@@ -873,14 +867,12 @@ impl ShapeTransitionTable {
         // Guard against accidental cycles in prototype metadata.
         while depth < 64 {
             let node = self.shapes.get(cur.0 as usize)?;
-            if depth > 0 && guard_cell.is_none() {
-                if let Some(cid) = node.validity_cell_id {
-                    if let Some(cell) = self.validity_cells.get(cid as usize) {
+            if depth > 0 && guard_cell.is_none()
+                && let Some(cid) = node.validity_cell_id
+                    && let Some(cell) = self.validity_cells.get(cid as usize) {
                         guard_cell = Some(cid);
                         guard_gen = cell.generation;
                     }
-                }
-            }
             if let Some(desc) = node.lookup_own(sym) {
                 return Some(PropertyLookupResult {
                     holder_shape: cur,
@@ -895,13 +887,8 @@ impl ShapeTransitionTable {
                     validity_generation: if depth == 0 { 0 } else { guard_gen },
                 });
             }
-            match node.prototype_shape {
-                Some(proto) => {
-                    cur = proto;
-                    depth += 1;
-                }
-                None => return None,
-            }
+            cur = node.prototype_shape?;
+            depth += 1;
         }
         None
     }
@@ -1288,12 +1275,11 @@ impl MegamorphicStubCache {
         shapes: &ShapeTransitionTable,
     ) -> Option<PropertyIcEntry> {
         let idx = self.hash_slot(shape, sym);
-        if let Some((s, k, ref entry)) = self.buckets[idx] {
-            if s == shape && k == sym && entry.is_validity_intact(shapes) {
+        if let Some((s, k, ref entry)) = self.buckets[idx]
+            && s == shape && k == sym && entry.is_validity_intact(shapes) {
                 self.hits += 1;
                 return Some(entry.clone());
             }
-        }
         self.misses += 1;
         None
     }
@@ -1319,9 +1305,7 @@ impl MegamorphicStubCache {
 
     /// Clears the entire megamorphic stub cache.
     pub fn clear(&mut self) {
-        for bucket in &mut self.buckets {
-            *bucket = None;
-        }
+        self.buckets.fill(None);
     }
 }
 
@@ -2003,7 +1987,7 @@ impl IrInst {
             IrInst::StoreGlobal { val, .. } => vec![*val],
             IrInst::Safepoint { live_vals, .. } => live_vals.clone(),
             IrInst::Branch { cond, .. } => vec![*cond],
-            IrInst::Return { val } => val.into_iter().copied().collect(),
+            IrInst::Return { val } => val.iter().copied().collect(),
         }
     }
 }
@@ -2215,7 +2199,9 @@ impl EscapeGraph {
         let mut dynamic_elem_objs: Vec<IrValueId> = Vec::new();
         let mut returned_vals: Vec<IrValueId> = Vec::new();
         let mut global_stored_vals: Vec<(String, IrValueId)> = Vec::new();
-        let mut call_args_records: Vec<(u32, Vec<(usize, IrValueId, bool)>)> = Vec::new();
+        // (call site, [(argument index, value, is spread)]).
+        type CallArgs = (u32, Vec<(usize, IrValueId, bool)>);
+        let mut call_args_records: Vec<CallArgs> = Vec::new();
 
         for block in &func.blocks {
             for (inst_idx, inst) in block.insts.iter().enumerate() {
@@ -2705,8 +2691,8 @@ impl ScalarReplacementPass {
                     IrInst::AllocObject {
                         dst, init_fields, ..
                     } => {
-                        if let Some(&alloc_id) = graph.val_to_alloc.get(dst) {
-                            if scalarized_alloc_ids.contains(&alloc_id) {
+                        if let Some(&alloc_id) = graph.val_to_alloc.get(dst)
+                            && scalarized_alloc_ids.contains(&alloc_id) {
                                 // Emit initial virtual-register writes instead of heap allocation.
                                 for (off, _, val) in init_fields {
                                     if let Some(&vreg) = field_vreg_map.get(&(alloc_id, *off)) {
@@ -2716,16 +2702,14 @@ impl ScalarReplacementPass {
                                 }
                                 continue;
                             }
-                        }
                         new_insts.push(inst.clone());
                     }
                     IrInst::AllocArray { dst, .. } => {
-                        if let Some(&alloc_id) = graph.val_to_alloc.get(dst) {
-                            if scalarized_alloc_ids.contains(&alloc_id) {
+                        if let Some(&alloc_id) = graph.val_to_alloc.get(dst)
+                            && scalarized_alloc_ids.contains(&alloc_id) {
                                 // Eliminated heap array allocation.
                                 continue;
                             }
-                        }
                         new_insts.push(inst.clone());
                     }
                     IrInst::StoreField {
@@ -2734,17 +2718,15 @@ impl ScalarReplacementPass {
                         val,
                         ..
                     } => {
-                        if let Some(&alloc_id) = graph.val_to_alloc.get(obj) {
-                            if scalarized_alloc_ids.contains(&alloc_id) {
-                                if let Some(&vreg) = field_vreg_map.get(&(alloc_id, *field_offset))
+                        if let Some(&alloc_id) = graph.val_to_alloc.get(obj)
+                            && scalarized_alloc_ids.contains(&alloc_id)
+                                && let Some(&vreg) = field_vreg_map.get(&(alloc_id, *field_offset))
                                 {
                                     latest_field_val.insert((alloc_id, *field_offset), *val);
                                     new_insts.push(IrInst::WriteVReg { vreg, val: *val });
                                     stats.eliminated_stores += 1;
                                     continue;
                                 }
-                            }
-                        }
                         new_insts.push(inst.clone());
                     }
                     IrInst::LoadField {
@@ -2753,16 +2735,14 @@ impl ScalarReplacementPass {
                         field_offset,
                         ..
                     } => {
-                        if let Some(&alloc_id) = graph.val_to_alloc.get(obj) {
-                            if scalarized_alloc_ids.contains(&alloc_id) {
-                                if let Some(&vreg) = field_vreg_map.get(&(alloc_id, *field_offset))
+                        if let Some(&alloc_id) = graph.val_to_alloc.get(obj)
+                            && scalarized_alloc_ids.contains(&alloc_id)
+                                && let Some(&vreg) = field_vreg_map.get(&(alloc_id, *field_offset))
                                 {
                                     new_insts.push(IrInst::CopyVReg { dst: *dst, vreg });
                                     stats.eliminated_loads += 1;
                                     continue;
                                 }
-                            }
-                        }
                         new_insts.push(inst.clone());
                     }
                     IrInst::StoreElement {
@@ -2771,16 +2751,14 @@ impl ScalarReplacementPass {
                         val,
                         ..
                     } => {
-                        if let Some(&alloc_id) = graph.val_to_alloc.get(arr) {
-                            if scalarized_alloc_ids.contains(&alloc_id) {
-                                if let Some(&vreg) = field_vreg_map.get(&(alloc_id, *idx as u32)) {
+                        if let Some(&alloc_id) = graph.val_to_alloc.get(arr)
+                            && scalarized_alloc_ids.contains(&alloc_id)
+                                && let Some(&vreg) = field_vreg_map.get(&(alloc_id, *idx as u32)) {
                                     latest_field_val.insert((alloc_id, *idx as u32), *val);
                                     new_insts.push(IrInst::WriteVReg { vreg, val: *val });
                                     stats.eliminated_stores += 1;
                                     continue;
                                 }
-                            }
-                        }
                         new_insts.push(inst.clone());
                     }
                     IrInst::LoadElement {
@@ -2789,15 +2767,13 @@ impl ScalarReplacementPass {
                         const_index: Some(idx),
                         ..
                     } => {
-                        if let Some(&alloc_id) = graph.val_to_alloc.get(arr) {
-                            if scalarized_alloc_ids.contains(&alloc_id) {
-                                if let Some(&vreg) = field_vreg_map.get(&(alloc_id, *idx as u32)) {
+                        if let Some(&alloc_id) = graph.val_to_alloc.get(arr)
+                            && scalarized_alloc_ids.contains(&alloc_id)
+                                && let Some(&vreg) = field_vreg_map.get(&(alloc_id, *idx as u32)) {
                                     new_insts.push(IrInst::CopyVReg { dst: *dst, vreg });
                                     stats.eliminated_loads += 1;
                                     continue;
                                 }
-                            }
-                        }
                         new_insts.push(inst.clone());
                     }
                     IrInst::Safepoint {
@@ -2806,8 +2782,8 @@ impl ScalarReplacementPass {
                     } => {
                         let mut filtered_live = Vec::with_capacity(live_vals.len());
                         for &lv in live_vals {
-                            if let Some(&alloc_id) = graph.val_to_alloc.get(&lv) {
-                                if scalarized_alloc_ids.contains(&alloc_id) {
+                            if let Some(&alloc_id) = graph.val_to_alloc.get(&lv)
+                                && scalarized_alloc_ids.contains(&alloc_id) {
                                     let node = &graph.nodes[alloc_id as usize];
                                     let mut field_sources = Vec::new();
                                     for sf in scalarized_fields
@@ -2851,7 +2827,6 @@ impl ScalarReplacementPass {
                                     stats.deopt_descriptors_emitted += 1;
                                     continue;
                                 }
-                            }
                             filtered_live.push(lv);
                         }
                         new_insts.push(IrInst::Safepoint {
@@ -3828,7 +3803,7 @@ impl ThompsonNfa {
         let mut sig_to_class: HashMap<Vec<u64>, u8> = HashMap::new();
         let mut byte_to_class = [0u8; 256];
         let mut representatives: Vec<u8> = Vec::new();
-        let word_count = (bitsets.len() + 63) / 64;
+        let word_count = bitsets.len().div_ceil(64);
 
         for byte_val in 0..=255u8 {
             let mut sig = vec![0u64; word_count.max(1)];
@@ -3904,22 +3879,20 @@ impl CompiledDfa {
 
     /// Runs the DFA starting strictly at `start_pos` in `bytes`, returning the longest match end.
     fn match_at(&self, bytes: &[u8], start_pos: usize) -> Option<usize> {
-        if self.anchored_start && start_pos != 0 {
-            if !(self.flags.multiline && start_pos > 0 && bytes[start_pos - 1] == b'\n') {
+        if self.anchored_start && start_pos != 0
+            && !(self.flags.multiline && start_pos > 0 && bytes[start_pos - 1] == b'\n') {
                 return None;
             }
-        }
         let mut state = self.start_state;
         let mut last_accept: Option<usize> = None;
 
-        if self.states[state as usize].is_accepting {
-            if !self.anchored_end
+        if self.states[state as usize].is_accepting
+            && (!self.anchored_end
                 || start_pos == bytes.len()
-                || (self.flags.multiline && bytes.get(start_pos) == Some(&b'\n'))
+                || (self.flags.multiline && bytes.get(start_pos) == Some(&b'\n')))
             {
                 last_accept = Some(start_pos);
             }
-        }
 
         for (offset, &b) in bytes[start_pos..].iter().enumerate() {
             state = self.step(state, b);
@@ -3927,14 +3900,13 @@ impl CompiledDfa {
                 break;
             }
             let pos = start_pos + offset + 1;
-            if self.states[state as usize].is_accepting {
-                if !self.anchored_end
+            if self.states[state as usize].is_accepting
+                && (!self.anchored_end
                     || pos == bytes.len()
-                    || (self.flags.multiline && bytes.get(pos) == Some(&b'\n'))
+                    || (self.flags.multiline && bytes.get(pos) == Some(&b'\n')))
                 {
                     last_accept = Some(pos);
                 }
-            }
         }
         last_accept
     }
@@ -4251,11 +4223,10 @@ impl RegExpDfaCache {
         self.cache_misses += 1;
         match self.compiler.compile(pattern, flags) {
             Ok(dfa) => {
-                if self.entries.len() >= self.capacity {
-                    if let Some(evicted) = self.insertion_order.pop_front() {
+                if self.entries.len() >= self.capacity
+                    && let Some(evicted) = self.insertion_order.pop_front() {
                         self.entries.remove(&evicted);
                     }
-                }
                 self.insertion_order.push_back(key.clone());
                 self.entries.insert(key.clone(), dfa);
                 Ok(self.entries.get(&key).expect("inserted above"))
@@ -4328,7 +4299,7 @@ impl SourceHash {
         }
         msg.extend_from_slice(&bit_len.to_be_bytes());
 
-        for chunk in msg.chunks_exact(64) {
+        for chunk in msg.as_chunks::<64>().0 {
             let mut w = [0u32; 64];
             for i in 0..16 {
                 w[i] = u32::from_be_bytes([
@@ -4957,11 +4928,10 @@ impl BytecodeDeserializer {
         let mut hash_arr = [0u8; 32];
         hash_arr.copy_from_slice(hash_slice);
         let source_hash = SourceHash(hash_arr);
-        if let Some(expected) = expected_source_hash {
-            if expected != source_hash {
+        if let Some(expected) = expected_source_hash
+            && expected != source_hash {
                 return Err(BytecodeCodecError::SourceHashMismatch);
             }
-        }
         let chunk_count = cur.read_u32()?;
         if (chunk_count as usize) > MAX_CACHED_CHUNKS {
             return Err(BytecodeCodecError::LimitExceeded("chunk count"));
@@ -5849,11 +5819,10 @@ impl TierUpController {
 
         if let Some(target_tier) = desired_tier {
             // Reuse existing active OSR entry if already compiled for this header & tier.
-            if let Some(existing) = state.osr_entries.get(&loop_header_offset) {
-                if existing.active && existing.target_tier >= target_tier {
+            if let Some(existing) = state.osr_entries.get(&loop_header_offset)
+                && existing.active && existing.target_tier >= target_tier {
                     return TierUpDecision::Stay(state.current_tier);
                 }
-            }
 
             let entry_id = self.next_osr_entry_id;
             self.next_osr_entry_id += 1;
@@ -5920,15 +5889,13 @@ impl TierUpController {
         state.cooldown_until_invocation =
             current_invocations.saturating_add(self.policy.cooldown_invocations_after_deopt);
 
-        if state.total_deopts >= self.policy.max_deopts_before_bailout
-            || *reason_count >= self.policy.max_deopts_per_reason
-        {
-            if !state.bailed_out {
+        if (state.total_deopts >= self.policy.max_deopts_before_bailout
+            || *reason_count >= self.policy.max_deopts_per_reason)
+            && !state.bailed_out {
                 state.bailed_out = true;
                 state.bailout_reason = Some(reason);
                 self.stats.bailed_out_functions += 1;
             }
-        }
 
         let seq = self.next_deopt_seq;
         self.next_deopt_seq += 1;
@@ -6127,12 +6094,11 @@ impl PritiJitSpecEngine {
                 if node.is_dictionary {
                     let sym = self.shapes.intern_key(k);
                     obj.dictionary_props.insert(sym, v.clone());
-                } else if let Some(sym) = self.shapes.lookup_key(k) {
-                    if let Some(desc) = node.lookup_own(sym) {
+                } else if let Some(sym) = self.shapes.lookup_key(k)
+                    && let Some(desc) = node.lookup_own(sym) {
                         let is_in = node.is_in_object_slot(desc.slot_offset);
                         obj.write_slot(desc.slot_offset, is_in, v.clone());
                     }
-                }
             }
         }
         obj
@@ -6152,11 +6118,10 @@ impl PritiJitSpecEngine {
         let sym = self.shapes.intern_key(key);
 
         // Dictionary-mode object bypasses fast-slot IC.
-        if let Some(node) = self.shapes.get_shape(obj.shape) {
-            if node.is_dictionary {
+        if let Some(node) = self.shapes.get_shape(obj.shape)
+            && node.is_dictionary {
                 return obj.dictionary_props.get(&sym).cloned();
             }
-        }
 
         if let Some(entry) = self.ics.probe_load_ic(site_id, obj.shape, sym, &self.shapes) {
             if entry.is_own {
@@ -6208,22 +6173,20 @@ impl PritiJitSpecEngine {
     ) {
         let sym = self.shapes.intern_key(key);
 
-        if let Some(node) = self.shapes.get_shape(obj.shape) {
-            if node.is_dictionary {
+        if let Some(node) = self.shapes.get_shape(obj.shape)
+            && node.is_dictionary {
                 obj.dictionary_props.insert(sym, val);
                 return;
             }
-        }
 
-        if let Some(entry) = self.ics.probe_store_ic(site_id, obj.shape, sym, &self.shapes) {
-            if entry.field_rep.accepts(&val) {
+        if let Some(entry) = self.ics.probe_store_ic(site_id, obj.shape, sym, &self.shapes)
+            && entry.field_rep.accepts(&val) {
                 if let Some(target) = entry.target_shape {
                     obj.shape = target;
                 }
                 obj.write_slot(entry.slot_offset, entry.is_in_object, val);
                 return;
             }
-        }
 
         // Slow path: existing own property update vs adding a new property transition.
         let existing = self
@@ -6327,11 +6290,10 @@ impl PritiJitSpecEngine {
             .map(|n| n.is_dictionary)
             .unwrap_or(false);
 
-        if next_is_dict && !prev_was_dict {
-            if let Some(prev_node) = self.shapes.get_shape(prev_shape).cloned() {
+        if next_is_dict && !prev_was_dict
+            && let Some(prev_node) = self.shapes.get_shape(prev_shape).cloned() {
                 obj.migrate_to_dictionary(&prev_node);
             }
-        }
         obj.shape = next_shape;
         if next_is_dict {
             obj.dictionary_props.remove(&sym);

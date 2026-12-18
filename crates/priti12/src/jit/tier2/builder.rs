@@ -602,11 +602,10 @@ pub fn build_function_ir(code: &FunctionCode) -> Option<IrFunc> {
                     if let Some(u) = MathUnaryOp::from_name(name) {
                         stack.push(StackVal::MathUnaryFn(u));
                         stack.push(StackVal::MathObj);
-                    } else if let Some(b) = MathBinaryOp::from_name(name) {
+                    } else {
+                        let b = MathBinaryOp::from_name(name)?;
                         stack.push(StackVal::MathBinaryFn(b));
                         stack.push(StackVal::MathObj);
-                    } else {
-                        return None;
                     }
                 }
                 Op::Call(argc) => {
@@ -843,7 +842,7 @@ pub(crate) fn build_osr_loop_ir(
             if tu >= head && tu <= end_ip {
                 leaders.insert(tu);
             }
-            if ip + 1 <= end_ip && analysis.states[ip + 1].is_some() {
+            if ip < end_ip && analysis.states[ip + 1].is_some() {
                 leaders.insert(ip + 1);
             }
         }
@@ -1267,11 +1266,10 @@ pub(crate) fn build_osr_loop_ir(
                     if let Some(u) = MathUnaryOp::from_name(name) {
                         stack.push(StackVal::MathUnaryFn(u));
                         stack.push(StackVal::MathObj);
-                    } else if let Some(b) = MathBinaryOp::from_name(name) {
+                    } else {
+                        let b = MathBinaryOp::from_name(name)?;
                         stack.push(StackVal::MathBinaryFn(b));
                         stack.push(StackVal::MathObj);
-                    } else {
-                        return None;
                     }
                 }
                 Op::Call(argc) => {
@@ -1732,11 +1730,10 @@ fn run_abs_analysis(
                 if let Some(u) = MathUnaryOp::from_name(name) {
                     st.stack.push(AbsTy::MathUnaryFn(u));
                     st.stack.push(AbsTy::MathObj);
-                } else if let Some(b) = MathBinaryOp::from_name(name) {
+                } else {
+                    let b = MathBinaryOp::from_name(name)?;
                     st.stack.push(AbsTy::MathBinaryFn(b));
                     st.stack.push(AbsTy::MathObj);
-                } else {
-                    return None;
                 }
             }
             Op::Call(argc) => {

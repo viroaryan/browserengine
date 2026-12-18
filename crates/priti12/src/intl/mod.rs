@@ -745,6 +745,39 @@ fn canonicalize_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -
     })
 }
 
+/// `__pritiIntlTemporalCalendarClash(value, calendar)`: whether a Temporal date value has a
+/// calendar that a DateTimeFormat with `calendar` must refuse (HandleDateTimeValue). A plain
+/// date or date-time may also use iso8601; a year-month or month-day must match exactly.
+fn temporal_calendar_clash(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    use crate::temporal::Slot;
+    let Some(slot) = crate::temporal::js::slot_of(vm, &arg(args, 0)) else { return Ok(Val::Bool(false)) };
+    let fmt = vm.to_string_v(&arg(args, 1))?.to_string();
+    let clash = match slot {
+        Slot::PlainDate(_, c) | Slot::PlainDateTime(_, c) => c.id() != "iso8601" && c.id() != fmt,
+        Slot::PlainYearMonth(_, c) | Slot::PlainMonthDay(_, c) => c.id() != fmt,
+        _ => false,
+    };
+    Ok(Val::Bool(clash))
+}
+
+/// `__pritiIntlTemporalKind(value)`: the Temporal class of a value ("PlainDate", ...), or
+/// the empty string for any other value, so that formatRange can refuse mixed kinds.
+fn temporal_kind(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    use crate::temporal::Slot;
+    let kind = match crate::temporal::js::slot_of(vm, &arg(args, 0)) {
+        None => "",
+        Some(Slot::PlainDate(..)) => "PlainDate",
+        Some(Slot::PlainDateTime(..)) => "PlainDateTime",
+        Some(Slot::PlainYearMonth(..)) => "PlainYearMonth",
+        Some(Slot::PlainMonthDay(..)) => "PlainMonthDay",
+        Some(Slot::PlainTime(..)) => "PlainTime",
+        Some(Slot::Instant(..)) => "Instant",
+        Some(Slot::ZonedDateTime { .. }) => "ZonedDateTime",
+        Some(Slot::Duration(..)) => "Duration",
+    };
+    Ok(Val::str(kind))
+}
+
 /// `__pritiIntlLikely(tag, add)`: Add Likely Subtags (`add` true) or Remove Likely Subtags.
 fn likely_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     let tag = vm.to_string_v(&arg(args, 0))?.to_string();
@@ -938,6 +971,8 @@ pub fn install_intl_hooks(vm: &mut Vm) {
     def_native_hook(vm, "__pritiIntlNfParts", 3, nf_format_parts);
     def_native_hook(vm, "__pritiIntlDtfFormat", 3, dtf_format);
     def_native_hook(vm, "__pritiIntlDtfParts", 3, dtf_format_parts);
+    def_native_hook(vm, "__pritiIntlTemporalCalendarClash", 2, temporal_calendar_clash);
+    def_native_hook(vm, "__pritiIntlTemporalKind", 1, temporal_kind);
     def_native_hook(vm, "__pritiIntlPluralSelect", 3, pr_select);
     def_native_hook(vm, "__pritiIntlPluralRange", 4, pr_select_range);
     def_native_hook(vm, "__pritiIntlNfRange", 4, nf_range_parts);

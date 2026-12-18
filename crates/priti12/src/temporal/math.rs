@@ -6,6 +6,7 @@
 //! spec's Number-valued duration fields.
 
 use super::iso::*;
+use super::calendar::{self, Cal};
 use super::tz::{Disambiguation, TimeZone};
 use super::{TErr, TRes};
 
@@ -491,7 +492,7 @@ pub fn regulate_date(y: i64, m: f64, d: f64, overflow: Overflow) -> TRes<IsoDate
 }
 
 /// CalendarDateAdd for the ISO calendar.
-pub fn date_add(date: IsoDate, dur: &DateDuration, overflow: Overflow) -> TRes<IsoDate> {
+pub fn iso_date_add(date: IsoDate, dur: &DateDuration, overflow: Overflow) -> TRes<IsoDate> {
     let total_months = date.month as f64 + dur.months;
     let y = date.year as f64 + dur.years;
     if y.abs() > 1e9 || total_months.abs() > 1e11 {
@@ -531,7 +532,7 @@ fn surpasses_ym(sign: i64, base: IsoDate, two: IsoDate, years: i64, months: i64)
 }
 
 /// CalendarDateUntil for the ISO calendar.
-pub fn date_until(one: IsoDate, two: IsoDate, largest: Unit) -> DateDuration {
+pub fn iso_date_until(one: IsoDate, two: IsoDate, largest: Unit) -> DateDuration {
     let sign = -i64::from(cmp(&one, &two));
     if sign == 0 {
         return DateDuration::default();
@@ -569,8 +570,44 @@ pub fn date_until(one: IsoDate, two: IsoDate, largest: Unit) -> DateDuration {
     DateDuration::new(z(years), z(months), z(weeks), z(days))
 }
 
+/// CalendarDateAdd: the ISO-month calendars (ISO 8601, Gregorian, Buddhist, ROC and
+/// Japanese) share the ISO arithmetic; the others use NonISODateAdd.
+pub fn date_add(cal: Cal, date: IsoDate, dur: &DateDuration, overflow: Overflow) -> TRes<IsoDate> {
+    if cal.iso_months() {
+        return iso_date_add(date, dur, overflow);
+    }
+    let big = |v: f64, limit: f64| if v.abs() > limit { Err(TErr::range("date out of range")) } else { Ok(v as i64) };
+    let years = big(dur.years, 1e9)?;
+    let months = big(dur.months, 1e11)?;
+    let weeks = big(dur.weeks, 1e11)?;
+    let days = big(dur.days, 1e12)?;
+    let start = cal.cal_date(date);
+    let r = calendar::arith::add(cal, start, years, months, weeks, days, overflow == Overflow::Constrain)?;
+    let result = cal.iso_of(r);
+    if !date_within_limits(result) {
+        return Err(TErr::range("date out of range"));
+    }
+    Ok(result)
+}
+
+/// CalendarDateUntil.
+pub fn date_until(cal: Cal, one: IsoDate, two: IsoDate, largest: Unit) -> TRes<DateDuration> {
+    if cal.iso_months() {
+        return Ok(iso_date_until(one, two, largest));
+    }
+    let largest = match largest {
+        Unit::Year => calendar::arith::Largest::Year,
+        Unit::Month => calendar::arith::Largest::Month,
+        Unit::Week => calendar::arith::Largest::Week,
+        _ => calendar::arith::Largest::Day,
+    };
+    let [y, m, w, d] = calendar::arith::until(cal, cal.cal_date(one), cal.cal_date(two), largest)?;
+    let z = |v: i64| (v as f64) + 0.0;
+    Ok(DateDuration::new(z(y), z(m), z(w), z(d)))
+}
+
 /// DifferenceISODateTime.
-pub fn difference_date_time(a: IsoDateTime, b: IsoDateTime, largest: Unit) -> InternalDuration {
+pub fn difference_date_time(cal: Cal, a: IsoDateTime, b: IsoDateTime, largest: Unit) -> TRes<InternalDuration> {
     let mut time = i128::from(b.time.ns_of_day() - a.time.ns_of_day());
     let time_sign = time.signum() as i8;
     let date_sign = cmp(&b.date, &a.date);
@@ -580,12 +617,12 @@ pub fn difference_date_time(a: IsoDateTime, b: IsoDateTime, largest: Unit) -> In
         time -= i128::from(time_sign) * NS_PER_DAY;
     }
     let date_largest = largest.larger(Unit::Day);
-    let mut date = date_until(a.date, adjusted, date_largest);
+    let mut date = date_until(cal, a.date, adjusted, date_largest)?;
     if largest != date_largest {
         time += (date.days as i128) * NS_PER_DAY;
         date.days = 0.0;
     }
-    InternalDuration { date, time }
+    Ok(InternalDuration { date, time })
 }
 
 /// A relative-to anchor for rounding: a start date-time, optionally in a time zone.
@@ -593,6 +630,10 @@ pub fn difference_date_time(a: IsoDateTime, b: IsoDateTime, largest: Unit) -> In
 pub struct Anchor<'a> {
     pub dt: IsoDateTime,
     pub tz: Option<&'a TimeZone>,
+    pub cal: Cal,
+    /// The anchor's own instant (UTC wall time for a plain anchor). Adding nothing to the
+    /// anchor gives this instant back, not the first instant of its wall time.
+    pub origin_ns: i128,
 }
 
 impl Anchor<'_> {
@@ -637,11 +678,15 @@ fn nudge_window(
         }
         Unit::Week => {
             let a = anchor.dt.date;
-            let (y1, m1) = balance_year_month(a.year + d.date.years as i64, i64::from(a.month) + d.date.months as i64);
-            let base = super::iso::epoch_days(y1, m1, 1) + i64::from(a.day) - 1;
-            let weeks_start = super::iso::date_from_epoch_days(base);
-            let weeks_end = super::iso::date_from_epoch_days(base + d.date.days as i64);
-            let until = date_until(weeks_start, weeks_end, Unit::Week);
+            let weeks_start = if anchor.cal.iso_months() {
+                let (y1, m1) = balance_year_month(a.year + d.date.years as i64, i64::from(a.month) + d.date.months as i64);
+                super::iso::date_from_epoch_days(super::iso::epoch_days(y1, m1, 1) + i64::from(a.day) - 1)
+            } else {
+                let ym = DateDuration::new(d.date.years, d.date.months, 0.0, 0.0);
+                date_add(anchor.cal, a, &ym, Overflow::Constrain)?
+            };
+            let weeks_end = weeks_start.add_days(d.date.days as i64);
+            let until = iso_date_until(weeks_start, weeks_end, Unit::Week);
             let w = trunc(d.date.weeks + until.weeks);
             let r2 = w + increment * s;
             (
@@ -664,10 +709,13 @@ fn nudge_window(
     };
     let start = start.checked()?;
     let end = end.checked()?;
-    let start_date = date_add(anchor.dt.date, &start, Overflow::Constrain)?;
-    let end_date = date_add(anchor.dt.date, &end, Overflow::Constrain)?;
-    let start_ns = anchor.epoch_ns_of(IsoDateTime::new(start_date, anchor.dt.time))?;
-    let end_ns = anchor.epoch_ns_of(IsoDateTime::new(end_date, anchor.dt.time))?;
+    let start_date = date_add(anchor.cal, anchor.dt.date, &start, Overflow::Constrain)?;
+    let end_date = date_add(anchor.cal, anchor.dt.date, &end, Overflow::Constrain)?;
+    let at = |dur: &DateDuration, date: IsoDate| {
+        if dur.sign() == 0 { Ok(anchor.origin_ns) } else { anchor.epoch_ns_of(IsoDateTime::new(date, anchor.dt.time)) }
+    };
+    let start_ns = at(&start, start_date)?;
+    let end_ns = at(&end, end_date)?;
     Ok((r1, r2, start, end, start_ns, end_ns))
 }
 
@@ -723,7 +771,7 @@ fn nudge_to_zoned_time(
     unit: Unit,
     mode: RoundingMode,
 ) -> TRes<Nudge> {
-    let start = date_add(anchor.dt.date, &d.date, Overflow::Constrain)?;
+    let start = date_add(anchor.cal, anchor.dt.date, &d.date, Overflow::Constrain)?;
     let start_dt = IsoDateTime::new(start, anchor.dt.time);
     let end_dt = IsoDateTime::new(start.add_days(i64::from(sign)), anchor.dt.time);
     let start_ns = tz.epoch_ns_for(start_dt, Disambiguation::Compatible)?;
@@ -792,7 +840,7 @@ fn bubble(sign: i32, mut d: InternalDuration, nudged: i128, anchor: Anchor, larg
             Unit::Month => DateDuration::new(d.date.years, d.date.months + s, 0.0, 0.0),
             _ => DateDuration::new(d.date.years, d.date.months, d.date.weeks + s, 0.0),
         };
-        let end_date = date_add(anchor.dt.date, &end, Overflow::Constrain)?;
+        let end_date = date_add(anchor.cal, anchor.dt.date, &end, Overflow::Constrain)?;
         let end_ns = anchor.epoch_ns_of(IsoDateTime::new(end_date, anchor.dt.time))?;
         let beyond = nudged - end_ns;
         if beyond.signum() as i32 != -sign {
@@ -903,17 +951,19 @@ mod tests {
 
     #[test]
     fn date_differences() {
-        let d = date_until(IsoDate::new(2021, 1, 31), IsoDate::new(2021, 2, 28), Unit::Month);
+        let d = iso_date_until(IsoDate::new(2021, 1, 31), IsoDate::new(2021, 2, 28), Unit::Month);
         assert_eq!((d.months, d.days), (0.0, 28.0));
-        let d = date_until(IsoDate::new(2020, 2, 29), IsoDate::new(2021, 2, 28), Unit::Year);
+        let d = iso_date_until(IsoDate::new(2020, 2, 29), IsoDate::new(2021, 2, 28), Unit::Year);
         assert_eq!((d.years, d.months, d.days), (0.0, 11.0, 30.0));
-        let d = date_until(IsoDate::new(2021, 3, 31), IsoDate::new(2021, 1, 31), Unit::Month);
+        let d = iso_date_until(IsoDate::new(2021, 3, 31), IsoDate::new(2021, 1, 31), Unit::Month);
         assert_eq!((d.months, d.days), (-2.0, 0.0));
         let dt = difference_date_time(
+            Cal::Iso,
             IsoDateTime::new(IsoDate::new(2020, 1, 1), Time { hour: 12, ..Time::MIDNIGHT }),
             IsoDateTime::new(IsoDate::new(2020, 1, 2), Time { hour: 6, ..Time::MIDNIGHT }),
             Unit::Day,
-        );
+        )
+        .unwrap();
         assert_eq!((dt.date.days, dt.time), (0.0, 18 * 3_600_000_000_000));
     }
 

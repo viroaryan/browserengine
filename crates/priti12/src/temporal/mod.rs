@@ -1,6 +1,6 @@
 //! The `Temporal` API (ECMA-262 2026 Temporal; formerly TC39 proposal-temporal).
 //!
-//! Pure Rust, ISO 8601 calendar, UTC / offset / IANA time zones (the IANA database is
+//! Pure Rust, the ISO 8601 calendar and fifteen others ([`calendar`]), UTC / offset / IANA time zones (the IANA database is
 //! read from the host when present). The layout:
 //!
 //! - [`iso`]: date and time records and their arithmetic.
@@ -12,7 +12,10 @@
 //! - one module per class: [`duration`], [`instant`], [`plain_date`], [`plain_time`],
 //!   [`plain_date_time`], [`year_month`], [`month_day`], [`zoned`], and [`now`].
 
+pub mod calendar;
 pub mod duration;
+pub mod fields;
+mod tz_links;
 pub mod instant;
 pub mod iso;
 pub mod js;
@@ -84,14 +87,14 @@ impl Class {
 pub enum Slot {
     Duration(math::Duration),
     Instant(i128),
-    PlainDate(iso::IsoDate),
+    PlainDate(iso::IsoDate, calendar::Cal),
     PlainTime(iso::Time),
-    PlainDateTime(iso::IsoDateTime),
-    /// The ISO date of the first day used as the reference (day = referenceISODay).
-    PlainYearMonth(iso::IsoDate),
+    PlainDateTime(iso::IsoDateTime, calendar::Cal),
+    /// The ISO date of the reference day (the first of the calendar month).
+    PlainYearMonth(iso::IsoDate, calendar::Cal),
     /// The ISO date with the reference year.
-    PlainMonthDay(iso::IsoDate),
-    ZonedDateTime { ns: i128, tz: tz::TimeZone },
+    PlainMonthDay(iso::IsoDate, calendar::Cal),
+    ZonedDateTime { ns: i128, tz: tz::TimeZone, cal: calendar::Cal },
 }
 
 impl Slot {
@@ -99,11 +102,11 @@ impl Slot {
         match self {
             Slot::Duration(_) => Class::Duration,
             Slot::Instant(_) => Class::Instant,
-            Slot::PlainDate(_) => Class::PlainDate,
+            Slot::PlainDate(..) => Class::PlainDate,
             Slot::PlainTime(_) => Class::PlainTime,
-            Slot::PlainDateTime(_) => Class::PlainDateTime,
-            Slot::PlainYearMonth(_) => Class::PlainYearMonth,
-            Slot::PlainMonthDay(_) => Class::PlainMonthDay,
+            Slot::PlainDateTime(..) => Class::PlainDateTime,
+            Slot::PlainYearMonth(..) => Class::PlainYearMonth,
+            Slot::PlainMonthDay(..) => Class::PlainMonthDay,
             Slot::ZonedDateTime { .. } => Class::ZonedDateTime,
         }
     }

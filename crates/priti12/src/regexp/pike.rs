@@ -750,6 +750,7 @@ impl<'a, U: Unit> PikeExec<'a, U> {
 
     /// Adds the state `(pc, mask)` at `pos` and everything reachable from it without
     /// consuming input to `list`, in priority order. `caps` is restored on return.
+    #[allow(clippy::too_many_arguments)]
     fn add_thread(&mut self, prog: &Prog, list: &mut Threads, stack: &mut Vec<Frame>, pc0: u32, mask0: u32, pos: usize, caps: &mut [usize]) -> Result<(), WorkLimit> {
         let bits = prog.bits;
         let nslots = caps.len();

@@ -251,7 +251,7 @@ pub fn analyze(code: &FunctionCode) -> Option<Plan> {
                 Some(Some(_)) => st.stack.push(Ty::Num),
                 Some(None) => st.stack.push(Ty::Undef),
                 None if !code.name.is_empty()
-                    && matches!(code.consts.get(k as usize), Some(Val::String(s)) if &**s == &*code.name) =>
+                    && matches!(code.consts.get(k as usize), Some(Val::String(s)) if **s == *code.name) =>
                 {
                     checks_self_global = true;
                     st.stack.push(Ty::SelfFn);
@@ -262,7 +262,7 @@ pub fn analyze(code: &FunctionCode) -> Option<Plan> {
                 st.stack.push(Ty::SelfFn);
             }
             Op::Call(argc) => {
-                if u32::from(argc) != nargs {
+                if argc != nargs {
                     return None;
                 }
                 for _ in 0..argc {

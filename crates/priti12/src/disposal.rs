@@ -183,8 +183,7 @@ fn finish(vm: &mut Vm, cap: ObjRef) -> Result<(), Val> {
 
 /// DisposeResources with a sync hint everywhere: runs every disposal, then completes.
 fn dispose_all_sync(vm: &mut Vm, cap: ObjRef) -> Result<(), Val> {
-    loop {
-        let Some(r) = cap_mut(vm, cap).resources.pop() else { break };
+    while let Some(r) = cap_mut(vm, cap).resources.pop() {
         if let Err(e) = call_resource(vm, &r) {
             record_error(vm, cap, e);
         }

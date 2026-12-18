@@ -797,9 +797,9 @@ impl Vm {
             // only its asynchronous transitive dependencies.
             let info = Rc::clone(&self.rec(m).info);
             let mut list: Vec<usize> = Vec::with_capacity(info.requests.len());
-            for i in 0..info.requests.len() {
+            for (i, &deferred) in info.deferred.iter().enumerate().take(info.requests.len()) {
                 let d = self.rec(m).deps[i];
-                if info.deferred[i] {
+                if deferred {
                     let mut seen = HashSet::new();
                     let mut extra = Vec::new();
                     self.gather_async_transitive_deps(d, &mut seen, &mut extra);

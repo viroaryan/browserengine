@@ -23,43 +23,51 @@ pub(crate) fn install(vm: &mut Vm, ns: ObjRef) {
 
 cal_getters!(Class::PlainMonthDay);
 
-fn this_md(vm: &mut Vm, this: &Val) -> Result<IsoDate, Val> {
-    Ok(dt_of(vm, this)?.date)
+fn this_md(vm: &mut Vm, this: &Val) -> Result<(IsoDate, Cal), Val> {
+    let (dt, cal) = cdt_of(vm, this)?;
+    Ok((dt.date, cal))
 }
 
-fn create_md(vm: &mut Vm, d: IsoDate, nt: Option<ObjRef>) -> R {
+fn create_md(vm: &mut Vm, d: IsoDate, cal: Cal, nt: Option<ObjRef>) -> R {
     if !iso::date_within_limits(d) {
         return Err(vm.range_error_v("month-day out of range"));
     }
-    create(vm, Slot::PlainMonthDay(d), nt)
+    create(vm, Slot::PlainMonthDay(d, cal), nt)
+}
+
+/// The month code and day of a month-day as fields (ISODateToFields, month-day).
+fn md_fields(cal: Cal, d: IsoDate) -> Fields {
+    let mut f = fields_of(cal, d, None);
+    f.year = None;
+    f
 }
 
 fn ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     require_new(vm, nt, Class::PlainMonthDay)?;
     let m = to_int_trunc(vm, &arg(args, 0))?;
     let d = to_int_trunc(vm, &arg(args, 1))?;
-    ctor_calendar(vm, &arg(args, 2))?;
+    let cal = ctor_calendar(vm, &arg(args, 2))?;
     let r = arg(args, 3);
     let y = if r.is_undefined() { 1972.0 } else { to_int_trunc(vm, &r)? };
     if y.abs() > 1e9 || !iso::is_valid_date(y as i64, m, d) {
         return Err(vm.range_error_v("month-day is not valid"));
     }
-    create_md(vm, IsoDate::new(y as i64, m as u8, d as u8), nt)
+    create_md(vm, IsoDate::new(y as i64, m as u8, d as u8), cal, nt)
 }
 
 /// ToTemporalMonthDay.
-fn to_month_day(vm: &mut Vm, item: &Val, opts: &Val) -> Result<IsoDate, Val> {
+fn to_month_day(vm: &mut Vm, item: &Val, opts: &Val) -> Result<(IsoDate, Cal), Val> {
     if let Val::Object(obj) = item {
-        if let Some(Slot::PlainMonthDay(d)) = slot_of(vm, item) {
+        if let Some(Slot::PlainMonthDay(d, c)) = slot_of(vm, item) {
             let o = options(vm, opts)?;
             overflow(vm, o)?;
-            return Ok(d);
+            return Ok((d, c));
         }
-        calendar_with_iso_default(vm, *obj)?;
-        let f = prepare_fields(vm, *obj, Want::DATE, Required::None)?;
+        let cal = calendar_with_iso_default(vm, *obj)?;
+        let f = prepare_fields(vm, cal, *obj, Want::DATE, Required::None)?;
         let o = options(vm, opts)?;
         let ov = overflow(vm, o)?;
-        return t(vm, month_day_from_fields(f, ov));
+        return Ok((t(vm, month_day_from_fields(cal, f, ov))?, cal));
     }
     if !is_string(item) {
         return Err(vm.type_error_v("month-day must be a string or object"));
@@ -68,29 +76,38 @@ fn to_month_day(vm: &mut Vm, item: &Val, opts: &Val) -> Result<IsoDate, Val> {
     let Some(p) = super::parse::parse_month_day(&s) else {
         return Err(vm.range_error_v(&format!("invalid month-day: {s}")));
     };
-    parsed_calendar(vm, &p.calendar)?;
+    let cal = parsed_calendar(vm, &p.calendar)?;
     let o = options(vm, opts)?;
     overflow(vm, o)?;
-    Ok(IsoDate::new(1972, p.month, p.day.unwrap_or(1)))
+    if cal == Cal::Iso {
+        return Ok((IsoDate::new(1972, p.month, p.day.unwrap_or(1)), cal));
+    }
+    // A non-ISO calendar: the month code and day of the date in that calendar.
+    let Some(y) = p.year else {
+        return Err(vm.range_error_v("a month-day string with a calendar needs a year"));
+    };
+    let d = IsoDate::new(y, p.month, p.day.unwrap_or(1));
+    if !iso::date_within_limits(d) {
+        return Err(vm.range_error_v("date out of range"));
+    }
+    let r = t(vm, month_day_from_fields(cal, md_fields(cal, d), Overflow::Constrain))?;
+    Ok((r, cal))
 }
 
 fn from(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let d = to_month_day(vm, &arg(args, 0), &arg(args, 1))?;
-    create_md(vm, d, None)
+    let (d, cal) = to_month_day(vm, &arg(args, 0), &arg(args, 1))?;
+    create_md(vm, d, cal, None)
 }
 
 fn with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let d = this_md(vm, &this)?;
+    let (d, cal) = this_md(vm, &this)?;
     let like = reject_temporal_like(vm, &arg(args, 0))?;
-    let partial = prepare_fields(vm, like, Want::DATE, Required::Partial)?;
-    let mut base = fields_of(d, None);
-    base.year = None;
-    base.month = None;
-    let f = merge_fields(base, partial);
+    let partial = prepare_fields(vm, cal, like, Want::DATE, Required::Partial)?;
+    let f = merge_fields(cal, md_fields(cal, d), partial);
     let o = options(vm, &arg(args, 1))?;
     let ov = overflow(vm, o)?;
-    let r = t(vm, month_day_from_fields(f, ov))?;
-    create_md(vm, r, None)
+    let r = t(vm, month_day_from_fields(cal, f, ov))?;
+    create_md(vm, r, cal, None)
 }
 
 fn equals(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -99,27 +116,29 @@ fn equals(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     Ok(Val::Bool(a == b))
 }
 
-fn md_string(d: IsoDate, show: ShowCalendar) -> String {
+/// TemporalMonthDayToString: the reference year is shown with a calendar annotation or
+/// a non-ISO calendar.
+fn md_string(d: IsoDate, cal: Cal, show: ShowCalendar) -> String {
     let mut s = String::new();
-    if matches!(show, ShowCalendar::Always | ShowCalendar::Critical) {
+    if matches!(show, ShowCalendar::Always | ShowCalendar::Critical) || cal != Cal::Iso {
         s.push_str(&iso::format_year(d.year));
         s.push('-');
     }
     s.push_str(&format!("{:02}-{:02}", d.month, d.day));
-    s.push_str(calendar_annotation(show));
+    s.push_str(&calendar_annotation(show, cal));
     s
 }
 
 fn to_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let d = this_md(vm, &this)?;
+    let (d, cal) = this_md(vm, &this)?;
     let o = options(vm, &arg(args, 0))?;
     let show = show_calendar(vm, o)?;
-    Ok(Val::str(&md_string(d, show)))
+    Ok(Val::str(&md_string(d, cal, show)))
 }
 
 fn to_json(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let d = this_md(vm, &this)?;
-    Ok(Val::str(&md_string(d, ShowCalendar::Auto)))
+    let (d, cal) = this_md(vm, &this)?;
+    Ok(Val::str(&md_string(d, cal, ShowCalendar::Auto)))
 }
 
 fn to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -127,15 +146,12 @@ fn to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) 
 }
 
 fn to_plain_date(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let d = this_md(vm, &this)?;
+    let (d, cal) = this_md(vm, &this)?;
     let Val::Object(item) = arg(args, 0) else {
         return Err(vm.type_error_v("toPlainDate requires an object with a year"));
     };
-    let input = prepare_fields(vm, item, Want { year: true, ..Want::NONE }, Required::None)?;
-    let mut base = fields_of(d, None);
-    base.year = None;
-    base.month = None;
-    let f = merge_fields(base, input);
-    let r = t(vm, date_from_fields(f, Overflow::Constrain))?;
-    super::plain_date::create_date(vm, r, None)
+    let input = prepare_fields(vm, cal, item, Want { year: true, ..Want::NONE }, Required::None)?;
+    let f = merge_fields(cal, md_fields(cal, d), input);
+    let r = t(vm, date_from_fields(cal, f, Overflow::Constrain))?;
+    super::plain_date::create_date(vm, r, cal, None)
 }

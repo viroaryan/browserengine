@@ -735,8 +735,8 @@ impl IncrementalGc {
 
         if self.sweep_obj_cursor >= obj_limit && self.sweep_ctx_cursor >= ctx_limit {
             // Count any objects allocated after `begin_cycle` (beyond `obj_limit`).
-            for i in obj_limit..heap.objects.len() {
-                if !matches!(heap.objects[i].kind, ObjectKind::Free) {
+            for obj in &heap.objects[obj_limit..] {
+                if !matches!(obj.kind, ObjectKind::Free) {
                     self.live_in_cycle += 1;
                 }
             }

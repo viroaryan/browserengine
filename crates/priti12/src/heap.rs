@@ -784,7 +784,9 @@ pub(crate) struct Object {
     pub slots: Vec<Slot>,
     /// Dictionary-mode fallback (only allocated when `shape == DICT_SHAPE`).
     pub dict: Option<Box<PropertyMap>>,
-    /// Lazily-allocated symbol-keyed properties.
+    /// Lazily-allocated symbol-keyed properties. Boxed so that the common case (none)
+    /// costs one pointer in every object instead of a three-word `Vec`.
+    #[allow(clippy::box_collection)]
     pub symbols: Option<Box<Vec<(SymId, Property)>>>,
     pub kind: ObjectKind,
     pub extensible: bool,

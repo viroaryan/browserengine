@@ -2722,7 +2722,7 @@ impl<'a> Parser<'a> {
                 };
                 // Early error (ES 13.2.7.2): the body and flags must form a valid pattern.
                 if let Err(msg) = crate::regexp::CompiledRegExp::compile(&pattern, &flags) {
-                    return Err(self.err(start, &format!("Invalid regular expression: /{pattern}/{flags}: {msg}")));
+                    return Err(self.err(start, format!("Invalid regular expression: /{pattern}/{flags}: {msg}")));
                 }
                 self.advance()?;
                 Ok(Expr::RegExp { pattern, flags, span: self.span_from(start) })

@@ -108,8 +108,11 @@ fn fixed_zone(lower: &str) -> Option<(String, &'static str, i32)> {
     Some((id, "", -sign * n * 3600))
 }
 
+/// A loaded zone: its canonical name and rules.
+type LoadedZone = (Rc<str>, Rc<ZoneRules>);
+
 thread_local! {
-    static ZONE_CACHE: RefCell<HashMap<String, Option<(Rc<str>, Rc<ZoneRules>)>>> = RefCell::new(HashMap::new());
+    static ZONE_CACHE: RefCell<HashMap<String, Option<LoadedZone>>> = RefCell::new(HashMap::new());
     static ZONE_INDEX: RefCell<Option<Rc<HashMap<String, String>>>> = const { RefCell::new(None) };
 }
 
@@ -208,13 +211,16 @@ pub fn parse_tzif(d: &[u8]) -> Option<ZoneRules> {
     if types.is_empty() {
         return None;
     }
-    let initial = types.iter().find(|t| !t.1).unwrap_or(&types[0]).0;
+    // RFC 8536 3.2: time type 0 applies before the first transition.
+    let initial = types[0].0;
     let mut transitions = Vec::new();
     let mut offsets = Vec::new();
     let mut prev = initial;
     for (t, i) in times.iter().zip(&idx) {
         let off = types.get(*i as usize)?.0;
-        if off == prev && !transitions.is_empty() {
+        // A transition that only renames the offset (LMT to PMT in Paris) is no
+        // transition for Temporal: the offset has to change.
+        if off == prev {
             continue;
         }
         transitions.push(*t);
@@ -622,6 +628,13 @@ pub fn time_zone_from_id(id: &super::parse::TzId) -> TRes<TimeZone> {
             }
             if let Some((id, rules)) = load_zone(&lower) {
                 let primary = primary_of(&id);
+                // A link keeps the rules of the zone it names, so the two never disagree
+                // (the host's rearguard data can still hold old rules for a merged name).
+                let rules = if primary != id {
+                    load_zone(&primary.to_ascii_lowercase()).map_or(rules, |(_, r)| r)
+                } else {
+                    rules
+                };
                 return Ok(TimeZone::Named { id: id.clone(), primary, zone: Zone::Rules(rules) });
             }
             // No host database (or not this zone in it): the built-in table of current rules.
@@ -642,39 +655,13 @@ pub fn time_zone_from_id(id: &super::parse::TzId) -> TRes<TimeZone> {
     }
 }
 
-/// A few well-known IANA links (alias → primary), so that equal zones compare equal.
+/// The primary zone of a time zone name: the zone that an IANA Link names, so that a
+/// link and its zone compare equal. The name keeps its own spelling as the zone's id.
 fn primary_of(id: &Rc<str>) -> Rc<str> {
-    const LINKS: &[(&str, &str)] = &[
-        ("Asia/Calcutta", "Asia/Kolkata"),
-        ("US/Eastern", "America/New_York"),
-        ("US/Central", "America/Chicago"),
-        ("US/Mountain", "America/Denver"),
-        ("US/Pacific", "America/Los_Angeles"),
-        ("US/Alaska", "America/Anchorage"),
-        ("US/Hawaii", "Pacific/Honolulu"),
-        ("US/Arizona", "America/Phoenix"),
-        ("Asia/Saigon", "Asia/Ho_Chi_Minh"),
-        ("Asia/Katmandu", "Asia/Kathmandu"),
-        ("Asia/Rangoon", "Asia/Yangon"),
-        ("Europe/Kiev", "Europe/Kyiv"),
-        ("America/Buenos_Aires", "America/Argentina/Buenos_Aires"),
-        ("Asia/Istanbul", "Europe/Istanbul"),
-        ("Japan", "Asia/Tokyo"),
-        ("Singapore", "Asia/Singapore"),
-        ("Hongkong", "Asia/Hong_Kong"),
-        ("Europe/Belfast", "Europe/London"),
-        ("GB", "Europe/London"),
-        ("NZ", "Pacific/Auckland"),
-        ("PRC", "Asia/Shanghai"),
-        ("ROC", "Asia/Taipei"),
-        ("ROK", "Asia/Seoul"),
-    ];
-    for (a, p) in LINKS {
-        if **id == **a {
-            return Rc::from(*p);
-        }
+    match super::tz_links::TZ_LINKS.binary_search_by(|(alias, _)| (*alias).cmp(&**id)) {
+        Ok(i) => Rc::from(super::tz_links::TZ_LINKS[i].1),
+        Err(_) => id.clone(),
     }
-    id.clone()
 }
 
 /// The host's time zone (from `TZ` or `/etc/localtime`), UTC when unknown.
@@ -701,6 +688,15 @@ mod tests {
         assert_eq!(tz.offset_at(1_615_705_200), -4 * 3600);
         let tz = parse_posix_tz("<+0530>-5:30").unwrap();
         assert_eq!(tz.std_offset, 19_800);
+    }
+
+    #[test]
+    fn links_resolve_to_their_zones() {
+        assert!(super::super::tz_links::TZ_LINKS.windows(2).all(|w| w[0].0 < w[1].0), "table is sorted");
+        assert_eq!(&*primary_of(&Rc::from("Asia/Calcutta")), "Asia/Kolkata");
+        assert_eq!(&*primary_of(&Rc::from("Australia/Canberra")), "Australia/Sydney");
+        assert_eq!(&*primary_of(&Rc::from("CET")), "Europe/Brussels");
+        assert_eq!(&*primary_of(&Rc::from("Europe/Paris")), "Europe/Paris");
     }
 
     #[test]

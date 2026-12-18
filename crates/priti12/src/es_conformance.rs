@@ -413,8 +413,8 @@ impl AnnexBStringHtmlMethods {
         while k < len {
             let c = units[k];
             if c == b'%' as u16 {
-                if k + 6 <= len && units[k + 1] == b'u' as u16 {
-                    if let (Some(h0), Some(h1), Some(h2), Some(h3)) = (
+                if k + 6 <= len && units[k + 1] == b'u' as u16
+                    && let (Some(h0), Some(h1), Some(h2), Some(h3)) = (
                         hex_val_u16(units[k + 2]),
                         hex_val_u16(units[k + 3]),
                         hex_val_u16(units[k + 4]),
@@ -425,9 +425,8 @@ impl AnnexBStringHtmlMethods {
                         k += 6;
                         continue;
                     }
-                }
-                if k + 3 <= len {
-                    if let (Some(h0), Some(h1)) =
+                if k + 3 <= len
+                    && let (Some(h0), Some(h1)) =
                         (hex_val_u16(units[k + 1]), hex_val_u16(units[k + 2]))
                     {
                         let code = (h0 << 4) | h1;
@@ -435,7 +434,6 @@ impl AnnexBStringHtmlMethods {
                         k += 3;
                         continue;
                     }
-                }
             }
             out_units.push(c);
             k += 1;
@@ -707,8 +705,8 @@ impl AnnexBHtmlParser {
                     col += 1;
                     allow_html_close = false;
                     continue;
-                } else if bytes[i] == b'}' {
-                    if let Some(depth) = template_brace_stack.last_mut() {
+                } else if bytes[i] == b'}'
+                    && let Some(depth) = template_brace_stack.last_mut() {
                         if *depth == 0 {
                             template_brace_stack.pop();
                             let start = i;
@@ -726,7 +724,6 @@ impl AnnexBHtmlParser {
                             *depth -= 1;
                         }
                     }
-                }
             }
 
             // SingleLineHTMLOpenComment: `<!--`
@@ -1515,11 +1512,9 @@ impl BlockHoistRuntime {
                     source_block_id,
                     ..
                 } = dec
-                {
-                    if *source_block_id == block_id && d_name == name {
+                    && *source_block_id == block_id && d_name == name {
                         self.var_env.insert(name.to_string(), Some(tag.clone()));
                     }
-                }
             }
         }
     }
@@ -1875,26 +1870,6 @@ impl Float16 {
         Self(self.0 & 0x7FFF)
     }
 
-    /// IEEE 754 binary16 addition (computed exactly in binary64, single-rounded to binary16).
-    pub fn add(self, rhs: Self) -> Self {
-        Self::from_f64(self.to_f64() + rhs.to_f64())
-    }
-
-    /// IEEE 754 binary16 subtraction.
-    pub fn sub(self, rhs: Self) -> Self {
-        Self::from_f64(self.to_f64() - rhs.to_f64())
-    }
-
-    /// IEEE 754 binary16 multiplication.
-    pub fn mul(self, rhs: Self) -> Self {
-        Self::from_f64(self.to_f64() * rhs.to_f64())
-    }
-
-    /// IEEE 754 binary16 division.
-    pub fn div(self, rhs: Self) -> Self {
-        Self::from_f64(self.to_f64() / rhs.to_f64())
-    }
-
     /// IEEE 754 binary16 square root.
     pub fn sqrt(self) -> Self {
         Self::from_f64(self.to_f64().sqrt())
@@ -1958,6 +1933,23 @@ impl Float16 {
         }
     }
 }
+
+/// IEEE 754 binary16 arithmetic: each operation is computed exactly in binary64 and
+/// rounded once to binary16.
+macro_rules! float16_op {
+    ($trait:ident, $method:ident, $op:tt) => {
+        impl std::ops::$trait for Float16 {
+            type Output = Float16;
+            fn $method(self, rhs: Float16) -> Float16 {
+                Float16::from_f64(self.to_f64() $op rhs.to_f64())
+            }
+        }
+    };
+}
+float16_op!(Add, add, +);
+float16_op!(Sub, sub, -);
+float16_op!(Mul, mul, *);
+float16_op!(Div, div, /);
 
 /// Converts an IEEE 754 binary64 (`f64`) to exact IEEE 754-2008 binary16 (`u16`)
 /// using single-rounding round-to-nearest-ties-to-even (no intermediate `f32` double-rounding).
@@ -2250,7 +2242,7 @@ impl Float16ArrayBuffer {
         length: usize,
         endianness: Endianness,
     ) -> Option<Self> {
-        if byte_offset % Self::BYTES_PER_ELEMENT != 0 {
+        if !byte_offset.is_multiple_of(Self::BYTES_PER_ELEMENT) {
             return None;
         }
         let byte_len = length.checked_mul(Self::BYTES_PER_ELEMENT)?;
@@ -2435,11 +2427,10 @@ impl Float16ArrayBuffer {
     pub fn includes(&self, search: f64, from_index: isize) -> bool {
         let (start, _) = clamp_relative_range(self.length, from_index, None);
         for i in start..self.length {
-            if let Some(v) = self.get(i) {
-                if (search.is_nan() && v.is_nan()) || v == search {
+            if let Some(v) = self.get(i)
+                && ((search.is_nan() && v.is_nan()) || v == search) {
                     return true;
                 }
-            }
         }
         false
     }
@@ -2451,11 +2442,10 @@ impl Float16ArrayBuffer {
         }
         let (start, _) = clamp_relative_range(self.length, from_index, None);
         for i in start..self.length {
-            if let Some(v) = self.get(i) {
-                if v == search {
+            if let Some(v) = self.get(i)
+                && v == search {
                     return Some(i);
                 }
-            }
         }
         None
     }
@@ -2475,11 +2465,10 @@ impl Float16ArrayBuffer {
             return None;
         }
         for i in (0..=from as usize).rev() {
-            if let Some(v) = self.get(i) {
-                if v == search {
+            if let Some(v) = self.get(i)
+                && v == search {
                     return Some(i);
                 }
-            }
         }
         None
     }
@@ -2505,11 +2494,10 @@ impl Float16ArrayBuffer {
     {
         let mut kept = Vec::new();
         for i in 0..self.length {
-            if let Some(v) = self.get(i) {
-                if predicate(v, i) {
+            if let Some(v) = self.get(i)
+                && predicate(v, i) {
                     kept.push(v);
                 }
-            }
         }
         let mut out = Self::with_endianness(kept.len(), self.endianness);
         for (i, v) in kept.into_iter().enumerate() {
@@ -2902,11 +2890,10 @@ impl UnicodeSetValue {
         if best_str_len.is_some() {
             return best_str_len;
         }
-        if let Some(ch) = input.chars().next() {
-            if self.contains_char(ch) {
+        if let Some(ch) = input.chars().next()
+            && self.contains_char(ch) {
                 return Some(ch.len_utf8());
             }
-        }
         if self.strings.contains("") {
             return Some(0);
         }
@@ -2925,12 +2912,11 @@ impl UnicodeSetValue {
 fn merge_intervals(sorted: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     let mut merged: Vec<(u32, u32)> = Vec::with_capacity(sorted.len());
     for (lo, hi) in sorted {
-        if let Some(last) = merged.last_mut() {
-            if lo <= last.1.saturating_add(1) {
+        if let Some(last) = merged.last_mut()
+            && lo <= last.1.saturating_add(1) {
                 last.1 = last.1.max(hi);
                 continue;
             }
-        }
         merged.push((lo, hi));
     }
     merged
@@ -3088,8 +3074,8 @@ impl<'a> UnicodeSetParser<'a> {
         }
 
         // Check reserved double punctuators (ES2024 §22.2.1 ClassSetReservedDoublePunctuator)
-        if let Some((a, b)) = self.peek_two_ascii() {
-            if a == b
+        if let Some((a, b)) = self.peek_two_ascii()
+            && a == b
                 && matches!(
                     a,
                     b'&' | b'!'
@@ -3117,7 +3103,6 @@ impl<'a> UnicodeSetParser<'a> {
                     offset: self.pos,
                 });
             }
-        }
 
         // Single reserved punctuators in /v mode: `( ) [ ] { } / - |`
         if matches!(c, '(' | ')' | '{' | '}' | '/' | '-' | '|') {
@@ -3603,7 +3588,7 @@ impl UnicodeSetEvaluator {
                 UnicodeSetValue::from_range(0x4E00, 0x9FFF)
             }
             ("ID_Start" | "IDS", None) => UnicodeSetValue::from_ranges(
-                ID_START_RANGES.iter().copied().collect(),
+                ID_START_RANGES.to_vec(),
             ),
             ("ID_Continue" | "IDC", None) => {
                 let mut r: Vec<(u32, u32)> = ID_START_RANGES.to_vec();
@@ -3813,14 +3798,13 @@ impl DuplicateNamedGroupValidator {
                         *capture_count += 1;
                     }
 
-                    if let Some(ref name) = declared_name {
-                        if !current_alt_names.insert(name.clone()) {
+                    if let Some(ref name) = declared_name
+                        && !current_alt_names.insert(name.clone()) {
                             return Err(NamedGroupError::DuplicateGroupInSameAlternative {
                                 name: name.clone(),
                                 offset: group_start,
                             });
                         }
-                    }
 
                     let inner_names = Self::parse_disjunction(
                         pattern,
@@ -4167,7 +4151,7 @@ impl ShewchukExpansion {
                     // `lo` and `tail` have the same sign, nudging `lo` away
                     // from zero breaks the tie in the direction of `tail`.
                     if lo.signum() == tail.signum() {
-                        lo = next_toward_infinity(lo);
+                        lo = next_away_from_zero(lo);
                     } else {
                         lo = next_toward_zero(lo);
                     }
@@ -4180,13 +4164,12 @@ impl ShewchukExpansion {
 }
 
 #[inline]
-fn next_toward_infinity(x: f64) -> f64 {
+/// The next `f64` away from zero (one more unit in the last place of the magnitude).
+fn next_away_from_zero(x: f64) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
     }
-    let bits = x.to_bits();
-    let next_bits = if x > 0.0 { bits + 1 } else { bits + 1 };
-    f64::from_bits(next_bits)
+    f64::from_bits(x.to_bits() + 1)
 }
 
 #[inline]
@@ -5153,7 +5136,7 @@ impl ObjectGroupByEngine {
     /// Canonicalizes `-0.0` to `+0.0` per ES2024 `CanonicalizeKeyedCollectionKey`.
     pub fn canonicalize_map_key(key: ConformanceValue) -> ConformanceValue {
         match key {
-            ConformanceValue::Number(n) if n == 0.0 => ConformanceValue::Number(0.0),
+            ConformanceValue::Number(0.0) => ConformanceValue::Number(0.0),
             other => other,
         }
     }

@@ -297,7 +297,7 @@ pub fn currency_symbol(code: &str, narrow: bool) -> &'static str {
         "CNY" => if narrow { "¥" } else { "CN¥" },
         "KRW" => "₩",
         "RUB" => "₽",
-        "BRL" => if narrow { "R$" } else { "R$" },
+        "BRL" => "R$",
         "CAD" => if narrow { "$" } else { "CA$" },
         "AUD" => if narrow { "$" } else { "A$" },
         "CHF" => "CHF",

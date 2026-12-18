@@ -261,7 +261,7 @@ impl Masm for A64 {
             self.i(0xF100_001F | (10 << 5)); // cmp x10, #0
             self.bcond(NE, big_l);
             let d = divisor as u128;
-            let magic = (((1u128 << 64) + d - 1) / d) as u64;
+            let magic = (1u128 << 64).div_ceil(d) as u64;
             self.mov_imm(10, magic); // mov x10, #magic
             self.i(0x9BC0_7C00 | (10 << 16) | (X9 << 5) | 11); // umulh x11, x9, x10
             self.mov_imm(10, divisor as u64); // mov x10, #divisor

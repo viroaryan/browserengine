@@ -16,7 +16,7 @@ pub fn parse(s: &str, tz: &TimeZone) -> f64 {
     match parse_iso(s, tz) {
         Iso::Value(t) => t,
         Iso::Invalid => f64::NAN,
-        Iso::NotIso => parse_legacy(s, tz),
+        Iso::Legacy => parse_legacy(s, tz),
     }
 }
 
@@ -24,7 +24,8 @@ enum Iso {
     Value(f64),
     /// ISO-shaped but out of range or malformed in a way no other format can rescue.
     Invalid,
-    NotIso,
+    /// Not ISO-shaped: left to the legacy formats.
+    Legacy,
 }
 
 struct Cursor<'a> {
@@ -86,12 +87,12 @@ fn parse_iso(s: &str, tz: &TimeZone) -> Iso {
         }
         _ => match c.digits(4) {
             Some(y) => y,
-            None => return Iso::NotIso,
+            None => return Iso::Legacy,
         },
     };
     // From here on a mismatch means "some other format", unless the year was extended.
     let extended = s.starts_with(['+', '-']);
-    let fail = if extended { Iso::Invalid } else { Iso::NotIso };
+    let fail = if extended { Iso::Invalid } else { Iso::Legacy };
     let (mut month, mut day) = (1, 1);
     if c.eat(b'-') {
         let Some(m) = c.digits(2) else { return fail };

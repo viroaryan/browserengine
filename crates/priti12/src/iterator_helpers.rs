@@ -140,14 +140,12 @@ pub(crate) fn iter_close(vm: &mut Vm, iter: &Val, completion: R) -> R {
         Ok(m) => vm.call_v(&m, iter.clone(), &[]),
         Err(e) => Err(e),
     };
-    if completion.is_err() {
-        return completion;
-    }
+    let completion = completion?;
     let r = inner?;
     if !matches!(r, Val::Object(_)) {
         return Err(vm.type_error_v("iterator.return() returned a non-object value"));
     }
-    completion
+    Ok(completion)
 }
 
 /// IteratorCloseAll (joint iteration): closes `iters` in reverse order, threading the

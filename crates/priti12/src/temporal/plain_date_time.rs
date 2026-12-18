@@ -35,11 +35,11 @@ pub(crate) fn install(vm: &mut Vm, ns: ObjRef) {
 cal_getters!(Class::PlainDateTime);
 
 /// CreateTemporalDateTime.
-pub(crate) fn create_date_time(vm: &mut Vm, dt: IsoDateTime, nt: Option<ObjRef>) -> R {
+pub(crate) fn create_date_time(vm: &mut Vm, dt: IsoDateTime, cal: Cal, nt: Option<ObjRef>) -> R {
     if !iso::date_time_within_limits(dt) {
         return Err(vm.range_error_v("date-time out of range"));
     }
-    create(vm, Slot::PlainDateTime(dt), nt)
+    create(vm, Slot::PlainDateTime(dt, cal), nt)
 }
 
 fn ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
@@ -48,7 +48,7 @@ fn ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
     for (k, v) in f.iter_mut().enumerate() {
         *v = if k < 3 { to_int_trunc(vm, &arg(args, k))? } else { int_or_zero(vm, &arg(args, k))? };
     }
-    ctor_calendar(vm, &arg(args, 9))?;
+    let cal = ctor_calendar(vm, &arg(args, 9))?;
     if f[0].abs() > 1e9 || !iso::is_valid_date(f[0] as i64, f[1], f[2]) {
         return Err(vm.range_error_v("date is not valid"));
     }
@@ -57,17 +57,17 @@ fn ctor(vm: &mut Vm, _this: Val, args: &[Val], nt: Option<ObjRef>) -> R {
         return Err(vm.range_error_v("time is not valid"));
     }
     let dt = IsoDateTime::new(IsoDate::new(f[0] as i64, f[1] as u8, f[2] as u8), iso::time_from_fields(tf));
-    create_date_time(vm, dt, nt)
+    create_date_time(vm, dt, cal, nt)
 }
 
 /// ToTemporalDateTime.
-pub(crate) fn to_date_time(vm: &mut Vm, item: &Val, opts: &Val) -> Result<IsoDateTime, Val> {
+pub(crate) fn to_date_time(vm: &mut Vm, item: &Val, opts: &Val) -> Result<(IsoDateTime, Cal), Val> {
     if let Val::Object(obj) = item {
         if let Some(s) = slot_of(vm, item) {
             let found = match &s {
-                Slot::PlainDateTime(dt) => Some(*dt),
-                Slot::PlainDate(d) => Some(IsoDateTime::new(*d, Time::MIDNIGHT)),
-                Slot::ZonedDateTime { ns, tz } => Some(date_time_for(tz, *ns)),
+                Slot::PlainDateTime(dt, c) => Some((*dt, *c)),
+                Slot::PlainDate(d, c) => Some((IsoDateTime::new(*d, Time::MIDNIGHT), *c)),
+                Slot::ZonedDateTime { ns, tz, cal } => Some((date_time_for(tz, *ns), *cal)),
                 _ => None,
             };
             if let Some(dt) = found {
@@ -76,18 +76,18 @@ pub(crate) fn to_date_time(vm: &mut Vm, item: &Val, opts: &Val) -> Result<IsoDat
                 return Ok(dt);
             }
         }
-        calendar_with_iso_default(vm, *obj)?;
-        let f = prepare_fields(vm, *obj, Want::DATE_TIME, Required::None)?;
+        let cal = calendar_with_iso_default(vm, *obj)?;
+        let f = prepare_fields(vm, cal, *obj, Want::DATE_TIME, Required::None)?;
         let o = options(vm, opts)?;
         let ov = overflow(vm, o)?;
         let tf = f.time_or_zero();
-        let d = t(vm, date_from_fields(f, ov))?;
+        let d = t(vm, date_from_fields(cal, f, ov))?;
         let tm = t(vm, regulate_time(tf, ov))?;
         let dt = IsoDateTime::new(d, tm);
         if !iso::date_time_within_limits(dt) {
             return Err(vm.range_error_v("date-time out of range"));
         }
-        return Ok(dt);
+        return Ok((dt, cal));
     }
     if !is_string(item) {
         return Err(vm.type_error_v("date-time must be a string or object"));
@@ -96,54 +96,54 @@ pub(crate) fn to_date_time(vm: &mut Vm, item: &Val, opts: &Val) -> Result<IsoDat
     let Some(p) = super::parse::parse_date_time(&s, false) else {
         return Err(vm.range_error_v(&format!("invalid date-time: {s}")));
     };
-    parsed_calendar(vm, &p.calendar)?;
+    let cal = parsed_calendar(vm, &p.calendar)?;
     let o = options(vm, opts)?;
     overflow(vm, o)?;
     let dt = IsoDateTime::new(p.date().expect("date-time strings have dates"), p.time.unwrap_or(Time::MIDNIGHT));
     if !iso::date_time_within_limits(dt) {
         return Err(vm.range_error_v("date-time out of range"));
     }
-    Ok(dt)
+    Ok((dt, cal))
 }
 
 fn from(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let dt = to_date_time(vm, &arg(args, 0), &arg(args, 1))?;
-    create_date_time(vm, dt, None)
+    let (dt, cal) = to_date_time(vm, &arg(args, 0), &arg(args, 1))?;
+    create_date_time(vm, dt, cal, None)
 }
 
 fn compare(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let a = to_date_time(vm, &arg(args, 0), &Val::Undefined)?;
-    let b = to_date_time(vm, &arg(args, 1), &Val::Undefined)?;
+    let (a, _) = to_date_time(vm, &arg(args, 0), &Val::Undefined)?;
+    let (b, _) = to_date_time(vm, &arg(args, 1), &Val::Undefined)?;
     Ok(Val::Number(f64::from(iso::cmp(&a, &b))))
 }
 
 fn with(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let dt = dt_of(vm, &this)?;
+    let (dt, cal) = cdt_of(vm, &this)?;
     let like = reject_temporal_like(vm, &arg(args, 0))?;
-    let partial = prepare_fields(vm, like, Want::DATE_TIME, Required::Partial)?;
-    let f = merge_fields(fields_of(dt.date, Some(dt.time)), partial);
+    let partial = prepare_fields(vm, cal, like, Want::DATE_TIME, Required::Partial)?;
+    let f = merge_fields(cal, fields_of(cal, dt.date, Some(dt.time)), partial);
     let o = options(vm, &arg(args, 1))?;
     let ov = overflow(vm, o)?;
     let tf = f.time_or_zero();
-    let d = t(vm, date_from_fields(f, ov))?;
+    let d = t(vm, date_from_fields(cal, f, ov))?;
     let tm = t(vm, regulate_time(tf, ov))?;
-    create_date_time(vm, IsoDateTime::new(d, tm), None)
+    create_date_time(vm, IsoDateTime::new(d, tm), cal, None)
 }
 
 fn with_plain_time(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let dt = dt_of(vm, &this)?;
+    let (dt, cal) = cdt_of(vm, &this)?;
     let tm = super::plain_time::time_or_midnight(vm, &arg(args, 0))?;
-    create_date_time(vm, IsoDateTime::new(dt.date, tm), None)
+    create_date_time(vm, IsoDateTime::new(dt.date, tm), cal, None)
 }
 
 fn with_calendar(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let dt = dt_of(vm, &this)?;
-    to_calendar(vm, &arg(args, 0))?;
-    create_date_time(vm, dt, None)
+    let cal = to_calendar(vm, &arg(args, 0))?;
+    create_date_time(vm, dt, cal, None)
 }
 
 fn add_sub(vm: &mut Vm, this: &Val, args: &[Val], negate: bool) -> R {
-    let dt = dt_of(vm, this)?;
+    let (dt, cal) = cdt_of(vm, this)?;
     let mut d = super::duration::to_duration(vm, &arg(args, 0))?;
     if negate {
         d = d.negated();
@@ -153,8 +153,8 @@ fn add_sub(vm: &mut Vm, this: &Val, args: &[Val], negate: bool) -> R {
     let internal = InternalDuration::from_duration_24h(&d);
     let (days, time) = dt.time.add_ns(internal.time);
     let dd = t(vm, DateDuration { days: days as f64 + 0.0, ..internal.date }.checked())?;
-    let date = t(vm, date_add(dt.date, &dd, ov))?;
-    create_date_time(vm, IsoDateTime::new(date, time), None)
+    let date = t(vm, date_add(cal, dt.date, &dd, ov))?;
+    create_date_time(vm, IsoDateTime::new(date, time), cal, None)
 }
 
 fn add(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -166,14 +166,17 @@ fn subtract(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn difference(vm: &mut Vm, this: &Val, args: &[Val], since: bool) -> R {
-    let a = dt_of(vm, this)?;
-    let b = to_date_time(vm, &arg(args, 0), &Val::Undefined)?;
+    let (a, cal) = cdt_of(vm, this)?;
+    let (b, other) = to_date_time(vm, &arg(args, 0), &Val::Undefined)?;
+    if cal != other {
+        return Err(vm.range_error_v("date-times must have the same calendar"));
+    }
     let o = options(vm, &arg(args, 1))?;
     let s = diff_settings(vm, since, o, UnitGroup::DateTime, &[], Unit::Nanosecond, Unit::Day)?;
     if a == b {
         return super::duration::create_duration(vm, Duration::default(), None);
     }
-    let r = t(vm, super::duration::diff_plain_rounded(a, b, s.largest, s.inc, s.smallest, s.mode))?;
+    let r = t(vm, super::duration::diff_plain_rounded(cal, a, b, s.largest, s.inc, s.smallest, s.mode))?;
     let r = t(vm, duration_from_internal(&r, s.largest))?;
     let r = if since { r.negated() } else { r };
     super::duration::create_duration(vm, r, None)
@@ -188,7 +191,7 @@ fn since(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 }
 
 fn round(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let dt = dt_of(vm, &this)?;
+    let (dt, cal) = cdt_of(vm, &this)?;
     let o = round_options(vm, &arg(args, 0))?;
     let (inc, mode, smallest) = round_settings(vm, o, true)?;
     if smallest == Unit::Day {
@@ -197,19 +200,19 @@ fn round(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         validate_increment(vm, inc, max, false)?;
     }
     if smallest == Unit::Nanosecond && inc == 1 {
-        return create_date_time(vm, dt, None);
+        return create_date_time(vm, dt, cal, None);
     }
-    create_date_time(vm, round_date_time(dt, inc, smallest, mode), None)
+    create_date_time(vm, round_date_time(dt, inc, smallest, mode), cal, None)
 }
 
 fn equals(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let a = dt_of(vm, &this)?;
+    let a = cdt_of(vm, &this)?;
     let b = to_date_time(vm, &arg(args, 0), &Val::Undefined)?;
     Ok(Val::Bool(a == b))
 }
 
 fn to_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let dt = dt_of(vm, &this)?;
+    let (dt, cal) = cdt_of(vm, &this)?;
     let o = options(vm, &arg(args, 0))?;
     let show = show_calendar(vm, o)?;
     let (p, unit, inc, mode) = to_string_rounding(vm, o)?;
@@ -217,12 +220,12 @@ fn to_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     if !iso::date_time_within_limits(r) {
         return Err(vm.range_error_v("date-time out of range"));
     }
-    Ok(Val::str(&date_time_string(r, p, show)))
+    Ok(Val::str(&date_time_string(r, cal, p, show)))
 }
 
 fn to_json(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let dt = dt_of(vm, &this)?;
-    Ok(Val::str(&format_date_time(dt, Precision::Auto)))
+    let (dt, cal) = cdt_of(vm, &this)?;
+    Ok(Val::str(&date_time_string(dt, cal, Precision::Auto, ShowCalendar::Auto)))
 }
 
 fn to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -230,17 +233,17 @@ fn to_locale_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) 
 }
 
 fn to_zoned_date_time(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
-    let dt = dt_of(vm, &this)?;
+    let (dt, cal) = cdt_of(vm, &this)?;
     let tz = to_time_zone(vm, &arg(args, 0))?;
     let o = options(vm, &arg(args, 1))?;
     let d = disambiguation(vm, o)?;
     let ns = t(vm, super::zoned::epoch_for(&tz, dt, d))?;
-    super::zoned::create_zdt(vm, ns, tz, None)
+    super::zoned::create_zdt(vm, ns, tz, cal, None)
 }
 
 fn to_plain_date(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {
-    let dt = dt_of(vm, &this)?;
-    create(vm, Slot::PlainDate(dt.date), None)
+    let (dt, cal) = cdt_of(vm, &this)?;
+    create(vm, Slot::PlainDate(dt.date, cal), None)
 }
 
 fn to_plain_time(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -> R {

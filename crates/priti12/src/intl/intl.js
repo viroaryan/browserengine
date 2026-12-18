@@ -1463,6 +1463,11 @@
     }, 1);
     function rangeParts(s, startDate, endDate) {
       if (startDate === undefined || endDate === undefined) throw new TypeErr('startDate and endDate are required');
+      var kx = H.temporalKind(startDate), ky = H.temporalKind(endDate);
+      if (kx !== ky && (kx !== '' || ky !== '')) throw new TypeErr('formatRange needs two values of the same kind');
+      if (H.temporalCalClash(startDate, s.calendar) || H.temporalCalClash(endDate, s.calendar)) {
+        throw new RangeErr('the calendar of a Temporal value does not match the format\'s calendar');
+      }
       var x = toDateValue(startDate), y = toDateValue(endDate);
       var a = H.dtfParts(s.dataLocale, s.native, x), b = H.dtfParts(s.dataLocale, s.native, y);
       var fa = '', fb = '', i;

@@ -3,7 +3,7 @@
 //! - E-14: IEEE 754-2008 Binary16 (`Float16`, `Math.f16round`, `Float16ArrayBuffer`)
 //! - E-15: RegExp `/v` Unicode Sets & ES2025 `RegExp.escape`
 //! - E-16: ES2025/2026 Built-Ins (`Math.sumPrecise`, `Promise.try`, `Error.isError`,
-//!         `Object.groupBy`, `Map.groupBy`, `Array.fromAsync`)
+//!   `Object.groupBy`, `Map.groupBy`, `Array.fromAsync`)
 //! - E-17: Unicode Identifiers, Strict-Mode Audit, Early Errors & Conformance Suite
 
 use std::collections::{BTreeMap, HashSet};

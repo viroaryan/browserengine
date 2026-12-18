@@ -48,17 +48,17 @@ fn time_zone_id(vm: &mut Vm, _this: Val, _args: &[Val], _nt: Option<ObjRef>) -> 
 
 fn zoned_date_time_iso(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let tz = zone_arg(vm, &arg(args, 0))?;
-    create(vm, Slot::ZonedDateTime { ns: system_ns(), tz }, None)
+    create(vm, Slot::ZonedDateTime { ns: system_ns(), tz, cal: Cal::Iso }, None)
 }
 
 fn plain_date_time_iso(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let dt = system_date_time(vm, &arg(args, 0))?;
-    create(vm, Slot::PlainDateTime(dt), None)
+    create(vm, Slot::PlainDateTime(dt, Cal::Iso), None)
 }
 
 fn plain_date_iso(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let dt = system_date_time(vm, &arg(args, 0))?;
-    create(vm, Slot::PlainDate(dt.date), None)
+    create(vm, Slot::PlainDate(dt.date, Cal::Iso), None)
 }
 
 fn plain_time_iso(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {

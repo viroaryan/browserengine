@@ -487,11 +487,10 @@ fn year_month_spec(c: &mut Cur) -> Option<(i64, u8)> {
 
 /// DateSpecMonthDay: `--MM-DD`, `MM-DD`, `--MMDD` or `MMDD`.
 fn month_day_spec(c: &mut Cur) -> Option<(u8, u8)> {
-    if c.peek() == Some(b'-') {
-        if !(c.eat(b'-') && c.eat(b'-')) {
+    if c.peek() == Some(b'-')
+        && !(c.eat(b'-') && c.eat(b'-')) {
             return None;
         }
-    }
     let m = month(c)?;
     c.eat(b'-');
     let d = day(c)?;
@@ -681,7 +680,7 @@ pub fn parse_duration(s: &str) -> Option<ParsedDuration> {
     let mut f = [0f64; 10];
     let mut any = false;
     // Date part: Y, M, W, D in order.
-    let date_units = [b'Y', b'M', b'W', b'D'];
+    let date_units = *b"YMWD";
     let mut next_date = 0;
     let mut in_time = false;
     let mut next_time = 0;
@@ -736,7 +735,7 @@ pub fn parse_duration(s: &str) -> Option<ParsedDuration> {
             f[pos] = value;
             next_date = pos + 1;
         } else {
-            let units = [b'H', b'M', b'S'];
+            let units = *b"HMS";
             let pos = units[next_time..].iter().position(|&u| u == unit)? + next_time;
             f[4 + pos] = value;
             next_time = pos + 1;

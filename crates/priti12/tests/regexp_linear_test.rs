@@ -79,7 +79,7 @@ fn gen_atom(r: &mut Rng, depth: u32, caps: bool) -> String {
 
 fn gen_input(r: &mut Rng) -> String {
     let n = r.below(10) as usize;
-    (0..n).map(|_| *[b'a', b'b', b'c', b'a', b'b', b'A', b' ', b'\n', b'x', b'1'].get(r.below(10) as usize).unwrap() as char).collect()
+    (0..n).map(|_| *b"abcabA \nx1".get(r.below(10) as usize).unwrap() as char).collect()
 }
 
 fn fmt(m: &Option<priti12::regexp::MatchResult>) -> String {

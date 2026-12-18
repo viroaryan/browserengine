@@ -1242,15 +1242,15 @@ impl SsaFunction {
             blk.succs.clear();
         }
         let mut edges: Vec<(BlockId, BlockId)> = Vec::new();
-        for i in 0..n {
+        for (i, blk) in self.blocks.iter_mut().enumerate() {
             let from = BlockId(i as u32);
-            let succs = self.blocks[i].terminator.successors();
+            let succs = blk.terminator.successors();
             for &to in &succs {
                 if to.index() < n {
                     edges.push((from, to));
                 }
             }
-            self.blocks[i].succs = succs;
+            blk.succs = succs;
         }
         for (from, to) in edges {
             let preds = &mut self.blocks[to.index()].preds;
@@ -3721,9 +3721,7 @@ impl ConstFoldPass {
         let mut const_bool: HashMap<SsaValue, bool> = HashMap::new();
 
         for &bb in dom_tree.preorder() {
-            let inst_count = func.blocks[bb.index()].insts.len();
-            for idx in 0..inst_count {
-                let inst = &func.blocks[bb.index()].insts[idx];
+            for inst in func.blocks[bb.index()].insts.iter_mut() {
                 let Some(res) = inst.result else {
                     continue;
                 };
@@ -3773,7 +3771,7 @@ impl ConstFoldPass {
                         }
                         _ => {}
                     }
-                    func.blocks[bb.index()].insts[idx].op = new_op;
+                    inst.op = new_op;
                     folded += 1;
                 }
             }
@@ -7056,9 +7054,9 @@ impl GraphColoringAllocator {
 
             // Pre-group coalesced members per representative so spilled reps reserve all member ranges.
             let mut rep_members: HashMap<usize, Vec<SsaValue>> = HashMap::new();
-            for i in 0..n {
+            for (i, &node) in graph.nodes.iter().enumerate().take(n) {
                 let r = find(&mut parent, i);
-                rep_members.entry(r).or_default().push(graph.nodes[i]);
+                rep_members.entry(r).or_default().push(node);
             }
 
             while let Some(u) = select_stack.pop() {
@@ -7100,8 +7098,7 @@ impl GraphColoringAllocator {
             }
 
             // Map every original node to its representative's assigned location.
-            for i in 0..n {
-                let val = graph.nodes[i];
+            for (i, &val) in graph.nodes.iter().enumerate().take(n) {
                 let rep = find(&mut parent, i);
                 let loc = rep_color[&rep];
                 if let Some(iv) = analysis.intervals.get(&val) {

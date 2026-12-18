@@ -53,7 +53,20 @@ impl IntRange {
         self.is_int && self.lo >= i32::MIN as i64 && self.hi <= i32::MAX as i64
     }
 
-    pub fn add(self, other: Self) -> Self {
+
+
+    pub fn join(self, other: Self) -> Self {
+        if !self.is_int || !other.is_int {
+            return Self::TOP;
+        }
+        Self { lo: self.lo.min(other.lo), hi: self.hi.max(other.hi), is_int: true }
+    }
+}
+
+impl std::ops::Add for IntRange {
+    type Output = IntRange;
+
+    fn add(self, other: Self) -> Self {
         if !self.is_int || !other.is_int {
             return Self::TOP;
         }
@@ -64,8 +77,12 @@ impl IntRange {
             _ => Self::TOP,
         }
     }
+}
 
-    pub fn sub(self, other: Self) -> Self {
+impl std::ops::Sub for IntRange {
+    type Output = IntRange;
+
+    fn sub(self, other: Self) -> Self {
         if !self.is_int || !other.is_int {
             return Self::TOP;
         }
@@ -75,13 +92,6 @@ impl IntRange {
             }
             _ => Self::TOP,
         }
-    }
-
-    pub fn join(self, other: Self) -> Self {
-        if !self.is_int || !other.is_int {
-            return Self::TOP;
-        }
-        Self { lo: self.lo.min(other.lo), hi: self.hi.max(other.hi), is_int: true }
     }
 }
 
@@ -183,12 +193,12 @@ impl RangeAnalysis {
                     IrOp::FBin(FBinOp::Add, a, b) => {
                         let ra_a = ra.ranges.get(&a).copied().unwrap_or(IntRange::TOP);
                         let ra_b = ra.ranges.get(&b).copied().unwrap_or(IntRange::TOP);
-                        ra_a.add(ra_b)
+                        ra_a + ra_b
                     }
                     IrOp::FBin(FBinOp::Sub, a, b) => {
                         let ra_a = ra.ranges.get(&a).copied().unwrap_or(IntRange::TOP);
                         let ra_b = ra.ranges.get(&b).copied().unwrap_or(IntRange::TOP);
-                        ra_a.sub(ra_b)
+                        ra_a - ra_b
                     }
                     IrOp::FRemConst { lhs, divisor } if divisor > 0 => {
                         let lr = ra.ranges.get(&lhs).copied().unwrap_or(IntRange::TOP);

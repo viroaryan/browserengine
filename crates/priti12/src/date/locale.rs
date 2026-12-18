@@ -891,7 +891,7 @@ fn format_time(out: &mut Out, loc: &Locale, f: &Fields, o: &Options, tz: &TimeZo
         let pad = o.minute.is_some() || o.second == Some(Width::TwoDigit);
         pieces.push(("second", if pad { format!("{:02}", f.second) } else { f.second.to_string() }));
     }
-    let period = (twelve && o.hour.is_some()).then(|| if f.hour < 12 { loc.am } else { loc.pm });
+    let period = (twelve && o.hour.is_some()).then_some(if f.hour < 12 { loc.am } else { loc.pm });
     if let (Some(p), true) = (period, loc.period_first) {
         out.field("dayPeriod", p.to_string());
         if loc.text == TextOrder::Ko {

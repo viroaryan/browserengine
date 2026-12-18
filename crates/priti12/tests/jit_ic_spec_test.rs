@@ -874,15 +874,12 @@ fn test_e10_e12_osr_loop_tier_up_and_deopt_bailout_cap() {
     let mut hit_tier2_osr = false;
     for _ in 0..35 {
         fb.record_backedge(0x08);
-        match ctrl.evaluate_loop_backedge(77, 0x08, &fb, &live, 2) {
-            TierUpDecision::OsrLoopEntry(desc) => {
-                if desc.target_tier == ExecutionTier::Tier1BaselineJit {
-                    hit_tier1_osr = true;
-                } else if desc.target_tier == ExecutionTier::Tier2OptimizingJit {
-                    hit_tier2_osr = true;
-                }
+        if let TierUpDecision::OsrLoopEntry(desc) = ctrl.evaluate_loop_backedge(77, 0x08, &fb, &live, 2) {
+            if desc.target_tier == ExecutionTier::Tier1BaselineJit {
+                hit_tier1_osr = true;
+            } else if desc.target_tier == ExecutionTier::Tier2OptimizingJit {
+                hit_tier2_osr = true;
             }
-            _ => {}
         }
     }
     assert!(hit_tier1_osr);
@@ -947,7 +944,7 @@ fn test_unified_priti_jit_spec_engine_end_to_end() {
         shape_hints: vec![],
         line_map: vec![],
     };
-    engine.cache_bytecode(src, &[chunk.clone()]).expect("cache");
+    engine.cache_bytecode(src, std::slice::from_ref(&chunk)).expect("cache");
     let loaded = engine.load_cached_bytecode(src).expect("load");
     assert_eq!(loaded, vec![chunk]);
 

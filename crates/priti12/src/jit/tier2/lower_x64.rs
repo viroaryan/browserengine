@@ -306,7 +306,7 @@ impl X64Asm {
     }
 
     /// `eax = ToInt32(xmm0)` inline fast path with helper fallback.
-    fn to_int32_xmm0(&mut self, live_mask: u8) {
+    fn emit_to_int32_xmm0(&mut self, live_mask: u8) {
         let slow = self.new_label();
         let done = self.new_label();
         self.b(&[0xF2, 0x0F, 0x2C, 0xC0]); // cvttsd2si eax, xmm0
@@ -491,7 +491,7 @@ impl X64Asm {
             TaKind::Uint8 => {
                 self.b(&[0x48, 0x89, 0x83]); // mov [rbx + T2_SCRATCH*8], rax
                 self.d32(T2_SCRATCH * 8);
-                self.to_int32_xmm0(live_mask);
+                self.emit_to_int32_xmm0(live_mask);
                 self.b(&[0x48, 0x8B, 0x93]); // mov rdx, [rbx + T2_SCRATCH*8]
                 self.d32(T2_SCRATCH * 8);
                 self.b(&[0x48, 0x8B, 0x8B]); // mov rcx, [rbx + ptr_off]
@@ -501,7 +501,7 @@ impl X64Asm {
             TaKind::Int32 | TaKind::Uint32 => {
                 self.b(&[0x48, 0x89, 0x83]);
                 self.d32(T2_SCRATCH * 8);
-                self.to_int32_xmm0(live_mask);
+                self.emit_to_int32_xmm0(live_mask);
                 self.b(&[0x48, 0x8B, 0x93]);
                 self.d32(T2_SCRATCH * 8);
                 self.b(&[0x48, 0x8B, 0x8B]);
@@ -901,7 +901,7 @@ fn emit_inst(
         IrOp::ToInt32(src) => {
             if let Some(d) = dst_loc {
                 load_loc(a, XMM0, alloc.loc(*src));
-                a.to_int32_xmm0(live_mask);
+                a.emit_to_int32_xmm0(live_mask);
                 a.b(&[0xF2, 0x0F, 0x2A, 0xC0]); // cvtsi2sd xmm0, eax
                 store_loc(a, d, XMM0);
             }
@@ -909,11 +909,11 @@ fn emit_inst(
         IrOp::I32Bin(op, lhs, rhs) => {
             let Some(d) = dst_loc else { return };
             load_loc(a, XMM0, alloc.loc(*lhs));
-            a.to_int32_xmm0(live_mask);
+            a.emit_to_int32_xmm0(live_mask);
             a.b(&[0x89, 0x83]); // mov [rbx + T2_SCRATCH*8], eax
             a.d32(T2_SCRATCH * 8);
             load_loc(a, XMM0, alloc.loc(*rhs));
-            a.to_int32_xmm0(live_mask);
+            a.emit_to_int32_xmm0(live_mask);
             a.b(&[0x89, 0xC1]); // mov ecx, eax
             a.b(&[0x8B, 0x83]); // mov eax, [rbx + T2_SCRATCH*8]
             a.d32(T2_SCRATCH * 8);
@@ -937,7 +937,7 @@ fn emit_inst(
         IrOp::I32Not(src) => {
             if let Some(d) = dst_loc {
                 load_loc(a, XMM0, alloc.loc(*src));
-                a.to_int32_xmm0(live_mask);
+                a.emit_to_int32_xmm0(live_mask);
                 a.b(&[0xF7, 0xD0]); // not eax
                 a.b(&[0xF2, 0x0F, 0x2A, 0xC0]);
                 store_loc(a, d, XMM0);
@@ -955,7 +955,7 @@ fn emit_inst(
         IrOp::U32ToF64(src) => {
             if let Some(d) = dst_loc {
                 load_loc(a, XMM0, alloc.loc(*src));
-                a.to_int32_xmm0(live_mask);
+                a.emit_to_int32_xmm0(live_mask);
                 a.b(&[0x89, 0xC0]); // zero-extend eax -> rax
                 a.b(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
                 store_loc(a, d, XMM0);
@@ -988,7 +988,7 @@ fn emit_inst(
                 }
                 MathUnaryOp::Clz32 => {
                     load_loc(a, XMM0, alloc.loc(*src));
-                    a.to_int32_xmm0(live_mask);
+                    a.emit_to_int32_xmm0(live_mask);
                     let is_zero = a.new_label();
                     let done = a.new_label();
                     a.b(&[0x85, 0xC0]); // test eax, eax
@@ -1030,11 +1030,11 @@ fn emit_inst(
             match op {
                 MathBinaryOp::Imul => {
                     load_loc(a, XMM0, alloc.loc(*lhs));
-                    a.to_int32_xmm0(live_mask);
+                    a.emit_to_int32_xmm0(live_mask);
                     a.b(&[0x89, 0x83]);
                     a.d32(T2_SCRATCH * 8);
                     load_loc(a, XMM0, alloc.loc(*rhs));
-                    a.to_int32_xmm0(live_mask);
+                    a.emit_to_int32_xmm0(live_mask);
                     a.b(&[0x0F, 0xAF, 0x83]); // imul eax, [rbx + T2_SCRATCH*8]
                     a.d32(T2_SCRATCH * 8);
                     a.b(&[0xF2, 0x0F, 0x2A, 0xC0]);

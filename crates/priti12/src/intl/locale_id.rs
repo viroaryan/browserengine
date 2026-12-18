@@ -322,9 +322,7 @@ fn apply_language_rule(id: &mut LanguageId, rep: &str, matched_region: bool, mat
     if id.script.is_none() {
         id.script = r.script;
     }
-    if matched_region {
-        id.region = r.region;
-    } else if id.region.is_none() {
+    if matched_region || id.region.is_none() {
         id.region = r.region;
     }
     id.variants.retain(|v| !matched_variants.contains(v));
@@ -472,11 +470,10 @@ fn canonical_value(ext: char, key: &str, value: &str) -> String {
         let v = if ext == 'u' && *v == "true" { "" } else { v };
         return v.to_string();
     }
-    if ext == 'u' && (key == "rg" || key == "sd") {
-        if let Some(rep) = t.subdivision.get(value) {
+    if ext == 'u' && (key == "rg" || key == "sd")
+        && let Some(rep) = t.subdivision.get(value) {
             return rep.split('+').next().unwrap_or(value).to_string();
         }
-    }
     value.to_string()
 }
 
@@ -774,10 +771,8 @@ fn chain_lookup(map: &HashMap<&'static str, &'static str>, tag: &str) -> Option<
         if let Some(nu) = map.get(t.as_str()) {
             return Some(nu);
         }
-        match t.rfind('-') {
-            Some(i) => t.truncate(i),
-            None => return None,
-        }
+        let i = t.rfind('-')?;
+        t.truncate(i);
     }
 }
 

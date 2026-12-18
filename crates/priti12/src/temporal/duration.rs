@@ -135,8 +135,8 @@ fn from(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
 /// The relativeTo option: a plain date or a zoned date-time.
 pub(crate) enum RelativeTo {
     None,
-    Plain(IsoDate),
-    Zoned(i128, TimeZone),
+    Plain(IsoDate, Cal),
+    Zoned(i128, TimeZone, Cal),
 }
 
 /// GetTemporalRelativeToOption.
@@ -148,21 +148,21 @@ pub(crate) fn relative_to(vm: &mut Vm, o: Option<ObjRef>) -> Result<RelativeTo, 
     use super::zoned::{MatchBehaviour, OffsetBehaviour};
     let mut offset_behaviour = OffsetBehaviour::Option;
     let mut matching = MatchBehaviour::Exactly;
-    let (date, time, tz, offset_ns): (IsoDate, Option<Time>, Option<TimeZone>, i64);
+    let (date, time, tz, offset_ns, cal): (IsoDate, Option<Time>, Option<TimeZone>, i64, Cal);
     if let Val::Object(obj) = v {
         match slot_of(vm, &v) {
-            Some(Slot::ZonedDateTime { ns, tz }) => return Ok(RelativeTo::Zoned(ns, tz)),
-            Some(Slot::PlainDate(d)) => return Ok(RelativeTo::Plain(d)),
-            Some(Slot::PlainDateTime(dt)) => return Ok(RelativeTo::Plain(dt.date)),
+            Some(Slot::ZonedDateTime { ns, tz, cal }) => return Ok(RelativeTo::Zoned(ns, tz, cal)),
+            Some(Slot::PlainDate(d, cal)) => return Ok(RelativeTo::Plain(d, cal)),
+            Some(Slot::PlainDateTime(dt, cal)) => return Ok(RelativeTo::Plain(dt.date, cal)),
             _ => {}
         }
-        calendar_with_iso_default(vm, obj)?;
+        cal = calendar_with_iso_default(vm, obj)?;
         let want = Want { offset: true, time_zone: true, ..Want::DATE_TIME };
-        let f = prepare_fields(vm, obj, want, Required::None)?;
+        let f = prepare_fields(vm, cal, obj, want, Required::None)?;
         let tz_field = f.time_zone.clone();
         let off = f.offset.clone();
         let tf = f.time_or_zero();
-        let d = t(vm, date_from_fields(f, Overflow::Constrain))?;
+        let d = t(vm, date_from_fields(cal, f, Overflow::Constrain))?;
         let tm = t(vm, regulate_time(tf, Overflow::Constrain))?;
         if off.is_none() {
             offset_behaviour = OffsetBehaviour::Wall;
@@ -198,7 +198,7 @@ pub(crate) fn relative_to(vm: &mut Vm, o: Option<ObjRef>) -> Result<RelativeTo, 
                 matching = MatchBehaviour::Minutes;
             }
         }
-        parsed_calendar(vm, &p.calendar)?;
+        cal = parsed_calendar(vm, &p.calendar)?;
         date = p.date().expect("date-time strings have dates");
         time = p.time;
         tz = zone;
@@ -208,7 +208,7 @@ pub(crate) fn relative_to(vm: &mut Vm, o: Option<ObjRef>) -> Result<RelativeTo, 
         if !super::iso::date_within_limits(date) {
             return Err(vm.range_error_v("relativeTo date out of range"));
         }
-        return Ok(RelativeTo::Plain(date));
+        return Ok(RelativeTo::Plain(date, cal));
     };
     let ns = t(
         vm,
@@ -223,16 +223,16 @@ pub(crate) fn relative_to(vm: &mut Vm, o: Option<ObjRef>) -> Result<RelativeTo, 
             matching,
         ),
     )?;
-    Ok(RelativeTo::Zoned(ns, tz))
+    Ok(RelativeTo::Zoned(ns, tz, cal))
 }
 
 /// DateDurationDays.
-fn date_duration_days(d: &DateDuration, rel: IsoDate) -> Result<f64, TErr> {
+fn date_duration_days(d: &DateDuration, rel: IsoDate, cal: Cal) -> Result<f64, TErr> {
     let ymw = DateDuration::new(d.years, d.months, d.weeks, 0.0);
     if ymw.sign() == 0 {
         return Ok(d.days);
     }
-    let later = date_add(rel, &ymw, Overflow::Constrain)?;
+    let later = date_add(cal, rel, &ymw, Overflow::Constrain)?;
     Ok(d.days + (later.epoch_days() - rel.epoch_days()) as f64)
 }
 
@@ -248,18 +248,18 @@ fn compare(vm: &mut Vm, _this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let l2 = two.default_largest_unit();
     let d1 = InternalDuration::from_duration(&one);
     let d2 = InternalDuration::from_duration(&two);
-    if let RelativeTo::Zoned(ns, tz) = &rel
+    if let RelativeTo::Zoned(ns, tz, cal) = &rel
         && (l1.is_date() || l2.is_date())
     {
-        let a = t(vm, super::zoned::add_zoned(*ns, tz, &d1, Overflow::Constrain))?;
-        let b = t(vm, super::zoned::add_zoned(*ns, tz, &d2, Overflow::Constrain))?;
+        let a = t(vm, super::zoned::add_zoned(*ns, tz, *cal, &d1, Overflow::Constrain))?;
+        let b = t(vm, super::zoned::add_zoned(*ns, tz, *cal, &d2, Overflow::Constrain))?;
         return Ok(Val::Number(f64::from(super::iso::cmp(&a, &b))));
     }
     let (days1, days2) = if l1.is_calendar() || l2.is_calendar() {
-        let RelativeTo::Plain(p) = rel else {
+        let RelativeTo::Plain(p, cal) = rel else {
             return Err(vm.range_error_v("a relativeTo date is required to compare durations with calendar units"));
         };
-        (t(vm, date_duration_days(&d1.date, p))?, t(vm, date_duration_days(&d2.date, p))?)
+        (t(vm, date_duration_days(&d1.date, p, cal))?, t(vm, date_duration_days(&d2.date, p, cal))?)
     } else {
         (one.days(), two.days())
     };
@@ -361,6 +361,7 @@ fn string_to_options(vm: &mut Vm, v: &Val, key: &str) -> Result<Option<ObjRef>, 
 /// Difference of two plain date-times with rounding (DifferencePlainDateTimeWithRounding).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn diff_plain_rounded(
+    cal: Cal,
     a: IsoDateTime,
     b: IsoDateTime,
     largest: Unit,
@@ -374,26 +375,26 @@ pub(crate) fn diff_plain_rounded(
     if !super::iso::date_time_within_limits(a) || !super::iso::date_time_within_limits(b) {
         return Err(TErr::range("date-time out of range"));
     }
-    let diff = difference_date_time(a, b, largest);
+    let diff = difference_date_time(cal, a, b, largest)?;
     if smallest == Unit::Nanosecond && inc == 1 {
         return Ok(diff);
     }
-    round_relative(&diff, b.utc_epoch_ns(), Anchor { dt: a, tz: None }, largest, inc, smallest, mode)
+    round_relative(&diff, b.utc_epoch_ns(), Anchor { dt: a, tz: None, cal, origin_ns: a.utc_epoch_ns() }, largest, inc, smallest, mode)
 }
 
 /// DifferencePlainDateTimeWithTotal.
-fn diff_plain_total(a: IsoDateTime, b: IsoDateTime, unit: Unit) -> Result<f64, TErr> {
+fn diff_plain_total(cal: Cal, a: IsoDateTime, b: IsoDateTime, unit: Unit) -> Result<f64, TErr> {
     if a == b {
         return Ok(0.0);
     }
     if !super::iso::date_time_within_limits(a) || !super::iso::date_time_within_limits(b) {
         return Err(TErr::range("date-time out of range"));
     }
-    let diff = difference_date_time(a, b, unit);
+    let diff = difference_date_time(cal, a, b, unit)?;
     if unit == Unit::Nanosecond {
         return Ok(diff.time as f64);
     }
-    total_relative(&diff, b.utc_epoch_ns(), Anchor { dt: a, tz: None }, unit)
+    total_relative(&diff, b.utc_epoch_ns(), Anchor { dt: a, tz: None, cal, origin_ns: a.utc_epoch_ns() }, unit)
 }
 
 fn round(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
@@ -434,21 +435,21 @@ fn round(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
         return Err(vm.range_error_v("roundingIncrement must be 1 for date units unless largestUnit equals smallestUnit"));
     }
     match rel {
-        RelativeTo::Zoned(ns, tz) => {
+        RelativeTo::Zoned(ns, tz, cal) => {
             let internal = InternalDuration::from_duration(&d);
-            let target = t(vm, super::zoned::add_zoned(ns, &tz, &internal, Overflow::Constrain))?;
-            let r = t(vm, super::zoned::diff_zoned_rounded(ns, target, &tz, largest, inc, smallest, mode))?;
+            let target = t(vm, super::zoned::add_zoned(ns, &tz, cal, &internal, Overflow::Constrain))?;
+            let r = t(vm, super::zoned::diff_zoned_rounded(ns, target, &tz, cal, largest, inc, smallest, mode))?;
             let out = t(vm, duration_from_internal(&r, if largest.is_date() { Unit::Hour } else { largest }))?;
             create_duration(vm, out, None)
         }
-        RelativeTo::Plain(p) => {
+        RelativeTo::Plain(p, cal) => {
             let internal = InternalDuration::from_duration_24h(&d);
             let (days, time) = Time::MIDNIGHT.add_ns(internal.time);
             let dd = DateDuration { days: internal.date.days + days as f64, ..internal.date };
-            let target = t(vm, date_add(p, &dd, Overflow::Constrain))?;
+            let target = t(vm, date_add(cal, p, &dd, Overflow::Constrain))?;
             let r = t(
                 vm,
-                diff_plain_rounded(IsoDateTime::new(p, Time::MIDNIGHT), IsoDateTime::new(target, time), largest, inc, smallest, mode),
+                diff_plain_rounded(cal, IsoDateTime::new(p, Time::MIDNIGHT), IsoDateTime::new(target, time), largest, inc, smallest, mode),
             )?;
             let out = t(vm, duration_from_internal(&r, largest))?;
             create_duration(vm, out, None)
@@ -487,17 +488,17 @@ fn total(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     validate_unit(vm, Some(unit_opt), UnitGroup::DateTime, &[])?;
     let UnitOpt::Unit(unit) = unit_opt else { unreachable!() };
     let total = match rel {
-        RelativeTo::Zoned(ns, tz) => {
+        RelativeTo::Zoned(ns, tz, cal) => {
             let internal = InternalDuration::from_duration(&d);
-            let target = t(vm, super::zoned::add_zoned(ns, &tz, &internal, Overflow::Constrain))?;
-            t(vm, super::zoned::diff_zoned_total(ns, target, &tz, unit))?
+            let target = t(vm, super::zoned::add_zoned(ns, &tz, cal, &internal, Overflow::Constrain))?;
+            t(vm, super::zoned::diff_zoned_total(ns, target, &tz, cal, unit))?
         }
-        RelativeTo::Plain(p) => {
+        RelativeTo::Plain(p, cal) => {
             let internal = InternalDuration::from_duration_24h(&d);
             let (days, time) = Time::MIDNIGHT.add_ns(internal.time);
             let dd = DateDuration { days: internal.date.days + days as f64, ..internal.date };
-            let target = t(vm, date_add(p, &dd, Overflow::Constrain))?;
-            t(vm, diff_plain_total(IsoDateTime::new(p, Time::MIDNIGHT), IsoDateTime::new(target, time), unit))?
+            let target = t(vm, date_add(cal, p, &dd, Overflow::Constrain))?;
+            t(vm, diff_plain_total(cal, IsoDateTime::new(p, Time::MIDNIGHT), IsoDateTime::new(target, time), unit))?
         }
         RelativeTo::None => {
             let largest = d.default_largest_unit();

@@ -5823,8 +5823,8 @@ impl Vm {
                         }
                         cur = self.heap.get(h).proto;
                     }
-                    if matches!(val, Val::Undefined) && self.absent_on_chain(r, key) {
-                        if let Some(ic) = code.prop_ic.get(ic_idx) {
+                    if matches!(val, Val::Undefined) && self.absent_on_chain(r, key)
+                        && let Some(ic) = code.prop_ic.get(ic_idx) {
                             ic.insert(
                                 recv_shape.0,
                                 PropIcEntry {
@@ -5836,7 +5836,6 @@ impl Vm {
                                 },
                             );
                         }
-                    }
                 }
             }
         }
@@ -8348,6 +8347,7 @@ impl Vm {
     }
 
     /// ToPropertyKey (§7.1.19) keeping symbols: a Symbol, or a String key.
+    #[allow(clippy::wrong_self_convention)]
     pub(crate) fn to_property_key_val_v(&mut self, v: &Val) -> Result<Val, Val> {
         match v {
             Val::Symbol(_) => Ok(v.clone()),
@@ -12215,7 +12215,7 @@ impl Vm {
         length: Option<usize>,
         n: f64,
     ) -> Option<usize> {
-        if !(n >= 0.0) || n.fract() != 0.0 || (n == 0.0 && n.is_sign_negative()) {
+        if n.is_nan() || n < 0.0 || n.fract() != 0.0 || (n == 0.0 && n.is_sign_negative()) {
             return None;
         }
         let len = self.typed_array_len(kind, buffer, byte_offset, length)?;

@@ -47,7 +47,7 @@
   var H = {
     canon: g.__pritiIntlCanonicalize, likely: g.__pritiIntlLikely, info: g.__pritiIntlLocaleInfo,
     nfFmt: g.__pritiIntlNfFormat, nfParts: g.__pritiIntlNfParts, nfRange: g.__pritiIntlNfRange,
-    dtfFmt: g.__pritiIntlDtfFormat, dtfParts: g.__pritiIntlDtfParts,
+    dtfFmt: g.__pritiIntlDtfFormat, dtfParts: g.__pritiIntlDtfParts, temporalCalClash: g.__pritiIntlTemporalCalendarClash, temporalKind: g.__pritiIntlTemporalKind,
     plural: g.__pritiIntlPluralSelect, pluralRange: g.__pritiIntlPluralRange, collate: g.__pritiIntlColCompare,
     rtf: g.__pritiIntlRtfFormat, rtfParts: g.__pritiIntlRtfParts, list: g.__pritiIntlListParts, duration: g.__pritiIntlDurationParts,
     dn: g.__pritiIntlDisplayName, seg: g.__pritiIntlSegment

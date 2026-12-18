@@ -11,7 +11,7 @@ use super::{Class, Slot, TErr, TRes};
 use crate::heap::*;
 use crate::typed_array::make_native;
 use crate::value::Val;
-use crate::vm::{Hint, Vm};
+use crate::vm::Vm;
 
 pub(crate) type R = Result<Val, Val>;
 
@@ -247,7 +247,7 @@ pub(crate) fn rounding_increment(vm: &mut Vm, o: Option<ObjRef>) -> Result<u32, 
 /// ValidateTemporalRoundingIncrement.
 pub(crate) fn validate_increment(vm: &mut Vm, inc: u32, dividend: u32, inclusive: bool) -> Result<(), Val> {
     let max = if inclusive { dividend } else { dividend - 1 };
-    if inc > max || dividend % inc != 0 {
+    if inc > max || !dividend.is_multiple_of(inc) {
         return Err(vm.range_error_v("roundingIncrement does not divide the unit evenly"));
     }
     Ok(())
@@ -388,31 +388,35 @@ pub(crate) fn show_calendar(vm: &mut Vm, o: Option<ObjRef>) -> Result<ShowCalend
 }
 
 // ---------------------------------------------------------------------------
-// Calendars (ISO 8601 only)
+// Calendars
 
-pub(crate) const ISO: &str = "iso8601";
+pub(crate) use super::calendar::Cal;
 
-/// CanonicalizeCalendar: only `iso8601` (any case) is supported.
-pub(crate) fn canonicalize_calendar(vm: &mut Vm, id: &str) -> Result<(), Val> {
-    if id.eq_ignore_ascii_case(ISO) {
-        Ok(())
-    } else {
-        Err(vm.range_error_v(&format!("unsupported calendar: {id}")))
+/// CanonicalizeCalendar: the supported calendars, ASCII case-insensitively, with the
+/// CLDR aliases.
+pub(crate) fn canonicalize_calendar(vm: &mut Vm, id: &str) -> Result<Cal, Val> {
+    match Cal::from_id(id) {
+        Some(c) => Ok(c),
+        None => Err(vm.range_error_v(&format!("unsupported calendar: {id}"))),
     }
 }
 
-/// Whether a value carries a calendar (PlainDate, PlainDateTime, PlainYearMonth,
-/// PlainMonthDay, ZonedDateTime).
-fn has_calendar(s: &Slot) -> bool {
-    !matches!(s, Slot::Duration(_) | Slot::Instant(_) | Slot::PlainTime(_))
+/// The calendar of a Temporal object that has one (PlainDate, PlainDateTime,
+/// PlainYearMonth, PlainMonthDay, ZonedDateTime).
+pub(crate) fn slot_calendar(s: &Slot) -> Option<Cal> {
+    match s {
+        Slot::PlainDate(_, c) | Slot::PlainDateTime(_, c) | Slot::PlainYearMonth(_, c) | Slot::PlainMonthDay(_, c) => {
+            Some(*c)
+        }
+        Slot::ZonedDateTime { cal, .. } => Some(*cal),
+        Slot::Duration(_) | Slot::Instant(_) | Slot::PlainTime(_) => None,
+    }
 }
 
 /// ToTemporalCalendarIdentifier.
-pub(crate) fn to_calendar(vm: &mut Vm, v: &Val) -> Result<(), Val> {
-    if let Some(s) = slot_of(vm, v)
-        && has_calendar(&s)
-    {
-        return Ok(());
+pub(crate) fn to_calendar(vm: &mut Vm, v: &Val) -> Result<Cal, Val> {
+    if let Some(c) = slot_of(vm, v).as_ref().and_then(slot_calendar) {
+        return Ok(c);
     }
     let s = match v {
         Val::String(_) | Val::Rope(_) => vm.to_string_v(v)?,
@@ -425,33 +429,32 @@ pub(crate) fn to_calendar(vm: &mut Vm, v: &Val) -> Result<(), Val> {
 }
 
 /// GetTemporalCalendarIdentifierWithISODefault.
-pub(crate) fn calendar_with_iso_default(vm: &mut Vm, item: ObjRef) -> Result<(), Val> {
-    if let Some(s) = slot_of(vm, &Val::Object(item))
-        && has_calendar(&s)
-    {
-        return Ok(());
+pub(crate) fn calendar_with_iso_default(vm: &mut Vm, item: ObjRef) -> Result<Cal, Val> {
+    if let Some(c) = slot_of(vm, &Val::Object(item)).as_ref().and_then(slot_calendar) {
+        return Ok(c);
     }
     let c = vm.get_v(&Val::Object(item), "calendar")?;
     if c.is_undefined() {
-        return Ok(());
+        return Ok(Cal::Iso);
     }
     to_calendar(vm, &c)
 }
 
-/// Checks a parsed string's calendar annotation.
-pub(crate) fn parsed_calendar(vm: &mut Vm, cal: &Option<String>) -> Result<(), Val> {
+/// The calendar of a parsed string's annotation (ISO 8601 when absent).
+pub(crate) fn parsed_calendar(vm: &mut Vm, cal: &Option<String>) -> Result<Cal, Val> {
     match cal {
         Some(c) => canonicalize_calendar(vm, c),
-        None => Ok(()),
+        None => Ok(Cal::Iso),
     }
 }
 
 /// FormatCalendarAnnotation.
-pub(crate) fn calendar_annotation(show: ShowCalendar) -> &'static str {
+pub(crate) fn calendar_annotation(show: ShowCalendar, cal: Cal) -> String {
     match show {
-        ShowCalendar::Auto | ShowCalendar::Never => "",
-        ShowCalendar::Always => "[u-ca=iso8601]",
-        ShowCalendar::Critical => "[!u-ca=iso8601]",
+        ShowCalendar::Never => String::new(),
+        ShowCalendar::Auto if cal == Cal::Iso => String::new(),
+        ShowCalendar::Auto | ShowCalendar::Always => format!("[u-ca={}]", cal.id()),
+        ShowCalendar::Critical => format!("[!u-ca={}]", cal.id()),
     }
 }
 
@@ -486,222 +489,10 @@ pub(crate) fn date_time_for(tz: &TimeZone, ns: i128) -> IsoDateTime {
 // ---------------------------------------------------------------------------
 // Property bags
 
-/// Which fields PrepareCalendarFields reads.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Want {
-    pub year: bool,
-    pub month: bool,
-    pub month_code: bool,
-    pub day: bool,
-    pub time: bool,
-    pub offset: bool,
-    pub time_zone: bool,
-}
-
-impl Want {
-    pub const DATE: Want = Want { year: true, month: true, month_code: true, day: true, ..Want::NONE };
-    pub const NONE: Want =
-        Want { year: false, month: false, month_code: false, day: false, time: false, offset: false, time_zone: false };
-    pub const DATE_TIME: Want = Want { time: true, ..Want::DATE };
-}
-
-/// Fields read from a property bag.
-#[derive(Clone, Default, Debug)]
-pub(crate) struct Fields {
-    pub year: Option<f64>,
-    pub month: Option<f64>,
-    pub month_code: Option<String>,
-    pub day: Option<f64>,
-    /// hour, minute, second, millisecond, microsecond, nanosecond.
-    pub time: [Option<f64>; 6],
-    pub offset: Option<(String, i64, bool)>,
-    pub time_zone: Option<TimeZone>,
-}
-
-impl Fields {
-    pub fn time_or_zero(&self) -> [f64; 6] {
-        self.time.map(|v| v.unwrap_or(0.0))
-    }
-}
-
-/// Required fields: a list (missing ones throw), or partial (at least one present).
-#[derive(Clone, Copy)]
-pub(crate) enum Required {
-    None,
-    TimeZone,
-    Partial,
-}
-
-const TIME_KEYS: [&str; 6] = ["hour", "minute", "second", "millisecond", "microsecond", "nanosecond"];
-
-/// ParseMonthCode syntax: `M01`-`M99` with an optional `L`, or `M00L`.
-fn month_code_syntax(s: &str) -> bool {
-    let b = s.as_bytes();
-    if !(b.len() == 3 || b.len() == 4) || b[0] != b'M' || !b[1].is_ascii_digit() || !b[2].is_ascii_digit() {
-        return false;
-    }
-    if b.len() == 4 && b[3] != b'L' {
-        return false;
-    }
-    !(b[1] == b'0' && b[2] == b'0' && b.len() == 3)
-}
-
-/// PrepareCalendarFields: reads the wanted fields in code-unit order, converting each
-/// right after it is read.
-pub(crate) fn prepare_fields(vm: &mut Vm, bag: ObjRef, want: Want, required: Required) -> Result<Fields, Val> {
-    let mut f = Fields::default();
-    let mut any = false;
-    // Sorted: day, hour, microsecond, millisecond, minute, month, monthCode,
-    // nanosecond, offset, second, timeZone, year.
-    let order: [&str; 12] = [
-        "day",
-        "hour",
-        "microsecond",
-        "millisecond",
-        "minute",
-        "month",
-        "monthCode",
-        "nanosecond",
-        "offset",
-        "second",
-        "timeZone",
-        "year",
-    ];
-    let o = Val::Object(bag);
-    for key in order {
-        let wanted = match key {
-            "day" => want.day,
-            "month" => want.month,
-            "monthCode" => want.month_code,
-            "year" => want.year,
-            "offset" => want.offset,
-            "timeZone" => want.time_zone,
-            _ => want.time,
-        };
-        if !wanted {
-            continue;
-        }
-        let v = vm.get_v(&o, key)?;
-        if v.is_undefined() {
-            if key == "timeZone" && matches!(required, Required::TimeZone) {
-                return Err(vm.type_error_v("timeZone is required"));
-            }
-            continue;
-        }
-        any = true;
-        match key {
-            "day" => f.day = Some(to_pos_int_trunc(vm, &v)?),
-            "month" => f.month = Some(to_pos_int_trunc(vm, &v)?),
-            "year" => f.year = Some(to_int_trunc(vm, &v)?),
-            "monthCode" => {
-                let p = vm.to_primitive_v(&v, Hint::String)?;
-                if !matches!(p, Val::String(_) | Val::Rope(_)) {
-                    return Err(vm.type_error_v("monthCode must be a string"));
-                }
-                let s = vm.to_string_v(&p)?.to_string();
-                if !month_code_syntax(&s) {
-                    return Err(vm.range_error_v(&format!("invalid monthCode: {s}")));
-                }
-                f.month_code = Some(s);
-            }
-            "offset" => {
-                let p = vm.to_primitive_v(&v, Hint::String)?;
-                if !matches!(p, Val::String(_) | Val::Rope(_)) {
-                    return Err(vm.type_error_v("offset must be a string"));
-                }
-                let s = vm.to_string_v(&p)?.to_string();
-                let Some((ns, sub)) = super::parse::parse_offset_string(&s) else {
-                    return Err(vm.range_error_v(&format!("invalid offset: {s}")));
-                };
-                f.offset = Some((s, ns, sub));
-            }
-            "timeZone" => f.time_zone = Some(to_time_zone(vm, &v)?),
-            _ => {
-                let k = TIME_KEYS.iter().position(|k| *k == key).unwrap_or(0);
-                f.time[k] = Some(to_int_trunc(vm, &v)?);
-            }
-        }
-    }
-    if matches!(required, Required::Partial) && !any {
-        return Err(vm.type_error_v("at least one recognized property is required"));
-    }
-    Ok(f)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FieldsType {
-    Date,
-    YearMonth,
-    MonthDay,
-}
-
-/// CalendarResolveFields for the ISO calendar: checks required fields and folds
-/// monthCode into month.
-pub(crate) fn resolve_fields(f: &mut Fields, ty: FieldsType) -> TRes<()> {
-    if matches!(ty, FieldsType::Date | FieldsType::YearMonth) && f.year.is_none() {
-        return Err(TErr::type_("year is required"));
-    }
-    if matches!(ty, FieldsType::Date | FieldsType::MonthDay) && f.day.is_none() {
-        return Err(TErr::type_("day is required"));
-    }
-    let Some(code) = &f.month_code else {
-        if f.month.is_none() {
-            return Err(TErr::type_("month or monthCode is required"));
-        }
-        return Ok(());
-    };
-    let b = code.as_bytes();
-    let n = (b[1] - b'0') * 10 + (b[2] - b'0');
-    if b.len() != 3 || !(1..=12).contains(&n) {
-        return Err(TErr::range(&format!("monthCode {code} is not valid for the ISO 8601 calendar")));
-    }
-    if let Some(m) = f.month
-        && m != f64::from(n)
-    {
-        return Err(TErr::range("month and monthCode do not agree"));
-    }
-    f.month = Some(f64::from(n));
-    Ok(())
-}
-
-fn year_i64(y: f64) -> TRes<i64> {
-    if y.abs() > 1e9 { Err(TErr::range("year out of range")) } else { Ok(y as i64) }
-}
-
-/// CalendarDateFromFields.
-pub(crate) fn date_from_fields(mut f: Fields, overflow: Overflow) -> TRes<IsoDate> {
-    resolve_fields(&mut f, FieldsType::Date)?;
-    let y = year_i64(f.year.unwrap_or(0.0))?;
-    let d = super::math::regulate_date(y, f.month.unwrap_or(1.0), f.day.unwrap_or(1.0), overflow)?;
-    if !super::iso::date_within_limits(d) {
-        return Err(TErr::range("date out of range"));
-    }
-    Ok(d)
-}
-
-/// CalendarYearMonthFromFields: the first of the month.
-pub(crate) fn year_month_from_fields(mut f: Fields, overflow: Overflow) -> TRes<IsoDate> {
-    resolve_fields(&mut f, FieldsType::YearMonth)?;
-    let y = year_i64(f.year.unwrap_or(0.0))?;
-    let d = super::math::regulate_date(y, f.month.unwrap_or(1.0), 1.0, overflow)?;
-    if !super::iso::year_month_within_limits(d.year, d.month) {
-        return Err(TErr::range("year-month out of range"));
-    }
-    Ok(d)
-}
-
-/// CalendarMonthDayFromFields: reference year 1972.
-pub(crate) fn month_day_from_fields(mut f: Fields, overflow: Overflow) -> TRes<IsoDate> {
-    resolve_fields(&mut f, FieldsType::MonthDay)?;
-    // Only the year's leap status matters here, so any year with the same position in
-    // the 400-year cycle will do (the ISO year is not range-checked).
-    let y = match f.year {
-        Some(y) => 2000 + y.rem_euclid(400.0) as i64,
-        None => 1972,
-    };
-    let d = super::math::regulate_date(y, f.month.unwrap_or(1.0), f.day.unwrap_or(1.0), overflow)?;
-    Ok(IsoDate::new(1972, d.month, d.day))
-}
+pub(crate) use super::fields::{
+    Fields, Required, Want, date_from_fields, fields_of, merge_fields, month_day_from_fields,
+    prepare_fields, year_month_from_fields,
+};
 
 /// RegulateTime.
 pub(crate) fn regulate_time(f: [f64; 6], overflow: Overflow) -> TRes<Time> {
@@ -796,72 +587,90 @@ pub(crate) fn round_time_of_day(time: Time, inc: u32, unit: Unit, mode: Rounding
 /// The date and time a Temporal object stands for (a time alone sits on 1970-01-01).
 pub(crate) fn slot_date_time(s: &Slot) -> IsoDateTime {
     match s {
-        Slot::PlainDate(d) | Slot::PlainYearMonth(d) | Slot::PlainMonthDay(d) => IsoDateTime::new(*d, Time::MIDNIGHT),
-        Slot::PlainDateTime(dt) => *dt,
+        Slot::PlainDate(d, _) | Slot::PlainYearMonth(d, _) | Slot::PlainMonthDay(d, _) => {
+            IsoDateTime::new(*d, Time::MIDNIGHT)
+        }
+        Slot::PlainDateTime(dt, _) => *dt,
         Slot::PlainTime(t) => IsoDateTime::new(IsoDate::new(1970, 1, 1), *t),
-        Slot::ZonedDateTime { ns, tz } => date_time_for(tz, *ns),
+        Slot::ZonedDateTime { ns, tz, .. } => date_time_for(tz, *ns),
         Slot::Instant(ns) => IsoDateTime::from_epoch_ns(*ns),
         Slot::Duration(_) => IsoDateTime::new(IsoDate::new(1970, 1, 1), Time::MIDNIGHT),
     }
 }
 
 /// Getters shared by the date-bearing classes; `$class` picks the receiver check.
-/// Defines `dt_of` and one native per getter, plus `install_cal_getters(vm, proto, names)`.
+/// Defines `dt_of`, `cdt_of` and one native per getter, plus
+/// `install_cal_getters(vm, proto, names)`.
 macro_rules! cal_getters {
     ($class:expr) => {
-        fn dt_of(vm: &mut Vm, this: &Val) -> Result<IsoDateTime, Val> {
+        fn cdt_of(vm: &mut Vm, this: &Val) -> Result<(IsoDateTime, Cal), Val> {
             let s = this_slot(vm, this, $class)?;
-            Ok(slot_date_time(&s))
+            Ok((slot_date_time(&s), slot_calendar(&s).unwrap_or(Cal::Iso)))
+        }
+        #[allow(dead_code)]
+        fn dt_of(vm: &mut Vm, this: &Val) -> Result<IsoDateTime, Val> {
+            Ok(cdt_of(vm, this)?.0)
+        }
+        fn info_of(vm: &mut Vm, this: &Val) -> Result<super::calendar::DateInfo, Val> {
+            let (dt, cal) = cdt_of(vm, this)?;
+            Ok(cal.info(dt.date))
         }
         fn g_calendar_id(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            dt_of(vm, &this)?;
-            Ok(Val::str(ISO))
+            Ok(Val::str(cdt_of(vm, &this)?.1.id()))
         }
         fn g_era(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            dt_of(vm, &this)?;
-            Ok(Val::Undefined)
+            Ok(match info_of(vm, &this)?.era {
+                Some((e, _)) => Val::str(e),
+                None => Val::Undefined,
+            })
+        }
+        fn g_era_year(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
+            Ok(match info_of(vm, &this)?.era {
+                Some((_, y)) => Val::Number(y as f64),
+                None => Val::Undefined,
+            })
         }
         fn g_year(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            Ok(Val::Number(dt_of(vm, &this)?.date.year as f64))
+            Ok(Val::Number(info_of(vm, &this)?.year as f64))
         }
         fn g_month(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            Ok(Val::Number(f64::from(dt_of(vm, &this)?.date.month)))
+            Ok(Val::Number(f64::from(info_of(vm, &this)?.month)))
         }
         fn g_month_code(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            Ok(Val::str(&super::iso::month_code(dt_of(vm, &this)?.date.month)))
+            Ok(Val::str(&info_of(vm, &this)?.code.to_string()))
         }
         fn g_day(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            Ok(Val::Number(f64::from(dt_of(vm, &this)?.date.day)))
+            Ok(Val::Number(f64::from(info_of(vm, &this)?.day)))
         }
         fn g_day_of_week(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
             Ok(Val::Number(f64::from(dt_of(vm, &this)?.date.day_of_week())))
         }
         fn g_day_of_year(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            Ok(Val::Number(f64::from(dt_of(vm, &this)?.date.day_of_year())))
+            Ok(Val::Number(f64::from(info_of(vm, &this)?.day_of_year)))
         }
         fn g_week_of_year(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            Ok(Val::Number(f64::from(dt_of(vm, &this)?.date.week_of_year().0)))
+            let (dt, cal) = cdt_of(vm, &this)?;
+            Ok(if cal == Cal::Iso { Val::Number(f64::from(dt.date.week_of_year().0)) } else { Val::Undefined })
         }
         fn g_year_of_week(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            Ok(Val::Number(dt_of(vm, &this)?.date.week_of_year().1 as f64))
+            let (dt, cal) = cdt_of(vm, &this)?;
+            Ok(if cal == Cal::Iso { Val::Number(dt.date.week_of_year().1 as f64) } else { Val::Undefined })
         }
         fn g_days_in_week(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
             dt_of(vm, &this)?;
             Ok(Val::Number(7.0))
         }
         fn g_days_in_month(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            let d = dt_of(vm, &this)?.date;
-            Ok(Val::Number(f64::from(super::iso::days_in_month(d.year, d.month))))
+            Ok(Val::Number(f64::from(info_of(vm, &this)?.days_in_month)))
         }
         fn g_days_in_year(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            Ok(Val::Number(f64::from(super::iso::days_in_year(dt_of(vm, &this)?.date.year))))
+            Ok(Val::Number(f64::from(info_of(vm, &this)?.days_in_year)))
         }
         fn g_months_in_year(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            dt_of(vm, &this)?;
-            Ok(Val::Number(12.0))
+            Ok(Val::Number(f64::from(info_of(vm, &this)?.months_in_year)))
         }
         fn g_in_leap_year(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
-            Ok(Val::Bool(super::iso::is_leap_year(dt_of(vm, &this)?.date.year)))
+            Ok(Val::Bool(info_of(vm, &this)?.in_leap_year))
         }
         fn g_hour(vm: &mut Vm, this: Val, _: &[Val], _: Option<ObjRef>) -> R {
             Ok(Val::Number(f64::from(dt_of(vm, &this)?.time.hour)))
@@ -885,7 +694,7 @@ macro_rules! cal_getters {
             let all: [(&str, NativeFn); 22] = [
                 ("calendarId", g_calendar_id),
                 ("era", g_era),
-                ("eraYear", g_era),
+                ("eraYear", g_era_year),
                 ("year", g_year),
                 ("month", g_month),
                 ("monthCode", g_month_code),
@@ -952,54 +761,6 @@ pub(crate) fn reject_temporal_like(vm: &mut Vm, v: &Val) -> Result<ObjRef, Val> 
         }
     }
     Ok(*o)
-}
-
-/// CalendarMergeFields for the ISO calendar: `month` and `monthCode` replace each other.
-pub(crate) fn merge_fields(mut base: Fields, add: Fields) -> Fields {
-    if add.month.is_some() || add.month_code.is_some() {
-        base.month = add.month;
-        base.month_code = add.month_code;
-    }
-    if add.year.is_some() {
-        base.year = add.year;
-    }
-    if add.day.is_some() {
-        base.day = add.day;
-    }
-    for k in 0..6 {
-        if add.time[k].is_some() {
-            base.time[k] = add.time[k];
-        }
-    }
-    if add.offset.is_some() {
-        base.offset = add.offset;
-    }
-    if add.time_zone.is_some() {
-        base.time_zone = add.time_zone;
-    }
-    base
-}
-
-/// ISODateToFields (with the time when given).
-pub(crate) fn fields_of(d: IsoDate, t: Option<Time>) -> Fields {
-    let mut f = Fields {
-        year: Some(d.year as f64),
-        month: Some(f64::from(d.month)),
-        month_code: Some(super::iso::month_code(d.month)),
-        day: Some(f64::from(d.day)),
-        ..Fields::default()
-    };
-    if let Some(t) = t {
-        f.time = [
-            Some(f64::from(t.hour)),
-            Some(f64::from(t.minute)),
-            Some(f64::from(t.second)),
-            Some(f64::from(t.millisecond)),
-            Some(f64::from(t.microsecond)),
-            Some(f64::from(t.nanosecond)),
-        ];
-    }
-    f
 }
 
 /// Settings from GetDifferenceSettings.
@@ -1120,9 +881,9 @@ pub(crate) fn to_epoch_ns(vm: &mut Vm, v: &Val) -> Result<i128, Val> {
 }
 
 /// The calendar constructor argument: undefined means ISO; otherwise a string.
-pub(crate) fn ctor_calendar(vm: &mut Vm, v: &Val) -> Result<(), Val> {
+pub(crate) fn ctor_calendar(vm: &mut Vm, v: &Val) -> Result<Cal, Val> {
     if v.is_undefined() {
-        return Ok(());
+        return Ok(Cal::Iso);
     }
     if !is_string(v) {
         return Err(vm.type_error_v("calendar must be a string"));
@@ -1137,8 +898,8 @@ pub(crate) fn int_or_zero(vm: &mut Vm, v: &Val) -> Result<f64, Val> {
 }
 
 /// The date-time string with its calendar annotation.
-pub(crate) fn date_time_string(dt: IsoDateTime, p: Precision, show: ShowCalendar) -> String {
-    format!("{}{}", format_date_time(dt, p), calendar_annotation(show))
+pub(crate) fn date_time_string(dt: IsoDateTime, cal: Cal, p: Precision, show: ShowCalendar) -> String {
+    format!("{}{}", format_date_time(dt, p), calendar_annotation(show, cal))
 }
 
 /// FormatDateTimeUTCOffsetRounded: an offset rounded to minutes.

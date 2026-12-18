@@ -20,7 +20,9 @@ pub const MAX_POLY_SHAPES: usize = 4;
 
 /// Lattice state of an inline-cache feedback slot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Default)]
 pub enum IcState {
+    #[default]
     Uninitialized,
     Monomorphic,
     Polymorphic,
@@ -222,11 +224,6 @@ pub struct CallFeedback {
     pub arg_tags: Vec<ValueTag>,
 }
 
-impl Default for IcState {
-    fn default() -> Self {
-        Self::Uninitialized
-    }
-}
 
 impl CallFeedback {
     #[allow(dead_code)]

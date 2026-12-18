@@ -230,9 +230,12 @@ pub struct Tier2OsrCompiled {
     frame: RefCell<Vec<f64>>,
 }
 
+/// An OSR cache key: the loop header's bytecode offset and the types of the live values.
+type OsrKey = (u32, Vec<OsrKeyTy>);
+
 #[derive(Default)]
 pub struct Tier2OsrCache {
-    entries: RefCell<HashMap<(u32, Vec<OsrKeyTy>), Option<Rc<Tier2OsrCompiled>>>>,
+    entries: RefCell<HashMap<OsrKey, Option<Rc<Tier2OsrCompiled>>>>,
 }
 
 impl Tier2OsrCache {

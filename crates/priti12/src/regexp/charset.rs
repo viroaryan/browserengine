@@ -114,7 +114,7 @@ impl CharSet {
         if r.len() <= 4 {
             return r.iter().any(|&(a, b)| c >= a && c <= b);
         }
-        match r.binary_search_by(|&(a, b)| {
+        r.binary_search_by(|&(a, b)| {
             if c < a {
                 std::cmp::Ordering::Greater
             } else if c > b {
@@ -122,10 +122,7 @@ impl CharSet {
             } else {
                 std::cmp::Ordering::Equal
             }
-        }) {
-            Ok(_) => true,
-            Err(_) => false,
-        }
+        }).is_ok()
     }
 
     /// Complement within `0..=max`.
@@ -274,7 +271,7 @@ pub fn canonical(c: u32, unicode: bool) -> u32 {
     best
 }
 
-fn lookup<'a, T: Copy>(table: &'a [(&'static str, T)], name: &str) -> Option<T> {
+fn lookup<T: Copy>(table: &[(&'static str, T)], name: &str) -> Option<T> {
     table.binary_search_by(|e| e.0.cmp(name)).ok().map(|i| table[i].1)
 }
 

@@ -185,7 +185,7 @@ fn hex_value(u: u16) -> Option<u8> {
 /// FromHex (string, maxLength).
 pub(crate) fn from_hex(s: &[u16], max_length: usize) -> Decoded {
     let mut bytes = Vec::new();
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Decoded { read: 0, bytes, error: true };
     }
     let mut read = 0usize;
@@ -206,14 +206,14 @@ pub(crate) fn encode_base64(bytes: &[u8], alphabet: Alphabet, omit_padding: bool
         Alphabet::Base64Url => URL_ALPHABET,
     };
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let mut chunks = bytes.chunks_exact(3);
-    for c in &mut chunks {
+    let (chunks, rest) = bytes.as_chunks::<3>();
+    for c in chunks {
         let n = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
         for shift in [18, 12, 6, 0] {
             out.push(table[((n >> shift) & 63) as usize] as char);
         }
     }
-    match chunks.remainder() {
+    match rest {
         [a] => {
             let n = u32::from(*a) << 16;
             out.push(table[(n >> 18) as usize & 63] as char);
