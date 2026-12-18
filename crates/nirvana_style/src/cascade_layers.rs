@@ -1293,11 +1293,10 @@ fn expand_four_sides(val: &str) -> Option<[&str; 4]> {
 
 fn split_important(raw: &str) -> (&str, bool) {
     let trimmed = raw.trim();
-    if let Some(idx) = trimmed.rfind('!') {
-        if trimmed[idx + 1..].trim().eq_ignore_ascii_case("important") {
+    if let Some(idx) = trimmed.rfind('!')
+        && trimmed[idx + 1..].trim().eq_ignore_ascii_case("important") {
             return (trimmed[..idx].trim_end(), true);
         }
-    }
     (trimmed, false)
 }
 
@@ -1524,7 +1523,7 @@ impl CascadeEngine {
         // Sort each property's candidates descending and resolve cascade keywords
         let mut traces = BTreeMap::new();
         for (prop, mut candidates) in by_property {
-            candidates.sort_by(|a, b| b.key.cmp(&a.key));
+            candidates.sort_by_key(|b| std::cmp::Reverse(b.key));
             let resolved = self.resolve_property_candidates(&prop, &candidates, parent_values);
             traces.insert(
                 prop.clone(),

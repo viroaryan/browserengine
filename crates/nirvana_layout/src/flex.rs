@@ -100,8 +100,7 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
 
     if style.flex_direction_column {
         let mut cursor_y = origin_y;
-        let mut in_flow_seen = 0usize;
-        for &idx in &ordered_indices {
+        for (in_flow_seen, &idx) in ordered_indices.iter().enumerate() {
             if in_flow_seen > 0 {
                 cursor_y += row_gap;
             }
@@ -210,7 +209,6 @@ pub(crate) fn layout_flex(lbox: &mut LayoutBox, style: &ComputedValues, style_tr
                 translate_layout_box(&mut lbox.children[idx], dx, 0.0);
             }
             cursor_y += lbox.children[idx].dimensions.margin_box().height();
-            in_flow_seen += 1;
         }
         // Main axis of a column: when the items overflow a definite height (or a
         // `max-height`), resolve flexible lengths properly so items shrink (or flex-basis 0

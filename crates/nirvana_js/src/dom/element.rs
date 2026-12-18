@@ -141,11 +141,10 @@ pub fn create_element_object(vm: &mut Vm, handle: DomHandle, node_id: NodeId) ->
         // Inherit `values` / `entries` / `@@iterator` from `DOMTokenList.prototype`, so
         // `for (c of el.classList)`, spread and `Array.from` work.
         let ctor = crate::host::global_get(vm, "DOMTokenList");
-        if matches!(ctor, Value::Object(_)) {
-            if let Ok(Value::Object(proto)) = vm.get(&ctor, "prototype") {
+        if matches!(ctor, Value::Object(_))
+            && let Ok(Value::Object(proto)) = vm.get(&ctor, "prototype") {
                 let _ = vm.set_proto_of(cl, Some(proto));
             }
-        }
     }
     vm.define_hidden(element, "classList", class_list);
 

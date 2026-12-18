@@ -260,10 +260,11 @@ pub fn decode_animated(bytes: &[u8], max_pixels: usize) -> Result<AnimatedPng, C
                 cur.as_mut().expect("stream open").1.extend_from_slice(body);
             }
             b"fdAT" => {
-                if cur.is_none() {
-                    // Malformed fdAT without fcTL: skip.
-                } else if body.len() >= 4 {
-                    cur.as_mut().expect("stream open").1.extend_from_slice(&body[4..]);
+                // A malformed fdAT without an fcTL before it is skipped.
+                if let Some(stream) = cur.as_mut()
+                    && body.len() >= 4
+                {
+                    stream.1.extend_from_slice(&body[4..]);
                 }
             }
             b"PLTE" => palette = body.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2], 255]).collect(),

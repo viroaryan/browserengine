@@ -32,7 +32,7 @@ fn dump(dom: &DomTree, parent: NodeId, depth: usize, out: &mut String) {
 }
 
 fn both_ways(html: &str, options: ParseOptions) -> ((String, bool), (String, bool)) {
-    let (fast, fast_trunc) = TreeBuilder::new(html, options.clone()).build();
+    let (fast, fast_trunc) = TreeBuilder::new(html, options).build();
     let (slow, slow_trunc) = TreeBuilder::new(html, options).build_char_by_char();
     let mut a = String::new();
     dump(&fast, fast.root_id(), 0, &mut a);
@@ -100,18 +100,17 @@ fn large_text_and_inline_script_come_through_whole() {
     let dom = nirvana_html::parse_html(&html);
     let mut texts = Vec::new();
     collect_text(&dom, dom.root_id(), &mut texts);
-    assert!(texts.iter().any(|t| *t == para), "paragraph text kept in one piece");
-    assert!(texts.iter().any(|t| *t == script), "script text kept in one piece");
+    assert!(texts.contains(&para), "paragraph text kept in one piece");
+    assert!(texts.contains(&script), "script text kept in one piece");
     assert!(texts.iter().any(|t| *t == format!("{para}&")), "textarea text with its reference");
 }
 
 fn collect_text(dom: &DomTree, parent: NodeId, out: &mut Vec<String>) {
     for child in dom.children(parent) {
-        if let Some(node) = dom.get_node(child) {
-            if let NodeData::Text(t) = &node.data {
+        if let Some(node) = dom.get_node(child)
+            && let NodeData::Text(t) = &node.data {
                 out.push(t.clone());
             }
-        }
         collect_text(dom, child, out);
     }
 }

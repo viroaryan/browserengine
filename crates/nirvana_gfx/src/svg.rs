@@ -184,8 +184,11 @@ const VECTOR_CACHE_ENTRIES: usize = 256;
 /// Bytes of raster kept per thread before the cache is emptied (phones have little memory).
 const VECTOR_CACHE_BYTES: usize = 48 * 1024 * 1024;
 
+/// Cached rasters keyed by source hash and raster size, plus the bytes they hold.
+type VectorCache = (HashMap<(u64, u32, u32), Arc<DecodedImage>>, usize);
+
 thread_local! {
-    static VECTOR_CACHE: std::cell::RefCell<(HashMap<(u64, u32, u32), Arc<DecodedImage>>, usize)> =
+    static VECTOR_CACHE: std::cell::RefCell<VectorCache> =
         std::cell::RefCell::new((HashMap::new(), 0));
 }
 

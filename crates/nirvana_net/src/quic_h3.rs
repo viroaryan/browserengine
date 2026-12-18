@@ -1167,11 +1167,10 @@ impl QuicStream {
             }
         }
 
-        if let Some(final_sz) = self.recv_final_size {
-            if self.recv_read_offset + self.recv_contiguous.len() as u64 == final_sz {
+        if let Some(final_sz) = self.recv_final_size
+            && self.recv_read_offset + self.recv_contiguous.len() as u64 == final_sz {
                 self.recv_state = RecvStreamState::DataRecvd;
             }
-        }
 
         Ok(newly_advanced)
     }
@@ -1590,11 +1589,7 @@ impl RttEstimator {
             adjusted_rtt = latest_rtt - effective_delay;
         }
 
-        let rtt_sample_diff = if self.smoothed_rtt >= adjusted_rtt {
-            self.smoothed_rtt - adjusted_rtt
-        } else {
-            adjusted_rtt - self.smoothed_rtt
-        };
+        let rtt_sample_diff = self.smoothed_rtt.abs_diff(adjusted_rtt);
 
         // rttvar = 3/4 * rttvar + 1/4 * |smoothed_rtt - adjusted_rtt|
         self.rttvar = (self.rttvar * 3 + rtt_sample_diff) / 4;
@@ -1674,7 +1669,7 @@ impl CongestionController {
         }
         let in_recovery = self
             .recovery_start_time_ms
-            .map_or(false, |t| pkt.sent_time_ms <= t);
+            .is_some_and(|t| pkt.sent_time_ms <= t);
         if in_recovery {
             return;
         }
@@ -1703,7 +1698,7 @@ impl CongestionController {
         }
         let already_in_recovery = self
             .recovery_start_time_ms
-            .map_or(false, |t| max_sent_time <= t);
+            .is_some_and(|t| max_sent_time <= t);
         if !already_in_recovery {
             self.recovery_start_time_ms = Some(now_ms);
             self.cwnd = (self.cwnd / 2).max(self.minimum_window());
@@ -1753,7 +1748,7 @@ impl LossDetector {
                 self.largest_acked = Some(self.largest_acked.map_or(pn, |l| l.max(pn)));
                 if largest_newly_acked
                     .as_ref()
-                    .map_or(true, |cur| pkt.pn > cur.pn)
+                    .is_none_or(|cur| pkt.pn > cur.pn)
                 {
                     largest_newly_acked = Some(pkt.clone());
                 }
@@ -1765,8 +1760,8 @@ impl LossDetector {
             return Vec::new();
         }
 
-        if let Some(largest) = &largest_newly_acked {
-            if largest.ack_eliciting && now_ms >= largest.sent_time_ms {
+        if let Some(largest) = &largest_newly_acked
+            && largest.ack_eliciting && now_ms >= largest.sent_time_ms {
                 let latest_rtt = Duration::from_millis(now_ms - largest.sent_time_ms);
                 self.rtt.update(
                     latest_rtt,
@@ -1774,7 +1769,6 @@ impl LossDetector {
                     handshake_confirmed,
                 );
             }
-        }
 
         for pkt in &newly_acked {
             self.cc.on_packet_acked(pkt);
@@ -1999,7 +1993,7 @@ impl H3Settings {
             let val = c.read_varint()?;
 
             // RFC 9114 §7.2.4.1: Reserved HTTP/2 settings MUST be rejected with H3_SETTINGS_ERROR.
-            if matches!(id, 0x02 | 0x03 | 0x04 | 0x05) {
+            if matches!(id, 0x02..=0x05) {
                 return Err(QuicH3Error::H3Error(
                     H3ErrorCode::SettingsError,
                     format!("forbidden HTTP/2 setting 0x{id:x} in HTTP/3 SETTINGS"),
@@ -2514,17 +2508,16 @@ impl QpackCodec {
 
             if use_dynamic && base > 0 {
                 let (dyn_exact, dyn_name) = self.dynamic_table.find(&name, value);
-                if let Some(abs) = dyn_exact {
-                    if abs < base {
+                if let Some(abs) = dyn_exact
+                    && abs < base {
                         let rel = base - 1 - abs;
                         encode_prefix_int(rel, 6, 0x80, &mut body);
                         max_abs_referenced =
                             Some(max_abs_referenced.map_or(abs, |m| m.max(abs)));
                         continue;
                     }
-                }
-                if let Some(abs) = dyn_name {
-                    if abs < base && static_name.is_none() {
+                if let Some(abs) = dyn_name
+                    && abs < base && static_name.is_none() {
                         let rel = base - 1 - abs;
                         // Literal Field Line With Name Reference, Dynamic (01 N=0 T=0 NameIdx[4+])
                         encode_prefix_int(rel, 4, 0x40, &mut body);
@@ -2533,7 +2526,6 @@ impl QpackCodec {
                             Some(max_abs_referenced.map_or(abs, |m| m.max(abs)));
                         continue;
                     }
-                }
             }
 
             if let Some(idx) = static_name {
@@ -2796,15 +2788,14 @@ pub fn tls_san_matches_host(san: &TlsSan, host: &str) -> bool {
                 }
                 // Single-label left-most wildcard match: `a.example.com` matches `*.example.com`,
                 // but `a.b.example.com` and `example.com` do NOT match.
-                if let Some(prefix) = norm_host.strip_suffix(suffix) {
-                    if let Some(label) = prefix.strip_suffix('.') {
+                if let Some(prefix) = norm_host.strip_suffix(suffix)
+                    && let Some(label) = prefix.strip_suffix('.') {
                         return !label.is_empty() && !label.contains('.');
                     }
-                }
             }
             false
         }
-        TlsSan::IpAddress(ip) => norm_host.parse::<IpAddr>().map_or(false, |h_ip| h_ip == *ip),
+        TlsSan::IpAddress(ip) => norm_host.parse::<IpAddr>() == Ok(*ip),
     }
 }
 
@@ -2905,11 +2896,10 @@ impl ConnectionCoalescer {
                 match best {
                     None => best = Some(conn),
                     Some(prev) => {
-                        if conn.is_h3 && !prev.is_h3 {
-                            best = Some(conn);
-                        } else if conn.is_h3 == prev.is_h3
-                            && conn.connection_id < prev.connection_id
-                        {
+                        // Prefer HTTP/3, then the oldest (lowest id) connection.
+                        let better = (conn.is_h3 && !prev.is_h3)
+                            || (conn.is_h3 == prev.is_h3 && conn.connection_id < prev.connection_id);
+                        if better {
                             best = Some(conn);
                         }
                     }

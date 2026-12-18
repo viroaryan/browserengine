@@ -98,7 +98,7 @@ fn test_m02_hostile_css_selectors_and_calc_nesting() {
 #[test]
 fn test_m03_giant_1e9_coord_safety_and_transforms() {
     let verifier = CoordSafetyVerifier::new(CoordBounds::default());
-    let cases = verifier.generate_adversarial_cases(0xC00D_1E9, 256);
+    let cases = verifier.generate_adversarial_cases(0x0C00_D1E9, 256);
     assert_eq!(cases.len(), 256);
 
     let audit = verifier.verify_cases(&cases);

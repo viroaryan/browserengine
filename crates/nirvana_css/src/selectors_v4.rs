@@ -1198,10 +1198,7 @@ impl<'a> SelectorParser<'a> {
         let mut simple_selectors = Vec::new();
         let mut seen_type_or_universal = false;
 
-        loop {
-            let Some(c) = self.peek() else {
-                break;
-            };
+        while let Some(c) = self.peek() {
             if c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~' | ',' | ')' | '{' | '}') {
                 break;
             }
@@ -1829,21 +1826,19 @@ impl<'a> SelectorParser<'a> {
         if first.is_ascii_hexdigit() {
             let mut hex = String::new();
             for _ in 0..6 {
-                if let Some(h) = self.peek() {
-                    if h.is_ascii_hexdigit() {
+                if let Some(h) = self.peek()
+                    && h.is_ascii_hexdigit() {
                         hex.push(h);
                         self.pos += 1;
                         continue;
                     }
-                }
                 break;
             }
             // Optional single trailing whitespace after hex escape
-            if let Some(ws) = self.peek() {
-                if ws.is_ascii_whitespace() {
+            if let Some(ws) = self.peek()
+                && ws.is_ascii_whitespace() {
                     self.pos += ws.len_utf8();
                 }
-            }
             let code = u32::from_str_radix(&hex, 16).unwrap_or(0xFFFD);
             return Some(char::from_u32(code).unwrap_or('\u{FFFD}'));
         }
@@ -2053,11 +2048,10 @@ pub trait ElementView {
     fn language(&self, id: Self::Id) -> Option<&str> {
         let mut cur = Some(id);
         while let Some(el) = cur {
-            if let Some(lang) = self.attr(el, "lang") {
-                if !lang.is_empty() {
+            if let Some(lang) = self.attr(el, "lang")
+                && !lang.is_empty() {
                     return Some(lang);
                 }
-            }
             cur = self.parent_element(el);
         }
         None
@@ -2675,11 +2669,10 @@ fn matches_nth_child<V: ElementView>(
     from_end: bool,
     ctx: EvalContext<V::Id>,
 ) -> bool {
-    if let Some(sel_list) = filter {
-        if !matches_selector_list_v4(view, element, sel_list, ctx) {
+    if let Some(sel_list) = filter
+        && !matches_selector_list_v4(view, element, sel_list, ctx) {
             return false;
         }
-    }
 
     let mut count = 1usize;
     let mut cur = if from_end {
@@ -3672,15 +3665,14 @@ fn desugar_item(
                 prelude: prelude.clone(),
             });
 
-            if !declarations.is_empty() {
-                if let Some(parent) = parent_selectors {
+            if !declarations.is_empty()
+                && let Some(parent) = parent_selectors {
                     out.push(DesugaredRule {
                         selectors: parent.clone(),
                         declarations: declarations.clone(),
                         at_rules: next_stack.clone(),
                     });
                 }
-            }
 
             for child in children {
                 desugar_item(child, parent_selectors, &next_stack, out)?;
@@ -3794,11 +3786,10 @@ fn parse_block_contents(
                 if delim == Some(b';') {
                     i += 1;
                 }
-                if !header.is_empty() && !header.starts_with('@') {
-                    if let Some(decl) = parse_nested_declaration(&header) {
+                if !header.is_empty() && !header.starts_with('@')
+                    && let Some(decl) = parse_nested_declaration(&header) {
                         decls.push(decl);
                     }
-                }
             }
             _ => unreachable!(),
         }
@@ -4062,11 +4053,10 @@ impl<T> SelectorIndex<T> {
         let anc_bloom = AncestorBloomFilter::for_ancestors(view, element);
         let mut candidate_indices = Vec::new();
 
-        if let Some(id) = view.id_attr(element) {
-            if let Some(list) = self.by_id.get(id) {
+        if let Some(id) = view.id_attr(element)
+            && let Some(list) = self.by_id.get(id) {
                 candidate_indices.extend_from_slice(list);
             }
-        }
         if let Some(cls_attr) = view.attr(element, "class") {
             for cls in cls_attr.split_ascii_whitespace() {
                 if let Some(list) = self.by_class.get(cls) {
@@ -4074,11 +4064,10 @@ impl<T> SelectorIndex<T> {
                 }
             }
         }
-        if let Some(tag) = view.tag_name(element) {
-            if let Some(list) = self.by_tag.get(&tag.to_ascii_lowercase()) {
+        if let Some(tag) = view.tag_name(element)
+            && let Some(list) = self.by_tag.get(&tag.to_ascii_lowercase()) {
                 candidate_indices.extend_from_slice(list);
             }
-        }
         candidate_indices.extend_from_slice(&self.universal);
         candidate_indices.sort_unstable();
         candidate_indices.dedup();
@@ -4209,11 +4198,10 @@ impl InvalidationSet {
             let mut cur = view.next_element_sibling(mutated);
             let mut step = 1usize;
             while let Some(sib) = cur {
-                if let Some(limit) = self.max_next_sibling_distance {
-                    if step > limit {
+                if let Some(limit) = self.max_next_sibling_distance
+                    && step > limit {
                         break;
                     }
-                }
                 let matches_sib = (self.sibling_classes.is_empty() && self.sibling_tags.is_empty())
                     || self.sibling_classes.iter().any(|c| view.has_class(sib, c))
                     || view
@@ -4228,11 +4216,10 @@ impl InvalidationSet {
         }
 
         // `:has()` upward & backward invalidation
-        if self.invalidates_parent_via_has {
-            if let Some(parent) = view.parent_element(mutated) {
+        if self.invalidates_parent_via_has
+            && let Some(parent) = view.parent_element(mutated) {
                 push_unique(parent);
             }
-        }
         if self.invalidates_ancestors_via_has {
             let mut cur = view.parent_element(mutated);
             while let Some(anc) = cur {
@@ -4252,19 +4239,17 @@ impl InvalidationSet {
     }
 
     fn matches_descendant_filter<V: ElementView>(&self, view: &V, id: V::Id) -> bool {
-        if let Some(el_id) = view.id_attr(id) {
-            if self.descendant_ids.contains(el_id) {
+        if let Some(el_id) = view.id_attr(id)
+            && self.descendant_ids.contains(el_id) {
                 return true;
             }
-        }
         if self.descendant_classes.iter().any(|c| view.has_class(id, c)) {
             return true;
         }
-        if let Some(tag) = view.tag_name(id) {
-            if self.descendant_tags.contains(&tag.to_ascii_lowercase()) {
+        if let Some(tag) = view.tag_name(id)
+            && self.descendant_tags.contains(&tag.to_ascii_lowercase()) {
                 return true;
             }
-        }
         if self
             .descendant_attrs
             .iter()

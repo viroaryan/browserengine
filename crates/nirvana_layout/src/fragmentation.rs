@@ -102,28 +102,28 @@ impl BreakBeforeAfter {
     /// Returns true if this value forces a break in the given fragmentainer `kind`.
     #[inline]
     pub const fn is_forced_for(self, kind: FragmentainerKind) -> bool {
-        match (self, kind) {
-            (Self::Always | Self::All, _) => true,
-            (
-                Self::Page | Self::Left | Self::Right | Self::Recto | Self::Verso,
-                FragmentainerKind::Page,
-            ) => true,
-            (Self::Column, FragmentainerKind::Column) => true,
-            (Self::Region, FragmentainerKind::Region) => true,
-            _ => false,
-        }
+        matches!(
+            (self, kind),
+            (Self::Always | Self::All, _)
+                | (
+                    Self::Page | Self::Left | Self::Right | Self::Recto | Self::Verso,
+                    FragmentainerKind::Page,
+                )
+                | (Self::Column, FragmentainerKind::Column)
+                | (Self::Region, FragmentainerKind::Region)
+        )
     }
 
     /// Returns true if this value requests avoiding a break in the given fragmentainer `kind`.
     #[inline]
     pub const fn is_avoid_for(self, kind: FragmentainerKind) -> bool {
-        match (self, kind) {
-            (Self::Avoid, _) => true,
-            (Self::AvoidPage, FragmentainerKind::Page) => true,
-            (Self::AvoidColumn, FragmentainerKind::Column) => true,
-            (Self::AvoidRegion, FragmentainerKind::Region) => true,
-            _ => false,
-        }
+        matches!(
+            (self, kind),
+            (Self::Avoid, _)
+                | (Self::AvoidPage, FragmentainerKind::Page)
+                | (Self::AvoidColumn, FragmentainerKind::Column)
+                | (Self::AvoidRegion, FragmentainerKind::Region)
+        )
     }
 
     /// Returns the required target `PageSide` for parity-forcing page breaks
@@ -166,13 +166,13 @@ impl BreakInside {
 
     #[inline]
     pub const fn is_avoid_for(self, kind: FragmentainerKind) -> bool {
-        match (self, kind) {
-            (Self::Avoid, _) => true,
-            (Self::AvoidPage, FragmentainerKind::Page) => true,
-            (Self::AvoidColumn, FragmentainerKind::Column) => true,
-            (Self::AvoidRegion, FragmentainerKind::Region) => true,
-            _ => false,
-        }
+        matches!(
+            (self, kind),
+            (Self::Avoid, _)
+                | (Self::AvoidPage, FragmentainerKind::Page)
+                | (Self::AvoidColumn, FragmentainerKind::Column)
+                | (Self::AvoidRegion, FragmentainerKind::Region)
+        )
     }
 }
 
@@ -717,8 +717,8 @@ impl FlowItem {
         if own.is_forced_for(kind) {
             return own;
         }
-        if let Self::Block(b) = self {
-            if let Some(first) = b.children.first() {
+        if let Self::Block(b) = self
+            && let Some(first) = b.children.first() {
                 let child_bb = first.effective_break_before(kind);
                 if child_bb.is_forced_for(kind) {
                     return child_bb;
@@ -727,7 +727,6 @@ impl FlowItem {
                     return child_bb;
                 }
             }
-        }
         own
     }
 
@@ -737,8 +736,8 @@ impl FlowItem {
         if own.is_forced_for(kind) {
             return own;
         }
-        if let Self::Block(b) = self {
-            if let Some(last) = b.children.last() {
+        if let Self::Block(b) = self
+            && let Some(last) = b.children.last() {
                 let child_ba = last.effective_break_after(kind);
                 if child_ba.is_forced_for(kind) {
                     return child_ba;
@@ -747,7 +746,6 @@ impl FlowItem {
                     return child_ba;
                 }
             }
-        }
         own
     }
 
@@ -1156,9 +1154,9 @@ impl FragmentationEngine {
         self.prev_margin_bottom = 0.0;
 
         // Parity page break (`left` / `right` / `recto` / `verso`): insert blank page if needed!
-        if self.config.kind == FragmentainerKind::Page {
-            if let Some(target_side) = required_side {
-                if self.current().side != target_side
+        if self.config.kind == FragmentainerKind::Page
+            && let Some(target_side) = required_side
+                && self.current().side != target_side
                     && self.fragmentainers.len() < self.config.max_fragmentainers
                 {
                     self.current_mut().is_blank = true;
@@ -1175,8 +1173,6 @@ impl FragmentationEngine {
                         fragments: Vec::new(),
                     });
                 }
-            }
-        }
     }
 
     /// Computes effective top margin for a box starting at the current cursor position:
@@ -1238,13 +1234,11 @@ impl FragmentationEngine {
                 }
             } else if let Some(target_side) =
                 curr_break_before.required_page_side(self.config.page_progression)
-            {
-                if self.config.kind == FragmentainerKind::Page
+                && self.config.kind == FragmentainerKind::Page
                     && self.current().side != target_side
                 {
                     self.advance_fragmentainer(true, Some(target_side));
                 }
-            }
 
             // 2. Lookahead for `break-after: avoid` (e.g. heading glued to following paragraph!):
             // If this item has `break-after: avoid` (or next item has `break-before: avoid`),
@@ -1838,8 +1832,8 @@ impl FragmentationEngine {
             let mut children = Vec::new();
 
             // Top caption (first page only)
-            if include_top_caption {
-                if let Some(cap) = &table.caption {
+            if include_top_caption
+                && let Some(cap) = &table.caption {
                     children.push(BoxFragment {
                         node_id: cap.node_id,
                         kind: FragmentKind::TableCaption,
@@ -1854,11 +1848,10 @@ impl FragmentationEngine {
                     local_y += cap.height;
                     caption_placed_top = true;
                 }
-            }
 
             // `<thead>` placement (first page or repeated on continuation pages!)
-            if include_head {
-                if let Some(thead) = &table.thead {
+            if include_head
+                && let Some(thead) = &table.thead {
                     let is_rep = !is_first;
                     if is_rep {
                         self.metrics.repeated_table_headers += 1;
@@ -1876,7 +1869,6 @@ impl FragmentationEngine {
                     });
                     local_y += head_h_here + if total_rows > row_cursor { sp } else { 0.0 };
                 }
-            }
 
             // Fill as many `<tbody>` rows as fit before the reserved footer + bottom chrome!
             let page_bottom = self.current().block_size;
@@ -1887,8 +1879,8 @@ impl FragmentationEngine {
                 let row = all_body_rows[row_cursor];
 
                 // Row-level forced break between rows
-                if rows_placed_here > 0 {
-                    if let CombinedBreakDecision::Forced { .. } = combine_sibling_breaks(
+                if rows_placed_here > 0
+                    && let CombinedBreakDecision::Forced { .. } = combine_sibling_breaks(
                         prev_row_ba,
                         row.break_before,
                         self.config.kind,
@@ -1896,7 +1888,6 @@ impl FragmentationEngine {
                     ) {
                         break;
                     }
-                }
 
                 let is_final_row = row_cursor + 1 == total_rows;
                 let foot_reserve = if table.tfoot.is_some() && (repeat_foot || is_final_row) {
@@ -1943,8 +1934,8 @@ impl FragmentationEngine {
             let is_last = row_cursor >= total_rows;
 
             // `<tfoot>` placement (repeated on non-final pages when `repeat_foot`, and always on final page!)
-            if let Some(tfoot) = &table.tfoot {
-                if is_last || repeat_foot {
+            if let Some(tfoot) = &table.tfoot
+                && (is_last || repeat_foot) {
                     let is_rep = !is_last;
                     if is_rep {
                         self.metrics.repeated_table_footers += 1;
@@ -1962,12 +1953,11 @@ impl FragmentationEngine {
                     });
                     local_y += tfoot_h;
                 }
-            }
 
             // Bottom caption (final page only)
-            if is_last {
-                if let Some(cap) = &table.caption {
-                    if cap.side == CaptionSide::Bottom {
+            if is_last
+                && let Some(cap) = &table.caption
+                    && cap.side == CaptionSide::Bottom {
                         children.push(BoxFragment {
                             node_id: cap.node_id,
                             kind: FragmentKind::TableCaption,
@@ -1981,8 +1971,6 @@ impl FragmentationEngine {
                         });
                         local_y += cap.height;
                     }
-                }
-            }
 
             let bc = if is_last { bc_last } else { bc_split };
             let frag_h = (local_y - y_start) + bc;

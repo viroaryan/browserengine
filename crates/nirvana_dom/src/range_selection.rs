@@ -449,10 +449,10 @@ impl Range {
             )));
         }
         let bp = BoundaryPoint::new(node, offset);
-        let collapse_end = match compare_boundary_points_raw(tree, bp, self.end) {
-            Ok(Ordering::Greater) | Err(RangeError::WrongDocumentError) => true,
-            _ => false,
-        };
+        let collapse_end = matches!(
+            compare_boundary_points_raw(tree, bp, self.end),
+            Ok(Ordering::Greater) | Err(RangeError::WrongDocumentError)
+        );
         self.start = bp;
         if collapse_end {
             self.end = bp;
@@ -474,10 +474,10 @@ impl Range {
             )));
         }
         let bp = BoundaryPoint::new(node, offset);
-        let collapse_start = match compare_boundary_points_raw(tree, bp, self.start) {
-            Ok(Ordering::Less) | Err(RangeError::WrongDocumentError) => true,
-            _ => false,
-        };
+        let collapse_start = matches!(
+            compare_boundary_points_raw(tree, bp, self.start),
+            Ok(Ordering::Less) | Err(RangeError::WrongDocumentError)
+        );
         self.end = bp;
         if collapse_start {
             self.start = bp;
@@ -660,13 +660,11 @@ impl Range {
         if self.collapsed() {
             return String::new();
         }
-        if self.start.container == self.end.container {
-            if let Some(node) = tree.get_node(self.start.container) {
-                if let NodeData::Text(ref s) = node.data {
+        if self.start.container == self.end.container
+            && let Some(node) = tree.get_node(self.start.container)
+                && let NodeData::Text(ref s) = node.data {
                     return slice_chars(s, self.start.offset, self.end.offset);
                 }
-            }
-        }
         let Some(lca) = self.common_ancestor_container(tree) else {
             return String::new();
         };
@@ -676,8 +674,8 @@ impl Range {
     }
 
     fn collect_selected_text(&self, tree: &DomTree, node: NodeId, out: &mut String) {
-        if let Some(n) = tree.get_node(node) {
-            if let NodeData::Text(ref s) = n.data {
+        if let Some(n) = tree.get_node(node)
+            && let NodeData::Text(ref s) = n.data {
                 let len = s.chars().count();
                 if node == self.start.container && node == self.end.container {
                     out.push_str(&slice_chars(s, self.start.offset, self.end.offset));
@@ -690,7 +688,6 @@ impl Range {
                 }
                 return;
             }
-        }
         for child in tree.children(node) {
             if self.intersects_node(tree, child).unwrap_or(false)
                 || child == self.start.container
@@ -754,8 +751,8 @@ impl Range {
         if matches!(
             tree.get_node(start.container).map(|n| &n.data),
             Some(NodeData::Text(_) | NodeData::Comment(_))
-        ) {
-            if let Some(node) = tree.get_node_mut(start.container) {
+        )
+            && let Some(node) = tree.get_node_mut(start.container) {
                 match &mut node.data {
                     NodeData::Text(s) | NodeData::Comment(s) => {
                         let len = s.chars().count();
@@ -764,7 +761,6 @@ impl Range {
                     _ => {}
                 }
             }
-        }
 
         // Trim end text node if partially selected.
         if start.container != end.container
@@ -772,8 +768,7 @@ impl Range {
                 tree.get_node(end.container).map(|n| &n.data),
                 Some(NodeData::Text(_) | NodeData::Comment(_))
             )
-        {
-            if let Some(node) = tree.get_node_mut(end.container) {
+            && let Some(node) = tree.get_node_mut(end.container) {
                 match &mut node.data {
                     NodeData::Text(s) | NodeData::Comment(s) => {
                         splice_out_chars(s, 0, end.offset);
@@ -781,7 +776,6 @@ impl Range {
                     _ => {}
                 }
             }
-        }
 
         // Remove all top-most nodes completely contained in the range.
         if let Some(lca) = self.common_ancestor_container(tree) {
@@ -818,8 +812,8 @@ impl Range {
         }
 
         // Fast path: same Text or Comment node.
-        if self.start.container == self.end.container {
-            if let Some(node) = tree.get_node(self.start.container) {
+        if self.start.container == self.end.container
+            && let Some(node) = tree.get_node(self.start.container) {
                 match &node.data {
                     NodeData::Text(s) => {
                         let sub = slice_chars(s, self.start.offset, self.end.offset);
@@ -836,7 +830,6 @@ impl Range {
                     _ => {}
                 }
             }
-        }
 
         let lca = self
             .common_ancestor_container(tree)
@@ -858,8 +851,8 @@ impl Range {
                 tree.append_child(dest_parent, cloned)?;
                 continue;
             }
-            if child == self.start.container {
-                if let Some(n) = tree.get_node(child) {
+            if child == self.start.container
+                && let Some(n) = tree.get_node(child) {
                     match &n.data {
                         NodeData::Text(s) => {
                             let len = s.chars().count();
@@ -878,9 +871,8 @@ impl Range {
                         _ => {}
                     }
                 }
-            }
-            if child == self.end.container {
-                if let Some(n) = tree.get_node(child) {
+            if child == self.end.container
+                && let Some(n) = tree.get_node(child) {
                     match &n.data {
                         NodeData::Text(s) => {
                             let sub = slice_chars(s, 0, self.end.offset);
@@ -897,7 +889,6 @@ impl Range {
                         _ => {}
                     }
                 }
-            }
             if tree.is_inclusive_ancestor(child, self.start.container)
                 || tree.is_inclusive_ancestor(child, self.end.container)
             {
@@ -945,11 +936,10 @@ impl Range {
                 })?;
                 let tail = split_text_node(tree, self.start.container, self.start.offset)?;
                 tree.insert_before(parent, node, Some(tail))?;
-                if self.collapsed() {
-                    if let Some(idx) = child_index(tree, tail) {
+                if self.collapsed()
+                    && let Some(idx) = child_index(tree, tail) {
                         self.end = BoundaryPoint::new(parent, idx);
                     }
-                }
             }
             NodeType::Document | NodeType::Element => {
                 let kids = tree.children(self.start.container);
@@ -1181,7 +1171,9 @@ impl SelectionType {
 
 /// Direction of a `Selection` (`"none"`, `"forward"`, or `"backward"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum SelectionDirection {
+    #[default]
     None,
     Forward,
     Backward,
@@ -1220,11 +1212,6 @@ pub struct Selection {
     direction: SelectionDirection,
 }
 
-impl Default for SelectionDirection {
-    fn default() -> Self {
-        Self::None
-    }
-}
 
 impl Selection {
     pub fn new() -> Self {
@@ -1988,13 +1975,12 @@ impl CustomElementRegistry {
                 "constructor has already been used to define a custom element".into(),
             ));
         }
-        if let Some(ref ext) = def.extends {
-            if is_valid_custom_element_name(ext) {
+        if let Some(ref ext) = def.extends
+            && is_valid_custom_element_name(ext) {
                 return Err(CustomElementError::NotSupportedError(format!(
                     "cannot extend another custom element '{ext}'"
                 )));
             }
-        }
 
         let name = def.name.clone();
         self.name_by_constructor
@@ -2030,11 +2016,10 @@ impl CustomElementRegistry {
         if let Some(&st) = self.element_states.get(&node) {
             return st;
         }
-        if let Some(tag) = tree.tag_name(node) {
-            if tree.namespace(node) == Some(Namespace::Html) && is_valid_custom_element_name(tag) {
+        if let Some(tag) = tree.tag_name(node)
+            && tree.namespace(node) == Some(Namespace::Html) && is_valid_custom_element_name(tag) {
                 return CustomElementState::Undefined;
             }
-        }
         CustomElementState::Uncustomized
     }
 
@@ -2070,18 +2055,15 @@ impl CustomElementRegistry {
             return None;
         }
         let tag = tree.tag_name(node)?;
-        if let Some(def) = self.definitions_by_name.get(tag) {
-            if def.extends.is_none() {
+        if let Some(def) = self.definitions_by_name.get(tag)
+            && def.extends.is_none() {
                 return Some(def.name.clone());
             }
-        }
-        if let Some(is_attr) = tree.get_attribute(node, "is") {
-            if let Some(def) = self.definitions_by_name.get(is_attr) {
-                if def.extends.as_deref() == Some(tag) {
+        if let Some(is_attr) = tree.get_attribute(node, "is")
+            && let Some(def) = self.definitions_by_name.get(is_attr)
+                && def.extends.as_deref() == Some(tag) {
                     return Some(def.name.clone());
                 }
-            }
-        }
         None
     }
 
@@ -2127,9 +2109,9 @@ impl CustomElementRegistry {
         });
 
         // 2. For every existing attribute in observedAttributes, enqueue attributeChangedCallback.
-        if def.has_attribute_changed_callback && !def.observed_attributes.is_empty() {
-            if let Some(node) = tree.get_node(element) {
-                if let NodeData::Element(ref el) = node.data {
+        if def.has_attribute_changed_callback && !def.observed_attributes.is_empty()
+            && let Some(node) = tree.get_node(element)
+                && let NodeData::Element(ref el) = node.data {
                     for (attr_name, attr_val) in &el.attributes {
                         if def.observes_attribute(attr_name) {
                             self.reactions.enqueue(CustomElementReaction::AttributeChanged {
@@ -2143,8 +2125,6 @@ impl CustomElementRegistry {
                         }
                     }
                 }
-            }
-        }
 
         // 3. If element is connected to the document root, enqueue connectedCallback.
         if tree.is_inclusive_ancestor(tree.root_id(), element) && def.has_connected_callback {
@@ -2155,8 +2135,8 @@ impl CustomElementRegistry {
         }
 
         // 4. If form-associated and inside a `<form>`, enqueue formAssociatedCallback.
-        if def.form_associated && def.has_form_associated_callback {
-            if let Some(form_id) = find_ancestor_form(tree, element) {
+        if def.form_associated && def.has_form_associated_callback
+            && let Some(form_id) = find_ancestor_form(tree, element) {
                 self.internals
                     .entry(element)
                     .or_default()
@@ -2167,7 +2147,6 @@ impl CustomElementRegistry {
                     form: Some(form_id),
                 });
             }
-        }
 
         true
     }
@@ -2184,8 +2163,8 @@ impl CustomElementRegistry {
             self.try_upgrade_element(tree, element);
             return;
         }
-        if let Some(def_name) = self.element_definitions.get(&element).cloned() {
-            if let Some(def) = self.definitions_by_name.get(&def_name) {
+        if let Some(def_name) = self.element_definitions.get(&element).cloned()
+            && let Some(def) = self.definitions_by_name.get(&def_name) {
                 if def.has_connected_callback {
                     self.reactions.enqueue(CustomElementReaction::Connected {
                         element,
@@ -2202,7 +2181,6 @@ impl CustomElementRegistry {
                     });
                 }
             }
-        }
     }
 
     /// Notifies the registry that `element` was removed from a connected document tree.
@@ -2210,16 +2188,14 @@ impl CustomElementRegistry {
         if self.element_states.get(&element) != Some(&CustomElementState::Custom) {
             return;
         }
-        if let Some(def_name) = self.element_definitions.get(&element).cloned() {
-            if let Some(def) = self.definitions_by_name.get(&def_name) {
-                if def.has_disconnected_callback {
+        if let Some(def_name) = self.element_definitions.get(&element).cloned()
+            && let Some(def) = self.definitions_by_name.get(&def_name)
+                && def.has_disconnected_callback {
                     self.reactions.enqueue(CustomElementReaction::Disconnected {
                         element,
                         definition_name: def_name,
                     });
                 }
-            }
-        }
     }
 
     /// Notifies the registry that `element` was adopted into a new document.
@@ -2227,9 +2203,9 @@ impl CustomElementRegistry {
         if self.element_states.get(&element) != Some(&CustomElementState::Custom) {
             return;
         }
-        if let Some(def_name) = self.element_definitions.get(&element).cloned() {
-            if let Some(def) = self.definitions_by_name.get(&def_name) {
-                if def.has_adopted_callback {
+        if let Some(def_name) = self.element_definitions.get(&element).cloned()
+            && let Some(def) = self.definitions_by_name.get(&def_name)
+                && def.has_adopted_callback {
                     self.reactions.enqueue(CustomElementReaction::Adopted {
                         element,
                         definition_name: def_name,
@@ -2237,8 +2213,6 @@ impl CustomElementRegistry {
                         new_document_id,
                     });
                 }
-            }
-        }
     }
 
     /// Notifies the registry that an attribute changed on `element`.
@@ -2253,9 +2227,9 @@ impl CustomElementRegistry {
         if self.element_states.get(&element) != Some(&CustomElementState::Custom) {
             return;
         }
-        if let Some(def_name) = self.element_definitions.get(&element).cloned() {
-            if let Some(def) = self.definitions_by_name.get(&def_name) {
-                if def.has_attribute_changed_callback && def.observes_attribute(local_name) {
+        if let Some(def_name) = self.element_definitions.get(&element).cloned()
+            && let Some(def) = self.definitions_by_name.get(&def_name)
+                && def.has_attribute_changed_callback && def.observes_attribute(local_name) {
                     self.reactions.enqueue(CustomElementReaction::AttributeChanged {
                         element,
                         definition_name: def_name,
@@ -2265,8 +2239,6 @@ impl CustomElementRegistry {
                         namespace: None,
                     });
                 }
-            }
-        }
     }
 
     /// Notifies a form-associated custom element that its disabled state changed.
@@ -2274,17 +2246,15 @@ impl CustomElementRegistry {
         if self.element_states.get(&element) != Some(&CustomElementState::Custom) {
             return;
         }
-        if let Some(def_name) = self.element_definitions.get(&element).cloned() {
-            if let Some(def) = self.definitions_by_name.get(&def_name) {
-                if def.form_associated && def.has_form_disabled_callback {
+        if let Some(def_name) = self.element_definitions.get(&element).cloned()
+            && let Some(def) = self.definitions_by_name.get(&def_name)
+                && def.form_associated && def.has_form_disabled_callback {
                     self.reactions.enqueue(CustomElementReaction::FormDisabled {
                         element,
                         definition_name: def_name,
                         disabled,
                     });
                 }
-            }
-        }
     }
 
     /// Notifies a form-associated custom element that its owning `<form>` was reset.
@@ -2292,16 +2262,14 @@ impl CustomElementRegistry {
         if self.element_states.get(&element) != Some(&CustomElementState::Custom) {
             return;
         }
-        if let Some(def_name) = self.element_definitions.get(&element).cloned() {
-            if let Some(def) = self.definitions_by_name.get(&def_name) {
-                if def.form_associated && def.has_form_reset_callback {
+        if let Some(def_name) = self.element_definitions.get(&element).cloned()
+            && let Some(def) = self.definitions_by_name.get(&def_name)
+                && def.form_associated && def.has_form_reset_callback {
                     self.reactions.enqueue(CustomElementReaction::FormReset {
                         element,
                         definition_name: def_name,
                     });
                 }
-            }
-        }
     }
 
     /// `HTMLElement.prototype.attachInternals()` (§4.13.4).
@@ -2309,15 +2277,13 @@ impl CustomElementRegistry {
         &mut self,
         element: NodeId,
     ) -> Result<&mut ElementInternals, CustomElementError> {
-        if let Some(def_name) = self.element_definitions.get(&element) {
-            if let Some(def) = self.definitions_by_name.get(def_name) {
-                if def.disable_internals {
+        if let Some(def_name) = self.element_definitions.get(&element)
+            && let Some(def) = self.definitions_by_name.get(def_name)
+                && def.disable_internals {
                     return Err(CustomElementError::NotSupportedError(
                         "attachInternals is disabled for this custom element".into(),
                     ));
                 }
-            }
-        }
         if self.internals.contains_key(&element) {
             return Err(CustomElementError::NotSupportedError(
                 "ElementInternals already attached to this element".into(),
@@ -2766,9 +2732,9 @@ impl ShadowRootManager {
                 }
                 out.push('>');
 
-                if include_shadow {
-                    if let Some(rec) = self.roots.get(&node) {
-                        if rec.serializable {
+                if include_shadow
+                    && let Some(rec) = self.roots.get(&node)
+                        && rec.serializable {
                             out.push_str("<template shadowrootmode=\"");
                             out.push_str(rec.mode.as_str());
                             out.push('"');
@@ -2787,8 +2753,6 @@ impl ShadowRootManager {
                             }
                             out.push_str("</template>");
                         }
-                    }
-                }
 
                 for child in tree.light_children(node) {
                     self.serialize_node(tree, child, include_shadow, out);

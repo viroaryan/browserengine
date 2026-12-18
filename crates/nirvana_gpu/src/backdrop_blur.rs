@@ -370,7 +370,7 @@ impl GaussianKernel {
 
         let mut i = 1usize;
         while i <= radius as usize {
-            if i + 1 <= radius as usize {
+            if i < radius as usize {
                 let w1 = discrete[i];
                 let w2 = discrete[i + 1];
                 let w_sum = w1 + w2;

@@ -1556,13 +1556,12 @@ impl RetainedDisplayList {
             self.paint_order.remove(pos);
         }
 
-        if let Some(range) = self.flat_ranges.remove(&box_id) {
-            if range.len > 0 {
+        if let Some(range) = self.flat_ranges.remove(&box_id)
+            && range.len > 0 {
                 self.flat_commands.drain(range.start..range.start + range.len);
                 let delta = -(range.len as isize);
                 self.shift_ranges_after(order_idx, delta);
             }
-        }
         self.reindex_paint_order_from(order_idx);
         self.tracker.record_removed(box_id, removed.world_bounds);
         Some(removed)
@@ -1601,8 +1600,8 @@ impl RetainedDisplayList {
         frag.last_patched_epoch = self.epoch;
         let new_bounds = frag.world_bounds;
 
-        if let Some(range) = self.flat_ranges.get(&box_id) {
-            if let Some(rel) = range.opacity_offset {
+        if let Some(range) = self.flat_ranges.get(&box_id)
+            && let Some(rel) = range.opacity_offset {
                 let idx = range.start + rel;
                 if let Some(PaintCommand::PushOpacity { opacity: slot }) =
                     self.flat_commands.get_mut(idx)
@@ -1610,7 +1609,6 @@ impl RetainedDisplayList {
                     *slot = clamped;
                 }
             }
-        }
 
         self.cumulative_property_patches += 1;
         self.tracker
@@ -1651,8 +1649,8 @@ impl RetainedDisplayList {
         frag.last_patched_epoch = self.epoch;
         let new_bounds = frag.world_bounds;
 
-        if let Some(range) = self.flat_ranges.get(&box_id) {
-            if let Some(rel) = range.transform_offset {
+        if let Some(range) = self.flat_ranges.get(&box_id)
+            && let Some(rel) = range.transform_offset {
                 let idx = range.start + rel;
                 if let Some(PaintCommand::PushTransform { transform: slot }) =
                     self.flat_commands.get_mut(idx)
@@ -1660,7 +1658,6 @@ impl RetainedDisplayList {
                     *slot = transform;
                 }
             }
-        }
 
         self.cumulative_property_patches += 1;
         self.tracker
@@ -1804,11 +1801,10 @@ impl RetainedDisplayList {
     pub fn cull_to_viewport(&self, viewport: RectF) -> Vec<BoxId> {
         let mut visible = Vec::new();
         for &box_id in &self.paint_order {
-            if let Some(frag) = self.fragments.get(&box_id) {
-                if frag.properties.visible && frag.world_bounds.intersects(viewport) {
+            if let Some(frag) = self.fragments.get(&box_id)
+                && frag.properties.visible && frag.world_bounds.intersects(viewport) {
                     visible.push(box_id);
                 }
-            }
         }
         visible
     }
@@ -1817,13 +1813,11 @@ impl RetainedDisplayList {
     pub fn collect_commands_in_rect(&self, viewport: RectF) -> Vec<PaintCommand> {
         let mut out = Vec::new();
         for &box_id in &self.paint_order {
-            if let Some(frag) = self.fragments.get(&box_id) {
-                if frag.properties.visible && frag.world_bounds.intersects(viewport) {
-                    if let Some(slice) = self.flat_commands_for_box(box_id) {
+            if let Some(frag) = self.fragments.get(&box_id)
+                && frag.properties.visible && frag.world_bounds.intersects(viewport)
+                    && let Some(slice) = self.flat_commands_for_box(box_id) {
                         out.extend_from_slice(slice);
                     }
-                }
-            }
         }
         out
     }
@@ -1831,14 +1825,13 @@ impl RetainedDisplayList {
     /// Reverse paint-order hit test returning the topmost visible box containing `(x, y)`.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<BoxId> {
         for &box_id in self.paint_order.iter().rev() {
-            if let Some(frag) = self.fragments.get(&box_id) {
-                if frag.properties.visible
+            if let Some(frag) = self.fragments.get(&box_id)
+                && frag.properties.visible
                     && frag.properties.opacity > 0.0
                     && frag.world_bounds.contains_point(x, y)
                 {
                     return Some(box_id);
                 }
-            }
         }
         None
     }
@@ -3494,15 +3487,14 @@ impl LazyImageScheduler {
                         reason,
                     });
                 }
-            } else if promote_to_high {
-                if let Some(e) = self.entries.get_mut(&id) {
+            } else if promote_to_high
+                && let Some(e) = self.entries.get_mut(&id) {
                     e.fetch_priority = FetchPriority::Auto;
                     actions.push(LazyLoadAction::Reprioritize {
                         image_id: id,
                         new_priority: FetchPriority::Auto,
                     });
                 }
-            }
         }
 
         if self.config.connection_type == ConnectionType::Offline {
@@ -4786,8 +4778,8 @@ impl IdleCallbackScheduler {
         // 1. Check for expired timeout tasks first (earliest deadline wins).
         let mut best_expired: Option<(usize, f64, u64)> = None;
         for (idx, task) in self.tasks.iter().enumerate() {
-            if let Some(deadline) = task.timeout_deadline_ms {
-                if current_ms >= deadline {
+            if let Some(deadline) = task.timeout_deadline_ms
+                && current_ms >= deadline {
                     let replace = match best_expired {
                         None => true,
                         Some((_, best_dl, best_handle)) => {
@@ -4800,7 +4792,6 @@ impl IdleCallbackScheduler {
                         best_expired = Some((idx, deadline, task.handle.raw()));
                     }
                 }
-            }
         }
         if let Some((idx, _, _)) = best_expired {
             return Some((idx, true));

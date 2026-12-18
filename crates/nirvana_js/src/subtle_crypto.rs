@@ -795,7 +795,7 @@ pub fn pbkdf2_derive_bits(
             "PBKDF2 iterations must be greater than 0".into(),
         ));
     }
-    if length_bits == 0 || length_bits % 8 != 0 {
+    if length_bits == 0 || !length_bits.is_multiple_of(8) {
         return Err(CryptoError::OperationError(
             "PBKDF2 derived length must be a positive multiple of 8 bits".into(),
         ));
@@ -873,7 +873,7 @@ pub fn hkdf_derive_bits(
     info: &[u8],
     length_bits: usize,
 ) -> Result<Vec<u8>, CryptoError> {
-    if length_bits % 8 != 0 {
+    if !length_bits.is_multiple_of(8) {
         return Err(CryptoError::OperationError(
             "HKDF derived length must be a multiple of 8 bits".into(),
         ));
@@ -1327,7 +1327,7 @@ pub fn aes_cbc_decrypt(key: &[u8], iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u
             iv.len()
         )));
     }
-    if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+    if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
         return Err(CryptoError::OperationError(
             "AES-CBC ciphertext length must be a non-zero multiple of 16 bytes".into(),
         ));
@@ -1531,8 +1531,8 @@ fn extract_buffer_source(vm: &mut Vm, val: &Value) -> Result<Vec<u8>, CryptoErro
     // Fallback for plain JS array-like objects (if any).
     if let Value::Object(_) = val {
         let len_v = get(vm, val, "length");
-        if let Value::Number(n) = len_v {
-            if n.is_finite() && n >= 0.0 && n <= (16 * 1024 * 1024) as f64 {
+        if let Value::Number(n) = len_v
+            && n.is_finite() && n >= 0.0 && n <= (16 * 1024 * 1024) as f64 {
                 let len = n as usize;
                 let mut out = Vec::with_capacity(len);
                 for i in 0..len {
@@ -1542,7 +1542,6 @@ fn extract_buffer_source(vm: &mut Vm, val: &Value) -> Result<Vec<u8>, CryptoErro
                 }
                 return Ok(out);
             }
-        }
     }
     Err(CryptoError::TypeError(
         "expected BufferSource (ArrayBuffer or ArrayBufferView)".into(),
@@ -1720,7 +1719,7 @@ fn parse_derived_key_spec(
                 hash.block_size() * 8
             } else {
                 let b = vm.to_number(&len_v).unwrap_or(0.0) as usize;
-                if b == 0 || b % 8 != 0 {
+                if b == 0 || !b.is_multiple_of(8) {
                     return Err(CryptoError::OperationError(
                         "HMAC derived key length must be a positive multiple of 8 bits".into(),
                     ));

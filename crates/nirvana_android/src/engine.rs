@@ -33,7 +33,6 @@ use nirvana_url::Url;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-
 /// Upper bound on concurrent image fetch+decode threads for one page.
 const IMAGE_FETCH_WORKERS: usize = 8;
 const MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -143,6 +142,9 @@ enum GestureTarget {
     Page,
     Element(NodeId),
 }
+
+/// A decoded page image: its URL, its key, the still image and its frames when animated.
+type DecodedImageEntry = (String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>);
 
 #[derive(Debug)]
 pub struct NirvanaEngine {
@@ -2301,7 +2303,7 @@ impl NirvanaEngine {
         } else if anim_running {
             let sched_ms = self.anim_time_ms.max(0.0).round() as u64;
             let heavy_or_scrolling = self.anim_frame_cost_ms >= 8.0
-                || self.smooth_sched.should_repaint_animation_tick(sched_ms) == false
+                || !self.smooth_sched.should_repaint_animation_tick(sched_ms)
                     && matches!(
                         self.gesture_target,
                         GestureTarget::Page | GestureTarget::Element(_)
@@ -2358,8 +2360,10 @@ impl NirvanaEngine {
         self.ensure_background_images(style_tree);
 
         let layout_start = std::time::Instant::now();
-        let mut layout_ctx = LayoutContext::default();
-        layout_ctx.viewport_width = logical_w;
+        let mut layout_ctx = LayoutContext {
+            viewport_width: logical_w,
+            ..Default::default()
+        };
 
         if self.images_cache_dirty {
             self.cached_discovered_images = discover_images(&dom);
@@ -2648,7 +2652,6 @@ impl NirvanaEngine {
         nirvana_core::color::Rgba::WHITE
     }
 
-
     /// Downloads and decodes `background-image: url(...)` / `mask-image: url(...)` resources
     /// referenced by computed styles: inline `data:` URLs decode immediately without consuming
     /// the network budget, and external resources fetch in parallel under a frame budget.
@@ -2733,7 +2736,7 @@ impl NirvanaEngine {
             return;
         }
         let loader = self.loader.clone();
-        let decoded_out: Mutex<Vec<(String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>)>> =
+        let decoded_out: Mutex<Vec<DecodedImageEntry>> =
             Mutex::new(Vec::new());
         let failed_out: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let next_idx = AtomicUsize::new(0);
@@ -2909,7 +2912,7 @@ impl NirvanaEngine {
             let next = std::sync::atomic::AtomicUsize::new(0);
             let gov_ref = &self.image_governor;
             let (vp_w, vp_h) = (self.width, self.height);
-            let slots: Vec<std::sync::Mutex<Option<(String, String, Arc<nirvana_gfx::image::DecodedImage>, Option<AnimatedImage>)>>> =
+            let slots: Vec<std::sync::Mutex<Option<DecodedImageEntry>>> =
                 (0..jobs.len()).map(|_| std::sync::Mutex::new(None)).collect();
             std::thread::scope(|s| {
                 for _ in 0..workers {
@@ -6449,7 +6452,7 @@ pub fn fetch_navigation_offline_safe(
     let mut css_requested: Vec<String> = Vec::new();
     for href in discover_linked_stylesheets(&dom)
         .into_iter()
-        .chain(preload_hints.stylesheets.into_iter())
+        .chain(preload_hints.stylesheets)
     {
         let Ok(css_url) = url.join(&href) else { continue };
         let canonical = css_url.as_str();

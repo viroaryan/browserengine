@@ -282,6 +282,20 @@ pub struct BoxEdges {
     pub left: f64,
 }
 
+impl std::ops::Add for BoxEdges {
+    type Output = Self;
+    /// Component-wise addition of two `BoxEdges`.
+    #[inline]
+    fn add(self, other: Self) -> Self {
+        Self {
+            top: self.top + other.top,
+            right: self.right + other.right,
+            bottom: self.bottom + other.bottom,
+            left: self.left + other.left,
+        }
+    }
+}
+
 impl BoxEdges {
     /// Creates uniform edge sizes on all four sides.
     #[inline]
@@ -321,17 +335,6 @@ impl BoxEdges {
     #[inline]
     pub fn vertical(self) -> f64 {
         self.top + self.bottom
-    }
-
-    /// Component-wise addition of two `BoxEdges`.
-    #[inline]
-    pub fn add(self, other: Self) -> Self {
-        Self {
-            top: self.top + other.top,
-            right: self.right + other.right,
-            bottom: self.bottom + other.bottom,
-            left: self.left + other.left,
-        }
     }
 
     /// Returns start and end edge amounts along a given physical axis.
@@ -1010,7 +1013,7 @@ impl SubgridDefinition {
     /// Total edge inset (`margin + border + padding`) on all four sides.
     #[inline]
     pub fn total_mbe(&self) -> BoxEdges {
-        self.margin.add(self.border).add(self.padding)
+        self.margin + self.border + self.padding
     }
 }
 
@@ -1143,6 +1146,9 @@ impl Default for SubgridSolver {
         }
     }
 }
+
+/// A half-open track range: start line and end line.
+type Span = (usize, usize);
 
 impl SubgridSolver {
     /// Creates a new `SubgridSolver` with default limits.
@@ -1491,7 +1497,8 @@ impl SubgridSolver {
         sorted_indices.sort_by_key(|&idx| def.items[idx].order);
 
         let mut occupancy = vec![vec![false; num_cols]; num_rows];
-        let mut raw_placements: Vec<(usize, (usize, usize), (usize, usize))> =
+        // (item index, (row start, row end), (column start, column end))
+        let mut raw_placements: Vec<(usize, Span, Span)> =
             Vec::with_capacity(def.items.len());
 
         // Pass A: Place items with definite positions on both axes first.
@@ -2269,7 +2276,7 @@ impl FlexItemSpec {
     /// Returns `(main_chrome, cross_chrome)` for border + padding.
     #[inline]
     pub fn border_padding_axes(&self, horizontal: bool) -> (f64, f64) {
-        let bp = self.border.add(self.padding);
+        let bp = self.border + self.padding;
         if horizontal {
             (bp.horizontal(), bp.vertical())
         } else {
@@ -3940,6 +3947,7 @@ pub enum FormattingContextKind {
 
 /// Inherited CSS style properties preserved across `display: contents` boundaries.
 #[derive(Debug, Clone, PartialEq)]
+#[derive(Default)]
 pub struct InheritedStyleSnapshot {
     /// Inherited `color` (RGBA8 packed).
     pub color_rgba: Option<u32>,
@@ -3957,19 +3965,6 @@ pub struct InheritedStyleSnapshot {
     pub custom_properties: BTreeMap<String, String>,
 }
 
-impl Default for InheritedStyleSnapshot {
-    fn default() -> Self {
-        Self {
-            color_rgba: None,
-            font_size_px: None,
-            font_weight: None,
-            line_height: None,
-            direction_rtl: None,
-            visibility_hidden: None,
-            custom_properties: BTreeMap::new(),
-        }
-    }
-}
 
 impl InheritedStyleSnapshot {
     /// Merges `child` overrides on top of `self` (the parent's resolved inherited style).
@@ -4940,12 +4935,11 @@ impl BalancedLineBreaker {
                     continue;
                 }
                 let w = Self::range_width(tokens, &prefix, &spaces, i, j, is_last_line);
-                if w > max_width + LAYOUT_EPSILON {
-                    if j > i + 1 {
+                if w > max_width + LAYOUT_EPSILON
+                    && j > i + 1 {
                         // Extending `i` further left will only increase `w`, so break early.
                         break;
                     }
-                }
                 states += 1;
 
                 let fill = (w / max_width).clamp(0.0, 2.0);

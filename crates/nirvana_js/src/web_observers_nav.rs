@@ -581,11 +581,10 @@ impl DomTreeSnapshot {
             return None;
         }
         // Detach from any previous parent first.
-        if let Some(old_parent) = self.nodes.get(&child_id).and_then(|n| n.parent) {
-            if let Some(old_p) = self.nodes.get_mut(&old_parent) {
+        if let Some(old_parent) = self.nodes.get(&child_id).and_then(|n| n.parent)
+            && let Some(old_p) = self.nodes.get_mut(&old_parent) {
                 old_p.children.retain(|&c| c != child_id);
             }
-        }
         let prev_sibling = self
             .nodes
             .get(&parent_id)
@@ -612,11 +611,10 @@ impl DomTreeSnapshot {
         if !self.nodes.contains_key(&parent_id) || !self.nodes.contains_key(&child_id) {
             return None;
         }
-        if let Some(old_parent) = self.nodes.get(&child_id).and_then(|n| n.parent) {
-            if let Some(old_p) = self.nodes.get_mut(&old_parent) {
+        if let Some(old_parent) = self.nodes.get(&child_id).and_then(|n| n.parent)
+            && let Some(old_p) = self.nodes.get_mut(&old_parent) {
                 old_p.children.retain(|&c| c != child_id);
             }
-        }
         let pos = self
             .nodes
             .get(&parent_id)
@@ -1571,8 +1569,8 @@ impl HydrationBoundaryTracker {
                 let Some(child) = tree.get(child_id) else {
                     continue;
                 };
-                if child.kind == DomNodeKind::Comment {
-                    if let Some(data) = child.character_data.as_deref() {
+                if child.kind == DomNodeKind::Comment
+                    && let Some(data) = child.character_data.as_deref() {
                         match parse_hydration_comment(data) {
                             Some(
                                 marker @ (HydrationMarkerKind::SuspenseStart
@@ -1617,21 +1615,17 @@ impl HydrationBoundaryTracker {
                             _ => {}
                         }
                     }
-                }
 
                 // If inside an open Suspense boundary, check for `<template id="B:...">`
                 // and record content nodes.
                 if let Some(top) = open_stack.last_mut() {
                     if child.kind == DomNodeKind::Element
                         && child.tag_name.as_deref() == Some("template")
-                    {
-                        if let Some(tmpl_id) = child.attributes.get("id") {
-                            if tmpl_id.starts_with("B:") {
+                        && let Some(tmpl_id) = child.attributes.get("id")
+                            && tmpl_id.starts_with("B:") {
                                 top.boundary_id = tmpl_id.clone();
                                 top.template_node = Some(child_id);
                             }
-                        }
-                    }
                     top.content_nodes.push(child_id);
                 }
             }
@@ -1748,8 +1742,8 @@ impl HydrationBoundaryTracker {
             return local_reports;
         };
 
-        if let (Some(ssr_tag), Some(client_tag)) = (node.tag_name.as_deref(), expected_client_tag) {
-            if !ssr_tag.eq_ignore_ascii_case(client_tag) {
+        if let (Some(ssr_tag), Some(client_tag)) = (node.tag_name.as_deref(), expected_client_tag)
+            && !ssr_tag.eq_ignore_ascii_case(client_tag) {
                 let report = HydrationMismatchReport {
                     node_id,
                     kind: HydrationMismatchKind::TagNameMismatch {
@@ -1760,12 +1754,10 @@ impl HydrationBoundaryTracker {
                 };
                 local_reports.push(report);
             }
-        }
 
         if let (Some(ssr_text), Some(client_text)) =
             (node.character_data.as_deref(), expected_client_text)
-        {
-            if ssr_text != client_text {
+            && ssr_text != client_text {
                 let report = HydrationMismatchReport {
                     node_id,
                     kind: HydrationMismatchKind::TextContentMismatch {
@@ -1776,7 +1768,6 @@ impl HydrationBoundaryTracker {
                 };
                 local_reports.push(report);
             }
-        }
 
         for (attr_name, client_val) in expected_client_attrs {
             let ssr_val = node.attributes.get(attr_name);
@@ -2293,20 +2284,18 @@ impl ImageLoadLifecycleManager {
 
     /// Registers an `onload` callback on `image_id`.
     pub fn add_onload_callback(&mut self, image_id: ImageId, callback: CallbackId) {
-        if let Some(img) = self.images.get_mut(&image_id) {
-            if !img.onload_callbacks.contains(&callback) {
+        if let Some(img) = self.images.get_mut(&image_id)
+            && !img.onload_callbacks.contains(&callback) {
                 img.onload_callbacks.push(callback);
             }
-        }
     }
 
     /// Registers an `onerror` callback on `image_id`.
     pub fn add_onerror_callback(&mut self, image_id: ImageId, callback: CallbackId) {
-        if let Some(img) = self.images.get_mut(&image_id) {
-            if !img.onerror_callbacks.contains(&callback) {
+        if let Some(img) = self.images.get_mut(&image_id)
+            && !img.onerror_callbacks.contains(&callback) {
                 img.onerror_callbacks.push(callback);
             }
-        }
     }
 
     /// Sets `loading="lazy"` or `loading="eager"` on `image_id`.
@@ -2915,20 +2904,18 @@ impl ScriptLoadCoordinator {
 
     /// Registers an `onload` callback on `script_id`.
     pub fn add_onload_callback(&mut self, script_id: ScriptId, callback: CallbackId) {
-        if let Some(script) = self.scripts.get_mut(&script_id) {
-            if !script.onload_callbacks.contains(&callback) {
+        if let Some(script) = self.scripts.get_mut(&script_id)
+            && !script.onload_callbacks.contains(&callback) {
                 script.onload_callbacks.push(callback);
             }
-        }
     }
 
     /// Registers an `onerror` callback on `script_id`.
     pub fn add_onerror_callback(&mut self, script_id: ScriptId, callback: CallbackId) {
-        if let Some(script) = self.scripts.get_mut(&script_id) {
-            if !script.onerror_callbacks.contains(&callback) {
+        if let Some(script) = self.scripts.get_mut(&script_id)
+            && !script.onerror_callbacks.contains(&callback) {
                 script.onerror_callbacks.push(callback);
             }
-        }
     }
 
     /// Notifies the coordinator that `script_id`'s external source text has been fetched.
@@ -3050,12 +3037,11 @@ impl ScriptLoadCoordinator {
         let mut ready = Vec::new();
 
         // 1. Parser-blocking script takes priority if fetched.
-        if let Some(blocking_id) = self.parser_blocking_script {
-            if let Some(action) = self.try_take_executable(blocking_id) {
+        if let Some(blocking_id) = self.parser_blocking_script
+            && let Some(action) = self.try_take_executable(blocking_id) {
                 ready.push(action);
                 return ready;
             }
-        }
 
         // 2. Inline immediate and ready async / async-module scripts.
         while let Some(id) = self.immediate_ready_queue.pop_front() {
@@ -4277,11 +4263,10 @@ impl SessionHistoryAndNavApi {
                 entry.same_document = event.intercepted;
             }
             NavigationType::Traverse => {
-                if let Some(target_key) = &event.destination.key {
-                    if let Some(idx) = self.entries.iter().position(|e| &e.key == target_key) {
+                if let Some(target_key) = &event.destination.key
+                    && let Some(idx) = self.entries.iter().position(|e| &e.key == target_key) {
                         self.current_index = idx;
                     }
-                }
             }
         }
 
@@ -5300,11 +5285,10 @@ impl ResizeObserverEngine {
                         obs.active_targets.clear();
                         obs.skipped_targets = 0;
                         for item in &obs.observations {
-                            if let Some(metrics) = metrics_map.get(&item.target) {
-                                if item.is_active(metrics) {
+                            if let Some(metrics) = metrics_map.get(&item.target)
+                                && item.is_active(metrics) {
                                     obs.active_targets.push((item.target, metrics.clone()));
                                 }
-                            }
                         }
                     }
                 }
@@ -5439,9 +5423,9 @@ impl WebObserversAndNavHost {
         let mut seen_images: BTreeSet<ImageId> = BTreeSet::new();
         for batch in &intersection_batches {
             for entry in &batch.entries {
-                if entry.is_intersecting {
-                    if let Some(img_id) = self.images.image_id_for_node(entry.target) {
-                        if seen_images.insert(img_id) {
+                if entry.is_intersecting
+                    && let Some(img_id) = self.images.image_id_for_node(entry.target)
+                        && seen_images.insert(img_id) {
                             let was_dispatched = self
                                 .images
                                 .get(img_id)
@@ -5455,8 +5439,6 @@ impl WebObserversAndNavHost {
                                 lazy_images_triggered.push(img_id);
                             }
                         }
-                    }
-                }
             }
         }
 

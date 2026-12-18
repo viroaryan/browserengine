@@ -111,9 +111,11 @@ fn byte_budget_and_big_bodies_are_bounded() {
     assert_eq!(c.total_bytes(), 0);
 }
 
+/// One request's headers as name and value pairs.
+type Headers = Vec<(String, String)>;
 #[derive(Debug, Clone, Default)]
 struct Origin {
-    seen: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    seen: Arc<Mutex<Vec<Headers>>>,
 }
 
 impl ProtocolHandler for Origin {

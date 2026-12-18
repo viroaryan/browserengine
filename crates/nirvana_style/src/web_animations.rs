@@ -508,7 +508,7 @@ fn list(s: &TimelineState, only: Option<u32>, now: f64) -> String {
         }
         items.push(Item { id: format!("s{}", a.id), kind: "script", name: "", target: a.target, order: (2, a.id, 0, 0, 0) });
     }
-    items.sort_by(|a, b| a.order.cmp(&b.order));
+    items.sort_by_key(|a| a.order);
     let mut out = String::from("[");
     for (i, it) in items.iter().enumerate() {
         if i > 0 {
@@ -538,18 +538,18 @@ mod tests {
         );
         assert_eq!(id, "s1");
         t.set_clock(600.0);
-        let st = t.script_call("get", &[id.clone()]);
+        let st = t.script_call("get", std::slice::from_ref(&id));
         assert!(st.contains("\"currentTime\":500"), "{st}");
         assert!(st.contains("\"playState\":\"running\""), "{st}");
         t.script_call("set", &[id.clone(), "pause".into(), String::new()]);
         t.set_clock(900.0);
-        assert!(t.script_call("get", &[id.clone()]).contains("\"currentTime\":500"));
+        assert!(t.script_call("get", std::slice::from_ref(&id)).contains("\"currentTime\":500"));
         t.script_call("set", &[id.clone(), "currentTime".into(), "250".into()]);
-        let st = t.script_call("get", &[id.clone()]);
+        let st = t.script_call("get", std::slice::from_ref(&id));
         assert!(st.contains("\"currentTime\":250") && st.contains("\"paused\""), "{st}");
         t.script_call("set", &[id.clone(), "play".into(), String::new()]);
         t.set_clock(2000.0);
-        let st = t.script_call("get", &[id.clone()]);
+        let st = t.script_call("get", std::slice::from_ref(&id));
         assert!(st.contains("\"finished\"") && st.contains("\"currentTime\":1000"), "{st}");
         assert_eq!(t.script_call("list", &[String::new()]), "[]", "a finished animation without fill is not listed");
         t.script_call("set", &[id.clone(), "timing".into(), "fill=forwards".into()]);

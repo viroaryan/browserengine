@@ -833,7 +833,7 @@ impl DeepTreeGenerator {
         }
         let mut attrs = Vec::with_capacity(2);
         attrs.push(("data-d".to_string(), depth.to_string()));
-        if id % 16 == 0 {
+        if id.is_multiple_of(16) {
             let class_idx = rng.gen_range_usize(64);
             attrs.push(("class".to_string(), format!("n-{class_idx}")));
         }
@@ -2626,11 +2626,10 @@ impl StressAuditSuite {
                 for step in 0..ops {
                     let tag = format!("pool-{}", step % 8);
                     let chunk = rng.gen_range_usize(16 * 1024) + 512;
-                    if live.len() >= 128 {
-                        if let Some((old_tag, old_bytes)) = live.pop() {
+                    if live.len() >= 128
+                        && let Some((old_tag, old_bytes)) = live.pop() {
                             mem_auditor.record_free(&old_tag, old_bytes);
                         }
-                    }
                     if mem_auditor.try_alloc(&tag, chunk).is_ok() {
                         live.push((tag, chunk));
                     }
@@ -3731,7 +3730,7 @@ fn eval_streams_compression(
     for &sz in chunk_sizes {
         queued += sz;
         for _ in 0..sz {
-            let byte = (rng.next_u32() & 0xFF) as u32;
+            let byte = rng.next_u32() & 0xFF;
             adler_a = (adler_a + byte) % 65_521;
             adler_b = (adler_b + adler_a) % 65_521;
         }
@@ -3856,7 +3855,7 @@ fn eval_wasm_leb128_and_bounds(
     let mem_bytes = (memory_pages as u64).saturating_mul(65_536);
     let trapped = access_offset
         .checked_add(access_len)
-        .map_or(true, |end| end > mem_bytes);
+        .is_none_or(|end| end > mem_bytes);
 
     if decoded == expected_u32 && trapped == expect_trap {
         WptOutcome::Pass
@@ -3885,12 +3884,11 @@ fn eval_media_timeline_cues(
 
     let mut merged: Vec<(f64, f64)> = Vec::new();
     for (s, e) in sorted {
-        if let Some(last) = merged.last_mut() {
-            if s <= last.1 {
+        if let Some(last) = merged.last_mut()
+            && s <= last.1 {
                 last.1 = last.1.max(e);
                 continue;
             }
-        }
         merged.push((s, e));
     }
 
@@ -5462,11 +5460,10 @@ impl LatencyHistogram {
     /// Records a single latency sample in milliseconds.
     pub fn record_ms(&mut self, ms: f64) {
         if ms.is_finite() && ms >= 0.0 {
-            if let Some(&last) = self.samples_ms.last() {
-                if ms < last {
+            if let Some(&last) = self.samples_ms.last()
+                && ms < last {
                     self.sorted = false;
                 }
-            }
             self.samples_ms.push(ms);
         }
     }
@@ -5984,8 +5981,8 @@ impl PerfBudgetGate {
                 None
             }
         });
-        if let Some(ratio) = chrome_lcp_ratio {
-            if ratio > self.config.max_chrome_lcp_ratio {
+        if let Some(ratio) = chrome_lcp_ratio
+            && ratio > self.config.max_chrome_lcp_ratio {
                 violations.push(PerfBudgetViolation {
                     metric: "chrome_lcp_ratio".into(),
                     actual: ratio,
@@ -5994,7 +5991,6 @@ impl PerfBudgetGate {
                     severity: StressSeverity::Critical,
                 });
             }
-        }
 
         let cwv_score = cwv.weighted_score_pct();
         let frame_score = (100.0 - jank_rate * 8.0).clamp(0.0, 100.0);

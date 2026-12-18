@@ -4429,7 +4429,7 @@ fn parse_gradient_stops(parts: &[Vec<Token>], conic: bool) -> Option<Vec<crate::
                 },
                 PropertyValue::Percent(v) => GradLen::Percent(v),
                 PropertyValue::Number(v) if conic => GradLen::Deg(v),
-                PropertyValue::Number(v) if v == 0.0 => GradLen::Px(0.0),
+                PropertyValue::Number(0.0) => GradLen::Px(0.0),
                 PropertyValue::Px(v) if !conic => GradLen::Px(v),
                 PropertyValue::Em(v) if !conic => GradLen::Em(v),
                 PropertyValue::Rem(v) if !conic => GradLen::Rem(v),

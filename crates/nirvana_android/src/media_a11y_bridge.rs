@@ -715,11 +715,10 @@ impl MseSessionManager {
         mime_hint: Option<&str>,
         data: &[u8],
     ) -> Result<usize, BridgeError> {
-        if let Some(mime) = mime_hint {
-            if let Ok(summary) = Self::inspect_container_segment(mime, data) {
+        if let Some(mime) = mime_hint
+            && let Ok(summary) = Self::inspect_container_segment(mime, data) {
                 self.last_container_summary = Some(summary);
             }
-        }
         let sb = self
             .media_source
             .source_buffer_mut(buffer_index)
@@ -1275,17 +1274,15 @@ impl SubtitleManager {
         let adjusted = (playback_time_secs - self.time_offset_secs).max(0.0);
         let mut earliest: Option<f64> = None;
         for idx in 0..self.track_count {
-            if let Some(track) = self.tracks.get(idx) {
-                if track.mode == TextTrackMode::Showing {
-                    if let Some(t) = track.next_cue_change_time(adjusted) {
+            if let Some(track) = self.tracks.get(idx)
+                && track.mode == TextTrackMode::Showing
+                    && let Some(t) = track.next_cue_change_time(adjusted) {
                         let shifted = t + self.time_offset_secs;
                         earliest = Some(match earliest {
                             Some(cur) => cur.min(shifted),
                             None => shifted,
                         });
                     }
-                }
-            }
         }
         earliest
     }
@@ -3029,8 +3026,8 @@ impl MediaPlaybackBridge {
             }
 
             // Clamp or loop at duration end.
-            if let Some(dur) = player.duration_secs {
-                if dur.is_finite() && player.current_time_secs >= dur {
+            if let Some(dur) = player.duration_secs
+                && dur.is_finite() && player.current_time_secs >= dur {
                     if player.looping {
                         player.current_time_secs = 0.0;
                     } else {
@@ -3038,7 +3035,6 @@ impl MediaPlaybackBridge {
                         player.lifecycle = PlaybackLifecycleState::Ended;
                     }
                 }
-            }
 
             player.mse.update_playback_time(player.current_time_secs);
             let transitions = player.subtitles.update_time(player.current_time_secs);
@@ -3246,13 +3242,12 @@ impl LiveRegionQueue {
         }
 
         if politeness == LivePoliteness::Polite {
-            if let Some((prev_text, prev_time)) = &self.last_polite_text {
-                if prev_text == &cleaned && (now_secs - *prev_time).abs() <= self.dedup_window_secs
+            if let Some((prev_text, prev_time)) = &self.last_polite_text
+                && prev_text == &cleaned && (now_secs - *prev_time).abs() <= self.dedup_window_secs
                 {
                     self.total_dropped_dedup = self.total_dropped_dedup.saturating_add(1);
                     return None;
                 }
-            }
             self.last_polite_text = Some((cleaned.clone(), now_secs));
         }
 
@@ -4416,10 +4411,10 @@ impl AccessibilityBridge {
             }
 
             // 3. Heading hierarchy skips (e.g. h1 -> h3).
-            if node.is_heading() {
-                if let Some(level) = node.states.level {
-                    if let Some(prev) = prev_heading_level {
-                        if level > prev + 1 {
+            if node.is_heading()
+                && let Some(level) = node.states.level {
+                    if let Some(prev) = prev_heading_level
+                        && level > prev + 1 {
                             findings.push(A11yAuditFinding {
                                 rule_id: "a11y-heading-skip",
                                 severity: A11yAuditSeverity::Warning,
@@ -4430,15 +4425,13 @@ impl AccessibilityBridge {
                                 ),
                             });
                         }
-                    }
                     prev_heading_level = Some(level);
                 }
-            }
 
             // 4. Touch target size check (Android Material / WCAG 2.2 AA: >= 48px).
-            if node.is_interactive() {
-                if let Some(bounds) = node.bounds {
-                    if !bounds.is_empty()
+            if node.is_interactive()
+                && let Some(bounds) = node.bounds
+                    && !bounds.is_empty()
                         && (bounds.width < min_target || bounds.height < min_target)
                     {
                         findings.push(A11yAuditFinding {
@@ -4452,8 +4445,6 @@ impl AccessibilityBridge {
                             ),
                         });
                     }
-                }
-            }
 
             // 5. Multiple main landmarks.
             if node.role == AriaRole::Main {
@@ -4965,8 +4956,8 @@ pub fn build_display_list_from_blocks(blocks: &[PrintContentBlock]) -> DisplayLi
             } => {
                 let rect = Rect::new(x_px, y_px, width_px, height_px);
                 commands.push(DisplayCommand::SolidColor { rect, color: fill });
-                if let Some(bc) = border_color {
-                    if border_width_px > 0.0 {
+                if let Some(bc) = border_color
+                    && border_width_px > 0.0 {
                         commands.push(DisplayCommand::Border {
                             rect,
                             widths: EdgeSizes {
@@ -4978,7 +4969,6 @@ pub fn build_display_list_from_blocks(blocks: &[PrintContentBlock]) -> DisplayLi
                             color: bc,
                         });
                     }
-                }
             }
             PrintContentBlock::Card {
                 x_px,
@@ -5614,8 +5604,8 @@ impl MediaA11yPdfBridge {
         let mut captions_forwarded = 0usize;
         if self.config.forward_captions_to_a11y && self.a11y.is_talkback_enabled() {
             for tr in &cue_transitions {
-                if tr.entered && !tr.plain_text.trim().is_empty() {
-                    if self
+                if tr.entered && !tr.plain_text.trim().is_empty()
+                    && self
                         .a11y
                         .announce_live_region(
                             None,
@@ -5630,7 +5620,6 @@ impl MediaA11yPdfBridge {
                             .total_captions_forwarded_to_a11y
                             .saturating_add(1);
                     }
-                }
             }
         }
 

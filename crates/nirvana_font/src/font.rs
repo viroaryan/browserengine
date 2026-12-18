@@ -13,6 +13,9 @@ static GLOBAL_DEFAULT_FONT: OnceLock<Font> = OnceLock::new();
 
 const PRINTABLE_ASCII_MASK: u128 = (1u128 << (0x7F - 0x20)) - 1;
 
+/// A shaped run's cache key: the text and whether it was shaped right-to-left.
+type ShapeKey = (Box<str>, bool);
+
 /// A parsed TrueType/OpenType vector font with raw sfnt bytes for OpenType shaping
 /// (`rustybuzz`) and internal rasterized glyph caches.
 pub struct Font {
@@ -40,7 +43,7 @@ pub struct Font {
     /// Shaped glyph advances (font units) of text segments already shaped by `rustybuzz`,
     /// keyed by (text, right-to-left). Advances do not depend on the font size, so one
     /// entry serves every size, and re-layout of the same page shapes nothing again.
-    shape_cache: Mutex<HashMap<(Box<str>, bool), Arc<[ShapedGlyph]>>>,
+    shape_cache: Mutex<HashMap<ShapeKey, Arc<[ShapedGlyph]>>>,
 }
 
 /// One glyph out of `rustybuzz`, in font units.
@@ -249,17 +252,13 @@ impl Font {
         let mut prev: Option<u8> = None;
         for ch in text.chars() {
             let b = if (' '..='~').contains(&ch) { Some(ch as u8 - 0x20) } else { None };
-            match (prev, b) {
-                (Some(p), Some(c)) => {
-                    if let Some(k) = &m.kern {
-                        let kv = k[p as usize * 95 + c as usize];
-                        if kv != 0.0 {
-                            width += kv * scale;
-                        }
+            if let (Some(p), Some(c)) = (prev, b)
+                && let Some(k) = &m.kern {
+                    let kv = k[p as usize * 95 + c as usize];
+                    if kv != 0.0 {
+                        width += kv * scale;
                     }
                 }
-                _ => {}
-            }
             match b {
                 Some(c) => width += m.advance[c as usize] * scale,
                 None => width += self.inner.metrics(ch, px).advance_width,

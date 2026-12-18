@@ -120,11 +120,10 @@ impl ParsedOrigin {
 
         // Opaque schemes (data:, blob:, about:, javascript:, mailto:)
         if !rest.starts_with("//") {
-            if scheme == "blob" {
-                if let Ok(inner) = Self::parse(rest) {
+            if scheme == "blob"
+                && let Ok(inner) = Self::parse(rest) {
                     return Ok(inner);
                 }
-            }
             return Ok(Self {
                 scheme,
                 host: String::new(),
@@ -137,7 +136,7 @@ impl ParsedOrigin {
 
         let after_slashes = &rest[2..];
         let authority_end = after_slashes
-            .find(|c| matches!(c, '/' | '?' | '#'))
+            .find(['/', '?', '#'])
             .unwrap_or(after_slashes.len());
         let authority = &after_slashes[..authority_end];
 
@@ -1717,21 +1716,19 @@ impl ChromeHeaderBuilder {
         let upper_method = method.to_ascii_uppercase();
         let needs_origin = matches!(mode, FetchMode::Cors | FetchMode::WebSocket)
             || !matches!(upper_method.as_str(), "GET" | "HEAD");
-        if needs_origin {
-            if let Some(ref init) = initiator {
+        if needs_origin
+            && let Some(ref init) = initiator {
                 headers.push(("Origin".to_string(), init.serialize()));
             }
-        }
 
         // 6. Fetch Metadata (`Sec-Fetch-*`)
         headers.extend(fetch_meta.to_headers(&target));
 
         // 7. Referer
-        if let Some(ref_url) = initiator_url {
-            if let Some(referer) = self.referrer_policy.compute_referer(ref_url, &target) {
+        if let Some(ref_url) = initiator_url
+            && let Some(referer) = self.referrer_policy.compute_referer(ref_url, &target) {
                 headers.push(("Referer".to_string(), referer));
             }
-        }
 
         // 8. Accept-Encoding (Chrome sends `br` and `zstd` only on HTTPS/trustworthy origins)
         let accept_encoding = if target.is_potentially_trustworthy() {
@@ -1974,16 +1971,14 @@ impl HstsStore {
         for start in 0..labels.len() {
             let candidate = labels[start..].join(".");
             let is_subdomain = start > 0;
-            if let Some(entry) = self.dynamic.get(&candidate) {
-                if entry.expires_at_secs > now_secs && (!is_subdomain || entry.include_subdomains) {
+            if let Some(entry) = self.dynamic.get(&candidate)
+                && entry.expires_at_secs > now_secs && (!is_subdomain || entry.include_subdomains) {
                     return Some(entry);
                 }
-            }
-            if let Some(entry) = self.preloaded.get(&candidate) {
-                if !is_subdomain || entry.include_subdomains {
+            if let Some(entry) = self.preloaded.get(&candidate)
+                && (!is_subdomain || entry.include_subdomains) {
                     return Some(entry);
                 }
-            }
         }
         None
     }
@@ -2187,14 +2182,13 @@ impl MixedContentPolicy {
             ("https://", r)
         } else if let Some(r) = trimmed.strip_prefix("ws://") {
             ("wss://", r)
-        } else if let Some(r) = trimmed.strip_prefix("WS://") {
-            ("wss://", r)
         } else {
-            return None;
+            let r = trimmed.strip_prefix("WS://")?;
+            ("wss://", r)
         };
 
         // Strip explicit `:80` if present on authority so `https://host:80/` becomes `https://host/`.
-        let path_start = rest.find(|c| matches!(c, '/' | '?' | '#')).unwrap_or(rest.len());
+        let path_start = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let authority = &rest[..path_start];
         let suffix = &rest[path_start..];
         let cleaned_authority = authority.strip_suffix(":80").unwrap_or(authority);
@@ -2244,8 +2238,8 @@ impl MixedContentPolicy {
         let category = Self::categorize(dest);
 
         // 2. HSTS upgrade applies before mixed-content blocking for any `http:`/`ws:` request to an HSTS host.
-        if let Some(entry) = self.hsts.lookup(&target_origin.host, now_secs) {
-            if let Some(upgraded_url) = Self::upgrade_url_scheme(target_url) {
+        if let Some(entry) = self.hsts.lookup(&target_origin.host, now_secs)
+            && let Some(upgraded_url) = Self::upgrade_url_scheme(target_url) {
                 return MixedContentDecision::Upgrade {
                     upgraded_url,
                     category,
@@ -2254,19 +2248,17 @@ impl MixedContentPolicy {
                     },
                 };
             }
-        }
 
         // 3. Top-level document navigation
         if category == MixedContentCategory::Exempt {
-            if self.https_first_mode {
-                if let Some(upgraded_url) = Self::upgrade_url_scheme(target_url) {
+            if self.https_first_mode
+                && let Some(upgraded_url) = Self::upgrade_url_scheme(target_url) {
                     return MixedContentDecision::Upgrade {
                         upgraded_url,
                         category,
                         reason: MixedContentReason::TopLevelNavigation,
                     };
                 }
-            }
             return MixedContentDecision::Allow {
                 reason: MixedContentReason::TopLevelNavigation,
             };
@@ -2283,15 +2275,14 @@ impl MixedContentPolicy {
         }
 
         // 5. CSP `upgrade-insecure-requests` upgrades all subresources on HTTPS pages
-        if self.csp_upgrade_insecure_requests {
-            if let Some(upgraded_url) = Self::upgrade_url_scheme(target_url) {
+        if self.csp_upgrade_insecure_requests
+            && let Some(upgraded_url) = Self::upgrade_url_scheme(target_url) {
                 return MixedContentDecision::Upgrade {
                     upgraded_url,
                     category,
                     reason: MixedContentReason::CspUpgradeInsecureRequests,
                 };
             }
-        }
 
         // 6. CSP `block-all-mixed-content` blocks both passive and active mixed content
         if self.block_all_mixed_content {
@@ -2304,15 +2295,14 @@ impl MixedContentPolicy {
         // 7. Mixed Content Level 2: passive media auto-upgrades; active content blocks.
         match category {
             MixedContentCategory::Upgradeable => {
-                if self.auto_upgrade_passive {
-                    if let Some(upgraded_url) = Self::upgrade_url_scheme(target_url) {
+                if self.auto_upgrade_passive
+                    && let Some(upgraded_url) = Self::upgrade_url_scheme(target_url) {
                         return MixedContentDecision::Upgrade {
                             upgraded_url,
                             category,
                             reason: MixedContentReason::PassiveAutoUpgrade,
                         };
                     }
-                }
                 MixedContentDecision::Block {
                     category,
                     reason: MixedContentReason::BlockAllMixedContent,
@@ -2719,7 +2709,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     ];
 
     let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(((data.len() + 9 + 63) / 64) * 64);
+    let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
     padded.extend_from_slice(data);
     padded.push(0x80);
     while padded.len() % 64 != 56 {
@@ -3647,7 +3637,7 @@ impl<'a> ForwardBitReader<'a> {
     }
 
     fn bytes_consumed(&self) -> usize {
-        (self.bit_pos + 7) / 8
+        self.bit_pos.div_ceil(8)
     }
 }
 
@@ -3758,7 +3748,7 @@ impl BackwardBitWriter {
     fn finish(self) -> Vec<u8> {
         let payload_bits: usize = self.fields.iter().map(|&(_, nb)| nb as usize).sum();
         let total_bits = payload_bits + 1; // +1 for sentinel bit
-        let total_bytes = (total_bits + 7) / 8;
+        let total_bytes = total_bits.div_ceil(8);
         let mut out = vec![0u8; total_bytes];
 
         // Place sentinel `1` bit at bit index `payload_bits`.
@@ -3972,19 +3962,18 @@ impl FseTable {
             let max_val = (2 * threshold - 1) - remaining;
             let lower_bits = nb_bits - 1;
             let small = br.peek_bits(lower_bits) as i32;
-            let count: i32;
-            if small < max_val {
+            let count: i32 = if small < max_val {
                 br.consume(lower_bits)?;
-                count = small;
+                small
             } else {
                 let full = br.peek_bits(nb_bits) as i32;
                 br.consume(nb_bits)?;
-                count = if full >= threshold {
+                if full >= threshold {
                     full - max_val
                 } else {
                     full
-                };
-            }
+                }
+            };
 
             let prob = count - 1;
             if prob == -1 {
@@ -4192,7 +4181,7 @@ impl ZstdHuffmanTable {
         let (mut weights, consumed) = if header_byte >= 128 {
             // Direct 4-bit representation: `num_weights = header_byte - 127`
             let num_weights = (header_byte - 127) as usize;
-            let byte_count = (num_weights + 1) / 2;
+            let byte_count = num_weights.div_ceil(2);
             if data.len() < 1 + byte_count {
                 return Err(ZstdError::UnexpectedEof("huffman_direct_weights"));
             }
@@ -4333,7 +4322,7 @@ impl ZstdHuffmanTable {
         // Last weight is omitted because the decoder reconstructs it.
         let num_explicit = self.weights.len() - 1;
         let header_byte = (num_explicit + 127) as u8;
-        let mut out = Vec::with_capacity(1 + (num_explicit + 1) / 2);
+        let mut out = Vec::with_capacity(1 + num_explicit.div_ceil(2));
         out.push(header_byte);
         let mut i = 0usize;
         while i < num_explicit {
@@ -4383,21 +4372,19 @@ impl ZstdHuffmanTable {
             }
             br.consume(entry.num_bits)?;
             out.push(entry.symbol);
-            if let Some(exp) = expected_len {
-                if out.len() - start_len > exp {
+            if let Some(exp) = expected_len
+                && out.len() - start_len > exp {
                     return Err(ZstdError::InvalidBitstream(
                         "Huffman stream exceeded regenerated literal count",
                     ));
                 }
-            }
         }
-        if let Some(exp) = expected_len {
-            if out.len() - start_len != exp {
+        if let Some(exp) = expected_len
+            && out.len() - start_len != exp {
                 return Err(ZstdError::InvalidBitstream(
                     "Huffman stream produced wrong literal count",
                 ));
             }
-        }
         Ok(())
     }
 
@@ -4426,7 +4413,7 @@ fn build_huffman_lengths(present: &mut [(usize, u64)], max_depth: u8) -> [u8; 25
     let mut depths = [0u8; 256];
 
     while nodes.len() > 1 {
-        nodes.sort_by(|a, b| a.weight.cmp(&b.weight));
+        nodes.sort_by_key(|a| a.weight);
         let left = nodes.remove(0);
         let right = nodes.remove(0);
         let mut merged = Vec::with_capacity(left.syms.len() + right.syms.len());
@@ -4472,7 +4459,7 @@ fn build_huffman_lengths(present: &mut [(usize, u64)], max_depth: u8) -> [u8; 25
         }
         // Fill undersubscription by shortening deepest codes
         while kraft < target {
-            syms.sort_by(|a, b| b.1.cmp(&a.1));
+            syms.sort_by_key(|b| std::cmp::Reverse(b.1));
             for item in &mut syms {
                 if item.1 > 1 {
                     let add = 1i64 << (max_depth - item.1);
@@ -4807,13 +4794,12 @@ impl ZstdDecoder {
                 limit: self.max_window_size,
             });
         }
-        if let Some(cs) = header.content_size {
-            if out.len().saturating_add(cs as usize) > self.output_limit {
+        if let Some(cs) = header.content_size
+            && out.len().saturating_add(cs as usize) > self.output_limit {
                 return Err(ZstdError::OutputLimitExceeded {
                     limit: self.output_limit,
                 });
             }
-        }
 
         let frame_out_start = out.len();
         let mut pos = header.header_size;
@@ -4912,14 +4898,13 @@ impl ZstdDecoder {
         }
 
         let decoded_frame_slice = &out[frame_out_start..];
-        if let Some(expected_size) = header.content_size {
-            if decoded_frame_slice.len() as u64 != expected_size {
+        if let Some(expected_size) = header.content_size
+            && decoded_frame_slice.len() as u64 != expected_size {
                 return Err(ZstdError::ContentSizeMismatch {
                     expected: expected_size,
                     actual: decoded_frame_slice.len() as u64,
                 });
             }
-        }
 
         if header.content_checksum {
             if pos + 4 > frame.len() {
@@ -5361,7 +5346,7 @@ fn decode_literals_section(
                 let p3 = &streams_body[s1 + s2..s1 + s2 + s3];
                 let p4 = &streams_body[s1 + s2 + s3..];
 
-                let chunk_len = (regen_size + 3) / 4;
+                let chunk_len = regen_size.div_ceil(4);
                 let last_len = regen_size.saturating_sub(chunk_len * 3);
                 huff_table.decode_stream(p1, Some(chunk_len), &mut literals)?;
                 huff_table.decode_stream(p2, Some(chunk_len), &mut literals)?;
@@ -5637,9 +5622,8 @@ impl ZstdFrameBuilder {
         let single_seg = self.single_segment;
         let write_fcs = self.include_content_size || single_seg;
 
-        let fcs_flag: u8 = if !write_fcs {
-            0
-        } else if single_seg && content_len <= 255 {
+        // Flag 0 means no Frame_Content_Size field, or (single-segment only) a 1-byte one.
+        let fcs_flag: u8 = if !write_fcs || (single_seg && content_len <= 255) {
             0
         } else if (256..=65_791).contains(&content_len) {
             1

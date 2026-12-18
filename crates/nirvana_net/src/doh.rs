@@ -670,7 +670,7 @@ impl SvcParam {
     pub fn decode(key: u16, val: &[u8]) -> Result<Self, DnsError> {
         match key {
             svc_param_key::MANDATORY => {
-                if val.is_empty() || val.len() % 2 != 0 {
+                if val.is_empty() || !val.len().is_multiple_of(2) {
                     return Err(DnsError::InvalidRdata(
                         "SVCB mandatory param must be non-empty even byte count".into(),
                     ));
@@ -715,7 +715,7 @@ impl SvcParam {
                 Ok(Self::Port(u16::from_be_bytes([val[0], val[1]])))
             }
             svc_param_key::IPV4_HINT => {
-                if val.is_empty() || val.len() % 4 != 0 {
+                if val.is_empty() || !val.len().is_multiple_of(4) {
                     return Err(DnsError::InvalidRdata(
                         "SVCB ipv4hint must be non-empty multiple of 4 bytes".into(),
                     ));
@@ -728,7 +728,7 @@ impl SvcParam {
             }
             svc_param_key::ECH => Ok(Self::Ech(val.to_vec())),
             svc_param_key::IPV6_HINT => {
-                if val.is_empty() || val.len() % 16 != 0 {
+                if val.is_empty() || !val.len().is_multiple_of(16) {
                     return Err(DnsError::InvalidRdata(
                         "SVCB ipv6hint must be non-empty multiple of 16 bytes".into(),
                     ));
@@ -873,13 +873,12 @@ impl SvcbRecord {
                     "truncated SvcParam value in SVCB/HTTPS".into(),
                 ));
             }
-            if let Some(prev) = last_key {
-                if key <= prev {
+            if let Some(prev) = last_key
+                && key <= prev {
                     return Err(DnsError::InvalidRdata(format!(
                         "SvcParam keys not strictly increasing: {prev} then {key}"
                     )));
                 }
-            }
             last_key = Some(key);
             let param = SvcParam::decode(key, &rdata[pos..pos + val_len])?;
             params.push(param);
@@ -1873,11 +1872,10 @@ impl DohHttpRequest {
                         DnsError::InvalidBase64Url("missing query string in DoH GET".into())
                     })?;
                 for pair in query.split('&') {
-                    if let Some((k, v)) = pair.split_once('=') {
-                        if k == "dns" {
+                    if let Some((k, v)) = pair.split_once('=')
+                        && k == "dns" {
                             return base64url_decode(v);
                         }
-                    }
                 }
                 Err(DnsError::InvalidBase64Url(
                     "missing 'dns' parameter in DoH GET".into(),
@@ -1924,11 +1922,9 @@ impl DohHttpResponse {
             if let Some(rest) = d
                 .strip_prefix("max-age=")
                 .or_else(|| d.strip_prefix("MAX-AGE="))
-            {
-                if let Ok(secs) = rest.trim().trim_matches('"').parse::<u32>() {
+                && let Ok(secs) = rest.trim().trim_matches('"').parse::<u32>() {
                     return Some(secs);
                 }
-            }
         }
         None
     }
@@ -2318,7 +2314,7 @@ impl<T: DohTransport> DohResolver<T> {
             .filter(|&i| {
                 self.health[i]
                     .cooldown_until
-                    .map_or(true, |until| now >= until)
+                    .is_none_or(|until| now >= until)
             })
             .collect();
         if candidates.is_empty() {
@@ -2454,11 +2450,10 @@ impl<T: DohTransport> DohResolver<T> {
                     if rec.supports_h2() {
                         result.supports_h2 = true;
                     }
-                    if result.ech_config.is_none() {
-                        if let Some(ech) = rec.ech_config() {
+                    if result.ech_config.is_none()
+                        && let Some(ech) = rec.ech_config() {
                             result.ech_config = Some(ech.to_vec());
                         }
-                    }
                     // Merge IP hints if A/AAAA were empty.
                     if result.ipv4.is_empty() {
                         result.ipv4.extend_from_slice(rec.ipv4_hints());

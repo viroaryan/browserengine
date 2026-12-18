@@ -10,6 +10,8 @@ use crate::display_list::{DisplayCommand, DisplayList};
 use nirvana_core::geometry::Rect;
 use nirvana_dom::NodeId;
 
+type LayerHitInfo = (f32, f32, Option<Vec<(f32, f32)>>);
+
 /// A clip in the coordinate space of one layer level (see [`Level`]).
 #[derive(Clone, Copy)]
 struct Clip {
@@ -83,7 +85,8 @@ pub fn hit_test(list: &DisplayList, x: f32, y: f32, scroll_x: f32, scroll_y: f32
     let (mut tx_acc, mut ty_acc) = (0.0f32, 0.0f32);
     let mut levels = vec![Level { point: Some((x, y)), clips: Vec::new() }];
     // Per open layer: its offset and clip polygon, to test hits inside it.
-    let mut layer_info: Vec<(f32, f32, Option<Vec<(f32, f32)>>)> = Vec::new();
+    // Per open layer: its x and y offsets and, when clipped by a polygon, the polygon.
+    let mut layer_info: Vec<LayerHitInfo> = Vec::new();
     let mut found: Option<NodeId> = None;
 
     for cmd in &list.commands {

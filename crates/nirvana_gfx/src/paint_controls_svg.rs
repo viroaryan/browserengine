@@ -1497,11 +1497,10 @@ impl PaintSurface {
             let dy = py as f32 + 0.5;
             for px in x0..x1 {
                 let dx = px as f32 + 0.5;
-                if let Some(cr) = clip_rect {
-                    if !cr.contains(dx, dy) {
+                if let Some(cr) = clip_rect
+                    && !cr.contains(dx, dy) {
                         continue;
                     }
-                }
                 let mask_cov = match clip_mask {
                     Some(m) => m.coverage_at(px, py) as f32 / 255.0,
                     None => 1.0,
@@ -3203,18 +3202,14 @@ impl CssLength {
 }
 
 /// Radius specification for CSS `circle()` and `ellipse()`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum CircleRadius {
     Length(CssLength),
+    #[default]
     ClosestSide,
     FarthestSide,
 }
 
-impl Default for CircleRadius {
-    fn default() -> Self {
-        Self::ClosestSide
-    }
-}
 
 /// 2D position inside a reference box (default `50% 50%`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -5637,11 +5632,10 @@ impl SvgUseResolver {
 
                 active_stack.pop();
                 active_set.remove(&target_id);
-                if pushed_self {
-                    if let Some(popped) = active_stack.pop() {
+                if pushed_self
+                    && let Some(popped) = active_stack.pop() {
                         active_set.remove(&popped);
                     }
-                }
             }
             // Leaf geometric & foreignObject nodes
             SvgNodeKind::Rect { .. }
@@ -5683,20 +5677,12 @@ pub struct SvgPaintReport {
 
 /// Painter for SVG trees with `<use>` shadow instantiation, `clip-path` masking,
 /// and viewport-clipped `<foreignObject>` HTML-in-SVG compositing.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct SvgEmbeddedPainter {
     pub use_resolver: SvgUseResolver,
     pub clip_rasterizer: ClipPathRasterizer,
 }
 
-impl Default for SvgEmbeddedPainter {
-    fn default() -> Self {
-        Self {
-            use_resolver: SvgUseResolver::default(),
-            clip_rasterizer: ClipPathRasterizer::default(),
-        }
-    }
-}
 
 impl SvgEmbeddedPainter {
     pub fn new(use_resolver: SvgUseResolver, clip_rasterizer: ClipPathRasterizer) -> Self {
@@ -5812,8 +5798,8 @@ impl SvgEmbeddedPainter {
                     } else {
                         local.fill_rect_aa(block.rect, block.fill);
                     }
-                    if let Some(bc) = block.border_color {
-                        if block.border_width > 0.0 {
+                    if let Some(bc) = block.border_color
+                        && block.border_width > 0.0 {
                             local.stroke_rounded_rect_aa(
                                 block.rect.inset(block.border_width * 0.5, block.border_width * 0.5),
                                 radii.offset(-block.border_width * 0.5),
@@ -5821,7 +5807,6 @@ impl SvgEmbeddedPainter {
                                 bc,
                             );
                         }
-                    }
                 }
                 local
             }
@@ -5847,8 +5832,8 @@ impl SvgEmbeddedPainter {
 
         // Fill pass (closed shapes only — skip Line and Polyline fill if open? SVG fills Polyline too,
         // only Line has zero area).
-        if !matches!(kind, SvgNodeKind::Line { .. }) {
-            if let Some(fill_color) = style.resolved_fill_color() {
+        if !matches!(kind, SvgNodeKind::Line { .. })
+            && let Some(fill_color) = style.resolved_fill_color() {
                 let mut mask = self.clip_rasterizer.rasterize_contours_mask(
                     &contours,
                     style.fill_rule,
@@ -5860,7 +5845,6 @@ impl SvgEmbeddedPainter {
                 }
                 touched += paint_solid_with_mask(surface, &mask, fill_color);
             }
-        }
 
         // Stroke pass
         if let Some(stroke_color) = style.resolved_stroke_color() {
@@ -6060,7 +6044,7 @@ fn rounded_rect_commands(
             y1,
             x2: x,
             y2: y1 - ry + ky,
-            x: x,
+            x,
             y: y1 - ry,
             relative: false,
         },
@@ -6846,13 +6830,11 @@ pub fn normalize_css_gradient_stops(raw: &[(Option<f32>, Rgba8)]) -> Vec<Gradien
     }
     // Enforce non-decreasing on known stops
     let mut max_seen = offsets[0].unwrap_or(0.0);
-    for slot in &mut offsets {
-        if let Some(v) = slot {
-            if *v < max_seen {
-                *v = max_seen;
-            } else {
-                max_seen = *v;
-            }
+    for v in offsets.iter_mut().flatten() {
+        if *v < max_seen {
+            *v = max_seen;
+        } else {
+            max_seen = *v;
         }
     }
     // Linearly distribute runs of `None`
@@ -6867,9 +6849,9 @@ pub fn normalize_css_gradient_stops(raw: &[(Option<f32>, Rgba8)]) -> Vec<Gradien
             let v0 = offsets[start].unwrap_or(0.0);
             let v1 = offsets[end].unwrap_or(1.0);
             let steps = (end - start) as f32;
-            for k in (start + 1)..end {
+            for (k, slot) in offsets.iter_mut().enumerate().take(end).skip(start + 1) {
                 let frac = (k - start) as f32 / steps;
-                offsets[k] = Some(v0 + (v1 - v0) * frac);
+                *slot = Some(v0 + (v1 - v0) * frac);
             }
             i = end;
         } else {

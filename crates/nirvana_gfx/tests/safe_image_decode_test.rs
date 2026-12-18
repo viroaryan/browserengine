@@ -688,8 +688,11 @@ fn predecode_blocks_50mp_jpeg_and_png_decompression_bombs() {
 fn governor_computes_display_size_plan_and_memory_savings() {
     // 4000x3000 photo (48 MB raw RGBA8) displayed in 300x225 CSS box @ 2x DPR -> 600x450 (~1.08 MB)
     let huge_but_real_header = make_synthetic_png_header(4000, 3000, 8, 2, None);
-    let mut sniff_opts = SniffOptions::default();
-    sniff_opts.bomb_ratio_threshold = 10_000_000.0; // isolate display-size planning from ratio heuristic
+    let sniff_opts = SniffOptions {
+        // isolate display-size planning from ratio heuristic
+        bomb_ratio_threshold: 10_000_000.0,
+        ..Default::default()
+    };
     let hdr = sniff_image_header_with_options(&huge_but_real_header, &sniff_opts).unwrap();
 
     let mut gov = TabImageMemoryGovernor::mobile_default();
@@ -808,8 +811,10 @@ fn animated_frame_byte_governor_caps_budget_decimates_and_clamps_delay() {
     cfg.min_frame_delay_ms = 16;
     let mut gov = TabImageMemoryGovernor::new(cfg);
 
-    let mut opts = SafeDecodeOptions::default();
-    opts.display = TargetDisplaySpec::new(1, 99, 32.0, 32.0, 1.0);
+    let opts = SafeDecodeOptions {
+        display: TargetDisplaySpec::new(1, 99, 32.0, 32.0, 1.0),
+        ..Default::default()
+    };
     let res = safe_prepare_animated_frames(&anim_webp, &mut gov, &opts).unwrap();
 
     assert!(res.original_frame_count > 1);
@@ -932,8 +937,10 @@ fn downscale_separable_bilinear_lanczos2_lanczos3_and_linear_light_luts() {
 fn safe_decode_bounded_end_to_end_downscales_and_preserves_natural_size() {
     let png = make_quadrant_png(640, 480);
     let mut gov = TabImageMemoryGovernor::mobile_default();
-    let mut opts = SafeDecodeOptions::default();
-    opts.display = TargetDisplaySpec::new(1, 777, 160.0, 120.0, 1.0);
+    let opts = SafeDecodeOptions {
+        display: TargetDisplaySpec::new(1, 777, 160.0, 120.0, 1.0),
+        ..Default::default()
+    };
 
     let res = safe_decode_bounded(&png, &mut gov, &opts).unwrap();
     assert!(res.was_downscaled);
@@ -962,8 +969,10 @@ fn safe_decode_bounded_applies_exif_orientation_and_resizes_correctly() {
     let oriented_jpg = inject_jpeg_segment_after_soi(&jpg, &app1);
 
     let mut gov = TabImageMemoryGovernor::mobile_default();
-    let mut opts = SafeDecodeOptions::default();
-    opts.display = TargetDisplaySpec::new(1, 888, 32.0, 32.0, 1.0);
+    let opts = SafeDecodeOptions {
+        display: TargetDisplaySpec::new(1, 888, 32.0, 32.0, 1.0),
+        ..Default::default()
+    };
 
     let res = safe_decode_bounded(&oriented_jpg, &mut gov, &opts).unwrap();
     assert!(res.was_oriented);
@@ -988,8 +997,10 @@ fn corrupt_container_recovery_repairs_truncated_jpeg_png_gif_webp_bmp() {
         .contains(&CorruptRecoveryAction::TrimmedTruncatedPngChunkAndAppendedIend));
 
     let mut gov = TabImageMemoryGovernor::mobile_default();
-    let mut opts = SafeDecodeOptions::default();
-    opts.display = TargetDisplaySpec::new(1, 303, 32.0, 32.0, 1.0);
+    let opts = SafeDecodeOptions {
+        display: TargetDisplaySpec::new(1, 303, 32.0, 32.0, 1.0),
+        ..Default::default()
+    };
     let decoded = safe_decode_bounded(trunc_png, &mut gov, &opts).unwrap();
     assert!(decoded.was_corrupt_recovered);
     assert_eq!((decoded.image.width, decoded.image.height), (32, 32));
@@ -1032,9 +1043,11 @@ fn corrupt_unrecoverable_payload_can_fallback_to_swatch_image() {
     bad_png.extend_from_slice(&[0, 0, 0, 0]);
 
     let mut gov = TabImageMemoryGovernor::mobile_default();
-    let mut opts = SafeDecodeOptions::default();
-    opts.display = TargetDisplaySpec::new(1, 404, 80.0, 40.0, 1.0);
-    opts.fallback_to_swatch_on_decode_error = true;
+    let opts = SafeDecodeOptions {
+        display: TargetDisplaySpec::new(1, 404, 80.0, 40.0, 1.0),
+        fallback_to_swatch_on_decode_error: true,
+        ..Default::default()
+    };
 
     let res = safe_decode_bounded(&bad_png, &mut gov, &opts).unwrap();
     assert!(res.was_corrupt_recovered);
@@ -1078,8 +1091,10 @@ fn telemetry_stats_report_tracks_formats_savings_blocks_and_evictions() {
     let bomb = make_synthetic_png_header(12_000, 10_000, 8, 6, None);
 
     let mut gov = TabImageMemoryGovernor::mobile_default();
-    let mut opts = SafeDecodeOptions::default();
-    opts.display = TargetDisplaySpec::new(1, 1, 64.0, 64.0, 1.0);
+    let mut opts = SafeDecodeOptions {
+        display: TargetDisplaySpec::new(1, 1, 64.0, 64.0, 1.0),
+        ..Default::default()
+    };
     let _ = safe_decode_bounded(&png, &mut gov, &opts).unwrap();
 
     opts.display = TargetDisplaySpec::new(1, 2, 32.0, 32.0, 1.0);
@@ -1127,9 +1142,11 @@ fn infinite_scroll_feed_simulation_stays_under_mobile_budget_cap() {
             gov.registry_mut()
                 .set_visibility(idx - 8, false, ImagePriority::Offscreen);
         }
-        let mut opts = SafeDecodeOptions::default();
-        opts.display = TargetDisplaySpec::new(1, idx + 1, 96.0, 96.0, 2.0)
-            .with_priority(ImagePriority::AboveFold);
+        let opts = SafeDecodeOptions {
+            display: TargetDisplaySpec::new(1, idx + 1, 96.0, 96.0, 2.0)
+                .with_priority(ImagePriority::AboveFold),
+            ..Default::default()
+        };
 
         let res = safe_decode_bounded(&feed_png, &mut gov, &opts).unwrap();
         assert!(res.image.width <= 192 && res.image.height <= 192);

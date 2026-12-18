@@ -724,12 +724,14 @@ fn s19_freeze_exemptions_for_foreground_audio_pinned_devtools_and_drafts() {
 
 #[test]
 fn s19_automatic_background_sweep_and_memory_pressure_escalation() {
-    let mut cfg = TabIsolationConfig::default();
-    cfg.freeze_policy = FreezePolicyConfig {
-        throttle_after_ms: 5_000,
-        throttled_timer_interval_ms: 1_000,
-        freeze_after_ms: 20_000,
-        discard_after_frozen_ms: 30_000,
+    let cfg = TabIsolationConfig {
+        freeze_policy: FreezePolicyConfig {
+            throttle_after_ms: 5_000,
+            throttled_timer_interval_ms: 1_000,
+            freeze_after_ms: 20_000,
+            discard_after_frozen_ms: 30_000,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut iso = TabIsolationBridge::new(cfg);

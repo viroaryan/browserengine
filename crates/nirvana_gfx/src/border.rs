@@ -52,7 +52,7 @@ impl Geometry {
 
     /// Length of a side along its edge.
     fn side_len(&self, side: usize) -> f32 {
-        if side % 2 == 0 { self.x1 - self.x0 } else { self.y1 - self.y0 }
+        if side.is_multiple_of(2) { self.x1 - self.x0 } else { self.y1 - self.y0 }
     }
 }
 
@@ -332,7 +332,7 @@ pub fn full_pixel(g: &Geometry, piece: &Piece, px: f32, py: f32) -> bool {
     let thick = g.w[piece.side];
     // The opposite side must not reach this pixel (a collapsed inner rect).
     let opposite = g.w[(piece.side + 2) % 4];
-    let span = if piece.side % 2 == 0 { g.y1 - g.y0 } else { g.x1 - g.x0 };
+    let span = if piece.side.is_multiple_of(2) { g.y1 - g.y0 } else { g.x1 - g.x0 };
     a0 >= lo && a1 <= hi && depth0 >= 0.0 && depth1 <= thick && span - depth1 >= opposite
 }
 

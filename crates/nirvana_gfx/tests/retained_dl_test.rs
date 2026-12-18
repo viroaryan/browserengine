@@ -346,8 +346,10 @@ fn l11_decoded_image_cache_error_handling() {
 
 #[test]
 fn l12_lazy_scheduler_chrome_aligned_margins_by_connection() {
-    let mut cfg = LazyLoadConfig::default();
-    cfg.connection_type = ConnectionType::FourG;
+    let mut cfg = LazyLoadConfig {
+        connection_type: ConnectionType::FourG,
+        ..Default::default()
+    };
     assert_eq!(cfg.effective_vertical_margin(), 1250.0);
 
     cfg.connection_type = ConnectionType::WifiOrEthernet;
@@ -477,8 +479,10 @@ fn l12_lazy_scheduler_fast_scroll_cancels_offscreen_low_priority() {
 
 #[test]
 fn l12_lazy_scheduler_concurrency_limit_and_preemption() {
-    let mut cfg = LazyLoadConfig::default();
-    cfg.max_concurrent_loads = 2;
+    let cfg = LazyLoadConfig {
+        max_concurrent_loads: 2,
+        ..Default::default()
+    };
     let mut sched = LazyImageScheduler::new(cfg);
 
     // Two offscreen lazy images within margin (y=1200 and y=1500).
@@ -594,11 +598,13 @@ fn l23_bfcache_chrome_aligned_blocking_reasons() {
     );
 
     // 2. Multiple simultaneous blockers: unload handler + WebSocket + WebRTC + IndexedDB lock.
-    let mut sig_multi = BfCachePageSignals::default();
-    sig_multi.has_unload_handler = true;
-    sig_multi.has_open_websocket = true;
-    sig_multi.has_open_webrtc = true;
-    sig_multi.has_open_indexeddb_lock = true;
+    let sig_multi = BfCachePageSignals {
+        has_unload_handler: true,
+        has_open_websocket: true,
+        has_open_webrtc: true,
+        has_open_indexeddb_lock: true,
+        ..Default::default()
+    };
 
     let entry = BfCacheEntry::capture(
         1,

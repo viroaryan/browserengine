@@ -795,9 +795,9 @@ impl TransferFunc {
     /// Precomputes a 256-entry `u8 -> u8` lookup table.
     pub fn build_lut(&self) -> [u8; 256] {
         let mut lut = [0u8; 256];
-        for i in 0..256 {
+        for (i, slot) in lut.iter_mut().enumerate() {
             let y = self.eval(i as f32 / 255.0);
-            lut[i] = (y * 255.0 + 0.5) as u8;
+            *slot = (y * 255.0 + 0.5) as u8;
         }
         lut
     }

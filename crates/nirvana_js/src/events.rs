@@ -24,9 +24,11 @@ pub struct EventListenerEntry {
     pub once: bool,
 }
 
+/// Listeners by event target and event type.
+pub type ListenerMap = HashMap<(EventTargetId, String), Vec<EventListenerEntry>>;
 #[derive(Default, Clone)]
 pub struct EventRegistry {
-    pub listeners: Rc<RefCell<HashMap<(EventTargetId, String), Vec<EventListenerEntry>>>>,
+    pub listeners: Rc<RefCell<ListenerMap>>,
 }
 
 impl EventRegistry {

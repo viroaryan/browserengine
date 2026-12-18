@@ -42,7 +42,7 @@ pub(crate) fn truncate_with_ellipsis(
     let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).chain(std::iter::once(text.len())).collect();
     let (mut lo, mut hi) = (0usize, bounds.len());
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         let prefix = &text[..bounds[mid - 1]];
         if measure_styled(font, prefix, font_size, letter_spacing, rtl) <= budget {
             lo = mid;
@@ -78,7 +78,7 @@ fn push_ellipsized(
     let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).chain(std::iter::once(text.len())).collect();
     let (mut lo, mut hi) = (0usize, bounds.len());
     while lo < hi {
-        let mid = (lo + hi + 1) / 2;
+        let mid = (lo + hi).div_ceil(2);
         if measure_styled(font, &text[..bounds[mid - 1]], font_size, letter_spacing, rtl) <= budget + FIT_EPSILON {
             lo = mid;
         } else {

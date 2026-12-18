@@ -408,8 +408,8 @@ impl ConicGradient {
                 let d = (w[1].offset - w[0].offset).max(1e-6);
                 let f = ((t - w[0].offset) / d).clamp(0.0, 1.0);
                 let mut out = [0u8; 4];
-                for c in 0..4 {
-                    out[c] = (w[0].rgba[c] as f32 * (1.0 - f) + w[1].rgba[c] as f32 * f + 0.5) as u8;
+                for (c, slot) in out.iter_mut().enumerate() {
+                    *slot = (w[0].rgba[c] as f32 * (1.0 - f) + w[1].rgba[c] as f32 * f + 0.5) as u8;
                 }
                 return out;
             }

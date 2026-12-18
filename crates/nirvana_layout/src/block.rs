@@ -125,21 +125,23 @@ impl LayoutBox {
         parent_style: &ComputedValues,
         style_tree: &StyleTree,
     ) {
-        let mut anon_style = ComputedValues::default();
-        anon_style.text_align = parent_style.text_align;
-        anon_style.font = parent_style.font.clone();
-        anon_style.font_size = parent_style.font_size;
-        anon_style.font_weight = parent_style.font_weight;
-        anon_style.line_height = parent_style.line_height;
-        anon_style.letter_spacing = parent_style.letter_spacing;
-        anon_style.white_space = parent_style.white_space;
-        anon_style.text_transform = parent_style.text_transform;
-        anon_style.direction = parent_style.direction;
-        anon_style.overflow_wrap = parent_style.overflow_wrap;
-        anon_style.word_break = parent_style.word_break;
-        anon_style.text_indent = parent_style.text_indent;
-        anon_style.text_overflow = parent_style.text_overflow;
-        anon_style.overflow_hidden = parent_style.overflow_hidden;
+        let anon_style = ComputedValues {
+            text_align: parent_style.text_align,
+            font: parent_style.font.clone(),
+            font_size: parent_style.font_size,
+            font_weight: parent_style.font_weight,
+            line_height: parent_style.line_height,
+            letter_spacing: parent_style.letter_spacing,
+            white_space: parent_style.white_space,
+            text_transform: parent_style.text_transform,
+            direction: parent_style.direction,
+            overflow_wrap: parent_style.overflow_wrap,
+            word_break: parent_style.word_break,
+            text_indent: parent_style.text_indent,
+            text_overflow: parent_style.text_overflow,
+            overflow_hidden: parent_style.overflow_hidden,
+            ..Default::default()
+        };
         self.calculate_block_width(containing_block, &anon_style, style_tree);
         if self.display_mode == Display::Table {
             // An anonymous table around table parts that had no table of their own.

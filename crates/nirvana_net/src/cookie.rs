@@ -345,11 +345,10 @@ impl CookieJar {
         self.version += 1;
         self.cookies.retain(|c| c.expires.is_none_or(|t| t > now));
         let per_domain = self.cookies.iter().filter(|c| c.domain.eq_ignore_ascii_case(&domain)).count();
-        if per_domain > MAX_COOKIES_PER_DOMAIN {
-            if let Some(i) = self.cookies.iter().position(|c| c.domain.eq_ignore_ascii_case(&domain)) {
+        if per_domain > MAX_COOKIES_PER_DOMAIN
+            && let Some(i) = self.cookies.iter().position(|c| c.domain.eq_ignore_ascii_case(&domain)) {
                 self.cookies.remove(i);
             }
-        }
         if self.cookies.len() > MAX_COOKIES_TOTAL {
             let excess = self.cookies.len() - MAX_COOKIES_TOTAL;
             self.cookies.drain(..excess);
@@ -512,7 +511,7 @@ impl CookieJar {
             })
             .collect();
         // RFC 6265 §5.4: longer paths first; equal paths keep creation order (stable sort).
-        out.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+        out.sort_by_key(|b| std::cmp::Reverse(b.path.len()));
         out
     }
 

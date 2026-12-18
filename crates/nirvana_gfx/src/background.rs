@@ -170,7 +170,7 @@ pub fn tile_size_natural(size: BgSize, area_w: f32, area_h: f32, nat: Natural) -
 fn plan_axis(repeat: RepeatAxis, o0: f32, len: f32, c0: f32, c1: f32, tile: f32, offset: f32) -> AxisPlan {
     let single = AxisPlan { start: o0 + offset, step: tile, count: 1 };
     let tiles_from = |phase: f32, step: f32| {
-        if !(step > 0.0) || !phase.is_finite() {
+        if step.is_nan() || step <= 0.0 || !phase.is_finite() {
             return single;
         }
         // First tile whose far edge passes the clip start.
@@ -396,8 +396,10 @@ fn super_tile(
     ky: u32,
 ) -> std::sync::Arc<crate::image::DecodedImage> {
     type Key = (usize, u32, u32);
+    type ImageWeak = std::sync::Weak<crate::image::DecodedImage>;
+    type ImageArc = std::sync::Arc<crate::image::DecodedImage>;
     thread_local! {
-        static CACHE: std::cell::RefCell<Vec<(Key, std::sync::Weak<crate::image::DecodedImage>, std::sync::Arc<crate::image::DecodedImage>)>> =
+        static CACHE: std::cell::RefCell<Vec<(Key, ImageWeak, ImageArc)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
     let key = (std::sync::Arc::as_ptr(image) as usize, kx, ky);
