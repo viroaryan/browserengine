@@ -157,6 +157,20 @@ fn trivially_normalized(s: &str, form: Form) -> bool {
     s.chars().all(|c| (c as u32) < limit)
 }
 
+/// Appends the NFD code points of `s` to `out` without building a string (collation's hot
+/// path).
+pub fn nfd_code_points(s: &str, out: &mut Vec<u32>) {
+    if trivially_normalized(s, Form::Nfd) {
+        out.extend(s.chars().map(|c| c as u32));
+        return;
+    }
+    let start = out.len();
+    for c in s.chars() {
+        decompose_char(c as u32, false, out);
+    }
+    reorder(&mut out[start..]);
+}
+
 pub fn normalize(s: &str, form: Form) -> String {
     if trivially_normalized(s, form) {
         return s.to_string();

@@ -22,6 +22,8 @@
   var wmHas = uncurry(WM.prototype.has);
   var strLower = uncurry(String.prototype.toLowerCase);
   var strUpper = uncurry(String.prototype.toUpperCase);
+  var nativeLocaleLower = uncurry(String.prototype.toLocaleLowerCase);
+  var nativeLocaleUpper = uncurry(String.prototype.toLocaleUpperCase);
   var strSlice = uncurry(String.prototype.slice);
   var strIndexOf = uncurry(String.prototype.indexOf);
   var strCharCode = uncurry(String.prototype.charCodeAt);
@@ -48,7 +50,7 @@
     canon: g.__pritiIntlCanonicalize, likely: g.__pritiIntlLikely, info: g.__pritiIntlLocaleInfo,
     nfFmt: g.__pritiIntlNfFormat, nfParts: g.__pritiIntlNfParts, nfRange: g.__pritiIntlNfRange,
     dtfFmt: g.__pritiIntlDtfFormat, dtfParts: g.__pritiIntlDtfParts, dtfRange: g.__pritiIntlDtfRange, dtfResolve: g.__pritiIntlDtfResolve, temporalEpochMs: g.__pritiIntlTemporalEpochMs, temporalCalClash: g.__pritiIntlTemporalCalendarClash, temporalKind: g.__pritiIntlTemporalKind, zonedTimeZone: g.__pritiIntlZonedTimeZone,
-    plural: g.__pritiIntlPluralSelect, pluralRange: g.__pritiIntlPluralRange, collate: g.__pritiIntlColCompare,
+    plural: g.__pritiIntlPluralSelect, pluralRange: g.__pritiIntlPluralRange, collate: g.__pritiIntlColCompare, colPrepare: g.__pritiIntlColPrepare, colBind: g.__pritiIntlColBind, caseMap: g.__pritiIntlCaseMap, realmIntl: g.__pritiIntlRealmIntl,
     rtf: g.__pritiIntlRtfFormat, rtfParts: g.__pritiIntlRtfParts, list: g.__pritiIntlListParts, duration: g.__pritiIntlDurationParts,
     dn: g.__pritiIntlDisplayName, seg: g.__pritiIntlSegment
   };
@@ -83,6 +85,45 @@
       set: settle,
       configurable: true,
       enumerable: false
+    });
+    // String.prototype.localeCompare compares as a new Intl.Collator would (ECMA-402 §19.1.1).
+    defProp(String.prototype, 'localeCompare', {
+      value: function localeCompare(that) {
+        if (this === undefined || this === null) throw new TypeErr('String.prototype.localeCompare called on null or undefined');
+        var s = NativeString(this);
+        var t = NativeString(that);
+        getIntl();
+        return INTERNAL.localeCompare(s, t, arguments[1], arguments[2]);
+      },
+      writable: true, configurable: true, enumerable: false
+    });
+    // toLocaleLowerCase and toLocaleUpperCase map case by the requested locale's language
+    // (ECMA-402 §19.1.2, §19.1.3). The default locale's language is looked up once.
+    var defaultCaseLanguage;
+    function caseLanguage(locales) {
+      if (locales === undefined && defaultCaseLanguage !== undefined) return defaultCaseLanguage;
+      getIntl();
+      var lang = INTERNAL.caseLanguage(locales);
+      if (locales === undefined) defaultCaseLanguage = lang;
+      return lang;
+    }
+    defProp(String.prototype, 'toLocaleLowerCase', {
+      value: function toLocaleLowerCase() {
+        if (this === undefined || this === null) throw new TypeErr('String.prototype.toLocaleLowerCase called on null or undefined');
+        var s = NativeString(this);
+        var lang = caseLanguage(arguments[0]);
+        return lang === 'und' ? nativeLocaleLower(s) : H.caseMap(s, lang, false);
+      },
+      writable: true, configurable: true, enumerable: false
+    });
+    defProp(String.prototype, 'toLocaleUpperCase', {
+      value: function toLocaleUpperCase() {
+        if (this === undefined || this === null) throw new TypeErr('String.prototype.toLocaleUpperCase called on null or undefined');
+        var s = NativeString(this);
+        var lang = caseLanguage(arguments[0]);
+        return lang === 'und' ? nativeLocaleUpper(s) : H.caseMap(s, lang, true);
+      },
+      writable: true, configurable: true, enumerable: false
     });
     // Number and BigInt toLocaleString go through Intl.NumberFormat (ECMA-402 §19.2, §20.1).
     var numValueOf = uncurry(Number.prototype.valueOf);

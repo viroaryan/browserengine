@@ -17,8 +17,11 @@
 //! - `Intl.Segmenter`
 //! - `Intl.getCanonicalLocales` & `Intl.supportedValuesOf`
 
+pub mod casing;
 pub mod cldr;
 pub mod cldr_extra;
+pub mod collation;
+pub mod collation_data;
 pub mod datetime_data;
 pub mod dt_data;
 pub mod dt_format;
@@ -33,6 +36,8 @@ pub mod number;
 pub mod number_data;
 pub mod plural;
 pub mod relative;
+pub mod segment;
+pub mod segment_data;
 pub mod text;
 
 use std::rc::Rc;
@@ -47,10 +52,8 @@ use number::{
     CurrencyDisplay, FormatPart, Notation, NumberFormatOptions, NumberStyle, SignDisplay,
     UseGrouping, format_value, format_value_parts,
 };
-use text::{
-    CaseFirst, CollatorOptions, Sensitivity, collate_compare, display_name,
-    segment_text,
-};
+use segment::segment_text;
+use text::display_name;
 
 type R = Result<Val, Val>;
 
@@ -455,33 +458,74 @@ fn pr_select_range(vm: &mut Vm, this: Val, args: &[Val], f: Option<ObjRef>) -> R
     Ok(Val::str(plural::select_range(&tag, ca, cb)))
 }
 
-fn col_compare(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+/// `__pritiIntlColCompare(locale, {sensitivity, caseFirst, numeric, ignorePunctuation, usage,
+/// collation}, a, b)`: the UCA comparison of two strings under the locale's CLDR tailoring.
+/// With a number in place of the locale it compares under a collator that
+/// `__pritiIntlColPrepare` registered.
+fn col_compare(vm: &mut Vm, this: Val, args: &[Val], f: Option<ObjRef>) -> R {
+    let id = match arg(args, 0) {
+        Val::Number(n) => n as usize,
+        _ => match col_prepare(vm, this, &[arg(args, 0), arg(args, 1)], f)? {
+            Val::Number(n) => n as usize,
+            _ => 0,
+        },
+    };
+    let a = vm.to_string_v(&arg(args, 2))?;
+    let b = vm.to_string_v(&arg(args, 3))?;
+    let o = collation::compare_prepared(id, &a, &b).unwrap_or(std::cmp::Ordering::Equal);
+    Ok(Val::Number(match o {
+        std::cmp::Ordering::Less => -1.0,
+        std::cmp::Ordering::Equal => 0.0,
+        std::cmp::Ordering::Greater => 1.0,
+    }))
+}
+
+/// `__pritiIntlColBind(handle)`: the collator's `compare` function (ECMA-402 §10.3.3.1), a
+/// native function of two arguments that compares under the prepared configuration.
+fn col_bind(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let id = match arg(args, 0) {
+        Val::Number(n) => n as usize,
+        _ => 0,
+    };
+    let Some((t, params)) = collation::prepared(id) else { return Ok(Val::Undefined) };
+    let f = vm.new_host_fn("", 2, move |vm, _this, args, _| {
+        let get = |i: usize| args.get(i).map(Val::from_value_ref).unwrap_or(Val::Undefined);
+        let a = vm.to_string_v(&get(0)).map_err(Val::into_value)?;
+        let b = vm.to_string_v(&get(1)).map_err(Val::into_value)?;
+        Ok(crate::Value::Number(match collation::compare(&t, &params, &a, &b) {
+            std::cmp::Ordering::Less => -1.0,
+            std::cmp::Ordering::Equal => 0.0,
+            std::cmp::Ordering::Greater => 1.0,
+        }))
+    });
+    Ok(Val::Object(f))
+}
+
+/// `__pritiIntlColPrepare(locale, options)`: resolves a collator's tailoring and parameters
+/// once and returns the handle that `__pritiIntlColCompare` takes.
+fn col_prepare(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    use collation::{CaseFirst as Cf, Params, Strength};
+    let locale = first_locale_tag(vm, &arg(args, 0))?;
     let opts_v = arg(args, 1);
-    let a = vm.to_string_v(&arg(args, 2))?.to_string();
-    let b = vm.to_string_v(&arg(args, 3))?.to_string();
-    let mut cfg = CollatorOptions::default();
-    if let Some(s) = opt_str(vm, &opts_v, "sensitivity")? {
-        cfg.sensitivity = match s.as_str() {
-            "base" => Sensitivity::Base,
-            "accent" => Sensitivity::Accent,
-            "case" => Sensitivity::Case,
-            _ => Sensitivity::Variant,
-        };
-    }
-    if let Some(ip) = opt_bool(vm, &opts_v, "ignorePunctuation")? {
-        cfg.ignore_punctuation = ip;
-    }
-    if let Some(num) = opt_bool(vm, &opts_v, "numeric")? {
-        cfg.numeric = num;
-    }
-    if let Some(cf) = opt_str(vm, &opts_v, "caseFirst")? {
-        cfg.case_first = match cf.as_str() {
-            "upper" => CaseFirst::Upper,
-            "lower" => CaseFirst::Lower,
-            _ => CaseFirst::False,
-        };
-    }
-    Ok(Val::Number(collate_compare(&cfg, &a, &b) as f64))
+    let co = opt_str(vm, &opts_v, "collation")?.filter(|c| c != "default");
+    let search = opt_str(vm, &opts_v, "usage")?.as_deref() == Some("search");
+    let t = collation::tailoring(&locale, co.as_deref(), search);
+    let (strength, case_level) = match opt_str(vm, &opts_v, "sensitivity")?.as_deref() {
+        Some("base") => (Strength::Primary, false),
+        Some("accent") => (Strength::Secondary, false),
+        Some("case") => (Strength::Primary, true),
+        _ => (Strength::Tertiary, false),
+    };
+    let case_first = match opt_str(vm, &opts_v, "caseFirst")?.as_deref() {
+        Some("upper") => Cf::Upper,
+        Some("lower") => Cf::Lower,
+        Some(_) => Cf::Off,
+        None => t.case_first,
+    };
+    let shifted = opt_bool(vm, &opts_v, "ignorePunctuation")?.unwrap_or(t.shifted);
+    let numeric = opt_bool(vm, &opts_v, "numeric")?.unwrap_or(false);
+    let params = Params { strength, case_level, case_first, shifted, numeric };
+    Ok(Val::Number(collation::prepare(&locale, co.as_deref(), search, params) as f64))
 }
 
 /// `__pritiIntlRtfFormat(locale, {style, numeric, numberingSystem}, value, unit)`: a relative
@@ -669,6 +713,34 @@ fn seg_run(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     }
     let a = vm.heap.alloc(Object::new(Some(vm.realm.array_proto), ObjectKind::Array(arr)));
     Ok(Val::Object(a))
+}
+
+/// `__pritiIntlCaseMap(string, language, upper)`: TransformCase's mapping (ECMA-402
+/// §19.1.2.1) once the locale has been matched to `language` (`"tr"`, `"az"`, `"lt"` or
+/// `"und"`).
+fn case_map_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let s = vm.to_string_v(&arg(args, 0))?;
+    let lang = vm.to_string_v(&arg(args, 1))?;
+    let out = if arg(args, 2).truthy() { casing::to_upper(&s, &lang) } else { casing::to_lower(&s, &lang) };
+    Ok(Val::str(&out))
+}
+
+/// `__pritiIntlRealmIntl(newTarget)`: GetPrototypeFromConstructor's fallback realm (ECMA-262
+/// §10.1.14 step 4). Undefined when `newTarget` belongs to the current realm, otherwise the
+/// `Intl` object of its realm, whose constructors hold the intrinsic prototypes.
+fn realm_intl_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let Val::Object(f) = arg(args, 0) else { return Ok(Val::Undefined) };
+    if let ObjectKind::Proxy(pd) = &vm.heap.get(f).kind
+        && pd.revoked.get()
+    {
+        return Err(vm.type_error_v("Cannot perform operation on a revoked proxy"));
+    }
+    let r = vm.heap.function_realm(f);
+    if r == vm.heap.cur_realm {
+        return Ok(Val::Undefined);
+    }
+    let Some(global) = vm.realm_global(r) else { return Ok(Val::Undefined) };
+    vm.get_v(&Val::Object(global), "Intl")
 }
 
 fn locale_parse_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
@@ -878,6 +950,17 @@ fn locale_info_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) ->
             let refs: Vec<&str> = list.iter().map(String::as_str).collect();
             str_array(vm, &refs)
         }
+        "available" if a == "collator" => {
+            let mut list = available_locales();
+            // Every CLDR language collates (by the root order when it has no tailoring).
+            for l in collation::data_locales().into_iter().chain(plural::locales()) {
+                if !list.contains(&l) {
+                    list.push(l);
+                }
+            }
+            let refs: Vec<&str> = list.iter().map(String::as_str).collect();
+            str_array(vm, &refs)
+        }
         "available" => {
             let list = available_locales();
             let refs: Vec<&str> = list.iter().map(String::as_str).collect();
@@ -904,9 +987,29 @@ fn locale_info_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) ->
             None => Val::Undefined,
         },
         "collations" => {
-            let list: Vec<&str> =
-                locale_id::key_types("u:co").into_iter().filter(|c| *c != "standard" && *c != "search").collect();
-            str_array(vm, &list)
+            let list = collation::all_collation_types();
+            let refs: Vec<&str> = list.iter().map(String::as_str).collect();
+            str_array(vm, &refs)
+        }
+        // The `co` values a locale supports besides its default.
+        "localeCollations" => {
+            let list = collation::collation_types(&a);
+            let refs: Vec<&str> = list.iter().map(String::as_str).collect();
+            str_array(vm, &refs)
+        }
+        // The tailoring's own caseFirst ("upper", "lower" or "false").
+        "collationCaseFirst" => {
+            let co = if b.is_empty() { None } else { Some(b.as_str()) };
+            Val::str(match collation::locale_defaults(&a, co).0 {
+                collation::CaseFirst::Upper => "upper",
+                collation::CaseFirst::Lower => "lower",
+                collation::CaseFirst::Off => "false",
+            })
+        }
+        // Whether the tailoring ignores punctuation by default (alternate=shifted).
+        "collationShifted" => {
+            let co = if b.is_empty() { None } else { Some(b.as_str()) };
+            Val::Bool(collation::locale_defaults(&a, co).1)
         }
         "currencies" => {
             let list = display_names::named_currencies();
@@ -974,6 +1077,10 @@ pub fn install_intl_hooks(vm: &mut Vm) {
     def_native_hook(vm, "__pritiIntlPluralRange", 4, pr_select_range);
     def_native_hook(vm, "__pritiIntlNfRange", 4, nf_range_parts);
     def_native_hook(vm, "__pritiIntlColCompare", 4, col_compare);
+    def_native_hook(vm, "__pritiIntlColPrepare", 2, col_prepare);
+    def_native_hook(vm, "__pritiIntlCaseMap", 3, case_map_hook);
+    def_native_hook(vm, "__pritiIntlRealmIntl", 1, realm_intl_hook);
+    def_native_hook(vm, "__pritiIntlColBind", 1, col_bind);
     def_native_hook(vm, "__pritiIntlRtfFormat", 4, rtf_format);
     def_native_hook(vm, "__pritiIntlRtfParts", 6, rtf_parts);
     def_native_hook(vm, "__pritiIntlListParts", 3, lf_format_parts);

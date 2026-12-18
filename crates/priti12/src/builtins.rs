@@ -1345,7 +1345,8 @@ fn array_to_string(vm: &mut Vm, this: Val, _args: &[Val], _nt: Option<ObjRef>) -
 fn array_to_locale_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjRef>) -> R {
     let o = vm.to_object_v(&this)?;
     let len = length_of(vm, o)?;
-    let pass = &args[..args.len().min(2)];
+    // ECMA-402 §19.4.1: each element's toLocaleString gets exactly (locales, options).
+    let pass = [arg(args, 0), arg(args, 1)];
     let mut out = String::new();
     for k in 0..len {
         if k > 0 {
@@ -1359,7 +1360,7 @@ fn array_to_locale_string(vm: &mut Vm, this: Val, args: &[Val], _nt: Option<ObjR
         if !vm.is_callable_v(&f) {
             return Err(vm.type_error_v("toLocaleString is not a function"));
         }
-        let r = vm.call_v(&f, v, pass)?;
+        let r = vm.call_v(&f, v, &pass)?;
         out.push_str(&vm.to_string_v(&r)?);
     }
     Ok(Val::String(Rc::from(out)))

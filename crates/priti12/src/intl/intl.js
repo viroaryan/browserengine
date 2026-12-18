@@ -32,8 +32,16 @@
   function hidden(o, k, v) {
     defProp(o, k, { value: v, writable: true, enumerable: false, configurable: true });
   }
+  // One descriptor for every lpush: it has no prototype, so reading it runs no script code,
+  // and reusing it saves an allocation on the hottest helper here.
+  var PUSH_DESC = objCreate(null);
+  PUSH_DESC.writable = true;
+  PUSH_DESC.enumerable = true;
+  PUSH_DESC.configurable = true;
   function lpush(list, v) {
-    defProp(list, list.length, { value: v, writable: true, enumerable: true, configurable: true });
+    PUSH_DESC.value = v;
+    defProp(list, list.length, PUSH_DESC);
+    PUSH_DESC.value = undefined;
   }
   function lhas(list, v) {
     for (var i = 0; i < list.length; i++) if (list[i] === v) return true;
@@ -155,9 +163,22 @@
 
   // GetPrototypeFromConstructor: newTarget.prototype, or the intrinsic default when that
   // is not an object (falling back to the realm of newTarget is not observable here).
+  // The prototypes of the Intl constructors, by constructor name (see defCtor).
+  var CTOR_PROTOS = [];
+  // GetPrototypeFromConstructor: when newTarget has no prototype object, the intrinsic comes
+  // from newTarget's own realm (GetFunctionRealm), not the running one.
   function protoFrom(newTarget, fallback) {
     var p = newTarget.prototype;
-    return isObject(p) ? p : fallback;
+    if (isObject(p)) return p;
+    var otherIntl = H.realmIntl(newTarget);
+    if (otherIntl === undefined) return fallback;
+    for (var i = 0; i < CTOR_PROTOS.length; i += 2) {
+      if (CTOR_PROTOS[i + 1] === fallback) {
+        var other = otherIntl[CTOR_PROTOS[i]];
+        if (other !== undefined && isObject(other.prototype)) return other.prototype;
+      }
+    }
+    return fallback;
   }
 
   // ---- Options (ECMA-402 §9.2) -------------------------------------------------------------
@@ -208,16 +229,46 @@
 
   // ---- Locales (ECMA-402 §9.2) --------------------------------------------------------------
 
+  // Canonical forms of recently seen tags. Canonicalization is a pure function of the tag,
+  // and pages ask for the same few tags over and over.
+  var CANON_CACHE = objCreate(null), CANON_COUNT = 0;
   function canonicalizeTag(tag) {
-    var c = H.canon(tag);
+    var c = CANON_CACHE[tag];
+    if (c !== undefined) return c;
+    c = H.canon(tag);
     if (c === null) throw new RangeErr('Incorrect locale information provided: ' + tag);
+    if (CANON_COUNT >= 512) { CANON_CACHE = objCreate(null); CANON_COUNT = 0; }
+    CANON_CACHE[tag] = c;
+    CANON_COUNT++;
     return c;
+  }
+  // Formatters made for toLocaleString, localeCompare and the like when no options are
+  // given: with an undefined or string locale, making one runs no script code, so the same
+  // arguments always give the same formatter and it can be reused.
+  var QUICK = objCreate(null), QUICK_COUNT = 0;
+  function quickKey(kind, locales, options) {
+    if (options !== undefined) return undefined;
+    if (locales === undefined) return kind;
+    if (typeof locales === 'string') return kind + '|' + locales;
+    return undefined;
+  }
+  function quickSet(key, v) {
+    if (key === undefined) return v;
+    if (QUICK_COUNT >= 256) { QUICK = objCreate(null); QUICK_COUNT = 0; }
+    QUICK[key] = v;
+    QUICK_COUNT++;
+    return v;
   }
   // The tag of an `Intl.Locale`, or undefined.
   var localeTagOf = null;
   function canonicalizeLocaleList(locales) {
     var seen = [];
     if (locales === undefined) return seen;
+    // A single string: the one-element list the steps below would make from it.
+    if (typeof locales === 'string') {
+      lpush(seen, canonicalizeTag(locales));
+      return seen;
+    }
     var o;
     if (typeof locales === 'string' || (localeTagOf !== null && localeTagOf(locales) !== undefined)) {
       o = [locales];
@@ -273,10 +324,24 @@
     var baseTail = strSlice(base, i);
     return strSlice(tail, 0, tail.length - baseTail.length);
   }
+  // Lookup tables for the other available-locale lists (Collator, PluralRules, case
+  // mapping), made on first use. The lists never change once made.
+  var AVAILABLE_SETS = new WM();
+  function availableSet(list) {
+    if (list === AVAILABLE) return AVAILABLE_SET;
+    var set = wmGet(AVAILABLE_SETS, list);
+    if (set === undefined) {
+      set = objCreate(null);
+      for (var i = 0; i < list.length; i++) set[list[i]] = true;
+      wmSet(AVAILABLE_SETS, list, set);
+    }
+    return set;
+  }
   function bestAvailableLocale(available, locale) {
+    var set = availableSet(available);
     var candidate = locale;
     for (;;) {
-      if (available === AVAILABLE ? AVAILABLE_SET[candidate] === true : lhas(available, candidate)) return candidate;
+      if (set[candidate] === true) return candidate;
       var pos = candidate.length;
       for (;;) {
         pos = candidate.lastIndexOf('-', pos - 1);
@@ -380,7 +445,7 @@
       result[key] = value;
     }
     if (supported.length > 0) {
-      foundLocale = insertUnicodeExtensionAndCanonicalize(foundLocale, attributes, supported);
+      foundLocale = insertUnicodeExtensionAndCanonicalize(foundLocale, [], supported);
     }
     result.locale = foundLocale;
     return result;
@@ -402,6 +467,12 @@
   function pluralAvailable() {
     if (PLURAL_AVAILABLE === undefined) PLURAL_AVAILABLE = H.info('available', 'plural');
     return PLURAL_AVAILABLE;
+  }
+  // Collator also has the locales that only have collation data (CLDR tailorings).
+  var COLLATOR_AVAILABLE;
+  function collatorAvailable() {
+    if (COLLATOR_AVAILABLE === undefined) COLLATOR_AVAILABLE = H.info('available', 'collator');
+    return COLLATOR_AVAILABLE;
   }
   function makeSupportedLocalesOf(availableFn) {
     return setLength(setName(function (locales) {
@@ -438,12 +509,15 @@
     if (NU_DATA[locale] !== undefined) return NU_DATA[locale];
     return (NU_DATA[locale] = nuDataUncached(locale));
   }
+  // The lists themselves depend only on the default system, so locales share them.
+  var NU_LISTS = objCreate(null);
   function nuDataUncached(locale) {
     var d = defaultNumberingSystem(locale);
+    if (NU_LISTS[d] !== undefined) return NU_LISTS[d];
     var all = numberingSystems();
     var out = [d];
     for (var i = 0; i < all.length; i++) if (all[i] !== d) lpush(out, all[i]);
-    return out;
+    return (NU_LISTS[d] = out);
   }
 
   var CALENDARS = ['buddhist', 'chinese', 'coptic', 'dangi', 'ethioaa', 'ethiopic', 'gregory', 'hebrew', 'indian',
@@ -479,7 +553,9 @@
       setLength(ctor, length);
       defProp(ctor, 'prototype', { value: proto, writable: false, enumerable: false, configurable: false });
       hidden(proto, 'constructor', ctor);
-      defMethod(ctor, 'supportedLocalesOf', makeSupportedLocalesOf(name === 'PluralRules' ? pluralAvailable : undefined), 1);
+      lpush(CTOR_PROTOS, name);
+      lpush(CTOR_PROTOS, proto);
+      defMethod(ctor, 'supportedLocalesOf', makeSupportedLocalesOf(name === 'PluralRules' ? pluralAvailable : name === 'Collator' ? collatorAvailable : undefined), 1);
       hidden(Intl, name, ctor);
       return ctor;
     }
@@ -782,9 +858,10 @@
   function makeCollator(Intl, defCtor, defMethod, defGetter, defTag) {
     var proto = {};
     function collatorData(locale, key) {
-      if (key === 'co') return [null, 'emoji', 'eor'];
+      if (key === 'co') return [null].concat(H.info('localeCollations', locale));
       if (key === 'kn') return ['false', 'true'];
-      return ['false', 'lower', 'upper'];
+      var cf = H.info('collationCaseFirst', locale);
+      return cf === 'upper' ? ['upper', 'false', 'lower'] : cf === 'lower' ? ['lower', 'false', 'upper'] : ['false', 'lower', 'upper'];
     }
     function Collator() {
       var locales = arguments[0], options = arguments[1];
@@ -801,7 +878,7 @@
       var numeric = getOption(options, 'numeric', 'boolean', undefined, undefined);
       opt.kn = numeric === undefined ? undefined : toStr(numeric);
       opt.kf = getOption(options, 'caseFirst', 'string', ['upper', 'lower', 'false'], undefined);
-      var r = resolveLocale(AVAILABLE, requested, opt, ['co', 'kf', 'kn'], collatorData);
+      var r = resolveLocale(collatorAvailable(), requested, opt, ['co', 'kf', 'kn'], collatorData);
       var s = newSlots(collator, 'Collator');
       s.locale = r.locale;
       s.usage = usage;
@@ -811,20 +888,42 @@
       var sensitivity = getOption(options, 'sensitivity', 'string', ['base', 'accent', 'case', 'variant'], undefined);
       s.sensitivity = sensitivity === undefined ? 'variant' : sensitivity;
       var ip = getOption(options, 'ignorePunctuation', 'boolean', undefined, undefined);
-      s.ignorePunctuation = ip === undefined ? languageOf(r.dataLocale) === 'th' : ip;
+      s.ignorePunctuation = ip === undefined ? H.info('collationShifted', r.dataLocale, r.co === null ? undefined : r.co) : ip;
       s.dataLocale = r.dataLocale;
       s.bound = undefined;
       return collator;
     }
     defCtor('Collator', Collator, 0, proto);
+    // String.prototype.localeCompare (ECMA-402 §19.1.1): a fresh %Collator%'s comparison.
+    // TransformCase's locale step (ECMA-402 §19.1.2.1): the language whose case rules apply.
+    var CASE_LANGUAGES = ['az', 'lt', 'tr'];
+    INTERNAL.caseLanguage = function (locales) {
+      var requested = canonicalizeLocaleList(locales);
+      var locale = requested.length > 0 ? requested[0] : defaultLocale();
+      var match = bestAvailableLocale(CASE_LANGUAGES, removeUnicodeExtension(locale));
+      return match === undefined ? 'und' : match;
+    };
+    INTERNAL.localeCompare = function (x, y, locales, options) {
+      var key = quickKey('col', locales, options);
+      var handle = key === undefined ? undefined : QUICK[key];
+      if (handle === undefined) {
+        var s = slotsOf(reflectConstruct(Collator, [locales, options]), 'Collator');
+        handle = quickSet(key, collatorHandle(s));
+      }
+      return H.collate(handle, undefined, x, y);
+    };
+    // The native handle of a collator's resolved configuration, made on first use.
+    function collatorHandle(s) {
+      if (s.handle === undefined) {
+        s.handle = H.colPrepare(s.dataLocale, { sensitivity: s.sensitivity, caseFirst: s.caseFirst, numeric: s.numeric,
+          ignorePunctuation: s.ignorePunctuation, usage: s.usage, collation: s.collation });
+      }
+      return s.handle;
+    }
     defGetter(proto, 'compare', function () {
       var s = requireSlots(this, 'Collator', 'compare');
       if (s.bound === undefined) {
-        var opts = { sensitivity: s.sensitivity, caseFirst: s.caseFirst, numeric: s.numeric,
-          ignorePunctuation: s.ignorePunctuation, usage: s.usage };
-        var f = setLength(setName(function (x, y) {
-          return H.collate(s.dataLocale, opts, toStr(x), toStr(y));
-        }, ''), 2);
+        var f = H.colBind(collatorHandle(s));
         s.bound = f;
       }
       return s.bound;
@@ -1107,9 +1206,14 @@
     // Number.prototype.toLocaleString and BigInt.prototype.toLocaleString (ECMA-402 §19):
     // construct %NumberFormat% and FormatNumeric, without the user-visible `format` getter.
     INTERNAL.numberToLocale = function (x, locales, options) {
-      var nf = objCreate(proto);
-      initNumberFormat(nf, locales, options);
-      return formatNumeric(slotsOf(nf, 'NumberFormat'), toIntlMathematicalValue(x));
+      var key = quickKey('nf', locales, options);
+      var s = key === undefined ? undefined : QUICK[key];
+      if (s === undefined) {
+        var nf = objCreate(proto);
+        initNumberFormat(nf, locales, options);
+        s = quickSet(key, slotsOf(nf, 'NumberFormat'));
+      }
+      return formatNumeric(s, toIntlMathematicalValue(x));
     };
     defGetter(proto, 'format', function () {
       var s = unwrapNumberFormat(this, 'format');
@@ -1313,15 +1417,18 @@
     var a = MathAbs(minutes), h = MathFloor(a / 60), m = a % 60;
     return sign + (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
   }
+  // dtfData's calendar lists, by preferred calendar (never changed by their users).
+  var CA_LISTS = objCreate(null);
   function dtfData(locale, key) {
     if (key === 'ca') {
       // CLDR calendarPreferenceData: the region's preferred calendar comes first.
       var region = regionOf(locale), pref = 'gregory';
       if (region === 'TH') pref = 'buddhist';
       else if (region === 'IR' || region === 'AF') pref = 'persian';
+      if (CA_LISTS[pref] !== undefined) return CA_LISTS[pref];
       var list = [pref];
       for (var i = 0; i < CALENDARS.length; i++) if (CALENDARS[i] !== pref) lpush(list, CALENDARS[i]);
-      return list;
+      return (CA_LISTS[pref] = list);
     }
     if (key === 'nu') return nuData(locale);
     return [null, 'h11', 'h12', 'h23', 'h24'];
@@ -1551,7 +1658,11 @@
     // CreateDateTimeFormat(locales, options, any, all), then FormatDateTime. A ZonedDateTime
     // formats its instant in its own zone, with the zone's name by default.
     INTERNAL.dateToLocale = function (t, locales, options, required, defaults) {
-      var s = slotsOf(createDateTimeFormat(DateTimeFormat, locales, options, required, defaults), 'DateTimeFormat');
+      var key = quickKey('dt-' + required + '-' + defaults, locales, options);
+      var s = key === undefined ? undefined : QUICK[key];
+      if (s === undefined) {
+        s = quickSet(key, slotsOf(createDateTimeFormat(DateTimeFormat, locales, options, required, defaults), 'DateTimeFormat'));
+      }
       return H.dtfFmt(s.dataLocale, s.native, t);
     };
     INTERNAL.temporalToLocale = function (x, locales, options) {
