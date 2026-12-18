@@ -1374,7 +1374,17 @@ impl Compiler {
             body_declared_names.insert(l);
         }
         let has_param_expr = func.params.iter().any(|p| p.default.is_some() || !matches!(p.pattern, Pattern::Ident(..)));
-        let split_param_scope = has_param_expr && (refs.has_eval || param_names.iter().any(|p| body_declared_names.contains(p.as_str())));
+        // §10.2.11 step 28: with parameter expressions the body's declarations live in their
+        // own scope, so a default like `a = x` reads the outer `x` even when the body says
+        // `var x` (minified code reuses short names this way all the time).
+        let split_param_scope = has_param_expr
+            && (refs.has_eval
+                || param_names.iter().any(|p| body_declared_names.contains(p.as_str()))
+                || body_declared_names.iter().any(|n| {
+                    func.params.iter().any(|p| {
+                        p.default.as_ref().is_some_and(|d| expr_mentions_ident(d, n)) || pattern_mentions_ident(&p.pattern, n)
+                    })
+                }));
         let declared = |n: &str| param_names.iter().any(|p| p == n) || body_declared_names.contains(n);
         let self_name = (!is_decl && !func.is_arrow && func.name.is_some() && !declared(name)).then(|| name.to_string());
         if let Some(n) = &self_name {
@@ -1913,6 +1923,8 @@ impl Compiler {
                         PropKey::Computed(k) => {
                             let kv = computed_key_vars[idx].clone().expect("ckey");
                             self.expr(k)?;
+                            // ToPropertyKey runs once, while the class is defined (§15.7.10).
+                            self.emit(Op::ToPropertyKey);
                             self.emit_store_name(&kv, true)?;
                             self.emit(Op::Pop);
                             FieldSpec::PublicComputed { key_var: kv, value: value.as_deref() }
@@ -1982,7 +1994,7 @@ impl Compiler {
                             }
                         }
                         let sc = self.str_const(name);
-                        self.emit(Op::DefineField(sc));
+                        self.emit(Op::DefineClassField(sc));
                         self.emit(Op::Pop);
                     }
                     FieldSpec::PublicComputed { key_var, value } => {
@@ -1994,7 +2006,7 @@ impl Compiler {
                                 self.emit(Op::Undefined);
                             }
                         }
-                        self.emit(Op::DefineComputed);
+                        self.emit(Op::DefineClassFieldComputed);
                         self.emit(Op::Pop);
                     }
                     FieldSpec::Private { name, value } => {
@@ -2055,7 +2067,7 @@ impl Compiler {
                             }
                         }
                         let sc = self.str_const(name);
-                        self.emit(Op::DefineField(sc));
+                        self.emit(Op::DefineClassField(sc));
                         self.emit(Op::Pop);
                     }
                     StaticStep::Field(FieldSpec::PublicComputed { key_var, value }) => {
@@ -2067,7 +2079,7 @@ impl Compiler {
                                 self.emit(Op::Undefined);
                             }
                         }
-                        self.emit(Op::DefineComputed);
+                        self.emit(Op::DefineClassFieldComputed);
                         self.emit(Op::Pop);
                     }
                     StaticStep::Field(FieldSpec::Private { name, value }) => {
@@ -5305,6 +5317,25 @@ fn expr_mentions_ident(e: &Expr, name: &str) -> bool {
         Expr::Yield { arg, .. } => arg.as_ref().is_some_and(|a| expr_mentions_ident(a, name)),
         Expr::ImportCall { source, options, .. } => expr_mentions_ident(source, name) || options.as_ref().is_some_and(|o| expr_mentions_ident(o, name)),
         Expr::Object(_, _) | Expr::Function(_) | Expr::Arrow(_) | Expr::Class(_) | Expr::Assign { .. } => true,
+    }
+}
+
+/// Whether a binding pattern's defaults or computed keys may read `name`
+/// (conservative like [`expr_mentions_ident`]).
+fn pattern_mentions_ident(p: &Pattern, name: &str) -> bool {
+    let key = |k: &PropKey| matches!(k, PropKey::Computed(e) if expr_mentions_ident(e, name));
+    let default = |d: &Option<Box<Expr>>| d.as_ref().is_some_and(|d| expr_mentions_ident(d, name));
+    match p {
+        Pattern::Ident(..) => false,
+        Pattern::Expr(e) => expr_mentions_ident(e, name),
+        Pattern::Object { props, rest, .. } => {
+            props.iter().any(|pr| key(&pr.key) || default(&pr.default) || pattern_mentions_ident(&pr.value, name))
+                || rest.as_ref().is_some_and(|r| pattern_mentions_ident(r, name))
+        }
+        Pattern::Array { elems, rest, .. } => {
+            elems.iter().flatten().any(|el| default(&el.default) || pattern_mentions_ident(&el.target, name))
+                || rest.as_ref().is_some_and(|r| pattern_mentions_ident(r, name))
+        }
     }
 }
 

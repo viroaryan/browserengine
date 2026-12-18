@@ -4715,6 +4715,37 @@ impl Vm {
                         tri!(self.op_define_field_ic(r, code, ic_idx, n, v));
                     }
                 }
+                Op::DefineClassField(n) => {
+                    let v = pop!();
+                    let ic_idx = code.prop_ic_map[ip - 1] as usize;
+                    if let Some(Val::Object(r)) = self.stack.last() {
+                        let r = *r;
+                        if let Some(ic) = code.prop_ic.get(ic_idx) {
+                            let obj = self.heap.get_mut(r);
+                            let shape = obj.shape.0;
+                            // A transition recorded from this shape proves the name is not yet
+                            // an own property; the object must still accept new properties.
+                            if shape != 0 && !obj.is_proto && obj.extensible {
+                                let mut handled = false;
+                                for k in 0..PROP_IC_CAP {
+                                    if ic.shapes[k].get() == shape {
+                                        let e = ic.entries[k].get();
+                                        if e.kind == PROP_IC_TRANSITION {
+                                            obj.shape = ShapeId(e.aux);
+                                            obj.slots.push(Slot::Data(v.clone()));
+                                            handled = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if handled {
+                                    continue;
+                                }
+                            }
+                        }
+                        tri!(self.op_define_class_field(r, code, ic_idx, n, v));
+                    }
+                }
                 Op::GetElem | Op::GetElemLocal { .. } => {
                     let mut fast_done = false;
                     let (mut o, mut k) = (Val::Undefined, Val::Undefined);
@@ -5991,6 +6022,65 @@ impl Vm {
         Ok(())
     }
 
+    /// A class field definition (ES2022 DefineField): CreateDataPropertyOrThrow on the
+    /// receiver. Unlike an object literal, `__proto__` is an ordinary property name, and a
+    /// receiver that is non-extensible or has a non-configurable property of that name throws.
+    #[inline(never)]
+    fn op_define_class_field(&mut self, o: ObjRef, code: &FunctionCode, ic_idx: usize, idx: u32, v: Val) -> Result<(), Val> {
+        let key = match &code.consts[idx as usize] {
+            Val::String(s) => Rc::clone(s),
+            _ => Rc::from(""),
+        };
+        let fast = {
+            let obj = self.heap.get(o);
+            matches!(obj.kind, ObjectKind::Ordinary) && obj.extensible && obj.arg_map.is_none()
+        };
+        if fast && self.heap.get_prop(o, &key).is_none() {
+            let old_shape = self.heap.get(o).shape;
+            let old_len = self.heap.get(o).slots.len();
+            self.define_v(o, Rc::clone(&key), v);
+            if old_shape != DICT_SHAPE && !self.heap.get(o).is_proto {
+                let new_shape = self.heap.get(o).shape;
+                if new_shape != DICT_SHAPE
+                    && new_shape != old_shape
+                    && self.heap.get(o).slots.len() == old_len + 1
+                    && let Some(ic) = code.prop_ic.get(ic_idx)
+                {
+                    ic.insert(
+                        old_shape.0,
+                        PropIcEntry {
+                            proto: 0,
+                            aux: new_shape.0,
+                            epoch: 0,
+                            slot: old_len as u16,
+                            kind: PROP_IC_TRANSITION,
+                        },
+                    );
+                }
+            }
+            return Ok(());
+        }
+        self.create_data_property_or_throw(o, &Val::String(key), v)
+    }
+
+    /// CreateDataPropertyOrThrow(o, key, v): defines {value, writable, enumerable,
+    /// configurable: true}, throwing a TypeError when the object refuses it.
+    pub(crate) fn create_data_property_or_throw(&mut self, o: ObjRef, key: &Val, v: Val) -> Result<(), Val> {
+        let desc = self.heap.alloc(Object::new(Some(self.realm.object_proto), ObjectKind::Ordinary));
+        self.define_v(desc, Rc::from("value"), v);
+        self.define_v(desc, Rc::from("writable"), Val::Bool(true));
+        self.define_v(desc, Rc::from("enumerable"), Val::Bool(true));
+        self.define_v(desc, Rc::from("configurable"), Val::Bool(true));
+        if !self.define_own_property_v(o, key, &Val::Object(desc))? {
+            let name = match key {
+                Val::String(s) => s.to_string(),
+                _ => String::from("symbol"),
+            };
+            return Err(self.type_error_v(&format!("Cannot define property {name}, object is not extensible or the property is not configurable")));
+        }
+        Ok(())
+    }
+
     #[cold]
     #[inline(never)]
     fn op_uninit_this_error(&mut self) -> Result<(), Val> {
@@ -6892,6 +6982,17 @@ impl Vm {
                         let key = self.to_property_key_v(&k)?;
                         self.define_v(o, key, v);
                     }
+                }
+            }
+            Op::DefineClassFieldComputed => {
+                let v = pop(&mut self.stack);
+                let k = pop(&mut self.stack);
+                if let Some(Val::Object(o)) = self.stack.last().cloned() {
+                    let key = match k {
+                        Val::Symbol(_) | Val::String(_) => k,
+                        other => Val::String(self.to_property_key_v(&other)?),
+                    };
+                    self.create_data_property_or_throw(o, &key, v)?;
                 }
             }
             Op::DefineGetter(_) | Op::DefineSetter(_) | Op::DefineGetterComputed | Op::DefineSetterComputed => {

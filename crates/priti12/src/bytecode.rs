@@ -209,6 +209,11 @@ pub enum Op {
     DefineField(u32),
     /// obj key val -> obj
     DefineComputed,
+    /// obj val -> obj. A class field: CreateDataPropertyOrThrow, so `__proto__` is an
+    /// ordinary name and a non-extensible or locked `this` throws a TypeError.
+    DefineClassField(u32),
+    /// obj key val -> obj. Class field with a computed key (already a property key).
+    DefineClassFieldComputed,
     DefineGetter(u32),
     DefineSetter(u32),
     DefineGetterComputed,
@@ -482,6 +487,7 @@ pub fn build_prop_ic_map(code: &[Op]) -> (Rc<[u32]>, usize) {
                 | Op::SetProp(_)
                 | Op::SetPropPop(_)
                 | Op::DefineField(_)
+                | Op::DefineClassField(_)
                 | Op::ThisGetProp(_)
                 | Op::GetMethod(_)
                 | Op::ThisGetMethod(_)
