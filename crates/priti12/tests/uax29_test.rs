@@ -2,7 +2,7 @@
 //! SentenceBreakTest) through `Intl.Segmenter`'s boundary code. Every line of each file
 //! must split exactly as the file says.
 
-use priti12::intl::segment::segment_text;
+use priti12::intl::segment::segment_uax29 as segment_text;
 
 /// Parses one test line (`÷ 0020 × 0308 ÷ # comment`) into the input string and the
 /// expected segments.

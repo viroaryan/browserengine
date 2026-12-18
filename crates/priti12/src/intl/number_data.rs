@@ -297,6 +297,8 @@ impl NumberLocale {
 struct Index {
     sections: HashMap<&'static str, &'static str>,
     parsed: Mutex<HashMap<&'static str, &'static NumberLocale>>,
+    /// `find_section` answers by tag: every `toLocaleString()` looks its locale up.
+    found: Mutex<HashMap<String, Option<&'static str>>>,
 }
 
 fn index() -> &'static Index {
@@ -315,7 +317,7 @@ fn index() -> &'static Index {
             sections.insert(id, &body[..body_end]);
             rest = &body[body_end..];
         }
-        Index { sections, parsed: Mutex::new(HashMap::new()) }
+        Index { sections, parsed: Mutex::new(HashMap::new()), found: Mutex::new(HashMap::new()) }
     })
 }
 
@@ -345,6 +347,21 @@ pub fn locales() -> Vec<String> {
 }
 
 pub(crate) fn find_section(tag: &str) -> Option<&'static str> {
+    let idx = index();
+    if let Some(&hit) = idx.found.lock().unwrap_or_else(|e| e.into_inner()).get(tag) {
+        return hit;
+    }
+    let r = find_section_uncached(tag);
+    let mut found = idx.found.lock().unwrap_or_else(|e| e.into_inner());
+    // Tags come from scripts: keep the memo bounded.
+    if found.len() > 4096 {
+        found.clear();
+    }
+    found.insert(tag.to_string(), r);
+    r
+}
+
+fn find_section_uncached(tag: &str) -> Option<&'static str> {
     let sections = &index().sections;
     let mut base = tag.to_ascii_lowercase();
     if let Some(i) = base.find("-u-").or_else(|| base.find("-x-")).or_else(|| base.find("-t-")) {

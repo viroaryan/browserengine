@@ -36,10 +36,14 @@ pub mod number;
 pub mod number_data;
 pub mod plural;
 pub mod relative;
+pub mod dict_data;
+pub mod dictbreak;
 pub mod segment;
 pub mod segment_data;
 pub mod text;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::heap::{ObjRef, Object, ObjectKind, Property, Slot};
@@ -290,11 +294,47 @@ fn num_value(vm: &mut Vm, v: &Val) -> Result<NumValue, Val> {
     Ok(NumValue::from_f64(vm.to_number_v(v)?))
 }
 
-fn nf_format(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+/// Prepared number formats: by handle, and the handle of each configuration's key.
+type NfPrepared = (Vec<Rc<NumberFormatOptions>>, HashMap<String, usize>);
+
+thread_local! {
+    /// Number format configurations registered by `__pritiIntlNfPrepare`, deduplicated,
+    /// so a formatter's options are read once and not on every `format` call.
+    static NF_PREPARED: RefCell<NfPrepared> = RefCell::default();
+}
+
+/// `__pritiIntlNfPrepare(locale, options)`: a handle (a number) for the configuration.
+fn nf_prepare(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     let tag = first_locale_tag(vm, &arg(args, 0))?;
-    let opts = arg(args, 1);
+    let cfg = parse_number_options(vm, &tag, &arg(args, 1))?;
+    let key = format!("{tag}\u{0}{cfg:?}");
+    let id = NF_PREPARED.with(|p| {
+        let mut p = p.borrow_mut();
+        if let Some(&id) = p.1.get(&key) {
+            return id;
+        }
+        let id = p.0.len();
+        p.0.push(Rc::new(cfg));
+        p.1.insert(key, id);
+        id
+    });
+    Ok(Val::Number(id as f64))
+}
+
+/// The configuration of `(locale, options)`, or of a prepared handle passed as the locale.
+fn number_config(vm: &mut Vm, locale: &Val, opts: &Val) -> Result<Rc<NumberFormatOptions>, Val> {
+    if let Val::Number(n) = locale
+        && let Some(cfg) = NF_PREPARED.with(|p| p.borrow().0.get(*n as usize).cloned())
+    {
+        return Ok(cfg);
+    }
+    let tag = first_locale_tag(vm, locale)?;
+    Ok(Rc::new(parse_number_options(vm, &tag, opts)?))
+}
+
+fn nf_format(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let cfg = number_config(vm, &arg(args, 0), &arg(args, 1))?;
     let num = num_value(vm, &arg(args, 2))?;
-    let cfg = parse_number_options(vm, &tag, &opts)?;
     Ok(Val::str(&format_value(&cfg, &num)))
 }
 
@@ -319,10 +359,8 @@ fn nf_range_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R
 }
 
 fn nf_format_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
-    let tag = first_locale_tag(vm, &arg(args, 0))?;
-    let opts = arg(args, 1);
+    let cfg = number_config(vm, &arg(args, 0), &arg(args, 1))?;
     let num = num_value(vm, &arg(args, 2))?;
-    let cfg = parse_number_options(vm, &tag, &opts)?;
     Ok(parts_to_js(vm, format_value_parts(&cfg, &num)))
 }
 
@@ -705,7 +743,6 @@ fn seg_run(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
         let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary));
         vm.heap.insert_prop(o, Rc::from("segment"), Property::data(Val::str(&s.segment)));
         vm.heap.insert_prop(o, Rc::from("index"), Property::data(Val::Number(s.utf16_index as f64)));
-        vm.heap.insert_prop(o, Rc::from("input"), Property::data(Val::str(&input)));
         if let Some(wl) = s.is_word_like {
             vm.heap.insert_prop(o, Rc::from("isWordLike"), Property::data(Val::Bool(wl)));
         }
@@ -1064,6 +1101,7 @@ fn intl_load_hook(vm: &mut Vm, _this: Val, _args: &[Val], _: Option<ObjRef>) -> 
 pub fn install_intl_hooks(vm: &mut Vm) {
     def_native_hook(vm, "__pritiIntlLoad", 0, intl_load_hook);
     def_native_hook(vm, "__pritiIntlNfFormat", 3, nf_format);
+    def_native_hook(vm, "__pritiIntlNfPrepare", 2, nf_prepare);
     def_native_hook(vm, "__pritiIntlNfParts", 3, nf_format_parts);
     def_native_hook(vm, "__pritiIntlDtfFormat", 3, dtf_format);
     def_native_hook(vm, "__pritiIntlDtfParts", 3, dtf_format_parts);

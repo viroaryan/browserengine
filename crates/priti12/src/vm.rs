@@ -6470,14 +6470,27 @@ impl Vm {
     fn op_add_local_val_slow(&mut self, at: usize, rhs: &Val) -> Result<(), Val> {
         let lhs = std::mem::replace(&mut self.stack[at], Val::Undefined);
         if lhs.is_str() && rhs.is_str() {
+            let total = lhs.str_byte_len().unwrap_or(0).saturating_add(rhs.str_byte_len().unwrap_or(0));
+            if total > crate::value::MAX_ROPE_BYTES {
+                self.stack[at] = lhs;
+                return Err(self.range_error_v("Invalid string length"));
+            }
             let res = concat_str_vals(lhs, rhs.clone())
                 .ok_or_else(|| self.range_error_v("Invalid string length"))?;
             self.stack[at] = res;
             return Ok(());
         }
-        let res = self.add(&lhs, rhs)?;
-        self.stack[at] = res;
-        Ok(())
+        // A throwing `+` (a Symbol, a throwing `valueOf`) leaves the variable as it was.
+        match self.add(&lhs, rhs) {
+            Ok(res) => {
+                self.stack[at] = res;
+                Ok(())
+            }
+            Err(e) => {
+                self.stack[at] = lhs;
+                Err(e)
+            }
+        }
     }
 
     #[cold]

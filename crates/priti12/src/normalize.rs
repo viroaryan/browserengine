@@ -186,6 +186,56 @@ pub fn normalize(s: &str, form: Form) -> String {
     buf.into_iter().map(|c| char::from_u32(c).unwrap_or('\u{FFFD}')).collect()
 }
 
+/// NFKC of a code point sequence, appended to `out` (dictionary word breaking works on
+/// code points).
+pub fn nfkc_cps_into(cps: &[u32], out: &mut Vec<u32>) {
+    let start = out.len();
+    for &c in cps {
+        decompose_char(c, true, out);
+    }
+    reorder(&mut out[start..]);
+    let mut tail = out.split_off(start);
+    compose(&mut tail);
+    out.extend_from_slice(&tail);
+}
+
+/// Whether `cps` is already in NFKC.
+pub fn is_nfkc_cps(cps: &[u32]) -> bool {
+    if cps.iter().all(|&c| c < 0xA0) {
+        return true;
+    }
+    let mut out = Vec::with_capacity(cps.len());
+    nfkc_cps_into(cps, &mut out);
+    out == cps
+}
+
+/// Whether NFKC has a boundary before `c`: nothing before it can combine with it or with
+/// what follows it (ICU's `Normalizer2::hasBoundaryBefore`).
+pub fn nfkc_boundary_before(c: u32) -> bool {
+    let mut d = Vec::with_capacity(4);
+    decompose_char(c, true, &mut d);
+    let first = d.first().copied().unwrap_or(c);
+    if ccc(first) != 0 {
+        return false;
+    }
+    // Hangul vowels and trailing consonants combine with what precedes them.
+    if (V_BASE..V_BASE + V_COUNT).contains(&first) || (T_BASE + 1..T_BASE + T_COUNT).contains(&first) {
+        return false;
+    }
+    !composition_seconds().binary_search(&first).is_ok()
+}
+
+/// Every character that is the second of a primary composite pair, sorted.
+fn composition_seconds() -> &'static [u32] {
+    static SECONDS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    SECONDS.get_or_init(|| {
+        let mut v: Vec<u32> = COMPOSE.iter().map(|&(_, b, _)| b).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

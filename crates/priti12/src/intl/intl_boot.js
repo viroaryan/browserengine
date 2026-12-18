@@ -48,7 +48,7 @@
   // embedders that already use them.
   var H = {
     canon: g.__pritiIntlCanonicalize, likely: g.__pritiIntlLikely, info: g.__pritiIntlLocaleInfo,
-    nfFmt: g.__pritiIntlNfFormat, nfParts: g.__pritiIntlNfParts, nfRange: g.__pritiIntlNfRange,
+    nfFmt: g.__pritiIntlNfFormat, nfPrepare: g.__pritiIntlNfPrepare, nfParts: g.__pritiIntlNfParts, nfRange: g.__pritiIntlNfRange,
     dtfFmt: g.__pritiIntlDtfFormat, dtfParts: g.__pritiIntlDtfParts, dtfRange: g.__pritiIntlDtfRange, dtfResolve: g.__pritiIntlDtfResolve, temporalEpochMs: g.__pritiIntlTemporalEpochMs, temporalCalClash: g.__pritiIntlTemporalCalendarClash, temporalKind: g.__pritiIntlTemporalKind, zonedTimeZone: g.__pritiIntlZonedTimeZone,
     plural: g.__pritiIntlPluralSelect, pluralRange: g.__pritiIntlPluralRange, collate: g.__pritiIntlColCompare, colPrepare: g.__pritiIntlColPrepare, colBind: g.__pritiIntlColBind, caseMap: g.__pritiIntlCaseMap, realmIntl: g.__pritiIntlRealmIntl,
     rtf: g.__pritiIntlRtfFormat, rtfParts: g.__pritiIntlRtfParts, list: g.__pritiIntlListParts, duration: g.__pritiIntlDurationParts,

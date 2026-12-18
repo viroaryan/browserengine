@@ -102,6 +102,12 @@ struct Binding {
     mapped: Option<u32>,
 }
 
+use crate::heap::FxBuildHasher;
+
+/// A set of names hashed with the fast non-keyed hasher: compile-time name sets are
+/// looked up for nearly every identifier in a script.
+type FxSet = HashSet<String, FxBuildHasher>;
+
 #[derive(Clone, Debug, Default)]
 struct Scope {
     bindings: Vec<Binding>,
@@ -110,6 +116,61 @@ struct Scope {
     is_var_env: bool,
     /// `switch` bodies: a case can be entered past a declaration, so keep every check.
     keep_tdz_checks: bool,
+    /// Name to position in `bindings` (the last binding of that name), kept once the
+    /// scope is big enough that scanning it for every identifier would cost more. A
+    /// bundle's top-level scope can hold thousands of names.
+    index: Option<HashMap<String, u32, FxBuildHasher>>,
+}
+
+/// Scopes with at least this many bindings look names up through `Scope::index`.
+const SCOPE_INDEX_MIN: usize = 16;
+
+impl Scope {
+    fn new(bindings: Vec<Binding>, has_ctx: bool, is_with: bool, is_var_env: bool) -> Scope {
+        let mut s = Scope { bindings, has_ctx, is_with, is_var_env, keep_tdz_checks: false, index: None };
+        s.reindex();
+        s
+    }
+
+    /// Rebuilds `index` after `bindings` changed other than by `push`.
+    fn reindex(&mut self) {
+        self.index = (self.bindings.len() >= SCOPE_INDEX_MIN).then(|| {
+            let mut m = HashMap::with_capacity_and_hasher(self.bindings.len(), FxBuildHasher);
+            for (i, b) in self.bindings.iter().enumerate() {
+                m.insert(b.name.clone(), i as u32);
+            }
+            m
+        });
+    }
+
+    fn push(&mut self, b: Binding) {
+        let i = self.bindings.len();
+        if let Some(m) = &mut self.index {
+            m.insert(b.name.clone(), i as u32);
+        }
+        self.bindings.push(b);
+        if self.index.is_none() && self.bindings.len() >= SCOPE_INDEX_MIN {
+            self.reindex();
+        }
+    }
+
+    /// The last binding named `name`.
+    fn find(&self, name: &str) -> Option<&Binding> {
+        match &self.index {
+            Some(m) => m.get(name).map(|&i| &self.bindings[i as usize]),
+            None => self.bindings.iter().rev().find(|b| b.name == name),
+        }
+    }
+
+    fn find_mut(&mut self, name: &str) -> Option<&mut Binding> {
+        match &self.index {
+            Some(m) => match m.get(name) {
+                Some(&i) => Some(&mut self.bindings[i as usize]),
+                None => None,
+            },
+            None => self.bindings.iter_mut().rev().find(|b| b.name == name),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -174,12 +235,12 @@ struct FnState {
     cols: Vec<u32>,
     call_names: Vec<(u32, Rc<str>)>,
     consts: Vec<Val>,
-    str_consts: HashMap<String, u32>,
+    str_consts: HashMap<String, u32, FxBuildHasher>,
     functions: Vec<Rc<FunctionCode>>,
     obj_templates: Vec<ObjectTemplate>,
     scopes: Vec<Scope>,
     nlocals: u32,
-    captured: HashSet<String>,
+    captured: FxSet,
     strict: bool,
     is_script: bool,
     is_async: bool,
@@ -230,7 +291,9 @@ pub struct Compiler {
     source: Option<Rc<str>>,
     /// One shared `Rc<str>` per distinct string constant across every function of this
     /// compilation, so names compare by pointer in inline caches and property tables.
-    strings: std::collections::HashSet<Rc<str>>,
+    strings: std::collections::HashSet<Rc<str>, FxBuildHasher>,
+    /// Each function's name walk, made once for the whole compilation.
+    refs_cache: RefsCache,
 }
 
 /// Compiles a classic script. Top-level `var`/functions become global object
@@ -242,13 +305,13 @@ pub fn compile_script(program: &Program) -> CResult<Rc<FunctionCode>> {
 /// Compiles a classic script that was loaded from `url` (shown in `error.stack` and used
 /// as the referrer of its `import()` calls).
 pub fn compile_script_from(program: &Program, url: Option<&str>) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), source: None };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), refs_cache: Default::default(), source: None };
     c.script(program)
 }
 
 /// `compile_script_from`, keeping each function's source text from `src`.
 pub fn compile_script_with_source(program: &Program, url: Option<&str>, src: Rc<str>) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), source: Some(src) };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: url.map(Rc::from), decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), refs_cache: Default::default(), source: Some(src) };
     c.script(program)
 }
 
@@ -261,7 +324,7 @@ pub fn compile_module_with_source(program: &Program, url: &str, src: Rc<str>) ->
         module_url: Some(Rc::from(url)),
         decl_fn: false,
         stack: crate::stack::StackGuard::new(),
-        strings: Default::default(),
+        strings: Default::default(), refs_cache: Default::default(),
         source: Some(src),
     };
     c.module(program).map(|(code, _)| code)
@@ -277,7 +340,7 @@ pub(crate) fn compile_module_record(program: &Program, url: &str, src: Rc<str>) 
         module_url: Some(Rc::from(url)),
         decl_fn: false,
         stack: crate::stack::StackGuard::new(),
-        strings: Default::default(),
+        strings: Default::default(), refs_cache: Default::default(),
         source: Some(src),
     };
     c.module(program)
@@ -291,7 +354,7 @@ pub(crate) fn compile_eval_with_source(
     caller_strict: bool,
     src: Rc<str>,
 ) -> CResult<Rc<FunctionCode>> {
-    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), source: Some(src) };
+    let mut c = Compiler { fns: Vec::new(), private_scopes: Vec::new(), next_synth: 0, module_url: None, decl_fn: false, stack: crate::stack::StackGuard::new(), strings: Default::default(), refs_cache: Default::default(), source: Some(src) };
     c.eval_script(program, outer, caller_strict)
 }
 
@@ -308,7 +371,7 @@ pub fn compile_module(program: &Program, url: &str) -> CResult<Rc<FunctionCode>>
         module_url: Some(Rc::from(url)),
         decl_fn: false,
         stack: crate::stack::StackGuard::new(),
-        strings: Default::default(),
+        strings: Default::default(), refs_cache: Default::default(),
         source: None,
     };
     c.module(program).map(|(code, _)| code)
@@ -319,6 +382,11 @@ fn unsupported<T>(what: &str, line: u32) -> CResult<T> {
 }
 
 impl Compiler {
+    /// A name walk that shares this compilation's per-function cache.
+    fn new_refs(&self) -> Refs {
+        Refs { cache: Some(self.refs_cache.clone()), ..Refs::default() }
+    }
+
     fn f(&mut self) -> &mut FnState {
         self.fns.last_mut().expect("function state")
     }
@@ -429,14 +497,14 @@ impl Compiler {
         self.fr().line
     }
 
-    fn new_fn(&mut self, strict: bool, is_script: bool, captured: HashSet<String>) {
+    fn new_fn(&mut self, strict: bool, is_script: bool, captured: FxSet) {
         self.fns.push(FnState {
             code: Vec::new(),
             lines: Vec::new(),
             cols: Vec::new(),
             call_names: Vec::new(),
             consts: Vec::new(),
-            str_consts: HashMap::new(),
+            str_consts: HashMap::default(),
             functions: Vec::new(),
             obj_templates: Vec::new(),
             scopes: Vec::new(),
@@ -578,7 +646,7 @@ impl Compiler {
         let mut seen = HashSet::new();
         for (name, kind) in decls {
             if !seen.insert(name.clone()) {
-                if let Some(b) = scope.bindings.iter_mut().find(|b| &b.name == name)
+                if let Some(b) = scope.find_mut(name)
                     && (*kind == BindKind::Function || kind.lexical())
                 {
                     b.kind = *kind;
@@ -596,7 +664,7 @@ impl Compiler {
             } else {
                 Loc::Local(self.new_local())
             };
-            scope.bindings.push(Binding { name: name.clone(), kind: *kind, loc, ready: false, mapped: None });
+            scope.push(Binding { name: name.clone(), kind: *kind, loc, ready: false, mapped: None });
         }
         scope.has_ctx = ctx_slots > 0 || (capture_all && is_var_env);
         if scope.has_ctx {
@@ -649,7 +717,7 @@ impl Compiler {
                 if s.is_with {
                     saw_with = true;
                 }
-                if let Some(b) = s.bindings.iter().rev().find(|b| b.name == name) {
+                if let Some(b) = s.find(name) {
                     let resolved = match &b.loc {
                         Loc::Local(i) if fi == last => Resolved::Local(*i, b.kind, b.ready),
                         Loc::Local(_) => {
@@ -684,8 +752,9 @@ impl Compiler {
     /// Marks the innermost local binding `name` as initialised (see `Binding::ready`).
     fn mark_ready(&mut self, name: &str) {
         for s in self.f().scopes.iter_mut().rev() {
-            if let Some(b) = s.bindings.iter_mut().rev().find(|b| b.name == name) {
-                b.ready = !s.keep_tdz_checks;
+            let keep = s.keep_tdz_checks;
+            if let Some(b) = s.find_mut(name) {
+                b.ready = !keep;
                 return;
             }
         }
@@ -890,7 +959,7 @@ impl Compiler {
         if p.module {
             return unsupported("modules", 1);
         }
-        let mut refs = Refs::default();
+        let mut refs = self.new_refs();
         refs.stmts(&p.body);
         refs.check(1)?;
         self.new_fn(p.strict, true, refs.nested);
@@ -966,7 +1035,7 @@ impl Compiler {
             return unsupported("modules in eval", 1);
         }
         let strict = caller_strict || p.strict;
-        let mut refs = Refs::default();
+        let mut refs = self.new_refs();
         refs.stmts(&p.body);
         refs.check(1)?;
 
@@ -1056,7 +1125,7 @@ impl Compiler {
                     });
                 }
             }
-            self.f().scopes.push(Scope { bindings, has_ctx: true, is_with: false, is_var_env, keep_tdz_checks: false });
+            self.f().scopes.push(Scope::new(bindings, true, false, is_var_env));
             if let Some((bv, names)) = desc.meta.as_ref().and_then(|m| m.privates.as_ref()) {
                 self.private_scopes.push(PrivateScope { brand_var: bv.to_string(), names: names.iter().map(|n| n.to_string()).collect() });
             }
@@ -1079,6 +1148,7 @@ impl Compiler {
                         if !in_target {
                             for scope in self.f().scopes.iter_mut().take(tidx) {
                                 scope.bindings.retain(|b| &b.name != vname);
+                                scope.reindex();
                             }
                         }
                     }
@@ -1152,7 +1222,7 @@ impl Compiler {
     /// module body. A module with top-level `await` suspends at each `await`; the VM
     /// settles its evaluation promise when the body returns or throws.
     fn module(&mut self, p: &Program) -> CResult<(Rc<FunctionCode>, ModuleInfo)> {
-        let mut refs = Refs::default();
+        let mut refs = self.new_refs();
         refs.stmts(&p.body);
         refs.check(1)?;
 
@@ -1321,7 +1391,7 @@ impl Compiler {
         // Imported bindings read the live export through the imported module's namespace.
         if let Some(scope) = self.f().scopes.last_mut() {
             for (local, r, prop) in &named_imports {
-                scope.bindings.push(Binding {
+                scope.push(Binding {
                     name: local.clone(),
                     kind: BindKind::Import,
                     loc: Loc::Import { ns_var: ns_var(*r), prop: prop.clone() },
@@ -1390,7 +1460,7 @@ impl Compiler {
     /// The getter a namespace uses to read exported local binding `var` (a TDZ
     /// ReferenceError before the binding is initialized).
     fn compile_module_getter(&mut self, var: &str) -> CResult<Rc<FunctionCode>> {
-        self.new_fn(true, false, HashSet::new());
+        self.new_fn(true, false, FxSet::default());
         self.emit_load_name(var)?;
         self.emit(Op::Return);
         Ok(self.finish_fn("get", 0, true, false))
@@ -1420,17 +1490,7 @@ impl Compiler {
         let is_decl = std::mem::take(&mut self.decl_fn);
         let line = func.span.line;
         let col = func.span.col;
-        let mut refs = Refs::default();
-        for p in &func.params {
-            refs.pattern(&p.pattern);
-            if let Some(d) = &p.default {
-                refs.expr(d);
-            }
-        }
-        match &func.body {
-            FunctionBody::Block(b) => refs.stmts(b),
-            FunctionBody::Expr(e) => refs.expr(e),
-        }
+        let refs = Refs::take(&self.refs_cache, func);
         refs.check(line)?;
         // Every `arguments` here is the last argument of a top-level `f.apply(x, arguments)`:
         // those calls read the frame's arguments directly, so no arguments object is made.
@@ -1440,7 +1500,7 @@ impl Compiler {
             && !refs.arguments_bound
             && refs.arguments_in_apply > 0
             && refs.arguments_mentions == refs.arguments_in_apply;
-        let uses_arguments = !func.is_arrow && ((refs.all.contains("arguments") && !apply_arguments_only) || refs.has_eval);
+        let uses_arguments = !func.is_arrow && ((refs.arguments_mentions > 0 && !apply_arguments_only) || refs.has_eval);
         let in_class_field = func.is_arrow && self.fr().in_class_field;
         self.new_fn(func.strict, false, refs.nested);
         self.f().in_class_field = in_class_field;
@@ -1535,7 +1595,7 @@ impl Compiler {
         // stay unmapped.
         let margs = margs.and_then(|m| {
             let scope = self.fr().scopes.last()?;
-            let slot_of = |n: &str| match scope.bindings.iter().find(|b| b.name == n).map(|b| &b.loc) {
+            let slot_of = |n: &str| match scope.find(n).map(|b| &b.loc) {
                 Some(Loc::Ctx(i)) if *i <= 0xFFFF => Some(*i),
                 _ => None,
             };
@@ -1926,7 +1986,7 @@ impl Compiler {
                 })
             }
             None => {
-                self.new_fn(true, false, HashSet::new());
+                self.new_fn(true, false, FxSet::default());
                 self.f().line = line;
                 self.f().src_span = Some((c.span.start, c.span.end));
                 if has_super {
@@ -2079,7 +2139,7 @@ impl Compiler {
 
         // Compile instance field + private instance method initializer (if any).
         if !inst_priv_methods.is_empty() || !inst_fields.is_empty() {
-            let mut refs = Refs::default();
+            let mut refs = self.new_refs();
             for f in &inst_fields {
                 match f {
                     FieldSpec::PublicStatic { value: Some(v), .. }
@@ -2172,7 +2232,7 @@ impl Compiler {
 
         // Run static field initializers and `static { ... }` blocks in source order with `this = Class`.
         if !static_steps.is_empty() {
-            let mut refs = Refs::default();
+            let mut refs = self.new_refs();
             for st in &static_steps {
                 match st {
                     StaticStep::Field(
@@ -2429,7 +2489,7 @@ impl Compiler {
             Stmt::With { object, body, .. } => {
                 self.expr(object)?;
                 self.emit(Op::PushWith);
-                self.f().scopes.push(Scope { bindings: Vec::new(), has_ctx: true, is_with: true, is_var_env: false, keep_tdz_checks: false });
+                self.f().scopes.push(Scope::new(Vec::new(), true, true, false));
                 self.sub_stmt(body)?;
                 self.exit_scope();
             }
@@ -5199,11 +5259,23 @@ fn lexical_decls(stmts: &[Stmt], include_functions: bool) -> Vec<(String, BindKi
 // ---------------------------------------------------------------------------
 // Reference collection: which names do nested functions mention?
 
+/// Each function's finished [`Refs`] walk, keyed by the address of its AST node. A walk
+/// that meets a nested function reuses (or makes and keeps) that function's own walk
+/// instead of walking it again, and compiling the function later takes the same result,
+/// so every function body is walked once however deep it is nested. Without this, a
+/// bundle that wraps everything in one function walked each body once per enclosing
+/// function.
+type RefsCache = Rc<std::cell::RefCell<HashMap<usize, Refs>>>;
+
 #[derive(Default)]
 struct Refs {
+    /// Shared walks of nested functions; `None` walks them inline.
+    cache: Option<RefsCache>,
     depth: u32,
-    nested: HashSet<String>,
-    all: HashSet<String>,
+    nested: FxSet,
+    /// Names mentioned in this function's own code (not in nested functions); kept only
+    /// until the enclosing function's walk folds them into its `nested`.
+    own: FxSet,
     has_eval: bool,
     has_with: bool,
     /// Every mention of `arguments`, and those that are the last argument of a top-level
@@ -5216,7 +5288,7 @@ struct Refs {
     /// so code outside this function's own reads could change or observe its elements.
     arguments_escape: bool,
     /// Names that are assigned (or redeclared with a value) somewhere, nested code included.
-    assigned: HashSet<String>,
+    assigned: FxSet,
     guard: crate::stack::StackGuard,
     /// Set when the walk stopped early because nesting used up the stack budget.
     overflow: bool,
@@ -5243,13 +5315,92 @@ impl Refs {
         if n == "arguments" {
             self.arguments_mentions += 1;
         }
-        if self.depth > 0 {
-            self.nested.insert(n.to_string());
+        let set = if self.depth > 0 { &mut self.nested } else { &mut self.own };
+        if !set.contains(n) {
+            set.insert(n.to_string());
         }
-        self.all.insert(n.to_string());
+    }
+
+    /// `f`'s parameters and body, walked as the function's own code (depth 0).
+    fn own(&mut self, f: &Function) {
+        for p in &f.params {
+            self.pattern(&p.pattern);
+            if let Some(d) = &p.default {
+                self.expr(d);
+            }
+        }
+        match &f.body {
+            FunctionBody::Block(b) => self.stmts(b),
+            FunctionBody::Expr(e) => self.expr(e),
+        }
+    }
+
+    /// Folds in a nested function's own walk: everything it mentions is nested here, and
+    /// its `f.apply(x, arguments)` calls are not this function's.
+    fn absorb(&mut self, c: &Refs) {
+        for n in c.own.iter().chain(&c.nested) {
+            if !self.nested.contains(n) {
+                self.nested.insert(n.clone());
+            }
+        }
+        for n in &c.assigned {
+            if !self.assigned.contains(n) {
+                self.assigned.insert(n.clone());
+            }
+        }
+        self.has_eval |= c.has_eval;
+        self.has_with |= c.has_with;
+        self.arguments_mentions += c.arguments_mentions;
+        self.arguments_bound |= c.arguments_bound;
+        self.arguments_escape |= c.arguments_escape;
+        self.overflow |= c.overflow;
+    }
+
+    /// Walks `f` into the cache unless it is there already.
+    fn ensure(cache: &RefsCache, f: &Function, guard: crate::stack::StackGuard) {
+        let key = f as *const Function as usize;
+        if cache.borrow().contains_key(&key) {
+            return;
+        }
+        let mut r = Refs { cache: Some(cache.clone()), guard, ..Refs::default() };
+        r.own(f);
+        r.cache = None;
+        cache.borrow_mut().insert(key, r);
+    }
+
+    /// The finished walk of `f`, taken out of the cache (the function is being compiled,
+    /// so nothing needs it again).
+    fn take(cache: &RefsCache, f: &Function) -> Refs {
+        let key = f as *const Function as usize;
+        if let Some(r) = cache.borrow_mut().remove(&key) {
+            return r;
+        }
+        let mut r = Refs { cache: Some(cache.clone()), ..Refs::default() };
+        r.own(f);
+        r.cache = None;
+        r
     }
 
     fn func(&mut self, f: &Function) {
+        if let Some(cache) = self.cache.clone() {
+            if let Some(n) = &f.name {
+                self.arguments_bound |= n == "arguments";
+                self.depth += 1;
+                self.name(n);
+                self.depth -= 1;
+            }
+            if self.too_deep() {
+                return;
+            }
+            Refs::ensure(&cache, f, self.guard);
+            let mut map = cache.borrow_mut();
+            if let Some(c) = map.get_mut(&(f as *const Function as usize)) {
+                self.absorb(c);
+                // A function has one enclosing function, so its own names are not needed again.
+                c.own = FxSet::default();
+            }
+            return;
+        }
         self.depth += 1;
         if let Some(n) = &f.name {
             self.arguments_bound |= n == "arguments";

@@ -1,6 +1,6 @@
 //! JavaScript values.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use crate::bigint::BigInt;
@@ -132,8 +132,59 @@ pub(crate) const MAX_ROPE_BYTES: usize = 1 << 29;
 #[derive(Clone, Debug)]
 pub(crate) enum RopeChild {
     Flat(Rc<str>),
-    Buf(String),
+    /// The first `len` bytes of an append buffer shared by successive strings: `s + "x"`
+    /// pushes onto the buffer when `s` ends at the buffer's end, so strings built by
+    /// repeated appends share one buffer instead of copying a tree path per append.
+    Buf(AppendBuf),
     Node(Rc<RopeNode>),
+}
+
+/// A view of the first `len` bytes (`utf16` code units) of a shared, append-only buffer.
+/// Bytes past `len` belong to longer strings built on this one, never to this string.
+#[derive(Clone, Debug)]
+pub(crate) struct AppendBuf {
+    buf: Rc<RefCell<String>>,
+    len: usize,
+    utf16: usize,
+}
+
+/// Size an append buffer grows to before appends start a new one.
+const APPEND_BUF_MAX: usize = 4096;
+
+impl AppendBuf {
+    fn new(first: &Val, blen: usize) -> AppendBuf {
+        let mut s = String::with_capacity(128.max(blen));
+        let utf16 = append_val_into_buf(first, &mut s);
+        AppendBuf { len: s.len(), buf: Rc::new(RefCell::new(s)), utf16 }
+    }
+
+    /// Whether `b` bytes can be appended in place: this view ends at the buffer's end and
+    /// the buffer has room.
+    fn can_extend(&self, b: usize) -> bool {
+        let buf = self.buf.borrow();
+        buf.len() == self.len && self.len + b <= APPEND_BUF_MAX
+    }
+
+    /// Appends `b` to the buffer (after [`AppendBuf::can_extend`]) and returns its UTF-16
+    /// length.
+    fn extend(&self, b: &Val) -> usize {
+        // Flatten first: `b` may be a view of this very buffer (`s + s`).
+        let piece: Rc<str> = match b {
+            Val::String(s) => Rc::clone(s),
+            Val::Rope(r) => r.flatten(),
+            _ => unreachable!(),
+        };
+        self.buf.borrow_mut().push_str(&piece);
+        utf16_len(&piece)
+    }
+
+    fn push_to(&self, out: &mut String) {
+        out.push_str(&self.buf.borrow()[..self.len]);
+    }
+
+    fn to_rc(&self) -> Rc<str> {
+        Rc::from(&self.buf.borrow()[..self.len])
+    }
 }
 
 impl RopeChild {
@@ -149,7 +200,7 @@ impl RopeChild {
     fn byte_len(&self) -> usize {
         match self {
             RopeChild::Flat(s) => s.len(),
-            RopeChild::Buf(s) => s.len(),
+            RopeChild::Buf(b) => b.len,
             RopeChild::Node(n) => n.byte_len,
         }
     }
@@ -158,7 +209,7 @@ impl RopeChild {
     fn utf16_len(&self) -> usize {
         match self {
             RopeChild::Flat(s) => utf16_len(s),
-            RopeChild::Buf(s) => utf16_len(s),
+            RopeChild::Buf(b) => b.utf16,
             RopeChild::Node(n) => n.utf16_len,
         }
     }
@@ -203,6 +254,18 @@ impl RopeNode {
             right,
             flat: OnceCell::new(),
         }))
+    }
+
+    /// `head` followed by a new append buffer holding `b`, with the buffer at the top right
+    /// so the following appends find it. The previous buffer (if `head` ends in one) folds
+    /// into the balanced left side.
+    fn with_new_buf(head: RopeChild, b: &Val, blen: usize) -> Rc<RopeNode> {
+        let left = match head {
+            RopeChild::Node(n) if matches!(n.right, RopeChild::Buf(_)) => Self::concat_balanced(n.left.clone(), n.right.clone()),
+            other => other,
+        };
+        let RopeChild::Node(n) = Self::make_node(left, RopeChild::Buf(AppendBuf::new(b, blen))) else { unreachable!() };
+        n
     }
 
     /// Balances `left` + `right` via AVL single/double rotations so tree depth stays `O(log N)`.
@@ -252,7 +315,7 @@ impl RopeNode {
         while let Some(part) = stack.pop() {
             match part {
                 RopeChild::Flat(s) => out.push_str(s),
-                RopeChild::Buf(s) => out.push_str(s),
+                RopeChild::Buf(b) => b.push_to(&mut out),
                 RopeChild::Node(n) => {
                     if let Some(s) = n.flat.get() {
                         out.push_str(s);
@@ -454,43 +517,34 @@ pub(crate) fn concat_str_vals(mut a: Val, b: Val) -> Option<Val> {
         return Some(Val::String(Rc::from(s)));
     }
     if let Val::Rope(ref mut r) = a
-        && let Some(node) = Rc::get_mut(r)
-        && let RopeChild::Buf(ref mut buf) = node.right
+        && let RopeChild::Buf(ref ab) = r.right
+        && ab.can_extend(blen)
     {
-        if buf.len() + blen <= 4096 {
-            let b_u16 = append_val_into_buf(&b, buf);
+        let b_u16 = ab.extend(&b);
+        let view = AppendBuf { buf: Rc::clone(&ab.buf), len: ab.len + blen, utf16: ab.utf16 + b_u16 };
+        if let Some(node) = Rc::get_mut(r) {
+            node.right = RopeChild::Buf(view);
             node.byte_len += blen;
             node.utf16_len += b_u16;
             node.flat.take();
             return Some(a);
         }
-        if blen <= 256 {
-            let old_buf = std::mem::take(buf);
-            let old_left = std::mem::replace(&mut node.left, RopeChild::Buf(String::new()));
-            let new_left = RopeNode::concat_balanced(old_left, RopeChild::Flat(Rc::from(old_buf)));
-            let mut new_buf = String::with_capacity(128.max(blen));
-            let b_u16 = append_val_into_buf(&b, &mut new_buf);
-            node.left = new_left;
-            node.height = node.left.height().saturating_add(1);
-            node.right = RopeChild::Buf(new_buf);
-            node.byte_len += blen;
-            node.utf16_len += b_u16;
-            node.flat.take();
-            return Some(a);
-        }
+        // Shared (the variable still holds `a`): a new node over the same buffer.
+        return Some(Val::Rope(Rc::new(RopeNode {
+            byte_len: r.byte_len + blen,
+            utf16_len: r.utf16_len + b_u16,
+            height: r.height,
+            left: r.left.clone(),
+            right: RopeChild::Buf(view),
+            flat: OnceCell::new(),
+        })));
     }
-    if matches!(a, Val::String(_)) && blen <= 256 {
-        let mut buf = String::with_capacity(128.max(blen));
-        append_val_into_buf(&b, &mut buf);
-        return Some(match RopeNode::concat_balanced(a.into_rope_child(), RopeChild::Buf(buf)) {
-            RopeChild::Flat(s) => Val::String(s),
-            RopeChild::Buf(s) => Val::String(Rc::from(s)),
-            RopeChild::Node(n) => Val::Rope(n),
-        });
+    if blen <= 256 {
+        return Some(Val::Rope(RopeNode::with_new_buf(a.into_rope_child(), &b, blen)));
     }
     match RopeNode::concat_balanced(a.into_rope_child(), b.into_rope_child()) {
         RopeChild::Flat(s) => Some(Val::String(s)),
-        RopeChild::Buf(s) => Some(Val::String(Rc::from(s))),
+        RopeChild::Buf(b) => Some(Val::String(b.to_rc())),
         RopeChild::Node(n) => Some(Val::Rope(n)),
     }
 }

@@ -1171,11 +1171,16 @@
     if (!lhas(values, value)) throw new RangeErr('Value ' + value + ' out of range for ' + property);
     return value;
   }
+  // The native handle of a number format's options, made on first use.
+  function numberHandle(s) {
+    if (s.nfHandle === undefined) s.nfHandle = H.nfPrepare(s.dataLocale, s.native);
+    return s.nfHandle;
+  }
   function formatNumeric(s, x) {
-    return H.nfFmt(s.dataLocale, s.native, x);
+    return H.nfFmt(numberHandle(s), undefined, x);
   }
   function formatNumericToParts(s, x) {
-    return H.nfParts(s.dataLocale, s.native, x);
+    return H.nfParts(numberHandle(s), undefined, x);
   }
   // UnwrapNumberFormat, with the legacy `Intl.FallbackSymbol` path.
   function unwrapNumberFormat(nf, method) {
@@ -2121,13 +2126,12 @@
       if (seg.list === undefined) seg.list = H.seg(seg.granularity, seg.string);
       return seg.list;
     }
+    // Object literals define their properties (CreateDataProperty), like the spec's steps.
     function segmentData(seg, item) {
-      var o = {};
-      cdp(o, 'segment', item.segment);
-      cdp(o, 'index', item.index);
-      cdp(o, 'input', seg.string);
-      if (seg.granularity === 'word') cdp(o, 'isWordLike', !!item.isWordLike);
-      return o;
+      if (seg.granularity === 'word') {
+        return { segment: item.segment, index: item.index, input: seg.string, isWordLike: !!item.isWordLike };
+      }
+      return { segment: item.segment, index: item.index, input: seg.string };
     }
     defMethod(proto, 'segment', function (string) {
       var s = requireSlots(this, 'Segmenter', 'segment');
@@ -2145,10 +2149,15 @@
       n = NumberIsNaN(n) ? 0 : (n < 0 ? -MathFloor(-n) : MathFloor(n));
       if (n < 0 || n >= ss.string.length) return undefined;
       var list = boundaries(ss);
-      for (var i = 0; i < list.length; i++) {
-        var it = list[i];
-        if (n >= it.index && n < it.index + it.segment.length) return segmentData(ss, it);
+      // Binary search for the last segment starting at or before n.
+      var lo = 0, hi = list.length;
+      while (lo < hi) {
+        var mid = (lo + hi) >>> 1;
+        if (list[mid].index <= n) lo = mid + 1;
+        else hi = mid;
       }
+      var it = list[lo - 1];
+      if (it !== undefined && n < it.index + it.segment.length) return segmentData(ss, it);
       return undefined;
     }, 1);
     var iterFn = setName(function () {

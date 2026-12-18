@@ -5,12 +5,14 @@
 //! between two code points. Word and sentence rules first skip the characters that rule WB4 /
 //! SB5 attach to what precedes them, so the remaining rules look at the "real" neighbours.
 //!
-//! Dictionary-based word breaking for scripts written without spaces (Thai, Lao, Khmer,
-//! Myanmar, Chinese, Japanese), which ICU adds on top of UAX #29, is not done: those scripts
-//! segment by the default rules.
+//! `Intl.Segmenter` words follow ICU, as browsers do: its variant of the word rules
+//! (`icu_word_classes`) gives each word a rule status (number, letter, kana/ideograph or none),
+//! and the dictionary engines of `dictbreak` split text in scripts written without spaces
+//! (Thai, Lao, Khmer, Myanmar, Chinese, Japanese). `segment_uax29` keeps the plain rules.
 //!
 //! Pure safe Rust (`#![forbid(unsafe_code)]`).
 
+use super::dictbreak as dict;
 use super::segment_data as data;
 
 // ---------------------------------------------------------------------------------------
@@ -67,6 +69,9 @@ mod wb {
     pub const NUMERIC: u8 = 16;
     pub const EXTEND_NUM_LET: u8 = 17;
     pub const WSEG_SPACE: u8 = 18;
+    /// ICU's `$HangulSyllable` (not a Unicode value).
+    pub const HANGUL: u8 = 19;
+    pub const OTHER: u8 = 0;
 }
 
 /// Sentence_Break values (indices of `SB_NAMES`).
@@ -180,9 +185,41 @@ fn wb_ignorable(p: u8) -> bool {
     matches!(p, wb::EXTEND | wb::FORMAT | wb::ZWJ)
 }
 
-/// The boundaries of words, as indices into `cps` (0 and `cps.len()` included).
+/// The boundaries of words by the default UAX #29 rules, as indices into `cps` (0 and
+/// `cps.len()` included).
 pub fn word_boundaries(cps: &[u32]) -> Vec<usize> {
     let raw: Vec<u8> = cps.iter().map(|&c| lookup(data::WB, c)).collect();
+    word_rules(cps, &raw, None)
+}
+
+/// ICU's word classes (its `word.txt` rules, which `Intl.Segmenter` uses): Hangul syllables
+/// are not letters, Han, kana and Hangul join only their own kind, and the letters of
+/// scripts written without spaces (Line_Break=Complex_Context) count as letters.
+pub fn icu_word_classes(cps: &[u32]) -> Vec<u8> {
+    cps.iter()
+        .map(|&c| {
+            let p = lookup(data::WB, c);
+            if dict::is_hangul_syllable(c) {
+                return wb::HANGUL;
+            }
+            if dict::is_kana_kanji(c) {
+                return match p {
+                    wb::ALETTER => wb::OTHER,
+                    wb::EXTEND if dict::script_of(c) == dict::script::HAN => wb::OTHER,
+                    _ => p,
+                };
+            }
+            if dict::is_complex_context(c) && p != wb::EXTEND && lookup(data::GCB, c) != gcb::CONTROL {
+                return wb::ALETTER;
+            }
+            p
+        })
+        .collect()
+}
+
+/// The word rules over the classes `raw`. With `icu`, the flags of ICU's two extra rules:
+/// two kana or kanji in a row, or two Hangul syllables in a row, stay together.
+fn word_rules(cps: &[u32], raw: &[u8], icu: Option<&[bool]>) -> Vec<usize> {
     let n = cps.len();
     let mut out = vec![0];
     if n == 0 {
@@ -214,6 +251,11 @@ pub fn word_boundaries(cps: &[u32]) -> Vec<usize> {
             }
             if ra == wb::WSEG_SPACE && rb == wb::WSEG_SPACE {
                 break 'rule false; // WB3d
+            }
+            if let Some(kk) = icu
+                && (kk[i - 1] && kk[i] || ra == wb::HANGUL && rb == wb::HANGUL)
+            {
+                break 'rule false; // ICU: $KanaKanji $KanaKanji, $HangulSyllable $HangulSyllable
             }
             let k = pos[i];
             if k == usize::MAX {
@@ -273,17 +315,82 @@ pub fn word_boundaries(cps: &[u32]) -> Vec<usize> {
     out
 }
 
-/// Whether a word segment counts as a word (ECMA-402 `isWordLike`): it holds a letter, a
-/// number, kana or an ideograph, not only spaces, punctuation or symbols.
-pub fn is_word_like(cps: &[u32]) -> bool {
-    cps.iter().any(|&c| {
-        let p = lookup(data::WB, c);
-        if matches!(p, wb::ALETTER | wb::HEBREW | wb::NUMERIC | wb::KATAKANA) {
-            return true;
+/// ICU's rule status of the word segment `cps[a..b]` with ICU classes `cls`: 0 when it is
+/// no word (spaces, punctuation, symbols), 100 a number, 200 a letter word, 400 kana or
+/// ideographs. `Intl.Segmenter` calls a segment word-like from 100 on.
+pub fn icu_word_status(cps: &[u32], cls: &[u8], a: usize, b: usize) -> u32 {
+    let ignorable = |k: usize| wb_ignorable(cls[k]);
+    // The last character that is not attached to what precedes it.
+    let Some(last) = (a..b).rev().find(|&k| !ignorable(k) || k == a) else {
+        return 0;
+    };
+    if ignorable(last) {
+        return 0;
+    }
+    let trailing = last + 1 < b;
+    let prev_real = (a..last).rev().find(|&k| !ignorable(k));
+    let c = cps[last];
+    let p = cls[last];
+    if p == wb::HANGUL {
+        // `$HangulSyllable {200}` takes no trailing Extend or Format characters.
+        return if trailing { 0 } else { 200 };
+    }
+    if p == wb::KATAKANA || dict::script_of(c) == dict::script::HIRAGANA || dict::is_ideographic(c) {
+        return 400;
+    }
+    match p {
+        wb::NUMERIC => return 100,
+        wb::ALETTER | wb::HEBREW => return 200,
+        wb::SINGLE_QUOTE if prev_real.is_some_and(|k| cls[k] == wb::HEBREW) => return 200,
+        wb::EXTEND_NUM_LET => {
+            return match prev_real.map(|k| cls[k]) {
+                Some(wb::ALETTER | wb::HEBREW | wb::EXTEND_NUM_LET) => 200,
+                Some(wb::NUMERIC) => 100,
+                Some(wb::KATAKANA) => 400,
+                _ => 0,
+            };
         }
-        // Scripts written without word separators have no Word_Break letter value.
-        char::from_u32(c).is_some_and(|ch| ch.is_alphabetic())
-    })
+        _ => {}
+    }
+    // `$KanaKanji $KanaKanji {400}` for kanji that are not Ideographic (radicals).
+    if !trailing && last > a && dict::is_kana_kanji(c) && dict::is_kana_kanji(cps[last - 1]) {
+        return 400;
+    }
+    0
+}
+
+/// ICU's word boundaries with each segment's rule status (see [`icu_word_status`]):
+/// the rule-based words, with those holding Thai, Lao, Khmer, Myanmar, Chinese or Japanese
+/// text split further by the dictionary engines. Parts of one rule-based word share its
+/// status.
+pub fn icu_word_segments(cps: &[u32]) -> (Vec<usize>, Vec<u32>) {
+    let cls = icu_word_classes(cps);
+    let kk: Vec<bool> = cps.iter().map(|&c| dict::is_kana_kanji(c)).collect();
+    let rule = word_rules(cps, &cls, Some(&kk));
+    let mut bounds = vec![0];
+    let mut status = Vec::with_capacity(rule.len());
+    let mut pass = dict::Pass::default();
+    for w in rule.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a == b {
+            continue;
+        }
+        let st = icu_word_status(cps, &cls, a, b);
+        let split = if cps[a..b].iter().any(|&c| dict::is_dictionary_char(c)) { pass.populate(cps, a, b) } else { None };
+        match split {
+            Some(parts) => {
+                for &p in &parts[1..] {
+                    bounds.push(p);
+                    status.push(st);
+                }
+            }
+            None => {
+                bounds.push(b);
+                status.push(st);
+            }
+        }
+    }
+    (bounds, status)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -394,17 +501,35 @@ pub struct Segment {
     pub is_word_like: Option<bool>,
 }
 
-/// Splits `input` into segments of the given granularity (`grapheme`, `word`, `sentence`).
+/// Splits `input` into segments of the given granularity (`grapheme`, `word`, `sentence`)
+/// the way `Intl.Segmenter` does: words by ICU's rules and dictionaries.
 pub fn segment_text(input: &str, granularity: &str) -> Vec<Segment> {
+    let cps: Vec<u32> = input.chars().map(|c| c as u32).collect();
+    match granularity {
+        "word" => {
+            let (bounds, status) = icu_word_segments(&cps);
+            segments(&cps, &bounds, Some(&status))
+        }
+        "sentence" => segments(&cps, &sentence_boundaries(&cps), None),
+        _ => segments(&cps, &grapheme_boundaries(&cps), None),
+    }
+}
+
+/// Splits `input` by the default rules of UAX #29 alone (its conformance tests use these).
+pub fn segment_uax29(input: &str, granularity: &str) -> Vec<Segment> {
     let cps: Vec<u32> = input.chars().map(|c| c as u32).collect();
     let bounds = match granularity {
         "word" => word_boundaries(&cps),
         "sentence" => sentence_boundaries(&cps),
         _ => grapheme_boundaries(&cps),
     };
+    segments(&cps, &bounds, None)
+}
+
+fn segments(cps: &[u32], bounds: &[usize], status: Option<&[u32]>) -> Vec<Segment> {
     let mut out = Vec::with_capacity(bounds.len());
     let mut utf16 = 0usize;
-    for w in bounds.windows(2) {
+    for (i, w) in bounds.windows(2).enumerate() {
         let (a, b) = (w[0], w[1]);
         if a == b {
             continue;
@@ -412,11 +537,7 @@ pub fn segment_text(input: &str, granularity: &str) -> Vec<Segment> {
         let piece = &cps[a..b];
         let segment: String = piece.iter().filter_map(|&c| char::from_u32(c)).collect();
         let len16: usize = piece.iter().map(|&c| if c >= 0x10000 { 2 } else { 1 }).sum();
-        out.push(Segment {
-            segment,
-            utf16_index: utf16,
-            is_word_like: (granularity == "word").then(|| is_word_like(piece)),
-        });
+        out.push(Segment { segment, utf16_index: utf16, is_word_like: status.map(|st| st[i] >= 100) });
         utf16 += len16;
     }
     out
