@@ -141,6 +141,46 @@ pub fn root_of(tree: &DomTree, node: NodeId) -> NodeId {
     cur
 }
 
+/// `Node.DOCUMENT_POSITION_*` bits (WHATWG DOM §4.4).
+pub mod document_position {
+    pub const DISCONNECTED: u16 = 1;
+    pub const PRECEDING: u16 = 2;
+    pub const FOLLOWING: u16 = 4;
+    pub const CONTAINS: u16 = 8;
+    pub const CONTAINED_BY: u16 = 16;
+    pub const IMPLEMENTATION_SPECIFIC: u16 = 32;
+}
+
+/// `reference.compareDocumentPosition(other)` for two tree nodes (WHATWG DOM §4.4):
+/// where `other` sits relative to `reference`. Nodes in different trees are ordered by
+/// node id, so the answer is consistent and flips when the arguments swap.
+pub fn compare_document_position(tree: &DomTree, reference: NodeId, other: NodeId) -> u16 {
+    use document_position::*;
+    if reference == other {
+        return 0;
+    }
+    let path_ref = root_path(tree, reference);
+    let path_other = root_path(tree, other);
+    if path_ref.first() != path_other.first() {
+        let other_first = other.raw() < reference.raw();
+        return DISCONNECTED | IMPLEMENTATION_SPECIFIC | if other_first { PRECEDING } else { FOLLOWING };
+    }
+    // `other` is an ancestor of `reference`: it contains it and comes first.
+    if path_ref.contains(&other) {
+        return CONTAINS | PRECEDING;
+    }
+    if path_other.contains(&reference) {
+        return CONTAINED_BY | FOLLOWING;
+    }
+    let mut lca = 0;
+    while lca + 1 < path_ref.len() && lca + 1 < path_other.len() && path_ref[lca + 1] == path_other[lca + 1] {
+        lca += 1;
+    }
+    let idx_ref = child_index(tree, path_ref[lca + 1]).unwrap_or(0);
+    let idx_other = child_index(tree, path_other[lca + 1]).unwrap_or(0);
+    if idx_other < idx_ref { PRECEDING } else { FOLLOWING }
+}
+
 /// Compares two boundary points `a` and `b` in tree order (WHATWG DOM §5.2).
 /// Returns `Err(WrongDocumentError)` if `a` and `b` do not share the same tree root.
 pub fn compare_boundary_points_raw(
@@ -375,6 +415,12 @@ impl Range {
     pub fn new(root: NodeId) -> Self {
         let bp = BoundaryPoint::new(root, 0);
         Self { start: bp, end: bp }
+    }
+
+    /// A range with the given boundary points, as an algorithm that has already
+    /// validated them sets both at once.
+    pub fn from_points(start: BoundaryPoint, end: BoundaryPoint) -> Self {
+        Self { start, end }
     }
 
     pub fn start_container(&self) -> NodeId {
@@ -1049,6 +1095,28 @@ impl Range {
         }
     }
 
+    /// After a split: a boundary point in `parent` just past the split node (offset
+    /// `index + 1`) moves past the new node too (WHATWG DOM "split a Text node", 7.4-7.5).
+    pub fn adjust_for_split_parent(&mut self, parent: NodeId, index: usize) {
+        for bp in [&mut self.start, &mut self.end] {
+            if bp.container == parent && bp.offset == index + 1 {
+                bp.offset += 1;
+            }
+        }
+    }
+
+    /// `normalize()` merged `merged` (child `index` of `parent`) into `into` at character
+    /// offset `at`: points in it or just before it follow its data.
+    pub fn adjust_for_merge_text(&mut self, merged: NodeId, parent: Option<NodeId>, index: usize, into: NodeId, at: usize) {
+        for bp in [&mut self.start, &mut self.end] {
+            if bp.container == merged {
+                *bp = BoundaryPoint::new(into, at + bp.offset);
+            } else if Some(bp.container) == parent && bp.offset == index {
+                *bp = BoundaryPoint::new(into, at);
+            }
+        }
+    }
+
     /// Adjusts boundary points when character data in `node` replaces `[offset..offset+removed_len)`
     /// with `inserted_len` characters.
     pub fn adjust_for_replace_data(
@@ -1123,14 +1191,51 @@ impl LiveRangeRegistry {
     }
 
     pub fn notify_remove(&mut self, tree: &DomTree, removed: NodeId, old_parent: NodeId, index: usize) {
+        if self.ranges.is_empty() {
+            return;
+        }
+        // Many ranges share containers: ask "is this container inside the removed
+        // subtree?" once per container. A removed leaf contains only itself.
+        let leaf = tree.get_node(removed).is_none_or(|n| n.first_child.is_none());
+        let mut inside: HashMap<NodeId, bool> = HashMap::new();
+        let mut within = |c: NodeId| -> bool {
+            if c == removed {
+                return true;
+            }
+            if leaf {
+                return false;
+            }
+            *inside.entry(c).or_insert_with(|| tree.is_inclusive_ancestor(removed, c))
+        };
         for r in self.ranges.values_mut() {
-            r.adjust_for_remove(tree, removed, old_parent, index);
+            if within(r.start.container) {
+                r.start = BoundaryPoint::new(old_parent, index);
+            } else if r.start.container == old_parent && r.start.offset > index {
+                r.start.offset -= 1;
+            }
+            if within(r.end.container) {
+                r.end = BoundaryPoint::new(old_parent, index);
+            } else if r.end.container == old_parent && r.end.offset > index {
+                r.end.offset -= 1;
+            }
         }
     }
 
     pub fn notify_split_text(&mut self, old_text: NodeId, new_text: NodeId, offset: usize) {
         for r in self.ranges.values_mut() {
             r.adjust_for_split_text(old_text, new_text, offset);
+        }
+    }
+
+    pub fn notify_split_parent(&mut self, parent: NodeId, index: usize) {
+        for r in self.ranges.values_mut() {
+            r.adjust_for_split_parent(parent, index);
+        }
+    }
+
+    pub fn notify_merge_text(&mut self, merged: NodeId, parent: Option<NodeId>, index: usize, into: NodeId, at: usize) {
+        for r in self.ranges.values_mut() {
+            r.adjust_for_merge_text(merged, parent, index, into, at);
         }
     }
 

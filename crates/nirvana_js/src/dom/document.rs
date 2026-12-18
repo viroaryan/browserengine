@@ -8,7 +8,7 @@ use crate::dom::helpers::{collect_text_content, set_text_content};
 use crate::dom::selector::{collect_matching_descendants, find_descendant, CompiledSelector};
 use crate::dom::{parse_listener_options, DomHandle, ScrollIntent};
 use crate::events::EventTargetId;
-use crate::host::{arg, arg_num, arg_str, eval_cached_prelude, get, global_set, host_fn, js_str, node_id, to_str};
+use crate::host::{arg, arg_num, arg_str, dom_exception, eval_cached_prelude, get, global_set, host_fn, js_str, node_id, to_str};
 
 const PROXY_HELPERS: &str = r#"
     // Standard CSS property names, so `'opacity' in el.style` is true as in browsers.
@@ -369,20 +369,26 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
     });
     method(vm, d, &handle, "createElement", 1, |vm, h, args| {
         let tag = arg_str(vm, args, 0)?;
+        if !nirvana_dom::names::is_valid_element_local_name(&tag) {
+            return Err(dom_exception(vm, "InvalidCharacterError", &format!("'{tag}' is not a valid element name.")));
+        }
         let n = h.dom.borrow_mut().create_element(&tag);
         wrap(vm, h, Some(n))
     });
     method(vm, d, &handle, "createElementNS", 2, |vm, h, args| {
-        let ns_uri = arg_str(vm, args, 0)?;
-        let tag = arg_str(vm, args, 1)?;
-        // Qualified names may carry a prefix (`svg:rect`); the local name is stored.
-        let local = tag.rsplit(':').next().unwrap_or(&tag).to_string();
-        let namespace = match ns_uri.as_str() {
-            "http://www.w3.org/2000/svg" => nirvana_dom::Namespace::Svg,
-            "http://www.w3.org/1998/Math/MathML" => nirvana_dom::Namespace::MathMl,
-            _ => nirvana_dom::Namespace::Html,
+        use nirvana_dom::names::{NameContext, validate_and_extract};
+        let ns_uri = match arg(args, 0) {
+            Value::Null | Value::Undefined => None,
+            _ => Some(arg_str(vm, args, 0)?),
         };
-        let n = h.dom.borrow_mut().create_element_ns(&local, namespace);
+        let qualified = arg_str(vm, args, 1)?;
+        let name = match validate_and_extract(ns_uri.as_deref(), &qualified, NameContext::Element) {
+            Ok(n) => n,
+            Err(e) => {
+                return Err(dom_exception(vm, e.exception_name(), &format!("'{qualified}' is not a valid qualified name here.")));
+            }
+        };
+        let n = h.dom.borrow_mut().create_element_qualified(&name);
         wrap(vm, h, Some(n))
     });
     method(vm, d, &handle, "createTextNode", 1, |vm, h, args| {
@@ -431,7 +437,17 @@ pub fn init_dom(vm: &mut Vm, handle: DomHandle) -> Result<(), String> {
             Ok(Value::Undefined)
         })),
     );
-    for (prop, tag) in [("body", "body"), ("documentElement", "html"), ("head", "head")] {
+    // DOM §4.5: the document element is the document's element child, whatever its tag.
+    accessor(vm, d, &handle, "documentElement", |vm, h| {
+        let found = {
+            let dom = h.dom.borrow();
+            dom.children(dom.root_id())
+                .into_iter()
+                .find(|&c| dom.node_type(c) == Some(NodeType::Element) && dom.tag_name(c) != Some("__fragment__"))
+        };
+        wrap(vm, h, found)
+    }, None);
+    for (prop, tag) in [("body", "body"), ("head", "head")] {
         accessor(vm, d, &handle, prop, move |vm, h| {
             let found = first_element(h, |dom, n| is_tag(dom, n, tag));
             wrap(vm, h, found)

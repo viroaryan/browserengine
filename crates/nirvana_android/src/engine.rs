@@ -2662,6 +2662,7 @@ impl NirvanaEngine {
                 &form_state,
                 nirvana_core::geometry::Size::new(vw, vh),
             );
+            paint_document_selection(&mut list, root, &dom);
             if auto_dark {
                 nirvana_gfx::dark_mode::apply(&mut list);
             }
@@ -2829,6 +2830,9 @@ impl NirvanaEngine {
         {
             let mut sl = self.sync_layout.borrow_mut();
             sl.element_scroll = self.element_scroll.clone();
+        }
+        if let (Some(root), Some(dom)) = (self.layout_root.as_ref(), self.dom.as_ref()) {
+            js.set_text_layout(crate::sync_layout::text_layout(root, dom));
         }
         let Some(list) = self.display_list.clone() else { return };
         js.set_hit_tester(std::rc::Rc::new(move |x, y, sx, sy| nirvana_gfx::hit::hit_test_all(&list, x, y, sx, sy)));
@@ -5361,11 +5365,14 @@ impl NirvanaEngine {
         };
         let anim_events = self.css_timeline.take_events();
         if let Some(mut js) = self.js_runtime.take() {
+            // The slice decides whether timers start this frame; a callback that started
+            // runs to completion unless it is a runaway (the frame deadline).
             let mut timer_budget = ScriptBudget::new(
                 eff_script_deadline_ms,
                 limits.frame_script_iterations,
                 limits.frame_scripts,
-            );
+            )
+            .with_run_floor(limits.frame_script_deadline_ms);
             executed = js.step_timers_with_budget(delta_ms, &mut timer_budget);
             if executed > 0 {
                 self.smooth_sched.record_script_progress(sched_ns);
@@ -7619,6 +7626,34 @@ fn extract_meta_refresh_url(html: &str) -> Option<String> {
         search_pos = start + end_rel + 1;
     }
     None
+}
+
+/// Paints the document's selection (a script's `getSelection()` range) in the `Highlight`
+/// system colour behind each piece of selected text, so `background: Highlight` on a span
+/// looks the same as selecting it. A collapsed selection paints nothing.
+pub(crate) fn paint_document_selection(list: &mut nirvana_gfx::display_list::DisplayList, root: &LayoutBox, dom: &DomTree) {
+    use nirvana_gfx::display_list::DisplayCommand;
+    let Some(range) = dom.selection() else { return };
+    if range.start_container() == range.end_container() && range.start_offset() == range.end_offset() {
+        return;
+    }
+    let text = nirvana_layout::text_geometry::TextGeometry::collect(root, dom);
+    let color = nirvana_css::parser::SYSTEM_HIGHLIGHT;
+    for rect in text.range_rects(dom, range) {
+        // Behind the first text run it overlaps: above the backgrounds painted before that
+        // text, below the glyphs.
+        let at = list.commands.iter().position(|c| match c {
+            DisplayCommand::Text { origin, font_size, .. } => {
+                origin.x < rect.right() && origin.y >= rect.y() && origin.y - font_size * 0.5 <= rect.bottom()
+            }
+            _ => false,
+        });
+        let cmd = DisplayCommand::TextSelection { rect, color };
+        match at {
+            Some(i) => list.commands.insert(i, cmd),
+            None => list.push(cmd),
+        }
+    }
 }
 
 pub(crate) fn collect_js_layout_rects(b: &LayoutBox, out: &mut HashMap<NodeId, [f32; 5]>) {

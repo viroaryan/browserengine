@@ -408,6 +408,12 @@ fn th_page(url: &str, out: &str) -> i32 {
             engine.render();
         }
     }
+    // WPT_DEBUG=<js expression>: print it and the console when the harness gave no result.
+    if json.is_none()
+        && let Ok(expr) = std::env::var("WPT_DEBUG")
+    {
+        eprintln!("eval={:?} console={:?}", engine.evaluate_js(&expr), engine.js_logs());
+    }
     let json = json.unwrap_or_else(|| r#"{"status":2,"message":"no harness result","tests":[]}"#.to_string());
     match std::fs::write(out, json) {
         Ok(()) => 0,

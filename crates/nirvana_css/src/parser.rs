@@ -3866,10 +3866,34 @@ const NAMED_COLORS: &[(&str, [u8; 3])] = &[
     ("yellowgreen", [154, 205, 50]),
 ];
 
+/// CSS Color 4 §6.2 system colour `Highlight`: the background of selected text. The
+/// document selection is painted with it, so `background: Highlight` matches a selection.
+pub const SYSTEM_HIGHLIGHT: Rgba = Rgba { r: 181, g: 213, b: 255, a: 255 };
+/// System colour `HighlightText`: the text of a selection.
+pub const SYSTEM_HIGHLIGHT_TEXT: Rgba = Rgba { r: 0, g: 0, b: 0, a: 255 };
+
+/// System colours that do not depend on the colour scheme (CSS Color 4 §6.2). `Canvas`,
+/// `CanvasText` and their kin depend on `color-scheme` and are resolved while computing.
+fn system_color(lower: &str) -> Option<Rgba> {
+    Some(match lower {
+        "highlight" | "selecteditem" => SYSTEM_HIGHLIGHT,
+        "highlighttext" | "selecteditemtext" => SYSTEM_HIGHLIGHT_TEXT,
+        "mark" => Rgba::new(255, 255, 0, 255),
+        "marktext" => Rgba::new(0, 0, 0, 255),
+        "graytext" => Rgba::new(128, 128, 128, 255),
+        "accentcolor" => Rgba::new(0, 117, 255, 255),
+        "accentcolortext" => Rgba::new(255, 255, 255, 255),
+        _ => return None,
+    })
+}
+
 fn parse_named_color(name: &str) -> Option<Rgba> {
     let lower = name.to_ascii_lowercase();
     if lower == "transparent" {
         return Some(Rgba::new(0, 0, 0, 0));
+    }
+    if let Some(c) = system_color(&lower) {
+        return Some(c);
     }
     NAMED_COLORS
         .iter()

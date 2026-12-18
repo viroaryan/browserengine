@@ -116,3 +116,13 @@ macro_rules! eval_cached_prelude {
     }};
 }
 pub(crate) use eval_cached_prelude;
+
+/// A `DOMException` with the given name, built by the DOM prelude; a TypeError carrying
+/// the name when the prelude is not loaded yet.
+pub(crate) fn dom_exception(vm: &mut Vm, name: &str, message: &str) -> Value {
+    let args = [js_str(message), js_str(name)];
+    match call_global(vm, "__nirvanaDomEx", &args) {
+        Some(Ok(v)) => v,
+        _ => vm.type_error(&format!("{name}: {message}")),
+    }
+}

@@ -384,6 +384,13 @@ impl JsRuntime {
         }
     }
 
+    /// Publishes where the page's text was laid out, for Range and caret geometry.
+    pub fn set_text_layout(&self, text: crate::dom::TextLayoutRef) {
+        if let Some(ref handle) = self.dom_handle {
+            *handle.text_layout.borrow_mut() = Some(text);
+        }
+    }
+
     /// Connects the engine's forced style and layout pass: geometry and style reads made
     /// after the page changed run it first, so they see the change.
     pub fn set_layout_flush(&self, flush: crate::dom::LayoutFlush) {
@@ -936,7 +943,7 @@ impl JsRuntime {
             // stays queued for the next step instead of being dropped.
             let reserved = match budget.as_deref_mut() {
                 Some(budget) => match budget.reserve_script() {
-                    Ok(slice) => Some((slice, Instant::now() + Duration::from_millis(budget.remaining_ms().max(1)))),
+                    Ok(slice) => Some((slice, Instant::now() + Duration::from_millis(budget.run_deadline_ms()))),
                     Err(_) => {
                         self.counters.add_blocked_scripts(1);
                         break;

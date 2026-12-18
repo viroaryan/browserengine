@@ -129,7 +129,7 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     global_set(vm, "__nirvanaDeclarativeShadowMode", Value::Object(decl_mode));
 
     // __nirvanaTemplateContent(el) -> canonical DocumentFragment for HTMLTemplateElement.content
-    let h = handle;
+    let h = handle.clone();
     let tpl_content = host_fn(vm, "__nirvanaTemplateContent", 1, move |vm, _this, args, _| {
         let Some(id) = node_id(vm, &arg(args, 0)) else { return Ok(Value::Null) };
         if let Some(&frag_id) = h.template_contents.borrow().get(&id) {
@@ -170,10 +170,12 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     global_set(vm, "__nirvanaMeasureText", Value::Object(measure));
 
     install_media_natives(vm);
+    crate::dom::range::install_natives(vm, &handle);
 
     if let Err(e) = eval_cached_prelude!(vm, DOM_PRELUDE, "nirvana:dom_prelude") {
         eprintln!("nirvana_js: DOM prelude failed: {e}");
     }
+    crate::dom::range::eval_prelude(vm);
     if let Err(e) = eval_cached_prelude!(vm, MEDIA_PRELUDE, "nirvana:media_prelude") {
         eprintln!("nirvana_js: media prelude failed: {e}");
     }
@@ -188,6 +190,7 @@ pub fn install_dom_extras(vm: &mut Vm, handle: DomHandle) {
     {
         eprintln!("nirvana_js: canvas prelude failed: {e}");
     }
+    crate::dom::element::adopt_natives_now(vm, &handle);
 }
 
 /// Gives a fresh node wrapper the constructor prototype matching its node type and tag,

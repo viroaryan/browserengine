@@ -12,6 +12,8 @@ pub enum DomError {
     NotAnElement,
     CannotAppendToLeafNode,
     CannotAppendDocumentRoot,
+    /// An offset past the end of a node's data (`IndexSizeError`).
+    IndexOutOfRange,
 }
 
 impl std::fmt::Display for DomError {
@@ -19,6 +21,7 @@ impl std::fmt::Display for DomError {
         match self {
             Self::NodeNotFound => write!(f, "Node not found in DOM arena"),
             Self::CycleDetected => write!(f, "Cycle detected in DOM tree mutation"),
+            Self::IndexOutOfRange => write!(f, "Offset is past the end of the node's data"),
             Self::NotAnElement => write!(f, "Target node is not an element"),
             Self::CannotAppendToLeafNode => write!(f, "Cannot append children to a text or comment node"),
             Self::CannotAppendDocumentRoot => write!(f, "Cannot append document root as a child node"),
@@ -59,6 +62,28 @@ pub struct DomTree {
     /// a fragment parser created (`innerHTML`, `insertAdjacentHTML`). They never run
     /// (HTML §4.12.1.1 "prepare the script element").
     started_scripts: HashSet<NodeId>,
+    /// Live `Range`s over this tree, kept valid across mutations (WHATWG DOM §5.2).
+    live_ranges: crate::range_selection::LiveRangeRegistry,
+    /// The live range the document's selection holds (Selection API §2), painted as a
+    /// highlight. Changing it changes `version`, so the page repaints.
+    selection_range: Option<u64>,
+    /// The XML-only character data kinds: CDATA sections (kept as Text) and processing
+    /// instructions (kept as Comments, which are not rendered either).
+    char_kinds: HashMap<NodeId, CharKind>,
+    /// Names of elements that `createElementNS` made outside the defaults: a prefix, a
+    /// namespace other than HTML, SVG and MathML, or a local name with upper-case letters
+    /// (element tag names are otherwise stored lower-cased).
+    element_names: HashMap<NodeId, crate::names::QualifiedName>,
+}
+
+/// What a Text or Comment node stands for when it is not a plain one (WHATWG DOM §4.11,
+/// §4.13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CharKind {
+    /// A `CDATASection` (a Text node).
+    CData,
+    /// A `ProcessingInstruction` with this target (a Comment node holding its data).
+    ProcessingInstruction(String),
 }
 
 /// Which elements the user is interacting with. Not part of the document's content, but
@@ -101,6 +126,10 @@ impl DomTree {
             version: next_dom_version(),
             element_state: ElementState::default(),
             started_scripts: HashSet::new(),
+            live_ranges: crate::range_selection::LiveRangeRegistry::new(),
+            selection_range: None,
+            char_kinds: HashMap::new(),
+            element_names: HashMap::new(),
         }
     }
 
@@ -386,6 +415,85 @@ impl DomTree {
             .alloc(Node::new(NodeData::Comment(comment.to_string())))
     }
 
+    /// Creates a `CDATASection` node holding `data`.
+    pub fn create_cdata_section(&mut self, data: &str) -> NodeId {
+        let id = self.create_text(data);
+        self.char_kinds.insert(id, CharKind::CData);
+        id
+    }
+
+    /// Creates a `ProcessingInstruction` node `<?target data?>`.
+    pub fn create_processing_instruction(&mut self, target: &str, data: &str) -> NodeId {
+        let id = self.create_comment(data);
+        self.char_kinds.insert(id, CharKind::ProcessingInstruction(target.to_string()));
+        id
+    }
+
+    /// The XML-only kind of a Text or Comment node, if it has one.
+    pub fn char_kind(&self, id: NodeId) -> Option<&CharKind> {
+        self.char_kinds.get(&id)
+    }
+
+    /// Gives `id` the kind of node `like` has (for clones).
+    pub fn copy_char_kind(&mut self, like: NodeId, id: NodeId) {
+        if let Some(k) = self.char_kinds.get(&like).cloned() {
+            self.char_kinds.insert(id, k);
+        }
+    }
+
+    /// Creates an element from a name that "validate and extract" accepted
+    /// (`createElementNS`). HTML, SVG and MathML names without a prefix are stored the
+    /// usual way; any other name is remembered beside the element.
+    pub fn create_element_qualified(&mut self, name: &crate::names::QualifiedName) -> NodeId {
+        use crate::names::{HTML_NS, MATHML_NS, SVG_NS};
+        let namespace = match name.namespace.as_deref() {
+            Some(SVG_NS) => Namespace::Svg,
+            Some(MATHML_NS) => Namespace::MathMl,
+            _ => Namespace::Html,
+        };
+        let id = self.create_element_ns(&name.local_name, namespace);
+        let standard = matches!(name.namespace.as_deref(), Some(HTML_NS | SVG_NS | MATHML_NS));
+        if !standard || name.prefix.is_some() || name.local_name.chars().any(|c| c.is_ascii_uppercase()) {
+            self.element_names.insert(id, name.clone());
+        }
+        id
+    }
+
+    /// The namespace, prefix and local name of an element (WHATWG DOM §4.9).
+    pub fn element_name(&self, id: NodeId) -> Option<crate::names::QualifiedName> {
+        use crate::names::{HTML_NS, MATHML_NS, SVG_NS};
+        if let Some(n) = self.element_names.get(&id) {
+            return Some(n.clone());
+        }
+        let NodeData::Element(data) = &self.arena.get(id)?.data else { return None };
+        let ns = match data.namespace {
+            Namespace::Html => HTML_NS,
+            Namespace::Svg => SVG_NS,
+            Namespace::MathMl => MATHML_NS,
+        };
+        Some(crate::names::QualifiedName { namespace: Some(ns.to_string()), prefix: None, local_name: data.tag_name.clone() })
+    }
+
+    /// The element's `tagName` in an HTML document: its qualified name, upper-cased when
+    /// the element is in the HTML namespace.
+    pub fn html_tag_name(&self, id: NodeId) -> Option<String> {
+        let name = self.element_name(id)?;
+        let q = name.qualified();
+        Some(if name.namespace.as_deref() == Some(crate::names::HTML_NS) { q.to_ascii_uppercase() } else { q })
+    }
+
+    /// Gives element `id` the name element `like` has (for clones).
+    pub fn copy_element_name(&mut self, like: NodeId, id: NodeId) {
+        if let Some(n) = self.element_names.get(&like).cloned() {
+            self.element_names.insert(id, n);
+        }
+    }
+
+    /// True for a Text node that is not a CDATA section ("exclusive Text node").
+    pub fn is_exclusive_text(&self, id: NodeId) -> bool {
+        matches!(self.arena.get(id).map(|x| &x.data), Some(NodeData::Text(_))) && !self.char_kinds.contains_key(&id)
+    }
+
     pub fn get_node(&self, id: NodeId) -> Option<&Node> {
         self.arena.get(id)
     }
@@ -493,6 +601,7 @@ impl DomTree {
 
         // Detach child from old parent/siblings if it was attached anywhere
         self.detach_node(child)?;
+        let insert_index = (!self.live_ranges.is_empty()).then(|| self.child_count(parent));
 
         // Attach child to parent
         let old_last_child = self
@@ -526,6 +635,9 @@ impl DomTree {
                 parent_node.first_child = Some(child);
                 parent_node.last_child = Some(child);
             }
+        }
+        if let Some(index) = insert_index {
+            self.live_ranges.notify_insert(parent, index, 1);
         }
 
         Ok(())
@@ -575,6 +687,7 @@ impl DomTree {
         }
 
         self.detach_node(new_child)?;
+        let insert_index = (!self.live_ranges.is_empty()).then(|| self.index_in_parent(ref_id));
 
         let prev_of_ref = self.arena.get(ref_id).and_then(|n| n.prev_sibling);
         if let Some(prev_id) = prev_of_ref {
@@ -591,6 +704,9 @@ impl DomTree {
             child_node.parent = Some(parent);
             child_node.prev_sibling = prev_of_ref;
             child_node.next_sibling = Some(ref_id);
+        }
+        if let Some(index) = insert_index {
+            self.live_ranges.notify_insert(parent, index, 1);
         }
 
         Ok(())
@@ -612,6 +728,10 @@ impl DomTree {
         let (parent, prev, next) = match self.arena.get(node_id) {
             Some(n) => (n.parent, n.prev_sibling, n.next_sibling),
             None => return Err(DomError::NodeNotFound),
+        };
+        let removed_at = match parent {
+            Some(p) if !self.live_ranges.is_empty() => Some((p, self.index_in_parent(node_id))),
+            _ => None,
         };
 
         if let Some(parent_node) = parent.and_then(|id| self.arena.get_mut(id)) {
@@ -636,7 +756,272 @@ impl DomTree {
             node.prev_sibling = None;
             node.next_sibling = None;
         }
+        if let Some((old_parent, index)) = removed_at {
+            // The detached subtree keeps its inner links, so boundary points inside it are
+            // still found by walking up to `node_id`.
+            let mut ranges = std::mem::take(&mut self.live_ranges);
+            ranges.notify_remove(self, node_id, old_parent, index);
+            self.live_ranges = ranges;
+        }
 
         Ok(())
     }
+
+    /// The position of `node` among its parent's children (0 when it has no parent).
+    /// WHATWG DOM §4.2.3 "ensure pre-insert validity" (and its replace-a-child variant
+    /// when `replacing` names the child being replaced): `Err` carries the name of the
+    /// DOMException to throw. Fragments are elements tagged `__fragment__` here.
+    pub fn check_pre_insert(
+        &self,
+        parent: NodeId,
+        node: NodeId,
+        child: Option<NodeId>,
+        replacing: Option<NodeId>,
+    ) -> Result<(), &'static str> {
+        let (Some(p), Some(n)) = (self.get_node(parent), self.get_node(node)) else {
+            return Err("NotFoundError");
+        };
+        // 1. Only documents, fragments and elements hold children.
+        if matches!(p.data, NodeData::Text(_) | NodeData::Comment(_)) {
+            return Err("HierarchyRequestError");
+        }
+        // 2. A node cannot go inside itself or its own descendants.
+        if self.is_inclusive_ancestor(node, parent) {
+            return Err("HierarchyRequestError");
+        }
+        // 3. The reference (or replaced) child must belong to `parent`.
+        if let Some(c) = child.or(replacing)
+            && self.parent(c) != Some(parent)
+        {
+            return Err("NotFoundError");
+        }
+        // 4. A document is never inserted.
+        if matches!(n.data, NodeData::Document) {
+            return Err("HierarchyRequestError");
+        }
+        let node_is_text = matches!(n.data, NodeData::Text(_))
+            && !matches!(self.char_kind(node), Some(CharKind::ProcessingInstruction(_)));
+        // 5. Text never sits directly under a document.
+        if node_is_text && matches!(p.data, NodeData::Document) {
+            return Err("HierarchyRequestError");
+        }
+        // 6. A document keeps at most one element child.
+        if matches!(p.data, NodeData::Document) {
+            let other_elements = self
+                .children(parent)
+                .into_iter()
+                .filter(|&c| Some(c) != replacing && self.is_element(c))
+                .count();
+            let incoming = if self.is_fragment(node) {
+                let kids = self.children(node);
+                if kids.iter().any(|&k| self.is_text_like(k)) {
+                    return Err("HierarchyRequestError");
+                }
+                kids.iter().filter(|&&k| self.is_element(k)).count()
+            } else {
+                usize::from(self.is_element(node))
+            };
+            if incoming > 1 || (incoming == 1 && other_elements > 0) {
+                return Err("HierarchyRequestError");
+            }
+        }
+        Ok(())
+    }
+
+    fn is_element(&self, id: NodeId) -> bool {
+        matches!(self.get_node(id).map(|n| &n.data), Some(NodeData::Element(_))) && !self.is_fragment(id)
+    }
+
+    fn is_fragment(&self, id: NodeId) -> bool {
+        self.tag_name(id) == Some("__fragment__")
+    }
+
+    fn is_text_like(&self, id: NodeId) -> bool {
+        matches!(self.get_node(id).map(|n| &n.data), Some(NodeData::Text(_)))
+            && !matches!(self.char_kind(id), Some(CharKind::ProcessingInstruction(_)))
+    }
+
+    pub fn index_in_parent(&self, node: NodeId) -> usize {
+        let mut index = 0;
+        let mut cur = self.arena.get(node).and_then(|n| n.prev_sibling);
+        while let Some(id) = cur {
+            index += 1;
+            cur = self.arena.get(id).and_then(|n| n.prev_sibling);
+        }
+        index
+    }
+
+    /// How many children `node` has.
+    pub fn child_count(&self, node: NodeId) -> usize {
+        let mut count = 0;
+        let mut cur = self.arena.get(node).and_then(|n| n.first_child);
+        while let Some(id) = cur {
+            count += 1;
+            cur = self.arena.get(id).and_then(|n| n.next_sibling);
+        }
+        count
+    }
+
+    /// The live ranges over this tree.
+    pub fn live_ranges(&self) -> &crate::range_selection::LiveRangeRegistry {
+        &self.live_ranges
+    }
+
+    /// The live ranges over this tree, to create, change or drop one.
+    pub fn live_ranges_mut(&mut self) -> &mut crate::range_selection::LiveRangeRegistry {
+        &mut self.live_ranges
+    }
+
+    /// The live range id of the document's selection, if it has one.
+    pub fn selection_range(&self) -> Option<u64> {
+        self.selection_range
+    }
+
+    /// The document's selection range: the selection, as painted, when it is not
+    /// collapsed.
+    pub fn selection(&self) -> Option<&crate::range_selection::Range> {
+        self.live_ranges.get(self.selection_range?)
+    }
+
+    /// Makes live range `id` the document's selection (`None` empties it).
+    pub fn set_selection_range(&mut self, id: Option<u64>) {
+        if self.selection_range != id {
+            self.selection_range = id;
+            self.touch();
+        }
+    }
+
+    /// Marks the document's selection as changed in place (its range moved), so the
+    /// highlight is painted again.
+    pub fn selection_moved(&mut self) {
+        if self.selection_range.is_some() {
+            self.touch();
+        }
+    }
+
+    /// The character data of a `Text` or `Comment` node.
+    pub fn character_data(&self, node: NodeId) -> Option<&str> {
+        match &self.arena.get(node)?.data {
+            NodeData::Text(s) | NodeData::Comment(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// WHATWG DOM "replace data": replaces `count` characters of `node`'s data from
+    /// `offset` (both in Unicode scalar values) with `data`, and moves live range
+    /// boundary points as the standard says. `count` is clamped to the data's end.
+    pub fn replace_data(&mut self, node: NodeId, offset: usize, count: usize, data: &str) -> Result<(), DomError> {
+        self.touch();
+        let (removed, inserted) = {
+            let n = self.arena.get_mut(node).ok_or(DomError::NodeNotFound)?;
+            let (NodeData::Text(s) | NodeData::Comment(s)) = &mut n.data else {
+                return Err(DomError::CannotAppendToLeafNode);
+            };
+            let len = s.chars().count();
+            if offset > len {
+                return Err(DomError::IndexOutOfRange);
+            }
+            let count = count.min(len - offset);
+            let start = char_to_byte(s, offset);
+            let end = char_to_byte(s, offset + count);
+            s.replace_range(start..end, data);
+            (count, data.chars().count())
+        };
+        if !self.live_ranges.is_empty() {
+            self.live_ranges.notify_replace_data(node, offset, removed, inserted);
+        }
+        Ok(())
+    }
+
+    /// WHATWG DOM "split a Text node": cuts `node` at `offset` (in Unicode scalar values),
+    /// inserts the tail as a new `Text` node after it and returns that node. Live ranges
+    /// in the tail move into the new node.
+    pub fn split_text(&mut self, node: NodeId, offset: usize) -> Result<NodeId, DomError> {
+        let tail = match self.arena.get(node).map(|n| &n.data) {
+            Some(NodeData::Text(s)) => {
+                let len = s.chars().count();
+                if offset > len {
+                    return Err(DomError::IndexOutOfRange);
+                }
+                s[char_to_byte(s, offset)..].to_string()
+            }
+            Some(_) => return Err(DomError::CannotAppendToLeafNode),
+            None => return Err(DomError::NodeNotFound),
+        };
+        let count = tail.chars().count();
+        let new_node = self.create_text(&tail);
+        if let Some(parent) = self.parent(node) {
+            let index = self.index_in_parent(node);
+            let next = self.arena.get(node).and_then(|n| n.next_sibling);
+            self.insert_before(parent, new_node, next)?;
+            if !self.live_ranges.is_empty() {
+                self.live_ranges.notify_split_text(node, new_node, offset);
+                self.live_ranges.notify_split_parent(parent, index);
+            }
+        }
+        self.replace_data(node, offset, count, "")?;
+        Ok(new_node)
+    }
+
+    /// WHATWG DOM `Node.normalize()`: removes empty `Text` descendants and merges runs of
+    /// adjacent ones into the first, moving live range boundary points along.
+    pub fn normalize(&mut self, root: NodeId) {
+        let mut stack = vec![root];
+        let mut texts = Vec::new();
+        while let Some(n) = stack.pop() {
+            let kids = self.children(n);
+            for &k in kids.iter().rev() {
+                stack.push(k);
+            }
+            if n != root && self.is_exclusive_text(n) {
+                texts.push(n);
+            }
+        }
+        for node in texts {
+            // Merged into an earlier text node already.
+            if self.arena.get(node).is_none_or(|n| n.parent.is_none()) && node != root {
+                continue;
+            }
+            let Some(length) = self.character_data(node).map(|s| s.chars().count()) else { continue };
+            if length == 0 {
+                if let Some(p) = self.parent(node) {
+                    let _ = self.remove_child(p, node);
+                }
+                continue;
+            }
+            let mut following = Vec::new();
+            let mut cur = self.arena.get(node).and_then(|n| n.next_sibling);
+            while let Some(id) = cur {
+                if !self.is_exclusive_text(id) {
+                    break;
+                }
+                following.push(id);
+                cur = self.arena.get(id).and_then(|n| n.next_sibling);
+            }
+            if following.is_empty() {
+                continue;
+            }
+            let data: String = following.iter().filter_map(|&id| self.character_data(id)).collect();
+            let _ = self.replace_data(node, length, 0, &data);
+            let mut at = length;
+            for &id in &following {
+                if !self.live_ranges.is_empty() {
+                    let parent = self.parent(id);
+                    let index = self.index_in_parent(id);
+                    self.live_ranges.notify_merge_text(id, parent, index, node, at);
+                }
+                at += self.character_data(id).map_or(0, |s| s.chars().count());
+            }
+            for id in following {
+                if let Some(p) = self.parent(id) {
+                    let _ = self.remove_child(p, id);
+                }
+            }
+        }
+    }
+}
+
+/// The byte index of the `chars`-th Unicode scalar value of `s` (its length past the end).
+fn char_to_byte(s: &str, chars: usize) -> usize {
+    s.char_indices().nth(chars).map_or(s.len(), |(i, _)| i)
 }

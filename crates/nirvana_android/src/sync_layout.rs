@@ -290,6 +290,7 @@ pub fn force(
         FlushKind::Layout => {
             let (tree, root) = layout_like_frame(&doc, &sheets, cached, &s, timeline, now);
             let geo = root.as_ref().map(|r| script_geometry(r, &tree, &doc, s.viewport));
+            let text_layout = root.as_ref().map(|r| text_layout(r, &doc));
             let hit_tester = root.map(|root| {
                 lazy_hit_tester(ForcedLayout {
                     doc,
@@ -312,6 +313,7 @@ pub fn force(
                 metrics: Some(metrics),
                 computed_style: Some(style_lookup(tree)),
                 hit_tester,
+                text_layout,
             }
         }
     };
@@ -319,6 +321,32 @@ pub fn force(
     s.forced_total += 1;
     s.forced.1 += started.elapsed().as_secs_f32() * 1000.0;
     Some(snap)
+}
+
+/// Where `root` put the characters of the page's text, for Range and caret geometry.
+pub fn text_layout(root: &LayoutBox, dom: &DomTree) -> nirvana_js::TextLayoutRef {
+    Rc::new(PageText(nirvana_layout::text_geometry::TextGeometry::collect(root, dom)))
+}
+
+/// [`nirvana_js::TextLayout`] over a page's text runs.
+struct PageText(nirvana_layout::text_geometry::TextGeometry);
+
+fn rect4(r: nirvana_core::geometry::Rect) -> [f32; 4] {
+    [r.x(), r.y(), r.width(), r.height()]
+}
+
+impl nirvana_js::TextLayout for PageText {
+    fn text_rects(&self, dom: &DomTree, text: NodeId, from: usize, to: usize) -> Vec<[f32; 4]> {
+        self.0.text_rects(dom, text, from, to).into_iter().map(rect4).collect()
+    }
+
+    fn line_rects(&self, dom: &DomTree, element: NodeId) -> Vec<[f32; 4]> {
+        self.0.line_rects(dom, element).into_iter().map(rect4).collect()
+    }
+
+    fn caret_at(&self, dom: &DomTree, scope: Option<NodeId>, x: f32, y: f32) -> Option<(NodeId, usize)> {
+        self.0.caret_at(dom, scope, x, y)
+    }
 }
 
 /// A forced layout kept for hit testing.

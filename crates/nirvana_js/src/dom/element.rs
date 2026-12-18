@@ -20,7 +20,7 @@ use crate::dom::selector::{
 use crate::dom::{parse_listener_options, DomHandle, ScrollIntent};
 use crate::events::EventTargetId;
 use crate::host::{
-    arg, arg_str, array, call_global, global_get, host_fn, js_str, node_id, plain_object, R,
+    arg, arg_str, array, call_global, dom_exception, global_get, host_fn, js_str, node_id, plain_object, R,
 };
 
 /// Native functions shared by every node wrapper of one realm.
@@ -84,6 +84,11 @@ fn node_type_num(handle: &DomHandle, node_id: NodeId) -> i32 {
     let dom = handle.dom.borrow();
     if dom.tag_name(node_id) == Some("__fragment__") {
         return 11;
+    }
+    match dom.char_kind(node_id) {
+        Some(nirvana_dom::CharKind::CData) => return 4,
+        Some(nirvana_dom::CharKind::ProcessingInstruction(_)) => return 7,
+        None => {}
     }
     match dom.node_type(node_id) {
         Some(NodeType::Element) | None => 1,
@@ -175,6 +180,12 @@ pub fn create_element_object(vm: &mut Vm, handle: DomHandle, node_id: NodeId) ->
     Ok(element)
 }
 
+/// Puts the shared node natives on the prototypes now, so `Node.prototype.appendChild`
+/// and friends exist before the first node wrapper is made.
+pub(crate) fn adopt_natives_now(vm: &mut Vm, handle: &DomHandle) {
+    let _ = natives(vm, handle);
+}
+
 fn natives(vm: &mut Vm, handle: &DomHandle) -> Rc<NodeNatives> {
     if let Some(n) = handle.natives.borrow().as_ref() {
         return n.clone();
@@ -211,6 +222,34 @@ fn adopt_on_prototypes(vm: &mut Vm, n: &NodeNatives) {
     }
 }
 
+/// A Node argument of a tree mutation method: `Ok(Some(id))` for a node, `Ok(None)` for a
+/// script object standing in for a node this tree does not model (the doctype), and a
+/// TypeError for anything else.
+fn node_arg(vm: &mut Vm, v: &Value, method: &str, index: u32) -> Result<Option<NodeId>, Value> {
+    if let Some(id) = node_id(vm, v) {
+        return Ok(Some(id));
+    }
+    if matches!(v, Value::Object(_)) {
+        return Ok(None);
+    }
+    Err(vm.type_error(&format!("Failed to execute '{method}' on 'Node': parameter {index} is not of type 'Node'.")))
+}
+
+/// Throws the DOMException that DOM §4.2.3 names when `node` may not go into `parent`.
+fn check_insert(vm: &mut Vm, h: &DomHandle, parent: NodeId, node: NodeId, child: Option<NodeId>, replacing: Option<NodeId>) -> Result<(), Value> {
+    let verdict = h.dom.borrow().check_pre_insert(parent, node, child, replacing);
+    match verdict {
+        Ok(()) => Ok(()),
+        Err(name) => {
+            let msg = match name {
+                "NotFoundError" => "The node before which the new node is to be inserted is not a child of this node.",
+                _ => "The new child cannot be inserted here.",
+            };
+            Err(dom_exception(vm, name, msg))
+        }
+    }
+}
+
 fn mark(handle: &DomHandle) {
     *handle.mutated.borrow_mut() = true;
     handle.dom_version.set(handle.dom_version.get().wrapping_add(1));
@@ -230,6 +269,32 @@ macro_rules! node_method {
     }};
 }
 
+/// Like `node_method!`, but the global `document` also stands for the document node, so
+/// tree mutations called on `document` reach the tree.
+macro_rules! tree_method {
+    ($vm:expr, $out:expr, $handle:expr, $name:literal, $len:expr, $none:expr, |$v:ident, $this:ident, $args:ident, $h:ident, $id:ident| $body:block) => {{
+        let $h = $handle.clone();
+        let f = host_fn($vm, $name, $len, move |$v, $this, $args, _| {
+            let Some($id) = node_or_document($v, &$h, &$this) else { return Ok($none) };
+            let $h = &$h;
+            $body
+        });
+        $out.push(($name, f));
+    }};
+}
+
+/// The tree node behind `v`, with the global `document` standing for the document node.
+fn node_or_document(vm: &mut Vm, h: &DomHandle, v: &Value) -> Option<NodeId> {
+    if let Some(id) = node_id(vm, v) {
+        return Some(id);
+    }
+    let doc = global_get(vm, "document");
+    match (v, &doc) {
+        (Value::Object(a), Value::Object(b)) if a == b => Some(h.dom.borrow().root_id()),
+        _ => None,
+    }
+}
+
 fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
     let mut m: Vec<(&'static str, ObjRef)> = Vec::new();
     let mut a: Vec<(&'static str, Option<ObjRef>, Option<ObjRef>)> = Vec::new();
@@ -240,6 +305,9 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
     });
     node_method!(vm, m, handle, "setAttribute", 2, Value::Undefined, |vm, this, args, h, id| {
         let name = arg_str(vm, args, 0)?;
+        if !nirvana_dom::names::is_valid_attribute_local_name(&name) {
+            return Err(dom_exception(vm, "InvalidCharacterError", &format!("'{name}' is not a valid attribute name.")));
+        }
         let val = arg_str(vm, args, 1)?;
         let (old_val, notify_ce) = {
             let mut dom = h.dom.borrow_mut();
@@ -281,9 +349,10 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         let name = arg_str(vm, args, 0)?;
         Ok(Value::Bool(h.dom.borrow().get_attribute(id, &name).is_some()))
     });
-    node_method!(vm, m, handle, "appendChild", 1, Value::Null, |vm, this, args, h, parent| {
+    tree_method!(vm, m, handle, "appendChild", 1, Value::Null, |vm, this, args, h, parent| {
         let child = arg(args, 0);
-        let Some(child_id) = node_id(vm, &child) else { return Ok(Value::Null) };
+        let Some(child_id) = node_arg(vm, &child, "appendChild", 1)? else { return Ok(child) };
+        check_insert(vm, h, parent, child_id, None, None)?;
         let ce_nodes = {
             let mut dom = h.dom.borrow_mut();
             let inserted = if dom.tag_name(child_id) == Some("__fragment__") {
@@ -303,10 +372,16 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         emit_dom_mutation(vm, "childList", &this, None, Some(child.clone()), None);
         Ok(child)
     });
-    node_method!(vm, m, handle, "insertBefore", 2, Value::Null, |vm, this, args, h, parent| {
+    tree_method!(vm, m, handle, "insertBefore", 2, Value::Null, |vm, this, args, h, parent| {
         let new_val = arg(args, 0);
-        let Some(new_id) = node_id(vm, &new_val) else { return Ok(Value::Null) };
-        let ref_id = node_id(vm, &arg(args, 1));
+        let Some(new_id) = node_arg(vm, &new_val, "insertBefore", 1)? else { return Ok(new_val) };
+        let ref_val = arg(args, 1);
+        let mut ref_id = if matches!(ref_val, Value::Null) { None } else { node_arg(vm, &ref_val, "insertBefore", 2)? };
+        check_insert(vm, h, parent, new_id, ref_id, None)?;
+        // DOM §4.2.3 pre-insert: a reference child equal to the node moves to its sibling.
+        if ref_id == Some(new_id) {
+            ref_id = h.dom.borrow().get_node(new_id).and_then(|n| n.next_sibling);
+        }
         let ce_nodes = {
             let mut dom = h.dom.borrow_mut();
             let inserted = if dom.tag_name(new_id) == Some("__fragment__") {
@@ -326,46 +401,56 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         emit_dom_mutation(vm, "childList", &this, None, Some(new_val.clone()), None);
         Ok(new_val)
     });
-    node_method!(vm, m, handle, "removeChild", 1, Value::Null, |vm, this, args, h, parent| {
+    tree_method!(vm, m, handle, "removeChild", 1, Value::Null, |vm, this, args, h, parent| {
         let child = arg(args, 0);
-        if let Some(child_id) = node_id(vm, &child) {
-            let ce_nodes = {
-                let mut dom = h.dom.borrow_mut();
-                let disc = collect_connected_custom_elements(&dom, parent, &[child_id]);
-                let _ = dom.remove_child(parent, child_id);
-                disc
-            };
-            mark(h);
-            notify_custom_elements(vm, h, &ce_nodes, "__nirvanaDisconnectCustomElement");
-            emit_dom_mutation(vm, "childList", &this, None, None, Some(child.clone()));
+        let Some(child_id) = node_arg(vm, &child, "removeChild", 1)? else { return Ok(child) };
+        if h.dom.borrow().parent(child_id) != Some(parent) {
+            return Err(dom_exception(vm, "NotFoundError", "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node."));
         }
+        let ce_nodes = {
+            let mut dom = h.dom.borrow_mut();
+            let disc = collect_connected_custom_elements(&dom, parent, &[child_id]);
+            let _ = dom.remove_child(parent, child_id);
+            disc
+        };
+        mark(h);
+        notify_custom_elements(vm, h, &ce_nodes, "__nirvanaDisconnectCustomElement");
+        emit_dom_mutation(vm, "childList", &this, None, None, Some(child.clone()));
         Ok(child)
     });
-    node_method!(vm, m, handle, "replaceChild", 2, Value::Null, |vm, _this, args, h, parent| {
+    tree_method!(vm, m, handle, "replaceChild", 2, Value::Null, |vm, this, args, h, parent| {
         let new_val = arg(args, 0);
         let old_val = arg(args, 1);
-        if let (Some(new_id), Some(old_id)) = (node_id(vm, &new_val), node_id(vm, &old_val)) {
-            let (disc, conn) = {
-                let mut dom = h.dom.borrow_mut();
-                let disc = collect_connected_custom_elements(&dom, parent, &[old_id]);
-                let inserted = if dom.tag_name(new_id) == Some("__fragment__") {
-                    let kids = dom.children(new_id);
-                    for &kid in &kids {
-                        let _ = dom.insert_before(parent, kid, Some(old_id));
-                    }
-                    kids
-                } else {
-                    let _ = dom.insert_before(parent, new_id, Some(old_id));
-                    vec![new_id]
-                };
-                let _ = dom.remove_child(parent, old_id);
-                let conn = collect_connected_custom_elements(&dom, parent, &inserted);
-                (disc, conn)
+        let Some(new_id) = node_arg(vm, &new_val, "replaceChild", 1)? else { return Ok(old_val) };
+        let Some(old_id) = node_arg(vm, &old_val, "replaceChild", 2)? else { return Ok(old_val) };
+        check_insert(vm, h, parent, new_id, None, Some(old_id))?;
+        let (disc, conn) = {
+            let mut dom = h.dom.borrow_mut();
+            // DOM §4.2.3 replace: remove the old child first, then insert before its old
+            // next sibling (skipping the node itself), so live ranges see both steps.
+            let mut reference = dom.get_node(old_id).and_then(|n| n.next_sibling);
+            if reference == Some(new_id) {
+                reference = dom.get_node(new_id).and_then(|n| n.next_sibling);
+            }
+            let disc = if old_id == new_id { Vec::new() } else { collect_connected_custom_elements(&dom, parent, &[old_id]) };
+            let _ = dom.remove_child(parent, old_id);
+            let inserted = if dom.tag_name(new_id) == Some("__fragment__") {
+                let kids = dom.children(new_id);
+                for &kid in &kids {
+                    let _ = dom.insert_before(parent, kid, reference);
+                }
+                kids
+            } else {
+                let _ = dom.insert_before(parent, new_id, reference);
+                vec![new_id]
             };
-            mark(h);
-            notify_custom_elements(vm, h, &disc, "__nirvanaDisconnectCustomElement");
-            notify_custom_elements(vm, h, &conn, "__nirvanaConnectCustomElement");
-        }
+            let conn = collect_connected_custom_elements(&dom, parent, &inserted);
+            (disc, conn)
+        };
+        mark(h);
+        notify_custom_elements(vm, h, &disc, "__nirvanaDisconnectCustomElement");
+        notify_custom_elements(vm, h, &conn, "__nirvanaConnectCustomElement");
+        emit_dom_mutation(vm, "childList", &this, None, Some(new_val.clone()), Some(old_val.clone()));
         Ok(old_val)
     });
     node_method!(vm, m, handle, "cloneNode", 1, Value::Null, |vm, _this, args, h, id| {
@@ -608,9 +693,17 @@ fn build_natives(vm: &mut Vm, handle: &DomHandle) -> NodeNatives {
         host_fn(vm, "get tagName", 0, move |vm, this, _args, _| {
             let Some(id) = node_id(vm, &this) else { return Ok(js_str("")) };
             let dom = h.dom.borrow();
+            let tag = match (dom.node_type(id), dom.char_kind(id)) {
+                (_, Some(nirvana_dom::CharKind::CData)) => "#cdata-section".to_string(),
+                (_, Some(nirvana_dom::CharKind::ProcessingInstruction(t))) => t.clone(),
+                _ => String::new(),
+            };
+            if !tag.is_empty() {
+                return Ok(js_str(&tag));
+            }
             let tag = match dom.node_type(id) {
                 Some(NodeType::Element) if dom.tag_name(id) == Some("__fragment__") => "#document-fragment".to_string(),
-                Some(NodeType::Element) => dom.tag_name(id).unwrap_or("").to_ascii_uppercase(),
+                Some(NodeType::Element) => dom.html_tag_name(id).unwrap_or_default(),
                 Some(NodeType::Text) => "#text".to_string(),
                 Some(NodeType::Comment) => "#comment".to_string(),
                 Some(NodeType::Document) => "#document".to_string(),
@@ -1003,7 +1096,7 @@ fn scoped_sibling(dom: &DomTree, id: NodeId, forward: bool) -> Option<NodeId> {
 /// How far scrolled ancestors move a box up and left, less how far stuck boxes (the box
 /// itself or an ancestor stuck inside an element scroller) move it back, for the scroll
 /// offsets current now: a read right after `scrollLeft = …` matches the next frame.
-fn scrolled_shift(h: &DomHandle, id: NodeId) -> (f32, f32) {
+pub(crate) fn scrolled_shift(h: &DomHandle, id: NodeId) -> (f32, f32) {
     let scrolls = h.element_scroll.borrow();
     if scrolls.is_empty() {
         return (0.0, 0.0);

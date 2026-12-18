@@ -3,6 +3,7 @@
 pub mod document;
 pub mod element;
 pub mod extras;
+pub mod range;
 pub mod css_serialize;
 pub mod helpers;
 pub mod named;
@@ -61,7 +62,26 @@ pub struct LayoutSnapshot {
     pub computed_style: Option<ComputedStyleLookup>,
     /// Hit testing over the fresh layout.
     pub hit_tester: Option<HitTester>,
+    /// Where the fresh layout put each character of text.
+    pub text_layout: Option<TextLayoutRef>,
 }
+
+/// Where layout put the characters of Text nodes, in page coordinates (CSS px, before
+/// any scrolling). Offsets are character (Unicode scalar) offsets into a node's data;
+/// the DOM tree passed in is the live one, which matches the layout it was built from.
+pub trait TextLayout {
+    /// One box `[x, y, width, height]` per line piece of characters `[from, to)` of
+    /// `text`; a single zero-width box at the caret when `from == to`.
+    fn text_rects(&self, dom: &DomTree, text: NodeId, from: usize, to: usize) -> Vec<[f32; 4]>;
+    /// The line boxes of the text inside `element`, in line order.
+    fn line_rects(&self, dom: &DomTree, element: NodeId) -> Vec<[f32; 4]>;
+    /// The caret nearest page point `(x, y)` in the text under `scope` (the whole page
+    /// for `None`): a Text node and a character offset.
+    fn caret_at(&self, dom: &DomTree, scope: Option<NodeId>, x: f32, y: f32) -> Option<(NodeId, usize)>;
+}
+
+/// A shared [`TextLayout`].
+pub type TextLayoutRef = Rc<dyn TextLayout>;
 
 /// What is painted at a viewport point `(x, y)` in CSS px with the page scrolled by
 /// `(scroll_x, scroll_y)`: every node whose hit area covers it, topmost first (text
@@ -79,6 +99,8 @@ pub type LayoutFlush = Rc<dyn Fn(FlushKind) -> Option<LayoutSnapshot>>;
 pub struct DomHandle {
     pub dom: SharedDom,
     pub mutated: Rc<RefCell<bool>>,
+    /// Ranges collected while the tree was borrowed, dropped at the next range read.
+    pub(crate) pending_range_drops: Rc<RefCell<Vec<u64>>>,
     /// Monotonic DOM-mutation generation, used by live NodeList/HTMLCollection proxies to cache.
     pub dom_version: Rc<Cell<u64>>,
     pub events: crate::events::EventRegistry,
@@ -119,6 +141,8 @@ pub struct DomHandle {
     pub animation_host: Rc<RefCell<Option<AnimationHost>>>,
     /// Hit testing over the page as last laid out, for `elementFromPoint`.
     pub hit_tester: Rc<RefCell<Option<HitTester>>>,
+    /// Character positions of the page as last laid out, for Range and caret geometry.
+    pub text_layout: Rc<RefCell<Option<TextLayoutRef>>>,
     /// The engine's forced style and layout pass, once the engine installs it.
     pub layout_flush: Rc<RefCell<Option<LayoutFlush>>>,
     /// Set while a forced pass runs, so a read it causes does not start another.
@@ -146,6 +170,7 @@ impl DomHandle {
         Self {
             dom,
             mutated: Rc::new(RefCell::new(false)),
+            pending_range_drops: Rc::new(RefCell::new(Vec::new())),
             dom_version: Rc::new(Cell::new(1)),
             events: crate::events::EventRegistry::new(),
             cookie_jar,
@@ -166,6 +191,7 @@ impl DomHandle {
             computed_style_lookup: Rc::new(RefCell::new(None)),
             animation_host: Rc::new(RefCell::new(None)),
             hit_tester: Rc::new(RefCell::new(None)),
+            text_layout: Rc::new(RefCell::new(None)),
             layout_flush: Rc::new(RefCell::new(None)),
             layout_flushing: Rc::new(Cell::new(false)),
             template_contents: Rc::new(RefCell::new(HashMap::new())),
@@ -207,6 +233,9 @@ impl DomHandle {
         }
         if let Some(tester) = snap.hit_tester {
             *self.hit_tester.borrow_mut() = Some(tester);
+        }
+        if let Some(text) = snap.text_layout {
+            *self.text_layout.borrow_mut() = Some(text);
         }
     }
 

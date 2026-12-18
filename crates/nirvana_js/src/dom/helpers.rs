@@ -30,14 +30,11 @@ fn collect_text_recursive(dom: &DomTree, node_id: NodeId, out: &mut String) {
 }
 
 pub fn set_text_content(dom: &mut DomTree, node_id: NodeId, text: &str) {
-    if let Some(node) = dom.get_node_mut(node_id) {
-        match &mut node.data {
-            NodeData::Text(t) | NodeData::Comment(t) => {
-                *t = text.to_string();
-                return;
-            }
-            _ => {}
-        }
+    // Character data: "replace data" over the whole of it, so live ranges in the node
+    // collapse to its start as the standard says.
+    if let Some(len) = dom.character_data(node_id).map(|t| t.chars().count()) {
+        let _ = dom.replace_data(node_id, 0, len, text);
+        return;
     }
     for child in dom.children(node_id) {
         let _ = dom.detach_node(child);
@@ -152,11 +149,20 @@ fn serialize_node_html_inner(dom: &DomTree, node_id: NodeId, raw_parent: bool, o
                 escape_html_text(t, out);
             }
         }
-        NodeData::Comment(c) => {
-            out.push_str("<!--");
-            out.push_str(c);
-            out.push_str("-->");
-        }
+        NodeData::Comment(c) => match dom.char_kind(node_id) {
+            Some(nirvana_dom::CharKind::ProcessingInstruction(target)) => {
+                out.push_str("<?");
+                out.push_str(target);
+                out.push(' ');
+                out.push_str(c);
+                out.push('>');
+            }
+            _ => {
+                out.push_str("<!--");
+                out.push_str(c);
+                out.push_str("-->");
+            }
+        },
         NodeData::Document => {}
     }
 }
@@ -237,6 +243,8 @@ fn clone_node_inner(
         NodeData::Comment(c) => dom.create_comment(&c),
         NodeData::Document => return None,
     };
+    dom.copy_char_kind(src_node, new_id);
+    dom.copy_element_name(src_node, new_id);
     if deep {
         for child in dom.children(src_node) {
             if let Some(cloned_child) =

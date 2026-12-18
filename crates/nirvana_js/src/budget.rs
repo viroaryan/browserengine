@@ -71,6 +71,10 @@ pub struct ScriptBudget {
     iterations_left: u64,
     scripts_left: u32,
     aborted: Option<BudgetAbort>,
+    /// Wall time a script that has started may always use, however little of the slice
+    /// is left: a slice decides whether a script starts, while a running script is only
+    /// stopped as a runaway, because cutting it off mid-way leaves the page half-updated.
+    run_floor_ms: u64,
 }
 
 impl ScriptBudget {
@@ -83,7 +87,20 @@ impl ScriptBudget {
             iterations_left: iterations.max(MIN_ITERATIONS_PER_SCRIPT),
             scripts_left: scripts.max(1),
             aborted: None,
+            run_floor_ms: 0,
         }
+    }
+
+    /// Lets every script this budget starts run for at least `ms` of wall time.
+    pub fn with_run_floor(mut self, ms: u64) -> Self {
+        self.run_floor_ms = ms.min(60_000);
+        self
+    }
+
+    /// Wall-clock milliseconds a script starting now may run before it counts as a
+    /// runaway: the rest of the slice, but never less than the run floor.
+    pub fn run_deadline_ms(&self) -> u64 {
+        self.remaining_ms().max(self.run_floor_ms).max(1)
     }
 
     /// Creates a budget with the crate defaults.

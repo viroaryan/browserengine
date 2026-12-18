@@ -24,6 +24,7 @@ pub mod scroll;
 pub mod spatial_hit;
 pub mod subgrid;
 pub mod table;
+pub mod text_geometry;
 pub mod tree_builder;
 pub mod writing_mode;
 

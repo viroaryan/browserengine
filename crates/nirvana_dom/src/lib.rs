@@ -1,6 +1,7 @@
 //! DOM tree for Nirvana Browser Engine.
 #![forbid(unsafe_code)]
 
+pub mod names;
 pub mod node;
 pub mod range_selection;
 pub mod rich_edit_selection;
@@ -30,4 +31,4 @@ pub use rich_edit_selection::{
     XmlSerializeOptions, XmlSerializer, find_editing_host, normalize_data_transfer_format,
     resolve_content_editable_mode,
 };
-pub use tree::{DomError, DomTree, ElementState, QuirksMode};
+pub use tree::{CharKind, DomError, DomTree, ElementState, QuirksMode};

@@ -236,7 +236,7 @@
   ctor('SVGGraphicsElement', g.SVGElement);
   ctor('SVGSVGElement', g.SVGGraphicsElement);
   ctor('MathMLElement', Element);
-  var NODE_CONSTS = { ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTION_NODE: 4, PROCESSING_INSTRUCTION_NODE: 7, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_TYPE_NODE: 10, DOCUMENT_FRAGMENT_NODE: 11, DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16 };
+  var NODE_CONSTS = { ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTION_NODE: 4, PROCESSING_INSTRUCTION_NODE: 7, COMMENT_NODE: 8, DOCUMENT_NODE: 9, DOCUMENT_TYPE_NODE: 10, DOCUMENT_FRAGMENT_NODE: 11, DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32, ENTITY_REFERENCE_NODE: 5, ENTITY_NODE: 6, NOTATION_NODE: 12 };
   Object.keys(NODE_CONSTS).forEach(function (k) { Node[k] = NODE_CONSTS[k]; Node.prototype[k] = NODE_CONSTS[k]; });
 
   var TAGS = {
@@ -267,6 +267,8 @@
     value: function (nodeType, tag) {
       if (nodeType === 3) return Text.prototype;
       if (nodeType === 8) return Comment.prototype;
+      if (nodeType === 4 && g.CDATASection) return g.CDATASection.prototype;
+      if (nodeType === 7 && g.ProcessingInstruction) return g.ProcessingInstruction.prototype;
       if (nodeType === 9) return Document.prototype;
       if (nodeType === 10) return DocumentType.prototype;
       if (tag === '__fragment__' || tag === '#document-fragment') return DocumentFragment.prototype;
@@ -550,21 +552,72 @@
   }
 
   // ---- Element --------------------------------------------------------------------------
-  getter(EP, 'localName', function () { return String(this.tagName || '').toLowerCase(); });
-  getter(EP, 'namespaceURI', function () { return 'http://www.w3.org/1999/xhtml'; });
-  getter(EP, 'prefix', function () { return null; });
+  // Namespace, prefix and local name come from the tree (createElementNS keeps them).
+  function elName(el) { return typeof g.__nirvanaElementName === 'function' ? g.__nirvanaElementName(el) : null; }
+  getter(EP, 'localName', function () { var n = elName(this); return n ? n[2] : String(this.tagName || '').toLowerCase(); });
+  getter(EP, 'namespaceURI', function () { var n = elName(this); return n ? n[0] : 'http://www.w3.org/1999/xhtml'; });
+  getter(EP, 'prefix', function () { var n = elName(this); return n ? n[1] : null; });
   def(EP, 'getAttributeNames', function () { return attrNames(this) || []; });
   def(EP, 'hasAttributes', function () { return (attrNames(this) || []).length > 0; });
+  // Attr (DOM §4.9): one object per element attribute, kept so the same attribute always
+  // answers with the same object. A detached Attr (createAttribute) holds its own value.
+  var Attr = (function () {
+    function Attr() { throw new TypeError('Illegal constructor'); }
+    Attr.prototype = Object.create(Node.prototype, { constructor: { value: Attr, writable: true, configurable: true } });
+    try { Object.setPrototypeOf(Attr, Node); } catch (e) {}
+    try { Object.defineProperty(Attr, 'name', { value: 'Attr' }); } catch (e) {}
+    return Attr;
+  })();
+  g.Attr = Attr;
+  var AP = Attr.prototype;
+  var attrCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function makeAttr(el, name) {
+    var map = attrCache && el ? attrCache.get(el) : null;
+    if (attrCache && el && !map) { map = Object.create(null); attrCache.set(el, map); }
+    if (map && map[name]) return map[name];
+    var a = Object.create(AP);
+    Object.defineProperty(a, '__attr', { value: { el: el || null, name: String(name), value: '' }, configurable: true });
+    if (map) map[name] = a;
+    return a;
+  }
+  function attrState(a) { return a && a.__attr; }
+  getter(AP, 'nodeType', function () { return 2; });
+  getter(AP, 'name', function () { return attrState(this).name; });
+  getter(AP, 'localName', function () { var n = attrState(this).name, i = n.indexOf(':'); return i >= 0 && !/^xmlns:/.test(n) ? n.slice(i + 1) : n; });
+  getter(AP, 'nodeName', function () { return attrState(this).name; });
+  getter(AP, 'namespaceURI', function () { var n = attrState(this).name; return n === 'xmlns' || /^xmlns:/.test(n) ? 'http://www.w3.org/2000/xmlns/' : null; });
+  getter(AP, 'prefix', function () { var n = attrState(this).name; return /^xmlns:/.test(n) ? 'xmlns' : null; });
+  getter(AP, 'ownerElement', function () {
+    var st = attrState(this);
+    return st.el && st.el.hasAttribute(st.name) ? st.el : null;
+  });
+  getter(AP, 'ownerDocument', function () { return doc || null; });
+  getter(AP, 'specified', function () { return true; });
+  getter(AP, 'parentNode', function () { return null; });
+  getter(AP, 'childNodes', function () { var l = []; l.item = function () { return null; }; return l; });
+  getter(AP, 'firstChild', function () { return null; });
+  getter(AP, 'lastChild', function () { return null; });
+  getter(AP, 'previousSibling', function () { return null; });
+  getter(AP, 'nextSibling', function () { return null; });
+  function attrValue(a) { var st = attrState(a), el = a.ownerElement; return el ? el.getAttribute(st.name) : st.value; }
+  function setAttrValue(a, v) { var st = attrState(a), el = a.ownerElement; v = String(v); if (el) el.setAttribute(st.name, v); else st.value = v; }
+  ['value', 'nodeValue', 'textContent'].forEach(function (k) {
+    Object.defineProperty(AP, k, { get: function () { return attrValue(this); }, set: function (v) { setAttrValue(this, v === null ? '' : v); }, configurable: true, enumerable: true });
+  });
+  def(AP, 'hasChildNodes', function () { return false; });
+  g.__nirvanaMakeAttr = makeAttr;
+
   getter(EP, 'attributes', function () {
     var el = this;
-    var list = (attrNames(el) || []).map(function (n) {
-      return { name: n, localName: n, nodeName: n, value: el.getAttribute(n), nodeValue: el.getAttribute(n), specified: true, ownerElement: el, namespaceURI: null, prefix: null };
-    });
+    var list = (attrNames(el) || []).map(function (n) { return makeAttr(el, n); });
     list.item = function (i) { return list[i] || null; };
     list.getNamedItem = function (n) { n = String(n).toLowerCase(); for (var i = 0; i < list.length; i++) if (list[i].name === n) return list[i]; return null; };
+    list.getNamedItemNS = function (_ns, n) { return list.getNamedItem(n); };
     return list;
   });
   def(EP, 'toggleAttribute', function (name, force) {
+    name = String(name);
+    if (!/^[^\t\n\f\r \u0000\/=>]+$/.test(name)) throw new g.DOMException("'" + name + "' is not a valid attribute name.", 'InvalidCharacterError');
     var has = this.hasAttribute(name);
     if (force === undefined) force = !has;
     if (force && !has) this.setAttribute(name, '');
@@ -575,7 +628,35 @@
   def(EP, 'setAttributeNS', function (_ns, n, v) { var i = String(n).indexOf(':'); this.setAttribute(i >= 0 && !/^xmlns/.test(n) && !/^xlink/.test(n) ? n.slice(i + 1) : n, v); });
   def(EP, 'removeAttributeNS', function (_ns, n) { this.removeAttribute(n); });
   def(EP, 'hasAttributeNS', function (_ns, n) { return this.hasAttribute(n); });
-  def(EP, 'getAttributeNode', function (n) { var v = this.getAttribute(n); return v === null ? null : { name: n, value: v }; });
+  def(EP, 'getAttributeNode', function (n) { n = String(n).toLowerCase(); return this.hasAttribute(n) ? makeAttr(this, n) : null; });
+  def(EP, 'getAttributeNodeNS', function (_ns, n) { return this.getAttributeNode(n); });
+  def(EP, 'setAttributeNode', function (a) {
+    var st = attrState(a);
+    if (!st) throw new TypeError("Failed to execute 'setAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.");
+    var owner = a.ownerElement;
+    if (owner && owner !== this) throw new g.DOMException('The attribute is in use by another element.', 'InUseAttributeError');
+    var old = this.hasAttribute(st.name) ? makeAttr(this, st.name) : null;
+    if (old === a) return a;
+    var value = attrValue(a);
+    if (old) { attrState(old).value = attrValue(old); attrState(old).el = null; }
+    st.el = this;
+    var map = attrCache ? attrCache.get(this) : null;
+    if (!map && attrCache) { map = Object.create(null); attrCache.set(this, map); }
+    if (map) map[st.name] = a;
+    this.setAttribute(st.name, value);
+    return old;
+  });
+  def(EP, 'setAttributeNodeNS', function (a) { return this.setAttributeNode(a); });
+  def(EP, 'removeAttributeNode', function (a) {
+    var st = attrState(a);
+    if (!st || a.ownerElement !== this) throw new g.DOMException('The attribute is not owned by this element.', 'NotFoundError');
+    st.value = this.getAttribute(st.name);
+    this.removeAttribute(st.name);
+    st.el = null;
+    var map = attrCache ? attrCache.get(this) : null;
+    if (map && map[st.name] === a) delete map[st.name];
+    return a;
+  });
   // Scripts from `innerHTML` never run. `document.write` and `createContextualFragment`
   // scripts do: swap each for a fresh element that runs when it is inserted.
   function runnableScripts(root) {
@@ -1649,13 +1730,23 @@
     dget('documentURI', function () { return String(g.location.href); });
     dget('domain', function () { return String(g.location.hostname); });
     dget('baseURI', function () { var b = D.querySelector('base[href]'); return b ? new URL(b.getAttribute('href'), g.location.href).href : String(g.location.href); });
+    // The document's children come from the tree; the doctype (a script object here)
+    // stands first when there is one.
+    function docKids(elementsOnly) {
+      var kids = typeof g.__nirvanaDocChildren === 'function' ? g.__nirvanaDocChildren() : [D.documentElement];
+      var out = [];
+      if (!elementsOnly && D.doctype) out.push(D.doctype);
+      for (var i = 0; i < kids.length; i++) if (kids[i] && (!elementsOnly || kids[i].nodeType === 1)) out.push(kids[i]);
+      Object.defineProperty(out, 'item', { value: function (n) { return this[n >>> 0] || null; } });
+      return out;
+    }
     dget('firstElementChild', function () { return D.documentElement; });
-    dget('lastElementChild', function () { return D.documentElement; });
-    dget('childElementCount', function () { return 1; });
-    dget('children', function () { return [D.documentElement]; });
-    dget('childNodes', function () { return [D.documentElement]; });
-    dget('firstChild', function () { return D.documentElement; });
-    dget('lastChild', function () { return D.documentElement; });
+    dget('lastElementChild', function () { var k = docKids(true); return k.length ? k[k.length - 1] : null; });
+    dget('childElementCount', function () { return docKids(true).length; });
+    dget('children', function () { return docKids(true); });
+    dget('childNodes', function () { return docKids(false); });
+    dget('firstChild', function () { var k = docKids(false); return k.length ? k[0] : null; });
+    dget('lastChild', function () { var k = docKids(false); return k.length ? k[k.length - 1] : null; });
     dget('parentNode', function () { return null; });
     dget('ownerDocument', function () { return null; });
     dval('referrer', '');
@@ -1680,8 +1771,10 @@
       // Never hand back the live document: scripts write into these freely
       // (jQuery's startup sets `createHTMLDocument('').body.innerHTML`).
       createHTMLDocument: function (title) { return detachedDocument('', title); },
-      createDocument: function (_ns, qualifiedName, dt) {
-        var d = detachedDocument('');
+      createDocument: function (ns, qualifiedName, dt) {
+        // DOM §4.5.1: always an XMLDocument, typed by the namespace of its element.
+        var ct = ns === 'http://www.w3.org/1999/xhtml' ? 'application/xhtml+xml' : ns === 'http://www.w3.org/2000/svg' ? 'image/svg+xml' : 'application/xml';
+        var d = detachedDocument('', undefined, ct, true);
         if (dt) d.doctype = dt;
         if (qualifiedName) {
           try {
@@ -1707,9 +1800,22 @@
     })());
     dval('hasFocus', function () { return true; });
     dval('getElementsByName', function (n) { return D.querySelectorAll('[name="' + String(n).replace(/"/g, '\\"') + '"]'); });
-    dval('createEvent', function (type) {
-      var map = { mouseevents: 'MouseEvent', mouseevent: 'MouseEvent', keyboardevent: 'KeyboardEvent', uievents: 'UIEvent', uievent: 'UIEvent', customevent: 'CustomEvent', focusevent: 'FocusEvent', touchevent: 'TouchEvent' };
-      var C = g[map[String(type).toLowerCase()] || 'Event'] || Event;
+    // DOM §4.5 createEvent: only the legacy interface names it lists; anything else throws.
+    var CREATE_EVENT = {
+      beforeunloadevent: 'BeforeUnloadEvent', compositionevent: 'CompositionEvent', customevent: 'CustomEvent',
+      devicemotionevent: 'DeviceMotionEvent', deviceorientationevent: 'DeviceOrientationEvent', dragevent: 'DragEvent',
+      event: 'Event', events: 'Event', focusevent: 'FocusEvent', hashchangeevent: 'HashChangeEvent', htmlevents: 'Event',
+      keyboardevent: 'KeyboardEvent', messageevent: 'MessageEvent', mouseevent: 'MouseEvent', mouseevents: 'MouseEvent',
+      storageevent: 'StorageEvent', svgevents: 'Event', textevent: 'TextEvent', touchevent: 'TouchEvent',
+      uievent: 'UIEvent', uievents: 'UIEvent'
+    };
+    dval('createEvent', function createEvent(type) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'createEvent' on 'Document': 1 argument required, but only 0 present.");
+      var key = String(type).replace(/[A-Z]/g, function (c) { return c.toLowerCase(); });
+      var name = Object.prototype.hasOwnProperty.call(CREATE_EVENT, key) ? CREATE_EVENT[key] : null;
+      if (!name) throw new g.DOMException("The provided event type ('" + String(type) + "') is invalid.", 'NotSupportedError');
+      var C = typeof g[name] === 'function' ? g[name] : null;
+      if (!C) throw new g.DOMException("The provided event type ('" + String(type) + "') is invalid.", 'NotSupportedError');
       return new C('');
     });
     if (typeof D.createElement === 'function') {
@@ -1723,14 +1829,14 @@
       };
     }
     dval('createElementNS', D.createElementNS || function (_ns, tag) { return D.createElement(tag); });
-    dval('createAttribute', function (n) { return { name: n, value: '' }; });
-    dval('createProcessingInstruction', function (target, data) {
-      var pi = g.ProcessingInstruction ? Object.create(g.ProcessingInstruction.prototype) : {};
-      pi.nodeType = 7; pi.nodeName = String(target); pi.target = String(target);
-      pi.data = data === undefined ? '' : String(data);
-      pi.nodeValue = pi.data; pi.textContent = pi.data; pi.ownerDocument = doc;
-      return pi;
+    dval('createAttribute', function createAttribute(n) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'createAttribute' on 'Document': 1 argument required, but only 0 present.");
+      n = String(n);
+      if (!/^[^\t\n\f\r \u0000\/=>]+$/.test(n)) throw new g.DOMException("'" + n + "' is not a valid attribute name.", 'InvalidCharacterError');
+      return g.__nirvanaMakeAttr(null, n.replace(/[A-Z]/g, function (c) { return c.toLowerCase(); }));
     });
+    // createProcessingInstruction and createCDATASection live on Document.prototype
+    // (range_prelude.js) and make real tree nodes.
     dval('createRange', function () { return new g.Range(); });
     dval('createTreeWalker', function (root, whatToShow, filter) { return makeWalker(root, whatToShow, filter); });
     dval('createNodeIterator', function (root, whatToShow, filter) {
@@ -1837,11 +1943,14 @@
   });
 
   // A document-like object over a detached <html> tree (createHTMLDocument, DOMParser).
-  function detachedDocument(markup, title, contentType) {
+  function detachedDocument(markup, title, contentType, xmlDocument) {
     var ct = String(contentType || 'text/html');
-    var isXml = /(xml|svg)/i.test(ct) && !/html/i.test(ct);
+    var isXml = !!xmlDocument || (/(xml|svg)/i.test(ct) && !/html/i.test(ct));
     var root, head = null, body = null;
-    if (isXml && markup) {
+    if (xmlDocument && !markup) {
+      // An empty XML document: no element until a script appends one.
+      root = null;
+    } else if (isXml && markup) {
       var wrap = doc.createElement('div');
       wrap.innerHTML = String(markup).replace(/<\?xml[\s\S]*?\?>/gi, '').replace(/<!doctype[\s\S]*?>/gi, '');
       root = wrap.firstElementChild || doc.createElement('parsererror');
@@ -1864,19 +1973,25 @@
       nodeType: 9, nodeName: '#document', documentElement: root, head: head, body: body,
       doctype: isXml ? null : makeDocType('html', '', ''),
       readyState: 'complete', contentType: ct, characterSet: 'UTF-8', compatMode: 'CSS1Compat',
-      location: null, defaultView: null, childNodes: [root], firstChild: root, lastChild: root,
+      location: null, defaultView: null, childNodes: root ? [root] : [], firstChild: root, lastChild: root,
       get title() { var t = head && head.querySelector('title'); return t ? t.textContent : ''; },
       createElement: function (t) { return doc.createElement(t); },
       createElementNS: function (ns, t) { return doc.createElementNS ? doc.createElementNS(ns, t) : doc.createElement(t); },
       createTextNode: function (t) { return doc.createTextNode(t); },
       createComment: function (t) { return doc.createComment(t); },
+      createProcessingInstruction: function (t, v) { return doc.createProcessingInstruction(t, v); },
+      createCDATASection: function (v) {
+        if (!isXml) throw new g.DOMException('This operation is not supported for HTML documents.', 'NotSupportedError');
+        return g.__nirvanaCreateCDataChecked(v);
+      },
       createDocumentFragment: function () { return doc.createDocumentFragment(); },
       createEvent: function (t) { return doc.createEvent(t); },
       createRange: function () { return new g.Range(); },
       importNode: function (n, deep) { return n.cloneNode(!!deep); },
       adoptNode: function (n) { return n; },
-      querySelector: function (s) { return root.matches && root.matches(s) ? root : root.querySelector(s); },
+      querySelector: function (s) { if (!root) return null; return root.matches && root.matches(s) ? root : root.querySelector(s); },
       querySelectorAll: function (s) {
+        if (!root) return [];
         var list = Array.prototype.slice.call(root.querySelectorAll(s));
         if (root.matches && root.matches(s)) list.unshift(root);
         return list;
@@ -1889,7 +2004,7 @@
       },
       getElementsByName: function (n) { return d.querySelectorAll('[name="' + n + '"]'); },
       addEventListener: function () {}, removeEventListener: function () {},
-      contains: function (n) { return n === d || n === root || root.contains(n); },
+      contains: function (n) { return n === d || (!!root && (n === root || root.contains(n))); },
       hasFocus: function () { return false; }
     };
     d.implementation = doc.implementation;
@@ -2064,11 +2179,46 @@
   def(RP, 'cloneContents', function () { return doc.createDocumentFragment(); });
   def(RP, 'extractContents', function () { return doc.createDocumentFragment(); });
 
+  // WebIDL §2.8.1: DOMException with the legacy `code` table and its constants.
   if (typeof g.DOMException === 'undefined') {
-    g.DOMException = class DOMException extends Error {
-      constructor(message, name) { super(message || ''); this.name = name || 'Error'; this.message = message || ''; }
+    var domExCodes = [
+      ['IndexSizeError', 'INDEX_SIZE_ERR', 1], [null, 'DOMSTRING_SIZE_ERR', 2],
+      ['HierarchyRequestError', 'HIERARCHY_REQUEST_ERR', 3], ['WrongDocumentError', 'WRONG_DOCUMENT_ERR', 4],
+      ['InvalidCharacterError', 'INVALID_CHARACTER_ERR', 5], [null, 'NO_DATA_ALLOWED_ERR', 6],
+      ['NoModificationAllowedError', 'NO_MODIFICATION_ALLOWED_ERR', 7], ['NotFoundError', 'NOT_FOUND_ERR', 8],
+      ['NotSupportedError', 'NOT_SUPPORTED_ERR', 9], ['InUseAttributeError', 'INUSE_ATTRIBUTE_ERR', 10],
+      ['InvalidStateError', 'INVALID_STATE_ERR', 11], ['SyntaxError', 'SYNTAX_ERR', 12],
+      ['InvalidModificationError', 'INVALID_MODIFICATION_ERR', 13], ['NamespaceError', 'NAMESPACE_ERR', 14],
+      ['InvalidAccessError', 'INVALID_ACCESS_ERR', 15], [null, 'VALIDATION_ERR', 16],
+      ['TypeMismatchError', 'TYPE_MISMATCH_ERR', 17], ['SecurityError', 'SECURITY_ERR', 18],
+      ['NetworkError', 'NETWORK_ERR', 19], ['AbortError', 'ABORT_ERR', 20], ['URLMismatchError', 'URL_MISMATCH_ERR', 21],
+      ['QuotaExceededError', 'QUOTA_EXCEEDED_ERR', 22], ['TimeoutError', 'TIMEOUT_ERR', 23],
+      ['InvalidNodeTypeError', 'INVALID_NODE_TYPE_ERR', 24], ['DataCloneError', 'DATA_CLONE_ERR', 25]
+    ];
+    var domExCodeOf = {};
+    domExCodes.forEach(function (e) { if (e[0]) domExCodeOf[e[0]] = e[2]; });
+    var DOMExceptionImpl = function DOMException(message, name) {
+      if (!new.target) throw new TypeError("Failed to construct 'DOMException': Please use the 'new' operator.");
+      var self = Reflect.construct(Error, [], new.target);
+      Object.defineProperty(self, '__dxName', { value: name === undefined ? 'Error' : String(name), writable: true });
+      Object.defineProperty(self, '__dxMessage', { value: message === undefined ? '' : String(message), writable: true });
+      return self;
     };
+    DOMExceptionImpl.prototype = Object.create(Error.prototype, {
+      constructor: { value: DOMExceptionImpl, writable: true, configurable: true },
+      name: { get: function () { return this.__dxName !== undefined ? this.__dxName : 'Error'; }, configurable: true, enumerable: true },
+      message: { get: function () { return this.__dxMessage !== undefined ? this.__dxMessage : ''; }, configurable: true, enumerable: true },
+      code: { get: function () { return domExCodeOf[this.__dxName] || 0; }, configurable: true, enumerable: true },
+      toString: { value: function () { return this.message ? this.name + ': ' + this.message : this.name; }, writable: true, configurable: true }
+    });
+    domExCodes.forEach(function (e) {
+      Object.defineProperty(DOMExceptionImpl, e[1], { value: e[2], enumerable: true });
+      Object.defineProperty(DOMExceptionImpl.prototype, e[1], { value: e[2], enumerable: true });
+    });
+    try { Object.setPrototypeOf(DOMExceptionImpl, Error); } catch (e) {}
+    Object.defineProperty(g, 'DOMException', { value: DOMExceptionImpl, writable: true, configurable: true });
   }
+  Object.defineProperty(g, '__nirvanaDomEx', { value: function (m, n) { return new g.DOMException(m, n); }, configurable: true });
   if (typeof g.Image === 'undefined' || !g.Image.prototype || !(g.Image.prototype instanceof HTMLElement)) {
     g.Image = function Image(w, h) {
       var img = doc.createElement('img');
