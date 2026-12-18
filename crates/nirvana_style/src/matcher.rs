@@ -8,6 +8,24 @@ use std::cell::Cell;
 
 thread_local! {
     static IGNORE_PSEUDO_ELEMENTS: Cell<bool> = const { Cell::new(false) };
+    /// The `@scope` root `:scope` (and a bare `&` in a scoped rule) stands for while a
+    /// scoped rule is matched; outside one, `:scope` is the document element.
+    static SCOPE_ROOT: Cell<Option<Id<Node>>> = const { Cell::new(None) };
+}
+
+/// Runs `f` with `:scope` bound to `root` (CSS Cascade 6 §2.5, Selectors 4 §14.2).
+pub fn with_scope_root<R>(root: Option<Id<Node>>, f: impl FnOnce() -> R) -> R {
+    let outer = SCOPE_ROOT.with(|c| c.replace(root));
+    let r = f();
+    SCOPE_ROOT.with(|c| c.set(outer));
+    r
+}
+
+fn is_scope_element(node_id: Id<Node>, dom: &DomTree) -> bool {
+    match SCOPE_ROOT.with(|c| c.get()) {
+        Some(root) => root == node_id,
+        None => dom.tag_name(node_id).is_some_and(|t| t.eq_ignore_ascii_case("html")),
+    }
 }
 
 /// Matches a selector while skipping `::before` / `::after` subject conditions,
@@ -194,7 +212,8 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
         SimpleSelector::Has(rels) => rels
             .iter()
             .any(|rel| matches_relative_selector(node_id, rel, dom)),
-        SimpleSelector::Nesting => false,
+        // A `&` left in a selector (a top-level rule inside `@scope`) is the scope root.
+        SimpleSelector::Nesting => is_scope_element(node_id, dom),
         SimpleSelector::PseudoClass(pseudo) => match pseudo.as_str() {
             p if p.starts_with(':') => {
                 // `::before`, `::after`, `::marker`, ... match on the host element
@@ -234,9 +253,7 @@ fn matches_simple_selector(node_id: Id<Node>, simple: &SimpleSelector, dom: &Dom
                 .active
                 .is_some_and(|a| dom.is_inclusive_ancestor(node_id, a)),
             "target" => dom.element_state().target == Some(node_id),
-            "scope" => dom
-                .tag_name(node_id)
-                .is_some_and(|t| t.eq_ignore_ascii_case("html")),
+            "scope" => is_scope_element(node_id, dom),
             "open" => {
                 dom.get_attribute(node_id, "open").is_some()
                     && dom.tag_name(node_id).is_some_and(|t| {

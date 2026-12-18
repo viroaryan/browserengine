@@ -299,3 +299,12 @@ fn a_style_contained_item_still_counts_in_its_list() {
     );
     assert_eq!(markers(&dom, &g, &["a", "x", "c"]), ["1. ", "2. ", "3. "]);
 }
+
+#[test]
+fn image_orientation_is_inherited() {
+    let dom = nirvana_html::parse_html("<ul id=u style='image-orientation: none'><li id=a>x</li></ul><p id=p>y</p>");
+    let tree = compute_styles(&dom, &[]);
+    let get = |id| tree.get_style(by_id(&dom, id)).unwrap().image_orientation_none;
+    assert!(get("u") && get("a"));
+    assert!(!get("p"));
+}

@@ -1057,7 +1057,7 @@ fn render_text_as_image(
         let row = (y * w * 4) as usize;
         rgba.extend_from_slice(&canvas.pixels[row..row + (used * 4) as usize]);
     }
-    let image = Arc::new(DecodedImage { width: used, height: h, rgba_pixels: rgba, natural: None, vector: None });
+    let image = Arc::new(DecodedImage { width: used, height: h, rgba_pixels: rgba, natural: None, vector: None, exif: None });
     let rect = Rect::new(origin.x, origin.y - pad, used as f32 / TEXT_IMAGE_SCALE, height_px);
     render_image(ctx, rect, &image)
 }

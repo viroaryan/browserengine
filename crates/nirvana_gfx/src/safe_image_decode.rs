@@ -5525,10 +5525,9 @@ pub fn safe_decode_bounded(
             decoded_raw.height,
             orient,
         );
-        (
-            DecodedImage::new(ow, oh, px).with_natural(ow as f32, oh as f32),
-            true,
-        )
+        let mut img = DecodedImage::new(ow, oh, px).with_natural(ow as f32, oh as f32);
+        img.exif = Some(orient);
+        (img, true)
     } else {
         (decoded_raw, false)
     };
@@ -5552,8 +5551,9 @@ pub fn safe_decode_bounded(
                 )
                 .map_err(SafeDecodeError::DownscaleFailed)?;
             let (nat_w, nat_h) = oriented_img.natural_size();
-            let img = DecodedImage::new(plan.target_width, plan.target_height, scaled_px)
+            let mut img = DecodedImage::new(plan.target_width, plan.target_height, scaled_px)
                 .with_natural(nat_w, nat_h);
+            img.exif = oriented_img.exif;
             (img, true)
         } else {
             (oriented_img, false)

@@ -987,6 +987,7 @@ fn with_opacity(
         rgba_pixels: pixels,
         natural: img.natural,
         vector: None,
+        exif: img.exif,
     })
 }
 
@@ -1294,6 +1295,7 @@ fn paint_box_self(
                         rgba_pixels: tinted,
                         natural: mask_img.natural,
                         vector: None,
+                        exif: None,
                     });
                     paint_css_image(
                         list,
@@ -1493,6 +1495,8 @@ fn paint_box_self(
                     .and_then(|u| images.get(u.trim()))
             })
             .or_else(|| dom.get_attribute(id, "src").and_then(|s| images.get(s.trim())));
+        let unturned = img_opt.filter(|_| style.is_some_and(|s| s.image_orientation_none)).map(crate::image::without_orientation);
+        let img_opt = unturned.as_ref().or(img_opt);
         if let Some(img) = img_opt {
             let box_rect = layout_box.dimensions.content;
             let fit = style
@@ -2066,9 +2070,10 @@ fn paint_list_marker(
         list.push(DisplayCommand::Gradient { rect, gradient });
         return;
     }
-    if let Some(url) = marker.image.as_deref()
-        && let Some(img) = images.get(url.trim())
-    {
+    let marker_img = marker.image.as_deref().and_then(|url| images.get(url.trim())).map(|img| {
+        if mstyle.image_orientation_none { crate::image::without_orientation(img) } else { img.clone() }
+    });
+    if let Some(img) = marker_img.as_ref() {
         let (w, h) = marker_image_size(img, font_size);
         if w > 0.0 && h > 0.0 {
             // The image sits on the first line's baseline, a space's width before the text.
@@ -2177,6 +2182,7 @@ fn play_badge_image() -> std::sync::Arc<crate::image::DecodedImage> {
                 rgba_pixels: px,
                 natural: None,
                 vector: None,
+                exif: None,
             })
         })
         .clone()
@@ -2241,7 +2247,15 @@ fn paint_background(
         }
         painted
     };
-    let image_for = |u: &str| images.get(u).map(|img| with_opacity(img, s.opacity));
+    let image_for = |u: &str| {
+        images.get(u).map(|img| {
+            if s.image_orientation_none {
+                with_opacity(&crate::image::without_orientation(img), s.opacity)
+            } else {
+                with_opacity(img, s.opacity)
+            }
+        })
+    };
     let viewport = PAINT_VIEWPORT.with(|c| c.get()).filter(|_| TRANSFORM_DEPTH.with(|d| d.get()) == 0);
     crate::background::paint_layers(list, layers, geo, viewport, &gradient_for, &image_for);
 }

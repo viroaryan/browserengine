@@ -312,11 +312,125 @@ impl StyleTree {
     }
 }
 
+/// Matches one indexed rule against an element. `Some(proximity)` when it applies: the
+/// hops to the nearest `@scope` root it matches under, or `u32::MAX` for an unscoped rule.
+fn match_entry(dom: &DomTree, node: Id<Node>, entry: &IndexedSelector<'_>, ignore_pseudo: bool) -> Option<u32> {
+    let run = |root: Option<Id<Node>>| {
+        crate::matcher::with_scope_root(root, || {
+            if ignore_pseudo {
+                crate::matcher::matches_selector_ignoring_pseudo_elements(node, entry.selector, dom)
+            } else {
+                matches_selector(node, entry.selector, dom)
+            }
+        })
+    };
+    let Some(scopes) = entry.scope else {
+        return run(None).then_some(u32::MAX);
+    };
+    // A scoped selector without `:scope` or `&` is relative to the root, as if it began
+    // with `:scope ` (CSS Cascade 6 §2.5.1), so it never matches the root itself.
+    let relative = !selector_mentions_scope(entry.selector);
+    for (root, hops) in scope_roots(dom, node, scopes, entry.implicit_root) {
+        if relative && root == node {
+            continue;
+        }
+        if run(Some(root)) {
+            return Some(hops);
+        }
+    }
+    None
+}
+
+/// Whether a selector names the scope root (`:scope` or `&`) anywhere in its compounds.
+fn selector_mentions_scope(sel: &Selector) -> bool {
+    fn names(s: &SimpleSelector) -> bool {
+        match s {
+            SimpleSelector::Nesting => true,
+            SimpleSelector::PseudoClass(p) => p.eq_ignore_ascii_case("scope"),
+            SimpleSelector::Is(list) | SimpleSelector::Where(list) => list.iter().any(selector_mentions_scope),
+            _ => false,
+        }
+    }
+    sel.simple_selectors.iter().any(names) || sel.ancestors.iter().any(|seg| seg.simple_selectors.iter().any(names))
+}
+
+/// The scope roots `node` is inside for a stack of `@scope` bounds (CSS Cascade 6 §2.5),
+/// nearest first, each with its distance in hops. A root is an inclusive ancestor that
+/// matches the scope's start selector (the document element for an implicit scope), and
+/// `node` is out of that scope when it is, or is inside, a limit element below the root.
+pub(crate) fn scope_roots(
+    dom: &DomTree,
+    node: Id<Node>,
+    scopes: &[nirvana_css::ast::ScopeBounds],
+    implicit_root: Option<Id<Node>>,
+) -> Vec<(Id<Node>, u32)> {
+    // Inclusive ancestors of `node`, nearest first.
+    let mut chain = Vec::new();
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        if dom.node_type(n) == Some(NodeType::Element) {
+            chain.push(n);
+        }
+        cur = parent_element(dom, n);
+        if chain.len() > 4096 {
+            break;
+        }
+    }
+    let matches_any = |n: Id<Node>, sels: &[Selector], root: Option<Id<Node>>| {
+        crate::matcher::with_scope_root(root, || sels.iter().any(|s| matches_selector(n, s, dom)))
+    };
+    // Whether the element at `chain[i]` is in the scope rooted at `chain[r]` (r >= i).
+    let in_scope = |i: usize, r: usize, limit: Option<&Vec<Selector>>| {
+        let Some(limit) = limit else { return true };
+        // A limit element below the root, at or above the element, cuts it off; the root
+        // itself only when the limit names it with `:scope` (`to (:scope)` is empty).
+        let cut = |k: usize| {
+            crate::matcher::with_scope_root(Some(chain[r]), || {
+                limit.iter().any(|s| (k < r || selector_mentions_scope(s)) && matches_selector(chain[k], s, dom))
+            })
+        };
+        !(i..=r).any(cut)
+    };
+    // Positions in `chain` of the valid roots for the scopes seen so far.
+    let mut roots: Vec<usize> = Vec::new();
+    for (level, bounds) in scopes.iter().enumerate() {
+        let mut next = Vec::new();
+        for r in 0..chain.len() {
+            let is_root = match &bounds.root {
+                Some(sels) => {
+                    // The start selector's own `:scope` is the outer scope's root.
+                    let outer = roots.iter().copied().find(|&o| o >= r).map(|o| chain[o]);
+                    matches_any(chain[r], sels, outer)
+                }
+                None => match implicit_root {
+                    Some(owner) => chain[r] == owner,
+                    None => r + 1 == chain.len(),
+                },
+            };
+            if !is_root || !in_scope(0, r, bounds.limit.as_ref()) {
+                continue;
+            }
+            // A nested scope's root must itself lie inside the outer scope.
+            if level > 0 && !roots.iter().any(|&o| o >= r && in_scope(r, o, scopes[level - 1].limit.as_ref())) {
+                continue;
+            }
+            next.push(r);
+        }
+        roots = next;
+        if roots.is_empty() {
+            break;
+        }
+    }
+    roots.into_iter().map(|r| (chain[r], r as u32)).collect()
+}
+
 struct MatchedDecl<'a> {
     important: bool,
     origin: u8,
     layer_rank: u32,
     specificity: Specificity,
+    /// Hops from the element up to its `@scope` root; `u32::MAX` for an unscoped rule.
+    proximity: u32,
     source_order: usize,
     decl: &'a Declaration,
 }
@@ -343,6 +457,8 @@ fn compare_matched_decl(a: &MatchedDecl<'_>, b: &MatchedDecl<'_>) -> std::cmp::O
             la.cmp(&lb)
         })
         .then_with(|| a.specificity.cmp(&b.specificity))
+        // CSS Cascade 6 §6.6: at equal specificity the nearer scope root wins.
+        .then_with(|| b.proximity.cmp(&a.proximity))
         .then_with(|| a.source_order.cmp(&b.source_order))
 }
 
@@ -357,6 +473,10 @@ struct IndexedSelector<'a> {
     declarations: &'a [Declaration],
     /// The rule's `@container` conditions; all must match.
     container: Option<&'a [ContainerQueryList]>,
+    /// The rule's `@scope` bounds, outermost first.
+    scope: Option<&'a [nirvana_css::ast::ScopeBounds]>,
+    /// The sheet's implicit `@scope` root (its `<style>` element's parent).
+    implicit_root: Option<Id<Node>>,
 }
 
 /// Ancestor bloom filter: 256 bits, two bits per item.
@@ -628,7 +748,7 @@ impl<'a> RuleIndex<'a> {
 
         for rule in &ua_sheet.rules {
             for sel in &rule.selectors {
-                idx.insert_selector(0, u32::MAX, order, sel, &rule.declarations, None);
+                idx.insert_selector(0, u32::MAX, order, sel, &rule.declarations, None, None);
             }
             order += 1;
         }
@@ -663,7 +783,8 @@ impl<'a> RuleIndex<'a> {
                     .and_then(|l| layer_ranks.get(l).copied())
                     .unwrap_or(u32::MAX);
                 for sel in &rule.selectors {
-                    idx.insert_selector(1, rank, order, sel, &rule.declarations, rule.container.as_deref());
+                    let scope = rule.scope.as_deref().map(|s| (s, sheet.implicit_scope_root.map(Id::from_raw)));
+                    idx.insert_selector(1, rank, order, sel, &rule.declarations, rule.container.as_deref(), scope);
                 }
                 order += 1;
             }
@@ -679,6 +800,7 @@ impl<'a> RuleIndex<'a> {
         selector: &'a Selector,
         declarations: &'a [Declaration],
         container: Option<&'a [ContainerQueryList]>,
+        scope: Option<(&'a [nirvana_css::ast::ScopeBounds], Option<Id<Node>>)>,
     ) {
         let mut pseudo_el: Option<&str> = None;
         for s in &selector.simple_selectors {
@@ -698,6 +820,8 @@ impl<'a> RuleIndex<'a> {
             selector,
             declarations,
             container,
+            scope: scope.map(|(s, _)| s),
+            implicit_root: scope.and_then(|(_, r)| r),
         };
         match pseudo_el {
             None => self.normal.insert(entry),
@@ -1162,15 +1286,14 @@ fn compute_pseudo_style<'r, 'a>(
         {
             continue;
         }
-        if !crate::matcher::matches_selector_ignoring_pseudo_elements(node_id, entry.selector, dom) {
-            continue;
-        }
+        let Some(proximity) = match_entry(dom, node_id, entry, true) else { continue };
         for decl in entry.declarations {
             matched.push(MatchedDecl {
                 important: decl.important,
                 origin: entry.origin,
                 layer_rank: entry.layer_rank,
                 specificity: entry.specificity,
+                proximity,
                 source_order: entry.source_order,
                 decl,
             });
@@ -1391,13 +1514,14 @@ fn compute_single_element_style<'r, 'a>(
         {
             continue;
         }
-        if matches_selector(node_id, entry.selector, dom) {
+        if let Some(proximity) = match_entry(dom, node_id, entry, false) {
             for decl in entry.declarations {
                 matched.push(MatchedDecl {
                     important: decl.important,
                     origin: entry.origin,
                     layer_rank: entry.layer_rank,
                     specificity: entry.specificity,
+                    proximity,
                     source_order: entry.source_order,
                     decl,
                 });
@@ -3886,6 +4010,13 @@ fn apply_declaration(
                     _ => FloatMode::None,
                 };
                 computed.float_active = computed.float_mode != FloatMode::None;
+            }
+        }
+        "image-orientation" => {
+            // `from-image` (the initial value) or `none`; the CSS 3 angle forms are
+            // treated as `from-image`, as browsers do.
+            if let Some(text) = value_to_css(&decl.value) {
+                computed.image_orientation_none = text.trim().eq_ignore_ascii_case("none");
             }
         }
         "list-style" | "list-style-type" | "list-style-position" | "list-style-image" | "counter-reset"

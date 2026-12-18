@@ -2774,13 +2774,31 @@
   if (Object.getPrototypeOf(g) !== holder) return;
   var hasOwn = Object.prototype.hasOwnProperty;
   var defineProperty = Object.defineProperty;
+  // Named properties are live (HTML 7.2.2.3): script that adds or moves an element
+  // sees it at once, before the next sync. The id lookup runs on each read; the element
+  // found at the last sync answers for `name=` matches. Assigning the global makes an
+  // own property of the window that hides the name, as in browsers.
+  function named(name, el) {
+    return {
+      get: function () {
+        var d = g.document;
+        var live = d && typeof d.getElementById === 'function' ? d.getElementById(name) : null;
+        return live || el;
+      },
+      set: function (v) {
+        defineProperty(g, name, { value: v, writable: true, configurable: true, enumerable: true });
+      },
+      configurable: true,
+      enumerable: false
+    };
+  }
   Object.defineProperty(g, '__nirvanaNamedApply', {
     value: function (removes, adds) {
       for (var i = 0; i < removes.length; i++) {
         if (hasOwn.call(holder, removes[i])) delete holder[removes[i]];
       }
       for (var j = 0; j + 1 < adds.length; j += 2) {
-        defineProperty(holder, adds[j], { value: adds[j + 1], writable: true, configurable: true, enumerable: false });
+        defineProperty(holder, adds[j], named(adds[j], adds[j + 1]));
       }
     },
     writable: false, configurable: false, enumerable: false

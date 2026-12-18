@@ -45,6 +45,7 @@ pub fn is_inherited_property(prop: &str) -> bool {
             | "list-style-type"
             | "list-style-position"
             | "list-style-image"
+            | "image-orientation"
             | "cursor"
             | "quotes"
             | "color-scheme"
@@ -92,6 +93,7 @@ pub fn inherit_from_parent(computed: &mut ComputedValues, parent: &ComputedValue
     computed.list_style_inside = parent.list_style_inside;
     computed.list_style_image = parent.list_style_image.clone();
     computed.quotes = parent.quotes.clone();
+    computed.image_orientation_none = parent.image_orientation_none;
 }
 
 /// Applies a CSS-wide keyword (`inherit`, `initial`, `unset`, `revert`) to `prop`.
@@ -359,6 +361,7 @@ pub fn apply_css_wide_keyword(
         }
         "list-style-position" => computed.list_style_inside = src.list_style_inside,
         "list-style-image" => computed.list_style_image = src.list_style_image.clone(),
+        "image-orientation" => computed.image_orientation_none = src.image_orientation_none,
         "counter-reset" => computed.counter_reset = src.counter_reset.clone(),
         "counter-increment" => computed.counter_increment = src.counter_increment.clone(),
         "counter-set" => computed.counter_set = src.counter_set.clone(),

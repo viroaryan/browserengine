@@ -17,6 +17,9 @@ pub struct DecodedImage {
     /// For an SVG: its source and natural sizing, so it can be drawn again, sharp, at
     /// whatever size it is shown (`crate::svg::vector_raster`).
     pub vector: Option<Arc<VectorSource>>,
+    /// The EXIF orientation the decoder turned the pixels upright by, so
+    /// `image-orientation: none` can show them as stored (CSS Images 3 §5.2).
+    pub exif: Option<crate::safe_image_decode::ExifOrientation>,
 }
 
 /// An SVG image's source and natural sizing (CSS Images 3 §4.1, SVG 2 §8.2). A side
@@ -51,6 +54,7 @@ impl DecodedImage {
             rgba_pixels,
             natural: None,
             vector: None,
+            exif: None,
         }
     }
 
@@ -159,6 +163,42 @@ static PLATFORM_DECODER: std::sync::OnceLock<PlatformDecoder> = std::sync::OnceL
 /// Installs the platform decoder used after the engine's own codecs give up.
 pub fn set_platform_decoder(decoder: PlatformDecoder) {
     let _ = PLATFORM_DECODER.set(decoder);
+}
+
+/// The image as stored, before the decoder turned it upright by its EXIF orientation
+/// (`image-orientation: none`). Cached per decoded image, as pages draw it many times.
+pub fn without_orientation(img: &Arc<DecodedImage>) -> Arc<DecodedImage> {
+    use crate::safe_image_decode::ExifOrientation as O;
+    let Some(orient) = img.exif else { return img.clone() };
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<(std::sync::Weak<DecodedImage>, Arc<DecodedImage>)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if let Some(hit) = CACHE.with(|c| {
+        c.borrow().iter().find(|(k, _)| std::ptr::eq(k.as_ptr(), Arc::as_ptr(img))).map(|(_, v)| v.clone())
+    }) {
+        return hit;
+    }
+    // Undo the turn: a quarter turn one way is undone by a quarter turn the other way;
+    // every other orientation is its own inverse.
+    let inverse = match orient {
+        O::RightTop => O::LeftBottom,
+        O::LeftBottom => O::RightTop,
+        other => other,
+    };
+    let (w, h, px) = crate::safe_image_decode::apply_exif_orientation_rgba8(&img.rgba_pixels, img.width, img.height, inverse);
+    let (nw, nh) = img.natural_size();
+    let natural = if inverse.swaps_axes() { (nh, nw) } else { (nw, nh) };
+    let raw = Arc::new(DecodedImage::new(w, h, px).with_natural(natural.0, natural.1));
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|(k, _)| k.strong_count() > 0);
+        if c.len() >= 64 {
+            c.remove(0);
+        }
+        c.push((Arc::downgrade(img), raw.clone()));
+    });
+    raw
 }
 
 /// Decodes raw image bytes into an RGBA8 `DecodedImage`: SVG, PNG, GIF, JPEG, WebP, BMP,

@@ -2517,9 +2517,12 @@ impl NirvanaEngine {
         }
         for (node_id, src) in &self.cached_discovered_images {
             if let Some(img) = self.images.get(src) {
-                layout_ctx
-                    .image_dimensions
-                    .insert(*node_id, img.natural_size());
+                // `image-orientation: none` lays the image out as stored: a quarter-turned
+                // photo keeps its stored width and height.
+                let (w, h) = img.natural_size();
+                let unturned = style_tree.get_style(*node_id).is_some_and(|s| s.image_orientation_none)
+                    && img.exif.is_some_and(|o| o.swaps_axes());
+                layout_ctx.image_dimensions.insert(*node_id, if unturned { (h, w) } else { (w, h) });
             }
         }
 
@@ -4420,7 +4423,7 @@ impl NirvanaEngine {
         let mut inline_texts = Vec::new();
         let mut inline_rebuildable = self.csp_policy.is_none();
         let mut refused_budget = 0usize;
-        for (css_text, nonce) in discover_inline_stylesheets(dom) {
+        for (css_text, nonce, owner) in discover_inline_stylesheets(dom) {
             if let Some(ref gate) = gate
                 && self.csp_policy.is_some()
                 && !gate.allows_inline(RequestKind::Stylesheet, nonce.as_deref())
@@ -4445,6 +4448,8 @@ impl NirvanaEngine {
                 }
                 parsed
             };
+            let mut sheet = sheet;
+            sheet.implicit_scope_root = owner;
             sheets.push(sheet);
         }
         if refused_budget > 0 {
@@ -6343,7 +6348,9 @@ fn shadow_host_tag(dom: &DomTree, node_id: NodeId) -> Option<String> {
     None
 }
 
-pub(crate) fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>)> {
+/// One `<style>` element's CSS, its `nonce`, and the raw id of the element it sits in
+/// (the implicit `@scope` root).
+pub(crate) fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<String>, Option<u32>)> {
     let mut sheets = Vec::new();
     let mut stack = vec![dom.root_id()];
     while let Some(node_id) = stack.pop() {
@@ -6376,7 +6383,8 @@ pub(crate) fn discover_inline_stylesheets(dom: &DomTree) -> Vec<(String, Option<
                     css_text = nirvana_css::shadow::scope_shadow_css(&css_text, &host_tag);
                 }
                 let nonce = dom.get_attribute(node_id, "nonce").map(|s| s.to_string());
-                sheets.push((css_text, nonce));
+                let owner = dom.get_node(node_id).and_then(|n| n.parent).map(|p| p.raw());
+                sheets.push((css_text, nonce, owner));
             }
         }
         for child in dom.children(node_id).into_iter().rev() {
@@ -7376,8 +7384,8 @@ fn fetch_web_fonts_from_sheets(
     let doc_url_str = doc_url.as_str();
     let inline_sheets: Vec<StyleSheet> = discover_inline_stylesheets(dom)
         .into_iter()
-        .filter(|(css_text, _)| css_text.as_bytes().windows(10).any(|w| w.eq_ignore_ascii_case(b"@font-face")))
-        .map(|(css_text, _)| parse_css(&css_text))
+        .filter(|(css_text, _, _)| css_text.as_bytes().windows(10).any(|w| w.eq_ignore_ascii_case(b"@font-face")))
+        .map(|(css_text, _, _)| parse_css(&css_text))
         .collect();
 
     let mut jobs: Vec<(String, u16, bool, Url)> = Vec::new();
@@ -7829,6 +7837,7 @@ pub(crate) fn computed_value_of(s: &nirvana_style::values::ComputedValues, prop:
         "visibility" => if s.visibility_hidden { "hidden" } else { "visible" }.to_string(),
         "list-style-type" => s.list_style_type.to_css(),
         "list-style-position" => if s.list_style_inside { "inside" } else { "outside" }.to_string(),
+        "image-orientation" => if s.image_orientation_none { "none" } else { "from-image" }.to_string(),
         "list-style-image" => match s.list_style_image.as_deref() {
             Some(g) if nirvana_style::lists::is_gradient_image(g) => g.to_string(),
             Some(u) => format!("url({})", nirvana_style::lists::css_string(u)),

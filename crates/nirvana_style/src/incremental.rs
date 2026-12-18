@@ -4606,6 +4606,13 @@ fn apply_incremental_declaration(
                 crate::lists::apply_list_property(computed, "content", k);
             }
         }
+        "image-orientation" => {
+            // `from-image` (the initial value) or `none`; the CSS 3 angle forms are
+            // treated as `from-image`, as browsers do.
+            if let PropertyValue::Keyword(ref k) = decl.value {
+                computed.image_orientation_none = k.trim().eq_ignore_ascii_case("none");
+            }
+        }
         "list-style" | "list-style-type" | "list-style-position" | "list-style-image" | "counter-reset"
         | "counter-increment" | "counter-set" | "quotes" => {
             if let PropertyValue::Keyword(ref k) = decl.value {

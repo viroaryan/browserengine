@@ -74,6 +74,8 @@ struct CssParser {
     counter_styles: Vec<CounterStyleRule>,
     container_stack: Vec<ContainerQueryList>,
     container_arc: Option<Arc<[ContainerQueryList]>>,
+    scope_stack: Vec<crate::ast::ScopeBounds>,
+    scope_arc: Option<Arc<[crate::ast::ScopeBounds]>>,
 }
 
 impl CssParser {
@@ -98,7 +100,51 @@ impl CssParser {
             keyframes: Vec::new(),
             container_stack: Vec::new(),
             container_arc: None,
+            scope_stack: Vec::new(),
+            scope_arc: None,
         }
+    }
+
+    /// Parses an `@scope` prelude, `[(<scope-start>)]? [to (<scope-end>)]?`, from the
+    /// spanned tokens `start..end`. `None` when it is invalid (the rule is dropped).
+    fn parse_scope_prelude(&self, start: usize, end: usize) -> Option<crate::ast::ScopeBounds> {
+        let toks = &self.tokens[start..end];
+        // The selector list between the paren at `open` and its match.
+        let group = |open: usize| -> Option<(Vec<Selector>, usize)> {
+            let mut depth = 0usize;
+            for (i, (t, _)) in toks.iter().enumerate().skip(open) {
+                match t {
+                    Token::OpenParen | Token::Function(_) => depth += 1,
+                    Token::CloseParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            let mut inner: Vec<(Token, bool)> = toks[open + 1..i].to_vec();
+                            inner.push((Token::Eof, false));
+                            let sels = CssParser::new(inner).parse_selectors();
+                            return (!sels.is_empty()).then_some((sels, i + 1));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        };
+        let mut bounds = crate::ast::ScopeBounds::default();
+        let mut i = 0;
+        if matches!(toks.first(), Some((Token::OpenParen, _))) {
+            let (sels, next) = group(0)?;
+            bounds.root = Some(sels);
+            i = next;
+        }
+        if let Some((Token::Ident(kw), _)) = toks.get(i)
+            && kw.eq_ignore_ascii_case("to")
+            && matches!(toks.get(i + 1), Some((Token::OpenParen, _)))
+        {
+            let (sels, next) = group(i + 1)?;
+            bounds.limit = Some(sels);
+            i = next;
+        }
+        (i == toks.len()).then_some(bounds)
     }
 
     /// The `@container` conditions the parser is inside, outermost first.
@@ -185,6 +231,7 @@ impl CssParser {
             keyframes: std::mem::take(&mut self.keyframes),
             layer_order: std::mem::take(&mut self.layer_order),
             counter_styles: std::mem::take(&mut self.counter_styles),
+            implicit_scope_root: None,
         }
     }
 
@@ -209,8 +256,57 @@ impl CssParser {
                 continue;
             }
 
+            // Declarations straight inside `@scope` apply to the scope root, as if written
+            // in `:where(:scope) { ... }` (CSS Cascade 6 §2.5.3).
+            if stop_on_close_brace
+                && self.scope_arc.is_some()
+                && matches!(self.peek(), Token::Ident(_))
+                && !self.looks_like_nested_rule()
+            {
+                self.parse_scope_declarations(rules);
+                continue;
+            }
+
             self.parse_ruleset_into(rules, font_faces, depth);
         }
+    }
+
+    /// One run of declarations at the top of an `@scope` block, up to the next rule or
+    /// the block's end, as a `:where(:scope)` rule.
+    fn parse_scope_declarations(&mut self, rules: &mut Vec<RuleSet>) {
+        let start = self.pos;
+        let mut depth = 0usize;
+        while !matches!(self.peek(), Token::Eof) {
+            match self.peek() {
+                Token::OpenParen | Token::Function(_) | Token::OpenBracket => depth += 1,
+                Token::CloseParen | Token::CloseBracket => depth = depth.saturating_sub(1),
+                Token::CloseBrace if depth == 0 => break,
+                Token::Semicolon if depth == 0 => {
+                    self.advance();
+                    // Stop before a following rule; keep going through more declarations.
+                    if !matches!(self.peek(), Token::Ident(_)) || self.looks_like_nested_rule() {
+                        break;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            self.advance();
+        }
+        let mut toks: Vec<(Token, bool)> = self.tokens[start..self.pos].to_vec();
+        toks.push((Token::Eof, false));
+        let declarations = CssParser::new(toks).parse_declarations();
+        if declarations.is_empty() {
+            return;
+        }
+        let scope = Selector::new(vec![SimpleSelector::PseudoClass("scope".to_string())]);
+        rules.push(RuleSet {
+            selectors: vec![Selector::new(vec![SimpleSelector::Where(vec![scope])])],
+            declarations,
+            layer: self.current_layer(),
+            container: self.current_container(),
+            scope: self.scope_arc.clone(),
+        });
     }
 
     fn parse_at_rule(
@@ -222,6 +318,7 @@ impl CssParser {
     ) {
         self.advance(); // consume @keyword
         let kw_lower = kw.to_ascii_lowercase();
+        let header_start = self.pos;
 
         let mut header_tokens = Vec::new();
         while !matches!(self.peek(), Token::OpenBrace | Token::Semicolon | Token::Eof) {
@@ -307,6 +404,7 @@ impl CssParser {
                     declarations: vec![Declaration::new(prop_name, init.value)],
                     layer: Some(layer_name),
                     container: None,
+                    scope: None,
                 });
             }
             return;
@@ -334,6 +432,20 @@ impl CssParser {
                 self.pop_container();
             } else {
                 self.skip_until_block_end();
+            }
+            return;
+        }
+        if kw_lower == "scope" {
+            // The prelude ends at the `{` just consumed.
+            match self.parse_scope_prelude(header_start, self.pos - 1) {
+                Some(bounds) if depth < MAX_NESTING_DEPTH => {
+                    self.scope_stack.push(bounds);
+                    self.scope_arc = Some(Arc::from(self.scope_stack.clone()));
+                    self.parse_rules_until(true, rules, font_faces, depth + 1);
+                    self.scope_stack.pop();
+                    self.scope_arc = (!self.scope_stack.is_empty()).then(|| Arc::from(self.scope_stack.clone()));
+                }
+                _ => self.skip_until_block_end(),
             }
             return;
         }
@@ -587,6 +699,7 @@ impl CssParser {
                 declarations: decls,
                 layer,
                 container,
+                scope: self.scope_arc.clone(),
             });
         }
         rules.extend(nested_rules);

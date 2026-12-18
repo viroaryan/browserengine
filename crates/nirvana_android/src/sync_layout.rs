@@ -135,10 +135,8 @@ impl SyncLayoutState {
     /// The sheets for `dom`: the engine's, with its `<style>` sheets replaced by the
     /// document's current ones when a script changed them.
     fn sheets_for(&mut self, dom: &DomTree) -> Vec<StyleSheet> {
-        let texts: Vec<String> = crate::engine::discover_inline_stylesheets(dom)
-            .into_iter()
-            .map(|(t, _)| t)
-            .collect();
+        let found = crate::engine::discover_inline_stylesheets(dom);
+        let texts: Vec<String> = found.iter().map(|(t, _, _)| t.clone()).collect();
         let sl = &self.sheet_layout;
         let n = self.sheets.len();
         if !sl.inline_rebuildable || texts == sl.inline_texts || sl.prefix + sl.suffix > n {
@@ -146,8 +144,8 @@ impl SyncLayoutState {
         }
         let (vw, vh) = self.viewport;
         let mut out: Vec<StyleSheet> = self.sheets[..sl.prefix].to_vec();
-        for t in &texts {
-            let sheet = match self.css_cache.get(t) {
+        for (t, _, owner) in &found {
+            let mut sheet = match self.css_cache.get(t) {
                 Some(s) => s.clone(),
                 None => {
                     let s = parse_css_for_viewport(t, vw, vh);
@@ -157,6 +155,7 @@ impl SyncLayoutState {
                     s
                 }
             };
+            sheet.implicit_scope_root = *owner;
             out.push(sheet);
         }
         out.extend(self.sheets[n - self.sheet_layout.suffix..].iter().cloned());

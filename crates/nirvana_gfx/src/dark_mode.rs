@@ -294,7 +294,7 @@ mod tests {
                 rgba.extend_from_slice(&f(x, y));
             }
         }
-        Arc::new(DecodedImage { width: w, height: h, rgba_pixels: rgba, natural: None, vector: None })
+        Arc::new(DecodedImage { width: w, height: h, rgba_pixels: rgba, natural: None, vector: None, exif: None })
     }
 
     #[test]

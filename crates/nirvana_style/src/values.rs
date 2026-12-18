@@ -933,6 +933,9 @@ pub struct ComputedValues {
     /// `contain: style` (or `strict` / `content`): counters changed inside stay inside
     /// (CSS Contain 2 §3.4).
     pub contain_style: bool,
+    /// `image-orientation: none`: images are shown as stored, ignoring their EXIF
+    /// orientation (CSS Images 3 §5.2). Inherited.
+    pub image_orientation_none: bool,
     /// `contain: size` / `strict`: the box is sized as if it were empty (CSS Contain 2 §3.1).
     /// `container-type: size` implies it too; see [`ComputedValues::block_size_contained`].
     pub contain_size: bool,
@@ -1385,6 +1388,7 @@ impl Default for ComputedValues {
             overflow_visible_declared: false,
             contain_paint: false,
             contain_style: false,
+            image_orientation_none: false,
             contain_size: false,
             contain_inline_size: false,
             contain_intrinsic_width: None,

@@ -550,6 +550,17 @@ pub struct RuleSet {
     /// The `@container` preludes around this rule, outermost first. The rule applies to
     /// an element only when every one matches the element's query containers.
     pub container: Option<std::sync::Arc<[crate::container_query::ContainerQueryList]>>,
+    /// The `@scope` rules around this rule, outermost first (CSS Cascade 6 §2.5). The
+    /// rule applies only to elements inside every scope.
+    pub scope: Option<std::sync::Arc<[ScopeBounds]>>,
+}
+
+/// One `@scope (<root>) to (<limit>)` prelude. A missing root is the implicit scope
+/// (the style sheet's owner); a missing limit means no lower bound.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScopeBounds {
+    pub root: Option<Vec<Selector>>,
+    pub limit: Option<Vec<Selector>>,
 }
 
 impl RuleSet {
@@ -615,6 +626,10 @@ pub struct StyleSheet {
     pub layer_order: Vec<String>,
     /// `@counter-style` rules in source order (a later rule with the same name wins).
     pub counter_styles: Vec<CounterStyleRule>,
+    /// The raw node id of the element a `<style>` sheet sits in: the root of an
+    /// `@scope` with no start selector (CSS Cascade 6 §2.5.2). `None` scopes to the
+    /// document.
+    pub implicit_scope_root: Option<u32>,
 }
 
 /// One component value of a `@counter-style` descriptor.

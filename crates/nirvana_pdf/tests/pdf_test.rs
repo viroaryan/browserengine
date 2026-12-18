@@ -31,6 +31,7 @@ fn make_rgba_image(w: u32, h: u32) -> Arc<DecodedImage> {
         rgba_pixels: pixels,
         natural: None,
         vector: None,
+        exif: None,
     })
 }
 
