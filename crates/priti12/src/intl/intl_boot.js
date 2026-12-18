@@ -46,27 +46,37 @@
   // embedders that already use them.
   var H = {
     canon: g.__pritiIntlCanonicalize, likely: g.__pritiIntlLikely, info: g.__pritiIntlLocaleInfo,
-    nfFmt: g.__pritiIntlNfFormat, nfParts: g.__pritiIntlNfParts,
+    nfFmt: g.__pritiIntlNfFormat, nfParts: g.__pritiIntlNfParts, nfRange: g.__pritiIntlNfRange,
     dtfFmt: g.__pritiIntlDtfFormat, dtfParts: g.__pritiIntlDtfParts,
-    plural: g.__pritiIntlPluralSelect, collate: g.__pritiIntlColCompare,
-    rtf: g.__pritiIntlRtfFormat, list: g.__pritiIntlListParts,
+    plural: g.__pritiIntlPluralSelect, pluralRange: g.__pritiIntlPluralRange, collate: g.__pritiIntlColCompare,
+    rtf: g.__pritiIntlRtfFormat, rtfParts: g.__pritiIntlRtfParts, list: g.__pritiIntlListParts,
     dn: g.__pritiIntlDisplayName, seg: g.__pritiIntlSegment
   };
   var SymbolToPrimitive = Symbol.toPrimitive;
   var loadIntl = g.__pritiIntlLoad;
+  // Spec-internal entry points that intl.js fills in (e.g. `numberToLocale`).
+  var INTERNAL = objCreate(null);
+  var intlValue;
+  // The realm's %Intl%: made once, whether through `globalThis.Intl` or a toLocaleString.
+  function getIntl() {
+    if (intlValue === undefined) {
+      var makeIntl = loadIntl()(
+        g, O, defProp, getOwnDesc, objCreate, getProto, objFreeze, isArrayFn, FunctionProto, uncurry,
+        reflectApply, reflectHas, reflectConstruct, WM, wmGet, wmSet, wmHas, strLower, strUpper,
+        strSlice, strIndexOf, strCharCode, numToString, MathFloor, MathAbs, MathMin, MathMax,
+        NumberIsNaN, NumberIsFinite, NativeNumber, NativeString, NativeDate, dateNow, dateValueOf,
+        SymbolIterator, SymbolToStringTag, TypeErr, RangeErr, H, SymbolToPrimitive, INTERNAL
+      );
+      intlValue = makeIntl();
+    }
+    return intlValue;
+  }
 
   if (!O.prototype.hasOwnProperty.call(g, 'Intl') && typeof H.canon === 'function' && typeof loadIntl === 'function') {
     var settle = function (v) { defProp(g, 'Intl', { value: v, writable: true, configurable: true, enumerable: false }); };
     defProp(g, 'Intl', {
       get: function () {
-        var makeIntl = loadIntl()(
-          g, O, defProp, getOwnDesc, objCreate, getProto, objFreeze, isArrayFn, FunctionProto, uncurry,
-          reflectApply, reflectHas, reflectConstruct, WM, wmGet, wmSet, wmHas, strLower, strUpper,
-          strSlice, strIndexOf, strCharCode, numToString, MathFloor, MathAbs, MathMin, MathMax,
-          NumberIsNaN, NumberIsFinite, NativeNumber, NativeString, NativeDate, dateNow, dateValueOf,
-          SymbolIterator, SymbolToStringTag, TypeErr, RangeErr, H, SymbolToPrimitive
-        );
-        var v = makeIntl();
+        var v = getIntl();
         settle(v);
         return v;
       },
@@ -74,5 +84,26 @@
       configurable: true,
       enumerable: false
     });
+    // Number and BigInt toLocaleString go through Intl.NumberFormat (ECMA-402 §19.2, §20.1).
+    var numValueOf = uncurry(Number.prototype.valueOf);
+    defProp(Number.prototype, 'toLocaleString', {
+      value: function toLocaleString() {
+        var x = numValueOf(this);
+        getIntl();
+        return INTERNAL.numberToLocale(x, arguments[0], arguments[1]);
+      },
+      writable: true, configurable: true, enumerable: false
+    });
+    if (typeof BigInt === 'function') {
+      var bigValueOf = uncurry(BigInt.prototype.valueOf);
+      defProp(BigInt.prototype, 'toLocaleString', {
+        value: function toLocaleString() {
+          var x = bigValueOf(this);
+          getIntl();
+          return INTERNAL.numberToLocale(x, arguments[0], arguments[1]);
+        },
+        writable: true, configurable: true, enumerable: false
+      });
+    }
   }
 })();

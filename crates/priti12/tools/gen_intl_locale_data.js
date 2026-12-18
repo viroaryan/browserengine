@@ -250,4 +250,189 @@ for (const loc of DN_LOCALES) {
   emitNames(`DISPLAY_NAMES_${loc.toUpperCase()}`, `CLDR display names for \`${loc}\``, entries);
 }
 
+// --- Plural rules (cldr-core) --------------------------------------------------------------
+// One line per locale: `locale<TAB>category:condition;category:condition;...` (samples dropped).
+{
+  const fs = require('fs');
+  const rulesOf = (file, key) => {
+    const all = req(`cldr-core/supplemental/${file}.json`).supplemental[key];
+    const rows = [];
+    for (const loc of Object.keys(all).sort()) {
+      const parts = [];
+      for (const [k, v] of Object.entries(all[loc])) {
+        const cat = k.replace('pluralRule-count-', '');
+        parts.push(`${cat}:${v.split('@')[0].trim()}`);
+      }
+      rows.push([loc.toLowerCase(), parts.join(';')]);
+    }
+    return rows;
+  };
+  emitNames('PLURAL_RULES', 'CLDR cardinal plural rules', rulesOf('plurals', 'plurals-type-cardinal'));
+  emitNames('ORDINAL_RULES', 'CLDR ordinal plural rules', rulesOf('ordinals', 'plurals-type-ordinal'));
+  const ranges = req('cldr-core/supplemental/pluralRanges.json').supplemental.plurals;
+  const rangeRows = [];
+  for (const loc of Object.keys(ranges).sort()) {
+    const parts = [];
+    for (const [k, v] of Object.entries(ranges[loc])) {
+      const m = /^pluralRange-start-(\w+)-end-(\w+)$/.exec(k);
+      if (m) parts.push(`${m[1]}:${m[2]}:${v}`);
+    }
+    rangeRows.push([loc.toLowerCase(), parts.join(';')]);
+  }
+  emitNames('PLURAL_RANGES', 'CLDR plural ranges (start:end:result)', rangeRows);
+  void fs;
+}
+
+// --- Number formatting data (cldr-numbers-full, cldr-units-full) ---------------------------
+// NUMBER_DATA holds, for each locale in NUMBER_LOCALES, the symbols and patterns of its
+// default and native numbering systems, compact patterns, currency symbols and plural names,
+// miscellaneous patterns and the units ECMA-402 sanctions. Sections start with `@locale`.
+const NUMBER_LOCALES = ['en', 'en-GB', 'en-IN', 'en-AU', 'en-CA', 'hi', 'bn', 'ta', 'te', 'mr', 'gu', 'kn', 'ml',
+  'pa', 'ur', 'or', 'as', 'ne', 'fr', 'fr-CA', 'de', 'de-CH', 'es', 'es-MX', 'pt', 'pt-PT', 'it', 'nl', 'sv', 'da',
+  'nb', 'fi', 'pl', 'cs', 'ru', 'uk', 'tr', 'el', 'he', 'ar', 'fa', 'ja', 'ko', 'zh', 'zh-Hant', 'th', 'vi', 'id',
+  'ms', 'ro', 'hu', 'sw', 'fil'];
+const SANCTIONED_UNITS = ['acre', 'bit', 'byte', 'celsius', 'centimeter', 'day', 'degree', 'fahrenheit',
+  'fluid-ounce', 'foot', 'gallon', 'gigabit', 'gigabyte', 'gram', 'hectare', 'hour', 'inch', 'kilobit',
+  'kilobyte', 'kilogram', 'kilometer', 'liter', 'megabit', 'megabyte', 'meter', 'microsecond', 'mile',
+  'mile-scandinavian', 'milliliter', 'millimeter', 'millisecond', 'minute', 'month', 'nanosecond', 'ounce',
+  'percent', 'petabyte', 'pound', 'second', 'stone', 'terabit', 'terabyte', 'week', 'yard', 'year'];
+{
+  const SYMBOL_KEYS = ['decimal', 'group', 'percentSign', 'plusSign', 'minusSign', 'exponential',
+    'superscriptingExponent', 'perMille', 'infinity', 'nan', 'approximatelySign'];
+  const rows = [];
+  const joinForms = (forms) => {
+    for (const f of forms) if (f.includes('|')) throw new Error(`'|' in CLDR value ${f}`);
+    return forms.join('|');
+  };
+  // `one=...|other=...|per=...`: the plural forms of a unit pattern and its per-unit pattern.
+  const unitForms = (d) => {
+    const forms = [];
+    for (const [k, v] of Object.entries(d)) {
+      const m = /^unitPattern-count-(\w+)$/.exec(k);
+      if (m) forms.push(`${m[1]}=${v}`);
+    }
+    if (d.perUnitPattern) forms.push(`per=${d.perUnitPattern}`);
+    return joinForms(forms);
+  };
+  const currentCurrencies = new Set();
+  for (const reg of Object.values(currencyData.region)) {
+    for (const entry of reg) {
+      for (const [code, info] of Object.entries(entry)) {
+        if (!info._to && info._tender !== 'false') currentCurrencies.add(code);
+      }
+    }
+  }
+  const unitKeyOf = {};
+  const enUnits = req('cldr-units-full/main/en/units.json').main.en.units.long;
+  for (const u of SANCTIONED_UNITS) {
+    const k = Object.keys(enUnits).find((x) => x.replace(/^[a-z]+-/, '') === u);
+    if (!k) throw new Error(`no CLDR unit for ${u}`);
+    unitKeyOf[u] = k;
+  }
+  for (const loc of NUMBER_LOCALES) {
+    const n = req(`cldr-numbers-full/main/${loc}/numbers.json`).main[loc].numbers;
+    const cur = req(`cldr-numbers-full/main/${loc}/currencies.json`).main[loc].numbers.currencies;
+    const units = req(`cldr-units-full/main/${loc}/units.json`).main[loc].units;
+    const L = (k, v) => rows.push([k, v]);
+    rows.push([`@${loc.toLowerCase()}`, '']);
+    const def = n.defaultNumberingSystem;
+    const systems = [def];
+    const native = (n.otherNumberingSystems || {}).native;
+    if (native && native !== def && n[`symbols-numberSystem-${native}`]) systems.push(native);
+    if (def !== 'latn' && n['symbols-numberSystem-latn']) systems.push('latn');
+    L('nu', systems.join(' '));
+    L('mgd', String(n.minimumGroupingDigits || 1));
+    const base = (k) => n[`${k}-numberSystem-${def}`];
+    for (const nu of systems) {
+      const own = (k) => n[`${k}-numberSystem-${nu}`] || base(k);
+      const sym = own('symbols');
+      L(`s:${nu}`, SYMBOL_KEYS.map((k) => sym[k]).join('\t'));
+      const dec = own('decimalFormats');
+      const pct = own('percentFormats');
+      const sci = own('scientificFormats');
+      const curf = own('currencyFormats');
+      const misc = own('miscPatterns');
+      L(`p:${nu}:decimal`, dec.standard);
+      L(`p:${nu}:percent`, pct.standard);
+      L(`p:${nu}:scientific`, sci.standard);
+      L(`p:${nu}:currency`, curf.standard);
+      L(`p:${nu}:currencyAlpha`, curf['standard-alphaNextToNumber'] || curf.standard);
+      L(`p:${nu}:accounting`, curf.accounting);
+      L(`p:${nu}:accountingAlpha`, curf['accounting-alphaNextToNumber'] || curf.accounting);
+      L(`p:${nu}:currencySpace`, curf.currencySpacing.beforeCurrency.insertBetween);
+      // `{0} {1}`-style patterns for currencyDisplay: "name", by plural category.
+      const cu = [];
+      for (const [k, v] of Object.entries(curf)) {
+        const m = /^unitPattern-count-(\w+)$/.exec(k);
+        if (m) cu.push(`${m[1]}=${v}`);
+      }
+      L(`p:${nu}:currencyUnit`, joinForms(cu));
+      L(`m:${nu}:range`, misc.range);
+      L(`m:${nu}:approx`, misc.approximately);
+      const compact = (prefix, obj) => {
+        if (!obj) return;
+        const byMag = {};
+        for (const [k, v] of Object.entries(obj)) {
+          const m = /^(\d+)-count-(\w+)$/.exec(k);
+          if (m) (byMag[m[1]] = byMag[m[1]] || []).push(`${m[2]}=${v}`);
+        }
+        for (const mag of Object.keys(byMag)) L(`${prefix}:${nu}:${mag}`, joinForms(byMag[mag]));
+      };
+      compact('ds', dec.short && dec.short.decimalFormat);
+      compact('dl', dec.long && dec.long.decimalFormat);
+      compact('cs', curf.short && curf.short.standard);
+    }
+    for (const code of Object.keys(cur).sort()) {
+      const c = cur[code];
+      const sym = c.symbol || code;
+      const narrow = c['symbol-alt-narrow'] || sym;
+      if (sym !== code || narrow !== code) L(`c:${code}`, `${sym}\t${narrow}`);
+      if (!currentCurrencies.has(code) || !c.displayName) continue;
+      // `name|one=...|other=...`: the display name, then its plural forms.
+      const forms = [c.displayName];
+      for (const [k, v] of Object.entries(c)) {
+        const m = /^displayName-count-(\w+)$/.exec(k);
+        if (m) forms.push(`${m[1]}=${v}`);
+      }
+      L(`cn:${code}`, joinForms(forms));
+    }
+    for (const width of ['long', 'short', 'narrow']) {
+      const w = units[width];
+      L(`u:${width}:per`, w.per.compoundUnitPattern);
+      for (const u of SANCTIONED_UNITS) {
+        const d = w[unitKeyOf[u]];
+        if (d) L(`u:${width}:${u}`, unitForms(d));
+      }
+      // Compound units CLDR lists directly (kilometer-per-hour, mile-per-gallon, ...).
+      for (const k of Object.keys(w)) {
+        const m = /^[a-z]+-([a-z-]+)-per-([a-z-]+)$/.exec(k);
+        if (!m || !SANCTIONED_UNITS.includes(m[1]) || !SANCTIONED_UNITS.includes(m[2])) continue;
+        L(`u:${width}:${m[1]}-per-${m[2]}`, unitForms(w[k]));
+      }
+    }
+    // Relative-time patterns (cldr-dates-full): `r:<width>:<unit>` holds `f-<category>=` future
+    // and `p-<category>=` past patterns, then `<n>=` phrases such as `-1=yesterday`.
+    const fields = req(`cldr-dates-full/main/${loc}/dateFields.json`).main[loc].dates.fields;
+    for (const width of ['long', 'short', 'narrow']) {
+      for (const u of ['year', 'quarter', 'month', 'week', 'day', 'hour', 'minute', 'second']) {
+        const d = fields[width === 'long' ? u : `${u}-${width}`] || fields[u];
+        if (!d) throw new Error(`no relative-time field ${u} for ${loc}`);
+        const forms = [];
+        for (const [dir, key] of [['f', 'relativeTime-type-future'], ['p', 'relativeTime-type-past']]) {
+          for (const [k, v] of Object.entries(d[key] || {})) {
+            const m = /^relativeTimePattern-count-(\w+)$/.exec(k);
+            if (m) forms.push(`${dir}-${m[1]}=${v}`);
+          }
+        }
+        for (const [k, v] of Object.entries(d)) {
+          const m = /^relative-type-(-?\d+)$/.exec(k);
+          if (m) forms.push(`${m[1]}=${v}`);
+        }
+        L(`r:${width}:${u}`, joinForms(forms));
+      }
+    }
+  }
+  emitNames('NUMBER_DATA', 'CLDR number formatting data per locale (sections start with `@locale`)', rows);
+}
+
 process.stdout.write(out.join('\n'));

@@ -110,7 +110,7 @@ fn intl_plural_rules_collator_relative_list_display_segmenter_and_locale() {
     assert!(out.contains(r#""enOrd":"one,two,few,other,other,one""#), "got: {out}");
     assert!(out.contains(r#""sorted":"item1,item2,item10""#), "got: {out}");
     assert!(out.contains(r#""accentEq":0"#), "got: {out}");
-    assert!(out.contains(r#""hiTomorrow":"आने वाला कल""#), "got: {out}");
+    assert!(out.contains(r#""hiTomorrow":"कल""#), "got: {out}");
     assert!(out.contains(r#""hiAgo":"3 दिन पहले""#), "got: {out}");
     assert!(out.contains(r#""frTomorrow":"demain""#), "got: {out}");
     assert!(out.contains(r#""hiList":"दिल्ली, मुंबई और बेंगलुरु""#), "got: {out}");

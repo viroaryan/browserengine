@@ -19,7 +19,7 @@
   reflectApply, reflectHas, reflectConstruct, WM, wmGet, wmSet, wmHas, strLower, strUpper,
   strSlice, strIndexOf, strCharCode, numToString, MathFloor, MathAbs, MathMin, MathMax,
   NumberIsNaN, NumberIsFinite, NativeNumber, NativeString, NativeDate, dateNow, dateValueOf,
-  SymbolIterator, SymbolToStringTag, TypeErr, RangeErr, H, SymbolToPrimitive
+  SymbolIterator, SymbolToStringTag, TypeErr, RangeErr, H, SymbolToPrimitive, INTERNAL
 ) {
   'use strict';
 
@@ -122,6 +122,16 @@
   // ---- Internal slots ---------------------------------------------------------------------
 
   var SLOTS = new WM();
+  // OrdinaryHasInstance(C, O) for Intl's own constructors: a prototype-chain walk, without
+  // the Symbol.hasInstance lookup that `instanceof` makes.
+  function ordinaryHasInstance(C, o) {
+    if (!isObject(o)) return false;
+    var p = getOwnDesc(C, 'prototype').value;
+    for (o = getProto(o); o !== null; o = getProto(o)) {
+      if (o === p) return true;
+    }
+    return false;
+  }
   function slotsOf(obj, kind) {
     if (isObject(obj) && wmHas(SLOTS, obj)) {
       var s = wmGet(SLOTS, obj);
@@ -233,6 +243,9 @@
 
   // The locales this implementation has data for (its CLDR subset).
   var AVAILABLE = H.info('available');
+  // The same list as a lookup table (BestAvailableLocale runs on every constructor call).
+  var AVAILABLE_SET = objCreate(null);
+  for (var ai = 0; ai < AVAILABLE.length; ai++) AVAILABLE_SET[AVAILABLE[ai]] = true;
   // Removes Unicode extensions: the base for locale matching.
   function removeUnicodeExtension(locale) {
     var i = strIndexOf(locale, '-u-');
@@ -263,7 +276,7 @@
   function bestAvailableLocale(available, locale) {
     var candidate = locale;
     for (;;) {
-      if (lhas(available, candidate)) return candidate;
+      if (available === AVAILABLE ? AVAILABLE_SET[candidate] === true : lhas(available, candidate)) return candidate;
       var pos = candidate.length;
       for (;;) {
         pos = candidate.lastIndexOf('-', pos - 1);
@@ -384,10 +397,16 @@
     }
     return arrayFrom(out);
   }
-  function makeSupportedLocalesOf() {
+  // PluralRules has rules for every CLDR language, more than the other services.
+  var PLURAL_AVAILABLE;
+  function pluralAvailable() {
+    if (PLURAL_AVAILABLE === undefined) PLURAL_AVAILABLE = H.info('available', 'plural');
+    return PLURAL_AVAILABLE;
+  }
+  function makeSupportedLocalesOf(availableFn) {
     return setLength(setName(function (locales) {
       var options = arguments.length > 1 ? arguments[1] : undefined;
-      return supportedLocales(AVAILABLE, canonicalizeLocaleList(locales), options);
+      return supportedLocales(availableFn === undefined ? AVAILABLE : availableFn(), canonicalizeLocaleList(locales), options);
     }, 'supportedLocalesOf'), 1);
   }
   // Locale data helpers shared by the services.
@@ -414,7 +433,12 @@
     return H.info('defaultNumberingSystem', locale);
   }
   // The supported `nu` values for a locale, its default first.
+  var NU_DATA = objCreate(null);
   function nuData(locale) {
+    if (NU_DATA[locale] !== undefined) return NU_DATA[locale];
+    return (NU_DATA[locale] = nuDataUncached(locale));
+  }
+  function nuDataUncached(locale) {
     var d = defaultNumberingSystem(locale);
     var all = numberingSystems();
     var out = [d];
@@ -447,7 +471,7 @@
       setLength(ctor, length);
       defProp(ctor, 'prototype', { value: proto, writable: false, enumerable: false, configurable: false });
       hidden(proto, 'constructor', ctor);
-      defMethod(ctor, 'supportedLocalesOf', makeSupportedLocalesOf(), 1);
+      defMethod(ctor, 'supportedLocalesOf', makeSupportedLocalesOf(name === 'PluralRules' ? pluralAvailable : undefined), 1);
       hidden(Intl, name, ctor);
       return ctor;
     }
@@ -1048,7 +1072,7 @@
   // UnwrapNumberFormat, with the legacy `Intl.FallbackSymbol` path.
   function unwrapNumberFormat(nf, method) {
     if (!isObject(nf)) throw new TypeErr('Intl.NumberFormat.prototype.' + method + ' called on incompatible receiver');
-    if (slotsOf(nf, 'NumberFormat') === null && nfCtorRef !== null && nf instanceof nfCtorRef) {
+    if (slotsOf(nf, 'NumberFormat') === null && nfCtorRef !== null && ordinaryHasInstance(nfCtorRef, nf)) {
       var inner = nf[FALLBACK_SYMBOL];
       if (slotsOf(inner, 'NumberFormat') !== null) return slotsOf(inner, 'NumberFormat');
     }
@@ -1063,7 +1087,7 @@
       var nf = objCreate(protoFrom(newTarget, proto));
       initNumberFormat(nf, locales, options);
       // ChainNumberFormat (legacy constructor semantics).
-      if (new.target === undefined && this !== undefined && this !== null && isObject(this) && this instanceof NumberFormat) {
+      if (new.target === undefined && this !== undefined && this !== null && isObject(this) && ordinaryHasInstance(NumberFormat, this)) {
         defProp(this, FALLBACK_SYMBOL, { value: nf, writable: false, enumerable: false, configurable: false });
         return this;
       }
@@ -1071,6 +1095,13 @@
     }
     nfCtorRef = NumberFormat;
     defCtor('NumberFormat', NumberFormat, 0, proto);
+    // Number.prototype.toLocaleString and BigInt.prototype.toLocaleString (ECMA-402 §19):
+    // construct %NumberFormat% and FormatNumeric, without the user-visible `format` getter.
+    INTERNAL.numberToLocale = function (x, locales, options) {
+      var nf = objCreate(proto);
+      initNumberFormat(nf, locales, options);
+      return formatNumeric(slotsOf(nf, 'NumberFormat'), toIntlMathematicalValue(x));
+    };
     defGetter(proto, 'format', function () {
       var s = unwrapNumberFormat(this, 'format');
       if (s.bound === undefined) {
@@ -1088,20 +1119,7 @@
       if (start === undefined || end === undefined) throw new TypeErr('start and end are required');
       var x = toIntlMathematicalValue(start), y = toIntlMathematicalValue(end);
       if (NumberIsNaN(toNum(x)) || NumberIsNaN(toNum(y))) throw new RangeErr('Invalid range');
-      var a = formatNumericToParts(s, x), b = formatNumericToParts(s, y);
-      var fa = '', fb = '', i;
-      for (i = 0; i < a.length; i++) fa += a[i].value;
-      for (i = 0; i < b.length; i++) fb += b[i].value;
-      var out = [];
-      if (fa === fb) {
-        lpush(out, { type: 'approximatelySign', value: '~', source: 'shared' });
-        for (i = 0; i < a.length; i++) lpush(out, { type: a[i].type, value: a[i].value, source: 'shared' });
-        return out;
-      }
-      for (i = 0; i < a.length; i++) lpush(out, { type: a[i].type, value: a[i].value, source: 'startRange' });
-      lpush(out, { type: 'literal', value: '\u2013', source: 'shared' });
-      for (i = 0; i < b.length; i++) lpush(out, { type: b[i].type, value: b[i].value, source: 'endRange' });
-      return out;
+      return H.nfRange(s.dataLocale, s.native, x, y);
     }
     defMethod(proto, 'formatRange', function (start, end) {
       var s = requireSlots(this, 'NumberFormat', 'formatRange');
@@ -1170,17 +1188,23 @@
       options = coerceOptionsToObject(options);
       getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
       var type = getOption(options, 'type', 'string', ['cardinal', 'ordinal'], 'cardinal');
+      var notation = getOption(options, 'notation', 'string', ['standard', 'scientific', 'engineering', 'compact'], 'standard');
+      var compactDisplay = getOption(options, 'compactDisplay', 'string', ['short', 'long'], 'short');
       var s = newSlots(pr, 'PluralRules');
       s.type = type;
-      setNumberFormatDigitOptions(s, options, 0, 3, 'standard');
-      var r = resolveLocale(AVAILABLE, requested, objCreate(null), [], null);
+      s.notation = notation;
+      if (notation === 'compact') s.compactDisplay = compactDisplay;
+      setNumberFormatDigitOptions(s, options, 0, 3, notation);
+      var r = resolveLocale(pluralAvailable(), requested, objCreate(null), [], null);
       s.locale = r.locale;
       s.dataLocale = r.dataLocale;
       s.native = objCreate(null);
       s.native.type = type;
       s.nfNative = (function () {
         var t = objCreate(null);
-        t.style = 'decimal'; t.notation = 'standard'; t.signDisplay = 'auto'; t.useGrouping = 'false';
+        t.style = 'decimal'; t.notation = s.notation; t.signDisplay = 'auto'; t.useGrouping = 'false';
+        if (s.notation === 'compact') t.compactDisplay = s.compactDisplay;
+        t.type = s.type;
         t.numberingSystem = 'latn';
         t.minimumIntegerDigits = s.minimumIntegerDigits;
         if (s.roundingType !== 'significantDigits' && s.minimumFractionDigits !== undefined) {
@@ -1200,8 +1224,9 @@
     defCtor('PluralRules', PluralRules, 0, proto);
     function resolvePlural(s, n) {
       if (!NumberIsFinite(n)) return 'other';
-      var formatted = H.nfFmt(s.dataLocale, s.nfNative, n);
-      return H.plural(s.dataLocale, s.native, toNum(formatted));
+      // The native side rounds with the digit options and keeps trailing zeros (operands v, f)
+      // and the compact or scientific exponent (operand e).
+      return H.plural(s.dataLocale, s.nfNative, n);
     }
     defMethod(proto, 'select', function (value) {
       var s = requireSlots(this, 'PluralRules', 'select');
@@ -1212,13 +1237,16 @@
       if (start === undefined || end === undefined) throw new TypeErr('start and end are required');
       var x = toNum(start), y = toNum(end);
       if (NumberIsNaN(x) || NumberIsNaN(y)) throw new RangeErr('Invalid range');
-      return resolvePlural(s, y);
+      if (!NumberIsFinite(x) || !NumberIsFinite(y)) return resolvePlural(s, y);
+      return H.pluralRange(s.dataLocale, s.nfNative, x, y);
     }, 2);
     defMethod(proto, 'resolvedOptions', function () {
       var s = requireSlots(this, 'PluralRules', 'resolvedOptions');
       var o = {};
       cdp(o, 'locale', s.locale);
       cdp(o, 'type', s.type);
+      cdp(o, 'notation', s.notation);
+      if (s.notation === 'compact') cdp(o, 'compactDisplay', s.compactDisplay);
       cdp(o, 'minimumIntegerDigits', s.minimumIntegerDigits);
       if (s.minimumFractionDigits !== undefined) {
         cdp(o, 'minimumFractionDigits', s.minimumFractionDigits);
@@ -1398,7 +1426,7 @@
   }
   function unwrapDateTimeFormat(dtf, method) {
     if (!isObject(dtf)) throw new TypeErr('Intl.DateTimeFormat.prototype.' + method + ' called on incompatible receiver');
-    if (slotsOf(dtf, 'DateTimeFormat') === null && dtfCtorRef !== null && dtf instanceof dtfCtorRef) {
+    if (slotsOf(dtf, 'DateTimeFormat') === null && dtfCtorRef !== null && ordinaryHasInstance(dtfCtorRef, dtf)) {
       var inner = dtf[FALLBACK_SYMBOL];
       if (slotsOf(inner, 'DateTimeFormat') !== null) return slotsOf(inner, 'DateTimeFormat');
     }
@@ -1411,7 +1439,7 @@
       var locales = arguments[0], options = arguments[1];
       var newTarget = new.target === undefined ? DateTimeFormat : new.target;
       var dtf = createDateTimeFormat(newTarget, locales, options, 'any', 'date');
-      if (new.target === undefined && isObject(this) && this instanceof DateTimeFormat) {
+      if (new.target === undefined && isObject(this) && ordinaryHasInstance(DateTimeFormat, this)) {
         defProp(this, FALLBACK_SYMBOL, { value: dtf, writable: false, enumerable: false, configurable: false });
         return this;
       }
@@ -1533,25 +1561,11 @@
       value = toNum(value);
       unit = singularUnit(unit);
       if (!NumberIsFinite(value)) throw new RangeErr('Invalid value : ' + value);
-      var text = H.rtf(s.dataLocale, s.native, value, unit);
       var nfOpts = objCreate(null);
       nfOpts.style = 'decimal'; nfOpts.numberingSystem = s.numberingSystem; nfOpts.notation = 'standard';
       nfOpts.signDisplay = 'auto'; nfOpts.useGrouping = 'auto'; nfOpts.minimumIntegerDigits = 1;
       nfOpts.minimumFractionDigits = 0; nfOpts.maximumFractionDigits = 3; nfOpts.roundingType = 'fractionDigits';
-      var abs = value < 0 || (value === 0 && 1 / value < 0) ? -value : value;
-      var numParts = H.nfParts(s.dataLocale, nfOpts, abs);
-      var numText = '';
-      for (var i = 0; i < numParts.length; i++) numText += numParts[i].value;
-      var at = strIndexOf(text, numText);
-      var out = [];
-      if (at < 0) {
-        lpush(out, { type: 'literal', value: text });
-        return out;
-      }
-      if (at > 0) lpush(out, { type: 'literal', value: strSlice(text, 0, at) });
-      for (var k = 0; k < numParts.length; k++) lpush(out, { type: numParts[k].type, value: numParts[k].value, unit: unit });
-      var end = at + numText.length;
-      if (end < text.length) lpush(out, { type: 'literal', value: strSlice(text, end) });
+      var out = H.rtfParts(s.dataLocale, nfOpts, value, unit, s.style, s.numeric === 'auto');
       return out;
     }
     defMethod(proto, 'format', function (value, unit) {

@@ -25,6 +25,9 @@ pub mod display_names;
 pub mod locale_data;
 pub mod locale_id;
 pub mod number;
+pub mod number_data;
+pub mod plural;
+pub mod relative;
 pub mod text;
 
 use std::rc::Rc;
@@ -42,7 +45,7 @@ use number::{
 };
 use text::{
     CaseFirst, CollatorOptions, ListType, Sensitivity, collate_compare, display_name,
-    format_list_parts, format_relative_time, segment_text, select_plural,
+    format_list_parts, segment_text,
 };
 
 type R = Result<Val, Val>;
@@ -166,6 +169,7 @@ fn parse_number_options(vm: &mut Vm, tag: &str, opts: &Val) -> Result<NumberForm
             _ => return Err(vm.range_error_v("Invalid currencyDisplay")),
         };
     }
+    cfg.accounting = opt_str(vm, opts, "currencySign")?.as_deref() == Some("accounting");
     if let Some(u) = opt_str(vm, opts, "unit")? {
         cfg.unit = Some(u);
     } else if cfg.style == NumberStyle::Unit {
@@ -371,6 +375,26 @@ fn nf_format(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     Ok(Val::str(&format_value(&cfg, &num)))
 }
 
+/// `__pritiIntlNfRange(locale, options, x, y)`: `formatRangeToParts` parts with `source`.
+fn nf_range_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let tag = first_locale_tag(vm, &arg(args, 0))?;
+    let opts = arg(args, 1);
+    let x = num_value(vm, &arg(args, 2))?;
+    let y = num_value(vm, &arg(args, 3))?;
+    let cfg = parse_number_options(vm, &tag, &opts)?;
+    let parts = number::format_range_parts(&cfg, &x, &y);
+    let proto = vm.realm.object_proto;
+    let mut arr = Vec::with_capacity(parts.len());
+    for p in parts {
+        let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary));
+        vm.heap.insert_prop(o, Rc::from("type"), Property::data(Val::str(p.kind)));
+        vm.heap.insert_prop(o, Rc::from("value"), Property::data(Val::str(&p.value)));
+        vm.heap.insert_prop(o, Rc::from("source"), Property::data(Val::str(p.source)));
+        arr.push(Val::Object(o));
+    }
+    Ok(Val::Object(vm.heap.alloc(Object::new(Some(vm.realm.array_proto), ObjectKind::Array(arr)))))
+}
+
 fn nf_format_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     let tag = first_locale_tag(vm, &arg(args, 0))?;
     let opts = arg(args, 1);
@@ -411,12 +435,39 @@ fn dtf_format_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) ->
     }
 }
 
+/// `__pritiIntlPluralSelect(locale, options, n)`: the plural category of `n` rounded with the
+/// PluralRules digit options in `options` (which also carries `type` and `notation`). A
+/// string `n` is taken as already-formatted plain digits.
 fn pr_select(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     let tag = first_locale_tag(vm, &arg(args, 0))?;
-    let loc = resolve_locale(&tag);
+    let opts = arg(args, 1);
+    let ordinal = opt_str(vm, &opts, "type")?.as_deref() == Some("ordinal");
+    let ops = match arg(args, 2) {
+        Val::String(s) if plural::Operands::parse(s.trim_start_matches('-')).is_some() => {
+            plural::Operands::parse(s.trim_start_matches('-')).unwrap_or_else(|| plural::Operands::from_f64(0.0))
+        }
+        v => {
+            let num = num_value(vm, &v)?;
+            let cfg = parse_number_options(vm, &tag, &opts)?;
+            number::plural_operands(&cfg, &num)
+        }
+    };
+    Ok(Val::str(plural::select(&tag, ordinal, &ops)))
+}
+
+/// `__pritiIntlPluralRange(locale, {type}, start, end)`: the category of a range from the
+/// categories of its ends (CLDR plural ranges).
+fn pr_select_range(vm: &mut Vm, this: Val, args: &[Val], f: Option<ObjRef>) -> R {
+    let tag = first_locale_tag(vm, &arg(args, 0))?;
+    let a = pr_select(vm, this.clone(), &[arg(args, 0), arg(args, 1), arg(args, 2)], f)?;
+    let b = pr_select(vm, this, &[arg(args, 0), arg(args, 1), arg(args, 3)], f)?;
     let ordinal = opt_str(vm, &arg(args, 1), "type")?.as_deref() == Some("ordinal");
-    let n = vm.to_number_v(&arg(args, 2))?;
-    Ok(Val::str(select_plural(loc.language, ordinal, n).as_str()))
+    let cat = |v: &Val| plural::CATEGORIES.iter().copied().find(|c| matches!(v, Val::String(s) if s.as_ref() == *c)).unwrap_or("other");
+    let (ca, cb) = (cat(&a), cat(&b));
+    if ordinal {
+        return Ok(Val::str(cb));
+    }
+    Ok(Val::str(plural::select_range(&tag, ca, cb)))
 }
 
 fn col_compare(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
@@ -448,17 +499,50 @@ fn col_compare(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     Ok(Val::Number(collate_compare(&cfg, &a, &b) as f64))
 }
 
+/// `__pritiIntlRtfFormat(locale, {style, numeric, numberingSystem}, value, unit)`: a relative
+/// time as a string, kept for embedders that call the hook directly.
 fn rtf_format(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
     let tag = first_locale_tag(vm, &arg(args, 0))?;
-    let loc = resolve_locale(&tag);
     let opts_v = arg(args, 1);
-    let numeric_auto = opt_str(vm, &opts_v, "numeric")?.as_deref() == Some("auto");
-    let val = vm.to_number_v(&arg(args, 2))?;
-    if !val.is_finite() {
-        return Err(vm.range_error_v("RelativeTimeFormat value must be finite"));
+    let auto = opt_str(vm, &opts_v, "numeric")?.as_deref() == Some("auto");
+    let width = opt_str(vm, &opts_v, "style")?.unwrap_or_else(|| "long".into());
+    let mut cfg = NumberFormatOptions::default_for_locale(&tag);
+    if let Some(nu) = opt_str(vm, &opts_v, "numberingSystem")? {
+        cfg.numbering_system = nu;
     }
+    cfg.max_frac_digits = 3;
+    let val = vm.to_number_v(&arg(args, 2))?;
     let unit = vm.to_string_v(&arg(args, 3))?.to_string();
-    Ok(Val::str(&format_relative_time(loc, val, &unit, numeric_auto)))
+    match relative::format_relative(&cfg, &tag, val, &unit, &width, auto) {
+        Some(s) => Ok(Val::str(&s)),
+        None => Err(vm.range_error_v("Invalid RelativeTimeFormat value or unit")),
+    }
+}
+
+/// `__pritiIntlRtfParts(locale, numberOptions, value, unit, style, numericAuto)`: the
+/// `formatToParts` parts of a relative time; number parts carry `unit`.
+fn rtf_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
+    let tag = first_locale_tag(vm, &arg(args, 0))?;
+    let cfg = parse_number_options(vm, &tag, &arg(args, 1))?;
+    let value = vm.to_number_v(&arg(args, 2))?;
+    let unit = vm.to_string_v(&arg(args, 3))?.to_string();
+    let width = vm.to_string_v(&arg(args, 4))?.to_string();
+    let auto = matches!(arg(args, 5), Val::Bool(true));
+    let Some(parts) = relative::format_relative_parts(&cfg, &tag, value, &unit, &width, auto) else {
+        return Err(vm.range_error_v("Invalid RelativeTimeFormat value or unit"));
+    };
+    let proto = vm.realm.object_proto;
+    let mut arr = Vec::with_capacity(parts.len());
+    for p in parts {
+        let o = vm.heap.alloc(Object::new(Some(proto), ObjectKind::Ordinary));
+        vm.heap.insert_prop(o, Rc::from("type"), Property::data(Val::str(p.kind)));
+        vm.heap.insert_prop(o, Rc::from("value"), Property::data(Val::str(&p.value)));
+        if let Some(u) = p.unit {
+            vm.heap.insert_prop(o, Rc::from("unit"), Property::data(Val::str(u)));
+        }
+        arr.push(Val::Object(o));
+    }
+    Ok(Val::Object(vm.heap.alloc(Object::new(Some(vm.realm.array_proto), ObjectKind::Array(arr)))))
 }
 
 fn lf_format_parts(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) -> R {
@@ -591,6 +675,24 @@ pub fn available_locales() -> Vec<String> {
             }
         }
     }
+    // Every locale with CLDR number data, and its likely region (`ko` -> `ko-KR`,
+    // `zh-Hant` -> `zh-TW`) when that region maximizes back to the same script.
+    for l in number_data::locales() {
+        let max = locale_id::add_likely_subtags(&l);
+        let parts: Vec<&str> = max.split('-').collect();
+        let mut tags = vec![l.clone()];
+        if parts.len() == 3 {
+            let region_tag = format!("{}-{}", parts[0], parts[2]);
+            if locale_id::add_likely_subtags(&region_tag) == max {
+                tags.push(region_tag);
+            }
+        }
+        for t in tags {
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+    }
     out
 }
 
@@ -639,23 +741,7 @@ pub fn primary_time_zones() -> Vec<String> {
 
 /// The plural categories a locale uses, in CLDR order (zero, one, two, few, many, other).
 pub fn plural_categories(locale: &str, ordinal: bool) -> Vec<&'static str> {
-    let lang = resolve_locale(locale).language;
-    let mut seen = [false; 6];
-    let order = ["zero", "one", "two", "few", "many", "other"];
-    let mut probe = |n: f64| {
-        let c = select_plural(lang, ordinal, n).as_str();
-        if let Some(i) = order.iter().position(|o| *o == c) {
-            seen[i] = true;
-        }
-    };
-    for i in 0..=1000 {
-        probe(i as f64);
-    }
-    for x in [0.5, 1.5, 2.5, 10.1, 100.5, 1e6, 1e6 + 0.5] {
-        probe(x);
-    }
-    seen[5] = true;
-    order.iter().zip(seen).filter(|(_, s)| *s).map(|(o, _)| *o).collect()
+    plural::categories(locale, ordinal)
 }
 
 /// `__pritiIntlLocaleInfo(kind, a, b)`: locale data the ECMA-402 layer reads.
@@ -664,6 +750,16 @@ fn locale_info_hook(vm: &mut Vm, _this: Val, args: &[Val], _: Option<ObjRef>) ->
     let a = if arg(args, 1).is_undefined() { String::new() } else { vm.to_string_v(&arg(args, 1))?.to_string() };
     let b = if arg(args, 2).is_undefined() { String::new() } else { vm.to_string_v(&arg(args, 2))?.to_string() };
     Ok(match kind.as_str() {
+        "available" if a == "plural" => {
+            let mut list = available_locales();
+            for l in plural::locales() {
+                if !list.contains(&l) {
+                    list.push(l);
+                }
+            }
+            let refs: Vec<&str> = list.iter().map(String::as_str).collect();
+            str_array(vm, &refs)
+        }
         "available" => {
             let list = available_locales();
             let refs: Vec<&str> = list.iter().map(String::as_str).collect();
@@ -750,8 +846,11 @@ pub fn install_intl_hooks(vm: &mut Vm) {
     def_native_hook(vm, "__pritiIntlDtfFormat", 3, dtf_format);
     def_native_hook(vm, "__pritiIntlDtfParts", 3, dtf_format_parts);
     def_native_hook(vm, "__pritiIntlPluralSelect", 3, pr_select);
+    def_native_hook(vm, "__pritiIntlPluralRange", 4, pr_select_range);
+    def_native_hook(vm, "__pritiIntlNfRange", 4, nf_range_parts);
     def_native_hook(vm, "__pritiIntlColCompare", 4, col_compare);
     def_native_hook(vm, "__pritiIntlRtfFormat", 4, rtf_format);
+    def_native_hook(vm, "__pritiIntlRtfParts", 6, rtf_parts);
     def_native_hook(vm, "__pritiIntlListParts", 3, lf_format_parts);
     def_native_hook(vm, "__pritiIntlDisplayName", 4, dn_of);
     def_native_hook(vm, "__pritiIntlSegment", 2, seg_run);

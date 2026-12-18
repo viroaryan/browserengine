@@ -138,47 +138,6 @@
     sub: html('sub', 'sub'), sup: html('sup', 'sup')
   });
 
-  // ---- Number formatting (en-US) ------------------------------------------------------
-  function group(intPart, sep) {
-    return intPart.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
-  }
-  function formatNumber(x, opts) {
-    opts = opts || {};
-    x = Number(x);
-    if (x !== x) return 'NaN';
-    if (!isFinite(x)) return x < 0 ? '-∞' : '∞';
-    var style = opts.style || 'decimal';
-    if (style === 'percent') x = x * 100;
-    var minF = opts.minimumFractionDigits, maxF = opts.maximumFractionDigits;
-    if (style === 'currency') { if (minF === undefined) minF = 2; if (maxF === undefined) maxF = Math.max(2, minF); }
-    if (minF === undefined) minF = 0;
-    if (maxF === undefined) maxF = Math.max(minF, style === 'percent' ? 0 : 3);
-    var neg = x < 0 || (x === 0 && 1 / x < 0 && opts.signDisplay === 'negative');
-    var s = Math.abs(x).toFixed(Math.min(Math.max(maxF, 0), 100));
-    if (s.indexOf('.') >= 0) {
-      s = s.replace(/0+$/, '');
-      var dot = s.indexOf('.'), frac = s.length - dot - 1;
-      if (frac < minF) s += new Array(minF - frac + 1).join('0');
-      if (s[s.length - 1] === '.') s = s.slice(0, -1);
-    } else if (minF > 0) {
-      s += '.' + new Array(minF + 1).join('0');
-    }
-    var parts = s.split('.');
-    if (opts.minimumIntegerDigits) while (parts[0].length < opts.minimumIntegerDigits) parts[0] = '0' + parts[0];
-    if (opts.useGrouping !== false) parts[0] = group(parts[0], ',');
-    s = parts.join('.');
-    if (style === 'percent') s += '%';
-    if (style === 'currency') {
-      var sym = { USD: '$', EUR: '€', GBP: '£', INR: '₹', JPY: '¥', CNY: 'CN¥' }[String(opts.currency).toUpperCase()];
-      s = (sym || (String(opts.currency).toUpperCase() + ' ')) + s;
-    }
-    return (neg && x !== 0 ? '-' : '') + s;
-  }
-  defProp(Number.prototype, 'toLocaleString', {
-    value: function toLocaleString(locales, opts) { return formatNumber(Number.prototype.valueOf.call(this), opts); },
-    writable: true, configurable: true
-  });
-
   // ---- RegExp -------------------------------------------------------------------------
 
   // ---- Errors ---------------------------------------------------------------------------
